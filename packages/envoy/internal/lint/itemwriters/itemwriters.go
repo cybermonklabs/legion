@@ -122,9 +122,9 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // next why their write is safe, and whoever adds an entry writes the reason the entry above
 // theirs is written in - the lock named, and the caller or helper that takes it.
 //
-// Twenty-one entries take no owner lock - nine exceptions, since cmd/dispatch-seed's three
+// Twenty-eight entries take no owner lock - eight exceptions, since cmd/dispatch-seed's five
 // loaders share one, the migration runners' four writers of their version tables share another,
-// the broker's hold store's five writers share a third and the load test's copy's four writers
+// the broker's hold store's five writers share a third and the load test's copy's ten writers
 // share a fourth - and each says why. Everything else on the
 // list holds the item's owner, which is what makes the advisory lock at refs.LockItemOwner enough:
 // those that take it in a transaction they open are rows of the lock table, which proves it by
@@ -138,10 +138,19 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // row of whichever fill it runs for, so the census admits it for the fills CursorFillTables
 // declares alone, and the rule reports a CursorFill on any other table.
 var ItemRowWriters = map[string]map[string]string{
+	"cmd/dispatch-seed/inbox_reader.go": {
+		"writeInboxReader":         seedLoaderException,
+		"writeReaderConversations": seedLoaderException,
+	},
 	"cmd/dispatch-seed/write_items.go": {
 		"writeAsks":     seedLoaderException,
 		"writeComments": seedLoaderException,
 		"writeMessages": seedLoaderException,
+	},
+	"going/eval/write.go": {
+		"writeEvalAsks": "the offline evaluation seed inserts the owner in the same transaction, so no other writer can see it yet",
+		"writeComment":  "the offline evaluation seed inserts the owner in the same transaction, so no other writer can see it yet",
+		"writeMessages": "the offline evaluation seed inserts the owner in the same transaction, so no other writer can see it yet",
 	},
 	"internal/cipher/natshold/store.go": {
 		"DeleteCohort": holdTableException,
@@ -231,11 +240,8 @@ var ItemRowWriters = map[string]map[string]string{
 		"reconcileAskBlocks": "the document's owner lock, which settlement holds (lockArtifactOwner)",
 	},
 	"internal/dispatch/docs/decided_wording.go": {
-		"restoreWordings": "none at boot, which is the boot restoration's exception: " +
-			"RestoreDecidedWordings runs it once at boot under the copy locks alone, holding no " +
-			"owner lock and no ask's row, and refuses the restoration when the rows moved under " +
-			"it (errDecidedWordingsMoved). Settlement's own call holds the document's owner lock " +
-			"(restoreDocumentDecidedWordings, lockArtifactOwner)",
+		"restoreWordings": "the ask's owner lock, taken by the leased pass (restoreDecidedWording) " +
+			"or held by the document settlement (restoreDocumentDecidedWordings, lockArtifactOwner)",
 	},
 	"internal/dispatch/docs/decision_restore.go": {
 		"moveRows": "the issue's owner lock, which the decisions step's restore takes first in the " +
@@ -301,17 +307,29 @@ var ItemRowWriters = map[string]map[string]string{
 		"shiftTableTimes":  copyScratchException,
 		"writeDeferred":    copyScratchException,
 	},
+	"loadtest/copy_private_ids.go": {
+		"dropOldKeyRows": copyScratchException,
+		"rewriteRows":    copyScratchException,
+	},
+	"loadtest/copy_private_text.go": {
+		"scrubPrivateNodeAttributes": copyScratchException,
+		"scrubPrivateValueTuples":    copyScratchException,
+	},
+	"loadtest/copy_rename.go": {
+		"renameWholeNames": copyScratchException,
+	},
 	"loadtest/copy_scrub.go": {
-		"scrubTableTextCols": copyScratchException,
+		"reseedOneDocumentRoomTx": copyScratchException,
+		"scrubTableTextCols":      copyScratchException,
 	},
 }
 
-// seedLoaderException is why the seed's three loaders are on the census with no lock, written so
+// seedLoaderException is why the seed's five loaders are on the census with no lock, written so
 // that a reader of the allowlist can weigh the exception without leaving the file. An owner lock
 // serialises writers of one owner against each other, and cmd/dispatch-seed is a command a person
 // runs from a shell against an empty, migrated database, filling it before any server is started
 // on it (cmd/dispatch-seed/main.go): while it writes there is no second writer for a lock to
-// serialise it against. Run instead against a database a server serves, these three would write
+// serialise it against. Run instead against a database a server serves, these five would write
 // comment, ask and message rows beside the routes, and each would need the owner lock every
 // serving writer takes; that is the line this exception sits on.
 const seedLoaderException = "none, and none to take: cmd/dispatch-seed is a command run from a " +
@@ -379,11 +397,12 @@ const holdTableException = "none, and none to take: the tables are the broker's 
 
 // copyScratchException is why the load test's copy writers are on the census with no lock. The
 // copy writes item rows - a replica's comment, ask and message, their shifted times, the foreign
-// keys deferred past a cycle, and the scrubbed text of private and author-visibility rows - into
-// a scratch database no Dispatch process serves, so there is no second writer for an owner lock
-// to serialise them against: cluster.sh copy keeps the copy's Dispatch at 0 replicas through the
-// multiply and scales it up only afterwards, and loadgen copy migrates with no server loop,
-// scrubs, then multiplies (copy_cmd.go's copyDatabase).
+// keys deferred past a cycle, the scrubbed text and values of private and author-visibility rows,
+// the private ids and repository names it replaces with the old keys' rows it drops, and a
+// reseeded document's room rows - into a scratch database no Dispatch process serves, so there is
+// no second writer for an owner lock to serialise them against: cluster.sh copy keeps the copy's
+// Dispatch at 0 replicas through the multiply and scales it up only afterwards, and loadgen copy
+// migrates with no server loop, scrubs, then multiplies (copy_cmd.go's copyDatabase).
 const copyScratchException = "none, and none to take: the load test's copy writes these item " +
 	"rows into a scratch database no Dispatch process serves while its Dispatch runs no replica, " +
 	"so no second writer exists for an owner lock to serialise these against; run against a " +

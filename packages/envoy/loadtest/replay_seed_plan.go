@@ -22,8 +22,8 @@ import (
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// replaySeedActorID is the session the seed's own synthetic writes act as: the project, the
-// placeholders, documents, files and history edits, whose authors the bundle does not carry.
+// replaySeedActorID is the session the seed's own synthetic writes act as: the placeholders,
+// documents, files and history edits, whose authors the bundle does not carry.
 const replaySeedActorID = "ses-replay-seed"
 
 // placeholderTitle is a placeholder issue's title: an issue that keeps the numbering and nothing else.
@@ -206,15 +206,6 @@ func splitAtAnswer(thread []commentStep, answer *servedAskAnswer) (before, after
 }
 
 // --- anchors -------------------------------------------------------------------------------------
-
-// loggedQuote is the logged quote an anchor is recreated on, when it can hold it: it is not
-// orphaned and occurs exactly once in the document's text.
-func loggedQuote(text string, a *servedAnchor) (string, bool) {
-	if a == nil || a.Orphaned || a.Quote == "" || strings.Count(text, a.Quote) != 1 {
-		return "", false
-	}
-	return a.Quote, true
-}
 
 // fallbackSyntax are the characters a fallback sentence never holds: markdown syntax, HTML and
 // escapes, so the sentence reads the same in the markdown and in the document's text.

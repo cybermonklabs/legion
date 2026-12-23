@@ -26,10 +26,11 @@ import (
 
 // The restore loads a dump of production's dispatch database, as its writer left it under one
 // prefix of the dump's bucket (manifest.json and its parts), into an empty database, and records
-// the dump as the copy's source. It refuses before it loads anything: a manifest that lacks a
-// field, has another format or names other masked columns than the masking decision's; a part
-// whose SHA-256 or size differs; a dump whose snapshot is more than restoreMaxAge before the
-// run's start; and an extension the dump creates that the target's server does not offer.
+// the dump as the copy's source, with the restore's start as the start of the copy's build. It
+// refuses before it loads anything: a manifest that lacks a field, has another format or names
+// other masked columns than the masking decision's; a part whose SHA-256 or size differs; a dump
+// whose snapshot is more than buildMaxAge before the restore's start; and an extension the dump
+// creates that the target's server does not offer.
 //
 // The dump's extensions load first, from its custom-format parts' own entries, so the masked
 // tables' structure and every later part can use their types whatever the target's template1
@@ -42,8 +43,8 @@ const restoreManifestFile = "manifest.json"
 // restoreFormat is the one manifest format the restore reads.
 const restoreFormat = 1
 
-// restoreMaxAge is the oldest a dump's snapshot may be at the run's start.
-const restoreMaxAge = 24 * time.Hour
+// buildMaxAge is the oldest a source's snapshot may be when the copy's build starts.
+const buildMaxAge = 24 * time.Hour
 
 // restoreMaskedColumns are the credential columns the masking decision masks in every dump, sorted.
 var restoreMaskedColumns = []string{
@@ -54,12 +55,13 @@ var restoreMaskedColumns = []string{
 	"people.refresh_token",
 }
 
-// restorePasskeyTable and restorePasskeyColumn are the masked table and column a dump holds once a
-// migration creates the table.
-const (
-	restorePasskeyTable  = "passkey_links"
-	restorePasskeyColumn = "passkey_links.token_sha256"
-)
+// restoreTableMaskedColumns are, by masked table, the masked columns a dump holds once a migration
+// creates the table, which it names exactly when it holds that table's rows: push_deliveries is
+// dumped as structure with no rows, so its endpoint comes with push_subscriptions'.
+var restoreTableMaskedColumns = map[string][]string{
+	"passkey_links":      {"passkey_links.token_sha256"},
+	"push_subscriptions": {"push_deliveries.endpoint", "push_subscriptions.auth", "push_subscriptions.endpoint", "push_subscriptions.p256dh"},
+}
 
 // restoreSections are the pg_restore sections a load step may name.
 var restoreSections = []string{"pre-data", "data", "post-data"}
@@ -244,11 +246,14 @@ func (m *dumpManifest) holdsTable(table string) bool {
 }
 
 // checkMaskedColumns refuses masked columns other than the masking decision's set:
-// restoreMaskedColumns, and restorePasskeyColumn exactly when the dump holds restorePasskeyTable.
+// restoreMaskedColumns, and each table's restoreTableMaskedColumns exactly when the dump holds
+// that table.
 func (m *dumpManifest) checkMaskedColumns() error {
 	want := slices.Clone(restoreMaskedColumns)
-	if m.holdsTable(restorePasskeyTable) {
-		want = append(want, restorePasskeyColumn)
+	for table, columns := range restoreTableMaskedColumns {
+		if m.holdsTable(table) {
+			want = append(want, columns...)
+		}
 	}
 	slices.Sort(want)
 	got := slices.Clone(m.MaskedColumns)
@@ -260,11 +265,12 @@ func (m *dumpManifest) checkMaskedColumns() error {
 	return nil
 }
 
-// checkDumpFresh refuses a snapshot more than restoreMaxAge before the run's start.
-func checkDumpFresh(snapshot, runStart time.Time) error {
-	if age := runStart.Sub(snapshot); age > restoreMaxAge {
-		return fmt.Errorf("the dump's snapshot (%s) is %s before the run's start (%s), more than %s",
-			snapshot.UTC().Format(time.RFC3339Nano), age.Round(time.Second), runStart.UTC().Format(time.RFC3339), restoreMaxAge)
+// checkBuildFresh refuses a copy's build that starts more than buildMaxAge after its source's
+// snapshot.
+func checkBuildFresh(snapshot, buildStart time.Time) error {
+	if age := buildStart.Sub(snapshot); age > buildMaxAge {
+		return fmt.Errorf("the source's snapshot (%s) is %s before the copy's build started (%s), more than %s",
+			snapshot.UTC().Format(time.RFC3339Nano), age.Round(time.Second), buildStart.UTC().Format(time.RFC3339Nano), buildMaxAge)
 	}
 	return nil
 }
@@ -359,15 +365,16 @@ func (t restoreTarget) run(ctx context.Context, logger *log.Logger, program stri
 	return nil
 }
 
-// restoreOptions configures restoreDump.
+// restoreOptions configures restoreDump. Start is the restore's start, which starts the copy's
+// build.
 type restoreOptions struct {
 	Dir        string
 	DumpPrefix string
-	RunStart   time.Time
+	Start      time.Time
 	Jobs       int
 }
 
-// restoreDump checks dir's dump (readDumpManifest, checkMaskedColumns, checkDumpFresh,
+// restoreDump checks dir's dump (readDumpManifest, checkMaskedColumns, checkBuildFresh,
 // verifyDumpParts), refuses a target that holds a table in public or whose server does not offer
 // an extension the dump creates, then creates the dump's extensions, loads the parts in the
 // manifest's order into the target and records the source there. Nothing loads before every
@@ -380,8 +387,9 @@ func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *l
 	if err := m.checkMaskedColumns(); err != nil {
 		return copySource{}, err
 	}
-	logger.Printf("the dump's snapshot is at %s; the run starts at %s", m.snapshot.Format(time.RFC3339Nano), opts.RunStart.UTC().Format(time.RFC3339))
-	if err := checkDumpFresh(m.snapshot, opts.RunStart); err != nil {
+	logger.Printf("the dump's snapshot is at %s; the restore, which starts the copy's build, starts at %s",
+		m.snapshot.Format(time.RFC3339Nano), opts.Start.UTC().Format(time.RFC3339Nano))
+	if err := checkBuildFresh(m.snapshot, opts.Start); err != nil {
 		return copySource{}, err
 	}
 	if err := verifyDumpParts(opts.Dir, m); err != nil {
@@ -465,7 +473,7 @@ func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *l
 	sum := sha256.Sum256(raw)
 	restored := time.Now().UTC()
 	src := copySource{
-		Kind: copySourceDump, SnapshotTime: m.snapshot, DumpPrefix: opts.DumpPrefix,
+		Kind: copySourceDump, SnapshotTime: m.snapshot, BuildStartedAt: opts.Start.UTC(), DumpPrefix: opts.DumpPrefix,
 		ManifestSHA256: hex.EncodeToString(sum[:]), ReleaseLastMigration: m.Release.LastMigration, RestoredAt: &restored,
 	}
 	if err := writeRestoreSource(ctx, conn, src); err != nil {
@@ -613,22 +621,22 @@ func readRestoreSource(ctx context.Context, q interface {
 }
 
 func runRestore(args []string) error {
-	flags := newCommandFlagSet("restore", "-dump <dir> -dump-prefix <prefix> -dsn-file <file> [-run-start <time>] [-jobs <n>]",
+	flags := newCommandFlagSet("restore", "-dump <dir> -dump-prefix <prefix> -dsn-file <file> [-jobs <n>]",
 		`Restores a dump of production's dispatch database into an empty database, and records the dump
-as the copy's source (copy.json's source). The dump is one prefix of the dump's bucket, mounted or
-copied: its manifest.json and every part it lists.
+as the copy's source (copy.json's source), with the restore's start as the start of the copy's
+build (its build_started_at). The dump is one prefix of the dump's bucket, mounted or copied: its
+manifest.json and every part it lists.
 
 Before it loads anything, it refuses a manifest that lacks a field, has another format or names
 other masked columns than the masking decision's; a part whose SHA-256 or size differs, naming it;
-a dump whose snapshot is more than 24 hours before -run-start, printing both times; and an
-extension the dump creates that the target's server does not offer, naming it. It then creates the
-dump's extensions from its custom-format parts, leaving out their comments, and loads the parts in
-the manifest's load order: pg_restore --section for a custom-format part, psql -v ON_ERROR_STOP=1
-for a .sql part, and COPY ... FROM STDIN for a .copy part.`)
+a dump whose snapshot is more than 24 hours before the restore's own start, printing both times;
+and an extension the dump creates that the target's server does not offer, naming it. It then
+creates the dump's extensions from its custom-format parts, leaving out their comments, and loads
+the parts in the manifest's load order: pg_restore --section for a custom-format part, psql -v
+ON_ERROR_STOP=1 for a .sql part, and COPY ... FROM STDIN for a .copy part.`)
 	dir := flags.String("dump", "", "the directory that holds the dump's manifest.json and parts (required)")
 	prefix := flags.String("dump-prefix", "", "the bucket prefix the directory holds, dumps/<snapshot time>/, recorded as the source's dump_prefix (required)")
 	dsnFile := flags.String("dsn-file", "", "file holding the target database's DSN; the database must hold no table in public (required)")
-	runStart := flags.String("run-start", "", "the run's start, RFC 3339 (default now): a snapshot more than 24 hours before it is refused")
 	jobs := flags.Int("jobs", 4, "pg_restore's parallel jobs for each custom-format section")
 	if err := parseCommandFlags(flags, args); err != nil {
 		return err
@@ -646,13 +654,6 @@ for a .sql part, and COPY ... FROM STDIN for a .copy part.`)
 		return fmt.Errorf("-jobs must be at least 1, not %d", *jobs)
 	}
 	start := time.Now().UTC()
-	if *runStart != "" {
-		t, err := time.Parse(time.RFC3339Nano, *runStart)
-		if err != nil {
-			return fmt.Errorf("-run-start %q is not an RFC 3339 time: %w", *runStart, err)
-		}
-		start = t.UTC()
-	}
 	raw, err := os.ReadFile(*dsnFile)
 	if err != nil {
 		return fmt.Errorf("read -dsn-file: %w", err)
@@ -662,7 +663,7 @@ for a .sql part, and COPY ... FROM STDIN for a .copy part.`)
 		return fmt.Errorf("-dsn-file %s is empty", *dsnFile)
 	}
 	logger := newLogger("restore")
-	src, err := restoreDump(context.Background(), dsn, restoreOptions{Dir: *dir, DumpPrefix: *prefix, RunStart: start, Jobs: *jobs}, logger)
+	src, err := restoreDump(context.Background(), dsn, restoreOptions{Dir: *dir, DumpPrefix: *prefix, Start: start, Jobs: *jobs}, logger)
 	if err != nil {
 		return err
 	}

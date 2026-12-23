@@ -11,11 +11,8 @@ import (
 // issueKeyIn finds the issue keys a request names in its path or body.
 var issueKeyIn = regexp.MustCompile(`\b(FIXT2?)-([0-9]+)\b`)
 
-// TestThePhaseSendsEachWriteToEachReplicaWithItsOwnMarker: with -phase-copies at the fixture copy's
-// multiple, each arrival is one write sent once to each replica of its item: the copies name the
-// same entry, copy k names replica k's key of the same source issue (P-(n + k*N_P)), and each
-// carries a marker of its own. A window draws reads beside writes; the phase draws writes alone.
 func TestThePhaseSendsEachWriteToEachReplicaWithItsOwnMarker(t *testing.T) {
+	t.Parallel()
 	window := mixTestSetup(t, mixReplayOptions{})
 	copies := window.copy.Multiple
 	if copies < 2 {

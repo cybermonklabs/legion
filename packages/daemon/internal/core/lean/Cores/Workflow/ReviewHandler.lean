@@ -93,7 +93,7 @@ its write marks the issue moved (`putPullRequest`, `workflow/pullrequest.go:139`
 each move of a task does (`arrive`, `engine_transition.go:459`): both set `movedAt`. A decision or refusal written on a
 linked pull request is no news (`classify/run.go:37-42` reads no decision) and marks nothing.
 
-Joins: plan validation refuses every join (`plan/validate_steps.go:138-149`), so the join cases of
+Joins: plan validation refuses every join (`plan/validate_steps.go:280-291`), so the join cases of
 `reviewRoundStands` and `reviewRoundOpen` (`joinsReview`, `scope.go:109-111`), of `reviewerRunsAt` (`scope.go:93-100`)
 and of the settle (`review.go:1743-1751`, `:1763-1765`, `:1772-1774`) are unreachable and the copy's lines hold none.
 
@@ -257,9 +257,8 @@ own pull request, where it has one, is at its joined head. -/
 def enginePassedHeadCurrent (s : State) (t : Task) : Bool :=
   engineOwnHeadCovered s t && (t.pullState == "" || t.pullHead == t.joinedHead)
 
-/-- One round of the engine's `finishAttested` (`attestation.go:100-152`): each passed task's attested heads told
-(`tellAttestedHeads`, the told marks the core loads), its read asked, and each passed task whose join is current,
-attested and covered, whose needs are done (`engineInputsDone`) and whose passed head is current, made done. -/
+/-- One round of the engine's `finishAttested`: tell passing heads from attesters in the current plan
+(`tellAttestedHeads`), ask for reads, and mark each passed task done when its inputs and attestation are current. -/
 def engineFinishPass (st : Stepping) : Stepping := Id.run do
   let round := st.s
   let mut st := st
@@ -267,7 +266,7 @@ def engineFinishPass (st : Stepping) : Stepping := Id.run do
     if !implements t || !stepsPassed t then
       continue
     for a in round.evidence do
-      if a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass then
+      if a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass && attestationNamed round.tasks a then
         st := keepCore st (tellInputHead st t.id t.passedHead "passed" a.readHead)
   let mut i := 0
   for t in round.tasks do
@@ -275,7 +274,7 @@ def engineFinishPass (st : Stepping) : Stepping := Id.run do
       i := i + 1
       continue
     if !joinedCurrent round.tasks t || !taskAttested round t.id || !attesterCovered round t ||
-        !containsAttestationHeads round t || !engineInputsDone round.tasks t || !enginePassedHeadCurrent round t then
+        !heldAttestationHeads round t || !engineInputsDone round.tasks t || !enginePassedHeadCurrent round t then
       i := i + 1
       continue
     let done := st.s.tasks.getD i default
@@ -307,7 +306,7 @@ def engineMergeAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run 
   if onMainByOwnPullRequest t then
     return (true, st)
   return (enginePassedHeadCurrent st.s t && joinedCurrent st.s.tasks t && taskAttested st.s t.id &&
-    attesterCovered st.s t && containsAttestationHeads st.s t, st)
+    attesterCovered st.s t && heldAttestationHeads st.s t, st)
 
 /-- The engine's `failureOnMain` (`attestation.go:465-471`; LEGION 2026-12-18 17:14Z (2)): the failure names tasks and
 none of them can go back, each one's own pull request having merged as the issue's work (`returnable` `:446-459`,
@@ -483,14 +482,26 @@ def engineMoveOn (st : Stepping) (ti : Nat) (row : Row) : Option Stepping := do
   st := { st with s.tasks := putTask st.s.tasks ti { t with «at» := t.«at» + 1, wait := "" } }
   return engineEnter (arrived st) ti
 
+/-- Only failed inputs still passed are held. Done or already returned inputs are skipped. An input already waiting
+for a verifying still counts as held, so it still makes the attester wait. -/
+def heldInputs (st : Stepping) (failed : List String) : List String :=
+  failed.filter fun id => (st.s.tasks.getD (taskIndex st.s.tasks id).1 default).state == TaskPassed
+
+/-- Mark the held inputs in order (`returnAttested`, `workflow/attestation.go`). `waitVerifying` does not write an
+input that already waits for a verifying, as Go skips `SetStepWait` for that input. -/
+def markHeld (st : Stepping) (ids : List String) : Stepping :=
+  ids.foldl (fun x id => waitVerifying x (taskIndex x.s.tasks id).1) st
+
 /-- The engine's `returnAttested` (`attestation.go:216-329`) on the attester at `ti`: no failed input of its reviewer's
 entry errs (`:254-256`); else it waits for its attestation (`:257-259`), each failed input's head is told
 (`tellInputHead`, the told marks the core loads), and each failed input whose record state is passed, and only such
 (`:285-288`, FactNext §5 item 3), is returned to its last implementation step, its pass counted (`recordPass`), its
-start handed off; one with no implementation step errs (`:289-292`). The rejection reaches it only where the attester's
-own work is not on main (`engineRejectedAttestation`). The core's revocable returns (`input-return-for-go.md`,
-`rule-2-for-go.md`) change the core's `returnAttested`, not the review path's; the children's hold of a returned input
-(`:299-317`) is deleted by the holds' note. -/
+start handed off; one with no implementation step errs. While a task verifies (`aTaskVerifies`, the issue's own state
+verifying), no input returns. Each failed input that passed waits for that verifying (`markHeld`); if any input was
+held, including one already waiting, the attester also waits for the verifying instead of its attestation
+(`waitVerifying`). The rejection reaches it only where the attester's own work is not on main
+(`engineRejectedAttestation`). The core's revocable returns change the core's `returnAttested`, not the review path's;
+the children's hold of a returned input is deleted by the holds' note. -/
 def engineReturnAttested (st : Stepping) (ti : Nat) (row : Row) : Option Stepping := do
   let t := st.s.tasks.getD ti default
   let (entry, _) := entryRun st.s.runs t.id t.«at» row.role
@@ -501,6 +512,11 @@ def engineReturnAttested (st : Stepping) (ti : Nat) (row : Row) : Option Steppin
   for id in failed do
     let (a, _) := evidenceOf st.s.evidence id t.id t.«at»
     st := keepCore st (tellInputHead st id a.sourceHead "failed" a.readHead)
+  if aTaskVerifies st.s.tasks then
+    let held := heldInputs st failed
+    if held.isEmpty then
+      return st
+    return waitVerifying (markHeld st held) ti
   for id in failed do
     let (ii, _) := taskIndex st.s.tasks id
     let input := st.s.tasks.getD ii default
@@ -613,10 +629,12 @@ rejected linked pull request with it (`r.other`), and returns the work (`engineR
 `:1766`); an approval attests (the copy's `approveAttestation`, whose engine twin's linger guard the holds' note
 deletes, `attestation.go:166-168`) and moves on (`engineMoveOn`, `review.go:1775`). The rejection's linger guard
 (`review.go:1754-1756`) is deleted by the holds' note (LEGION 2026-12-17 22:45Z). `none` where Go errs, so the fact's
-transaction rolls back. -/
+transaction rolls back. A task already waiting for a verifying returns before the round is evaluated. -/
 def engineSettleReview (st : Stepping) (ti : Nat) (row : Row) (before : Round) (said : String) (answered : Bool) :
     Option Stepping := do
   let t := st.s.tasks.getD ti default
+  if t.wait == WaitVerifying then
+    return st
   let r := engineReviewRound st.s t row st.«at»
   if r.outcome == .roundRejected then
     let mut st := st
@@ -693,7 +711,8 @@ def reviewHandler (s : State) («at» : Core.Time) (v : ReviewFact) : State × L
     | some settled => return (settled.s, settled.effects)
     | none => return (s, [])
   st := seeReview st v
-  if !reviewRoundStands t then
+  -- A task whose step waits for a verifying runs no round (`review.go`'s guard beside `reviewRoundStands`).
+  if !reviewRoundStands t || t.wait == WaitVerifying then
     return (st.s, st.effects)
   let decision : ReviewDecision :=
     { (default : ReviewDecision) with state := v.state, head := v.head, body := v.body, person := !v.byApp }

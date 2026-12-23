@@ -8,6 +8,7 @@ import (
 )
 
 func TestLoadgenTopLevelHelp(t *testing.T) {
+	t.Parallel()
 	seen := make(map[string]bool, len(loadgenCommands))
 	for _, cmd := range loadgenCommands {
 		if seen[cmd.name] {
@@ -31,6 +32,7 @@ func TestLoadgenTopLevelHelp(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it changes the process's signal handling: open-docs and vm-sample call signal.NotifyContext (opendocs.go:177, vmsample.go:432) before they read their flags.
 func TestLoadgenCommandHelp(t *testing.T) {
 	check := func(args ...string) {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
@@ -83,6 +85,7 @@ func checkCommandHelp(t *testing.T, fs *flag.FlagSet, stdout string) {
 	})
 }
 
+//nolint:paralleltest // it changes the process's signal handling: vm-sample calls signal.NotifyContext (vmsample.go:432) before it reads its flags.
 func TestLoadgenUsageErrors(t *testing.T) {
 	for _, args := range [][]string{nil, {"no-such-command"}} {
 		var stdout, stderr bytes.Buffer

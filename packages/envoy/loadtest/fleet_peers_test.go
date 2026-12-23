@@ -21,6 +21,7 @@ import (
 // judge-input assembles the fleet into judge-input.json and the rendered report holds both rows,
 // the digest and the missing build.
 func TestFleetPeersReadsEveryProcessAndCarriesIntoTheReport(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 
@@ -32,17 +33,17 @@ func TestFleetPeersReadsEveryProcessAndCarriesIntoTheReport(t *testing.T) {
 
 	// Two builds registering with the same key set, so the second is admitted beside the first.
 	named, err := processes.Register(ctx, database.Pool, processes.Instance{
-		Commit: "buildnamed", DashboardBuild: "build-named", SigningKeys: fp,
+		Commit: "buildnamed", SigningKeys: fp,
 		SchemaVersion: 7, SchemaCreatable: 9, EmbedderIdentity: "embedder-a", FileStore: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("register the named build: %v", err)
 	}
 	t.Cleanup(func() { _ = named.Deregister(ctx) })
 	missing, err := processes.Register(ctx, database.Pool, processes.Instance{
-		Commit: "buildmissing", DashboardBuild: "build-missing", SigningKeys: fp,
+		Commit: "buildmissing", SigningKeys: fp,
 		SchemaVersion: 7, SchemaCreatable: 9, EmbedderIdentity: "embedder-b", FileStore: false,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("register the missing build: %v", err)
 	}
@@ -129,6 +130,7 @@ func TestFleetPeersReadsEveryProcessAndCarriesIntoTheReport(t *testing.T) {
 // TestJudgeInputWithoutFleetHasNoFleetSection: a step with no fleet.json assembles an input whose
 // Fleet is nil, and the report renders no fleet section.
 func TestJudgeInputWithoutFleetHasNoFleetSection(t *testing.T) {
+	t.Parallel()
 	j := readAssembledInput(t, judgeInputFixture(t))
 	if j.Fleet != nil {
 		t.Errorf("fleet = %+v, want none for a step without fleet.json", j.Fleet)
@@ -142,6 +144,7 @@ func TestJudgeInputWithoutFleetHasNoFleetSection(t *testing.T) {
 // is refused by parseArgs, since /proc/<pid>/cmdline exposes it to every user. Seen failing first:
 // head parsed with fs.Parse, which accepts it, and failed later on the connection instead.
 func TestFleetPeersRefusesAPasswordOnTheCommandLine(t *testing.T) {
+	t.Parallel()
 	pw := "s" + "ecret" // built at run time, never a credential-looking literal
 	err := runFleetPeers([]string{
 		"-pg", "postgres://u:" + pw + "@127.0.0.1:5432/db",

@@ -495,9 +495,8 @@ func stopEvictionAnnotations(r *Runtime, kind podKind, microVM *MicroVM, extende
 		want[leakCheckerAnnotation] = r.leakCheck.ManifestSHA256
 	}
 	if microVM != nil {
-		// testMicroVM's 256 MiB, and the guest's segmentation offload off.
+		// testMicroVM's 256 MiB.
 		want[kataDefaultMemoryAnnotation] = "256"
-		want[kataKernelParamsAnnotation] = "virtio_net.gso=0"
 	}
 	return want
 }
@@ -1470,6 +1469,7 @@ func expectStaticEnvironmentReservations(t testing.TB, what string, carried, res
 		"GIT_CONFIG_KEY_9", "GIT_CONFIG_VALUE_9", "GIT_CONFIG_KEY_10", "GIT_CONFIG_VALUE_10",
 		"GIT_CONFIG_KEY_11", "GIT_CONFIG_VALUE_11", "GIT_CONFIG_KEY_12", "GIT_CONFIG_VALUE_12",
 		"DISPATCH_TOKEN_FILE",
+		runtime.SystemPromptArmsVariable,
 	}
 	reservedOnly = append(reservedOnly, unset...)
 	for _, name := range reservedOnly {
@@ -2861,12 +2861,10 @@ func TestAMicroVMPodKeepsTheStopEvictionAnnotations(t *testing.T) {
 	if got := renderedSandbox(t, template); got != SandboxMicroVM {
 		t.Fatalf("the pod runs in %s, want a microVM", got)
 	}
-	// The guest memory it asks Kata for is testMicroVM's 256 MiB, and its guest NIC's segmentation
-	// offload is off.
+	// The guest memory it asks Kata for is testMicroVM's 256 MiB.
 	want := map[string]string{doNotDisruptAnnotation: "true", safeToEvictAnnotation: "false", podShapeAnnotation: podShape(r, issuePod{}, testMicroVM()),
 		contractAnnotation: strconv.Itoa(testContracts.Daemon), gatewayClassSeqAnnotation: "0", leakCheckerAnnotation: testLeakCheck.ManifestSHA256,
-		settingsOverlaysAnnotation: noOverlaysRecord(claim.Roles), kataDefaultMemoryAnnotation: "256",
-		kataKernelParamsAnnotation: "virtio_net.gso=0"}
+		settingsOverlaysAnnotation: noOverlaysRecord(claim.Roles), kataDefaultMemoryAnnotation: "256"}
 	if got := template.Metadata.Annotations; !maps.Equal(got, want) {
 		t.Errorf("the microVM pod's annotations are %v, want exactly %v", got, want)
 	}
@@ -2960,13 +2958,8 @@ func TestAMicroVMPodCarriesTheKataDefaultMemoryAnnotation(t *testing.T) {
 				case pod.memory != "" && memory != pod.memory:
 					t.Errorf("%s asks Kata for %s=%q (carried %t), want %q", what, kataDefaultMemoryAnnotation, memory, carried, pod.memory)
 				}
-				// Every microVM pod, and no other, turns its guest NIC's segmentation offload off.
-				params, asked := pod.template.Metadata.Annotations["io.katacontainers.config.hypervisor.kernel_params"]
-				switch {
-				case pod.memory == "" && asked:
+				if params, asked := pod.template.Metadata.Annotations["io.katacontainers.config.hypervisor.kernel_params"]; asked {
 					t.Errorf("%s asks Kata for the guest kernel parameters %q, want none", what, params)
-				case pod.memory != "" && params != "virtio_net.gso=0":
-					t.Errorf("%s asks Kata for the guest kernel parameters %q (carried %t), want virtio_net.gso=0", what, params, asked)
 				}
 				if got := pod.template.Spec.RuntimeClassName; got == nil || *got != pod.class {
 					t.Errorf("%s runs under the RuntimeClass %s, want %s", what, runtimeClassText(got), pod.class)
@@ -3206,7 +3199,7 @@ func TestTheControllerPodRunsInTheProjectsSandbox(t *testing.T) {
 				if value, ok := pod.template.Metadata.Labels[labelSandbox]; ok {
 					t.Errorf("the %s pod is labelled %s=%q", pod.kind, labelSandbox, value)
 				}
-				for _, key := range []string{kataDefaultMemoryAnnotation, kataKernelParamsAnnotation} {
+				for _, key := range []string{kataDefaultMemoryAnnotation, "io.katacontainers.config.hypervisor.kernel_params"} {
 					if value, ok := pod.template.Metadata.Annotations[key]; ok {
 						t.Errorf("the %s pod asks Kata for %s=%q", pod.kind, key, value)
 					}
@@ -3554,8 +3547,8 @@ func TestAResumingClaudePodContinuesItsTranscriptByItsID(t *testing.T) {
 	}
 	stale := claudeWorkerSpec(t)
 	stale.Generation, stale.BootToken, stale.ResumeSessionFile = 2, "boot-g2", resumeSession
-	if _, err := r.prepare(stale); err == nil || !strings.Contains(err.Error(), "the role's backend changed since it was recorded") {
-		t.Errorf("prepare of a Claude claim recording the Oh My Pi session %s = %v, want a refusal naming the backend change", resumeSession, err)
+	if _, err := r.prepare(stale); err == nil || !strings.Contains(err.Error(), resumeSession) {
+		t.Errorf("prepare of a Claude claim recording the Oh My Pi session %s = %v, want a refusal naming the file", resumeSession, err)
 	}
 }
 
@@ -3576,13 +3569,10 @@ func TestARecordedSessionIsHeldToItsHarnesssRule(t *testing.T) {
 		t.Fatalf("prepare resuming %s = %q (resume %v), %v; want the transcript's session id %s",
 			transcript, l.claude.session, l.claude.resume, err, claudeTranscriptID)
 	}
-	for name, file := range map[string]string{
-		"a transcript of another role's directory": claudeTranscript(claim.RolePlanner),
-		"an Oh My Pi session file":                 resumeSession,
-	} {
+	for _, file := range []string{claudeTranscript(claim.RolePlanner), resumeSession} {
 		if _, err := resuming(file); err == nil || !strings.Contains(err.Error(), file) ||
-			!strings.Contains(err.Error(), "the role's backend changed since it was recorded") {
-			t.Errorf("prepare of a Claude claim resuming %s (%s) = %v, want a refusal naming it and the backend change", name, file, err)
+			!strings.Contains(err.Error(), "not a Claude Code transcript under") {
+			t.Errorf("prepare resuming %s = %v, want a refusal naming the file and its expected directory", file, err)
 		}
 	}
 	named := claudeConfigDir(claim.Agent(claim.RoleTester)) + "/projects/--cwd--/2026-09-23T12-00-00-000Z_0198.jsonl"

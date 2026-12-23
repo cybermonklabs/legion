@@ -33,6 +33,7 @@ func productionRevisionsRow(t *testing.T) topology.Store {
 // copy's replica count and byte limit and nothing else of its own: the same subjects, retention,
 // discard, duplicate window and storage, and the same durable.
 func TestTheCopysRevisionsStreamIsProductionsRowWithTheCopysReplicasAndLimit(t *testing.T) {
+	t.Parallel()
 	prod := productionRevisionsRow(t)
 	row, err := ciRevisionsStore(1, 1<<30)
 	if err != nil {
@@ -115,6 +116,7 @@ func readRevisions(ctx context.Context, t *testing.T, conn *natsgo.Conn) (func()
 // runs the GitHub fake answers for it and no status, settled and complete, and returns once
 // Dispatch's durable has taken every one; with no reader on the durable it fails, naming it.
 func TestTheIntakeSeedPublishesEachHeadsRevisionAndWaitsForDispatchsDurable(t *testing.T) {
+	t.Parallel()
 	sample, err := githubfake.DefaultSample()
 	if err != nil {
 		t.Fatal(err)
@@ -178,6 +180,7 @@ func TestTheIntakeSeedPublishesEachHeadsRevisionAndWaitsForDispatchsDurable(t *t
 // it answers read_failed (the copy holds no revision of it), and fails when no read named a
 // published head, which shows nothing.
 func TestTheReadBackFailsAHeadTheCopyHoldsNoRevisionOf(t *testing.T) {
+	t.Parallel()
 	const head = "1111111111111111111111111111111111111111"
 	published := map[string]bool{head: true}
 	answer := func(cases ...string) ciResultsAnswer {

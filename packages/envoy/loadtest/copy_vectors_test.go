@@ -71,6 +71,7 @@ func copyHNSWDistinctVectors(t *testing.T, ctx context.Context, database *store.
 // index, under its predicate and its class's normalisation, holds three times the source's
 // distinct vectors.
 func TestEachHNSWIndexOfTheCopyHoldsTheMultipleOfTheSourcesDistinctVectors(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	writeSmallCopySource(t, database, "VEC", 3)
@@ -113,6 +114,7 @@ func TestEachHNSWIndexOfTheCopyHoldsTheMultipleOfTheSourcesDistinctVectors(t *te
 // replica's vector has length 1, differs from its source's and from every other replica's, and
 // lies within a cosine distance of 0.01 of its source's.
 func TestEachReplicaOfAnEmbeddingHoldsItsOwnVectorNearItsSource(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	writeSmallCopySource(t, database, "VEC", 1)

@@ -35,6 +35,8 @@ type liveFrame struct {
 	// same owner (its issue, else its document, else its project) on the same connection: the
 	// order a reader of one owner's events is owed.
 	ownerOutOfOrder bool
+	// socket is the dashboard socket the frame arrived on (liveSockets.run), 0 on an SSE stream.
+	socket int
 }
 
 // liveFrames builds the frames of one connection in order: each frame's marker and created_at come
@@ -221,11 +223,12 @@ type liveSummary struct {
 	FrameMsFromWriteResponse stat `json:"live_frame_ms_from_write_response"`
 }
 
-// summarizeLive reduces the in-window frames of every live socket. A frame is timed from its
-// write's response when it carries the write's marker and is the write's primary event
-// (primaryCommit) among the commit rows, as a NATS receipt is. A replayed frame
+// summarizeLive reduces the frames of every live socket that arrived before end, the window's end:
+// the dashboard reads on past it for the mix's frame tally alone (step.framesUntil). A frame is
+// timed from its write's response when it carries the write's marker and is the write's primary
+// event (primaryCommit) among the commit rows, as a NATS receipt is. A replayed frame
 // (liveFrame.replay) counts, but is not timed: its delay is the socket's absence, not delivery.
-func summarizeLive(frames []liveFrame, writes []writeRec, commits []commitRow) liveSummary {
+func summarizeLive(frames []liveFrame, end int64, writes []writeRec, commits []commitRow) liveSummary {
 	byMarker := commitsByMarker(commits)
 	type timed struct{ primaryID, response int64 }
 	committed := map[int64]timed{} // by marker
@@ -237,9 +240,13 @@ func summarizeLive(frames []liveFrame, writes []writeRec, commits []commitRow) l
 			committed[w.Marker] = timed{primaryID: c.EventID, response: w.Response}
 		}
 	}
-	out := liveSummary{Frames: len(frames)}
+	var out liveSummary
 	var fromCreated, fromResponse []float64
 	for _, f := range frames {
+		if f.at >= end {
+			continue
+		}
+		out.Frames++
 		if f.outOfOrder {
 			out.OrderViolations++
 		}

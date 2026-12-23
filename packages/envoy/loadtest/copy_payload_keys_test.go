@@ -3,8 +3,6 @@ package main
 import (
 	"fmt"
 	"go/ast"
-	"go/build"
-	"go/parser"
 	"go/token"
 	"io/fs"
 	"maps"
@@ -18,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/gosource"
 )
 
 // payloadEventWord is what the server names an event's id by: events.id is an event's, refs and
@@ -86,26 +85,13 @@ func payloadKeyCandidates(t *testing.T) map[string][]string {
 		rel := queue[0]
 		queue = queue[1:]
 		dir := filepath.Join("..", filepath.FromSlash(rel))
-		entries, err := os.ReadDir(dir)
+		parsed, err := gosource.ParseDir(fset, dir, gosource.BuildSelected)
 		if err != nil {
-			t.Fatalf("read %s, a package of the server: %v", rel, err)
+			t.Fatal(err)
 		}
-		files := 0
-		for _, entry := range entries {
-			name := entry.Name()
-			if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-				continue
-			}
-			if built, err := build.Default.MatchFile(dir, name); err != nil {
-				t.Fatalf("read the build constraints of %s/%s: %v", rel, name, err)
-			} else if !built {
-				continue
-			}
-			file, err := parser.ParseFile(fset, filepath.Join(dir, name), nil, parser.ParseComments|parser.SkipObjectResolution)
-			if err != nil {
-				t.Fatalf("parse %s/%s: %v", rel, name, err)
-			}
-			files++
+		files := len(parsed)
+		for _, file := range parsed {
+			name := filepath.Base(fset.Position(file.Package).Filename)
 			imports := map[string]string{}
 			for _, spec := range file.Imports {
 				path, _ := strconv.Unquote(spec.Path.Value)
@@ -268,38 +254,61 @@ func stringLiteral(e ast.Expr) (string, bool) {
 // copyPayloadKeysNotEventIDs are the keys payloadKeyCandidates reads that hold no event's id,
 // each with what it holds instead.
 var copyPayloadKeysNotEventIDs = map[string]string{
-	"EventSeq":          "an event's position among its owner's events, events.seq (textversions)",
-	"Events":            "a count of events (docs' block index pass, issuerecords)",
-	"EventsLimit":       "the most events a page lists (api/v2_event_pages.go)",
-	"FirstSeq":          "a NATS stream's first sequence (internal/bus)",
-	"LastEventAt":       "the CI store's time of a check's last event (internal/cistore)",
-	"LastEventAtSeq":    "an issue's per-owner sequence of its last event, issues.last_event_at_seq (graphcensus)",
-	"LastSeq":           "an owner's last per-owner sequence, issues.last_seq (graphcensus), or a NATS stream's (internal/bus, internal/kvwatch)",
-	"OptStartSeq":       "a NATS consumer's start sequence (internal/bus)",
-	"ReadSeq":           "the graph census's position in the tuple log, graph_tuples.seq (graphcensus)",
-	"Seq":               "a row's own serial (graph and priority tuples, delivery changes), an event's per-owner sequence (textversions), or a NATS sequence (internal/bus, consumernames)",
-	"Sequence":          "a frame's place in a run's stream (api/going.go) or a NATS message's sequence (internal/bus)",
-	"StartSeq":          "a NATS consumer's start sequence (internal/bus)",
-	"StreamSeq":         "a NATS message's stream sequence (internal/bus)",
-	"event_body_units":  "a count of an event body's units (model)",
-	"event_seq":         "an event's per-owner sequence, events.seq, that a result, a retraction or a review records (api/results.go, docs/approval_review.go)",
-	"event_ts":          "a timestamp string of a contract's normalised event (internal/contracts)",
-	"event_type":        "a type string of a contract's normalised event (internal/contracts)",
-	"events_limit":      "the most events a page lists (api/v2_event_pages.go)",
-	"expected_sequence": "the per-owner sequence an issue write expects, issues.last_seq (api/issue_patch.go)",
-	"firstSeq":          "the first sequence of the Legion daemon's state stream (legion/state_message.go)",
-	"first_seq":         "a NATS stream's first sequence (internal/bus)",
-	"last_event_at":     "a time (internal/cistore, delivery changes' migrations)",
-	"last_read_seq":     "the per-owner sequence a reader last read (api/state.go, api/v2_me.go)",
-	"last_seq":          "an owner's last per-owner sequence, which the broker writes into an owner's payload (events/broker.go), or a NATS stream's",
-	"lowest_seq":        "a CI evidence revision's lowest sequence (cievidence)",
-	"opt_start_seq":     "a NATS consumer's start sequence (internal/bus)",
-	"owed_seq":          "a merge-state record's count of the triggers that owe its read, kept in NATS (internal/mergestate), or the column events.owed_seq, an owner's last_seq the outbox read (outbox); neither is in a payload",
-	"placement_seq":     "the tuple-log position of a node's placement in the issue tree's history read, which no writer sets (displaymodel/issue_tree_history.go)",
-	"previous_last_seq": "an issue's per-owner sequence before a status write (api/status_change.go)",
-	"seq":               "an event's per-owner sequence, events.seq (api), a NATS sequence (internal/bus), a CI evidence revision's (cievidence) or the Legion state stream's (legion)",
-	"sequence":          "a run frame's sequence (model.GraphFrame, graphstore/interaction.go), a NATS message's (internal/bus) or a process's in GitHub's rate records (githubrate)",
-	"stateSeq":          "the Legion daemon's state sequence (legion/state.go)",
+	"AccountedSeq":       "a native context's retention watermark, a sequence of its mailbox stream (listenerwire/native)",
+	"AckFloorStreamSeq":  "the stream sequence below which a NATS consumer has every delivered message acknowledged (internal/bus/ci_pull.go)",
+	"ConsumerSeq":        "a NATS consumer's own delivery sequence (internal/bus/ci_pull.go)",
+	"DeliveredStreamSeq": "the stream sequence of the last message a NATS consumer delivered (internal/bus/ci_pull.go)",
+	"EventSeq":           "an event's position among its owner's events, events.seq (textversions)",
+	"Events":             "a count of events (docs' block index pass, issuerecords)",
+	"EventsLimit":        "the most events a page lists (api/v2_event_pages.go)",
+	"FenceSeq":           "the sequence of the mailbox fence a fan-out publish checks (listenerwire/native)",
+	"FirstSeq":           "a NATS stream's first sequence (internal/bus)",
+	"GapFirstSeq":        "the first stream sequence a gap marker covers (listenerwire/native)",
+	"LastEventAt":        "the CI store's time of a check's last event (internal/cistore)",
+	"LastEventAtSeq":     "an issue's per-owner sequence of its last event, issues.last_event_at_seq (graphcensus)",
+	"LastSeq":            "an owner's last per-owner sequence, issues.last_seq (graphcensus), or a NATS stream's (internal/bus, internal/kvwatch)",
+	"LastSequence":       "a frame's predecessor in its NATS stream, Nats-Last-Sequence (listenerwire/native)",
+	"LostMarkerSeq":      "the stream sequence of the lost marker that stands for a message (listenerwire/native)",
+	"MailboxSeq":         "a native context's sequence in its mailbox stream (listenerwire/native)",
+	"NextSeq":            "the stream sequence a stored read's next page starts at (listenerwire/native)",
+	"OptStartSeq":        "a NATS consumer's start sequence (internal/bus)",
+	"ReadSeq":            "the graph census's position in the tuple log, graph_tuples.seq (graphcensus), or a native context's merged-view cursor (listenerwire/native)",
+	"ReceiptSeq":         "the stream sequence a role receipt answers for (listenerwire/native)",
+	"RegistrationSeq":    "the sequence of a native context's registration record in ENVOY_NOTIFICATIONS (listenerwire/native)",
+	"Seq":                "a row's own serial (graph and priority tuples, delivery changes), an event's per-owner sequence (textversions), or a NATS sequence (internal/bus, consumernames)",
+	"Sequence":           "a frame's place in a run's stream (api/going.go) or a NATS message's sequence (internal/bus)",
+	"SourceSeq":          "a source message's sequence in its NATS stream (listenerwire/native)",
+	"StartSeq":           "a NATS consumer's start sequence (internal/bus)",
+	"StreamSeq":          "a NATS message's stream sequence (internal/bus)",
+	"accounted_seq":      "a native context's retention watermark, a sequence of its mailbox stream (listenerwire/native)",
+	"covered_seq":        "the stream sequence a role frame's gap covers (listenerwire/native)",
+	"event_body_units":   "a count of an event body's units (model)",
+	"event_seq":          "an event's per-owner sequence, events.seq, that a result, a retraction or a review records (api/results.go, docs/approval_review.go)",
+	"event_ts":           "a timestamp string of a contract's normalised event (internal/contracts)",
+	"event_type":         "a type string of a contract's normalised event (internal/contracts)",
+	"events_limit":       "the most events a page lists (api/v2_event_pages.go)",
+	"expected_sequence":  "the per-owner sequence an issue write expects, issues.last_seq (api/issue_patch.go)",
+	"firstSeq":           "the first sequence of the Legion daemon's state stream (legion/state_message.go)",
+	"first_seq":          "a NATS stream's first sequence (internal/bus)",
+	"last_event_at":      "a time (internal/cistore, delivery changes' migrations)",
+	"last_read_seq":      "the per-owner sequence a reader last read (api/state.go, api/v2_me.go)",
+	"last_seq":           "an owner's last per-owner sequence, which the broker writes into an owner's payload (events/broker.go), or a NATS stream's",
+	"github_event":       "the name of the GitHub event a delivery carries, such as pull_request (listenerwire envelopes)",
+	"last_sequence":      "a frame's predecessor in its NATS stream, Nats-Last-Sequence (listenerwire/native)",
+	"lowest_seq":         "a CI evidence revision's lowest sequence (cievidence)",
+	"mailbox_seq":        "a native context's sequence in its mailbox stream (listenerwire/native)",
+	"opt_start_seq":      "a NATS consumer's start sequence (internal/bus)",
+	"owed_seq":           "a merge-state record's count of the triggers that owe its read, kept in NATS (internal/mergestate), or the column events.owed_seq, an owner's last_seq the outbox read (outbox); neither is in a payload",
+	"placement_seq":      "the tuple-log position of a node's placement in the issue tree's history read, which no writer sets (displaymodel/issue_tree_history.go)",
+	"previous_last_seq":  "an issue's per-owner sequence before a status write (api/status_change.go)",
+	"read_seq":           "a native context's merged-view cursor (listenerwire/native)",
+	"registration_seq":   "the sequence of a native context's registration record in ENVOY_NOTIFICATIONS (listenerwire/native)",
+	"raw_sequence":       "a CI receipt's sequence in the listener's raw CI copy stream (internal/contracts/github_ci.go)",
+	"seq":                "an event's per-owner sequence, events.seq (api), a NATS sequence (internal/bus), a CI evidence revision's (cievidence) or the Legion state stream's (legion)",
+	"sequence":           "a run frame's sequence (model.GraphFrame, graphstore/interaction.go), a NATS message's (internal/bus) or a process's in GitHub's rate records (githubrate)",
+	"stream_seq":         "a parked CI message's sequence in its NATS stream, which a repair replay names (internal/contracts/ci_repair.go)",
+	"source_event_id":    "an envelope's identity at its source, a string in listenerwire's envelope schema, which the copy's event map, of numbers, never reads: a GitHub delivery's GUID, a runner event's run and kind (mergebot/runner) or the outbox's text of a Dispatch event's id (outbox/publisher.go)",
+	"stateSeq":           "the Legion daemon's state sequence (legion/state.go)",
 }
 
 // derivedPayloadEventIDKeys are the keys payloadKeyCandidates reads from the server's code that
@@ -323,6 +332,7 @@ func derivedPayloadEventIDKeys(t *testing.T) []string {
 // is neither, with the places that write it, each key that is both, and each classification of a
 // key the code no longer writes.
 func TestEveryPayloadKeyThatHoldsAnEventIDIsMapped(t *testing.T) {
+	t.Parallel()
 	found := payloadKeyCandidates(t)
 	if len(found) == 0 {
 		t.Fatal("the server's code writes no key that names an event or a sequence, so the test reads nothing")

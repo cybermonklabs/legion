@@ -30,6 +30,7 @@ import (
 // of its deploy.recorded events are the issues sqlOpenCheckIssues selects; each issue on one side
 // alone fails by name.
 func TestTheOpenChecksAreTheIssuesTheDeployFanOutAnnouncesTo(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	pool := database.Pool
@@ -132,7 +133,7 @@ func TestTheOpenChecksAreTheIssuesTheDeployFanOutAnnouncesTo(t *testing.T) {
 	for r, repo := range repos {
 		for p, program := range programs {
 			order := r*len(programs) + p
-			if _, created, err := delivery.RecordDeploy(ctx, pool, displaymodel.Deploy{
+			if _, created, err := delivery.RecordDeploy(ctx, pool, events.NewBroker(), displaymodel.Deploy{
 				Repo: repo, Program: program, Commit: fmt.Sprintf("%040d", order),
 				DeployedAt: base.Add(time.Duration(order) * time.Minute), Source: "route",
 				RecordedBy: model.Actor{Kind: "system", ID: "open-checks-test"},

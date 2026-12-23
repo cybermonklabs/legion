@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -21,10 +22,13 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -95,6 +99,7 @@ func isolatedTestDatabaseURL(t *testing.T, ctx context.Context, database *store.
 // occurrences of the marker, while public non-author text survives and length/line/link counts
 // are preserved.
 func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	handler := newCopyTestServer(t, database)
@@ -105,7 +110,14 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 		publicKeep  = "PublicKeep7159Bravo"
 		// privateRepo is PRIVDB's repository: a private project's repository name is its text.
 		privateRepo = "privrepo-" + markerLower + "/" + markerLower + "-app"
+		// proseDigits is a whole number a person wrote, which a private node's attribute holds.
+		proseDigits = "715971597159715971"
+		proseUUID   = "e4a19d62-7c83-4d0b-9f15-6a2b30c7d891"
 	)
+	// proseHex is a token of 40 hex digits a person wrote, which a private JSON prose field and a
+	// private node's prose attribute hold as their whole value.
+	proseSum := sha1.Sum([]byte("prose " + marker))
+	proseHex := hex.EncodeToString(proseSum[:])
 
 	// Create three projects:
 	//  - PUB: public (holds both normal public text that must survive, and one author-visibility row)
@@ -236,6 +248,10 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 
 	treeSum := sha256.Sum256([]byte(origSpec))
 	treeJSON := []byte(`{"type":"doc","text":"` + marker + `"}`)
+	// text_trees holds a row only in its version's partition, which the server makes at boot.
+	if err := store.EnsureTextTreePartition(ctx, database.Pool, 1); err != nil {
+		t.Fatalf("make text_trees' partition of version 1: %v", err)
+	}
 
 	var msgID string
 	if err := database.Pool.QueryRow(ctx, `
@@ -261,7 +277,7 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 		{`insert into document_block_texts (artifact_id, block_id, version, text) values ($1::uuid, 'b-priv-1', 1, $2) on conflict (artifact_id, block_id, version) do update set text = excluded.text`, []any{privArtID, planted}},
 		{`insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_revision, changed_at) values ($1::uuid, 'cb-1', 'cn-1', 0, 'paragraph', 'h2', $2, now(), 1, now()) on conflict (comment_id, block_id) do update set excerpt = excluded.excerpt`, []any{commentResp.ID, planted}},
 		{`insert into comment_block_texts (comment_id, block_id, revision, text) values ($1::uuid, 'cb-1', 1, $2) on conflict (comment_id, block_id, revision) do update set text = excluded.text`, []any{commentResp.ID, planted}},
-		{`insert into ask_blocks (ask_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, made_by, changed_revision, changed_at) values ($1::uuid, 'ab-1', 'an-1', 0, 'paragraph', 'h3', $2, now(), '{"kind":"user","id":"alice"}'::jsonb, 1, now()) on conflict (ask_id, block_id) do update set excerpt = excluded.excerpt`, []any{askResp.ID, planted}},
+		{`insert into ask_blocks (ask_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, made_by, changed_revision, changed_at) values ($1::uuid, 'ab-1', 'ask/' || $1 || '#ab-1', 0, 'paragraph', 'h3', $2, now(), '{"kind":"user","id":"alice"}'::jsonb, 1, now()) on conflict (ask_id, block_id) do update set excerpt = excluded.excerpt`, []any{askResp.ID, planted}},
 		{`insert into ask_block_texts (ask_id, block_id, revision, text) values ($1::uuid, 'ab-1', 1, $2) on conflict (ask_id, block_id, revision) do update set text = excluded.text`, []any{askResp.ID, planted}},
 		{`insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at) values ($1::uuid, 'mb-1', 'mn-1', 0, 'paragraph', 'h4', $2, now(), now()) on conflict (message_id, block_id) do update set excerpt = excluded.excerpt`, []any{msgID, planted}},
 		{`insert into post_body_history (comment_id, body, edited_by) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb)`, []any{commentResp.ID, planted}},
@@ -282,6 +298,10 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 		{`insert into going_requests (author, project, words, ends_at) values ('{"kind":"user","id":"alice"}'::jsonb, 'PRIVDB', $1, now() + interval '1 hour')`, []any{planted}},
 		{`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, title, url) values ($3, 42, 'deadbeef', 'feat/' || $2, 'main/' || $2, 'open', $1, $2, 'https://github.com/' || $3 || '/pull/42') on conflict (repo, number) do update set title = excluded.title, head_ref = excluded.head_ref, base_ref = excluded.base_ref, url = excluded.url`, []any{privDBIssue.Key, planted, privateRepo}},
 		{`insert into pull_request_texts (repo, number, head_sha, head_ref, head_repo, base_ref, title, body, commit_messages) values ($2, 42, 'deadbeef', 'feat/' || $1, $2, 'main/' || $1, $1, $1, array[$1]) on conflict (repo, number) do update set title = excluded.title, body = excluded.body, commit_messages = excluded.commit_messages, head_ref = excluded.head_ref, base_ref = excluded.base_ref`, []any{planted, privateRepo}},
+		// A body's claim of PRIVDB's issue on a pull request of a public repository and no issue:
+		// the claim alone makes the row PRIVDB's, so the key it names is a private one.
+		{`insert into pull_request_heads (repo, number, head_sha, state) values ('pubowner/pubapp', 43, 'cafebabe', 'open')`, nil},
+		{`insert into merge_bot_pull_request_claims (repo, number, head_sha, body_issue_key, head_in_repo) values ('pubowner/pubapp', 43, 'cafebabe', $1, true)`, []any{privDBIssue.Key}},
 		// PRIVDB's repository in the columns that hold one: its project's, its issue's, a pull
 		// request's and the delivery tables' of no project, whose run and job a foreign key that
 		// does not cascade ties by repository.
@@ -317,6 +337,16 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 		{`insert into near_copy_checks (project_key, actor_kind, actor_id, outcome, force, title, spec_sha256, refuse_score, nudge_score, issue_key) values ('PRIVDB', 'user', 'alice', 'passed', false, $1, 'sha', 0, 0, $2)`, []any{planted, privDBIssue.Key}},
 		{`insert into related_checks (project_key, source_kind, source_artifact_id, source_block_id, actor_kind, actor_id, outcome, search, total_ms) values ('PRIVDB', 'decision_block', $1::uuid, 'b-priv-1', 'user', 'alice', 'none', 'keywords_only', 1)`, []any{privArtID}},
 		{`insert into issue_links (issue_key, kind, target_key) values ($1, 'blocked_by', $2)`, []any{privDBIssue.Key, privFlgIssue.Key}},
+		// Values of a form a reader parses, standing where prose stands: a suggestion's text, and
+		// an author-only interaction's words, its declared prose attribute, in its row and its
+		// value tuple.
+		{`update comments set suggestion = suggestion || jsonb_build_object('replace_with', $2::text) where id = $1::uuid`, []any{commentResp.ID, proseHex}},
+		{`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
+			values ('interaction', '3d1f6c2a-7b4e-4f0a-9c8d-2e5b6a7f8091', 'interaction', 'author', 'live',
+				jsonb_build_object('words', $1::text, 'ends_at', '2026-12-01T10:20:30.123456789Z', 'source', 'going_requests'),
+				now(), '{"kind":"user","id":"alice"}', 0, 'PRIVDB')`, []any{proseHex}},
+		{`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			values ('interaction', '3d1f6c2a-7b4e-4f0a-9c8d-2e5b6a7f8091', 'words', 'value', $1, now(), '{"kind":"user","id":"alice"}', 0, true)`, []any{proseHex}},
 	} {
 		if _, err := database.Pool.Exec(ctx, stmt.sql, stmt.args...); err != nil {
 			t.Fatalf("plant private marker (%s): %v", stmt.sql, err)
@@ -330,7 +360,7 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := workflowstore.PutStep(ctx, retro, workflowstore.StepWrite{
+	if _, _, err := workflowstore.PutStep(ctx, retro, workflowstore.StepWrite{
 		ID: "6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f", Issue: privDBIssue.Key, Project: new("PRIVDB"), Task: new("default"),
 		Kind: new(workflowstore.StepKindRetro), Place: new(0), Role: new("retro"), Generation: new(int64(1)),
 		Rating: &workflowstore.StepRating{Rating: 3, Reason: planted + " held the plan back."},
@@ -340,6 +370,21 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 	}
 	if err := retro.Commit(ctx); err != nil {
 		t.Fatal(err)
+	}
+	// Unknown attributes are prose even when their whole values look like a number or a UUID.
+	for _, stmt := range []string{
+		`update workflow_nodes set attributes = attributes || jsonb_build_object('planted_digits', $2::text, 'planted_uuid', $3::text) where id = $1`,
+		`insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			select n.kind, n.id, v.kind, 'value', v.value, now(), n.made_by, 0, true from workflow_nodes n
+			cross join (values ('planted_digits', $2::text), ('planted_uuid', $3::text)) v(kind, value) where n.id = $1`,
+	} {
+		want := int64(1)
+		if strings.HasPrefix(stmt, "insert") {
+			want = 2
+		}
+		if tag, err := database.Pool.Exec(ctx, stmt, "6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f", proseDigits, proseUUID); err != nil || tag.RowsAffected() != want {
+			t.Fatalf("plant shaped prose in the retro's node (%s): %v, %d rows", stmt, err, tag.RowsAffected())
+		}
 	}
 
 	// Every table a project owns, read from the schema rather than listed here: each of its
@@ -502,33 +547,32 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 	}
 
 	// 6. Dump every table's data as pg_dump --data-only does, and scan BOTH the raw dump text AND
-	// every hex-decoded bytea literal, for the marker and for each private project's key.
+	// every hex-decoded bytea literal, for the marker, for each private project's key and for the
+	// values of a form a reader parses that private prose held.
 	dumpText := dumpDataAsCopy(t, ctx, database)
-	keyRE := regexp.MustCompile(copyPlantedKeyRE(privateKeys))
-	var keyHits []string
-	curCopy := ""
-	for _, line := range strings.Split(dumpText, "\n") {
-		if strings.HasPrefix(line, "COPY ") {
-			curCopy = line
-		}
-		if keyRE.MatchString(line) {
-			keyHits = append(keyHits, curCopy+" => "+line)
-		}
-	}
-	if len(keyHits) > 0 {
-		t.Errorf("the data-only dump still names a private project by its key (%d lines):\n%s", len(keyHits), strings.Join(keyHits, "\n"))
-	}
-	if strings.Contains(strings.ToLower(dumpText), markerLower) {
-		var curCopy string
+	linesHolding := func(holds func(line string) bool) []string {
 		var hits []string
+		curCopy := ""
 		for _, line := range strings.Split(dumpText, "\n") {
 			if strings.HasPrefix(line, "COPY ") {
 				curCopy = line
 			}
-			if strings.Contains(strings.ToLower(line), markerLower) {
+			if holds(line) {
 				hits = append(hits, curCopy+" => "+line)
 			}
 		}
+		return hits
+	}
+	keyRE := regexp.MustCompile(copyPlantedKeyRE(privateKeys))
+	if hits := linesHolding(keyRE.MatchString); len(hits) > 0 {
+		t.Errorf("the data-only dump still names a private project by its key (%d lines):\n%s", len(hits), strings.Join(hits, "\n"))
+	}
+	for _, token := range []string{proseHex, proseDigits, proseUUID} {
+		if hits := linesHolding(func(line string) bool { return strings.Contains(line, token) }); len(hits) > 0 {
+			t.Errorf("the data-only dump still holds %s, which private prose held as its whole value (%d lines):\n%s", token, len(hits), strings.Join(hits, "\n"))
+		}
+	}
+	if hits := linesHolding(func(line string) bool { return strings.Contains(strings.ToLower(line), markerLower) }); len(hits) > 0 {
 		t.Fatalf("the data-only dump still contains private marker (%d lines):\n%s", len(hits), strings.Join(hits, "\n"))
 	}
 	for _, m := range pgDumpHexByteaRE.FindAllStringSubmatch(dumpText, -1) {
@@ -574,5 +618,60 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 	// 8. Confirm public non-author text survived untouched.
 	if !strings.Contains(dumpText, publicKeep) {
 		t.Errorf("the data-only dump lost public text marker %q", publicKeep)
+	}
+}
+
+// TestTheScrubsSearchOfAnIssueHoldsTheWordsOfItsSpecVersionStoredAsADelta writes an issue whose
+// spec the server edits once, stores the spec's first version as a delta (storeVersionAsDelta),
+// fills search_text_versions, empties the issue's vectors and recomputes them as the scrub does
+// for a private project (recomputePrivateSearchTextVersions): each of the issue's rows that names
+// the first version holds "quokka", the word that version's text alone holds, and no row that
+// names the second does.
+func TestTheScrubsSearchOfAnIssueHoldsTheWordsOfItsSpecVersionStoredAsADelta(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	var spec string
+	t.Run("write", func(t *testing.T) {
+		handler := newCopyTestServer(t, database)
+		copyTestPost(t, handler, "/api/v1/projects", `{"key":"SCRD","name":"Scrubbed delta"}`)
+		copyTestPost(t, handler, "/api/v1/issues", `{"project":"SCRD","title":"Harbour crane calibration","spec":"# Spec\n\nQuokka line.\n"}`)
+		if err := database.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = 'SCRD-1' and is_primary`).Scan(&spec); err != nil {
+			t.Fatalf("read the spec of SCRD-1: %v", err)
+		}
+		copyTestPost(t, handler, "/api/v1/artifacts/"+spec+"/edits", `{"ops":[{"op":"replace","find":"Quokka line.","with":"Wombat line."}]}`)
+	})
+	if t.Failed() {
+		t.FailNow()
+	}
+	storeVersionAsDelta(t, ctx, database.Pool, spec, 1)
+	if err := textversions.FillToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
+		t.Fatalf("FillToHorizon: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update search_text_versions set search = ''::tsvector where project_key = 'SCRD'`); err != nil {
+		t.Fatalf("empty SCRD's search vectors: %v", err)
+	}
+	if err := recomputePrivateSearchTextVersions(ctx, database.Pool, []string{"SCRD"}); err != nil {
+		t.Fatalf("recomputePrivateSearchTextVersions: %v", err)
+	}
+	for _, named := range []struct {
+		number int
+		holds  bool
+	}{{1, true}, {2, false}} {
+		var rows, matched int
+		if err := database.Pool.QueryRow(ctx, `
+			select count(*), count(*) filter (where search @@ plainto_tsquery('english', 'quokka'))
+			from search_text_versions
+			where kind = 'issue' and id = 'SCRD-1' and spec_version = $1
+		`, named.number).Scan(&rows, &matched); err != nil {
+			t.Fatalf("read the rows of SCRD-1 that name version %d of its spec: %v", named.number, err)
+		}
+		want := 0
+		if named.holds {
+			want = rows
+		}
+		if rows == 0 || matched != want {
+			t.Errorf("%d of the %d rows of SCRD-1 that name version %d of its spec hold the word \"quokka\", want %d", matched, rows, named.number, want)
+		}
 	}
 }

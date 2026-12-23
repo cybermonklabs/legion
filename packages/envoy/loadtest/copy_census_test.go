@@ -18,6 +18,7 @@ import (
 // Dispatch's own coalesce(e.project_key, i.project_key, ar.project_key) join), and
 // census-<recovery point>.md rendering against exact hand-computed expectations.
 func TestCopyCensusCountsAndWriteTargetsExact(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	handler := newCopyTestServer(t, database)
@@ -240,5 +241,28 @@ func TestCopyCensusCountsAndWriteTargetsExact(t *testing.T) {
 		if !strings.Contains(md, wantSubstr) {
 			t.Errorf("census markdown missing %q", wantSubstr)
 		}
+	}
+}
+
+// TestASetHeldThreeTimesKeepsItsQuantiles measures sizes of which one is far above the rest, and
+// the same sizes each three times, as a copy at m = 3 holds its clone's: checkCopySizes holds the
+// copy's quantiles to the clone's, so the two must measure the same quantiles.
+func TestASetHeldThreeTimesKeepsItsQuantiles(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	const sizes = `select (case when g = 50 then 1000 else g end)::float8 as v from generate_series(1, 50) g`
+	once, err := scanDistribution(ctx, database.Pool, "once", sizes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	thrice, err := scanDistribution(ctx, database.Pool, "thrice", `select s.v from (`+sizes+`) s cross join generate_series(1, 3)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := once
+	want.Count *= 3
+	if thrice != want {
+		t.Errorf("the sizes each three times measure %+v, want %+v", thrice, want)
 	}
 }

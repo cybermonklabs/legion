@@ -30,6 +30,7 @@ var copyRelationTuples = map[string]string{
 // address. The test fails naming each table that is neither, or both, and each classification of a
 // table with no such columns.
 func TestEveryTupleTableIsReadForPrivateValues(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	rows, err := database.Pool.Query(ctx, `

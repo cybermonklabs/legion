@@ -721,7 +721,7 @@ func backlogMoveLateral(issue, gate string) string {
 }
 
 // priorityMembersFilled answers whether readPriorities reads the stored membership: whether the
-// fill of priority_members has recorded itself done (store.PriorityMembersFillDone) and the read is
+// fill of priority_members has recorded itself done (store.PriorityMembersFill.Done) and the read is
 // of the present. A read at a cut keeps the walk, since priority_members holds the membership now
 // and no shadow gives it at a cut (asof). The server reads the fill's record once and keeps a true
 // answer for the life of the process, so a filled deployment pays no read of it per request. A
@@ -730,33 +730,39 @@ func backlogMoveLateral(issue, gate string) string {
 // finish. A read of the record that fails answers false, since the walk answers right on any
 // store, and the next read after fillRecordReread tries again (fillRecordRead.done).
 func (s *server) priorityMembersFilled(ctx context.Context) bool {
-	return s.priorityMembers.done(ctx, s.clock(), s.deps.Store.PriorityMembersFillDone,
+	return s.priorityMembers.done(ctx, s.clock(), func(ctx context.Context) (bool, error) {
+		return store.PriorityMembersFill.Done(ctx, s.deps.Store.Pool)
+	},
 		"dispatch: read whether the priority_members fill is finished; the priorities read walks the issues until a read answers")
 }
 
 // priorityMembersFieldsFilled answers whether readPriorities, where it reads the stored membership,
 // reads the issue fields that priority_members stores too (priorityReadQuery,
 // prioritySummaryQuery): whether the fill of those fields has recorded itself done
-// (store.PriorityMembersFieldsFillDone). It reads and keeps the fill's record as
+// (store.PriorityMembersFieldsFill.Done). It reads and keeps the fill's record as
 // priorityMembersFilled reads and keeps its own (fillRecordRead.done), so a process turns to the
 // stored fields within a second of the fill's finish, and a read of the record that fails answers
 // false, since the read that takes the fields from issues answers right before the fill and after
 // it. readPriorities asks it only where priorityMembersFilled answered true, so never at a cut.
 func (s *server) priorityMembersFieldsFilled(ctx context.Context) bool {
-	return s.priorityMembersFields.done(ctx, s.clock(), s.deps.Store.PriorityMembersFieldsFillDone,
+	return s.priorityMembersFields.done(ctx, s.clock(), func(ctx context.Context) (bool, error) {
+		return store.PriorityMembersFieldsFill.Done(ctx, s.deps.Store.Pool)
+	},
 		"dispatch: read whether the priority_members fields fill is finished; the priorities read takes the fields from issues until a read answers")
 }
 
 // priorityMembersOrderFilled answers whether a page of one priority's issue list may read its order
 // from priority_members (priorityPageSource): whether the fill of the rank and the creation time
-// that table stores has recorded itself done (store.PriorityMembersOrderFillDone). It reads and
+// that table stores has recorded itself done (store.PriorityMembersOrderFill.Done). It reads and
 // keeps the fill's record as priorityMembersFilled reads and keeps its own (fillRecordRead.done),
 // so a process turns to the page's statement within a second of the fill's finish, and a read of
 // the record that fails answers false, since the listing's text answers right before the fill and
 // after it. priorityPageSource asks it only where priorityMembersFilled and
 // priorityMembersFieldsFilled answered true, so never at a cut.
 func (s *server) priorityMembersOrderFilled(ctx context.Context) bool {
-	return s.priorityMembersOrder.done(ctx, s.clock(), s.deps.Store.PriorityMembersOrderFillDone,
+	return s.priorityMembersOrder.done(ctx, s.clock(), func(ctx context.Context) (bool, error) {
+		return store.PriorityMembersOrderFill.Done(ctx, s.deps.Store.Pool)
+	},
 		"dispatch: read whether the priority_members order fill is finished; a priority's page sends the listing's text until a read answers")
 }
 

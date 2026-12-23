@@ -30,19 +30,19 @@ go_library(
 
 # The helper the event store's fixture (internal/dispatch/telemetry/telemetrytest, storeimage.go)
 # starts once per test binary for its containers: data of each target whose tests start the store,
-# or Dispatch's Postgres, in containers (telemetry_containers_test, cmd/dispatch's
-# event_store_containers_test, cmd/listener's event_store_containers_test), named to the test by
-# TELEMETRY_STORE_IMAGE_HELPER. Built without the race detector, as a fixture the tests run rather
-# than code they test.
+# or Dispatch's Postgres, in containers (internal/dispatch/telemetry's telemetry_containers_*_test
+# parts, cmd/dispatch's event_store_containers_test, cmd/listener's event_store_containers_test,
+# cmd/event-jobs's event_jobs_code_survival_containers_test and event_jobs_git_facts_containers_test),
+# named to the test by TELEMETRY_STORE_IMAGE_HELPER. Built without the race detector, as a fixture
+# the tests run rather than code they test.
 # keep
 go_binary(
     name = "eventstoreimage",
     embed = [":eventstoreimage_lib"],
     race = "off",
-    # //packages/envoy for go_tree_srcs, which lists every command of the module, as natsimage's does.
     visibility = [
-        "//packages/envoy:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/cmd/event-jobs:__pkg__",
         "//packages/envoy/cmd/listener:__pkg__",
         "//packages/envoy/internal/dispatch/telemetry:__pkg__",
     ],
@@ -52,5 +52,4 @@ go_test(
     name = "eventstoreimage_test",
     srcs = ["main_test.go"],
     embed = [":eventstoreimage_lib"],
-    deps = ["//packages/envoy/internal/dispatch/testlimits"],
 )

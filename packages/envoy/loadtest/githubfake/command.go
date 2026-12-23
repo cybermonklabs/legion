@@ -28,10 +28,11 @@ installation's or that user's counters, so the server's own GitHub counter and t
 agree. A pull request's head is the head commit the copy's heads list for it, or HeadSHA of its
 repository and number for one they do not list, and its check runs are drawn from the sample's
 check-run counts with the sha as the seed, as loadgen pr-heads seeds them; its reviews are drawn from
-its sha too (ReviewCount). With -pg-file, it reads the copy's open and merged heads from the copy's
-database once at start (pull_request_heads, as loadgen pr-heads leaves it): a repository's open pull
-requests are its open heads, and a search of its merged pull requests finds its merged heads; without
-it neither finds any. A POST of a merge to %s (the merges driver of loadgen run sends one before it
+its sha too (ReviewCount). With -pg-file, it reads the copy's open, closed and merged heads from the
+copy's database once at start (pull_request_heads, as loadgen pr-heads leaves it): a repository's
+open pull requests are its open heads, a closed head is answered closed, and a search of its merged
+pull requests finds its merged heads; without it every pull request is open and none merged. A
+POST of a merge to %s (the merges driver of loadgen run sends one before it
 publishes the merge) closes that pull request as merged by its author, with its labels, moves the
 default branch to the merge's commit (MergeCommitSHA) and is found by that search; a comparison of two
 commits answers from where the heads and those merges put them. A path no route names, and a
@@ -64,7 +65,7 @@ func RegisterFlags(fs *flag.FlagSet) *Flags {
 		listen:  fs.String("listen", ":9022", "the address the fake listens on"),
 		latency: fs.String("latency", string(LatencySample), "sample: wait as long as the sample's read of each endpoint class took; 0: answer at once"),
 		repos:   fs.String("repos", "", "the copy's repositories, owner/name, comma separated: one installation for each owner (required)"),
-		pgFile:  fs.String("pg-file", "", "file holding the Postgres URL of the copy's dispatch database, whose open and merged pull request heads the fake reads once at start: each open head is an open pull request the fake lists, and each merged head one its search finds (none without it)"),
+		pgFile:  fs.String("pg-file", "", "file holding the Postgres URL of the copy's dispatch database, whose open, closed and merged pull request heads the fake reads once at start: each open head is an open pull request the fake lists, each closed one is answered closed, and each merged head is one its search finds (none without it)"),
 	}
 }
 

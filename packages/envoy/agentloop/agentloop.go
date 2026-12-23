@@ -32,6 +32,10 @@ const (
 	SystemOne Kind = "systemone"
 )
 
+// AnthropicMessagesPath is the path, under an AnthropicMessages endpoint's base URL, that the
+// Anthropic provider posts each call to.
+const AnthropicMessagesPath = "/v1/messages"
+
 // anthropicKind is whether a protocol speaks Anthropic's Messages shape, directly or through
 // Azure Foundry. The two are converted and cache-marked the same way, and a kind added to the
 // family is added here.
@@ -430,6 +434,10 @@ type Usage struct {
 	// prompt_tokens + completion_tokens + reasoning_tokens counts it apart, and Output is
 	// completion_tokens + reasoning_tokens. A usage with no total_tokens is read as OpenAI's.
 	Input, Output, CacheWrite, CacheRead, Reasoning int
+	// ReasoningReported says the provider reported Reasoning, 0 included; a usage with no
+	// reasoning count of the provider's has Reasoning 0 and this false, so a caller tells a
+	// reported 0 from no report.
+	ReasoningReported bool
 	// CostUSD is those counts priced with Model.Price.
 	CostUSD float64
 	// Metered is false when the provider reported no counts at all, so that a zero Usage

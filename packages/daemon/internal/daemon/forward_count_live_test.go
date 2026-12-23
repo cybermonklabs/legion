@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
@@ -93,8 +94,9 @@ type forwardCountLive struct {
 
 // TestForwardCountControlEventsLive drives nine issues through three daemons and runs the
 // count's `collect` over what they wrote. The script judges the summaries `resolve` then makes.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestForwardCountControlEventsLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	l := newForwardCountLive(t)
 	l.step("acme-one-own-defect-one-failed-check-one-goal-check", l.acme)
 	l.step("decoy-five-returns-whose-readers-confirm-a-block", l.decoy)
@@ -140,7 +142,7 @@ func forwardCountEvidence(t *testing.T) string {
 }
 
 // acme drives the three issues of ACME: a merger's return for its own defect, a merger's return
-// for a failed required check, and a retro's return on a task that ran the implementer alone.
+// for a failed required check, and a retro's return on a task of the implementer and the reviewer.
 func (l *forwardCountLive) acme() {
 	p := l.project(forwardCountACME, []forwardCountIssue{
 		{title: "The widgets report their merge", spec: "The widgets report their merge once it reaches main.\n"},
@@ -162,9 +164,9 @@ func (l *forwardCountLive) acme() {
 		forwardCountJob, map[bool]string{true: "passing", false: "failing"}[l.control == "no-failure"], stepRecordsHead)
 
 	p.on("ACME-3")
-	l.walk(p, "ACME-3", "implementer")
+	l.walk(p, "ACME-3", "implementer", "reviewer")
 	l.returns(p, claim.RoleImplementer, acmeThreeReason)
-	l.note("ACME-3: the retro of a task that ran the implementer alone returned it for an unmet requirement")
+	l.note("ACME-3: the retro of a task of the implementer and the reviewer returned it for an unmet requirement")
 }
 
 // decoy drives the five issues of DECOY, each a merger's return whose reason states a block, and
@@ -231,7 +233,7 @@ func (l *forwardCountLive) collect() {
 	// collect reads the days against the start of the day after the window.
 	now := time.Now().AddDate(0, 0, 2).UTC().Format("2006-01-02") + "T00:00:00Z"
 	program := filepath.Join(l.root, "packages", "pi-legion", "scripts", "forward-count", "forward-count.ts")
-	command := exec.Command("bun", program, "collect",
+	command := exec.CommandContext(testwait.Context(t), "bun", program, "collect",
 		"--dispatch-url", l.dispatch.base, "--token-file", dispatchToken,
 		"--github-api-url", l.standIn.url, "--github-token-file", githubToken,
 		"--projects", strings.Join([]string{forwardCountACME, forwardCountDECOY, forwardCountCLEAR}, ","),

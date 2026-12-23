@@ -16,6 +16,8 @@ import (
 	"math/bits"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -55,24 +57,24 @@ func (d Debt) String() string {
 // Works is every boot fill, queue and debt the server owes after it boots, in the order a caller
 // that waits on each in turn waits: the fills before the queues and debts their rows feed.
 var Works = []Work{
-	fill("document_search_backfill", "the document_search fill of the documents stored before its trigger"),
+	fill("document_search_backfill", "the document_search fill of the documents stored before its trigger", store.DocumentSearchFillDone),
 	emptied("session_titles_backfill", "the session_titles fill of the events stored before its trigger"),
 	emptied("issue_sessions_fill", "the issue_sessions fill of the events stored before its triggers"),
-	fill("embeddings_project_key_backfill", "the project_key fill of the embeddings stored before the column"),
+	fill("embeddings_project_key_backfill", "the project_key fill of the embeddings stored before the column", store.EmbeddingProjectKeyFillDone),
 	{
 		Name:   "meaning_vectors",
 		What:   "the meaning vector fill, each project's partition and each partition's graph",
 		Needs:  []string{"meaning_vectors_fill", "projects"},
 		Tables: []string{"meaning_vectors_fill"},
 		count: func(ctx context.Context, q store.Queryer) (int64, error) {
-			settled, err := store.MeaningVectorWorkSettledIn(ctx, q)
+			settled, err := store.MeaningVectorWorkSettled(ctx, q)
 			if errors.Is(err, store.ErrMeaningVectorsFillProgressGone) {
 				return 1, nil
 			}
 			return owedUnless(settled), err
 		},
 	},
-	fill("search_items_fill", "the search_items fill of the items stored before its triggers"),
+	fill("search_items_fill", "the search_items fill of the items stored before its triggers", store.SearchItemsFillDone),
 	{
 		Name:   "search_text_versions_fill",
 		What:   "the keyword fill's events past its cursor",
@@ -81,16 +83,16 @@ var Works = []Work{
 		count: rowCount(`select count(*) from (select from public.events where id >
 			coalesce((select event_id from public.search_text_versions_fill where id = 1), 0) limit ` + fmt.Sprint(countCap) + `) owed`),
 	},
-	fill("priority_members_fill", "the priority_members fill of the issues stored before its triggers"),
-	fill("issue_resolved_fill", "the issue_resolved fill of the issues stored before its triggers"),
-	fill("priority_members_fields_fill", "the fill of the issue fields priority_members stores"),
-	fill("priority_members_order_fill", "the fill of the rank and creation time priority_members stores"),
+	fill(store.PriorityMembersFill.Table(), "the priority_members fill of the issues stored before its triggers", store.PriorityMembersFill.Done),
+	fill(store.IssueResolvedFill.Table(), "the issue_resolved fill of the issues stored before its triggers", store.IssueResolvedFill.Done),
+	fill(store.PriorityMembersFieldsFill.Table(), "the fill of the issue fields priority_members stores", store.PriorityMembersFieldsFill.Done),
+	fill(store.PriorityMembersOrderFill.Table(), "the fill of the rank and creation time priority_members stores", store.PriorityMembersOrderFill.Done),
 	{
 		Name:  "search_indexes",
 		What:  "the search indexes on search_items the boot or its background build makes",
 		Needs: []string{"search_items"},
 		count: func(ctx context.Context, q store.Queryer) (int64, error) {
-			missing, err := store.MissingSearchIndexesIn(ctx, q)
+			missing, err := store.MissingSearchIndexes(ctx, q)
 			return int64(bits.OnesCount32(uint32(missing))), err
 		},
 	},
@@ -160,11 +162,17 @@ var Works = []Work{
 	queue("meaning_vectors_owner_repairs", "the meaning vector owners queued for a repair"),
 }
 
-// fill is the boot fill whose one progress row in table reads done once it is finished: a missing
-// row or a null done still owes it.
-func fill(table, what string) Work {
+// fill is the boot fill whose progress row the store's own read of done reads (done): a missing
+// row or a null done still owes it, so no wait reads settled a fill that recorded no finish.
+func fill(table, what string, done func(context.Context, store.Queryer) (bool, error)) Work {
 	return Work{Name: table, What: what, Needs: []string{table}, Tables: []string{table},
-		count: rowCount(`select case when (select done from public.` + table + `) then 0 else 1 end`)}
+		count: func(ctx context.Context, q store.Queryer) (int64, error) {
+			settled, err := done(ctx, q)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return 1, nil
+			}
+			return owedUnless(settled), err
+		}}
 }
 
 // emptied is the boot fill whose progress row in table its last batch deletes.
@@ -257,7 +265,8 @@ func (w Work) Owed(ctx context.Context, q store.Queryer) (int64, error) {
 
 // presentStatement is one statement that reads whether every relation of needs is there. It
 // starts with to_regclass, the table check every caller's fake of the database answers, and names
-// each relation as a literal of this package's own, never one read from input.
+// each relation as a constant of the code, this package's or a store fill's table, never one read
+// from input.
 func presentStatement(needs []string) string {
 	var parts []string
 	for _, need := range needs {

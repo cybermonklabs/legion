@@ -18,7 +18,7 @@
 # version 2's different ids; and --findings-version x, a usage error (exit 2). Each case asserts
 # the exit status and the line that names the fault.
 #
-# Run it with `bash loadtest/answers-check.test.sh` from packages/envoy.
+# Run it with `bash scripts/dispatch/answers-check.test.sh` from the repository root.
 set -uo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)

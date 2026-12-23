@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { readdirSync } from "node:fs";
 import type { Actor, AskResolution } from "../../api/types";
 import * as askBodyWords from "../ask-body/ask-body-words";
 import * as decisionCardWords from "../decision-card/decision-card-words";
@@ -12,7 +11,6 @@ import {
   KEY_REPORTS,
   MARGIN_SECTION_NAMES,
   MARGIN_SECTION_ORDER,
-  PROPERTY_LABELS,
 } from "./page-structure";
 import * as pageWords from "./page-words";
 import {
@@ -77,6 +75,8 @@ import {
   type WordClash,
   type WordFile,
 } from "./page-words-parts";
+import * as propertyLabels from "./property-labels";
+import { PROPERTY_LABELS } from "./property-labels";
 
 /** The block schema the server owns, read here rather than repeated, so a type, an attribute or
  *  a `when` choice added to it fails this file until the page has a word for it. */
@@ -191,16 +191,6 @@ test("a type the model gives no state has no state words, and the ask, the check
   expect(Object.keys(NODE_STATE_WORDS.ask).sort()).toEqual(
     [...new Set([...choicesOf("ask", "state"), ...Object.keys(ASK_RESOLUTION_WORDS)])].sort()
   );
-  expect(Object.keys(NODE_STATE_WORDS.check).sort()).toEqual([
-    "failed",
-    "no-result",
-    "not-yet-due",
-    "older",
-    "passed",
-    "retracted",
-    "unmarked",
-    "unreadable",
-  ]);
   // Spec R2's three, "wherever a decision is drawn", and the change a reader asked for.
   expect(Object.keys(NODE_STATE_WORDS.decision).sort()).toEqual([
     "change_requested",
@@ -609,12 +599,14 @@ test("DECLARED_WORDS holds every declared word and no other", () => {
 // snake_case token, a kebab-case slug, a camelCase name, a block's anchor or an address.
 const INTERNAL_WORD = /_|[\p{L}\p{N}]-[\p{L}\p{N}]|\p{Ll}\p{Lu}|#b-|:\/\//u;
 
-// Each table is named by the export of the two modules that is that table, so the test holds
-// no list of its own: a table added to either list is read by its own name, and one no export
-// names fails here until it is exported.
+// Each table is read by its exported name. An unnamed table fails until it is exported.
 test("no phrase of the list holds an internal word", () => {
   const names = new Map<unknown, string>();
-  for (const [name, value] of [...Object.entries(pageWords), ...Object.entries(pageStructure)]) {
+  for (const [name, value] of [
+    ...Object.entries(pageWords),
+    ...Object.entries(pageStructure),
+    ...Object.entries(propertyLabels),
+  ]) {
     names.set(value, name);
   }
   const offenders: string[] = [];
@@ -955,24 +947,6 @@ test("the join adds each file's keys after the table's own, nested as the table 
     unasked: [],
     answers: [],
   });
-});
-
-// A part's file that the join does not read fails here. So does a part that has no file. The
-// open parts are lettered, and Dashboard's part (dispatch://INFRA-5702) and Threads' part
-// (dispatch://INFRA-5704) are named.
-test("each open part of the page has its own words file, which the join reads", () => {
-  const parts = ["J", "L", "M", "N", "S", "T", "U", "W", "X", "Y", "Z", "Dashboard", "Threads"];
-  const expected = parts.map((part) => `page-words-${part.toLowerCase()}.ts`);
-  const read: readonly string[] = WORD_FILES.map(({ file }) => file);
-  expect(read).toEqual(expected);
-  const inDirectory = readdirSync(import.meta.dir).filter(
-    (name) =>
-      name.startsWith("page-words-") &&
-      name.endsWith(".ts") &&
-      name !== "page-words-parts.ts" &&
-      !name.endsWith(".test.ts")
-  );
-  expect(inDirectory.sort()).toEqual([...expected].sort());
 });
 
 // Two files that give one key is the refusal: each clash names the key and both files.

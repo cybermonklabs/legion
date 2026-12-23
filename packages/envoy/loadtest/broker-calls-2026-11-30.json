@@ -8,10 +8,17 @@
     "gcloud logging read 'resource.type=\"k8s_container\" AND resource.labels.namespace_name=\"dispatch\" AND resource.labels.container_name=\"envoy-dispatch\" AND textPayload:\"msg=\\\"dispatch: request\\\"\" AND timestamp>=\"2026-11-30T04:00:00Z\" AND timestamp<\"2026-12-01T04:00:00Z\" AND textPayload:\"caller_kind=broker-token\"' --project <production project> --format='value(textPayload)' | wc -l"
   ],
   "routes": {
-    "GET /api/v1/credential-requests": {"200": 34061, "400": 3, "401": 7, "403": 541, "499": 7, "503": 10},
-    "GET /api/v1/credentials/capabilities": {"200": 2055},
-    "GET /api/v1/credential-grants": {"200": 14, "503": 1},
-    "GET /api/v1/signins": {"200": 12}
+    "GET /api/v1/credential-requests": {
+      "200": 34061,
+      "400": 3,
+      "401": 7,
+      "403": 541,
+      "499": 7,
+      "503": 10
+    },
+    "GET /api/v1/credentials/capabilities": { "200": 2055 },
+    "GET /api/v1/credential-grants": { "200": 14, "503": 1 },
+    "GET /api/v1/signins": { "200": 12 }
   },
   "broker_token_requests": 229
 }

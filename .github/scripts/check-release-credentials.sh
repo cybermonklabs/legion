@@ -37,16 +37,12 @@
 # 3. Every `actions/checkout` (its owner and repository compared lower-cased, as GitHub resolves
 #    them) sets `persist-credentials: false` (the boolean), so no token is left in the checkout for
 #    a later step.
-# 4. release-envoy-listener.yaml's release_publish runs in the concurrency group
-#    `release-envoy-listener` with `cancel-in-progress: false` and `queue: max`: a pending job that
-#    GitHub cancelled for the next one would leave its commit in no release. That file's
-#    workflow-level group does not stand in for this one and does not weaken it: it coalesces runs
-#    before they start a job, so a waiting build is replaced by a newer push that still holds the
-#    commit and the replaced commit loses an image and a version number of its own, never its
-#    change (.github/ci-notes/release-envoy-listener.md#why-only-the-newest-waiting-push-builds-and-why-a-dispatch-is-never-replaced
-#    is the one copy of why); a run that reached release_publish has already built and pushed its
-#    image, and a run release-push.sh restart started is a workflow_dispatch in a group of its own,
-#    which no push replaces.
+# 4. Main pushes, relevant CI completions and main dispatches share one production queue. The
+#    packages workflow calls both other publishers with the successful intake's pin,
+#    only their existing scopes, and exactly the release Environment secrets their jobs read,
+#    each passed by its own name (an Environment secret a call does not pass is an empty string
+#    in the called job). The separate intake can read main and CI, never an
+#    Environment, secret, triggering checkout, cache or artifact.
 # 5. A job's `if:` that calls `always()` tests `needs.<X>.result` for every X whose
 #    `needs.<X>.outputs` it reads; one that calls no `always()` belongs to a job with no skippable
 #    ancestor — no job upstream of it through `needs`, at any distance, carrying an `if:` of its
@@ -79,10 +75,10 @@
 #    steps and the local composite actions they use at any depth (read as the paragraph below
 #    says), only the remote actions on CREDENTIALED_USES, so no third-party action runs beside the
 #    term list; a local action this check cannot read is refused.
-# 9. A job of a workflow that runs on `workflow_run` (image-candidate.yaml, which pushes a branch
-#    run's image archive as data) checks out nothing, since no code of the run it reads may run
-#    where its credentials are, and its `if:` holds, each as a conjunct of its top level and with
-#    no `||` at that level: `github.event.workflow_run.head_repository.full_name ==
+# 9. A job of image-candidate.yaml (which pushes a branch run's image archive as data)
+#    checks out nothing, since no code of that run may run where its credentials are.
+#    Its `if:` holds each of these as a top-level conjunct with no top-level `||`:
+#    `github.event.workflow_run.head_repository.full_name ==
 #    github.repository` (a fork's run is never pushed),
 #    `github.event.workflow_run.head_branch != github.event.repository.default_branch` (the default
 #    branch publishes through its release, never as a candidate), and
@@ -143,11 +139,11 @@
 # the boundary; this check is a tripwire on that boundary, and the pass-through class above (a
 # variable in command position, `xargs`, `nohup`, an unlisted program, a `bun` behind `docker -Dl
 # debug run`) is accepted on that ground.
-# Scope: the three release workflows, dispatch-grant-backfill.yaml, which puts a file on releases
-# already published, and image-candidate.yaml, listed in WORKFLOWS. Rules 1–3 and 6 read jobs with
-# steps, not reusable workflow calls such as release.yaml's worker_image. Rule 4 reads the job it
-# names. Rule 5 reads every job's `if:`, steps or not. Rule 9 reads every job of a workflow_run
-# workflow.
+# Scope: the production workflow, its intake and two publishers, loadtest-image.yaml, which the
+# listener publisher calls for the loadtest image, dispatch-grant-backfill.yaml and
+# image-candidate.yaml. Rules 1–3 and 6 read jobs with steps: a called workflow's jobs are read
+# where WORKFLOWS lists its file. Rule 4 separately checks the intake job and calling edges. Rule 5
+# reads job conditions, with and without steps.
 #
 # Run from anywhere: .github/scripts/check-release-credentials.sh
 # CI runs it as //.github/scripts:check_release_credentials, and its tests as
@@ -193,8 +189,10 @@ LineLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapp
 
 RELEASE = Path(".github/workflows/release.yaml")
 LISTENER = Path(".github/workflows/release-envoy-listener.yaml")
+LOADTEST = Path(".github/workflows/loadtest-image.yaml")
 INFRA = Path(".github/workflows/release-envoy-infra.yaml")
 CANDIDATE = Path(".github/workflows/image-candidate.yaml")
+TREE = Path(".github/workflows/release-tree-tested.yaml")
 BACKFILL = Path(".github/workflows/dispatch-grant-backfill.yaml")
 # The repository's checkout, where the script cds before Python runs.
 CHECKOUT = Path.cwd().resolve()
@@ -229,7 +227,7 @@ KEY_STEP = (
     "push-pin and an echo of ::warning:: lines"
 )
 # The workflows this check reads, in this order: a workflow joins the check here.
-WORKFLOWS = [RELEASE, LISTENER, INFRA, BACKFILL, CANDIDATE]
+WORKFLOWS = [RELEASE, LISTENER, LOADTEST, INFRA, BACKFILL, CANDIDATE, TREE]
 # A secret other than GITHUB_TOKEN, which a build job must not hold: `secrets.X` or `secrets['X']`
 # for any X but GITHUB_TOKEN, `toJSON(secrets)` (the context and functions are case-insensitive,
 # as are secret names), or a bare `secrets` inside a `${{ … }}` expression (`${{ secrets }}`,
@@ -969,6 +967,8 @@ for path in WORKFLOWS:
         problems.append(f"{path}:1: has no jobs mapping")
         continue
     loaded[path] = (doc, jobs)
+    if path == TREE:
+        continue  # Rule 4 checks this job's narrower read-only boundary below.
     for name, job in jobs.items():
         if not isinstance(job, Mapping):
             continue
@@ -987,24 +987,107 @@ def required_job(path: Path, name: str, must: str) -> tuple[Mapping, int] | None
     return None
 
 
-# 4. The listener's publish job moves `latest` and tags one run at a time, and finishes.
-if LISTENER in loaded:
-    path = LISTENER
-    must = (
-        "must run in concurrency group 'release-envoy-listener' with 'cancel-in-progress: false', "
-        "the boolean, and 'queue: max'"
+def check_production() -> None:
+    read_only = {"actions": "read", "checks": "read", "contents": "read"}
+    pin = "${{ needs.tree_tested.outputs.release_sha }}"
+    required_terms = {"needs.tree_tested.result == 'success'", "needs.tree_tested.outputs.release_sha != ''"}
+    cue = (
+        "github.event_name != 'workflow_run' || "
+        "(github.event.workflow_run.path == '.github/workflows/ci.yaml' && "
+        "github.event.workflow_run.head_repository.full_name == github.repository && "
+        "github.event.workflow_run.conclusion == 'success' && "
+        "((github.event.workflow_run.event == 'push' && "
+        "startsWith(github.event.workflow_run.head_branch, 'automation/merge-bot/')) || "
+        "(github.event.workflow_run.event == 'merge_group' && "
+        "startsWith(github.event.workflow_run.head_branch, 'gh-readonly-queue/main/'))))"
     )
-    if found := required_job(path, "release_publish", must):
-        job, job_line = found
-        concurrency = job.get("concurrency")
-        group = concurrency.get("group") if isinstance(concurrency, Mapping) else None
-        cancel = concurrency.get("cancel-in-progress") if isinstance(concurrency, Mapping) else None
-        queue = concurrency.get("queue") if isinstance(concurrency, Mapping) else None
-        if group != "release-envoy-listener" or cancel is not False or queue != "max":
-            problem(
-                path, job.lines.get("concurrency", job_line),
-                f"job 'release_publish' {must} (found concurrency: {json.dumps(concurrency)})",
-            )
+    for path, events in {
+        RELEASE: {"push", "workflow_run", "workflow_dispatch"},
+        LISTENER: {"workflow_call", "workflow_dispatch"},
+        INFRA: {"workflow_call"},
+        TREE: {"workflow_call"},
+    }.items():
+        if path not in loaded:
+            continue
+        doc, _ = loaded[path]
+        if set(triggers_of(doc)) != events:
+            problem(path, 1, f"producer may only declare these triggers: {', '.join(sorted(events))}")
+        if path != RELEASE and "concurrency" in doc:
+            problem(path, doc.lines["concurrency"], "a nested publisher or intake must not take another workflow slot")
+
+    if LISTENER in loaded:
+        required_job(LISTENER, "release_publish", "must publish the tested Listener release")
+
+    if RELEASE in loaded:
+        doc, jobs = loaded[RELEASE]
+        on = doc.get("on", doc.get(True))
+        if not isinstance(on, Mapping) or on.get("workflow_run") != {
+            "workflows": ["CI"], "types": ["completed"],
+            "branches": ["automation/merge-bot/**", "gh-readonly-queue/main/**"],
+        }:
+            problem(RELEASE, 1, "release completion trigger must listen only for staging and native merge queue CI")
+        concurrency = doc.get("concurrency") or {}
+        group = (
+            "${{ github.ref == 'refs/heads/main' && (" + cue + ") && "
+            "'release-production' || format('release-ignored-{0}', github.run_id) }}"
+        )
+        if (not isinstance(concurrency, Mapping) or " ".join(str(concurrency.get("group", "")).split()) != group
+                or concurrency.get("cancel-in-progress") is not False or "queue" in concurrency):
+            problem(RELEASE, doc.lines.get("concurrency", 1),
+                    "production concurrency must use release-production with cancel-in-progress: false and the default pending slot")
+        if found := required_job(RELEASE, "tree_tested", "must do read-only release intake"):
+            job, line = found
+            if (job.get("uses") != f"./{TREE}" or job.get("permissions") != read_only or "secrets" in job
+                    or " ".join(str((job.get("with") or {}).get("relevant", "")).split()) != "${{ " + cue + " }}"):
+                problem(RELEASE, line, "tree_tested must call the same-commit read-only intake for a main arrival, dispatch or relevant CI completion")
+        for name, file, cap, keys in (
+            ("listener", LISTENER, {"actions", "attestations", "contents", "id-token", "packages"},
+             ("DEPLOY_KEY", "PRIVATE_NAME_TERMS")),
+            ("infra", INFRA, {"attestations", "contents", "id-token"}, ("DEPLOY_KEY",)),
+        ):
+            if not (found := required_job(RELEASE, name, "must publish inside release-production")):
+                continue
+            job, line = found
+            try:
+                terms = top_level_conjuncts(job.get("if")) or []
+            except ConditionError:
+                terms = []
+            if (job.get("uses") != f"./{file}" or needs_of(job) != ["tree_tested"]
+                    or not required_terms.issubset(terms) or job.get("with") != {"release_sha": pin}):
+                problem(RELEASE, line, f"job '{name}' must pass the verified release_sha to its same-commit publisher")
+            if job.get("permissions") != dict.fromkeys(cap, "write") or "concurrency" in job:
+                problem(RELEASE, line, f"job '{name}' must use its publisher's scoped permissions without a separate queue")
+            wanted = {key: f"${{{{ secrets.{key} }}}}" for key in keys}
+            if job.get("secrets") != wanted:
+                passing = ", ".join(f"{key}: {value}" for key, value in wanted.items())
+                problem(RELEASE, line, f"job '{name}' must pass its publisher exactly the release Environment secrets its jobs read, each by its own name ({passing}): an Environment secret a call does not pass is empty in the called job, and `secrets: inherit` passes every secret")
+        for other, (_, other_jobs) in loaded.items():
+            for name, job in other_jobs.items():
+                if not isinstance(job, Mapping):
+                    continue
+                uses = str(job.get("uses", "")).split("@", 1)[0]
+                if any(uses.endswith(f"/{file}") for file in (LISTENER, INFRA)) and not (
+                        other == RELEASE and name in {"listener", "infra"}):
+                    problem(other, other_jobs.lines.get(name, 1), f"job '{name}' bypasses the production release group")
+
+    if TREE in loaded and (found := required_job(TREE, "check", "must prove the release source")):
+        doc, jobs = loaded[TREE]
+        job, line = found
+        if (len(jobs) != 1 or job.get("permissions") != read_only or doc.get("permissions") != {}
+                or job.get("cache-mode") != "none" or "environment" in job
+                or any(re.search(r"(?<![\w./-])secrets\b", text, re.I) for _, _, text in texts_of(doc))):
+            problem(TREE, line, "production intake must be read-only without an Environment, secrets, or cache access")
+        steps = job.get("steps") or []
+        actions = [step for step in steps if isinstance(step, Mapping) and "uses" in step]
+        if (len(actions) != 1 or not is_checkout(actions[0]) or actions[0].get("with") != {
+                "ref": "${{ github.sha }}", "sparse-checkout": ".github", "persist-credentials": False}):
+            problem(TREE, line, "production intake checkout must pin the receiving run source and use no cache or artifacts")
+        if (not steps or not isinstance(steps[0], Mapping) or steps[0].get("run") != """[ "$GITHUB_REF" = refs/heads/main ]"""
+                or "if" in steps[0] or "continue-on-error" in steps[0]):
+            problem(TREE, line, "production intake must check the exact main ref before checkout")
+
+
+check_production()
 
 # 5. Every job-level `if:` either calls always() and tests the result of each job it reads, or
 # belongs to a job with no skippable ancestor, where GitHub's implicit success() can decide.
@@ -1017,7 +1100,7 @@ for path, (_, jobs) in loaded.items():
 
 # 9. A job of a workflow_run workflow checks out nothing and admits only another branch's run.
 for path, (doc, jobs) in loaded.items():
-    if "workflow_run" in triggers_of(doc):
+    if path == CANDIDATE and "workflow_run" in triggers_of(doc):
         check_workflow_run(path, jobs)
 
 if problems:

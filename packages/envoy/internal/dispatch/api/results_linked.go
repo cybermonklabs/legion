@@ -171,13 +171,8 @@ func otherHeadRepositories(heads []delivery.AttributedHead, repo string) []strin
 // answer (err) where no repository was shown to hold the commit: 502 GITHUB_UNREADABLE, the code
 // Dispatch answers a GitHub read that failed with (getAppInstallation), naming the repository,
 // the commit and GitHub's error, and telling the caller to record the result again. Nothing is
-// stored, so the record is made again whole. GitHub's error is worded by gitHubReason, as
-// getAppInstallation's 502 words it: where GitHub refused the read (githubapp.StatusError) or
-// rate-limited it (githubapp.RateLimitError), the body the error's text ends with is replaced by
-// the `message` GitHub wrote, and left out where it wrote none; and the text is cut to
-// gitHubReasonBytes, saying so, since any other error keeps its text: an installation token mint
-// GitHub refused carries GitHub's body as githubapp.ShownBody shows it, its first 512 characters,
-// which may take 2,048 bytes, and its size. Where the read that failed is the installation token
+// stored, so the record is made again whole. The refusal uses the same GitHub error wording
+// as getAppInstallation (gitHubReason). Where the read that failed is the installation token
 // mint (delivery.ErrTokenMint), as for a suspended installation's 403, the sentence names the
 // mint, since GitHub was asked nothing about the repository itself. A rate limit names GitHub's
 // wait, in the sentence and in Retry-After, rounded up to whole seconds as every Retry-After
@@ -486,16 +481,48 @@ func (c *comparisonReader) commitRepositoryName(ctx context.Context, issueKey st
 }
 
 // rowRepository is the linked repository commitRepo names as the result's row spells it, and ""
-// where it names none or names the repository the check's issue resolves to now.
+// where it names none or names the repository the check's issue resolves to now, or names a fork's
+// parent whose pull request the issue holds read through that repository (parentReadThroughOwn):
+// the name the release before gave the fork's commit at such a pull request's head, during a roll
+// or after a rollback, since it read the row under the parent's key as the head's repository. So
+// such a result is read as every result recorded at the fork's commit is, at the parent's head and
+// elsewhere, and no read of the parent, on which the App is installed nowhere, is made for it.
 func (c *comparisonReader) rowRepository(ctx context.Context, issueKey string, commitRepo *string) string {
 	if commitRepo == nil {
 		return ""
 	}
 	linked := *commitRepo
-	if own, answered := c.repositoryOf(ctx, issueKey); answered && own != nil && strings.EqualFold(linked, *own) {
+	own, answered := c.repositoryOf(ctx, issueKey)
+	if !answered || own == nil {
+		return linked
+	}
+	if strings.EqualFold(linked, *own) {
+		return ""
+	}
+	if heads, err := c.attributedHeads(ctx, issueKey); err == nil && parentReadThroughOwn(heads, *own, linked) {
 		return ""
 	}
 	return linked
+}
+
+// parentReadThroughOwn reports whether repo names, compared without case, the repository of a pull
+// request of a fork's parent that heads, the issue's heads (delivery.HeadsAttributedTo), hold read
+// through own, the repository the issue resolves to (delivery.AttributedHead.PullRepo with Repo
+// own), and no pull request of repo the issue links: a result's commit repository so named is the
+// release before's name for own's commit at that pull request's head (rowRepository, and the check
+// states settler's placement). A repository the issue links a pull request in is that repository's
+// own, as its link names it.
+func parentReadThroughOwn(heads []delivery.AttributedHead, own, repo string) bool {
+	held := false
+	for _, head := range heads {
+		switch {
+		case head.LinkedRepo != "" && strings.EqualFold(head.LinkedRepo, repo):
+			return false
+		case head.PullRepo != "" && strings.EqualFold(head.PullRepo, repo) && strings.EqualFold(head.Repo, own):
+			held = true
+		}
+	}
+	return held
 }
 
 // spelledOnce is repo under the one spelling this read walks a linked repository by

@@ -1,11 +1,8 @@
 # stub-identity.yaml: the Service the copy's Dispatch signs people in at, loadgen stub-identity,
 # which cluster.sh up starts in the runner pod on every run, with the run's client secret and the
 # answer time up recorded (a sample of production's sign-ins, or the fallback), since production's
-# people sign in with Google, whom no copy may call. Each Dispatch pod resolves accounts.google.com,
-# the host of production's issuer, to this Service's cluster IP (manifests/dispatch.yaml's
-# hostAliases), which up reads once it applies this Service and before it renders any Dispatch, and
-# the runner's people reach it at its own name (LOADTEST_SIGN_IN_ISSUER, manifests/runner.yaml).
-# cluster.sh fills every placeholder from validated values.
+# people sign in with Google, whom no copy may call. Dispatch pods and the runner resolve
+# accounts.google.com to this Service, so both use the configured issuer without changing it.
 apiVersion: v1
 kind: Service
 metadata:
@@ -20,8 +17,6 @@ spec:
     dispatch-loadtest/run: __RUN_ID__
     dispatch-loadtest/role: runner
   ports:
-    # 443 is the port of the issuer's https URL, which Dispatch dials; 8445 the stand-in's own,
-    # which the runner's people dial by the Service's name.
     - name: https
       port: 443
       targetPort: 8445

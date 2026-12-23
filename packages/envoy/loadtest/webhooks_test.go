@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
-	"go/parser"
 	"go/token"
 	"io"
 	"log"
@@ -30,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/gosource"
 	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/webhook"
@@ -46,20 +46,13 @@ const listenerContracts = "../internal/contracts"
 func listenerRouteEvents(t *testing.T) []string {
 	t.Helper()
 	fset := token.NewFileSet()
-	matches, err := filepath.Glob(filepath.Join(listenerContracts, "*.go"))
+	files, err := gosource.ParseDir(fset, listenerContracts, gosource.AllNonTest)
 	if err != nil {
 		t.Fatal(err)
 	}
 	consts := map[string]string{}
 	var kinds *ast.CompositeLit
-	for _, path := range matches {
-		if strings.HasSuffix(path, "_test.go") {
-			continue
-		}
-		file, err := parser.ParseFile(fset, path, nil, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
+	for _, file := range files {
 		for _, decl := range file.Decls {
 			gen, ok := decl.(*ast.GenDecl)
 			if !ok {
@@ -116,6 +109,7 @@ func listenerRouteEvents(t *testing.T) []string {
 }
 
 func TestTheSenderClassesEveryEventTheListenersGitHubRouteTakes(t *testing.T) {
+	t.Parallel()
 	events := listenerRouteEvents(t)
 	if len(events) < 10 {
 		t.Fatalf("read only %d events of the listener's GitHub route (%v): the read missed its table", len(events), events)
@@ -163,6 +157,9 @@ func (s *routeSpy) PublishEachWithin(_ context.Context, item contracts.Envelope,
 	return nil
 }
 
+// MaxPayload answers no limit known, so the route weighs no envelope before its publish.
+func (s *routeSpy) MaxPayload(context.Context) (int64, bool) { return 0, false }
+
 func (s *routeSpy) Record(context.Context, contracts.CIObservation) error {
 	s.mu.Lock()
 	s.recorded++
@@ -172,6 +169,10 @@ func (s *routeSpy) Record(context.Context, contracts.CIObservation) error {
 
 func (s *routeSpy) RecordSuite(ctx context.Context, o contracts.CIObservation) error {
 	return s.Record(ctx, o)
+}
+
+func (s *routeSpy) RecordHeld(ctx context.Context, o contracts.CIObservation) ([]contracts.CIHead, error) {
+	return nil, s.Record(ctx, o)
 }
 
 func (s *routeSpy) PublishCI(_ context.Context, item contracts.Envelope) (bus.StoredAck, error) {
@@ -224,6 +225,7 @@ func testHead(repo string, number int) prHead {
 }
 
 func TestTheListenersGitHubRouteTakesEachDeliveryTheSenderSigns(t *testing.T) {
+	t.Parallel()
 	const secret = "the copy's webhook secret"
 	srv, spy := listenerRoute(t, secret)
 	poster := webhookPoster{client: srv.Client(), listener: srv.URL, secret: secret}
@@ -268,6 +270,7 @@ type sentDelivery struct {
 }
 
 func TestEachDeliveryThePhaseSendsHasItsOwnIDs(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var sent []sentDelivery
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -363,6 +366,7 @@ func TestEachDeliveryThePhaseSendsHasItsOwnIDs(t *testing.T) {
 }
 
 func TestTheSenderPlacesEachHeadOnItsReplica(t *testing.T) {
+	t.Parallel()
 	spans := map[string]int{"ACME": 10}
 	heads := []prHead{
 		{Repo: "acme/widgets", Number: 1, State: "open", IssueKey: "ACME-3"},
@@ -426,6 +430,8 @@ func (s subscribedPulls) Subscriptions() ([]mergestate.Subscription, error) { re
 // has read them, the pushes to the base owe every one again. The controls are the same schedules
 // at shares 0: the pull_request deliveries name no subscribed pull request and the pushes no base,
 // and no read is owed.
+//
+//nolint:paralleltest // it spaces its deliveries 60 ms apart so that the listener's compare-and-swap takes every writer of a pull request's record, and the load of tests running beside it can slow the listener past that gap.
 func TestTheSendersDeliveriesOweTheSubscribedPullRequestsReadsAtTheMultiple(t *testing.T) {
 	const secret = "the copy's webhook secret"
 	_, url := testnats.Start(t)
@@ -478,11 +484,12 @@ func TestTheSendersDeliveriesOweTheSubscribedPullRequestsReadsAtTheMultiple(t *t
 		return n
 	}
 	start := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
-	// Each arrival 20 ms after the one before, as the day's are spread: one pull request's
+	// Each arrival 60 ms after the one before, as the day's are spread: one pull request's
 	// deliveries all at once would be more writers of its record than the listener's
-	// compare-and-swap takes, which no day's deliveries are.
-	spaced := func(context.Context, time.Time) bool { time.Sleep(20 * time.Millisecond); return true }
-	send := func(event, action string, copies int, trigger, base float64) {
+	// compare-and-swap takes, which no day's deliveries are, and the copies of a push to the base
+	// go one after another.
+	spaced := func(context.Context, time.Time) bool { time.Sleep(60 * time.Millisecond); return true }
+	send := func(event, action string, copies int, trigger, base float64) *webhooksRecord {
 		t.Helper()
 		rec.TriggerShare, rec.BasePushShare = trigger, base
 		subscriptions, err := newWebhookSubscriptions(rec, replicas[:copies])
@@ -500,6 +507,7 @@ func TestTheSendersDeliveriesOweTheSubscribedPullRequestsReadsAtTheMultiple(t *t
 		if owing := sent.MergeState.SubscribedTriggers + sent.MergeState.BasePushes; (trigger+base == 0) != (owing == 0) {
 			t.Fatalf("the record counts %+v of %d %s deliveries at shares %g and %g", *sent.MergeState, sent.Deliveries, event, trigger, base)
 		}
+		return sent
 	}
 
 	send("pull_request", "synchronize", 1, 0, 0)
@@ -524,13 +532,24 @@ func TestTheSendersDeliveriesOweTheSubscribedPullRequestsReadsAtTheMultiple(t *t
 	if n := due(); n != 0 {
 		t.Fatalf("pushes to the heads' branches owe %d reads, want 0: no pull request's base is a head's branch", n)
 	}
-	send("push", "", copies, 0, 1)
+	one := send("push", "", 1, 0, 1)
+	if n := due(); n != 2*copies {
+		t.Fatalf("one copy of pushes to the base owes %d reads, want every one of the %d subscribed pull requests on it, whichever replica's", n, 2*copies)
+	}
+	all := send("push", "", copies, 0, 1)
 	if n := due(); n != 2*copies {
 		t.Fatalf("pushes to the base owe %d reads, want every one of the %d subscribed pull requests on it", n, 2*copies)
+	}
+	// The same arrivals at each copy count: each push to the base goes once for each copy, as
+	// every delivery of the phase does, so the intakes count M times the multiple-1 phase's.
+	if all.MergeState.BasePushes != copies*one.MergeState.BasePushes || all.Deliveries != copies*one.Deliveries {
+		t.Errorf("%d copies sent %d pushes to the base (%d deliveries), and 1 copy sent %d (%d): want %d times as many",
+			copies, all.MergeState.BasePushes, all.Deliveries, one.MergeState.BasePushes, one.Deliveries, copies)
 	}
 }
 
 func TestThePlanRefusesAnEventTheSenderDoesNotClass(t *testing.T) {
+	t.Parallel()
 	rates := webhookRates{From: time.Unix(0, 0), To: time.Unix(86400, 0), Source: "test", Deliveries: []webhookRate{
 		{Event: "check_run", Action: "completed", Count: 86400, Hours: mixHours{0: 3600, 1: 7200}},
 		{Event: "installation", Action: "deleted", Count: 2},
@@ -554,6 +573,7 @@ func TestThePlanRefusesAnEventTheSenderDoesNotClass(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (log.SetOutput).
 func TestWebhookRatesCountsTheListenersOwnLineOfEachDelivery(t *testing.T) {
 	var logged bytes.Buffer
 	log.SetOutput(&logged)
@@ -607,6 +627,7 @@ func TestWebhookRatesCountsTheListenersOwnLineOfEachDelivery(t *testing.T) {
 // with -split carry the relay's count of each hour, each event and action taking its share of the
 // identity day's whole day, and name that day; the identity day's own hours do not reach them.
 func TestTheRatesTakeTheVolumeByHourFromTheRelayAndTheSplitFromTheIdentityDay(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	splitDay := time.Date(2026, 12, 19, 4, 0, 0, 0, time.UTC)
 	var lines strings.Builder
@@ -643,7 +664,7 @@ func TestTheRatesTakeTheVolumeByHourFromTheRelayAndTheSplitFromTheIdentityDay(t 
 	if total != 48 || outside != 1 {
 		t.Fatalf("the relay's times count %d in the day and %d outside it, want 48 and 1", total, outside)
 	}
-	rates := splitByDay(volume, total, split, day, day.Add(24*time.Hour), "the relay's access lines")
+	rates := splitByDay(volume, total, split, day, day.Add(24*time.Hour), "the relay's access lines", "the listener wrote no identity line that day")
 	got := map[string]webhookRate{}
 	for _, r := range rates.Deliveries {
 		got[r.Event] = r
@@ -655,11 +676,75 @@ func TestTheRatesTakeTheVolumeByHourFromTheRelayAndTheSplitFromTheIdentityDay(t 
 	if r := got["push"]; r.Hours[3] != 10 || r.Hours[10] != 2 || r.Count != 12 {
 		t.Errorf("push's hours are %v (count %d), want 10 at 03Z and 2 at 10Z", r.Hours, r.Count)
 	}
-	if rates.Split == nil || !rates.Split.From.Equal(splitDay) || rates.Split.Lines != 100 || rates.Lines != 48 || !rates.From.Equal(day) {
-		t.Errorf("the rates do not name the named day's volume and the identity day's split: %+v, split %+v", rates, rates.Split)
+	if rates.Split == nil || !rates.Split.From.Equal(splitDay) || rates.Split.Lines != 100 || rates.Lines != 48 || !rates.From.Equal(day) ||
+		rates.Split.Why != "the listener wrote no identity line that day" {
+		t.Errorf("the rates do not name the named day's volume and the identity day's split with its reason: %+v, split %+v", rates, rates.Split)
 	}
 	if err := runWebhookRates([]string{"-from", day.Format(time.RFC3339), "-to", day.Add(24 * time.Hour).Format(time.RFC3339), "-source", "x",
-		"-split", filepath.Join(dir, "none.json"), "-out", filepath.Join(dir, "out.json")}); err == nil {
+		"-split", filepath.Join(dir, "none.json"), "-split-why", "no identity line", "-out", filepath.Join(dir, "out.json")}); err == nil {
 		t.Error("a -split that is no file was taken")
+	}
+	// The named day takes another day's shares only with the reason its own lines give none.
+	if err := runWebhookRates([]string{"-from", day.Format(time.RFC3339), "-to", day.Add(24 * time.Hour).Format(time.RFC3339), "-source", "x",
+		"-split", splitPath, "-out", filepath.Join(dir, "out.json")}); err == nil || !strings.Contains(err.Error(), "-split-why") {
+		t.Errorf("a -split with no -split-why was taken, or refused without naming it: %v", err)
+	}
+	unsaid := rates
+	unsaid.Split = &webhookSplit{From: split.From, To: split.To, Source: split.Source, Lines: split.Lines}
+	unsaidPath := filepath.Join(dir, "unsaid.json")
+	b, _ = json.Marshal(unsaid)
+	if err := os.WriteFile(unsaidPath, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readWebhookRates(unsaidPath); err == nil || !strings.Contains(err.Error(), "says no reason") {
+		t.Errorf("rates split by another day's shares with no reason were read, or refused without saying why: %v", err)
+	}
+}
+
+// TestTheSenderTakesRatesOfTheMixsDayAlone: the sender's rates stand for the mix's named day, which
+// runs from 04:00Z to 04:00Z; rates of the same day are taken, and rates of the UTC date or of
+// another day are refused before anything is sent, naming both windows.
+func TestTheSenderTakesRatesOfTheMixsDayAlone(t *testing.T) {
+	t.Parallel()
+	doc, _, err := readMixFile(mixFixtureFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	day := doc.Source.From
+	ratesOf := func(from time.Time) webhookRates {
+		return webhookRates{From: from, To: from.Add(24 * time.Hour), Source: "the listener's identity lines",
+			Deliveries: []webhookRate{{Event: "check_run", Action: "completed", Count: 24, Hours: mixHours{0: 24}}}}
+	}
+	if err := ratesOfTheMixsDay(ratesOf(day), doc); err != nil {
+		t.Errorf("rates of the mix's day %s were refused: %v", day.Format(time.RFC3339), err)
+	}
+	utcDate := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, time.UTC)
+	for _, from := range []time.Time{utcDate, day.Add(24 * time.Hour)} {
+		err := ratesOfTheMixsDay(ratesOf(from), doc)
+		if err == nil || !strings.Contains(err.Error(), from.Format(time.RFC3339)) || !strings.Contains(err.Error(), day.Format(time.RFC3339)) {
+			t.Errorf("rates of %s were taken for the mix's day %s, or refused without naming both: %v", from.Format(time.RFC3339), day.Format(time.RFC3339), err)
+		}
+	}
+
+	dir := t.TempDir()
+	write := func(name string, v any) string {
+		path := filepath.Join(dir, name)
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	err = runWebhooks([]string{"-listener", "http://127.0.0.1:1/webhook/github", "-secret-file", write("secret", "s"),
+		"-rates", write("rates.json", ratesOf(utcDate)), "-mix", mixFixtureFile, "-heads", filepath.Join(dir, "no-heads.json"),
+		"-copy", copyFixtureFile, "-hour", "peak", "-duration", "1s", "-out", filepath.Join(dir, "webhooks.json")})
+	if err == nil || !strings.Contains(err.Error(), "-mix's named day") {
+		t.Errorf("the sender took rates of the UTC date for the mix's day, or refused them for another reason: %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, "webhooks.json")); statErr == nil {
+		t.Error("the sender refused the rates and still wrote a record")
 	}
 }

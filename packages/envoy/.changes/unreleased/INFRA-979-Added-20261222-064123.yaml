@@ -1,0 +1,24 @@
+kind: Added
+body: |-
+  The event store gives R17's CI figures for one repository over one window. Migration
+  `20261222110830_repository_ci` types each job's steps, runner group and its repository's default
+  branch in `events.ci_jobs` from the `workflow_job` delivery it already reads (`steps_read` 1; a row
+  written before reads them not collected), keeps each run attempt's request time through the merges
+  of `events.ci_runs` in `events.ci_run_requests`, and adds `events.ci_job_steps` and the views
+  `events.repository_ci_runs`, `_jobs`, `_job_times`, `_waits`, `_wait_summary`, `_wait_parts`,
+  `_wait_part_ranks`, `_queue_times`, `_queue_removals`, `_rework`, `_rework_summary`,
+  `_runner_minutes`, `_merges`, `_r5_counts`, `_ceilings` and `_completeness`, each read as
+  `events.<view>(repository = …, since = …, until = …)` (the wait views also take the required
+  checks), each with a `_public` view that `legion_reader` reads and that keeps a repository out as
+  `events.ci_jobs_public` does. A head's start and wait read its runs whenever they were made, so a
+  day's query and a week's agree. A pull-request run's trigger is read from the pull request's
+  deliveries, a push of its head winning over an edit sent with it; a run an edit started counts in
+  no head's wait and is given apart (`edit_runs`, `edit_run_seconds`). Runner-minutes are priced
+  by agent-infra's price list (`spend/github-actions/runner_prices.json` at `9c136260ae77`). The
+  merge queue's moves are timed by when Envoy received the delivery, since the pull request's
+  `updated_at` does not move when the queue takes or drops it. REFERENCE.md, "Repository CI", names
+  the record each figure the store cannot give yet would need: ci-route's Job parts, the daily
+  repository read's ceilings and lists, the delivery log's listing and GitHub's bill.
+time: 2026-12-22T06:41:23.245995926Z
+custom:
+    Issue: INFRA-979

@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -32,20 +33,23 @@ import (
 // none of the copy lag a direct get carries (GetFromLeader) applies.
 type streamMessageReads struct {
 	nats.KeyValue
-	// js is a legacy JetStream context on the handle's connection, bounded by RequestTimeout, or by
-	// the request wait of the client that owns the connection (WithRequestWait), which the reads go
-	// through.
+	// js is a legacy JetStream context on the handle's connection, which the reads go through, each
+	// under the context leaderGet hands it.
 	js nats.JetStreamContext
+	// owner is the client that owns the connection: a read waits its request wait (jetStreamWait,
+	// WithRequestWait's or RequestTimeout) on its clock, and ends as it records the server's refusal
+	// of the read (leaderGet).
+	owner *Client
 }
 
 // newStreamMessageReads wraps kv, a legacy handle on conn, the connection owner owns, to read with
 // stream message gets.
 func newStreamMessageReads(owner *Client, conn *nats.Conn, kv nats.KeyValue) (nats.KeyValue, error) {
-	js, err := JetStreamOn(conn, nats.MaxWait(owner.jetStreamWait()))
+	js, err := JetStreamOn(conn)
 	if err != nil {
 		return nil, fmt.Errorf("the stream message reads of KV bucket %s: %w", kv.Bucket(), err)
 	}
-	return streamMessageReads{KeyValue: kv, js: js}, nil
+	return streamMessageReads{KeyValue: kv, js: js, owner: owner}, nil
 }
 
 // ReadingFromLeader is kv with every read of a key sent to the bucket's stream leader, as a handle
@@ -92,16 +96,20 @@ func (streamMessageReads) readsDirectly() bool { return false }
 // Create writes value to key when the bucket holds no live value of it, as nats.go's Create does:
 // a write at revision 0, and when that is refused, a write over the key's delete or purge marker
 // at the marker's revision. A key whose newest message is a live value is refused with
-// nats.ErrKeyExists beside the stream's "wrong last sequence" answer.
+// nats.ErrKeyExists beside the stream's "wrong last sequence" answer. A read of the marker that
+// the grant refuses answers that refusal (ErrPublishDenied): without the read, a live value and a
+// marker look the same.
 func (kv streamMessageReads) Create(key string, value []byte) (uint64, error) {
 	revision, err := kv.Update(key, value, 0)
 	if err == nil {
 		return revision, nil
 	}
-	if _, marker, readErr := kv.read(key, 0); readErr == nil || errors.Is(readErr, nats.ErrKeyNotFound) {
-		if marker > 0 {
-			return kv.Update(key, value, marker)
-		}
+	_, marker, readErr := kv.read(key, 0)
+	if errors.Is(readErr, ErrPublishDenied) {
+		return 0, readErr
+	}
+	if marker > 0 {
+		return kv.Update(key, value, marker)
 	}
 	var apiErr *nats.APIError
 	if errors.As(err, &apiErr) && (apiErr.ErrorCode == nats.JSErrCodeStreamWrongLastSequence || apiErr.ErrorCode == nats.JSErrCodeStreamWrongLastSequenceConstant) {
@@ -112,24 +120,23 @@ func (kv streamMessageReads) Create(key string, value []byte) (uint64, error) {
 
 // read is the stream message get of key's newest message (revision 0) or of the message at
 // revision. It answers the entry of a live value; and for a delete or purge marker,
-// nats.ErrKeyNotFound with the marker's revision, which Create writes over.
+// nats.ErrKeyNotFound with the marker's revision, which Create writes over. The get is a read
+// from the stream's leader (leaderGet), bounded by the owning client's request wait on its clock,
+// so one the grant refuses ends as the refusal arrives, with an error that names it.
 func (kv streamMessageReads) read(key string, revision uint64) (nats.KeyValueEntry, uint64, error) {
 	if !natsKeyValid(key) || strings.Contains(key, "..") {
 		return nil, 0, nats.ErrInvalidKey
 	}
 	bucket := kv.Bucket()
 	stream, subject := "KV_"+bucket, "$KV."+bucket+"."+key
-	var (
-		message *nats.RawStreamMsg
-		err     error
-	)
-	if revision == 0 {
-		message, err = kv.js.GetLastMsg(stream, subject)
-	} else {
-		message, err = kv.js.GetMsg(stream, revision)
-		if err == nil && message.Subject != subject {
-			return nil, 0, nats.ErrKeyNotFound
+	message, err := leaderGet(kv.owner, context.Background(), kv.owner.jetStreamWait(), stream, func(opt nats.JSOpt) (*nats.RawStreamMsg, error) {
+		if revision == 0 {
+			return kv.js.GetLastMsg(stream, subject, opt)
 		}
+		return kv.js.GetMsg(stream, revision, opt)
+	})
+	if err == nil && revision != 0 && message.Subject != subject {
+		return nil, 0, nats.ErrKeyNotFound
 	}
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return nil, 0, nats.ErrKeyNotFound

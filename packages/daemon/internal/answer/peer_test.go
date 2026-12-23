@@ -137,6 +137,7 @@ func startPeerAnswer(t *testing.T, e *Engine) <-chan Reply {
 // the daemon ends the answer (Engine.End, Ended), or once exitWait has passed (OmpFailed), and stop
 // ends the process, so neither the answer nor End waits on it any longer.
 func TestAnswerEndsWhereOMPDoesNotExitOnceItsOutputEnded(t *testing.T) {
+	t.Parallel()
 	// Each end is its wait, then stop's: the abort, the grace Close gives the process, its signal.
 	const within = exitWait + omprpc.DefaultGrace + 20*time.Second
 	t.Run("the time bound", func(t *testing.T) {

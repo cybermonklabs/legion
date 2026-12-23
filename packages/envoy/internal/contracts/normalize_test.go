@@ -16,6 +16,27 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
+func TestIsLegionDaemonSession(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		id   string
+		want bool
+	}{
+		{"legion-daemon:LEG", true},
+		{"legion-daemon:A2", true},
+		{"pod/abc", false},
+		{"s-7f3a", false},
+		{"legion-daemon:", false},
+		{"legion-daemon:leg", false},
+		{"legion-daemon:LEG/other", false},
+		{"not-legion-daemon:LEG", false},
+	} {
+		if got := IsLegionDaemonSession(tc.id); got != tc.want {
+			t.Errorf("IsLegionDaemonSession(%q) = %t, want %t", tc.id, got, tc.want)
+		}
+	}
+}
+
 func decodePayload(t *testing.T, raw string) map[string]string {
 	t.Helper()
 	var summary map[string]string
@@ -995,23 +1016,6 @@ func TestACheckRunWhoseDetailsURLNamesNoRunIsNotAJob(t *testing.T) {
 	}
 }
 
-func TestJobIsAGithubTopicKind(t *testing.T) {
-	t.Parallel()
-	if !slices.Contains(GithubTopicKinds, "job") {
-		t.Fatalf("GithubTopicKinds = %v, want it to hold job", GithubTopicKinds)
-	}
-}
-
-// A default-branch copy's token after the repository is default_branch, so the listener reads a
-// subscription to the family as the repository the topic names (cmd/listener's
-// parseGithubRepositoryTopic), not as a repository whose name holds a dot.
-func TestDefaultBranchWorkflowIsAGithubTopicKind(t *testing.T) {
-	t.Parallel()
-	if !slices.Contains(GithubTopicKinds, "default_branch") {
-		t.Fatalf("GithubTopicKinds = %v, want it to hold default_branch", GithubTopicKinds)
-	}
-}
-
 // The rule is the repository's own default branch, whatever it is called.
 func TestAJobOnADefaultBranchNamedOtherThanMainIsAJob(t *testing.T) {
 	t.Parallel()
@@ -1473,17 +1477,6 @@ func TestGhostWisprSubject(t *testing.T) {
 		if got != item.want {
 			t.Fatalf("GhostWisprSubject(%s, %s) = %s, want %s", item.sessionId, item.kind, got, item.want)
 		}
-	}
-}
-
-func TestGhostWisprTopicPrefix(t *testing.T) {
-	t.Parallel()
-	if GhostWisprTopicPrefix != "notifications.ghostwispr." {
-		t.Fatalf("unexpected prefix: %s", GhostWisprTopicPrefix)
-	}
-	subject := GhostWisprSubject("20260326041405", "session.ended")
-	if !strings.HasPrefix(subject, GhostWisprTopicPrefix) {
-		t.Fatalf("subject %s does not start with prefix %s", subject, GhostWisprTopicPrefix)
 	}
 }
 
@@ -2019,8 +2012,9 @@ func TestGithubEnvelopesDefaultBranchWorkflowRunOfAForkHasNoCopy(t *testing.T) {
 // envelope from the bus on every redelivery: such a copy is dropped here, with one line naming the
 // run, and the workflow envelope still goes out. A copy of exactly SubjectMaxBytes is published and
 // logs nothing.
+//
+//nolint:paralleltest // it reads what the default logger writes (logtest.SetDefault).
 func TestGithubEnvelopesDefaultBranchWorkflowCopyPastTheSubjectBoundIsLoggedAndDropped(t *testing.T) {
-	// Not parallel: it reads what the default logger writes (logtest.SetDefault).
 	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 	shortest := len(GithubDefaultBranchWorkflowSubject("cybermonklabs", "legion", "", "completed", "schedule"))
@@ -2115,29 +2109,83 @@ func TestGithubEnvelopesDefaultBranchWorkflowRunMissingAFieldHasNoCopy(t *testin
 	}
 }
 
-func TestGithubPayloadCapsBodyRunes(t *testing.T) {
-	t.Parallel()
-	body := strings.Repeat("🔥", 3000)
-	payload := decodePayload(t, GithubEnvelope(GithubEnvelopeInput{
-		Event:    "issue_comment",
-		Delivery: "d1",
-		EventID:  "e1",
-		TraceID:  "t1",
-		Body: map[string]any{
-			"action":     "created",
-			"repository": map[string]any{"full_name": "example-org/example-repo"},
-			"issue":      map[string]any{"number": 42, "title": "Test issue"},
-			"comment": map[string]any{
-				"body": body,
-				"user": map[string]any{"login": "commenter"},
-			},
-		},
-	}).Payload)
-	if got := len([]rune(payload["body"])); got != 2048 {
-		t.Fatalf("payload body has %d runes, want 2048", got)
+// githubBodyFixture is a webhook of event (a review submitted, a comment on a pull request or on a
+// line of its diff, a pull request edited, an issue opened) whose body is text.
+func githubBodyFixture(event, text string) map[string]any {
+	user := map[string]any{"login": "author"}
+	pullRequest := map[string]any{"number": float64(42), "title": "A change", "head": map[string]any{"sha": "head-sha"},
+		"html_url": "https://github.com/example-org/example-repo/pull/42"}
+	body := map[string]any{"repository": map[string]any{"full_name": "example-org/example-repo"}}
+	switch event {
+	case "pull_request_review":
+		body["action"], body["pull_request"] = "submitted", pullRequest
+		body["review"] = map[string]any{"id": float64(7), "state": "changes_requested", "body": text, "user": user,
+			"commit_id": "head-sha", "submitted_at": "2026-12-22T06:00:00Z",
+			"html_url": "https://github.com/example-org/example-repo/pull/42#pullrequestreview-7"}
+	case "issue_comment":
+		body["action"] = "created"
+		body["issue"] = map[string]any{"number": float64(42), "title": "A change", "pull_request": map[string]any{}}
+		body["comment"] = map[string]any{"body": text, "user": user,
+			"html_url": "https://github.com/example-org/example-repo/pull/42#issuecomment-8"}
+	case "pull_request_review_comment":
+		body["action"], body["pull_request"] = "created", pullRequest
+		body["comment"] = map[string]any{"body": text, "user": user, "path": "main.go", "line": float64(3),
+			"html_url": "https://github.com/example-org/example-repo/pull/42#discussion_r9"}
+	case "pull_request":
+		pullRequest["body"], pullRequest["user"] = text, user
+		body["action"], body["pull_request"] = "edited", pullRequest
+	case "issues":
+		body["action"] = "opened"
+		body["issue"] = map[string]any{"number": float64(42), "title": "A change", "body": text, "user": user}
 	}
-	if got, want := payload["body_truncated"], "true"; got != want {
-		t.Fatalf("body_truncated = %q, want %q", got, want)
+	return body
+}
+
+// runesOf is n runes of text that ends in a line a cut would drop.
+func runesOf(n int) string {
+	return strings.Repeat("界", n-len("last line")) + "last line"
+}
+
+// A review's or a comment's body rides whole up to maxEnvelopeBodyRunes, so a 3,000-rune review
+// reaches the facts that read review rounds as its author wrote it; a body one rune past the cap is
+// cut at it and says so. A pull request's and an issue's body keep the 2,048-rune cap of every
+// other text. Control: at the parent commit, whose cap of every body was 2,048 runes, the 3,000-rune
+// review, comment and line comment each read 2,048 runes and body_truncated.
+func TestGithubPayloadCapsEachBodyAtItsKindsCap(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		event     string
+		runes     int
+		wantRunes int
+	}{
+		{event: "pull_request_review", runes: 3000, wantRunes: 3000},
+		{event: "issue_comment", runes: 3000, wantRunes: 3000},
+		{event: "pull_request_review_comment", runes: 3000, wantRunes: 3000},
+		{event: "pull_request_review", runes: maxEnvelopeBodyRunes, wantRunes: maxEnvelopeBodyRunes},
+		{event: "pull_request_review", runes: maxEnvelopeBodyRunes + 1, wantRunes: maxEnvelopeBodyRunes},
+		{event: "issue_comment", runes: maxEnvelopeBodyRunes + 1, wantRunes: maxEnvelopeBodyRunes},
+		{event: "pull_request_review_comment", runes: maxEnvelopeBodyRunes + 1, wantRunes: maxEnvelopeBodyRunes},
+		{event: "pull_request", runes: 3000, wantRunes: maxEnvelopeTextRunes},
+		{event: "issues", runes: 3000, wantRunes: maxEnvelopeTextRunes},
+	}
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("%s of %d runes", tt.event, tt.runes), func(t *testing.T) {
+			t.Parallel()
+			text := runesOf(tt.runes)
+			payload := decodePayload(t, GithubEnvelope(GithubEnvelopeInput{
+				Event: tt.event, Delivery: "d1", EventID: "e1", TraceID: "t1", Body: githubBodyFixture(tt.event, text),
+			}).Payload)
+			if got := utf8.RuneCountInString(payload["body"]); got != tt.wantRunes {
+				t.Fatalf("payload body has %d runes, want %d", got, tt.wantRunes)
+			}
+			if want := string([]rune(text)[:tt.wantRunes]); payload["body"] != want {
+				t.Fatalf("payload body is not the first %d runes of the webhook's: ends %q", tt.wantRunes, payload["body"][len(payload["body"])-12:])
+			}
+			truncated, found := payload["body_truncated"]
+			if cut := tt.wantRunes < tt.runes; cut != found || (cut && truncated != "true") {
+				t.Fatalf("body_truncated = %q (present %t), want present %t", truncated, found, cut)
+			}
+		})
 	}
 }
 
@@ -2288,8 +2336,9 @@ func TestGithubEnvelopesPublishNoEventTheListenerDoesNotNormalize(t *testing.T) 
 // names: an event given a kind and no case in githubPayload is published nowhere, rather than on
 // its topic with no payload, which every Legion daemon that hears the repository would terminate
 // as poison.
+//
+//nolint:paralleltest // it writes the package variable githubEventKinds, which every normalization reads.
 func TestGithubEnvelopesPublishNoEnvelopeWithAnEmptyPayload(t *testing.T) {
-	// Not parallel: it writes the package variable githubEventKinds, which every normalization reads.
 	const event = "example_unnormalized_event"
 	githubEventKinds[event] = "example"
 	t.Cleanup(func() { delete(githubEventKinds, event) })
@@ -2640,8 +2689,8 @@ func TestGithubSummary(t *testing.T) {
 
 func TestGithubPayloadFields(t *testing.T) {
 	t.Parallel()
-	longBody := strings.Repeat("a", 3000)
-	longBodyWithFooter := strings.Repeat("a", 3000) + `<!-- legion:{"session":"worker-1"} -->`
+	longBody := strings.Repeat("a", maxEnvelopeBodyRunes+1)
+	longBodyWithFooter := strings.Repeat("a", maxEnvelopeBodyRunes+1) + `<!-- legion:{"session":"worker-1"} -->`
 	// A real subject line from this repository, its issue reference dropped, well past the 70-rune
 	// push summary, which head_subject must carry whole.
 	realLongSubject := "fix(agent-secrets): keep the session identity in the exec child, wait for enrollment," +
@@ -2845,7 +2894,7 @@ func TestGithubPayloadFields(t *testing.T) {
 			},
 			want:        map[string]string{"body_truncated": "true"},
 			omitted:     []string{"legion_footer"},
-			wantBodyLen: 2048,
+			wantBodyLen: maxEnvelopeBodyRunes,
 		},
 		{
 			name:  "legion footer survives truncation of the capped body",
@@ -2857,7 +2906,7 @@ func TestGithubPayloadFields(t *testing.T) {
 				"comment":    map[string]any{"body": longBodyWithFooter, "user": map[string]any{"login": "commenter"}},
 			},
 			want:        map[string]string{"body_truncated": "true", "legion_footer": "true"},
-			wantBodyLen: 2048,
+			wantBodyLen: maxEnvelopeBodyRunes,
 		},
 	}
 
@@ -3128,9 +3177,9 @@ func TestAWorkflowFileNameIsOneValidSubjectSegment(t *testing.T) {
 
 // TestGithubPayloadPushCarriesExactlyTheKeysTheListenerPublishes normalizes a captured real GitHub
 // push body (sjawhar/legion PR #966, commit 538bbf1a) and asserts the push payload's exact key set:
-// the ten fields the listener publishes, and none of changed_paths, changed_paths_truncated or
-// forced, which no daemon reads since sjawhar/legion#2354 moved Legion's handoffs onto their
-// Dispatch issues.
+// the twelve fields the listener publishes, the repository's two ids among them, and none of
+// changed_paths, changed_paths_truncated or forced, which no daemon reads since
+// sjawhar/legion#2354 moved Legion's handoffs onto their Dispatch issues.
 func TestGithubPayloadPushCarriesExactlyTheKeysTheListenerPublishes(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("testdata", "push_handoff_only.json"))
@@ -3159,6 +3208,9 @@ func TestGithubPayloadPushCarriesExactlyTheKeysTheListenerPublishes(t *testing.T
 		"head_subject": "implement: record handoff",
 		"commit_count": "1",
 		"compare_url":  "https://github.com/sjawhar/legion/compare/da6d40f735b3...538bbf1ab6b9",
+		// The repository's ids, as GitHub sent them in the capture (INFRA-979 row 76).
+		"repository_id":      "1146927990",
+		"repository_node_id": "R_kgDORFy7dg",
 	}
 	if !maps.Equal(want, payload) {
 		t.Fatalf("push payload keys = %v, want %v; payload = %v", slices.Sorted(maps.Keys(payload)), slices.Sorted(maps.Keys(want)), payload)

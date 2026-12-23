@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -13,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -30,16 +34,19 @@ type schemaFK struct {
 }
 
 // ownedSchema is the public schema read for TestNoTextOfAPrivateProjectSurvivesTheCopy: which
-// tables a project owns, and how a private project's rows of each are selected. A table is owned
-// where a column names its project (project, project_key) or its issue (issue_key), where it is
-// projects itself, or where a foreign key names an owned table, so a table a migration adds is
-// owned the day it names a project or hangs off a project's rows, whatever copyRules says.
+// tables hold private rows, by the copy's own definition (copyIDSchema.holdsPrivateRows), and
+// how a private project's rows of each are selected: through the column that names a row's
+// project or issue, a foreign key that names such a table's private row, or, for a node or a
+// tuple table, the copy's selection of a private node (privateNodeWhere).
 type ownedSchema struct {
 	tables []string
 	cols   map[string][]ownedColumn
 	fks    map[string][]schemaFK
-	owner  map[string]string
-	parent map[string]schemaFK
+	ids    *copyIDSchema
+	// owner is the column that names each table's project or, where issueOwner says so, issue.
+	owner      map[string]string
+	issueOwner map[string]bool
+	parent     map[string]schemaFK
 	// checks holds each one-column check's expression, and literals the quoted literals in them,
 	// by table and column.
 	checks   map[string]map[string][]string
@@ -50,13 +57,19 @@ var checkLiteralRE = regexp.MustCompile(`'((?:[^']|'')*)'::`)
 
 func readOwnedSchema(t *testing.T, ctx context.Context, database *store.Store) *ownedSchema {
 	t.Helper()
+	ids, err := readCopyIDSchema(ctx, database.Pool)
+	if err != nil {
+		t.Fatalf("read the copy's schema of private rows: %v", err)
+	}
 	s := &ownedSchema{
-		cols:     map[string][]ownedColumn{},
-		fks:      map[string][]schemaFK{},
-		owner:    map[string]string{},
-		parent:   map[string]schemaFK{},
-		checks:   map[string]map[string][]string{},
-		literals: map[string]map[string][]string{},
+		cols:       map[string][]ownedColumn{},
+		fks:        map[string][]schemaFK{},
+		ids:        ids,
+		owner:      map[string]string{},
+		issueOwner: map[string]bool{},
+		parent:     map[string]schemaFK{},
+		checks:     map[string]map[string][]string{},
+		literals:   map[string]map[string][]string{},
 	}
 	rows, err := database.Pool.Query(ctx, `
 		select c.table_name, c.column_name, c.data_type, c.udt_name, c.is_nullable = 'YES',
@@ -138,34 +151,28 @@ func readOwnedSchema(t *testing.T, ctx context.Context, database *store.Store) *
 		t.Fatalf("list checks: %v", err)
 	}
 
-	s.owner["projects"] = "key"
 	for _, table := range s.tables {
-		if table == "projects" {
-			continue
-		}
-		for _, name := range []string{"project", "project_key", "issue_key"} {
-			if s.column(table, name) != nil {
-				s.owner[table] = name
-				break
-			}
-		}
-	}
-	for changed := true; changed; {
-		changed = false
-		for _, table := range s.tables {
-			if s.owned(table) {
-				continue
-			}
+		switch {
+		case len(ids.projectCols[table]) > 0:
+			s.owner[table] = ids.projectCols[table][0]
+		case len(ids.issueCols[table]) > 0:
+			s.owner[table], s.issueOwner[table] = ids.issueCols[table][0], true
+		case !s.nodeOrTuples(table):
 			for _, f := range s.fks[table] {
 				if f.Ref != table && s.owned(f.Ref) {
 					s.parent[table] = f
-					changed = true
 					break
 				}
 			}
 		}
 	}
 	return s
+}
+
+// nodeOrTuples reports whether table is a node table a rule names (ValueTuplesOf) or the tuple
+// table of one, whose private rows are its private nodes and their tuples.
+func (s *ownedSchema) nodeOrTuples(table string) bool {
+	return s.ids.nodes[table] != "" || copyRules[table].ValueTuplesOf != ""
 }
 
 func (s *ownedSchema) column(table, name string) *ownedColumn {
@@ -178,26 +185,25 @@ func (s *ownedSchema) column(table, name string) *ownedColumn {
 }
 
 func (s *ownedSchema) owned(table string) bool {
-	if s.owner[table] != "" {
-		return true
-	}
-	_, ok := s.parent[table]
-	return ok
+	return s.ids.holdsPrivateRows(table, nil)
 }
 
 // privateWhere selects, with alias the table's alias and $1::text[] the private project keys, the
-// rows of table a private project owns: through the column that names its project or issue, or
-// through any of its foreign keys that names a private row of an owned table.
+// rows of table a private project owns: through the column that names its project or issue, as
+// the copy selects a node table's private nodes and their tuples, or through any of its foreign
+// keys that names a private row of an owned table.
 func (s *ownedSchema) privateWhere(table, alias string, depth int) string {
 	return s.privateWhereFrom(table, alias, depth, map[string]bool{})
 }
 
 func (s *ownedSchema) privateWhereFrom(table, alias string, depth int, seen map[string]bool) string {
-	switch col := s.owner[table]; col {
-	case "key", "project", "project_key":
+	switch col := s.owner[table]; {
+	case col != "" && s.issueOwner[table]:
+		return fmt.Sprintf("exists (select 1 from issues i%d where i%d.key = %s.%s and i%d.project_key = any($1::text[]))", depth, depth, alias, quoteIdent(col), depth)
+	case col != "":
 		return fmt.Sprintf("%s.%s = any($1::text[])", alias, quoteIdent(col))
-	case "issue_key":
-		return fmt.Sprintf("exists (select 1 from issues i%d where i%d.key = %s.issue_key and i%d.project_key = any($1::text[]))", depth, depth, alias, depth)
+	case s.nodeOrTuples(table):
+		return s.ids.private(table, alias, 0, nil)
 	}
 	seen = maps.Clone(seen)
 	seen[table] = true
@@ -321,6 +327,43 @@ func copyPlantedKeyRE(keys []string) string {
 	return `(^|[^A-Za-z0-9])(` + strings.Join(keys, "|") + `)($|[^A-Za-z0-9])`
 }
 
+// copyPlantTie is a column a trigger holds to a form over other columns of its row: reads names
+// those columns, and form is the column's value given each one's.
+type copyPlantTie struct {
+	reads []string
+	form  func(value func(col string) string) string
+}
+
+// copyPlantTies are the tied columns of each table (copyPlantTie). A tied column takes no marker
+// of its own, since the trigger refuses any value but its form; the update that plants a column
+// its form reads writes the form again (tiedSets), so the tied column carries what that planted.
+var copyPlantTies = map[string]map[string]copyPlantTie{
+	// backlink_mark_ask_blocks (migration 20261221015400) refuses a row whose node_id is not
+	// ask/<ask_id>#<block_id>.
+	"ask_blocks": {"node_id": {reads: []string{"ask_id", "block_id"}, form: func(value func(string) string) string {
+		return "'ask/' || " + value("ask_id") + "::text || '#' || " + value("block_id")
+	}}},
+}
+
+// tiedSets is what an update of table that sets col to value sets beside it: each column tied to
+// col (copyPlantTies) written again from value, each as ", column = form".
+func tiedSets(table, col, value string) string {
+	var sets string
+	for _, name := range slices.Sorted(maps.Keys(copyPlantTies[table])) {
+		tie := copyPlantTies[table][name]
+		if !slices.Contains(tie.reads, col) {
+			continue
+		}
+		sets += ", " + quoteIdent(name) + " = " + tie.form(func(read string) string {
+			if read == col {
+				return value
+			}
+			return "t." + quoteIdent(read)
+		})
+	}
+	return sets
+}
+
 // columnText is column c of row t as text: a bytea's read as escaped text, as its UTF-8 bytes show.
 func columnText(c ownedColumn) string {
 	if strings.EqualFold(c.UDTName, "bytea") {
@@ -334,19 +377,22 @@ func columnText(c ownedColumn) string {
 // its text-bearing columns, TextCols and the id, key and meta-text columns alike: a column that
 // holds a repository (RepoCols) the private repository repo; a key column (KeyCols, ProjectKeyCol,
 // IssueKeyCol) a private project's key in its form, which its private rows hold already where they
-// name one (keys[0], or issueKey, one of its issues); every other column marker, in a form its
-// checks allow. A column whose row cannot take one carries a reason: its type holds no text, it is
-// generated from its row, a check refuses each value that holds the marker, or a foreign key holds
-// it to a column the test plants or that carries a reason itself. It fails by name on each column
-// with neither, and answers every column with what it planted or why it planted nothing.
+// name one (keys[0], or issueKey, one of its issues); every other column marker, in the first form
+// its checks allow (shapedMarkers); a column a trigger ties to others (copyPlantTies) what their
+// planting writes into it. A node table and its tuple table take rows of the test's own
+// (plantPrivateNodes). A column whose row cannot take one carries a reason: its type holds no
+// text, it is generated from its row, a check refuses each form of the marker, or a foreign key
+// holds it to a column the test plants or that carries a reason itself. It fails by name on each
+// column with neither, and answers every column with what it planted or why it planted nothing.
 func plantEveryOwnedTable(t *testing.T, ctx context.Context, database *store.Store, s *ownedSchema, private, keys []string, issueKey, marker, repo string) []plantedColumn {
 	t.Helper()
-	markerHeld := func(c ownedColumn) string {
-		return fmt.Sprintf("lower(%s) like '%%%s%%'", columnText(c), strings.ToLower(marker))
-	}
 	var out []plantedColumn
 	fkReasons := map[string]string{}
-	for n, table := range s.keptOwnedTables() {
+	tables := s.keptOwnedTables()
+	for n, table := range tables {
+		if s.nodeOrTuples(table) {
+			continue
+		}
 		rule := copyRules[table]
 		where := s.privateWhere(table, "t", 0)
 		var held int
@@ -368,6 +414,7 @@ func plantEveryOwnedTable(t *testing.T, ctx context.Context, database *store.Sto
 			}
 		}
 		keyCols := append(slices.Clone(rule.KeyCols), rule.ProjectKeyCol, rule.IssueKeyCol, s.owner[table])
+		var tied []plantedColumn
 		for _, c := range s.cols[table] {
 			p := plantedColumn{table: table, column: c.Name}
 			col := quoteIdent(c.Name)
@@ -376,6 +423,9 @@ func plantEveryOwnedTable(t *testing.T, ctx context.Context, database *store.Sto
 				p.reason = fmt.Sprintf("its type (%s) holds no text", c.UDTName)
 			case c.Generated:
 				p.reason = "it is generated from the columns of its row"
+			case copyPlantTies[table][c.Name].form != nil:
+				p.held = tokenHeld(c, marker)
+				tied = append(tied, p)
 			case fkOf[c.Name] != "":
 				p.reason = "a foreign key holds it to " + fkOf[c.Name]
 				fkReasons[table+"."+c.Name] = fkOf[c.Name]
@@ -384,7 +434,7 @@ func plantEveryOwnedTable(t *testing.T, ctx context.Context, database *store.Sto
 				// check across columns that refuses the repository in a second column of one row
 				// (repo_projects' renamed_to <> repo) gets the name the repository was renamed from,
 				// which the private project's row names too.
-				sql := fmt.Sprintf("update %s t set %s = %s where %s and (t.%s is null or strpos(lower(t.%s::text), $2) = 0)", quoteIdent(table), col, typedValue(c, "$2"), where, col, col)
+				sql := fmt.Sprintf("update %s t set %s = %s%s where %s and (t.%s is null or strpos(lower(t.%s::text), $2) = 0)", quoteIdent(table), col, typedValue(c, "$2"), tiedSets(table, c.Name, typedValue(c, "$2")), where, col, col)
 				_, err := database.Pool.Exec(ctx, sql, private, repo)
 				if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "23514" {
 					_, err = database.Pool.Exec(ctx, sql, private, repo+"-renamed")
@@ -395,7 +445,7 @@ func plantEveryOwnedTable(t *testing.T, ctx context.Context, database *store.Sto
 				p.held = fmt.Sprintf("strpos(lower(%s), %s) > 0", columnText(c), sqlLiteral(repo))
 			case slices.Contains(keyCols, c.Name):
 				key := issueKey
-				if c.Name == rule.ProjectKeyCol || c.Name == s.owner[table] || strings.Contains(c.Name, "project") {
+				if c.Name == rule.ProjectKeyCol || (c.Name == s.owner[table] && !s.issueOwner[table]) || strings.Contains(c.Name, "project") {
 					key = keys[0]
 				}
 				p.held = fmt.Sprintf("%s ~ %s", columnText(c), sqlLiteral(copyPlantedKeyRE(keys)))
@@ -406,7 +456,7 @@ func plantEveryOwnedTable(t *testing.T, ctx context.Context, database *store.Sto
 				// Rows that hold a value go first, and only where no private row then holds the
 				// key do the empty ones take it, so a check tying the column to another one holds.
 				for _, filter := range []string{"%[1]s is not null", "not exists (select 1 from %[2]s t where %[3]s and (%[4]s))"} {
-					sql := fmt.Sprintf("update %s t set %s = %s where %s and (%s is null or not (%s)) and ", quoteIdent(table), col, typedValue(c, "$2"), where, columnText(c), p.held) +
+					sql := fmt.Sprintf("update %s t set %s = %s%s where %s and (%s is null or not (%s)) and ", quoteIdent(table), col, typedValue(c, "$2"), tiedSets(table, c.Name, typedValue(c, "$2")), where, columnText(c), p.held) +
 						fmt.Sprintf(filter, columnText(c), quoteIdent(table), where, p.held)
 					if _, err := database.Pool.Exec(ctx, sql, private, key); err != nil {
 						t.Errorf("plant a private project's key in %s.%s: %v\n%s", table, c.Name, err, sql)
@@ -415,16 +465,14 @@ func plantEveryOwnedTable(t *testing.T, ctx context.Context, database *store.Sto
 				}
 			default:
 				forms := shapedMarkers(ctx, database, table, c, marker)
-				allowed := false
-				for _, candidate := range forms {
-					allowed = allowed || s.allows(ctx, database, table, c, typedValue(c, "$1"), candidate)
-				}
-				if !allowed {
-					p.reason = "a check refuses each value that holds the marker: " + strings.Join(s.checks[table][c.Name], "; ")
+				if !slices.ContainsFunc(forms, func(f markerForm) bool {
+					return s.allows(ctx, database, table, c, typedValue(c, "$1"), f.value+markerSuffix(f.value)) || s.allows(ctx, database, table, c, typedValue(c, "$1"), f.value)
+				}) {
+					p.reason = "a check refuses each form of the marker: " + strings.Join(s.checks[table][c.Name], "; ")
 					break
 				}
-				p.held = markerHeld(c)
-				err := plantColumn(ctx, database, s, table, c, where, private, marker, forms)
+				planted, err := plantColumn(ctx, database, s, table, c, where, private, marker, forms)
+				p.held = tokenHeld(c, planted.token)
 				if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "23503" {
 					// Rows of another table name the private rows' values by a foreign key, so the
 					// marker goes into a private row of its own that none names, which holds it in
@@ -433,6 +481,11 @@ func plantEveryOwnedTable(t *testing.T, ctx context.Context, database *store.Sto
 					if !ownRow {
 						err = insertPrivateRow(ctx, database, s, table, map[string]bool{}, private, issueKey, marker, repo, n)
 						ownRow = err == nil
+					}
+					if form, ok := s.insertedForm(ctx, database, table, c, marker); ok {
+						p.held = tokenHeld(c, form.token)
+					} else if err == nil {
+						err = errors.New("its checks allow no form of the marker in a private row of its own")
 					}
 				}
 				if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "23514" {
@@ -456,7 +509,15 @@ func plantEveryOwnedTable(t *testing.T, ctx context.Context, database *store.Sto
 			}
 			out = append(out, p)
 		}
+		for _, p := range tied {
+			var holding int
+			err := database.Pool.QueryRow(ctx, fmt.Sprintf("select count(*) from %s t where %s and %s", quoteIdent(table), where, p.held), private).Scan(&holding)
+			if err != nil || holding == 0 {
+				t.Errorf("%s.%s: a trigger ties it to %s, and their planting left the marker in no private row of it (%v)", table, p.column, strings.Join(copyPlantTies[table][p.column].reads, ", "), err)
+			}
+		}
 	}
+	out = append(out, plantPrivateNodes(t, ctx, database, s, private, keys, issueKey, marker, len(tables))...)
 	byName := map[string]plantedColumn{}
 	for _, p := range out {
 		byName[p.table+"."+p.column] = p
@@ -478,43 +539,114 @@ func plantEveryOwnedTable(t *testing.T, ctx context.Context, database *store.Sto
 	return out
 }
 
-// plantPrivateValueTuples adds, in every tuple table a rule names the node table of
-// (ValueTuplesOf), a value tuple holding marker to each private node: each node of a private
-// project, where the node table names projects, each part of a private project's issue by a
-// part_of tuple of the table, as workflowstore ties a run or a plan to its issue, and each whose
-// visibility is 'author'. A node table that holds no private node first gets an author-only node,
-// so every tuple table holds a private value. It answers how many tuples it added to each table.
+// plantPrivateNodes adds, to each node table a rule names (ValueTuplesOf) and to its tuple table,
+// rows of the test's own, private as a store package's are: a node that is part of the private
+// issue issueKey by a part_of tuple, and a second tuple of it. The node holds the marker in each
+// text-bearing column but the one that names its project, which holds a private project's key, so
+// its tuples' columns that name it (from_kind, from_id) hold the marker too; the second tuple holds
+// it in each other text-bearing column. The marker stands in a word that names the node table,
+// which no other table's row holds, so only these private rows make it a private word of the id
+// rule; the node's id also names its issue, as a run's or a plan's does, so each replica of it
+// takes an id of its own. A node's other private rows keep what they hold, since their tuples are
+// what makes them private. It answers each column of both tables with what it planted or why it
+// planted nothing.
+func plantPrivateNodes(t *testing.T, ctx context.Context, database *store.Store, s *ownedSchema, private, keys []string, issueKey, marker string, n int) []plantedColumn {
+	t.Helper()
+	var out []plantedColumn
+	for _, nodes := range slices.Sorted(maps.Keys(s.ids.nodes)) {
+		tuples := s.ids.nodes[nodes]
+		own := marker + strings.ReplaceAll(nodes, "_", "")
+		kind, id := markerCandidates(own, "kind")[0], markerCandidates(own, "id")[0]+" "+issueKey
+		for _, row := range []struct {
+			table  string
+			values map[string]string
+		}{
+			{nodes, map[string]string{"kind": kind, "id": id}},
+			{tuples, map[string]string{"from_kind": kind, "from_id": id, "kind": graphstore.TuplePartOf, "to_kind": "issue", "to_id": issueKey}},
+			{tuples, map[string]string{"from_kind": kind, "from_id": id}},
+		} {
+			if err := insertMarkedRow(ctx, database, s, row.table, row.values, private, own, n); err != nil {
+				t.Errorf("add a private row of the test's own to %s: %v", row.table, err)
+			}
+		}
+		for _, table := range []string{nodes, tuples} {
+			for _, c := range s.cols[table] {
+				p := plantedColumn{table: table, column: c.Name}
+				switch {
+				case !isTextBearingType(c.DataType, c.UDTName):
+					p.reason = fmt.Sprintf("its type (%s) holds no text", c.UDTName)
+				case c.Generated:
+					p.reason = "it is generated from the columns of its row"
+				case c.Name == s.owner[table]:
+					p.held = fmt.Sprintf("%s ~ %s", columnText(c), sqlLiteral(copyPlantedKeyRE(keys)))
+				default:
+					p.held = tokenHeld(c, marker)
+				}
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+// insertMarkedRow adds one row to table: each column values names takes its value, the column
+// that names the row's project a private project's key, each other text-bearing column the first
+// form of marker its checks allow (insertedForm), and each other column its default, or a value
+// its type and its checks allow where it has none.
+func insertMarkedRow(ctx context.Context, database *store.Store, s *ownedSchema, table string, values map[string]string, private []string, marker string, n int) error {
+	args := []any{private}
+	param := func(v any) string {
+		args = append(args, v)
+		return "$" + strconv.Itoa(len(args))
+	}
+	var names, exprs []string
+	for _, c := range s.cols[table] {
+		var v string
+		switch {
+		case c.Generated:
+			continue
+		case values[c.Name] != "":
+			v = typedValue(c, param(values[c.Name]))
+		case c.Name == s.owner[table]:
+			v = typedValue(c, param(private[0]))
+		case isTextBearingType(c.DataType, c.UDTName):
+			form, ok := s.insertedForm(ctx, database, table, c, marker)
+			if !ok {
+				return fmt.Errorf("the checks of %s allow no form of the marker", c.Name)
+			}
+			v = typedValue(c, param(form.value))
+		case c.Nullable || c.HasDefault:
+			continue
+		default:
+			var ok bool
+			if v, ok = s.requiredValue(ctx, database, table, c, n, "true", param); !ok {
+				return fmt.Errorf("column %s (%s) is required, and the test has no value for it that its type and its checks allow", c.Name, c.UDTName)
+			}
+		}
+		names = append(names, quoteIdent(c.Name))
+		exprs = append(exprs, v)
+	}
+	// $1, the private project keys, is named by every statement, so its type is known when no
+	// column names it.
+	sql := fmt.Sprintf("insert into %s (%s) select %s where $1::text[] is not null", quoteIdent(table), strings.Join(names, ", "), strings.Join(exprs, ", "))
+	if _, err := database.Pool.Exec(ctx, sql, args...); err != nil {
+		return fmt.Errorf("%w\n%s", err, sql)
+	}
+	return nil
+}
+
+// plantPrivateValueTuples adds, in the tuple table of each node table a rule names (ValueTuplesOf),
+// a value tuple holding marker to each private node (privateNodeWhere), the test's own
+// (plantPrivateNodes) among them. It answers how many tuples it added to each table.
 func plantPrivateValueTuples(t *testing.T, ctx context.Context, database *store.Store, s *ownedSchema, private []string, marker string) map[string]int64 {
 	t.Helper()
 	added := map[string]int64{}
-	for _, table := range slices.Sorted(maps.Keys(copyRules)) {
-		nodes := copyRules[table].ValueTuplesOf
-		if nodes == "" {
-			continue
-		}
-		owner := fmt.Sprintf(`(n.visibility = 'author' or exists (
-			select 1 from %s p join issues i on i.key = p.to_id
-			where p.from_kind = n.kind and p.from_id = n.id and p.kind = 'part_of' and p.to_kind = 'issue' and i.project_key = any($1::text[])))`, quoteIdent(table))
-		if s.column(nodes, "project_key") != nil {
-			owner = `(n.project_key = any($1::text[]) or ` + owner + `)`
-		}
-		var held bool
-		if err := database.Pool.QueryRow(ctx, fmt.Sprintf(`select exists (select 1 from %s n where %s)`, quoteIdent(nodes), owner), private).Scan(&held); err != nil {
-			t.Errorf("read the private nodes of %s: %v", nodes, err)
-			continue
-		}
-		if !held {
-			if _, err := database.Pool.Exec(ctx, fmt.Sprintf(`
-				insert into %s (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-				values ('planted', 'author-only', 'planted', 'author', 'live', now(), '{"kind":"user","id":"alice"}', 0)`, quoteIdent(nodes))); err != nil {
-				t.Errorf("add an author-only node to %s: %v", nodes, err)
-				continue
-			}
-		}
+	for _, nodes := range slices.Sorted(maps.Keys(s.ids.nodes)) {
+		table := s.ids.nodes[nodes]
 		tag, err := database.Pool.Exec(ctx, fmt.Sprintf(`
 			insert into %s (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			select n.kind, n.id, 'planted_note', 'value', 'planted ' || $2::text || ' ' || n.id, now(), coalesce(n.made_by, '{"kind":"user","id":"alice"}'::jsonb), 0, true
-			from %s n where %s`, quoteIdent(table), quoteIdent(nodes), owner), private, marker)
+			from %s n where %s`, quoteIdent(table), quoteIdent(nodes), privateNodeWhere(table, s.column(nodes, "project_key") != nil)), private, marker)
 		if err != nil {
 			t.Errorf("add a private value tuple to %s: %v", table, err)
 			continue
@@ -525,46 +657,50 @@ func plantPrivateValueTuples(t *testing.T, ctx context.Context, database *store.
 }
 
 // plantColumn writes marker into column c of table's private rows: it adds the marker to each value
-// of a column of free text, and otherwise writes one of forms (shapedMarkers) that the column's
-// checks allow, each row's own; rows that hold a value go first, so a check tying the column to
-// another one holds.
-func plantColumn(ctx context.Context, database *store.Store, s *ownedSchema, table string, c ownedColumn, where string, private []string, marker string, forms []string) error {
+// of a column of free text, and otherwise writes the first of forms (shapedMarkers) that the
+// column's checks allow, made each row's own where they allow that too; rows that hold a value go
+// first, so a check tying the column to another one holds. It answers the form it wrote.
+func plantColumn(ctx context.Context, database *store.Store, s *ownedSchema, table string, c ownedColumn, where string, private []string, marker string, forms []markerForm) (markerForm, error) {
 	col := quoteIdent(c.Name)
 	type attempt struct {
 		set  string
 		args []any
+		form markerForm
 	}
 	var attempts []attempt
-	if forms[0] == markerCandidates(marker, c.Name)[0] {
-		attempts = append(attempts, attempt{set: addedValue(c, "t."+col), args: []any{private, marker}})
+	if forms[0].value == markerCandidates(marker, c.Name)[0] {
+		attempts = append(attempts, attempt{set: addedValue(c, "t."+col), args: []any{private, marker}, form: markerForm{token: marker}})
 	}
-	for _, candidate := range forms {
+	for _, f := range forms {
 		suffix := "left(md5(t.ctid::text), 8)"
-		if candidate == strings.ToUpper(candidate) {
+		if f.value == strings.ToUpper(f.value) {
 			suffix = "upper(" + suffix + ")"
 		}
-		if s.allows(ctx, database, table, c, typedValue(c, "$1"), candidate) {
-			attempts = append(attempts, attempt{set: typedValue(c, "($2::text || "+suffix+")"), args: []any{private, candidate}})
+		if s.allows(ctx, database, table, c, typedValue(c, "$1"), f.value+markerSuffix(f.value)) {
+			attempts = append(attempts, attempt{set: typedValue(c, "($2::text || "+suffix+")"), args: []any{private, f.value}, form: f})
+		}
+		if s.allows(ctx, database, table, c, typedValue(c, "$1"), f.value) {
+			attempts = append(attempts, attempt{set: typedValue(c, "$2"), args: []any{private, f.value}, form: f})
 		}
 	}
 	var last error
 	for _, filter := range []string{" and t." + col + " is not null", ""} {
 		for _, a := range attempts {
-			sql := fmt.Sprintf("update %s t set %s = %s where %s%s", quoteIdent(table), col, a.set, where, filter)
+			sql := fmt.Sprintf("update %s t set %s = %s%s where %s%s", quoteIdent(table), col, a.set, tiedSets(table, c.Name, a.set), where, filter)
 			tag, err := database.Pool.Exec(ctx, sql, a.args...)
 			if err != nil {
 				last = fmt.Errorf("%w\n%s", err, sql)
 				continue
 			}
 			if tag.RowsAffected() > 0 {
-				return nil
+				return a.form, nil
 			}
 		}
 	}
 	if last == nil {
 		last = errors.New("the table holds no private row")
 	}
-	return last
+	return markerForm{}, last
 }
 
 // markerCandidates are the values that carry marker in column col, plain and in lower case for a
@@ -573,34 +709,79 @@ func markerCandidates(marker, col string) []string {
 	return []string{"planted " + marker + " " + col, "planted-" + strings.ToLower(marker) + "-" + col}
 }
 
-// shapedMarkers are the values that carry marker in column c in the form its values take: a column
-// of text whose every value is capitals, digits and underscores takes the marker in capitals, one
-// whose every value is letters and digits the marker as one word, one whose every value is a
-// lower-case identifier the marker as one, and any other the marker in free text, then as an
-// identifier (markerCandidates).
-func shapedMarkers(ctx context.Context, database *store.Store, table string, c ownedColumn, marker string) []string {
-	free := markerCandidates(marker, c.Name)
+// markerForm is a value that carries the marker in a column, and token, the part of it the copy
+// must leave in no row.
+type markerForm struct{ value, token string }
+
+// markerForms are the forms that carry marker in column col: markerCandidates, then, for a column
+// whose checks hold it to a pattern, the marker alone in lower case and in capitals, each cut down
+// to 12 characters, and the hex SHA-1 and SHA-256 digests of it, a form of a commit or a digest.
+func markerForms(marker, col string) []markerForm {
+	var out []markerForm
+	for _, candidate := range markerCandidates(marker, col) {
+		out = append(out, markerForm{candidate, marker})
+	}
+	for _, word := range []string{strings.ToLower(marker), strings.ToUpper(marker)} {
+		for n := len(word); n >= 12; n-- {
+			out = append(out, markerForm{word[:n], word[:n]})
+		}
+	}
+	sha, sum := sha1.Sum([]byte(marker)), sha256.Sum256([]byte(marker))
+	return append(out, markerForm{hex.EncodeToString(sha[:]), hex.EncodeToString(sha[:])}, markerForm{hex.EncodeToString(sum[:]), hex.EncodeToString(sum[:])})
+}
+
+// markerSuffix is a sample of the 8 hex digits plantColumn adds to form to make each row's value
+// its own, in capitals where form is in capitals: what a check of the column reads beside form.
+func markerSuffix(form string) string {
+	if form == strings.ToUpper(form) {
+		return "0A1B2C3D"
+	}
+	return "0a1b2c3d"
+}
+
+// tokenHeld is the SQL test, over row t, of a row whose column c holds token, in any case.
+func tokenHeld(c ownedColumn, token string) string {
+	return fmt.Sprintf("strpos(lower(%s), %s) > 0", columnText(c), sqlLiteral(strings.ToLower(token)))
+}
+
+// insertedForm is the form of the marker a row the test adds holds in column c: the first of
+// markerForms its checks allow.
+func (s *ownedSchema) insertedForm(ctx context.Context, database *store.Store, table string, c ownedColumn, marker string) (markerForm, bool) {
+	for _, f := range markerForms(marker, c.Name) {
+		if s.allows(ctx, database, table, c, typedValue(c, "$1"), f.value) {
+			return f, true
+		}
+	}
+	return markerForm{}, false
+}
+
+// shapedMarkers are the forms that carry marker in column c (markerForms), the form its values
+// take first: a column of text whose every value is capitals, digits and underscores takes the
+// marker in capitals first, one whose every value is letters and digits the marker as one word,
+// and one whose every value is a lower-case identifier the marker as one.
+func shapedMarkers(ctx context.Context, database *store.Store, table string, c ownedColumn, marker string) []markerForm {
+	forms := markerForms(marker, c.Name)
 	switch strings.ToLower(c.UDTName) {
 	case "text", "varchar", "bpchar", "citext":
 	default:
-		return free
+		return forms
 	}
 	col := "t." + quoteIdent(c.Name)
 	var capitals, word, ident bool
 	if err := database.Pool.QueryRow(ctx, fmt.Sprintf(`select coalesce(bool_and(%[1]s ~ '^[A-Z][A-Z0-9_]*$'), false),
 		coalesce(bool_and(%[1]s ~ '^[A-Za-z0-9]+$'), false),
 		coalesce(bool_and(%[1]s ~ '^[a-z0-9][a-z0-9_.-]*$'), false) from %[2]s t`, col, quoteIdent(table))).Scan(&capitals, &word, &ident); err != nil {
-		return free
+		return forms
 	}
 	switch {
 	case capitals:
-		return []string{strings.ToUpper(marker)}
+		return append([]markerForm{{strings.ToUpper(marker), marker}}, forms...)
 	case word:
-		return []string{marker}
+		return append([]markerForm{{marker, marker}}, forms...)
 	case ident:
-		return []string{free[1]}
+		return append([]markerForm{forms[1]}, forms...)
 	}
-	return free
+	return forms
 }
 
 // addedValue is the SQL value that keeps current's text and adds $2 (the marker) to it, unique per
@@ -725,13 +906,18 @@ func insertPrivateRowWith(ctx context.Context, database *store.Store, s *ownedSc
 			continue
 		}
 		f := fkOf[c.Name]
+		var form markerForm
+		marked := false
+		if isTextBearingType(c.DataType, c.UDTName) && !plain[c.Name] {
+			form, marked = s.insertedForm(ctx, database, table, c, marker)
+		}
 		var v string
 		switch {
 		case hangs && slices.Contains(parent.Cols, c.Name):
 			v = "p." + quoteIdent(parent.Refs[slices.Index(parent.Cols, c.Name)])
 		case f.Ref != "" && len(f.Cols) > 1 && !c.Nullable:
 			v = pickReferenced(s, f, c.Name)
-		case c.Name == "issue_key":
+		case c.Name == "issue_key" || (c.Name == s.owner[table] && s.issueOwner[table]):
 			v = param(issueKey) + "::text"
 		case c.Name == s.owner[table] || c.Name == "project" || c.Name == "project_key":
 			v = param(private[0]) + "::text"
@@ -741,15 +927,8 @@ func insertPrivateRowWith(ctx context.Context, database *store.Store, s *ownedSc
 			continue
 		case slices.Contains(copyRules[table].RepoCols, c.Name) && s.allows(ctx, database, table, c, typedValue(c, "$1"), repo):
 			v = typedValue(c, param(repo))
-		case isTextBearingType(c.DataType, c.UDTName) && !plain[c.Name] && slices.ContainsFunc(markerCandidates(marker, c.Name), func(candidate string) bool {
-			return s.allows(ctx, database, table, c, typedValue(c, "$1"), candidate)
-		}):
-			for _, candidate := range markerCandidates(marker, c.Name) {
-				if s.allows(ctx, database, table, c, typedValue(c, "$1"), candidate) {
-					v = typedValue(c, param(candidate))
-					break
-				}
-			}
+		case marked:
+			v = typedValue(c, param(form.value))
 		case c.Nullable || c.HasDefault:
 			continue
 		default:

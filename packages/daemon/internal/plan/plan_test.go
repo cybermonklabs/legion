@@ -506,10 +506,10 @@ func TestTheBlockReadsMergesByItsValue(t *testing.T) {
 // line, and implementing to testing, reviewing or accepting, since the steps that read the
 // implementer's pull request come after it. Among the 41: a move back of another order than
 // today's (testing-reviewing, on implementer reviewer tester), a planner's move back to the
-// implementer (planning-implementing, on implementer planner), the merge's move back to the
+// implementer (planning-implementing, on implementer tester planner), the merge's move back to the
 // retro, and the moves of a step of a role the deployment defines, which may stand before the
 // implementer or after it: step-implementing (implementer checker), implementing-step (checker
-// implementer) and step-step (implementer checker linter).
+// implementer tester) and step-step (implementer checker linter).
 func TestCanMoveBackHoldsTheMovesBackOfEveryLineSupportedTakes(t *testing.T) {
 	never := []string{
 		"planning-retro", "implementing-retro", "testing-retro", "reviewing-retro", "accepting-retro",

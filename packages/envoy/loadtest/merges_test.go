@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"math"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -52,6 +54,7 @@ var mergeTestHeads = []prHead{
 // average one merge each 59.6 s, within 1%; it publishes each merge's two envelopes at the merge's
 // arrival, and every one the stream acknowledged is counted.
 func TestTheMergesDriverPublishesAtItsRate(t *testing.T) {
+	t.Parallel()
 	msgs, publish := capturedPublishes()
 	driver := &mergesDriver{perDay: mergesPerDayTenfold, seed: 1, workflowPath: ".github/workflows/deploy.yml",
 		heads: mergeTestHeads, authors: []string{"alice"}, tell: toldNothing, publish: publish, ackWait: time.Second}
@@ -85,6 +88,61 @@ func TestTheMergesDriverPublishesAtItsRate(t *testing.T) {
 	}
 }
 
+// silentFuture is a publish the stream never answers.
+type silentFuture struct{ msg *nats.Msg }
+
+func (f silentFuture) Ok() <-chan *nats.PubAck { return nil }
+func (f silentFuture) Err() <-chan error       { return nil }
+func (f silentFuture) Msg() *nats.Msg          { return f.msg }
+
+// An envelope the stream never answers counts as unacknowledged once the wait after the last merge
+// passes, each one of them, and the driver returns; and a run whose context ends returns at once,
+// counting each envelope still unanswered.
+func TestTheMergesDriverCountsEachEnvelopeTheStreamNeverAnswers(t *testing.T) {
+	t.Parallel()
+	_, acked := capturedPublishes()
+	silent := 0
+	publish := func(msg *nats.Msg) (nats.PubAckFuture, error) {
+		if silent < 2 {
+			silent++
+			return silentFuture{msg: msg}, nil
+		}
+		return acked(msg)
+	}
+	driver := &mergesDriver{perDay: 86_400 * 60, seed: 7, workflowPath: ".github/workflows/deploy.yml",
+		heads: mergeTestHeads, authors: []string{"alice"}, tell: toldNothing, publish: publish, ackWait: 50 * time.Millisecond}
+	from := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	done := make(chan mergesRecord, 1)
+	go func() {
+		done <- driver.run(context.Background(), from, from.Add(5*time.Second), func(context.Context, time.Time) bool { return true })
+	}()
+	var rec mergesRecord
+	select {
+	case rec = <-done:
+	case <-time.After(time.Minute):
+		t.Fatal("the driver still waits on envelopes the stream never answers, a minute past its 50 ms wait")
+	}
+	if rec.Unacked != 2 || rec.Acked != rec.Envelopes-2 || !strings.Contains(rec.FirstError, "no acknowledgement within") {
+		t.Errorf("the record is %+v; want the two envelopes the stream never answered unacknowledged and every other acknowledged", rec)
+	}
+
+	silent = 0
+	driver.ackWait = time.Hour
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	go func() {
+		done <- driver.run(ctx, from, from.Add(5*time.Second), func(context.Context, time.Time) bool { return true })
+	}()
+	select {
+	case rec = <-done:
+	case <-time.After(time.Minute):
+		t.Fatal("the driver waits on the stream past the end of its run")
+	}
+	if rec.Unacked != 2 || !strings.Contains(rec.FirstError, "before the run ended") {
+		t.Errorf("the record of a run that ended is %+v; want the two envelopes still unanswered counted", rec)
+	}
+}
+
 // mergePayload is the payload of a published merge envelope, as Dispatch's intake reads it.
 func mergePayload(t *testing.T, msg *nats.Msg) (contracts.Envelope, map[string]string) {
 	t.Helper()
@@ -108,6 +166,7 @@ func mergePayload(t *testing.T, msg *nats.Msg) (contracts.Envelope, map[string]s
 // MergeCommitSHA); each goes on the subject the normalizer names under the notification stream's
 // GitHub subjects, which Dispatch's intake filters on, with a Nats-Msg-Id of its own.
 func TestTheMergesDriversEnvelopesNameAMergedCloseAndAWorkflowRun(t *testing.T) {
+	t.Parallel()
 	msgs, publish := capturedPublishes()
 	const workflowPath = ".github/workflows/deploy.yml"
 	authors := []string{"alice", "bob"}
@@ -143,5 +202,46 @@ func TestTheMergesDriversEnvelopesNameAMergedCloseAndAWorkflowRun(t *testing.T) 
 			payload["head_branch"] != "main" || payload["conclusion"] != "success" || payload["head_sha"] != mergeSHA || payload["repo"] != head.Repo {
 			t.Errorf("merge %d's workflow envelope on %s has %v, want kind workflow, the completed run of %s on main at %s", n, workflow.Subject, payload, workflowPath, mergeSHA)
 		}
+	}
+}
+
+// merges.json's settings_given is the word of loadgen delivery-settings' record (-merge-settings):
+// given where the record says the load test gave the copy its delivery settings, and not where it
+// says the copy held its own. A run with no record, or with a file that is no record, is refused
+// naming it.
+func TestMergesJSONSaysTheSettingsGivenAsTheDeliverySettingsRecordSays(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	at := time.Date(2026, 12, 22, 3, 40, 0, 0, time.UTC)
+	for _, given := range []bool{true, false} {
+		path := filepath.Join(dir, "delivery-settings-"+strconv.FormatBool(given)+".json")
+		if err := os.WriteFile(path, []byte(`{"given": `+strconv.FormatBool(given)+`, "at": "`+at.Format(time.RFC3339)+`"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		read, err := readMergeSettings(path)
+		if err != nil {
+			t.Fatalf("a record that says given %t: %v", given, err)
+		}
+		driver := &mergesDriver{perDay: mergesPerDayTenfold, seed: 1, settingsGiven: read, heads: mergeTestHeads, authors: []string{"alice"}, tell: toldNothing, ackWait: time.Second}
+		rec := driver.run(context.Background(), at, at.Add(time.Hour), func(context.Context, time.Time) bool { return false })
+		b, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rec.SettingsGiven != given || strings.Contains(string(b), `"settings_given":true`) != given {
+			t.Errorf("a record that says given %t made merges.json %s, want settings_given %t", given, b, given)
+		}
+	}
+
+	missing := filepath.Join(dir, "delivery-settings.json")
+	if _, err := readMergeSettings(missing); err == nil || !strings.Contains(err.Error(), missing) || !strings.Contains(err.Error(), "no record of loadgen delivery-settings") {
+		t.Errorf("a run with no record of delivery-settings answered %v, want a refusal naming the missing record %s", err, missing)
+	}
+	notRecord := filepath.Join(dir, "seeded-heads.json")
+	if err := os.WriteFile(notRecord, []byte(`{"heads": []}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readMergeSettings(notRecord); err == nil || !strings.Contains(err.Error(), notRecord) {
+		t.Errorf("a run whose -merge-settings is no record answered %v, want a refusal naming %s", err, notRecord)
 	}
 }

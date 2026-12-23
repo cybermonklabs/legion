@@ -23,6 +23,7 @@ import (
 // clone's 7 largest at their sizes, and failing a copy that leaves out the clone's largest issue
 // and one that stores it smaller.
 func TestTheCopysLargestAreCopiesOfTheClonesLargest(t *testing.T) {
+	t.Parallel()
 	clone := make([]copyLargeIssue, 20)
 	for i := range clone {
 		clone[i] = copyLargeIssue{Key: fmt.Sprintf("ACME-%d", i+1), AnswerBytes: int64(100000 - i*1000)}
@@ -100,6 +101,7 @@ func tableChecksums(t *testing.T, ctx context.Context, pool *store.Pool) map[str
 // serves from a second database (the ranking clone), and finds every row of the source as it was:
 // the ranking reads the source by SQL alone, and no server starts on it.
 func TestTheRankingWritesNothingToTheSource(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	source := storetest.Open(t)
 	ranking := storetest.Open(t)
@@ -142,6 +144,7 @@ func TestTheRankingWritesNothingToTheSource(t *testing.T) {
 //   - with the comments-and-references candidate list dropped, the 10 comments-and-references
 //     largest are missed.
 func TestTheCandidatesHoldTheLargestAnswers(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 
@@ -397,6 +400,7 @@ func TestTheCandidatesHoldTheLargestAnswers(t *testing.T) {
 // read of copy.json, and a flawed copy records a fail naming the reason. Before loadgen copy computed
 // the verdict, copy.json held no such result.
 func TestCopyJSONCarriesTheCopyVerdict(t *testing.T) {
+	t.Parallel()
 	clone := make([]copyLargeIssue, 20)
 	for i := range clone {
 		clone[i] = copyLargeIssue{Key: fmt.Sprintf("ACME-%d", i+1), AnswerBytes: int64(100000 - i*1000)}
@@ -436,6 +440,7 @@ func TestCopyJSONCarriesTheCopyVerdict(t *testing.T) {
 // and it refuses a server that compresses the answer anyway, since the count would then be the
 // compressed size.
 func TestAnAnswersBytesAreItsUncompressedBody(t *testing.T) {
+	t.Parallel()
 	body := strings.Repeat("an issue's answer, which compresses well. ", 400)
 	var accepted []string
 	alwaysGzip := false

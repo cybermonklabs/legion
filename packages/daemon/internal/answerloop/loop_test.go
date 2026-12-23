@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/answer"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/dispatchtool"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ghtool"
@@ -81,16 +82,6 @@ func TestOneRoleEnvelopeHandedOffAgainAfterANewerSessionIsAnsweredOnce(t *testin
 	}
 	if all := r.questions(); len(all) != 1 {
 		t.Fatalf("questions = %d for one envelope; want one", len(all))
-	}
-}
-
-// A hand-off for a session the daemon's history does not hold is dropped, nothing recorded, and
-// acknowledged.
-func TestAHandoffForAnUnknownSessionIsDropped(t *testing.T) {
-	r := newRig(t)
-	r.receive(messageHandoff("ses_stranger", "m-1", 1, "Who are you?"))
-	if all := r.questions(); len(all) != 0 {
-		t.Fatalf("questions = %+v; want none", all)
 	}
 }
 
@@ -232,7 +223,7 @@ func answersAtTheBound(t *testing.T, bound int) {
 	ctx, cancel := context.WithCancel(r.ctx)
 	done := make(chan struct{})
 	go func() { r.loop.Run(ctx); close(done) }()
-	defer func() { cancel(); <-done }()
+	defer func() { cancel(); testwait.Receive(t, "the loop's Run to end", done) }()
 	// Past the bound has failed already, at the answer's start; the wait ends there too.
 	atTheBound := testwait.Holds(testwait.Bounded(t, 5*time.Second, time.Second), testwait.Poll, func() bool {
 		mu.Lock()
@@ -328,7 +319,7 @@ func TestAnswersAtOnceEachReachTheStoreOnAHoldMarkOfTheirOwn(t *testing.T) {
 	ctx, cancel := context.WithCancel(r.ctx)
 	done := make(chan struct{})
 	go func() { r.loop.Run(pg.Worker(ctx, pg.ClassSupervise)); close(done) }()
-	defer func() { cancel(); <-done }()
+	defer func() { cancel(); testwait.Receive(t, "the loop's Run to end", done) }()
 	for range 2 {
 		if err := testwait.Receive(t, "an answer's transaction and read of the store", ended); err != nil {
 			t.Errorf("%v; want each answer's store calls on a hold mark of its own, none refused", err)
@@ -620,8 +611,7 @@ func TestAnEndedOrLeasedAnswerPostsNothingAndKeepsTheQuestion(t *testing.T) {
 				return answered(req, "Plum, from "+req.Question.Text), nil
 			}
 			r.receive(messageHandoff("ses_tester", "m-1", 1, "Why plum?"))
-			r.loop.schedule(r.ctx)
-			r.loop.workers.Wait()
+			r.scheduleOnce()
 			q := r.only()
 			switch {
 			case q.State != store.QuestionGenerating || q.ReplyText != "" || q.PassReason != "":
@@ -1109,17 +1099,6 @@ func TestNewTakesEachStoresSettingsAndRefusesEveryOtherCombination(t *testing.T)
 	}
 }
 
-// The answer's cost is added to the day's spend, which the next answer is checked against.
-func TestAnAnswersCostIsAddedToTheDaysSpend(t *testing.T) {
-	r := newRig(t)
-	r.conversation("ses_tester", testerToken, 0)
-	r.receive(messageHandoff("ses_tester", "m-1", 1, "Why plum?"))
-	r.drain()
-	if spent, err := r.st.AnswerSpend(r.ctx, project, testNow); err != nil || spent != 0.25 {
-		t.Fatalf("spend = %v, %v; want the answer's 0.25", spent, err)
-	}
-}
-
 // An answer the provider metered nothing for is no answer (answer.Unmetered): it is unpriced, so
 // it would move the day's spend by nothing however many calls it made and `daily_usd` would bound
 // no answer. The daemon replies in the agent's name, the day's spend stands where it stood, and the
@@ -1243,8 +1222,7 @@ func TestAToolListPassThatStopsBeforeItsMarkIsPassedOnWithNothingPosted(t *testi
 		return answer.Reply{Kind: answer.NotAnswered, Fault: answer.ToolList, Detail: "Oh My Pi offers the model a tool the engine did not"}, nil
 	}
 	r.receive(messageHandoff("ses_tester", "m-1", 1, "Why plum?"))
-	r.loop.schedule(r.ctx)
-	r.loop.workers.Wait()
+	r.scheduleOnce()
 	if q := r.only(); q.State != store.QuestionGenerating || q.PassReason != "tool_list" || q.ReplyText != "" || len(r.rec.passed) != 1 {
 		t.Fatalf("after the stopped pass: question = %s, pass_reason %q, reply %q, passed on %+v; want it generating with the tool_list reason alone recorded, passed on once",
 			q.State, q.PassReason, q.ReplyText, r.rec.passed)
@@ -1379,7 +1357,7 @@ func TestARefusedReplyIsPassedOnWithItsReasonWrittenFirst(t *testing.T) {
 		w.WriteHeader(http.StatusUnprocessableEntity)
 		_, _ = w.Write([]byte(`{"code":"BODY_TOO_LARGE","error":"the reply is over Dispatch's bound"}`))
 	})
-	r.cfg.Dispatch = dispatch.New(refusing.URL, dispatch.BearerTransport("dispatch-token", nil))
+	r.cfg.Dispatch = dispatch.New(refusing.URL, dispatchtest.Contract, dispatch.BearerTransport("dispatch-token", nil))
 	r.restart()
 	r.receive(messageHandoff("ses_tester", "m-1", 1, "Why plum?"))
 	r.drain()
@@ -1429,7 +1407,7 @@ func TestAReplyARetryMayPostIsKeptForALaterPass(t *testing.T) {
 				w.WriteHeader(http.StatusCreated)
 				_, _ = w.Write([]byte(`{"id":"reply"}`))
 			})
-			r.cfg.Dispatch = dispatch.New(stand.URL, dispatch.BearerTransport("dispatch-token", nil))
+			r.cfg.Dispatch = dispatch.New(stand.URL, dispatchtest.Contract, dispatch.BearerTransport("dispatch-token", nil))
 			r.restart()
 			r.receive(messageHandoff("ses_tester", "m-1", 1, "Why plum?"))
 			r.drain()

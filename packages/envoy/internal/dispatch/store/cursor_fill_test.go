@@ -19,9 +19,8 @@ type cursorFillCase struct {
 	// fill is the package's instance of the fill. The log test makes its pass on a copy with a
 	// smaller batch and progress period; every other pass is the exported call's (run).
 	fill CursorFill
-	// run makes the fill's pass and done reads its record, the calls the boot loop makes.
-	run  func(*Store, context.Context) (int64, error)
-	done func(*Store, context.Context) (bool, error)
+	// run is the exported call that makes the fill's pass.
+	run func(*Store, context.Context) (int64, error)
 	// batch is the fill's batch constant, the size the exported pass logs.
 	batch int
 	// The pass's five lines, the package's constants for the fill, so a fill that logs another's
@@ -78,7 +77,7 @@ func seedPriorityMembersLogged(t *testing.T, ctx context.Context, database *Stor
 var cursorFillCases = []cursorFillCase{
 	{
 		name: "priority_members", fill: PriorityMembersFill,
-		run: (*Store).FillPriorityMembers, done: (*Store).PriorityMembersFillDone, batch: PriorityMembersBatch,
+		run: (*Store).FillPriorityMembers, batch: PriorityMembersBatch,
 		beganLine: priorityMembersFillBeganLine, waitingLine: priorityMembersFillWaitingLine,
 		fillingLine: priorityMembersFillFillingLine, finishedLine: priorityMembersFillFinishedLine,
 		nothingLine:  priorityMembersFillNothingLine,
@@ -94,7 +93,7 @@ var cursorFillCases = []cursorFillCase{
 	},
 	{
 		name: "priority_members_fields", fill: PriorityMembersFieldsFill,
-		run: (*Store).FillPriorityMembersFields, done: (*Store).PriorityMembersFieldsFillDone, batch: PriorityMembersBatch,
+		run: (*Store).FillPriorityMembersFields, batch: PriorityMembersBatch,
 		beganLine: priorityMembersFieldsFillBeganLine, waitingLine: priorityMembersFieldsFillWaitingLine,
 		fillingLine: priorityMembersFieldsFillFillingLine, finishedLine: priorityMembersFieldsFillFinishedLine,
 		nothingLine: priorityMembersFieldsFillNothingLine,
@@ -102,7 +101,7 @@ var cursorFillCases = []cursorFillCase{
 	},
 	{
 		name: "priority_members_order", fill: PriorityMembersOrderFill,
-		run: (*Store).FillPriorityMembersOrder, done: (*Store).PriorityMembersOrderFillDone, batch: PriorityMembersBatch,
+		run: (*Store).FillPriorityMembersOrder, batch: PriorityMembersBatch,
 		beganLine: priorityMembersOrderFillBeganLine, waitingLine: priorityMembersOrderFillWaitingLine,
 		fillingLine: priorityMembersOrderFillFillingLine, finishedLine: priorityMembersOrderFillFinishedLine,
 		nothingLine: priorityMembersOrderFillNothingLine,
@@ -110,7 +109,7 @@ var cursorFillCases = []cursorFillCase{
 	},
 	{
 		name: "issue_resolved", fill: IssueResolvedFill,
-		run: (*Store).FillIssueResolved, done: (*Store).IssueResolvedFillDone, batch: IssueResolvedBatch,
+		run: (*Store).FillIssueResolved, batch: IssueResolvedBatch,
 		beganLine: issueResolvedFillBeganLine, waitingLine: issueResolvedFillWaitingLine,
 		fillingLine: issueResolvedFillFillingLine, finishedLine: issueResolvedFillFinishedLine,
 		nothingLine:  issueResolvedFillNothingLine,
@@ -193,9 +192,9 @@ var cursorFillCases = []cursorFillCase{
 // several batches writes the projection of every issue it lacks, logs its start, intermediate
 // progress lines, and its finish with issue and batch counts and duration, and that the exported
 // pass logs its single nothing-to-do line when called again after done is true.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), whose lines it reads, and so does each of its subtests.
 func TestEachCursorFillLogsItsStartItsProgressAndItsFinish(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault), whose lines it reads, and so
-	// does each of its subtests.
 	for _, fill := range cursorFillCases {
 		t.Run(fill.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -209,7 +208,7 @@ func TestEachCursorFillLogsItsStartItsProgressAndItsFinish(t *testing.T) {
 			records := &logtest.Recorder{}
 			logtest.SetDefault(t, records)
 
-			if done, err := fill.done(database, ctx); err != nil || done {
+			if done, err := fill.fill.Done(ctx, database.Pool); err != nil || done {
 				t.Fatalf("%s.done = %t (%v) before the fill ran, want false", fill.fill.table, done, err)
 			}
 			processed, err := paced.Run(ctx, database)
@@ -219,7 +218,7 @@ func TestEachCursorFillLogsItsStartItsProgressAndItsFinish(t *testing.T) {
 			if processed != issueCount {
 				t.Errorf("the %s fill processed %d issues, want %d", fill.name, processed, issueCount)
 			}
-			done, err := fill.done(database, ctx)
+			done, err := fill.fill.Done(ctx, database.Pool)
 			if err != nil {
 				t.Fatalf("read %s.done after the fill: %v", fill.fill.table, err)
 			}
@@ -282,9 +281,9 @@ func TestEachCursorFillLogsItsStartItsProgressAndItsFinish(t *testing.T) {
 // wait, and that it then makes its pass at its batch constant. The store is migrated to the version
 // before the fill's first migration, as a deployment stands before its release, and the fixture
 // written there fires no trigger of the fill's projection.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), whose waiting line it reads, and so does each of its subtests.
 func TestEachCursorFillWaitsForTransactionsOlderThanTheMigration(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault), whose waiting line it reads,
-	// and so does each of its subtests.
 	for _, fill := range cursorFillCases {
 		if fill.seedWaiting == nil {
 			continue
@@ -323,7 +322,7 @@ func TestEachCursorFillWaitsForTransactionsOlderThanTheMigration(t *testing.T) {
 			testwait.Eventually(t, "the "+fill.name+" fill to wait for the pre-migration xid", func() bool {
 				return len(loggedLines(records, fill.waitingLine)) > 0
 			})
-			if done, err := fill.done(database, ctx); err != nil || done {
+			if done, err := fill.fill.Done(ctx, database.Pool); err != nil || done {
 				t.Fatalf("%s.done = %t (%v) while a pre-migration transaction was still open, want false", fill.fill.table, done, err)
 			}
 			if fill.whileWaiting != nil {
@@ -350,7 +349,7 @@ func TestEachCursorFillWaitsForTransactionsOlderThanTheMigration(t *testing.T) {
 			if fill.waited != nil {
 				fill.waited(t, ctx, database)
 			}
-			done, err := fill.done(database, ctx)
+			done, err := fill.fill.Done(ctx, database.Pool)
 			if err != nil {
 				t.Fatalf("read %s.done after the fill: %v", fill.fill.table, err)
 			}

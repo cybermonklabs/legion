@@ -16,9 +16,9 @@ import (
 // test and then serves it. The database must exist and hold nothing. Unset, the test skips: no
 // other test or lane names a database to keep, and the corpus tests build their own clone of the
 // same corpus (seedListCorpus).
+//
+//nolint:paralleltest // buildListCorpus writes listCorpusBuilt, which the corpus tests' template build (seedListCorpus) writes too, so this runs alone before them.
 func TestWriteTheListCorpusForABrowser(t *testing.T) {
-	// Not parallel: buildListCorpus writes listCorpusBuilt, which the corpus tests' template build
-	// (seedListCorpus) writes too, so this runs alone before them.
 	databaseURL := os.Getenv("DISPATCH_LIST_CORPUS_URL")
 	if databaseURL == "" {
 		t.Skip("DISPATCH_LIST_CORPUS_URL names no database to write the list corpus into; e2e/acceptance/priority-page-lab.sh sets it")
@@ -38,7 +38,7 @@ func TestWriteTheListCorpusForABrowser(t *testing.T) {
 		t.Fatalf("open the written corpus: %v", err)
 	}
 	defer database.Pool.Close()
-	if done, err := database.PriorityMembersFillDone(ctx); err != nil || !done {
+	if done, err := store.PriorityMembersFill.Done(ctx, database.Pool); err != nil || !done {
 		t.Fatalf("the written corpus reads the fill of priority_members done = %t (%v), want done", done, err)
 	}
 	t.Log(corpus.String())

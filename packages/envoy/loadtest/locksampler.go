@@ -212,8 +212,9 @@ type ungrantedSummary struct {
 	// read, in seconds: the age of its pg_locks.waitstart, which a sample reads at most one
 	// interval before the wait ends, and no less than the longest run of consecutive samples that
 	// name one backend on it, a run of n samples being n intervals. 0 when no sample saw such a
-	// wait.
+	// wait. The wait itself is up to IntervalS longer: the sampler's interval, in seconds.
 	DeployLockLongestWaitS float64 `json:"deploy_lock_longest_wait_s"`
+	IntervalS              float64 `json:"interval_s"`
 }
 
 // ungrantedGroup is the waits on one (lock type, target, mode).
@@ -239,7 +240,7 @@ type waitPair struct {
 // summarizeUngranted groups the samples' waits by (lock type, target, mode), the group that has
 // waiters in the most samples first; failedReads is the sampler's failed reads.
 func summarizeUngranted(samples []ungrantedSample, failedReads int) ungrantedSummary {
-	out := ungrantedSummary{Samples: len(samples), Errors: failedReads, Groups: []ungrantedGroup{}}
+	out := ungrantedSummary{Samples: len(samples), Errors: failedReads, Groups: []ungrantedGroup{}, IntervalS: ungrantedLockInterval.Seconds()}
 	if len(samples) == 0 {
 		return out
 	}

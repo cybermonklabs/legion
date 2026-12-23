@@ -6,12 +6,13 @@
 # limit), and a zone spread of maxSkew 1, DoNotSchedule, minDomains 3.
 #
 # The file store is production's rule (infra/gcp hubSizing, clusteredHubStoreBytes) applied to the
-# byte limits of the topology's streams on file storage (packages/envoy/topology): 48,424 MiB for
-# the CI revisions, 128,590 MiB for the CI events and 1 MiB for the measurement job, 172.87 GiB in
-# all, take S = 1.1 × 172.87 + 1 = 191.15 GiB, so 192Gi. JetStream reserves each stream's limit on
+# byte limits of the topology's streams and stores on file storage (packages/envoy/topology):
+# 48,424 MiB for the CI revisions, 128,590 MiB for the CI events, 1 MiB for the measurement job,
+# 27,648 MiB for the webhook intake's deliveries and 3,181 MiB for its body store, 202.97 GiB in
+# all, take S = 1.1 × 202.97 + 1 = 224.27 GiB, so 225Gi. JetStream reserves each stream's limit on
 # every replica against max_file_store, so production's streams place here as they do there.
 #
-# Each pod's claim is the copy's own, not production's ⌈192 / 0.9⌉ = 214Gi: it holds the run's own
+# Each pod's claim is the copy's own, not production's ⌈225 / 0.9⌉ = 250Gi: it holds the run's own
 # writes into the pod's replica, not production's retention, so cluster.sh fills __NATS_CLAIM__
 # per run (hub_claim_gi). At multiple 1 the topology's measured loads write 1,351,454 B/s
 # (revision 84.73/s × 11,652 B, workflow_job 27.01/s × 10,615 B, workflow_run 3.10/s × 24,963 B,
@@ -22,7 +23,7 @@
 # 114Gi default (R = M = 10, T = W = 1 h: 91.0 GiB, so ⌈91.0 / 0.8⌉ = 114Gi). The store is above
 # the claim, so the disk can fill before any stream's limit holds: cluster.sh's store watch reads
 # each pod's data volume and stops the run, naming the pod, its use and its claim, once a claim
-# passes 80%. cluster_settings_test.go holds the store, the rate and the default claim to the
+# passes 80%. cluster_hub_size_test.go holds the store, the rate and the default claim to the
 # topology.
 #
 # Differences from the clustered hub's design, each for the copy alone:
@@ -65,7 +66,7 @@ config:
             labels:
               app.kubernetes.io/part-of: dispatch-loadtest
               dispatch-loadtest/run: __RUN_ID__
-      maxSize: 192Gi
+      maxSize: 225Gi
     memoryStore:
       enabled: false
   monitor:

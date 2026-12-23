@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -54,6 +55,7 @@ func migratedTableRows(t *testing.T, ctx context.Context, pool *store.Pool) map[
 // (truncateNonKeptTables) then runs on that database, and each table must still hold every row
 // it held, named where it does not.
 func TestEveryRowAMigrationInsertsSurvivesTheCopy(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	migrated := migratedTableRows(t, ctx, database.Pool)
@@ -94,7 +96,9 @@ func copyFill(fill func(*store.Store) func(context.Context) (int64, error)) copy
 // copyBootWork is, for each Work of bootwork.Works, the server code TestTheServersFillsRunOnTheCopy
 // runs on the copy, or why it runs none; the test fails naming a Work with neither.
 var copyBootWork = map[string]copyBootWorkRun{
-	"document_search_backfill":        copyFill(func(s *store.Store) func(context.Context) (int64, error) { return s.FillDocumentSearch }),
+	"document_search_backfill": copyFill(func(s *store.Store) func(context.Context) (int64, error) {
+		return func(ctx context.Context) (int64, error) { return s.FillDocumentSearch(ctx, versions.HeadForm) }
+	}),
 	"session_titles_backfill":         copyFill(func(s *store.Store) func(context.Context) (int64, error) { return s.FillSessionTitles }),
 	"issue_sessions_fill":             copyFill(func(s *store.Store) func(context.Context) (int64, error) { return s.FillIssueSessions }),
 	"embeddings_project_key_backfill": copyFill(func(s *store.Store) func(context.Context) (int64, error) { return s.FillEmbeddingProjectKeys }),
@@ -134,7 +138,7 @@ var copyBootWork = map[string]copyBootWorkRun{
 	}},
 	"search_items_queue": {run: func(_ *testing.T, ctx context.Context, database *store.Store) error {
 		for {
-			n, err := database.DrainSearchItemsQueue(ctx)
+			n, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm)
 			if err != nil || n == 0 {
 				return err
 			}
@@ -229,6 +233,7 @@ func awaitCopyWorkSettled(t *testing.T, ctx context.Context, database *store.Sto
 // embedder's token bucket and the suggestion sweep's cursor, which no fill reads, are each one row,
 // the cursor at the start of a pass.
 func TestTheServersFillsRunOnTheCopy(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := testwait.Context(t)
 	writeSmallCopySource(t, database, "BOOT", 2)

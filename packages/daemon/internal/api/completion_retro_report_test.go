@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -65,11 +64,8 @@ func TestTheClaimedRecordDescribesAnAfterCloseRetroWithoutChangingItsCompletionP
 	wantCompletionPhase(t, current, "")
 	wantCompletionRetroReport(t, current, "true")
 
-	unrated := retroReportBy(worker.grant(t))
-	unrated.PlanRating, unrated.PlanReason = nil, nil
-	refused(t, h.complete(unrated), http.StatusBadRequest, "PLAN_RATING_REQUIRED")
 	if retro := runRetroRow(t, h, worker.issue, run); !retro.Open() {
-		t.Fatalf("retro after the unrated call = %+v, want it still open", retro)
+		t.Fatalf("retro before the report = %+v, want it open", retro)
 	}
 	if got := ratedStepRecords(t, h, worker.issue); got != 0 {
 		t.Fatalf("rated step records before the report = %d, want none", got)
@@ -152,11 +148,12 @@ func TestAnUnratedReportWithCompletionRetroMetadataTakesThePhaseRefusalRoute(t *
 	}
 }
 
-// The workflow, not the route, refuses a rating outside the retro, inside the fact's transaction.
-// The harness's fact recorder runs beside the engine and logs that attempt whatever the engine
-// answers (intake.ApplyHandlers), so it is no evidence of an effect. What the refusal must leave
-// is persisted: no completion on the implementer's row, the issue still in implementing, no rated
-// step record, and no processed key of the completion (completionKeys).
+// The workflow, not the route, decides what a rating on a completion means, inside the fact's
+// transaction: a rating on a completion that ends no retro is taken and dropped
+// (retroRatingOptionalContract). The harness's fact recorder runs beside the engine and logs that
+// attempt whatever the engine answers (intake.ApplyHandlers), so it is no evidence of an effect.
+// What the completion leaves is persisted: the implementer's row completed, the issue moved on to
+// testing, no rated step record, and the completion's one processed key (completionKeys).
 func TestARatingWithoutAServedRetroHasFalseCompletionMetadata(t *testing.T) {
 	h, _, _ := newEntryHarness(t)
 	const key = "LEGION-208"
@@ -171,16 +168,16 @@ func TestARatingWithoutAServedRetroHasFalseCompletionMetadata(t *testing.T) {
 	rated := completionOf(t, worker, "implement", headSHA, 1)
 	rating, reason := retroRating, retroReason
 	rated.PlanRating, rated.PlanReason = &rating, &reason
-	refused(t, h.complete(rated), http.StatusBadRequest, "PLAN_RATING_UNEXPECTED")
-	if row := phaseRowOf(t, h, key, claim.RoleImplementer); row != nil && row.Completed() {
-		t.Fatalf("the implementer's row after the refusal = %+v, want no completion recorded", *row)
+	completion(t, h.complete(rated))
+	if row := phaseRowOf(t, h, key, claim.RoleImplementer); row == nil || !row.Completed() {
+		t.Fatalf("the implementer's row after the rated completion = %+v, want its completion recorded", row)
 	}
-	assertIssuePhase(t, h, phase.Implementing)
+	assertIssuePhase(t, h, phase.Testing)
 	if records := ratedStepRecords(t, h, key); records != 0 {
-		t.Fatalf("rated step records after the refusal = %d, want none", records)
+		t.Fatalf("rated step records after the completion of implementing = %d, want none: the rating is dropped", records)
 	}
-	if keys := completionKeys(t, h, key); len(keys) != 0 {
-		t.Fatalf("refused phase-completion keys = %q, want none", keys)
+	if keys := completionKeys(t, h, key); len(keys) != 1 {
+		t.Fatalf("phase-completion keys = %q, want the completion's one", keys)
 	}
 
 	t.Run("a parent held for its open children", func(t *testing.T) {
@@ -236,8 +233,10 @@ func TestARatingWithoutAServedRetroHasFalseCompletionMetadata(t *testing.T) {
 func TestTheRetroDescriptorSurvivesAClaimWithNoTaskOfItsPlan(t *testing.T) {
 	h, _, _ := newEntryHarness(t)
 	worker, run := newRetroBesideMergeClaim(t, h)
-	// The claim worked task a, which a later plan version removed. Its stored run, not a
-	// phases row or the remaining merge task, keeps that completion outside the current plan.
+	// The claim worked task a, which a later plan version removed while its retro stayed open.
+	// writeVersion never leaves that state, since it ends the retro of a task a version removes,
+	// so the test writes it by hand. Its stored run, not a phases row or the remaining merge
+	// task, keeps that completion outside the current plan.
 	ranStep(t, h, worker.issue, "a", 1, worker.token, false)
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
@@ -266,14 +265,11 @@ func TestTheRetroDescriptorSurvivesAClaimWithNoTaskOfItsPlan(t *testing.T) {
 	wantCompletionPhase(t, body, "")
 	wantCompletionRetroReport(t, body, "true")
 
-	unrated := retroReportBy(worker.grant(t))
-	unrated.PlanRating, unrated.PlanReason = nil, nil
-	refused(t, h.complete(unrated), http.StatusBadRequest, "PLAN_RATING_REQUIRED")
 	if retro := runRetroRow(t, h, worker.issue, run); !retro.Open() {
-		t.Fatalf("retro after the unrated call = %+v, want it still open", retro)
+		t.Fatalf("retro before the report = %+v, want it open", retro)
 	}
 	if got := ratedStepRecords(t, h, worker.issue); got != 0 {
-		t.Fatalf("rated step records after the refusal = %d, want none", got)
+		t.Fatalf("rated step records before the report = %d, want none", got)
 	}
 	completion(t, h.complete(retroReportBy(worker.grant(t))))
 	if retro := runRetroRow(t, h, worker.issue, run); retro.EndedAt == nil || retro.EndedBy != record.RetroEndReport || retro.Outcome != record.RetroOutcomePassed {
@@ -295,14 +291,13 @@ func TestTheClaimedRecordDescribesARetroBesideTheMergeAndItsLaterReports(t *test
 			name = "held from merging"
 		}
 		t.Run(name, func(t *testing.T) {
-			h, engine, _ := newEntryHarness(t)
+			h, _, _ := newEntryHarness(t)
 			worker, run := newRetroBesideMergeClaim(t, h)
 			ranStep(t, h, worker.issue, "a", 1, worker.token, false)
 			stands, completionPhase := phase.Merging, "implementing"
 			if held {
-				applyEntryFact(t, h, engine, "merger-failed", intake.ClaimFailed{
-					Issue: worker.issue, Role: claim.RoleMerger, Reason: "the merger's process died",
-				})
+				// Seed a stored failure hold so the retro report is read while merging is held.
+				heldByFailure(t, h, worker.issue, phase.Merging)
 				issue := readIssue(t, h, worker.issue)
 				if issue == nil || issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.From != phase.Merging {
 					t.Fatalf("issue after the merger's claim failed = %+v, want held from merging", issue)
@@ -316,7 +311,6 @@ func TestTheClaimedRecordDescribesARetroBesideTheMergeAndItsLaterReports(t *test
 
 			unrated := retroReportBy(worker.grant(t))
 			unrated.PlanRating, unrated.PlanReason = nil, nil
-			refused(t, h.complete(unrated), http.StatusBadRequest, "PLAN_RATING_REQUIRED")
 			if retro := runRetroRow(t, h, worker.issue, run); !retro.Open() {
 				t.Fatalf("retro before the rated report = %+v, want it still open", retro)
 			}
@@ -418,11 +412,8 @@ func TestTheRetroEntryFallbackEndsWithItsReport(t *testing.T) {
 	body := recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token, DaemonAPIVersion())
 	wantCompletionPhase(t, body, "retro")
 	wantCompletionRetroReport(t, body, "true")
-	unrated := retroReportBy(worker.grant(t))
-	unrated.PlanRating, unrated.PlanReason = nil, nil
-	refused(t, h.complete(unrated), http.StatusBadRequest, "PLAN_RATING_REQUIRED")
 	if retro := runRetroRow(t, h, worker.issue, run); !retro.Open() {
-		t.Fatalf("retro after the unrated call = %+v, want it still open", retro)
+		t.Fatalf("retro before the report = %+v, want it open", retro)
 	}
 	if got := ratedStepRecords(t, h, worker.issue); got != 0 {
 		t.Fatalf("rated step records before the report = %d, want none", got)

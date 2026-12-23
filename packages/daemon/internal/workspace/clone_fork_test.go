@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/testexec"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The one-shot credential's helper runs at once while the process forks beside its write: git runs
@@ -23,7 +25,7 @@ func TestTheProvisioningHelperRunsWhileTheProcessForks(t *testing.T) {
 		if err != nil {
 			return fmt.Errorf("make the provisioning credential: %w", err)
 		}
-		helper := exec.Command(filepath.Join(credential.dir, "helper"), "get")
+		helper := exec.CommandContext(testwait.Context(t), filepath.Join(credential.dir, "helper"), "get")
 		helper.Env = append([]string{"PATH=" + os.Getenv("PATH")}, credential.env...)
 		answer, run := helper.Output()
 		if err := credential.remove(); err != nil {

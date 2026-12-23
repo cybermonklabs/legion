@@ -3,16 +3,14 @@ package main
 import (
 	"fmt"
 	"go/ast"
-	"go/parser"
 	"go/token"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/gosource"
 )
 
 // liveP99ID is the judge's live delivery line of path.
@@ -23,20 +21,12 @@ func liveP99ID(path events.DeliveryPath) string { return fmt.Sprintf(measureLive
 func serverDeliveryPaths(t *testing.T) map[string]events.DeliveryPath {
 	t.Helper()
 	dir := filepath.Join("..", "internal", "dispatch", "events")
-	entries, err := os.ReadDir(dir)
+	files, err := gosource.ParseDir(token.NewFileSet(), dir, gosource.AllNonTest)
 	if err != nil {
 		t.Fatal(err)
 	}
 	out := map[string]events.DeliveryPath{}
-	fset := token.NewFileSet()
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") || strings.HasSuffix(entry.Name(), "_test.go") {
-			continue
-		}
-		file, err := parser.ParseFile(fset, filepath.Join(dir, entry.Name()), nil, parser.SkipObjectResolution)
-		if err != nil {
-			t.Fatal(err)
-		}
+	for _, file := range files {
 		for _, decl := range file.Decls {
 			gen, ok := decl.(*ast.GenDecl)
 			if !ok || gen.Tok != token.CONST {
@@ -70,6 +60,7 @@ func serverDeliveryPaths(t *testing.T) map[string]events.DeliveryPath {
 // deliveries on one path fail its line and no other's. A path the server declares and the list
 // leaves out fails by name, as does a listed path the judge gives no line.
 func TestTheJudgeJudgesEveryLiveDeliveryPathOfTheServer(t *testing.T) {
+	t.Parallel()
 	declared := serverDeliveryPaths(t)
 	if len(declared) == 0 {
 		t.Fatal("the events package declares no DeliveryPath")

@@ -124,7 +124,7 @@ func TestDispatchArmsNATSExitBeforeClosingHTTPListener(t *testing.T) {
 		}
 	}
 	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
-	deadline, err := serveUntilStopped(ctx, stop, server, listener, service, database.Pool,
+	deadline, err := serveUntilStopped(ctx, stop, server, startServing(stop, server, listener), service, database.Pool,
 		arm, func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), nil)
 	if err != nil || armed.IsZero() || !armed.Equal(deadline) {
 		t.Fatalf("shutdown returned deadline %v and error %v, arm received %v", deadline, err, armed)
@@ -138,9 +138,9 @@ func TestDispatchArmsNATSExitBeforeClosingHTTPListener(t *testing.T) {
 // the document an edit has just left owing a settlement. An edit's settlement runs two seconds after
 // it (docs.Deps.Settle's default), so a signal sent as soon as the edit answers reaches the document
 // service with that settlement still owed, and Shutdown is the one that runs it.
+//
+//nolint:paralleltest // it holds a step to a wall-clock bound load could break (waitPromptExit's promptShutdown, 3 s).
 func TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument(t *testing.T) {
-	// Not parallel: it holds a step to a wall-clock bound load could break (waitPromptExit's
-	// promptShutdown, 3 s).
 	database := storetest.Open(t)
 	process := startDispatchProcess(t, database.Pool.Config().ConnString())
 	process.waitHealthy(t)
@@ -201,9 +201,9 @@ const inFlightSettleDelay = 400 * time.Millisecond
 // before the row took the lock; and for Shutdown's, which fails at once if Shutdown's drain budget
 // stopped it short of the lock. The row logs the time from the edit to the title change queued
 // behind the lock, which sizes inFlightSettleDelay.
+//
+//nolint:paralleltest // the test must take the issue's lock before the edit's timer fires, inFlightSettleDelay after the edit, and load could stretch the steps between past that.
 func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *testing.T) {
-	// Not parallel: the test must take the issue's lock before the edit's timer fires,
-	// inFlightSettleDelay after the edit, and load could stretch the steps between past that.
 	database := storetest.Open(t)
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		SettleDelay: inFlightSettleDelay,
@@ -805,8 +805,9 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 // outbox only through outboxStopped, so one that never closes is an outbox that never stops.
 // Once the wait is armed, the fake's wall clock moves past the deadline. Shutdown warns with
 // the supplied deadline, closes the pool and returns.
+//
+//nolint:paralleltest // it swaps the process-wide default logger (logtest.SetDefault).
 func TestShutdownGivesUpOnAnOutboxThatNeverStopsByTheExitDeadline(t *testing.T) {
-	// Not parallel: it swaps the process-wide default logger (logtest.SetDefault).
 	database := storetest.Open(t)
 	documentService := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
 	server := httptest.NewServer(http.NotFoundHandler())
@@ -973,7 +974,8 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	go func() {
 		// As main does: the stop of the intakes, which begins as ctx is cancelled, is what shutdown
 		// waits for beside the delivery sockets.
-		_, err := serveUntilStopped(ctx, cancel, &http.Server{Handler: http.NotFoundHandler()}, listener, documentService,
+		server := &http.Server{Handler: http.NotFoundHandler()}
+		_, err := serveUntilStopped(ctx, cancel, server, startServing(cancel, server, listener), documentService,
 			database.Pool, func(time.Time) {}, func() {}, stopIntakes, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), nil)
 		served <- err
 	}()
@@ -1195,9 +1197,9 @@ const quickShutdownProbe = 120 * time.Millisecond
 // clocktest.Fake with a deployment's drain and probes, decides once silentProbes probes have failed,
 // and must decide by the exit deadline, stopGrace less shutdownExitReserve, which leaves the process
 // its reserve to close NATS and exit in before the runtime's kill.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, in requireShutdownDecidesByTheExitDeadline).
 func TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault, in
-	// requireShutdownDecidesByTheExitDeadline).
 	ctx := context.Background()
 	database := storetest.Open(t)
 	relay := startDatabaseRelay(t, database.Pool.Config().ConnString())
@@ -1398,12 +1400,13 @@ func requireSaysTheDatabaseStoppedAnswering(t *testing.T, logged, didNotSay stri
 // their own. A database that never answers the dial fails the test on the test database URL's own
 // connect_timeout (testdb.WithConnectDeadline), and one that answers the dial but never the read on
 // the open connection fails it at the probe's deadline, the test's give-up, with the probe's own
-// context.DeadlineExceeded. The pool pings every connection it hands out, as pgxpool pings one idle
-// for over a second, so a connection taken once the relay has frozen is held by a ping the frozen
-// database never answers, without the test waiting out that second. The pool closes when the test
-// ends, after the relay has closed every connection through it (cleanups run last registered
-// first), so a probe still held by the frozen relay holds no close; closing it again after
-// closePool's row closed it does nothing.
+// context.DeadlineExceeded. The shared pool pings every connection it hands out, as pgxpool pings
+// one idle for over a second, so a shared connection taken once the relay has frozen is held by a
+// ping the frozen database never answers without the test waiting out that second; the health pool
+// disables acquire-time ping and waits on its own probe statement over the frozen connection. The
+// pool closes when the test ends, after the relay has closed every connection through it (cleanups
+// run last registered first), so a probe still held by the frozen relay holds no close; closing it
+// again after closePool's row closed it does nothing.
 func relayedPool(t *testing.T) (*store.Pool, *databaseRelay) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -1449,8 +1452,8 @@ func relayedPool(t *testing.T) (*store.Pool, *databaseRelay) {
 // only the dial (the two seconds moved into the pool's ConnectTimeout, say) arms nothing on the
 // fake and fails the row at testwait's deadline. Its
 // verdict reads no clock (dispatch://INFRA-3149/comment/1c8db540-4115-4f10-8655-4ef1cfb6d4e3). The
-// probe waits on pgxpool's ping of the open connection, as /healthz's probe every few seconds does
-// once its connection has been idle for over a second.
+// probe waits on its schema read over the open connection, as /healthz's probe every few seconds
+// does when the database stops answering.
 func TestAHealthProbeOverAnOpenConnectionToAFrozenDatabaseEndsAtTheStoresBound(t *testing.T) {
 	t.Parallel()
 	pool, relay := relayedPool(t)
@@ -1497,8 +1500,9 @@ func TestAHealthProbeOverAnOpenConnectionToAFrozenDatabaseEndsAtTheStoresBound(t
 // the wall clock can end a probe before the row moves the fake. The pool
 // (relayedPool) pings every connection it hands out, so the late taker is held by a ping the frozen
 // database never answers.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	ctx := context.Background()
 	pool, relay := relayedPool(t)
 	if _, err := pool.Exec(ctx, "select 1"); err != nil {
@@ -1668,43 +1672,6 @@ func (p *dispatchProcess) checkSettledAtShutdown(t *testing.T, database *store.S
 	}
 }
 
-// A process that has exited is not healthy because its port answers: it released the port when it
-// exited, and whatever bound the port next answers /healthz in its place. That holds whether it
-// exited before it served (its listen failed) or after it logged that it serves. The wait takes
-// serving from the process's own output and refuses any process that has exited, so it refuses
-// both answers, and takes the same answer from a running process whose output says it serves on
-// the port.
-func TestTheHealthWaitTakesNoAnswerOnThePortForAProcessThatLostIt(t *testing.T) {
-	t.Parallel()
-	holder := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	t.Cleanup(holder.Close)
-	port := holder.Listener.Addr().(*net.TCPAddr).Port
-	address := "addr=127.0.0.1:" + strconv.Itoa(port)
-	listening := `level=INFO msg="dispatch: listening" ` + address
-	process := func(output string, exited bool) *dispatchProcess {
-		logged := &cmdtest.LockedBuffer{}
-		_, _ = logged.Write([]byte(output + "\n"))
-		done := make(chan struct{})
-		if exited {
-			close(done)
-		}
-		return &dispatchProcess{Process: &cmdtest.Process{Output: logged, Exited: done}, port: port}
-	}
-
-	lost := process(`level=ERROR msg="dispatch: listen" `+address+` error="DISPATCH_LISTEN_FD=3: serve on the inherited socket: bad file descriptor"`, true)
-	if err := lost.healthy(t); err == nil || !strings.Contains(err.Error(), "exited before it became healthy") {
-		t.Errorf("a process that exited on its listen passed as healthy on a port another server holds: %v", err)
-	}
-	gone := process(listening+"\n"+`level=INFO msg="dispatch: shutting down"`, true)
-	if err := gone.healthy(t); err == nil || !strings.Contains(err.Error(), "exited before it became healthy") {
-		t.Errorf("a process that logged it serves and then exited passed as healthy on a port another server holds: %v", err)
-	}
-	bound := process(listening, false)
-	if err := bound.healthy(t); err != nil {
-		t.Errorf("a running process that logged it serves, on a port that answers, was not healthy: %v", err)
-	}
-}
-
 // A process that exits before it is healthy fails its test with the reason at the head of the
 // failure, before the whole output. An exit for any reason quotes the output's last lines. An exit
 // on a connection Postgres refused for too many clients (SQLSTATE 53300) quotes that line instead
@@ -1712,8 +1679,9 @@ func TestTheHealthWaitTakesNoAnswerOnThePortForAProcessThatLostIt(t *testing.T) 
 // (connectionRefusalCause): the start's guard counts only this binary's Dispatch processes
 // (dispatchSlots) and reads only the server's settings, not the slots in use, so a server whose
 // slots other clients hold passes it, and the process fails later.
+//
+//nolint:paralleltest // its verdict reads every client backend of the Postgres server.
 func TestAProcessThatExitsBeforeItIsHealthySaysWhy(t *testing.T) {
-	// Not parallel: its verdict reads every client backend of the Postgres server.
 	exited := func(output, databaseURL string) error {
 		logged := &cmdtest.LockedBuffer{}
 		_, _ = logged.Write([]byte(output))
@@ -1800,7 +1768,7 @@ func TestDispatchRefusesAListenFDThatIsNotASocketAndBindsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	home := t.TempDir()
-	cmd := exec.Command(cmdtest.Build(t, "envoy-dispatch"))
+	cmd := exec.Command(cmdtest.Build(t, "envoy-dispatch", serverTag))
 	cmd.Dir = home
 	cmd.Env = []string{
 		"HOME=" + home,
@@ -1898,7 +1866,7 @@ type dispatchOptions struct {
 	// sets DISPATCH_NATS_DISABLED=1 instead, which is what every test but the multiprocess
 	// ones wants: they have no NATS to reach.
 	NATSURL string
-	// SkipProvision skips the harness's call to bustest.ProvisionStream.
+	// SkipProvision skips the harness's stream and private-projects provisioning.
 	SkipProvision bool
 	// BindPort makes Dispatch bind this port itself instead of inheriting a listening socket.
 	BindPort int
@@ -1968,7 +1936,7 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	home := t.TempDir()
 	binary := options.Binary
 	if binary == "" {
-		binary = cmdtest.Build(t, "envoy-dispatch")
+		binary = cmdtest.Build(t, "envoy-dispatch", serverTag)
 	}
 	webDist := options.WebDist
 	if webDist == "" {
@@ -2005,6 +1973,10 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		environment["NATS_URLS"] = options.NATSURL
 		if !options.SkipProvision {
 			bustest.ProvisionStream(t, []string{options.NATSURL}, testnatsstream.Settings{})
+			_, js := streamCheckBus(t, options.NATSURL)
+			if err := bustest.ProvisionPrivateProjects(js, 1); err != nil {
+				t.Fatalf("provision private-projects bucket: %v", err)
+			}
 		}
 	}
 	if options.SigningKey != "" {

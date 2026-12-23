@@ -22,6 +22,7 @@ var prodLatencySelectorRe = regexp.MustCompile(`rate\(` + regexp.QuoteMeta(httpD
 // another family. The expected routes are read from familyTable here by hand, never from the query
 // builder under test.
 func TestProdLatencyQueryCoversTheFamilysRoutes(t *testing.T) {
+	t.Parallel()
 	// everyRoute maps each "<METHOD> <pattern>" (or path-only pattern) to its one family, so a
 	// family's query is checked to name none of another family's.
 	everyRoute := map[string]routeFamily{}
@@ -92,6 +93,7 @@ func labelValue(labels, name string) string {
 // TestProdLatencyRouteSelectorNamesAPathOnlyRoute: a path-only mount (no method) names its route
 // label, not route="". Seen failing first: head emitted route="".
 func TestProdLatencyRouteSelectorNamesAPathOnlyRoute(t *testing.T) {
+	t.Parallel()
 	sel := prodLatencyRouteSelector("/api/v1/events", time.Hour)
 	if !strings.Contains(sel, `route="/api/v1/events"`) {
 		t.Errorf("selector = %q, want it to name the path route", sel)
@@ -103,6 +105,8 @@ func TestProdLatencyRouteSelectorNamesAPathOnlyRoute(t *testing.T) {
 
 // TestProdLatencyEvaluatesTheHistogramAtTheWindowEnd: the rate(...[window]) is evaluated at to, so
 // query_range sends start == end == to. Seen failing first: head evaluated at from (start == from).
+//
+//nolint:paralleltest // it sends on http.DefaultTransport (shortClient's Prometheus read), whose idle connections another test's httptest.Server.Close closes.
 func TestProdLatencyEvaluatesTheHistogramAtTheWindowEnd(t *testing.T) {
 	from := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 	to := from.Add(time.Hour)
@@ -135,6 +139,8 @@ func TestProdLatencyEvaluatesTheHistogramAtTheWindowEnd(t *testing.T) {
 
 // TestProdLatencyErrorsWhenPrometheusReturnsNoPoint: a series with an empty values array is an error
 // naming the missing point, not a panic. Seen failing first: head indexed points[len-1] and panicked.
+//
+//nolint:paralleltest // it sends on http.DefaultTransport (shortClient's Prometheus read), whose idle connections another test's httptest.Server.Close closes.
 func TestProdLatencyErrorsWhenPrometheusReturnsNoPoint(t *testing.T) {
 	from := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 	to := from.Add(time.Hour)

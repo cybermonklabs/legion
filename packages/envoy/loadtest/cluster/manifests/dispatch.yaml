@@ -20,11 +20,12 @@
 # A build whose image carries envoy-dispatch migrate gets DISPATCH_MIGRATE_STEP=on and its
 # readiness on /readyz, as production's pod with the migrate step (cluster.sh runs the migrate
 # Job, manifests/dispatch-migrate.yaml, before any of its servers starts); any other build keeps
-# /healthz and migrates at boot.
+# /healthz and migrates at boot. Each path's probe timings are production's for that path
+# (infra/gcp's dispatch_kube.go): READY_DELAY, READY_PERIOD and READY_TIMEOUT.
 #
 # No cloud-sql-proxy sidecar (Postgres is a pod of the copy, or a database outside it that the run
 # names by address and login), no tailnet front door and no NATS nkey or SOCKS5 proxy (NATS is the
-# copy's own, without auth), and no GitHub App, secrets broker, embedder, answerer's model or
+# copy's own, without auth), and no GitHub App, secrets broker, embedder, model gateway or
 # Google sign-in but the run's own stand-ins. No GOMAXPROCS, GOGC or GOMEMLIMIT, as in production.
 # DISPATCH_SIGNING_KEY comes from the run's Secret, as production's comes from its own: the key is
 # the same in every pod of the run, so HOME keeps nothing a pod recreated between steps needs, and
@@ -191,6 +192,18 @@ spec:
                 secretKeyRef:
                   name: __P__dispatch-credentials
                   key: DISPATCH_SIGNING_KEY
+            # The run's own Web Push key, made by up beside the run's other throwaway credentials,
+            # never production's.
+            - name: DISPATCH_PUSH_VAPID_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: __P__dispatch-credentials
+                  key: DISPATCH_PUSH_VAPID_KEY
+            # Service callers verify against the copy's issuer; no identity header bypasses auth.
+            - name: DISPATCH_OIDC_ISSUER
+              value: __OIDC_ISSUER__
+            - name: DISPATCH_OIDC_AUDIENCE
+              value: envoy-listener-loadtest
             # People sign in with Google, as production's do (its DISPATCH_SIGNIN_* settings, which
             # infra/gcp's dispatch_kube.go renders for agent-infra dispatch/Pulumi.prod.yaml's
             # signIn, signInClientId and signInDomain): production's issuer, whose host this pod
@@ -211,13 +224,15 @@ spec:
               value: example.com
             - name: DISPATCH_LISTEN_HOST
               value: 0.0.0.0
+            # Production's: infra/gcp renders off where the stack sets no nativeRemovalStep.
+            - name: DISPATCH_NATIVE_REMOVAL_STEP
+              value: "off"
             - name: DISPATCH_SERVER_URL
               value: http://__DISPATCH_SERVICE__.__NAMESPACE__.svc:8766
             - name: DISPATCH_PPROF_PORT
               value: "6060"
-            # The copy's Dispatch writes its four series to its log on a clean shutdown, which the
-            # replay-mix sampler follows and the judge reads; production sets this nowhere
-            # (cmd/dispatch/settings.go). cluster.sh runs it only on the copy.
+            # Only the copy logs its final envoy_dispatch_ prefix on clean shutdown so the judge
+            # retains the last observations of processes that exit between scrapes.
             - name: DISPATCH_FINAL_METRICS_LOG
               value: "1"
             - name: NATS_URLS
@@ -240,30 +255,33 @@ spec:
             # Dispatch refuses every send the replay's issues make, to a session or a role route.
             - name: ENVOY_ACCOUNT_TOKEN_FILE
               value: /var/run/secrets/envoy-listener/token
-            # The run's answerer is loadgen stub-chat in the runner pod, behind the Service
-            # stub-chat (manifests/stub-chat.yaml), on every run. Production answers in the azure
-            # form, which signs in at Microsoft Entra keylessly and so calls no host but Entra's
-            # and the deployment's; the copy answers in the endpoint form, with the run's throwaway
-            # token mounted below from the run's Secret. Its model is production's chat deployment
-            # (agent-infra dispatch/Pulumi.prod.yaml's azureChatDeployment), and
-            # DISPATCH_MODEL_DEPLOYMENT_QUOTAS paces it at that deployment's quota (its
-            # azureChatTokensPerMinute), as production's DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE
-            # does. The stand-in's certificate is its own root, mounted below from ConfigMap
-            # stub-chat-cert, which SSL_CERT_DIR names.
-            - name: DISPATCH_ANSWERER
-              value: endpoint
-            - name: DISPATCH_CHAT_ENDPOINT
-              value: https://__P__stub-chat.__NAMESPACE__.svc:8444/models
-            - name: DISPATCH_CHAT_MODEL
+            # The command bar's card calls loadgen stub-chat in the runner pod, behind the Service
+            # stub-chat (manifests/stub-chat.yaml), on every run, as an anthropic group calls the
+            # model gateway: its Messages route under the base /command-bar, which tells the card's
+            # calls from Rewrite and Define's on the one stand-in, with the run's throwaway token,
+            # mounted below from the run's Secret, as its key. Production's stack names no command
+            # bar group; the card names the deployment production's stack answers with
+            # (agent-infra dispatch/Pulumi.prod.yaml's azureChatDeployment) and takes that
+            # deployment's quota (its azureChatTokensPerMinute) as its ceiling, and
+            # DISPATCH_MODEL_DEPLOYMENT_QUOTAS paces the deployment at it. The stand-in's
+            # certificate is its own root, mounted below from ConfigMap stub-chat-cert, which
+            # SSL_CERT_DIR names.
+            - name: DISPATCH_COMMAND_BAR_MODEL_KIND
+              value: anthropic
+            - name: DISPATCH_COMMAND_BAR_MODEL_ENDPOINT
+              value: https://__P__stub-chat.__NAMESPACE__.svc:8444/command-bar
+            - name: DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT
               value: grok-4.7
-            - name: DISPATCH_CHAT_TOKEN_FILE
+            - name: DISPATCH_COMMAND_BAR_MODEL_KEY_FILE
               value: /var/run/secrets/stub-chat/token
+            - name: DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE
+              value: "1000000"
             - name: DISPATCH_MODEL_DEPLOYMENT_QUOTAS
               value: grok-4.7=1000000
             - name: SSL_CERT_DIR
               value: /var/run/stub-chat:/var/run/stub-identity:/var/run/stub-file-store
-            # Rewrite and Define's model group calls the same stand-in, on its Messages route, in
-            # place of production's model gateway: production's kind, deployment and
+            # Rewrite and Define's model group calls the same stand-in, on its Messages route at
+            # its root, in place of production's model gateway: production's kind, deployment and
             # tokens-per-minute ceiling (agent-infra dispatch/Pulumi.prod.yaml's rewriteDefineModel*),
             # with the stand-in's Service as its endpoint and the run's throwaway
             # token as its key, which the stand-in takes as the x-api-key. Production sets no
@@ -381,9 +399,9 @@ spec:
           readinessProbe:
             exec:
               command: [curl, -fsS, http://127.0.0.1:8766__READY_PATH__]
-            initialDelaySeconds: 5
-            periodSeconds: 10
-            timeoutSeconds: 3
+            initialDelaySeconds: __READY_DELAY__
+            periodSeconds: __READY_PERIOD__
+            timeoutSeconds: __READY_TIMEOUT__
             failureThreshold: 3
           lifecycle:
             preStop:

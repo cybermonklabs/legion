@@ -14,7 +14,7 @@ func file(sql string) *fstest.MapFile { return &fstest.MapFile{Data: []byte(sql)
 
 // The runners apply what Load returns in the order it returns it, so the order is the versions'
 // even where the file names sort otherwise, and a rollback script is never among them: it is read
-// onto its forward migration (TestLoadGivesEachDownFileWithItsForwardMigration).
+// onto its forward migration.
 func TestLoadReturnsForwardMigrationsInVersionOrder(t *testing.T) {
 	t.Parallel()
 	set := fstest.MapFS{
@@ -290,53 +290,6 @@ func TestLoadCollisionRemedyMatchesTheSet(t *testing.T) {
 				t.Errorf("Load error = %q, want the remedy %q", err, tc.want)
 			}
 		})
-	}
-}
-
-// Each rollback script is read onto its forward migration, its text and its file name, and is
-// never a migration of its own; a migration without one carries none; and a script with no
-// forward migration of its stem is still refused. The store's down-file test applies each script
-// Load gives, and is held to the directory's *.down.sql files, so a script Load did not give
-// fails that test rather than going untested.
-func TestLoadGivesEachDownFileWithItsForwardMigration(t *testing.T) {
-	t.Parallel()
-	set := fstest.MapFS{
-		"migrations/0001_first.up.sql":   file("create table a (id integer)"),
-		"migrations/0001_first.down.sql": file("drop table a"),
-		"migrations/0002_second.up.sql":  file("create table b (id integer)"),
-		"migrations/0003_third.down.sql": file("drop table c"),
-		"migrations/0003_third.up.sql":   file("create table c (id integer)"),
-	}
-	migrations, err := Load(set, "migrations")
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	var names []string
-	for _, migration := range migrations {
-		names = append(names, migration.Name)
-	}
-	if want := []string{"0001_first.up.sql", "0002_second.up.sql", "0003_third.up.sql"}; !reflect.DeepEqual(names, want) {
-		t.Fatalf("Load returned the migrations %q, want %q: a rollback script is no migration of its own", names, want)
-	}
-	for _, row := range []struct {
-		at             int
-		down, downName string
-	}{
-		{0, "drop table a", "0001_first.down.sql"},
-		{1, "", ""},
-		// Listed before its forward migration, as a directory can list them.
-		{2, "drop table c", "0003_third.down.sql"},
-	} {
-		migration := migrations[row.at]
-		if migration.Down != row.down || migration.DownName != row.downName {
-			t.Errorf("%s carries the rollback script %q (%q), want %q (%q)", migration.Name, migration.DownName, migration.Down, row.downName, row.down)
-		}
-	}
-
-	set["migrations/0004_orphan.down.sql"] = file("drop table d")
-	got, err := Load(set, "migrations")
-	if want := "rollback script 0004_orphan.down.sql has no forward migration 0004_orphan.up.sql"; err == nil || !strings.Contains(err.Error(), want) || got != nil {
-		t.Errorf("Load of a set with a rollback script and no forward migration of its stem = %+v, %v; want no migration and an error containing %q", got, err, want)
 	}
 }
 

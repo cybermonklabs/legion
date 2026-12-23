@@ -346,12 +346,11 @@ const issueResolvedFillWaitingLine = "dispatch: the issue_resolved fill is waiti
 // set, attachments added and removed, new children), and requires the record done and zero census
 // differences at the end.
 //
-// Not parallel: it reads the fill's log through the default logger, which a fill in another test of
-// this package would write to as well.
-//
 // Negative control: a FillIssueResolved that skips its wait for the transactions older than the
 // migration records itself done while oldTx is still open, and the test fails with
-// `IssueResolvedFillDone = true while the pre-migration transaction was still open, want false`.
+// `IssueResolvedFill.Done = true while the pre-migration transaction was still open, want false`.
+//
+//nolint:paralleltest // it reads the fill's log through the default logger, which a fill in another test of this package would write to as well.
 func TestIssueResolvedFillBackfillsPreMigrationRowsWhileWritesContinue(t *testing.T) {
 	database := openBefore(t, firstIssueResolvedMigration, "openBeforeIssueResolved")
 	seedPriorityProject(t, database, "RFIL")
@@ -371,7 +370,7 @@ func TestIssueResolvedFillBackfillsPreMigrationRowsWhileWritesContinue(t *testin
 	fillWhileWritesContinue(t, database, fillRace{
 		name:        "IssueResolvedFill",
 		fill:        (*store.Store).FillIssueResolved,
-		done:        (*store.Store).IssueResolvedFillDone,
+		done:        store.IssueResolvedFill.Done,
 		waitingLine: issueResolvedFillWaitingLine,
 	}, func(ctx context.Context, tx pgx.Tx, i int) error {
 		moved := fmt.Sprintf("RFIL-%04d", 700+i)

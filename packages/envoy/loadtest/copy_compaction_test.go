@@ -35,6 +35,7 @@ func copyTestStrings(t *testing.T, ctx context.Context, pool *store.Pool, query 
 // document holding more than one doc_updates row, the replicas' included, and no other: the
 // compaction sweep then reads the copy's owed documents as it reads production's.
 func TestTheCopyOwesACompactionOfEachDocumentWithUpdatesToFold(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	writeSmallCopySource(t, database, "CMP", 2)

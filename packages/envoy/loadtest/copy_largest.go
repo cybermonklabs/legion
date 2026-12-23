@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // Part B step 7: the largest issues, ranked apart on the clone and on the copy by the bytes
@@ -72,19 +73,23 @@ func rankCopyDatabase(ctx context.Context, dsn, from string, create bool, logger
 	return nil
 }
 
-// copyStoredTextCandidatesSQL is the $1 issues with the most stored text, the probe projects left out.
-const copyStoredTextCandidatesSQL = `
+// copyStoredTextCandidatesSQL is the $1 issues with the most stored text, the probe projects left
+// out. A version's bytes are its text's (versions.Form.DocumentSizeOf), read in form, the
+// database's (versionForm).
+func copyStoredTextCandidatesSQL(form versions.Form) string {
+	return `
 	select i.key from issues i
 	where i.project_key <> all($2::text[])
 	order by
-		coalesce((select sum(octet_length(v.markdown)) from artifacts a
-			join lateral (select markdown from artifact_versions where artifact_id = a.id order by number desc limit 1) v on true
+		coalesce((select sum(v.bytes) from artifacts a
+			join lateral (select ` + form.DocumentSizeOf("x") + ` as bytes from artifact_versions x where x.artifact_id = a.id order by x.number desc limit 1) v on true
 			where a.issue_key = i.key), 0)
 		+ coalesce((select sum(octet_length(body)) from comments where issue_key = i.key), 0)
 		+ coalesce((select sum(octet_length(question)) from asks where issue_key = i.key), 0)
 		+ coalesce((select sum(octet_length(body)) from messages where issue_key = i.key), 0) desc,
 		i.key
 	limit $1`
+}
 
 // copyTalkCandidatesSQL is the $1 issues with the most comments plus references.
 const copyTalkCandidatesSQL = `
@@ -143,11 +148,15 @@ type copyCandidateLists struct {
 
 func readCopyCandidates(ctx context.Context, pool *store.Pool, n int) (copyCandidateLists, error) {
 	var lists copyCandidateLists
+	form, err := versionForm(ctx, pool)
+	if err != nil {
+		return lists, fmt.Errorf("read candidates: %w", err)
+	}
 	excluded := []string{probeProjectA, probeProjectB}
 	for _, q := range []struct {
 		sql string
 		out *[]string
-	}{{copyStoredTextCandidatesSQL, &lists.StoredText}, {copyTalkCandidatesSQL, &lists.Talk}} {
+	}{{copyStoredTextCandidatesSQL(form), &lists.StoredText}, {copyTalkCandidatesSQL, &lists.Talk}} {
 		rows, err := pool.Query(ctx, q.sql, n, excluded)
 		if err != nil {
 			return lists, fmt.Errorf("read candidates: %w", err)

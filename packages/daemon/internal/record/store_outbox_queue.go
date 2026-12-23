@@ -11,6 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/noticelog"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // EnqueueGatedSteps writes the one gated_steps_publish row of publish's project, whose issue
@@ -106,8 +108,8 @@ func (s *Postgres) EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish De
 const outboxColumns = `id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until,
 	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, state_seq, state_at, state_tx`
 
-// enqueueOutboxSQL is enqueue's insert of an outbox row, created_at its $7 or the column's own now()
-// where $7 is null, and enqueueGatewayClassConflictSQL the clause a gateway_class row adds to it.
+// enqueueOutboxSQL is EnqueueID's insert of an outbox row, created_at its $7 or the column's own
+// now() where $7 is null, and enqueueGatewayClassConflictSQL the clause a gateway_class row adds to it.
 const (
 	enqueueOutboxSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
 		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), $8, $9)`
@@ -116,38 +118,29 @@ const (
 		do update set next_at = least(outbox.next_at, excluded.next_at), lease_token = ` + queueAgainLeaseSQL
 )
 
-// Enqueue inserts row (enqueue) with row.CreatedAt as its created_at, or the column's now() where
-// row.CreatedAt is zero, so a caller that dates the row by its own clock, as
-// NameUndeliveredHookPrompt dates the message whose window it reads again, keeps that date.
+// Enqueue inserts row as EnqueueID does.
+func (s *Postgres) Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
+	_, err := s.EnqueueID(ctx, tx, row)
+	return err
+}
+
+// EnqueueID inserts row and answers its id. It refuses a payload that is not JSON, writes row with
+// row.CreatedAt as its created_at, the column's own now() where row.CreatedAt is zero, and hands the
+// row to noticelog.Queued, which logs a notice once tx's transaction commits. A task_branch row
+// first takes the kept heads off the rows of its task it is newer than (supersedeTaskBranchHeads).
 //
 // It keeps one unfinished gateway_class row per issue and payload under the unique partial index
 // outbox_gateway_class_payload_unique. A trigger of the same target and Sandbox uid moves that row
 // to the earlier next_at rather than starting another retry chain. A trigger during a leased run
 // marks its lease queued again (queueAgainLeaseSQL): the run may have read the record before the
 // trigger committed, so finishLease frees the row due at once instead of deleting the trigger. The
-// lease stays that run's until it finishes.
-func (s *Postgres) Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
+// lease stays that run's until it finishes. A gateway_class upsert answers the existing row's id
+// when it coalesces a trigger, including while that row runs under its lease.
+func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int64, error) {
 	var createdAt *time.Time
 	if !row.CreatedAt.IsZero() {
 		createdAt = &row.CreatedAt
 	}
-	_, err := s.enqueue(ctx, tx, row, createdAt)
-	return err
-}
-
-// EnqueueID inserts row (enqueue) and answers its id. It passes no created_at, whatever
-// row.CreatedAt holds, so the row takes the column's now(). A gateway_class upsert answers the
-// existing row's id when it coalesces a trigger, including while that row runs under its lease.
-func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int64, error) {
-	return s.enqueue(ctx, tx, row, nil)
-}
-
-// enqueue is the one insert of an outbox row that Enqueue and EnqueueID make: it refuses a payload
-// that is not JSON, writes row with createdAt as its created_at, the column's own now() where
-// createdAt is nil, answers the row's id, and hands the row to noticelog.Queued, which logs a
-// notice once tx's transaction commits. A task_branch row first takes the kept heads off the rows
-// of its task it is newer than (supersedeTaskBranchHeads).
-func (s *Postgres) enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow, createdAt *time.Time) (int64, error) {
 	if !json.Valid(row.Payload) {
 		return 0, fmt.Errorf("enqueue %s for %s: payload is not JSON", row.Kind, row.Issue)
 	}
@@ -229,10 +222,7 @@ const phaseStartRow = `kind = 'supervise'
 // plan task or a task the plan no longer holds, and one of any other pair of roles, such as a
 // critic's start under a checker's, both of the phase step, where the later step's start takes the
 // earlier's place. Either start also takes out a pending start of a task the plan of row's
-// generation no longer holds (plan_tasks): a version that removes a task deletes its rows before
-// the start of the task that replaces it (workflow's writeVersion, then afterVersion), so that
-// start takes the removed task's place in the waiting line, and the removed task's step never
-// starts.
+// generation no longer holds (plan_tasks), whose step never starts.
 //
 // Two start rows of one issue the outbox cannot tell apart start that issue's worker twice for
 // one piece of work, and that is what this keeps to one row. The outbox's fences end a row that
@@ -331,14 +321,33 @@ const phaseStartRow = `kind = 'supervise'
 // (pods.StartWaitsForPodSQL tests the column), so it reads as waiting nowhere until a try of it
 // waits.
 //
+// A row taken out of another claim than row's (by role and named claim), whatever its generation,
+// whose claim holds a record stored suspended by the project release (claims.state `suspended`,
+// claims.suspended_by `project_release`, matched by claims.token: the claim the taken row names,
+// else its role's own token, `legion-<project>-<issue, lower case>-<role>` as claim.NewToken
+// spells it from the claim's own project), leaves that claim, in the same statement, the start of
+// a claim the project release stopped (ReleaseStoppedStart), due at once. That start names the
+// issue's tree, the taken row's role and named claim (omitted when absent), and the generation a
+// start of that role serves now (claim.StartGeneration, which the statement states again in SQL),
+// whatever generation the taken row served: a next change raises the issue's generation and
+// deletes no queued row, so the start of the generation before it may be the claim's one start.
+// The outbox's generation fence starts such a claim only where the issue is in the workflow and
+// its tree runs (the daemon's releaseStoppedInRun). The statement reads no tree, so it cannot ask
+// that, and it does not need to: its caller writes a phase start of this issue, and that start is
+// the evidence that the issue runs. A taken row that names no claim stands for its role's own token
+// alone (SuperviseRequest.ClaimOf), so it leaves no start to a keyed agent stopped on that role,
+// whose start would name no claim and reach the role's own token. A row of row's own claim leaves
+// none, since row starts that claim itself.
+//
 // Where the replaced row starts its working copy (SuperviseRequest.StartAt) rides over too, onto
 // a row of the same generation whose payload names no place, so the place stays on the row that
 // replaces it: the start at the branch is part of the wait the replaced row held, which the row
 // written takes over. The replaced row may already have been queued to its worker — RetryOutbox
-// hands a row back after a failure that follows its delivery — so its start at the branch may
-// have run. That costs nothing: the send reads the issue's mark of the generation whose start at
-// the branch ran (Issue.BranchStartedGeneration) and skips a start that already ran. It rides over
-// whatever role the row written starts, since every role of the issue works the one working copy.
+// hands a row back after a failure that follows its delivery — so its role may already have
+// started its working copy at the branch. That costs nothing: `legion working-copy` moves nothing
+// in a working copy already at the branch (workspace.StartAtBranch). It rides over whatever role
+// the row written starts, since every phase worker's start of the generation on the issue's own
+// branch carries it.
 // A row that names a place of its own keeps it, and a replaced row of another generation gives
 // none.
 //
@@ -377,7 +386,25 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 					and (lease_until is null or lease_until <= $3)
 				order by created_at, id limit 1)
 				and (lease_until is null or lease_until <= $3)
-			returning attempts, next_at, last_error, created_at, payload)
+			returning attempts, next_at, last_error, created_at, payload),
+		stopped as (
+			insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, lease_until)
+			select 'supervise', $1,
+					jsonb_build_object('op', 'start', 'tree', issues.tree, 'role', owed.payload->'role',
+						'generation', case
+							when owed.payload->>'role' = $9 and issues.key = issues.tree and issues.tree_generation <> 0
+								then issues.tree_generation
+							else issues.generation end,
+						'ruleResume', true)
+						|| case when owed.payload ? 'claim' then jsonb_build_object('claim', owed.payload->'claim') else '{}'::jsonb end,
+					0, $3, '', '', null
+			from owed join issues on issues.key = $1
+			where (owed.payload->>'role', coalesce(owed.payload->>'claim', ''))
+					is distinct from (($2::jsonb)->>'role', coalesce(($2::jsonb)->>'claim', ''))
+				and exists (select 1 from claims where claims.issue = $1
+					and claims.token = case when owed.payload ? 'claim' then owed.payload->>'claim'
+						else 'legion-' || claims.project || '-' || lower(claims.issue) || '-' || (owed.payload->>'role') end
+					and claims.state = $7 and claims.suspended_by = $8))
 		insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
 		select 'supervise', $1,
 			case when owed.payload ? 'startAt' and not (($2::jsonb) ? 'startAt')
@@ -396,7 +423,8 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 			coalesce(owed.attempts, $4), coalesce(owed.next_at, $3), coalesce(owed.last_error, $5),
 			coalesce(owed.created_at, now()), '', null
 		from (values (1)) as caller(one) left join owed on true`,
-		row.Issue, string(row.Payload), row.NextAt, row.Attempts, row.LastError, joinRoles); err != nil {
+		row.Issue, string(row.Payload), row.NextAt, row.Attempts, row.LastError, joinRoles,
+		string(supervise.StateSuspended), string(supervise.SuspendedByProjectRelease), string(claim.RoleArchitect)); err != nil {
 		return fmt.Errorf("enqueue the start of %s: %w", row.Issue, err)
 	}
 	return nil
@@ -418,6 +446,9 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 // Claim and Stands project the queued payload's actual claim and shared task/run fence without
 // filtering stale rows out: admission still needs each stale row's own lease token to finish it.
 func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([]OwedStart, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, string(owedStartsSQL), project)
 	if err != nil {
 		return nil, fmt.Errorf("list the starts %s owes its workers: %w", project, err)

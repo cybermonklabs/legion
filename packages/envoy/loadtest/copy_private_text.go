@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -108,22 +107,15 @@ var copyAttributeKinds = map[pmdoc.BlockAttributeKind]copyAttribute{
 	pmdoc.BlockAttributeBlockList:  {Why: "canonical block references"},
 }
 
-// scrubDispatchRefRE is a whole Dispatch reference a reader parses: an issue, or a path and a
-// block under it.
-var scrubDispatchRefRE = regexp.MustCompile(`^dispatch://[A-Z][A-Z0-9]{1,9}(?:-[0-9]+)?(?:/[A-Za-z0-9._-]+)*(?:#[A-Za-z0-9._-]+)?$`)
-
-// privateText is value with its prose replaced: kept where it is a form a reader parses
-// (keepJSONString) or a whole Dispatch reference, each string of it replaced but the structural
-// ones where it is a JSON object or array, and replaced whole otherwise (replacePrivateString).
+// privateText is value, prose of a private node, replaced whatever its shape: each string of it
+// but one in a structural position (scrubJSONValue) where it is a JSON object or array, and the
+// whole value otherwise (replacePrivateString).
 func privateText(value string, seed uint64) string {
-	if keepJSONString(value) || scrubDispatchRefRE.MatchString(value) {
-		return value
-	}
 	if trimmed := strings.TrimSpace(value); strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
 		var decoded any
 		if json.Unmarshal([]byte(value), &decoded) == nil {
 			seq := seed
-			if out, err := json.Marshal(scrubJSONValue(decoded, &seq)); err == nil {
+			if out, err := json.Marshal(scrubJSONValue(decoded, "", &seq)); err == nil {
 				return string(out)
 			}
 		}
@@ -134,8 +126,8 @@ func privateText(value string, seed uint64) string {
 // privateValue is value, the value attribute name of a private node holds, as the copy keeps it.
 // An attribute its store classifies (classes) is replaced where it holds prose and kept otherwise;
 // one the graph store's attribute nodes declare of a kind a reader parses is kept in that kind's
-// form, an enum's choice and a bool among them; any other value is read by its content
-// (privateText).
+// form, an enum's choice and a bool among them. Any other value is prose (privateText): a string
+// kind's, an undeclared attribute's, and an enum's or a bool's that is no form of its kind.
 func privateValue(value string, classes map[string]copyAttribute, name string, kind pmdoc.BlockAttributeKind, choices []string, seed uint64) string {
 	if class, ok := classes[name]; ok {
 		if class.Prose {
@@ -315,7 +307,7 @@ func scrubPrivateNodeAttributes(ctx context.Context, pool *store.Pool, types map
 				case map[string]any, []any:
 					if !classified || class.Prose {
 						seq := seed
-						held[name], changed = scrubJSONValue(v, &seq), true
+						held[name], changed = scrubJSONValue(v, name, &seq), true
 					}
 				}
 			}

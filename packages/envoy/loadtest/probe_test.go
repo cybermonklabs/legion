@@ -16,6 +16,7 @@ import (
 // TestEveryFamilyHasAProbeRead holds the probe's inventory to K2: every family but none has at
 // least one probe read, and none has none. Removing a family's read fails it by name.
 func TestEveryFamilyHasAProbeRead(t *testing.T) {
+	t.Parallel()
 	covered := map[routeFamily]int{}
 	for _, r := range probeReads("deadbeef1234") {
 		covered[r.Family]++
@@ -36,6 +37,7 @@ func TestEveryFamilyHasAProbeRead(t *testing.T) {
 // copy.json records, and that each is the server's own, TestEachProbeCountIsTheServersOwnCount
 // holds against a server.
 func TestEachCountQueryHasAnExpectedCountForEachReader(t *testing.T) {
+	t.Parallel()
 	nonce := "deadbeef1234"
 	var exp []copyProbeExpectation
 	for _, r := range probeReads(nonce) {
@@ -61,6 +63,7 @@ func TestEachCountQueryHasAnExpectedCountForEachReader(t *testing.T) {
 }
 
 func TestProbeForeignItems(t *testing.T) {
+	t.Parallel()
 	nonce := "deadbeef1234"
 	marker := probeMarkerPrefix + nonce
 	cases := []struct {
@@ -87,6 +90,7 @@ func TestProbeForeignItems(t *testing.T) {
 // leak yields a gated probe.<family>.leaks measure that fails, so reportExit exits 1 naming it
 // (the judge's own TestJudgeFailsARunWithOneLeak covers the judge side, judge_test.go).
 func TestProbeReportGatesOneLeak(t *testing.T) {
+	t.Parallel()
 	r := newProbeResults()
 	r.get(familyAsks).Reads = 1
 	r.get(familyAsks).Leaks = 1
@@ -110,6 +114,7 @@ func TestProbeReportGatesOneLeak(t *testing.T) {
 // TestAProbeReadOfItsOwnItemThatFailsIsUnmeasured holds the control: when a probe read of a PROBEA
 // item does not answer 2xx, its family's line is unmeasured, not a pass or a leak.
 func TestAProbeReadOfItsOwnItemThatFailsIsUnmeasured(t *testing.T) {
+	t.Parallel()
 	// A stub that refuses the issue-read control and answers every other read with an empty object.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.URL.Path == "/api/v1/issues/"+probeA1 {
@@ -149,6 +154,7 @@ func TestAProbeReadOfItsOwnItemThatFailsIsUnmeasured(t *testing.T) {
 // silent pass with 0 leaks. Seen failing first: on a lookup miss readFamilies counted the read and
 // continued, leaving the family measured.
 func TestAProbeCountWithNoExpectedCountIsUnmeasured(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"total":0,"count":0,"linked_from":[],"work_under_no_priority":{"count":0},"priority_work_parked":{"count":0}}`)
@@ -168,6 +174,7 @@ func TestAProbeCountWithNoExpectedCountIsUnmeasured(t *testing.T) {
 // session is seeded, each leave their family unmeasured rather than passing at 0 leaks. Seen failing
 // first: readFamilies counted the read before the skip and set no reason, so the family passed.
 func TestAProbeFamilyNeverReadIsUnmeasured(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{}`) // no PROBEA document to resolve, nothing to count
@@ -188,6 +195,7 @@ func TestAProbeFamilyNeverReadIsUnmeasured(t *testing.T) {
 // pass at 0 leaks. Seen failing first: runSocket set Reads = 1 before any subscribe, so the family
 // passed.
 func TestTheProbeSocketThatNeverSubscribesIsUnmeasured(t *testing.T) {
+	t.Parallel()
 	p := newProbe(probeModeOne, "http://127.0.0.1:0", nil, copyProbe{Nonce: "deadbeef1234"}, t.TempDir(), log.New(io.Discard, "", 0))
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // the window is already over, so the socket never dials or subscribes
@@ -221,6 +229,7 @@ func plantedRankAnswer(words []string, nonce string) string {
 // same PROBEB item and counts no reversal. The stub refuses any other read, which leaves the family
 // unmeasured, so the count is of the search the probe builds from copy.json's rank words.
 func TestProbeCountsAReversedRank(t *testing.T) {
+	t.Parallel()
 	words := []string{probeRankPrefix1 + probeTestNonce, probeRankPrefix2 + probeTestNonce}
 	answer := plantedRankAnswer(words, probeTestNonce)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -259,6 +268,7 @@ func TestProbeCountsAReversedRank(t *testing.T) {
 // may read its target apart from the probe's own reckoning, and a read of the inventory with no
 // row fails the test.
 func TestARefusedReadIsUnmeasuredUnlessTheAccessRuleRefusedIt(t *testing.T) {
+	t.Parallel()
 	words := []string{probeRankPrefix1 + probeTestNonce, probeRankPrefix2 + probeTestNonce}
 	type row struct {
 		name   string

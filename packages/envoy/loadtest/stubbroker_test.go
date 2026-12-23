@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"go/ast"
-	"go/parser"
 	"go/token"
 	"io"
 	"log"
@@ -26,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	brokerwire "github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
+	"github.com/sjawhar/envoy/internal/gosource"
 )
 
 // brokerPart is a path part a call builds rather than spells (an escaped id, an encoded query).
@@ -44,20 +44,13 @@ type goPackage struct {
 
 func readGoPackage(t *testing.T, dir string) goPackage {
 	t.Helper()
-	paths, err := filepath.Glob(filepath.Join(dir, "*.go"))
-	if err != nil || len(paths) == 0 {
+	pkg := goPackage{fset: token.NewFileSet(), consts: map[string]string{}}
+	files, err := gosource.ParseDir(pkg.fset, dir, gosource.AllNonTest)
+	if err != nil || len(files) == 0 {
 		t.Fatalf("no Go in %s: %v", dir, err)
 	}
-	pkg := goPackage{fset: token.NewFileSet(), consts: map[string]string{}}
-	for _, path := range paths {
-		if strings.HasSuffix(path, "_test.go") {
-			continue
-		}
-		file, err := parser.ParseFile(pkg.fset, path, nil, parser.SkipObjectResolution)
-		if err != nil {
-			t.Fatal(err)
-		}
-		pkg.files = append(pkg.files, file)
+	pkg.files = files
+	for _, file := range files {
 		for _, decl := range file.Decls {
 			gen, ok := decl.(*ast.GenDecl)
 			if !ok || gen.Tok != token.CONST {
@@ -180,28 +173,69 @@ func brokerClientRoutes(t *testing.T) map[string]map[string]bool {
 
 // brokerTokenCheckRoutes reads the token check Dispatch runs on a caller that presents a broker's
 // token (internal/ciphertoken): each request it builds on the broker's URL and one of its route
-// constants.
+// constants. Every request the package builds is read: its URL, or what a variable of its function
+// was assigned, is the broker's URL field plus a route constant, or a request to another host whose
+// base holds a package constant naming an absolute URL; one built any other way fails by name, as
+// does one sent through http.Get, Head, Post or PostForm.
 func brokerTokenCheckRoutes(t *testing.T) []string {
 	t.Helper()
 	pkg := readGoPackage(t, filepath.Join("..", "internal", "ciphertoken"))
 	var out []string
 	for _, file := range pkg.files {
-		ast.Inspect(file, func(n ast.Node) bool {
-			call, ok := n.(*ast.CallExpr)
-			if !ok || types(call.Fun) != "http.NewRequestWithContext" || len(call.Args) != 4 {
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			assigned := map[string]ast.Expr{}
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				if as, ok := n.(*ast.AssignStmt); ok && len(as.Lhs) == len(as.Rhs) {
+					for i, lhs := range as.Lhs {
+						if id, ok := lhs.(*ast.Ident); ok {
+							assigned[id.Name] = as.Rhs[i]
+						}
+					}
+				}
 				return true
-			}
-			sum, ok := call.Args[2].(*ast.BinaryExpr)
-			if !ok {
+			})
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				at := pkg.fset.Position(call.Pos())
+				var method, target ast.Expr
+				switch types(call.Fun) {
+				case "http.NewRequestWithContext":
+					if len(call.Args) == 4 {
+						method, target = call.Args[1], call.Args[2]
+					}
+				case "http.NewRequest":
+					if len(call.Args) == 3 {
+						method, target = call.Args[0], call.Args[1]
+					}
+				case "http.Get", "http.Head", "http.Post", "http.PostForm":
+					t.Errorf("%s sends a request at %s through %s, which this test does not read", fn.Name.Name, at, types(call.Fun))
+					return true
+				default:
+					return true
+				}
+				if id, ok := target.(*ast.Ident); ok && assigned[id.Name] != nil {
+					target = assigned[id.Name]
+				}
+				m, okM := httpMethod(method)
+				route, toBroker, okT := pkg.requestTarget(target)
+				switch {
+				case target == nil || !okM || !okT:
+					t.Errorf("%s builds a request at %s whose method or URL this test does not read", fn.Name.Name, at)
+				case toBroker:
+					out = append(out, brokerRoute(m, route))
+				default:
+					t.Logf("%s builds a request at %s to %s, no host of the broker", fn.Name.Name, at, route)
+				}
 				return true
-			}
-			path, okP := sum.Y.(*ast.Ident)
-			method, okM := httpMethod(call.Args[1])
-			if route := pkg.consts[path.Name]; okP && okM && strings.HasPrefix(route, "/") {
-				out = append(out, brokerRoute(method, route))
-			}
-			return true
-		})
+			})
+		}
 	}
 	if len(out) == 0 {
 		t.Fatal("read no request of the broker token check, which introspects each token on the broker")
@@ -209,10 +243,36 @@ func brokerTokenCheckRoutes(t *testing.T) []string {
 	return out
 }
 
+// requestTarget reads a request's URL: the broker's URL field plus a route constant, as that route
+// and true; or a URL whose leftmost operand holds a package constant naming an absolute URL, as
+// that URL and false. ok is false for any other expression.
+func (pkg goPackage) requestTarget(expr ast.Expr) (route string, toBroker, ok bool) {
+	if sum, isSum := expr.(*ast.BinaryExpr); isSum && sum.Op == token.ADD {
+		if sel, isSel := sum.X.(*ast.SelectorExpr); isSel && strings.Contains(strings.ToLower(sel.Sel.Name), "broker") {
+			if id, isID := sum.Y.(*ast.Ident); isID && strings.HasPrefix(pkg.consts[id.Name], "/") {
+				return pkg.consts[id.Name], true, true
+			}
+			return "", false, false
+		}
+		return pkg.requestTarget(sum.X)
+	}
+	base := ""
+	ast.Inspect(expr, func(n ast.Node) bool {
+		if id, isID := n.(*ast.Ident); isID {
+			if v := pkg.consts[id.Name]; strings.HasPrefix(v, "https://") || strings.HasPrefix(v, "http://") {
+				base = v
+			}
+		}
+		return base == ""
+	})
+	return base, false, base != ""
+}
+
 // TestStubBrokerServesEveryRouteDispatchCalls: each route Dispatch's broker client and its token
 // check call, read from their code, is one the stand-in answers in JSON, as the broker does, never
 // the mux's plain 404; and the stand-in serves no route Dispatch does not call.
 func TestStubBrokerServesEveryRouteDispatchCalls(t *testing.T) {
+	t.Parallel()
 	called := map[string]string{}
 	for method, routes := range brokerClientRoutes(t) {
 		for route := range routes {
@@ -239,7 +299,7 @@ func TestStubBrokerServesEveryRouteDispatchCalls(t *testing.T) {
 		}
 		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		request.Header.Set("Authorization", "Bearer dispatch-account")
-		response, err := http.DefaultClient.Do(request)
+		response, err := server.Client().Do(request)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -255,15 +315,21 @@ func TestStubBrokerServesEveryRouteDispatchCalls(t *testing.T) {
 	}
 }
 
-// apiBrokerReach reads the server's api package: for each function and method of it, the methods
-// of the broker client (clientMethods) it calls or takes as a value, directly or through the api
-// functions and the methods of *server it calls. A method is the broker client's where its
-// receiver is s.deps.AgentSecrets, a parameter of type *cipher.Client, or a variable assigned from
-// either or from the result of type *cipher.Client of an api function or a method of *server
+// apiClientReach reads the server's api package: for each function and method of it, the methods
+// of a client of Deps (clientMethods) it calls or takes as a value, directly or through the api
+// functions and the methods of *server it calls. A method is the client's where its receiver is
+// s.deps.<field>, a parameter of the client's type (typeName, or a pointer to it), or a variable
+// assigned from either or from the result of that type of an api function or a method of *server
 // (s.readingBrokerCaller's second, say).
-func apiBrokerReach(t *testing.T, clientMethods map[string]map[string]bool) func(handler string) map[string]bool {
+func apiClientReach(t *testing.T, field, typeName string, clientMethods map[string]map[string]bool) func(handler string) map[string]bool {
 	t.Helper()
 	pkg := readGoPackage(t, apiPackageDir)
+	isType := func(expr ast.Expr) bool {
+		if star, ok := expr.(*ast.StarExpr); ok {
+			expr = star.X
+		}
+		return types(expr) == typeName
+	}
 	clientAt := map[string]int{}
 	for _, file := range pkg.files {
 		for _, decl := range file.Decls {
@@ -272,11 +338,11 @@ func apiBrokerReach(t *testing.T, clientMethods map[string]map[string]bool) func
 				continue
 			}
 			place := 0
-			for _, field := range fn.Type.Results.List {
-				if star, ok := field.Type.(*ast.StarExpr); ok && types(star.X) == "cipher.Client" {
+			for _, result := range fn.Type.Results.List {
+				if isType(result.Type) {
 					clientAt[fn.Name.Name] = place
 				}
-				place += max(len(field.Names), 1)
+				place += max(len(result.Names), 1)
 			}
 		}
 	}
@@ -301,9 +367,9 @@ func apiBrokerReach(t *testing.T, clientMethods map[string]map[string]bool) func
 				continue
 			}
 			clients := map[string]bool{}
-			for _, field := range fn.Type.Params.List {
-				if star, ok := field.Type.(*ast.StarExpr); ok && types(star.X) == "cipher.Client" {
-					for _, name := range field.Names {
+			for _, param := range fn.Type.Params.List {
+				if isType(param.Type) {
+					for _, name := range param.Names {
 						clients[name.Name] = true
 					}
 				}
@@ -313,7 +379,7 @@ func apiBrokerReach(t *testing.T, clientMethods map[string]map[string]bool) func
 				case *ast.Ident:
 					return clients[e.Name]
 				case *ast.SelectorExpr:
-					return e.Sel.Name == "AgentSecrets"
+					return e.Sel.Name == field
 				}
 				return false
 			}
@@ -381,7 +447,8 @@ func apiBrokerReach(t *testing.T, clientMethods map[string]map[string]bool) func
 // code, and nothing else, each with a broker route that handler calls; so a sample's line of that
 // route times an answer of a broker route it calls.
 func TestStubBrokerDrawsEachDispatchRouteFromTheBrokerRouteItCalls(t *testing.T) {
-	reach := apiBrokerReach(t, brokerClientRoutes(t))
+	t.Parallel()
+	reach := apiClientReach(t, "AgentSecrets", "cipher.Client", brokerClientRoutes(t))
 	derived := map[string]map[string]bool{}
 	for route, decl := range serverDeclarations(t) {
 		if routes := reach(decl.handler); len(routes) > 0 {
@@ -412,6 +479,8 @@ func TestStubBrokerDrawsEachDispatchRouteFromTheBrokerRouteItCalls(t *testing.T)
 // record and a machine-login lookup as the broker's refusal it relays, and the metadata; the
 // introspection answers what -introspections names; and a client presenting another bearer is
 // refused, each refusal counted.
+//
+//nolint:paralleltest // it sends on http.DefaultTransport (Dispatch's broker client, cipher.New), whose idle connections another test's httptest.Server.Close closes.
 func TestDispatchsBrokerClientTakesTheStandInsAnswers(t *testing.T) {
 	dir := t.TempDir()
 	tokenFile, introspections := filepath.Join(dir, "token"), filepath.Join(dir, "introspections.json")
@@ -485,7 +554,7 @@ func TestDispatchsBrokerClientTakesTheStandInsAnswers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer response.Body.Close()
+		defer func() { _ = response.Body.Close() }()
 		var answer oauthwire.Introspection
 		if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
 			t.Fatal(err)
@@ -510,7 +579,7 @@ func TestDispatchsBrokerClientTakesTheStandInsAnswers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	var counts map[string]standInServed
 	if err := json.NewDecoder(response.Body).Decode(&counts); err != nil {
 		t.Fatal(err)
@@ -520,11 +589,11 @@ func TestDispatchsBrokerClientTakesTheStandInsAnswers(t *testing.T) {
 	}
 }
 
-// brokerRequestLine is one of Dispatch's request lines, as its access log writes one.
+// brokerRequestLine is one of Dispatch's request lines as a sample holds it: the fields of the line
+// its access log writes that a stand-in reads (stubRequestLineFields).
 func brokerRequestLine(at, method, route string, status, elapsed, db, dbWait, rosterWait int) string {
-	return "time=" + at + ` level=INFO msg="dispatch: request" method=` + method + " route=" + route + " path=" + route +
-		" caller_kind=user caller=ada@example.com host=dispatch.example address=10.0.0.1 peer=10.0.0.2 user_agent=test status=" + strconv.Itoa(status) +
-		" elapsed_ms=" + strconv.Itoa(elapsed) + " bytes=15 db_ms=" + strconv.Itoa(db) + " db_calls=2 db_wait_ms=" + strconv.Itoa(dbWait) +
+	return "time=" + at + ` msg="dispatch: request" method=` + method + " route=" + route + " status=" + strconv.Itoa(status) +
+		" elapsed_ms=" + strconv.Itoa(elapsed) + " db_ms=" + strconv.Itoa(db) + " db_wait_ms=" + strconv.Itoa(dbWait) +
 		" roster_wait_ms=" + strconv.Itoa(rosterWait)
 }
 
@@ -534,6 +603,7 @@ func brokerRequestLine(at, method, route string, status, elapsed, db, dbWait, ro
 // a line of a route that calls no broker, one answered with no 2xx, and one of another day are
 // refused by number.
 func TestStubBrokerDrawsItsAnswerTimesFromTheDaysRequestLines(t *testing.T) {
+	t.Parallel()
 	day := "2026-11-30"
 	sample := writeStubSample(t, day, "a test",
 		brokerRequestLine("2026-11-30T10:00:00Z", "GET", "/api/v1/credential-requests", 200, 156, 2, 76, 0),
@@ -557,7 +627,7 @@ func TestStubBrokerDrawsItsAnswerTimesFromTheDaysRequestLines(t *testing.T) {
 		request, _ := http.NewRequest(http.MethodGet, server.URL+route, nil)
 		request.Header.Set("Authorization", "Bearer dispatch-account")
 		started := time.Now()
-		response, err := http.DefaultClient.Do(request)
+		response, err := server.Client().Do(request)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -600,6 +670,7 @@ type brokerCalls struct {
 // brokerCallsFile counts, so the copy sets the broker's settings to the stand-in, and each route
 // of the day's calls is one stubBrokerDispatchRoutes times.
 func TestTheBrokerStandInStandsForTheDaysBrokerCalls(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile(brokerCallsFile)
 	if err != nil {
 		t.Fatal(err)

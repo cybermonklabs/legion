@@ -104,7 +104,6 @@ func voidLine(id string, state measureState) measure {
 // passingLines are the lines of a counted run at ten times whose CPU and search pass.
 func passingLines() []measure {
 	return []measure{
-		gatedLine("run.dump_age_hours", measurePass),
 		gatedLine("load.rate_multiple", measurePass),
 		gatedLine(measureDBCPUP95, measurePass),
 		gatedLine(measureDBCPUMax, measurePass),
@@ -173,7 +172,7 @@ func writeTestRun(t *testing.T, root string, i int, r testRun) string {
 		write(shapeGraphsWarmFile, warm)
 	} else {
 		write(shapeGraphsWarmFile, map[string]any{"walkable_at": "2026-12-22T10:00:00Z", "graphs": []any{}})
-		write(reportFile, report{Schema: reportSchema, Measures: r.measures})
+		write(reportFile, report{Schema: reportSchema, Measures: withJudgeTimes(t, r)})
 	}
 	// The scratch tool may write the disk size as a string, as Cloud SQL's API does, or as a number.
 	var disk any = "6426"
@@ -225,6 +224,37 @@ func writeTestRun(t *testing.T, root string, i int, r testRun) string {
 		}
 	}
 	return r.shape + ":" + string(r.c) + ":" + dir
+}
+
+// withJudgeTimes are r's measures with the judge's two time lines, copy.snapshot_to_build_hours and
+// run.ready_to_start_hours, read from the times r's shape.json gives (its own record in r.files, else
+// the build and ready time at its dump's snapshot and the start replayAfter later), where r's
+// measures give neither line itself and shape.json gives both times of it.
+func withJudgeTimes(t *testing.T, r testRun) []measure {
+	t.Helper()
+	snapshot := at(t, cmp.Or(r.dump, testDump1))
+	build, ready, start := snapshot, snapshot, snapshot.Add(cmp.Or(r.replayAfter, 10*time.Hour))
+	given := map[string]bool{"copy_build_started_at": true, "copy_ready_at": true, "run_started_at": true}
+	if rec, ok := r.files[shapeRecordFile].(map[string]any); ok {
+		read := func(key string, into *time.Time) {
+			s, ok := rec[key].(string)
+			if given[key] = ok; ok {
+				*into = at(t, s)
+			}
+		}
+		read("copy_build_started_at", &build)
+		read("copy_ready_at", &ready)
+		read("run_started_at", &start)
+	}
+	out := slices.Clone(r.measures)
+	has := func(id string) bool { return slices.ContainsFunc(out, func(m measure) bool { return m.ID == id }) }
+	if !has(measureCopySnapshotToBuild) && given["copy_build_started_at"] {
+		out = append(out, lineAt(measureCopySnapshotToBuild, build.Sub(snapshot).Hours(), tenfoldBoundHours))
+	}
+	if !has(measureRunReadyToStart) && given["copy_ready_at"] && given["run_started_at"] {
+		out = append(out, lineAt(measureRunReadyToStart, start.Sub(ready).Hours(), tenfoldBoundHours))
+	}
+	return out
 }
 
 // testAloneExtraRegional is the regional price of the one neighbour instance every test run of
@@ -1787,7 +1817,6 @@ func lineAt(id string, v, limit float64) measure {
 func readingLines(cpuP95, cpuMax, searchP95, searchP99 float64) []measure {
 	iops := 41000.0
 	return []measure{
-		gatedLine("run.dump_age_hours", measurePass),
 		gatedLine("load.rate_multiple", measurePass),
 		lineAt(measureDBCPUP95, cpuP95, 0.65),
 		lineAt(measureDBCPUMax, cpuMax, 0.85),
@@ -2076,8 +2105,8 @@ func TestShapesReportNamesTheLayoutTheNamedShapesRunsRan(t *testing.T) {
 }
 
 func TestShapesReportVoidsARunThatStartedMoreThanADayAfterItsCopyWasReady(t *testing.T) {
-	// late-start's copy was ready 25 h before its replay's warm-up began, in-time's 23 h; aged-line's
-	// report fails run.dump_age_hours, which the window does not read.
+	// late-start's copy was ready 25 h before its replay's warm-up began, in-time's 23 h, and the
+	// judge's run.ready_to_start_hours says the same.
 	cpuFails := withLine(passingLines(), gatedLine(measureDBCPUP95, measureFail))
 	startedAfter := func(name string, ready time.Duration) testRun {
 		r := shared(name, 3000, cpuFails)
@@ -2086,16 +2115,57 @@ func TestShapesReportVoidsARunThatStartedMoreThanADayAfterItsCopyWasReady(t *tes
 			"run_started_at": start.Format(time.RFC3339)}}
 		return r
 	}
-	agedLine := withLine(passingLines(), gatedLine(measureRunDumpAge, measureFail))
-	sum, _ := runShapesReportOn(t, startedAfter("late-start", 25*time.Hour), startedAfter("in-time", 23*time.Hour), shared("aged-line", 3500, agedLine))
+	sum, _ := runShapesReportOn(t, startedAfter("late-start", 25*time.Hour), startedAfter("in-time", 23*time.Hour))
 	if r := shapeNamed(t, sum, "late-start").Runs[0]; !r.Void || r.VoidClass != voidRunStart {
 		t.Fatalf("late-start: void=%v class=%q, want void: it started 25 h after its copy was ready", r.Void, r.VoidClass)
 	}
 	if s := shapeNamed(t, sum, "in-time"); s.Runs[0].Void || s.CountedFails != 1 {
 		t.Fatalf("in-time: void=%v counted_fails=%d, want its CPU miss counted: it started 23 h after its copy was ready", s.Runs[0].Void, s.CountedFails)
 	}
-	if s := shapeNamed(t, sum, "aged-line"); s.Runs[0].Void || s.CountedPasses != 1 {
-		t.Fatalf("aged-line: void=%v counted_passes=%d, want a counted pass: run.dump_age_hours judges no window", s.Runs[0].Void, s.CountedPasses)
+}
+
+func TestShapesReportJudgesTheWindowOnTheJudgesLinesWhereShapeJsonAgrees(t *testing.T) {
+	// Each run's copy was ready 2 h after the snapshot; shape.json and the judge give its start.
+	cpuFails := withLine(passingLines(), gatedLine(measureDBCPUP95, measureFail))
+	run := func(name string, start time.Duration, judge ...measure) testRun {
+		r := shared(name, 3000, cpuFails)
+		for _, m := range judge {
+			r.measures = withLine(r.measures, m)
+		}
+		ready := at(t, testDump1).Add(2 * time.Hour)
+		rec := map[string]any{"copy_build_started_at": testDump1, "copy_ready_at": ready.Format(time.RFC3339)}
+		if start > 0 {
+			rec["run_started_at"] = ready.Add(start).Format(time.RFC3339)
+		}
+		r.files = map[string]any{shapeRecordFile: rec}
+		return r
+	}
+	unmeasured := []measure{gatedLine(measureRunReadyToStart, measureUnmeasured), gatedLine(measureCopySnapshotToBuild, measureUnmeasured)}
+	sum, _ := runShapesReportOn(t,
+		// shape.json's start is 30 s past 24 h, the judge's 18 s short of it: 48 s apart, they agree.
+		run("judge-in-time", 24*time.Hour+30*time.Second, lineAt(measureRunReadyToStart, (24*time.Hour-18*time.Second).Hours(), tenfoldBoundHours)),
+		// shape.json records no start; the judge's is 25 h after the copy was ready.
+		run("judge-late", 0, lineAt(measureRunReadyToStart, 25, tenfoldBoundHours)),
+		run("apart", 10*time.Hour, lineAt(measureRunReadyToStart, 12, tenfoldBoundHours)),
+		run("seed", 25*time.Hour, unmeasured...),
+		run("judge-built-late", 3*time.Hour, lineAt(measureCopySnapshotToBuild, 25, tenfoldBoundHours)),
+	)
+	if s := shapeNamed(t, sum, "judge-in-time"); s.Runs[0].Void || s.CountedFails != 1 {
+		t.Errorf("judge-in-time: void=%v %q counted_fails=%d, want its CPU miss counted: the judge's start, within 60 s of shape.json's, is inside 24 hours", s.Runs[0].Void, s.Runs[0].VoidReasons, s.CountedFails)
+	}
+	if r := shapeNamed(t, sum, "judge-late").Runs[0]; !r.Void || r.VoidClass != voidRunStart {
+		t.Errorf("judge-late: void=%v class=%q, want void: the judge's run.ready_to_start_hours is 25 h", r.Void, r.VoidClass)
+	}
+	if r := shapeNamed(t, sum, "apart").Runs[0]; r.HarnessFault == "" || r.Pending == "" || r.Counted || r.Void ||
+		!slices.Contains(sum.Pending, "apart") || len(sum.HarnessFaults) != 1 || !strings.Contains(sum.HarnessFaults[0], r.Dir) {
+		t.Errorf("apart: harness_fault=%q pending=%q counted=%v void=%v, summary pending=%v harness_faults=%q, want a harness fault posted with the run, which stays pending: the judge's start and shape.json's are 2 h apart",
+			r.HarnessFault, r.Pending, r.Counted, r.Void, sum.Pending, sum.HarnessFaults)
+	}
+	if r := shapeNamed(t, sum, "seed").Runs[0]; !r.Void || r.VoidClass != voidRunStart || r.WindowFrom != shapeWindowFromRecord {
+		t.Errorf("seed: void=%v class=%q window_from=%q, want void from shape.json's start 25 h after its copy was ready, posted as judged from shape.json: the judge left both lines unmeasured", r.Void, r.VoidClass, r.WindowFrom)
+	}
+	if r := shapeNamed(t, sum, "judge-built-late").Runs[0]; !r.NextDump || r.Counted || shapeNamed(t, sum, "judge-built-late").Held {
+		t.Errorf("judge-built-late: next_dump=%v counted=%v, want it moved with its copy void, no hold: the judge's copy.snapshot_to_build_hours is 25 h", r.NextDump, r.Counted)
 	}
 }
 

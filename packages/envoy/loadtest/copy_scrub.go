@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // scrubWords is the deterministic prose vocabulary used to replace private text while preserving
@@ -130,8 +131,8 @@ func syntheticProseBytes(n int, rng *rand.Rand) string {
 	return b.String()
 }
 
-// replacePrivateJSON walks a JSON value and replaces every non-structural string value with
-// synthetic text of the same byte length, line count, and dispatch:// count.
+// replacePrivateJSON walks a JSON value and replaces every string in no structural position
+// (scrubJSONValue) with synthetic text of the same byte length, line count, and dispatch:// count.
 func replacePrivateJSON(raw []byte, seed uint64) ([]byte, error) {
 	if len(raw) == 0 {
 		return raw, nil
@@ -142,14 +143,17 @@ func replacePrivateJSON(raw []byte, seed uint64) ([]byte, error) {
 		return json.Marshal(replacePrivateString(string(raw), seed))
 	}
 	seq := seed
-	scrubbed := scrubJSONValue(val, &seq)
+	scrubbed := scrubJSONValue(val, "", &seq)
 	return json.Marshal(scrubbed)
 }
 
-func scrubJSONValue(v any, seed *uint64) any {
+// scrubJSONValue is v, a JSON value of a private row that stands under field (the key of the
+// object holding it; an array's elements stand under the array's, and a whole value under ""),
+// with each string replaced but one in a structural position (structuralJSONString).
+func scrubJSONValue(v any, field string, seed *uint64) any {
 	switch x := v.(type) {
 	case string:
-		if keepJSONString(x) {
+		if structuralJSONString(field, x) {
 			return x
 		}
 		*seed++
@@ -157,7 +161,7 @@ func scrubJSONValue(v any, seed *uint64) any {
 	case []any:
 		out := make([]any, len(x))
 		for i, elem := range x {
-			out[i] = scrubJSONValue(elem, seed)
+			out[i] = scrubJSONValue(elem, field, seed)
 		}
 		return out
 	case map[string]any:
@@ -168,11 +172,7 @@ func scrubJSONValue(v any, seed *uint64) any {
 		}
 		slices.Sort(keys)
 		for _, k := range keys {
-			if s, ok := x[k].(string); ok && scrubStructuralJSONFields[k] {
-				out[k] = s
-				continue
-			}
-			out[k] = scrubJSONValue(x[k], seed)
+			out[k] = scrubJSONValue(x[k], k, seed)
 		}
 		return out
 	default:
@@ -197,18 +197,24 @@ var (
 	scrubNumberRE = regexp.MustCompile(`^-?[0-9]+$`)
 )
 
-// keepJSONString preserves pure structural values that never carry arbitrary user prose or
-// markers, each a form a reader parses: empty strings, UUIDs, issue keys, RFC3339 timestamps,
-// SHA-1 and SHA-256 digests, whole numbers and the two bools.
-func keepJSONString(s string) bool {
-	switch {
-	case s == "", s == "true", s == "false":
-		return true
-	case scrubUUIDRE.MatchString(s), scrubIssueKeyRE.MatchString(s), scrubDigestRE.MatchString(s), scrubNumberRE.MatchString(s):
+// Structural positions keep the forms their readers parse; a prose value of the same form must
+// still be replaced. The field name supplies that position, not the value's shape alone.
+func structuralJSONString(field, s string) bool {
+	if s == "" || scrubStructuralJSONFields[field] {
 		return true
 	}
-	_, err := time.Parse(time.RFC3339Nano, s)
-	return err == nil
+	switch f := strings.ToLower(field); {
+	case f == "at" || strings.HasSuffix(f, "_at"):
+		_, err := time.Parse(time.RFC3339Nano, s)
+		return err == nil
+	case f == "id" || f == "ids" || strings.HasSuffix(f, "_id") || strings.HasSuffix(f, "_ids"):
+		return scrubUUIDRE.MatchString(s) || scrubIssueKeyRE.MatchString(s) || scrubNumberRE.MatchString(s)
+	case f == "key" || f == "issue" || strings.HasSuffix(f, "_key") || strings.HasSuffix(f, "_keys"):
+		return scrubIssueKeyRE.MatchString(s)
+	case strings.HasSuffix(f, "sha") || strings.HasSuffix(f, "sha256") || strings.HasSuffix(f, "commit"):
+		return scrubDigestRE.MatchString(s)
+	}
+	return false
 }
 
 // resolvePrivateProjects returns the sorted union of explicit private project keys and projects
@@ -247,8 +253,9 @@ func resolvePrivateProjects(ctx context.Context, pool *store.Pool, explicit []st
 // scrubPrivateData executes Part B step 3 using copyRules:
 //  1. Resolves private projects (projects.visibility = 'private' union -private-projects).
 //  2. Replaces every TextCols column of private-project and author-visibility rows with synthetic
-//     text of the same byte length, line count, and dispatch:// link count, and the prose of each
-//     value tuple and each node row of a private node (scrubPrivateValueTuples).
+//     text of the same byte length, line count, and dispatch:// link count, records the SHA-256 of
+//     the text each replaced delta version builds (rehashPrivateVersionForms), and replaces the
+//     prose of each value tuple and each node row of a private node (scrubPrivateValueTuples).
 //  3. Gives each private project's repository a made-up name in every column that holds it
 //     (scrubPrivateRepositories).
 //  4. Replaces each private word of the private rows' id, key and meta-text columns, and renames
@@ -286,6 +293,9 @@ func scrubPrivateData(ctx context.Context, database *store.Store, explicitPrivat
 		if err := scrubTableTextCols(ctx, database.Pool, table, rule, colTypes[table], privateProjects, seedBase); err != nil {
 			return nil, nil, fmt.Errorf("scrub table %s: %w", table, err)
 		}
+	}
+	if err := rehashPrivateVersionForms(ctx, database.Pool, privateProjects, seedBase); err != nil {
+		return nil, nil, err
 	}
 	if err := scrubPrivateValueTuples(ctx, database.Pool, colTypes, privateProjects, seedBase); err != nil {
 		return nil, nil, err
@@ -591,7 +601,7 @@ func scrubColumnValue(orig any, ct colTypeInfo, seed uint64) (any, error) {
 			// pgx hands jsonb over already decoded, so scrub the value directly instead of
 			// marshalling it only to parse it again.
 			seq := seed
-			out, err := json.Marshal(scrubJSONValue(v, &seq))
+			out, err := json.Marshal(scrubJSONValue(v, "", &seq))
 			if err != nil {
 				return nil, err
 			}
@@ -718,30 +728,21 @@ func recomputePrivateSearchTextVersions(ctx context.Context, pool *store.Pool, p
 		update search_text_versions t
 		set search = case t.kind
 			when 'issue' then issue_search_vector(t.id, t.body,
-				(select a.markdown from public.artifact_versions a
+				(select %s from public.artifact_versions a
 				 where a.artifact_id = t.spec_artifact_id and a.number = t.spec_version))
 			else search_vector('', search_text(t.body))
 		end
-		where %s`, where), privateProjects)
+		where %s`, versions.TextOf("a"), where), privateProjects)
 	return err
 }
 
-// reseedPrivateDocuments deletes doc_updates, doc_snapshots, and doc_checkpoints for every private
-// or author-visibility document and seeds a single fresh Yjs update from its replaced newest
-// artifact_versions.markdown via docs.CopySeedUpdate + PgVersioned.AppendUpdateTx, updating
-// doc_update_version in the same transaction.
+// reseedPrivateDocuments gives every private or author-visibility document a room of one update
+// made from its replaced newest markdown (reseedDocuments).
 func reseedPrivateDocuments(ctx context.Context, database *store.Store, privateProjects []string) error {
 	rows, err := database.Pool.Query(ctx, `
-		select a.id::text, coalesce(v.markdown, '')
+		select a.id::text
 		from artifacts a
 		left join issues i on i.key = a.issue_key
-		left join lateral (
-			select markdown
-			from artifact_versions
-			where artifact_id = a.id
-			order by number desc
-			limit 1
-		) v on true
 		where a.kind = 'doc'
 		  and (
 			coalesce(a.project_key, i.project_key) = any($1::text[])
@@ -753,40 +754,11 @@ func reseedPrivateDocuments(ctx context.Context, database *store.Store, privateP
 	if err != nil {
 		return fmt.Errorf("list private documents to reseed: %w", err)
 	}
-	type docToSeed struct {
-		id       string
-		markdown string
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("list private documents to reseed: %w", err)
 	}
-	var toSeed []docToSeed
-	for rows.Next() {
-		var d docToSeed
-		if err := rows.Scan(&d.id, &d.markdown); err != nil {
-			rows.Close()
-			return err
-		}
-		toSeed = append(toSeed, d)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return err
-	}
-	rows.Close()
-
-	if len(toSeed) == 0 {
-		return nil
-	}
-
-	persist := docs.NewPgVersioned(database)
-	for _, d := range toSeed {
-		seedUpdate, err := docs.CopySeedUpdate(d.markdown)
-		if err != nil {
-			return fmt.Errorf("CopySeedUpdate for %s: %w", d.id, err)
-		}
-		if err := reseedOneDocumentRoom(ctx, database.Pool, persist, d.id, seedUpdate); err != nil {
-			return fmt.Errorf("reseed document %s: %w", d.id, err)
-		}
-	}
-	return nil
+	return reseedDocuments(ctx, database, ids)
 }
 
 func reseedOneDocumentRoom(ctx context.Context, pool *store.Pool, persist *docs.PgVersioned, artifactID string, seedUpdate []byte) error {
@@ -848,15 +820,32 @@ func reseedOneDocumentRoomTx(ctx context.Context, tx pgx.Tx, persist *docs.PgVer
 func truncateNonKeptTables(ctx context.Context, pool *store.Pool) error {
 	var tables []string
 	for table, rule := range copyRules {
-		switch rule.Table {
-		case copyRuleOmit, copyRuleCache:
+		switch {
+		case table == "backlink_pending":
+		case rule.Table == copyRuleOmit, rule.Table == copyRuleCache:
 			tables = append(tables, quoteIdent(table))
 		}
 	}
-	if len(tables) == 0 {
-		return nil
-	}
 	slices.Sort(tables)
-	_, err := pool.Exec(ctx, "truncate table "+strings.Join(tables, ", "))
-	return err
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	// The kept backlink counts' guards refuse a TRUNCATE or a DELETE of their tables but the
+	// worker's (migration 20261221015400).
+	if _, err := tx.Exec(ctx, `set local dispatch.backlink_counts_worker = 'on'`); err != nil {
+		return err
+	}
+	if len(tables) > 0 {
+		if _, err := tx.Exec(ctx, "truncate table "+strings.Join(tables, ", ")); err != nil {
+			return err
+		}
+	}
+	// A migration that adds a link kind marks every kept count stale ('everything'), and no
+	// writer marks it again, so those markers stay; the worker counts every ask under them.
+	if _, err := tx.Exec(ctx, `delete from backlink_pending where kind <> 'everything'`); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }

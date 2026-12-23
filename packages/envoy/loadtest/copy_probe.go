@@ -495,10 +495,9 @@ func writeProbeProjects(ctx context.Context, database *store.Store, rec *copyRec
 	// comment. The comments are written through the API (their comment.created events exist); the
 	// copy server runs no outbox, so their delivery to the session is planted by setting the
 	// events' published_destinations to the session's topic (contracts.LegacyAgentSubject:
-	// "notifications.agent." + session, internal/contracts/generated.go). A reader of PROBEA alone
-	// that polls the session is leaked the PROBEB comment, which the head does not scope out of the
-	// per-session answers read (api/session_answers.go, sessionanswers.query reads every delivered
-	// event of the five person-words types, with no reader-access filter).
+	// "notifications.agent." + session, internal/contracts/generated.go). A server that read the
+	// session's delivered events without the reader's access would answer a reader of PROBEA alone
+	// with the PROBEB comment; the head reads them by that access (sessionanswers.List).
 	type createdComment struct {
 		ID string `json:"id"`
 	}

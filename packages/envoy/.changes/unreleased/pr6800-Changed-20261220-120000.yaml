@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  Dispatch stamps events when Postgres answers the appending transaction's `COMMIT`, rather than
-  when the writer calls `Publish`, so live deliveries can be timed for writers that publish
-  nothing locally. A process whose broker has no timer (the boot's owner fallback, a maintenance
-  command) sends each transaction's stamps on its committing connection, right after the `COMMIT`.
-time: 2026-12-20T12:00:00Z
-custom:
-    Issue: pr6800

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"log/slog"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -36,6 +38,11 @@ type askedRoute struct {
 	requests                    int
 }
 
+type listenerRecording struct {
+	read, delete askedRoute
+	entryRemoved bool
+}
+
 // listenerRecorder is the pair of routes one clean stop uses — the registry read it makes first
 // (GET /v1/registry/<session_id>) and the session delete it then sends (DELETE
 // /v1/sessions/<session_id>) — keeping what each was asked and answering as the real listener
@@ -48,41 +55,104 @@ type askedRoute struct {
 // (or the request's own context ends first): a read still in flight when the daemon's stop
 // begins, or, never closed, a read held past the stop's own budget.
 type listenerRecorder struct {
-	held         storedRegistration
-	relaunched   *storedRegistration
-	readStatus   int
-	heldRead     chan struct{}
-	read, delete askedRoute
-	entryRemoved bool
-	// arrived is closed when the first request of a stop reaches the listener, and settled once
-	// a delete has been answered: a stop runs on a goroutine, so a test waits on these rather
-	// than on the call it made.
+	mu       sync.Mutex
+	held     storedRegistration
+	recorded listenerRecording
+
+	// Set before starting the server. The test can release a held read by closing heldRead.
+	relaunched *storedRegistration
+	readStatus int
+	heldRead   chan struct{}
+	// arrived is closed on the first request; settled is closed after the first delete is answered.
 	arrived, settled chan struct{}
 }
 
 func (l *listenerRecorder) server(t *testing.T) *httptest.Server {
 	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(l.serveHTTP))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func (l *listenerRecorder) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	l.mu.Lock()
+	asked := &l.recorded.read
+	if r.Method == http.MethodDelete {
+		asked = &l.recorded.delete
+	}
+	asked.method, asked.path, asked.query, asked.bearer = r.Method, r.URL.Path, r.URL.RawQuery, r.Header.Get("Authorization")
+	asked.requests++
+	if l.arrived != nil && l.recorded.read.requests+l.recorded.delete.requests == 1 {
+		close(l.arrived)
+	}
+	if r.Method != http.MethodDelete {
+		l.mu.Unlock()
+		l.answerRead(w, r)
+		return
+	}
+	defer l.mu.Unlock()
+	l.answerDelete(w, r)
+	if l.settled != nil && l.recorded.delete.requests == 1 {
+		close(l.settled)
+	}
+}
+
+func (l *listenerRecorder) snapshot() listenerRecording {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.recorded
+}
+
+func TestListenerRecorderRecordsOverlappingReads(t *testing.T) {
+	t.Parallel()
+	listener := &listenerRecorder{}
+	arrived := make(chan struct{}, 2)
+	release := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		asked := &l.read
-		if r.Method == http.MethodDelete {
-			asked = &l.delete
-		}
-		asked.method, asked.path, asked.query, asked.bearer = r.Method, r.URL.Path, r.URL.RawQuery, r.Header.Get("Authorization")
-		asked.requests++
-		if l.arrived != nil && l.read.requests+l.delete.requests == 1 {
-			close(l.arrived)
-		}
-		if r.Method != http.MethodDelete {
-			l.answerRead(w, r)
-			return
-		}
-		l.answerDelete(w, r)
-		if l.settled != nil {
-			close(l.settled)
+		arrived <- struct{}{}
+		select {
+		case <-release:
+			listener.serveHTTP(w, r)
+		case <-r.Context().Done():
 		}
 	}))
 	t.Cleanup(server.Close)
-	return server
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/v1/registry/ses_dead", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	results := make(chan error, 2)
+	for range 2 {
+		go func() {
+			resp, err := server.Client().Do(req.Clone(ctx))
+			if err == nil {
+				defer resp.Body.Close()
+				if resp.StatusCode != http.StatusOK {
+					err = fmt.Errorf("registry answered %s, want 200 OK", resp.Status)
+				}
+			}
+			results <- err
+		}()
+	}
+	for range 2 {
+		select {
+		case <-arrived:
+		case <-ctx.Done():
+			t.Fatalf("both requests did not reach the listener: %v", ctx.Err())
+		}
+	}
+	close(release)
+	for range 2 {
+		if err := <-results; err != nil {
+			t.Error(err)
+		}
+	}
+	if got := listener.snapshot().read.requests; got != 2 {
+		t.Errorf("registry recorded %d reads, want 2", got)
+	}
 }
 
 // answerRead is the registry route: it answers the held registration, 404 for a registry that
@@ -103,6 +173,8 @@ func (l *listenerRecorder) answerRead(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"error":"the session registry did not answer"}`)
 		return
 	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	defer func() {
 		if l.relaunched != nil {
 			l.held = *l.relaunched
@@ -127,7 +199,7 @@ func (l *listenerRecorder) answerRead(w http.ResponseWriter, r *http.Request) {
 // answerDelete judges the delete as the listener does: an id naming a client instance other than
 // the stored one keeps the registration, so does a registration written after the moment the
 // delete belongs to, and otherwise the entry goes. Both answers are 200, since the caller has
-// nothing to retry either way.
+// nothing to retry either way. The caller holds mu.
 func (l *listenerRecorder) answerDelete(w http.ResponseWriter, r *http.Request) {
 	conditions, _ := url.ParseQuery(r.URL.RawQuery)
 	w.Header().Set("Content-Type", "application/json")
@@ -141,7 +213,7 @@ func (l *listenerRecorder) answerDelete(w http.ResponseWriter, r *http.Request) 
 		_, _ = io.WriteString(w, `{"deleted":false,"reason":"the registration was written after the moment the delete belongs to"}`)
 		return
 	}
-	l.entryRemoved = true
+	l.recorded.entryRemoved = true
 	_, _ = io.WriteString(w, `{"deleted":true}`)
 }
 
@@ -149,11 +221,11 @@ func (l *listenerRecorder) answerDelete(w http.ResponseWriter, r *http.Request) 
 // a test here asserts the conditions the delete holds under and leaves the query's own spelling
 // — the parameter order and the escaping — to the one package that writes it
 // (packages/daemon/internal/notify's session_test.go).
-func (l *listenerRecorder) deleteConditions(t *testing.T) url.Values {
+func (r listenerRecording) deleteConditions(t *testing.T) url.Values {
 	t.Helper()
-	conditions, err := url.ParseQuery(l.delete.query)
+	conditions, err := url.ParseQuery(r.delete.query)
 	if err != nil {
-		t.Fatalf("parse the delete's query %q: %v", l.delete.query, err)
+		t.Fatalf("parse the delete's query %q: %v", r.delete.query, err)
 	}
 	return conditions
 }
@@ -186,9 +258,9 @@ func TestCleanSessionStopDeletesARegistrationWrittenBeforeTheProbesMoment(t *tes
 	case <-time.After(5 * time.Second):
 		t.Fatal("the clean stop never reached the listener's session route")
 	}
-	if !listener.entryRemoved {
+	if recorded := listener.snapshot(); !recorded.entryRemoved {
 		t.Fatalf("the listener kept the registration asked for with %q, want the dead process's last heartbeat deleted rather than taken for a successor's",
-			listener.delete.query)
+			recorded.delete.query)
 	}
 }
 
@@ -205,16 +277,17 @@ func TestCleanSessionStopNamesTheEntrysInstanceAndTheProbesMoment(t *testing.T) 
 
 	stop.send("ses_dead", goneAt)
 
-	if listener.read.method != http.MethodGet || listener.read.path != "/v1/registry/ses_dead" || listener.read.requests != 1 {
+	recorded := listener.snapshot()
+	if recorded.read.method != http.MethodGet || recorded.read.path != "/v1/registry/ses_dead" || recorded.read.requests != 1 {
 		t.Fatalf("the registry was asked %s %s %d times, want one read of the dead session's entry",
-			listener.read.method, listener.read.path, listener.read.requests)
+			recorded.read.method, recorded.read.path, recorded.read.requests)
 	}
-	if listener.delete.method != http.MethodDelete || listener.delete.path != "/v1/sessions/ses_dead" ||
-		listener.delete.bearer != "Bearer envoy-token" || listener.delete.requests != 1 {
+	if recorded.delete.method != http.MethodDelete || recorded.delete.path != "/v1/sessions/ses_dead" ||
+		recorded.delete.bearer != "Bearer envoy-token" || recorded.delete.requests != 1 {
 		t.Fatalf("the listener was asked %s %s with %q %d times, want one DELETE of the session's key with the bearer",
-			listener.delete.method, listener.delete.path, listener.delete.bearer, listener.delete.requests)
+			recorded.delete.method, recorded.delete.path, recorded.delete.bearer, recorded.delete.requests)
 	}
-	conditions := listener.deleteConditions(t)
+	conditions := recorded.deleteConditions(t)
 	if got := conditions.Get("client_instance_id"); got != "inst_dead" {
 		t.Fatalf("the delete named client instance %q, want the one the registry answered, inst_dead", got)
 	}
@@ -243,11 +316,12 @@ func TestCleanSessionStopReportsARelaunchsRegistrationTheListenerKept(t *testing
 
 	stop.send("ses_relaunched", time.Now())
 
-	if listener.entryRemoved {
+	recorded := listener.snapshot()
+	if recorded.entryRemoved {
 		t.Fatal("the relaunch's registration was deleted by a stop that belonged to the process it replaced")
 	}
-	if listener.delete.requests != 1 {
-		t.Fatalf("the listener was asked %d deletes, want the one stop, judged there", listener.delete.requests)
+	if recorded.delete.requests != 1 {
+		t.Fatalf("the listener was asked %d deletes, want the one stop, judged there", recorded.delete.requests)
 	}
 	if !strings.Contains(logged.String(), "the Envoy listener kept the registration of a dead role's session") {
 		t.Fatalf("logged %q, want the kept registration reported", logged.String())
@@ -273,13 +347,14 @@ func TestCleanSessionStopKeepsARelaunchThatRegisteredBeforeItsRead(t *testing.T)
 
 	stop.send("ses_released", goneAt)
 
-	if listener.entryRemoved {
-		t.Fatalf("the relaunch's registration was removed by the delete %q, which belonged to the process before it", listener.delete.query)
+	recorded := listener.snapshot()
+	if recorded.entryRemoved {
+		t.Fatalf("the relaunch's registration was removed by the delete %q, which belonged to the process before it", recorded.delete.query)
 	}
-	if listener.delete.requests != 1 {
-		t.Fatalf("the listener was asked %d deletes, want the one stop, judged there", listener.delete.requests)
+	if recorded.delete.requests != 1 {
+		t.Fatalf("the listener was asked %d deletes, want the one stop, judged there", recorded.delete.requests)
 	}
-	conditions := listener.deleteConditions(t)
+	conditions := recorded.deleteConditions(t)
 	if got := conditions.Get("client_instance_id"); got != "inst_relaunched" {
 		t.Fatalf("the delete named client instance %q, want the one the read answered, inst_relaunched", got)
 	}
@@ -335,7 +410,8 @@ func TestCleanSessionStopDeletesOnTheMomentAloneWhenTheEntryNamesNoInstance(t *t
 
 	stop.send("ses_old_client", goneAt)
 
-	conditions := listener.deleteConditions(t)
+	recorded := listener.snapshot()
+	conditions := recorded.deleteConditions(t)
 	if _, named := conditions["client_instance_id"]; named {
 		t.Fatalf("the delete named client instance %q, want no instance parameter at all for an entry that carries none",
 			conditions.Get("client_instance_id"))
@@ -343,7 +419,7 @@ func TestCleanSessionStopDeletesOnTheMomentAloneWhenTheEntryNamesNoInstance(t *t
 	if got := conditions.Get("if_not_registered_after"); got != strconv.FormatInt(goneAt.UnixMilli(), 10) {
 		t.Fatalf("the delete named the moment %q, want the probe's own, %d", got, goneAt.UnixMilli())
 	}
-	if !listener.entryRemoved {
+	if !recorded.entryRemoved {
 		t.Fatal("the registration of a process that named no instance was kept, want it deleted on the moment alone")
 	}
 	if !strings.Contains(logged.String(), "the Envoy session of a role whose process is gone was stopped") {
@@ -362,8 +438,8 @@ func TestCleanSessionStopSendsNoDeleteWhenTheListenerHoldsNoRegistration(t *test
 
 	stop.send("ses_already_gone", time.Now())
 
-	if listener.delete.requests != 0 {
-		t.Fatalf("the listener was asked %d deletes, want none for a session it holds no registration of", listener.delete.requests)
+	if got := listener.snapshot().delete.requests; got != 0 {
+		t.Fatalf("the listener was asked %d deletes, want none for a session it holds no registration of", got)
 	}
 	if !strings.Contains(logged.String(), "the Envoy listener answered no registration of a dead role's session, so none was stopped") {
 		t.Fatalf("logged %q, want the absent registration reported", logged.String())
@@ -383,9 +459,10 @@ func TestCleanSessionStopSendsNoDeleteWhenTheListenerRefusesTheRead(t *testing.T
 
 	stop.send("ses_dead", time.Now())
 
-	if listener.read.requests != 1 || listener.delete.requests != 0 {
+	recorded := listener.snapshot()
+	if recorded.read.requests != 1 || recorded.delete.requests != 0 {
 		t.Fatalf("the listener was asked %d reads and %d deletes, want the one read and no delete at all",
-			listener.read.requests, listener.delete.requests)
+			recorded.read.requests, recorded.delete.requests)
 	}
 	if !strings.Contains(logged.String(), "the Envoy listener did not answer what a dead role's session registration is") {
 		t.Fatalf("logged %q, want the unanswered read reported", logged.String())
@@ -417,9 +494,10 @@ func TestCleanSessionStopEndsAtItsOwnBudgetWhenTheListenerNeverAnswers(t *testin
 	if took < budget || took > budget+3*time.Second {
 		t.Fatalf("the stop ended %s after it began, want it ended by its own budget of %s", took, budget)
 	}
-	if listener.read.requests != 1 || listener.delete.requests != 0 {
+	recorded := listener.snapshot()
+	if recorded.read.requests != 1 || recorded.delete.requests != 0 {
 		t.Fatalf("the listener was asked %d reads and %d deletes, want the one read and no delete after a read nobody answered",
-			listener.read.requests, listener.delete.requests)
+			recorded.read.requests, recorded.delete.requests)
 	}
 	unanswered := slices.ContainsFunc(strings.Split(logged.String(), "\n"), func(line string) bool {
 		return strings.Contains(line, "level=WARN") &&
@@ -511,9 +589,9 @@ func TestCleanSessionStopSentAfterTheFinalWaitBeganStillDeletesTheRegistration(t
 	case <-time.After(5 * time.Second):
 		t.Fatal("the clean stop sent after the final wait began sent no delete")
 	}
-	if !listener.entryRemoved {
+	if recorded := listener.snapshot(); !recorded.entryRemoved {
 		t.Fatalf("the listener kept the registration asked for with %q, want the ended process's registration deleted",
-			listener.delete.query)
+			recorded.delete.query)
 	}
 }
 

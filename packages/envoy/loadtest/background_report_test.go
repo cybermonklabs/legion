@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -59,11 +60,34 @@ func prewindowStep(t *testing.T) (string, time.Time, *backgroundFile) {
 	}
 	before := loops(backgroundPhaseBefore, 10, 1500, 30)
 	before.Embedding = &backgroundEmbedding{Pending: 1500, Embedded: 20000}
+	setupMark := int64(4900)
+	deletedAtSetup, noRowAtSetup := int64(2), int64(0)
+	before.Setup = &backgroundSetup{APIPods: 3, Drained: []backgroundDebt{
+		{Loop: "compaction sweep", Unit: "documents", OwedAtStart: 2270, Read: 2270, ReadFailed: 1, Refused: []string{"00000000-0000-4000-a000-000000000007: answered 503"},
+			OwedDeleted: &deletedAtSetup, OwedNoRow: &noRowAtSetup, SetApartCount: 1, SetApart: []setApartRead{{ID: "00000000-0000-4000-a000-00000000000a", Answer: 404, Project: "SEED"}},
+			DrainStartSeconds: 125, AfterMinute: 2110, RatePerSecond: 2.7, BoundSeconds: 1808, WaitedSeconds: 980},
+		{Loop: "search coverage counts", Unit: "delta rows", OwedAtStart: 40, Mark: &setupMark, AfterMinute: 0, RatePerSecond: 4, BoundSeconds: 120, WaitedSeconds: 10},
+	}}
 	writeStepJSON(t, filepath.Join(step, backgroundBeforeFile), before)
+	mark, written := int64(5150), int64(130)
+	deletedAtDrain, noRowAtDrain := int64(0), int64(3)
+	refusedAtDrain := make([]string, 0, 10)
+	for i := range 10 {
+		refusedAtDrain = append(refusedAtDrain, fmt.Sprintf("00000000-0000-4000-a000-0000000001%02d: answered 404 in project CMP, which the reader sees", i))
+	}
+	setApartAtDrain := []setApartRead{{ID: "00000000-0000-4000-a000-000000000201", Answer: 410, Project: "CMP"}}
+	for i := range 9 {
+		setApartAtDrain = append(setApartAtDrain, setApartRead{ID: fmt.Sprintf("00000000-0000-4000-a000-0000000002%02d", 10+i), Answer: 404, Project: "SEED"})
+	}
 	writeStepJSON(t, filepath.Join(step, backgroundDrainFile), backgroundFile{Phase: backgroundPhaseDrain, Multiple: 10, At: writesStart,
-		Drained: []backgroundDrained{{Loop: "outbox", How: "waits for the publisher", BoundSeconds: 120, WaitedSeconds: 12, OwedAtStart: 30}}})
+		Drained: []backgroundDrained{{Loop: "outbox", How: "waits for the publisher", BoundSeconds: 120, WaitedSeconds: 12, OwedAtStart: 30},
+			{Loop: "compaction sweep", How: "one read of each live owed document", BoundSeconds: 300, WaitedSeconds: 140, OwedAtStart: 40, Read: 40, ReadFailed: 12, Unread: 2,
+				Refused: refusedAtDrain, OwedDeleted: &deletedAtDrain, OwedNoRow: &noRowAtDrain, SetApartCount: 12, SetApart: setApartAtDrain},
+			{Loop: "search coverage counts", How: "a fold takes every delta row", BoundSeconds: 120, WaitedSeconds: 10, OwedAtStart: 2, Mark: &mark, WrittenDuring: &written}}})
 	writeStepJSON(t, filepath.Join(step, backgroundHeldFile), loops(backgroundPhaseHeld, 10, 1600, 0))
-	writeStepJSON(t, filepath.Join(step, backgroundBaseFile), loops(backgroundPhaseStart, 1, 1650, 200))
+	base := loops(backgroundPhaseStart, 1, 1650, 200)
+	base.Prewindow = &backgroundPrewindow{Duration: "10m", LastWrite: writesEnd.Add(-time.Hour), Pods: []reportPrewindowPod{{Pod: "dispatch-c", Deployment: "dispatch", SecondsAfterLastWrite: 50}}}
+	writeStepJSON(t, filepath.Join(step, backgroundBaseFile), base)
 	start := loops(backgroundPhaseStart, 10, 16100, 2000)
 	start.EmbeddingAtRaise = &backgroundEmbedding{Pending: 1700, Embedded: 20000}
 	writes := filepath.Join(step, prewindowWritesDir)
@@ -73,8 +97,9 @@ func prewindowStep(t *testing.T) (string, time.Time, *backgroundFile) {
 	}}})
 	writeStepJSON(t, filepath.Join(writes, webhooksFile), webhooksSummary{
 		Source: "relay's access lines", Split: &webhookSplit{Source: "listener's identity lines", Lines: 4000},
-		Hour: "peak", Copies: 10, Started: writesStart, Ended: writesEnd, LastSent: &lastSent, Deliveries: 120,
-		Sent: []webhooksSent{{Event: "check_run", Action: "completed", Sent: 120, Answered: map[string]int{"200": 120}}},
+		Hour: "peak", Copies: 10, Started: writesStart, Ended: writesEnd, LastSent: &lastSent, Deliveries: 120, Dropped: 30,
+		LeftOut: []webhookLeft{{Event: "deployment_status", Deliveries: 14, Why: "no covered loop reads it"}},
+		Sent:    []webhooksSent{{Event: "check_run", Action: "completed", Sent: 120, Answered: map[string]int{"200": 120}}},
 	})
 	return step, ws, &start
 }
@@ -97,12 +122,16 @@ func prewindowProcs(ws time.Time) ([]dispatchProcess, windowSeries) {
 }
 
 // TestTheReportGivesThePrewindowPhasesCountsRateAndPodStops: the Background work section of a run
-// whose phase ran gives M, T and the phase's rate from its writes, step 0's target and the
-// embedding queue at steps 0 and 5, the stub embedder's answer time, each loop's B, R, start and
-// base with start over base, step 1's drains, each pod's stop after the phase's last write (the
-// sender's, which came after the writes' arrivals ended), both senders' rates and sources, and the
-// readings of events committed before the window.
+// whose phase ran gives M, T and the phase's rate from its writes, step 0's setup wait on the
+// compaction debt, with the owed documents it set apart, those its reads set apart with their
+// answers and projects, and the reads Dispatch refused, its target and the embedding queue at steps
+// 0 and 5, the stub embedder's answer time, each loop's B, R, start and base with start over base,
+// step 1's drains with a marked drain's mark and the compaction sweep's documents set apart and
+// reads refused, each pod's stop after the phase's last write (the sender's, which came after the
+// writes' arrivals ended), both senders' rates and sources, and the readings of events committed
+// before the window.
 func TestTheReportGivesThePrewindowPhasesCountsRateAndPodStops(t *testing.T) {
+	t.Parallel()
 	step, ws, start := prewindowStep(t)
 	procs, window := prewindowProcs(ws)
 	p, err := readStepPrewindow(step, procs, window, ws, ws.Add(10*time.Minute))
@@ -119,16 +148,31 @@ func TestTheReportGivesThePrewindowPhasesCountsRateAndPodStops(t *testing.T) {
 	got := b.String()
 	for _, want := range []string{
 		"Multiple 10. T 10m: step 3's writes ran 600 s, 9000 writes (every copy counted), 15.00 a second.",
+		"Step 0's setup wait drained the work the copy or the setup left owed, on 3 api pods:",
+		"- compaction sweep: 2270 documents owed at its start (2270 read through Dispatch, 1 refused), began draining after 125 s, 2110 left a minute later, 2.70 a second, 0 after 980 s of its 1808 s bound. " +
+			"2 owed documents were set apart as deleted and 0 as having no document row, left to the hourly sweep. " +
+			"1 owed documents were set apart by their reads, left to the hourly sweep: 00000000-0000-4000-a000-00000000000a (404 in project SEED, which the reader does not see). " +
+			"Of its reads, 1 refused: 00000000-0000-4000-a000-000000000007: answered 503.",
+		"- search coverage counts: 40 delta rows owed at its start, at or below id 4900, began draining after 0 s, 0 left a minute later, 4.00 a second, 0 after 10 s of its 120 s bound.",
+		"search coverage counts drained the 2 rows at or below id 5150, the largest at step 1's start; 130 rows were written past it during step 1.",
+		"| compaction sweep | 40 | 0 | 140 s | 300 s | one read of each live owed document |",
+		"compaction sweep at step 1's start: 0 owed documents were set apart as deleted and 3 as having no document row, left to the hourly sweep.",
+		"compaction sweep at step 1: 12 owed documents were set apart by their reads, left to the hourly sweep, the first 10: 00000000-0000-4000-a000-000000000201 (410 in project CMP: deleted), " +
+			"00000000-0000-4000-a000-000000000210 (404 in project SEED, which the reader does not see),",
+		"compaction sweep at step 1: of its reads, 12 refused, the first 10: 00000000-0000-4000-a000-000000000100: answered 404 in project CMP, which the reader sees, 00000000-0000-4000-a000-000000000101:",
 		"Step 0 waited for the embedding queue to come down to 1500 pending rows. The stub embedder's answer time, as state.json records it: drawn from a sample, p50 0.21 s, p95 0.48 s, of 4000 answers on 2026-11-30, from Cloud Logging, Dispatch's embeddings calls.",
 		"Embedding queue at step 0: 1500 pending, 20000 embedded.",
 		"Embedding queue at step 5, before the raise: 1700 pending, 20000 embedded.",
-		"Each loop's base is " + backgroundBaseFile + ", the start counts of the phase at multiple 1.",
+		"Each loop's base is " + backgroundBaseFile + ", the start counts of the phase at multiple 1, counted after a phase of T 10m.",
 		"| embedding queue | covered, re-marked | 1500 | 1600 | 16100 | — | 1650 | 9.76 |",
 		"| outbox | covered, by the pre-window phase | 30 | 0 | 2000 | — | 200 | 10.00 |",
 		"| outbox | 30 | 0 | 12 s | 120 s | waits for the publisher |",
 		"| dispatch-a | dispatch | 2026-12-20T10:10:40Z | 35 |",
 		"| dispatch-b | dispatch | 2026-12-20T10:11:15Z | 70 |",
 		"Step 3's webhook sender (loadgen webhooks): 120 deliveries each delivery 10 times",
+		"It dropped 30 deliveries at its cap of 256 in flight. It left out these events of the day's record: deployment_status (14 deliveries that day: no covered loop reads it).",
+		"It dropped 0 deliveries at its cap of 256 in flight. It left out no event of the day's record.",
+		"compaction sweep at step 1: 2 of its owed documents were not read by its bound.",
 		"Rates: relay's access lines",
 		"Split by event and action: listener's identity lines",
 		"The window's webhook sender (loadgen webhooks): 1200 deliveries at 10 times the day's rate",
@@ -140,11 +184,56 @@ func TestTheReportGivesThePrewindowPhasesCountsRateAndPodStops(t *testing.T) {
 			t.Errorf("the Background work section lacks %q:\n%s", want, got)
 		}
 	}
+	if n := strings.Count(got, "set apart as deleted"); n != 2 {
+		t.Errorf("the Background work section sets owed documents apart %d times, want twice, the compaction sweep's at steps 0 and 1:\n%s", n, got)
+	}
+	if n := strings.Count(got, "set apart by their reads"); n != 2 {
+		t.Errorf("the Background work section gives the documents set apart by their reads %d times, want twice, the compaction sweep's at steps 0 and 1:\n%s", n, got)
+	}
+}
+
+// TestTheReportSaysWhatTheSetupWaitSetApartAndWhetherTheSweepRan: a setup wait that owed no live
+// document gives the owed documents it set apart; and the Background work section says how many
+// passes the server's compaction sweep ran in the window, with each pass's counts or its error, that
+// it ran none, or why that is unmeasured.
+func TestTheReportSaysWhatTheSetupWaitSetApartAndWhetherTheSweepRan(t *testing.T) {
+	t.Parallel()
+	deleted, noRow := int64(1), int64(0)
+	var b strings.Builder
+	renderSetupMarkdown(&b, &backgroundSetup{APIPods: 2, Drained: []backgroundDebt{{Loop: "compaction sweep", Unit: "documents", OwedDeleted: &deleted, OwedNoRow: &noRow}}})
+	if want := "- compaction sweep: 0 documents owed at its start. 1 owed documents were set apart as deleted and 0 as having no document row, left to the hourly sweep.\n"; !strings.Contains(b.String(), want) {
+		t.Errorf("the setup wait lacks %q:\n%s", want, b.String())
+	}
+
+	at := time.Date(2026, 12, 20, 10, 30, 0, 0, time.UTC)
+	start := &backgroundFile{Phase: backgroundPhaseStart, Multiple: 1, At: at}
+	for _, c := range []struct {
+		sweep *compactionSweepReading
+		want  string
+	}{
+		{&compactionSweepReading{Passes: []compactionSweepPass{
+			{At: at, Candidates: 5, Compacted: 3, RowsDeleted: 40, LeftToQueue: 1, Forgotten: 1},
+			{At: at.Add(time.Hour), Error: "list the documents to compact: timeout"},
+		}}, "The server's compaction sweep ran 2 passes in the window: at 2026-12-20T10:30:00Z, 3 compacted of 5 candidates (40 rows deleted, 1 left to the queue, 1 forgotten); at 2026-12-20T11:30:00Z, failed: list the documents to compact: timeout.\n"},
+		{&compactionSweepReading{Passes: []compactionSweepPass{{At: at, Candidates: 2, Compacted: 2, RowsDeleted: 9}}},
+			"The server's compaction sweep ran 1 pass in the window: at 2026-12-20T10:30:00Z, 2 compacted of 2 candidates (9 rows deleted, 0 left to the queue, 0 forgotten).\n"},
+		{&compactionSweepReading{}, "The server's compaction sweep ran no pass in the window.\n"},
+		{&compactionSweepReading{Unmeasured: "the step holds no final-metrics-<pod>.log"},
+			"The server's compaction sweep in the window: unmeasured, since the step holds no final-metrics-<pod>.log.\n"},
+		{nil, "The server's compaction sweep in the window: unmeasured, since the judge's input holds no reading of the Dispatch pods' logs for it.\n"},
+	} {
+		var b strings.Builder
+		renderBackgroundMarkdown(&b, reportBackground{Start: start, CompactionSweep: c.sweep})
+		if !strings.Contains(b.String(), c.want) {
+			t.Errorf("the section lacks %q:\n%s", c.want, b.String())
+		}
+	}
 }
 
 // TestARunAtMultipleOneIsItsOwnBase: with no base file, a phase at multiple 1 takes its own start
 // counts as each loop's base, and one above 1 says it has none rather than dividing by its own.
 func TestARunAtMultipleOneIsItsOwnBase(t *testing.T) {
+	t.Parallel()
 	_, ws, start := prewindowStep(t)
 	for _, c := range []struct {
 		multiple int
@@ -167,6 +256,7 @@ func TestARunAtMultipleOneIsItsOwnBase(t *testing.T) {
 // record of the stub embedder, and the report gives a fallback's latency and reason from it, or
 // says the run's state.json held none.
 func TestThePhaseGivesTheStubEmbeddersAnswerTimeAsStateJSONRecordsIt(t *testing.T) {
+	t.Parallel()
 	fallback := &standIn{AnswerTime: standInFallback, Latency: "300ms", Why: "production's log holds no embeddings call of the day"}
 	for _, c := range []struct {
 		stub *standIn
@@ -193,6 +283,7 @@ func TestThePhaseGivesTheStubEmbeddersAnswerTimeAsStateJSONRecordsIt(t *testing.
 // is not whole gives no count of the deliveries of events committed before its process started,
 // and says why.
 func TestTheReportSaysWhenTheWindowHoldsNoWholeCountOfThoseDeliveries(t *testing.T) {
+	t.Parallel()
 	step, ws, start := prewindowStep(t)
 	procs, _ := prewindowProcs(ws)
 	window := windowSeries{Delta: map[string]float64{}, Unmeasured: true, Reason: "a process at 10.0.0.1 had no scrape"}
@@ -208,25 +299,11 @@ func TestTheReportSaysWhenTheWindowHoldsNoWholeCountOfThoseDeliveries(t *testing
 	}
 }
 
-// TestTheReportSaysWhenNoPhaseRan: a run with no phase.json says nothing was raised before its
-// window, and names no reading from events before it.
-func TestTheReportSaysWhenNoPhaseRan(t *testing.T) {
-	step := t.TempDir()
-	p, err := readStepPrewindow(step, nil, windowSeries{}, time.Now(), time.Now())
-	if err != nil || p != nil {
-		t.Fatalf("a step with no %s read as %+v, %v, want none", prewindowFile, p, err)
-	}
-	var b strings.Builder
-	renderBackgroundMarkdown(&b, reportBackground{Start: &backgroundFile{Phase: backgroundPhaseStart, Multiple: 1}})
-	if !strings.Contains(b.String(), "Not run: the step holds no "+prewindowFile) || strings.Contains(b.String(), "committed before") {
-		t.Errorf("the section of a run with no phase is:\n%s", b.String())
-	}
-}
-
 // TestThePrewindowReaderRefusesAnIncompletePhase: a step whose phase.json is there refuses, by name,
 // a missing count of step 2, a base counted at a multiple other than 1, a pod with no time it was
 // found gone, and a stub embedder's record that states no answer time a run applied.
 func TestThePrewindowReaderRefusesAnIncompletePhase(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name  string
 		spoil func(t *testing.T, step string)

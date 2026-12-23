@@ -27,6 +27,28 @@ import (
 	"time"
 )
 
+// memoryQuantitySuffixes are the Kubernetes memory quantity suffixes and their multipliers, the
+// two-letter binary ones before the one-letter decimal ones they end in.
+var memoryQuantitySuffixes = []struct {
+	suffix string
+	factor float64
+}{
+	{"Ki", 1 << 10}, {"Mi", 1 << 20}, {"Gi", 1 << 30}, {"Ti", 1 << 40},
+	{"k", 1e3}, {"K", 1e3}, {"M", 1e6}, {"G", 1e9}, {"T", 1e12},
+}
+
+// parseMemoryQuantity reads a Kubernetes memory quantity in bytes.
+func parseMemoryQuantity(q string) (float64, error) {
+	q = strings.TrimSpace(q)
+	for _, s := range memoryQuantitySuffixes {
+		if n, ok := strings.CutSuffix(q, s.suffix); ok {
+			v, err := strconv.ParseFloat(n, 64)
+			return v * s.factor, err
+		}
+	}
+	return strconv.ParseFloat(q, 64)
+}
+
 // The sizing rule's terms (R21 and INFRA-7585's Design): each role's p95 minute of CPU at most 60%
 // of its pods' CPU requests, and an autoscaler maximum whose pods, one lost, hold the highest
 // minute at their requests; a roll starts one surge pod beside the new and the old pods (the infra
@@ -275,8 +297,9 @@ func readRoleCgroup(role *sizingRoleReading, samples map[string]*roleSamples, de
 // them killed for memory, from restarts, the run's pod listings; a run that read none leaves both
 // nil, named in the role's gaps.
 func readRoleRestarts(role *sizingRoleReading, restarts *podRestarts, pods []layoutPod) {
-	if restarts == nil {
-		role.Gaps = append(role.Gaps, "the run read no pod listing at the window's start and end, so its restarts and OOM kills are not known")
+	role.Restarts, role.OOMKills = nil, nil
+	if restarts == nil || restarts.Unread != "" {
+		role.Gaps = append(role.Gaps, "the run holds no complete pod listing at the window's start and end, so its restarts and OOM kills are not known")
 		return
 	}
 	n, oom := 0, 0
@@ -288,6 +311,12 @@ func readRoleRestarts(role *sizingRoleReading, restarts *podRestarts, pods []lay
 		if c.Reason == oomKilledReason {
 			oom += c.Restarts
 		}
+	}
+	if n == 0 && slices.ContainsFunc(restarts.Gone, func(gone string) bool {
+		return slices.ContainsFunc(pods, func(p layoutPod) bool { return p.Pod == gone && p.Deployment == role.Deployment })
+	}) {
+		role.Gaps = append(role.Gaps, "a pod of this role was gone before its final status was read, so its restarts and OOM kills in the window are not known")
+		return
 	}
 	role.Restarts, role.OOMKills = new(n), new(oom)
 }
@@ -610,16 +639,16 @@ func sizingRunOf(in judgeInput) *sizingRun {
 	add := func(condition string, met bool, detail string) {
 		r.Conditions = append(r.Conditions, sizingCondition{Condition: condition, Met: met, Detail: detail})
 	}
-	switch c := in.Copy; {
-	case c == nil:
+	switch c := in.Copy; c {
+	case nil:
 		add(sizingDataTenfold, false, "the step holds no "+copyRecordFile)
 	default:
 		r.CopyMultiple, r.CopyMultipleRule = c.Multiple, c.MultipleRule
 		add(sizingDataTenfold, c.Multiple == 10 || c.MultipleRule == copyRuleSmallestMultiple,
 			fmt.Sprintf("the copy's multiple is %d, %s", c.Multiple, cmp.Or(c.MultipleRule, "by no rule copy.json names")))
 	}
-	switch l := in.Load; {
-	case l == nil:
+	switch l := in.Load; l {
+	case nil:
 		add(sizingLoadTenfold, false, "the run drove no saved mix")
 		add(sizingPeakHour, false, "the run drove no saved mix")
 	default:
@@ -636,8 +665,8 @@ func sizingRunOf(in judgeInput) *sizingRun {
 			fmt.Sprintf("the window is %s of -mix-hour %s, the busiest hour of the lines the replay offers %02d:00Z",
 				time.Duration(l.WindowSeconds*float64(time.Second)).Round(time.Second), cmp.Or(l.MixHour, "unnamed"), l.BusiestHour))
 	}
-	switch b := in.Background.Start; {
-	case b == nil:
+	switch b := in.Background.Start; b {
+	case nil:
 		add(sizingBackgroundTenfold, false, "the step holds no "+backgroundStartFile)
 	default:
 		r.BackgroundMultiple = new(b.Multiple)
@@ -686,7 +715,7 @@ func sizeMemory(r *reportSizingRole) {
 	r.MemoryShare = new(*r.MemoryBytesMax / limit)
 	switch {
 	case r.Restarts == nil:
-		r.MemoryWhy = "the run read no pod listing, so whether a container was killed for memory or restarted in the window is not known"
+		r.MemoryWhy = "the run holds no complete restart evidence for this role, so whether a container was killed for memory or restarted in the window is not known"
 	case *r.OOMKills > 0:
 		r.MemoryFits = new(false)
 		r.MemoryWhy = fmt.Sprintf("%d of its containers' runs ended killed for memory (%s) in the window, so its need is above its limit of %s, "+
@@ -733,28 +762,6 @@ func parseCPUQuantity(q string) (float64, error) {
 	if milli, ok := strings.CutSuffix(q, "m"); ok {
 		v, err := strconv.ParseFloat(milli, 64)
 		return v / 1000, err
-	}
-	return strconv.ParseFloat(q, 64)
-}
-
-// memoryQuantitySuffixes are the Kubernetes memory quantity suffixes and their multipliers, the
-// two-letter binary ones before the one-letter decimal ones they end in.
-var memoryQuantitySuffixes = []struct {
-	suffix string
-	factor float64
-}{
-	{"Ki", 1 << 10}, {"Mi", 1 << 20}, {"Gi", 1 << 30}, {"Ti", 1 << 40},
-	{"k", 1e3}, {"K", 1e3}, {"M", 1e6}, {"G", 1e9}, {"T", 1e12},
-}
-
-// parseMemoryQuantity reads a Kubernetes memory quantity in bytes.
-func parseMemoryQuantity(q string) (float64, error) {
-	q = strings.TrimSpace(q)
-	for _, s := range memoryQuantitySuffixes {
-		if n, ok := strings.CutSuffix(q, s.suffix); ok {
-			v, err := strconv.ParseFloat(n, 64)
-			return v * s.factor, err
-		}
 	}
 	return strconv.ParseFloat(q, 64)
 }

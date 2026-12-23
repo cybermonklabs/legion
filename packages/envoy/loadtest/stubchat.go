@@ -1,48 +1,50 @@
 package main
 
-// loadgen stub-chat: the chat completions endpoint Dispatch's answerer calls (DISPATCH_ANSWERER,
-// cmd/dispatch/answerer.go), stood in for a copy of production. Production's answerer calls a
-// model deployment of Azure AI Foundry, which the copy may not call; with the stand-in, each
-// question of the going routes (internal/dispatch/api/going_routes.go) runs the answerer's whole
-// loop, its model calls, its reads and its pacing, rather than ending at once on a refused call.
+// loadgen stub-chat: the Anthropic Messages service Dispatch's two model groups call, stood in for
+// a copy of production: the command bar's (DISPATCH_COMMAND_BAR_MODEL_*), whose card answers each
+// question of the going routes (internal/dispatch/api/going_routes.go), and Rewrite and Define's
+// (DISPATCH_REWRITE_DEFINE_MODEL_*), both read by cmd/dispatch/writing_settings.go. Production's
+// groups call the operator's model gateway, which the copy may not call; with the stand-in, each
+// question runs the card's whole run, its model calls and its pacing, rather than ending at once on
+// a refused call, and each Rewrite and Define its model call.
 //
-// The server's client is the contract (agentloop's openai-chat provider, which package going
-// drives): the stand-in serves POST <base>/chat/completions over https with a certificate it
-// generates, refuses a call whose bearer token is not its own, and answers in the Chat Completions
-// shape, streamed as the call asks: a turn of tool calls, or the answer, which is going's Final
-// object for a call that carries a response_format and its answer alone as prose for one that does
-// not. Every answer says the same sentence and draws no block, which the answerer's checks pass
-// (going/answer_check.go): it says nothing Dispatch holds or lacks, writes no number and names no
-// chart. Each answer reports its token counts, which the answerer settles the pacer's charge to.
+// The stand-in answers what the server's own client sends (agentloop's Anthropic Messages
+// provider, which packages going and reviewer drive): it serves POST <base>/v1/messages over https
+// with a certificate it generates, refuses a call whose x-api-key is not its own token, and answers in
+// the Messages shape, whole or streamed as the call asks. Both groups send the same route, so the
+// command bar's group names the base stubChatBase on the stand-in and Rewrite and Define's names
+// none, which is how the stand-in tells their calls apart and counts them apart.
 //
-// The answer times come from a sample of production's runs on one named day (-sample): the line
-// the answerer logs as a run ends, "going: the short answer's steps" (going/answer_steps.go), which
-// gives each model call its start, its end and the tokens it spent, and each read the run made
-// between them. A question draws one of the sample's runs by its text, so every call of one run
-// answers from the same sampled run: call n waits that run's model call n, spends its tokens, and
-// calls the reads that call was followed by; a call after which production's run asked the model
-// again answers what the answerer's check refuses, so the copy's run asks again too; the last call
-// answers. So the copy's run makes the sampled run's model calls and reads. The answer streams
+// The card's call is answered with going's Final object where it carries a schema
+// (output_config.format), and with its answer alone as prose where it does not. Every answer says
+// the same sentence and draws no block, which the card's check passes (going/answer_check.go): it
+// says nothing Dispatch holds or lacks, writes no number and no block word, and names no chart.
+// Each answer reports its token counts, which the card settles the pacer's charge to.
+//
+// The card's answer times come from a sample of production's runs on one named day (-sample): the
+// line the answerer logs as a run ends, "going: the short answer's steps" (going/answer_steps.go),
+// which gives each model call its start, its end and the tokens it spent. A question draws one of
+// the sample's runs by its text, so every call of one run answers from the same sampled run: call n
+// waits that run's model call n and spends its tokens; a call after which production's run asked
+// the model again answers what the card's check refuses, so the copy's run asks again too; every
+// other call answers. The card is offered no tool, so a sampled run of a build whose answerer
+// offered reads makes none in the copy: the call before such a read answers. The answer streams
 // whole at the call's end: the steps line holds no call's time to its first byte. With no sample,
-// each call answers at once with the answer after -latency, the fallback, and the stand-in says so.
+// each call answers after -latency, the fallback, and the stand-in says so.
 //
-// The stand-in also serves the model gateway that Rewrite and Define call (the model group
-// DISPATCH_REWRITE_DEFINE_MODEL_*, cmd/dispatch/writing_settings.go), whose client is agentloop's
-// Anthropic Messages provider, which package reviewer drives: POST <base>/v1/messages, with the same
-// token as its x-api-key, answered whole or streamed as the call asks. A Define's call is answered
-// with a meaning of each word its user message lists; a Rewrite's, its refine's too, with the text
-// it rewrites as it stands, which keeps every rule of what a rewrite keeps (reviewer.Preserve), so
-// the server writes it as it writes any rewrite. Each call's answer time is drawn, with a fixed
-// seed, from a sample of production's runs on one named day (-gateway-sample): the line each run of
-// Rewrite or Define logs as it ends, "dispatch: model aid run" (internal/dispatch/modelrun), by the
-// call's kind. A Rewrite's first call and a Define take a run's first_text_ms and whole_ms of their
-// own aid, and a streamed call sends its first text at the one and ends at the other. A refine
-// takes refined_ms less whole_ms: refined_ms counts past the first rewrite's write and the writer
-// session's answer, so the refine's own call took that time at most. A run's times count from its
-// start to the write of its words, so they hold Dispatch's own reads and writes beside the model
-// call, and the copy's calls take no less than production's. A failed run stored no words and
-// holds no time. With no sample each call answers after -gateway-latency, the fallback, and the
-// stand-in says so.
+// A Define's call is answered with a meaning of each word its user message lists; a Rewrite's, its
+// refine's too, with the text it rewrites as it stands, which keeps every rule of what a rewrite
+// keeps (reviewer.Preserve), so the server writes it as it writes any rewrite. Each call's answer
+// time is drawn, with a fixed seed, from a sample of production's runs on one named day
+// (-gateway-sample): the line each run of Rewrite or Define logs as it ends, "dispatch: model aid
+// run" (internal/dispatch/modelrun), by the call's kind. A Rewrite's first call and a Define take a
+// run's first_text_ms and whole_ms of their own aid, and a streamed call sends its first text at
+// the one and ends at the other. A refine takes refined_ms less whole_ms: refined_ms counts past
+// the first rewrite's write and the writer session's answer, so the refine's own call took that
+// time at most. A run's times count from its start to the write of its words, so they hold
+// Dispatch's own reads and writes beside the model call, and the copy's calls take no less than
+// production's. A failed run stored no words and holds no time. With no sample each call answers
+// after -gateway-latency, the fallback, and the stand-in says so.
 
 import (
 	"bytes"
@@ -61,42 +63,41 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/agentloop"
 )
 
 const (
-	// stubChatRoute is the route agentloop's openai-chat provider appends to the endpoint.
-	stubChatRoute = "/chat/completions"
+	// stubChatBase is the base the command bar's group names on the stand-in
+	// (DISPATCH_COMMAND_BAR_MODEL_ENDPOINT); stubChatRoute is where its calls arrive, and
+	// stubGatewayRoute where Rewrite and Define's arrive, their endpoint the stand-in's root.
+	// Each is the route agentloop's Anthropic Messages provider appends to a group's endpoint.
+	stubChatBase     = "/command-bar"
+	stubChatRoute    = stubChatBase + stubGatewayRoute
+	stubGatewayRoute = agentloop.AnthropicMessagesPath
 	// stubChatStepsMessage is the answerer's line of a run's steps (answerSteps.log), and
-	// stubChatModelStep the name it gives a model call; stubChatSearchStep and stubChatPacerStep
-	// name its own first search and a wait of its pacer, which are no tool call either
-	// (going/answer_steps.go's step names).
+	// stubChatModelStep the name it gives a model call; every other step is the run's own search,
+	// a wait of its pacer, or a read an answerer that offered tools made (going/answer_steps.go's
+	// step names).
 	stubChatStepsMessage = "going: the short answer's steps"
 	stubChatModelStep    = "model"
-	stubChatSearchStep   = "search"
-	stubChatPacerStep    = "pacer"
-	// stubChatAnswer is every answer's text. Its full-answer sentence passes the check of words
-	// that ask about the blocks between issues (going's linksClaim), which an answer that writes
-	// none of it would be asked again for, so no question makes the copy ask once more than
-	// production did.
-	stubChatAnswer = "The load test's stand-in model answered this question in place of production's model; this needs the full answer."
+	// stubChatAnswer is every answer's text.
+	stubChatAnswer = "The load test's stand-in model answered this question in place of production's model."
 	// stubChatAskedAgain is the answer of a call after which production's run asked the model
-	// again: it says Dispatch lacks what a block between issues decides, which the answerer's
-	// check refuses on any call (going's uncoveredDenial, deniedLinks), so the run asks again as
+	// again: it says Dispatch lacks what a block between issues decides, which the card's check
+	// refuses on any call (going's uncoveredDenial, noLinkRead), so the run asks again as
 	// production's did.
 	stubChatAskedAgain = "Dispatch holds no blocked issues."
 	// stubChatBlockNone is the block kind of an answer that draws none (going.BlockNone).
 	stubChatBlockNone = "none"
-	// stubChatRequestLimit bounds a request body: a call carries the rules, the tools and the
-	// reads' answers, well under it.
+	// stubChatRequestLimit bounds a request body: a call carries the card's rules and the question
+	// with its items, or a text to rewrite, well under it.
 	stubChatRequestLimit = 16 << 20
 	// stubChatChunk is how many runes one frame of a streamed answer carries.
 	stubChatChunk = 64
 	// stubChatLatencyDefault is the fallback answer time of a call, for a stand-in given no
 	// sample. It is chosen: one second, a short model call.
 	stubChatLatencyDefault = time.Second
-	// stubGatewayRoute is the route agentloop's Anthropic Messages provider appends to a model
-	// group's endpoint (DISPATCH_REWRITE_DEFINE_MODEL_ENDPOINT).
-	stubGatewayRoute = "/v1/messages"
 	// stubGatewayRunMessage is the line a run of a person's model aid logs as it ends
 	// (modelrun.Log).
 	stubGatewayRunMessage = "dispatch: model aid run"
@@ -117,13 +118,11 @@ const (
 	stubGatewayRefine  = "refine"
 )
 
-// stubChatCall is one model call of a sampled run: how long it took, the tokens it spent, the
-// reads the run called after it, by tool name, in order, and whether the run asked the model again
-// after its answer.
+// stubChatCall is one model call of a sampled run: how long it took, the tokens it spent, and
+// whether the run asked the model again after its answer.
 type stubChatCall struct {
 	took       time.Duration
 	spent      int
-	tools      []string
 	askedAgain bool
 }
 
@@ -131,15 +130,15 @@ type stubChatCall struct {
 type stubChatRuns [][]stubChatCall
 
 // stubChatSteps reads one run's steps as the answerer logs them: steps parted by "; ", each its
-// name and its start and end in milliseconds ("model 0-2100 drew 5400 spent 5100", "search_dispatch
+// name and its start and end in milliseconds ("model 0-2100 drew 5400 spent 5100", "search
 // 2100-2160"), a model call that left no reply marked "no reply", and the call that asks again
 // after the check refused a reply marked "asked again". It keeps the model calls that spent
-// tokens, each with the tool calls that followed it before the next model call, and marks the call
-// whose answer the run asked again after. A model call that left no reply adds its time to the
-// next call that left one, as production's run waited it before that reply.
+// tokens, and marks the call whose answer the run asked again after. A model call that left no
+// reply adds its time to the next call that left one, as production's run waited it before that
+// reply, or, after the run's last reply, to that last call, as production's run waited it before it
+// ended.
 func stubChatSteps(steps string) ([]stubChatCall, error) {
 	var calls []stubChatCall
-	following := false
 	var unanswered time.Duration
 	for _, step := range strings.Split(steps, "; ") {
 		fields := strings.Fields(step)
@@ -152,17 +151,9 @@ func stubChatSteps(steps string) ([]stubChatCall, error) {
 		if !ok || startErr != nil || endErr != nil || end < start {
 			return nil, fmt.Errorf("step %q has no start-end in milliseconds", step)
 		}
-		switch fields[0] {
-		case stubChatModelStep:
-		case stubChatSearchStep, stubChatPacerStep:
-			continue
-		default:
-			if following {
-				calls[len(calls)-1].tools = append(calls[len(calls)-1].tools, fields[0])
-			}
+		if fields[0] != stubChatModelStep {
 			continue
 		}
-		following = false
 		if strings.Contains(step, " asked again") && len(calls) > 0 {
 			calls[len(calls)-1].askedAgain = true
 		}
@@ -180,31 +171,35 @@ func stubChatSteps(steps string) ([]stubChatCall, error) {
 				return nil, fmt.Errorf("step %q spent no whole number of tokens", step)
 			}
 			calls = append(calls, stubChatCall{took: unanswered + took, spent: spent})
-			unanswered, following = 0, true
+			unanswered = 0
 		}
+	}
+	if len(calls) > 0 {
+		calls[len(calls)-1].took += unanswered
 	}
 	return calls, nil
 }
 
+// The fields of the answerer's steps line and of a run of Rewrite or Define's line that the
+// stand-in reads, and so all a sample's line of either holds.
+var (
+	stubChatSampleFields    = []string{"time", "msg", "steps"}
+	stubGatewaySampleFields = []string{"time", "msg", "aid", "first_text_ms", "whole_ms", "refined_ms"}
+)
+
 // stubChatSample reads the answerer's runs from sample: every line must be the answerer's line
-// of a run's steps, as its text handler wrote it, of the sample's day. A run whose model calls
-// left no reply adds no run; the sample must hold one call with a reply at least.
+// of a run's steps, as its text handler wrote it, of the sample's day, holding only the fields the
+// stand-in reads (time, msg and steps). A run whose model calls left no reply adds no run; the
+// sample must hold one call with a reply at least.
 func stubChatSample(sample stubSample) (stubChatRuns, standIn, error) {
 	var runs stubChatRuns
 	var took []time.Duration
-	for i, raw := range sample.Lines {
-		var text string
-		if err := json.Unmarshal(raw, &text); err != nil {
-			return nil, standIn{}, fmt.Errorf("line %d is no text line of the answerer's log: %w", i+1, err)
-		}
-		fields, err := parseLineFields(text)
+	for i := range sample.Lines {
+		fields, err := sample.textLine(i, "the answerer's log", stubChatSampleFields)
 		if err != nil {
-			return nil, standIn{}, fmt.Errorf("line %d: %w", i+1, err)
+			return nil, standIn{}, err
 		}
-		values := map[string]string{}
-		for _, field := range fields {
-			values[field.Key] = field.Value
-		}
+		values := lineValues(fields)
 		if values["msg"] != stubChatStepsMessage {
 			return nil, standIn{}, fmt.Errorf("line %d says %q, which is not the answerer's line of a run's steps", i+1, values["msg"])
 		}
@@ -231,36 +226,29 @@ func stubChatSample(sample stubSample) (stubChatRuns, standIn, error) {
 	return runs, answerTime, err
 }
 
-// stubGatewayTime is one call's answer time: when its first text is sent and when it ends.
-type stubGatewayTime struct {
+// stubMessagesTime is one call's answer time: when its first text is sent and when it ends.
+type stubMessagesTime struct {
 	first, whole time.Duration
 }
 
 // stubGatewaySample reads the answer times of Rewrite and Define from sample: every line must be
 // the line a run of either logs as it ends, as the server's text handler wrote it, of the sample's
-// day, with whole milliseconds, its first text no later than its whole answer and a refine after
-// it. A run that stored no words (whole_ms 0) holds no answer time; the sample must hold one run
-// that did at least.
-func stubGatewaySample(sample stubSample) (*stubDraws[stubGatewayTime], standIn, error) {
-	times := newStubDraws[stubGatewayTime]()
+// day, holding only the fields the stand-in reads (time, msg, aid and the three times), with whole
+// milliseconds, its first text no later than its whole answer and a refine after it. A run that
+// stored no words (whole_ms 0) holds no answer time; the sample must hold one run that did at least.
+func stubGatewaySample(sample stubSample) (*stubDraws[stubMessagesTime], standIn, error) {
+	times := newStubDraws[stubMessagesTime]()
 	var wholes []time.Duration
-	add := func(call string, at stubGatewayTime) {
+	add := func(call string, at stubMessagesTime) {
 		times.add(call, at)
 		wholes = append(wholes, at.whole)
 	}
-	for i, raw := range sample.Lines {
-		var text string
-		if err := json.Unmarshal(raw, &text); err != nil {
-			return nil, standIn{}, fmt.Errorf("line %d is no text line of Dispatch's log: %w", i+1, err)
-		}
-		fields, err := parseLineFields(text)
+	for i := range sample.Lines {
+		fields, err := sample.textLine(i, "Dispatch's log", stubGatewaySampleFields)
 		if err != nil {
-			return nil, standIn{}, fmt.Errorf("line %d: %w", i+1, err)
+			return nil, standIn{}, err
 		}
-		values := map[string]string{}
-		for _, field := range fields {
-			values[field.Key] = field.Value
-		}
+		values := lineValues(fields)
 		if values["msg"] != stubGatewayRunMessage {
 			return nil, standIn{}, fmt.Errorf("line %d says %q, which is not the line a run of Rewrite or Define logs as it ends", i+1, values["msg"])
 		}
@@ -289,9 +277,9 @@ func stubGatewaySample(sample stubSample) (*stubDraws[stubGatewayTime], standIn,
 		case refined > 0 && refined <= whole:
 			return nil, standIn{}, fmt.Errorf("line %d: its refine (refined_ms) is not stored after its whole answer (whole_ms)", i+1)
 		}
-		add(aid, stubGatewayTime{first: first, whole: whole})
+		add(aid, stubMessagesTime{first: first, whole: whole})
 		if refined > 0 {
-			add(stubGatewayRefine, stubGatewayTime{first: refined - whole, whole: refined - whole})
+			add(stubGatewayRefine, stubMessagesTime{first: refined - whole, whole: refined - whole})
 		}
 	}
 	if len(times.all) == 0 {
@@ -301,14 +289,16 @@ func stubGatewaySample(sample stubSample) (*stubDraws[stubGatewayTime], standIn,
 	return times, answerTime, err
 }
 
-// The Chat Completions shapes the stand-in reads and writes, declared here because the load test
-// does not import the provider.
-type stubChatRequest struct {
-	Model          string            `json:"model"`
-	Stream         bool              `json:"stream"`
-	Messages       []stubChatMessage `json:"messages"`
-	Tools          []stubChatTool    `json:"tools"`
-	ResponseFormat json.RawMessage   `json:"response_format"`
+// The Messages shapes the stand-in reads and writes, and the reply objects of the card (going's
+// finalSchema) and of Rewrite and Define (reviewer's textSchema and defineSchema), their fields in
+// the schemas' order, declared here because the load test does not import the provider.
+type stubMessagesRequest struct {
+	Model        string            `json:"model"`
+	Stream       bool              `json:"stream"`
+	Messages     []stubChatMessage `json:"messages"`
+	OutputConfig struct {
+		Format json.RawMessage `json:"format"`
+	} `json:"output_config"`
 }
 
 type stubChatMessage struct {
@@ -316,27 +306,9 @@ type stubChatMessage struct {
 	Content json.RawMessage `json:"content"`
 }
 
-type stubChatTool struct {
-	Function struct {
-		Name       string          `json:"name"`
-		Parameters json.RawMessage `json:"parameters"`
-	} `json:"function"`
-}
-
-type stubChatToolCall struct {
-	Index    int    `json:"index"`
-	ID       string `json:"id,omitempty"`
-	Type     string `json:"type,omitempty"`
-	Function struct {
-		Name      string `json:"name,omitempty"`
-		Arguments string `json:"arguments,omitempty"`
-	} `json:"function"`
-}
-
-type stubChatUsage struct {
-	PromptTokens     int `json:"prompt_tokens"`
-	CompletionTokens int `json:"completion_tokens"`
-	TotalTokens      int `json:"total_tokens"`
+type stubMessagesUsage struct {
+	InputTokens  int `json:"input_tokens"`
+	OutputTokens int `json:"output_tokens"`
 }
 
 // stubChatFinal is going's Final object (finalSchema), its fields in the schema's order so the
@@ -350,131 +322,6 @@ type stubChatBlock struct {
 	Kind  string `json:"kind"`
 	Title string `json:"title"`
 	Spec  string `json:"spec"`
-}
-
-// text is a message's content as one string: the string itself, or its text parts joined.
-func (m stubChatMessage) text() string {
-	var whole string
-	if json.Unmarshal(m.Content, &whole) == nil {
-		return whole
-	}
-	var parts []struct {
-		Text string `json:"text"`
-	}
-	_ = json.Unmarshal(m.Content, &parts)
-	var out strings.Builder
-	for _, part := range parts {
-		out.WriteString(part.Text)
-	}
-	return out.String()
-}
-
-// stubChat answers the calls that carry token: the answerer's by runs, or after latency where no
-// sample was given, and Rewrite and Define's by gatewayTimes, or after gatewayLatency where no
-// gateway sample was given.
-type stubChat struct {
-	token          string
-	latency        time.Duration
-	runs           stubChatRuns
-	gatewayLatency time.Duration
-	gatewayTimes   *stubDraws[stubGatewayTime]
-	lg             *log.Logger
-}
-
-// stubChatTurn is what one call is answered with after its wait: tool calls, or the answer.
-type stubChatTurn struct {
-	wait      time.Duration
-	content   string
-	toolCalls []stubChatToolCall
-	usage     stubChatUsage
-}
-
-func (s *stubChat) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	switch {
-	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, stubGatewayRoute):
-		s.serveGateway(w, r)
-	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, stubChatRoute):
-		s.serveChat(w, r)
-	default:
-		stubChatRefuse(w, http.StatusNotFound, "the stand-in serves POST <base>"+stubChatRoute+" and POST <base>"+stubGatewayRoute)
-	}
-}
-
-// carries reports whether r presents the stand-in's token: as its x-api-key, the header agentloop
-// sends a key in on Anthropic Messages, else as its bearer.
-func (s *stubChat) carries(r *http.Request) bool {
-	key := r.Header.Get("X-Api-Key")
-	if bearer, found := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); found && key == "" {
-		key = bearer
-	}
-	return key != "" && subtle.ConstantTimeCompare([]byte(key), []byte(s.token)) == 1
-}
-
-// stubWait waits d, and reports false where r ends first.
-func stubWait(r *http.Request, d time.Duration) bool {
-	if d <= 0 {
-		return true
-	}
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-		return true
-	case <-r.Context().Done():
-		return false
-	}
-}
-
-// serveChat answers a call of the answerer on the chat completions route.
-func (s *stubChat) serveChat(w http.ResponseWriter, r *http.Request) {
-	if !s.carries(r) {
-		stubChatRefuse(w, http.StatusUnauthorized, "the call carries no bearer token the stand-in was given")
-		return
-	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, stubChatRequestLimit+1))
-	if err != nil || len(raw) > stubChatRequestLimit {
-		stubChatRefuse(w, http.StatusBadRequest, "the request body could not be read whole")
-		return
-	}
-	var req stubChatRequest
-	if err := json.Unmarshal(raw, &req); err != nil || len(req.Messages) == 0 {
-		stubChatRefuse(w, http.StatusBadRequest, "the request is no chat completions request with messages")
-		return
-	}
-	turn := s.turn(req, raw)
-	if !stubWait(r, turn.wait) {
-		return
-	}
-	s.lg.Printf("%s %s: %d tool calls, %d tokens, after %s", r.Method, r.URL.Path, len(turn.toolCalls), turn.usage.TotalTokens, turn.wait)
-	if req.Stream {
-		stubChatStream(w, req.Model, turn)
-		return
-	}
-	message := map[string]any{"role": "assistant", "content": turn.content}
-	finish := "stop"
-	if len(turn.toolCalls) > 0 {
-		message["tool_calls"], finish = turn.toolCalls, "tool_calls"
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"id": "chatcmpl-stub", "object": "chat.completion", "created": time.Now().Unix(), "model": req.Model,
-		"choices": []any{map[string]any{"index": 0, "message": message, "finish_reason": finish}},
-		"usage":   turn.usage,
-	})
-}
-
-// The Messages shapes the stand-in reads and writes, and the reply objects of Rewrite and Define
-// (reviewer's textSchema and defineSchema), their fields in the schemas' order, declared here
-// because the load test does not import the provider.
-type stubGatewayRequest struct {
-	Model    string            `json:"model"`
-	Stream   bool              `json:"stream"`
-	Messages []stubChatMessage `json:"messages"`
-}
-
-type stubGatewayUsage struct {
-	InputTokens  int `json:"input_tokens"`
-	OutputTokens int `json:"output_tokens"`
 }
 
 type stubGatewayAsk struct {
@@ -507,46 +354,122 @@ type stubGatewayDefinition struct {
 	Links   []string `json:"links"`
 }
 
-// serveGateway answers a call of Rewrite or Define on the Messages route: whole, or streamed with
-// the message's start at once, its first text at the drawn first time and the rest and its end at
-// the drawn whole time, as Anthropic's API streams one. Its usage is the request's and the reply's
-// runes over four, the pacer's own estimate.
-func (s *stubChat) serveGateway(w http.ResponseWriter, r *http.Request) {
-	if !s.carries(r) {
-		stubGatewayRefuse(w, http.StatusUnauthorized, "authentication_error", "the call carries no key the stand-in was given")
-		return
+// text is a message's content as one string: the string itself, or its text parts joined.
+func (m stubChatMessage) text() string {
+	var whole string
+	if json.Unmarshal(m.Content, &whole) == nil {
+		return whole
+	}
+	var parts []struct {
+		Text string `json:"text"`
+	}
+	_ = json.Unmarshal(m.Content, &parts)
+	var out strings.Builder
+	for _, part := range parts {
+		out.WriteString(part.Text)
+	}
+	return out.String()
+}
+
+// stubChat answers the calls that carry token: the card's by runs, or after latency where no
+// sample was given, and Rewrite and Define's by gatewayTimes, or after gatewayLatency where no
+// gateway sample was given.
+type stubChat struct {
+	token          string
+	latency        time.Duration
+	runs           stubChatRuns
+	gatewayLatency time.Duration
+	gatewayTimes   *stubDraws[stubMessagesTime]
+	lg             *log.Logger
+}
+
+// stubChatTurn is what one call of the card is answered with after its wait.
+type stubChatTurn struct {
+	wait  time.Duration
+	text  string
+	usage stubMessagesUsage
+}
+
+func (s *stubChat) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	switch {
+	case r.Method == http.MethodPost && r.URL.Path == stubChatRoute:
+		s.serveChat(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == stubGatewayRoute:
+		s.serveGateway(w, r)
+	default:
+		stubMessagesRefuse(w, http.StatusNotFound, "not_found_error", "the stand-in serves POST "+stubChatRoute+" and POST "+stubGatewayRoute)
+	}
+}
+
+// read is the Messages request r carries, or false where the stand-in refused it: a call without
+// the stand-in's token as its x-api-key, the header agentloop sends a key in on Anthropic
+// Messages, a body it could not read whole, or one that is no Messages request.
+func (s *stubChat) read(w http.ResponseWriter, r *http.Request) (stubMessagesRequest, []byte, bool) {
+	key := r.Header.Get("X-Api-Key")
+	if key == "" || subtle.ConstantTimeCompare([]byte(key), []byte(s.token)) != 1 {
+		stubMessagesRefuse(w, http.StatusUnauthorized, "authentication_error", "the call carries no key the stand-in was given")
+		return stubMessagesRequest{}, nil, false
 	}
 	raw, err := io.ReadAll(io.LimitReader(r.Body, stubChatRequestLimit+1))
 	if err != nil || len(raw) > stubChatRequestLimit {
-		stubGatewayRefuse(w, http.StatusBadRequest, "invalid_request_error", "the request body could not be read whole")
+		stubMessagesRefuse(w, http.StatusBadRequest, "invalid_request_error", "the request body could not be read whole")
+		return stubMessagesRequest{}, nil, false
+	}
+	var req stubMessagesRequest
+	if err := json.Unmarshal(raw, &req); err != nil || len(req.Messages) == 0 {
+		stubMessagesRefuse(w, http.StatusBadRequest, "invalid_request_error", "the request is no Messages request with messages")
+		return stubMessagesRequest{}, nil, false
+	}
+	return req, raw, true
+}
+
+// serveChat answers a call of the command bar's card with its turn, all of its text at the end of
+// the turn's wait.
+func (s *stubChat) serveChat(w http.ResponseWriter, r *http.Request) {
+	req, raw, ok := s.read(w, r)
+	if !ok {
 		return
 	}
-	var req stubGatewayRequest
-	if err := json.Unmarshal(raw, &req); err != nil || len(req.Messages) == 0 {
-		stubGatewayRefuse(w, http.StatusBadRequest, "invalid_request_error", "the request is no Messages request with messages")
+	turn := s.turn(req, raw)
+	stubMessagesAnswer(w, r, req, turn.text, turn.usage, stubMessagesTime{first: turn.wait, whole: turn.wait}, func() {
+		s.lg.Printf("%s %s: %d input and %d output tokens, after %s", r.Method, r.URL.Path, turn.usage.InputTokens, turn.usage.OutputTokens, turn.wait)
+	})
+}
+
+// serveGateway answers a call of Rewrite or Define, its first text at the drawn first time and the
+// rest and its end at the drawn whole time. Its usage is the request's and the reply's runes over
+// four, the pacer's own estimate.
+func (s *stubChat) serveGateway(w http.ResponseWriter, r *http.Request) {
+	req, raw, ok := s.read(w, r)
+	if !ok {
 		return
 	}
 	call, reply, err := stubGatewayReply(req.Messages[0].text())
 	if err != nil {
-		stubGatewayRefuse(w, http.StatusBadRequest, "invalid_request_error", err.Error())
+		stubMessagesRefuse(w, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
 	}
 	encoded, _ := json.Marshal(reply)
 	text := string(encoded)
-	at := stubGatewayTime{first: s.gatewayLatency, whole: s.gatewayLatency}
+	at := stubMessagesTime{first: s.gatewayLatency, whole: s.gatewayLatency}
 	if s.gatewayTimes != nil {
 		at = s.gatewayTimes.draw(call)
 	}
-	usage := stubGatewayUsage{InputTokens: max(utf8.RuneCount(raw)/4, 1), OutputTokens: max(utf8.RuneCountInString(text)/4, 1)}
-	logged := func() {
+	usage := stubMessagesUsage{InputTokens: max(utf8.RuneCount(raw)/4, 1), OutputTokens: max(utf8.RuneCountInString(text)/4, 1)}
+	stubMessagesAnswer(w, r, req, text, usage, at, func() {
 		s.lg.Printf("%s %s: a %s call, %d input and %d output tokens, its first text after %s and its end after %s",
 			r.Method, r.URL.Path, call, usage.InputTokens, usage.OutputTokens, at.first, at.whole)
-	}
+	})
+}
+
+// stubMessagesAnswer answers a Messages call with text and usage: streamed where req asks
+// (stubMessagesStream), else whole at at.whole. logged runs before the answer's end is written.
+func stubMessagesAnswer(w http.ResponseWriter, r *http.Request, req stubMessagesRequest, text string, usage stubMessagesUsage, at stubMessagesTime, logged func()) {
 	if req.Stream {
-		stubGatewayStream(w, r, req.Model, text, usage, at, logged)
+		stubMessagesStream(w, r, req.Model, text, usage, at, logged)
 		return
 	}
-	if !stubWait(r, at.whole) {
+	if !standInWait(r, at.whole) {
 		return
 	}
 	logged()
@@ -628,10 +551,12 @@ func stubBetween(s, open, close string) (string, bool) {
 	return inside, ok
 }
 
-// stubGatewayStream writes text as a streamed Messages reply: the message's start at once, a
-// frame of its text at at.first, then at at.whole the rest of it and its end, with usage. logged
-// runs before the end is written.
-func stubGatewayStream(w http.ResponseWriter, r *http.Request, model, text string, usage stubGatewayUsage, at stubGatewayTime, logged func()) {
+// stubMessagesStream writes text as a streamed Messages reply, as Anthropic's API streams one: the
+// message's start at once, a frame of its text at at.first, then at at.whole the rest of it and its
+// end, with usage. The call is counted answered as its end is written, after logged runs; a caller
+// that leaves before then abandoned it (standInStream).
+func stubMessagesStream(w http.ResponseWriter, r *http.Request, model, text string, usage stubMessagesUsage, at stubMessagesTime, logged func()) {
+	standInStream(w)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
@@ -646,10 +571,10 @@ func stubGatewayStream(w http.ResponseWriter, r *http.Request, model, text strin
 	}
 	event("message_start", map[string]any{"message": map[string]any{
 		"id": "msg_stub", "type": "message", "role": "assistant", "model": model, "content": []any{},
-		"stop_reason": nil, "stop_sequence": nil, "usage": stubGatewayUsage{InputTokens: usage.InputTokens},
+		"stop_reason": nil, "stop_sequence": nil, "usage": stubMessagesUsage{InputTokens: usage.InputTokens},
 	}})
 	_ = control.Flush()
-	if !stubWait(r, at.first) {
+	if !standInWait(r, at.first) {
 		return
 	}
 	runes := []rune(text)
@@ -657,10 +582,11 @@ func stubGatewayStream(w http.ResponseWriter, r *http.Request, model, text strin
 	event("content_block_start", map[string]any{"index": 0, "content_block": map[string]any{"type": "text", "text": ""}})
 	delta(string(runes[:first]))
 	_ = control.Flush()
-	if !stubWait(r, at.whole-at.first) {
+	if !standInWait(r, at.whole-at.first) {
 		return
 	}
 	logged()
+	standInAnswer(w)
 	for start := first; start < len(runes); start += stubChatChunk {
 		delta(string(runes[start:min(start+stubChatChunk, len(runes))]))
 	}
@@ -670,9 +596,9 @@ func stubGatewayStream(w http.ResponseWriter, r *http.Request, model, text strin
 	_ = control.Flush()
 }
 
-// stubGatewayRefuse answers a Messages call the stand-in will not serve with Anthropic's error
+// stubMessagesRefuse answers a Messages call the stand-in will not serve with Anthropic's error
 // object of kind.
-func stubGatewayRefuse(w http.ResponseWriter, status int, kind, message string) {
+func stubMessagesRefuse(w http.ResponseWriter, status int, kind, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]any{"type": "error", "error": map[string]any{"type": kind, "message": message}})
@@ -680,7 +606,7 @@ func stubGatewayRefuse(w http.ResponseWriter, status int, kind, message string) 
 
 // turn is the answer to req: the call's place in its run is how many replies the conversation
 // already holds, and its run the sample's run its question draws.
-func (s *stubChat) turn(req stubChatRequest, raw []byte) stubChatTurn {
+func (s *stubChat) turn(req stubMessagesRequest, raw []byte) stubChatTurn {
 	call := stubChatCall{took: s.latency}
 	last := true
 	if len(s.runs) > 0 {
@@ -696,38 +622,28 @@ func (s *stubChat) turn(req stubChatRequest, raw []byte) stubChatTurn {
 		n := min(replies, len(run)-1)
 		call, last = run[n], n == len(run)-1
 	}
-	turn := stubChatTurn{wait: call.took}
-	if !last && len(call.tools) > 0 && len(req.Tools) > 0 {
-		turn.toolCalls = stubChatToolCalls(req, call.tools)
-	} else {
-		answer := stubChatAnswer
-		if !last && call.askedAgain {
-			answer = stubChatAskedAgain
-		}
-		turn.content = answer
-		if len(req.ResponseFormat) > 0 && !bytes.Equal(bytes.TrimSpace(req.ResponseFormat), []byte("null")) {
-			final, _ := json.Marshal(stubChatFinal{Answer: answer, Block: stubChatBlock{Kind: stubChatBlockNone}})
-			turn.content = string(final)
-		}
+	answer := stubChatAnswer
+	if !last && call.askedAgain {
+		answer = stubChatAskedAgain
 	}
-	written := len(turn.content)
-	for _, toolCall := range turn.toolCalls {
-		written += len(toolCall.Function.Name) + len(toolCall.Function.Arguments)
+	turn := stubChatTurn{wait: call.took, text: answer}
+	if format := bytes.TrimSpace(req.OutputConfig.Format); len(format) > 0 && !bytes.Equal(format, []byte("null")) {
+		final, _ := json.Marshal(stubChatFinal{Answer: answer, Block: stubChatBlock{Kind: stubChatBlockNone}})
+		turn.text = string(final)
 	}
-	completion := max(written/4, 1)
+	output := max(utf8.RuneCountInString(turn.text)/4, 1)
 	if s.runs == nil {
-		prompt := utf8.RuneCount(raw) / 4
-		turn.usage = stubChatUsage{PromptTokens: prompt, CompletionTokens: completion, TotalTokens: prompt + completion}
+		turn.usage = stubMessagesUsage{InputTokens: utf8.RuneCount(raw) / 4, OutputTokens: output}
 		return turn
 	}
-	completion = min(completion, call.spent)
-	turn.usage = stubChatUsage{PromptTokens: call.spent - completion, CompletionTokens: completion, TotalTokens: call.spent}
+	output = min(output, call.spent)
+	turn.usage = stubMessagesUsage{InputTokens: call.spent - output, OutputTokens: output}
 	return turn
 }
 
 // question is the words the conversation asks: the first line of its first user message, which
-// the answerer writes "question: <words>" (answerRun.ask), with that prefix cut.
-func (req stubChatRequest) question() string {
+// the card writes "question: <words>" (answerRun.ask), with that prefix cut.
+func (req stubMessagesRequest) question() string {
 	for _, message := range req.Messages {
 		if message.Role == "user" {
 			first, _, _ := strings.Cut(message.text(), "\n")
@@ -735,95 +651,6 @@ func (req stubChatRequest) question() string {
 		}
 	}
 	return ""
-}
-
-// stubChatToolCalls are the calls of tools, each the tool of that name the request offers, or its
-// first tool, the search, where it offers none of that name, with the arguments its schema
-// requires: a string the question's first eight words, an enum its first value, a number its
-// minimum or 1.
-func stubChatToolCalls(req stubChatRequest, names []string) []stubChatToolCall {
-	words := strings.Fields(req.question())
-	question := strings.Join(words[:min(len(words), 8)], " ")
-	calls := make([]stubChatToolCall, 0, len(names))
-	for i, name := range names {
-		tool := req.Tools[0]
-		for _, offered := range req.Tools {
-			if offered.Function.Name == name {
-				tool = offered
-			}
-		}
-		var schema struct {
-			Required   []string `json:"required"`
-			Properties map[string]struct {
-				Type    string `json:"type"`
-				Enum    []any  `json:"enum"`
-				Minimum *int   `json:"minimum"`
-			} `json:"properties"`
-		}
-		_ = json.Unmarshal(tool.Function.Parameters, &schema)
-		arguments := map[string]any{}
-		for _, field := range schema.Required {
-			property := schema.Properties[field]
-			switch {
-			case len(property.Enum) > 0:
-				arguments[field] = property.Enum[0]
-			case property.Type == "integer" || property.Type == "number":
-				arguments[field] = 1
-				if property.Minimum != nil {
-					arguments[field] = *property.Minimum
-				}
-			default:
-				arguments[field] = question
-			}
-		}
-		encoded, _ := json.Marshal(arguments)
-		call := stubChatToolCall{Index: i, ID: fmt.Sprintf("call_stub_%d", i), Type: "function"}
-		call.Function.Name, call.Function.Arguments = tool.Function.Name, string(encoded)
-		calls = append(calls, call)
-	}
-	return calls
-}
-
-// stubChatStream writes turn as a streamed completion: the role, the content in frames, each tool
-// call whole, the finish, the usage in a frame of its own, then [DONE].
-func stubChatStream(w http.ResponseWriter, model string, turn stubChatTurn) {
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.WriteHeader(http.StatusOK)
-	control := http.NewResponseController(w)
-	frame := func(choices []any, usage *stubChatUsage) {
-		body := map[string]any{"id": "chatcmpl-stub", "object": "chat.completion.chunk", "created": time.Now().Unix(), "model": model, "choices": choices}
-		if usage != nil {
-			body["usage"] = usage
-		}
-		data, _ := json.Marshal(body)
-		_, _ = fmt.Fprintf(w, "data: %s\n\n", data)
-		_ = control.Flush()
-	}
-	delta := func(d map[string]any, finish any) []any {
-		return []any{map[string]any{"index": 0, "delta": d, "finish_reason": finish}}
-	}
-	frame(delta(map[string]any{"role": "assistant"}, nil), nil)
-	runes := []rune(turn.content)
-	for start := 0; start < len(runes); start += stubChatChunk {
-		frame(delta(map[string]any{"content": string(runes[start:min(start+stubChatChunk, len(runes))])}, nil), nil)
-	}
-	finish := "stop"
-	if len(turn.toolCalls) > 0 {
-		frame(delta(map[string]any{"tool_calls": turn.toolCalls}, nil), nil)
-		finish = "tool_calls"
-	}
-	frame(delta(map[string]any{}, finish), nil)
-	frame([]any{}, &turn.usage)
-	_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
-	_ = control.Flush()
-}
-
-// stubChatRefuse answers a call the stand-in will not serve with the service's error object.
-func stubChatRefuse(w http.ResponseWriter, status int, message string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"message": message, "type": "invalid_request_error"}})
 }
 
 // stubChatOptions is what `loadgen stub-chat` was given.
@@ -834,7 +661,7 @@ type stubChatOptions struct {
 	runs                   stubChatRuns
 	answerTime             standIn
 	gatewayLatency         time.Duration
-	gatewayTimes           *stubDraws[stubGatewayTime]
+	gatewayTimes           *stubDraws[stubMessagesTime]
 	gatewayAnswerTime      standIn
 	describe               bool
 	lg                     *log.Logger
@@ -858,23 +685,24 @@ func stubChatArgs(args []string) (stubChatOptions, error) {
 	listen := fs.String("listen", "127.0.0.1:8444", "address to serve https on")
 	var token string
 	var tokenGiven removedFlag
-	tokenFile := fs.String("token-file", "", "file holding the token every call must carry, as its bearer or its x-api-key: the one DISPATCH_CHAT_TOKEN_FILE and DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE hold (required, but with -describe)")
+	tokenFile := fs.String("token-file", "", "file holding the key every call must carry as its x-api-key: the one DISPATCH_COMMAND_BAR_MODEL_KEY_FILE and DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE hold (required, but with -describe)")
 	tokenGiven.register(fs, "token", "-token-file")
 	certOut := fs.String("cert-out", "", "where the certificate is written as PEM, which Dispatch trusts (default $LOADTEST_ROOT/stub-chat.pem)")
 	var hosts standInHosts
 	fs.Var(&hosts, "host", "a name or IP the certificate covers; repeatable (default localhost, 127.0.0.1, ::1)")
-	answer := addStandInAnswerFlags(fs, "", "each line the textPayload of the answerer's \"going: the short answer's steps\" line, whose model calls also give each call's tokens and the reads that followed it",
+	answer := addStandInAnswerFlags(fs, "", "each line the textPayload of the answerer's \"going: the short answer's steps\" line, whose model calls also give each call's tokens, holding only "+strings.Join(stubChatSampleFields, ", "),
 		stubChatLatencyDefault, "the default is chosen, a short model call")
-	gateway := addStandInAnswerFlags(fs, "gateway-", "each line the textPayload of Dispatch's \"dispatch: model aid run\" line of aid rewrite or define",
+	gateway := addStandInAnswerFlags(fs, "gateway-", "each line the textPayload of Dispatch's \"dispatch: model aid run\" line of aid rewrite or define, holding only "+strings.Join(stubGatewaySampleFields, ", "),
 		stubGatewayLatencyDefault, "the default is chosen, about one reply of a few hundred words from a model that does not think first")
 	describe := fs.Bool("describe", false, "print each route's answer time, under the key stand-ins.json names it by, and exit")
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen stub-chat -token-file <path> [-listen <addr>] [-cert-out <pem>] [-host <name or ip>]... [-sample <file> | [-no-record <why>] [-latency <duration>]] [-gateway-sample <file> | [-gateway-no-record <why>] [-gateway-latency <duration>]] [-describe]")
-		_, _ = fmt.Fprintln(fs.Output(), "Serves over https, with a certificate it generates, the chat completions route Dispatch's answerer")
-		_, _ = fmt.Fprintln(fs.Output(), "calls, each call after the time and with the reads of a run of -sample, or answered at once after")
-		_, _ = fmt.Fprintln(fs.Output(), "-latency with none, and the Messages route Rewrite and Define call, each call after a time drawn from")
-		_, _ = fmt.Fprintln(fs.Output(), "-gateway-sample, or after -gateway-latency with none: point DISPATCH_ANSWERER=endpoint's")
-		_, _ = fmt.Fprintln(fs.Output(), "DISPATCH_CHAT_ENDPOINT and DISPATCH_REWRITE_DEFINE_MODEL_ENDPOINT at it, their token and key files at")
+		_, _ = fmt.Fprintln(fs.Output(), "Serves over https, with a certificate it generates, the Anthropic Messages calls of Dispatch's two")
+		_, _ = fmt.Fprintln(fs.Output(), "model groups: the command bar's card's at "+stubChatRoute+", each call after the time of a run of")
+		_, _ = fmt.Fprintln(fs.Output(), "-sample, or after -latency with none, and Rewrite and Define's at "+stubGatewayRoute+", each call after a")
+		_, _ = fmt.Fprintln(fs.Output(), "time drawn from -gateway-sample, or after -gateway-latency with none: point")
+		_, _ = fmt.Fprintln(fs.Output(), "DISPATCH_COMMAND_BAR_MODEL_ENDPOINT at https://<host>:<port>"+stubChatBase+" and")
+		_, _ = fmt.Fprintln(fs.Output(), "DISPATCH_REWRITE_DEFINE_MODEL_ENDPOINT at https://<host>:<port>, both groups' key files at")
 		_, _ = fmt.Fprintln(fs.Output(), "-token-file's, and their trusted roots at -cert-out.")
 		fs.PrintDefaults()
 	}
@@ -888,7 +716,7 @@ func stubChatArgs(args []string) (stubChatOptions, error) {
 	case fs.NArg() > 0:
 		return stubChatOptions{}, fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	case token == "" && !*describe:
-		return stubChatOptions{}, errors.New("-token-file is required: the token Dispatch's DISPATCH_CHAT_TOKEN_FILE and DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE hold")
+		return stubChatOptions{}, errors.New("-token-file is required: the key Dispatch's DISPATCH_COMMAND_BAR_MODEL_KEY_FILE and DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE hold")
 	case *listen == "":
 		return stubChatOptions{}, errors.New("-listen is required")
 	}
@@ -897,7 +725,7 @@ func stubChatArgs(args []string) (stubChatOptions, error) {
 	}
 	opts := stubChatOptions{listen: *listen, certOut: *certOut, token: token, hosts: hosts, latency: *answer.latency, gatewayLatency: *gateway.latency, describe: *describe}
 	var err error
-	opts.answerTime, err = answer.resolve(fs, "no sample of production's answerer runs was given (-sample), so each model call answers at once, with no read, after the stated -latency",
+	opts.answerTime, err = answer.resolve(fs, "no sample of production's answerer runs was given (-sample), so each model call of the command bar's card answers after the stated -latency",
 		func(sample stubSample) (standIn, error) {
 			var in standIn
 			var err error
@@ -920,16 +748,9 @@ func stubChatArgs(args []string) (stubChatOptions, error) {
 	return opts, nil
 }
 
-// The keys stand-ins.json names stub-chat's two stand-ins by: the answerer's model, and the model
-// gateway Rewrite and Define call.
-const (
-	stubChatKey    = "chat"
-	stubGatewayKey = "model_gateway"
-)
-
 // stubChatKeyOf is the stand-in a request of stub-chat's is served by.
 func stubChatKeyOf(r *http.Request) string {
-	if strings.HasSuffix(r.URL.Path, stubGatewayRoute) {
+	if r.URL.Path == stubGatewayRoute {
 		return stubGatewayKey
 	}
 	return stubChatKey
@@ -969,8 +790,8 @@ func runStubChat(args []string) error {
 	if err != nil {
 		return err
 	}
-	opts.lg.Printf("serving https://%s<base>%s, %s; certificate %s; chat %s; Messages %s", stub.ln.Addr(), stubChatRoute, stubGatewayRoute, opts.certOut,
-		opts.answerTime.says(), opts.gatewayAnswerTime.says())
+	standInServing(opts.lg, "https", stub.ln.Addr(), fmt.Sprintf("the command bar's card at %s, Rewrite and Define at %s; certificate %s; card %s; Rewrite and Define %s",
+		stubChatRoute, stubGatewayRoute, opts.certOut, opts.answerTime.says(), opts.gatewayAnswerTime.says()))
 	if err := stub.server.ServeTLS(stub.ln, "", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

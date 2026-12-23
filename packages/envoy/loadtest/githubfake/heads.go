@@ -25,8 +25,9 @@ const defaultBranch = "main"
 
 // repositoryHeads is what the fake knows of one repository's pull requests: its name as the heads
 // first spelled it; the head commit the copy's heads list for each number; its open pull requests,
-// in the order of their numbers, and their heads; each merged one (merged); and the default
-// branch's line: the place of each commit it holds, earlier commits at lower places, and its tip.
+// in the order of their numbers, and their heads; each closed one (closed) and each merged one
+// (merged); and the default branch's line: the place of each commit it holds, earlier commits at
+// lower places, and its tip.
 //
 // The line holds the copy's merged heads in the order of their merge times, each head before its
 // merge commit and both before the tip the branch had when the fake started (place 0), then each
@@ -38,6 +39,7 @@ type repositoryHeads struct {
 	shas      map[int]string
 	open      []int
 	openHeads map[string]bool
+	closed    map[int]bool
 	merged    map[int]merged
 	line      map[string]int
 	tip       string
@@ -72,7 +74,7 @@ func (f *Fake) repositoryOf(full string) *repositoryHeads {
 	held := f.heads[key]
 	if held == nil {
 		held = &repositoryHeads{
-			name: full, shas: map[int]string{}, openHeads: map[string]bool{}, merged: map[int]merged{},
+			name: full, shas: map[int]string{}, openHeads: map[string]bool{}, closed: map[int]bool{}, merged: map[int]merged{},
 			line: map[string]int{}, tip: shaOf(full + "@" + defaultBranch),
 		}
 		held.line[held.tip] = 0
@@ -81,9 +83,9 @@ func (f *Fake) repositoryOf(full string) *repositoryHeads {
 	return held
 }
 
-// seedHeads takes the copy's heads: each open head's number and commit, and each merged head,
-// merged at a time drawn from its commit over mergedWindow before the fake started, and placed on
-// its repository's line in the order of those times.
+// seedHeads takes the copy's heads: each open head's number and commit, each closed one, and each
+// merged head, merged at a time drawn from its commit over mergedWindow before the fake started,
+// and placed on its repository's line in the order of those times.
 func (f *Fake) seedHeads(heads []Head) {
 	for _, head := range heads {
 		held := f.repositoryOf(head.Repository)
@@ -93,6 +95,8 @@ func (f *Fake) seedHeads(heads []Head) {
 		switch head.State {
 		case "open":
 			held.open = append(held.open, head.Number)
+		case "closed":
+			held.closed[head.Number] = true
 		case "merged":
 			sum := sha256.Sum256([]byte("merged " + held.shaOf(held.name, head.Number)))
 			drawn := binary.BigEndian.Uint64(sum[:8])
@@ -132,10 +136,11 @@ func (held *repositoryHeads) shaOf(repository string, number int) string {
 	return HeadSHA(repository, number)
 }
 
-// pull is what the fake answers of pull request number of repository full: its head commit, and,
-// where it merged, its merge.
+// pull is what the fake answers of pull request number of repository full: its head commit, whether
+// the copy holds it closed, and, where it merged, its merge.
 type pull struct {
 	head   string
+	closed bool
 	merged *merged
 }
 
@@ -146,6 +151,7 @@ func (f *Fake) pullOf(full string, number int) pull {
 	held := f.heads[strings.ToLower(full)]
 	answer := pull{head: held.shaOf(full, number)}
 	if held != nil {
+		answer.closed = held.closed[number]
 		if fact, ok := held.merged[number]; ok {
 			answer.merged = &fact
 		}
@@ -346,11 +352,10 @@ func TellMerge(ctx context.Context, client *http.Client, base string, m Merge) e
 	return nil
 }
 
-// selectHeads reads the copy's open and merged pull request heads.
-const selectHeads = `select repo, number, head_sha, state from pull_request_heads where state in ('open', 'merged') order by repo, number`
+const selectHeads = `select repo, number, head_sha, state from pull_request_heads where state in ('open', 'closed', 'merged') order by repo, number`
 
-// ReadHeads reads the open and merged pull request heads of the copy's dispatch database at pg, as
-// loadgen pr-heads left them: each one's repository, number, head commit and state.
+// ReadHeads reads the open, closed and merged pull request heads of the copy's dispatch database at
+// pg, as loadgen pr-heads left them: each one's repository, number, head commit and state.
 func ReadHeads(ctx context.Context, pg string) ([]Head, error) {
 	conn, err := pgx.Connect(ctx, pg)
 	if err != nil {

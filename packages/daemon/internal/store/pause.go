@@ -10,9 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // The records of a project's pause (dispatch://INFRA-3759, decision 2 of its plan): each pause
@@ -91,6 +90,21 @@ func (e *NotPausedError) Error() string {
 	return fmt.Sprintf("project %s is not paused", e.Project)
 }
 
+// ProjectReleasingError is a pause refused because a project release of the project runs: its
+// record is neither finished nor ended by a boot
+// (ProjectRelease.Runs). The release reads each pod's unpushed work through a running role and
+// asks those roles to push it; a pause would stop them, and the release would then read their pods
+// only through their launchers, with a narrower count, and delete them with nobody asked to push.
+// Release is the release that runs, which the refusal names.
+type ProjectReleasingError struct {
+	Release ProjectRelease
+}
+
+func (e *ProjectReleasingError) Error() string {
+	return fmt.Sprintf("project release %d of %s runs: it started %s and its bound is %s", e.Release.ID, e.Release.Project,
+		e.Release.StartedAt.UTC().Format(time.RFC3339), e.Release.BoundAt.UTC().Format(time.RFC3339))
+}
+
 // PauseRow is one outbox row a pause or a resume queues, encoded by its caller
 // (record.NewOutboxRow). The store does not import record, whose own tests import the store, so
 // the payload is the caller's to build, as every row of an idle release is (IdleReleaseRow).
@@ -132,13 +146,16 @@ type PauseRequest struct {
 }
 
 // Pause is the pause's one transaction (decision 3 of dispatch://INFRA-3759). It takes the
-// daemon's fact serializer first (treelifecycle.Serialize), as ReleaseIdleIssue does, so a pause
+// project barrier exclusive first (TransactScoped), as ReleaseIdleIssue does, so a pause
 // and a fact's writes never interleave. It refuses a second open pause with an
-// *AlreadyPausedError naming the pause that stands, writes the pause row, reads the project's live
-// claims — every claim of the project that is not suspended, failed or retired, the controller's
-// claim excepted (claim.IsController) — and writes for each one stop row and one `pause_stop`
-// outbox row (req.StopRow), then queues the controller's notice when req.Notice is given. It
-// answers the pause and the claims it asked to stop, in token order.
+// *AlreadyPausedError naming the pause that stands, and a pause while a project release of the
+// project runs with a *ProjectReleasingError naming that release (runningProjectReleaseTx; the
+// release's own transaction takes the same serializer, StartProjectRelease). Then it writes the
+// pause row, reads the project's live claims — every claim of the project that is not suspended,
+// failed or retired, the controller's claim excepted (claim.IsController) — and writes for each
+// one stop row and one `pause_stop` outbox row (req.StopRow), then queues the controller's notice
+// when req.Notice is given. It answers the pause and the claims it asked to stop, in token order.
+// A refused pause writes nothing.
 func (s *Store) Pause(ctx context.Context, req PauseRequest) (Pause, []PauseStopClaim, error) {
 	if err := req.By.validate(); err != nil {
 		return Pause{}, nil, fmt.Errorf("pause %s: %w", req.Project, err)
@@ -155,17 +172,19 @@ func (s *Store) Pause(ctx context.Context, req PauseRequest) (Pause, []PauseStop
 	}
 	var pause Pause
 	var stops []PauseStopClaim
-	err = Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	err = TransactScoped(ctx, s.pool, "pause", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		pause, stops = Pause{}, nil
-		if err := treelifecycle.Serialize(ctx, tx); err != nil {
-			return err
-		}
 		standing, open, err := readOpenPause(ctx, tx, req.Project, "")
 		if err != nil {
 			return err
 		}
 		if open {
 			return &AlreadyPausedError{Standing: standing}
+		}
+		if running, runs, err := runningProjectReleaseTx(ctx, tx, token); err != nil {
+			return err
+		} else if runs {
+			return &ProjectReleasingError{Release: running}
 		}
 		if pause, err = scanPause(tx.QueryRow(ctx, `insert into project_pauses (project, began_at, by_kind, by_session, reason)
 			values ($1, $2, $3, $4, $5) returning `+pauseColumns,
@@ -336,7 +355,7 @@ type Resumed struct {
 }
 
 // Resume is the resume's one transaction (decision 22 of dispatch://INFRA-3759). It takes no
-// treelifecycle.Serialize (decision 13). It locks the project's open pause row for update, which
+// project barrier (decision 13). It locks the project's open pause row for update, which
 // waits for every stop transaction that holds that row for share (LockPauseTx), and refuses with
 // a *NotPausedError when no pause is open. It marks each outbox row the pause holds with the pause
 // (req.MarkHeld), ends the pause with who ended it, deletes the pause's `pause_stop` outbox rows
@@ -588,6 +607,9 @@ func OpenOrLastPauseTx(ctx context.Context, tx pgx.Tx, project string) (Pause, b
 // architect-stalled arms read it once per reading for the architects (admit's readPauseLetOuts),
 // so an architect the pause stopped owing a launch counts no time before that launch was let out.
 func PauseLetOutsTx(ctx context.Context, tx pgx.Tx, project string, pause int64, role claim.Role, now time.Time) (map[string]time.Time, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select issue, max(case when queued and first_turn_at is null and closed_at is null
 			then $4::timestamptz else clock_at end) from pod_resumes
 		where project = $1 and pause_id = $2 and role = $3 group by issue`, project, pause, string(role), now)
@@ -615,6 +637,9 @@ func PauseLetOutsTx(ctx context.Context, tx pgx.Tx, project string, pause int64,
 // which the pause never stops (spec Design item 8). A claim of another project's issue, which the
 // operator's spawn makes under this project's token, is one of them: the daemon runs it.
 func liveClaimsOf(ctx context.Context, tx pgx.Tx, project string) ([]PauseStopClaim, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select token, tree, issue, role, generation from claims
 		where project = $1 and not retired and state <> all($2) order by token`, project, goneStates())
 	if err != nil {

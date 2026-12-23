@@ -100,8 +100,9 @@ func newPacer(start, winStart, winEnd time.Time) *pacer {
 
 // open sets the window of a pacer made, while the warm-up lasted, with a window from the warm-up's
 // bound (step.newPacer): the warm-up's seconds end at winStart, none of them recorded past it yet.
+// A nil pacer, a schedule whose pace nothing reads (startLiveOpens), keeps no window.
 func (p *pacer) open(winStart, winEnd time.Time) {
-	if p.winStart.Equal(winStart) && p.winEnd.Equal(winEnd) {
+	if p == nil || p.winStart.Equal(winStart) && p.winEnd.Equal(winEnd) {
 		return
 	}
 	p.winStart, p.winEnd = winStart, winEnd
@@ -112,7 +113,7 @@ func (p *pacer) open(winStart, winEnd time.Time) {
 // endAt ends a pacer's window at winEnd, where a window end file ended the window before the end
 // it was made with; no window second past winEnd is recorded yet.
 func (p *pacer) endAt(winEnd time.Time) {
-	if !winEnd.Before(p.winEnd) {
+	if p == nil || !winEnd.Before(p.winEnd) {
 		return
 	}
 	p.winEnd = winEnd

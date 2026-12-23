@@ -11,6 +11,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"log"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -30,6 +31,7 @@ import (
 // TestFileStoreSumsHashEachSizeOfOneFixedStream: the sum of each size is the SHA-256 of that many
 // bytes of the one fixed stream, which every read of the stream gives again.
 func TestFileStoreSumsHashEachSizeOfOneFixedStream(t *testing.T) {
+	t.Parallel()
 	sizes := []int{3, 0, 1 << 20, 3, 70000}
 	sums := fileStoreSums(sizes)
 	stream := fileStoreStream(1 << 20)
@@ -76,10 +78,11 @@ func fileStoreAccount(t *testing.T, ud, email, tokenURL string) string {
 // service-account file of a universe of the copy's own, signs its own token and calls no token
 // endpoint, and the stand-in answers it after the stated time: the health probe's missing key, an
 // upload and its second upload, which finds it held, a read of each upload whole (one of the fixed
-// stream, one of its own bytes), a missing object, and the object of a byteless version the copy
-// gave the stream's sum, once the sizes file names its size. Each is an answer; a call with no
-// bearer, with one of another account, an upload past the bytes it holds, and a bucket it does not
-// hold are each refused, counted and logged.
+// stream, one of its own bytes), and the object of a byteless version the copy gave the stream's
+// sum, once the sizes file names its size. Each is an answer, Cloud Storage's 404 for a missing
+// key's metadata among them; a read of an object it does not hold, a call with no bearer, with one
+// of another account, an upload past the bytes it holds, and a bucket it does not hold are each
+// refused, counted and logged.
 func TestStubFileStoreAnswersDispatchsOwnStore(t *testing.T) {
 	const ud, email, bucket = "loadtest.svc.cluster.local", "dispatch-copy@loadtest.invalid", "loadtest-copy"
 	var tokenCalls atomic.Int64
@@ -100,7 +103,7 @@ func TestStubFileStoreAnswersDispatchsOwnStore(t *testing.T) {
 		t.Errorf("the answer time is %+v, want the stated 20ms with -no-record's words", opts.answerTime)
 	}
 	var logged bytes.Buffer
-	server := httptest.NewServer(newStubFileStore(opts, log.New(&logged, "", 0)))
+	server := httptest.NewServer(newStubFileStore(opts, log.New(&logged, "", 0)).handler())
 	t.Cleanup(server.Close)
 	ctx := context.Background()
 	store, err := files.NewGCS(ctx, bucket, option.WithEndpoint(server.URL+"/storage/v1/"))
@@ -143,19 +146,10 @@ func TestStubFileStoreAnswersDispatchsOwnStore(t *testing.T) {
 	}
 	served := func() standInServed {
 		t.Helper()
-		response, err := http.Get(server.URL + standInServedRoute)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer response.Body.Close()
-		var out map[string]standInServed
-		if err := json.NewDecoder(response.Body).Decode(&out); err != nil {
-			t.Fatal(err)
-		}
-		return out[stubFileStoreKey]
+		return standInServedAt(t, server)[stubFileStoreKey]
 	}
-	if got := served(); got != (standInServed{Alive: true, Answered: 11}) {
-		t.Errorf("the stand-in served %+v, want 11 answers: the probe, four for each upload, the missing object and the byteless one", got)
+	if got := served(); got != (standInServed{Alive: true, Answered: 10, Refused: 1}) {
+		t.Errorf("the stand-in served %+v, want 10 answers (the probe, four for each upload, the byteless one) and the read of the object it did not hold refused", got)
 	}
 
 	another := base64.RawURLEncoding.EncodeToString([]byte(`{"iss":"someone@else.invalid"}`))
@@ -184,12 +178,81 @@ func TestStubFileStoreAnswersDispatchsOwnStore(t *testing.T) {
 	if err := other.Healthy(ctx); err == nil {
 		t.Error("a bucket the stand-in does not hold passed the health probe")
 	}
-	if got := served(); got.Refused != 4 {
-		t.Errorf("the stand-in served %+v, want 4 refusals: two bearers, the upload past what it holds and the other bucket", got)
+	if got := served(); got.Refused != 5 {
+		t.Errorf("the stand-in served %+v, want 5 refusals: the missing object's read, two bearers, the upload past what it holds and the other bucket", got)
 	}
-	for _, want := range []string{"refused GET /storage/v1/b/loadtest-copy/o/files/sha256/abc (file_store): HTTP 401", "(file_store): HTTP 507", "/storage/v1/b/another-bucket/o/"} {
+	for _, want := range []string{"refused GET /storage/v1/b/loadtest-copy/o/files/sha256/abc (file_store): HTTP 401", "(file_store): HTTP 507", "/storage/v1/b/another-bucket/o/",
+		"a read of an object the stand-in does not hold"} {
 		if !strings.Contains(logged.String(), want) {
 			t.Errorf("the stand-in's log holds no %q:\n%s", want, logged.String())
+		}
+	}
+}
+
+// TestStubFileStoreDrawsItsAnswerTimesFromTheDaysRequestLines: a sample of Dispatch's request lines
+// of the routes that call the store gives each line's time outside Dispatch's database and roster
+// waits, drawn for the store call its route makes: a version read's for a media read, an upload's
+// for an upload; the stand-in's record is the sample's, and a line of a route that calls no store,
+// one answered with no 2xx, and one of another day are refused by number.
+func TestStubFileStoreDrawsItsAnswerTimesFromTheDaysRequestLines(t *testing.T) {
+	t.Parallel()
+	const day = "2026-11-30"
+	sample := writeStubSample(t, day, "a test",
+		brokerRequestLine("2026-11-30T10:00:00Z", "GET", "/api/v2/artifacts/{id}/versions/{number}", 200, 300, 60, 40, 0),
+		brokerRequestLine("2026-11-30T10:00:01Z", "POST", "/api/v1/issues/{key}/artifacts", 201, 500, 100, 50, 0))
+	opts, err := stubFileStoreArgs([]string{"-describe", "-sample", sample})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (standIn{AnswerTime: standInSample, Day: day, Source: "a test", Answers: 2, P50Seconds: 0.2, P95Seconds: 0.35}); opts.answerTime != want {
+		t.Errorf("the sample's answer time is %+v, want %+v: outside times 200ms and 350ms", opts.answerTime, want)
+	}
+	if media, upload := opts.draws.draw(stubFileStoreMedia), opts.draws.draw(stubFileStoreUpload); media != 200*time.Millisecond || upload != 350*time.Millisecond {
+		t.Errorf("a media read draws %s and an upload %s, want the version read's 200ms and the upload's 350ms", media, upload)
+	}
+	if _, err := stubFileStoreArgs([]string{"-describe", "-sample", sample, "-no-record", "none"}); err == nil {
+		t.Error("-no-record beside -sample was taken")
+	}
+	for name, c := range map[string]struct {
+		line, refusal string
+	}{
+		"a route that calls no store": {brokerRequestLine("2026-11-30T10:00:00Z", "GET", "/api/v1/issues", 200, 10, 1, 0, 0), "line 1 is a request of GET /api/v1/issues, which calls no file store"},
+		"an answer with no 2xx":       {brokerRequestLine("2026-11-30T10:00:00Z", "GET", "/api/v2/artifacts/{id}/versions/{number}", 502, 10, 1, 0, 0), "line 1 answered 502"},
+		"another day":                 {brokerRequestLine("2026-12-01T00:00:01Z", "GET", "/api/v2/artifacts/{id}/versions/{number}", 200, 10, 1, 0, 0), "line 1 was logged on 2026-12-01"},
+	} {
+		if _, err := stubFileStoreArgs([]string{"-describe", "-sample", writeStubSample(t, day, "a test", c.line)}); err == nil || !strings.Contains(err.Error(), c.refusal) {
+			t.Errorf("a sample holding %s gave %v, want %q", name, err, c.refusal)
+		}
+	}
+}
+
+// TestStubFileStoreDrawsEachDispatchRouteFromTheStoreCallItMakes: stubFileStoreDispatchRoutes
+// names each of Dispatch's routes whose handler reaches the file store (Deps.Files' Get or Put),
+// read from the api package's code, and nothing else, each with the store call that handler makes.
+func TestStubFileStoreDrawsEachDispatchRouteFromTheStoreCallItMakes(t *testing.T) {
+	t.Parallel()
+	reach := apiClientReach(t, "Files", "files.Store", map[string]map[string]bool{"Get": {stubFileStoreMedia: true}, "Put": {stubFileStoreUpload: true}})
+	derived := map[string]map[string]bool{}
+	for route, decl := range serverDeclarations(t) {
+		if calls := reach(decl.handler); len(calls) > 0 {
+			derived[route] = calls
+		}
+	}
+	if len(derived) < 2 {
+		t.Fatalf("read %d of Dispatch's routes that call the file store, fewer than its version reads and uploads: %v", len(derived), derived)
+	}
+	for _, route := range slices.Sorted(maps.Keys(derived)) {
+		call, ok := stubFileStoreDispatchRoutes[route]
+		switch {
+		case !ok:
+			t.Errorf("Dispatch's %s calls the file store (%v), and stubFileStoreDispatchRoutes names no store call for it", route, slices.Sorted(maps.Keys(derived[route])))
+		case !derived[route][call]:
+			t.Errorf("stubFileStoreDispatchRoutes times Dispatch's %s as a %s, a store call it does not make (it makes %v)", route, call, slices.Sorted(maps.Keys(derived[route])))
+		}
+	}
+	for _, route := range slices.Sorted(maps.Keys(stubFileStoreDispatchRoutes)) {
+		if derived[route] == nil {
+			t.Errorf("stubFileStoreDispatchRoutes names %s, which calls no file store", route)
 		}
 	}
 }
@@ -200,6 +263,7 @@ func TestStubFileStoreAnswersDispatchsOwnStore(t *testing.T) {
 // document's version as they are, writes the sizes the stand-in serves, and a second run changes
 // nothing.
 func TestFileStoreRewriteGivesEachBytelessVersionTheStreamsSum(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	exec := func(sql string, args ...any) {

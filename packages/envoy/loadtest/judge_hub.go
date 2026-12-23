@@ -1,6 +1,10 @@
 package main
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+)
 
 // The live hub's measures, for a run that drove the merges driver (merges.json): the dirty age at
 // p99, held to viewMaxWait and one recompute at its p99; the recompute time at p95 and p99, the
@@ -53,8 +57,15 @@ func hubMeasures(in judgeInput) []measure {
 	}
 	unacked := atMostMeasure(measureHubMergesUnacked, float64(in.Merges.Unacked), 0, unitCount)
 	unacked.Reason = fmt.Sprintf("%d merges, %d envelopes, %d acknowledged", in.Merges.Merges, in.Merges.Envelopes, in.Merges.Acked)
+	if in.Merges.Envelopes == 0 {
+		unacked.Value, unacked.State = nil, measureUnmeasured
+		unacked.Reason = fmt.Sprintf("the run published no envelope (%d merges), so no acknowledgement was asked of the stream", in.Merges.Merges)
+	}
 	views := diagnostic(measureHubViews, float64(in.Merges.Views), unitCount)
 	views.Reason = fmt.Sprintf("%d of them answered with a snapshot", in.Merges.ViewsAnswered)
+	if in.Merges.SettingsGiven {
+		views.Reason += fmt.Sprintf("; the load test gave the copy delivery settings it did not hold (loadgen delivery-settings), which are not production's, so the server's delivery reconcile every %v on the copy is R15's scenario and not production's load, and can only make the run heavier", delivery.ReconcileInterval)
+	}
 	return append(out, unacked, views, hubGitHubPerChangedHead(in.GitHubFake, in.Merges))
 }
 

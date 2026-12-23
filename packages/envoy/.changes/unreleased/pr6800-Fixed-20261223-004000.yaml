@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  The load test's copy reads every version's text, size and kind through the versions accessor, so a
+  version stored as a delta gives its real text in a replica's and a scrubbed row's issue search
+  vector and in the mix's upload sizes; the copy rewrites a private document's delta inserts through
+  `versions.MapInserts`, which keeps each delta's copies and records each version's SHA-256 anew. A
+  replay step gives the runner a snapshot of the run's cgroup samples, which the sampler still
+  appends to, so `kubectl cp` no longer fails on a file that grows; and the run's disturbed pods
+  count a taint-manager event only where it marks the pod for deletion, not where it cancels one,
+  and only for a pod whose name is a run object's name and the suffix that object's kind gives its
+  pods, so another workload's pod whose name merely starts with it is not the run's.
+  The load test's TestMains run their tests through `testwait.Run`, and its stand-ins serve the
+  route constants their owners export (`conflicts.ConflictsPath`, `conflicts.ForwardMergesPath`,
+  `agentloop.AnthropicMessagesPath`).
+time: 2026-12-23T00:40:00Z
+custom:
+    Issue: pr6800

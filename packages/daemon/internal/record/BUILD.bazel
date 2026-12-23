@@ -8,16 +8,18 @@ CHECK_STATES_TESTS = [
 go_library(
     name = "record",
     srcs = [
-        "accepted_parent.go",
         "admission_block.go",
         "admission_rank.go",
         "agents.go",
         "attestations.go",
+        "beneath.go",
+        "blocker_merges.go",
         "branch_refusals.go",
         "check_states.go",
         "check_worker.go",
         "children_first.go",
         "ci_records.go",
+        "close_comments.go",
         "close_wait.go",
         "close_wait_document.go",
         "close_wait_parse.go",
@@ -37,6 +39,7 @@ go_library(
         "held.go",
         "holder_state.go",
         "intake_failures.go",
+        "intake_sql.go",
         "issue_roles.go",
         "kept_facts.go",
         "late_counts.go",
@@ -131,6 +134,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/core",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
@@ -147,7 +151,9 @@ go_library(
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/treelifecycle",
+        "//packages/daemon/internal/treelock",
         "//packages/envoy/cievidence",
+        "//packages/envoy/commitid",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/steprecord",
         "@com_github_google_uuid//:uuid",
@@ -161,11 +167,16 @@ go_library(
 # change to the daemon outside this package's data reaches that part alone.
 COPY_WRITERS = ["TestEveryWriterOfTheCopyIsAReading"]
 
+# These fence checks read the daemon's source as well as the migrated database.
+FENCE_READ_TESTS = [
+    "TestEveryProjectReadOfTreeStateRefusesUnderATreeScope",
+    "TestOnlyTheCacheRefreshAllowsAProjectRead",
+]
+
 go_test(
     name = "record_test",
     timeout = "eternal",  # keep
     srcs = [
-        "accepted_ancestor_chain_test.go",
         "admission_rank_test.go",
         "agent_wait_marker_test.go",
         "agent_wait_write_test.go",
@@ -176,9 +187,9 @@ go_test(
         "assignments_test.go",
         "attestations_test.go",
         "awaiting_test.go",
+        "blocker_merges_test.go",
         "branch_from_test.go",
         "branch_refusals_test.go",
-        "branch_started_test.go",
         "check_states_test.go",
         "child_in_backlog_elsewhere_test.go",
         "children_close_echo_test.go",
@@ -187,7 +198,11 @@ go_test(
         "claim_named_test.go",
         "claims_statements_test.go",
         "clear_generation_test.go",
+        "clear_left_pull_request_test.go",
         "clear_newest_merge_test.go",
+        "close_comments_test.go",
+        "close_rules_test.go",
+        "close_unmerged_test.go",
         "close_wait_document_test.go",
         "close_wait_parse_test.go",
         "close_wait_pull_requests_test.go",
@@ -201,6 +216,7 @@ go_test(
         "copy_writers_test.go",
         "counter_generation_test.go",
         "defects_test.go",
+        "deferred_review_backfill_test.go",
         "design_news_store_test.go",
         "design_news_test.go",
         "dispatch_issues_test.go",
@@ -208,10 +224,14 @@ go_test(
         "export_test.go",
         "external_test.go",
         "fact_writes_test.go",
+        "fence_reads_test.go",
+        "fence_test.go",
         "first_message_order_test.go",
         "gate_basis_test.go",
         "gate_publish_test.go",
+        "gate_state_change_test.go",
         "gateway_class_test.go",
+        "handed_off_backfill_test.go",
         "hash_gate_test.go",
         "held_before_test.go",
         "held_parent_test.go",
@@ -246,6 +266,7 @@ go_test(
         "outbox_awaits_pod_test.go",
         "outbox_claim_validate_test.go",
         "outbox_due_plan_test.go",
+        "outbox_key_test.go",
         "outbox_lifecycle_index_test.go",
         "outbox_pause_index_test.go",
         "outbox_production_profile_test.go",
@@ -258,9 +279,9 @@ go_test(
         "outbox_test.go",
         "outbox_unknown_kind_test.go",
         "outbox_waiting_test.go",
-        "outbox_write_cost_test.go",
         "owed_entry_test.go",
         "owed_lease_test.go",
+        "own_pull_into_issue_test.go",
         "own_write_askers_test.go",
         "owning_architect_parentless_test.go",
         "owning_architect_test.go",
@@ -274,10 +295,12 @@ go_test(
         "phase_row_now_statements_test.go",
         "phase_rows_test.go",
         "plan_agent_claim_test.go",
+        "plan_attesters_test.go",
         "plan_base_test.go",
         "plan_branch_test.go",
         "plan_givers_test.go",
         "plan_held_test.go",
+        "plan_held_verifying_test.go",
         "plan_rules_test.go",
         "plan_test.go",
         "plan_together_test.go",
@@ -288,8 +311,10 @@ go_test(
         "pull_request_merged_kept_test.go",
         "pull_request_tasks_test.go",
         "put_standing_test.go",
+        "ready_descendant_test.go",
         "recent_claim_cost_test.go",
         "record_test.go",
+        "release_stopped_start_test.go",
         "released_held_test.go",
         "rename_test.go",
         "retry_outbox_nul_test.go",
@@ -344,7 +369,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(CHECK_STATES_TESTS + COPY_WRITERS),
+        anchored(CHECK_STATES_TESTS + COPY_WRITERS + FENCE_READ_TESTS),
     ],  # keep
     data = [
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
@@ -378,9 +403,11 @@ go_test(
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testpg/pgplan",
+        "//packages/daemon/internal/testpg/sqlcheck",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
+        "//packages/daemon/internal/treelock",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/lockwaittest",
         "@com_github_google_uuid//:uuid",
@@ -424,4 +451,16 @@ go_test_part(
         "no-test-services",
         "x86_64",
     ],
+)
+
+# keep
+go_test_part(
+    name = "record_fence_reads_test",
+    of = "record_test",
+    args = [
+        "-test.run",
+        anchored(FENCE_READ_TESTS),
+    ],
+    data = ["//packages/daemon:tree"],
+    services = ["postgres"],
 )

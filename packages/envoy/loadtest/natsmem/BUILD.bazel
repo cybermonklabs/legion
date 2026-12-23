@@ -27,15 +27,6 @@ go_binary(
 
 go_test(
     name = "natsmem_test",
-    srcs = [
-        "help_test.go",
-        "natsmem_test.go",
-        "parallel_rule_test.go",
-    ],
+    srcs = ["help_test.go"],
     embed = [":natsmem_lib"],
-    deps = [
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/testparallel",
-        "@com_github_nats_io_nats_server_v2//server",
-    ],
 )

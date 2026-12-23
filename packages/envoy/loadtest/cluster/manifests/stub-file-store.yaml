@@ -5,8 +5,9 @@
 # Service's cluster IP (dispatch.yaml's hostAliases), so a run with a name of its own reaches its
 # own. Behind it is loadgen stub-file-store, which cluster.sh up starts in
 # the runner pod on every run, before any Dispatch pod, since production keeps every uploaded
-# file's bytes in its bucket and that bucket is not the copy's to call. cluster.sh fills every
-# placeholder from validated values.
+# file's bytes in its bucket and that bucket is not the copy's to call. Dispatch's request lines of
+# the routes that call the store provide its sampled answer times, less their database waits;
+# only a day absent from that record uses the stated fallback.
 apiVersion: v1
 kind: Service
 metadata:

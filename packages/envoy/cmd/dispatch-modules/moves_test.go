@@ -21,11 +21,13 @@ import (
 
 // renameMap applies to the fixture at root a file_rename map of the package directory
 // packages/envoy/<from>, and everything under it, to packages/envoy/<to>: it moves each file, and
-// substitutes from with to, matched at path boundaries, in each Go file (its imports), each note
-// and the three outputs, as the map's non_go_targets with from as its symbol. The map's other
-// matches, the source path and the old import path, each end in from, so the one substitution
-// renames every form that the notes, the two outputs and the baseline hold. It runs no write.
-// check reads no package clause, which the map also renames where the last element changes.
+// substitutes from with to, matched at path boundaries, in each Go file (its imports), each note,
+// the lint file and each of write's outputs (each marker and the baseline), as the map's
+// non_go_targets with from as its symbol. A marker keeps its name, as the map renames no file
+// outside the package. The map's other matches, the source path and the old import path, each end
+// in from, so the one substitution renames every form that the notes and the outputs hold. It runs
+// no write. check reads no package clause, which the map also renames where the last element
+// changes.
 func renameMap(t *testing.T, root, from, to string) {
 	t.Helper()
 	source, dest := tables.EnvoyTree+"/"+from, tables.EnvoyTree+"/"+to
@@ -50,7 +52,7 @@ func renameMap(t *testing.T, root, from, to string) {
 			t.Fatal(err)
 		}
 		text := string(data)
-		if strings.HasSuffix(name, ".go") || strings.HasPrefix(name, tables.ArchitectureDir+"/") || name == fixtureLint || name == fixtureList || name == fixtureBase {
+		if strings.HasSuffix(name, ".go") || strings.HasPrefix(name, tables.ArchitectureDir+"/") || name == fixtureLint || strings.HasPrefix(name, fixtureMarkers+"/") || name == fixtureBase {
 			text = substitutePath(text, from, to)
 		}
 		target := name
@@ -318,7 +320,6 @@ func coveredDropped(text string) string {
 func TestARenameMapsSectionPassesCheck(t *testing.T) {
 	t.Parallel()
 	own := fixtureMod + "/internal/dispatch/"
-	section := lintFile + ", " + rulesSection.name + ": "
 	const (
 		apicode    = "internal/dispatch/api/apicode"
 		specgraph  = "internal/dispatch/specgraph"
@@ -334,7 +335,9 @@ func TestARenameMapsSectionPassesCheck(t *testing.T) {
 		renameMap(t, root, apicode, "internal/dispatch/platform/apicode")
 		check, exact := checkBoth(t, root)
 		requirePasses(t, check)
-		requireFailure(t, exact, lintFile+": the rules section differs from the bytes that write prints there")
+		// The map renames the package's marker's pattern and keeps its name, which write would change.
+		requireFailure(t, exact, lintPackagesDir+"/internal--dispatch--platform--apicode, the marker of ./internal/dispatch/platform/apicode/... that write writes, is absent",
+			lintPackagesDir+"/internal--dispatch--api--apicode is a marker that write does not write")
 	})
 
 	t.Run("row 2, a package that a baseline line names, renamed so that its line sorts elsewhere", func(t *testing.T) {
@@ -354,11 +357,10 @@ func TestARenameMapsSectionPassesCheck(t *testing.T) {
 		root := renameBase(t, nil)
 		renameMap(t, root, metrics, "internal/dispatch/graphstore/metrics")
 		check, exact := checkBoth(t, root)
-		// write gives the package to graph, whose committed rule still denies it as legion's, and
-		// whose rule now refuses the package's import of deploys' delivery, which legion's line names.
+		// write gives the package to graph, whose rule refuses the package's import of deploys'
+		// delivery, which legion's line names.
 		for _, r := range []checkResult{check, exact} {
-			requireFailure(t, r, section+"the committed rule dispatch-module-order-graph holds the deny entry "+own+"graphstore/metrics$, and write's rule does not",
-				"the rule dispatch-module-order-graph refuses the import of "+own+"delivery in "+dispatchDir+"/graphstore/metrics/metrics.go")
+			requireFailure(t, r, "the rule dispatch-module-order-graph refuses the import of "+own+"delivery in "+dispatchDir+"/graphstore/metrics/metrics.go")
 		}
 	})
 
@@ -373,23 +375,18 @@ func TestARenameMapsSectionPassesCheck(t *testing.T) {
 			}
 			return rules, exclusions
 		})
-		if rules, _ := readFixtureLint(t, root); slices.Contains(rules[orderPrefix+"lib"].Deny, own+"api/apicode$") || !slices.Contains(rules[orderPrefix+"lib"].Deny, own+"api/") {
-			t.Fatalf("%slib denies %v; want api's prefix entry and no entry of api/apicode under it", orderPrefix, rules[orderPrefix+"lib"].Deny)
-		}
 		renameMap(t, root, apicode, "internal/dispatch/platform/apicode")
+		// The prefix-form rules are lines committed between the markers, which lint fills in its
+		// copy: check names the sections, whatever rules they hold.
 		check, _ := checkBoth(t, root)
-		requireFailure(t, check)
-		line := failureLine(check.stderr, "the package "+dispatchDir+"/platform/apicode has no entry "+own+"platform/apicode$ in the committed ")
-		if !strings.Contains(line, orderPrefix+"lib's deny list") || !strings.Contains(line, orderPrefix+"model's deny list") {
-			t.Errorf("%s; want the package platform/apicode named with lib's and model's rules, which deny platform", check)
-		}
+		requireFailure(t, check, committedLine(rulesSection), committedLine(exclusionsSection))
 	})
 
 	t.Run("row 5, a package with its own claim and pattern renamed out of the Dispatch tree", func(t *testing.T) {
 		t.Parallel()
 		root := renameBase(t, nil)
 		renameMap(t, root, specgraph, "internal/specgraph")
-		if list := outputs(t, root)[fixtureList]; !strings.Contains(list, "./internal/specgraph/...\n") {
+		if list := listText(t, root); !strings.Contains(list, "./internal/specgraph/...\n") {
 			t.Errorf("the list after the rename is %q; want the package's pattern moved with it", list)
 		}
 		check, _ := checkBoth(t, root)
@@ -409,14 +406,14 @@ func TestARenameMapsSectionPassesCheck(t *testing.T) {
 	t.Run("row 7, row 5 with a list whose covered patterns are dropped", func(t *testing.T) {
 		t.Parallel()
 		root := renameBase(t, nil)
-		editText(t, root, fixtureList, coveredDropped)
-		if list := outputs(t, root)[fixtureList]; strings.Contains(list, "./internal/dispatch/specgraph/...") {
+		editList(t, root, coveredDropped)
+		if list := listText(t, root); strings.Contains(list, "./internal/dispatch/specgraph/...") {
 			t.Fatalf("the list with covered patterns dropped is %q; want ./internal/dispatch/specgraph/... dropped as covered", list)
 		}
 		renameMap(t, root, specgraph, "internal/specgraph")
 		check, exact := checkBoth(t, root)
 		for _, r := range []checkResult{check, exact} {
-			requireFailure(t, r, lintPackagesFile+": "+tables.EnvoyTree+"/internal/specgraph: the second list covers it and the first does not")
+			requireFailure(t, r, lintPackagesDir+": "+tables.EnvoyTree+"/internal/specgraph: the second list covers it and the first does not")
 		}
 	})
 
@@ -439,21 +436,18 @@ func TestARenameMapsSectionPassesCheck(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, list := range [][]string{listPatterns([]byte(outputs(t, root)[fixtureList])), written} {
+		for _, list := range [][]string{listPatterns([]byte(listText(t, root))), written} {
 			if slices.ContainsFunc(list, func(p string) bool {
 				return p == "./..." || p == "./internal/..." || strings.HasPrefix(p, "./internal/legionmetrics")
 			}) {
 				t.Errorf("the list %v covers internal/legionmetrics; want no pattern of a package that no module holds", list)
 			}
 		}
-		// The committed rules hold the substituted exact entry, which write's model lacks: no module
-		// holds the package, and its directory holds one, so the entry is no stale one.
+		// No module holds the package and no committed line names it: check passes, and warns of the
+		// baseline line of its import, which no rule refuses now.
 		check, exact := checkBoth(t, root)
 		for _, r := range []checkResult{check, exact} {
-			requireFailure(t, r, section+"the committed rule dispatch-module-order-lib holds the deny entry "+fixtureMod+"/internal/legionmetrics$, and write's rule does not")
-			if slices.ContainsFunc(warnings(r.stdout), func(w string) bool { return strings.Contains(w, "stale entry") }) {
-				t.Errorf("%s; want no stale entry: %s/internal/legionmetrics holds a package", r, tables.EnvoyTree)
-			}
+			requirePasses(t, r, "warning: unused baseline line: "+baselineFile+": internal/legionmetrics internal/dispatch/delivery dispatch-module-order-legion INFRA-7505: no import needs it")
 		}
 	})
 
@@ -468,16 +462,16 @@ func TestARenameMapsSectionPassesCheck(t *testing.T) {
 		gitIn(t, root, "commit", "--quiet", "-m", "the move")
 
 		_, exact := checkBoth(t, root)
-		requireFailure(t, exact, baselineFile+" differs from its lines sorted", lintFile+": the rules section differs", lintFile+": the exclusions section differs")
-		if strings.Contains(exact.stderr, lintPackagesFile+" differs") {
-			t.Errorf("%s; want the list unnamed: the moved package has no pattern of its own", exact)
+		requireFailure(t, exact, baselineFile+" differs from its lines sorted")
+		if strings.Contains(exact.stderr, lintPackagesDir+"/") || strings.Contains(exact.stderr, lintFile) {
+			t.Errorf("%s; want the list and the lint file unnamed: the moved package has no pattern of its own, and no line of the lint file names it", exact)
 		}
 		status, stdout, stderr := runCommandOutput(t, root, "write")
-		if want := "wrote " + lintFile + "\nwrote " + baselineFile + "\n"; status != 0 || stdout != want {
+		if want := "wrote " + baselineFile + "\n"; status != 0 || stdout != want {
 			t.Fatalf("write exits %d, says %q, %q; want 0 and %q", status, stdout, stderr, want)
 		}
-		if got, want := gitIn(t, root, "status", "--porcelain"), " M "+fixtureLint+"\n M "+fixtureBase+"\n"; got != want {
-			t.Errorf("git status after write gives %q, want %q: the lint file and the baseline", got, want)
+		if got, want := gitIn(t, root, "status", "--porcelain"), " M "+fixtureBase+"\n"; got != want {
+			t.Errorf("git status after write gives %q, want %q: the baseline", got, want)
 		}
 		gitIn(t, root, "commit", "--quiet", "-a", "-m", "write's outputs after the move")
 
@@ -496,12 +490,12 @@ func TestARenameMapsSectionPassesCheck(t *testing.T) {
 		prepareClaim(t, root, "checks", claimPath("evals/independent"))
 		renameMap(t, root, "internal/dispatch/evals/independent", "internal/evalsindependent")
 		check, _ := checkBoth(t, root)
-		requirePasses(t, check, "warning: pattern of no package: "+lintPackagesFile+" holds ./internal/dispatch/evals/..., which covers no package that the lint must load")
+		requirePasses(t, check, "warning: pattern of no package: "+lintPackagesDir+" holds ./internal/dispatch/evals/..., which covers no package that the lint must load")
 		written, err := tables.LintPackages(root)
 		if err != nil {
 			t.Fatal(err)
 		}
-		differences, err := tables.SameCoverage(root, listPatterns([]byte(outputs(t, root)[fixtureList])), written)
+		differences, err := tables.SameCoverage(root, listPatterns([]byte(listText(t, root))), written)
 		if err != nil || len(differences) > 0 {
 			t.Errorf("SameCoverage of the committed list and write's = %v, %v; want no difference", differences, err)
 		}
@@ -511,7 +505,7 @@ func TestARenameMapsSectionPassesCheck(t *testing.T) {
 		t.Parallel()
 		root := renameBase(t, nil)
 		renameMap(t, root, "internal/dispatch/api/apitest", "internal/dispatch/app/apitest")
-		committed := listPatterns([]byte(outputs(t, root)[fixtureList]))
+		committed := listPatterns([]byte(listText(t, root)))
 		written, err := tables.LintPackages(root)
 		if err != nil {
 			t.Fatal(err)
@@ -531,9 +525,9 @@ func TestARenameMapsSectionPassesCheck(t *testing.T) {
 		t.Parallel()
 		root := renameBase(t, nil)
 		renameMap(t, root, apicode, "internal/dispatch/api/renamedcode")
-		rules, _ := readFixtureLint(t, root)
+		rules, _ := readConfig(t, root)
 		if entry := "!" + treeFiles(dispatchDir+"/api/renamedcode"); !slices.Contains(rules[orderPrefix+"api"].Files, entry) {
-			t.Errorf("%sapi files = %v; want the substituted exclusion %s", orderPrefix, rules[orderPrefix+"api"].Files, entry)
+			t.Errorf("%sapi files = %v; want the exclusion %s of the renamed claim, which lies inside api's", orderPrefix, rules[orderPrefix+"api"].Files, entry)
 		}
 		check, _ := checkBoth(t, root)
 		requirePasses(t, check)
@@ -543,14 +537,15 @@ func TestARenameMapsSectionPassesCheck(t *testing.T) {
 		t.Parallel()
 		root := renameBase(t, nil)
 		renameMap(t, root, specgraph, "internal/dispatch/api/specgraph")
-		rules, _ := readFixtureLint(t, root)
-		if slices.ContainsFunc(rules[orderPrefix+"api"].Files, func(entry string) bool { return strings.Contains(entry, "specgraph") }) {
-			t.Fatalf("%sapi files = %v; want no exclusion of specgraph, which the rename had none to substitute", orderPrefix, rules[orderPrefix+"api"].Files)
+		rules, _ := readConfig(t, root)
+		if entry := "!" + treeFiles(dispatchDir+"/api/specgraph"); !slices.Contains(rules[orderPrefix+"api"].Files, entry) {
+			t.Fatalf("%sapi files = %v; want %s, as specgraph's own claim lies inside api's", orderPrefix, rules[orderPrefix+"api"].Files, entry)
 		}
 		check, exact := checkBoth(t, root)
-		for _, r := range []checkResult{check, exact} {
-			requireFailure(t, r, section+"the committed rule dispatch-module-order-api matches "+dispatchDir+"/api/specgraph/specgraph.go, and write's rule does not")
-		}
+		requirePasses(t, check)
+		// The map renames the package's marker's pattern and keeps its name, which write would change.
+		requireFailure(t, exact, lintPackagesDir+"/internal--dispatch--api--specgraph, the marker of ./internal/dispatch/api/specgraph/... that write writes, is absent",
+			lintPackagesDir+"/internal--dispatch--specgraph is a marker that write does not write")
 	})
 
 	t.Run("row 15, a test-support package with its own claim renamed to a path that is not test support", func(t *testing.T) {
@@ -558,9 +553,10 @@ func TestARenameMapsSectionPassesCheck(t *testing.T) {
 		root := renameBase(t, nil)
 		renameMap(t, root, "internal/dispatch/api/apitest", "internal/dispatch/app/apifixtures")
 		check, exact := checkBoth(t, root)
-		for _, r := range []checkResult{check, exact} {
-			requireFailure(t, r, section+"the committed rule "+testSupportRule+" holds the deny entry "+own+"app/apifixtures$, and write's rule does not")
-		}
+		requirePasses(t, check)
+		requireFailure(t, exact, lintPackagesDir+"/internal--dispatch--app, the marker of ./internal/dispatch/app/... that write writes, is absent",
+			lintPackagesDir+"/internal--dispatch--app--apifixtures, the marker of ./internal/dispatch/app/apifixtures/... that write writes, is absent",
+			lintPackagesDir+"/internal--dispatch--api--apitest is a marker that write does not write")
 	})
 
 	t.Run("row 16, a package renamed to a path of test support", func(t *testing.T) {
@@ -568,9 +564,9 @@ func TestARenameMapsSectionPassesCheck(t *testing.T) {
 		root := renameBase(t, nil)
 		renameMap(t, root, zzwidget, "internal/dispatch/zzwidgettest")
 		check, exact := checkBoth(t, root)
-		for _, r := range []checkResult{check, exact} {
-			requireFailure(t, r, section+"the package "+dispatchDir+"/zzwidgettest has no entry "+own+"zzwidgettest$ in the committed "+testSupportRule+"'s deny list")
-		}
+		requirePasses(t, check)
+		requireFailure(t, exact, lintPackagesDir+"/internal--dispatch--zzwidgettest, the marker of ./internal/dispatch/zzwidgettest/... that write writes, is absent",
+			lintPackagesDir+"/internal--dispatch--zzwidget is a marker that write does not write")
 	})
 
 	t.Run("row 17, a package renamed to a contract package directly under a claimed directory", func(t *testing.T) {
@@ -578,11 +574,8 @@ func TestARenameMapsSectionPassesCheck(t *testing.T) {
 		root := renameBase(t, nil)
 		renameMap(t, root, "internal/dispatch/api/old/contract", "internal/dispatch/api/contract")
 		check, exact := checkBoth(t, root)
-		file := dispatchDir + "/api/contract/contract.go"
-		for _, r := range []checkResult{check, exact} {
-			requireFailure(t, r, section+"write makes the rule "+contractPrefix+"api, which the committed section lacks, and it matches "+file,
-				section+"the committed rule "+orderPrefix+"api matches "+file+", and write's rule does not")
-		}
+		requirePasses(t, check)
+		requirePasses(t, exact)
 	})
 
 	t.Run("row 18, a use case renamed within its group", func(t *testing.T) {
@@ -590,11 +583,8 @@ func TestARenameMapsSectionPassesCheck(t *testing.T) {
 		root := renameBase(t, nil)
 		renameMap(t, root, "internal/dispatch/usecases/zza/zzb", "internal/dispatch/usecases/zza/zzc")
 		check, exact := checkBoth(t, root)
-		file := dispatchDir + "/usecases/zza/zzc/zzb.go"
-		for _, r := range []checkResult{check, exact} {
-			requireFailure(t, r, section+"write makes the rule "+usecasePrefix+"zza-zzc, which the committed section lacks, and it matches "+file,
-				section+"the committed rule "+usecasePrefix+"zza-zzb, which write does not make, matches "+file)
-		}
+		requirePasses(t, check)
+		requirePasses(t, exact)
 	})
 
 	t.Run("row 19, a package that baseline lines name renamed to a path that regexp.QuoteMeta changes", func(t *testing.T) {
@@ -603,7 +593,7 @@ func TestARenameMapsSectionPassesCheck(t *testing.T) {
 		renameMap(t, root, "internal/dispatch/answerswindow", "internal/dispatch/answers.v2")
 		check, exact := checkBoth(t, root)
 		for _, r := range []checkResult{check, exact} {
-			// The notes' problems come first, before any section is compared.
+			// The notes' problems come first, before any other step's failure.
 			if lines := strings.Split(r.stderr, "\n"); r.status != 1 || len(lines) < 2 || !strings.HasPrefix(lines[1], dispatchDir+"/answers.v2 (claimed by dispatch-asks.md): the directory path holds \".\", which regexp.QuoteMeta changes") {
 				t.Errorf("%s; want 1, its first failure naming %s/answers.v2", r, dispatchDir)
 			}
@@ -847,7 +837,6 @@ func writtenModel(t *testing.T, root string) *model {
 func TestAPreparedCarryPassesCheck(t *testing.T) {
 	t.Parallel()
 	own := fixtureMod + "/internal/dispatch/"
-	section := lintFile + ", " + rulesSection.name + ": "
 	unused := func(line, why string) string {
 		return "warning: unused baseline line: " + baselineFile + ": " + line + ": " + why
 	}
@@ -866,25 +855,26 @@ func TestAPreparedCarryPassesCheck(t *testing.T) {
 		t.Parallel()
 		root := carryBase(t, nodesBase, nil)
 		nodesCarry(t, root)
-		// The rules that lack the package are those whose lists write's model gives its entry.
+		// No committed line names the package, so the carry needs no write: check passes, and
+		// lint's copy gives the package's entry to each rule whose list write's model gives it.
 		m := writtenModel(t, root)
 		entry := own + "graphstore/nodes$"
 		var lacking []string
 		for _, r := range m.Rules {
-			if slices.Contains(r.Deny, entry) {
-				lacking = append(lacking, r.Name+"'s deny list")
-			}
-			if slices.Contains(r.Allow, entry) {
-				lacking = append(lacking, r.Name+"'s allow list")
+			if slices.Contains(r.Deny, entry) || slices.Contains(r.Allow, entry) {
+				lacking = append(lacking, r.Name)
 			}
 		}
 		if len(lacking) < 3 {
 			t.Fatalf("write's model gives %s to %v; want the rules of the modules outside graph's closure and lib's allow list", entry, lacking)
 		}
 		check, exact := checkBoth(t, root)
-		for _, r := range []checkResult{check, exact} {
-			requireFailure(t, r, section+"the package "+nodes+" has no entry "+entry+" in the committed "+strings.Join(lacking, ", ")+
-				", which write's model holds: write has not run since the package was added")
+		requirePasses(t, check)
+		requirePasses(t, exact)
+		rules, _ := readConfig(t, root)
+		slices.Sort(lacking)
+		if got := entriesNaming(rules, entry); !slices.Equal(got, lacking) {
+			t.Errorf("lint's copy gives %s to %v; want %v", entry, got, lacking)
 		}
 	})
 
@@ -945,7 +935,7 @@ func TestAPreparedCarryPassesCheck(t *testing.T) {
 	zzaccess := claimPath("identity/zzaccess")
 	accessLine := "internal/dispatch/access internal/dispatch/model dispatch-module-order-projects INFRA-7502"
 	zzaccessLine := "internal/dispatch/identity/zzaccess internal/dispatch/model dispatch-module-order-identity INFRA-7502"
-	// emptyingCarry gives the preparation's head's committed rules and the carry's head.
+	// emptyingCarry gives the rules that lint fills at the preparation's head, and the carry's head.
 	emptyingCarry := func(t *testing.T) (map[string]rule, string) {
 		root := carryBase(t, map[string]string{
 			claimPath("access/access.go"): "package access\n\n" + importLine("internal/dispatch/model") + "\ntype Grant struct{ Item model.Item }\n",
@@ -954,7 +944,7 @@ func TestAPreparedCarryPassesCheck(t *testing.T) {
 		prepare(t, root, zzaccess, zzaccessLine)
 		check, _ := checkBoth(t, root)
 		requirePasses(t, check, unused(zzaccessLine, "no import needs it"))
-		prepared, _ := readFixtureLint(t, root)
+		prepared, _ := readConfig(t, root)
 		carry(t, root, map[string]string{zzaccess + "/grant.go": "package zzaccess\n\n" + importLine("internal/dispatch/model") + "\ntype Grant struct{ Item model.Item }\n"},
 			claimPath("access/access.go"))
 		return prepared, root
@@ -964,22 +954,11 @@ func TestAPreparedCarryPassesCheck(t *testing.T) {
 		t.Parallel()
 		prepared, root := emptyingCarry(t)
 		entry := own + "access$"
-		// Each committed exact entry of the source, read from the preparation's outputs.
-		want := []string{
-			"warning: pattern of no package: " + lintPackagesFile + " holds ./internal/dispatch/access/..., which covers no package that the lint must load",
-			"warning: unused rule: " + section + "the committed rule dispatch-module-order-projects, which write does not make, matches no file",
-			unused(accessLine, "write makes no rule dispatch-module-order-projects"),
-		}
+		// Each exact entry of the source in the rules that lint filled at the preparation's head.
 		var holding []string
 		for name, r := range prepared {
-			for _, list := range []struct {
-				name    string
-				entries []string
-			}{{"deny", r.Deny}, {"allow", r.Allow}} {
-				if slices.Contains(list.entries, entry) {
-					holding = append(holding, name)
-					want = append(want, "warning: stale entry: "+section+"the committed rule "+name+" holds the "+list.name+" entry "+entry+", and "+claimPath("access")+" holds no importable package")
-				}
+			if slices.Contains(r.Deny, entry) || slices.Contains(r.Allow, entry) {
+				holding = append(holding, name)
 			}
 		}
 		slices.Sort(holding)
@@ -991,32 +970,36 @@ func TestAPreparedCarryPassesCheck(t *testing.T) {
 		if slices.Contains(holding, orderPrefix+"identity") {
 			t.Errorf("the preparation's rules that hold %s are %v; want identity's not among them, since its closure holds projects", entry, holding)
 		}
+		// No committed line holds those entries, so the carry leaves none stale.
 		check, exact := checkBoth(t, root)
-		requirePasses(t, check, want...)
-		requireFailure(t, exact, lintFile+": the rules section differs from the bytes that write prints there")
+		requirePasses(t, check,
+			"warning: pattern of no package: "+lintPackagesDir+" holds ./internal/dispatch/access/..., which covers no package that the lint must load",
+			unused(accessLine, "write makes no rule dispatch-module-order-projects"))
+		requireFailure(t, exact, lintPackagesDir+"/internal--dispatch--access is a marker that write does not write")
 	})
 
 	for _, tc := range []struct {
 		name string
 		edit func(*testing.T) func([]rule, []exclusion) ([]rule, []exclusion)
-		want string
 	}{
 		{"a committed extra exact entry for a package of a claimed directory", func(t *testing.T) func([]rule, []exclusion) ([]rule, []exclusion) {
 			return editRule(t, orderPrefix+"identity", func(r *rule) { r.Deny = append(r.Deny, own+"text$") })
-		}, section + "the committed rule dispatch-module-order-identity holds the deny entry " + own + "text$, and write's rule does not"},
+		}},
 		{"a committed extra allow entry for a live shared package outside the walk", func(t *testing.T) func([]rule, []exclusion) ([]rule, []exclusion) {
 			return editRule(t, libEnvoyRule, func(r *rule) { r.Allow = append(r.Allow, fixtureMod+"/internal/pglisten$") })
-		}, section + "the committed rule " + libEnvoyRule + " holds the allow entry " + fixtureMod + "/internal/pglisten$, and write's rule does not"},
+		}},
 		{"a stale entry under a prefix entry of its list", func(t *testing.T) func([]rule, []exclusion) ([]rule, []exclusion) {
 			return editRule(t, cipherRule, func(r *rule) { r.Deny = append(r.Deny, fixtureMod+"/internal/cipher/zzgone$") })
-		}, section + "the committed rule " + cipherRule + " holds the deny entry " + fixtureMod + "/internal/cipher/zzgone$, and write's rule does not"},
+		}},
 	} {
 		t.Run("that carry's head with "+tc.name, func(t *testing.T) {
 			t.Parallel()
 			_, root := emptyingCarry(t)
+			// The edited rules are committed between the markers, with lint's exclusions: check
+			// names both sections, whatever their entries.
 			editSections(t, root, tc.edit(t))
 			check, _ := checkBoth(t, root)
-			requireFailure(t, check, tc.want)
+			requireFailure(t, check, committedLine(rulesSection), committedLine(exclusionsSection))
 		})
 	}
 
@@ -1039,12 +1022,12 @@ func TestAPreparedCarryPassesCheck(t *testing.T) {
 		requirePasses(t, check, "warning: claim of no file: dispatch-platform.md claims "+braced+", which names no file")
 
 		escaped := "**/" + dispatchDir + `/api/zz_\{key\}.go`
-		committed, _ := readFixtureLint(t, root)
+		filled, _ := readConfig(t, root)
 		written := map[string]rule{}
 		for _, r := range writtenModel(t, root).Rules {
 			written[r.Name] = r
 		}
-		for name, rules := range map[string]map[string]rule{"the committed": committed, "write's": written} {
+		for name, rules := range map[string]map[string]rule{"lint's copy": filled, "write's model": written} {
 			if !slices.Contains(rules[orderPrefix+"platform"].Files, escaped) || !slices.Contains(rules[orderPrefix+"api"].Files, "!"+escaped) {
 				t.Errorf("%s files: platform %v, api %v; want %s in platform's and its ! entry in api's", name, rules[orderPrefix+"platform"].Files, rules[orderPrefix+"api"].Files, escaped)
 			}
@@ -1055,15 +1038,15 @@ func TestAPreparedCarryPassesCheck(t *testing.T) {
 		t.Parallel()
 		root := sharedPieceCarryHead(t)
 		check, _ := checkBoth(t, root)
-		requirePasses(t, check, "warning: pattern of no package: "+lintPackagesFile+" holds ./internal/sharedpiece/..., which covers no package that the lint must load")
+		requirePasses(t, check, "warning: pattern of no package: "+lintPackagesDir+" holds ./internal/sharedpiece/..., which covers no package that the lint must load")
 	})
 
 	t.Run("that carry's head with no pattern of a package that still holds a claimed file", func(t *testing.T) {
 		t.Parallel()
 		root := sharedPieceCarryHead(t)
-		editText(t, root, fixtureList, func(text string) string { return strings.Replace(text, "./internal/cistore/...\n", "", 1) })
+		editList(t, root, func(text string) string { return strings.Replace(text, "./internal/cistore/...\n", "", 1) })
 		check, _ := checkBoth(t, root)
-		requireFailure(t, check, lintPackagesFile+": "+tables.EnvoyTree+"/internal/cistore: the second list covers it and the first does not")
+		requireFailure(t, check, lintPackagesDir+": "+tables.EnvoyTree+"/internal/cistore: the second list covers it and the first does not")
 	})
 
 	// The extraction that keeps aliases, from model into graph's family, a module outside model's

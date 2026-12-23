@@ -15,9 +15,20 @@ import (
 // both comments; the kinds user and legion stay; dave, whom only private rows name, is replaced,
 // and by one made-up login of his form in both of PRIVX's tables, so the rows that named him still
 // name one person; PRIVX's key is replaced in its issue's key and PUBX's stays.
+// PRIVX's pull request head and its group, which only private rows of the tables a project owns
+// name, stand also in tables no project owns, a merge-window check of the head and the group's
+// row: each is replaced there by the same made-up word, so each still joins. An author-only
+// interaction of PRIVX ends at a time of nanoseconds, which stays the time it was, in its value
+// tuple and in its row, as the census reads it (timestamptz).
 func TestTheIDRuleReplacesOnlyAPrivateRowsOwnWords(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
+	const (
+		head   = "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+		group  = "quokkacrew"
+		endsAt = "2026-12-01T10:20:30.123456789Z"
+	)
 	for _, stmt := range []string{
 		`insert into projects (key, name, default_assignee, visibility) values ('PUBX', 'Public', 'alice', 'public'), ('PRIVX', 'Private', 'alice', 'private')`,
 		`insert into issues (key, project_key, number, title, status, created_by, rank) values
@@ -28,6 +39,15 @@ func TestTheIDRuleReplacesOnlyAPrivateRowsOwnWords(t *testing.T) {
 			('PRIVX-1', '{"kind":"user","id":"carol"}'::jsonb, 'private by carol'),
 			('PRIVX-1', '{"kind":"legion","id":"dave"}'::jsonb, 'private by dave')`,
 		`insert into user_issue_state (login, issue_key) values ('dave', 'PRIVX-1')`,
+		`insert into pull_request_heads (repo, number, head_sha, state, issue_key) values ('octo/app', 7, '` + head + `', 'open', 'PRIVX-1')`,
+		`insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks) values ('octo/app', 7, '` + head + `', '{}', '{}')`,
+		`insert into access_groups (name, owner) values ('` + group + `', 'alice')`,
+		`insert into project_access (project_key, principal_kind, principal, added_by) values ('PRIVX', 'group', '` + group + `', '{"kind":"user","id":"alice"}')`,
+		`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
+			values ('interaction', '5a0c3e9b-1d2f-4e6a-8b7c-9d0e1f2a3b4c', 'interaction', 'author', 'live',
+				'{"words": "why", "ends_at": "` + endsAt + `", "source": "going_requests"}', now(), '{"kind":"user","id":"carol"}', 0, 'PRIVX')`,
+		`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			values ('interaction', '5a0c3e9b-1d2f-4e6a-8b7c-9d0e1f2a3b4c', 'ends_at', 'value', '` + endsAt + `', now(), '{"kind":"user","id":"carol"}', 0, true)`,
 	} {
 		if _, err := database.Pool.Exec(ctx, stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)
@@ -85,5 +105,31 @@ func TestTheIDRuleReplacesOnlyAPrivateRowsOwnWords(t *testing.T) {
 	}
 	if _, ok := authors[privx+"-1 "+login]; !ok || login == "dave" || len(login) != len("dave") {
 		t.Errorf("user_issue_state names %q and the private comments %v: want one made-up login of dave's form in both", login, authors)
+	}
+
+	var heads, sameHead int
+	if err := database.Pool.QueryRow(ctx, `select count(*), count(*) filter (where h.head_sha = $1) from pull_request_heads h
+		join pull_request_window_checks w on w.repo = h.repo and w.number = h.number and w.head_sha = h.head_sha`, head).Scan(&heads, &sameHead); err != nil {
+		t.Fatal(err)
+	}
+	if heads != 1 || sameHead != 0 {
+		t.Errorf("%d private pull request heads join their merge-window check after the scrub, %d of them by the source's sha: want the one head joined by a made-up sha", heads, sameHead)
+	}
+	var groups, sameGroup int
+	if err := database.Pool.QueryRow(ctx, `select count(*), count(*) filter (where g.name = $2) from project_access a
+		join access_groups g on g.name = a.principal where a.project_key = $1`, privx, group).Scan(&groups, &sameGroup); err != nil {
+		t.Fatal(err)
+	}
+	if groups != 1 || sameGroup != 0 {
+		t.Errorf("%d of %s's groups join their access group after the scrub, %d of them by the source's name: want the one group joined by a made-up name", groups, privx, sameGroup)
+	}
+	var tuple string
+	var rowSame bool
+	if err := database.Pool.QueryRow(ctx, `select t.to_id, (n.attributes->>'ends_at')::timestamptz = $1::timestamptz from graph_tuples t
+		join graph_nodes n on n.kind = t.from_kind and n.id = t.from_id where t.from_kind = 'interaction' and t.kind = 'ends_at'`, endsAt).Scan(&tuple, &rowSame); err != nil {
+		t.Fatalf("read the interaction's end after the scrub: %v", err)
+	}
+	if tuple != endsAt || !rowSame {
+		t.Errorf("the private interaction ends at %q in its value tuple after the scrub (its row the same instant: %v), want %s in both", tuple, rowSame, endsAt)
 	}
 }

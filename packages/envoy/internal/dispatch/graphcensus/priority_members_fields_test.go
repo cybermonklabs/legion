@@ -282,10 +282,10 @@ func TestTheCensusNamesARowWhoseFieldsAreNotItsIssues(t *testing.T) {
 //
 // Negative control: a FillPriorityMembersFields that skips its wait records itself done while the
 // older transaction is still open, and the test fails with
-// `PriorityMembersFieldsFillDone = true (<nil>) while a transaction older than the migration was still open, want false`.
+// `PriorityMembersFieldsFill.Done = true (<nil>) while a transaction older than the migration was still open, want false`.
+//
+//nolint:paralleltest // it reads the fill's log through the default logger (logtest.SetDefault), which a fill in another test of this package writes to as well.
 func TestPriorityMembersFieldsFillWritesTheRowsStoredBeforeItsMigration(t *testing.T) {
-	// Not parallel: it reads the fill's log through the default logger (logtest.SetDefault), which a
-	// fill in another test of this package writes to as well.
 	ctx := context.Background()
 	database := openBefore(t, firstPriorityMembersFieldsMigration, "TestPriorityMembersFieldsFillWritesTheRowsStoredBeforeItsMigration")
 
@@ -340,14 +340,14 @@ func TestPriorityMembersFieldsFillWritesTheRowsStoredBeforeItsMigration(t *testi
 		t.Fatalf("before the fill the census reads %d rows of %d whose fields differ and %d pairs that differ, want every row's fields and no pair:\n%s",
 			before.FieldsDiffering, before.TableCount, before.OnlyInTable+before.OnlyInWalk, beforeLines.String())
 	}
-	if done, err := database.PriorityMembersFieldsFillDone(ctx); err != nil || done {
-		t.Fatalf("PriorityMembersFieldsFillDone = %t (%v) before the fill ran, want false", done, err)
+	if done, err := store.PriorityMembersFieldsFill.Done(ctx, database.Pool); err != nil || done {
+		t.Fatalf("PriorityMembersFieldsFill.Done = %t (%v) before the fill ran, want false", done, err)
 	}
 
 	fillResult, returned, returnedErr := startFillUntilWaiting(t, database.FillPriorityMembersFields, priorityMembersFieldsFillWaitingLine,
 		"the fields fill to reach its wait for the older transaction, or to return")
-	if done, err := database.PriorityMembersFieldsFillDone(ctx); err != nil || done {
-		t.Fatalf("PriorityMembersFieldsFillDone = %t (%v) while a transaction older than the migration was still open, want false", done, err)
+	if done, err := store.PriorityMembersFieldsFill.Done(ctx, database.Pool); err != nil || done {
+		t.Fatalf("PriorityMembersFieldsFill.Done = %t (%v) while a transaction older than the migration was still open, want false", done, err)
 	}
 	if returned {
 		t.Fatalf("FillPriorityMembersFields returned (%v) while a transaction older than the migration was still open", returnedErr)
@@ -405,8 +405,8 @@ func TestPriorityMembersFieldsFillWritesTheRowsStoredBeforeItsMigration(t *testi
 	if err := <-writeErrs; err != nil {
 		t.Fatalf("a write while the fill ran failed: %v", err)
 	}
-	if done, err := database.PriorityMembersFieldsFillDone(ctx); err != nil || !done {
-		t.Fatalf("PriorityMembersFieldsFillDone = %t (%v) after the fill, want true", done, err)
+	if done, err := store.PriorityMembersFieldsFill.Done(ctx, database.Pool); err != nil || !done {
+		t.Fatalf("PriorityMembersFieldsFill.Done = %t (%v) after the fill, want true", done, err)
 	}
 	fillPriorityMembersOrder(t, database, "after the fields fill while writes went on")
 	report := requirePriorityMembersEqual(t, database, "after the fields fill while writes went on")
@@ -428,8 +428,8 @@ func fillPriorityMembersOrder(t *testing.T, database *store.Store, stage string)
 	if _, err := database.FillPriorityMembersOrder(ctx); err != nil {
 		t.Fatalf("%s: FillPriorityMembersOrder: %v", stage, err)
 	}
-	if done, err := database.PriorityMembersOrderFillDone(ctx); err != nil || !done {
-		t.Fatalf("%s: PriorityMembersOrderFillDone = %t (%v) after the fill, want true", stage, done, err)
+	if done, err := store.PriorityMembersOrderFill.Done(ctx, database.Pool); err != nil || !done {
+		t.Fatalf("%s: PriorityMembersOrderFill.Done = %t (%v) after the fill, want true", stage, done, err)
 	}
 }
 
@@ -531,8 +531,8 @@ func TestTheFieldsFillDeletesTheRowsOfAnIssueGoneBeforeItsTriggers(t *testing.T)
 	if _, err := database.FillPriorityMembersFields(ctx); err != nil {
 		t.Fatalf("FillPriorityMembersFields: %v", err)
 	}
-	if done, err := database.PriorityMembersFieldsFillDone(ctx); err != nil || !done {
-		t.Fatalf("PriorityMembersFieldsFillDone = %t (%v) after the fill, want true", done, err)
+	if done, err := store.PriorityMembersFieldsFill.Done(ctx, database.Pool); err != nil || !done {
+		t.Fatalf("PriorityMembersFieldsFill.Done = %t (%v) after the fill, want true", done, err)
 	}
 	if gone := rowsOfGoneIssues(t, database, "after the fill"); gone != 0 {
 		t.Fatalf("%d rows of priority_members are of issues that are gone after the fill of the fields, want 0", gone)

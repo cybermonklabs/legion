@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // The copy's progress (Part B of the plan: `loadgen copy` is resumable). Every step writes its row
@@ -241,6 +242,8 @@ var copyWrittenAfter = map[string][]string{
 	"user_threads":                  {"asks", "comments", "messages"},
 	"session_titles":                {"events"},
 	"priority_tuples":               {"issues"},
+	"workflow_nodes":                {"issues"},
+	"workflow_tuples":               {"workflow_nodes"},
 	"embeddings":                    {"artifact_versions", "artifacts", "asks", "comments", "embedding_issue_sources", "issues", "messages"},
 	"ask_block_state":               {"asks", "comments", "messages"},
 	"comment_block_state":           {"asks", "comments", "messages"},
@@ -689,6 +692,17 @@ func (mp *copyMultiplier) maps(ctx context.Context, tables []string) error {
 					return fmt.Errorf("uuid set of %s: %w", table, err)
 				}
 			}
+			if table == "workflow_nodes" {
+				// Workflow UUIDs are text in a composite key, so the native-UUID primary-key
+				// inventory above cannot register the IDs their tuples and attributes name.
+				if _, err := tx.Exec(ctx, `insert into loadtest_copy.uuid_set
+					select distinct n.id::uuid from workflow_nodes n
+					where n.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+					  and `+copyWorkflowReplicaWhere("n.kind", "n.id")+`
+					on conflict do nothing`, 1); err != nil {
+					return fmt.Errorf("uuid set of workflow_nodes: %w", err)
+				}
+			}
 			// events' replicas read loadtest_copy.event_map, never a src_events table, so skip it.
 			if table == "events" {
 				continue
@@ -1009,7 +1023,7 @@ func (meta *copyTableMeta) replicaInsertSQL(rule copyTableRule, remapped []copyC
 					break
 				}
 			}
-			expr = fmt.Sprintf(`case t.kind when 'issue' then issue_search_vector(loadtest_copy.ids(t.id, $1), %s, (select a.markdown from public.artifact_versions a where a.artifact_id = loadtest_copy.uid(t.spec_artifact_id, $1) and a.number = t.spec_version)) else search_vector('', search_text(%s)) end`, bodyExpr, bodyExpr)
+			expr = fmt.Sprintf(`case t.kind when 'issue' then issue_search_vector(loadtest_copy.ids(t.id, $1), %s, (select %s from public.artifact_versions a where a.artifact_id = loadtest_copy.uid(t.spec_artifact_id, $1) and a.number = t.spec_version)) else search_vector('', search_text(%s)) end`, bodyExpr, versions.TextOf("a"), bodyExpr)
 		}
 		cols = append(cols, quoteIdent(c.Name))
 		exprs = append(exprs, expr)
@@ -1240,20 +1254,20 @@ func (mp *copyMultiplier) remapTexts(ctx context.Context, tx pgx.Tx, meta *copyT
 	return textCols, nil
 }
 
-// rooms gives each replica document whose newest version's markdown the remap changed a room of
-// one update made from that markdown (docs.CopySeedUpdate), appended with PgVersioned.AppendUpdateTx
+// rooms gives each replica document whose newest version's text the remap changed a room of one
+// update made from that text (docs.CopySeedUpdate), appended with PgVersioned.AppendUpdateTx
 // on the emptied room with the version's doc_update_version set in the same transaction. A
 // replica document whose text the remap left as it was keeps the copy of its source's room.
 func (mp *copyMultiplier) rooms(ctx context.Context, r int) error {
 	_, err := mp.runStep(ctx, copyStepRooms, "", r, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-		select ra.id::text, rv.markdown
+		select ra.id::text, rv.body
 		from loadtest_copy.src_artifacts s
 		join artifacts sa on sa.id = s.id
 		join artifacts ra on ra.id = loadtest_copy.uid(sa.id, $1)
-		join lateral (select markdown from artifact_versions where artifact_id = sa.id order by number desc limit 1) sv on true
-		join lateral (select markdown from artifact_versions where artifact_id = ra.id order by number desc limit 1) rv on true
-		where sa.kind = 'doc' and rv.markdown is not null and sv.markdown is distinct from rv.markdown
+		join lateral (select `+versions.TextOf("v")+` as body from artifact_versions v where v.artifact_id = sa.id order by v.number desc limit 1) sv on true
+		join lateral (select `+versions.TextOf("v")+` as body from artifact_versions v where v.artifact_id = ra.id order by v.number desc limit 1) rv on true
+		where sa.kind = 'doc' and rv.body is not null and sv.body is distinct from rv.body
 		order by ra.id`, r)
 		if err != nil {
 			return err
@@ -1331,12 +1345,17 @@ func (mp *copyMultiplier) numbers(ctx context.Context) error {
 	return err
 }
 
-// rebuild empties again every omit, derived and cache table that the copy's own writes filled
-// (owed re-reads of rows the copy already carries, queues), names in doc_compaction_owed each
-// document whose doc_updates a compaction could fold, and drops the copy's maps.
+// rebuild refuses a replica's delta version the multiply left unreadable
+// (checkReplicaDeltaVersions), while the maps it reads the replicas by are there, then empties
+// again every omit, derived and cache table that the copy's own writes filled (owed re-reads of
+// rows the copy already carries, queues), names in doc_compaction_owed each document whose
+// doc_updates a compaction could fold, and drops the copy's maps.
 func (mp *copyMultiplier) rebuild(ctx context.Context) error {
 	done, err := mp.progress.done(ctx, copyStepRebuild, "", 0)
 	if err != nil || done {
+		return err
+	}
+	if err := checkReplicaDeltaVersions(ctx, mp.db.Pool, mp.rec.Multiple); err != nil {
 		return err
 	}
 	if err := truncateNonKeptTables(ctx, mp.db.Pool); err != nil {

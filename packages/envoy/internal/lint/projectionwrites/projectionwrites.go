@@ -169,7 +169,14 @@ var RuntimeTableSites = []RuntimeTableSite{
 	{Function: Function{"loadtest/copy_multiply.go", "main.*copyTableMeta.replicaInsertSQL"}, Verb: "insert into", Table: "quoteIdent(meta.Name)"},
 	{Function: Function{"loadtest/copy_multiply.go", "main.shiftTableTimes"}, Verb: "update", Table: "quoteIdent(table)"},
 	{Function: Function{"loadtest/copy_multiply.go", "main.*copyMultiplier.writeDeferred"}, Verb: "update", Table: "quoteIdent(table)"},
+	{Function: Function{"loadtest/copy_private_ids.go", "main.*copyPrivateIDs.rewriteRows"}, Verb: "update", Table: "quoteIdent(t.name)"},
+	{Function: Function{"loadtest/copy_private_ids.go", "main.dropOldKeyRows"}, Verb: "delete from", Table: "quoteIdent(table)"},
+	{Function: Function{"loadtest/copy_private_text.go", "main.scrubPrivateValueTuples"}, Verb: "update", Table: "quoteIdent(table)"},
+	{Function: Function{"loadtest/copy_private_text.go", "main.scrubPrivateNodeAttributes"}, Verb: "update", Table: "quoteIdent(nodes)"},
+	{Function: Function{"loadtest/copy_private_text.go", "main.blankUnnamedRepoValues"}, Verb: "update", Table: "quoteIdent(table)"},
+	{Function: Function{"loadtest/copy_rename.go", "main.renameWholeNames"}, Verb: "update", Table: "quoteIdent(table)"},
 	{Function: Function{"loadtest/copy_scrub.go", "main.scrubTableTextCols"}, Verb: "update", Table: "quoteIdent(table)"},
+	{Function: Function{"loadtest/copy_scrub.go", "main.reseedOneDocumentRoomTx"}, Verb: "delete from", Table: "quoteIdent(table)"},
 }
 
 // CommentsRowWriters are the functions whose statements make or unmake a comments row or set a
@@ -182,6 +189,7 @@ var CommentsRowWriters = []Function{
 	{"internal/dispatch/api/comment_create.go", "api.queueCommentRow"},
 	{"internal/dispatch/api/comment_delivery.go", "api.*server.answerCommentDelivery"},
 	{"cmd/dispatch-seed/write_items.go", "main.*seedRun.writeComments"},
+	{"going/eval/write.go", "eval.*seedWriter.writeComment"},
 	{"internal/dispatch/refs/comment_nodes.go", "refs.CommentWrite.Queue"},
 }
 

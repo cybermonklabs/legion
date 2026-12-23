@@ -13,6 +13,12 @@ import (
 	"time"
 )
 
+// ConflictsPath and ForwardMergesPath are the worker's two question routes, under its base URL.
+const (
+	ConflictsPath     = "/v1/conflicts"
+	ForwardMergesPath = "/v1/forward-merges"
+)
+
 // Client calls a conflict worker's API.
 type Client struct {
 	baseURL string
@@ -137,7 +143,7 @@ func (c *Client) post(ctx context.Context, path string, request workerRequest, r
 // holds one answer per question, in order, and a response of any other length is an error.
 func (c *Client) Conflicts(ctx context.Context, req Request) (Response, error) {
 	var res Response
-	if err := c.post(ctx, "/v1/conflicts", req, &res); err != nil {
+	if err := c.post(ctx, ConflictsPath, req, &res); err != nil {
 		return Response{}, err
 	}
 	if len(res.Answers) != len(req.Questions) {
@@ -183,7 +189,7 @@ func (c *Client) ForwardMerges(ctx context.Context, req ForwardMergeRequest) (Fo
 		part := req
 		part.Pairs = pairs
 		var got ForwardMergeResponse
-		if err := c.post(ctx, "/v1/forward-merges", part, &got); err != nil {
+		if err := c.post(ctx, ForwardMergesPath, part, &got); err != nil {
 			unanswered(pairs, err)
 			continue
 		}

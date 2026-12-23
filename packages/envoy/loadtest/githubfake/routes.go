@@ -190,14 +190,14 @@ var routes = compile([]route{
 	}},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/rules/branches/{branch...}", answer: emptyListAnswer},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/pulls/{number}", sample: pullRequestClass, answer: func(c *call) answer {
-		return c.pullRequest("open")
+		return c.pullRequest("")
 	}},
 	{method: "PATCH", pattern: "/repos/{owner}/{repo}/pulls/{number}", answer: func(c *call) answer {
 		var change struct {
 			State string `json:"state"`
 		}
 		_ = json.NewDecoder(io.LimitReader(c.request.Body, 1<<20)).Decode(&change)
-		return c.pullRequest(cmp.Or(change.State, "open"))
+		return c.pullRequest(change.State)
 	}},
 	// A merge, at once or in the background: the merge commit is the one a merged head's read
 	// answers (pullRequest), and a background merge has merged when it is read.
@@ -449,12 +449,17 @@ func (held *installation) payload() map[string]any {
 
 func repositoryPayload(full string) map[string]any {
 	owner, name, _ := strings.Cut(full, "/")
-	sum := sha256.Sum256([]byte(full))
 	return map[string]any{
-		"id": int64(binary.BigEndian.Uint32(sum[:4])), "name": name, "full_name": full, "owner": map[string]string{"login": owner},
+		"id": repositoryID(full), "name": name, "full_name": full, "owner": map[string]string{"login": owner},
 		"private": false, "archived": false, "visibility": "public", "default_branch": "main",
 		"html_url": "https://github.com/" + full,
 	}
+}
+
+// repositoryID is the id the fake gives full_name full, the same on each read and mint.
+func repositoryID(full string) int64 {
+	sum := sha256.Sum256([]byte(full))
+	return int64(binary.BigEndian.Uint32(sum[:4]))
 }
 
 func commitPayload(sha string) map[string]any {
@@ -464,19 +469,30 @@ func commitPayload(sha string) map[string]any {
 
 // mint mints an installation token with the permissions the request asks for, or the
 // installation's whole grant where it asks for none, as GitHub does: the server refuses a token
-// wider than it asked.
+// wider than it asked. A request that names repositories, by name or by id, gets GitHub's answer
+// for a token of those alone, a selected selection that lists them, and one that names a
+// repository the installation does not hold gets GitHub's refusal; the server refuses a token of
+// an unrestricted selection where it asked for one repository.
 func (c *call) mint() answer {
 	held := c.fake.installationByID(c.params["installation"])
 	if held == nil {
 		return notFound()
 	}
 	var asked struct {
-		Permissions map[string]string `json:"permissions"`
+		Permissions   map[string]string `json:"permissions"`
+		Repositories  []string          `json:"repositories"`
+		RepositoryIDs []int64           `json:"repository_ids"`
 	}
 	_ = json.NewDecoder(io.LimitReader(c.request.Body, 1<<20)).Decode(&asked)
 	granted := asked.Permissions
 	if len(granted) == 0 {
 		granted = permissions
+	}
+	selected, known := held.selected(asked.Repositories, asked.RepositoryIDs)
+	if !known {
+		return jsonAnswer(http.StatusUnprocessableEntity, map[string]string{
+			"message": "There is at least one repository that does not exist or is not accessible to the parent installation.",
+		})
 	}
 	secret := make([]byte, 18)
 	_, _ = rand.Read(secret)
@@ -488,10 +504,60 @@ func (c *call) mint() answer {
 		c.fake.tokenApps[token] = app
 	}
 	c.fake.mu.Unlock()
-	return jsonAnswer(http.StatusCreated, map[string]any{
+	minted := map[string]any{
 		"token": token, "expires_at": time.Now().UTC().Add(time.Hour).Truncate(time.Second), "permissions": granted,
 		"repository_selection": "all",
-	})
+	}
+	if selected != nil {
+		list := make([]any, 0, len(selected))
+		for _, full := range selected {
+			list = append(list, repositoryPayload(full))
+		}
+		minted["repository_selection"], minted["repositories"] = "selected", list
+	}
+	return jsonAnswer(http.StatusCreated, minted)
+}
+
+// selected is the installation's repositories that names (each a repository's name under the
+// installation's owner, as GitHub's mint takes it) and ids name, in the installation's order: nil
+// where the request names none, and false where it names one the installation does not hold.
+func (held *installation) selected(names []string, ids []int64) ([]string, bool) {
+	if len(names) == 0 && len(ids) == 0 {
+		return nil, true
+	}
+	byName := map[string]bool{}
+	for _, name := range names {
+		byName[strings.ToLower(held.owner+"/"+name)] = false
+	}
+	byID := map[int64]bool{}
+	for _, id := range ids {
+		byID[id] = false
+	}
+	picked := []string{}
+	for _, full := range held.repositories {
+		_, named := byName[strings.ToLower(full)]
+		_, numbered := byID[repositoryID(full)]
+		if named {
+			byName[strings.ToLower(full)] = true
+		}
+		if numbered {
+			byID[repositoryID(full)] = true
+		}
+		if named || numbered {
+			picked = append(picked, full)
+		}
+	}
+	for _, found := range byName {
+		if !found {
+			return nil, false
+		}
+	}
+	for _, found := range byID {
+		if !found {
+			return nil, false
+		}
+	}
+	return picked, true
 }
 
 // rateLimit is GET /rate_limit: the counters the token spends as they stand (its installation's or
@@ -565,9 +631,10 @@ func (c *call) checkRuns() answer {
 	return withLink(jsonAnswer(http.StatusOK, map[string]any{"total_count": len(runs), "check_runs": runs[from:to]}), link)
 }
 
-// pullRequest is the pull request the call names, in state, at its head (pullOf); one the fake
-// knows merged is closed and merged at its merge time, by its author and with its labels where the
-// fake was told of the merge, whatever state.
+// pullRequest is the pull request the call names, in state, at its head (pullOf); where state is
+// "", in the state the fake holds it in: closed for a closed head of the copy, else open. One the
+// fake knows merged is closed and merged at its merge time, by its author and with its labels where
+// the fake was told of the merge, whatever state.
 func (c *call) pullRequest(state string) answer {
 	number, err := strconv.Atoi(c.params["number"])
 	if err != nil {
@@ -575,6 +642,12 @@ func (c *call) pullRequest(state string) answer {
 	}
 	full := c.repository()
 	facts := c.fake.pullOf(full, number)
+	if state == "" {
+		state = "open"
+		if facts.closed {
+			state = "closed"
+		}
+	}
 	created, updated, merged, mergedAt, mergeCommit, author, labels := recorded, recorded, false, any(nil), any(nil), appSlug, []any{}
 	if facts.merged != nil {
 		at := facts.merged.at

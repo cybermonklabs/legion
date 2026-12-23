@@ -2,12 +2,34 @@ package main
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 )
+
+// TestTheJudgeJudgesThePrewindowPhase: a run with a pre-window phase and a base has each line of
+// the phase (prewindowMeasures) among the judge's measures, the base of each covered loop among
+// them, so the run's verdict holds them.
+func TestTheJudgeJudgesThePrewindowPhase(t *testing.T) {
+	t.Parallel()
+	bg := prewindowRun(10, hundred, timesBase(10), []float64{40, 75}, 60)
+	ms := runJudgeMeasures(judgeInput{Background: bg})
+	bases := 0
+	for _, m := range prewindowMeasures(bg) {
+		if !hasMeasure(ms, m.ID) {
+			t.Errorf("the judge's measures hold no %s", m.ID)
+		}
+		if strings.HasSuffix(m.ID, ".base") {
+			bases++
+		}
+	}
+	if bases == 0 {
+		t.Error("the phase gives no background.<loop>.base line")
+	}
+}
 
 // TestTheWindowsOwnMeasuresNameWhatCameFromBeforeIt: an oldest-unsent reading v taken at t is of
 // an event committed at t − v, so the readings of the window's first minutes that reach back before
@@ -16,6 +38,7 @@ import (
 // created_at stays in its path's line, which two slow ones of 100 fail, and the report gives their
 // count beside it.
 func TestTheWindowsOwnMeasuresNameWhatCameFromBeforeIt(t *testing.T) {
+	t.Parallel()
 	ws, we := winStart, winStart.Add(time.Hour)
 	reading := func(at time.Time, v float64) processScrape {
 		return processScrape{At: at, Series: map[string]float64{outbox.OldestUnsentMetric: v}}

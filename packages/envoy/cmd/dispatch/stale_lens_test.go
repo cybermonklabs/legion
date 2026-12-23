@@ -230,7 +230,7 @@ func newStaleLensRoll(t *testing.T) *staleLensRoll {
 			binary: baseBuildOf(t, mainCommit, testbaseline.MainVariable)},
 		base: &earlierBuild{name: "cybermonklabs/legion#4173's build (" + baseCommit + ")",
 			binary: baseBuildOf(t, baseCommit, testbaseline.Variable)},
-		head: cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp),
+		head: cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp, serverTag),
 	}
 	roll.startEarlierBuilds(t)
 	roll.current = startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: roll.head, SigningKey: staleLensSigningKey})

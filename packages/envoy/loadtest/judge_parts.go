@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 // The parts of a run whose files the judge reads, by the names summary.json's parts gives them
@@ -23,10 +24,17 @@ const (
 	partPGStatements  = "pg_statements"
 	partHubStore      = "hub_store"
 	partPRSubscribers = "pr_subscribers"
+	partLayout        = "layout"
+	partRollout       = "rollout"
+	partBackground    = "background"
+	partPhase         = "phase"
+	partWebhooks      = "webhooks"
+	partStandIns      = "stand_ins"
 )
 
 // harnessParts are the parts the harness around loadgen run runs, which -step-parts names.
-var harnessParts = []string{partPodRestarts, partPGStatements, partHubStore, partPRSubscribers}
+var harnessParts = []string{partPodRestarts, partPGStatements, partHubStore, partPRSubscribers,
+	partLayout, partRollout, partBackground, partPhase, partWebhooks, partStandIns}
 
 // podsWindowStartFile and podsWindowEndFile are the run's pods as the Kubernetes API lists them
 // (kubectl get pods -o json) at the window's start and at its end, before any Dispatch process is
@@ -50,7 +58,17 @@ var stepPartFiles = map[string][]string{
 	partPGStatements:  {pgStatementsFileName},
 	partHubStore:      {hubStoreFile},
 	partPRSubscribers: {prSubscribersFile},
+	partLayout:        {layoutFileName},
+	partRollout:       {rolloutFileName},
+	partBackground:    {backgroundStartFile, backgroundEndFile},
+	partPhase:         {prewindowFile},
+	partWebhooks:      {webhooksFile},
+	partStandIns:      {standInsFileName},
 }
+
+// measurePartFormat is the line of a part whose file holds no line of its own, or none the judge
+// can name without it: part.layout.
+const measurePartFormat = "part.%s"
 
 // parseStepParts reads -step-parts, a comma-separated list of harnessParts, refusing any other name.
 func parseStepParts(text string) ([]string, error) {
@@ -121,7 +139,9 @@ func unwrittenFiles(step, part string) []string {
 
 // unwrittenPartLines are the lines of part, which the run ran and whose file the step lacks, each
 // unmeasured for reason: gated where the part's own line is. The GitHub fake's lines are its
-// window's (githubFakeWindow.Error), which judge-input sets in their place.
+// window's (githubFakeWindow.Error), which judge-input sets in their place. A part whose file feeds
+// a section of the report and no line, or lines the judge names only from the file (each stand-in
+// the run started), has one gated line of its own (measurePartFormat).
 func unwrittenPartLines(part, reason string) []measure {
 	gated := func(id, unit string, limit float64) measure {
 		l := limit
@@ -149,6 +169,8 @@ func unwrittenPartLines(part, reason string) []measure {
 			out = append(out, measure{ID: fmt.Sprintf(measureHubStorePeakFormat, pod), Unit: unitGiB, State: measureUnmeasured, Reason: reason})
 		}
 		return out
+	case partLayout, partRollout, partBackground, partPhase, partWebhooks, partStandIns:
+		return []measure{{ID: fmt.Sprintf(measurePartFormat, part), Gated: true, State: measureUnmeasured, Reason: reason}}
 	}
 	return nil
 }
@@ -234,10 +256,13 @@ func hubStoreMeasures(r hubStoreRecord) []measure {
 // podRestarts are the restarts of the run's containers over the window, from its pods at the
 // window's start and at its end: Restarts in all, each container that restarted, and the pods of the
 // start gone by the end (rolled, drained or killed), whose restarts after the start are not read.
+// Unread says why there are none to count where the step holds one listing alone.
 type podRestarts struct {
-	Restarts   int                `json:"restarts"`
-	Containers []containerRestart `json:"containers,omitempty"`
-	Gone       []string           `json:"gone,omitempty"`
+	Restarts         int                `json:"restarts"`
+	Containers       []containerRestart `json:"containers,omitempty"`
+	Gone             []string           `json:"gone,omitempty"`
+	Unread           string             `json:"unread,omitempty"`
+	DeletionEvidence string             `json:"deletion_evidence,omitempty"`
 }
 
 // containerRestart is one container that restarted in the window: its pod, its name, how often, and
@@ -252,43 +277,48 @@ type containerRestart struct {
 // oomKilledReason is the termination reason the kubelet gives a container killed for memory.
 const oomKilledReason = "OOMKilled"
 
-// kubePodList is what the judge reads of kubectl get pods -o json: each pod's name and each of its
-// containers' restart count and the reason its last run ended.
 type kubePodList struct {
-	Items []struct {
-		Metadata struct {
-			Name string `json:"name"`
-		} `json:"metadata"`
-		Status struct {
-			ContainerStatuses []struct {
-				Name         string `json:"name"`
-				RestartCount int    `json:"restartCount"`
-				LastState    struct {
-					Terminated *struct {
-						Reason string `json:"reason"`
-					} `json:"terminated"`
-				} `json:"lastState"`
-			} `json:"containerStatuses"`
-		} `json:"status"`
-	} `json:"items"`
+	Metadata struct {
+		ResourceVersion string `json:"resourceVersion"`
+	} `json:"metadata"`
+	Items []kubePod `json:"items"`
 }
 
-// podRestartsOf counts each container's restarts between the two listings: its count at the end
-// less its count at the start, the whole count for a pod the start did not list (one that started
-// in the window).
+type kubePod struct {
+	Metadata struct {
+		Name   string            `json:"name"`
+		UID    string            `json:"uid"`
+		Labels map[string]string `json:"labels"`
+	} `json:"metadata"`
+	Status struct {
+		ContainerStatuses []kubeContainerStatus `json:"containerStatuses"`
+	} `json:"status"`
+}
+
+type kubeContainerStatus struct {
+	Name         string `json:"name"`
+	ImageID      string `json:"imageID"`
+	RestartCount int    `json:"restartCount"`
+	LastState    struct {
+		Terminated *struct {
+			Reason string `json:"reason"`
+		} `json:"terminated"`
+	} `json:"lastState"`
+}
+
 func podRestartsOf(start, end kubePodList) podRestarts {
-	before := map[[2]string]int{}
+	before := map[[3]string]int{}
 	for _, p := range start.Items {
 		for _, c := range p.Status.ContainerStatuses {
-			before[[2]string{p.Metadata.Name, c.Name}] = c.RestartCount
+			before[[3]string{p.Metadata.Name, p.Metadata.UID, c.Name}] = c.RestartCount
 		}
 	}
 	var out podRestarts
-	ended := map[string]bool{}
+	ended := map[[2]string]kubePod{}
 	for _, p := range end.Items {
-		ended[p.Metadata.Name] = true
+		ended[[2]string{p.Metadata.Name, p.Metadata.UID}] = p
 		for _, c := range p.Status.ContainerStatuses {
-			n := c.RestartCount - before[[2]string{p.Metadata.Name, c.Name}]
+			n := c.RestartCount - before[[3]string{p.Metadata.Name, p.Metadata.UID, c.Name}]
 			if n <= 0 {
 				continue
 			}
@@ -301,7 +331,8 @@ func podRestartsOf(start, end kubePodList) podRestarts {
 		}
 	}
 	for _, p := range start.Items {
-		if !ended[p.Metadata.Name] {
+		last, held := ended[[2]string{p.Metadata.Name, p.Metadata.UID}]
+		if !held || !podStatusesComplete(p, last) {
 			out.Gone = append(out.Gone, p.Metadata.Name)
 		}
 	}
@@ -309,27 +340,40 @@ func podRestartsOf(start, end kubePodList) podRestarts {
 }
 
 // measure is pods.restarts, gated at most 0, naming each container that restarted and each pod
-// gone before the window's end.
+// gone before the window's end: a fail where a container restarted, else unmeasured where a pod
+// went before the end, whose restarts after the start no listing holds, or where the step holds one
+// listing alone.
 func (r podRestarts) measure() measure {
-	v, limit := float64(r.Restarts), 0.0
-	m := measure{ID: measurePodsRestarts, Value: &v, Unit: unitCount, Limit: &limit, Comparison: compareAtMost, Gated: true, State: measurePass}
-	if r.Restarts > 0 {
-		m.State = measureFail
+	limit := 0.0
+	m := measure{ID: measurePodsRestarts, Unit: unitCount, Limit: &limit, Comparison: compareAtMost, Gated: true, State: measureUnmeasured}
+	if r.Unread != "" {
+		m.Reason = r.Unread
+		return m
 	}
 	var parts []string
 	for _, c := range r.Containers {
 		parts = append(parts, fmt.Sprintf("%s/%s %d (%s)", c.Pod, c.Container, c.Restarts, cmp.Or(c.Reason, "no reason")))
 	}
 	if len(r.Gone) > 0 {
-		parts = append(parts, fmt.Sprintf("gone before the window's end, so not read after its start: %s", strings.Join(r.Gone, ", ")))
+		parts = append(parts, fmt.Sprintf("gone before the window's end, so their restarts after its start are not read: %s", strings.Join(r.Gone, ", ")))
+	}
+	if r.DeletionEvidence != "" {
+		parts = append(parts, r.DeletionEvidence)
 	}
 	m.Reason = strings.Join(parts, "; ")
+	v := float64(r.Restarts)
+	switch {
+	case r.Restarts > 0:
+		m.Value, m.State = &v, measureFail
+	case len(r.Gone) == 0:
+		m.Value, m.State = &v, measurePass
+	}
 	return m
 }
 
 // readStepPodRestarts reads the step's two pod listings into the restarts over the window; nil for
-// a step that holds neither, and an error naming the one a step holds alone.
-func readStepPodRestarts(step string) (*podRestarts, error) {
+// a step that holds neither, and unread, naming the missing one, for a step that holds one alone.
+func readStepPodRestarts(step string, ws, we time.Time) (*podRestarts, error) {
 	start, startFound, err := readStepFile[kubePodList](filepath.Join(step, podsWindowStartFile), "pods at the window's start", "a pod listing", true)
 	if err != nil {
 		return nil, err
@@ -342,10 +386,13 @@ func readStepPodRestarts(step string) (*podRestarts, error) {
 	case !startFound && !endFound:
 		return nil, nil
 	case !startFound:
-		return nil, fmt.Errorf("the step holds %s and no %s, so its restarts have no start", podsWindowEndFile, podsWindowStartFile)
+		return &podRestarts{Unread: fmt.Sprintf("the step holds %s and no %s, so its restarts have no start", podsWindowEndFile, podsWindowStartFile)}, nil
 	case !endFound:
-		return nil, fmt.Errorf("the step holds %s and no %s, so its restarts have no end", podsWindowStartFile, podsWindowEndFile)
+		return &podRestarts{Unread: fmt.Sprintf("the step holds %s and no %s, so its restarts have no end", podsWindowStartFile, podsWindowEndFile)}, nil
 	}
-	r := podRestartsOf(start, end)
+	if len(start.Items) == 0 {
+		return nil, fmt.Errorf("%s holds no pod, so its restarts cannot be read", podsWindowStartFile)
+	}
+	r := restartsWithDeletedPods(step, start, end, ws, we)
 	return &r, nil
 }

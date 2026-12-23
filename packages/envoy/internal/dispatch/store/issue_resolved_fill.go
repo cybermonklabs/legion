@@ -42,12 +42,6 @@ var IssueResolvedFill = CursorFill{
 	progressEvery: cursorFillProgressEvery,
 }
 
-// IssueResolvedFillDone answers whether the issue_resolved boot fill has recorded itself
-// finished. It reads the table's one row and takes no lock.
-func (s *Store) IssueResolvedFillDone(ctx context.Context) (bool, error) {
-	return IssueResolvedFill.Done(ctx, s)
-}
-
 // FillIssueResolved writes issue_resolved's row of every issue stored before its triggers, and
 // answers how many issues its own batches processed (CursorFill.Run says how it waits and
 // batches).

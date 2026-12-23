@@ -54,6 +54,8 @@ func readProcessRecords(t *testing.T, path string) []judgeProcessRecord {
 // its address with null-series scrapes after it stops, a pod that appears mid-run gets its own
 // record from its first scrape, and each address's -pods record fills the edges the scrapes do not
 // hold (an address with no record keeps a zero start and empty final log).
+//
+//nolint:paralleltest // it sends on http.DefaultTransport (shortClient's scrapes), whose idle connections another test's httptest.Server.Close closes.
 func TestScrapeProcessesSamplesEachPodAndMergesItsPodRecord(t *testing.T) {
 	srvA := envoyMetricsServer()
 	srvB := envoyMetricsServer()
@@ -132,6 +134,8 @@ func TestScrapeProcessesSamplesEachPodAndMergesItsPodRecord(t *testing.T) {
 // TestRoundScrapesAddressesConcurrently: one slow address does not shift a later address's scrape
 // time, because a round scrapes every address at once. Seen failing first: round scraped the
 // addresses one after another, so the fast address's At trailed the slow one's whole read.
+//
+//nolint:paralleltest // it sends on http.DefaultTransport (shortClient's scrapes), whose idle connections another test's httptest.Server.Close closes; its 100 ms bound is time the load of tests running beside it could use up.
 func TestRoundScrapesAddressesConcurrently(t *testing.T) {
 	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(200 * time.Millisecond)
@@ -160,6 +164,8 @@ func TestRoundScrapesAddressesConcurrently(t *testing.T) {
 // interior scrapes too, which the scraper cuts to what every scrape needs, so the sizing reads the
 // in-use reading of every scrape; a series of neither kind is not kept, and an interior scrape
 // drops its buckets.
+//
+//nolint:paralleltest // it sends on http.DefaultTransport (shortClient's scrapes), whose idle connections another test's httptest.Server.Close closes.
 func TestScrapeProcessesKeepsThePoolGaugesOfEveryScrape(t *testing.T) {
 	var scrapes atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

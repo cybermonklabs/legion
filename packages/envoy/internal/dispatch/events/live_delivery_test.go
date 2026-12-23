@@ -262,7 +262,7 @@ func listeningProcess(t *testing.T, database *store.Store, c clock.Clock) (*Live
 	})
 	const probeID = -1
 	probe := encodeStamps([]commitStamp{{at: framing.Now(), ids: []int64{probeID}}})
-	testwait.Until(t, "the serving process to hear a probe stamp on its LISTEN", func() (error, bool) {
+	_ = testwait.Until(t, "the serving process to hear a probe stamp on its LISTEN", func() (error, bool) {
 		if err := store.NotifyCommits(context.Background(), database.Pool, probe); err != nil {
 			return err, false
 		}
@@ -292,7 +292,7 @@ func commitEvents(t *testing.T, database *store.Store, broker *Broker, events ..
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	appended := make([]model.Event, len(events))
 	for index, event := range events {
 		if appended[index], err = broker.Append(ctx, tx, event); err != nil {

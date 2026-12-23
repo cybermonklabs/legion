@@ -10,11 +10,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
@@ -41,7 +43,7 @@ func (startup *startupState) configureWakes() {
 		},
 	}
 	var embeddingsWake, settingsWake, legionSettingsWake, gitHubReadsWake <-chan struct{}
-	var gitHubAuthorityWake <-chan struct{}
+	var gitHubAuthorityWake, privateProjectsWake <-chan struct{}
 	if embedder != nil {
 		embeddingsWake = listenerHub.Wake(embedqueue.WakeChannel)
 	}
@@ -69,10 +71,17 @@ func (startup *startupState) configureWakes() {
 	}
 	if natsClient != nil {
 		legionSettingsWake = listenerHub.Wake(legion.SettingsChannel)
+		// The private-projects bucket's writer (startPrivateProjects) wakes on every event commit,
+		// whose project.access_changed events include each switch of a project's visibility.
+		privateProjectsWake = listenerHub.Wake(api.EventsChannel)
 	}
 	if appCfg != nil {
 		gitHubReadsWake = listenerHub.Wake(githubreads.Channel)
 		gitHubAuthorityWake = listenerHub.Wake(store.GitHubAuthorityChannel)
+	}
+	if goingRunEvents := appCtx.APIDeps().GoingRunEvents; goingRunEvents != nil {
+		listenerHub.Handle(goingrun.EventsChannel, goingRunEvents.Notify)
+		listenerHub.OnConnected(goingRunEvents.Wake)
 	}
 	var windowRefreshWake <-chan struct{}
 	var mergeWindowWakes []<-chan struct{}
@@ -100,6 +109,9 @@ func (startup *startupState) configureWakes() {
 	// its own on api.EventsChannel rather than reading the suggestion sweep's eventsWake.
 	textVersionsEventsWake := listenerHub.Wake(api.EventsChannel)
 	textVersionsReleasedWake := listenerHub.Wake(duty.HoldReleasedChannel)
+	// The kept backlink counts' worker (refs.KeptCounts): the marking triggers notify at each
+	// writer's commit that wrote a mark or a pending row.
+	keptCountsWake := listenerHub.Wake(refs.KeptCountsChannel)
 	startup.listenerHub = listenerHub
 	startup.wakes = startupWakes{
 		embeddings:           embeddingsWake,
@@ -122,5 +134,7 @@ func (startup *startupState) configureWakes() {
 		deployFanOut:         deployFanOutWake,
 		textVersionsEvents:   textVersionsEventsWake,
 		textVersionsReleased: textVersionsReleasedWake,
+		privateProjects:      privateProjectsWake,
+		keptCounts:           keptCountsWake,
 	}
 }

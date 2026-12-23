@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"crypto/md5"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -15,6 +18,8 @@ import (
 	"time"
 
 	"golang.org/x/sync/errgroup"
+
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 // commitTriggerSQL installs public.loadtest_event_commits and its trigger on events; loadgen
@@ -73,13 +78,17 @@ func readSeed(path string) (seedFile, error) {
 	return sf, nil
 }
 
-var seedProjects = []struct {
+// seedProject is a project the seed makes, by its key, and how many issues it holds.
+type seedProject struct {
 	key    string
 	issues int
-}{{"LGA", 400}, {"LGB", 300}, {"LGC", 200}, {"LGD", 100}}
+}
+
+var seedProjects = []seedProject{{"LGA", 400}, {"LGB", 300}, {"LGC", 200}, {"LGD", 100}}
 
 func runSeed(args []string) error {
-	fs := newCommandFlagSet("seed", "[flags]", `Seeds projects, issues, specs and comments through the Dispatch API.
+	fs := newCommandFlagSet("seed", "[flags]", `Seeds projects, issues, specs and comments through the Dispatch API. One issue in four
+also holds two handoffs, its Legion daemon's plan, a step run and a retro run, and an uploaded file.
 Reads the stack and writes seed.json under $LOADTEST_ROOT by default.
 
 JSON fields:
@@ -111,7 +120,7 @@ JSON fields:
 	if err := checkStack(ctx, ep); err != nil {
 		return err
 	}
-	sf, err := seed(ctx, newAPI(ep.dispatch, ep.token, 64), *comments, *workers)
+	sf, err := seed(ctx, newAPI(ep.dispatch, ep.token, 64), seedProjects, *comments, *workers)
 	if err != nil {
 		return err
 	}
@@ -122,15 +131,16 @@ JSON fields:
 	return os.WriteFile(*out, b, 0o644)
 }
 
-// seed creates the projects, issues and comments, then routes issue i (in key order) to session
-// i. Content is deterministic: each issue's generator is seeded by its project and number, never
-// the clock, so which worker writes it does not change it.
+// seed creates projects, their issues and comments, then routes issue i (in key order) to
+// session i. Content is deterministic: each issue's generator is seeded by its project and number,
+// never the clock, so which worker writes it does not change it. One issue in seedWorkEvery also
+// holds what Legion's work leaves on an issue (seedIssueWork).
 //
 // The projects are created as seedPerson, who each of them then names as its default assignee;
 // everything else is written as a session, as it has always been.
-func seed(ctx context.Context, a *api, comments, workers int) (seedFile, error) {
+func seed(ctx context.Context, a *api, projects []seedProject, comments, workers int) (seedFile, error) {
 	var sf seedFile
-	for _, p := range seedProjects {
+	for _, p := range projects {
 		res := a.callRetry(ctx, "POST", "/api/v1/projects", who{person: seedPerson}, map[string]any{"key": p.key, "name": "Load " + p.key})
 		if !res.ok() && res.status != 409 {
 			return sf, fmt.Errorf("create project %s: %d %s %v", p.key, res.status, trunc(res.body), res.err)
@@ -150,7 +160,7 @@ func seed(ctx context.Context, a *api, comments, workers int) (seedFile, error) 
 		g.Go(func() error {
 			sess := fmt.Sprintf("ses-seed-%d", w)
 			for j := range jobs {
-				is, err := seedIssueWith(gctx, a, sess, seedProjects[j.project].key, j.project, j.n, comments)
+				is, err := seedIssueWith(gctx, a, sess, projects[j.project].key, j.project, j.n, comments)
 				if err != nil {
 					return err
 				}
@@ -166,7 +176,7 @@ func seed(ctx context.Context, a *api, comments, workers int) (seedFile, error) 
 	}
 	g.Go(func() error {
 		defer close(jobs)
-		for pi, p := range seedProjects {
+		for pi, p := range projects {
 			for n := range p.issues {
 				select {
 				case jobs <- job{pi, n}:
@@ -251,7 +261,87 @@ func seedIssueWith(ctx context.Context, a *api, sess, project string, projectInd
 			is.PlainCommentIDs = append(is.PlainCommentIDs, comment.ID)
 		}
 	}
+	if n%seedWorkEvery == 0 {
+		if err := seedIssueWork(ctx, a, sess, is.Key, r); err != nil {
+			return seedIssue{}, err
+		}
+	}
 	return is, nil
+}
+
+// seedWorkEvery spaces the issues that hold Legion's work (seedIssueWork): one in each
+// seedWorkEvery of a project's issues, the first by its place in its project.
+const seedWorkEvery = 4
+
+// seedHandoffPhases are the phases whose handoff a worked issue holds, two of those Legion writes.
+var seedHandoffPhases = []string{"plan", "implement"}
+
+// seedTask is the one task of a worked issue's plan and of its runs.
+const seedTask = "work"
+
+// seedIssueWork writes what Legion's work leaves on the issue key beside its spec and comments,
+// which a day's mix reads and writes again: the handoffs of two phases, by the issue's session;
+// the plan of its run and two runs of it, a step and a retro whose rating the rating route
+// writes, by its project's Legion daemon, whose session the shared bearer names, as it acts for
+// no person; and a file the issue's session uploads, of a size drawn evenly on a log scale from
+// 1 KiB to 1 MiB, its bytes the file store stand-in's stream (fileStoreStream), as the replay's
+// uploads are. A handoff and an upload each make a new version on every send, so each goes
+// under an idempotency key of its own, and one that landed with no answer to give is made.
+func seedIssueWork(ctx context.Context, a *api, sess, key string, r *rand.Rand) error {
+	for _, phase := range seedHandoffPhases {
+		body, err := json.Marshal(map[string]any{"phase": phase, "note": sentence(r, 20)})
+		if err != nil {
+			return err
+		}
+		res := a.callRetryKeyed(ctx, "POST", "/api/v1/issues/"+key+"/handoffs/"+phase, who{},
+			map[string]any{"body": string(body), "actor": sessionActor(sess)}, "seed-handoff-"+phase+"-"+key)
+		if !res.ok() && !res.landed() {
+			return fmt.Errorf("seed the %s handoff of %s: %d %s %v", phase, key, res.status, trunc(res.body), res.err)
+		}
+	}
+	put := func(record string, body map[string]any) error {
+		body["actor"] = sessionActor(legionDaemonSessionOf(key))
+		res := a.callRetry(ctx, "PUT", "/api/v1/issues/"+key+"/"+record, who{}, body)
+		if !res.ok() {
+			return fmt.Errorf("seed %s of %s: %d %s %v", record, key, res.status, trunc(res.body), res.err)
+		}
+		return nil
+	}
+	if err := put("plans/"+seedRecordID(key, workflowstore.KindPlan), map[string]any{"generation": 1, "source": workflowstore.PlanSourceDefault,
+		"tasks": []any{map[string]any{"id": seedTask, "steps": []string{"planner", "implementer"}}}}); err != nil {
+		return err
+	}
+	for _, run := range []struct {
+		kind, role string
+		place      int
+	}{{workflowstore.StepKindStep, "planner", 1}, {workflowstore.StepKindRetro, "architect", 0}} {
+		record := "steps/" + seedRecordID(key, run.kind)
+		if err := put(record, map[string]any{"task": seedTask, "step": run.place, "kind": run.kind, "role": run.role, "generation": 1,
+			"started_at": time.Now().UTC()}); err != nil {
+			return err
+		}
+		if err := put(record, map[string]any{"result": workflowstore.ResultPassed, "ended_at": time.Now().UTC()}); err != nil {
+			return err
+		}
+	}
+	size := int(math.Round(1024 * math.Pow(1024, r.Float64())))
+	contentType, payload, err := requestPayload(mixUpload{Name: "seed-" + key + ".bin", Actor: sessionActor(sess), Size: size})
+	if err != nil {
+		return err
+	}
+	res := a.callRetryRawKeyed(ctx, "POST", "/api/v1/issues/"+key+"/artifacts", who{}, contentType, payload, "seed-upload-"+key)
+	if !res.ok() && !res.landed() {
+		return fmt.Errorf("seed the upload of %d bytes on %s: %d %s %v", size, key, res.status, trunc(res.body), res.err)
+	}
+	return nil
+}
+
+// seedRecordID is the id of the issue key's Legion record name: a uuid of the two, as the daemon
+// derives each record's id from public values, so a seed sent again writes the same record.
+func seedRecordID(key, name string) string {
+	sum := md5.Sum([]byte(key + "/" + name))
+	h := hex.EncodeToString(sum[:])
+	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
 }
 
 // --- spec generation -------------------------------------------------------------------------

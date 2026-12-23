@@ -291,13 +291,16 @@ func restoreTestPublicTables(t *testing.T, dsn string) int {
 }
 
 // TestTheRestoreLoadsADumpOfASeedWithItsMaskedColumnsByTheirRules restores a seed's dump into an
-// empty database: every table holds the source's rows, a masked column its rule's value and no
-// seeded credential, and the database records the dump as the copy's source.
+// empty database, the restore starting 24 hours after the dump's snapshot: every table holds the
+// source's rows, a masked column its rule's value and no seeded credential, and the database
+// records the dump as the copy's source, with the restore's start as the start of the copy's build.
 func TestTheRestoreLoadsADumpOfASeedWithItsMaskedColumnsByTheirRules(t *testing.T) {
-	snapshot := time.Now().Add(-time.Hour).UTC()
+	t.Parallel()
+	snapshot := time.Now().Add(-25 * time.Hour).UTC()
+	start := snapshot.Add(24 * time.Hour)
 	dump := writeRestoreTestDump(t, snapshot)
 	target := restoreTestTarget(t)
-	src, err := restoreDump(context.Background(), target, restoreOptions{Dir: dump.dir, DumpPrefix: "dumps/test/", RunStart: time.Now().UTC(), Jobs: 2}, newLogger("restore"))
+	src, err := restoreDump(context.Background(), target, restoreOptions{Dir: dump.dir, DumpPrefix: "dumps/test/", Start: start, Jobs: 2}, newLogger("restore"))
 	if err != nil {
 		t.Fatalf("restoreDump: %v", err)
 	}
@@ -338,8 +341,9 @@ func TestTheRestoreLoadsADumpOfASeedWithItsMaskedColumnsByTheirRules(t *testing.
 	}
 	sum := sha256.Sum256(raw)
 	if recorded.Kind != copySourceDump || !recorded.SnapshotTime.Equal(snapshot) || recorded.DumpPrefix != "dumps/test/" ||
-		recorded.ManifestSHA256 != hex.EncodeToString(sum[:]) || recorded.ReleaseLastMigration == "" || recorded.RestoredAt == nil {
-		t.Errorf("the source record is %+v; want kind dump, snapshot %s, the manifest's SHA-256 and last migration", recorded, snapshot)
+		recorded.ManifestSHA256 != hex.EncodeToString(sum[:]) || recorded.ReleaseLastMigration == "" || recorded.RestoredAt == nil ||
+		!recorded.BuildStartedAt.Equal(start) {
+		t.Errorf("the source record is %+v; want kind dump, snapshot %s, the manifest's SHA-256 and last migration, and the build's start %s", recorded, snapshot, start)
 	}
 	if recorded.SnapshotTime != src.SnapshotTime || recorded.ManifestSHA256 != src.ManifestSHA256 {
 		t.Errorf("the recorded source %+v is not the one restoreDump returned %+v", recorded, src)
@@ -353,6 +357,7 @@ func TestTheRestoreLoadsADumpOfASeedWithItsMaskedColumnsByTheirRules(t *testing.
 // pg_textsearch are not trusted extensions, so only a superuser creates them, and the test skips
 // where its login is not one.
 func TestTheRestoreCreatesTheDumpsExtensionsInADatabaseThatHoldsNone(t *testing.T) {
+	t.Parallel()
 	admin, _ := restoreTestServer(t)
 	ctx := context.Background()
 	conn, err := pgx.Connect(ctx, admin)
@@ -370,7 +375,7 @@ func TestTheRestoreCreatesTheDumpsExtensionsInADatabaseThatHoldsNone(t *testing.
 	}
 	dump := writeRestoreTestDump(t, time.Now().Add(-time.Hour).UTC())
 	target := testdb.DatabaseOn(t, admin, "template0", "restore_test")
-	if _, err := restoreDump(ctx, target, restoreOptions{Dir: dump.dir, DumpPrefix: "dumps/test/", RunStart: time.Now().UTC(), Jobs: 2}, newLogger("restore")); err != nil {
+	if _, err := restoreDump(ctx, target, restoreOptions{Dir: dump.dir, DumpPrefix: "dumps/test/", Start: time.Now().UTC(), Jobs: 2}, newLogger("restore")); err != nil {
 		t.Fatalf("restoreDump into a database with no extension: %v", err)
 	}
 	restored, err := store.Open(ctx, target)
@@ -398,6 +403,7 @@ func TestTheRestoreCreatesTheDumpsExtensionsInADatabaseThatHoldsNone(t *testing.
 // missingExtensions, which the restore reads before it creates or loads anything, names the
 // extension the target's server does not offer and none of those it offers.
 func TestTheRestoreNamesAnExtensionTheTargetsServerDoesNotOffer(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	conn, err := pgx.Connect(ctx, restoreTestTarget(t))
 	if err != nil {
@@ -413,17 +419,17 @@ func TestTheRestoreNamesAnExtensionTheTargetsServerDoesNotOffer(t *testing.T) {
 	}
 }
 
-// restoreRefusal restores a dump whose snapshot is at snapshot, with change applied to it, at a
-// run that starts at runStart, and wants a refusal holding each of want, with the target database
+// restoreRefusal restores a dump whose snapshot is at snapshot, with change applied to it, in a
+// restore that starts at start, and wants a refusal holding each of want, with the target database
 // left empty.
-func restoreRefusal(t *testing.T, snapshot, runStart time.Time, change func(dir string, manifest map[string]any), want ...string) {
+func restoreRefusal(t *testing.T, snapshot, start time.Time, change func(dir string, manifest map[string]any), want ...string) {
 	t.Helper()
 	dump := writeRestoreTestDump(t, snapshot)
 	manifest := readRestoreTestManifest(t, dump.dir)
 	change(dump.dir, manifest)
 	writeRestoreTestManifest(t, dump.dir, manifest)
 	target := restoreTestTarget(t)
-	_, err := restoreDump(context.Background(), target, restoreOptions{Dir: dump.dir, DumpPrefix: "dumps/test/", RunStart: runStart, Jobs: 2}, newLogger("restore"))
+	_, err := restoreDump(context.Background(), target, restoreOptions{Dir: dump.dir, DumpPrefix: "dumps/test/", Start: start, Jobs: 2}, newLogger("restore"))
 	if err == nil {
 		t.Fatal("restoreDump loaded the dump; want a refusal")
 	}
@@ -437,30 +443,67 @@ func restoreRefusal(t *testing.T, snapshot, runStart time.Time, change func(dir 
 	}
 }
 
-// restoreRecentSnapshot is a snapshot an hour before now, which a run that starts now may restore.
+// restoreRecentSnapshot is a snapshot an hour before now, which a restore that starts now may load.
 func restoreRecentSnapshot() time.Time { return time.Now().Add(-time.Hour).UTC() }
 
 func TestTheRestoreRefusesAManifestThatLacksAField(t *testing.T) {
+	t.Parallel()
 	restoreRefusal(t, restoreRecentSnapshot(), time.Now().UTC(), func(_ string, m map[string]any) {
 		delete(m["release"].(map[string]any), "last_migration")
 	}, "lacks release.last_migration")
 }
 
 func TestTheRestoreRefusesOtherMaskedColumnsThanTheDecisions(t *testing.T) {
+	t.Parallel()
 	restoreRefusal(t, restoreRecentSnapshot(), time.Now().UTC(), func(_ string, m map[string]any) {
 		m["masked_columns"] = []string{"agent_read_tokens.token_hash", "agent_tokens.token_hash", "github_connections.access_token", "github_connections.refresh_token"}
 	}, "masked columns", "people.refresh_token")
 }
 
-func TestTheRestoreRefusesThePasskeyColumnWithoutItsTable(t *testing.T) {
-	restoreRefusal(t, restoreRecentSnapshot(), time.Now().UTC(), func(_ string, m map[string]any) {
-		m["masked_columns"] = append(slices.Clone(restoreMaskedColumns), restorePasskeyColumn)
-	}, "masked columns", restorePasskeyColumn)
+// restoreTestTableMasks are the masked columns the masking decision names for a table once a
+// release's migrations create it, as the dump's writer names them: exactly when the dump holds
+// that table's rows.
+var restoreTestTableMasks = map[string][]string{
+	"passkey_links":      {"passkey_links.token_sha256"},
+	"push_subscriptions": {"push_deliveries.endpoint", "push_subscriptions.auth", "push_subscriptions.endpoint", "push_subscriptions.p256dh"},
+}
+
+func TestTheRestoreRefusesATablesMaskedColumnsWithoutItsTable(t *testing.T) {
+	t.Parallel()
+	for table, columns := range restoreTestTableMasks {
+		t.Run(table, func(t *testing.T) {
+			restoreRefusal(t, restoreRecentSnapshot(), time.Now().UTC(), func(_ string, m map[string]any) {
+				m["masked_columns"] = append(slices.Clone(restoreMaskedColumns), columns...)
+			}, "masked columns", columns[0])
+		})
+	}
+}
+
+// TestTheRestoreWantsATablesMaskedColumnsExactlyWhenTheDumpHoldsItsRows: a dump that holds a
+// masked table's rows and names each of its masked columns is taken, and one that leaves one out,
+// or names them without the rows, is refused.
+func TestTheRestoreWantsATablesMaskedColumnsExactlyWhenTheDumpHoldsItsRows(t *testing.T) {
+	t.Parallel()
+	for table, columns := range restoreTestTableMasks {
+		held := []dumpLoadStep{{Part: "masked-rows/" + table + ".copy", Table: table}}
+		named := append(slices.Clone(restoreMaskedColumns), columns...)
+		if err := (&dumpManifest{MaskedColumns: named, Load: held}).checkMaskedColumns(); err != nil {
+			t.Errorf("a dump holding %s's rows and naming its masked columns was refused: %v", table, err)
+		}
+		last := columns[len(columns)-1]
+		if err := (&dumpManifest{MaskedColumns: named[:len(named)-1], Load: held}).checkMaskedColumns(); err == nil || !strings.Contains(err.Error(), last) {
+			t.Errorf("a dump holding %s's rows without masked column %s answered %v; want a refusal naming it", table, last, err)
+		}
+		if err := (&dumpManifest{MaskedColumns: named}).checkMaskedColumns(); err == nil || !strings.Contains(err.Error(), columns[0]) {
+			t.Errorf("a dump naming %s's masked columns without its rows answered %v; want a refusal naming them", table, err)
+		}
+	}
 }
 
 // TestTheRestoreRefusesAChangedPartBeforeItLoadsAnything changes a part in a way that still loads,
 // so only the part's check stops the restore.
 func TestTheRestoreRefusesAChangedPartBeforeItLoadsAnything(t *testing.T) {
+	t.Parallel()
 	restoreRefusal(t, restoreRecentSnapshot(), time.Now().UTC(), func(dir string, _ map[string]any) {
 		f, err := os.OpenFile(filepath.Join(dir, "masked-post-data.sql"), os.O_APPEND|os.O_WRONLY, 0)
 		if err != nil {
@@ -475,9 +518,12 @@ func TestTheRestoreRefusesAChangedPartBeforeItLoadsAnything(t *testing.T) {
 	}, "part masked-post-data.sql")
 }
 
-func TestTheRestoreRefusesASnapshot25HoursBeforeTheRunsStart(t *testing.T) {
+// TestTheRestoreRefusesASnapshot25HoursBeforeItsStart: the copy's build starts with the restore, so
+// a restore that starts 25 hours after the dump's snapshot loads nothing, and names both times.
+func TestTheRestoreRefusesASnapshot25HoursBeforeItsStart(t *testing.T) {
+	t.Parallel()
 	snapshot := time.Now().Add(-25 * time.Hour).UTC().Truncate(time.Second)
-	runStart := snapshot.Add(25 * time.Hour)
-	restoreRefusal(t, snapshot, runStart, func(string, map[string]any) {},
-		"is 25h0m0s before the run's start", snapshot.Format(time.RFC3339Nano), runStart.Format(time.RFC3339))
+	start := snapshot.Add(25 * time.Hour)
+	restoreRefusal(t, snapshot, start, func(string, map[string]any) {},
+		"25h0m0s", snapshot.Format(time.RFC3339Nano), start.Format(time.RFC3339))
 }

@@ -144,10 +144,11 @@ func startSignInDispatch(t *testing.T, databaseURL, proxy, certDir string) (stri
 	return base, process
 }
 
+//nolint:paralleltest // it replaces the package hook people.
 func TestTheCopysPeopleSignInThroughTheServersOwnCodeAtTheStandIn(t *testing.T) {
 	database := storetest.Open(t)
 	key, other := mustStandInKey(t, jose.RS256), mustStandInKey(t, jose.RS256)
-	certificate, certPEM, err := stubEmbedCertificate([]string{"accounts.google.com", "127.0.0.1"}, time.Now())
+	certificate, certPEM, err := standInCertificate([]string{"accounts.google.com", "127.0.0.1"}, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -64,6 +64,38 @@ func TestANilGaugeTakesASetAndStoresNothing(t *testing.T) {
 	}
 }
 
+// A declared counter writes its sample line at 0 from its declaration on, a labelled series as
+// well as a bare one, where a counter nothing declared writes its HELP and TYPE lines and no
+// sample until its first increment, which Add(0) is not. A later increment counts from that 0,
+// and a second declaration resets nothing. A nil counter takes a declaration as it takes an add.
+func TestADeclaredCounterReadsZeroBeforeItsFirstIncrement(t *testing.T) {
+	var unset *Counter
+	unset.Declare()
+	r := New()
+	declared := r.NewCounter("envoy_test_declared_total", "Writes the test counts")
+	declared.Declare()
+	labelled := r.NewCounter("envoy_test_labelled_total", "Writes the test counts by kind")
+	labelled.Declare([2]string{"kind", "repair"})
+	r.NewCounter("envoy_test_undeclared_total", "Writes the test never declares").Add(0)
+	const help = "# HELP envoy_test_declared_total Writes the test counts\n" +
+		"# TYPE envoy_test_declared_total counter\n"
+	const labelledHelp = "# HELP envoy_test_labelled_total Writes the test counts by kind\n" +
+		"# TYPE envoy_test_labelled_total counter\n"
+	const undeclared = "# HELP envoy_test_undeclared_total Writes the test never declares\n" +
+		"# TYPE envoy_test_undeclared_total counter\n"
+	if body, want := scrape(t, r), help+"envoy_test_declared_total 0\n"+
+		labelledHelp+`envoy_test_labelled_total{kind="repair"} 0`+"\n"+undeclared; body != want {
+		t.Fatalf("before any increment the scrape reads\n%s\nwant\n%s", body, want)
+	}
+	declared.Inc()
+	declared.Declare()
+	labelled.Inc([2]string{"kind", "repair"})
+	if body, want := scrape(t, r), help+"envoy_test_declared_total 1\n"+
+		labelledHelp+`envoy_test_labelled_total{kind="repair"} 1`+"\n"+undeclared; body != want {
+		t.Fatalf("after one increment of each declared series the scrape reads\n%s\nwant\n%s", body, want)
+	}
+}
+
 // A float gauge writes each value its function computes at the scrape as the text format writes a
 // float: a fraction as it is, a value that is not a number as NaN, never as a zero, and the
 // infinities as +Inf and -Inf. An int64 gauge beside it keeps its integer sample.
@@ -156,6 +188,29 @@ func TestAGaugeGroupWritesEveryFamilyFromOneCallAtEachScrape(t *testing.T) {
 	}
 	if text := string(r.Text("envoy_test_stamp")); text != "# HELP envoy_test_stamp Call the test stamps\n# TYPE envoy_test_stamp gauge\nenvoy_test_stamp{call=\"this\"} 2\n" || calls.Load() != 2 {
 		t.Fatalf("a read of one family made %d calls in all and reads %q", calls.Load(), text)
+	}
+}
+
+// A read by prefix writes each metric whose name starts with the prefix, of every kind, exactly as
+// a scrape writes it, and leaves out every other metric without calling its function.
+func TestAReadByPrefixWritesEveryMetricOfThePrefixAndCallsNoOther(t *testing.T) {
+	t.Parallel()
+	r := New()
+	r.NewCounter("envoy_test_total", "Calls the test counts").Inc([2]string{"kind", "a"})
+	r.NewHistogram("envoy_test_seconds", "Waits the test times", []float64{1}).Observe(0.5)
+	r.NewGaugeFunc("envoy_test_held", "Rows the test holds", func() int64 { return 3 })
+	r.NewCounter("other_test_total", "Calls of another family").Inc()
+	var otherCalls atomic.Int64
+	r.NewGaugeFunc("other_test_held", "Rows of another family", func() int64 { otherCalls.Add(1); return 1 })
+	want := "# HELP envoy_test_total Calls the test counts\n# TYPE envoy_test_total counter\nenvoy_test_total{kind=\"a\"} 1\n" +
+		"# HELP envoy_test_seconds Waits the test times\n# TYPE envoy_test_seconds histogram\n" +
+		"envoy_test_seconds_bucket{le=\"1\"} 1\nenvoy_test_seconds_bucket{le=\"+Inf\"} 1\nenvoy_test_seconds_sum 0.5\nenvoy_test_seconds_count 1\n" +
+		"# HELP envoy_test_held Rows the test holds\n# TYPE envoy_test_held gauge\nenvoy_test_held 3\n"
+	if text := string(r.TextWithPrefix("envoy_test_")); text != want || otherCalls.Load() != 0 {
+		t.Fatalf("the read of envoy_test_ called the other family's function %d times and reads %q; want no call and %q", otherCalls.Load(), text, want)
+	}
+	if text := string(r.TextWithPrefix("absent_")); text != "" {
+		t.Errorf("the read of a prefix no metric has reads %q, want nothing", text)
 	}
 }
 

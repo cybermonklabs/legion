@@ -6,7 +6,10 @@
   "type": "module",
   "exports": {
     "./checks": "./checks/index.ts",
-    "./theme.css": "./src/theme.css"
+    "./compositions": "./src/compositions/index.ts",
+    "./forms": "./src/forms/index.ts",
+    "./theme.css": "./src/theme.css",
+    "./ui": "./src/ui/index.ts"
   },
   "scripts": {
     "typecheck": "bunx tsc --noEmit",
@@ -14,6 +17,7 @@
     "consumer": "vite --config consumer/vite.config.ts"
   },
   "dependencies": {
+    "@base-ui/react": "1.9.0",
     "@tailwindcss/node": "^4.3.3",
     "@tailwindcss/oxide": "^4.3.3",
     "postcss": "8.5.15",
@@ -22,8 +26,10 @@
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.0",
+    "@happy-dom/global-registrator": "^20.14.0",
     "@playwright/test": "^1.64.1",
     "@tailwindcss/vite": "^4.3.3",
+    "@testing-library/react": "^16.3.3",
     "@types/bun": "1.4.2",
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.7",
@@ -31,5 +37,9 @@
     "react": "catalog:",
     "react-dom": "catalog:",
     "vite": "^5"
+  },
+  "peerDependencies": {
+    "react": "catalog:",
+    "react-dom": "catalog:"
   }
 }

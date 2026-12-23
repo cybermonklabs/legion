@@ -17,12 +17,13 @@ import (
 	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
-// The heads of acme/widgets the tests of this file serve: #3 open and #4 merged, each at a commit
-// of its own that is no HeadSHA, as a clone's head of production is, and #6 open at no listed
-// commit.
+// The heads of acme/widgets the tests of this file serve: #3 open, #4 merged and #8 closed, each at
+// a commit of its own that is no HeadSHA, as a clone's head of production is, and #6 open at no
+// listed commit.
 var (
 	openHead   = githubfake.Head{Repository: "acme/widgets", Number: 3, SHA: "3333333333333333333333333333333333333333", State: "open"}
 	mergedHead = githubfake.Head{Repository: "acme/widgets", Number: 4, SHA: "4444444444444444444444444444444444444444", State: "merged"}
+	closedHead = githubfake.Head{Repository: "acme/widgets", Number: 8, SHA: "8888888888888888888888888888888888888888", State: "closed"}
 	bareHead   = githubfake.Head{Repository: "acme/widgets", Number: 6, State: "open"}
 )
 
@@ -66,18 +67,21 @@ func graphQLData[T any](t *testing.T, base, token, query string) T {
 }
 
 // Each listed head's pull request is answered at the commit the heads list for it, in its REST
-// read, its commits' page and its GraphQL reads, the open list's included; a pull request the heads
-// do not list is at HeadSHA.
+// read, its commits' page and its GraphQL reads, the open list's included, and in the state they
+// list it in, a closed head closed; a pull request the heads do not list is open at HeadSHA.
 func TestTheFakeAnswersEachPullRequestAtTheHeadItsHeadsList(t *testing.T) {
 	t.Parallel()
-	base := serve(t, githubfake.Options{Latency: githubfake.LatencyNone, Heads: []githubfake.Head{openHead, mergedHead, bareHead}})
+	base := serve(t, githubfake.Options{Latency: githubfake.LatencyNone, Heads: []githubfake.Head{openHead, mergedHead, closedHead, bareHead}})
 	token := mint(t, base, "acme/widgets")
 	for _, want := range []struct {
-		number int
-		head   string
-	}{{3, openHead.SHA}, {4, mergedHead.SHA}, {6, githubfake.HeadSHA("acme/widgets", 6)}, {9, githubfake.HeadSHA("acme/widgets", 9)}} {
-		if got := pullOf(t, base, token, want.number).Head.SHA; got != want.head {
-			t.Errorf("GET pulls/%d answers the head %s; want %s", want.number, got, want.head)
+		number            int
+		head, rest, graph string
+	}{
+		{3, openHead.SHA, "open", "OPEN"}, {4, mergedHead.SHA, "closed", "MERGED"}, {8, closedHead.SHA, "closed", "CLOSED"},
+		{6, githubfake.HeadSHA("acme/widgets", 6), "open", "OPEN"}, {9, githubfake.HeadSHA("acme/widgets", 9), "open", "OPEN"},
+	} {
+		if got := pullOf(t, base, token, want.number); got.Head.SHA != want.head || got.State != want.rest {
+			t.Errorf("GET pulls/%d answers %s at the head %s; want %s at %s", want.number, got.State, got.Head.SHA, want.rest, want.head)
 		}
 		_, body := call(t, http.MethodGet, base+"/repos/acme/widgets/pulls/"+strconv.Itoa(want.number)+"/commits?per_page=1", token, nil, nil)
 		if commits := decode[[]struct {
@@ -89,11 +93,12 @@ func TestTheFakeAnswersEachPullRequestAtTheHeadItsHeadsList(t *testing.T) {
 			Repository struct {
 				PullRequest struct {
 					HeadRefOid string `json:"headRefOid"`
+					State      string `json:"state"`
 				} `json:"pullRequest"`
 			} `json:"repository"`
-		}](t, base, token, fmt.Sprintf(`{ repository(owner: "acme", name: "widgets") { pullRequest(number: %d) { headRefOid } } }`, want.number))
-		if got := pull.Repository.PullRequest.HeadRefOid; got != want.head {
-			t.Errorf("GraphQL's pull request %d is at %s; want %s", want.number, got, want.head)
+		}](t, base, token, fmt.Sprintf(`{ repository(owner: "acme", name: "widgets") { pullRequest(number: %d) { headRefOid state } } }`, want.number))
+		if got := pull.Repository.PullRequest; got.HeadRefOid != want.head || got.State != want.graph {
+			t.Errorf("GraphQL's pull request %d is %s at %s; want %s at %s", want.number, got.State, got.HeadRefOid, want.graph, want.head)
 		}
 	}
 	open := graphQLData[struct {
@@ -242,7 +247,9 @@ func TestTheFakeComparesCommitsByWhereItsHeadsPutThem(t *testing.T) {
 // A fragment on a type its object is not is checked against that type: a field the type holds is
 // answered, by dropping the fragment, and a field it does not hold, or a type the fake does not
 // hold, is a query the fake cannot answer, which it answers 501 and counts unhandled. The merge
-// queue's two event types, one of them never answered as a timeline's item, are both held.
+// queue's two event types, one of them never answered as a timeline's item, are both held. An
+// object of a ref and a path (main:CODEOWNERS) is a file, a Blob, as GitHub answers it, and one of
+// a ref alone its commit.
 func TestAFragmentIsCheckedAgainstItsType(t *testing.T) {
 	t.Parallel()
 	base := serve(t, githubfake.Options{Latency: githubfake.LatencyNone})
@@ -264,12 +271,25 @@ func TestAFragmentIsCheckedAgainstItsType(t *testing.T) {
 			t.Errorf("the query %s answered %d %s and counted %d unhandled; want answered %t", row.query, response.StatusCode, body, unhandled, row.answered)
 		}
 	}
+	objects := graphQLData[struct {
+		Repository struct {
+			File struct {
+				Typename string `json:"__typename"`
+			} `json:"file"`
+			Commit struct {
+				Typename string `json:"__typename"`
+			} `json:"commit"`
+		} `json:"repository"`
+	}](t, base, token, `{ repository(owner: "acme", name: "widgets") { file: object(expression: "main:CODEOWNERS") { __typename } commit: object(expression: "main") { __typename } } }`)
+	if got := objects.Repository; got.File.Typename != "Blob" || got.Commit.Typename != "Commit" {
+		t.Errorf("object(expression:) answers main:CODEOWNERS as a %q and main as a %q; want a Blob and a Commit", got.File.Typename, got.Commit.Typename)
+	}
 }
 
-// The command reads the copy's open and merged heads from the copy's database (-pg-file), each at
-// its commit, and no closed one, however many it holds: 6,500 rows here, past the 1 MB a ConfigMap
-// of their list held (about 4,500 heads); the fake it serves lists the open ones and answers each
-// at its commit.
+// The command reads the copy's open, closed and merged heads from the copy's database (-pg-file),
+// each at its commit, however many it holds: 6,500 rows here, past the 1 MB a ConfigMap of their
+// list can hold (about 4,500 heads); the fake it serves lists the open ones, answers each at its
+// commit and a closed one closed.
 func TestTheCommandReadsTheCopysHeadsFromItsDatabase(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -295,8 +315,8 @@ func TestTheCommandReadsTheCopysHeadsFromItsDatabase(t *testing.T) {
 			t.Fatalf("the command read the head %+v; want acme/widgets at a whole commit", head)
 		}
 	}
-	if states["open"] != 5000 || states["merged"] != 1000 || len(states) != 2 {
-		t.Fatalf("the command read the heads %v; want 5000 open and 1000 merged, no closed one", states)
+	if states["open"] != 5000 || states["merged"] != 1000 || states["closed"] != 500 || len(states) != 3 {
+		t.Fatalf("the command read the heads %v; want 5000 open, 1000 merged and 500 closed", states)
 	}
 	var sha string
 	if err := database.Pool.QueryRow(t.Context(), `select head_sha from pull_request_heads where number = 4321`).Scan(&sha); err != nil {
@@ -319,5 +339,8 @@ func TestTheCommandReadsTheCopysHeadsFromItsDatabase(t *testing.T) {
 	}
 	if merged := pullOf(t, base, token, 5500); !merged.Merged {
 		t.Errorf("pull request 5500, merged in the copy, is answered %+v; want merged", merged)
+	}
+	if closed := pullOf(t, base, token, 6250); closed.State != "closed" || closed.Merged {
+		t.Errorf("pull request 6250, closed in the copy, is answered %+v; want closed and not merged", closed)
 	}
 }

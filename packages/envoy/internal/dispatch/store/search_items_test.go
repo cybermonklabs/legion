@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -191,7 +192,7 @@ func searchItemsFillRecord(t *testing.T, store *Store) (kind, id string, done, c
 func drainSearchItems(t *testing.T, store *Store) {
 	t.Helper()
 	for range 100 {
-		taken, err := store.DrainSearchItemsQueue(context.Background())
+		taken, err := store.DrainSearchItemsQueue(context.Background(), versions.HeadForm)
 		if err != nil {
 			t.Fatalf("drain the search items queue: %v", err)
 		}
@@ -322,7 +323,7 @@ func TestSearchTableFillCompleteFromTheMigration(t *testing.T) {
 			t.Fatalf("the fill's record = (%q, %q, done %v, completed_at set %v), want done with completed_at and no cursor",
 				kind, id, done, completed)
 		}
-		if done, err := store.SearchItemsFillDone(ctx); err != nil || !done {
+		if done, err := SearchItemsFillDone(ctx, store.Pool); err != nil || !done {
 			t.Fatalf("SearchItemsFillDone = %v, %v; want true", done, err)
 		}
 		seedSearchItemsProject(t, store)
@@ -479,8 +480,9 @@ func seedSearchItemsToWalk(t *testing.T, store *Store) searchItemsFixture {
 // whatever the cursor says (afterQuery replaced by firstQuery) fails on the bound of batches
 // below, since such a fill never leaves the issue kind. A pass that begins at its most logs a
 // first batch of SearchItemsFillBatch and fails the began line's check; seen failing so.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the line the resumed fill logs as it begins.
 func TestSearchTableFillResumesFromItsKey(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the line the resumed fill logs as it begins.
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
 	seedSearchItemsToWalk(t, store)

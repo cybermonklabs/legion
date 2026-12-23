@@ -93,11 +93,11 @@ func (f *CursorFill) cursorQuery() string {
 	return `select cursor, done from ` + f.table + ` for update`
 }
 
-// Done answers whether the fill has recorded itself finished. It reads the table's one row and
-// takes no lock.
-func (f *CursorFill) Done(ctx context.Context, s *Store) (bool, error) {
+// Done answers, through q, whether the fill has recorded itself finished; a null done reads as not
+// finished. It reads the table's one row and takes no lock.
+func (f *CursorFill) Done(ctx context.Context, q Queryer) (bool, error) {
 	var done bool
-	if err := s.Pool.QueryRow(ctx, "select done from "+f.table).Scan(&done); err != nil {
+	if err := q.QueryRow(ctx, "select coalesce(done, false) from "+f.table).Scan(&done); err != nil {
 		return false, fmt.Errorf("read whether the %s fill is finished: %w", f.name, progressRowGone(f.gone, err))
 	}
 	return done, nil

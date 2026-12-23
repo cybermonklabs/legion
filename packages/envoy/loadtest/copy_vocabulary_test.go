@@ -3,8 +3,6 @@ package main
 import (
 	"bufio"
 	"go/ast"
-	"go/build"
-	"go/parser"
 	"go/token"
 	"maps"
 	"os"
@@ -15,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"unicode"
+
+	"github.com/sjawhar/envoy/internal/gosource"
 )
 
 // copyServerValues reads, from each package the Dispatch server's command imports from this
@@ -46,22 +46,11 @@ func copyServerValues(t *testing.T) map[string]bool {
 			continue
 		}
 		seen[dir] = true
-		entries, err := os.ReadDir(dir)
+		files, err := gosource.ParseDir(token.NewFileSet(), dir, gosource.BuildSelected)
 		if err != nil {
-			t.Fatalf("UNKNOWN: read %s: %v", dir, err)
+			t.Fatalf("UNKNOWN: %v", err)
 		}
-		for _, entry := range entries {
-			name := entry.Name()
-			if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-				continue
-			}
-			if match, err := build.Default.MatchFile(dir, name); err != nil || !match {
-				continue
-			}
-			file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(dir, name), nil, parser.SkipObjectResolution)
-			if err != nil {
-				t.Fatalf("UNKNOWN: parse %s/%s: %v", dir, name, err)
-			}
+		for _, file := range files {
 			for _, spec := range file.Imports {
 				path, _ := strconv.Unquote(spec.Path.Value)
 				if rest, ok := strings.CutPrefix(path, module+"/"); ok {
@@ -110,6 +99,7 @@ func copyServerValues(t *testing.T) map[string]bool {
 // (copyServerValues): it fails naming each word of the code the file lacks and each word of the
 // file no value of the code holds. LOADTEST_WRITE_VOCABULARY=1 writes the file from the code.
 func TestTheCopyKeepsEveryWordOfTheServersCode(t *testing.T) {
+	t.Parallel()
 	words := map[string]bool{}
 	for value := range copyServerValues(t) {
 		for _, word := range copyWords(value) {
@@ -123,7 +113,9 @@ func TestTheCopyKeepsEveryWordOfTheServersCode(t *testing.T) {
 		}
 		w := bufio.NewWriter(f)
 		for _, word := range slices.Sorted(maps.Keys(words)) {
-			w.WriteString(word + "\n")
+			if _, err := w.WriteString(word + "\n"); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if err := w.Flush(); err != nil {
 			t.Fatal(err)

@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
+	"github.com/sjawhar/legion/daemon/internal/core/jjrevset"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -39,7 +40,11 @@ import (
 // package outside this one gets a value of it from WorkingCopy alone.
 type Standing struct {
 	workingCopy, lines, owners string
-	phase                      phase.Phase
+	// offer is the line a task on a branch of its own carries right after its working copy line
+	// (taskOpening, workingCopyOffer), with its own workingCopyEnd, and "" for a task on the issue's
+	// own branch, whose working copy is the issue's workspace.
+	offer string
+	phase phase.Phase
 	// pull is the line that names the pull requests of the worker's task, its own and, for the task
 	// that works the issue's links, each it links (pullRequestPart), which a resume names. own is
 	// that line of its own pull request alone, pullNotes what a start is told of that pull request
@@ -78,9 +83,11 @@ func WorkingCopy(issue record.Issue, dir WorkspaceDir) Standing {
 }
 
 // taskWorkingCopy is the standing of a start of issue's task on branch (Walk.Branch) for the
-// worker of phase at, its working copy line alone: WorkingCopy's line for "" and for the issue's
-// own branch, and for a task's own branch the line of that task's working copy beside the issue's,
-// for every role, the reviewer included. A branch of another issue, or of no task, is refused.
+// worker of phase at, its working copy line and, for a task's own branch, the offer after it:
+// WorkingCopy's line for "" and for the issue's own branch, and for a task's own branch the line of
+// that task's working copy beside the issue's, for every role, the reviewer included, and the
+// offer of the command that makes that working copy (workingCopyOffer). A branch of another issue,
+// or of no task, is refused.
 func taskWorkingCopy(issue record.Issue, at phase.Phase, branch string, dir WorkspaceDir) (Standing, error) {
 	if branch == "" {
 		return workingCopyOf(issue, at, issue.Key, dir), nil
@@ -89,7 +96,54 @@ func taskWorkingCopy(issue record.Issue, at phase.Phase, branch string, dir Work
 	if !ok {
 		return Standing{}, fmt.Errorf("its branch %q is of no task of %s", branch, issue.Key)
 	}
-	return workingCopyOf(issue, at, name, dir), nil
+	standing := workingCopyOf(issue, at, name, dir)
+	if name != issue.Key {
+		standing.offer = workingCopyOffer(claim.IssueBranch(name), name)
+	}
+	return standing, nil
+}
+
+// workingCopyOffer is the line that offers a task's worker on branch, a branch of the task's own
+// whose working copy is named name (<KEY>.<part>, workingCopyName), the command that makes the
+// task's working copy: the daemon makes no working copy at a task's send, so the worker makes it in
+// its own turn where it is not there yet, with `legion working-copy`, which prints its directory.
+// It is offered and not required. For a worker whose image holds a `legion` without that command
+// (a pod the release before made), the line gives the same copy in plain jj (taskCopyFallback),
+// which finds the copy's directory from the worker's own LEGION_WORKSPACE, so the line names no
+// directory of its own beside the one the working copy line names. The line ends with
+// workingCopyEnd, so the working copy line before it stays the task's first line
+// (workingCopyLine), and a send writes that line again and leaves this one as it was composed.
+func workingCopyOffer(branch, name string) string {
+	return workingCopyOfferOpening(branch) + " makes this task's working copy where it is not there yet and prints its directory." +
+		" With a `legion` that has no working-copy command: `" + taskCopyFallback(branch, name) + "`." + workingCopyEnd
+}
+
+// workingCopyOfferOpening is how the offer of the working copy of the task on branch begins
+// (workingCopyOffer), which WithTaskPreface reads to keep that line next to the working copy line.
+func workingCopyOfferOpening(branch string) string {
+	return "`legion working-copy --branch " + branch + "`"
+}
+
+// taskCopyFallback is the working copy named name of the task on branch in plain jj, where it is not
+// there yet, as workspace.ProvisionTask makes a new one. Its directory is the one workspace.TaskDir
+// derives: name, lower-cased, beside the issue's working copy (LEGION_WORKSPACE), so it is the
+// directory the task's working copy line names wherever a send wrote that line. A copy already
+// there is left as it is. Every jj command runs in the issue's shared clone, the colocated clone
+// whose git directory the issue's working copy shares, and none in the issue's working copy, whose
+// edits another role may not have committed: a jj command there would snapshot them. The fetch and
+// the track take no snapshot (--ignore-working-copy), and the fetch keeps the commits it leaves
+// unreachable (git.abandon-unreachable-commits false, as workspace.StartAtBranch's fetch names it),
+// whatever the clone's configuration says. A branch origin does not have is refused before
+// anything is added: the fetch and the track exit 0 with a warning, so the line reads origin's row
+// first. The workspace is added from the clone, which holds no file, with every file checked out
+// (--sparse-patterns full), and named for its directory, as ProvisionTask names it.
+func taskCopyFallback(branch, name string) string {
+	dir := shellprefix.Word(strings.ToLower(name))
+	at, origin, row := shellprefix.Word(branch), shellprefix.Word(branch+"@origin"), shellprefix.Word(jjrevset.OneOrigin(branch))
+	return `(c=$(git -C "$LEGION_WORKSPACE" rev-parse --path-format=absolute --git-common-dir) && d="$(dirname "$LEGION_WORKSPACE")"/` + dir +
+		` && { test -d "$d" || { cd "${c%/*}" && jj --ignore-working-copy git fetch --config=git.abandon-unreachable-commits=false --branch ` + at +
+		` && jj --ignore-working-copy log --no-graph -r ` + row + ` -T commit_id >/dev/null && jj --ignore-working-copy bookmark track ` + origin +
+		` && jj workspace add "$d" --name ` + dir + ` --revision ` + at + ` --sparse-patterns full; }; })`
 }
 
 // issueWorkingCopyArg is the issue's own working copy as a jj command the daemon tells a worker
@@ -199,11 +253,44 @@ const workingCopyEnd = "\n"
 func (e *Engine) WorkingCopyAtSend(task, key string, repo ghrepo.Repository) string {
 	name := keptWorkingCopy(task, key)
 	line := workingCopyAt(name, repo, e.cfg.WorkspaceDir)
-	start, end, ok := workingCopyLine(task, name, line)
+	start, end, ok := workingCopyLine(task, name)
 	if !ok || task[start:end] == line {
 		return task
 	}
 	return task[:start] + line + task[end:]
+}
+
+// WithTaskPreface keeps the working-copy line where WorkingCopyAtSend can find it, and the offer
+// that follows that line in a task on a branch of its own (workingCopyOffer) next to it.
+// The task must hold an owner's part, which marks where the label and fence must stay together.
+func WithTaskPreface(task, key, preface string) string {
+	if preface == "" {
+		return task
+	}
+	before, _, _, _ := ownersPart(task)
+	name := keptWorkingCopy(before, key)
+	start, end, ok := workingCopyLine(before, name)
+	if ok && start == 0 {
+		at := end + len(workingCopyEnd)
+		if name != key && strings.HasPrefix(before[at:], workingCopyOfferOpening(claim.IssueBranch(name))) {
+			if offer, _, found := strings.Cut(before[at:], workingCopyEnd); found {
+				at += len(offer) + len(workingCopyEnd)
+			}
+		}
+		return task[:at] + preface + task[at:]
+	}
+	if !ok {
+		// An inline line whose directory end is not unique still opens the task after the continue line.
+		if start, ok = earlierWorkingCopy(before, name, workingCopyOpening(name)); !ok {
+			return preface + task
+		}
+	}
+	line, _, hasBreak := strings.Cut(before[start:], workingCopyEnd)
+	if !hasBreak {
+		return before + workingCopyEnd + preface + task[len(before):]
+	}
+	at := start + len(line) + len(workingCopyEnd)
+	return task[:at] + preface + task[at:]
 }
 
 // keptWorkingCopy is the name of the working copy (workingCopyName) whose line task, a task kept
@@ -236,8 +323,7 @@ func keptWorkingCopy(task, key string) string {
 
 // workingCopyLine returns the byte range of the working copy line of the working copy key in task
 // (workingCopyName: an issue key, or <KEY>.<part> for a task this release composed on a branch of
-// its own, keptWorkingCopy), including its full stop, for a send that writes line, the line of the
-// process the task goes to, in its place (WorkingCopyAtSend).
+// its own, keptWorkingCopy), including its full stop.
 //
 // This release's task and resumeText open every task with that line and end it with
 // workingCopyEnd (taskOpening), so the line runs from byte 0 up to the task's first
@@ -253,10 +339,10 @@ func keptWorkingCopy(task, key string) string {
 // the upgrade and its send still writes its line. The two shapes cannot be confused: one opens with
 // `Working copy:`, the other with `Continue `, and no title stands at byte 0 of either. A task that
 // opens with neither stays as it was composed, as one a release before the line existed holds none.
-func workingCopyLine(task, key, line string) (start, end int, ok bool) {
+func workingCopyLine(task, key string) (start, end int, ok bool) {
 	opening := workingCopyOpening(key)
 	if !strings.HasPrefix(task, opening) {
-		return earlierLine(task, key, opening, line)
+		return earlierLine(task, key, opening)
 	}
 	end = strings.Index(task, workingCopyEnd)
 	if end < 0 {
@@ -270,23 +356,12 @@ func workingCopyLine(task, key, line string) (start, end int, ok bool) {
 
 // earlierLine is workingCopyLine for a task an earlier release composed, which opened with the
 // continue line and held the working copy line of the issue key after it, with a space after the
-// line rather than a line break. The line starts where earlierWorkingCopy finds it, and nothing
-// but its words marks where it ends, so it ends at the full stop right after the branch, or, where
-// it names a directory, at the first full stop after `, directory ` that is followed by a space, a
-// line end or the end of the task.
-//
-// A directory that holds a full stop followed by a space breaks that rule: the line would end
-// inside the directory, and a send would write the new line in front of the rest of the kept
-// directory. So a task has no line here when the directory of line, the line the send would
-// write, holds a full stop followed by a space, and a send leaves it as it was kept. A kept line
-// whose own directory holds the two bytes, sent where the directory of line does not, is still cut
-// where they first stand: in this shape nothing marks where such a line ends but its directory.
-func earlierLine(task, key, opening, line string) (start, end int, ok bool) {
+// line rather than a line break. A directory can contain a full stop followed by a space, so
+// its end is the unique directory component on that line that names the issue. Runtime
+// workspace directories end in that key. Leave an inline directory without a unique end alone.
+func earlierLine(task, key, opening string) (start, end int, ok bool) {
 	start, ok = earlierWorkingCopy(task, key, opening)
 	if !ok {
-		return 0, 0, false
-	}
-	if strings.Contains(line[len(opening):], ". ") {
 		return 0, 0, false
 	}
 	rest := start + len(opening)
@@ -296,18 +371,20 @@ func earlierLine(task, key, opening, line string) (start, end int, ok bool) {
 	if !strings.HasPrefix(task[rest:], workingCopyDirectory) {
 		return 0, 0, false
 	}
-	for at := rest + len(workingCopyDirectory); at < len(task); at++ {
-		if task[at] == '.' && endsEarlierLine(task, at+1) {
-			return start, at + 1, true
+	pathStart := rest + len(workingCopyDirectory)
+	line, _, _ := strings.Cut(task[pathStart:], workingCopyEnd)
+	for at := len(key) + 1; at < len(line); at++ {
+		keyStart := at - len(key)
+		if line[at] != '.' || line[keyStart-1] != '/' || (at+1 < len(line) && line[at+1] != ' ') ||
+			!strings.EqualFold(line[keyStart:at], key) {
+			continue
 		}
+		if end != 0 {
+			return 0, 0, false
+		}
+		end = pathStart + at + 1
 	}
-	return 0, 0, false
-}
-
-// endsEarlierLine reports whether a working copy line of an earlier release's task (earlierLine)
-// can end right before byte at of task: at the end of the task, or before a space or a line end.
-func endsEarlierLine(task string, at int) bool {
-	return at == len(task) || task[at] == ' ' || task[at] == '\n'
+	return start, end, end != 0
 }
 
 // earlierWorkingCopy is where the working copy line of the issue key, which opens with opening
@@ -787,13 +864,18 @@ func joinToRepair(key, branch, where string, needs []string, told planTold) stri
 	push := func(to string) string {
 		return fmt.Sprintf("then `%s bookmark set %s -r @` and `%s git push --bookmark %s`", jj, to, jj, to)
 	}
+	var joinRev, joinWord string
+	if told.join != "" {
+		joinRev = jjrevset.OneOrigin(told.join)
+		joinWord = shellprefix.Literal(joinRev)
+	}
 	var lines string
 	if len(told.conflicts) > 0 {
 		tasks := make([]string, len(told.conflicts))
 		heads := make([]string, len(told.conflicts))
 		for i, conflict := range told.conflicts {
 			tasks[i] = "task " + conflict.task
-			heads[i] = conflict.branch + "@origin"
+			heads[i] = jjrevset.OneOriginShell(conflict.branch)
 		}
 		named := strings.Join(tasks, ", ")
 		joins := fmt.Sprintf("%s: join the work of %s", key, named)
@@ -809,20 +891,21 @@ func joinToRepair(key, branch, where string, needs []string, told planTold) stri
 		}
 		lines = fmt.Sprintf(" GitHub could not join the work of %s into the join branch %s%s: their changes conflict."+
 			" Before your own work, repair that join on %s%s:"+
-			" `%s git fetch`, `%s bookmark track %s@origin`, then `%s new %s@origin %s -m \"%s\"`, %s, %s.",
-			named, told.join, base, told.join, alone, jj, jj, told.join, jj, told.join, strings.Join(heads, " "), joins, resolve, push(told.join))
+			" `%s git fetch`, `%s bookmark track %s@origin`, then `%s new %s %s -m \"%s\"`, %s, %s.",
+			named, told.join, base, told.join, alone, jj, jj, told.join, jj, joinWord, strings.Join(heads, " "), joins, resolve, push(told.join))
 		if !told.unmerged {
-			return lines + fmt.Sprintf(" Then start your own work on the branch %s from the repaired join: `%s new 'heads(%s@origin | %s@origin)'`,"+
-				" and %s there; your first commit on %s is from that join.", branch, jj, branch, told.join, resolve, branch)
+			heads := "heads(" + jjrevset.OneOrigin(branch) + " | " + joinRev + ")"
+			return lines + fmt.Sprintf(" Then start your own work on the branch %s from the repaired join: `%s new %s`,"+
+				" and %s there; your first commit on %s is from that join.", branch, jj, shellprefix.Literal(heads), resolve, branch)
 		}
 		lines += " Then merge the repaired join into this branch, which GitHub could not do: its changes conflict with this task's own work:"
 	} else {
 		lines = fmt.Sprintf(" GitHub could not merge the join branch %s into this branch: its changes conflict with this task's own work."+
 			" Before your own work, merge it here: `%s git fetch`, then", told.join, jj)
 	}
-	return lines + fmt.Sprintf(" `%s new %s@origin %s@origin -m \"%s: join the work of tasks %s\"`, %s, %s."+
+	return lines + fmt.Sprintf(" `%s new %s %s -m \"%s: join the work of tasks %s\"`, %s, %s."+
 		" That merge is the first commit of your step, and the join branch takes none of it: start your own work after it with `%s new`.",
-		jj, branch, told.join, key, strings.Join(needs, ", "), resolve, push(branch), jj)
+		jj, jjrevset.OneOriginShell(branch), joinWord, key, strings.Join(needs, ", "), resolve, push(branch), jj)
 }
 
 // pullRequestBase is what a step of the type implementation is told of the base of its task's

@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/mod/modfile"
+
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
@@ -33,14 +35,18 @@ type renamePair struct {
 	oldName, newName     string
 }
 
-// textNeedle is one string a file_rename rewrites in its non_go_targets. A tree path is followed
-// by '.' in a sibling file's name (asks.go beside asks/), which is no reference to it. A symbol
-// needle is a symbols key; in a map with symbols_scope "module" it matches only in text relative
-// to the move's module (symbolScope).
+// textNeedle is one string a file_rename or a module_merge rewrites in its non_go_targets. A tree
+// path is followed by '.' in a sibling file's name (asks.go beside asks/), which is no reference
+// to it. importPath marks a module_merge's folded module path: one with no dot in its first
+// element is also an ordinary word, which a target name, a label's package element, a file name
+// or prose can equal, so rewriteText rewrites it only as an importpath value. A symbol needle is
+// a symbols key; in a map with symbols_scope "module" it matches only in text relative to the
+// move's module (symbolScope).
 type textNeedle struct {
-	old, new string
-	treePath bool
-	symbol   bool
+	old, new   string
+	treePath   bool
+	importPath bool
+	symbol     bool
 }
 
 // renameTree moves every tracked path under each source to its destination, rewrites Go imports
@@ -153,12 +159,20 @@ func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manif
 		if err != nil {
 			return "", err
 		}
-		for _, hit := range hits {
+		hits = slices.DeleteFunc(hits, func(hit string) bool {
 			e := byPath[hit]
-			if e.Mode == "120000" || e.Type != "blob" {
-				continue
-			}
-			if manifest.MatchAny(m.NonGoTargets, newPath(moved, hit)) {
+			return e.Mode == "120000" || e.Type != "blob"
+		})
+		paths := make([]string, len(hits))
+		for i, hit := range hits {
+			paths[i] = newPath(moved, hit)
+		}
+		selected, err := manifest.Select(ctx, r, m.NonGoTargets, paths)
+		if err != nil {
+			return "", err
+		}
+		for _, hit := range hits {
+			if selected[newPath(moved, hit)] {
 				textFiles = append(textFiles, hit)
 			}
 		}
@@ -172,7 +186,10 @@ func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manif
 	for p := range clauseFiles {
 		changing[p] = true
 	}
-	pass := newSpecPass(m, entries, moved)
+	pass, err := newSpecPass(ctx, r, m, entries, moved)
+	if err != nil {
+		return "", err
+	}
 	inPass := make(map[string]bool, len(pass.files))
 	for _, f := range pass.files {
 		inPass[f.Path] = true
@@ -464,7 +481,7 @@ func importPath(ctx context.Context, r *gitx.Repo, byPath map[string]gitx.Entry,
 	if err != nil {
 		return "", "", err
 	}
-	module := modulePath(data)
+	module := modfile.ModulePath(data)
 	if module == "" {
 		return "", "", nil
 	}
@@ -564,7 +581,7 @@ func newSymbolScope(ctx context.Context, r *gitx.Repo, m manifest.Manifest, entr
 	}
 	for _, d := range s.dirs {
 		if e := byPath[path.Join(d, "go.mod")]; e.Type == "blob" {
-			s.paths[d] = modulePath(goMods[e.OID])
+			s.paths[d] = modfile.ModulePath(goMods[e.OID])
 		}
 	}
 	return s, nil
@@ -675,20 +692,6 @@ func holdsSegments(run []byte, text string) bool {
 	return false
 }
 
-// modulePath is the path a go.mod's module directive names.
-func modulePath(goMod []byte) string {
-	for line := range strings.Lines(string(goMod)) {
-		fields := strings.Fields(line)
-		if len(fields) >= 2 && fields[0] == "module" {
-			if unquoted, err := strconv.Unquote(fields[1]); err == nil {
-				return unquoted
-			}
-			return fields[1]
-		}
-	}
-	return ""
-}
-
 // packageName is a Go file's package clause, or "" where it does not parse.
 func packageName(src []byte) string {
 	f, err := parser.ParseFile(token.NewFileSet(), "", src, parser.PackageClauseOnly)
@@ -734,25 +737,15 @@ func rewriteGo(src []byte, pairs []renamePair, clause *renamePair) []byte {
 		if err != nil {
 			continue
 		}
-		for _, p := range pairs {
-			if p.oldImport == "" {
-				continue
-			}
-			var text string
-			switch {
-			case imported == p.oldImport:
-				text = strconv.Quote(p.newImport)
-				if p.oldName != "" && spec.Name == nil {
-					text = p.oldName + " " + text
-				}
-			case strings.HasPrefix(imported, p.oldImport+"/"):
-				text = strconv.Quote(p.newImport + strings.TrimPrefix(imported, p.oldImport))
-			default:
-				continue
-			}
-			replacements = append(replacements, replacement{fset.Position(spec.Path.Pos()).Offset, fset.Position(spec.Path.End()).Offset, text})
-			break
+		rewritten, p := rewriteImportPath(imported, pairs)
+		if p == nil {
+			continue
 		}
+		text := strconv.Quote(rewritten)
+		if imported == p.oldImport && p.oldName != "" && spec.Name == nil {
+			text = p.oldName + " " + text
+		}
+		replacements = append(replacements, replacement{fset.Position(spec.Path.Pos()).Offset, fset.Position(spec.Path.End()).Offset, text})
 	}
 	if len(replacements) == 0 {
 		return src
@@ -770,6 +763,18 @@ func rewriteGo(src []byte, pairs []renamePair, clause *renamePair) []byte {
 	return out
 }
 
+// rewriteImportPath uses the first matching module/package prefix. Callers with nested
+// prefixes put the longest first, so imports and tool directives use the same mapping.
+func rewriteImportPath(imported string, pairs []renamePair) (string, *renamePair) {
+	for i := range pairs {
+		p := &pairs[i]
+		if p.oldImport != "" && (imported == p.oldImport || strings.HasPrefix(imported, p.oldImport+"/")) {
+			return p.newImport + strings.TrimPrefix(imported, p.oldImport), p
+		}
+	}
+	return imported, nil
+}
+
 // nameByte is a byte that continues a path element; a needle matches only where the bytes on
 // both sides of it end the path.
 func nameByte(b byte) bool {
@@ -778,12 +783,14 @@ func nameByte(b byte) bool {
 
 // rewriteText replaces each needle in content where it starts and ends at a path boundary: the
 // byte before it continues no name ('/' does not), and the byte after continues no name either,
-// or is '.' that does not begin a sibling file's suffix the tree holds. Text that already reads
-// the new form is left alone, so a second application changes nothing. The ranges keep, in
-// order, are the relative specifiers of a TypeScript or JavaScript file, which only the specifier
-// pass rewrites: they are copied as they are, and no needle reaches into one. A symbol needle
-// matches only at an offset inScope accepts where inScope is set; a map without symbols_scope
-// passes none, and its symbol needles match at every path boundary.
+// or is '.' that does not begin a sibling file's suffix the tree holds. An importPath needle with
+// no dot in its first element matches only where importpathValue holds; dotted module paths keep
+// the general path-boundary rule. Text that already reads the new form is left alone, so a second
+// application changes nothing. The ranges keep, in order, are the relative specifiers of a
+// TypeScript or JavaScript file, which only the specifier pass rewrites: they are copied as they
+// are, and no needle reaches into one. A symbol needle matches only at an offset inScope accepts
+// where inScope is set; a map without symbols_scope passes none, and its symbol needles match at
+// every path boundary.
 func rewriteText(content []byte, needles []textNeedle, treeHas func(string) bool, keep []span, inScope func(int) bool) []byte {
 	var out bytes.Buffer
 	for i := 0; i < len(content); {
@@ -808,6 +815,9 @@ func rewriteText(content []byte, needles []textNeedle, treeHas func(string) bool
 			}
 			end := i + len(n.old)
 			if end < len(content) && nameByte(content[end]) {
+				continue
+			}
+			if n.importPath && dotless(n.old) && !importpathValue(content, i, end) {
 				continue
 			}
 			if end < len(content) && content[end] == '.' && n.treePath {
@@ -836,4 +846,41 @@ func rewriteText(content []byte, needles []textNeedle, treeHas func(string) bool
 		}
 	}
 	return out.Bytes()
+}
+
+// dotless reports whether module path p has no dot in its first element.
+func dotless(p string) bool {
+	first, _, _ := strings.Cut(p, "/")
+	return !strings.Contains(first, ".")
+}
+
+// importpathValue reports whether content[start:end] is the value of a quoted importpath
+// attribute, whole or followed by '/': the one place a Bazel file names a Go import path as a
+// string of its own. The byte before start is a single or double quote, and the byte at end is '/'
+// or that same quote. The opening quote follows '=' after the key importpath, with spaces or tabs
+// around '=' and no name byte before the key.
+func importpathValue(content []byte, start, end int) bool {
+	if start == 0 || end >= len(content) {
+		return false
+	}
+	quote := content[start-1]
+	if quote != '"' && quote != '\'' || content[end] != '/' && content[end] != quote {
+		return false
+	}
+	j := skipBlanks(content, start-1)
+	if j == 0 || content[j-1] != '=' {
+		return false
+	}
+	j = skipBlanks(content, j-1)
+	const key = "importpath"
+	k := j - len(key)
+	return k >= 0 && string(content[k:j]) == key && (k == 0 || !nameByte(content[k-1]))
+}
+
+// skipBlanks is the offset before the spaces and tabs that end content[:j].
+func skipBlanks(content []byte, j int) int {
+	for j > 0 && (content[j-1] == ' ' || content[j-1] == '\t') {
+		j--
+	}
+	return j
 }

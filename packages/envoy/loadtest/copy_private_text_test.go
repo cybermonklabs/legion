@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"go/ast"
-	"go/parser"
 	"go/token"
 	"io"
 	"io/fs"
@@ -26,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/gosource"
 )
 
 // copyDecisionsView is what the test reads of GET /api/v1/issues/{key}/decisions: api's entries
@@ -87,6 +87,7 @@ func readCopyDecisions(t *testing.T, handler http.Handler, key string) (entries,
 // the issue and its replica, where a value a reader cannot parse leaves its decision out; the
 // reason's words are gone from the copy.
 func TestAPrivateProjectsDecisionsReadTheSameFromTheCopy(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	const reason = "PrivateReason7159Delta would change it"
@@ -177,7 +178,11 @@ func TestAPrivateProjectsDecisionsReadTheSameFromTheCopy(t *testing.T) {
 func goStringConsts(t *testing.T, dir, prefix, typ string) map[string]string {
 	t.Helper()
 	out := map[string]string{}
-	for _, file := range parseNonTestGo(t, token.NewFileSet(), dir) {
+	files, err := gosource.ParseDir(token.NewFileSet(), dir, gosource.AllNonTest)
+	if err != nil {
+		t.Fatalf("UNKNOWN: %v", err)
+	}
+	for _, file := range files {
 		for _, decl := range file.Decls {
 			gen, ok := decl.(*ast.GenDecl)
 			if !ok || gen.Tok != token.CONST {
@@ -205,28 +210,6 @@ func goStringConsts(t *testing.T, dir, prefix, typ string) map[string]string {
 	return out
 }
 
-// parseNonTestGo parses every non-test Go file of dir.
-func parseNonTestGo(t *testing.T, fset *token.FileSet, dir string) []*ast.File {
-	t.Helper()
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatalf("UNKNOWN: read %s: %v", dir, err)
-	}
-	var files []*ast.File
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		file, err := parser.ParseFile(fset, filepath.Join(dir, name), nil, parser.SkipObjectResolution)
-		if err != nil {
-			t.Fatalf("UNKNOWN: parse %s/%s: %v", dir, name, err)
-		}
-		files = append(files, file)
-	}
-	return files
-}
-
 // TestEveryAttributeOfAPrivateNodeIsClassified holds the value-tuple scrub's classes to the
 // server's code. For each node table whose tuples the copy reads (ValueTuplesOf): one that holds
 // the store's attribute nodes (schemanodes.KindAttribute) has its attributes typed by them, so
@@ -235,6 +218,7 @@ func parseNonTestGo(t *testing.T, fset *token.FileSet, dir string) []*ast.File {
 // name (their Attribute constants) is in copyStoreAttributes, as prose or kept with a reason. It
 // fails naming each attribute and kind no class names, and each class that names none.
 func TestEveryAttributeOfAPrivateNodeIsClassified(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	const dispatchDir = "../internal/dispatch"

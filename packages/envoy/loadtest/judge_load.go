@@ -6,12 +6,14 @@ import (
 	"time"
 )
 
-// The load lines of a run (C3 of the load test's contracts): how old the dump under the copy was
-// at the run's start, what the schedule offered at its peak and what it sent of that, the day's
-// rate at the run's rate multiple, and the live sessions the run held. `loadgen judge -floors
-// tenfold` holds them to the root's ten-times load; without it they are reported and not gated.
+// The load lines of a run (C3 of the load test's contracts): how long after its source's snapshot
+// the copy's build started and how long after the copy was ready the run started, what the
+// schedule offered at its peak and what it sent of that, the day's rate at the run's rate
+// multiple, and the live sessions the run held. `loadgen judge -floors tenfold` holds them to the
+// root's ten-times load; without it they are reported and not gated.
 const (
-	measureRunDumpAge            = "run.dump_age_hours"
+	measureCopySnapshotToBuild   = "copy.snapshot_to_build_hours"
+	measureRunReadyToStart       = "run.ready_to_start_hours"
 	measureLoadRateMultiple      = "load.rate_multiple"
 	measureLoadPeakOffered       = "load.peak_offered_rps"
 	measureLoadSentOverOffered   = "load.sent_over_offered"
@@ -19,7 +21,7 @@ const (
 	measureLoadLiveSessions      = "load.live_sessions"
 	measureLoadSessionsScheduled = "load.live_sessions_over_scheduled"
 	floorsTenfold                = "tenfold"
-	tenfoldDumpAgeHours          = 24
+	tenfoldBoundHours            = 24
 	tenfoldPeakOfferedRPS        = 3340
 	tenfoldSentOverOffered       = 0.95
 	tenfoldDayRPS                = 1819
@@ -110,8 +112,10 @@ func loadMeasures(in judgeInput) []measure {
 	}
 	f := in.Load
 	var out []measure
-	age, ageReason := dumpAgeHours(in.Copy, f.RunStart)
-	out = append(out, line(measureRunDumpAge, unitHours, compareAtMost, tenfoldDumpAgeHours, age, ageReason))
+	built, builtReason := snapshotToBuildHours(in.Copy)
+	out = append(out, line(measureCopySnapshotToBuild, unitHours, compareAtMost, tenfoldBoundHours, built, builtReason))
+	ready, readyReason := readyToStartHours(in.Copy, f.RunStart)
+	out = append(out, line(measureRunReadyToStart, unitHours, compareAtMost, tenfoldBoundHours, ready, readyReason))
 	out = append(out, rateMultipleLine(f, line))
 	if f.WindowSeconds > 0 {
 		peak := float64(f.Offered) / f.WindowSeconds
@@ -135,7 +139,7 @@ func loadMeasures(in judgeInput) []measure {
 		out = append(out, line(measureLoadDayRPS, unitPerSecond, compareAtLeast, tenfoldDayRPS, nil, "the run names no mix total or rate multiple"))
 	}
 	var held *float64
-	heldReason, of := f.SessionsHeldReason, ""
+	var heldReason, of string
 	switch {
 	case f.SessionsHeld == nil:
 		heldReason = joinReasons(f.SessionsHeldReason, f.SubscribersReason)
@@ -174,20 +178,44 @@ func rateMultipleLine(f *loadFacts, line func(id, unit string, comparison measur
 			f.BusiestHour, f.BusiestHourRPS, tenfoldPeakOfferedRPS, f.TenfoldRateMultiple))
 }
 
-// dumpAgeHours is the run's start minus the snapshot time of the dump under the copy, in hours,
-// or nil and why when copy.json names no snapshot or the run no start.
-func dumpAgeHours(c *copyFacts, start time.Time) (*float64, string) {
+// seedHoldsNoDump is why neither bound is measured on a copy of a seed: the bounds keep a copy of
+// production's data fresh, and a seed's data is made, not copied, so a seed's run cannot earn them.
+const seedHoldsNoDump = "the copy is of a seed, which holds no dump of production, so the copy's freshness bounds do not apply"
+
+// snapshotToBuildHours is the start of the copy's build minus its source's snapshot time, in
+// hours, or nil and why when the source is a seed or copy.json lacks either time.
+func snapshotToBuildHours(c *copyFacts) (*float64, string) {
 	switch {
 	case c == nil:
-		return nil, "the step holds no copy.json, so the dump's snapshot time is unknown"
+		return nil, "the step holds no copy.json, so the source's snapshot and the copy's build start are unknown"
+	case c.SourceKind == copySourceSeed:
+		return nil, seedHoldsNoDump
 	case c.SnapshotTime == nil:
 		return nil, "copy.json names no source snapshot time"
+	case c.BuildStartedAt == nil:
+		return nil, "copy.json names no start of the copy's build"
+	}
+	hours := c.BuildStartedAt.Sub(*c.SnapshotTime).Hours()
+	return &hours, fmt.Sprintf("the %s snapshot at %s, the copy's build started at %s", c.SourceKind,
+		c.SnapshotTime.UTC().Format(time.RFC3339), c.BuildStartedAt.UTC().Format(time.RFC3339))
+}
+
+// readyToStartHours is the run's start, when its replay began to send load, minus the time its
+// copy was ready, in hours, or nil and why when the source is a seed, copy.json names no ready
+// time or the run no start.
+func readyToStartHours(c *copyFacts, start time.Time) (*float64, string) {
+	switch {
+	case c == nil:
+		return nil, "the step holds no copy.json, so the time the copy was ready is unknown"
+	case c.SourceKind == copySourceSeed:
+		return nil, seedHoldsNoDump
+	case c.ReadyAt == nil:
+		return nil, "copy.json names no time the copy was ready"
 	case start.IsZero():
 		return nil, "the run names no start"
 	}
-	hours := start.Sub(*c.SnapshotTime).Hours()
-	return &hours, fmt.Sprintf("the %s snapshot at %s, the run's start at %s", c.SourceKind,
-		c.SnapshotTime.UTC().Format(time.RFC3339), start.UTC().Format(time.RFC3339))
+	hours := start.Sub(*c.ReadyAt).Hours()
+	return &hours, fmt.Sprintf("the copy ready at %s, the run's start at %s", c.ReadyAt.UTC().Format(time.RFC3339), start.UTC().Format(time.RFC3339))
 }
 
 // joinReasons is the reasons that are not empty, in order, joined by "; ".

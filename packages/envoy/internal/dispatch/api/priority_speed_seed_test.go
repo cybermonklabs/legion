@@ -246,7 +246,7 @@ func bootFill(passes ...*store.CursorFill) func(testing.TB, *store.Store) {
 			if _, err := pass.Run(ctx, database); err != nil {
 				t.Fatalf("run the %s fill: %v", pass.Name(), err)
 			}
-			if finished, err := pass.Done(ctx, database); err != nil || !finished {
+			if finished, err := pass.Done(ctx, database.Pool); err != nil || !finished {
 				t.Fatalf("after the fill, %s reads done = %t (%v), want done", pass.Table(), finished, err)
 			}
 		}

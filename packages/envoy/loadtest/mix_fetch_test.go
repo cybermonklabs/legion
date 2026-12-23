@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -31,6 +32,8 @@ var (
 	mixTestFrom   = time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC)
 	mixTestPeakAt = time.Date(2026, 11, 30, 15, 0, 0, 0, time.UTC)
 )
+
+func near(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
 
 // mixTestFixtures are the fixtures of testdata/requestlines, one entry each.
 var mixTestFixtures = []string{
@@ -253,6 +256,7 @@ func (run mixFetchRun) route(t *testing.T, method, route string) mixRoute {
 	return mixRoute{}
 }
 
+//nolint:paralleltest // it sends on http.DefaultTransport (mixFetchCommand's client), whose idle connections another test's httptest.Server.Close closes.
 func TestMixFetchParsesEveryLineShape(t *testing.T) {
 	// Each fixture's fields, read by hand from testdata/requestlines/<name>.json.
 	type want struct {
@@ -430,6 +434,7 @@ func TestMixFetchParsesEveryLineShape(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it sends on http.DefaultTransport (mixFetchCommand's client), whose idle connections another test's httptest.Server.Close closes.
 func TestARouteAbsentFromTheSampleWithMoreThan1000CallsQualifies(t *testing.T) {
 	starts := mixSampleStarts(mixTestFrom)
 	inSample := func(at time.Time) bool {
@@ -462,6 +467,7 @@ func TestARouteAbsentFromTheSampleWithMoreThan1000CallsQualifies(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it sends on http.DefaultTransport (mixFetchCommand's client), whose idle connections another test's httptest.Server.Close closes.
 func TestMixFetchMarksAMissingPageIncomplete(t *testing.T) {
 	starts := mixSampleStarts(mixTestFrom)
 	broken := timeFilter(starts[5], starts[5].Add(mixSampleWindow))
@@ -485,6 +491,7 @@ func TestMixFetchMarksAMissingPageIncomplete(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it sends on http.DefaultTransport (mixFetchCommand's client), whose idle connections another test's httptest.Server.Close closes.
 func TestMixFetchKeepsNoCallerOrQueryText(t *testing.T) {
 	logging := &fakeLogging{}
 	var secrets []string
@@ -534,6 +541,7 @@ func TestMixFetchKeepsNoCallerOrQueryText(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it sends on http.DefaultTransport (mixFetchCommand's client), whose idle connections another test's httptest.Server.Close closes.
 func TestMixFetchCountsPeersByAgentIssuerAndRoomBuild(t *testing.T) {
 	logging := &fakeLogging{}
 	for i, name := range []string{"answers-poll", "status-499", "write-post", "issue-create", "question-map", "ws-doc"} {
@@ -579,6 +587,7 @@ func TestMixFetchCountsPeersByAgentIssuerAndRoomBuild(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it sends on http.DefaultTransport (mixFetchCommand's client), whose idle connections another test's httptest.Server.Close closes.
 func TestMixFetchCountsEachFormByItsAnswerBytes(t *testing.T) {
 	// priorities-summary.json answered 151 bytes (under 1 KiB), priorities-full.json 20,751; the
 	// first is in window 0 (hour 04Z), the second in window 40 (hour 04Z + 40/4 = 14Z).

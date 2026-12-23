@@ -54,21 +54,31 @@ func TestTheCommitStampSenderSendsAfterThePoolsAreClosed(t *testing.T) {
 	heard("2:2")
 }
 
-// The final lines carry the live hub's two series and the count of the server's GitHub calls
-// beside the five of the load-test series page, so a process that ends inside a measured window
-// keeps what each counted after its last scrape.
-func TestTheFinalLinesCarryTheLiveHubsAndGitHubSeries(t *testing.T) {
+// The final lines carry every series of loadTestSeriesPrefix the process registers, whichever
+// package registers it: the live hub's two series, the count of the server's GitHub calls and a
+// series no load test reads yet among them, so a process that ends inside a measured window keeps
+// what each counted after its last scrape. A series of any other name is left out, its function
+// not called.
+func TestTheFinalLinesCarryEverySeriesOfTheLoadTestPrefix(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
 	registry.NewHistogram(api.DeliveryViewDirtyAgeMetric, "the hub's dirty ages", metrics.DefaultBuckets).Observe(0.5)
 	registry.NewHistogram(api.DeliveryViewRecomputeMetric, "the hub's recomputes", metrics.DefaultBuckets).Observe(0.1)
 	registry.NewCounter(api.GitHubRequestsMetric, "the server's GitHub calls").Inc([2]string{"caller", "results"})
+	added := loadTestSeriesPrefix + "added_by_a_later_change_total"
+	registry.NewCounter(added, "a series no load test reads yet").Inc()
+	other := "go_final_lines_test_held"
+	otherCalls := 0
+	registry.NewGaugeFunc(other, "a series of another family", func() int64 { otherCalls++; return 1 })
 	logged := &logtest.Buffer{}
 	writeFinalMetrics(slog.New(slog.NewJSONHandler(logged, nil)), nil, registry, true)
 	lines, _ := finalLines(t, logged)
-	for _, series := range []string{api.DeliveryViewDirtyAgeMetric + "_count", api.DeliveryViewRecomputeMetric + "_count", api.GitHubRequestsMetric} {
+	for _, series := range []string{api.DeliveryViewDirtyAgeMetric + "_count", api.DeliveryViewRecomputeMetric + "_count", api.GitHubRequestsMetric, added} {
 		if !slices.ContainsFunc(lines, func(line string) bool { return strings.HasPrefix(line, series) }) {
 			t.Errorf("the final lines hold no %s:\n%s", series, finalText(lines))
 		}
+	}
+	if slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, other) }) || otherCalls != 0 {
+		t.Errorf("the final lines hold %s, whose name lacks %s, or called its function (%d calls):\n%s", other, loadTestSeriesPrefix, otherCalls, finalText(lines))
 	}
 }

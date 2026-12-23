@@ -30,6 +30,7 @@ go_test(
         "heads_test.go",
         "hub_test.go",
         "sample_test.go",
+        "scoped_mint_test.go",
         "servercode_test.go",
         "testmain_test.go",
     ],
@@ -53,7 +54,9 @@ go_test(
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/githubtest",
+        "//packages/envoy/internal/gosource",
         "//packages/envoy/internal/mergestate",
+        "//packages/envoy/internal/testwait",
         "//packages/envoy/mergegroupcancel",
     ],
 )

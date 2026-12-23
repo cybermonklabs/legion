@@ -28,7 +28,7 @@ carries: a comment and a message of 48,000 characters taken and read back whole,
 32,001 characters refused by name, and `dispatch limits` (A8); a passage only at the end of a block
 longer than 32,000 characters found by meaning and a one-line ask option found by its text, each
 hit naming the block (A9, skipped with one `SKIP:` line on a server with no embedder); and a
-question of 2,001 characters taken by `dispatch ask` and by a document's ask block (A14).
+question of 2,001 characters stored through the server's ask route and a document's ask block (A14).
 Each passing check prints `PASS: <section> <what>`; the first
 failure prints `FAIL: <section> <what>: <observed>` and exits 1. Its inputs:
 
@@ -236,6 +236,61 @@ DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE \
   FAKE_GITHUB_PORT=9022 DATABASE_URL=<the database it prints> DEV_SIGNIN_LOGIN=alice \
   bash packages/dispatch/e2e/acceptance/ci-check.sh
 ```
+
+`e2e/acceptance/results-commit-pulls.sh` drives the GitHub reads of the results read as an operator reads them: the commit-pulls requests (`GET /repos/{o}/{r}/commits/{sha}/pulls`) that real `envoy-dispatch` processes send for each result commit, across two processes over one database and a restart, while a real signed `pull_request` delivery moves a head, and the commit reads of a repeated deploy record.
+It starts the two fakes `e2e/run-server.sh` needs, `packages/envoy`'s `natsd` (`lib-processes.sh`'s `start_nats`) and the real `envoy-listener` over it (`start_ci_listener`), seeds the fake GitHub with `acme/widgets` and `acme/forked`, a fork, and boots process A over the run's empty database.
+Through A it writes two projects, an issue in each whose `verification.md` holds one `before_merge` check, and passes of that check at ten commits.
+It then posts a signed `pull_request` delivery through the listener (`post_github_webhook`) and waits until the intake has written the head and recorded its effect in `applied_deliveries`, the fact by which a server knows it hears GitHub's `pull_request` events.
+It makes one result commit a commit GitHub no longer holds, clears the fake's counts and boots process B.
+Its header names each pull request, commit and row.
+Its inputs are `DATABASE_URL` (an empty database on this machine that the run created and may drop), and optionally `DISPATCH_E2E_SERVER_BIN` (the `envoy-dispatch` every process serves, default `$TMPDIR/bin/envoy-dispatch`; the fakes, `natsd` and the listener are always this tree's), `DEV_SIGNIN_LOGIN` (the projects' default assignee, default `alice`) and `RESULTS_COMMIT_PULLS_EVIDENCE_DIR`.
+From the repository root:
+
+```bash
+go -C packages/envoy build -o "$TMPDIR/bin/envoy-dispatch" ./cmd/dispatch
+createdb -h 127.0.0.1 -U postgres results_commit_pulls
+DATABASE_URL=postgres://postgres@127.0.0.1:5432/results_commit_pulls?sslmode=disable \
+  RESULTS_COMMIT_PULLS_EVIDENCE_DIR="$TMPDIR/results-commit-pulls" \
+  bash packages/dispatch/e2e/acceptance/results-commit-pulls.sh
+```
+
+Its rows are:
+
+- `first-read-holds`: process A's first reads ask GitHub once for each result commit; an answer that names no pull request headed at its commit is held for 12 to 24 hours where it hears head changes (the row reads a span of 11 h 50 min to 24 h). The fork's retained pull request keeps the one-hour settlement; an unrelated repository's pull request writes no head and leaves only the five-minute claim. Every result stands `other_commit`.
+
+- `other-process-asks-nothing`: process B's read asks nothing.
+
+- `no-pull-request-past-the-claim`: past the claim's five minutes, neither process asks again about the commit GitHub named no pull request for, nor about the one it no longer holds, whose result still stands `other_commit`.
+
+- `fork-keeps-the-span`: the fork's commit that GitHub named no pull request for is asked again once its five minutes end, the control that the counts see a read asked again.
+
+- `head-write-ends-the-hold`: a signed delivery that writes a closed head at a held commit deletes its hold, the next read asks once, and its answer is held again.
+
+- `head-at-commit-is-a-basis`: a signed delivery that writes the issue's open head at a held commit deletes its hold, and the result stands `at_basis` with no ask.
+
+- `restart-asks-nothing`: once both processes stop, process C asks nothing about the held commits.
+
+- `deploy-repeat`: a repeated deploy record, with no generation and with one, answers `200` and reads its commit from GitHub once in all.
+
+Each row prints `== <row>`, then `ok <row>` or `FAIL <row> at <assertion>`, with a line for each assertion that failed.
+Every row runs, whatever an earlier row did, and the driver exits 1 after the last row where any failed.
+The evidence directory gets `commits.txt` (each commit's name and sha), `requests-<row>.json` (the fake's `GET /__fixture/requests` after each row), `holds-<row>.txt` (the `commit_pull_reads` rows with each span, after each row), `metrics-<process>-<row>.txt` (each live process's `envoy_dispatch_github_requests_total` lines, the counter an operator reads, which no row asserts), and `process-a.log`, `process-b.log`, `process-c.log`, `listener.log` and `nats.log`.
+
+Four negative controls show what the rows can and cannot see:
+
+1. ME1: `DISPATCH_E2E_SERVER_BIN` set to an `envoy-dispatch` built from a commit before the held answers, the driver and the rig this tree's.
+   It fails at `first-read-holds` (`held`: that build keeps an hour and five minutes), `no-pull-request-past-the-claim`, `head-write-ends-the-hold` (`ended` and `asked-once-more`: that build deletes no hold, and its hour still holds), `head-at-commit-is-a-basis` (`ended`) and `deploy-repeat`.
+   It is `ok` at `other-process-asks-nothing`, `fork-keeps-the-span` and `restart-asks-nothing`; the last passes within that build's hour, so it guards and does not discriminate.
+
+2. ME2: this tree's server with no `endCommitPullReads` call in `upsertPullRequestHeadInTx`.
+   It fails at `head-write-ends-the-hold` and `head-at-commit-is-a-basis` (`ended`).
+
+3. ME3: this tree's server with `holdsUntilHeadMoves` taking `PullRequestEventsArrive` as false.
+   It fails at `first-read-holds`, `no-pull-request-past-the-claim` and `head-write-ends-the-hold` (`held-again`: the new answer keeps the hour).
+
+4. ME4: this tree's server with `CommitPullHeldUntil` taking the hash as nanoseconds (`time.Duration(h) % (CommitPullHeldMost/2)`), which ends every hold within about 4 s of 12 hours.
+   It is `ok` at every row: a held span of 11 h 50 min to 24 h cannot tell one end from another, so the driver does not check how the ends spread.
+   `TestAHeldAnswerEndsAtItsBackstop` in the delivery package does.
 
 `e2e/acceptance/block-coverage.sh` takes the first three inputs, with `PROJECT` optional (unset,
 every project), and only reads. For every document it can list (each project's documents and each
@@ -759,6 +814,96 @@ assertion prints `PASS: <n> <what>` on stderr, the first failure prints `FAIL:` 
 a run that reaches the end writes `all <n> assertions passed` as the one line on stdout, so a run
 cut short fails a reader that reads that line.
 
+`e2e/acceptance/parent-pull-requests.sh` drives the pull request of a fork's parent through one
+whole Dispatch process (dispatch://INFRA-3663, W2-F): a real `envoy-dispatch` learns the parent's
+pull request from the fork's commit, keeps it under the parent's own repository with the fork it
+was read through (`read_via`), shows a pass recorded at the fork's commit standing at it, reads it
+on a timer with the fork's installation token, closes it once GitHub says it merged, and moves a
+row stored under the fork, as the release before stored such rows, to the parent's key. As
+`lens-schema.sh` does, it starts its own server over an empty database of the run's own and the two
+fakes `run-server.sh` needs (`lib-processes.sh`), here with
+`DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=3s` and `DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY=10s`,
+which `run-server.sh` passes on: a reconcile pass every 3 s, which reads an open parent's pull
+request once 10 s have passed since its last read. The fake GitHub serves `acme/fork`, installed
+(installation 1) and public, which the issue resolves to and which holds the commit `H1`, and its
+parent `acme-upstream/widgets`, public and with no installation of the App, whose pull request #7
+has its head at `H1` on a branch of the fork; the fork's commit read names that pull request
+(`commit_pulls: {H1: ["acme-upstream/widgets#7"]}`), as GitHub names a fork's parent's pull
+request. The setup makes the project `PPR`, the issue `PPR-1` resolving to `acme/fork`, its
+`verification.md` holding one `before_merge` check `c1`, and the tester role of `PPR-1` for the
+run's session. Each row runs whatever the rows before it showed:
+
+- `read-through-keys-parent`: `dispatch result` records a pass of `c1` at `H1`, and `psql` reads
+  pull request 7 under `acme-upstream/widgets` alone, read via `acme/fork`, open and attributed to
+  `PPR-1`.
+- `pass-stands-at-parent`: `dispatch api --path /api/v1/issues/PPR-1/results` compares `c1` with
+  `{kind: "pull_request", repo: "acme-upstream/widgets", pull_request: 7, commit: H1}` and answers
+  `pass_stands.answer` `yes`, and `dispatch results --issue PPR-1` names `acme-upstream/widgets#7`
+  on the line of that head.
+- `timer-reads-with-fork-token`: within 30 s the fake serves `pull` `acme-upstream/widgets#7` at
+  least once, and each such request carries installation 1's token, the fork's; this is also the
+  control that the request log sees a read.
+- `metrics-caller`: `GET /metrics` counts at least one `envoy_dispatch_github_requests_total` call
+  under `caller="parent_pull_requests"`, `installation="1"`.
+- `merged-upstream-closes`: the fake answers pull request 7 merged at `M1`; within 30 s its row is
+  merged at `M1`, still read via `acme/fork` and attributed to `PPR-1`, `branch_commits` holds `M1`
+  on `acme-upstream/widgets`'s `main`, and the results read names the head merged.
+- `no-read-after-close`: the fake served pull request 7 once since it merged, the read that closed
+  it, and still once 30 s, three periods, later.
+- `move-of-a-stored-fork-row`: `psql` stores pull request 8 under `acme/fork`, open, its `url` the
+  parent's, read two days ago, at the attribution rule this checkout's `AttributionRuleVersion`
+  names, so the head pass leaves it to the step under test, and the fake answers it merged with its
+  head on the fork; within 30 s no row is under `acme/fork`, the one under `acme-upstream/widgets`
+  is merged and read via `acme/fork`, and the server's log holds `a parent's pull request moved to
+  its own repository` with `number=8`.
+
+Its inputs are `DATABASE_URL` (an empty database on this machine that the run created and may
+drop) and optionally `DISPATCH_E2E_SERVER_BIN` (the binary it serves, default
+`$TMPDIR/bin/envoy-dispatch`, this head's build), `DEV_SIGNIN_LOGIN` (the project's owner, default
+`alice`) and `PARENT_PULL_REQUESTS_EVIDENCE_DIR`, a directory it writes its evidence to: the
+server's log (`server.log`), each answer of `GET /__fixture/requests` it read with the row that read
+it (`fixture-requests.jsonl`), each `psql` answer with its SQL (`psql-answers.txt`), the scrape of
+`/metrics` (`metrics.txt`) and each results read. Each passing check prints `PASS: <row> <what>`;
+a row's first failing check prints `FAIL: <row> <what>: <observed>` and ends that row, and the run
+exits 1 after the last row where any failed. Its negative control is a server built from
+`70d2847f`, which keys the parent's pull request under the fork it was read through and has no
+`read_via`, no timer and no move: there every row fails, `read-through-keys-parent` reading
+`acme/fork#7 read_via= state=open`, `pass-stands-at-parent` a head that names no repository and
+`no-read-after-close` no read that closed the row.
+
+```bash
+createdb -h 127.0.0.1 -p 5433 -U legion_test parent_pull_requests
+DATABASE_URL=postgres://legion_test@127.0.0.1:5433/parent_pull_requests?sslmode=disable \
+  PARENT_PULL_REQUESTS_EVIDENCE_DIR="$(mktemp -d)" \
+  bash packages/dispatch/e2e/acceptance/parent-pull-requests.sh
+```
+
+`e2e/acceptance/parent-pull-requests-roll.sh` drives the same move through a roll: two real
+`envoy-dispatch` processes of two builds over one database of the run's own, each built with its
+own commit stamped (`-X main.buildCommit=<sha>`), as the image build stamps it, and one dev
+sign-in key between them, as `lib-baseline.sh`'s upgrade checks boot an old and a new server. The
+new server (`NEW_SERVER_BIN`) learns `acme-upstream/widgets#7` read via `acme/fork`; the old server
+(`OLD_SERVER_BIN`, the release before) starts beside it; `psql` stores pull request 8 under
+`acme/fork` as the release before stores such a row. Row `guard`: for 15 s the row stays under the
+fork and the new server logs `the parent pull requests move waits for the fleet to serve one
+build`. Row `control`: once the old server stops, the row moves to `acme-upstream/widgets` within
+90 s, read via `acme/fork`. It checks the startup's wiring of the fleet rule as well as the rule
+(`processes.EveryLiveServes`, `delivery.Reconcile.ServesBuild`), which no Go test of the delivery
+package can: its negative control, a new server built from this head with
+`cmd/dispatch/startup_delivery.go`'s `.ServesBuild(buildCommit)` dropped, compares an empty commit
+with its own stamped process, never moves the row, and fails row `control`. Its inputs are
+`DATABASE_URL`, `NEW_SERVER_BIN`,
+`OLD_SERVER_BIN` and optionally `ROLL_EVIDENCE_DIR`.
+
+```bash
+(cd packages/envoy && go build -ldflags "-X main.buildCommit=$(git rev-parse HEAD)" -o "$TMPDIR/new" ./cmd/dispatch)
+# OLD: the same build of the release before, from its own checkout, stamped with its commit.
+createdb -h 127.0.0.1 -p 5433 -U legion_test parent_pull_requests_roll
+DATABASE_URL=postgres://legion_test@127.0.0.1:5433/parent_pull_requests_roll?sslmode=disable \
+  NEW_SERVER_BIN="$TMPDIR/new" OLD_SERVER_BIN="$TMPDIR/old" \
+  bash packages/dispatch/e2e/acceptance/parent-pull-requests-roll.sh
+```
+
 `e2e/acceptance/with-harness.sh` runs one command against a stack of its own, for a driver that
 has no server to speak to: it starts `e2e/harness-up.ts`, waits for the stack's exports, applies
 them, runs the command with `DISPATCH_E2E_PORT` and the rest in its environment, and stops the
@@ -777,6 +922,51 @@ who has signed in, so the project may name her.
 `e2e-token` is the agent bearer the harness pins.
 The browser suite starts its stacks through Playwright's own global setup, which no shell driver
 can reach.
+
+`e2e/acceptance/ci-reconcile-reads.sh` drives Dispatch's CI reconcile pass as an operator reads
+it: the real `envoy-dispatch`'s `ci reconcile pass` lines and its GitHub requests for each head,
+beside the real GitHub webhook listener, which marks the records it writes, across a real process
+restart (INFRA-3663). It starts the two fakes `e2e/run-server.sh` needs, `packages/envoy`'s
+`natsd` (`lib-processes.sh`'s `start_nats`) and the real `envoy-listener` over it
+(`start_ci_listener`, healthy before it takes a signed `check_run` delivery through
+`post_github_webhook`), seeds the fake GitHub with seven heads of `acme/widgets` and their check
+runs and check suites, boots the server with a CI reconcile pass every 20 s from its start
+(`DISPATCH_TEST_CI_RECONCILE_INTERVAL`, `DISPATCH_TEST_CI_RECONCILE_AT_START`), and stages the
+seven open rows of `pull_request_heads` with `psql`. Its header names each head and each row.
+Its inputs are `DATABASE_URL` (an empty database on this machine that the run created and may
+drop), and optionally `DISPATCH_E2E_SERVER_BIN` (the `envoy-dispatch` it serves, default
+`$TMPDIR/bin/envoy-dispatch`; the fakes, `natsd` and the listener are always this tree's) and
+`CI_RECONCILE_READS_EVIDENCE_DIR`. From the repository root:
+
+```bash
+go -C packages/envoy build -o "$TMPDIR/bin/envoy-dispatch" ./cmd/dispatch
+createdb -h 127.0.0.1 -U postgres ci_reconcile_reads
+DATABASE_URL=postgres://postgres@127.0.0.1:5432/ci_reconcile_reads?sslmode=disable \
+  CI_RECONCILE_READS_EVIDENCE_DIR="$TMPDIR/ci-reconcile-reads" \
+  bash packages/dispatch/e2e/acceptance/ci-reconcile-reads.sh
+```
+
+Its rows are `beside-marking-listener`, `named-stamped`, `empty-stamped`, `head-branch-stamped`,
+`fork-waits`, `parent-pr-waits`, `running-waits`, `pass-line`, `no-read-within-process`,
+`restart-keeps-stamps` and `restart-forgets-waits`, the last a control that shows the fake's
+counts see a read after the restart. Each row prints `== <row>`, then `ok <row>` or
+`FAIL <row> at <assertion>`, every row runs whatever an earlier row did, and the driver exits 1
+after the last row where any failed. The evidence directory gets `requests-<row>.json`, the
+fake's `GET /__fixture/requests` after each row, `heads.txt`, the seven rows after each process,
+and `process-1.log`, `process-2.log`, `listener.log` and `nats.log`.
+
+Three negative controls show that the rows can fail:
+
+1. `DISPATCH_E2E_SERVER_BIN` set to main's `envoy-dispatch`, built from a checkout at main with
+   `go -C <main>/packages/envoy build -o "$TMPDIR/bin/envoy-dispatch-main" ./cmd/dispatch`, the
+   driver and the rig this tree's: it fails at `named-stamped`, `empty-stamped`,
+   `head-branch-stamped`, `pass-line` and `restart-keeps-stamps`, where main reads every head
+   whose record no webhook marked again after its wait, and is `ok` at the other rows.
+2. This tree's server with `headAnswer.namesPull` comparing the pull request's number alone,
+   whatever its base repository: it fails at `parent-pr-waits`, since a parent repository's pull
+   request listed on the head's suites stamps H6.
+3. This tree's server with `stampAnswered` writing no deadline for a head with no record: it
+   fails at `no-read-within-process` on H2, which every pass then reads again.
 
 `e2e/acceptance/lib.sh` is the preamble and the check vocabulary the drivers in `e2e/acceptance/`
 share: it refuses an unset input or a missing command with exit 2, reads the bearer from
@@ -811,20 +1001,23 @@ It holds the steps `priority-page-lab.sh` judges its browser run's loads with:
 Every driver sources it, most of them directly, except those the list after "These drivers source
 none of it" names.
 `answer-attribute-removal.sh`, `answered-decisions.sh`, `decision-nodes.sh` and
-`restore-redirects.sh` source `lib-baseline.sh` beside it, and `lens-schema.sh` and
-`node-visibility-census.sh` source it through `lib-processes.sh`, which sources `lib-baseline.sh`,
-which sources `lib.sh`.
+`restore-redirects.sh` source `lib-baseline.sh` beside it, and `lens-schema.sh`,
+`ci-reconcile-reads.sh`, `node-visibility-census.sh`, `parent-pull-requests.sh`,
+`parent-pull-requests-roll.sh` and `results-commit-pulls.sh` source it through `lib-processes.sh`,
+which sources `lib-baseline.sh`, which sources `lib.sh`.
 These drivers source none of it:
 `document-roundtrip.sh` and `omp-roundtrip.sh` check with functions of their own,
 `outside-path-reach.sh` is handed to a person as one file (below), `outside-edge-refusals.sh`
 is one file that sources nothing (below), and the outside agent's legs, `outside-agent-public.sh`,
 `outside-agent-tailnet.sh` and `outside-agent-codex.sh`, source `outside-agent-lib.sh`, since
 `outside-agent-lib.sh` is written for bash 3.2, as the public leg is, and `lib.sh` is not (it runs
-`declare -A` and `mapfile`).
+`declare -A` and `mapfile`); `outside-agent-codex.sh` sources `outside-agent-codex-install.sh`
+too, the Codex release it pins and its install, which `scripts/e2e/envoy-session-delivery.sh`
+shares.
 `with-harness.sh` is no driver and sources none of it, and a file another script of the directory
 sources, such as `lib-baseline.sh`, `lib-processes.sh`, `seed-decisions.sh`,
-`node-visibility-census-lib.sh` or `outside-agent-lib.sh`, is a file a driver sources, not a
-driver.
+`node-visibility-census-lib.sh`, `outside-agent-lib.sh` or `outside-agent-codex-install.sh`, is a
+file a driver sources, not a driver.
 `e2e/acceptance/node-projects.sh`, which sources it directly, is the driver of the check
 `c-a-node-projects`.
 
@@ -837,8 +1030,8 @@ has, such as a tunnel, that is the device itself, not a VM, a container or a rem
 network is another one; for a public path, any host on the public internet will do, since a public
 load balancer answers every address alike. It is handed to that person as the one file with its
 target list, so it sources nothing and needs only bash (3.2, as macOS ships it, or later), curl
-7.40 or later and sleep, all three on a stock macOS or Linux; curl's own `--connect-timeout` and
-`--max-time` bound every
+7.40 or later on a libcurl of 7.40 or later, and sleep, all three on a stock macOS or Linux;
+curl's own `--connect-timeout` and `--max-time` bound every
 probe, so it needs no GNU `timeout`. A run takes about 29 seconds. Started by a shell that is not
 bash, such as dash, busybox `sh` or zsh, it prints `UNKNOWN: run this with bash` and stops; the
 `sh` of macOS is bash, and runs it. Its inputs:
@@ -867,16 +1060,16 @@ bash, such as dash, busybox `sh` or zsh, it prints `UNKNOWN: run this with bash`
   the device's `TMOUT` unset, since bash's `read` takes it as a timeout; a read that stops before
   the end refuses the run.
 
-Two settings bound the two reads of the origin, each as curl's `--connect-timeout` and
-`--max-time`: `OUTSIDE_PATH_ORIGIN_CONNECT_SECONDS` (3 s when unset or empty) and
-`OUTSIDE_PATH_ORIGIN_READ_SECONDS` (10 s). Each must be a whole number of seconds from 2 to
-999999, in digits; any other value refuses the run, naming the setting. A curl built with the
+Two settings bound each read of the origin, its probe in each round included, each as curl's
+`--connect-timeout` and `--max-time`: `OUTSIDE_PATH_ORIGIN_CONNECT_SECONDS` (3 s when unset or
+empty) and `OUTSIDE_PATH_ORIGIN_READ_SECONDS` (10 s). Each must be a whole number of seconds from 2
+to 999999, in digits; any other value refuses the run, naming the setting. A curl built with the
 synchronous resolver (neither threaded nor c-ares) gives up before it resolves a name, 127.0.0.1
 included, with under 1000 ms of the bound left, which a 1 s bound reaches once 1 ms has passed;
 curl reads 0 as no bound; and curl 7.55 and later refuse a bound past 2147483 s where a long has 32
-bits. They do not bound the probes, whose 3 s to connect and 5 s in all the classifier's rules
-count on. The script's tests set both to twice their longest row's timeout, so a fake Dispatch that
-a loaded host keeps off the CPU makes a read late, never a verdict wrong.
+bits. A target's probes keep 3 s to connect and 5 s in all, which the classifier's rules count on.
+The script's tests set both to twice their longest row's timeout, so a fake Dispatch that a loaded
+host keeps off the CPU makes a read or a probe of the origin late, never a verdict wrong.
 
 ```bash
 OUTSIDE_ORIGIN=https://dispatch-outside.example OUTSIDE_PATH_TARGETS=targets.txt \
@@ -884,8 +1077,15 @@ OUTSIDE_ORIGIN=https://dispatch-outside.example OUTSIDE_PATH_TARGETS=targets.txt
 ```
 
 It asks the origin for `/healthz` (200) and for `/api/v1/projects` with no credential (401, with
-Dispatch's own `NO_IDENTITY` refusal), then probes the origin's own host and port and every target
-in five rounds started 6 s apart (0, 6, 12, 18 and 24 s), every host of a round at once. The
+Dispatch's own `NO_IDENTITY` refusal), then probes the origin and every target in five rounds
+started 6 s apart (0, 6, 12, 18 and 24 s), every host of a round at once. The origin's probe is
+another read of `/healthz`, which ends when the answer comes, where a TCP connect to an HTTP server
+is held until curl's `--max-time`; a target's probe is a TCP connect to its host and port. The
+origin's connect bound covers TLS too, and curl 7.88 and later print `time_connect` 0.000000 for a
+TCP connect whose handshake was still running when that bound ended, so where curl runs on a
+libcurl of 7.70 or later the probe also asks for `num_connects`, the TCP connects it completed
+(before 7.70 libcurl counts a connect as it starts, and the count is the library's whatever version
+the curl tool was built at; the script's `count_connects` names curl's source). The
 rounds are 6 s apart because a tunnel whose first handshake packet was lost stays down until
 WireGuard sends it again, after its `RekeyTimeout` of 5 s plus up to 334 ms; probes started
 together would all fall inside that.
@@ -897,7 +1097,7 @@ the client:
 
 | curl's answer | Class |
 |---|---|
-| a completed connect (`time_connect` above zero), whatever the exit | `REACHED` |
+| a completed connect (`time_connect` above zero, or a `num_connects` of 1 or more), whatever the exit | `REACHED` |
 | no connect, in a round in which the origin did not connect either | `uncounted` |
 | exit 7, refused | `unreachable` |
 | exit 28, timed out, with no lookup completed | `unresolved (lookup timed out)` |
@@ -918,14 +1118,16 @@ in 240. Heavier or longer loss can still miss all five. `PASS` (exit 0) needs Di
 answers, a connect to the origin itself in every round and every target unreachable; `FAIL`
 (exit 1) names each target reached, or an origin that served a read with no credential; every
 run that proved nothing is `UNKNOWN` (exit 2), never a pass. Its classify mode,
-`OUTSIDE_PATH_CLASSIFY="<exit> <namelookup> <connect>"`, classifies one recorded probe, and five
-of them separated by `;` are judged as one target's rounds in order; that mode exits 4, never
-`PASS`'s 0. The script's own header has every rule. A path that puts a sign-in of its own in front
-of Dispatch, such as an identity-aware proxy, answers a request with no credential with that
-sign-in, not Dispatch's, so the run reads `UNKNOWN` there.
+`OUTSIDE_PATH_CLASSIFY="<exit> <namelookup> <connect> [<num_connects>]"`, classifies one recorded
+probe, and five of them separated by `;` are judged as one target's rounds in order; that mode
+exits 4, never `PASS`'s 0. The script's own header has every rule. A path that puts a sign-in of
+its own in front of Dispatch, such as an identity-aware proxy, answers a request with no credential
+with that sign-in, not Dispatch's, so the run reads `UNKNOWN` there.
 `cd packages/dispatch && bun test e2e/__tests__/outside-path-reach` drives it against real
 listeners, from four files: `outside-path-reach-input.test.ts` for what it decides before any
-probe (the inputs it refuses, the origin's two answers and its classifier),
+probe (the inputs it refuses, the origin's two answers and its classifier) and on which libcurl
+the probe of the origin asks for `num_connects`, a row whose curl and sleep are stand-ins that
+answer at once,
 `outside-path-reach.test.ts` for the runs that probe, `outside-path-reach-blackhole.test.ts` for
 the two runs that need a network dropping TEST-NET-1, which skip with the reason printed where the
 network refuses that address at once, and `outside-path-reach-tmout.test.ts` for a list on a pipe,

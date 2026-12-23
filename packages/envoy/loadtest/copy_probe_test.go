@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // TestTheProbeProjectsHoldTheirCountsForEachReader writes PROBEA and PROBEB through a server built
@@ -23,9 +24,11 @@ import (
 // access lists, P95 sizing, PROBEB marker coverage, and per-project counts apart from rec.Kinds,
 // and calls every count query in K4 (copy.json) as both probe-a@probe.invalid and
 // probe-ab@probe.invalid: every expectation matches what the head's routes answer where the head
-// scopes or hides the other project, and the counts that the head leaks (including
-// asks/open?project=PROBEB for probe-a) equal the exact PROBEB contribution recorded in the plan.
+// scopes or hides the other project, and where PROBEB contributes rows to a count, probe-a's
+// expectation leaves them out and the head answers either it or, where the head leaks, it plus
+// exactly PROBEB's contribution, so the probe's leak is the count's difference.
 func TestTheProbeProjectsHoldTheirCountsForEachReader(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 
@@ -84,7 +87,7 @@ func TestTheProbeProjectsHoldTheirCountsForEachReader(t *testing.T) {
 		t.Fatalf("fill search_items over the copy: %v", err)
 	}
 	for {
-		n, err := database.DrainSearchItemsQueue(ctx)
+		n, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm)
 		if err != nil {
 			t.Fatalf("drain search_items_queue: %v", err)
 		}
@@ -317,12 +320,14 @@ func TestTheProbeProjectsHoldTheirCountsForEachReader(t *testing.T) {
 				t.Errorf("%s [%s] as %s: server answered %d, copy.json expects %d", exp.Query, exp.Field, exp.Reader, got, exp.Count)
 			}
 		} else {
-			// Queries where PROBEB contributes rows and the head currently leaks them to probe-a:
-			// confirm copy.json records the true non-leaking expectation (< abWant) AND the head
-			// answers abWant (exact leak = abWant - exp.Count).
-			if got != abWant {
-				t.Errorf("%s [%s] as %s: server answered %d, want head's full (leaked) count %d (copy.json expects %d once private reads filter)",
-					exp.Query, exp.Field, exp.Reader, got, abWant, exp.Count)
+			// PROBEB contributes rows to this count: probe-a's expectation leaves them out, and the
+			// head answers it where it filters probe-a's read, or probe-ab's count where it leaks.
+			if exp.Count > abWant {
+				t.Errorf("%s [%s]: copy.json expects %d for probe-a, above probe-ab's %d", exp.Query, exp.Field, exp.Count, abWant)
+			}
+			if got != exp.Count && got != abWant {
+				t.Errorf("%s [%s] as %s: server answered %d, neither copy.json's %d nor probe-ab's %d, so the leak is not PROBEB's whole contribution",
+					exp.Query, exp.Field, exp.Reader, got, exp.Count, abWant)
 			}
 		}
 	}

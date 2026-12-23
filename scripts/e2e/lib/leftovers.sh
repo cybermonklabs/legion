@@ -4,7 +4,7 @@
 # its listener, its agents' processes and its containers behind, and a later run would otherwise
 # start beside them without a word. Everything a run starts carries the pid of the driver that
 # started it: each container is named <prefix>-<role>-<pid>, and every process of the run holds its
-# work directory, /tmp/<prefix>.<pid>.<random>, in its argv, its working directory or its
+# work directory, <TMPDIR>/<prefix>.<pid>.<random>, in its argv, its working directory or its
 # environment (an agent only as its working directory, a bridge only through the state directories
 # it is handed). A run of the same stage that is still alive owns its own, and two lanes may run a
 # stage at once, so only what a dead driver started is a leftover.
@@ -41,9 +41,10 @@ leftover_owner() {
 # a proc root of its own (links to the /proc entries of the processes it started,
 # scripts/e2e/lib/proc-root.ts), since a walk of the host's whole /proc holds the test to the host's
 # processes, an earlier run's among them. A process names its run by the first of its command line,
-# its environment and its working directory that holds /tmp/<PREFIX>.<driver pid>.: the first two
-# are read in this shell (mapfile), and the working directories of the processes neither names a
-# run in are read by one `find` for them all, so the walk starts no program for each process. A
+# its environment and its working directory that holds <dir>/<PREFIX>.<driver pid>., in whatever
+# directory the driver's TMPDIR named: the first two are read in this shell (mapfile), and the
+# working directories of the processes neither names a run in are read by one `find` for them all,
+# so the walk starts no program for each process. A
 # proc root that lists no process at all (an empty tmpfs where /proc should be), and a `find` that
 # failed, a signal ended or that is too old to read -files0-from (findutils before 4.9), are
 # reported through `fail`, naming them, with status 2: a walk that read nothing found no leftover
@@ -81,7 +82,7 @@ refuse_leftovers() {
     args=() environ=()
     { mapfile -d '' -t args <"$p/cmdline"; } 2>/dev/null || :
     { mapfile -d '' -t environ <"$p/environ"; } 2>/dev/null || :
-    if [[ "${args[*]-} ${environ[*]-}" =~ /tmp/$prefix\.([0-9]+)\. ]]; then
+    if [[ "${args[*]-} ${environ[*]-}" =~ /$prefix\.([0-9]+)\. ]]; then
       owner_of[$p]=${BASH_REMATCH[1]}
     else
       undecided+=("$p/cwd")
@@ -120,7 +121,7 @@ refuse_leftovers() {
     fi
     for ((i = 0; i + 1 < ${#cwd_links[@]}; i += 2)); do
       path=${cwd_links[i]} target=${cwd_links[i + 1]}
-      [[ $target =~ /tmp/$prefix\.([0-9]+)\. ]] || continue
+      [[ $target =~ /$prefix\.([0-9]+)\. ]] || continue
       owner_of[${path%/cwd}]=${BASH_REMATCH[1]}
     done
   fi

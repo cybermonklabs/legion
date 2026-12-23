@@ -20,14 +20,14 @@
 # issuer, the GitHub fake (loadgen github-fake --latency) and BINARY with a throwaway App whose
 # DISPATCH_GITHUB_API_BASE names the fake, writes project E2E of 10 x M issues, each with a
 # Verification document holding a check CI proves, and pull request heads on clone issues 1 to 9
-# (1-6 open, 7-8 merged, 9 closed), then copy.json, loadgen pr-heads, the fake again with those
-# heads (-heads, so it lists their open pull requests and finds their merged ones), with
-# --seed-intake loadgen ci-revisions-seed (for a build that reads intake's revisions; without it
-# the copy of intake's record stays empty), a replay of the results route for D (default 10m) at
-# R (default 2) times 432,000 requests a day with half moved to the checks route, the sampler,
-# the statements, judge-input and judge (loadgen judge -h gives the results.* and github.*
-# measures). It prints each results and GitHub line of OUT/step/report.json and the fake's final
-# counts, and stops every process it started. --multiple (1 to 99, default 1), --duration,
+# (1-6 open, 7-8 merged, 9 closed), then copy.json, loadgen pr-heads, the fake again, which reads
+# those heads from the database (-pg-file) to list their open pull requests and find their merged
+# ones, with --seed-intake loadgen ci-revisions-seed (for a build that reads intake's revisions;
+# without it the copy of intake's record stays empty), a replay of the results route for D
+# (default 10m) at R (default 2) times 432,000 requests a day with half moved to the checks route,
+# the sampler, the statements, judge-input and judge (loadgen judge -h gives the results.* and
+# github.* measures). It prints each results and GitHub line of OUT/step/report.json and the fake's
+# final counts, and stops every process it started. --multiple (1 to 99, default 1), --duration,
 # --rate-multiple and --latency (default sample) change the run's size, length, rate and the
 # fake's delay.
 #
@@ -197,10 +197,9 @@ jq '.routes = [.routes[0] | .route = "/api/v1/issues/{key}/results" | .family = 
   "$here/testdata/mix/mix-fixture.json" >"$step/mix-2026-11-30.json" || die "could not write the mix"
 
 "$loadgen" pr-heads -pg-file "$run/pg-url" -copy "$run/copy.json" -out "$run/seeded-heads.json" || die "loadgen pr-heads failed"
-# The fake answers each repository's open and merged pull requests from the heads (-heads), which
-# exist only once pr-heads has written them, after Dispatch first called the fake: start it again
-# on its port with them, before the replay's window, whose counts it reads at the window's start
-# and end.
+# The fake reads each repository's open and merged heads from the database at its start
+# (-pg-file), and the heads were written after Dispatch first called it: start it again on its port
+# now, before the replay's window, whose counts it reads at the window's start and end.
 kill "$fake_pid" && wait "$fake_pid" 2>/dev/null || true
 "$loadgen" github-fake -listen "127.0.0.1:$fake_port" -latency "$latency" -repos acme/widgets -pg-file "$run/pg-url" >>"$run/fake.log" 2>&1 &
 fake_pid=$!
@@ -209,7 +208,7 @@ for _ in $(seq 1 30); do
   curl -fsS -o /dev/null "http://127.0.0.1:$fake_port/_githubfake/counts" 2>/dev/null && break
   sleep 1
 done
-curl -fsS -o /dev/null "http://127.0.0.1:$fake_port/_githubfake/counts" || die "the GitHub fake did not serve again with -heads (see $run/fake.log)"
+curl -fsS -o /dev/null "http://127.0.0.1:$fake_port/_githubfake/counts" || die "the GitHub fake did not serve again on the database's heads (see $run/fake.log)"
 if [ "$seed_intake" = true ]; then
   "$loadgen" ci-revisions-seed -nats "nats://127.0.0.1:$nats_port" -heads "$run/seeded-heads.json" \
     -dispatch "http://127.0.0.1:$dispatch_port" -replicas 1 -max-bytes 1073741824 -wait 5m -read-back 30 \
@@ -221,7 +220,7 @@ fi
 # statements it reads, whose missing file the judge then finds unmeasured.
 "$loadgen" scrape-processes -targets "127.0.0.1:$dispatch_port" -interval 5s -meta "$step/meta.json" -out "$step/envoy-processes.jsonl" >"$run/scrape.log" 2>&1 &
 scrape=$!
-"$loadgen" pg-statements -step "$step" -pg-file "$run/pg-url" >"$run/pg-statements.log" 2>&1 &
+"$loadgen" pg-statements -step "$step" -meta "$step/meta.json" -pg-file "$run/pg-url" >"$run/pg-statements.log" 2>&1 &
 statements=$!
 "$loadgen" run -source mix -name "results-load-$label" -events 0 -requests 0 -mix "$step/mix-2026-11-30.json" -copy "$run/copy.json" \
   -mix-hour day -rate-multiple "$rate" -session-multiple 1 -duration "$duration" -warmup 30s -grace 20s -rng-seed 1 -build-commit "$label" \

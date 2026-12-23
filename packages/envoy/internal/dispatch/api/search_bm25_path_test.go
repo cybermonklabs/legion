@@ -293,7 +293,7 @@ func TestTheWideReadAnswersAKindWhoseOwnIndexIsMissing(t *testing.T) {
 	w := newSearchIndexWorld(t, "WIDEMISS")
 	dropSearchIndex(t, w.database, searchBM25KindIndex("comment"))
 	ctx := context.Background()
-	missing, err := w.database.MissingSearchIndexes(ctx)
+	missing, err := store.MissingSearchIndexes(ctx, w.database.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -328,8 +328,8 @@ func TestTheWideReadTestsEachRowsKindFirst(t *testing.T) {
 	parameters := searchParameters{text: "orrery", limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
 	plan := explainBM25Read(t, ctx, w.database, "explain (format json) ", bm25ReadOn(parameters, searchBM25Wide), searchBM25Wide, parameters)
 	var first []string
-	for _, read := range searchItemsReads(t, plan) {
-		if read.NodeType != "Index Scan" || read.Index != searchBM25Index || !strings.Contains(read.OrderBy, "<@>") {
+	for _, read := range searchItemsReads(newSearchPlanTree(t, plan)) {
+		if read.Type != "Index Scan" || read.Index != searchBM25Index || !strings.Contains(read.OrderBy, "<@>") {
 			continue
 		}
 		kind, rest, ok := strings.Cut(strings.TrimLeft(read.Filter, "("), "'::text) IS TRUE)")

@@ -22,8 +22,9 @@ import (
 // that appends project.access_changed as the command. It exits 2, writing nothing, for a key no
 // project holds, for a restricted member, for a login no people row holds, and for wrong
 // arguments.
+//
+//nolint:paralleltest // it installs pmdoc's process-wide block schema (the command's openMigrated).
 func TestProjectOwnerCommandGivesTheProject(t *testing.T) {
-	// Not parallel: it installs pmdoc's process-wide block schema (the command's openMigrated).
 	ctx := context.Background()
 	database := storetest.Open(t)
 	env := envGetter(map[string]string{"DATABASE_URL": database.Pool.Config().ConnString()})
@@ -131,8 +132,9 @@ func TestProjectOwnerCommandGivesTheProject(t *testing.T) {
 // The project.access_changed event `envoy-dispatch project-owner` commits is stamped though the
 // command's broker has no timer and the command starts no sender: a serving process listening for
 // commit stamps on the database times the event's frame from that commit, in a bucket below +Inf.
+//
+//nolint:paralleltest // it installs pmdoc's process-wide block schema (the command's openMigrated).
 func TestAProjectOwnerCommandsEventIsTimedByAServingProcess(t *testing.T) {
-	// Not parallel: it installs pmdoc's process-wide block schema (the command's openMigrated).
 	ctx := context.Background()
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(ctx, `

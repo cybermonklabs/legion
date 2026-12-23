@@ -1,6 +1,7 @@
 package agentloop
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -178,6 +179,51 @@ func TestAStepCarriesTheModelTheGatewayServed(t *testing.T) {
 	}
 	if got := result.Steps[0].Model; got != "claude-opus-5-5" {
 		t.Errorf("the step's model is %q, want claude-opus-5-5, which the gateway's answer names, and not the requested %q", got, f.req.Model.ID)
+	}
+}
+
+// A call's usage says whether its provider reported its reasoning at all, so a reasoning count of
+// 0 the provider reported reads apart from one it never sent: the model gateway's Messages answer
+// reports thinking_tokens (0 here, the captured stream above), and Anthropic's own Messages usage
+// reports none; a Chat Completions usage reports it in completion_tokens_details alone, though
+// the SDK gives a 0 for a usage without them.
+func TestAUsageSaysWhetherTheProviderReportedReasoning(t *testing.T) {
+	t.Parallel()
+	gateway, err := os.ReadFile(filepath.Join("testdata", "gateway-claude-opus-5-5-messages.sse"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	detailed := chatStream("stop", chatUsage{Prompt: 10, Completion: 3}, "OK")
+	bare := detailed
+	bare.body = bytes.ReplaceAll(detailed.body, []byte(`"completion_tokens_details":{"reasoning_tokens":0},`), nil)
+	if bytes.Equal(bare.body, detailed.body) {
+		t.Fatalf("the stand-in's Chat Completions usage holds no completion_tokens_details to take out: %s", detailed.body)
+	}
+	for _, c := range []struct {
+		name     string
+		kind     Kind
+		reply    reply
+		reported bool
+	}{
+		{"the gateway's Messages answer", AnthropicMessages, reply{body: gateway}, true},
+		{"Anthropic's own Messages usage", AnthropicMessages, anthropicStream("end_turn", anthropicUsage{Input: 10, Output: 3}, anthropicText("OK")), false},
+		{"a Chat Completions usage with its details", OpenAIChat, detailed, true},
+		{"a Chat Completions usage without them", OpenAIChat, bare, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t, newStandIn(t, c.reply), c.kind, 1)
+			result, err := Run(context.Background(), f.req)
+			if err != nil || result.Fault != "" {
+				t.Fatalf("result %+v, %v", result, err)
+			}
+			if got := result.Usage; got.ReasoningReported != c.reported || got.Reasoning != 0 || !got.Metered {
+				t.Errorf("usage %+v, want metered, 0 reasoning, reasoning reported %t", got, c.reported)
+			}
+			if got := result.Steps[0].Usage.ReasoningReported; got != c.reported {
+				t.Errorf("the step's usage reports reasoning %t, want %t", got, c.reported)
+			}
+		})
 	}
 }
 
@@ -368,7 +414,7 @@ func TestAzureAnthropicSendsTheDeploymentNameAndTheBearerToken(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("%d model calls, want 1", len(got))
 	}
-	if got[0].path != "/anthropic/v1/messages" {
+	if got[0].path != "/anthropic"+AnthropicMessagesPath {
 		t.Errorf("the call went to %s, want the Messages path under /anthropic", got[0].path)
 	}
 	if auth := got[0].header.Get("Authorization"); auth != "Bearer the-azure-token" {

@@ -8,8 +8,9 @@ package main
 // branch's GitHub fake as the server's GitHub under a throwaway App; saves the delivery settings;
 // opens three delivery views of the deploy repository as the run's views do (openDeliveryViews);
 // publishes five merges, each told to the fake first and published as the driver's own messages
-// (mergeEnvelopes) by a population author; reads the server's /metrics; and finds each merge a
-// complete row of delivery_pull_requests, merged at its time and commit.
+// (mergeEnvelopes) by a population author; reads the server's /metrics; and finds a row of
+// delivery_pull_requests for each merge that is not partial, names its author and holds a merge
+// time.
 //
 // It runs from packages/envoy, with DISPATCH_TEST_DATABASE_URL naming the Postgres server the test
 // makes its database on (storetest.Open):
@@ -134,6 +135,7 @@ func putMergesE2ESettings(t *testing.T, base string) {
 	}
 }
 
+//nolint:paralleltest // it sends on http.DefaultTransport (http.Get, http.DefaultClient, shortClient in scrapeEnvoyMetrics), whose idle connections another test's httptest.Server.Close closes.
 func TestTheMergesDriverMovesTheHubsSeries(t *testing.T) {
 	database := storetest.Open(t)
 	_, natsURL := testnats.Start(t)

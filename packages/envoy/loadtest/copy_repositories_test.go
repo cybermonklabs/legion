@@ -43,6 +43,7 @@ func writeRepoRuleSource(t *testing.T, ctx context.Context, database *store.Stor
 // where the table holds none: after the repository rule no table holds any of them, so each column
 // makes the repository it names private on its own.
 func TestEachRepositoryColumnOfAPrivateRowMakesItsRepositoryPrivate(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	private := writeRepoRuleSource(t, ctx, database)
@@ -114,6 +115,7 @@ func TestEachRepositoryColumnOfAPrivateRowMakesItsRepositoryPrivate(t *testing.T
 // since a row that names no project or issue shows production no owner, and the copy holds it
 // nowhere; the second stays wherever it stands, since a public owner names it.
 func TestARowOfNoOwnerIsNoPublicOwnerOfARepository(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	private := writeRepoRuleSource(t, ctx, database)
@@ -148,6 +150,7 @@ func TestARowOfNoOwnerIsNoPublicOwnerOfARepository(t *testing.T) {
 // it: each form is renamed, in a text column as in a JSON one and past 2,048 bytes, and each other
 // name stays as it was.
 func TestTheRepositoryRuleRenamesEveryFormOfAPrivateRepository(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	private := writeRepoRuleSource(t, ctx, database)
@@ -209,6 +212,7 @@ func TestTheRepositoryRuleRenamesEveryFormOfAPrivateRepository(t *testing.T) {
 // label is the private repository, and names that repository in each of a public comment: every
 // column whose type holds text is renamed, and the enum, whose labels the schema fixes, is left.
 func TestTheRepositoryRuleReadsEachColumnByItsType(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	private := writeRepoRuleSource(t, ctx, database)
@@ -248,6 +252,7 @@ func TestTheRepositoryRuleReadsEachColumnByItsType(t *testing.T) {
 // that holds a repository: the rule cannot read its fields, so the copy stops naming the column
 // rather than leave what it holds.
 func TestTheRepositoryRuleRefusesACompositeColumnByName(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	private := writeRepoRuleSource(t, ctx, database)

@@ -316,7 +316,7 @@ func TestALiveFrameIsTimedFromItsCommit(t *testing.T) {
 		socket := newLiveSocket(context.Background(), conn, nil, nil)
 		socket.delivery = delivery
 		_ = conn.NetConn().Close()
-		if socket.writeFrame(liveDeliveredFrame{frame: LiveEventFrame{Type: "event", Sub: "feed", ID: "7", Event: []byte(`{}`)}, event: 7}) {
+		if socket.writeFrame(context.Background(), liveDeliveredFrame{frame: LiveEventFrame{Type: "event", Sub: "feed", ID: "7", Event: []byte(`{}`)}, event: 7}) {
 			t.Fatal("a write on a closed connection reported success")
 		}
 		if count, _, _ := socketSeries(t, registry); count != 0 || delivery.Waiting() != 0 {

@@ -692,7 +692,8 @@ func summarizePGLockWaits(samples []pgLockSample, interval time.Duration) []pgLo
 
 // --- loadgen pg-statements --------------------------------------------------------------------
 
-// pgStatementsOptions are the watcher's settings, as its flags give them; hotSet is the
+// pgStatementsOptions are the watcher's settings, as its flags give them. windowStart is the
+// window's start once the run has named it (metaWindowStart over its meta.json); hotSet is the
 // -hot-set-relations list, nil for none, and searchStatements the -search-statements patterns,
 // nil for none.
 type pgStatementsOptions struct {
@@ -700,6 +701,7 @@ type pgStatementsOptions struct {
 	interval         time.Duration
 	activityInterval time.Duration
 	window           time.Duration
+	windowStart      func() (time.Time, bool)
 	hotSet           []string
 	searchStatements []*regexp.Regexp
 	meaningGraphs    map[string]meaningBound
@@ -707,8 +709,9 @@ type pgStatementsOptions struct {
 }
 
 // collectPGStatements reads every row of pg_stat_statements and pg_stat_statements_info.dealloc at
-// the measured window's start, samples the lock waits until ctx ends or the window is over, then
-// reads every row and dealloc again at the window's end, before the drain. It never resets the
+// the measured window's start, as the run's meta.json names it once its warm-up is under way, so
+// the warm-up's statements are out; samples the lock waits until ctx ends or the window is over;
+// then reads every row and dealloc again at the window's end, before the drain. It never resets the
 // statistics: the window's statements are the increase of each row between the two reads, by
 // queryid, ranked by total execution time, and the list is partial when dealloc rose between the
 // reads (a statement the server evicted lost its start figures). pg_stat_io and track_io_timing
@@ -716,11 +719,11 @@ type pgStatementsOptions struct {
 // is walkable at them; the hot set's sizes, the database's size, shared_buffers and the extensions
 // are read at the start, and pg_stat_activity once every activityInterval from it. A database with
 // no pg_stat_statements is refused, since a step that read none is a reading a quiet step could not
-// be told from.
+// be told from, and so is a step that ends before the run names its window's start, whose
+// statements no start edge counts from.
 func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOptions) (pgStatementsOut, error) {
 	out := pgStatementsOut{
 		Extension:     pgStatementsExtension,
-		StartedAt:     time.Now().UTC(),
 		LockIntervalS: opt.interval.Seconds(),
 		Statements:    []rankedStatement{},
 		LockWaits:     []pgLockWaitGroup{},
@@ -755,42 +758,49 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 		return out, err
 	}
 	bytesSource := pgIOBytesSource(ioCols)
+	cancel()
 
-	// The window's start edge.
-	startStatements, err := db.windowStatements(setup)
+	// The window's start edge, once the window has started.
+	if err := untilWindowStart(ctx, opt.windowStart, opt.interval); err != nil {
+		return out, err
+	}
+	out.StartedAt = time.Now().UTC()
+	edge, edgeCancel := context.WithTimeout(ctx, pgReadTimeout)
+	defer edgeCancel()
+	startStatements, err := db.windowStatements(edge)
 	if err != nil {
 		return out, err
 	}
-	startDealloc, err := db.statementsDealloc(setup)
+	startDealloc, err := db.statementsDealloc(edge)
 	if err != nil {
 		return out, err
 	}
-	startIO, err := db.statIO(setup, bytesSource)
+	startIO, err := db.statIO(edge, bytesSource)
 	if err != nil {
 		return out, err
 	}
-	startTiming, err := db.ioTiming(setup)
+	startTiming, err := db.ioTiming(edge)
 	if err != nil {
 		return out, err
 	}
 	if opt.hotSet != nil {
-		if out.HotSet, err = readPGHotSet(setup, db, opt.hotSet); err != nil {
+		if out.HotSet, err = readPGHotSet(edge, db, opt.hotSet); err != nil {
 			return out, err
 		}
 	}
 	if opt.meaningGraphs != nil {
-		out.MeaningGraphs = &pgMeaningGraphsWindow{Start: meaningGraphsAt(setup, db, opt.meaningGraphs)}
+		out.MeaningGraphs = &pgMeaningGraphsWindow{Start: meaningGraphsAt(edge, db, opt.meaningGraphs)}
 	}
-	size, err := db.databaseSize(setup)
+	size, err := db.databaseSize(edge)
 	if err != nil {
 		return out, err
 	}
-	buffers, err := db.sharedBuffers(setup)
+	buffers, err := db.sharedBuffers(edge)
 	if err != nil {
 		return out, err
 	}
 	out.DatabaseBytes, out.SharedBuffersBytes = &size, &buffers
-	if out.Extensions, err = db.extensions(setup); err != nil {
+	if out.Extensions, err = db.extensions(edge); err != nil {
 		return out, err
 	}
 
@@ -888,6 +898,27 @@ func readPGHotSet(ctx context.Context, db pgStatsDB, names []string) (*pgHotSet,
 	return h, nil
 }
 
+// untilWindowStart returns once the window has started: once windowStart, read every interval,
+// names its start and that time has come. A ctx that ends first is an error: the step ended before
+// its window started, or before the run named its start.
+func untilWindowStart(ctx context.Context, windowStart func() (time.Time, bool), interval time.Duration) error {
+	for {
+		if ws, known := windowStart(); known {
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("the step ended before the window's start at %s, so no start edge was read", ws.UTC().Format(time.RFC3339))
+			case <-time.After(time.Until(ws)):
+				return nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return errors.New("the step ended before the run named its window's start in its meta.json, so no start edge was read")
+		case <-time.After(interval):
+		}
+	}
+}
+
 func runPGStatements(args []string) error {
 	fs := newCommandFlagSet("pg-statements", "", "")
 	step := fs.String("step", "", "the step directory the file is written in (required)")
@@ -895,6 +926,7 @@ func runPGStatements(args []string) error {
 	top := fs.Int("top", pgTopStatements, "how many statements to keep, ranked by the increase of their total execution time")
 	interval := fs.Duration("interval", pgLockInterval, "how often pg_locks is read for the step's lock waits")
 	window := fs.Duration("window", 0, "how long to sample before writing the file; 0 samples until SIGTERM or SIGINT")
+	meta := fs.String("meta", "", "the run's meta.json, whose window_start loadgen run writes before its window opens: the start edge is read at that time, so the warm-up's statements are out (without it, at once: for a harness whose run writes its meta.json on another machine)")
 	hotSetFile := fs.String("hot-set-relations", "", "file of relation names, one a line (# begins a comment), whose sizes are read at the window's start into hot_set (default: none)")
 	searchFile := fs.String("search-statements", "", "file of regular expressions (RE2), one a line (# begins a comment), any of which matches the normalized text of a statement of the search route: every such statement of the window goes into search_statements, however low it ranks (default: none)")
 	activityInterval := fs.Duration("activity-interval", pgActivityInterval, "how often pg_stat_activity's active backends are counted by wait-event type into activity")
@@ -906,8 +938,8 @@ func runPGStatements(args []string) error {
 	pgGiven.register(fs, "pg", &pg, pgValueRefusal, "direct Postgres URL of the step's database, with no password in it (required, or -pg-file)")
 	fs.StringVar(&pgFile, "pg-file", "", "file holding the -pg value, so no password reaches the command line")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen pg-statements -step <step dir> (-pg <postgres url> | -pg-file <path>) [-top <n>] [-interval <duration>] [-activity-interval <duration>] [-window <duration>] [-hot-set-relations <file>] [-search-statements <file>] [-meaning-graphs -bound <KIND>N|KIND>=N>...]")
-		_, _ = fmt.Fprintln(fs.Output(), "Reads every row of "+pgStatementsExtension+" and pg_stat_io at the window's start, samples the lock waits of")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen pg-statements -step <step dir> (-pg <postgres url> | -pg-file <path>) [-meta <step>/meta.json] [-top <n>] [-interval <duration>] [-activity-interval <duration>] [-window <duration>] [-hot-set-relations <file>] [-search-statements <file>] [-meaning-graphs -bound <KIND>N|KIND>=N>...]")
+		_, _ = fmt.Fprintln(fs.Output(), "Reads every row of "+pgStatementsExtension+" and pg_stat_io at the window's start (-meta's window_start), samples the lock waits of")
 		_, _ = fmt.Fprintln(fs.Output(), "pg_locks and the active backends of pg_stat_activity, and on SIGTERM reads every row again and writes the")
 		_, _ = fmt.Fprintln(fs.Output(), "ranked increases, those waits and backends and pg_stat_io's reads over the window as "+pgStatementsFileName+";")
 		_, _ = fmt.Fprintln(fs.Output(), "neither view is reset: the end read minus the start read is what a reset at the window's start would read.")
@@ -1010,8 +1042,12 @@ pg-statements.json fields:
 	}
 	defer db.close()
 
+	windowStart := func() (time.Time, bool) { return time.Time{}, true }
+	if *meta != "" {
+		windowStart = metaWindowStart(*meta)
+	}
 	opt := pgStatementsOptions{top: *top, interval: *interval, activityInterval: *activityInterval, window: *window,
-		hotSet: hotSet, searchStatements: search, lg: lg}
+		windowStart: windowStart, hotSet: hotSet, searchStatements: search, lg: lg}
 	if *meaningGraphs {
 		opt.meaningGraphs = meaningBounds
 	}

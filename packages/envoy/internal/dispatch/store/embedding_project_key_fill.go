@@ -184,18 +184,18 @@ const fillEmbeddingProjectKeysBatchQuery = `
 	)
 	select (select count(project_key) from labelled), (select done from moved)`
 
-// EmbeddingProjectKeyFillDone answers whether the pass has recorded itself finished, which is
-// the one column of the cursor row a reader outside the pass needs: the process that keeps
-// trying for the lease until the labelling is over reads it between tries
-// (api.RunEmbeddingProjectKeyFill), and reads it rather than calling the fill again, which would
-// write the fill's own "nothing to do" line every interval for the life of the process.
+// EmbeddingProjectKeyFillDone answers, through q, whether the pass has recorded itself finished,
+// which is the one column of the cursor row a reader outside the pass needs; a null done reads as
+// not finished. The process that keeps trying for the lease until the labelling is over reads it
+// between tries (api.RunEmbeddingProjectKeyFill), and reads it rather than calling the fill again,
+// which would write the fill's own "nothing to do" line every interval for the life of the process.
 //
 // It costs one row of a one-row table by its only key and takes no lock: a pass running in
 // another process holds that row `for update` only for the length of a batch, and a reader that
 // sees the value a batch is about to change tries again at its own interval.
-func (s *Store) EmbeddingProjectKeyFillDone(ctx context.Context) (bool, error) {
+func EmbeddingProjectKeyFillDone(ctx context.Context, q Queryer) (bool, error) {
 	var done bool
-	if err := s.Pool.QueryRow(ctx, "select done from embeddings_project_key_backfill").Scan(&done); err != nil {
+	if err := q.QueryRow(ctx, "select coalesce(done, false) from embeddings_project_key_backfill").Scan(&done); err != nil {
 		return false, fmt.Errorf("read whether the embeddings project_key fill is finished: %w",
 			progressRowGone(ErrEmbeddingProjectKeyProgressGone, err))
 	}

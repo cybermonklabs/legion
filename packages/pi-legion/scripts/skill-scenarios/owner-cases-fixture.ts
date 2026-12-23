@@ -177,7 +177,6 @@ export const OWNER_CASES_ROW_FIXTURE = {
   docsGlue: "SeedRendering and ReplacementRendering",
   declares: {
     fileUnderRoleNameRefusal: true,
-    specWriter: true,
     roleFileConversion: true,
     filePreconditionRefusal: false,
     fileVersionTokens: true,

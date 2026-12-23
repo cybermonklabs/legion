@@ -534,7 +534,9 @@ func (k *Keys) read(ctx context.Context) ([]jose.JSONWebKey, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: reading %s: %w", ErrKeySet, k.jwksURI, err)
 	}
-	defer resp.Body.Close()
+	// The answer is the status and the set decoded before the body closes: a close error cannot
+	// change it.
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("%w: %s answered %s", ErrKeySet, k.jwksURI, resp.Status)
 	}

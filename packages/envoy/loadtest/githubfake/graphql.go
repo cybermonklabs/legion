@@ -371,6 +371,7 @@ func (f *Fake) repositoryObject(full string) *graphQLObject {
 		"nameWithOwner": scalar(full),
 		"databaseId":    scalar(repositoryPayload(full)["id"]),
 		"visibility":    scalar("PUBLIC"),
+		"isPrivate":     scalar(false),
 		"defaultBranchRef": object(func() *graphQLObject {
 			return objectOf("Ref", fields{
 				"name":   scalar(defaultBranch),
@@ -397,10 +398,14 @@ func (f *Fake) repositoryObject(full string) *graphQLObject {
 			return f.pullRequestObject(full, number)
 		},
 		// A commit by its whole sha (oid), or by a ref (expression), which resolves as the REST
-		// read of a branch's commit does.
+		// read of a branch's commit does; an expression of a ref and a path (<ref>:<path>) is the
+		// file at that path, which, as the REST read of one is, is empty.
 		"object": func(arguments map[string]any) any {
 			sha := stringArgument(arguments, "oid")
 			if expression := stringArgument(arguments, "expression"); sha == "" && expression != "" {
+				if _, path, ok := strings.Cut(expression, ":"); ok && path != "" {
+					return f.blobObject()
+				}
 				sha = expression
 				if !wholeSHA.MatchString(sha) {
 					sha = f.branchSHA(full, expression)
@@ -414,18 +419,18 @@ func (f *Fake) repositoryObject(full string) *graphQLObject {
 	})
 }
 
+// blobObject is a file of a commit: empty, as the REST read of one is.
+func (f *Fake) blobObject() *graphQLObject {
+	return objectOf("Blob", fields{"byteSize": scalar(0), "isBinary": scalar(false), "isTruncated": scalar(false), "text": scalar("")})
+}
+
 // commitObject is the commit at sha of repository full: its rollup is SUCCESS where its head has
 // check runs (headCheckRuns, each of which succeeded) and null where it has none; each of its
-// files is empty, as the REST read of one is; and it has no check suite of an approval check's
-// App.
+// files is empty (blobObject); and it has no check suite of an approval check's App.
 func (f *Fake) commitObject(full, sha string) *graphQLObject {
 	rollup := func() *graphQLObject { return objectOf("StatusCheckRollup", fields{"state": scalar("SUCCESS")}) }
 	file := func() *graphQLObject {
-		return objectOf("TreeEntry", fields{
-			"object": object(func() *graphQLObject {
-				return objectOf("Blob", fields{"byteSize": scalar(0), "isBinary": scalar(false), "isTruncated": scalar(false), "text": scalar("")})
-			}),
-		})
+		return objectOf("TreeEntry", fields{"object": object(f.blobObject)})
 	}
 	return objectOf("Commit", fields{
 		"oid": scalar(sha),
@@ -485,13 +490,17 @@ func ReviewCount(sha string) int {
 }
 
 // pullRequestObject is pull request number of repository full as its REST read answers it (pullOf):
-// at its head; open, or merged at its merge time, by its author and with its labels where the fake
-// was told of the merge; with the reviews its head draws (ReviewCount), no stack and no timeline
-// event, of either of the two types the server reads a merge queue's events as.
+// at its head; open, closed where the copy holds it closed, or merged at its merge time, by its
+// author and with its labels where the fake was told of the merge; with the reviews its head draws
+// (ReviewCount), no stack and no timeline event, of either of the two types the server reads a merge
+// queue's events as.
 func (f *Fake) pullRequestObject(full string, number int) *graphQLObject {
 	facts := f.pullOf(full, number)
 	head := facts.head
 	state, created, updated, merged, author := "OPEN", recorded, recorded, any(nil), appSlug
+	if facts.closed {
+		state = "CLOSED"
+	}
 	var labels []*graphQLObject
 	if facts.merged != nil {
 		at := facts.merged.at

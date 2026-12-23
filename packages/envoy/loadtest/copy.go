@@ -98,6 +98,17 @@ type copyRecord struct {
 	Source copySource `json:"source"`
 	// MultipleRule says how Multiple was chosen, and from which counts.
 	MultipleRule copyMultipleRule `json:"multiple_rule"`
+	// ReadyAt is when the copy's build ended, which its ranking marks once (markReady): each run
+	// on the copy starts at most 24 hours after it.
+	ReadyAt *time.Time `json:"ready_at,omitempty"`
+}
+
+// markReady records at as the time the copy is ready. A ranking run again on a ready copy keeps the
+// first time, which the copy's runs are held to.
+func (r *copyRecord) markReady(at time.Time) {
+	if r.ReadyAt == nil {
+		r.ReadyAt = &at
+	}
 }
 
 // The kinds of copySource.Kind.
@@ -109,10 +120,12 @@ const (
 
 // copySource is copy.json's source. For a restored dump the restore wrote it into the database
 // (restore.go), and the copy reads it from there; for a seed or a database outside the pod,
-// SnapshotTime is the time the run gives.
+// SnapshotTime and BuildStartedAt are the times the run gives. BuildStartedAt is the start of the
+// copy's build: the restore's start, or the creation of a database no restore loaded.
 type copySource struct {
 	Kind                 string     `json:"kind"`
 	SnapshotTime         time.Time  `json:"snapshot_time"`
+	BuildStartedAt       time.Time  `json:"build_started_at"`
 	DumpPrefix           string     `json:"dump_prefix,omitempty"`
 	ManifestSHA256       string     `json:"manifest_sha256,omitempty"`
 	ReleaseLastMigration string     `json:"release_last_migration,omitempty"`

@@ -10,15 +10,13 @@
 # virtual machines, so only the transport changes, from kubectl exec to ssh.
 #
 #   sample.sh -h | --help
-#   sample.sh [-i SECONDS] [-n ROUNDS] [-m MACHINE ROLE] [-c CGROUP ROOT] [-p PROC]
-#             [--] ROLE[=CGROUP DIR] ...
+#   sample.sh [-i SECONDS] [-n ROUNDS] [-m MACHINE ROLE] [--] ROLE[=CGROUP DIR] ...
 #
 # -i is the interval (default 5 s); -n is the number of sampling rounds (default 0, no limit).
 # The collector keeps ssh open for the whole run and ends it itself. -m names the role for
-# the machine reading (default vm). -c is the cgroup root (default /sys/fs/cgroup); a role
-# with no "=" reads <cgroup root>/<role>. -p sets the proc directory (default /proc).
-# -- ends the options. -c and -p let sample.test.sh read a prepared tree. An unreadable file
-# yields an "error" line in that reading rather than dropping the reading.
+# the machine reading (default vm). A role with no "=" reads /sys/fs/cgroup/<role>. -- ends the
+# options. An unreadable file yields an "error" line in that reading rather than dropping the
+# reading.
 set -u
 
 interval=5
@@ -39,14 +37,12 @@ while [ $# -gt 0 ]; do
       sed -n '2,/^set -u/p' "$0" | sed '$d; s/^# \{0,1\}//'
       exit 0
       ;;
-    -i | -n | -m | -c | -p)
+    -i | -n | -m)
       [ $# -ge 2 ] || die "$flag needs a value"
       case $flag in
         -i) interval=$2 ;;
         -n) rounds=$2 ;;
         -m) machine_role=$2 ;;
-        -c) cgroup_root=$2 ;;
-        -p) proc=$2 ;;
       esac
       shift 2
       ;;

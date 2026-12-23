@@ -11,10 +11,9 @@
 // completed has its completion taken, and the daemon writes its review record.
 // scripts/e2e/late-completion.sh builds this driver with `-tags e2e`, starts the nats-server it
 // runs against and takes the PostgreSQL its caller names (LEGION_TEST_PG_DSN); its `--claude`
-// opt-in runs TestLateCompletionsThroughTheRealClaudeLegionToolLive the same way. CI's
-// step-models-chain job selects that Claude Code test through Bazel with no script: with
-// LEGION_E2E_NATS_URL unset it takes the package's own broker (workflowNATS), and the job's
-// PostgreSQL service is its store.
+// opt-in runs TestLateCompletionsThroughTheRealClaudeLegionToolLive the same way. The Bazel
+// step-models chain runs the Claude Code test on the target's own NATS and PostgreSQL, with
+// LEGION_E2E_NATS_URL unset.
 //
 // The unit tests already hold each half: pi-shared's handoff-record.test.ts the commit the tool
 // sends for a phase its claim has left, and internal/api's handoff_test.go and
@@ -91,7 +90,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
@@ -101,6 +99,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -192,25 +191,29 @@ type lateAnswer struct {
 	lines  []loggedRecord
 }
 
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestLateCompletionsThroughTheRealLegionToolLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
-	proveLateCompletionPairing(t, runtime.BackendOmp)
+	proveLateCompletionPairing(t, runtime.BackendOmp, "")
 }
 
+//nolint:paralleltest // fixtureenv.Live restores the script's environment outside Bazel, and the proof can set LEGION_E2E_DAEMON_LOG with t.Setenv. Outside Bazel that environment can name LEGION_OMP_PATH; the Bazel run keeps TestMain's guard and its gh stand-in instead of restoring the runner's.
 func TestLateCompletionsThroughTheRealClaudeLegionToolLive(t *testing.T) {
-	// Not parallel: fixtureenv.Live restores the process environment, including LEGION_OMP_PATH, with t.Setenv.
-	fixtureenv.Live(t)
-	proveLateCompletionPairing(t, runtime.BackendClaude)
+	if os.Getenv("LEGION_TEST_BUILD_BAZEL") == "" {
+		fixtureenv.Live(t)
+	}
+	runOwnedOmpProof(t, func(homeRoot string) {
+		proveLateCompletionPairing(t, runtime.BackendClaude, homeRoot)
+	})
 }
 
 // proveLateCompletionPairing runs the proof once, or, with OLD plugins, once for each OLD turn the
 // swap to the selected server keeps (oldSubcase), each on a store, issue and evidence directory of
 // its own, and writes the row's one receipt once every run passed.
-func proveLateCompletionPairing(t *testing.T, backend runtime.Backend) {
+func proveLateCompletionPairing(t *testing.T, backend runtime.Backend, homeRoot string) {
 	inputs := loadTwoTreeInputs(t)
 	if inputs == nil || inputs.Old == nil {
-		r := newLateCompletionLive(t, backend, inputs, "")
+		r := newLateCompletionLive(t, backend, inputs, "", homeRoot)
 		r.proveLateCompletions()
 		r.recordTwoTreePairing()
 		return
@@ -234,7 +237,7 @@ func proveLateCompletionPairing(t *testing.T, backend runtime.Backend) {
 				testnats.Empty(t, os.Getenv(liveNATSURLEnv))
 			}
 			fmt.Printf("== subcase %s\n", subcase)
-			r := newLateCompletionLive(t, backend, inputs, string(subcase))
+			r := newLateCompletionLive(t, backend, inputs, string(subcase), homeRoot)
 			r.proveLateCompletions()
 			runs = append(runs, r.twoTreeRun())
 		})
@@ -256,7 +259,7 @@ func (r *lateCompletionLive) proveLateCompletions() {
 	r.step("step7-the-merger-completes-after-the-merge-in-verifying", r.mergerCompletesLate)
 }
 
-func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTreeInputs, subcase string) *lateCompletionLive {
+func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTreeInputs, subcase, homeRoot string) *lateCompletionLive {
 	t.Helper()
 	omp := os.Getenv(liveOmpPathEnv)
 	if omp == "" {
@@ -359,9 +362,14 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	} else {
 		r.legion = buildProofLegion(t, root, work)
 	}
-	r.home = filepath.Join(work, "omp-home")
 	r.profile = "legion-late-completion-" + strings.ToLower(r.cfg.Project)
-	installProofPlugins(t, root, work, r.home, r.profile, omp)
+	if homeRoot == "" {
+		r.home = filepath.Join(work, "omp-home")
+		installProofPlugins(t, root, work, r.home, r.profile, omp)
+	} else {
+		r.home = filepath.Join(homeRoot, r.profile)
+		packProofPlugins(t, root, work, r.home, r.profile, omp)
+	}
 	if backend == runtime.BackendClaude {
 		claude.PluginDir = buildClaudeEnvoy(t, root, work, claude.Bun)
 		r.note("built the claude-envoy plugin this checkout ships into %s", claude.PluginDir)
@@ -544,7 +552,7 @@ func (r *lateCompletionLive) seed() {
 	ctx := context.Background()
 	listed := r.dispatch.issue(r.key)
 	engine := workflow.New(r.records, engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(ctx, r.st.Pool(), "the late completion's seed", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: r.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.key, Project: r.cfg.Project,
 			Title: listed.Title, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
@@ -900,8 +908,7 @@ func (r *lateCompletionLive) repeatCompletion(role claim.Role, marker string, in
 func (r *lateCompletionLive) commitAsTester() string {
 	t := r.t
 	t.Helper()
-	// The tester's testing task adopts the shared working copy, moving it to the branch head, before
-	// its turn starts; a commit made before that adoption is left off the working copy it moves.
+	// The tester commits in the turn its testing task began, as a tester commits its notes.
 	r.testerCall.awaitReached(t, paneReady)
 	writeProofFile(t, filepath.Join(r.workspace, "test-notes.txt"), "The tester's notes on "+r.head+".\n")
 	r.workspaceJJ("commit", "-m", "test "+r.key+": notes on the head under test", "test-notes.txt")

@@ -1,0 +1,323 @@
+package main
+
+import (
+	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/mergestate"
+)
+
+const backgroundFactsEvents = `select count(*) from events where id > coalesce((select position from issue_facts_cursor where name = 'events'), 0)`
+
+// The recovery compares tuple counts, not their largest sequence: concurrent writers can commit
+// out of sequence. A plan and a run that both moved leave one stored issue owed (workflowMoved).
+var backgroundFactsWorkflow = `select count(*) from issue_facts fact
+	where fact.plan_tuples <> ` + workflowstore.PlanTuplesOf("fact.issue_key") + `
+	   or fact.run_tuples <> ` + workflowstore.RunTuplesOf("fact.issue_key")
+
+// backgroundLoops are the loops loadgen background counts, in the order the files list them.
+var backgroundLoops = []backgroundLoopDef{
+	{
+		name: "embedding queue", unit: "embeddings", tables: []string{"embeddings"},
+		// embedqueue's pending rows, as its scan and nextPendingDue read them.
+		count: `select count(*) from embeddings where embedded_hash is distinct from content_hash and not dead`,
+		class: classReMark, raise: raiseEmbeddings,
+	},
+	{
+		name: "keyword fill", unit: "events", tables: []string{"events", "search_text_versions", "search_text_versions_fill", "search_text_versions_spec"},
+		// textversions' fill reads every event above its cursor.
+		count: `select count(*) from events where id > coalesce((select event_id from search_text_versions_fill where id = 1), 0)`,
+		class: classReMark, raise: raiseKeywordFill,
+	},
+	{
+		name: "search items worker", unit: "queued items", tables: []string{"search_items", "search_items_queue"},
+		count: `select count(*) from search_items_queue`,
+		class: classReMark, raise: raiseSearchItems,
+	},
+	{
+		name: "reference excerpt reconciliation", unit: "mentions", tables: []string{"refs", "artifact_retirements"},
+		// refs' drift: a document's mention whose excerpt_version is null, a retired document's
+		// apart, which the reconciliation never lists.
+		count: `select count(*) from refs r where r.from_kind = 'artifact' and r.excerpt_version is null
+			and not exists (select 1 from artifact_retirements x where x.artifact_id = r.from_id::uuid)`,
+		class: classReMark, raise: raiseReferenceExcerpts,
+	},
+	{
+		name: "check states settler", unit: "issues",
+		tables: []string{"check_states_owed", "check_states", "check_state_sets", "check_results", "artifacts", "document_blocks", "pull_request_heads", "issue_external_links"},
+		count:  `select count(distinct issue_key) from check_states_owed`,
+		class:  classReMark, raise: raiseCheckStates, summarize: summarizeCheckStatesOwed,
+		why: "step 2's stop of the worker cannot hold it: every Dispatch process runs the settler (api.Background.RunCheckStates), " +
+			"the api and rooms pods as the worker, and step 1's other drains feed it, as an index write of a Verification document's check block marks its issue",
+		drain: &phaseDrain{last: true, bound: 3 * time.Minute,
+			how: "every process's settler, woken by each mark (api.CheckStatesOwedChannel), settles the issues with a mark due now, 20 a pass, " +
+				"a pass at least a second after the last and a failed pass again 30 s on (api's checkStatesProduction); step 1 drains it after every other drain, " +
+				"whose writes mark issues, until no issue holds a mark due now (due_at <= now()) and reads that back a poll later, so step 2 reads R with it drained; " +
+				"a mark due later, a CI record's read again after a failed read or at its expiry, is no work a pass takes before it falls due, so the drain counts none",
+			drained: `select count(distinct issue_key) from check_states_owed where due_at <= now()`},
+	},
+	{
+		name: "suggestion outcome sweep", unit: "events", tables: []string{"events", "suggestion_outcome_cursor"},
+		count: `select count(*) from events where id > coalesce((select event_id from suggestion_outcome_cursor), 0)`,
+		class: classReMark, raise: raiseSuggestionSweep,
+		// The copy keeps the cursor row with a null cursor, which only a serving process's first pass
+		// sets; the pre-window phase reads B once Dispatch serves the copy.
+		unmeasuredWhen: `select coalesce((select event_id is null from suggestion_outcome_cursor), true)`,
+		unmeasuredWhy: "its cursor is null, so its next pass judges every pending suggestion once against all its events and then " +
+			"sets the cursor to the newest event (internal/dispatch/api/suggestion_outcomes.go:316-361): no count of events past a cursor measures that",
+	},
+	{
+		name: "outbox publisher", unit: "events", tables: []string{"events"},
+		// outbox's owed events, as readOldestUnsentSQL reads them.
+		count: `select count(*) from events where published_at is null and (payload ->> 'pending') is distinct from 'true'`,
+		class: classPhase, why: "step 1 waits for the outbox to publish every event; step 3's logged writes append events " +
+			"(events.Broker.QueueAppendWithLogins), and marking a published event unpublished would send it again",
+		drain: &phaseDrain{bound: 5 * time.Minute,
+			how: "the publisher, woken at each commit, publishes every event past its cursor (outbox's publisher)"},
+	},
+	{
+		name: "compaction sweep", unit: "documents", tables: []string{"doc_compaction_owed"},
+		count: `select count(*) from doc_compaction_owed`,
+		class: classPhase, why: "step 1 reads each live owed document once, which queues its room on the reading process " +
+			"(PgVersioned.loadStored notes it, noteStoredUpdates queues it), and counts apart one deleted or with no document row, and one whose read answers 410 " +
+			"or 404 in a project the reader does not see, which only the hourly sweep compacts; step 3's edits owe each edited " +
+			"document a compaction (docs/append_writes.go:315-318), and step 4's stop of every api and rooms pod leaves each pod's " +
+			"queued rooms owed",
+		drain: &phaseDrain{bound: 5 * time.Minute, readDocuments: true, period: "internal/dispatch/docs.compactTail",
+			begin: 18 * time.Minute, beginPeriod: "internal/dispatch/docs.compactMaxTailAge",
+			how: "one read of each live owed document's text (" + phaseDocumentRead + ") queues it on the reading process, whose queue first checks it compactTail (2 minutes) on and compacts it once it is due, " +
+				"which for a document whose rows after its first are under 16 is compactMaxTailAge (15 minutes) after the oldest of them, so the setup wait's begin bound, " +
+				"compactMaxTailAge, compactTail and a minute for the reads, covers the documents the seed or the copy wrote just before it, and a retry backs off to a minute; " +
+				"an owed document deleted or with no document row is counted apart and left to the hourly sweep, since Dispatch answers its read 410 or 404, which queues nothing, " +
+				"and so is one whose read Dispatch answers 410, or 404 for a document of a project the reader does not see",
+			drained: `select count(*) ` + liveOwedDocuments + ` and o.artifact_id <> all(coalesce($1::uuid[], '{}'))`,
+			apart: `select count(*) filter (where d.deleted_at is not null), count(*) filter (where a.id is null)
+				from doc_compaction_owed o left join artifacts a on a.id = o.artifact_id left join artifact_deletions d on d.artifact_id = o.artifact_id`},
+		lowerOnly: "its drainer, each api and rooms pod's compaction queue, runs through the phase, and at ten times the documents " +
+			"it can fall behind, so its upper side would fail a correct run",
+	},
+	{
+		name: "edit notices", unit: "notices", tables: []string{"document_edit_notices"},
+		count: `select count(*) from document_edit_notices`,
+		class: classPhase, why: "step 1 waits for every due notice to go; step 3's versions that credit a person owe their " +
+			"document a notice (docs/edit_notices.go:79-110), and a notice made again would message its followers of no edit",
+		drain: &phaseDrain{bound: 2 * time.Minute, period: "internal/dispatch/docs.defaultEditNoticeQuiet",
+			how: "the sweep sends each notice once its quiet time (30 s) has passed, at most 5 s apart (docs' edit notice sweep)"},
+	},
+	{
+		name: "settlement resumption", unit: "documents", tables: []string{"doc_settlements_pending"},
+		count: `select count(*) from doc_settlements_pending`,
+		class: classUngated, why: "a pod's graceful stop settles each document it holds within its drain (docs.ShutdownDrainBudget, " +
+			"internal/dispatch/docs/service.go:1518-1529), so what the resumption owes at a start is what that drain could not finish, " +
+			"near 0 and not M times anything: the report gives its count in both runs with this reason, and no run of c-copy-background " +
+			"shows R20's \"at a chosen multiple of today's\" for it. Step 1 drains it as a phase loop, and step 3's edits owe their " +
+			"documents settlements (internal/dispatch/docs/pending_authors.go:589-613)",
+		drain: &phaseDrain{bound: 5 * time.Minute, period: "internal/dispatch/docs.SettlementResumeInterval",
+			how: "the resumption arms each settlement owed a minute or more, every minute (docs.SettlementResumeInterval)"},
+	},
+	{
+		name: "term statistics refresh", unit: "queued changes", tables: []string{"search_term_queue"},
+		count: `select count(*) from search_term_queue`,
+		class: classPhase, why: "step 1 waits for a refresh to take every queued change; step 3's writes to searched text queue " +
+			"changes through the server's triggers, and a change queued again would take its old text out twice",
+		drain: &phaseDrain{bound: 11 * time.Minute, period: "internal/dispatch/api.SearchTermStatsInterval",
+			how: "the leased refresh takes every queued change every 10 minutes (api.SearchTermStatsInterval)"},
+	},
+	{
+		name: "Legion facts", unit: "input debts", tables: []string{"events", "issue_facts_cursor", "issue_facts", "workflow_tuples"},
+		count: `select (` + backgroundFactsEvents + `), (` + backgroundFactsWorkflow + `)`,
+		parts: []backgroundCountDef{
+			{name: "events", unit: "events"},
+			{name: "workflow", unit: "issues"},
+		},
+		class: classPhase, why: "step 1 waits for the events cursor and the stored plan_tuples/run_tuples counts to catch up; " +
+			"step 3 appends events and writes plans and runs, whose commit signals wake WorkflowSignals (legionfacts/workflow_feed.go); " +
+			"the workflow count uses workflowMoved's OR of the server's PlanTuplesOf and RunTuplesOf terms, once per stored issue " +
+			"even when both changed. Events and workflow issues are separate input debts, not distinct recomputations; " +
+			"no test shows that a second read repeats nothing, so neither part is re-marked",
+		drain: &phaseDrain{bound: 5 * time.Minute, period: "internal/dispatch/legionfacts.Freshness",
+			how: "the consumer's event feed and WorkflowSignals compute their touched issues; each committed pass advances its event cursor " +
+				"and stores the plan/run tuple counts it read (legionfacts/workflow_feed.go's workflowMoved and store.go's upsert); " +
+				"step 1 waits for both input debts to reach zero"},
+	},
+	{
+		name: "deploy fan-out", unit: "deploys", tables: []string{"deploys"},
+		count: `select count(*) from deploys where fanned_out_at is null`,
+		class: classPhase, why: "step 1 waits for every recorded deploy to fan out; step 3's deploy runs record deploys, and " +
+			"a deploy marked owed again would append its deploy.recorded events to each issue again (delivery/deploy_fan_out.go)",
+		drain: &phaseDrain{bound: 3 * time.Minute, period: "internal/dispatch/delivery.DeployFanOutScan",
+			how: "the fan-out, woken by each deploy and scanning every minute, fans each recorded deploy out (delivery.DeployFanOutScan)"},
+	},
+	{
+		name: "merge-group cancel", unit: "events", tables: []string{"merge_group_cancel_events"},
+		count: `select count(*) from merge_group_cancel_events where decided_at is null`,
+		class: classPhase, why: "step 1 waits for every open event to be decided; step 3's merge_group deliveries from the webhook " +
+			"sender (loadgen webhooks) open them in each repository the copy's DISPATCH_MERGE_GROUP_CANCELS names " +
+			"(mergewindow/cancel's RecordEvent), and an event opened again would call GitHub's cancel again",
+		drain: &phaseDrain{bound: 5 * time.Minute,
+			how: "the worker, woken by each event, decides each open event (mergewindow/cancel's worker)"},
+	},
+	{
+		name: "merge window reconcile", unit: "owed reads", tables: []string{"pull_request_link_reads", "pull_request_window_facts"},
+		count: `select (select count(*) from pull_request_link_reads where due_at < 'infinity')
+			+ (select count(*) from pull_request_window_facts where queue_request is not null)
+			+ (select count(*) from pull_request_window_facts where approval_check_asked_at is not null)`,
+		class: classPhase, why: "step 1 waits for the reconcile to read them; step 3's issue writes that change a pull request's " +
+			"link owe a read (pull_request_link_reads), and its queue moves and check settlements owe queue " +
+			"and approval check reads (delivery/window_reconcile.go's Refresh)",
+		drain: &phaseDrain{bound: 10 * time.Minute, period: "internal/dispatch/delivery.WindowReconcileInterval",
+			how: "the reconcile reads each owed read every 5 minutes (delivery.WindowReconcileInterval)"},
+	},
+	{
+		name: "merge window", unit: "changes and events", tables: []string{"merge_window_dispatch_changes", "merge_window_events"},
+		count: `select (select count(*) from merge_window_dispatch_changes)
+			+ (select count(*) from merge_window_events where decided_at is null)`,
+		class: classPhase, why: "step 1 waits for the evaluator to journal and decide them; step 3's issue writes add Dispatch " +
+			"changes through their trigger, and GitHub's events add journal rows (mergewindow/decisions.go); " +
+			"a row undecided again would post its verdict again",
+		drain: &phaseDrain{bound: 10 * time.Minute, period: "internal/dispatch/mergewindow.PassInterval",
+			how: "the evaluator journals and decides each row at least every 5 minutes (mergewindow.PassInterval)"},
+	},
+	{
+		name: "search coverage counts", unit: "delta rows", tables: []string{"search_coverage_deltas"},
+		count: `select count(*) from search_coverage_deltas`,
+		class: classPhase, why: "step 1 waits for a fold to take every delta row; step 3's writes to counted tables add delta " +
+			"rows through their triggers (embedqueue/counts.go), which no fold can give back",
+		drain: &phaseDrain{bound: 2 * time.Minute, period: "internal/dispatch/embedqueue.coverageFoldInterval",
+			how: "a fold takes every delta row every 10 s (embedqueue's coverage fold); step 1 drains the rows at or below the largest id at its start, " +
+				"since the embedder's standing backlog keeps writing rows, which step 2's stop of the worker ends",
+			mark:   `select coalesce(max(id), 0) from search_coverage_deltas`,
+			marked: `select count(*) from search_coverage_deltas where id <= $1`,
+			since:  `select count(*) from search_coverage_deltas where id > $1`},
+	},
+	{
+		name: "kept backlink counts", unit: "marked asks and pending changes", tables: []string{"backlink_marks", "backlink_pending"},
+		// refs.KeptCounts' marks, by ask as its recount reads them, and its pending changes.
+		count: `select (select count(distinct target_id) from backlink_marks where target_kind = 'ask') + (select count(*) from backlink_pending)`,
+		class: classPhase, why: "step 1 waits for the worker to turn every pending change into marks and count every marked ask " +
+			"again; step 3's writes that link to an ask or a part of one, or change a block, a node or a document the count reads, " +
+			"mark asks or queue changes through the marking triggers (migrations 20261221015401 to 20261221015412). It is not " +
+			"re-marked: a raise would need asks whose stored count is current, which only the storage identity the server's own " +
+			"SQL reads tells (refs' keptCountStorage), and the copy holds no count until the fill makes one",
+		uncounted: "the asks its fill owes a first count under this build's definition and the copy's storage identity " +
+			"(internal/dispatch/refs/kept_counts_worker.go's fillNext): every ask from the copy's first boot, since the copy " +
+			"empties the counts (copyRules' backlink_counts), and every ask again after each everything pending change, on " +
+			"which the worker raises the epoch; step 1 drains none of them, and step 3 feeds them only through such a change",
+		drain: &phaseDrain{bound: 5 * time.Minute,
+			how: "the worker of every process, woken at each commit that marks, takes up to 1,000 pending changes or 10 marked asks a unit, before any fill, and waits as long as each unit took (refs.KeptCounts)"},
+	},
+	{
+		name: "maintenance sweep", unit: "rows", tables: []string{"dpop_proofs", "meaning_vectors_owner_repairs"},
+		count: `select (select count(*) from meaning_vectors_owner_repairs) + (select count(*) from dpop_proofs where expires_at <= now())`,
+		class: classPhase, why: "step 1 waits for a pass to sweep them; step 3's embedding writes queue meaning vector owner " +
+			"repairs, and its DPoP requests spend proofs whose records expire about two minutes later " +
+			"(internal/ciphertoken's ProofClockSkew and ProofLifespan, dpopreplay's jtiRetentionMargin); nothing swept can be owed again",
+		uncounted: "request keys, owed only 24 hours after their write (contracts.IdempotencyKeyTTL); command bar runs, " +
+			"owed only past their hour or after the pod answering them died (api/going.go:640-666); search records, " +
+			"owed 90 days after their search (api/search_records_sweep.go:12); and the deliveries a dead process left: " +
+			"the phase's time makes none of these",
+		drain: &phaseDrain{bound: 5 * time.Minute, period: "internal/dispatch/api.MaintenanceSweepInterval",
+			how: "the sweep runs every minute (api.MaintenanceSweepInterval) and a spent DPoP proof's record is owed about two minutes after it"},
+	},
+	{
+		name: "delivery intakes", unit: "messages", consumers: []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable},
+		class: classPhase, why: "step 1 waits for both consumers to hold no message; step 3's webhook sender (loadgen webhooks), " +
+			"through the listener, and the merges driver publish GitHub's notifications at the multiple while the worker is " +
+			"stopped, and a message acknowledged cannot be owed again",
+		drain: &phaseDrain{bound: 5 * time.Minute,
+			how: "the intakes take each message as it comes (delivery.StartIntakes)"},
+	},
+	{
+		name: "Legion state intake", unit: "messages", consumers: []string{bus.DispatchLegionStateDurable},
+		class: classPhase, why: "step 1 waits for its consumer to hold no message; from step 2 stub-legion holds publishing, " +
+			"step 3 publishes each fixed-seed multiple-1 arrival M times as separate transactions with separate message ids, " +
+			"and publishing holds again until step 7, so only step 3 adds the phase's M-fold pending messages " +
+			"and an acknowledged message cannot be owed again",
+		drain: &phaseDrain{bound: 5 * time.Minute,
+			how: "the intake takes each message as it comes"},
+	},
+	{
+		name: "CI verify", unit: "requests", keys: &backgroundKeys{bucket: bus.CIStateBucket, filters: []string{"verify.*.*.*.*", "read.*.*.*.*"}},
+		class: classPhase, why: "step 1 waits for every verify and read request to be answered; step 3's CI deliveries from the " +
+			"webhook sender (loadgen webhooks) make the listener write requests (internal/cistore's verify and read requests), " +
+			"and an answered request is deleted",
+		drain: &phaseDrain{bound: 5 * time.Minute, period: "internal/dispatch/cireconcile.VerifyInterval",
+			how: "the verify loop answers each request every 5 s (cireconcile.VerifyInterval)"},
+	},
+	{
+		name: "merge-state reader", unit: "records",
+		keys: &backgroundKeys{bucket: bus.MergeStateBucket, filters: []string{mergestate.AllKeys}, owes: mergeStateReadDue,
+			what: "records whose read is due (mergestate.Record.Due)"},
+		class: classPhase, why: "step 1 waits for the reader to read every record whose read is due; step 3's push and " +
+			"pull_request deliveries from the webhook sender (loadgen webhooks) reach the pull requests loadgen pr-subscribers " +
+			"subscribes at the multiple, and the listener owes each a read (mergestate.Listener.Observe); a read answered " +
+			"owes nothing until another delivery owes one",
+		drain: &phaseDrain{bound: 10 * time.Minute, period: "internal/mergestate.PassInterval",
+			how: "the reader of every process reads each due record, five to a GraphQL query, every 5 s (mergestate.PassInterval); " +
+				"a topic's discovery owes its pull request's read at the next pass"},
+	},
+	{
+		name: "refs forms reconciliation", unit: "texts",
+		tables: []string{"refs_forms_owed", "refs_decisions_forms_owed", "refs_decisions_forms_seed_owed", "refs_store_forms_owed", "refs_result_forms_owed"},
+		count: `select (select count(*) from refs_forms_owed) + (select count(*) from refs_decisions_forms_owed)
+			+ (select count(*) from refs_decisions_forms_seed_owed) + (select count(*) from refs_store_forms_owed)
+			+ (select count(*) from refs_result_forms_owed)`,
+		class: classOut, why: "only an older build's index writes these queues, of texts it indexed without the forms this build " +
+			"reads (cmd/dispatch/startup_store_loops.go:231-241); the copy's load adds none, and the copy runs no older build",
+	},
+}
+
+// backgroundOutLoops are the loops out of R20 that hold no owed work loadgen background counts.
+var backgroundOutLoops = []backgroundOut{
+	{"pprof", "this process's profiling listener (cmd/dispatch/pprof.go:76-86); it owes no stored work"},
+	{"HTTP server", "this process's listener (cmd/dispatch/shutdown.go:136-149): its work is the window's own requests, which the replay sends at its rate multiple"},
+	{"readiness gate", "polls the release prerequisites of a step-on process until its gate opens, then stops (cmd/dispatch/readyz.go:183-238); per-process"},
+	{"database open", "retries the open of a step-on process's database until it opens, before the process serves (cmd/dispatch/readyz.go:248-283); per-process"},
+	{"deferred index build", "a step-off process's build of the optional indexes once it serves, which then stops; a step-on process runs none, since its migrate step built them (cmd/dispatch/startup_http.go:396-410)"},
+	{"boot repairs", "a boot pass with retries over the one-shot repairs, each of which counts finished on this process once done (cmd/dispatch/boot_repairs.go:103-115); this build's writes owe them nothing"},
+	{"CI intake", "reads GitHub's CI copies on the notification stream through its durable dispatch-ci (internal/dispatch/delivery/ci_event_intake.go:45-49), which a listener publishes only under ENVOY_GITHUB_CI_COPIES=on (internal/webhook/config.go:31,205); production's listener and the copy's set none, so no message is owed it"},
+	{"private projects bucket", "keeps the NATS bucket of private project keys equal to the database's private projects, a pass at each event commit's wake and each interval (internal/dispatch/privateprojects/privateprojects.go:67-69); its work is the project list, not the load"},
+	{"shutdown", "runs once while the process stops: the NATS close, the HTTP drain, the pool's close (cmd/dispatch/shutdown.go:41-45,246-252,333-337) and the CI verify watch's end, a read bounded by the exit deadline (cmd/dispatch/main.go:45, cmd/dispatch/cireconcile.go:182-201)"},
+	{"/healthz file store probe", "runs inside one /healthz request, which waits for it (cmd/dispatch/startup_healthz.go:307-317)"},
+	{"listener hub", "this process's one LISTEN connection, which wakes its loops (cmd/dispatch/startup_store_loops.go:166-167); it owes no stored work"},
+	{"room sync", "catches this process's open rooms up from stored updates at another process's announce, in memory (cmd/dispatch/startup_store_loops.go:156-165); no owed work stands"},
+	{"schema installer", "reads the stored block schema again at each supertag write's announce (cmd/dispatch/startup_store_loops.go:32-52), one read however many announces; no owed work stands"},
+	{"schema admission", "checks this process's open document sockets against the live processes' schema numbers (cmd/dispatch/startup_store_loops.go:168-174); per-process state"},
+	{"startup announcer", "announces this process's build once the registry admits it (cmd/dispatch/startup_http.go:496-501); per-process"},
+	{"registry prune", "deletes the registry rows of processes that died without deregistering (internal/dispatch/processes/processes.go:826-833): a process's death owes it work, not the data or the load"},
+	{"registry heartbeat", "beats this process's own registry row while it serves (internal/dispatch/processes/processes.go:458-461, the Registration's heartbeat); per-process state"},
+	{"NATS connection upkeep", "follows each NATS connection this process opens: its status listeners (internal/bus/conn_lives.go:133-170), the credential keeper that reconnects it with a later token (internal/bus/credential.go:80-95) and its first connect in the background (internal/bus/connect.go); per-process state, which no write owes work"},
+	{"test hook listener", "listens for the test hooks' calls on a connection of its own, only where DISPATCH_TEST_HOOKS is 1 (cmd/dispatch/boot_config_core.go:50, internal/dispatch/api/server.go:1229-1231), which production's settings do not set; per-process"},
+	{"NATS stream presence", "follows this process's NATS connection and the stream it reads (cmd/dispatch/startup_message_bus.go:43-51); per-process state"},
+	{"GitHub call receipts", "streams this process's GitHub call receipts (cmd/dispatch/startup_services.go:153-159); per-process state"},
+	{"commit stamps", "carries each commit's stamp to this process's live deliveries, in memory (cmd/dispatch/startup_services.go:230-247); per-process state"},
+	{"GitHub reads copy", "this process's copy of the GitHub read attempts, loaded again at each record (cmd/dispatch/startup_github_loops.go:41-58); per-process state"},
+	{"GitHub snippet evictions", "drops this process's hot copies of a repository's snippets when its invalidation generation moves (internal/dispatch/api/server.go:955-959); per-process memory"},
+	{"sign-in discovery", "a boot pass with retries that reads the sign-in issuer's discovery (cmd/dispatch/startup_service_tokens.go:17-21)"},
+	{"service token discovery", "a boot pass with retries that reads the service token issuers (cmd/dispatch/startup_service_tokens.go:22-25)"},
+	{"ClickHouse migrations", "applies the event store's ClickHouse migrations once, where ClickHouse is configured, retrying until they apply (cmd/dispatch/startup_late_background.go:89-97)"},
+	{"search index build", "builds the search indexes the boot did not build and stops once every one is built (cmd/dispatch/startup_store_loops.go:108-112)"},
+	{"index retirement", "drops the indexes the release retires once the process serves, trying again each minute until none stands, and then stops (cmd/dispatch/startup_store_loops.go:113-119, internal/dispatch/api/index_retirement.go:20-33): only a release that retires an index owes it work"},
+	{"meaning vector index build", "builds each project's meaning vector partition and indexes once (internal/dispatch/api/meaning_vectors_indexes.go:13-34): only a new project owes it a build"},
+	{"embedding project-key fill", "a boot fill that stops once its progress row says done; both embedding writes set the key from then on (cmd/dispatch/startup_store_loops.go:53-78)"},
+	{"meaning vectors fill", "a boot fill that stops once its progress row says done (cmd/dispatch/startup_store_loops.go:79-82)"},
+	{"search items fill", "a boot fill of the items stored before the triggers, which stops once its record says done (cmd/dispatch/startup_store_loops.go:100-107); the worker drains what writes queue"},
+	{"priority members fill", "a boot fill of the rows written before the triggers, which stops once priority_members_fill.done reads true (cmd/dispatch/startup_store_loops.go:120-127)"},
+	{"issue_resolved fill", "a boot fill of the issues stored before the triggers (cmd/dispatch/startup_store_loops.go:128-134)"},
+	{"priority members fields fill", "a boot fill with a progress row of its own (cmd/dispatch/startup_store_loops.go:135-141)"},
+	{"priority members order fill", "a boot fill with a progress row of its own (cmd/dispatch/startup_store_loops.go:142-147)"},
+	{"display tree fill", "fills the texts stored before display trees, or before a deploy raised pmdoc.DisplayTreeVersion (cmd/dispatch/startup_store_loops.go:269-277); a write of this build stores its tree"},
+	{"task progress reconciliation", "a boot pass over the counts an earlier build wrote, which then rests until the process ends (cmd/dispatch/startup_store_loops.go:179-190)"},
+	{"block index reconciliation", "indexes what no block-aware write indexed: migration 0121's documents, an older build's versions and rebuild-refs' marks (cmd/dispatch/startup_store_loops.go:225-230); this build's version write indexes in its own transaction (migration 0122)"},
+	{"decision step", "the backfill of rows the release before wrote and the catch-up of another build's writes (cmd/dispatch/startup_store_loops.go:242-250); this build's writes owe it nothing"},
+	{"issue ask repair", "withdraws or restores the asks a process older than the withdrawal leaves, the one periodic job of the boot repairs (cmd/dispatch/boot_repairs.go:83-86,97-102)"},
+	{"HNSW freeze", "freezes a vector table's heap when its transaction age passes the threshold at the hourly check (internal/dispatch/hnswfreeze/freeze.go:25-63); no write owes it an item"},
+	{"merge window journal prune", "deletes journal rows 30 days old and Dispatch changes a day old (internal/dispatch/mergewindow/decisions.go:21-25,185-191): a row is owed only that long after its write, past any window"},
+	{"merge bot", "steps on the evaluations the evaluator hands this process, held in memory per repository and capped (internal/dispatch/mergebot/bot.go:270-292); no owed work is stored"},
+	{"CI reconcile", "a leased pass each interval over GitHub's CI of the open heads (cmd/dispatch/startup_github_loops.go:93-98); no owed work stands between passes, and the copy's heads set each pass's work"},
+	{"webhook redelivery sweep", "asks GitHub to redeliver the App webhook's failed deliveries each interval (cmd/dispatch/startup_github_loops.go:60-73); GitHub's list of failures owes it work, not the data or the load"},
+	{"architecture import", "a leased pass over the enabled architecture sources, and an import at a push (cmd/dispatch/startup_github_loops.go:208-213); no owed work stands between passes"},
+	{"delivery reconcile", "a leased pass every 5 minutes over GitHub's pull requests (cmd/dispatch/startup_delivery.go:35-49); no owed work stands between passes"},
+	{"GitHub rate reading", "reads each App installation's rate counters every 10 minutes (cmd/dispatch/startup_github_loops.go:215-224), a fixed count of reads"},
+}

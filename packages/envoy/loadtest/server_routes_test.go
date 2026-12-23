@@ -7,12 +7,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"go/ast"
-	"go/parser"
 	"go/token"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
-	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,6 +21,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/gosource"
 )
 
 // The server's own reading of its routes, which the tests below hold the replay's and the judge's
@@ -202,11 +202,13 @@ type apiDeclaration struct {
 	at       string
 }
 
-// apiSource is the server's api package read from its source: each route declaration, and each
-// method of *server with the methods of *server it calls on its own receiver.
+// apiSource is the server's api package read from its source: each route declaration, each
+// method of *server with the methods of *server it calls on its own receiver, and the query keys
+// its decoder reads as a page, an order or a cut of a read, with what each is.
 type apiSource struct {
 	declarations []apiDeclaration
 	calls        map[string]map[string]bool
+	modifiers    map[string]string
 }
 
 // apiPackageDir is the server's api package, from this one.
@@ -217,34 +219,28 @@ var theAPISource = sync.OnceValues(readAPISource)
 // readAPISource reads every declareRoute (a /api/v1 route file or a test hook) and declareRow (a
 // row of /api/v2, and of /api/v1 too unless it is onlyV2) of the api package's non-test files.
 func readAPISource() (apiSource, error) {
-	paths, err := filepath.Glob(filepath.Join(apiPackageDir, "*.go"))
+	fset := token.NewFileSet()
+	files, err := gosource.ParseDir(fset, apiPackageDir, gosource.AllNonTest)
 	if err != nil {
 		return apiSource{}, err
 	}
-	fset := token.NewFileSet()
 	values := map[string]ast.Expr{}
 	funcs := map[string]*ast.FuncDecl{}
-	src := apiSource{calls: map[string]map[string]bool{}}
-	var files []*ast.File
-	for _, path := range paths {
-		if strings.HasSuffix(path, "_test.go") {
-			continue
-		}
-		file, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
-		if err != nil {
-			return apiSource{}, err
-		}
-		files = append(files, file)
+	src := apiSource{calls: map[string]map[string]bool{}, modifiers: map[string]string{}}
+	for _, file := range files {
 		for _, decl := range file.Decls {
 			switch decl := decl.(type) {
 			case *ast.GenDecl:
 				for _, spec := range decl.Specs {
-					if value, ok := spec.(*ast.ValueSpec); ok {
-						for i, name := range value.Names {
-							if i < len(value.Values) {
-								values[name.Name] = value.Values[i]
+					switch spec := spec.(type) {
+					case *ast.ValueSpec:
+						for i, name := range spec.Names {
+							if i < len(spec.Values) {
+								values[name.Name] = spec.Values[i]
 							}
 						}
+					case *ast.TypeSpec:
+						readQueryModifiers(spec, src.modifiers)
 					}
 				}
 			case *ast.FuncDecl:
@@ -269,6 +265,9 @@ func readAPISource() (apiSource, error) {
 		}
 	}
 	read := apiReader{values: values, funcs: funcs}
+	if asOf := read.str(values["asOfParameter"]); asOf != "" {
+		src.modifiers[asOf] = "reads at a past time (asOfParameter)"
+	}
 	for _, file := range files {
 		ast.Inspect(file, func(node ast.Node) bool {
 			call, ok := node.(*ast.CallExpr)
@@ -344,6 +343,47 @@ func serverReceiver(decl *ast.FuncDecl) string {
 		return decl.Recv.List[0].Names[0].Name
 	}
 	return ""
+}
+
+// readQueryModifiers adds to modifiers each query key spec's struct declares that the decoder reads
+// as a page or an order of a read: each key of pageQuery, which every list embeds, and the key of
+// each querySort field.
+func readQueryModifiers(spec *ast.TypeSpec, modifiers map[string]string) {
+	structure, ok := spec.Type.(*ast.StructType)
+	if !ok {
+		return
+	}
+	for _, field := range structure.Fields.List {
+		if field.Tag == nil {
+			continue
+		}
+		tag, err := strconv.Unquote(field.Tag.Value)
+		if err != nil {
+			continue
+		}
+		key, _, _ := strings.Cut(reflect.StructTag(tag).Get("query"), ",")
+		switch {
+		case key == "":
+		case spec.Name.Name == "pageQuery":
+			modifiers[key] = "pages a list (pageQuery)"
+		case isIdent(field.Type, "querySort"):
+			modifiers[key] = "orders a list (querySort)"
+		}
+	}
+}
+
+// serverQueryModifiers are the query keys the server reads as a page, an order or a cut of a read
+// (apiSource.modifiers), none of which names what a read reads.
+func serverQueryModifiers(t *testing.T) map[string]string {
+	t.Helper()
+	src, err := theAPISource()
+	if err != nil {
+		t.Fatalf("read the api package's source: %v", err)
+	}
+	if len(src.modifiers) < 4 {
+		t.Fatalf("UNKNOWN: read %v as the server's page, order and cut keys, fewer than its limit, offset, sort and as_of", src.modifiers)
+	}
+	return src.modifiers
 }
 
 func isIdent(expr ast.Expr, name string) bool {
@@ -480,17 +520,17 @@ func serverDeclarations(t *testing.T) map[string]apiDeclaration {
 	return out
 }
 
-// Every read the server mounts whose declared query holds a field outside mixQueryModifiers is
-// classed in mixReadQueries, its Subject names each field the server requires, and a replay of
-// every such read either leaves it out by name or sends it with only fields it declares, naming
-// what it reads where its query names that. The fields come from the server's own route rows (the
-// OpenAPI documents it renders), so a read the server adds, or a field it adds to one, fails here
-// by name until it is classed.
+// Every read the server mounts whose declared query holds a field the server reads as no page,
+// order or cut of the read (serverQueryModifiers) is classed in mixReadQueries, its Subject names
+// each field the server requires, and a replay of every such read either leaves it out by name or
+// sends it with only fields it declares, naming what it reads where its query names that. The
+// fields come from the server's own route rows (the OpenAPI documents it renders), and the page,
+// order and cut keys from its decoder's types, so a read the server adds, or a field it adds to
+// one, fails here by name until it is classed.
 func TestEveryReadOfTheServerSendsTheQueryItDeclares(t *testing.T) {
-	modifier := map[string]bool{}
-	for _, field := range mixQueryModifiers {
-		modifier[field] = true
-	}
+	t.Parallel()
+	modifiers := serverQueryModifiers(t)
+	t.Logf("the server's page, order and cut keys: %v", modifiers)
 	var reads []dispatchapi.MountedRoute
 	declared := map[string]map[string]bool{}
 	for _, route := range serverWorkloadRoutes(http.MethodGet) {
@@ -500,7 +540,7 @@ func TestEveryReadOfTheServerSendsTheQueryItDeclares(t *testing.T) {
 		q, classed := mixReadQueries[mount]
 		var named []string
 		for _, field := range sortedKeys(fields) {
-			if !modifier[field] {
+			if _, modifies := modifiers[field]; !modifies {
 				named = append(named, field)
 			}
 		}
@@ -574,6 +614,7 @@ func TestEveryReadOfTheServerSendsTheQueryItDeclares(t *testing.T) {
 // at the head serves it (checkIDHoleReads), and held takes an id as one of its replicas exactly
 // where the copy remaps it (checkHeldIsTheCopysRemap).
 func TestEveryIDHoleOfTheServerNamesATable(t *testing.T) {
+	t.Parallel()
 	kindTables := map[string]string{"artifact": "artifacts", "ask": "asks", "comment": "comments", "message": "messages"}
 	declarations := serverDeclarations(t)
 	var buf bytes.Buffer
@@ -626,7 +667,7 @@ func TestEveryIDHoleOfTheServerNamesATable(t *testing.T) {
 			// A hole correlate fills is drawn with the item that holds it from the copy's own
 			// index of such items (a block from its document's), not from this table's ids.
 			correlated := mixCorrelationOf(route.Pattern, mixReadQueries[name]).fills(hole)
-			if table.Table != "" && hole != "room" && !(hole == "id" && stated) && !correlated {
+			if table.Table != "" && hole != "room" && (hole != "id" || !stated) && !correlated {
 				if s := planServerMix(t, serverRoutesMix([]dispatchapi.MountedRoute{route}, 1)); s.entry(name) != nil {
 					reads = append(reads, idHoleRead{route: route, hole: hole, table: table, kindTable: kindTable})
 				}
@@ -657,6 +698,7 @@ func TestEveryIDHoleOfTheServerNamesATable(t *testing.T) {
 // describes the sockets of, and a replay of a mix holding it either holds sockets of it or leaves
 // it out by name; so does a socket route the replay knows nothing of.
 func TestEverySocketRouteOfTheServerIsHeldOrLeftOut(t *testing.T) {
+	t.Parallel()
 	var sockets []dispatchapi.MountedRoute
 	for _, route := range dispatchapi.DeclaredRoutes() {
 		if !isWorkload(route) {
@@ -690,7 +732,8 @@ func TestEverySocketRouteOfTheServerIsHeldOrLeftOut(t *testing.T) {
 		doc.Sockets = []mixSocket{{Route: route.Pattern, EndedPerDay: mixRefuseAbove, MeanConcurrent: 10}}
 		s := planServerMix(t, doc)
 		name := mixEntryName(route.Method, route.Pattern, "")
-		held := slices.ContainsFunc(s.sockets, func(p mixSocketPlan) bool { return p.Route == route.Pattern && p.Sockets > 0 })
+		held := slices.ContainsFunc(s.sockets, func(p mixSocketPlan) bool { return p.Route == route.Pattern && p.Sockets > 0 }) ||
+			s.liveOpens != nil && s.liveOpens.Route == route.Pattern && s.liveSockets > 0
 		if !held && leftOutWhy(s, name) == "" {
 			t.Errorf("the replay neither holds sockets of %s nor leaves it out by name", name)
 		}
@@ -728,6 +771,7 @@ func TestEverySocketRouteOfTheServerIsHeldOrLeftOut(t *testing.T) {
 // body target is of a write the server mounts. The bodies are held to the server's own route rows
 // (the OpenAPI documents it renders), not to a mix.
 func TestEveryWriteOfTheServerHasABodyItsSchemaHoldsOrIsLeftOut(t *testing.T) {
+	t.Parallel()
 	s := mixTestSetup(t, mixReplayOptions{})
 	writes := map[string]bool{}
 	for _, route := range serverWrites() {
@@ -812,6 +856,7 @@ func TestEveryWriteOfTheServerHasABodyItsSchemaHoldsOrIsLeftOut(t *testing.T) {
 // (recordDeploy), read from the server's route declarations and handlers; resultsRoutes and
 // deployRoutes are exactly those.
 func TestTheResultsAndDeployFamiliesAreTheServersRoutesByHandler(t *testing.T) {
+	t.Parallel()
 	declarations := serverDeclarations(t)
 	src, _ := theAPISource()
 	workload := map[string]bool{}

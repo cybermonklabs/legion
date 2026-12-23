@@ -13,15 +13,15 @@ import (
 )
 
 // copySignInSettings are production's sign-in settings, which infra/gcp's render sets for
-// production's stack (agent-infra dispatch/Pulumi.prod.yaml at 5c695ab4: signIn, signInClientId,
+// production's stack (agent-infra dispatch/Pulumi.prod.yaml at d20bd5f8: signIn, signInClientId,
 // signInDomain), each with the value the copy's Dispatch and its migrate Job set and why: Google's
 // issuer as production's, and the run's own client, secret and domain, which loadgen stub-identity
 // signs people in for.
 var copySignInSettings = []struct{ name, value, why string }{
 	{"DISPATCH_SIGNIN_ISSUER", stubIdentityGoogleIssuer, "production's: Google's issuer, the one boot takes a Workspace domain under, whose host the Dispatch pods resolve to the stand-in"},
-	{"DISPATCH_SIGNIN_CLIENT_ID", "dispatch-copy", "the run's client, the one cluster.sh starts loadgen stub-identity for (SIGN_IN_CLIENT_ID)"},
+	{"DISPATCH_SIGNIN_CLIENT_ID", "dispatch-copy", "the run's client, the one cluster.sh starts loadgen stub-identity for (standins.sh SIGN_IN_CLIENT_ID)"},
 	{"DISPATCH_SIGNIN_CLIENT_SECRET", "secretKeyRef dispatch-credentials/SIGN_IN_CLIENT_SECRET", "the run's throwaway secret, from the run's Secret, which the stand-in checks"},
-	{"DISPATCH_SIGNIN_DOMAIN", "example.com", "the run's Workspace domain, the one cluster.sh starts loadgen stub-identity for (SIGN_IN_DOMAIN)"},
+	{"DISPATCH_SIGNIN_DOMAIN", "example.com", "the run's Workspace domain, the one cluster.sh starts loadgen stub-identity for (standins.sh SIGN_IN_DOMAIN)"},
 }
 
 // manifestHostAliases is each hostAliases entry of a manifest: its IP and its host names.
@@ -33,6 +33,7 @@ var manifestHostAliases = regexp.MustCompile(`(?m)^\s+hostAliases:\n\s+- ip: (\S
 // whose port 443 is the issuer URL's and reaches the stand-in; and the runner and the drive, whose
 // people sign in there, name the stand-in at its own port and trust the certificate it writes.
 func TestTheCopySignsPeopleInWithGoogleAtTheStandIn(t *testing.T) {
+	t.Parallel()
 	for _, manifest := range []string{"dispatch.yaml", "dispatch-migrate.yaml"} {
 		values := manifestValues(t, manifest)
 		for _, setting := range copySignInSettings {

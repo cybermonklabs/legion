@@ -72,8 +72,9 @@ func agentGet(handler http.Handler, target string) *httptest.ResponseRecorder {
 // DISPATCH_TEST_ROUTE_DELAY delays its route alone, inside the time the request series records:
 // the hooked GET /api/v1/whoami is observed at no less than its delay, and GET /api/v1/projects,
 // served by the same router, well under it.
+//
+//nolint:paralleltest // it holds GET /api/v1/projects under the hook's 1 s delay, a wall-clock bound the load of tests running beside it could use up.
 func TestTheRouteDelayHookDelaysOnlyItsRoute(t *testing.T) {
-	t.Parallel()
 	const delay = time.Second
 	handler, registry := observedRouter(t, map[string]string{
 		"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_ROUTE_DELAY": "GET /api/v1/whoami=" + delay.String(),
@@ -284,8 +285,9 @@ func startStopRig(t *testing.T, database *store.Store, registry *metrics.Registr
 	rig.cancel = cancel
 	documentService := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
 	final := finalMetricsStep(true, delivery, registry, slog.New(slog.NewJSONHandler(rig.logged, nil)))
+	server := &http.Server{Handler: handler}
 	go func() {
-		_, err := serveUntilStopped(ctx, cancel, &http.Server{Handler: handler}, listener, documentService, database.Pool,
+		_, err := serveUntilStopped(ctx, cancel, server, startServing(cancel, server, listener), documentService, database.Pool,
 			func(time.Time) {}, waitBackground, func() {}, func() {}, nil, outboxStopped, httpDrainBeforeDocuments, shutdownProbes(0), final)
 		rig.served <- err
 	}()
@@ -329,7 +331,7 @@ func TestTheFinalLineHoldsARequestThatEndsAfterSIGTERM(t *testing.T) {
 	})
 	answered := make(chan error, 1)
 	go func() {
-		response, err := http.Get(rig.url + "/slow")
+		response, err := dispatchTestClient.Get(rig.url + "/slow")
 		if err == nil {
 			_, _ = io.Copy(io.Discard, response.Body)
 			_ = response.Body.Close()
@@ -404,7 +406,7 @@ func TestAStampAfterWaitBackgroundStillTimesItsFrame(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	event, err := broker.Append(ctx, tx, model.Event{
 		Type: "priority.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.PriorityEventPayload{ID: "stamped-after-the-wait", Change: model.PriorityChanged},

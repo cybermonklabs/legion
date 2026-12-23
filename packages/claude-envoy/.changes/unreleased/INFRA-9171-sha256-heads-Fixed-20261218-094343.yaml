@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The `legion` tool's `report_defect` takes the head of a pull request in a SHA-256 repository, a
+  whole lowercase commit id of 64 hex characters, beside a SHA-1 repository's 40, as the daemon
+  does from contract entry 20261220172023 (sha256-defect-heads) on; any other length and upper case
+  are still refused before a grant is minted, in the contracts' words for the rule. The change is
+  in pi-shared, which has no changelog of its own.
+time: 2026-12-18T09:43:43Z
+custom:
+  Issue: INFRA-9171

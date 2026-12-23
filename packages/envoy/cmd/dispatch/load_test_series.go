@@ -10,79 +10,65 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
-// The series a load test judges this server by (docs/site/src/content/docs/dispatch/server/
-// load-test-series.md), in the order its final lines write them: the five that page names, then
-// the live hub's two and the count of the server's GitHub calls, which a process that ends inside
-// a measured window would otherwise lose after its last scrape.
-var loadTestSeries = []string{
-	accesslog.RequestDurationMetric,
-	store.PoolAcquireMetric,
-	outbox.OldestUnsentMetric,
-	events.LiveDeliveryMetric,
-	events.LiveDeliveryBeforeStartMetric,
-	api.DeliveryViewDirtyAgeMetric,
-	api.DeliveryViewRecomputeMetric,
-	api.GitHubRequestsMetric,
-}
+// loadTestSeriesPrefix is the prefix of every series a load test reads this server by: its judge
+// scrapes each process's series of that prefix and takes their deltas over a measured window
+// (packages/envoy/loadtest's envoyMetricsPrefix), the series of
+// docs/site/src/content/docs/dispatch/server/load-test-series.md among them. The final lines write
+// every series of it the process registers, so a process that ends inside a measured window
+// counts each to its end, whichever of them the judge reads.
+const loadTestSeriesPrefix = "envoy_dispatch_"
 
 // plantedIssueKey is an issue key as Dispatch spells one (text's issueKeyPattern).
 var plantedIssueKey = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*$`)
 
 // testRouteHooks reads DISPATCH_TEST_ROUTE_DELAY and DISPATCH_TEST_PLANT_ITEM, each
-// `<METHOD> <pattern>=<value>` (api.ParseTestRouteHook): each is refused without
-// DISPATCH_TEST_HOOKS=1 and for a value that is not a positive Go duration or an issue key. It reads
-// their syntax alone: a hook on a route the API table does not mount is refused where the server
-// registers its routes (api.Register), before it serves. Reading the table here would reach every
-// handler from resolveBootConfig, which the copy lock's order guard (api's
-// TestCopyLockComesBeforeEveryPendingRowAndEvent) would then read as an event append ahead of
-// main's boot fix, which takes the copy lock (api.RunParentStatusFixAtBoot).
-func testRouteHooks(env settingValues, testHooksEnabled bool) (api.TestRouteHooks, error) {
+// `<METHOD> <pattern>=<value>` (api.ParseTestRouteHook), into problems under each name: each is
+// refused without DISPATCH_TEST_HOOKS=1 and for a value that is not a positive Go duration or an
+// issue key. It reads their syntax alone: a hook on a route the API table does not mount is refused
+// where the server registers its routes (api.Register), before it serves. Reading the table here
+// would reach every handler from resolveBootConfig, which the copy lock's order guard (api's
+// TestCopyLockComesBeforeEveryPendingRowAndEvent) would then read as an event append ahead of the
+// parent status repair, which takes the copy lock (api.RunParentStatusRepairAtBoot).
+func testRouteHooks(env settingValues, testHooksEnabled bool, problems *settingProblems) api.TestRouteHooks {
 	var hooks api.TestRouteHooks
-	read := func(name string) (route, value string, set bool, err error) {
+	read := func(name string) (route, value string, ok bool) {
 		raw := strings.TrimSpace(env.get(name))
 		if raw == "" {
-			return "", "", false, nil
+			return "", "", false
 		}
 		if !testHooksEnabled {
-			return "", "", true, fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
+			problems.invalid(name, fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name))
+			return "", "", false
 		}
-		route, value, err = api.ParseTestRouteHook(raw)
+		route, value, err := api.ParseTestRouteHook(raw)
 		if err != nil {
-			return "", "", true, fmt.Errorf("%s: %w", name, err)
+			problems.invalid(name, fmt.Errorf("%s: %w", name, err))
+			return "", "", false
 		}
-		return route, value, true, nil
+		return route, value, true
 	}
-	route, value, set, err := read("DISPATCH_TEST_ROUTE_DELAY")
-	if err != nil {
-		return api.TestRouteHooks{}, err
-	}
-	if set {
-		delay, err := time.ParseDuration(value)
-		if err != nil || delay <= 0 {
-			return api.TestRouteHooks{}, fmt.Errorf("DISPATCH_TEST_ROUTE_DELAY: %q is not a positive Go duration", value)
+	if route, value, ok := read("DISPATCH_TEST_ROUTE_DELAY"); ok {
+		if delay, err := time.ParseDuration(value); err != nil || delay <= 0 {
+			problems.invalid("DISPATCH_TEST_ROUTE_DELAY", fmt.Errorf("DISPATCH_TEST_ROUTE_DELAY: %q is not a positive Go duration", value))
+		} else {
+			hooks.DelayRoute, hooks.Delay = route, delay
 		}
-		hooks.DelayRoute, hooks.Delay = route, delay
 	}
-	route, value, set, err = read("DISPATCH_TEST_PLANT_ITEM")
-	if err != nil {
-		return api.TestRouteHooks{}, err
-	}
-	if set {
+	if route, value, ok := read("DISPATCH_TEST_PLANT_ITEM"); ok {
 		if !plantedIssueKey.MatchString(value) {
-			return api.TestRouteHooks{}, fmt.Errorf("DISPATCH_TEST_PLANT_ITEM: %q is not an issue key", value)
+			problems.invalid("DISPATCH_TEST_PLANT_ITEM", fmt.Errorf("DISPATCH_TEST_PLANT_ITEM: %q is not an issue key", value))
+		} else {
+			hooks.PlantRoute, hooks.PlantIssue = route, value
 		}
-		hooks.PlantRoute, hooks.PlantIssue = route, value
 	}
-	return hooks, nil
+	return hooks
 }
 
 // finalMetricsLog reads DISPATCH_FINAL_METRICS_LOG: `1` writes the final lines, unset none, and
@@ -102,8 +88,8 @@ func finalMetricsLog(env settingValues) (bool, error) {
 // publishes still need, before each one still waiting is observed in the top bucket.
 const finalStampWait = 2 * time.Second
 
-// finalMetricsMessage is the prefix of each final line: one line of the load test's series'
-// exposition text (loadTestSeries) follows it. finalMetricsEnd is the line after the last.
+// finalMetricsMessage is the prefix of each final line: one line of the exposition text of the
+// series of loadTestSeriesPrefix follows it. finalMetricsEnd is the line after the last.
 const (
 	finalMetricsMessage = "dispatch: final metrics "
 	finalMetricsEnd     = "dispatch: final metrics end"
@@ -118,18 +104,18 @@ func finalMetricsStep(on bool, delivery *events.LiveDelivery, registry *metrics.
 	return func(complete bool) { writeFinalMetrics(logger, delivery, registry, complete) }
 }
 
-// writeFinalMetrics writes the load test's series to logger once the shutdown is over, so a
-// process that ends inside a load test's measured window still counts to its end: it waits up to
-// finalStampWait for the stamps its waiting deliveries need, gives up on each one still waiting
-// (events.LiveDelivery.GiveUpWaiting), then writes one finalMetricsMessage line per
-// line of the series' exposition text and the finalMetricsEnd line, with the count of lines and
-// complete, the shutdown's answer: false when the database stopped answering or the outbox
-// missed its stop budget.
+// writeFinalMetrics writes every series of loadTestSeriesPrefix to logger once the shutdown is
+// over, so a process that ends inside a load test's measured window still counts to its end: it
+// waits up to finalStampWait for the stamps its waiting deliveries need, gives up on each one still
+// waiting (events.LiveDelivery.GiveUpWaiting), then writes one finalMetricsMessage line per line of
+// the series' exposition text and the finalMetricsEnd line, with the count of lines and complete,
+// the shutdown's answer: false when the database stopped answering or the outbox missed its stop
+// budget.
 func writeFinalMetrics(logger *slog.Logger, delivery *events.LiveDelivery, registry *metrics.Registry, complete bool) {
 	delivery.AwaitStamps(finalStampWait)
 	delivery.GiveUpWaiting()
 	lines := 0
-	for line := range strings.SplitSeq(string(registry.Text(loadTestSeries...)), "\n") {
+	for line := range strings.SplitSeq(string(registry.TextWithPrefix(loadTestSeriesPrefix)), "\n") {
 		if line == "" {
 			continue
 		}
@@ -145,10 +131,11 @@ const commitStampsApplication = "dispatch commit stamps"
 
 // commitStampSender sends the process's commit stamps (store.NotifyCommits) for
 // events.LiveDelivery.SendCommits, outside any request, on a connection of its own
-// (store.Pool.Dedicated), dialed at its first send and again after a send that failed. The
-// shutdown's close of the pools does not close it, so the stamps of commits answered during the
-// drain still reach every other process after the close, until main closes the sender once its
-// final lines are written. SendCommits calls send from one goroutine, so it takes no lock.
+// (store.Pool.Dedicated, one of the listener connections store.ConnectionsPerProcess counts),
+// dialed at its first send and again after a send that failed. The shutdown's close of the pools
+// does not close it, so the stamps of commits answered during the drain still reach every other
+// process after the close, until main closes the sender once its final lines are written.
+// SendCommits calls send from one goroutine, so it takes no lock.
 type commitStampSender struct {
 	pool *store.Pool
 	conn *pgx.Conn

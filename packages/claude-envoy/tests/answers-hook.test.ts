@@ -17,6 +17,7 @@ import {
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
+import { parseProcStat } from "@legion/test-fixtures/process-end"
 import { until } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import { buildBundles } from "../scripts/build"
@@ -310,11 +311,10 @@ interface StartedProcess {
 
 const PROC = existsSync("/proc/self/stat")
 
-/** Process `pid`'s state and when it started, the 3rd and 22nd fields of `/proc/<pid>/stat`
- *  (each counted after the command in parentheses, which may itself hold spaces), as
- *  `procStarted` reads the start; undefined once no process has that pid. One process's file,
- *  never a scan (docs/testing.md, "A test that looks for a process it started"). */
-function procState(pid: number): { state: string; started: string } | undefined {
+/** Process `pid`'s state and when it started (`parseProcStat`), as `procStarted` reads the start;
+ *  undefined once no process has that pid. One process's file, never a scan
+ *  (docs/testing/a-test-that-looks-for-a-process-it-started.md). */
+function procState(pid: number): { readonly state: string; readonly start: string } | undefined {
   let stat: string
   try {
     stat = readFileSync(`/proc/${pid}/stat`, "utf8")
@@ -323,9 +323,7 @@ function procState(pid: number): { state: string; started: string } | undefined 
     if (code === "ENOENT" || code === "ESRCH") return undefined
     throw error
   }
-  // Field 3, the state, onwards: field n is at n - 3.
-  const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ")
-  return { state: fields[0] as string, started: fields[19] as string }
+  return parseProcStat(stat)
 }
 
 /** Whether `known` has ended. With /proc: no process has its pid, or that process is a zombie,
@@ -355,7 +353,7 @@ function ended(known: StartedProcess): boolean {
     now === undefined ||
     now.state.startsWith("Z") ||
     now.state.startsWith("X") ||
-    now.started !== known.started
+    now.start !== known.started
   )
 }
 
@@ -388,7 +386,7 @@ async function namedRefreshers(owner: Row = currentRow()): Promise<StartedProces
       named.push(refresher)
       continue
     }
-    if (!startsRead.has(file)) startsRead.set(file, procState(refresher.pid)?.started ?? null)
+    if (!startsRead.has(file)) startsRead.set(file, procState(refresher.pid)?.start ?? null)
     const started = startsRead.get(file) ?? null
     if (started !== null) named.push({ pid: refresher.pid, started })
   }
@@ -434,7 +432,7 @@ function leftBehind(file: string, home: string): string {
 async function leftBehindStarted(file: string): Promise<StartedProcess> {
   await fileWritten(file)
   const pid = Number(await readFile(file, "utf8"))
-  return { pid, started: PROC ? (procState(pid)?.started ?? null) : null }
+  return { pid, started: PROC ? (procState(pid)?.start ?? null) : null }
 }
 
 /** A `--preload` for a hook that writes `signal` once its process has started, then holds the
@@ -517,7 +515,7 @@ function runHook(
   owner.timings.push(timingFile)
   const preload = options.preload === undefined ? [] : ["--preload", options.preload]
   const run = Bun.spawn(
-    ["bun", ...preload, bundle, "answers", "--host", options.host ?? "claude"],
+    [process.execPath, ...preload, bundle, "answers", "--host", options.host ?? "claude"],
     {
       env: {
         PATH: process.env["PATH"] ?? "",
@@ -1144,20 +1142,23 @@ test("a reader whose outcome cannot be written still keeps the refreshed login a
     recursive: true,
   })
   rowGoesOn()
-  const reader = Bun.spawn(["bun", bundle, "answers-refresh", SESSION, home, "--host", "claude"], {
-    env: {
-      PATH: process.env["PATH"] ?? "",
-      ...NO_TRANSPILER_CACHE,
-      HOME: home,
-      DISPATCH_STATE_DIR: state,
-      CLAUDE_CONFIG_DIR: config,
-      TMPDIR: tmp,
-      ...env,
+  const reader = Bun.spawn(
+    [process.execPath, bundle, "answers-refresh", SESSION, home, "--host", "claude"],
+    {
+      env: {
+        PATH: process.env["PATH"] ?? "",
+        ...NO_TRANSPILER_CACHE,
+        HOME: home,
+        DISPATCH_STATE_DIR: state,
+        CLAUDE_CONFIG_DIR: config,
+        TMPDIR: tmp,
+        ...env,
+      },
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
     },
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-  })
+  )
   const ran = Promise.all([
     reader.exited,
     new Response(reader.stdout).text(),

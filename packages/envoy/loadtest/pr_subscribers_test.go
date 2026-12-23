@@ -48,6 +48,7 @@ func prTestHeads() ([]prHead, map[string]int) {
 // reading's own 4 and 2 on replica 0; a reading of more pull requests than the copy has open
 // heads is refused, naming both counts.
 func TestPRSubscribersPlaceTheReadingsPeakAtTheMultipleOnTheCopysHeads(t *testing.T) {
+	t.Parallel()
 	heads, spans := prTestHeads()
 	numbers := func(sessions []prSubscriberRecord, replica int) []int {
 		var out []int
@@ -109,6 +110,7 @@ func TestPRSubscribersPlaceTheReadingsPeakAtTheMultipleOnTheCopysHeads(t *testin
 // the day's deliveries that owed a read, 590 of 23,333 pushes and 815 of 11,715 pull_request
 // deliveries of a trigger action, with the commands that read them and no production project.
 func TestTheCommittedReadingOfSubscribedPullRequestsHoldsTheDay(t *testing.T) {
+	t.Parallel()
 	r, name, err := readPRSubscriptions("")
 	if err != nil {
 		t.Fatal(err)
@@ -133,6 +135,8 @@ func TestTheCommittedReadingOfSubscribedPullRequestsHoldsTheDay(t *testing.T) {
 // delivery, and writes its record, which loadgen webhooks reads back as the subscribed pull
 // requests; at its end the record says how its sessions went. A listener that refuses one session
 // stops it, naming how many it took.
+//
+//nolint:paralleltest // it sends on http.DefaultTransport (the listener client runPRSubscribers registers its sessions with), whose idle connections another test's httptest.Server.Close closes.
 func TestPRSubscribersRegistersEachSessionWithItsTopics(t *testing.T) {
 	dir := t.TempDir()
 	heads, _ := prTestHeads()

@@ -3,7 +3,8 @@ body: |-
   With `cluster.sh up --github-fake`, the load test runs the server against a GitHub fake
   (`loadgen github-fake`) with a throwaway App and seeds the copy's pull request heads at its
   multiple (`loadgen pr-heads`), and with `--ci-revisions-seed` the copy of intake's CI record
-  through the server's own reader (`loadgen ci-revisions-seed`). Its judge adds the results routes'
+  through the server's own reader (`loadgen ci-revisions-seed`). The fake answers each of the
+  server's clients on its own token class's counters. Its judge adds the results routes'
   p95, p99 and 5xx share, the GitHub requests of each results read, each installation's REST and
   GraphQL calls an hour against its limit, read from the fake's counts at the window's start and
   end, and the requests the fake answered 501. `results-load.sh` runs that check on one machine.

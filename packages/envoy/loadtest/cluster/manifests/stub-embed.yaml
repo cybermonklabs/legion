@@ -1,9 +1,8 @@
 # stub-embed.yaml: the Service the copy's Dispatch reaches its embedder at
 # (dispatch.yaml's # @stubembed block, https://stub-embed.<namespace>.svc:8443): loadgen stub-embed,
-# which every cluster.sh replay-mix starts in the runner pod from its start, with the run's
-# throwaway key and the answer time its --embed-sample, or its --embed-no-record and
-# --stub-embed-latency, give, so the window and the pre-window phase embed through it.
-# cluster.sh fills every placeholder from validated values.
+# which every cluster.sh replay-mix starts before the phase and window. Meaning-search request
+# lines time query calls, not the embedding queue's document batches, so the two use separate
+# answer times: the query's sample or stated fallback, and the document batch's stated fallback.
 apiVersion: v1
 kind: Service
 metadata:

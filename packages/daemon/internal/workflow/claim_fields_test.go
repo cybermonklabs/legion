@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // claimFieldsIssue is LEGION-208 in testing, the issue of these tests.
@@ -74,20 +75,21 @@ func TestAHookPromptNamesTheAgentOfItsRolesStep(t *testing.T) {
 	}
 }
 
-// Only the failure of the claim that works the role's step holds the issue (intake.ClaimFailed.
+// Only the failure of the claim that works the role's step is that step's (intake.ClaimFailed.
 // Claim): here the agent of key a, `…-implementer`, works the tester's step. The failure of the
 // tester's own claim, a fact that names no claim and so stands for the tester's own token
-// (record.ClaimOrOwn), holds nothing; the failure naming key a's claim holds the issue.
-func TestOnlyTheFailureOfTheStepsWorkerHoldsTheIssue(t *testing.T) {
+// (record.ClaimOrOwn), starts nothing. When the failure names key a's claim, worker_lost resends
+// the step's entry to that claim. Neither failure holds the issue.
+func TestOnlyTheFailureOfTheStepsWorkerIsItsSteps(t *testing.T) {
 	t.Parallel()
 	keyed := wakeTokenOf(t, "LEGION-208", claim.RoleImplementer)
 	for _, tc := range []struct {
-		name  string
-		named claim.Token
-		held  bool
+		name    string
+		named   claim.Token
+		started bool
 	}{
 		{name: "the failure of the tester's own claim", named: ""},
-		{name: "the failure of the step's worker", named: keyed, held: true},
+		{name: "the failure of the step's worker", named: keyed, started: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -99,13 +101,17 @@ func TestOnlyTheFailureOfTheStepsWorkerHoldsTheIssue(t *testing.T) {
 			seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: keyed, StepTask: "a", StepPlace: 2, Entry: 1})
 			seedRunAt(t, pool, issue.Key, issue.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2},
 				keyed, record.RunEntry{Entry: 1}, stepClock, true)
-			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:tester:failed:"+string(tc.named),
+			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:tester:failed:"+string(tc.named),
 				intake.ClaimFailed{Issue: issue.Key, Role: claim.RoleTester, Claim: tc.named, Reason: "the launch budget ran out"},
 				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the failure: %v", err)
 			}
-			if got := storedIssue(t, pool, issue.Key); (got.Phase == phase.Held) != tc.held {
-				t.Fatalf("%s after the failure = %s, want held %t", issue.Key, got.Phase, tc.held)
+			if got := storedIssue(t, pool, issue.Key); got.Phase != phase.Testing || got.Hold != nil {
+				t.Fatalf("%s after the failure = %s with hold %+v, want testing with no hold", issue.Key, got.Phase, got.Hold)
+			}
+			starts := roleStartsOf(t, pool, issue.Key, claim.RoleTester)
+			if started := len(starts) == 1 && starts[0].Entry == 1 && starts[0].ResendEntry; started != tc.started || !tc.started && len(starts) != 0 {
+				t.Fatalf("the tester's starts after the failure = %+v, want entry 1 re-sent %t", starts, tc.started)
 			}
 		})
 	}

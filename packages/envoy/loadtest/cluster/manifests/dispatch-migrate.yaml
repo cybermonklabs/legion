@@ -1,10 +1,12 @@
 # dispatch-migrate.yaml: the migrate step of a Dispatch build whose image carries envoy-dispatch
 # migrate, production's migrate Job migrate-<host> (packages/envoy/infra/gcp/dispatch_kube.go):
 # the build's image and production's command, /usr/local/bin/envoy-dispatch migrate, backoffLimit
-# 2 and restartPolicy OnFailure, with the copy's Dispatch env as dispatch.yaml holds it, the
-# Deployment's size and volumes, and the namespace's default ServiceAccount, as every pod of the
-# copy but the restore's. cluster.sh creates it before any server of the build starts (up, a
-# step's reset, copy, start --reuse-copy, redeploy) and before a roll of the running copy
+# 2 and restartPolicy OnFailure, with the copy's Dispatch env as dispatch.yaml holds it but for
+# the Deployment's roles and pool sizes, which production adds to each role's Deployment and not
+# to the app pod its migrate Job is made from (and which a build without roles refuses to migrate
+# under), the Deployment's size and volumes, and the namespace's default ServiceAccount, as every
+# pod of the copy but the restore's. cluster.sh creates it before any server of the build starts
+# (up, a step's reset, copy, start --reuse-copy, redeploy) and before a roll of the running copy
 # (rollout, replay-mix --rollout-at), waits for it, and stops with its error when it fails: on
 # failure the pod's termination message is the tail of its log (FallbackToLogsOnError). The Job
 # stays until down, so its completion time stands beside the pods it ran before. cluster.sh fills
@@ -84,17 +86,6 @@ spec:
                   name: __DSN_LOGIN_SECRET__
                   key: password
             # @end
-            # The roles and pool sizes of this Deployment (INFRA-7369's settings), each line left
-            # out where the run sets none, so layout all runs every role at the default sizes.
-            - {name: DISPATCH_ROLES, value: "__DISPATCH_ROLES__"}
-            - {name: DISPATCH_POOL_SIZE_SHARED, value: "__DISPATCH_POOL_SIZE_SHARED__"}
-            - {name: DISPATCH_POOL_SIZE_ROOMS, value: "__DISPATCH_POOL_SIZE_ROOMS__"}
-            - {name: DISPATCH_POOL_SIZE_ROOM_APPENDS, value: "__DISPATCH_POOL_SIZE_ROOM_APPENDS__"}
-            - {name: DISPATCH_POOL_SIZE_COMPACTION, value: "__DISPATCH_POOL_SIZE_COMPACTION__"}
-            - {name: DISPATCH_POOL_SIZE_EVENT_HORIZON, value: "__DISPATCH_POOL_SIZE_EVENT_HORIZON__"}
-            - {name: DISPATCH_POOL_SIZE_OUTBOX, value: "__DISPATCH_POOL_SIZE_OUTBOX__"}
-            - {name: DISPATCH_POOL_SIZE_TEXT_TREES, value: "__DISPATCH_POOL_SIZE_TEXT_TREES__"}
-            - {name: DISPATCH_POOL_SIZE_LEASES, value: "__DISPATCH_POOL_SIZE_LEASES__"}
             # The migrate step's setting, on a build whose image carries envoy-dispatch migrate.
             - {name: DISPATCH_MIGRATE_STEP, value: "__DISPATCH_MIGRATE_STEP__"}
             - name: DISPATCH_AGENT_TOKEN
@@ -107,6 +98,16 @@ spec:
                 secretKeyRef:
                   name: __P__dispatch-credentials
                   key: DISPATCH_SIGNING_KEY
+            - name: DISPATCH_PUSH_VAPID_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: __P__dispatch-credentials
+                  key: DISPATCH_PUSH_VAPID_KEY
+            # Keep identity verification identical to the copy's serving processes.
+            - name: DISPATCH_OIDC_ISSUER
+              value: __OIDC_ISSUER__
+            - name: DISPATCH_OIDC_AUDIENCE
+              value: envoy-listener-loadtest
             # Production's Google sign-in, as dispatch.yaml gives it. The migrate step signs nobody
             # in, so this pod has no host alias of the issuer's.
             - name: DISPATCH_SIGNIN_CLIENT_SECRET
@@ -122,13 +123,14 @@ spec:
               value: example.com
             - name: DISPATCH_LISTEN_HOST
               value: 0.0.0.0
+            - name: DISPATCH_NATIVE_REMOVAL_STEP
+              value: "off"
             - name: DISPATCH_SERVER_URL
               value: http://__DISPATCH_SERVICE__.__NAMESPACE__.svc:8766
             - name: DISPATCH_PPROF_PORT
               value: "6060"
-            # The copy's Dispatch writes its four series to its log on a clean shutdown, which the
-            # replay-mix sampler follows and the judge reads; production sets this nowhere
-            # (cmd/dispatch/settings.go). cluster.sh runs it only on the copy.
+            # Only the copy logs its final envoy_dispatch_ prefix on clean shutdown so the judge
+            # retains the last observations of processes that exit between scrapes.
             - name: DISPATCH_FINAL_METRICS_LOG
               value: "1"
             - name: NATS_URLS
@@ -151,17 +153,20 @@ spec:
             # Dispatch refuses every send the replay's issues make, to a session or a role route.
             - name: ENVOY_ACCOUNT_TOKEN_FILE
               value: /var/run/secrets/envoy-listener/token
-            # The run's answerer, as dispatch.yaml gives it: loadgen stub-chat behind the Service
-            # stub-chat in the endpoint form, production's chat deployment as its model and that
+            # The command bar's model group, as dispatch.yaml gives it: loadgen stub-chat's
+            # Messages route under the base /command-bar behind the Service stub-chat, the run's
+            # token as its key, the deployment production's stack answers with and that
             # deployment's quota, the stand-in's certificate in SSL_CERT_DIR.
-            - name: DISPATCH_ANSWERER
-              value: endpoint
-            - name: DISPATCH_CHAT_ENDPOINT
-              value: https://__P__stub-chat.__NAMESPACE__.svc:8444/models
-            - name: DISPATCH_CHAT_MODEL
+            - name: DISPATCH_COMMAND_BAR_MODEL_KIND
+              value: anthropic
+            - name: DISPATCH_COMMAND_BAR_MODEL_ENDPOINT
+              value: https://__P__stub-chat.__NAMESPACE__.svc:8444/command-bar
+            - name: DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT
               value: grok-4.7
-            - name: DISPATCH_CHAT_TOKEN_FILE
+            - name: DISPATCH_COMMAND_BAR_MODEL_KEY_FILE
               value: /var/run/secrets/stub-chat/token
+            - name: DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE
+              value: "1000000"
             - name: DISPATCH_MODEL_DEPLOYMENT_QUOTAS
               value: grok-4.7=1000000
             - name: SSL_CERT_DIR

@@ -72,15 +72,19 @@ var mergeLabels = []string{"non-task"}
 
 // mergesRecord is merges.json: the rate, the deploy repository and workflow the merges named, the
 // open heads they closed, the views the run held and how many of them were answered, the merges
-// of the window, and the envelopes the stream acknowledged among those published. A merge
-// publishes two envelopes. Unacked counts each envelope the stream did not acknowledge: one it
-// refused, one whose publish failed, one of a merge the fake could not be told of, which is not
-// published, and one whose acknowledgement had not come within mergeAckWait.
+// the fake was told of and their envelopes published, and the envelopes the stream acknowledged
+// among those. A merge publishes two envelopes. Unacked counts each envelope the stream did not
+// acknowledge: one it refused, one whose publish failed, one of a merge the fake could not be told
+// of, which is not published and no merge of Merges, and one whose acknowledgement had not come
+// within mergeAckWait of the last merge, or before the run ended. SettingsGiven says the delivery
+// settings the merges named are those the load test gave the copy (loadgen delivery-settings'
+// record, -merge-settings), which are not production's.
 type mergesRecord struct {
 	PerDay        float64 `json:"merges_per_day"`
 	Seed          uint64  `json:"seed"`
 	Repo          string  `json:"repo"`
 	WorkflowPath  string  `json:"workflow_path"`
+	SettingsGiven bool    `json:"settings_given,omitempty"`
 	OpenHeads     int     `json:"open_heads"`
 	Views         int     `json:"views"`
 	ViewsAnswered int64   `json:"views_answered"`
@@ -215,16 +219,17 @@ func (m mergeMessage) natsMsg() (*nats.Msg, error) {
 // k's head of the same source head (replicas, aligned as webhookReplicas aligns them), each copy a
 // merge of its own, with its own delivery, workflow run and message ids.
 type mergesDriver struct {
-	perDay       float64
-	seed         uint64
-	workflowPath string
-	heads        []prHead
-	authors      []string
-	tell         func(context.Context, githubfake.Merge) error
-	copies       int
-	replicas     [][]prHead
-	publish      func(*nats.Msg) (nats.PubAckFuture, error)
-	ackWait      time.Duration
+	perDay        float64
+	seed          uint64
+	workflowPath  string
+	settingsGiven bool
+	heads         []prHead
+	authors       []string
+	tell          func(context.Context, githubfake.Merge) error
+	copies        int
+	replicas      [][]prHead
+	publish       func(*nats.Msg) (nats.PubAckFuture, error)
+	ackWait       time.Duration
 }
 
 // mergesOf are the merges of the n-th arrival at at: one in a window, each copy in the phase.
@@ -243,7 +248,7 @@ func (d *mergesDriver) mergesOf(n int, at time.Time, run int64) []mergeOf {
 // arrival and the fake has been told of it, and answers what it published and what the stream
 // acknowledged. A sleep that ends early (the run's end) ends the publishing.
 func (d *mergesDriver) run(ctx context.Context, from, to time.Time, sleep func(context.Context, time.Time) bool) mergesRecord {
-	rec := mergesRecord{PerDay: d.perDay, Seed: d.seed, WorkflowPath: d.workflowPath, OpenHeads: len(d.heads), Copies: d.copies}
+	rec := mergesRecord{PerDay: d.perDay, Seed: d.seed, WorkflowPath: d.workflowPath, SettingsGiven: d.settingsGiven, OpenHeads: len(d.heads), Copies: d.copies}
 	if len(d.heads) > 0 {
 		rec.Repo = d.heads[0].Repo
 	}
@@ -259,7 +264,6 @@ func (d *mergesDriver) run(ctx context.Context, from, to time.Time, sleep func(c
 			break
 		}
 		for _, merge := range d.mergesOf(n, at, from.Unix()) {
-			rec.Merges++
 			envelopes := mergeEnvelopes(merge)
 			if err := d.tell(ctx, merge.told()); err != nil {
 				for range envelopes {
@@ -268,6 +272,7 @@ func (d *mergesDriver) run(ctx context.Context, from, to time.Time, sleep func(c
 				}
 				continue
 			}
+			rec.Merges++
 			for _, m := range envelopes {
 				rec.Envelopes++
 				msg, err := m.natsMsg()
@@ -286,7 +291,22 @@ func (d *mergesDriver) run(ctx context.Context, from, to time.Time, sleep func(c
 	}
 	deadline := time.NewTimer(d.ackWait)
 	defer deadline.Stop()
+	var late error
 	for _, f := range futures {
+		if late != nil {
+			select {
+			case ack := <-f.Ok():
+				rec.Acked++
+				if ack.Duplicate {
+					rec.Duplicates++
+				}
+			case err := <-f.Err():
+				fail(err)
+			default:
+				fail(late)
+			}
+			continue
+		}
 		select {
 		case ack := <-f.Ok():
 			rec.Acked++
@@ -296,7 +316,11 @@ func (d *mergesDriver) run(ctx context.Context, from, to time.Time, sleep func(c
 		case err := <-f.Err():
 			fail(err)
 		case <-deadline.C:
-			fail(fmt.Errorf("no acknowledgement within %s", d.ackWait))
+			late = fmt.Errorf("no acknowledgement within %s", d.ackWait)
+			fail(late)
+		case <-ctx.Done():
+			late = fmt.Errorf("no acknowledgement before the run ended: %w", ctx.Err())
+			fail(late)
 		}
 	}
 	return rec
@@ -317,6 +341,20 @@ func readMergeHeads(path string) ([]prHead, error) {
 		return nil, fmt.Errorf("-merge-heads %s lists no head", path)
 	}
 	return seeded.Heads, nil
+}
+
+// readMergeSettings reads -merge-settings, the record of loadgen delivery-settings, before the run
+// connects to anything: whether the load test gave the copy the delivery settings the merges name.
+func readMergeSettings(path string) (bool, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return false, fmt.Errorf("-merge-settings: no record of loadgen delivery-settings: %w", err)
+	}
+	var rec deliverySettingsRecord
+	if err := json.Unmarshal(b, &rec); err != nil || rec.At.IsZero() {
+		return false, fmt.Errorf("-merge-settings %s is not a record of loadgen delivery-settings", path)
+	}
+	return rec.Given, nil
 }
 
 // openHeadsOf is the open heads of repo among heads, in their order: the ones the merges close.
@@ -447,12 +485,14 @@ func jetStreamPublisher(url string) (func(*nats.Msg) (nats.PubAckFuture, error),
 }
 
 // mergesConfig is loadgen run's merges driver: its rate (0 for none), the seeded heads it closes,
-// and the delivery views the run holds while it publishes.
+// the delivery views the run holds while it publishes, and whether the load test gave the copy the
+// delivery settings the merges name (-merge-settings).
 type mergesConfig struct {
-	perDay    float64
-	headsPath string
-	heads     []prHead
-	views     int
+	perDay        float64
+	headsPath     string
+	heads         []prHead
+	views         int
+	settingsGiven bool
 }
 
 // mergesRun is a run's merges driver under way: its views, opened before the window so their
@@ -491,8 +531,8 @@ func (st *step) startMerges(ctx context.Context, a *api) (*mergesRun, error) {
 		return githubfake.TellMerge(ctx, shortClient, fake, m)
 	}
 	driver := &mergesDriver{
-		perDay: cfg.perDay, seed: uint64(st.cfg.rngSeed), workflowPath: settings.DeployWorkflowPath, heads: heads,
-		authors: settings.PopulationAuthors, tell: tell, publish: publish, ackWait: mergeAckWait,
+		perDay: cfg.perDay, seed: uint64(st.cfg.rngSeed), workflowPath: settings.DeployWorkflowPath, settingsGiven: cfg.settingsGiven,
+		heads: heads, authors: settings.PopulationAuthors, tell: tell, publish: publish, ackWait: mergeAckWait,
 	}
 	if st.mix != nil && st.mix.setup.opt.phaseCopies > 0 {
 		copies := st.mix.setup.opt.phaseCopies

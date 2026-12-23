@@ -111,8 +111,9 @@ func populateCopyFixtureTemplate(seedBin, databaseURL string) error {
 }
 
 // addFixtureCheckResults starts an in-process Dispatch API server at HEAD on database, uploads a
-// Verification document to three seeded issues across projects, and records check_results through
-// POST /api/v1/issues/{key}/results, then shuts down the server cleanly.
+// Verification document to three seeded open issues across projects (a closed issue takes no
+// upload), and records check_results through POST /api/v1/issues/{key}/results, then shuts down
+// the server cleanly.
 func addFixtureCheckResults(ctx context.Context, database *store.Store) error {
 	srvCtx, cancel := context.WithCancel(ctx)
 	broker := events.NewBroker()
@@ -277,6 +278,7 @@ func verifyCopyFixtureKinds(ctx context.Context, pool *store.Pool) (map[string]i
 // non-empty, and confirms verifyCopyFixtureKinds refuses a fixture missing a kind of R1 (negative
 // control).
 func TestCopyFixtureHoldsEveryKind(t *testing.T) {
+	t.Parallel()
 	started := time.Now()
 	database := openCopyFixture(t)
 	t.Logf("openCopyFixture ready in %s", time.Since(started).Round(time.Millisecond))

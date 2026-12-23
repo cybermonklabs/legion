@@ -2,24 +2,36 @@ kind: Added
 body: |-
   The load test's cluster copy runs a build's `envoy-dispatch migrate` as a Job of the build's image
   before any server of that build starts, at up and at a rollout, waits for `/readyz`, and stops the
-  run with the step's error when it fails; a build without `migrate` keeps today's start.
+  run with the step's error when it fails; a build without `migrate` keeps today's start. The copy's
+  settings are production's or a named exception, and a loadgen stand-in answers in place of each
+  outside service production's Dispatch calls: the model gateway the command bar's card and Rewrite
+  and Define call (`stub-chat`), the secrets broker (`stub-broker`), the merge window's conflict
+  worker (`stub-merge-window`), Google's sign-in (`stub-identity`, through which people sign in as
+  production's do), the embedder (`stub-embed`), the file store (`stub-file-store`) and the Legion
+  daemons (`stub-legion`). Each answers at times drawn from production's record of a named day
+  (`--<name>-sample`) or, where that record lacks the day, after a stated fallback for the words
+  `--<name>-no-record` gives, and each step's `stand-ins.json` and the report name each answer time
+  and what each stand-in served.
   `cluster.sh up --layout split` runs the roles apart, one Deployment of `api,rooms` and one of
   `worker`, each with its own replicas, pod size and pool sizes, and the generator's Service selects
   only the API's pods. `loadgen background` counts the owed work of each background loop the load
   test covers, at the window's start and end, lists each loop it leaves out with the reason, and
-  writes a loop it cannot count as unmeasured; `replay-mix --webhook-rates FILE` sends signed GitHub
-  webhooks to the copy's listener at the named day's rate of each event. A rollout with the roles apart rolls each
-  role's Deployment one pod at a time after the migrate step. `tenfold --seed [--seed-image REF]`
-  runs on a seed, made by an older
-  build where one is named, in place of a dump. The judge reports the layout, each loop's owed work
-  at the start and the end, each minute's 5xx answers and resets, the rollout, and, with the roles
-  apart, a sizing of each role: replicas from p95 CPU at 60% of the requests, an autoscaler maximum
-  that holds the busiest minute with one pod lost, and whether the worst roll's connections fit the
-  instance. In-cluster, `up` reads no registry: it takes every image's digest as given and refuses
-  an image without one, by name. The Job `run-job` prints, like every pod of the copy, is one the
-  cluster autoscaler may not evict, and a HUP, INT or TERM ends `up`, `all` and `tenfold` with 128
-  plus the signal's number instead of the status of the last command; `all` and `tenfold` then tear
-  the run down.
+  writes a loop it cannot count as unmeasured, which the report prints as unmeasured.
+  `replay-mix --background-multiple M` runs the pre-window phase first, which drains each loop by
+  the server's own path, replays the day's writes M times with the worker stopped, and raises each
+  re-mark loop by M × max(B, R) − R, from its count B before the phase and R once the worker is
+  stopped, by marking its done work owed again. `replay-mix --webhook-rates FILE` sends signed
+  GitHub webhooks to the copy's listener at the named day's rate of each event. A rollout with the
+  roles apart rolls each role's Deployment one pod at a time after the migrate step.
+  `tenfold --seed [--seed-image REF]` runs on a seed, made by an older build where one is named, in
+  place of a dump. The judge reports the layout, each loop's owed work at the start and the end,
+  each minute's 5xx answers and resets, the rollout, and, with the roles apart, a sizing of each
+  role: replicas from p95 CPU at 60% of the requests, an autoscaler maximum that holds the busiest
+  minute with one pod lost, and whether the worst roll's connections fit the instance. In-cluster,
+  `up` reads no registry: it takes every image's digest as given and refuses an image without one,
+  by name. The Job `run-job` prints, like every pod of the copy, is one the cluster autoscaler may
+  not evict, and a HUP, INT or TERM ends `up`, `all` and `tenfold` with 128 plus the signal's
+  number instead of the status of the last command; `all` and `tenfold` then tear the run down.
 time: 2026-12-20T06:00:00Z
 custom:
     Issue: pr6800

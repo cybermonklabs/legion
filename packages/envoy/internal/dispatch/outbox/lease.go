@@ -469,13 +469,13 @@ func (o *Outbox) tryHold(ctx context.Context) (*duty.Hold, time.Duration) {
 // the store of nil below, because neither the deadline nor a clock read alone is right on every
 // path. Hold.Lost closes from four places - the deadline's own timer (expire), a renewal
 // confirmed at or after the deadline (confirm), a renewal that affected no row (renew), and
-// SetToken finding the row another's - and each runs loseLocked, which pulls a deadline still
-// ahead back to the moment it closed Lost, so there Deadline() is the moment Publishing() turned
-// false; scan's check before it starts a batch, and a send fenced mid-batch, are that deadline
-// itself. On all of those the deadline is behind both clock reads, so both bounds are the
-// deadline and the stop is named exactly. That exactness is what the ordinary paths live on: a
-// reader has to keep deciding the reads that fall in the stretch between a deadline and the line
-// that reports it, which the job above measured at 1.09 s.
+// SetToken finding the row another's or holding a write this hold did not make - and each runs
+// loseLocked, which pulls a deadline still ahead back to the moment it closed Lost, so there
+// Deadline() is the moment Publishing() turned false; scan's check before it starts a batch, and
+// a send fenced mid-batch, are that deadline itself. On all of those the deadline is behind both
+// clock reads, so both bounds are the deadline and the stop is named exactly. That exactness is
+// what the ordinary paths live on: a reader has to keep deciding the reads that fall in the
+// stretch between a deadline and the line that reports it, which the job above measured at 1.09 s.
 //
 // The paths that leave the deadline still ahead are a stop (ctx's end), a NATS loss, and the one
 // path that touches the hold not at all, a recordBatch that found the hold another's (scanBatch),

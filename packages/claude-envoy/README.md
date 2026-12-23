@@ -137,8 +137,7 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   or disconnected, comes again and is delivered once, for up to 72 hours. A
   `notifications.team.<name>` topic is stored and delivered like any other followed topic. The
   resume point is kept in `replay-<session id>.json` with the ledger below.
-  `packages/envoy/docs/architecture.md`, "Runtime shape" (its "Session consumers" item), states
-  the listener's side.
+  `sessionRelays` in `packages/envoy/cmd/listener/session_relay.go` implements the listener's side.
 - Nothing is fetched back: a message published while the session was not running, restarting or
   disconnected (NATS restarting, the connection dropped) waits in that consumer and is delivered
   when the session returns, the same way as any other, with a line saying when it was published
@@ -590,18 +589,19 @@ The file is one JSON object:
 
 ### Native Codex checks
 
-`tests/codex-real.test.ts` runs the real binary (`LEGION_TEST_CODEX=<path to codex>`) against a stand-in model.
+`tests/codex-real.test.ts` and `tests/codex-real-terminal.test.ts` run the native Codex binary against a stand-in model.
+Each file installs the plugin into its own Codex home so terminal and `exec` cases can run at the same time.
 In CI, `bun_test_alone` declares the `codex` tool (`bazel/tools/defs.bzl`): the default release in the repository root's `.codex-pin`, which Bazel downloads and checks against the integrity committed there before anything runs it, and whose path the target sets in `LEGION_TEST_CODEX`.
 `.codex-pin` is one line ended by a newline: the version, one space, and the npm integrity (`sha512-…`) of that version's `linux-arm64` tarball, the `dist.integrity` the registry gives for `@openai/codex@<version>-linux-arm64`, so a raise of the release writes both; `MODULE.bazel` holds the `linux-x64` tarball's integrity beside it.
 Of this package's targets only `bun_test_alone` sets `LEGION_TEST_CODEX`; outside it, the tool's own controls `//bazel/tools:tool_codex_test` and `tool_codex_x86_64_test` set it too.
-Without it the file fails on GitHub Actions (`GITHUB_ACTIONS=true`) with an error naming `LEGION_TEST_CODEX`, and a run anywhere else skips.
-Its reference rows (`real references: …`) also need a NATS server: the one at `LEGION_TEST_NATS_URL`, or, with that variable unset, a test-owned server they start with Docker.
+Without `LEGION_TEST_CODEX`, the files fail on GitHub Actions and skip in a local run.
+Their reference cases also need a NATS server: the one at `LEGION_TEST_NATS_URL`, or, with that variable unset, a test-owned server they start with Docker.
 The SessionStart/inbox, side-question and Stop rows need neither.
-Run it from the repository root with the guard and preload of the package's `test:alone` command; `/path/to/codex` is the native Codex binary:
+Run both files with the guard and preload of the package's `test:alone` command; `/path/to/codex` is the native Codex binary:
 
 ```bash
 cd packages/claude-envoy
-LEGION_TEST_CODEX=/path/to/codex bun test --timeout=150000 --preload @legion/test-fixtures/row-deadline tests/codex-real.test.ts
+LEGION_TEST_CODEX=/path/to/codex bun test --parallel=2 --timeout=150000 --preload @legion/test-fixtures/row-deadline tests/codex-real.test.ts tests/codex-real-terminal.test.ts
 ```
 
 `scripts/check-codex-shared.sh <case>` runs the shared app-server checks with pinned Codex binaries.
@@ -632,7 +632,8 @@ After A unloads, every observed plugin process, including standbys, must exit wi
 its `SessionEnd` hook, before teardown stops any process.
 The `stopped` case runs four times on each version, and all four runs must pass: each of two orders once as it is and once Held.
 The After-the-owner order starts B only after A's first turn ends and an owner entry is published.
-The Together order starts B before A's first prompt and gives both first prompts at once; on 0.164.0, 0.170.0 and 0.171.0 it first waits up to ten seconds for both threads' plugin servers to publish live entries.
+The Together order starts B before A's first prompt and gives both first prompts at once; B's `thread/start` waits for A's plugin server to launch, and the prompts wait for both threads' plugin servers to publish live entries, each until the row's guard.
+On 0.172.0, 0.173.0 and 0.174.0 its threads turn Codex's `mcp_lazy_stdio_startup` off, so that each starts its own plugin server: under that feature, on by default, Codex starts no server for a thread whose plugin tools are already in the tool cache that every thread of the app server shares, so B would start none if A's server had already listed its tools.
 A Held run builds the plugin with one change of the test's own: each separate standby (`--codex-standby`) waits until the shared app server has exited before it does anything else, and the run says so before its threads start.
 Each run then runs `codex app-server daemon stop`.
 Within ten seconds of the app server's exit, neither thread may be in either roster, and every plugin process, including standbys, must have exited, before teardown stops any process.
@@ -640,7 +641,7 @@ Before the stop, each run prints every plugin process with its command line, and
 It prints the start of each `SessionEnd` hook that ran, the time the app server exited and when each thread had left both rosters.
 It reads both rosters the moment it reads the app server's exit and prints whether each thread was still listed then.
 For each DELETE of a thread's session, it prints when, relative to the stop and the exit, and the plugin process that sent it: a plugin server, or a standby (`--codex-standby`), named as the waiting standby when it had published its entry before the stop and as the late standby when it started after the exit.
-A Together run confirms its order when live entries of two of the case's plugin servers (on 0.164.0, 0.170.0 and 0.171.0, each thread's own) were in place before the first thread record was written.
+A Together run confirms its order when the live entries of each thread's own plugin server were in place before the first thread record was written.
 A Together run always runs the stop and its check, so a thread still listed after the stop fails it whatever its order.
 A Together attempt that passes its checks but cannot confirm its order is UNKNOWN, and the run makes another attempt.
 A thread counts as listed at the exit when it is in the listener's `GET /v1/sessions` then, because Dispatch's list is a copy that lags it.
@@ -678,6 +679,12 @@ Cleanup reports `CODEX_SHARED_UPDATER <value> in CODEX_HOME <path>`.
 `none` means no updater PID record exists or its process has ended.
 A PID means cleanup stopped a verified updater.
 An invalid record fails cleanup instead of producing a state line.
+
+Every case but `terminals` and `own-process` starts its app server with `codex app-server daemon start`, under `RUST_LOG=error,codex_core::hook_runtime=trace,codex_hooks::engine::command_runner=trace` and `LOG_FORMAT=json`.
+Its `app-server-daemon/daemon.stderr.log` then holds the new and close lines of each `run_session_end_hooks` span and each `SessionEnd` hook, with the hook's outcome and timeout, beside the lines Codex writes there with no `RUST_LOG`, now as JSON.
+When a wait for a thread's `SessionEnd` hook times out, its error gives Codex's records of that close (`tests/codex-daemon-records.ts`), read only then: the logs database's row of the thread's unload, the spans and hooks of the trace in that window with their start, end, outcome, duration and timeout, which of them are this close's, and the thread's logs rows inside `run_session_end_hooks`.
+Each record names its logs row or trace line, a record neither source holds is named as not found or not recorded, and a source that cannot be read is named with the reason.
+The failure dump of `daemon.stderr.log` prints the last 12 of the lines it printed with no `RUST_LOG`, Codex's own now as JSON, and none of the lines the trace adds.
 
 The plugin logs its parent executable when it starts.
 The runner executes a recorded path with `--version` once, when a row or the case end first needs its version.
@@ -1098,7 +1105,8 @@ missing file contributes nothing (each section is then on only when its variable
 `DISPATCH_URL`, `DISPATCH_TOKEN_FILE`, `DISPATCH_TOKEN`, `ENVOY_URL`, `ENVOY_NATS_URL`,
 `ENVOY_TOKEN_FILE`, `ENVOY_TOKEN`, `NATS_NKEY_SEED_FILE`, `NATS_NKEY_SEED`, `NATS_AUTH` and
 `ENVOY_INBOUND` each override their own field; a file's token or seed goes with a variable's server
-only when it is the file's own. With
+only when it is the file's own. A `wss://` NATS URL uses TLS WebSocket; see
+`packages/envoy-client/README.md`, "NATS connection", for certificate trust and reconnects. With
 `NATS_AUTH=broker` and no seed the NATS connection presents the session's own broker token, which
 a hub's NATS auth service admits to that session's subjects alone, and a `/clear` moves it to the
 new id's token before the new id's relay subject is subscribed. With `ENVOY_INBOUND=listener` (or
@@ -1232,14 +1240,18 @@ reference documents and its `dist/envoy-channel.js` as the session, and reads ea
 through the listener's `GET /v1/sessions`: the chosen name registers alone, a rename replaces it,
 taking the name away brings the folder-and-short-id title back, and the `dispatch` command's stamp
 in the session's Dispatch state directory carries the same name. Its negative control runs the
-first case again against the committed `dist/envoy-channel.js` of `BASE_REV` (default
-`0306bcbe16df-`, the last revision without the fallback), which registers the folder name instead.
-It needs `bun`, `curl`, `jq`, `go` and `nats-server`
+first case again against `BASE_REV` whole (default `0306bcbe16df-`, the last revision without the
+chosen name): that revision's committed `dist/envoy-channel.js` against a listener built from that
+revision, on a nats-server of its own, which registers the folder name instead. A listener built
+from this tree refuses a registration from a bundle that old outright. `BASE_REV` must be a
+revision that commits `dist/envoy-channel.js`. It needs `bun`, `curl`, `jq`, `go`, `git`, `jj` and
+`nats-server`
 (`GOWORK=off go -C packages/envoy build -o "$(go env GOPATH)/bin/nats-server" github.com/nats-io/nats-server/v2`
 builds the version `packages/envoy/go.mod` pins, from that module's go.mod and go.sum: the listener
 refuses a nats-server below v2.11.12, v2.12.4 or v2.14.0), and no Claude
 authentication: the two hook payloads are written by the script, and that the field arrives
-at all rests on Claude Code's documentation. Claude Code is not installed in an issue pod's
+at all rests on Claude Code's documentation. A host without `/proc/net/tcp` also needs `lsof`,
+which reads the port the base listener bound. Claude Code is not installed in an issue pod's
 image, though it runs there from `bunx --package @anthropic-ai/claude-code@<version> claude`, as
 `scripts/e2e/envoy-session-delivery.sh` runs it. Like the other two, it is never a CI step:
 

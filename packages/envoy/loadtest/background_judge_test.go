@@ -1,0 +1,227 @@
+package main
+
+//ci:reads packages/envoy/internal/dispatch/docs/*.go TestThePrewindowPhaseIsJudgedByEachLoopAndPod reads the server's compaction tail from its source
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// prewindowRun is the Background work of a run at multiple m whose phase of T 10m wrote its last
+// write at a fixed time and found its pods gone stops seconds after it: each covered loop's start
+// count is start(def, its base), against a base of the same phase at multiple 1 whose counts are
+// baseOf(def) and whose one pod stopped baseStop seconds after its last write. A loop for which
+// start or baseOf answers a negative count is unmeasured in that file.
+func prewindowRun(m int, baseOf func(def backgroundLoopDef) int64, start func(def backgroundLoopDef, base int64) int64, stops []float64, baseStop float64) reportBackground {
+	last := time.Date(2026, 12, 20, 10, 10, 0, 0, time.UTC)
+	base := &backgroundFile{Phase: backgroundPhaseStart, Multiple: 1,
+		Prewindow: &backgroundPrewindow{Duration: "10m", LastWrite: last.Add(-time.Hour),
+			Pods: []reportPrewindowPod{{Pod: "base-a", Deployment: "dispatch", SecondsAfterLastWrite: baseStop}}}}
+	startFile := &backgroundFile{Phase: backgroundPhaseStart, Multiple: float64(m)}
+	count := func(def backgroundLoopDef, n int64) backgroundLoop {
+		l := backgroundLoop{Loop: def.name, Owed: n, Unit: def.unit, Class: def.class.String()}
+		if n < 0 {
+			l.Owed, l.Unmeasured = 0, "no -nats was given"
+		}
+		return l
+	}
+	for _, def := range backgroundLoops {
+		b := baseOf(def)
+		base.Loops = append(base.Loops, count(def, b))
+		startFile.Loops = append(startFile.Loops, count(def, start(def, b)))
+	}
+	p := &reportPrewindow{Multiple: m, Duration: "10m", LastWrite: last, Base: base}
+	for i, s := range stops {
+		p.Pods = append(p.Pods, reportPrewindowPod{Pod: "dispatch-" + string(rune('a'+i)), Deployment: "dispatch",
+			GoneAt: last.Add(time.Duration(s * float64(time.Second))), SecondsAfterLastWrite: s})
+	}
+	return reportBackground{Start: startFile, Prewindow: p}
+}
+
+// judgedLoops are the loops of backgroundLoops whose start the judge holds to M times its base.
+func judgedLoops() []backgroundLoopDef {
+	var out []backgroundLoopDef
+	for _, def := range backgroundLoops {
+		if def.class == classReMark || def.class == classPhase {
+			out = append(out, def)
+		}
+	}
+	return out
+}
+
+// startID is the id of def's start measure: its share of M times its base where only the lower
+// side is gated, else its deviation from it.
+func startID(def backgroundLoopDef) string {
+	if def.lowerOnly != "" {
+		return "background." + def.name + ".start_share"
+	}
+	return "background." + def.name + ".start_deviation"
+}
+
+// timesBase is a start count of m times the base, every loop's as the phase and the raise make it.
+func timesBase(m int64) func(backgroundLoopDef, int64) int64 {
+	return func(_ backgroundLoopDef, b int64) int64 { return m * b }
+}
+
+func hundred(backgroundLoopDef) int64 { return 100 }
+
+// The pre-window phase's pass is judged where a base is present: each covered loop's base at least
+// 20 and its start within 10% of M times its base (compaction's lower side alone, at least 90%),
+// each pod's stop within the compaction tail, and the two runs' latest stops within a minute, each
+// line failing by its loop's or pod's name; the controls that fail are a phase or a raise at half
+// the multiple, an overshoot, a base under 20, a late pod and runs whose stops are apart. A base of
+// another T, or a count the files do not hold, is unmeasured by name; a run above multiple 1 with
+// no base, or no phase, has no line; and a run at multiple 1 is its own base, with no second run to
+// compare stops with.
+func TestThePrewindowPhaseIsJudgedByEachLoopAndPod(t *testing.T) {
+	t.Parallel()
+	if tail, err := serverDuration("internal/dispatch/docs.compactTail"); err != nil || tail != prewindowCompactionTail {
+		t.Fatalf("the judge holds each pod's stop to %s, and the server's compactTail is %s (%v)", prewindowCompactionTail, tail, err)
+	}
+	judged := judgedLoops()
+	if len(judged) == 0 || !slices.ContainsFunc(judged, func(def backgroundLoopDef) bool { return def.lowerOnly != "" }) {
+		t.Fatalf("backgroundLoops holds %d loops whose start is judged, none of them gated on its lower side alone", len(judged))
+	}
+	verdicts := func(bg reportBackground) map[string]measure {
+		out := map[string]measure{}
+		for _, m := range prewindowMeasures(bg) {
+			if _, twice := out[m.ID]; twice {
+				t.Errorf("two measures are named %s", m.ID)
+			}
+			if !m.Gated {
+				t.Errorf("%s is not gated", m.ID)
+			}
+			out[m.ID] = m
+		}
+		return out
+	}
+	stateOf := func(got map[string]measure, id string) measureState {
+		m, ok := got[id]
+		if !ok {
+			return "missing"
+		}
+		return m.State
+	}
+
+	pass := verdicts(prewindowRun(10, hundred, timesBase(10), []float64{40, 75}, 60))
+	for _, def := range judged {
+		for _, id := range []string{"background." + def.name + ".base", startID(def)} {
+			if s := stateOf(pass, id); s != measurePass {
+				t.Errorf("a run at ten times each base of 100 judges %s %s, want pass", id, s)
+			}
+		}
+	}
+	for _, id := range []string{"background.pod.dispatch-a.stop_after_last_write", "background.pod.dispatch-b.stop_after_last_write", "background.pods.latest_stop_apart"} {
+		if s := stateOf(pass, id); s != measurePass {
+			t.Errorf("a run whose pods stopped 40 s and 75 s after its last write, the base's 60 s, judges %s %s, want pass", id, s)
+		}
+	}
+	if code, ids := reportExit(prewindowMeasures(prewindowRun(10, hundred, timesBase(10), []float64{40, 75}, 60))); code != exitAllPass {
+		t.Errorf("the correct run exits %d naming %v", code, ids)
+	}
+	for _, def := range backgroundLoops {
+		if def.class == classUngated || def.class == classOut {
+			for id := range pass {
+				if strings.HasPrefix(id, "background."+def.name+".") {
+					t.Errorf("%s, %s, is judged by %s", def.name, def.class, id)
+				}
+			}
+		}
+	}
+
+	for _, c := range []struct {
+		name  string
+		bg    reportBackground
+		fails []string
+	}{
+		{"a phase at half the multiple", prewindowRun(10, hundred, func(def backgroundLoopDef, b int64) int64 {
+			if def.class == classPhase {
+				return 5 * b
+			}
+			return 10 * b
+		}, []float64{40}, 40), phaseStarts(judged)},
+		{"a raise at half the multiple", prewindowRun(10, hundred, func(def backgroundLoopDef, b int64) int64 {
+			if def.name == embeddingQueueLoop {
+				return 5 * b
+			}
+			return 10 * b
+		}, []float64{40}, 40), []string{"background.embedding queue.start_deviation"}},
+		{"an overshoot", prewindowRun(10, hundred, func(def backgroundLoopDef, b int64) int64 {
+			if def.name == "deploy fan-out" || def.name == "compaction sweep" {
+				return 12 * b
+			}
+			return 10 * b
+		}, []float64{40}, 40), []string{"background.deploy fan-out.start_deviation"}},
+		{"a base under 20", prewindowRun(10, func(def backgroundLoopDef) int64 {
+			if def.name == "merge-group cancel" {
+				return 19
+			}
+			return 100
+		}, timesBase(10), []float64{40}, 40), []string{"background.merge-group cancel.base"}},
+		{"a pod stopped past the compaction tail", prewindowRun(10, hundred, timesBase(10), []float64{40, 130}, 100),
+			[]string{"background.pod.dispatch-b.stop_after_last_write"}},
+		{"runs whose latest stops are more than a minute apart", prewindowRun(10, hundred, timesBase(10), []float64{40, 75}, 10),
+			[]string{"background.pods.latest_stop_apart"}},
+	} {
+		got := verdicts(c.bg)
+		code, ids := reportExit(prewindowMeasures(c.bg))
+		if code != exitFailed || !slices.Equal(slices.Sorted(slices.Values(ids)), slices.Sorted(slices.Values(c.fails))) {
+			t.Errorf("%s exits %d naming %v, want 1 naming %v", c.name, code, ids, c.fails)
+		}
+		for _, id := range c.fails {
+			if s := stateOf(got, id); s != measureFail {
+				t.Errorf("%s judges %s %s, want fail", c.name, id, s)
+			}
+		}
+	}
+
+	otherT := prewindowRun(10, hundred, timesBase(10), []float64{40}, 40)
+	otherT.Prewindow.Base.Prewindow.Duration = "5m"
+	got := verdicts(otherT)
+	for _, def := range judged {
+		for _, id := range []string{"background." + def.name + ".base", startID(def)} {
+			if m := got[id]; m.State != measureUnmeasured || !strings.Contains(m.Reason, "T 5m") || !strings.Contains(m.Reason, "10m") {
+				t.Errorf("a base of T 5m judges %s %s (%q), want it unmeasured naming both T", id, m.State, m.Reason)
+			}
+		}
+	}
+	unread := prewindowRun(10, hundred, func(def backgroundLoopDef, b int64) int64 {
+		if def.name == "CI verify" {
+			return -1
+		}
+		return 10 * b
+	}, []float64{40}, 40)
+	if m := verdicts(unread)["background.CI verify.start_deviation"]; m.State != measureUnmeasured || !strings.Contains(m.Reason, "CI verify") {
+		t.Errorf("a start file holding CI verify unmeasured judges its start %s (%q), want it unmeasured naming the loop", m.State, m.Reason)
+	}
+	noBase := prewindowRun(10, hundred, timesBase(10), []float64{40}, 40)
+	noBase.Prewindow.Base = nil
+	if got := prewindowMeasures(noBase); len(got) != 0 {
+		t.Errorf("a run at multiple 10 with no base is judged by %d lines, want none", len(got))
+	}
+	if got := prewindowMeasures(reportBackground{Start: noBase.Start}); len(got) != 0 {
+		t.Errorf("a run with no pre-window phase is judged by %d lines, want none", len(got))
+	}
+	own := prewindowRun(1, hundred, timesBase(1), []float64{40}, 40)
+	own.Start.Prewindow, own.Prewindow.Base = own.Prewindow.Base.Prewindow, nil
+	got = verdicts(own)
+	if s := stateOf(got, "background.embedding queue.start_deviation"); s != measurePass {
+		t.Errorf("a run at multiple 1, its own base, judges the embedding queue's start %s, want pass", s)
+	}
+	if _, has := got["background.pods.latest_stop_apart"]; has {
+		t.Error("a run at multiple 1, its own base, compares its stops with its own")
+	}
+}
+
+// phaseStarts are the start measures of the loops the phase feeds and does not raise.
+func phaseStarts(judged []backgroundLoopDef) []string {
+	var ids []string
+	for _, def := range judged {
+		if def.class == classPhase {
+			ids = append(ids, startID(def))
+		}
+	}
+	return ids
+}

@@ -127,26 +127,6 @@ var PriorityMembersOrderFill = CursorFill{
 	progressEvery: cursorFillProgressEvery,
 }
 
-// PriorityMembersFillDone answers whether the priority_members boot fill has recorded itself
-// finished. It reads the table's one row and takes no lock.
-func (s *Store) PriorityMembersFillDone(ctx context.Context) (bool, error) {
-	return PriorityMembersFill.Done(ctx, s)
-}
-
-// PriorityMembersFieldsFillDone answers whether the boot fill of the fields priority_members
-// stores (FillPriorityMembersFields) has recorded itself finished. It reads the table's one row
-// and takes no lock.
-func (s *Store) PriorityMembersFieldsFillDone(ctx context.Context) (bool, error) {
-	return PriorityMembersFieldsFill.Done(ctx, s)
-}
-
-// PriorityMembersOrderFillDone answers whether the boot fill of the rank and the creation time
-// priority_members stores (FillPriorityMembersOrder) has recorded itself finished. It reads the
-// table's one row and takes no lock.
-func (s *Store) PriorityMembersOrderFillDone(ctx context.Context) (bool, error) {
-	return PriorityMembersOrderFill.Done(ctx, s)
-}
-
 // FillPriorityMembers populates priority_members for every issue stored before its triggers, and
 // answers how many issues its own batches processed (CursorFill.Run says how it waits and
 // batches).

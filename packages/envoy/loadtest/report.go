@@ -31,16 +31,18 @@ type report struct {
 	// CPU says where the database's CPU lines came from and what they judge; nil for a run whose
 	// step holds no CPU file.
 	CPU *reportCPU `json:"cpu,omitempty"`
-	// Layout, Background, Rollout, Minutes and StandIns are a cluster copy's run's sections
-	// (report_sections.go), and Sizing its sizing (sizing.go): each nil or empty for a run that
-	// wrote none, whose REPORT.md says so in the section's place.
-	Layout     *stepLayout      `json:"layout,omitempty"`
-	Background reportBackground `json:"background"`
-	Rollout    *stepRollout     `json:"rollout,omitempty"`
-	Minutes    []minuteFailures `json:"minutes,omitempty"`
-	StandIns   *stepStandIns    `json:"stand_ins,omitempty"`
-	Sizing     *reportSizing    `json:"sizing,omitempty"`
-	Readings   *reportReadings  `json:"readings,omitempty"`
+	// Layout, Background, Rollout, Minutes, StandIns and DisturbedPods are a cluster copy's run's
+	// sections (report_sections.go), and Sizing its sizing (sizing.go): each nil or empty for a run
+	// that wrote none, whose REPORT.md says so in the section's place.
+	Layout             *stepLayout          `json:"layout,omitempty"`
+	Background         reportBackground     `json:"background"`
+	Rollout            *stepRollout         `json:"rollout,omitempty"`
+	Minutes            []minuteFailures     `json:"minutes,omitempty"`
+	StandIns           *stepStandIns        `json:"stand_ins,omitempty"`
+	DisturbedPods      *reportDisturbedPods `json:"disturbed_pods,omitempty"`
+	Sizing             *reportSizing        `json:"sizing,omitempty"`
+	FixturePreparation *fixturePreparation  `json:"fixture_preparation,omitempty"`
+	Readings           *reportReadings      `json:"readings,omitempty"`
 }
 
 // reportCPU is the source of the report's database CPU lines: the source (pod or cloudsql), the
@@ -84,7 +86,9 @@ type reportRun struct {
 	RunID             string `json:"run_id"`
 	ServerImageDigest string `json:"server_image_digest"`
 	ServerCommit      string `json:"server_commit"`
-	HarnessCommit     string `json:"harness_commit"`
+	// ServerCommitUnread is why the run names no server commit (serverBuildOf).
+	ServerCommitUnread string `json:"server_commit_unread,omitempty"`
+	HarnessCommit      string `json:"harness_commit"`
 	// MixSHA256 is the mix document's sha256 (mixSource.SHA256), MixChanges each -mix-change the
 	// run made of it, as written.
 	MixSHA256  string   `json:"mix_sha256"`

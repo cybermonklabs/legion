@@ -1,0 +1,29 @@
+# The environment production's webhook listener, Deployment envoy-listener, is rendered with:
+# newListener in theorem-labs/agent-infra's envoy-cluster/listener.go at the commit below, under
+# that commit's envoy-cluster/Pulumi.prod.yaml, with both webhook secrets present, the steady state
+# agent-infra's own render test runs production in (committedProdRun).
+# One setting a line: NAME=VALUE gives production's value; NAME alone stands for a value from a
+# Secret or a URL of production's, which stays out of this public repository.
+commit d20bd5f8af5ecfa8e9ca715629f6a7fc7eebf0b9
+ENVOY_LISTEN_HOST=0.0.0.0
+ENVOY_MACHINE_ID=gke
+ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1
+NATS_URLS
+ENVOY_ALLOW_REMOTE_NATS=1
+NATS_SERVICE_TOKEN_FILE=/var/run/secrets/nats-token/token
+ENVOY_API_TOKEN
+ENVOY_AGENT_SECRETS_URL
+ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=/var/run/secrets/agent-secrets/agent-secrets-account-token
+ENVOY_PUBLIC_URL
+ENVOY_SENDER_MESSAGES_PER_MINUTE=4
+ENVOY_SENDER_MESSAGE_BURST=8
+ENVOY_SESSION_MAX_AGE=2h
+ENVOY_GITHUB_WEBHOOK_SECRET
+ENVOY_REVIEWER_APP_ID=5341243
+ENVOY_VERDICT_APP_ID=5341240
+ENVOY_MERGE_WINDOW_APP_ID=5341305
+ENVOY_SLACK_SIGNING_SECRET
+ENVOY_WEBHOOKS=github,slack
+ENVOY_CI_VERIFY=on
+ENVOY_CI_LANE=on
+GOMEMLIMIT=2560MiB

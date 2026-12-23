@@ -24,6 +24,7 @@ import (
 // highest minute a maximum of 2. The readings of a quieter span (the first ten minutes of the same
 // run) give lower counts, so the counts follow the readings.
 func TestSizingRuleGivesTheCountsOfItsReadings(t *testing.T) {
+	t.Parallel()
 	cores := func(v float64) *float64 { return &v }
 	api := sizingRoleReading{Deployment: "dispatch", Roles: []string{"api", "rooms"}, Replicas: 2, CPU: "4", Memory: "8Gi",
 		CPUCoresP95: cores(7), CPUCoresMax: cores(10), MemoryBytesMax: cores(6 << 30), MemoryLimitBytes: cores(8 << 30), Restarts: new(0), OOMKills: new(0)}
@@ -56,6 +57,30 @@ func TestSizingRuleGivesTheCountsOfItsReadings(t *testing.T) {
 	}
 }
 
+func TestGonePodRestartsLeaveOnlyItsRoleUnmeasured(t *testing.T) {
+	t.Parallel()
+	pods := []layoutPod{{Pod: "api-a", Deployment: "dispatch"}, {Pod: "worker-a", Deployment: "dispatch-worker"}}
+	reading := func(deployment string, restarts *podRestarts) sizingRoleReading {
+		role := sizingRoleReading{Deployment: deployment, MemoryBytesMax: new(float64(1 << 30)), MemoryLimitBytes: new(float64(4 << 30))}
+		readRoleRestarts(&role, restarts, pods)
+		return role
+	}
+	unread := &podRestarts{Gone: []string{"api-a"}}
+	api := reading("dispatch", unread)
+	worker := reading("dispatch-worker", unread)
+	if api.Restarts != nil || api.OOMKills != nil || len(api.Gaps) == 0 || sizeRole(api).MemoryFits != nil {
+		t.Errorf("the gone API pod gives a measured memory fit: %+v", api)
+	}
+	if worker.Restarts == nil || *worker.Restarts != 0 || worker.OOMKills == nil || *worker.OOMKills != 0 || sizeRole(worker).MemoryFits == nil || !*sizeRole(worker).MemoryFits {
+		t.Errorf("the unaffected worker lost its measured zero restarts: %+v", worker)
+	}
+	unread.Containers = []containerRestart{{Pod: "api-a", Container: cgroupDispatchContainer, Restarts: 1, Reason: oomKilledReason}}
+	failed := sizeRole(reading("dispatch", unread))
+	if failed.MemoryFits == nil || *failed.MemoryFits || failed.Restarts == nil || *failed.Restarts != 1 {
+		t.Errorf("the observed API restart did not preserve the memory failure: %+v", failed)
+	}
+}
+
 // shown is *p for a test's message, nil for nil.
 func shown[T any](p *T) any {
 	if p == nil {
@@ -71,6 +96,7 @@ func shown[T any](p *T) any {
 // bring the pods to 40 and 60 connections it is 500 and fits; and a role whose boot line was not
 // read leaves the roll unproven.
 func TestTheWorstRollAtTheDefaultPoolsDoesNotFitTheInstance(t *testing.T) {
+	t.Parallel()
 	// role is a role sized by the rule at an autoscaler maximum of max (a p95 minute one pod holds
 	// and a highest minute of max - 1 pods' requests), each pod opening perPod connections.
 	role := func(name string, max, perPod int) reportSizingRole {
@@ -100,6 +126,7 @@ func TestTheWorstRollAtTheDefaultPoolsDoesNotFitTheInstance(t *testing.T) {
 // connections a pod demands; the profiler container's samples, beside the server's in the same
 // pod, are not the server's. The judge's sizing then gives the API 3 replicas and a maximum of 4.
 func TestJudgeInputReadsEachRolesSizingReadings(t *testing.T) {
+	t.Parallel()
 	dir := judgeInputFixture(t)
 	ws := winStart
 	we := ws.Add(30 * time.Minute)
@@ -254,6 +281,7 @@ func TestJudgeInputReadsEachRolesSizingReadings(t *testing.T) {
 // TestSizingIsSkippedWithItsReasonWithoutTheRolesApart: a run of layout all, and a run with no
 // layout.json, carry no sizing readings, and the report's Sizing section names why.
 func TestSizingIsSkippedWithItsReasonWithoutTheRolesApart(t *testing.T) {
+	t.Parallel()
 	dir := judgeInputFixture(t)
 	if j := readAssembledInput(t, dir); j.Sizing != nil {
 		t.Errorf("a step with no layout.json gave sizing readings %+v", j.Sizing)
@@ -304,22 +332,42 @@ var dispatchPoolTable = map[string]dispatchPoolRow{
 	"Leases":      {"DISPATCH_POOL_SIZE_LEASES", "leases", []string{"api", "rooms", "worker"}},
 }
 
+// dispatchUnsizedPools are the fields of this head's store.PoolSizes that INFRA-7369's pool table has
+// no row for, each with why: a pool that branch does not open has no setting or boot line key
+// there, and at this head it opens at a fixed size, which store.ConnectionsPerProcess counts.
+var dispatchUnsizedPools = map[string]string{
+	"GitHubGraphQLBulk":     "the GitHub GraphQL lane of bulk reads, which INFRA-7369's branch, older than the lanes, does not open",
+	"GitHubGraphQLTargeted": "the GitHub GraphQL lane of targeted reads, which INFRA-7369's branch, older than the lanes, does not open",
+}
+
 // TestEveryPoolOfTheServerHasARowOfThePoolTable: each pool whose size a Dispatch process sets, a
-// field of the server's store.PoolSizes, has one row of the pool table, and each row names one such
-// pool, so a pool the server adds or drops fails here by name.
+// field of the server's store.PoolSizes, has one row of the pool table or a reason in
+// dispatchUnsizedPools, and each row and reason names one such pool, so a pool the server adds or
+// drops fails here by name.
 func TestEveryPoolOfTheServerHasARowOfThePoolTable(t *testing.T) {
+	t.Parallel()
 	pools := reflect.TypeFor[store.PoolSizes]()
 	fields := map[string]bool{}
 	for i := range pools.NumField() {
 		name := pools.Field(i).Name
 		fields[name] = true
-		if _, ok := dispatchPoolTable[name]; !ok {
+		_, row := dispatchPoolTable[name]
+		_, unsized := dispatchUnsizedPools[name]
+		switch {
+		case row && unsized:
+			t.Errorf("the server's pool store.PoolSizes.%s has a row of the pool table and a reason it has none", name)
+		case !row && !unsized:
 			t.Errorf("the server's pool store.PoolSizes.%s has no row of the pool table, so neither its setting nor its boot line key is known", name)
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(dispatchPoolTable)) {
 		if !fields[name] {
 			t.Errorf("the pool table's row %s (%s) names no pool of the server's store.PoolSizes", name, dispatchPoolTable[name].setting)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(dispatchUnsizedPools)) {
+		if !fields[name] {
+			t.Errorf("dispatchUnsizedPools names %s, which is no pool of the server's store.PoolSizes", name)
 		}
 	}
 }
@@ -329,13 +377,14 @@ func TestEveryPoolOfTheServerHasARowOfThePoolTable(t *testing.T) {
 // whole number it holds: not the connections, not the lease callers, and not a count the server
 // adds to the line.
 func TestTheBootLineCountsEachPoolOfThePoolTableAndNoOtherField(t *testing.T) {
+	t.Parallel()
 	want := map[string]int{}
 	line := `time=2026-12-01T11:50:00Z level=INFO msg="dispatch: roles" roles=all`
 	for i, name := range slices.Sorted(maps.Keys(dispatchPoolTable)) {
 		want[dispatchPoolTable[name].logKey] = 10 + i
 		line += fmt.Sprintf(" %s=%d", dispatchPoolTable[name].logKey, 10+i)
 	}
-	others := map[string]int{"connections": 129, "lease_callers": 37, "listener_connections": 3}
+	others := map[string]int{"connections": store.ConnectionsPerProcess, "lease_callers": 37, "listener_connections": 3}
 	for _, key := range slices.Sorted(maps.Keys(others)) {
 		line += fmt.Sprintf(" %s=%d", key, others[key])
 	}
@@ -344,8 +393,8 @@ func TestTheBootLineCountsEachPoolOfThePoolTableAndNoOtherField(t *testing.T) {
 		t.Fatal(err)
 	}
 	connections, sizes, found, err := readRolesBootLine(path)
-	if err != nil || !found || connections != 129 {
-		t.Fatalf("readRolesBootLine of %q gave connections %d, found %v, error %v; want 129, true and none", line, connections, found, err)
+	if err != nil || !found || connections != store.ConnectionsPerProcess {
+		t.Fatalf("readRolesBootLine of %q gave connections %d, found %v, error %v; want %d, true and none", line, connections, found, err, store.ConnectionsPerProcess)
 	}
 	for _, key := range slices.Sorted(maps.Keys(want)) {
 		if got, ok := sizes[key]; !ok || got != want[key] {
@@ -365,6 +414,7 @@ func TestTheBootLineCountsEachPoolOfThePoolTableAndNoOtherField(t *testing.T) {
 // setting cluster.sh lacks, adds or places on the wrong Deployment fails here by name. cluster.sh's
 // --worker-pools refuses none, so a pool the worker role does not open fails too.
 func TestClusterShSizesEachPoolOfThePoolTable(t *testing.T) {
+	t.Parallel()
 	out, err := exec.Command("bash", "-c", `source cluster/cluster.sh && printf 'setting %s\n' "${POOL_SETTINGS[@]}" && printf 'worker-only %s\n' $POOL_WORKER_ONLY`).CombinedOutput()
 	if err != nil {
 		t.Fatalf("reading cluster.sh's pool settings: %v\n%s", err, out)

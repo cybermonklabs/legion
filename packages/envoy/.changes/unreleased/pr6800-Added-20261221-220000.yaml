@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  The load test's replay presents each request with the credential of the caller kind its line
+  names: `loadgen mix-credentials` mints the copy's personal token, broker token and key, each
+  project's Legion daemon token and the broker stand-in's introspections into a private directory
+  once the copy's target guard passes, and a daemon's write goes with its target project's token.
+  Each workflow write of the day goes to every replica of its issue. `loadgen sample-filter` keeps
+  only the fields a stand-in reads from a sample of production's record, and `run-job` carries only
+  the filtered sample; each sample, the webhook rates and the mix must be of the same named day.
+  `loadgen replay-creator-sql` prepares the recorded replay seed, by the checksum its restore
+  verified, before its one migrate step. The judge writes a named unmeasured line, not a pass or a
+  lost report, for a part whose evidence is missing or unreadable; a gated `standin.<key>.served`
+  line for each stand-in, unmeasured where it served nothing; the pre-window phase's base, start and
+  pod stops; a pod deleted in the window from the watch of its deletion; and the deploy lock's wait
+  with the sampler's interval. `dispatch-seed` gives each seeded issue its `issue.created` event.
+time: 2026-12-21T22:00:00Z
+custom:
+    Issue: pr6800

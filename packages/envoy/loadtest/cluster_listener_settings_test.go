@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"maps"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -454,8 +455,10 @@ type listenerHandRead struct {
 // listenerReadsByHand is each read of the listener's whose name no constant gives, by its function
 // and file, with the settings it reads.
 var listenerReadsByHand = map[string]listenerHandRead{
-	"credential internal/bus/credential.go": {[]string{"NATS_SERVICE_TOKEN_FILE", "NATS_SERVICE_GOOGLE_AUDIENCE", "NATS_NKEY_SEED_FILE", "NATS_NKEY_SEED"},
-		"its set reads each name its two calls hand it: the service token's two variables and the two seed variables"},
+	"ConnectsAsStaticUser internal/bus/credential.go": {[]string{"NATS_NKEY_SEED_FILE", "NATS_NKEY_SEED", "NATS_SERVICE_TOKEN_FILE", "NATS_SERVICE_GOOGLE_AUDIENCE"},
+		"its lookup reads the two seed variables and the service token's two variables, natscred's constants"},
+	"FromEnvironment natscred/environment.go": {[]string{"NATS_SERVICE_TOKEN_FILE", "NATS_SERVICE_GOOGLE_AUDIENCE", "NATS_NKEY_SEED_FILE", "NATS_NKEY_SEED"},
+		"its lookup reads the service token's two variables and the two seed variables, its own constants"},
 	"Renamed internal/envconf/envconf.go": {[]string{"ENVOY_VERDICT_APP_ID", "ENVOY_REVIEWER_APP_ID"},
 		"it reads the current name and the former one it is given, and the listener's one call gives these (webhook.loadGitHub)"},
 	"LoadWebhookConfig internal/webhook/config.go": {[]string{"ENVOY_GITHUB_WEBHOOK_SECRET", "ENVOY_SLACK_SIGNING_SECRET"},
@@ -464,11 +467,53 @@ var listenerReadsByHand = map[string]listenerHandRead{
 		"it reads the verdict App under the name envconf.Renamed answers, the current or the former one"},
 }
 
-// listenerInfra is where copyListenerProductionSettings read production's values: agent-infra's
-// listener component (envoy-cluster/listener.go), which renders production's listener.
-const listenerInfra = agentInfra + "envoy-cluster/listener.go:"
+// Production's renderer is private, so tests use its names and public values without a network read.
+const productionListenerFile = "testdata/production-listener-env.txt"
 
-// The reasons several of the listener's settings share.
+type productionListener struct {
+	commit string
+	env    map[string]string
+	shown  map[string]bool
+}
+
+var productionListenerCommit = regexp.MustCompile(`^commit ([0-9a-f]{40})$`)
+
+func readProductionListener(t *testing.T) productionListener {
+	t.Helper()
+	body, err := os.ReadFile(productionListenerFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := productionListener{env: map[string]string{}, shown: map[string]bool{}}
+	for i, line := range strings.Split(strings.TrimSuffix(string(body), "\n"), "\n") {
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if m := productionListenerCommit.FindStringSubmatch(line); m != nil {
+			if p.commit != "" {
+				t.Fatalf("%s:%d names commit %s beside %s, where the file is read at one", productionListenerFile, i+1, m[1], p.commit)
+			}
+			p.commit = m[1]
+			continue
+		}
+		name, value, shown := strings.Cut(line, "=")
+		if !listenerSettingName.MatchString(name) {
+			t.Fatalf("%s:%d is no comment, no commit and no setting: %q", productionListenerFile, i+1, line)
+		}
+		if _, twice := p.env[name]; twice {
+			t.Fatalf("%s:%d names %s a second time", productionListenerFile, i+1, name)
+		}
+		p.env[name], p.shown[name] = value, shown
+	}
+	if p.commit == "" {
+		t.Fatalf("%s names no agent-infra commit it is read at", productionListenerFile)
+	}
+	if !strings.HasPrefix(p.commit, agentInfraCommit) {
+		t.Errorf("%s is read at agent-infra %s and production's Dispatch values at %s (agentInfra): read both at one commit", productionListenerFile, p.commit, agentInfraCommit)
+	}
+	return p
+}
+
 const (
 	whyCopyNATS      = "the copy's NATS runs without auth, so the listener presents no credential"
 	whyNoBrokerToken = "the listener's broker check, set as one with ENVOY_AGENT_SECRETS_URL or not at all: the copy's callers present the listener's API token (ENVOY_API_TOKEN), never a broker token, so the listener asks no broker"
@@ -477,41 +522,49 @@ const (
 	whyRenderedNot   = "production's stack does not set the input the component renders it from, so production renders none"
 )
 
-// copyListenerProductionSettings are the settings production's listener is rendered with, each with
-// production's value, its source, and the copy's value and why ("" as the copy's value: unset).
-var copyListenerProductionSettings = map[string]otherRendered{
-	"ENVOY_LISTEN_HOST":                      {"0.0.0.0", listenerInfra + "534", "0.0.0.0", "production's"},
-	"ENVOY_MACHINE_ID":                       {"production's machine id (value at source)", listenerInfra + "535", "loadtest", "the copy's own"},
-	"ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION": {"1", listenerInfra + "536", "1", "production's"},
-	"NATS_URLS":                              {"production's hub Service (URL at source)", listenerInfra + "537", "nats://nats.__NAMESPACE__.svc:4222", "the copy's own NATS"},
-	"ENVOY_ALLOW_REMOTE_NATS":                {"1", listenerInfra + "538", "1", "production's"},
-	"ENVOY_API_TOKEN":                        {"a token from production's Secret", listenerInfra + "540", "secretKeyRef listener-credentials/ENVOY_API_TOKEN", "the run's own random token, from the run's Secret"},
-	"ENVOY_AGENT_SECRETS_URL":                {"production's secrets broker (URL at source)", listenerInfra + "544", "", whyNoBrokerToken},
-	"ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": {"the listener's projected account token (path at source)", listenerInfra + "545", "", whyNoBrokerToken},
-	"ENVOY_PUBLIC_URL":                       {"production's public origin of the listener (URL at source)", listenerInfra + "546", "", whyNoBrokerToken},
-	"ENVOY_SENDER_MESSAGES_PER_MINUTE":       {"4", listenerInfra + "554", "4", "production's"},
-	"ENVOY_SENDER_MESSAGE_BURST":             {"8", listenerInfra + "555", "8", "production's"},
-	"ENVOY_SESSION_MAX_AGE":                  {"2h", listenerInfra + "579", "2h", "production's"},
-	"ENVOY_GITHUB_WEBHOOK_SECRET":            {"a secret from production's Secret", listenerInfra + "613", "secretKeyRef listener-credentials/ENVOY_GITHUB_WEBHOOK_SECRET", "the run's own throwaway secret, for " + whyGitHubRoute},
-	"ENVOY_REVIEWER_APP_ID":                  {"production's reviewer App id", listenerInfra + "614", "5341243", whyGitHubRoute},
-	"ENVOY_VERDICT_APP_ID":                   {"production's verdict App id", listenerInfra + "619", "5341240", whyGitHubRoute},
-	"ENVOY_MERGE_WINDOW_APP_ID":              {"production's merge-window App id", listenerInfra + "632", "5341305", whyGitHubRoute},
-	"ENVOY_SLACK_SIGNING_SECRET":             {"a secret from production's Secret", listenerInfra + "644", "", "the Slack route, which no Slack reaches on the copy"},
-	"ENVOY_WEBHOOKS":                         {"production's enabled routes (value at source)", listenerInfra + "647", "github", whyGitHubRoute + "; the Slack route stays off"},
-	"ENVOY_NATS_REPLICAS":                    {"production's stream replicas (value at source)", listenerInfra + "650", "3", "the copy's three-pod hub, on which the listener makes ENVOY_NOTIFICATIONS with three replicas"},
-	"ENVOY_CI_VERIFY":                        {"on", listenerInfra + "687", "on", whyGitHubRoute},
-	"ENVOY_CI_LANE":                          {"on", listenerInfra + "697", "on", whyGitHubRoute},
-	"NATS_SERVICE_TOKEN_FILE":                {"production's NATS service token file (path at source)", listenerInfra + "400", "", whyCopyNATS},
-	"NATS_NKEY_SEED_FILE":                    {"production's NATS seed file (path at source)", listenerInfra + "453", "", whyCopyNATS},
+var copyListenerAsProduction = []string{
+	"ENVOY_LISTEN_HOST",
+	"ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION",
+	"ENVOY_ALLOW_REMOTE_NATS",
+	"ENVOY_SENDER_MESSAGES_PER_MINUTE",
+	"ENVOY_SENDER_MESSAGE_BURST",
+	"ENVOY_SESSION_MAX_AGE",
+	"ENVOY_REVIEWER_APP_ID",
+	"ENVOY_VERDICT_APP_ID",
+	"ENVOY_MERGE_WINDOW_APP_ID",
+	"ENVOY_CI_VERIFY",
+	"ENVOY_CI_LANE",
 }
 
-// copyListenerUnsetSettings are the settings the listener reads that production's listener is not
-// rendered with: the copy's value, "" where it sets none, and why.
+type listenerCopy struct{ copy, why string }
+
+var copyListenerProductionSettings = map[string]listenerCopy{
+	"ENVOY_MACHINE_ID":                       {"loadtest", "the copy's own"},
+	"NATS_URLS":                              {"nats://nats.__NAMESPACE__.svc:4222", "the copy's own NATS"},
+	"NATS_SERVICE_TOKEN_FILE":                {"", whyCopyNATS},
+	"ENVOY_API_TOKEN":                        {"secretKeyRef listener-credentials/ENVOY_API_TOKEN", "the run's own random token, from the run's Secret"},
+	"ENVOY_AGENT_SECRETS_URL":                {"", whyNoBrokerToken},
+	"ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": {"", whyNoBrokerToken},
+	"ENVOY_PUBLIC_URL":                       {"", whyNoBrokerToken},
+	"ENVOY_GITHUB_WEBHOOK_SECRET":            {"secretKeyRef listener-credentials/ENVOY_GITHUB_WEBHOOK_SECRET", "the run's own throwaway secret, for " + whyGitHubRoute},
+	"ENVOY_SLACK_SIGNING_SECRET":             {"", "the Slack route, which no Slack reaches on the copy"},
+	"ENVOY_WEBHOOKS":                         {"github", whyGitHubRoute + "; the Slack route stays off"},
+	"GOMEMLIMIT": {"", "production's limit sits under its listener's 3Gi container; the copy's listener has production's dispatch-listener's 512Mi, " +
+		"under which a limit of 2560MiB would never bind, so it runs with none, collecting at Go's default GOGC=100"},
+}
+
 var copyListenerUnsetSettings = map[string]unrendered{
-	"ENVOY_STREAM_MAX_BYTES":                {"", "production renders it only for a hub with no tailnet entrance (" + listenerInfra + "658-660), and production's hub has one"},
-	"ENVOY_CONSUMER_NAMES":                  {"", whyRenderedNot + " (consumerNames, " + listenerInfra + "665-667)"},
-	"ENVOY_STREAMS_OPERATOR_MADE":           {"", whyRenderedNot + " (streamsOperatorMade, " + listenerInfra + "673-675)"},
+	"NATS_NKEY_SEED_FILE": {"", "production's stack runs its listener in the token mode (webhookListenerToken on), which renders NATS_SERVICE_TOKEN_FILE in place of the seed's file; " + whyCopyNATS},
+	"ENVOY_NATS_REPLICAS": {"3", "production renders it only where its hub has no tailnet entrance and this listener is the one session listener, one replica on each hub server; " +
+		"production's hub has the entrance, and its own session listener makes ENVOY_NOTIFICATIONS on three replicas. " +
+		"The copy's listener is the copy's one session listener, so it makes the stream, on the three pods of the copy's hub"},
+	"ENVOY_STREAM_MAX_BYTES":                {"", "production renders it only where its hub has no tailnet entrance, and production's hub has one"},
+	"ENVOY_NOTIFICATIONS_RETENTION":         {"", "production's listener is rendered with none, so production's stream keeps limits retention, the default; the copy's listener sets none, so its stream keeps the same retention, beside the retention durable the session listener makes whatever this setting"},
+	"ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL":     {"", whyDefault},
+	"ENVOY_CONSUMER_NAMES":                  {"", whyRenderedNot + " (consumerNames)"},
+	"ENVOY_STREAMS_OPERATOR_MADE":           {"", whyRenderedNot + " (streamsOperatorMade)"},
 	"ENVOY_AGENT_SECRETS_GOOGLE_AUDIENCE":   {"", "the listener's other identity at the broker, beside which production renders the account token file; " + whyNoBrokerToken},
+	"CIPHER_POLICY_STALE_RETRY_BUDGET":      {"", "production's listener is rendered with none, and the copy's sets none: it bounds an account session's retries of a grant's request and release after the broker's 503 POLICY_STALE, 5m where unset (internal/cipherclient/policy_retry.go:15-18,45-48, accountsession.go:359-361,406-411), and the listener links that package through natscred but makes no account session"},
 	"ENVOY_OIDC_ISSUER":                     {"http://oidc-issuer.__NAMESPACE__.svc:8080", whyCopyIdentity},
 	"ENVOY_OIDC_AUDIENCE":                   {"envoy-listener-loadtest", whyCopyIdentity},
 	"ENVOY_OIDC_ACCOUNTS":                   {"system:serviceaccount:__NAMESPACE__:default", whyCopyIdentity},
@@ -522,6 +575,8 @@ var copyListenerUnsetSettings = map[string]unrendered{
 	"ENVOY_API_ALLOW_UNAUTHENTICATED":       {"", whyDefault},
 	"ENVOY_CI_DEBOUNCE":                     {"", whyDefault},
 	"ENVOY_EDGE_PROJECTS":                   {"", whyDefault},
+	"ENVOY_GITHUB_CI_COPIES":                {"", whyDefault},
+	"ENVOY_GITHUB_BODIES":                   {"", whyDefault},
 	"ENVOY_GITHUB_MENTION_TRIGGER":          {"", whyDefault},
 	"ENVOY_GITHUB_REPOSITORY_RENAMES":       {"", whyDefault},
 	"ENVOY_HOST_BRIDGE":                     {"", whyDefault},
@@ -549,72 +604,80 @@ var copyListenerUnsetSettings = map[string]unrendered{
 	"NATS_SERVICE_GOOGLE_AUDIENCE":          {"", whyDefault},
 }
 
-// goRuntimeSettings are the environment variables the Go runtime itself reads in every Go
-// program, the listener's among them (package runtime's documentation, "Environment Variables"),
-// which no read of the listener's own code names.
+// The runtime reads these without a getter in the listener's code (runtime's Environment Variables).
 var goRuntimeSettings = []string{"GOGC", "GODEBUG", "GOMAXPROCS", "GOMEMLIMIT", "GOTRACEBACK"}
 
-// copyListenerRuntimeSettings are the settings of goRuntimeSettings production's listener is
-// rendered with, each with production's value, its source, and the copy's value and why.
-var copyListenerRuntimeSettings = map[string]otherRendered{
-	"GOMEMLIMIT": {"2560MiB", listenerInfra + "139-161,699-700", "",
-		"production's limit sits under its listener's 3Gi container; the copy's listener has production's dispatch-listener's 512Mi, under which a limit of 2560MiB would never bind, so it runs with none, collecting at Go's default GOGC=100"},
-}
-
-// TestEveryListenerSettingIsClassifiedForTheCopy: each setting the listener reads from its
-// environment (listenerSettings, from cmd/listener and every package of this module it links) is in
-// exactly one class: production's listener is rendered with it (copyListenerProductionSettings), or
-// not (copyListenerUnsetSettings). So a setting the listener adds fails here by name until it is
-// classified; and each table names only settings the listener reads. A setting production renders
-// for the Go runtime (copyListenerRuntimeSettings) is one the runtime reads and the listener's own
-// code does not.
 func TestEveryListenerSettingIsClassifiedForTheCopy(t *testing.T) {
+	t.Parallel()
 	read := listenerSettings(t)
-	for _, name := range slices.Sorted(maps.Keys(read)) {
-		_, production := copyListenerProductionSettings[name]
-		_, unset := copyListenerUnsetSettings[name]
-		switch {
-		case !production && !unset:
-			t.Errorf("the listener reads %s, which is in no class: name it in copyListenerProductionSettings with production's value and where that is read, or in copyListenerUnsetSettings", name)
-		case production && unset:
-			t.Errorf("%s is in both copyListenerProductionSettings and copyListenerUnsetSettings, where each setting is in one", name)
+	production := readProductionListener(t)
+	asProduction := map[string]bool{}
+	for _, name := range copyListenerAsProduction {
+		if asProduction[name] {
+			t.Errorf("copyListenerAsProduction names %s twice", name)
+		}
+		asProduction[name] = true
+	}
+	names := maps.Clone(read)
+	for _, name := range slices.Sorted(maps.Keys(production.env)) {
+		names[name] = true
+		if !read[name] && !slices.Contains(goRuntimeSettings, name) {
+			t.Errorf("production's listener is rendered with %s (%s), which neither the listener's code nor the Go runtime reads", name, productionListenerFile)
 		}
 	}
-	t.Logf("the listener reads %d settings: production sets %d, %d not", len(read), len(copyListenerProductionSettings), len(copyListenerUnsetSettings))
-	for table, names := range map[string][]string{
+	for _, name := range slices.Sorted(maps.Keys(names)) {
+		_, rendered := production.env[name]
+		_, own := copyListenerProductionSettings[name]
+		_, unset := copyListenerUnsetSettings[name]
+		switch {
+		case rendered && unset:
+			t.Errorf("production's listener is rendered with %s (%s, agent-infra %s), which copyListenerUnsetSettings holds as one it is not: "+
+				"move it to copyListenerAsProduction, or to copyListenerProductionSettings with the copy's value and why", name, productionListenerFile, production.commit)
+		case rendered && asProduction[name] && own:
+			t.Errorf("%s is in both copyListenerAsProduction and copyListenerProductionSettings, where each setting is in one", name)
+		case rendered && !asProduction[name] && !own:
+			t.Errorf("production's listener is rendered with %s (%s, agent-infra %s), which is in no class: "+
+				"name it in copyListenerAsProduction, or in copyListenerProductionSettings with the copy's value and why", name, productionListenerFile, production.commit)
+		case !rendered && (asProduction[name] || own):
+			t.Errorf("%s is classed as a setting production's listener is rendered with, which %s does not hold: move it to copyListenerUnsetSettings with the copy's value and why", name, productionListenerFile)
+		case !rendered && !unset:
+			t.Errorf("the listener reads %s, which production's listener is not rendered with (%s) and no class holds: name it in copyListenerUnsetSettings with the copy's value and why", name, productionListenerFile)
+		}
+	}
+	t.Logf("the listener reads %d settings and production's listener is rendered with %d (agent-infra %s): the copy sets %d as production, %d its own way, %d production renders not",
+		len(read), len(production.env), production.commit, len(copyListenerAsProduction), len(copyListenerProductionSettings), len(copyListenerUnsetSettings))
+	for table, held := range map[string][]string{
+		"copyListenerAsProduction":       copyListenerAsProduction,
 		"copyListenerProductionSettings": slices.Sorted(maps.Keys(copyListenerProductionSettings)),
 		"copyListenerUnsetSettings":      slices.Sorted(maps.Keys(copyListenerUnsetSettings)),
 	} {
-		for _, name := range names {
-			if !read[name] {
-				t.Errorf("%s names %s, which the listener does not read", table, name)
+		for _, name := range held {
+			if !names[name] {
+				t.Errorf("%s names %s, which the listener does not read and production's listener is not rendered with", table, name)
 			}
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(copyListenerRuntimeSettings)) {
-		switch {
-		case !slices.Contains(goRuntimeSettings, name):
-			t.Errorf("copyListenerRuntimeSettings names %s, which the Go runtime does not read: classify it by the listener's code that reads it", name)
-		case read[name]:
-			t.Errorf("copyListenerRuntimeSettings names %s, which the listener's own code reads: classify it in copyListenerProductionSettings", name)
 		}
 	}
 }
 
-// TestTheCopysListenerSetsEachSettingAsClassified: every run shape of the copy's listener.yaml
-// (copyRenders) sets each setting of copyListenerProductionSettings, copyListenerUnsetSettings and
-// copyListenerRuntimeSettings to the value its row gives, names none whose row gives "", and names
-// no setting that no table holds; one set only under a condition is in copyConditionalSettings; a
-// production row states production's value, its source and why the copy's differs or matches.
 func TestTheCopysListenerSetsEachSettingAsClassified(t *testing.T) {
+	t.Parallel()
+	production := readProductionListener(t)
 	want := map[string]struct{ copy, why string }{}
-	for _, table := range []map[string]otherRendered{copyListenerProductionSettings, copyListenerRuntimeSettings} {
-		for name, row := range table {
-			if row.production == "" || row.source == "" || row.why == "" {
-				t.Errorf("the listener's production row %s needs production's value, its source and the reason for the copy's value", name)
-			}
-			want[name] = struct{ copy, why string }{row.copy, row.why}
+	for _, name := range copyListenerAsProduction {
+		if !production.shown[name] {
+			t.Errorf("copyListenerAsProduction names %s, whose value %s does not show, so no value holds the copy's to production's", name, productionListenerFile)
+			continue
 		}
+		want[name] = struct{ copy, why string }{production.env[name], "production's (" + productionListenerFile + ")"}
+	}
+	for name, row := range copyListenerProductionSettings {
+		if row.why == "" {
+			t.Errorf("copyListenerProductionSettings[%s] needs a reason for the copy's value", name)
+		}
+		if production.shown[name] && row.copy == production.env[name] {
+			t.Errorf("copyListenerProductionSettings sets %s to production's own value %q (%s): name it in copyListenerAsProduction", name, row.copy, productionListenerFile)
+		}
+		want[name] = struct{ copy, why string }{row.copy, row.why}
 	}
 	for name, row := range copyListenerUnsetSettings {
 		if row.why == "" {

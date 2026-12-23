@@ -21,9 +21,9 @@ import (
 // records are the ready Dispatch pods, and this command resolves it each interval and scrapes every
 // address with metrics.go's own scrape (a scrape that fails is a scrape with a null series, as
 // processScrape says). On SIGTERM it reads -pods, cluster.sh's record of each Dispatch pod it saw,
-// and writes one judgeProcessRecord per scraped address, with the pod of its -pods record, and one
-// for each pod of -pods it never scraped, in judge-input.go's layout; an address with no -pods
-// record keeps an empty pod, a zero start and an empty final log.
+// and writes one judgeProcessRecord for each pod at each address it scraped, an address pods held in
+// turn split among them, and one for each pod of -pods it never scraped, in judge-input.go's
+// layout; an address with no -pods record keeps an empty pod, a zero start and an empty final log.
 
 // podEntry is one line of the -pods file: cluster.sh's record of one Dispatch pod it saw, which
 // fills a process's edges the scrapes do not hold (its pod, its container start time, whether it
@@ -237,25 +237,33 @@ func runProcessScraper(ctx context.Context, s *processScraper, interval time.Dur
 	}
 }
 
-// writeRecords writes one judgeProcessRecord per scraped address, in first-seen order, merging the
-// -pods record of that address (its pod, container start, end, final metrics log and unstamped
-// total), and then one record with no scrape for each -pods record whose address the scraper never
-// reached, a pod that started and ended between two scrapes, whose final log the judge still reads.
-// An address with no record keeps an empty pod, a zero start and an empty final log.
+// writeRecords writes, beside each scraped address's records, one with no scrape for each -pods
+// record whose address the scraper never reached: a pod that started and ended between two
+// scrapes, whose final log the judge still reads. An address pods held in turn (a pod gone and its
+// address given to a later one) has its scrapes split among them by their starts (scrapesByPod), so
+// each pod's record keeps its own final log.
 func (s *processScraper) writeRecords(out string, pods []podEntry) error {
 	f, err := os.Create(out)
 	if err != nil {
 		return err
 	}
-	byAddress := map[string]podEntry{}
+	byAddress := map[string][]podEntry{}
 	for _, p := range pods {
-		byAddress[p.Address] = p
+		byAddress[p.Address] = append(byAddress[p.Address], p)
 	}
 	recs := make([]judgeProcessRecord, 0, len(s.order))
 	for _, addr := range s.order {
-		pod := byAddress[addr]
-		recs = append(recs, judgeProcessRecord{Address: addr, Pod: pod.Pod, StartTime: pod.StartTime, Ended: pod.Ended,
-			Unstamped: pod.Unstamped, FinalLog: pod.FinalLog, Scrapes: s.scrapes[addr]})
+		held := byAddress[addr]
+		if len(held) == 0 {
+			recs = append(recs, judgeProcessRecord{Address: addr, Scrapes: s.scrapes[addr]})
+			continue
+		}
+		slices.SortStableFunc(held, func(a, b podEntry) int { return a.StartTime.Compare(b.StartTime) })
+		for i, scrapes := range scrapesByPod(held, s.scrapes[addr]) {
+			pod := held[i]
+			recs = append(recs, judgeProcessRecord{Address: addr, Pod: pod.Pod, StartTime: pod.StartTime, Ended: pod.Ended,
+				Unstamped: pod.Unstamped, FinalLog: pod.FinalLog, Scrapes: scrapes})
+		}
 	}
 	for _, pod := range pods {
 		if !s.seen[pod.Address] {
@@ -275,6 +283,27 @@ func (s *processScraper) writeRecords(out string, pods []podEntry) error {
 	}
 	s.logger.Printf("wrote %s: %d processes", out, len(recs))
 	return nil
+}
+
+// scrapesByPod splits one address's scrapes, oldest first, among the pods that held it, in the
+// order of their starts: each scrape goes to the latest pod started at or before it (a zero start
+// is a pod up before the window, so before every scrape), a scrape before every start to the first.
+// A pod none of whose scrapes is its own has none.
+func scrapesByPod(held []podEntry, scrapes []processScrape) [][]processScrape {
+	out := make([][]processScrape, len(held))
+	for i := range out {
+		out[i] = []processScrape{}
+	}
+	for _, sc := range scrapes {
+		owner := 0
+		for i, pod := range held {
+			if !pod.StartTime.After(sc.At) {
+				owner = i
+			}
+		}
+		out[owner] = append(out[owner], sc)
+	}
+	return out
 }
 
 // readPodsFile reads the -pods file's records; an empty path is no records, which leaves every

@@ -6,7 +6,8 @@ title: The load test's series
 These five series of `/metrics` serve the load test's judge (`packages/envoy/loadtest`) and production's reads of the server, under these names.
 Each latency histogram has one list of bounds, `metrics.LimitBuckets`: 0.005 to 60 s, every response-time limit among them.
 A series exists only once what it counts has happened.
-The judge also reads three series that are not among the five: the delivery hub's `envoy_dispatch_delivery_view_dirty_age_seconds` and `envoy_dispatch_delivery_view_recompute_seconds`, each with bounds of its own, and the server's count of its GitHub calls, `envoy_dispatch_github_requests_total`; the final lines carry them beside the five.
+The judge also reads three series that are not among the five: the delivery hub's `envoy_dispatch_delivery_view_dirty_age_seconds` and `envoy_dispatch_delivery_view_recompute_seconds`, each with bounds of its own, and the server's count of its GitHub calls, `envoy_dispatch_github_requests_total`.
+It scrapes every `envoy_dispatch_` series of each process, and the final lines carry each of them.
 
 - `envoy_dispatch_http_request_duration_seconds{method,route,code}` is the server's time for each request a route's line is written for (`accesslog.Observer`, which the server's base context carries to every request: `accesslog.WithObserver`, set by `newHTTPServer`).
   A reply is timed from the route taking it to the end of its last write: the last `Write`, `ReadFrom` or `Flush`, or the `WriteHeader` of an answer with no body.
@@ -31,7 +32,7 @@ The judge also reads three series that are not among the five: the delivery hub'
   `path` is `socket` for a fresh frame of it written to a live socket (a replayed or caught-up frame is not observed, nor is a write that failed), and `bus` for its publish acknowledged by Envoy's bus, once, after its retries.
   The commit time is the moment Postgres answered the committing transaction's `COMMIT`.
   Every event append stamps it once its transaction commits (`events.Broker.QueueAppend`'s commit stamp, a `store.CommitHook`), whether or not its writer calls `Publish`.
-  A process whose broker has its timer sends the stamps queued since its last send in one statement, `select pg_notify('dispatch_event_commits', …)`, on a connection of its own that the shutdown's close of the pools leaves open until the final lines are written.
+  A process whose broker has its timer sends the stamps queued since its last send in one statement, `select pg_notify('dispatch_event_commits', …)`, on a connection of its own (`store.listenerConnections` counts it) that the shutdown's close of the pools leaves open until the final lines are written.
   A broker with no timer (the boot's owner fallback, a maintenance command) sends each transaction's stamps in one such statement on the committing connection, right after the `COMMIT`.
   Each notification holds at most 7,000 bytes.
   Every process listens on `dispatch_event_commits` on a connection of its own from its start until its final lines (`store.listenerConnections`), and keeps each stamp an hour or 262,144 events.
@@ -39,7 +40,7 @@ The judge also reads three series that are not among the five: the delivery hub'
   A delivery whose stamp has not come within 60 s is observed in `+Inf`, unless its event was committed before the process's stamp listener first listened.
   Once that listener's first `LISTEN` is answered, the process reads the newest committed event's id (`select coalesce(max(id), 0) from public.events`), and every event committed before that `LISTEN` is at or below it.
   The stamp of such an event was most likely sent before the process could hear it, so its delivery is observed from the event's `created_at`, which the delivering code already holds with the event.
-  `created_at` is written inside the event's transaction, no later than its commit, so that time is real and at most a little high, never low.
+  `created_at` is the database's `now()`, the start of the event's transaction, so the time is high by the transaction's length, and it is read on the database's clock against the delivering process's: the database's clock and the pods' are taken to agree, as the pods' clocks are for a stamp.
   A worker that starts behind an outbox backlog, and a pod rolled after the events it then frames, make such deliveries.
   A stamp lost while the listener later has no connection is still observed in `+Inf`.
   The running total of the deliveries observed in `+Inf` for want of their stamp is logged within a second of each change and at most once a second (`dispatch: live delivery unstamped` with `total`).
@@ -55,7 +56,7 @@ Each is set only with `DISPATCH_TEST_HOOKS=1` and refused for a route the API ta
 - `DISPATCH_TEST_PLANT_ITEM=<METHOD> <pattern>=<issue key>`: each 2xx JSON answer of that route holds the issue's `GET /api/v1/issues/{key}` answer as the server's own viewer reads it, whoever asked.
   The item is a member `planted` of an object answer, or one element more of an array answer.
 
-With `DISPATCH_FINAL_METRICS_LOG=1`, which the load test's copy sets and production does not, the shutdown ends with the five series and the judge's other three in the log.
+With `DISPATCH_FINAL_METRICS_LOG=1`, which the load test's copy sets and production does not, the shutdown ends with every `envoy_dispatch_` series the process registers in the log, the five and the judge's other three among them.
 Once every request is answered, every live socket's handler has returned, the intakes have stopped and the outbox has stopped or reached its budget, it waits up to 2 s for the stamps its waiting deliveries need.
 It gives up on each delivery still waiting, as above, and writes one `dispatch: final metrics <line>` per line of those series' text.
 Then it writes `dispatch: final metrics end` with `lines` and `complete`, which is `false` when the database stopped answering or the outbox missed its stop budget.

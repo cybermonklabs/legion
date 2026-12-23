@@ -299,11 +299,9 @@ func patchIssue(issue string, fields map[string]any) sourceWrite {
 		path: "/api/v1/issues/" + issue, body: fields, status: http.StatusOK}
 }
 
-// issueResolvedFillDone is whether the issue_resolved fill's record reads done
-// (store.IssueResolvedFillDone).
 func issueResolvedFillDone(t *testing.T, builds *twoBuilds) bool {
 	t.Helper()
-	done, err := builds.database.IssueResolvedFillDone(context.Background())
+	done, err := store.IssueResolvedFill.Done(context.Background(), builds.database.Pool)
 	if err != nil {
 		t.Fatalf("read the fill of issue_resolved: %v", err)
 	}

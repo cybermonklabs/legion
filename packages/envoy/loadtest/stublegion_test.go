@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -14,6 +15,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -23,6 +26,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -31,16 +35,23 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// legionReadLine is one of Dispatch's whole read lines as slog's text handler writes it, the
-// textPayload production's log keeps: ok with stateSeq and stateId, or a failed read naming none.
-func legionReadLine(at, project, reason string, seq, stateID string, size int, took string) string {
+// legionReadLine is one of Dispatch's whole read lines as a sample holds it: the fields the
+// stand-in reads of the textPayload production's log keeps, ok with stateSeq and stateId, or a read
+// the daemon's state failed, naming none.
+func legionReadLine(at, project string, seq, stateID string, size int, took string) string {
 	ok := seq != "none"
-	line := fmt.Sprintf(`time=%s level=INFO msg="legion intake: whole read" project=%s reason=%s reasons=%s stateSeq=%s stateId=%s stateRun=none bytes=%d duration=%s started=%s ok=%t rows=3`,
-		at, project, reason, reason, seq, stateID, size, took, at, ok)
+	line := fmt.Sprintf(`time=%s msg="legion intake: whole read" project=%s stateSeq=%s stateId=%s bytes=%d duration=%s ok=%t`,
+		at, project, seq, stateID, size, took, ok)
 	if !ok {
 		line += ` error="the daemon serves no daemon.stateSeq, so it publishes no state events"`
 	}
 	return line
+}
+
+// legionFailedReadLine is a sample's whole read line of a read that failed with failure.
+func legionFailedReadLine(at, project, failure string, size int, took string) string {
+	return fmt.Sprintf(`time=%s msg="legion intake: whole read" project=%s stateSeq=none stateId=none bytes=%d duration=%s ok=false error=%q`,
+		at, project, size, took, failure)
 }
 
 // writeLegionTokens writes the run's tokens file, project key to bearer, and returns its path.
@@ -80,17 +91,19 @@ func writeLegionSample(t *testing.T, lines ...any) string {
 // events. The answer time is every line's. A line of another message, another day or no time is
 // refused by its number.
 func TestStubLegionReadsEachProjectsDayFromItsWholeReads(t *testing.T) {
+	t.Parallel()
 	sample := writeLegionSample(t,
-		legionReadLine("2026-11-30T06:00:00Z", "LGA", "start", "5", "s0", 150000, "900ms"),
-		legionReadLine("2026-11-30T08:00:00Z", "LGA", "schema", "1000", "s1", 200000, "1.2s"),
-		legionReadLine("2026-11-30T10:00:00Z", "LGA", "gap", "8200", "s1", 210000, "2s"),
-		legionReadLine("2026-11-30T09:00:00Z", "LGB", "retry", "none", "none", 300000, "1.5s"),
-		legionReadLine("2026-11-30T12:00:00Z", "LGB", "retry", "13", "s9", 100000, "1.1s"))
+		legionReadLine("2026-11-30T06:00:00Z", "LGA", "5", "s0", 150000, "900ms"),
+		legionReadLine("2026-11-30T08:00:00Z", "LGA", "1000", "s1", 200000, "1.2s"),
+		legionReadLine("2026-11-30T10:00:00Z", "LGA", "8200", "s1", 210000, "2s"),
+		legionReadLine("2026-11-30T09:00:00Z", "LGB", "none", "none", 300000, "1.5s"),
+		legionReadLine("2026-11-30T12:00:00Z", "LGB", "13", "s9", 100000, "1.1s"))
 	opts, err := stubLegionArgs([]string{"-sample", sample, "-describe"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if opts.answerTime != (standIn{AnswerTime: standInSample, Day: "2026-11-30", Source: "Cloud Logging, Dispatch's whole read lines", Answers: 5, P50Seconds: 1.2, P95Seconds: 2}) {
+	if opts.answerTime != (standIn{AnswerTime: standInSample, Day: "2026-11-30", From: "2026-11-30T04:00:00Z", To: "2026-12-01T04:00:00Z",
+		Source: "Cloud Logging, Dispatch's whole read lines", Answers: 5, P50Seconds: 1.2, P95Seconds: 2}) {
 		t.Errorf("the answer time is %+v, want the five answers' p50 1.2 s and p95 2 s", opts.answerTime)
 	}
 	issue := stubLegionIssueBytes()
@@ -107,10 +120,10 @@ func TestStubLegionReadsEachProjectsDayFromItsWholeReads(t *testing.T) {
 		}
 	}
 	for _, bad := range []struct{ line, want string }{
-		{`time=2026-11-30T06:00:00Z level=INFO msg="legion intake: pruned Legion state reads" rows=4`, "line 1 says"},
-		{legionReadLine("2026-12-01T06:00:00Z", "LGA", "gap", "5", "s0", 1, "1s"), "not on the sample's day"},
-		{strings.Replace(legionReadLine("2026-11-30T06:00:00Z", "LGA", "gap", "5", "s0", 1, "1s"), "duration=1s", "duration=soon", 1), "duration"},
-		{legionReadLine("2026-11-30T06:00:00Z", "lga", "gap", "5", "s0", 1, "1s"), "project"},
+		{`time=2026-11-30T06:00:00Z msg="legion intake: pruned Legion state reads"`, "line 1 says"},
+		{legionReadLine("2026-12-01T06:00:00Z", "LGA", "5", "s0", 1, "1s"), "not on the sample's day"},
+		{strings.Replace(legionReadLine("2026-11-30T06:00:00Z", "LGA", "5", "s0", 1, "1s"), "duration=1s", "duration=soon", 1), "duration"},
+		{legionReadLine("2026-11-30T06:00:00Z", "lga", "5", "s0", 1, "1s"), "project"},
 	} {
 		if _, err := stubLegionArgs([]string{"-sample", writeStubSample(t, "2026-11-30", "a test", bad.line), "-describe"}); err == nil || !strings.Contains(err.Error(), bad.want) {
 			t.Errorf("the line %q gave %v, want a refusal naming %q", bad.line, err, bad.want)
@@ -125,13 +138,19 @@ func TestStubLegionReadsEachProjectsDayFromItsWholeReads(t *testing.T) {
 // (legion.Client.State), presenting a project's bearer, reads a state of that project the intake's
 // whole read takes as a good one (its daemon block's project, stateSeq, stateId and stateRun, and a
 // dispatch_url), holding the project's issues, at the size and after the time drawn from the
-// project's answers; a bearer the stand-in does not hold is refused 403, as the daemon refuses it,
-// and the stand-in counts the answer and the refusal under its stand-ins.json key.
+// project's answers. A read drawn from a failed read of the day fails as it did, a 503 of its size
+// after its time, and one whose record alone failed is answered good; each is the daemon's answer,
+// counted so. A bearer the stand-in does not hold is refused 403, as the daemon refuses it, and the
+// stand-in counts the answers and the refusal under its stand-ins.json key.
+//
+//nolint:paralleltest // it sends on http.DefaultTransport (Dispatch's Legion client, legion.New), whose idle connections another test's httptest.Server.Close closes.
 func TestStubLegionAnswersEachProjectsWholeReadThroughDispatchsOwnClient(t *testing.T) {
 	sample := writeStubSample(t, "2026-11-30", "a test",
-		legionReadLine("2026-11-30T06:00:00Z", "LGA", "gap", "5", "s0", 150000, "40ms"),
-		legionReadLine("2026-11-30T07:00:00Z", "LGB", "gap", "9", "s1", 90000, "40ms"))
-	tokens := map[string]string{"LGA": "token-a", "LGB": "token-b"}
+		legionReadLine("2026-11-30T06:00:00Z", "LGA", "5", "s0", 150000, "40ms"),
+		legionReadLine("2026-11-30T07:00:00Z", "LGB", "9", "s1", 90000, "40ms"),
+		legionFailedReadLine("2026-11-30T08:00:00Z", "LGC", "the Legion daemon could not be read: GET /legion/v1/state answered 502", 5000, "40ms"),
+		legionFailedReadLine("2026-11-30T09:00:00Z", "LGD", "record: the database is shutting down", 60000, "40ms"))
+	tokens := map[string]string{"LGA": "token-a", "LGB": "token-b", "LGC": "token-c", "LGD": "token-d"}
 	opts, err := stubLegionArgs([]string{"-sample", sample, "-token-file", writeLegionTokens(t, tokens), "-nats", "nats://127.0.0.1:1", "-dispatch-url", "http://dispatch.example:8766"})
 	if err != nil {
 		t.Fatal(err)
@@ -145,6 +164,19 @@ func TestStubLegionAnswersEachProjectsWholeReadThroughDispatchsOwnClient(t *test
 		started := time.Now()
 		state, size, err := legion.New(server.URL, legion.WithBearer(tokens[p.Project])).State(ctx)
 		took := time.Since(started)
+		wantSize := map[string]int64{"LGA": 150000, "LGB": 90000, "LGC": 5000, "LGD": 60000}[p.Project]
+		if size != wantSize {
+			t.Errorf("%s's answer is %d bytes, want its drawn %d", p.Project, size, wantSize)
+		}
+		if took < 40*time.Millisecond {
+			t.Errorf("%s was answered after %s, before its drawn 40ms", p.Project, took)
+		}
+		if p.Project == "LGC" {
+			if err == nil || !strings.Contains(err.Error(), "answered 503") {
+				t.Errorf("a read drawn from the day's failed read of LGC gave %v, want it failed as the daemon's 503", err)
+			}
+			continue
+		}
 		if err != nil {
 			t.Fatalf("Dispatch's client read %s: %v", p.Project, err)
 		}
@@ -158,28 +190,12 @@ func TestStubLegionAnswersEachProjectsWholeReadThroughDispatchsOwnClient(t *test
 		if len(state.Issues) != p.Issues {
 			t.Errorf("%s's state holds %d issues, want %d", p.Project, len(state.Issues), p.Issues)
 		}
-		wantSize := map[string]int64{"LGA": 150000, "LGB": 90000}[p.Project]
-		if size != wantSize {
-			t.Errorf("%s's answer is %d bytes, want its drawn %d", p.Project, size, wantSize)
-		}
-		if took < 40*time.Millisecond {
-			t.Errorf("%s was answered after %s, before its drawn 40ms", p.Project, took)
-		}
 	}
 	if _, _, err := legion.New(server.URL, legion.WithBearer("another")).State(ctx); err == nil || !strings.Contains(err.Error(), "answered 403") {
 		t.Errorf("a bearer the stand-in does not hold gave %v, want the daemon's 403", err)
 	}
-	response, err := http.Get(server.URL + standInServedRoute)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	var served map[string]standInServed
-	if err := json.NewDecoder(response.Body).Decode(&served); err != nil {
-		t.Fatal(err)
-	}
-	if served[stubLegionKey] != (standInServed{Alive: true, Answered: 2, Refused: 1}) {
-		t.Errorf("the stand-in served %+v, want two answers and one refusal under %q", served, stubLegionKey)
+	if served := standInServedAt(t, server); served[stubLegionKey] != (standInServed{Alive: true, Answered: 4, Refused: 1}) {
+		t.Errorf("the stand-in served %+v, want four answers, one of them a failed read, and one refusal under %q", served, stubLegionKey)
 	}
 	if !strings.Contains(logged.String(), "refused GET /legion/v1/state (legion): HTTP 403") {
 		t.Errorf("the refusal left no line in the stand-in's log:\n%s", logged.String())
@@ -191,14 +207,15 @@ func TestStubLegionAnswersEachProjectsWholeReadThroughDispatchsOwnClient(t *test
 // Poisson process; each message carries one event at the sequence after the last, but a gap's,
 // which skips one, so the stream lacks an event the state holds and Dispatch reads it whole.
 func TestStubLegionPublishesAtTheDaysRatesTimesTheMultiple(t *testing.T) {
+	t.Parallel()
 	sample := writeStubSample(t, "2026-11-30", "a test",
-		legionReadLine("2026-11-30T08:00:00Z", "LGA", "gap", "1000", "s1", 2000, "1s"),
-		legionReadLine("2026-11-30T09:00:00Z", "LGA", "gap", "4600", "s1", 2000, "1s"))
+		legionReadLine("2026-11-30T08:00:00Z", "LGA", "1000", "s1", 2000, "1s"),
+		legionReadLine("2026-11-30T09:00:00Z", "LGA", "4600", "s1", 2000, "1s"))
 	opts, err := stubLegionArgs([]string{"-sample", sample, "-describe", "-multiple", "10"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	schedule := opts.schedule(opts.projects[0], mathrand.New(mathrand.NewPCG(1, 1)))
+	schedule := stubLegionScheduleOf(opts.projects[0], opts.multiple, mathrand.New(mathrand.NewPCG(1, 1)))
 	if want := 3600.0 * 24 * 10 / 86400; math.Abs(schedule.events-want) > 1e-9 {
 		t.Errorf("the schedule sends %g events a second, want the day's 1 a second times 10, %g", schedule.events, want)
 	}
@@ -224,8 +241,8 @@ func TestStubLegionPublishesAtTheDaysRatesTimesTheMultiple(t *testing.T) {
 	}
 	state := newStubLegionState("LGA", 4)
 	at := time.Date(2026, 11, 30, 8, 0, 0, 0, time.UTC)
-	first := state.change(mathrand.New(mathrand.NewPCG(1, 1)), at, false)
-	second := state.change(mathrand.New(mathrand.NewPCG(1, 1)), at, true)
+	first := state.change(1, at, false)
+	second := state.change(1, at, true)
 	if first.FirstSeq != 2 || first.Seq != 2 || second.FirstSeq != 4 || second.Seq != 4 || state.currentSeq() != 4 {
 		t.Errorf("the messages run %d-%d then %d-%d with the state at %d, want 2-2, then 4-4 past one skipped, the state at 4",
 			first.FirstSeq, first.Seq, second.FirstSeq, second.Seq, state.currentSeq())
@@ -240,7 +257,10 @@ func TestStubLegionPublishesAtTheDaysRatesTimesTheMultiple(t *testing.T) {
 // from the stand-in and takes it as a good read (the cursor at the stand-in's store and sequence),
 // applies each message the stand-in publishes (one legion_reads row of kind events each, the
 // cursor at the last), and owes a gap read for a gap; the whole read line it logs is one the
-// stand-in's sample reader reads back.
+// stand-in's sample reader reads back once it holds only the fields the stand-in reads, and refuses
+// as logged. No message fails to publish.
+//
+//nolint:paralleltest // it swaps slog's default logger for the intake's lines (logtest.SetDefault).
 func TestStubLegionFeedsDispatchsOwnLegionIntake(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -256,7 +276,7 @@ func TestStubLegionFeedsDispatchsOwnLegionIntake(t *testing.T) {
 	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
 
 	sample := writeStubSample(t, time.Now().UTC().Format(time.DateOnly), "a test",
-		legionReadLine(time.Now().UTC().Format(time.RFC3339), "LGA", "gap", "5", "s0", 40000, "20ms"))
+		legionReadLine(time.Now().UTC().Format(time.RFC3339), "LGA", "5", "s0", 40000, "20ms"))
 	tokens := map[string]string{"LGA": "token-a"}
 	opts, err := stubLegionArgs([]string{"-sample", sample, "-token-file", writeLegionTokens(t, tokens), "-nats", natsURL})
 	if err != nil {
@@ -274,7 +294,7 @@ func TestStubLegionFeedsDispatchsOwnLegionIntake(t *testing.T) {
 	}
 
 	var lines syncBuffer
-	logtest.Swap(t, slog.NewTextHandler(&lines, nil))
+	logtest.SetDefault(t, slog.NewTextHandler(&lines, nil))
 	callers, err := database.Pool.Leases()
 	if err != nil {
 		t.Fatal(err)
@@ -334,30 +354,34 @@ func TestStubLegionFeedsDispatchsOwnLegionIntake(t *testing.T) {
 	r := mathrand.New(mathrand.NewPCG(1, 1))
 	const messages = 5
 	for range messages {
-		if err := stand.publishOne(publish, state, r, false); err != nil {
-			t.Fatal(err)
-		}
+		stand.publishOne(publish, state, r.IntN(len(state.phases)), 1, false)
 	}
 	waitFor("apply each message", func(c cursor) bool {
 		return c.applied == messages && c.lastSeq != nil && *c.lastSeq == state.currentSeq()
 	})
-	if err := stand.publishOne(publish, state, r, true); err != nil {
-		t.Fatal(err)
-	}
+	stand.publishOne(publish, state, r.IntN(len(state.phases)), 1, true)
 	waitFor("owe a gap read for the gap", func(c cursor) bool { return strings.Contains(strings.Join(c.reasons, ","), legion.ReadReasonGap) })
+	if failed := standInServedAt(t, server)[stubLegionKey].FailedPublishes; failed != 0 {
+		t.Errorf("the stand-in failed to publish %d of its messages to the copy's NATS", failed)
+	}
 
-	var logged []any
+	var logged, kept []any
 	for _, line := range strings.Split(lines.String(), "\n") {
 		if strings.Contains(line, `msg="legion intake: whole read"`) {
 			logged = append(logged, line)
+			kept = append(kept, keepSampleLine(t, line, stubLegionSampleFields))
 		}
 	}
 	if len(logged) == 0 {
 		t.Fatalf("the intake logged no whole read line:\n%s", lines.String())
 	}
-	again, err := stubLegionArgs([]string{"-sample", writeStubSample(t, time.Now().UTC().Format(time.DateOnly), "the intake's own lines", logged...), "-describe"})
+	if _, err := stubLegionArgs([]string{"-sample", writeStubSample(t, time.Now().UTC().Format(time.DateOnly), "the intake's own lines", logged...), "-describe"}); err == nil ||
+		!strings.Contains(err.Error(), "which the stand-in does not read") {
+		t.Errorf("the stand-in's sample reader gave %v for the intake's whole read lines as logged, want them refused for the fields it does not read", err)
+	}
+	again, err := stubLegionArgs([]string{"-sample", writeStubSample(t, time.Now().UTC().Format(time.DateOnly), "the intake's own lines", kept...), "-describe"})
 	if err != nil {
-		t.Fatalf("the stand-in's sample reader refused the intake's own whole read lines: %v", err)
+		t.Fatalf("the stand-in's sample reader refused the intake's own whole read lines, holding only the fields it reads: %v", err)
 	}
 	if len(again.projects) != 1 || again.projects[0].Project != "LGA" || again.projects[0].Issues < 1 {
 		t.Errorf("the intake's own lines read as %+v, want LGA's answer", again.projects)
@@ -380,4 +404,187 @@ func (b *syncBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
+}
+
+// legionPhaseSample is a sample of one project, LGA, whose day holds 1,000 events a second at
+// multiple 1 and the issues of a 200,000-byte state, so a phase of a fraction of a second publishes.
+func legionPhaseSample(t *testing.T) string {
+	return writeStubSample(t, "2026-11-30", "a test",
+		legionReadLine("2026-11-30T08:00:00Z", "LGA", "1000", "s1", 200000, "1ms"),
+		legionReadLine("2026-11-30T09:00:00Z", "LGA", "3601000", "s1", 200000, "1ms"))
+}
+
+// legionPublished is the state messages a stand-in publishes, read back as Dispatch reads them,
+// each with its Nats-Msg-Id.
+type legionPublished struct {
+	mu       sync.Mutex
+	messages []stubLegionMessage
+	ids      []string
+}
+
+func (p *legionPublished) publish(msg *natsgo.Msg) error {
+	var envelope contracts.Envelope
+	if err := json.Unmarshal(msg.Data, &envelope); err != nil {
+		return err
+	}
+	var message stubLegionMessage
+	if err := json.Unmarshal([]byte(envelope.Payload), &message); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.messages = append(p.messages, message)
+	p.ids = append(p.ids, msg.Header.Get(natsgo.MsgIdHdr))
+	return nil
+}
+
+func (p *legionPublished) count() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.messages)
+}
+
+func (p *legionPublished) since(n int) ([]stubLegionMessage, []string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.messages[n:]), slices.Clone(p.ids[n:])
+}
+
+// legionPublishing starts stand's publisher into published until the test ends, and is the
+// function that sets how it publishes through its route, as cluster.sh does, with its answer's
+// status.
+func legionPublishing(t *testing.T, stand *stubLegion, published *legionPublished) func(query string) int {
+	server := httptest.NewServer(stand.handler())
+	t.Cleanup(server.Close)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		stand.publish(ctx, published.publish)
+		close(done)
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+	return func(query string) int {
+		t.Helper()
+		response, err := http.Post(server.URL+stubLegionPublishingRoute+"?"+query, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = response.Body.Close()
+		return response.StatusCode
+	}
+}
+
+// TestStubLegionCountsAMessageItFailedToPublish: a message the stand-in could not publish is counted
+// on its served route as a failed publish, beside a message it published.
+func TestStubLegionCountsAMessageItFailedToPublish(t *testing.T) {
+	t.Parallel()
+	opts, err := stubLegionArgs([]string{"-sample", legionPhaseSample(t), "-token-file", writeLegionTokens(t, map[string]string{"LGA": "token-a"}), "-nats", "nats://127.0.0.1:1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stand := newStubLegion(opts, log.New(io.Discard, "", 0))
+	server := httptest.NewServer(stand.handler())
+	t.Cleanup(server.Close)
+	refused := errors.New("nats: no responders available for request")
+	stand.publishOne(func(*natsgo.Msg) error { return refused }, stand.states["LGA"], 0, 3, false)
+	stand.publishOne(func(*natsgo.Msg) error { return nil }, stand.states["LGA"], 0, 1, false)
+	if served := standInServedAt(t, server)[stubLegionKey]; served != (standInServed{Alive: true, FailedPublishes: 3}) {
+		t.Errorf("after 3 messages failed to publish and 1 published, the stand-in served %+v, want 3 failed publishes", served)
+	}
+}
+
+// TestStubLegionPublishesNothingFromStep2AndThePhasesMessagesMTimesInStep3: from the pre-window
+// phase's step 2 the stand-in publishes nothing; in step 3 it publishes each project's day at
+// multiple 1 for the phase's time, each message M times, each copy a transaction of its own changing
+// the same issue, under a message id of its own, then nothing until step 7 sets the window's
+// multiple again; and a phase at multiple 3, after a longer window, draws the same messages as one
+// at multiple 1: the phase draws afresh, whatever the window published. A setting the route cannot
+// read is refused 400.
+//
+//nolint:paralleltest // it sends on http.DefaultTransport (legionPublishing's http.Post), whose idle connections another test's httptest.Server.Close closes; its 300 ms phase and its 200 ms and 300 ms waits for the publisher to hold still are time the load of tests running beside it could use up.
+func TestStubLegionPublishesNothingFromStep2AndThePhasesMessagesMTimesInStep3(t *testing.T) {
+	start := func() (*stubLegion, *legionPublished, func(string) int) {
+		opts, err := stubLegionArgs([]string{"-sample", legionPhaseSample(t), "-token-file", writeLegionTokens(t, map[string]string{"LGA": "token-a"}), "-nats", "nats://127.0.0.1:1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stand, published := newStubLegion(opts, log.New(io.Discard, "", 0)), &legionPublished{}
+		return stand, published, legionPublishing(t, stand, published)
+	}
+	waitFor := func(what string, done func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); !done(); time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("the stand-in did not %s within 10 s", what)
+			}
+		}
+	}
+	heldStill := func(published *legionPublished, when string) int {
+		t.Helper()
+		time.Sleep(200 * time.Millisecond)
+		held := published.count()
+		time.Sleep(300 * time.Millisecond)
+		if got := published.count(); got != held {
+			t.Errorf("%s the stand-in published %d messages, want none", when, got-held)
+		}
+		return held
+	}
+	phase := func(copies, window int) []stubLegionMessage {
+		t.Helper()
+		stand, published, set := start()
+		waitFor("publish at the window's multiple", func() bool { return published.count() >= window })
+		if status := set("mode=hold"); status != http.StatusOK {
+			t.Fatalf("mode=hold answered %d", status)
+		}
+		stopped := published.count()
+		held := heldStill(published, "held from step 2,")
+		if held != stopped {
+			t.Errorf("mode=hold returned before publishing stopped: %d messages followed its answer", held-stopped)
+		}
+		if status := set("mode=phase&copies=" + strconv.Itoa(copies) + "&for=300ms"); status != http.StatusOK {
+			t.Fatalf("mode=phase answered %d", status)
+		}
+		waitFor("hold once the phase's 300ms are up", func() bool {
+			stand.mu.Lock()
+			defer stand.mu.Unlock()
+			return stand.publishing.Mode == stubLegionHold
+		})
+		after := heldStill(published, "after the phase's time, before step 7,")
+		messages, ids := published.since(held)
+		messages, ids = messages[:after-held], ids[:after-held]
+		if len(messages) == 0 || len(messages)%copies != 0 {
+			t.Fatalf("the phase published %d messages, want a whole number of %d copies of each, at least one", len(messages), copies)
+		}
+		if distinct := len(slices.Compact(slices.Sorted(slices.Values(ids)))); distinct != len(ids) {
+			t.Errorf("the phase's %d messages carry %d message ids, want each its own", len(ids), distinct)
+		}
+		var groups []stubLegionMessage
+		for i := 0; i < len(messages); i += copies {
+			group := messages[i : i+copies]
+			for k := 1; k < len(group); k++ {
+				step := group[k].FirstSeq - group[k-1].Seq
+				if group[k].Events[0].Issue != group[0].Events[0].Issue || step < 1 || step > 2 || step != group[1].FirstSeq-group[0].Seq {
+					t.Fatalf("copy %d of message %d is %+v, want the same issue as copy 0 (%+v), a transaction of its own at the next sequence", k, i/copies, group[k], group[0])
+				}
+			}
+			groups = append(groups, group[0])
+		}
+		if status := set("mode=window"); status != http.StatusOK {
+			t.Fatalf("mode=window answered %d", status)
+		}
+		waitFor("publish again at step 7", func() bool { return published.count() > after })
+		for _, bad := range []string{"mode=phase&copies=0&for=1s", "mode=phase&copies=2&for=0s", "mode=phase&copies=2", "mode=fly", "mode=hold&copies=2"} {
+			if status := set(bad); status != http.StatusBadRequest {
+				t.Errorf("%s answered %d, want 400", bad, status)
+			}
+		}
+		return groups
+	}
+	once, thrice := phase(1, 1), phase(3, 40)
+	n := min(len(once), len(thrice))
+	for i := range n {
+		if once[i].Events[0].Issue != thrice[i].Events[0].Issue {
+			t.Fatalf("message %d of the phase at multiple 3 changes %s, and the phase at multiple 1 %s: the two do not draw the same messages", i, thrice[i].Events[0].Issue, once[i].Events[0].Issue)
+		}
+	}
 }

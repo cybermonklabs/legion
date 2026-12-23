@@ -93,12 +93,14 @@ func namingChange(measures []measure, name string) []string {
 // ancestor of the build's commit, each line of the change's route, every statistic of it, and each
 // line of the family and kind and of the family that route is of says the build lacks the change,
 // with its name, link and what it changes; no line of another route or family says anything of it.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (namedChangeRepo, t.Setenv at judge_changes_test.go:29).
 func TestEachLineOfARouteOfANamedChangeTheBuildLacksSaysSo(t *testing.T) {
 	repo, change, _, lacks := namedChangeRepo(t)
 	c := issueCreateChange
 	c.Commit = change
 	in := namedChangeWindow()
-	held, err := namedChangesHeld(context.Background(), repo, lacks, []namedChange{c})
+	held, err := namedChangesHeld(context.Background(), repo, reportRun{ServerCommit: lacks}, []namedChange{c})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,12 +128,14 @@ func TestEachLineOfARouteOfANamedChangeTheBuildLacksSaysSo(t *testing.T) {
 
 // TestNoLineSaysAnythingOfANamedChangeTheBuildHolds: where git finds the change's commit an
 // ancestor of the build's commit, the build holds the change and no line names it.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (namedChangeRepo, t.Setenv at judge_changes_test.go:29).
 func TestNoLineSaysAnythingOfANamedChangeTheBuildHolds(t *testing.T) {
 	repo, change, holds, _ := namedChangeRepo(t)
 	c := issueCreateChange
 	c.Commit = change
 	in := namedChangeWindow()
-	held, err := namedChangesHeld(context.Background(), repo, holds, []namedChange{c})
+	held, err := namedChangesHeld(context.Background(), repo, reportRun{ServerCommit: holds}, []namedChange{c})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,22 +150,34 @@ func TestNoLineSaysAnythingOfANamedChangeTheBuildHolds(t *testing.T) {
 
 // TestANamedChangeWhoseAncestryGitCannotTellIsRefused: a change commit git does not know, a
 // directory that is no repository and a run that names no build commit each refuse the named
-// changes, naming the entry and, where git ran, git's own words, never reading the change as held
-// or lacked.
+// changes, naming the entry and, where git ran, git's own words, and where the run says why it
+// names no commit, that; never reading the change as held or lacked.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (namedChangeRepo, t.Setenv at judge_changes_test.go:29).
 func TestANamedChangeWhoseAncestryGitCannotTellIsRefused(t *testing.T) {
 	repo, change, holds, _ := namedChangeRepo(t)
+	const unread = "images.json names no build of sha256:aa, the image the Dispatch pods ran"
 	for _, c := range []struct {
-		name, repo, commit, build, words string
+		name, repo, commit string
+		run                reportRun
+		words              []string
 	}{
-		{"a commit git does not know", repo, "0123456789abcdef0123456789abcdef01234567", holds, "Not a valid commit name"},
-		{"no repository", t.TempDir(), change, holds, "not a git repository"},
-		{"no build commit", repo, change, "", "names no Dispatch build commit"},
+		{"a commit git does not know", repo, "0123456789abcdef0123456789abcdef01234567", reportRun{ServerCommit: holds}, []string{"Not a valid commit name"}},
+		{"no repository", t.TempDir(), change, reportRun{ServerCommit: holds}, []string{"not a git repository"}},
+		{"no build commit", repo, change, reportRun{}, []string{"names no Dispatch build commit"}},
+		{"no build commit, and why", repo, change, reportRun{ServerCommitUnread: unread}, []string{"names no Dispatch build commit", unread}},
 	} {
 		entry := issueCreateChange
 		entry.Commit = c.commit
-		held, err := namedChangesHeld(context.Background(), c.repo, c.build, []namedChange{entry})
-		if err == nil || !strings.Contains(err.Error(), entry.Name) || !strings.Contains(err.Error(), c.words) {
-			t.Errorf("%s: answered %+v, %v; want a refusal naming %s and %q", c.name, held, err, entry.Name, c.words)
+		held, err := namedChangesHeld(context.Background(), c.repo, c.run, []namedChange{entry})
+		if err == nil || !strings.Contains(err.Error(), entry.Name) {
+			t.Errorf("%s: answered %+v, %v; want a refusal naming %s", c.name, held, err, entry.Name)
+			continue
+		}
+		for _, w := range c.words {
+			if !strings.Contains(err.Error(), w) {
+				t.Errorf("%s: the refusal %q does not name %q", c.name, err, w)
+			}
 		}
 	}
 }
@@ -170,6 +186,7 @@ func TestANamedChangeWhoseAncestryGitCannotTellIsRefused(t *testing.T) {
 // route that is not a method and a pattern is refused, naming the entry, and so is a file that is
 // not a list of entries; a whole entry reads as written.
 func TestANamedChangesFileWithAnIncompleteEntryIsRefused(t *testing.T) {
+	t.Parallel()
 	whole := `{"name": "example/dispatch#1", "link": "https://example.com/dispatch/pull/1", "commit": "abc", "summary": "adds a trigger.", "routes": ["POST /api/v1/issues"]}`
 	for _, c := range []struct{ name, text, want string }{
 		{"no commit", `[{"name": "example/dispatch#1", "link": "l", "summary": "s", "routes": ["POST /api/v1/issues"]}]`, "example/dispatch#1"},
@@ -202,6 +219,8 @@ func TestANamedChangesFileWithAnIncompleteEntryIsRefused(t *testing.T) {
 // that the build lacks it, and REPORT.md's line of its route gives the reason while the line of
 // another route gives none. A change commit git does not know ends the judge with its input
 // status, naming the change and git's words, and writes no report.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (namedChangeRepo, t.Setenv at judge_changes_test.go:29).
 func TestLoadgenJudgeNamesEachNamedChangeAndLabelsItsLinesOnREPORTmd(t *testing.T) {
 	repo, change, _, lacks := namedChangeRepo(t)
 	in := namedChangeWindow()
@@ -272,10 +291,69 @@ func TestLoadgenJudgeNamesEachNamedChangeAndLabelsItsLinesOnREPORTmd(t *testing.
 	}
 }
 
+// TestLoadgenJudgeReadsNamedChangesAgainstTheImageTheDispatchPodsRan: loadgen judge-input over a
+// cluster step, whose meta.json names no Dispatch build record, names as the server's commit the
+// build images.json maps to the image its Dispatch pods ran; loadgen judge -named-changes then
+// judges the change against that commit, and report.json's run names the commit and the image's
+// digest. Where images.json names no build of that image, the judge refuses the change, naming the
+// image, and writes no report.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (namedChangeRepo, t.Setenv at judge_changes_test.go:29).
+func TestLoadgenJudgeReadsNamedChangesAgainstTheImageTheDispatchPodsRan(t *testing.T) {
+	repo, change, _, lacks := namedChangeRepo(t)
+	c := issueCreateChange
+	c.Commit = change
+	changes := filepath.Join(t.TempDir(), "named-changes.json")
+	writeJudgeStepJSON(t, filepath.Dir(changes), filepath.Base(changes), []namedChange{c})
+	pods := []map[string]any{podOfImage("dispatch-a", "dispatch", digestRan, "")}
+	judge := func(t *testing.T, images map[string]string, out string) (int, string) {
+		t.Helper()
+		step := judgeInputFixture(t)
+		writeClusterBuild(t, step, lacks, pods, pods, images)
+		var stdout, stderr bytes.Buffer
+		if code, _ := runLoadgen([]string{"judge-input", "-step", step}, &stdout, &stderr); code != 0 {
+			t.Fatalf("loadgen judge-input exits %d: %s", code, &stderr)
+		}
+		code, _ := runLoadgen([]string{"judge", "-step", step, "-out", out, "-named-changes", changes, "-repo", repo}, &stdout, &stderr)
+		return code, stderr.String()
+	}
+
+	out := t.TempDir()
+	code, stderr := judge(t, map[string]string{lacks: "ghcr.io/example/envoy@" + digestRan}, out)
+	if code != exitAllPass && code != exitFailed && code != exitUnmeasured {
+		t.Fatalf("loadgen judge exits %d, want a verdict (stderr %q)", code, stderr)
+	}
+	var rep report
+	b, err := os.ReadFile(filepath.Join(out, reportFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &rep); err != nil {
+		t.Fatal(err)
+	}
+	if rep.Run.ServerCommit != lacks || rep.Run.ServerImageDigest != digestRan {
+		t.Errorf("report.json's run names server_commit %q and server_image_digest %q, want %s and %s", rep.Run.ServerCommit, rep.Run.ServerImageDigest, lacks, digestRan)
+	}
+	if got := rep.Run.NamedChanges; len(got) != 1 || got[0].BuildCommit != lacks || got[0].Held {
+		t.Errorf("report.json's run names the changes %+v, want %s lacked by the build %s", got, c.Name, lacks)
+	}
+
+	refused := t.TempDir()
+	code, stderr = judge(t, map[string]string{"0123456789abcdef0123456789abcdef01234567": "ghcr.io/example/envoy@" + digestOther}, refused)
+	if code != exitJudgeInputError || !strings.Contains(stderr, c.Name) || !strings.Contains(stderr, digestRan) || !strings.Contains(stderr, "images.json") {
+		t.Errorf("images.json naming no build of the image the pods ran: exit %d, stderr %q; want %d naming %s, %s and images.json", code, stderr, exitJudgeInputError, c.Name, digestRan)
+	}
+	if _, err := os.Stat(filepath.Join(refused, reportFile)); !os.IsNotExist(err) {
+		t.Errorf("a refused run wrote %s (%v)", reportFile, err)
+	}
+}
+
 // TestTheSizingSaysWhichNamedChangesItsFamiliesLack: the sizing's family lines carry the reason of
 // the judge's family measures, so the family of a route of a change the build lacks says so in the
 // Sizing section, and no other family does; the section names each change, its commit, the build's
 // commit and whether the build holds it.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (namedChangeRepo, t.Setenv at judge_changes_test.go:29).
 func TestTheSizingSaysWhichNamedChangesItsFamiliesLack(t *testing.T) {
 	repo, change, _, lacks := namedChangeRepo(t)
 	in := sizingRunInput()
@@ -284,7 +362,7 @@ func TestTheSizingSaysWhichNamedChangesItsFamiliesLack(t *testing.T) {
 	httpObs(in.Window.Delta, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 100)...)
 	c := issueCreateChange
 	c.Commit, c.Routes = change, []string{"POST /api/v1/issues/{key}/comments"}
-	held, err := namedChangesHeld(context.Background(), repo, lacks, []namedChange{c})
+	held, err := namedChangesHeld(context.Background(), repo, reportRun{ServerCommit: lacks}, []namedChange{c})
 	if err != nil {
 		t.Fatal(err)
 	}

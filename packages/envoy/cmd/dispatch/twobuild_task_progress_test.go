@@ -33,6 +33,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -183,7 +184,7 @@ func TestTaskProgressLateOldReconciliationDuringRollout(t *testing.T) {
 	}
 	requireTaskProgressAPI(t, current, key, "null", "")
 	requireTaskProgressAPI(t, old, key, "null", "")
-	var listed []model.IssueSummary
+	var listed []displaymodel.IssueSummary
 	list := getJSON(t, current, "/api/v1/issues?project="+url.QueryEscape(project), &listed)
 	if len(listed) != 1 || listed[0].Key != key || listed[0].Progress.Tasks != nil {
 		t.Fatalf("current list after the head's restart: %s, want just %s with progress.tasks null", list, key)
@@ -232,7 +233,7 @@ func taskProgressRoll(t *testing.T) (*twoBuilds, previousBuild) {
 	current := head.executable()
 	database := laneDatabase(t, "task progress roll from "+old.dir+" to "+head.dir, old.executable(), current)
 	roll := &twoBuilds{dispatchPair: newPairOn(t, database), build: old, executable: current}
-	requireEarlierBuildFirst(t, roll)
+	requireEarlierBuildFirst(t, roll.database, old.commit)
 	return roll, head
 }
 

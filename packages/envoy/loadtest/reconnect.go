@@ -11,8 +11,6 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // staleBacklog is how far below the event log's max(id) a stale socket (-live-stale) resumes: an
@@ -224,7 +222,8 @@ func viewerName(socket int) string { return "viewer-" + strconv.Itoa(socket) }
 // resume, a socket reopens as a dashboard tab does: subscribing with since its last event id,
 // after the dashboard's backoff (reconnectDelay), and each reconnect is recorded. The first stale
 // sockets subscribe with since = max(id) - staleBacklog on their first reconnect after the
-// restart began.
+// restart began. Beside the standing sockets (stand), replace opens more, each a viewer reopening
+// the dashboard.
 type liveSockets struct {
 	url    string
 	dialer *websocket.Dialer
@@ -245,17 +244,126 @@ type liveSockets struct {
 	frame func(liveFrame)
 	bytes atomic.Int64
 	// open is how many of these sockets are open now, and reconnected how many reopened after an
-	// earlier socket of the same viewer ended: the mix record reads them beside the doc sockets'
-	// (mixSocketCounts).
+	// earlier connection of the same socket ended: the mix record reads them beside the doc
+	// sockets' (mixSocketCounts).
 	open        atomic.Int64
 	reconnected atomic.Int64
-	mu          sync.Mutex
-	recs        []reconnectRec
-	// clock is what a socket's wait before its next attempt runs on (nextDelay). Nil, unless a
-	// test sets it, is clock.Real(); a test hands a clocktest.Fake and moves it past each wait once
-	// the socket has armed it. A reconnect's times (reconnectRec) stay on the wall clock: they time
-	// real sockets.
-	clock clock.Clock
+	// standing is the sockets the dashboard holds (-live). Socket i is viewer i mod standing's, and
+	// a socket at or above it is one replace opened, which once its subscription has started
+	// closes every older socket of its viewer, as a reloaded tab's page ends the old page's socket.
+	standing int
+	mu       sync.Mutex
+	recs     []reconnectRec
+	// socks are the sockets stand and replace started, by socket.
+	socks []*liveSocket
+}
+
+// liveSocket is one socket stand or replace started: its life, the function that ends it, and what
+// the caller of replace is told of it: dialed the outcome of its one dial (Unix ns, the status,
+// the error), opened its start with how many sockets it closed that had started. Both are nil
+// for a standing socket.
+type liveSocket struct {
+	life   liveLife
+	close  context.CancelFunc
+	dialed func(start, end int64, status int, err error)
+	opened func(closed int)
+}
+
+// liveLife is one socket's subscription: when its first events_start arrived and when a newer
+// socket of its viewer closed it, Unix ns, each 0 for never.
+type liveLife struct {
+	subscribed, closed int64
+}
+
+// stand starts the next standing socket under a context of its own, which a newer socket of its
+// viewer ends.
+func (s *liveSockets) stand(ctx context.Context, wg *sync.WaitGroup) {
+	s.start(ctx, wg, &liveSocket{})
+}
+
+// replace starts the next socket, a viewer reopening the dashboard: once its subscription has
+// started it closes the viewer's older sockets, so the sockets open stay the standing count. A
+// replacement whose first connection fails is not dialed again, and the sockets it would have
+// closed stay open.
+func (s *liveSockets) replace(ctx context.Context, wg *sync.WaitGroup, dialed func(start, end int64, status int, err error), opened func(closed int)) {
+	s.start(ctx, wg, &liveSocket{dialed: dialed, opened: opened})
+}
+
+func (s *liveSockets) start(ctx context.Context, wg *sync.WaitGroup, sock *liveSocket) {
+	sockCtx, cancel := context.WithCancel(ctx)
+	sock.close = cancel
+	s.mu.Lock()
+	i := len(s.socks)
+	s.socks = append(s.socks, sock)
+	s.mu.Unlock()
+	wg.Go(func() {
+		defer cancel()
+		s.run(sockCtx, i)
+	})
+}
+
+// viewer is the viewer socket i is made as.
+func (s *liveSockets) viewer(i int) int {
+	if s.standing == 0 {
+		return i
+	}
+	return i % s.standing
+}
+
+// socket is socket i, nil for one neither stand nor replace started.
+func (s *liveSockets) socket(i int) *liveSocket {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if i < len(s.socks) {
+		return s.socks[i]
+	}
+	return nil
+}
+
+// subscribed records the first start of socket i, at at. A replacement then closes its viewer's
+// older sockets and tells its caller, before any of them ends, so the open count falls back to
+// the standing one only once the caller knows. A socket a newer one closed before it started
+// stays closed.
+func (s *liveSockets) subscribed(i int, at int64) {
+	s.mu.Lock()
+	sock := s.socks[i]
+	if sock.life.closed != 0 {
+		s.mu.Unlock()
+		return
+	}
+	sock.life.subscribed = at
+	var ends []context.CancelFunc
+	closed := 0
+	if sock.opened != nil {
+		now := time.Now().UnixNano()
+		// Every socket below one that is closed is closed too: each close walks down to it.
+		for j := i - s.standing; j >= 0 && s.socks[j].life.closed == 0; j -= s.standing {
+			old := s.socks[j]
+			old.life.closed = now
+			ends = append(ends, old.close)
+			if old.life.subscribed != 0 {
+				closed++
+			}
+		}
+	}
+	s.mu.Unlock()
+	if sock.opened != nil {
+		sock.opened(closed)
+	}
+	for _, end := range ends {
+		end()
+	}
+}
+
+// lives are each socket's life, by socket.
+func (s *liveSockets) lives() []liveLife {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]liveLife, len(s.socks))
+	for i, sock := range s.socks {
+		out[i] = sock.life
+	}
+	return out
 }
 
 // reconnects are the reconnects recorded so far, in the order their sockets started.
@@ -265,17 +373,18 @@ func (s *liveSockets) reconnects() []reconnectRec {
 	return append([]reconnectRec(nil), s.recs...)
 }
 
-// run drives socket i until ctx ends.
+// run drives socket i until ctx ends, or until the first connection of a replacement fails.
 func (s *liveSockets) run(ctx context.Context, i int) {
 	var lastID int64
 	var sockEnd time.Time
 	opened, staleDue := false, i < s.stale
 	attempt, failed := 0, 0
 	jitter := s.jitter(i)
-	clk := s.clock
-	if clk == nil {
-		clk = clock.Real()
-	}
+	sock := s.socket(i)
+	// once is a replacement's first connection, dialed once and told to the caller of replace;
+	// a dial ctx ended is the run's own doing, told to no one.
+	once := sock != nil && sock.dialed != nil
+	viewer := viewerName(s.viewer(i))
 	for ctx.Err() == nil {
 		reconnect := opened && s.resume
 		rec := reconnectRec{Socket: i}
@@ -283,7 +392,7 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 			head, err := s.head(ctx)
 			if err != nil {
 				failed++
-				sleepUntilOn(ctx, clk, clk.Now().Add(s.nextDelay(&attempt, jitter)))
+				sleepUntil(ctx, time.Now().Add(s.nextDelay(&attempt, jitter)))
 				continue
 			}
 			rec.Head = head
@@ -296,20 +405,37 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 				rec.Kind = reconnectNoID
 			}
 		}
-		header, err := personHeader(ctx, s.url, viewerName(i))
+		header, err := personHeader(ctx, s.url, viewer)
 		if err != nil {
+			if once {
+				if ctx.Err() == nil {
+					now := time.Now().UnixNano()
+					sock.dialed(now, now, 0, err)
+				}
+				return
+			}
 			failed++
-			sleepUntilOn(ctx, clk, clk.Now().Add(s.nextDelay(&attempt, jitter)))
+			sleepUntil(ctx, time.Now().Add(s.nextDelay(&attempt, jitter)))
 			continue
 		}
 		start := time.Now()
 		conn, resp, err := s.dialer.DialContext(ctx, s.url, header)
+		if once && ctx.Err() == nil {
+			status := 0
+			if resp != nil {
+				status = resp.StatusCode
+			}
+			sock.dialed(start.UnixNano(), time.Now().UnixNano(), status, err)
+		}
 		if err != nil {
 			if resp != nil {
 				_ = resp.Body.Close()
 			}
+			if once {
+				return
+			}
 			failed++
-			sleepUntilOn(ctx, clk, clk.Now().Add(s.nextDelay(&attempt, jitter)))
+			sleepUntil(ctx, time.Now().Add(s.nextDelay(&attempt, jitter)))
 			continue
 		}
 		var refetched chan *refetchRec
@@ -325,6 +451,8 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 				s.open.Add(1)
 				if opened {
 					s.reconnected.Add(1)
+				} else if sock != nil {
+					s.subscribed(i, at)
 				}
 				if !reconnect {
 					return
@@ -339,12 +467,13 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 				rec.Complete = replayComplete
 				if !rec.Complete && s.refetch != nil {
 					refetched = make(chan *refetchRec, 1)
-					go func() { refetched <- s.refetch(ctx, i) }()
+					go func() { refetched <- s.refetch(ctx, s.viewer(i)) }()
 				}
 			},
 			func(f liveFrame) {
 				lastID = max(lastID, f.id)
 				f.replay = tally.add(f)
+				f.socket = i
 				s.frame(f)
 			})
 		stop()
@@ -355,10 +484,14 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 			s.open.Add(-1)
 		}
 		if !started {
+			if once {
+				return
+			}
 			failed++
-			sleepUntilOn(ctx, clk, clk.Now().Add(s.nextDelay(&attempt, jitter)))
+			sleepUntil(ctx, time.Now().Add(s.nextDelay(&attempt, jitter)))
 			continue
 		}
+		once = false
 		attempt = 0
 		if reconnect {
 			rec.ReplayFrames, rec.ReplayBytes = tally.frames, tally.bytes
@@ -373,7 +506,7 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 			s.mu.Unlock()
 		}
 		opened = true
-		sleepUntilOn(ctx, clk, clk.Now().Add(s.nextDelay(&attempt, jitter)))
+		sleepUntil(ctx, time.Now().Add(s.nextDelay(&attempt, jitter)))
 	}
 }
 

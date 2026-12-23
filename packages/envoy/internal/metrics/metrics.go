@@ -8,7 +8,6 @@ package metrics
 import (
 	"bytes"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"slices"
@@ -319,11 +318,11 @@ func (r *Registry) NewFloatGaugeFunc(name, help string, fn func() float64) {
 // Gauge set
 // ---------------------------------------------------------------------------
 
-// GaugeSample is one series of a gauge set: the labels that name it, as Counter.Inc takes them,
-// and the value it reads.
+// GaugeSample is one named gauge series. A nonzero FloatValue overrides Value.
 type GaugeSample struct {
-	Labels [][2]string
-	Value  int64
+	Labels     [][2]string
+	Value      int64
+	FloatValue float64
 }
 
 // gaugeSet is a labelled gauge whose series fn computes on each scrape.
@@ -408,6 +407,13 @@ func (r *Registry) Handler() http.Handler {
 // operator may read the listener's log and not its pod. A name no metric has adds nothing.
 func (r *Registry) Text(names ...string) []byte {
 	return r.render(func(name string) bool { return slices.Contains(names, name) })
+}
+
+// TextWithPrefix is the exposition text of every metric whose name starts with prefix, exactly as
+// /metrics serves them, and evaluates no function of any other metric: what a reader that reads
+// every series of a family by its prefix is handed of it.
+func (r *Registry) TextWithPrefix(prefix string) []byte {
+	return r.render(func(name string) bool { return strings.HasPrefix(name, prefix) })
 }
 
 // render is the exposition text of the registry's metrics whose name keep takes. It holds the
@@ -513,6 +519,10 @@ func (r *Registry) render(keep func(name string) bool) []byte {
 func writeSamples(w *bytes.Buffer, name string, samples []GaugeSample) {
 	lines := make([]string, len(samples))
 	for i, s := range samples {
+		if s.FloatValue != 0 {
+			lines[i] = name + labelFormat(s.Labels) + " " + strconv.FormatFloat(s.FloatValue, 'g', -1, 64) + "\n"
+			continue
+		}
 		lines[i] = fmt.Sprintf("%s%s %d\n", name, labelFormat(s.Labels), s.Value)
 	}
 	sort.Strings(lines)
@@ -525,12 +535,12 @@ func writeSamples(w *bytes.Buffer, name string, samples []GaugeSample) {
 // Internal helpers
 // ---------------------------------------------------------------------------
 
-func writeType(w io.Writer, name, help, typ string) {
+func writeType(w *bytes.Buffer, name, help, typ string) {
 	fmt.Fprintf(w, "# HELP %s %s\n", name, help)
 	fmt.Fprintf(w, "# TYPE %s %s\n", name, typ)
 }
 
-func writeBucket(w io.Writer, name, inner string, le float64, cum int64) {
+func writeBucket(w *bytes.Buffer, name, inner string, le float64, cum int64) {
 	if inner != "" {
 		fmt.Fprintf(w, "%s_bucket{%s,le=\"%g\"} %d\n", name, inner, le, cum)
 	} else {
@@ -538,7 +548,7 @@ func writeBucket(w io.Writer, name, inner string, le float64, cum int64) {
 	}
 }
 
-func writeInfBucket(w io.Writer, name, inner string, total int64) {
+func writeInfBucket(w *bytes.Buffer, name, inner string, total int64) {
 	if inner != "" {
 		fmt.Fprintf(w, "%s_bucket{%s,le=\"+Inf\"} %d\n", name, inner, total)
 	} else {
@@ -546,7 +556,7 @@ func writeInfBucket(w io.Writer, name, inner string, total int64) {
 	}
 }
 
-func writeSumCount(w io.Writer, name, inner string, sum float64, count int64) {
+func writeSumCount(w *bytes.Buffer, name, inner string, sum float64, count int64) {
 	if inner != "" {
 		fmt.Fprintf(w, "%s_sum{%s} %g\n", name, inner, sum)
 		fmt.Fprintf(w, "%s_count{%s} %d\n", name, inner, count)

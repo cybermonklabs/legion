@@ -21,38 +21,67 @@ import (
 
 // The id rule (scrubPrivateIDs) is how the copy meets the ruling that no id, key or meta-text
 // column of a table with private rows keeps a private project's text. It reads each column whose
-// rule names it as holding no prose (every text-capable column of a kept table a project owns, and
-// of the tuple table of such a node table, but its TextCols, which the prose rule replaces, and its
-// RepoCols, which the repository rule renames), word by word (copyWords), and replaces, in the
-// private rows, each word that is no one of these:
-//   - a word a row that is not private holds in such a column: the copy keeps that row as it is,
-//     so the word is in the copy already and no private project's text, and keeping it keeps every
-//     join between that row and a private one;
+// rule names it as holding no prose (every text-capable column of a kept table but its TextCols,
+// which the prose rule replaces, and its RepoCols, which the repository rule renames), word by
+// word (copyWords), outside its UUIDs and times (copyIDNoWord). It replaces each word that a
+// private row of a table that holds private rows (copyIDSchema.holdsPrivateRows) holds in such a
+// column and that is no one of these:
+//   - a word a row of such a table that is not private holds in such a column: the copy keeps
+//     that row as it is, so the word is in the copy already and no private project's text, and
+//     keeping it keeps every join between that row and a private one;
 //   - a word of the server's own values (copyServerVocabulary), of a check constraint's literals
 //     or of an enum's labels: the server compares the column with it, and its code, which is
 //     public, holds it;
 //   - 'author', the visibility by which a row is private;
-//   - a word of a made-up repository name, or a number, or a part of a UUID.
-// The replacement is a function of the word alone, the same in every private row of every table, so
-// every join between private rows still matches, and keeps its form: a letter stays a letter of its
-// case, a digit a digit, a hex digest hex, and a word of capitals and digits its first letter (a
-// Slack channel's C or G). A private project's key is no such word: where no public row names it,
-// it gets a made-up key of its form in every row of every kept table, its issues' keys with it, and
-// the copy's record names it by that key (copyPrivateIDs.renameRecord).
+//   - a word of a made-up repository name, or a number, or a word of one letter.
+// It replaces such a word in every row of every kept table whose such a column holds it, a table
+// no project owns among them, as renameWholeNames renames a private key or repository: a commit,
+// a login or a group a private row names stands in a table of no owner too (pull_request_window_
+// checks, access_groups), whose rows join the private ones by it.
+// The replacement is a function of the word alone, the same in every row of every table, so
+// every join still matches, and keeps its form: a letter stays a letter of its case, a digit a
+// digit, a hex digest hex, and a word of capitals and digits its first letter (a Slack channel's
+// C or G). A private project's key is no such word: where no public row names it, it gets a
+// made-up key of its form in every row of every kept table, its issues' keys with it, and the
+// copy's record names it by that key (copyPrivateIDs.renameRecord).
+//
+// It runs on every copy of production, whose author-only interaction nodes are private rows.
+// Its cost, in reads of the id, key and meta-text values of the kept tables (the columns above):
+//   - the distinct values of the private rows, read into the process;
+//   - every other row of each table that holds private rows, read inside Postgres for the words
+//     it keeps;
+//   - every row of every kept table, read inside Postgres for the made-up words some row holds
+//     already (avoidHeld): once, and once more for each round in which a made-up word is one some
+//     row holds, 8 rounds at most;
+//   - every row of each table that holds no private row, read inside Postgres for the rows that
+//     hold a replaced word;
+//   - the private rows and those rows, read into the process in batches of copyScrubBatchRows, of
+//     which it writes the ones it changes, in one statement.
+// Let B be the bytes in those columns, P the bytes in private rows and R the bytes in matching
+// rows of tables with no private rows. With one collision-check round the scans read at most
+// 2B + P + R bytes, at most 3B; with all 8 rounds the bound is 10B. This excludes the separate
+// project-key rename and database costs of the ownership predicates, sorting, indexes and
+// triggers. Process memory holds the distinct private words and their replacements, plus one
+// batch of at most copyScrubBatchRows rewritten rows; PostgreSQL stores staged changed rows.
 
-// copyIDUUID is a UUID, whose words the id rule never reads: a UUID holds no text.
-var copyIDUUID = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
+// copyIDNoWord is a UUID or a time, which the id rule reads no word of: neither holds text, and a
+// time a reader parses (an interaction's ends_at, which the census casts to timestamptz) would be
+// none once its words were replaced.
+var copyIDNoWord = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt ][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:[Zz]|[+-][0-9]{2}(?::?[0-9]{2})?)?`)
 
 // copyIDHex is a word the id rule replaces with hex: a hex digest or a commit, at least 7 digits.
 var copyIDHex = regexp.MustCompile(`^[0-9a-f]{7,}$`)
 
-// copyIDTable is a kept table a project owns as the id rule reads it: its columns that hold no
-// prose, and the selections of its private rows and of its public ones, over row t with $1 the
-// private projects.
+// copyIDTable is a kept table as the id rule reads it: its columns that hold no prose, whether it
+// holds private rows (copyIDSchema.holdsPrivateRows), and the selections, over row t, of its
+// private rows and its public ones, where it holds private rows, and of the rows the rule
+// rewrites: its private rows, or, in a table that holds none, each row that holds a word the rule
+// replaces. A selection of a table that holds private rows names $1, the private projects.
 type copyIDTable struct {
-	name            string
-	columns         []copyRepoColumn
-	private, public string
+	name                     string
+	columns                  []copyRepoColumn
+	holds                    bool
+	private, public, rewrite string
 }
 
 // copyPrivateIDs is one run of the id rule: the words it keeps, the made-up word of each word it
@@ -71,18 +100,19 @@ type copyForeignKey struct {
 	cols, refs []string
 }
 
-// copyIDSchema reads which kept tables a project owns and how their private and public rows are
-// selected: a table is owned where a column names its project (project, project_key, its rule's
-// ProjectKeyCol; projects' key) or its issue (issue_key, its rule's IssueKeyCol), or where a
-// foreign key names an owned table.
+// copyIDSchema reads which kept tables hold private rows (holdsPrivateRows) and how their private
+// and public rows are selected: the columns that name a row's project (project, project_key, its
+// rule's ProjectKeyCol; projects' key) or its issue (issue_key, its rule's IssueKeyCol), the
+// foreign keys, the partitions, and the tuple table of each node table (nodeTuples).
 type copyIDSchema struct {
 	projectCols, issueCols map[string][]string
 	fks                    map[string][]copyForeignKey
 	parted                 map[string]bool
+	nodes                  map[string]string
 }
 
 func readCopyIDSchema(ctx context.Context, pool *store.Pool) (*copyIDSchema, error) {
-	s := &copyIDSchema{projectCols: map[string][]string{}, issueCols: map[string][]string{}, fks: map[string][]copyForeignKey{}, parted: map[string]bool{}}
+	s := &copyIDSchema{projectCols: map[string][]string{}, issueCols: map[string][]string{}, fks: map[string][]copyForeignKey{}, parted: map[string]bool{}, nodes: nodeTuples()}
 	rows, err := pool.Query(ctx, `
 		select c.conrelid::regclass::text, c.confrelid::regclass::text,
 			array_agg(a.attname::text order by k.ord), array_agg(af.attname::text order by k.ord)
@@ -143,21 +173,20 @@ func readCopyIDSchema(ctx context.Context, pool *store.Pool) (*copyIDSchema, err
 	return s, nil
 }
 
-// owned reports whether a project owns table's rows: a column names their project or issue, a
-// foreign key names an owned table, or it is the tuple table of an owned node table.
-func (s *copyIDSchema) owned(table string, seen map[string]bool) bool {
-	if len(s.projectCols[table])+len(s.issueCols[table]) > 0 {
+// holdsPrivateRows reports whether table holds private rows, the one definition the id rule and
+// TestNoTextOfAPrivateProjectSurvivesTheCopy share: a column names a row's project or issue, it
+// is a node table whose private nodes privateNodeWhere selects or the tuple table of one (its
+// rule's ValueTuplesOf), or a foreign key names a table that holds private rows.
+func (s *copyIDSchema) holdsPrivateRows(table string, seen map[string]bool) bool {
+	if len(s.projectCols[table])+len(s.issueCols[table]) > 0 || s.nodes[table] != "" || copyRules[table].ValueTuplesOf != "" {
 		return true
 	}
 	if seen[table] {
 		return false
 	}
 	seen = withTable(seen, table)
-	if nodes := copyRules[table].ValueTuplesOf; nodes != "" && s.owned(nodes, seen) {
-		return true
-	}
 	for _, f := range s.fks[table] {
-		if f.ref != table && s.owned(f.ref, seen) {
+		if f.ref != table && s.holdsPrivateRows(f.ref, seen) {
 			return true
 		}
 	}
@@ -194,7 +223,7 @@ func (s *copyIDSchema) private(table, alias string, depth int, seen map[string]b
 		privates = append(privates, fmt.Sprintf(`exists (select 1 from issues %[1]s where %[1]s.key = %[2]s and (%[1]s.project_key = any($1::text[])
 			or exists (select 1 from graph_nodes gi where gi.kind = 'issue' and gi.id = %[1]s.key and gi.visibility = 'author')))`, i, c))
 	}
-	if tuples, ok := nodeTuples()[table]; ok {
+	if tuples, ok := s.nodes[table]; ok {
 		privates = append(privates, fmt.Sprintf("exists (select 1 from %s n where n.kind = %s.kind and n.id = %s.id and %s)",
 			quoteIdent(table), alias, alias, privateNodeWhere(tuples, slices.Contains(s.projectCols[table], "project_key"))))
 	}
@@ -205,7 +234,7 @@ func (s *copyIDSchema) private(table, alias string, depth int, seen map[string]b
 	}
 	if depth < copyIDDepth {
 		for i, f := range s.fks[table] {
-			if seen[f.ref] || !s.owned(f.ref, nil) {
+			if seen[f.ref] || !s.holdsPrivateRows(f.ref, nil) {
 				continue
 			}
 			parent := fmt.Sprintf("p%d_%d", depth, i)
@@ -223,12 +252,12 @@ func (s *copyIDSchema) private(table, alias string, depth int, seen map[string]b
 	return "(" + strings.Join(privates, " or ") + ")"
 }
 
-// copyIDTables is each kept table a project owns with its columns that hold no prose (copyIDTable),
-// partitions aside, which their partitioned table's statements reach.
+// copyIDTables is each kept table with its columns that hold no prose (copyIDTable), partitions
+// aside, which their partitioned table's statements reach.
 func copyIDTables(s *copyIDSchema, byTable map[string][]copyRepoColumn) []copyIDTable {
 	var out []copyIDTable
 	for _, table := range slices.Sorted(maps.Keys(byTable)) {
-		if s.parted[table] || !s.owned(table, nil) {
+		if s.parted[table] {
 			continue
 		}
 		rule := copyRules[table]
@@ -238,10 +267,18 @@ func copyIDTables(s *copyIDSchema, byTable map[string][]copyRepoColumn) []copyID
 				cols = append(cols, c)
 			}
 		}
-		if len(cols) > 0 {
-			private := s.private(table, "t", 0, nil)
-			out = append(out, copyIDTable{name: table, columns: cols, private: private, public: "not coalesce(" + private + ", false)"})
+		if len(cols) == 0 {
+			continue
 		}
+		t := copyIDTable{name: table, columns: cols, holds: s.holdsPrivateRows(table, nil)}
+		if t.holds {
+			t.private = s.private(table, "t", 0, nil)
+			t.public = "not coalesce(" + t.private + ", false)"
+			t.rewrite = t.private
+		} else {
+			t.rewrite = "exists (select 1 from regexp_split_to_table(" + t.text() + ", '[^[:alnum:]]+') w(word) join pg_temp.loadtest_id_words p on p.word = w.word)"
+		}
+		out = append(out, t)
 	}
 	return out
 }
@@ -264,10 +301,10 @@ func copyIDText(c copyRepoColumn, alias string) string {
 	return col + "::text"
 }
 
-// eachWord calls fn with each word of s outside its UUIDs.
+// eachWord calls fn with each word of s outside its UUIDs and times (copyIDNoWord).
 func eachWord(s string, fn func(word string)) {
 	last := 0
-	for _, m := range append(copyIDUUID.FindAllStringIndex(s, -1), []int{len(s), len(s)}) {
+	for _, m := range append(copyIDNoWord.FindAllStringIndex(s, -1), []int{len(s), len(s)}) {
 		for _, word := range copyWords(s[last:m[0]]) {
 			fn(word)
 		}
@@ -332,6 +369,9 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	// The words of the private rows, less the ones kept whatever holds them.
 	words := map[string]bool{}
 	for _, t := range tables {
+		if !t.holds {
+			continue
+		}
 		rows, err := pool.Query(ctx, fmt.Sprintf("select distinct %s from %s t where %s", t.text(), quoteIdent(t.name), t.private), privateProjects)
 		if err != nil {
 			return nil, fmt.Errorf("read the private words of %s: %w", t.name, err)
@@ -367,10 +407,13 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	})); err != nil {
 		return nil, fmt.Errorf("write the private words: %w", err)
 	}
-	// Each word a public row holds stays.
+	// Each word a public row of a table that holds private rows holds stays.
 	for _, t := range tables {
 		if len(words) == 0 {
 			break
+		}
+		if !t.holds {
+			continue
 		}
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`delete from pg_temp.loadtest_id_words w using (
 			select regexp_split_to_table(%s, '[^[:alnum:]]+') as word from %s t where %s) p where w.word = p.word`,
@@ -399,8 +442,8 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 		return nil, err
 	}
 
-	// The private projects' keys first, in every row of every kept table, then the words of the
-	// private rows, which the keys' rows now name by their new keys.
+	// The private projects' keys first, in every row of every kept table, then the words the rule
+	// replaces, in the rows it rewrites, which name the keys by their new keys.
 	restore, err := pauseKeptByTriggers(ctx, tx, len(keyRenames) > 0)
 	if err != nil {
 		return nil, err
@@ -439,7 +482,7 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 			return nil, fmt.Errorf("drop the meaning vectors partition of %s, whose rows its new key holds: %w", r.old, err)
 		}
 	}
-	if err := x.rewritePrivateRows(ctx, tx, tables, x.renamedKeys(privateProjects)); err != nil {
+	if err := x.rewriteRows(ctx, tx, tables, x.renamedKeys(privateProjects)); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -586,7 +629,7 @@ func (x *copyPrivateIDs) text(s string) string {
 		}
 		flush(len(part))
 	}
-	for _, m := range append(copyIDUUID.FindAllStringIndex(s, -1), []int{len(s), len(s)}) {
+	for _, m := range append(copyIDNoWord.FindAllStringIndex(s, -1), []int{len(s), len(s)}) {
 		replace(s[last:m[0]])
 		b.WriteString(s[m[0]:m[1]])
 		last = m[1]
@@ -679,11 +722,12 @@ func (x *copyPrivateIDs) value(c copyRepoColumn, v any) (any, bool, error) {
 	return nil, false, fmt.Errorf("the id rule reads no value of type %T", v)
 }
 
-// rewritePrivateRows writes, in tx, each private row of each table with its columns' words
-// replaced (x.text), every table in one statement, so a foreign key between two of them is checked
-// once both hold the new words. A row is read through a cursor and found again by its table and
-// its place (tableoid, ctid), which nothing in tx moves between the read and the write.
-func (x *copyPrivateIDs) rewritePrivateRows(ctx context.Context, tx pgx.Tx, tables []copyIDTable, privateProjects []string) error {
+// rewriteRows writes, in tx, each row of each table the rule rewrites (copyIDTable.rewrite) with
+// its columns' words replaced (x.text), every table in one statement, so a foreign key between two
+// of them is checked once both hold the new words. A row is read through a cursor and found again
+// by its table and its place (tableoid, ctid), which nothing in tx moves between the read and the
+// write.
+func (x *copyPrivateIDs) rewriteRows(ctx context.Context, tx pgx.Tx, tables []copyIDTable, privateProjects []string) error {
 	if len(x.words) == 0 {
 		return nil
 	}
@@ -715,9 +759,13 @@ func (x *copyPrivateIDs) rewritePrivateRows(ctx context.Context, tx pgx.Tx, tabl
 		if _, err := tx.Exec(ctx, fmt.Sprintf("create temp table %s (%s) on commit drop", temp, strings.Join(defs, ", "))); err != nil {
 			return err
 		}
+		var args []any
+		if t.holds {
+			args = []any{privateProjects}
+		}
 		if _, err := tx.Exec(ctx, fmt.Sprintf("declare loadtest_id_cursor no scroll cursor for select %s from %s t where %s",
-			strings.Join(selects, ", "), quoteIdent(t.name), t.private), privateProjects); err != nil {
-			return fmt.Errorf("read the private rows of %s: %w", t.name, err)
+			strings.Join(selects, ", "), quoteIdent(t.name), t.rewrite), args...); err != nil {
+			return fmt.Errorf("read the rows of %s the id rule rewrites: %w", t.name, err)
 		}
 		changed := false
 		for {
@@ -725,7 +773,7 @@ func (x *copyPrivateIDs) rewritePrivateRows(ctx context.Context, tx pgx.Tx, tabl
 			// statement prepared for one table's columns would not fit the next's.
 			rows, err := tx.Query(ctx, fmt.Sprintf("fetch forward %d from loadtest_id_cursor", copyScrubBatchRows), pgx.QueryExecModeSimpleProtocol)
 			if err != nil {
-				return fmt.Errorf("read the private rows of %s: %w", t.name, err)
+				return fmt.Errorf("read the rows of %s the id rule rewrites: %w", t.name, err)
 			}
 			var page [][]any
 			count := 0
@@ -758,7 +806,7 @@ func (x *copyPrivateIDs) rewritePrivateRows(ctx context.Context, tx pgx.Tx, tabl
 			if len(page) > 0 {
 				changed = true
 				if _, err := tx.CopyFrom(ctx, pgx.Identifier{temp}, names, pgx.CopyFromRows(page)); err != nil {
-					return fmt.Errorf("write the private rows of %s: %w", t.name, err)
+					return fmt.Errorf("write the rows of %s the id rule rewrites: %w", t.name, err)
 				}
 			}
 			if count < copyScrubBatchRows {
@@ -777,7 +825,7 @@ func (x *copyPrivateIDs) rewritePrivateRows(ctx context.Context, tx pgx.Tx, tabl
 		return nil
 	}
 	if _, err := tx.Exec(ctx, "with "+strings.Join(updates, ",\n")+"\nselect 1"); err != nil {
-		return fmt.Errorf("write the private rows' words: %w", err)
+		return fmt.Errorf("write the rewritten rows' words: %w", err)
 	}
 	return nil
 }

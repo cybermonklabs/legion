@@ -126,11 +126,6 @@ type runConfig struct {
 	// Dispatch must run with (gomaxprocsRefusal).
 	serverCPUs, generatorCPUs string
 	serverCPUCount            int
-	// cgroupRoot is where the pod's cgroup files are read: cpu.max or cgroup v1's quota files for
-	// meta.json's cpu_quota (podCPUQuota), cpu.stat at the window's start and end for the
-	// throttling summary.json records (readCPUThrottle). runLoad sets cgroupCPURoot; a test points
-	// it at files of its own.
-	cgroupRoot string
 	// boxBusyBefore is the box's busy fraction read before Dispatch started (run-step.sh reads it
 	// with `loadgen box-busy` before its reset); negative means collectMeta reads it itself.
 	boxBusyBefore float64
@@ -147,8 +142,8 @@ type runConfig struct {
 	// githubFake is -github-fake: the GitHub fake's base URL, whose counts the run reads at the
 	// window's start and end into github-fake.json; "" for a run that names no fake.
 	githubFake string
-	// merges is the merges driver (-merges-per-day, -merge-heads, -merge-views): perDay 0 for a
-	// run that publishes no merge.
+	// merges is the merges driver (-merges-per-day, -merge-heads, -merge-settings, -merge-views):
+	// perDay 0 for a run that publishes no merge.
 	merges mergesConfig
 	// stepParts are -step-parts: the parts the harness around the run runs and writes into -out,
 	// which summary.json's parts records beside the run's own (parts).
@@ -383,7 +378,7 @@ Other environment:
 	unitLife := fs.Duration("unit-life", 5*time.Minute, "how long a unit session lives before it publishes its exit message, unsubscribes and stops heartbeating")
 	loopListeners := fs.String("loop-listeners", "", "the listener endpoints the loop's sessions register on, comma separated: the unit sessions round-robin over all but the last, and the driver session takes the last")
 	driverTopics := fs.Int("driver-topics", 614, "issue topics the driver session follows: every proposal the loop's driver is live on first, then the others by the size of their part documents")
-	receiptDeadline := fs.Duration("receipt-deadline", time.Second, fmt.Sprintf("the deadline a receipt is expected by, from the write's commit: a session whose unsubscribe was acknowledged inside it is counted on the boundary, not lost (the pass rule judges delivery p99 from arrival at %s ms)", num(curveDeliveryP99Ms, 0)))
+	receiptDeadline := fs.Duration("receipt-deadline", time.Second, fmt.Sprintf("the deadline a receipt is expected by, from the write's commit: a session whose unsubscribe was acknowledged inside it is counted on the boundary, not lost (the pass rule judges delivery p99 from arrival at %s ms); the dashboard's live sockets read frames for it after the window's end, so a write answered at the end has it too", num(curveDeliveryP99Ms, 0)))
 	loopFactor := fs.Float64("loop-factor", 0, fmt.Sprintf("the load factor of its series' grid that this step stands at, recorded in summary.json as config.loop_factor: loadgen curves draws the step's curve at it (0 leaves the factor to the step's own rates, requests/s ÷ %d or events/s ÷ %d, which is the cluster series' baseline)", clusterBaselineRPS, clusterBaselineEPS))
 	generatorRole := fs.String("generator-role", "", "the cgroup.json role of the machine that runs this generator (vm-<host>, as loadgen vm-sample names a VM's own series), recorded in summary.json as config.generator_role: loadgen curves voids a step whose generator was starved, and the application VMs report a vm- role too, so no name can be guessed")
 	buildCommit := fs.String("build-commit", "", "commit Dispatch was built from, for meta.json")
@@ -401,8 +396,9 @@ Other environment:
 	githubFake := fs.String("github-fake", "", "the GitHub fake's base URL (loadgen github-fake, which the server's DISPATCH_GITHUB_API_BASE names): its counts at the window's start and end go into the step's "+githubFakeFile+", from which the judge reads the GitHub budgets and judges the requests of each results read")
 	mergesPerDay := fs.Float64("merges-per-day", 0, fmt.Sprintf("merges a day the merges driver publishes in the measured window, open loop with exponential gaps (0: none; %d is ten times the live hub's window): each a pull request envelope closing an open head of -merge-heads as merged by an author of the copy's delivery population, which -github-fake's fake is told of first, and the completed run of the copy's deploy workflow, on the notification stream of -nats; its counts go into the step's %s", mergesPerDayTenfold, mergesFile))
 	mergeHeadsPath := fs.String("merge-heads", "", "seeded-heads.json of loadgen pr-heads, whose open heads of the copy's deploy repository the merges close (required with -merges-per-day)")
+	mergeSettingsPath := fs.String("merge-settings", "", "delivery-settings.json of loadgen delivery-settings, which says whether the load test gave the copy the delivery settings the merges name, as the step's "+mergesFile+" settings_given then says (required with -merges-per-day)")
 	mergeViews := fs.Int("merge-views", 0, fmt.Sprintf("delivery views the run holds open on /ws/live while it publishes merges, each a timeline of the deploy repository (0: %d for each multiple of -copy's copy.json, %d without one)", mergeViewsPerMultiple, mergeViewsPerMultiple))
-	stepPartsFlag := fs.String("step-parts", "", "the parts the harness around this run runs and writes into -out, comma-separated, which summary.json's parts records so the judge finds each one's file unmeasured where it is missing: "+partPodRestarts+" ("+podsWindowStartFile+" and "+podsWindowEndFile+"), "+partPGStatements+" ("+pgStatementsFileName+"), "+partHubStore+" ("+hubStoreFile+"), "+partPRSubscribers+" ("+prSubscribersFile+", whose sessions the live-sessions lines leave out)")
+	stepPartsFlag := fs.String("step-parts", "", "the parts the harness around this run runs and writes into -out, comma-separated; a missing or unread file leaves that part unmeasured: "+strings.Join(harnessParts, ", "))
 	rf := registerReplayFlags(fs)
 	mf := registerMixFlags(fs)
 	if err := parseCommandFlags(fs, args); err != nil {
@@ -706,14 +702,20 @@ Other environment:
 		return fmt.Errorf("-merges-per-day %g and -merge-views %d may not be negative", *mergesPerDay, *mergeViews)
 	case *mergesPerDay > 0 && *mergeHeadsPath == "":
 		return errors.New("-merge-heads is required with -merges-per-day: the seeded heads whose open ones the merges close")
+	case *mergesPerDay > 0 && *mergeSettingsPath == "":
+		return errors.New("-merge-settings is required with -merges-per-day: the record of loadgen delivery-settings, which says whether the load test gave the copy its delivery settings")
 	case *mergesPerDay > 0 && *githubFake == "":
 		return errors.New("-github-fake is required with -merges-per-day: the driver tells the GitHub fake of each merge before it publishes it, so the server's read of the pull request finds it merged")
-	case *mergesPerDay == 0 && (*mergeHeadsPath != "" || *mergeViews != 0):
-		return errors.New("-merge-heads and -merge-views are only for a run that publishes merges (-merges-per-day)")
+	case *mergesPerDay == 0 && (*mergeHeadsPath != "" || *mergeSettingsPath != "" || *mergeViews != 0):
+		return errors.New("-merge-heads, -merge-settings and -merge-views are only for a run that publishes merges (-merges-per-day)")
 	}
 	var heads []prHead
+	var settingsGiven bool
 	if *mergesPerDay > 0 {
 		if heads, err = readMergeHeads(*mergeHeadsPath); err != nil {
+			return err
+		}
+		if settingsGiven, err = readMergeSettings(*mergeSettingsPath); err != nil {
 			return err
 		}
 		if *mergeViews == 0 {
@@ -751,7 +753,7 @@ Other environment:
 		loopListeners: loopEndpoints, driverTopics: *driverTopics, receiptDeadline: *receiptDeadline,
 		buildCommit: *buildCommit, buildDirty: *buildDirty, boxBusyBefore: *boxBusyBefore, busyGate: gate,
 		serverCPUs: serverCPUs, serverCPUCount: serverCPUCount, generatorCPUs: os.Getenv("LOADTEST_GENERATOR_CPUS"),
-		cgroupRoot: cgroupCPURoot, xactInterval: *xactInterval,
+		xactInterval: *xactInterval,
 		// Fewer editors than documents edit only as many documents as there are editors.
 		editors:    editorConfig{editors: *editors, rate: *editorRate, docs: min(*editorDocs, max(*editors, 1))},
 		args:       recordedArgs(fs),
@@ -760,7 +762,7 @@ Other environment:
 		mixReplay:  ms,
 		probe:      *probe,
 		githubFake: *githubFake,
-		merges:     mergesConfig{perDay: *mergesPerDay, headsPath: *mergeHeadsPath, heads: heads, views: *mergeViews},
+		merges:     mergesConfig{perDay: *mergesPerDay, headsPath: *mergeHeadsPath, heads: heads, views: *mergeViews, settingsGiven: settingsGiven},
 		stepParts:  stepParts,
 	}, sf)
 }
@@ -1274,6 +1276,7 @@ func execute(cfg runConfig, sf seedFile) error {
 	}
 	var mixSockets, mixMessages *sync.WaitGroup
 	if st.mix != nil {
+		generators = append(generators, st.startLiveOpens(ctx, live, st.pops[0].reqs.recs))
 		mixSockets = st.startDocSockets(ctx)
 	}
 	ed := st.startEditors(ctx)
@@ -1343,6 +1346,8 @@ func execute(cfg runConfig, sf seedFile) error {
 		merges.finish(cfg.out, lg)
 	}
 	pr.wait()
+	// A -grace shorter than -receipt-deadline ends before the dashboard's post-window read does.
+	sleepUntil(ctx, st.framesUntil())
 	// The sockets close on cancel, so their open counts are read now, while they are still open at
 	// the window's end; buildSummary and the mix record carry them.
 	liveSocketsOpen := live.sockets.open.Load()
@@ -1465,10 +1470,10 @@ const (
 // reads on stream 2, whichever seed it is, so one -rng-seed gives the schedule it always has; the
 // unit sessions' starts are stream 3 (planUnitStarts); and a step that drives both populations
 // draws the loop's writes and reads on streams 4 and 5, the baseline keeping 1 and 2. -source mix
-// also draws its rest keys, its document rooms and its messages' times on streams 0x6d6978,
-// 0x646f63 and 0x6d7367 (restKeys, docRooms, startMessages), and -source replay each uploaded
-// file's bytes on the 64-bit hash of the file's logged id (fileBytes), which meets another stream
-// only by a collision of that hash.
+// also draws its rest keys, its document rooms, its messages' times and its live sockets' opens on
+// streams 0x6d6978, 0x646f63, 0x6d7367 and 0x6c6976 (restKeys, docRooms, startMessages,
+// startLiveOpens), and -source replay each uploaded file's bytes on the 64-bit hash of the file's
+// logged id (fileBytes), which meets another stream only by a collision of that hash.
 //
 // A generator with one instance per editor or per live socket has a range of streams of its own
 // and draws instance i on instanceStream(streams, i), streams<<32 | i: the range in the high half
@@ -1633,21 +1638,39 @@ func (st *step) openWindow(start time.Time) {
 }
 
 // setWindow sets the window from its start, the warm-up's end, to -duration after it. The restart
-// of -restart-at is due that long after its start.
+// of -restart-at is due that long after its start. A saved mix's replay keeps the window's end, at
+// or after which a write's answer is owed no frame (liveOwed).
 func (st *step) setWindow(winStart time.Time) {
 	st.winStart, st.winEnd = winStart, winStart.Add(st.cfg.duration)
 	if st.restart != nil {
 		st.restart.at = winStart.Add(st.cfg.restartAt)
 	}
+	if st.mix != nil {
+		st.mix.winEnd = st.winEnd.UnixNano()
+	}
 }
 
-// windowEnded sets the window's end, and meta's, to the one windowEnd set, once every part of the
-// window has stopped.
+// windowEnded sets the window's end, and meta's and the replay's, to the one windowEnd set, once
+// every part of the window has stopped.
 func (st *step) windowEnded(meta *metaFile) {
 	if end, ok := st.windowEnd.ended(); ok {
 		st.winEnd = end
 	}
 	meta.WindowEnd = st.winEnd
+	if st.mix != nil {
+		st.mix.winEnd = st.winEnd.UnixNano()
+	}
+}
+
+// framesUntil is when the dashboard's streams stop being read: the receipt deadline after the
+// window's end, the one a window end file brought where it did, so a write answered at the window's
+// last instant has the deadline for its frames.
+func (st *step) framesUntil() time.Time {
+	end, ok := st.windowEnd.ended()
+	if !ok {
+		end = st.winEnd
+	}
+	return end.Add(st.cfg.receiptDeadline)
 }
 
 // ratePlan is a generator's rate plan for its 1x rate: the warm-up at 1x, then the window's
@@ -1901,7 +1924,8 @@ func (st *step) startAccessProbe(ctx context.Context) *probe {
 }
 
 // dashboard is the step's dashboard streams, live sockets or SSE streams (probeDashboard), the
-// event frames of theirs that arrived in the window, and the routes a reconnect's refetch issues.
+// event frames of theirs that arrived from the window's start until framesUntil, and the routes a
+// reconnect's refetch issues.
 type dashboard struct {
 	sockets *liveSockets
 	frames  *collector[liveFrame]
@@ -1911,16 +1935,18 @@ type dashboard struct {
 }
 
 // startDashboard opens the dashboard's streams on url, as many as -live: the live sockets of a
-// build that serves /ws/live (liveSockets.run), else the SSE streams of one that serves GET
+// build that serves /ws/live (liveSockets.stand), else the SSE streams of one that serves GET
 // /api/v1/events (probeDashboard, followSSE). Each stream subscribes to the event feed as a
 // dashboard tab does, until ctx ends. Every event frame is timed on arrival (readLive, readSSE),
-// and those that arrive in the window are kept. With -live-resume each live socket reopens as the
-// dashboard does, and each reconnect whose subscription did not replay in full refetches the
-// dashboard's routes through a.
+// and those that arrive from the window's start until framesUntil are kept. With -live-resume each
+// live socket reopens as the dashboard does, and each reconnect whose subscription did not replay
+// in full refetches the dashboard's routes through a. A saved mix's run opens more live sockets in
+// place of these (startLiveOpens).
 func (st *step) startDashboard(ctx context.Context, url string, a *api) *dashboard {
 	d := &dashboard{frames: newCollector[liveFrame](1 << 14), refetch: refetchRoutes(st.cfg.routes), head: &eventHead{url: st.cfg.ep.pg}}
 	onFrame := func(f liveFrame) {
-		if st.inWindow(time.Unix(0, f.at)) {
+		at := time.Unix(0, f.at)
+		if winStart, winEnd, ok := st.windowAt(at); ok && inWindow(at, winStart, winEnd.Add(st.cfg.receiptDeadline)) {
 			d.frames.add(f)
 		}
 	}
@@ -1929,7 +1955,7 @@ func (st *step) startDashboard(ctx context.Context, url string, a *api) *dashboa
 		// A browser offers permessage-deflate, and Dispatch accepts it.
 		dialer: &websocket.Dialer{HandshakeTimeout: 10 * time.Second, EnableCompression: true},
 		nonce:  st.nonce, retry: time.Second, seed: st.cfg.rngSeed,
-		resume: st.cfg.liveResume, stale: st.cfg.liveStale,
+		resume: st.cfg.liveResume, stale: st.cfg.liveStale, standing: st.cfg.live,
 		head:         d.head.read,
 		restartBegun: func() bool { return st.restart != nil && st.restart.begun.Load() },
 		frame:        onFrame,
@@ -1964,7 +1990,7 @@ func (st *step) startDashboard(ctx context.Context, url string, a *api) *dashboa
 			})
 			continue
 		}
-		d.done.Go(func() { d.sockets.run(ctx, i) })
+		d.sockets.stand(ctx, &d.done)
 	}
 	return d
 }
@@ -2016,8 +2042,9 @@ func openLoop(ctx context.Context, rngSeed, stream uint64, plan []rateSegment, w
 // plan is the warm-up's rate alone; the arrival it puts at or past that end is drawn again, from
 // the same draw, under the window's plan, so the schedule is the one openLoopPlan walks with the
 // window there. The window's arrivals stop at its end, which a window end file can bring before
-// -duration. pace is the generator's pacer, which this loop's goroutine owns: the loop moves its
-// window as it learns it, and with no rate at all waits for the window for that alone.
+// -duration. pace is the generator's pacer, or nil for one whose pace nothing reads, which this
+// loop's goroutine owns: the loop moves its window as it learns it, and with no rate at all waits
+// for the window for that alone.
 func (st *step) openLoop(ctx context.Context, stream uint64, base float64, pace *pacer, fire func(r *rand.Rand, at time.Time, in bool)) {
 	warm, closing := st.warm, st.windowEnd
 	window := func(winStart time.Time) []rateSegment {
@@ -2284,12 +2311,12 @@ func (st *step) startWindowProbes(ctx, winCtx context.Context, p *probes) {
 		}
 		// cpu.stat first: a file read, at the window's edge, where the rooms' read goes to the
 		// database.
-		p.throttleStart = readCPUThrottle(st.cfg.cgroupRoot)
+		p.throttleStart = readCPUThrottle(cgroupCPURoot)
 		p.roomsStart = readWindow(ctx, st.cfg.ep)
 		if !st.windowEnd.waitUntil(ctx, st.winEnd) {
 			return
 		}
-		p.throttleEnd = readCPUThrottle(st.cfg.cgroupRoot)
+		p.throttleEnd = readCPUThrottle(cgroupCPURoot)
 		p.roomsEnd = readWindow(ctx, st.cfg.ep)
 	})
 	if st.cfg.editors.editors > 0 {
@@ -2414,7 +2441,7 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 		},
 		CommitOrderLock: summarizeLock(pr.lp.samples, pr.lp.errors),
 		UngrantedLocks:  summarizeUngranted(pr.ls.samples, pr.ls.errors),
-		Live:            summarizeLive(frames, ws, commits),
+		Live:            summarizeLive(frames, st.winEnd.UnixNano(), ws, commits),
 		LiveBytes:       live.sockets.bytes.Load(),
 		Minutes:         minuteFailuresOf(st.winStart, st.winEnd, reqs, ws),
 		Parts:           cfg.parts(),
@@ -2495,8 +2522,14 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 		live := mixSocketCounts{Registered: cfg.live, Open: liveSocketsOpen, Reconnected: live.sockets.reconnected.Load()}
 		sum.Mix = st.mix.record(reqs, commits, frames, live)
 		// effects.json: the run's own record of what it wrote and the counts it read back, so the
-		// Job's judge-input and loadgen effects judge Part D's six effects measures.
-		writeJSONFile(filepath.Join(cfg.out, effectsInputFile), st.mix.effects(st.nonce, commits, sum.Mix.Frames), 0o644, st.lg)
+		// Job's judge-input and loadgen effects judge Part D's six effects measures; beside it
+		// effects-faults.json, its faults with their times, which job-files ships, each missed
+		// event with what the copy's events table holds of it.
+		eff := st.mix.effects(st.nonce, commits, sum.Mix.Frames)
+		rowsCtx, rowsCancel := context.WithTimeout(context.Background(), time.Minute)
+		eff.readMissedEventRows(rowsCtx, cfg.ep.pg)
+		rowsCancel()
+		writeEffectsFiles(cfg.out, eff, st.winEnd, st.lg)
 	}
 	return sum
 }
@@ -2865,7 +2898,7 @@ func collectMeta(ctx context.Context, cfg runConfig, lg *log.Logger) metaFile {
 	}
 	// The quota of the pod loadgen runs in, beside how busy the box was before the step: on the
 	// local stack a pinned server is throttled with the rest of that pod once they together pass it.
-	m.CPUQuota, m.QuotaCPUs = podCPUQuota(cfg.cgroupRoot)
+	m.CPUQuota, m.QuotaCPUs = podCPUQuota(cgroupCPURoot)
 	m.GOMAXPROCS, m.GOMAXPROCSError = readDispatchGOMAXPROCS(cfg.ep.pids["dispatch"])
 	if cfg.serverCPUs != "" {
 		m.ServerCPUCount = &cfg.serverCPUCount

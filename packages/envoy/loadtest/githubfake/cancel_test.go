@@ -28,6 +28,7 @@ func issuerJWT(iss string) string {
 // fake's reads of the branch, the base and the compare cancels it, and the force-cancel the fake
 // answers is counted under the cancel App.
 func TestTheFakeCountsTheCancelAppApartAndListsTheGroupsRunItCancels(t *testing.T) {
+	t.Parallel()
 	base := serve(t, githubfake.Options{Latency: githubfake.LatencyNone})
 	const serverApp, cancelApp = "Iv1.server0000000000", "Iv1.cancel0000000000"
 	mint := func(app string) string {

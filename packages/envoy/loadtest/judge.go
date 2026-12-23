@@ -3,9 +3,7 @@ package main
 import (
 	"bufio"
 	"cmp"
-	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -20,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-
-	"golang.org/x/oauth2"
 )
 
 // loadgen judge reads, from judge-input.json, a run's series from each Dispatch process (the four
@@ -31,12 +27,13 @@ import (
 // report of named measures (K5, report.go): per family and kind and per route of more than 1,000
 // requests a day its p95, p99 and 5xx share, the global 5xx share, live delivery on each path the
 // server times, the results family, the GitHub budgets, the deploy write, the live hub, the load
-// lines, the database's CPU, the pod restarts, Part D's effects and Part E's probe lines, and the
-// ungated diagnostics beside them; with -named-changes, each route and family line of a named
-// change the run's Dispatch build lacks says so (judge_changes.go). It exits 0 when every gated
-// measure passes, 1 naming each that fails, 2 naming each that is unmeasured and none fails
-// (reportExit), 3 for an input it could not read or write and 4 for a flag it refused
-// (judgeStatus).
+// lines, the database's CPU, the pod restarts, what each stand-in served (judge_standins.go), Part
+// D's effects and Part E's probe lines, and the ungated diagnostics beside them; a part the run ran
+// whose file the step lacks gives its lines unmeasured, naming the file (judge_parts.go); with
+// -named-changes, each route and family line of a named change the run's Dispatch build lacks says
+// so (judge_changes.go). It exits 0 when every gated measure passes, 1 naming each that fails, 2
+// naming each that is unmeasured and none fails (reportExit), 3 for an input it could not read or
+// write and 4 for a flag it refused (judgeStatus).
 
 // httpDurationMetric, poolAcquireMetric and liveDeliveryMetric are the three histograms the judge
 // reads, liveDeliveryBeforeStartMetric the count of live deliveries timed from their event's
@@ -94,7 +91,8 @@ type judgeInput struct {
 	CPUFile            string
 	CPUMinutesExpected int
 	// Restarts are the restarts of the run's containers in the window (podRestartsOf), nil for a
-	// run that did not read its pods at the window's start and end.
+	// run that did not read its pods at the window's start and end, and naming why they are unread
+	// for a run that read them at one end alone.
 	Restarts *podRestarts
 	Probe    []measure
 	// Unwritten are the lines of each part the run ran whose file the step lacks
@@ -146,8 +144,8 @@ type judgeInput struct {
 	// the deploy measures are judged; DeployLock is the lock sampler's reading of the window.
 	DeployMix  bool
 	DeployLock *deployLockReading
-	// Copy is what copy.json says of the copy's multiple, its source and its open checks; nil for
-	// a step that holds no copy.json.
+	// Copy is what copy.json says of the copy's multiple, its source, its build's start, its ready
+	// time and its open checks; nil for a step that holds no copy.json.
 	Copy *copyFacts
 	// Merges is the merges driver's record (merges.json), nil for a run that published no merge,
 	// which has no hub measure.
@@ -159,15 +157,20 @@ type judgeInput struct {
 	// ArtifactsLargestBytes is the largest answer of GET /api/v1/projects/{key}/artifacts in the
 	// copy's request lines, nil where they hold none.
 	ArtifactsLargestBytes *int64
-	// Layout, Background, Rollout, Minutes and StandIns are the report's sections of a run on the
-	// cluster copy (report_sections.go), and Sizing the readings the sizing applies its rule to
-	// (sizing.go); each nil or empty where the run wrote none.
-	Layout     *stepLayout
-	Background reportBackground
-	Rollout    *stepRollout
-	Minutes    []minuteFailures
-	StandIns   *stepStandIns
-	Sizing     *sizingReadings
+	// Layout, Background, Rollout, Minutes, StandIns and DisturbedPods are the report's sections of
+	// a run on the cluster copy (report_sections.go), and Sizing the readings the sizing applies its
+	// rule to (sizing.go); each nil or empty where the run wrote none. Each stand-in of StandIns has
+	// a line of its own (standInMeasures), whose sample MixDay, the day of the mix the run drove,
+	// holds to that day; MixDay is nil for a mix that names no day.
+	Layout             *stepLayout
+	Background         reportBackground
+	Rollout            *stepRollout
+	Minutes            []minuteFailures
+	StandIns           *stepStandIns
+	MixDay             *reportWindow
+	DisturbedPods      *reportDisturbedPods
+	Sizing             *sizingReadings
+	FixturePreparation *fixturePreparation
 	// HubStore is the hub_store part's file, each hub pod's claim and peak use, nil where the step
 	// holds none: its lines are then Unwritten's, for a run that ran the part.
 	HubStore *hubStoreRecord
@@ -325,7 +328,7 @@ func runJudgeMeasures(in judgeInput) []measure {
 	// The database's CPU.
 	measures = append(measures, cpuMeasures(in.CPU, in.CPUFile, in.CPUMinutesExpected)...)
 
-	// Pod restarts, for a run that read its pods at the window's start and end.
+	// Pod restarts, for a run that read its pods at the window's start or end.
 	if in.Restarts != nil {
 		measures = append(measures, in.Restarts.measure())
 	}
@@ -333,6 +336,9 @@ func runJudgeMeasures(in judgeInput) []measure {
 	if in.HubStore != nil {
 		measures = append(measures, hubStoreMeasures(*in.HubStore)...)
 	}
+	// What each stand-in the run started served in the window, and the pre-window phase's lines.
+	measures = append(measures, standInMeasures(in)...)
+	measures = append(measures, prewindowMeasures(in.Background)...)
 
 	// Part D's six effects measures (effects.json, via judge-input); a run that drove no mix
 	// carries none.
@@ -348,7 +354,7 @@ func runJudgeMeasures(in judgeInput) []measure {
 	// Part E's probe lines, and the lines of each part the run ran whose file the step lacks.
 	measures = append(measures, in.Probe...)
 	measures = append(measures, in.Unwritten...)
-	return withLackedChanges(measures, in.NamedChanges)
+	return withLackedChanges(withStandInAnswers(measures, in.StandIns), in.NamedChanges)
 }
 
 // keepDeliveryPath accepts the live delivery histogram's series of path.
@@ -1732,11 +1738,13 @@ func distinctLabel(delta map[string]float64, metric, label string) []string {
 	return sortedKeys(seen)
 }
 
-// requestLines is what judge-input reads of the copy's request lines: each family's elapsed times
-// (ms), the largest answer of the artifacts listing, which the report gives on a line of its own,
-// and the search family's answers in window by their degraded marks, by route and by minute, with
-// searchLines the step's search lines at any time. The Dispatch pods' logs the run followed
-// (final-metrics-<pod>.log) hold the request lines as slog text, scanned across pods.
+// requestLines is what judge-input reads of the Dispatch pods' logs the run followed
+// (final-metrics-<pod>.log), slog text scanned across pods: each family's elapsed times (ms), the
+// largest answer of the artifacts listing, which the report gives on a line of its own, and the
+// search family's answers in window by their degraded marks, by route and by minute, with
+// searchLines the step's search lines at any time, from the copy's request lines; and each pass of
+// the server's compaction sweep, from its lines, with the first sweep line that did not read
+// (sweepUnread: its line number, its time where it has one, and why).
 type requestLines struct {
 	byFamily         map[routeFamily][]int64
 	artifactsLargest *int64
@@ -1745,6 +1753,8 @@ type requestLines struct {
 	searchLines      int
 	searchByMinute   map[time.Time]*searchMinuteLines
 	searchRoutes     map[string]*searchRouteDegraded
+	sweeps           []compactionSweepPass
+	sweepUnread      string
 }
 
 // searchMinuteLines are one minute's search answers: their elapsed times (ms), those marked
@@ -1754,14 +1764,33 @@ type searchMinuteLines struct {
 	degraded, coldGraph int
 }
 
-// read adds each request line of r: a line that is not a request line is skipped, and one whose
-// family is none counts for no family.
+// read adds each request line and compaction sweep line of r: a line that is neither is skipped,
+// and a request line whose family is none counts for no family. A sweep line that does not read,
+// one cut short among them, is kept in sweepUnread, so the sweep's passes are never given as all
+// there are, and every other line is still read.
 func (rl *requestLines) read(r io.Reader) error {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 1<<16), 1<<20)
-	for sc.Scan() {
-		line, ok := parseRequestLine(time.Time{}, strings.TrimSpace(sc.Text()))
-		if !ok {
+	for n := 1; sc.Scan(); n++ {
+		text := strings.TrimSpace(sc.Text())
+		fields, err := parseLineFields(text)
+		if err != nil {
+			if strings.Contains(text, compactionSweepMsgField) {
+				rl.unreadSweep(n, time.Time{}, err)
+			}
+			continue
+		}
+		pass, isSweep, err := compactionSweepPassOf(fields)
+		switch {
+		case err != nil:
+			rl.unreadSweep(n, pass.At, err)
+			continue
+		case isSweep:
+			rl.sweeps = append(rl.sweeps, pass)
+			continue
+		}
+		line, err := requestLineOf(time.Time{}, fields)
+		if err != nil {
 			continue
 		}
 		if class := classifyRoute(line.Method, line.Route); class.Family != familyNone {
@@ -1867,6 +1896,19 @@ func (rl *requestLines) searchDegraded() *searchDegradedReading {
 		s.Routes = append(s.Routes, r)
 	}
 	return &s
+}
+
+// unreadSweep keeps the first compaction sweep line that did not read: line n, at its time where
+// the line gave one, and why.
+func (rl *requestLines) unreadSweep(n int, at time.Time, why error) {
+	if rl.sweepUnread != "" {
+		return
+	}
+	where := fmt.Sprintf("line %d", n)
+	if !at.IsZero() {
+		where += " (at " + at.UTC().Format(time.RFC3339Nano) + ")"
+	}
+	rl.sweepUnread = where + ", a compaction sweep line, does not read: " + why.Error()
 }
 
 // requestLineP95OfFamilies is each family's nearest-rank p95, in seconds, over its request lines'
@@ -2025,284 +2067,12 @@ func renderReportMarkdown(r report) string {
 	renderBackgroundMarkdown(&b, r.Background)
 	renderMinutesMarkdown(&b, r.Minutes)
 	renderRolloutMarkdown(&b, r.Rollout)
-	renderStandInsMarkdown(&b, r.StandIns)
+	renderStandInsMarkdown(&b, r.StandIns, r.Measures)
+	renderFixturePreparationMarkdown(&b, r.FixturePreparation)
+	renderDisturbedPodsMarkdown(&b, r.DisturbedPods)
 	renderSizingMarkdown(&b, r.Sizing)
 	renderReadingsMarkdown(&b, r.Readings)
 	return b.String()
-}
-
-// The judge's exit statuses beside its verdict's (exitAllPass, exitFailed, exitUnmeasured), so no
-// status of a judge that judged nothing reads as a verdict: an input it could not read or write,
-// and a flag it refused.
-const (
-	exitJudgeInputError = 3
-	exitJudgeUsage      = 4
-)
-
-func runJudge(args []string) error {
-	return judgeStatus(judgeCommand(context.Background(), args, googleTokenSource, loggingQuota))
-}
-
-// judgeStatus is err under the judge's exit status: its verdict's, the usage's for a flag the
-// parser refused, and the input error's for any other error.
-func judgeStatus(err error) error {
-	var withStatus exitStatusError
-	var help commandHelp
-	var badFlags commandFlagError
-	switch {
-	case err == nil, errors.As(err, &withStatus), errors.As(err, &help):
-		return err
-	case errors.As(err, &badFlags):
-		return exitStatusError{status: exitJudgeUsage, err: err}
-	}
-	return exitStatusError{status: exitJudgeInputError, err: err}
-}
-
-// judgeCommand is loadgen judge with where its Google access tokens come from and how far apart its
-// Cloud Logging reads go: the command reads with googleTokenSource at loggingQuota, a test with a
-// static source and no wait. Without -job it judges the step as it is (today's judge -step). With
-// -job it first fetches the Job's files from the Job's log over [-from, -to) into -step (as
-// job-files-fetch does); for a step whose files hold no db-cpu.json (a database outside the pod)
-// it reads the Cloud SQL instance's CPU over the measured window (the window from
-// judge-input.json's run) into cloudsql-cpu.json (as cloudsql-cpu does); and then judges. It ends
-// with the run's verdict as an exitStatusError (1 a fail, 2 an unmeasured), nil when every gated
-// measure passed, and a refused flag under exitJudgeUsage.
-func judgeCommand(ctx context.Context, args []string, tokenSource func(context.Context) (oauth2.TokenSource, error), pacing loggingPacing) error {
-	usage := func(err error) error { return exitStatusError{status: exitJudgeUsage, err: err} }
-	fs := newCommandFlagSet("judge", "", "")
-	step := fs.String("step", "", "the step directory holding the sampler's series, the CPU and the probe report (required)")
-	out := fs.String("out", "", "where report.json and REPORT.md are written (default <step>)")
-	floors := fs.String("floors", "", "the floors the load lines are held to: "+floorsTenfold+" holds the dump's age, the peak's offered rate, the sent share, the day's rate and the live sessions to the root's ten-times load (default: reported and not gated)")
-	job := fs.String("job", "", "the Job's name; with -job, judge first fetches the step's files from the Job's log and, for a database outside the pod, reads its CPU, then judges (the run's second step)")
-	namespace := fs.String("namespace", "", "the Job pod's namespace (with -job)")
-	project := fs.String("project", "", "the Google project of the Job's log and the Cloud SQL instance's CPU (with -job)")
-	run := fs.String("run", "", "the run id the framed lines carry (with -job)")
-	instance := fs.String("instance", "", "the Cloud SQL instance whose CPU is read over the window (with -job, for a step whose files hold no "+podCPUFileName+")")
-	vcpus := fs.Float64("vcpus", cloudsqlDefaultVCPUs, "the instance's vCPUs, which the utilization fraction is of (with -job)")
-	fromFlag := fs.String("from", "", "the start of the Job log's time range, RFC3339 (with -job)")
-	toFlag := fs.String("to", "", "the end of the Job log's time range, RFC3339 (with -job)")
-	loggingAPI := fs.String("logging-api", loggingBase, "Cloud Logging's base URL, for a test server (with -job)")
-	monitoringAPI := fs.String("monitoring-api", cloudsqlMonitoringBase, "Cloud Monitoring's base URL, for a test server (with -job)")
-	namedChanges := fs.String("named-changes", "", "a JSON list of named changes the run's Dispatch build may lack, each "+
-		`{"name": "cybermonklabs/legion#7011", "link": "<its pull request>", "commit": "<its merge commit, or its branch head before it merges>", `+
-		`"summary": "<what it changes, one sentence>", "routes": ["POST /api/v1/issues", "<method and pattern, as the report names a route>"]}: `+
-		"git merge-base --is-ancestor <commit> <judge-input.json's run.server_commit>, run in -repo, decides whether the build holds each; "+
-		"the report's header and its sizing name each change, both commits and that answer, and each line of a lacked change's routes and of "+
-		"their families says in its reason: the build's commit lacks <name> (<link>): <summary>. Any other answer of git, or a run with no "+
-		"server commit, refuses the run, naming the change and git's words (default: none)")
-	repo := fs.String("repo", "", "the git repository holding the -named-changes commits and the run's Dispatch commit (with -named-changes; default: the one the current directory is in)")
-	var limits diskLimits
-	fs.Float64Var(&limits.ReadIOPS, "read-limit-iops", 0, "the read IOPS the shape's disk allows, provisioned or as Cloud SQL documents them for its disk type, size and vCPUs: each read IOPS line gives its highest minute's share of it, and the limiting resource reads the disk's share by it (with -read-limit-mibps; default: none, those shares unmeasured)")
-	fs.Float64Var(&limits.ReadMiBps, "read-limit-mibps", 0, "the read throughput the shape's disk allows, in MiB/s (with -read-limit-iops)")
-	fs.Float64Var(&limits.WriteIOPS, "write-limit-iops", 0, "the regional write IOPS limit of the shape's disk type and vCPUs, from Cloud SQL's storage page: a minute above it, or above -write-limit-mibps, fails "+measureVoidDiskWriteLimit+" and voids the run (with -write-limit-mibps; default: none, "+measureVoidDiskWriteLimit+" unmeasured)")
-	fs.Float64Var(&limits.WriteMiBps, "write-limit-mibps", 0, "the regional write throughput limit of the shape's disk type and vCPUs, in MiB/s, for example 600 for PD-SSD at 32 to 63 vCPU (with -write-limit-iops)")
-	projection := fs.Int64("projection-bytes", 0, "the projection of the database's size at ten times, in bytes, where it exists: "+measureDiskTenfoldGiB+" is the disk that holds the larger of it and the copy's size with 30% free (default: none, the copy's size alone)")
-	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge -step <step dir> [-out <dir>] [-floors tenfold] [-named-changes <file> [-repo <dir>]] [-read-limit-iops <n> -read-limit-mibps <n>] [-write-limit-iops <n> -write-limit-mibps <n>] [-projection-bytes <n>]")
-		_, _ = fmt.Fprintln(fs.Output(), "       loadgen judge -step <dir> -job <name> -namespace <ns> -project <p> -run <id> [-instance <name>] -from <t> -to <t> [-floors tenfold] [-named-changes <file> [-repo <dir>]] [the disk's limits and -projection-bytes as above]")
-		_, _ = fmt.Fprintln(fs.Output(), "Reads the run's series, the database's CPU (the pod's "+podCPUFileName+", else "+cloudsqlCPUFileName+") and the probe report")
-		_, _ = fmt.Fprintln(fs.Output(), "from the step and writes report.json and REPORT.md; exits 0 all pass, 1 naming each fail, 2 naming each")
-		_, _ = fmt.Fprintln(fs.Output(), "unmeasured, 3 for an input it could not read or write and 4 for a flag it refused, having judged nothing.")
-		_, _ = fmt.Fprintln(fs.Output(), "With -job it first reads the Job's files from its log (Cloud Logging), and for a step with no")
-		_, _ = fmt.Fprintln(fs.Output(), podCPUFileName+" the Cloud SQL instance's CPU into "+cloudsqlCPUFileName+", and its disk reads and writes, memory's components")
-		_, _ = fmt.Fprintln(fs.Output(), "and data cache into "+cloudsqlIOFileName+" (Cloud Monitoring); the report gives these and pg_stat_io's reads ungated,")
-		_, _ = fmt.Fprintln(fs.Output(), "each unmeasured with its reason where the run has no reading, such as an instance with no data cache:")
-		_, _ = fmt.Fprintln(fs.Output(), "each disk rate ("+measureDiskReadIOPS+", "+measureDiskReadBytes+", "+measureDiskWriteIOPS+", "+measureDiskWriteBytes+") by its")
-		_, _ = fmt.Fprintln(fs.Output(), ".mean, .p95_1m (of its minutes), .max_1m and .max_1m_of_limit (the highest minute over the flag's limit);")
-		_, _ = fmt.Fprintln(fs.Output(), "pg_stat_io's relation reads ("+measureDBIORelationReadMean+", the mean read latency); the search route's statements'")
-		_, _ = fmt.Fprintln(fs.Output(), "time a block read ("+measureSearchReadMean+", pg-statements -search-statements); the hot set's share of the memory")
-		_, _ = fmt.Fprintln(fs.Output(), "and of shared_buffers; "+measureMemoryComponents+".<component>.mean and .max_1m; the disk at ten times ("+measureDiskCopyBytes+",")
-		_, _ = fmt.Fprintln(fs.Output(), measureDiskProjectionBytes+", "+measureDiskTenfoldGiB+", the step's instance.json naming its disk type); the resource that")
-		_, _ = fmt.Fprintln(fs.Output(), "limits the shape ("+measureLimitingCPUMinutes+", "+measureLimitingDiskMinutes+", "+measureBackendsActiveMax+" and")
-		_, _ = fmt.Fprintln(fs.Output(), "db.backends.waiting.<wait_event_type>.max_1m, from pg-statements' activity); run.extension.<name>, each extension and")
-		_, _ = fmt.Fprintln(fs.Output(), "its version; "+measureRunNamedChanges+"; and "+measureSearchFound+", the replay's 2xx search answers that list at least one item.")
-		_, _ = fmt.Fprintln(fs.Output(), "report.json's readings holds the disk's limits, the disk at ten times, each reading's 1-minute series and the")
-		_, _ = fmt.Fprintln(fs.Output(), "resource that limits the shape by minute (the CPU's share, the disk's highest share of its limits, the active")
-		_, _ = fmt.Fprintln(fs.Output(), "backends by wait-event type and the larger share). "+measureVoidDiskWriteLimit+", ungated, counts the minutes whose write IOPS")
-		_, _ = fmt.Fprintln(fs.Output(), "or throughput passed the regional write limit, at most 0 or the run is void, unmeasured without that limit.")
-		_, _ = fmt.Fprintln(fs.Output(), "From judge-input's reading of the search family's request lines in the measured window, each search line's p95 and")
-		_, _ = fmt.Fprintln(fs.Output(), "p99 (the family's and each search route's) count each 2xx answer marked degraded above every limit, whatever its")
-		_, _ = fmt.Fprintln(fs.Output(), "own time, and are unmeasured without that reading; beside each line its <line>.degraded.<class> and")
-		_, _ = fmt.Fprintln(fs.Output(), "<line>.degraded."+searchDegradedMeaningPartial+".<cause> counts are given ungated. It reports, ungated, "+measureSearchDegraded+", the share")
-		_, _ = fmt.Fprintln(fs.Output(), "of the answers that are 2xx answers degraded, "+measureSearchDegraded+".<class>, each of "+strings.Join(searchClasses, ", ")+"'s")
-		_, _ = fmt.Fprintln(fs.Output(), "share, read from "+searchDegradedField+" where a line carries it and else from "+searchShapeField+" and "+searchFallbackField+", and")
-		_, _ = fmt.Fprintln(fs.Output(), measureSearchDegraded+"."+searchDegradedMeaningPartial+".<cause>, each "+searchMeaningPartialField+" cause's, unmeasured with no answer in the window;")
-		_, _ = fmt.Fprintln(fs.Output(), "and "+measureVoidSearchColdGraph+", the answers marked "+searchDegradedMeaningPartial+" for a missing or cold meaning graph")
-		_, _ = fmt.Fprintln(fs.Output(), "("+strings.Join(searchColdGraphCauses, ", ")+"), at most 0 or the run is void, unmeasured, never 0, where the window holds no search")
-		_, _ = fmt.Fprintln(fs.Output(), "answer or none whose line carries "+searchDegradedField+", since such a build writes no mark. "+measureVoidGraphNotWalkable+", from pg-statements.json's")
-		_, _ = fmt.Fprintln(fs.Output(), "meaning_graphs (graph-walkable's reading at each edge of the window), passes where both edges read every")
-		_, _ = fmt.Fprintln(fs.Output(), "meaning graph walkable that is large by its kinds' bounds and comparisons, fails naming each such graph not")
-		_, _ = fmt.Fprintln(fs.Output(), "walkable and its edge, and is unmeasured, naming why, where an edge is missing, unmeasured or holds a kind")
-		_, _ = fmt.Fprintln(fs.Output(), "with no bound. For a judge input of judge-input -base-build it writes neither search void line, "+measureRunBaseBuild)
-		_, _ = fmt.Fprintln(fs.Output(), "in their place, ungated ("+baseBuildNote+"), and holds its degraded answers to the same rule as any run's.")
-		_, _ = fmt.Fprintln(fs.Output(), "With -named-changes it asks git whether the run's Dispatch build holds each named change, names each in the")
-		_, _ = fmt.Fprintln(fs.Output(), "report's header and says on each line of a lacked change's routes and families that the build lacks it.")
-		fs.PrintDefaults()
-	}
-	if err := parseCommandFlags(fs, args); err != nil {
-		return err
-	}
-	switch {
-	case fs.NArg() > 0:
-		return usage(fmt.Errorf("unexpected argument %q", fs.Arg(0)))
-	case *step == "":
-		return usage(errors.New("-step is required: the step directory the run wrote its series into"))
-	case *floors != "" && *floors != floorsTenfold:
-		return usage(fmt.Errorf("-floors %q is not %s", *floors, floorsTenfold))
-	case (limits.ReadIOPS > 0) != (limits.ReadMiBps > 0) || limits.ReadIOPS < 0 || limits.ReadMiBps < 0:
-		return usage(fmt.Errorf("-read-limit-iops %g and -read-limit-mibps %g go together, each above 0: the shape's disk's read limit", limits.ReadIOPS, limits.ReadMiBps))
-	case (limits.WriteIOPS > 0) != (limits.WriteMiBps > 0) || limits.WriteIOPS < 0 || limits.WriteMiBps < 0:
-		return usage(fmt.Errorf("-write-limit-iops %g and -write-limit-mibps %g go together, each above 0: the shape's regional write limit", limits.WriteIOPS, limits.WriteMiBps))
-	case *projection < 0:
-		return usage(fmt.Errorf("-projection-bytes must not be below 0, not %d", *projection))
-	}
-	if *out == "" {
-		*out = *step
-	}
-	var changes []namedChange
-	if *namedChanges != "" {
-		var err error
-		if changes, err = readNamedChanges(*namedChanges); err != nil {
-			return err
-		}
-	}
-	var tokens oauth2.TokenSource
-	if *job != "" {
-		switch {
-		case *namespace == "":
-			return usage(errors.New("-namespace is required with -job: the Job pod's namespace"))
-		case *project == "":
-			return usage(errors.New("-project is required with -job: the Google project of the Job's log and the Cloud SQL instance's CPU"))
-		case *run == "":
-			return usage(errors.New("-run is required with -job: the run id the framed lines carry"))
-		case *fromFlag == "" || *toFlag == "":
-			return usage(errors.New("-from and -to are required with -job: the Job log's time range, RFC3339"))
-		case *vcpus <= 0:
-			return usage(fmt.Errorf("-vcpus must be above 0, not %g", *vcpus))
-		}
-		from, err := time.Parse(time.RFC3339, *fromFlag)
-		if err != nil {
-			return usage(fmt.Errorf("-from: %w", err))
-		}
-		to, err := time.Parse(time.RFC3339, *toFlag)
-		if err != nil {
-			return usage(fmt.Errorf("-to: %w", err))
-		}
-		tokens, err = tokenSource(ctx)
-		if err != nil {
-			return err
-		}
-		if err := fetchJobFiles(ctx, *loggingAPI, tokens, pacing, *project, *namespace, *job, *run, from, to, *step); err != nil {
-			return err
-		}
-	}
-	in, run2, err := readJudgeInput(*step)
-	if err != nil {
-		return err
-	}
-	in.Floors, in.DiskLimits, in.ProjectionBytes = *floors, limits, *projection
-	if in.NamedChanges, err = namedChangesHeld(ctx, *repo, run2.ServerCommit, changes); err != nil {
-		return err
-	}
-	if *job != "" && in.CPUFile != podCPUFileName {
-		if *instance == "" {
-			return usage(errors.New("-instance is required with -job for a step whose files hold no " + podCPUFileName + ": the Cloud SQL instance whose CPU is read"))
-		}
-		cpu, err := readCloudSQLCPUForWindow(ctx, *monitoringAPI, tokens, *project, *instance, *vcpus, run2.Window.From, run2.Window.To)
-		if err != nil {
-			return err
-		}
-		if err := writeIndentedJSON(filepath.Join(*step, cloudsqlCPUFileName), cpu); err != nil {
-			return err
-		}
-		in.CPU, in.CPUFile = &cpu, cloudsqlCPUFileName
-		cio, err := readCloudSQLIOForWindow(ctx, *monitoringAPI, tokens, *project, *instance, run2.Window.From, run2.Window.To, cpu)
-		if err != nil {
-			return err
-		}
-		if err := writeIndentedJSON(filepath.Join(*step, cloudsqlIOFileName), cio); err != nil {
-			return err
-		}
-		in.CloudSQLIO = &cio
-		if err := writeDiskOpsIntoJudgeInput(*step, cio.ReadOps.Total, cio.WriteOps.Total); err != nil {
-			return err
-		}
-		in.DiskReadOps, in.DiskWriteOps = &cio.ReadOps.Total, &cio.WriteOps.Total
-	}
-	measures := runJudgeMeasures(in)
-	rep := reportOf(in, run2, measures)
-	b, err := json.MarshalIndent(rep, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(*out, reportFile), append(b, '\n'), 0o644); err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(*out, reportMarkdownFile), []byte(renderReportMarkdown(rep)), 0o644); err != nil {
-		return err
-	}
-	code, named := reportExit(measures)
-	logger := newLogger("judge")
-	switch code {
-	case exitAllPass:
-		logger.Printf("every gated measure passed; wrote %s", filepath.Join(*out, reportFile))
-		return nil
-	case exitFailed:
-		for _, id := range named {
-			logger.Printf("FAIL %s", id)
-		}
-		return exitStatusError{status: code, err: fmt.Errorf("%d gated measures failed: %s", len(named), strings.Join(named, ", "))}
-	default:
-		for _, id := range named {
-			logger.Printf("UNMEASURED %s", id)
-		}
-		return exitStatusError{status: code, err: fmt.Errorf("%d gated measures are unmeasured: %s", len(named), strings.Join(named, ", "))}
-	}
-}
-
-// reportOf is report.json of a run judged from in: its identity, its measures, and the sections
-// in carries beside them, the sizing made from its readings and measures.
-func reportOf(in judgeInput, run reportRun, measures []measure) report {
-	run.FamiliesVersion, run.NamedChanges = familiesVersion, in.NamedChanges
-	return report{Schema: reportSchema, Run: run, Measures: measures, Fleet: in.Fleet, CPU: reportCPUOf(in.CPU, in.CPUFile),
-		Layout: in.Layout, Background: in.Background, Rollout: in.Rollout, Minutes: in.Minutes, StandIns: in.StandIns,
-		Sizing: sizingOf(in, measures), Readings: reportReadingsOf(in)}
-}
-
-// cloudsqlDiskReadOpsMetric and cloudsqlDiskWriteOpsMetric are Cloud Monitoring's delta counts of
-// the instance's disk read and write operations. judge -job sums each over the window for R3's
-// disk-operations diagnostic (the plan, P-195 item 1: "CPU, disk operations, lock waits").
-const (
-	cloudsqlDiskReadOpsMetric  = "cloudsql.googleapis.com/database/disk/read_ops_count"
-	cloudsqlDiskWriteOpsMetric = "cloudsql.googleapis.com/database/disk/write_ops_count"
-)
-
-// writeDiskOpsIntoJudgeInput writes readOps and writeOps, cloudsql-io.json's sums of the instance's
-// disk read and write operations over the window, into judge-input.json's disk_read_ops and
-// disk_write_ops which the judge's db.disk.read_ops and db.disk.write_ops diagnostics read. It
-// runs before the judge judges.
-func writeDiskOpsIntoJudgeInput(step string, readOps, writeOps float64) error {
-	path := filepath.Join(step, judgeInputFile)
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return fmt.Errorf("the run's judge input: %w", err)
-	}
-	var j judgeInputJSON
-	if err := json.Unmarshal(b, &j); err != nil {
-		return fmt.Errorf("%s is not %s: %w", path, judgeInputFile, err)
-	}
-	j.DiskReadOps, j.DiskWriteOps = &readOps, &writeOps
-	return writeIndentedJSON(path, j)
-}
-
-// sumCloudSQLPoints is the sum of the aligned points' values: each disk-ops point is a window-
-// minute delta, so their sum over the window is the total operations.
-func sumCloudSQLPoints(points []cloudsqlPoint) float64 {
-	var total float64
-	for _, p := range points {
-		total += p.Value
-	}
-	return total
 }
 
 // judgeInputFile is the assembled input a run writes into the step directory for the judge: the
@@ -2319,7 +2089,7 @@ type judgeInputJSON struct {
 	ShortEntries       []shortEntry     `json:"short_entries,omitempty"`
 	CPUMinutesExpected int              `json:"cpu_minutes_expected"`
 	// Restarts are the restarts of the run's containers in the window, absent for a run that did
-	// not read its pods at the window's start and end.
+	// not read its pods at the window's start or end.
 	Restarts *podRestarts `json:"restarts,omitempty"`
 	Probe    []measure    `json:"probe"`
 	// Unwritten are the lines of each part the run ran whose file the step lacks.
@@ -2375,14 +2145,19 @@ type judgeInputJSON struct {
 	ArtifactsLargestBytes *int64 `json:"artifacts_largest_bytes,omitempty"`
 	// Layout is the step's layout.json, Background its background-start.json and
 	// background-end.json, Rollout its rollout.json, Minutes summary.json's minutes, StandIns its
-	// stand-ins.json, and Sizing the sizing's readings of a run of layout split (sizingReadingsOf);
-	// each absent where the step holds none.
-	Layout     *stepLayout      `json:"layout,omitempty"`
-	Background reportBackground `json:"background"`
-	Rollout    *stepRollout     `json:"rollout,omitempty"`
-	Minutes    []minuteFailures `json:"minutes,omitempty"`
-	StandIns   *stepStandIns    `json:"stand_ins,omitempty"`
-	Sizing     *sizingReadings  `json:"sizing,omitempty"`
+	// stand-ins.json, MixDay the day the run's mix document was read over (mixSource's from and
+	// to), DisturbedPods its disturbed-pods.json placed in the step, or why it is unmeasured, and
+	// Sizing the sizing's readings of a run of layout split (sizingReadingsOf); each absent where
+	// the step holds none.
+	Layout             *stepLayout          `json:"layout,omitempty"`
+	Background         reportBackground     `json:"background"`
+	Rollout            *stepRollout         `json:"rollout,omitempty"`
+	Minutes            []minuteFailures     `json:"minutes,omitempty"`
+	StandIns           *stepStandIns        `json:"stand_ins,omitempty"`
+	MixDay             *reportWindow        `json:"mix_day,omitempty"`
+	DisturbedPods      *reportDisturbedPods `json:"disturbed_pods,omitempty"`
+	Sizing             *sizingReadings      `json:"sizing,omitempty"`
+	FixturePreparation *fixturePreparation  `json:"fixture_preparation,omitempty"`
 	// HubStore is the step's hub-store.json, absent where the step holds none.
 	HubStore *hubStoreRecord `json:"hub_store,omitempty"`
 	// DatabaseBytes, SharedBuffersBytes, Extensions, Activity and SearchStatements are
@@ -2453,8 +2228,11 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		Rollout:                 j.Rollout,
 		Minutes:                 j.Minutes,
 		StandIns:                j.StandIns,
+		MixDay:                  j.MixDay,
+		DisturbedPods:           j.DisturbedPods,
 		Sizing:                  j.Sizing,
 		HubStore:                j.HubStore,
+		FixturePreparation:      j.FixturePreparation,
 		DatabaseBytes:           j.DatabaseBytes,
 		SharedBuffersBytes:      j.SharedBuffersBytes,
 		Extensions:              j.Extensions,

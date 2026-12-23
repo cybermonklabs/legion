@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  Restarting the daemon no longer starts a previously refused step on an issue held because its
+  plan has multiple tasks with no recorded dependencies and no single task that merges. The step
+  can start when the architect registers a plan version that ends the hold.
+time: 2026-12-22T00:48:40Z
+custom:
+    Issue: INFRA-6532

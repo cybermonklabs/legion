@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -24,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 	_ "github.com/sjawhar/envoy/agentloop/protocols"
 	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
@@ -34,22 +34,28 @@ import (
 
 const stubChatTestToken = "stub-chat-test-token"
 
-// stubChatAsk asks the server's own answerer, over agentloop's openai-chat provider at the
-// stand-in's URL and production's quota, one question whose search answers one issue, and returns
-// the run's outcome, what its model calls used, the searches it made and its steps line, logged
-// by slog's text handler as Dispatch's server logs.
-func stubChatAsk(t *testing.T, url, token, words string) (*going.Outcome, agentloop.Usage, []string, string) {
+// stubChatAsk asks the server's own answerer one question whose search answers one issue, and
+// returns the run's outcome, what its model calls used, the searches it made and its steps line,
+// logged by slog's text handler as Dispatch's server logs. The answerer is the command bar's card
+// as cmd/dispatch builds it from an anthropic group whose endpoint is the stand-in's command-bar
+// base at server (modelGroup.agentloopModel, pace): Anthropic Messages with key, no thinking, the
+// copy's deployment, paced at the copy's ceiling and at that deployment's quota.
+func stubChatAsk(t *testing.T, server, key, words string) (*going.Outcome, agentloop.Usage, []string, string) {
 	t.Helper()
 	var logged bytes.Buffer
 	defer logtest.Swap(t, slog.NewTextHandler(&logged, nil))()
-	pacer := modelpace.New(modelpace.Config{}).Join(modelpace.Share{
-		Deployment:      modelpace.Deployment{Kind: "endpoint", Host: "stub-chat", Name: "grok-4.7"},
-		TokensPerMinute: 1_000_000, StatesQuota: true,
+	endpoint, err := url.Parse(server + stubChatBase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pacer := modelpace.New(modelpace.Config{Quotas: map[string]int{"grok-4.7": 1_000_000}}).Join(modelpace.Share{
+		Deployment:      modelpace.Deployment{Kind: "anthropic", Host: endpoint.Host, Name: "grok-4.7"},
+		TokensPerMinute: 1_000_000,
 	})
 	answerer, err := going.NewAnswerer(going.AnswererConfig{Model: agentloop.Model{
-		Endpoint: agentloop.Endpoint{Kind: agentloop.OpenAIChat, BaseURL: url + "/models",
-			Token: func(context.Context) (string, error) { return token, nil }},
-		ID: "grok-4.7",
+		Endpoint: agentloop.Endpoint{Kind: agentloop.AnthropicMessages, BaseURL: endpoint.String(),
+			Token: func(context.Context) (string, error) { return key, nil }},
+		ID: "grok-4.7", Effort: "off",
 	}, Pace: pacer})
 	if err != nil {
 		t.Fatal(err)
@@ -67,8 +73,8 @@ func stubChatAsk(t *testing.T, url, token, words string) (*going.Outcome, agentl
 			searches = append(searches, q)
 			return []going.Hit{hit}, nil
 		},
-		Bodies: func(context.Context, []going.Hit) (map[string]string, error) {
-			return map[string]string{hit.Key(): "The route answers one question from what Dispatch holds."}, nil
+		Bodies: func(context.Context, []going.Hit) (map[string]going.Body, error) {
+			return map[string]going.Body{hit.Key(): {Passage: "The route answers one question from what Dispatch holds."}}, nil
 		},
 		OnOutcome: func(o going.Outcome) error { outcome = &o; return nil },
 		OnUsage:   func(u agentloop.Usage) { usage = u },
@@ -85,14 +91,34 @@ func stubChatAsk(t *testing.T, url, token, words string) (*going.Outcome, agentl
 	return outcome, usage, searches, steps
 }
 
-// TestStubChatAnswersTheServersOwnAnswerer: the server's answerer, as cmd/dispatch builds it,
+// stubChatCounting serves stub on a test server that counts the calls it is sent.
+func stubChatCounting(t *testing.T, stub *stubChat) (*httptest.Server, func() int) {
+	t.Helper()
+	var mu sync.Mutex
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls++
+		mu.Unlock()
+		stub.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	return server, func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return calls
+	}
+}
+
+// TestStubChatAnswersTheServersOwnAnswerer: the command bar's card, as cmd/dispatch builds it,
 // asks the stand-in with no sample and takes its answer as a structured reply, the stand-in's
 // sentence with no block, in one model call; the line the answerer logs of the run is a line a
 // sample holds, which the stand-in reads back as one model call that spent what the run spent;
-// and a call with another bearer token is refused.
+// and a call with another key is refused.
+//
+//nolint:paralleltest // it swaps slog's default logger for its buffer (stubChatAsk, logtest.Swap).
 func TestStubChatAnswersTheServersOwnAnswerer(t *testing.T) {
-	server := httptest.NewServer(&stubChat{token: stubChatTestToken, latency: 30 * time.Millisecond, lg: log.New(io.Discard, "", 0)})
-	t.Cleanup(server.Close)
+	server, calls := stubChatCounting(t, &stubChat{token: stubChatTestToken, latency: 30 * time.Millisecond, lg: log.New(io.Discard, "", 0)})
 	started := time.Now()
 	outcome, usage, searches, steps := stubChatAsk(t, server.URL, stubChatTestToken, "What is the route for?")
 	if outcome == nil || outcome.StructuredOutput != going.StructuredOutputAccepted || outcome.Final == nil ||
@@ -102,8 +128,11 @@ func TestStubChatAnswersTheServersOwnAnswerer(t *testing.T) {
 	if elapsed := time.Since(started); elapsed < 30*time.Millisecond {
 		t.Errorf("the run took %s, less than the stand-in's answer time of 30ms", elapsed)
 	}
-	if len(searches) != 1 {
-		t.Errorf("the run searched %v, want its own first search alone", searches)
+	if calls() != 1 || len(searches) != 1 {
+		t.Errorf("the run made %d model calls and searched %v, want one call and its own seeding search alone", calls(), searches)
+	}
+	if !usage.Metered || going.SpentTokens(usage) == 0 {
+		t.Errorf("the run's usage is %+v, want the stand-in's counts", usage)
 	}
 	if stubChatBlockNone != going.BlockNone {
 		t.Errorf("the stand-in's block kind %q is not going's %q", stubChatBlockNone, going.BlockNone)
@@ -111,27 +140,34 @@ func TestStubChatAnswersTheServersOwnAnswerer(t *testing.T) {
 	if steps == "" {
 		t.Fatal("the answerer logged no line of its steps")
 	}
-	runs, answerTime, err := stubChatSample(stubSample{Day: time.Now().UTC().Format(time.DateOnly), Source: "the test's answerer", Lines: mustRaw(t, steps)})
+	if _, _, err := stubChatSample(stubSample{Day: time.Now().UTC().Format(time.DateOnly), Source: "the test's answerer", Lines: mustRaw(t, steps)}); err == nil ||
+		!strings.Contains(err.Error(), "which the stand-in does not read") {
+		t.Errorf("the stand-in took the answerer's line as logged, or refused it otherwise: %v", err)
+	}
+	kept := keepSampleLine(t, steps, stubChatSampleFields)
+	runs, answerTime, err := stubChatSample(stubSample{Day: time.Now().UTC().Format(time.DateOnly), Source: "the test's answerer", Lines: mustRaw(t, kept)})
 	if err != nil {
-		t.Fatalf("the stand-in does not read the answerer's own line %q: %v", steps, err)
+		t.Fatalf("the stand-in does not read the answerer's own line, holding only the fields it reads, %q: %v", kept, err)
 	}
 	if len(runs) != 1 || len(runs[0]) != 1 || runs[0][0].spent != going.SpentTokens(usage) || answerTime.Answers != 1 {
 		t.Errorf("the answerer's line read as %+v (%+v), want one run of one call that spent %d", runs, answerTime, going.SpentTokens(usage))
 	}
 
-	outcome, _, _, _ = stubChatAsk(t, server.URL, "another-token", "What is the route for?")
+	outcome, _, _, _ = stubChatAsk(t, server.URL, "another-key", "What is the route for?")
 	if outcome != nil && outcome.StructuredOutput == going.StructuredOutputAccepted {
-		t.Errorf("a call with another bearer token was answered: %+v", outcome)
+		t.Errorf("a call with another key was answered: %+v", outcome)
 	}
 }
 
-// TestStubChatPlaysASampledRun: given a sample whose run made two model calls with a search
-// between them, the server's answerer asks twice, searches with the words the stand-in calls the
-// search with, takes the answer of the second call, spends the tokens the sample's calls spent,
-// and waits the two calls' times.
+// TestStubChatPlaysASampledRun: given a sample whose run made two model calls with a read between
+// them, as an answerer that offered tools made, the card, which is offered no tool, makes the first
+// call alone: it waits that call's time, spends its tokens, takes the stand-in's answer and
+// searches only its own seeding search; the sample's answer time counts both calls.
+//
+//nolint:paralleltest // it swaps slog's default logger for its buffer (stubChatAsk, logtest.Swap).
 func TestStubChatPlaysASampledRun(t *testing.T) {
-	line := `time=2026-12-01T10:00:00.123Z level=INFO msg="going: the short answer's steps" steps="model 0-80 drew 900 spent 1200; ` +
-		contracts.GoingSearchTool + ` 80-90; model 90-150 drew 1500 spent 1700" total_ms=150 calls=2 reads=1 drew=2400 spent=2900 asked_again=false ended=answered code=""`
+	line := `time=2026-12-01T10:00:00.123Z msg="going: the short answer's steps" steps="model 0-80 drew 900 spent 1200; ` +
+		`search_dispatch 80-90; model 90-150 drew 1500 spent 1700"`
 	opts, err := stubChatArgs([]string{"-describe", "-sample", writeStubSample(t, "2026-12-01", "Cloud Logging, Dispatch's container, read by a test", line)})
 	if err != nil {
 		t.Fatal(err)
@@ -139,91 +175,86 @@ func TestStubChatPlaysASampledRun(t *testing.T) {
 	if opts.answerTime.Answers != 2 || opts.answerTime.P50Seconds != 0.06 || opts.answerTime.P95Seconds != 0.08 {
 		t.Errorf("the sample's answer time is %+v, want 2 answers, p50 0.06 and p95 0.08", opts.answerTime)
 	}
-	server := httptest.NewServer(&stubChat{token: stubChatTestToken, runs: opts.runs, lg: log.New(io.Discard, "", 0)})
-	t.Cleanup(server.Close)
+	server, calls := stubChatCounting(t, &stubChat{token: stubChatTestToken, runs: opts.runs, lg: log.New(io.Discard, "", 0)})
 	started := time.Now()
 	outcome, usage, searches, steps := stubChatAsk(t, server.URL, stubChatTestToken, "What is the route for in DEMO?")
 	if outcome == nil || outcome.StructuredOutput != going.StructuredOutputAccepted || outcome.Final == nil || outcome.Final.Answer != stubChatAnswer {
 		t.Fatalf("the answerer's outcome is %+v, want the stand-in's sentence accepted", outcome)
 	}
-	if len(searches) != 2 || searches[1] != "What is the route for in DEMO?" {
-		t.Errorf("the run searched %q, want its own search and then the stand-in's of the question's words", searches)
+	if calls() != 1 || len(searches) != 1 || searches[0] != "What is the route for in DEMO?" {
+		t.Errorf("the run made %d model calls and searched %q, want one call and its own search of the question's words", calls(), searches)
 	}
-	if spent := going.SpentTokens(usage); spent != 2900 {
-		t.Errorf("the run spent %d tokens, want the sample's 1200 + 1700", spent)
+	if spent := going.SpentTokens(usage); spent != 1200 {
+		t.Errorf("the run spent %d tokens, want the sample's first call's 1200", spent)
 	}
-	if elapsed := time.Since(started); elapsed < 140*time.Millisecond {
-		t.Errorf("the run took %s, less than the sample's two calls of 80ms and 60ms", elapsed)
+	if elapsed := time.Since(started); elapsed < 80*time.Millisecond {
+		t.Errorf("the run took %s, less than the sample's first call of 80ms", elapsed)
 	}
-	if !strings.Contains(steps, "calls=2") {
-		t.Errorf("the answerer's line of the run is %q, want two model calls", steps)
+	if !strings.Contains(steps, "calls=1") {
+		t.Errorf("the answerer's line of the run is %q, want one model call", steps)
 	}
 }
 
-// TestStubChatMakesTheSampledRunsCalls: given a sampled run whose answerer searched after its first
-// call and asked the model again after its second, the server's answerer makes three model calls,
-// asks again once and searches with the stand-in's words, as production's run did, rather than
-// ending at the stand-in's first answer.
+// TestStubChatMakesTheSampledRunsCalls: given a sampled run whose answerer asked the model again
+// after its first call, the card makes two model calls and asks again once, as production's run
+// did, rather than ending at the stand-in's first answer, and spends both calls' tokens.
+//
+//nolint:paralleltest // it swaps slog's default logger for its buffer (stubChatAsk, logtest.Swap).
 func TestStubChatMakesTheSampledRunsCalls(t *testing.T) {
-	line := `time=2026-12-01T10:00:00.123Z level=INFO msg="going: the short answer's steps" steps="model 0-30 drew 900 spent 1000; ` +
-		contracts.GoingSearchTool + ` 30-40; model 40-70 drew 900 spent 1100; model 70-100 drew 900 spent 1200 asked again" calls=3 ended=answered`
+	line := `time=2026-12-01T10:00:00.123Z msg="going: the short answer's steps" steps="model 0-30 drew 900 spent 1000; ` +
+		`model 30-60 drew 900 spent 1100 asked again"`
 	opts, err := stubChatArgs([]string{"-describe", "-sample", writeStubSample(t, "2026-12-01", "a test", line)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(opts.runs) != 1 || len(opts.runs[0]) != 3 || opts.runs[0][0].askedAgain || !opts.runs[0][1].askedAgain {
-		t.Fatalf("the sample read as %+v, want one run of three calls, the second asked again after", opts.runs)
+	if len(opts.runs) != 1 || len(opts.runs[0]) != 2 || !opts.runs[0][0].askedAgain || opts.runs[0][1].askedAgain {
+		t.Fatalf("the sample read as %+v, want one run of two calls, the first asked again after", opts.runs)
 	}
-	var mu sync.Mutex
-	calls := 0
-	stub := &stubChat{token: stubChatTestToken, runs: opts.runs, lg: log.New(io.Discard, "", 0)}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		calls++
-		mu.Unlock()
-		stub.ServeHTTP(w, r)
-	}))
-	t.Cleanup(server.Close)
+	server, calls := stubChatCounting(t, &stubChat{token: stubChatTestToken, runs: opts.runs, lg: log.New(io.Discard, "", 0)})
 	outcome, usage, searches, steps := stubChatAsk(t, server.URL, stubChatTestToken, "What is the route for in DEMO?")
-	if calls != 3 {
-		t.Errorf("the run made %d model calls, the sampled run's 3: %s", calls, steps)
+	if calls() != 2 {
+		t.Errorf("the run made %d model calls, the sampled run's 2: %s", calls(), steps)
 	}
-	if !strings.Contains(steps, "asked again") || !strings.Contains(steps, "calls=3") {
-		t.Errorf("the answerer's line of the run is %q, want three calls, the last asked again", steps)
+	if !strings.Contains(steps, "asked again") || !strings.Contains(steps, "calls=2") {
+		t.Errorf("the answerer's line of the run is %q, want two calls, the second asked again", steps)
 	}
-	if len(searches) != 2 {
-		t.Errorf("the run searched %q, want its own search and the stand-in's", searches)
+	if len(searches) != 1 {
+		t.Errorf("the run searched %q, want its own seeding search alone", searches)
 	}
-	if outcome == nil || outcome.Final == nil || outcome.Final.Answer != stubChatAnswer || going.SpentTokens(usage) != 3300 {
-		t.Errorf("the run's outcome is %+v, want the stand-in's answer after 1000 + 1100 + 1200 tokens", outcome)
+	if outcome == nil || outcome.Final == nil || outcome.Final.Answer != stubChatAnswer || going.SpentTokens(usage) != 2100 {
+		t.Errorf("the run's outcome is %+v after %d tokens, want the stand-in's answer after 1000 + 1100 tokens", outcome, going.SpentTokens(usage))
 	}
 }
 
 // TestStubChatMakesNoCallOfGoingsOwnSteps: a sampled run whose steps hold the answerer's own
-// search, a wait of its pacer and a model call that left no reply, beside one search the model
-// asked for, makes the server's answerer search once beyond its own first search and make two
-// model calls, the second waiting the no-reply call's time too, so the run takes the sampled calls'
-// whole time and searches what production's run searched.
+// search, a wait of its pacer, a read its model asked for and a model call that left no reply makes
+// none of them a call of the card's: the card makes the two calls that left a reply, the second,
+// which asks again, waiting the no-reply call's time too, so the run takes the sampled calls'
+// whole time; a no-reply call after a run's last reply adds its time to that last call.
+//
+//nolint:paralleltest // it swaps slog's default logger for its buffer (stubChatAsk, logtest.Swap).
 func TestStubChatMakesNoCallOfGoingsOwnSteps(t *testing.T) {
-	line := `time=2026-12-01T10:00:00.123Z level=INFO msg="going: the short answer's steps" steps="search 0-0; model 0-30 drew 900 spent 1000; pacer 30-45; ` +
-		contracts.GoingSearchTool + ` 45-50; model 50-90 drew 900 no reply; model 90-120 drew 900 spent 1100" calls=3 ended=answered`
+	trailing, err := stubChatSteps("model 0-30 drew 900 spent 1000; model 30-80 drew 900 no reply")
+	if err != nil || len(trailing) != 1 || trailing[0].took != 80*time.Millisecond {
+		t.Errorf("a run whose last call left no reply read as %+v (%v), want one call taking its own 30ms and the no-reply call's 50ms", trailing, err)
+	}
+	line := `time=2026-12-01T10:00:00.123Z msg="going: the short answer's steps" steps="search 0-0; model 0-30 drew 900 spent 1000; pacer 30-45; ` +
+		`search_dispatch 45-50; model 50-90 drew 900 asked again no reply; model 90-120 drew 900 spent 1100"`
 	opts, err := stubChatArgs([]string{"-describe", "-sample", writeStubSample(t, "2026-12-01", "a test", line)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(opts.runs) != 1 || len(opts.runs[0]) != 2 || !reflect.DeepEqual(opts.runs[0][0].tools, []string{contracts.GoingSearchTool}) ||
-		len(opts.runs[0][1].tools) != 0 || opts.runs[0][1].took != 70*time.Millisecond {
-		t.Fatalf("the sample read as %+v, want two calls with a reply, the first followed by the search alone, the second taking the no-reply call's 40ms and its own 30ms", opts.runs)
+	if len(opts.runs) != 1 || len(opts.runs[0]) != 2 || !opts.runs[0][0].askedAgain || opts.runs[0][1].took != 70*time.Millisecond {
+		t.Fatalf("the sample read as %+v, want two calls with a reply, the first asked again after, the second taking the no-reply call's 40ms and its own 30ms", opts.runs)
 	}
-	server := httptest.NewServer(&stubChat{token: stubChatTestToken, runs: opts.runs, lg: log.New(io.Discard, "", 0)})
-	t.Cleanup(server.Close)
+	server, calls := stubChatCounting(t, &stubChat{token: stubChatTestToken, runs: opts.runs, lg: log.New(io.Discard, "", 0)})
 	started := time.Now()
 	outcome, _, searches, steps := stubChatAsk(t, server.URL, stubChatTestToken, "What is the route for in DEMO?")
 	if outcome == nil || outcome.Final == nil || outcome.Final.Answer != stubChatAnswer {
 		t.Fatalf("the run's outcome is %+v, want the stand-in's answer", outcome)
 	}
-	if len(searches) != 2 || !strings.Contains(steps, "calls=2") {
-		t.Errorf("the run searched %q in %s, want its own search and the one the sample's model asked for, in two model calls", searches, steps)
+	if calls() != 2 || len(searches) != 1 || !strings.Contains(steps, "calls=2") {
+		t.Errorf("the run made %d model calls and searched %q in %s, want two calls and its own search alone", calls(), searches, steps)
 	}
 	if elapsed := time.Since(started); elapsed < 100*time.Millisecond {
 		t.Errorf("the run took %s, less than the sampled calls' 30ms, 40ms and 30ms", elapsed)
@@ -233,13 +264,14 @@ func TestStubChatMakesNoCallOfGoingsOwnSteps(t *testing.T) {
 // TestStubChatRefusesASampleItCannotRead: a line that is not the answerer's steps, one of another
 // day, steps with no times, and a sample whose model calls left no reply are each refused.
 func TestStubChatRefusesASampleItCannotRead(t *testing.T) {
+	t.Parallel()
 	steps := func(at, s string) string {
-		return `time=` + at + ` level=INFO msg="going: the short answer's steps" steps="` + s + `" calls=1`
+		return `time=` + at + ` msg="going: the short answer's steps" steps="` + s + `"`
 	}
 	for _, tc := range []struct {
 		line, want string
 	}{
-		{`time=2026-12-01T10:00:00Z level=INFO msg="dispatch: roles" roles=all`, `says "dispatch: roles"`},
+		{`time=2026-12-01T10:00:00Z msg="dispatch: roles"`, `says "dispatch: roles"`},
 		{steps("2026-12-02T10:00:00Z", "model 0-10 drew 5 spent 5"), "logged on 2026-12-02"},
 		{steps("2026-12-01T10:00:00Z", "model soon drew 5 spent 5"), "no start-end"},
 		{steps("2026-12-01T10:00:00Z", "model 0-10 drew 5 no reply"), "no line holds a model call that left a reply"},
@@ -260,6 +292,7 @@ func TestStubChatRefusesASampleItCannotRead(t *testing.T) {
 // stand-ins.json keys; a fallback beside its route's sample, a negative fallback, -token and an
 // argument are refused.
 func TestStubChatArgs(t *testing.T) {
+	t.Parallel()
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(tokenFile, []byte(stubChatTestToken+"\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -283,7 +316,7 @@ func TestStubChatArgs(t *testing.T) {
 	if _, err := stubChatArgs([]string{"-describe"}); err != nil {
 		t.Errorf("-describe with no token was refused: %v", err)
 	}
-	sample := writeStubSample(t, "2026-12-01", "a test", `time=2026-12-01T10:00:00Z level=INFO msg="going: the short answer's steps" steps="model 0-10 drew 5 spent 5"`)
+	sample := writeStubSample(t, "2026-12-01", "a test", `time=2026-12-01T10:00:00Z msg="going: the short answer's steps" steps="model 0-10 drew 5 spent 5"`)
 	gatewaySample := writeStubSample(t, "2026-12-01", "a test", stubGatewayRunLine(t, "2026-12-01T10:00:00Z", "define", 10, 10, 0))
 	for _, args := range [][]string{nil, {"-token", "x"}, {"-token-file", tokenFile, "-sample", sample, "-latency", "2s"}, {"-token-file", tokenFile, "extra"}, {"-token-file", tokenFile, "-latency", "-1s"},
 		{"-token-file", tokenFile, "-gateway-sample", gatewaySample, "-gateway-latency", "2s"}, {"-token-file", tokenFile, "-gateway-latency", "-1s"}} {
@@ -294,11 +327,15 @@ func TestStubChatArgs(t *testing.T) {
 }
 
 // TestStubChatServesHTTPSOnItsCertificate: the stand-in writes the certificate it serves on, which
-// covers the host it is given, and a client that trusts that certificate alone is answered.
+// covers the host it is given, and a client that trusts that certificate alone is answered on the
+// card's route, whole, in the Messages shape; a call on another route, such as the Chat Completions
+// route of the answerer the card replaced, is refused 404 in Anthropic's error shape; and the
+// stand-in counts the card's calls and Rewrite and Define's apart, under their stand-ins.json keys.
 func TestStubChatServesHTTPSOnItsCertificate(t *testing.T) {
+	t.Parallel()
 	certOut := filepath.Join(t.TempDir(), "cert.pem")
 	stub, err := newStubChatServer(stubChatOptions{listen: "127.0.0.1:0", certOut: certOut, token: stubChatTestToken, hosts: []string{"127.0.0.1"},
-		latency: time.Millisecond, lg: log.New(io.Discard, "", 0)})
+		latency: time.Millisecond, gatewayLatency: time.Millisecond, lg: log.New(io.Discard, "", 0)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,31 +350,63 @@ func TestStubChatServesHTTPSOnItsCertificate(t *testing.T) {
 		t.Fatalf("%s holds no certificate", certOut)
 	}
 	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}}}
-	request, _ := http.NewRequest(http.MethodPost, "https://"+stub.ln.Addr().String()+"/models"+stubChatRoute,
-		strings.NewReader(`{"model":"grok-4.7","messages":[{"role":"user","content":"hi"}]}`))
-	request.Header.Set("Authorization", "Bearer "+stubChatTestToken)
-	response, err := client.Do(request)
-	if err != nil {
-		t.Fatalf("a client trusting the stand-in's certificate alone: %v", err)
+	base := "https://" + stub.ln.Addr().String()
+	post := func(path, input string) *http.Response {
+		body, _ := json.Marshal(map[string]any{"model": "grok-4.7", "max_tokens": 100,
+			"messages": []any{map[string]any{"role": "user", "content": []any{map[string]any{"type": "text", "text": input}}}}})
+		request, _ := http.NewRequest(http.MethodPost, base+path, bytes.NewReader(body))
+		request.Header.Set("X-Api-Key", stubChatTestToken)
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatalf("a client trusting the stand-in's certificate alone: %v", err)
+		}
+		t.Cleanup(func() { _ = response.Body.Close() })
+		return response
 	}
-	defer response.Body.Close()
+	response := post(stubChatRoute, "question: What is the route for?")
 	var answer struct {
-		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-		} `json:"choices"`
-		Usage stubChatUsage `json:"usage"`
+		Type    string `json:"type"`
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+		StopReason string            `json:"stop_reason"`
+		Usage      stubMessagesUsage `json:"usage"`
 	}
-	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil || response.StatusCode != http.StatusOK ||
-		len(answer.Choices) != 1 || answer.Choices[0].Message.Content != stubChatAnswer || answer.Usage.TotalTokens == 0 {
-		t.Errorf("the whole answer is HTTP %d %+v (%v), want the stand-in's sentence and its usage", response.StatusCode, answer, err)
+	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil || response.StatusCode != http.StatusOK || answer.Type != "message" ||
+		len(answer.Content) != 1 || answer.Content[0].Type != "text" || answer.Content[0].Text != stubChatAnswer || answer.StopReason != "end_turn" ||
+		answer.Usage.InputTokens == 0 || answer.Usage.OutputTokens == 0 {
+		t.Errorf("the whole answer is HTTP %d %+v (%v), want the stand-in's sentence as prose and its usage", response.StatusCode, answer, err)
+	}
+	response = post("/models/chat/completions", "question: What is the route for?")
+	var refused struct {
+		Type  string `json:"type"`
+		Error struct {
+			Type string `json:"type"`
+		} `json:"error"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&refused); err != nil || response.StatusCode != http.StatusNotFound || refused.Type != "error" || refused.Error.Type != "not_found_error" {
+		t.Errorf("a call on the Chat Completions route was answered HTTP %d %+v (%v), want 404 not_found_error", response.StatusCode, refused, err)
+	}
+	if response := post(stubGatewayRoute, "<text kind=\"comment\">\nThe store keeps rows.\n</text>\n"); response.StatusCode != http.StatusOK {
+		t.Errorf("a rewrite on the gateway's route was answered HTTP %d", response.StatusCode)
+	}
+	response, err = client.Get(base + standInServedRoute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	var served map[string]standInServed
+	if err := json.NewDecoder(response.Body).Decode(&served); err != nil ||
+		served[stubChatKey] != (standInServed{Alive: true, Answered: 1, Refused: 1}) || served[stubGatewayKey] != (standInServed{Alive: true, Answered: 1}) {
+		t.Errorf("the stand-in served %+v (%v), want the card's one answer and one refusal under %q and Rewrite and Define's one answer under %q", served, err, stubChatKey, stubGatewayKey)
 	}
 }
 
 // stubGatewayRunLine is the line the server logs as a run of aid ends (modelrun.Log), through
-// slog's text handler as Dispatch's server logs, at at: its first text, its whole answer and its
-// refine stored firstMS, wholeMS and refinedMS after it began; a run that stored no words failed.
+// slog's text handler as Dispatch's server logs, at at, holding the fields the stand-in reads, as a
+// sample does: its first text, its whole answer and its refine stored firstMS, wholeMS and refinedMS
+// after it began; a run that stored no words failed.
 func stubGatewayRunLine(t *testing.T, at, aid string, firstMS, wholeMS, refinedMS int) string {
 	t.Helper()
 	when, err := time.Parse(time.RFC3339, at)
@@ -358,7 +427,7 @@ func stubGatewayRunLine(t *testing.T, at, aid string, firstMS, wholeMS, refinedM
 	}
 	modelrun.Log(logger, modelrun.Record{Aid: aid, Run: "run-1", Outcome: outcome, Build: "abc123", Started: when.Add(-ms(max(wholeMS, refinedMS))),
 		FirstText: ms(firstMS), Whole: ms(wholeMS), Refined: ms(refinedMS), InputTokens: 900, OutputTokens: 120})
-	return strings.TrimSuffix(logged.String(), "\n")
+	return keepSampleLine(t, strings.TrimSuffix(logged.String(), "\n"), stubGatewaySampleFields)
 }
 
 // stubGatewayModel is Rewrite and Define's model as cmd/dispatch builds an anthropic group's
@@ -401,6 +470,8 @@ func (l *lockedBuffer) String() string {
 // definition of each word; each call waits the time of its own kind of run (the rewrite's
 // whole_ms, the refine's refined_ms past it, the Define's whole_ms); and a call with another key is
 // refused 401.
+//
+//nolint:paralleltest // it sends on http.DefaultTransport (agentloop's model calls under reviewer.Rewrite and reviewer.Define), whose idle connections another test's httptest.Server.Close closes.
 func TestStubChatServesTheServersRewriteAndDefine(t *testing.T) {
 	day := time.Now().UTC().Format(time.DateOnly)
 	at := day + "T10:00:00Z"
@@ -478,8 +549,10 @@ func TestStubChatServesTheServersRewriteAndDefine(t *testing.T) {
 
 // TestStubChatStreamsAGatewayAnswerAtTheSampledTimes: a streamed Messages call sends its first text
 // at the drawn run's first_text_ms and ends at its whole_ms, in Anthropic's events; a call that
-// asks for no stream is answered whole at whole_ms; a call with another key, as its x-api-key or
-// its bearer, is refused 401 in Anthropic's error shape.
+// asks for no stream is answered whole at whole_ms; a call with another key as its x-api-key, or
+// with any key as its bearer, where agentloop sends none, is refused 401 in Anthropic's error shape.
+//
+//nolint:paralleltest // it sends on http.DefaultTransport (http.DefaultClient), whose idle connections another test's httptest.Server.Close closes; its 80 ms from the stream's first text to its end is time the load of tests running beside it could use up.
 func TestStubChatStreamsAGatewayAnswerAtTheSampledTimes(t *testing.T) {
 	opts, err := stubChatArgs([]string{"-describe", "-gateway-sample", writeStubSample(t, "2026-12-01", "a test", stubGatewayRunLine(t, "2026-12-01T10:00:00Z", "define", 40, 150, 0))})
 	if err != nil {
@@ -544,7 +617,7 @@ func TestStubChatStreamsAGatewayAnswerAtTheSampledTimes(t *testing.T) {
 		t.Errorf("the streamed text %q is no definition of the one word (%v)", text.String(), err)
 	}
 
-	response, started = post(false, "Authorization", "Bearer "+stubChatTestToken)
+	response, started = post(false, "X-Api-Key", stubChatTestToken)
 	var whole struct {
 		Type    string `json:"type"`
 		Content []struct {
@@ -563,7 +636,7 @@ func TestStubChatStreamsAGatewayAnswerAtTheSampledTimes(t *testing.T) {
 		t.Errorf("the whole answer came after %s, before the run's 150ms", elapsed)
 	}
 
-	for _, header := range [][2]string{{"X-Api-Key", "another"}, {"Authorization", "Bearer another"}} {
+	for _, header := range [][2]string{{"X-Api-Key", "another"}, {"Authorization", "Bearer another"}, {"Authorization", "Bearer " + stubChatTestToken}} {
 		response, _ := post(false, header[0], header[1])
 		var refused struct {
 			Type  string `json:"type"`
@@ -583,12 +656,13 @@ func TestStubChatStreamsAGatewayAnswerAtTheSampledTimes(t *testing.T) {
 // the whole answer, a refine not after it, a line that is no text line, and a sample whose runs
 // stored no words are each refused.
 func TestStubChatRefusesAGatewaySampleItCannotRead(t *testing.T) {
+	t.Parallel()
 	const at = "2026-12-01T10:00:00Z"
 	for _, tc := range []struct {
 		line any
 		want string
 	}{
-		{`time=2026-12-01T10:00:00Z level=INFO msg="dispatch: roles" roles=all`, `says "dispatch: roles"`},
+		{`time=2026-12-01T10:00:00Z msg="dispatch: roles"`, `says "dispatch: roles"`},
 		{stubGatewayRunLine(t, "2026-12-02T10:00:00Z", "rewrite", 10, 10, 0), "logged on 2026-12-02"},
 		{stubGatewayRunLine(t, at, "bar-card", 10, 10, 0), `aid "bar-card"`},
 		{strings.Replace(stubGatewayRunLine(t, at, "define", 10, 10, 0), "whole_ms=10", "whole_ms=soon", 1), `whole_ms="soon" is no whole number of milliseconds`},

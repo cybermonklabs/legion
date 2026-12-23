@@ -67,7 +67,7 @@ func (t mixIDTable) held() (how, why string) {
 		return mixIDOnce, ""
 	case rule.Table != copyRuleReplicate:
 		return "", fmt.Sprintf("%s, which the copy holds no row of (its rule is %s)", t.Table, rule.Table)
-	case rule.ReplicaWhere == "" && slices.Contains(rule.UUIDCols, t.Column):
+	case slices.Contains(rule.UUIDCols, t.Column) && (rule.ReplicaWhere == "" || (t.Table == "workflow_nodes" && t.Issue != "")):
 		return mixIDReplicated, ""
 	}
 	return mixIDOnce, ""
@@ -93,6 +93,7 @@ var mixUUIDTables = map[string]mixIDTable{
 	"doc":                 {Table: "artifacts", Column: "id"},
 	"documents":           {Table: "artifacts", Column: "id"},
 	"going-requests":      {Table: "going_requests", Column: "id"},
+	"going-runs":          {Table: "going_runs", Column: "id"},
 	"handoffs":            {Table: "handoffs", Column: "id"},
 	"machine-logins":      {Why: "a machine login, which the secrets broker holds outside Dispatch's database"},
 	"messages":            {Table: "messages", Column: "id"},
@@ -111,16 +112,23 @@ var mixUUIDTables = map[string]mixIDTable{
 	"{kind}":              {Why: "an item of whatever kind the path's {kind} names"},
 }
 
-// workflowNode is the row of a workflow node of kind, a plan or a step's run: the server keeps
-// each in workflow_nodes (workflowstore), part of one issue, whose key its attributes hold.
+// Only issue-owned workflow nodes are replicated; genuine globals remain once in the copy.
 func workflowNode(kind string) mixIDTable {
-	return mixIDTable{Table: "workflow_nodes", Column: "id", Where: "kind = '" + kind + "'",
-		Issue: "attributes->>'" + workflowstore.AttributeIssue + "'"}
+	return mixIDTable{Table: "workflow_nodes", Column: "id", Where: "kind = '" + kind + "' and exists (" +
+		"select 1 from public.workflow_tuples owned join public.issues issue on issue.key = owned.to_id " +
+		"where owned.from_kind = workflow_nodes.kind and owned.from_id = workflow_nodes.id " +
+		"and owned.kind = 'part_of' and owned.to_kind = 'issue' and owned.asserted " +
+		"and owned.to_id = workflow_nodes.attributes->>'issue')", Issue: "attributes->>'" + workflowstore.AttributeIssue + "'"}
 }
 
 // holeResolver is how a hole of route is filled: the resolver and, for an id, the row it names;
 // "" for a hole with no resolver.
 func holeResolver(route, hole string) (resolver string, table mixIDTable) {
+	if hole == "id" && strings.Contains(route, "/steps/{id}/rating") {
+		table := workflowNode(workflowstore.KindStep)
+		table.Where += " and attributes->>'kind' = '" + workflowstore.StepKindRetro + "'"
+		return resolveUUID, table
+	}
 	segments := strings.Split(strings.TrimPrefix(route, "/"), "/")
 	prev := ""
 	for _, seg := range segments {
@@ -229,11 +237,7 @@ var mixBodyTargets = map[string]string{
 	"POST /api/v1/issues": "issue.created",
 }
 
-// mixDaemonWrites are the writes of an issue's records the server takes from the issue's Legion
-// daemon alone (api's requireIssueDaemon and the role holders' write), which production's daemon
-// sends on its own broker token. The replay sends them under the stack's shared token, which acts
-// for no person, as the session of the daemon of the issue's project, a writer the server takes
-// for it. TestTheReplayWritesAnIssuesDaemonRecordsAsThatDaemon holds it to the server's answers.
+// These routes require a daemon session. Credential kind still comes from the saved mix.
 var mixDaemonWrites = map[string]bool{
 	"PUT /api/v1/issues/{key}/plans/{id}":        true,
 	"PUT /api/v1/issues/{key}/role-holders":      true,
@@ -248,18 +252,13 @@ func legionDaemonSessionOf(key string) string {
 }
 
 // mixUploads are the writes the replay sends as the upload route's multipart form (mixUpload), each
-// file of a size the copy's uploads of the mix's day took (mixPools.uploadSizes).
+// file of a size one of the copy's uploads took (mixPools.uploadSizes).
 // TestEveryWriteOfTheServerHasABodyItsSchemaHoldsOrIsLeftOut holds it to the writes whose
 // declared body is multipart.
 var mixUploads = map[string]bool{
 	"POST /api/v1/issues/{key}/artifacts":   true,
 	"POST /api/v1/projects/{key}/artifacts": true,
 }
-
-// mixQueryModifiers are the query fields that page, expand, sort or time-travel a read and never
-// name what it reads. A read whose declared query holds a field outside them is classed in
-// mixReadQueries.
-var mixQueryModifiers = []string{"limit", "offset", "as_of", "include", "sort"}
 
 // mixReadQuery is what the replay sends in the query of one read. Subject is the declared fields
 // that name what the read reads, nil where its path names that or it reads a whole collection,
@@ -377,9 +376,10 @@ func (c mixCorrelation) fills(hole string) bool {
 	return false
 }
 
-// mixReadQueries are the workload reads whose declared query holds a field outside
-// mixQueryModifiers, by mount. TestEveryReadOfTheServerSendsTheQueryItDeclares holds it to every
-// such read the server mounts and to the fields each declares.
+// mixReadQueries are the workload reads whose declared query holds a field the server reads as no
+// page, order or cut of the read, by mount. TestEveryReadOfTheServerSendsTheQueryItDeclares holds
+// it to every such read the server mounts, to the fields each declares, and to the server's own
+// page, order and cut keys (serverQueryModifiers).
 var mixReadQueries = map[string]mixReadQuery{
 	"GET /api/v1/agents/known":                                           {Subject: []string{"id"}},
 	"GET /api/v1/agents/states":                                          {Subject: []string{"id", "role"}},
@@ -448,15 +448,18 @@ var mixReadQueries = map[string]mixReadQuery{
 	"GET /api/v2/agents/{session_id}/artifacts":                          {},
 	"GET /api/v2/agents/{session_id}/messages":                           {},
 	"GET /api/v2/agents/{session_id}/stream/history":                     {Subject: []string{"before"}},
+	"GET /api/v2/artifacts/{id}":                                         {},
 	"GET /api/v2/artifacts/{id}/asks":                                    {},
 	"GET /api/v2/artifacts/{id}/changes":                                 {Subject: []string{"version_from", "version_to"}, Query: "version_from={from_version}&version_to={to_version}"},
 	"GET /api/v2/artifacts/{id}/events":                                  {},
 	"GET /api/v2/artifacts/{id}/references":                              {},
 	"GET /api/v2/artifacts/{id}/versions/{number}":                       {},
 	"GET /api/v2/asks":                                                   {},
+	"GET /api/v2/asks/{id}":                                              {},
 	"GET /api/v2/block-links":                                            {Subject: []string{"from", "to"}},
 	"GET /api/v2/ci-reconcile-passes":                                    {},
 	"GET /api/v2/ci-verification":                                        {Subject: []string{"issue", "owner", "repo", "number", "sha"}},
+	"GET /api/v2/comments/{id}":                                          {},
 	"GET /api/v2/comments/{id}/corrections":                              {},
 	"GET /api/v2/delivery/measures":                                      {},
 	"GET /api/v2/delivery/pipeline":                                      {},
@@ -471,11 +474,13 @@ var mixReadQueries = map[string]mixReadQuery{
 	"GET /api/v2/issues/{key}/asks":                                      {},
 	"GET /api/v2/issues/{key}/checks":                                    {},
 	"GET /api/v2/issues/{key}/comments":                                  {},
+	"GET /api/v2/issues/{key}/decisions":                                 {},
 	"GET /api/v2/issues/{key}/events":                                    {},
 	"GET /api/v2/issues/{key}/handoffs":                                  {},
 	"GET /api/v2/issues/{key}/references":                                {},
 	"GET /api/v2/known-sessions":                                         {Subject: []string{"id"}},
 	"GET /api/v2/lenses":                                                 {Subject: []string{"on", "chain"}},
+	"GET /api/v2/me/inbox":                                               {},
 	"GET /api/v2/me/marks":                                               {},
 	"GET /api/v2/me/threads":                                             {},
 	"GET /api/v2/merge-bot/groups":                                       {Subject: []string{"repo", "day"}},
@@ -484,9 +489,11 @@ var mixReadQueries = map[string]mixReadQuery{
 	"GET /api/v2/merge-bot/staging":                                      {Subject: []string{"repo", "day"}},
 	"GET /api/v2/merge-bot/tree-checks":                                  {Subject: []string{"repo", "day"}},
 	"GET /api/v2/merge-window/decisions":                                 {Subject: []string{"repo", "day"}},
+	"GET /api/v2/messages/{id}":                                          {},
 	"GET /api/v2/messages/{id}/corrections":                              {},
 	"GET /api/v2/nodes":                                                  {Subject: []string{"person"}},
 	"GET /api/v2/priorities":                                             {},
+	"GET /api/v2/projects":                                               {},
 	"GET /api/v2/projects/{key}/artifacts":                               {},
 	"GET /api/v2/projects/{key}/issues":                                  {},
 	"GET /api/v2/projects/{key}/legion/observations":                     {Subject: []string{"from", "to"}},
@@ -501,4 +508,5 @@ var mixReadQueries = map[string]mixReadQuery{
 	"GET /api/v2/search-records":                                         {Subject: []string{"from", "to"}},
 	"GET /api/v2/search-results":                                         {Subject: []string{"q"}, Query: "{search}"},
 	"GET /api/v2/words":                                                  {Subject: []string{"reader"}},
+	"GET /api/v2/workflow-changes":                                       {Subject: []string{"day"}},
 }

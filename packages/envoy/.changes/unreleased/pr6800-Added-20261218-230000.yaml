@@ -2,18 +2,19 @@ kind: Added
 body: |-
   The load test restores a dump of production's database (`loadgen restore`, `cluster.sh restore`):
   it refuses a manifest that lacks a field or names other masked columns, a part whose SHA-256
-  differs, and a dump taken more than 24 hours before the run. The copy then multiplies it by the
+  differs, and a snapshot more than 24 hours before the restore's start. The copy then multiplies it by the
   smallest whole multiple at which every kind reaches ten times its count of 2026-12-01, and records
   that rule and its counts in `copy.json`. The run's database is a Postgres pod at production's tier
   by default, its claim sized from the source's size and the multiple, and the judge reads its CPU
   from the pod's samples (`loadgen pod-cpu`); the outside-database mode names its database by
   address and login. The judge adds the deploy write and its lock wait, the live hub's dirty age and
   recompute time beside a merges driver (`loadgen run -merges-per-day`), and the run's load lines
-  (dump age, peak offered rate, sent share, live sessions), held to the ten-times load under
+  (the copy's build after its snapshot, the run after the copy is ready, peak offered rate, sent share, live sessions), held to the ten-times load under
   `-floors tenfold`. Dispatch serves `envoy_dispatch_delivery_view_dirty_age_seconds` and
-  `envoy_dispatch_delivery_view_recompute_seconds`. Each Dispatch process listens on one more
-  Postgres channel, `dispatch_event_commits`, the commit times of its event writes, so it opens at
-  most 129 connections to Postgres, not 128.
+  `envoy_dispatch_delivery_view_recompute_seconds`. Each Dispatch process sends the commit times of
+  its event writes on a Postgres channel, `dispatch_event_commits`, and listens on it, each on a
+  connection of its own, so it opens at most 132 connections to Postgres, not 130, and `infra/gcp`'s
+  `dispatchConnectionsPerPod` is 132 to match.
 time: 2026-12-18T23:00:00Z
 custom:
     Issue: pr6800

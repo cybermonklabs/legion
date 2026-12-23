@@ -106,6 +106,8 @@ func countCopyKinds(ctx context.Context, pool *store.Pool) ([]copyKindCount, err
 		copyKindResults,
 		copyKindSessionTitles,
 		copyKindSessionOwners,
+		copyKindWorkflowNodes,
+		copyKindWorkflowTuples,
 	}
 	out := make([]copyKindCount, 0, len(tables))
 	for _, tbl := range tables {
@@ -211,15 +213,19 @@ func countSearchWindows(ctx context.Context, pool *store.Pool) ([]copyKindCount,
 	return out, nil
 }
 
+// scanDistribution reads valueSQL's v: its count and its quantiles, each the nearest-rank value of
+// the set (percentile_disc). A copy holds each clone value m times, and a nearest rank lands on the
+// same value of the set at any m, where percentile_cont's rank q(n-1) moves toward the top as n
+// grows: with one issue far above the rest, a faithful copy's p99 is far above its clone's.
 func scanDistribution(ctx context.Context, pool *store.Pool, label, valueSQL string, args ...any) (copyDistribution, error) {
 	q := `
 		with vals as (` + valueSQL + `)
 		select
 			count(*)::bigint,
-			coalesce(percentile_cont(0.50) within group (order by v), 0)::float8,
-			coalesce(percentile_cont(0.90) within group (order by v), 0)::float8,
-			coalesce(percentile_cont(0.95) within group (order by v), 0)::float8,
-			coalesce(percentile_cont(0.99) within group (order by v), 0)::float8,
+			coalesce(percentile_disc(0.50) within group (order by v), 0)::float8,
+			coalesce(percentile_disc(0.90) within group (order by v), 0)::float8,
+			coalesce(percentile_disc(0.95) within group (order by v), 0)::float8,
+			coalesce(percentile_disc(0.99) within group (order by v), 0)::float8,
 			coalesce(max(v), 0)::float8
 		from vals
 	`
@@ -230,13 +236,20 @@ func scanDistribution(ctx context.Context, pool *store.Pool, label, valueSQL str
 	return d, nil
 }
 
+// measureSizeDistributions reads the census's size distributions. A version's bytes are its
+// text's (versions.Form.DocumentSizeOf), read in form, the database's (versionForm): the census
+// reads the clone before the copy migrates it.
 func measureSizeDistributions(ctx context.Context, pool *store.Pool, recoveryPoint time.Time) (copySizeDistributions, error) {
-	// Bytes per issue: title + latest version markdown of each issue artifact + comments + asks + messages.
+	form, err := versionForm(ctx, pool)
+	if err != nil {
+		return copySizeDistributions{}, fmt.Errorf("census version form: %w", err)
+	}
+	// Bytes per issue: title + the text of the latest version of each issue artifact + comments + asks + messages.
 	issueBytes, err := scanDistribution(ctx, pool, "issue_bytes", `
 		with latest_docs as (
 			select distinct on (v.artifact_id)
 				a.issue_key,
-				octet_length(coalesce(v.markdown, ''))::bigint as bytes
+				coalesce(`+form.DocumentSizeOf("v")+`, 0)::bigint as bytes
 			from artifact_versions v
 			join artifacts a on a.id = v.artifact_id
 			where a.issue_key is not null

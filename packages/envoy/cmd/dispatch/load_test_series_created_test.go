@@ -25,7 +25,7 @@ func TestTheStampListenerTimesADeliveryOfAnEarlierEventFromItsCreatedAt(t *testi
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	event, err := events.NewBroker().Append(ctx, tx, model.Event{
 		Type: "priority.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.PriorityEventPayload{ID: "committed-before-the-listener", Change: model.PriorityChanged},

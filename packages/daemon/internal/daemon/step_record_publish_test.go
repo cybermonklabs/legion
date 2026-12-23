@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/steprecord"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -339,7 +340,7 @@ func TestAStepRecordWaitsForADispatchThatHasNoRouteForIt(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"id": stepRecordID})
 	}))
 	t.Cleanup(server.Close)
-	rig.runner.dispatch = dispatch.New(server.URL, dispatch.BearerTransport("agent-token", nil))
+	rig.runner.dispatch = dispatch.New(server.URL, api.DaemonAPIVersion(), dispatch.BearerTransport("agent-token", nil))
 
 	const tries = waitWarnAttempts + 1
 	for try := 1; try <= tries; try++ {
@@ -513,7 +514,7 @@ func TestAStepRecordLandsWhileItsVariantWaitsForItsRoute(t *testing.T) {
 		board.ServeHTTP(w, req)
 	}))
 	t.Cleanup(server.Close)
-	rig.runner.dispatch = dispatch.New(server.URL, dispatch.BearerTransport("agent-token", nil))
+	rig.runner.dispatch = dispatch.New(server.URL, api.DaemonAPIVersion(), dispatch.BearerTransport("agent-token", nil))
 	held := func() map[string]any {
 		board.mu.Lock()
 		defer board.mu.Unlock()
@@ -590,21 +591,24 @@ func TestAStepRecordLandsWhileItsVariantWaitsForItsRoute(t *testing.T) {
 // of the daemon's. A field added to both types and left out of the copy compiles and drops that
 // field from every write. So the record's fields but its rating, its commits and its experiment
 // are held to the step write's, each under the same JSON name, and each of the same type but the
-// answers, which are of their mirror's type. Three are held to a mirror the copy converts to, each
-// struct of the same fields of the same types under the same JSON names:
-// the record's answers (record.ModelCalls) to the write's (dispatch.ModelCalls), its rating
+// answers and the pull request, which are of their mirror's type. Four are held to a mirror the
+// copy converts to, each struct of the same fields of the same types under the same JSON names:
+// the record's answers (record.ModelCalls) to the write's (dispatch.ModelCalls), its pull request
+// (record.StepPullRequest) to the write's (dispatch.StepPullRequest), its rating
 // (record.PlanRating) to the rating route's own argument (dispatch.PlanRating,
 // Client.PutStepRating), and its experiment (record.StepExperiment) to the experiment route's
 // (dispatch.StepExperiment, Client.PutStepExperiment). So a field added to one alone fails here or
 // stops the build. The record's two commits (StartCommit, EndCommit) are no field of the step
 // write either: they go to Dispatch on a route of their own. The fixtures are the writes
 // production makes, to a value in every field between them, which a new field must get in the
-// write that carries it: the end of a step carries every field but the rating, and the retro's
-// rating (workflow's rateRetro) carries the step's identity and the rating. A third fixture is the
-// end of a step with no call, whose empty list of answers must reach the write as an empty list,
-// not as nil. Each, as the write of an issue a draw put in an experiment, carries the experiment
-// and the variant. The run (outbox.run) sends each to its own route, the commits a record names to
-// the commits route, and then its pair to the experiment route, and each write carries its own
+// write that carries it: the end of a step carries every field but the rating, its pull request
+// among them, which only a run's end names, and the retro's rating (workflow's rateRetro) carries
+// the step's identity and the rating. A third fixture is the end of a step with no call, whose
+// empty list of answers must reach the write as an empty list, not as nil, and which names no pull
+// request, which must reach the write as none. Each, as the write of an issue a draw put in an
+// experiment, carries the experiment and
+// the variant. The run (outbox.run) sends each to its own route, the commits a record names to the
+// commits route, and then its pair to the experiment route, and each write carries its own
 // record's value of each field.
 func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 	t.Parallel()
@@ -621,12 +625,15 @@ func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 		t.Errorf("record.StepRecord has %d fields beside its ID, its rating, its commits and its experiment, dispatch.StepWrite %d: a field of one is not a field of the other",
 			len(recordFields), writeType.NumField())
 	}
-	// The record's answers reach the write as dispatch's mirror of them, which the copy converts.
+	// The record's answers and its pull request reach the write as dispatch's mirror of them,
+	// which the copy converts.
 	answersType, writeAnswersType := reflect.TypeFor[*[]record.ModelCalls](), reflect.TypeFor[*[]dispatch.ModelCalls]()
+	pullType, writePullType := reflect.TypeFor[*record.StepPullRequest](), reflect.TypeFor[*dispatch.StepPullRequest]()
 	for i := range writeType.NumField() {
 		field := writeType.Field(i)
 		mirror, ok := recordFields[field.Name]
-		sameType := ok && (mirror.Type == field.Type || mirror.Type == answersType && field.Type == writeAnswersType)
+		sameType := ok && (mirror.Type == field.Type || mirror.Type == answersType && field.Type == writeAnswersType ||
+			mirror.Type == pullType && field.Type == writePullType)
 		if !sameType || mirror.Tag.Get("json") != field.Tag.Get("json") {
 			t.Errorf("dispatch.StepWrite's %s is %s %q; record.StepRecord's is %s %q (present: %t)", field.Name,
 				field.Type, field.Tag.Get("json"), mirror.Type, mirror.Tag.Get("json"), ok)
@@ -634,6 +641,7 @@ func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 	}
 	for _, mirrored := range []struct{ record, write reflect.Type }{
 		{reflect.TypeFor[record.ModelCalls](), reflect.TypeFor[dispatch.ModelCalls]()},
+		{reflect.TypeFor[record.StepPullRequest](), reflect.TypeFor[dispatch.StepPullRequest]()},
 		{reflect.TypeFor[record.PlanRating](), reflect.TypeFor[dispatch.PlanRating]()},
 		{reflect.TypeFor[record.StepExperiment](), reflect.TypeFor[dispatch.StepExperiment]()},
 	} {
@@ -656,6 +664,7 @@ func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 	end.StepExperiment = &record.StepExperiment{Experiment: "planning", Variant: "b"}
 	noCall.StepExperiment = &record.StepExperiment{Experiment: "planning", Variant: "b"}
 	rating.StepExperiment = &record.StepExperiment{Experiment: "planning", Variant: "a"}
+	end.StepPullRequest = &record.StepPullRequest{Repo: "sjawhar/legion", Number: 42}
 	fixtures := []struct {
 		name string
 		rec  record.StepRecord
@@ -719,6 +728,9 @@ func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 					if field.Name == "Answers" {
 						want = reflect.ValueOf(dispatchAnswersOf(rec.Answers))
 					}
+					if field.Name == "StepPullRequest" {
+						want = reflect.ValueOf(dispatchPullRequestOf(rec.StepPullRequest))
+					}
 					if !reflect.DeepEqual(got.Interface(), want.Interface()) {
 						t.Errorf("the write to %s has %s = %v, want the record's %v", sent.route, field.Name, shown(got), shown(want))
 					}
@@ -734,6 +746,45 @@ func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 	}
 }
 
+func TestAMergeStepEndPublishesItsPullRequest(t *testing.T) {
+	t.Parallel()
+	start := record.StepRecord{ID: stepRecordID, Task: "default", Kind: record.PlaceMerge, Role: "merger",
+		Agent: "legion-legion-legion-1-merger", Generation: 1, StartedAt: new(time.Now().UTC())}
+	rig := newStepRecordRigOf(t, start, nil)
+	var puts []map[string]json.RawMessage
+	path := "/api/v1/issues/" + stepIssue + "/steps/" + start.ID
+	rig.runner.dispatch = dispatch.New("https://dispatch.example", api.DaemonAPIVersion(), roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		defer req.Body.Close()
+		if req.Method != http.MethodPut || req.URL.Path != path {
+			t.Errorf("got %s %s, want PUT %s", req.Method, req.URL.Path, path)
+		}
+		var body map[string]json.RawMessage
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			return nil, err
+		}
+		puts = append(puts, body)
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	}))
+	publish := func(repo, number string) {
+		t.Helper()
+		rig.run()
+		if len(puts) != 1 || rig.left() != 0 {
+			t.Fatalf("got %d PUTs and %d rows left, want one PUT and no rows left: %s", len(puts), rig.left(), rig.logs)
+		}
+		if gotRepo, gotNumber := string(puts[0]["repo"]), string(puts[0]["pull_request"]); gotRepo != repo || gotNumber != number {
+			t.Fatalf("PUT has repo %q and pull_request %q, want %q and %q (empty means omitted)", gotRepo, gotNumber, repo, number)
+		}
+		puts = nil
+	}
+	publish("", "")
+
+	end := start
+	end.EndedAt, end.Result = new(start.StartedAt.Add(time.Minute)), new("passed")
+	end.StepPullRequest = &record.StepPullRequest{Repo: "acme/widgets", Number: 12}
+	enqueueOutbox(t, rig.pool, record.NewStore(), mustOutboxRow(t, stepIssue, end, rig.clock.Now()))
+	publish(`"acme/widgets"`, "12")
+}
+
 // dispatchAnswersOf is answers as dispatch's mirror of them, entry by entry: nil for nil, and an
 // empty list for an empty list.
 func dispatchAnswersOf(answers *[]record.ModelCalls) *[]dispatch.ModelCalls {
@@ -745,6 +796,14 @@ func dispatchAnswersOf(answers *[]record.ModelCalls) *[]dispatch.ModelCalls {
 		converted[i] = dispatch.ModelCalls(answer)
 	}
 	return &converted
+}
+
+// dispatchPullRequestOf is pull as dispatch's mirror of it: nil for nil.
+func dispatchPullRequestOf(pull *record.StepPullRequest) *dispatch.StepPullRequest {
+	if pull == nil {
+		return nil
+	}
+	return &dispatch.StepPullRequest{Repo: pull.Repo, Number: pull.Number}
 }
 
 // A merge that moves back to the retro returns its task to place 0, the retro's: the row carries

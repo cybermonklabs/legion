@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"regexp"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // copyRename is one made-up name the copy writes over a name wherever a value names it whole.
@@ -107,10 +109,10 @@ func repoValueSQL(c copyRepoColumn, fold bool) (set, changed string, ok bool) {
 	col := quoteIdent(c.name)
 	var held, before, after string
 	elem := func(x string) string {
-		switch {
-		case c.typ == "json" || c.typ == "jsonb":
+		switch c.typ {
+		case "json", "jsonb":
 			return fmt.Sprintf("pg_temp.loadtest_rename(%s::text)::%s", x, c.typ)
-		case c.typ == "bytea":
+		case "bytea":
 			return fmt.Sprintf("pg_temp.loadtest_rename_bytea(%s)", x)
 		default:
 			return fmt.Sprintf("pg_temp.loadtest_rename(%s)::%s", x, quoteIdent(c.typ))
@@ -247,16 +249,16 @@ func renameWholeNames(ctx context.Context, tx pgx.Tx, byTable map[string][]copyR
 }
 
 // reseedDocuments gives each document of ids a room of one update made from its newest version's
-// markdown, as a private document is reseeded: the document rooms (copyDocumentRoomTables) hold
-// Yjs state, which no text rule can rewrite.
+// text (versions.Newest), the empty one where it has no version or its newest is a file: the
+// document rooms (copyDocumentRoomTables) hold Yjs state, which no text rule can rewrite.
 func reseedDocuments(ctx context.Context, database *store.Store, ids []string) error {
 	persist := docs.NewPgVersioned(database)
 	for _, id := range ids {
-		var markdown string
-		if err := database.Pool.QueryRow(ctx, `select coalesce(markdown, '') from artifact_versions where artifact_id = $1::uuid order by number desc limit 1`, id).Scan(&markdown); err != nil {
+		_, newest, _, err := versions.Newest(ctx, database.Pool, id)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("read the newest version of document %s: %w", id, err)
 		}
-		seedUpdate, err := docs.CopySeedUpdate(markdown)
+		seedUpdate, err := docs.CopySeedUpdate(newest.Text)
 		if err != nil {
 			return fmt.Errorf("CopySeedUpdate for %s: %w", id, err)
 		}

@@ -29,24 +29,29 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
+	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
-// What the conflict worker takes and answers, held here because the load test does not import the
-// server: its two question routes (worker.go's mux), the most questions or pairs one request carries
-// (maxQuestions), the method version every answer carries (MethodVersion), the verdict of a clean
-// question (VerdictClean), and its rules for a repository and a commit (repoRule, shaRule), which
-// TestStubMergeWindowAnswersTheServersOwnClient holds the stand-in's to.
+// What the conflict worker takes and answers: its two question routes, the method version every
+// answer carries and the verdict of a clean question, which the server's conflicts package
+// exports; and, held here because that package does not export them, the most questions or pairs
+// one request carries (maxQuestions) and its rules for a repository and a commit (repoRule,
+// shaRule), which TestStubMergeWindowAnswersTheServersOwnClient holds the stand-in's to.
 const (
-	stubMergeWindowConflictsRoute     = "/v1/conflicts"
-	stubMergeWindowForwardMergesRoute = "/v1/forward-merges"
+	stubMergeWindowConflictsRoute     = conflicts.ConflictsPath
+	stubMergeWindowForwardMergesRoute = conflicts.ForwardMergesPath
 	stubMergeWindowMaxQuestions       = 64
-	stubMergeWindowMethod             = 1
-	stubMergeWindowClean              = "clean"
+	stubMergeWindowMethod             = conflicts.MethodVersion
+	stubMergeWindowClean              = string(conflicts.VerdictClean)
 )
 
 var (
@@ -122,14 +127,8 @@ func (s *stubMergeWindow) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.delays != nil {
 		wait = s.delays.draw(r.URL.Path)
 	}
-	if status == http.StatusOK && wait > 0 {
-		timer := time.NewTimer(wait)
-		select {
-		case <-timer.C:
-		case <-r.Context().Done():
-			timer.Stop()
-			return
-		}
+	if status == http.StatusOK && !standInWait(r, wait) {
+		return
 	}
 	s.lg.Printf("%s %s: %d questions, HTTP %d after %s", r.Method, r.URL.Path, questions, status, wait)
 	if status != http.StatusOK {
@@ -230,11 +229,23 @@ type stubMergeWindowLine struct {
 	Duration string    `json:"duration"`
 }
 
+// stubMergeWindowSampleFields are the fields of stubMergeWindowLine, all a sample's line holds: the
+// worker's line names the repository it answered for, which the stand-in does not read.
+var stubMergeWindowSampleFields = []string{"time", "message", "duration"}
+
 // stubMergeWindowSample reads the worker's answer times from sample: every line must be one of
-// the worker's two lines of an answered request, of the sample's day, with its duration.
+// the worker's two lines of an answered request, of the sample's day, with its duration, holding
+// only stubMergeWindowSampleFields.
 func stubMergeWindowSample(sample stubSample) (*stubDraws[time.Duration], standIn, error) {
 	delays := newStubDraws[time.Duration]()
 	for i, raw := range sample.Lines {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			return nil, standIn{}, fmt.Errorf("line %d is no worker line: %w", i+1, err)
+		}
+		if err := sample.keeps(i, slices.Sorted(maps.Keys(fields)), stubMergeWindowSampleFields); err != nil {
+			return nil, standIn{}, err
+		}
 		var line stubMergeWindowLine
 		if err := json.Unmarshal(raw, &line); err != nil {
 			return nil, standIn{}, fmt.Errorf("line %d is no worker line: %w", i+1, err)
@@ -271,7 +282,7 @@ type stubMergeWindowOptions struct {
 func stubMergeWindowArgs(args []string) (stubMergeWindowOptions, error) {
 	fs := newCommandFlagSet("stub-merge-window", "", "")
 	listen := fs.String("listen", "127.0.0.1:8780", "address to serve http on, the address DISPATCH_MERGE_WINDOW_WORKER_URL names")
-	answer := addStandInAnswerFlags(fs, "", "each line the jsonPayload of the worker's \"merge window: answered conflict questions\" or \"merge window: answered forward-merge questions\" line",
+	answer := addStandInAnswerFlags(fs, "", "each line the jsonPayload of the worker's \"merge window: answered conflict questions\" or \"merge window: answered forward-merge questions\" line, holding only "+strings.Join(stubMergeWindowSampleFields, ", "),
 		stubMergeWindowLatencyDefault, "the default is chosen, about one blobless fetch of a batch's commits from GitHub and its tree merges")
 	describe := fs.Bool("describe", false, "print the answer time the stand-in applies, as stand-ins.json names it, and exit")
 	fs.Usage = func() {
@@ -306,9 +317,6 @@ func stubMergeWindowArgs(args []string) (stubMergeWindowOptions, error) {
 	return opts, nil
 }
 
-// stubMergeWindowKey is the merge window's worker's key in stand-ins.json.
-const stubMergeWindowKey = "merge_window"
-
 func runStubMergeWindow(args []string) error {
 	opts, err := stubMergeWindowArgs(args)
 	if err != nil {
@@ -324,7 +332,7 @@ func runStubMergeWindow(args []string) error {
 	}
 	handler := countStandIn(&stubMergeWindow{latency: opts.latency, delays: opts.delays, lg: lg}, lg, func(*http.Request) string { return stubMergeWindowKey }, stubMergeWindowKey)
 	server := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
-	lg.Printf("serving http://%s%s and %s, answering each question clean; %s", ln.Addr(), stubMergeWindowConflictsRoute, stubMergeWindowForwardMergesRoute, opts.answerTime.says())
+	standInServing(lg, "http", ln.Addr(), fmt.Sprintf("%s and %s, answering each question clean; %s", stubMergeWindowConflictsRoute, stubMergeWindowForwardMergesRoute, opts.answerTime.says()))
 	if err := server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

@@ -374,17 +374,18 @@ func summarizeMetrics(ss []sample, answered int) metricsSummary {
 	return out
 }
 
-// --- the judge's per-process sampler (Part D of dispatch://INFRA-7159's plan) --------------------
+// --- the judge's per-process sampler ---------------------------------------------------------------
 //
 // The judge reads the series envoy_dispatch_* (not the load test's own dispatch_*) from each
 // Dispatch process's API port over the measured window. cluster.sh adds a headless Service whose
 // addresses are the processes; the sampler resolves it on each scrape and scrapes every address,
-// each process identified by its address and its first scrape. A counter that goes down is a new
-// process (the registry is fresh). The load stops at the window's end; every process stays up for a
-// drain of 60 s and two scrape intervals, and the last scrape is taken after the drain, so each
-// frame written in the window is in the live histogram, stamped or at +Inf, and the unstamped
+// and writes each pod's scrapes apart (scrape-processes). A counter that goes down at one address
+// is a new process (the registry is fresh). The load stops at the window's end; every process stays
+// up for a drain of 60 s and two scrape intervals, and the last scrape is taken after the drain, so
+// each frame written in the window is in the live histogram, stamped or at +Inf, and the unstamped
 // count is read after the drain too. The judge sums, per bucket, each process's scrape after the
-// drain minus its first scrape at the window's start (warm-up and setup out).
+// drain minus its newest scrape at or before the window's start (warm-up and setup out), or minus
+// nothing for a process that started in the window.
 
 // envoyMetricsPrefix is the series prefix the judge's sampler keeps, the server's own
 // (internal/metrics), as against the load test's dispatch_* instruments.
@@ -482,8 +483,8 @@ func groupByProcess(address string, scrapes []processScrape) []dispatchProcess {
 // reducedScrapeSeries is a scrape's series cut to what the judge reads from every scrape: the
 // outbox-oldest-unsent gauge outboxOldestUnsentMax scans, the pool gauges the sizing reads at each
 // scrape (poolGauges), and the *_count series groupByProcess sums, the bulky buckets and sums
-// dropped. sampleWindow reads the full series only at each process's first and last good scrape,
-// which the scraper keeps whole.
+// dropped. sampleWindow reads the full series only at each process's newest good scrape at or
+// before the window's start and its last good scrape, which the scraper keeps whole.
 func reducedScrapeSeries(series map[string]float64) map[string]float64 {
 	out := map[string]float64{}
 	for key, v := range series {
@@ -556,8 +557,8 @@ func sampleWindow(windowStart time.Time, procs []dispatchProcess, interval time.
 			if !p.Final.Complete {
 				out.Unmeasured, out.Reason = true, "the process at "+p.Address+" ended with no complete final metrics line"
 			}
-			// The final log holds the four load-test series alone; every other series, the server's
-			// GitHub call counter among them, keeps its last scrape after the drain.
+			// The final log holds every envoy_dispatch_ series the process registers, whose final
+			// values replace its last scrape's; the pool gauges keep their last scrape after the drain.
 			merged := maps.Clone(last)
 			if merged == nil {
 				merged = map[string]float64{}

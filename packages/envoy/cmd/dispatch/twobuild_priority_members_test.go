@@ -344,32 +344,27 @@ func member(priority, issue string, own, inherited bool) string {
 	return fmt.Sprintf("%s %s own=%t inherited=%t", priority, issue, own, inherited)
 }
 
-// priorityMembersFillDone is whether the fill's record reads done (store.PriorityMembersFillDone).
 func priorityMembersFillDone(t *testing.T, builds *twoBuilds) bool {
 	t.Helper()
-	done, err := builds.database.PriorityMembersFillDone(context.Background())
+	done, err := store.PriorityMembersFill.Done(context.Background(), builds.database.Pool)
 	if err != nil {
 		t.Fatalf("read the fill of priority_members: %v", err)
 	}
 	return done
 }
 
-// priorityMembersFieldsFillDone is whether the record of the fill of the values priority_members
-// stores reads done (store.PriorityMembersFieldsFillDone).
 func priorityMembersFieldsFillDone(t *testing.T, builds *twoBuilds) bool {
 	t.Helper()
-	done, err := builds.database.PriorityMembersFieldsFillDone(context.Background())
+	done, err := store.PriorityMembersFieldsFill.Done(context.Background(), builds.database.Pool)
 	if err != nil {
 		t.Fatalf("read the fill of the fields of priority_members: %v", err)
 	}
 	return done
 }
 
-// priorityMembersOrderFillDone is whether the record of the fill of the rank and the creation time
-// priority_members stores reads done (store.PriorityMembersOrderFillDone).
 func priorityMembersOrderFillDone(t *testing.T, builds *twoBuilds) bool {
 	t.Helper()
-	done, err := builds.database.PriorityMembersOrderFillDone(context.Background())
+	done, err := store.PriorityMembersOrderFill.Done(context.Background(), builds.database.Pool)
 	if err != nil {
 		t.Fatalf("read the fill of the order of priority_members: %v", err)
 	}

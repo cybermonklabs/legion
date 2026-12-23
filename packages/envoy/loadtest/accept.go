@@ -24,6 +24,9 @@ const (
 	procVersion   = "/proc/version"
 )
 
+// procNetTCPFiles is the two TCP socket tables, in the order listenQueues reads them.
+var procNetTCPFiles = []string{procNetTCP, procNetTCP6}
+
 // acceptSampler reads, once a second, the queue of connections that wait for Dispatch's API
 // listener to accept them, and the box's TCP opens.
 //
@@ -39,9 +42,8 @@ const (
 // /proc/net/snmp's Tcp ActiveOpens and PassiveOpens are the box's connections opened and accepted
 // since boot; their rise per second is how the failing 10x step showed its generator's burst.
 type acceptSampler struct {
-	port                                 int
-	tcpFiles                             []string
-	snmpFile, somaxconnFile, versionFile string
+	readFile func(string) ([]byte, error)
+	port     int
 	// backlogErr is why no reading reads the queue, set before the first one: a Dispatch URL with
 	// no port, or a kernel that does not publish the queue (gVisor).
 	backlogErr string
@@ -91,14 +93,12 @@ type acceptSummary struct {
 }
 
 func newAcceptSampler(dispatchURL string) *acceptSampler {
-	a := &acceptSampler{tcpFiles: []string{procNetTCP, procNetTCP6}, snmpFile: procNetSNMP,
-		somaxconnFile: procSomaxconn, versionFile: procVersion}
-	a.prepare(dispatchURL)
-	return a
+	return newAcceptSamplerWithReader(dispatchURL, os.ReadFile)
 }
 
-func (a *acceptSampler) prepare(dispatchURL string) {
-	if v, err := readInt(a.somaxconnFile); err != nil {
+func newAcceptSamplerWithReader(dispatchURL string, readFile func(string) ([]byte, error)) *acceptSampler {
+	a := &acceptSampler{readFile: readFile}
+	if v, err := a.readInt(procSomaxconn); err != nil {
 		a.limitErr = err.Error()
 	} else {
 		a.limit = &v
@@ -109,19 +109,20 @@ func (a *acceptSampler) prepare(dispatchURL string) {
 	}
 	if err != nil || a.port <= 0 {
 		a.backlogErr = fmt.Sprintf("the Dispatch URL %s names no port to find its LISTEN socket by", redactURL(dispatchURL))
-		return
+		return a
 	}
-	if why, ok := gvisorKernel(a.versionFile); ok {
+	if why, ok := a.gvisorKernel(procVersion); ok {
 		a.backlogErr = why
 	}
+	return a
 }
 
 // gvisorKernel says why the queue cannot be read when versionFile names a gVisor kernel. gVisor's
 // /proc/net/tcp reads every LISTEN socket's rx_queue and tx_queue as 0 and lists no connection
 // the server has not accepted (dispatch://INFRA-592, round 41: a listener that never accepts,
 // dialled 1,500 times, read 00000000:00000000), so its 0 is no measurement.
-func gvisorKernel(versionFile string) (string, bool) {
-	b, err := os.ReadFile(versionFile)
+func (a *acceptSampler) gvisorKernel(versionFile string) (string, bool) {
+	b, err := a.readFile(versionFile)
 	if err != nil || !strings.Contains(strings.ToLower(string(b)), "gvisor") {
 		return "", false
 	}
@@ -129,8 +130,8 @@ func gvisorKernel(versionFile string) (string, bool) {
 		versionFile, strings.TrimSpace(string(b))), true
 }
 
-func readInt(path string) (int64, error) {
-	b, err := os.ReadFile(path)
+func (a *acceptSampler) readInt(path string) (int64, error) {
+	b, err := a.readFile(path)
 	if err != nil {
 		return 0, err
 	}
@@ -162,10 +163,10 @@ func (a *acceptSampler) read(now, winStart, winEnd time.Time) error {
 			r.RxQueue, r.TxQueue = &rx, &tx
 		}
 	}
-	if b, err := os.ReadFile(a.snmpFile); err != nil {
+	if b, err := a.readFile(procNetSNMP); err != nil {
 		errs = append(errs, err)
 	} else if active, passive, err := snmpOpens(string(b)); err != nil {
-		errs = append(errs, fmt.Errorf("%s: %w", a.snmpFile, err))
+		errs = append(errs, fmt.Errorf("%s: %w", procNetSNMP, err))
 	} else {
 		r.ActiveOpens, r.PassiveOpens = &active, &passive
 		if prev := a.lastOpens(); prev != nil {
@@ -195,8 +196,8 @@ func (a *acceptSampler) lastOpens() *acceptReading {
 func (a *acceptSampler) listenQueues() (rx, tx int64, err error) {
 	read, found := 0, false
 	var errs []error
-	for _, f := range a.tcpFiles {
-		b, err := os.ReadFile(f)
+	for _, f := range procNetTCPFiles {
+		b, err := a.readFile(f)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -215,7 +216,7 @@ func (a *acceptSampler) listenQueues() (rx, tx int64, err error) {
 	case read == 0:
 		return 0, 0, errors.Join(errs...)
 	case !found:
-		errs = append(errs, fmt.Errorf("no LISTEN socket on port %d in %s", a.port, strings.Join(a.tcpFiles, " or ")))
+		errs = append(errs, fmt.Errorf("no LISTEN socket on port %d in %s", a.port, strings.Join(procNetTCPFiles, " or ")))
 		return 0, 0, errors.Join(errs...)
 	}
 	return rx, tx, nil
@@ -298,7 +299,7 @@ func snmpOpens(text string) (active, passive int64, err error) {
 }
 
 func (a *acceptSampler) file() acceptFile {
-	return acceptFile{Port: a.port, Limit: a.limit, LimitSource: a.somaxconnFile, LimitError: a.limitErr,
+	return acceptFile{Port: a.port, Limit: a.limit, LimitSource: procSomaxconn, LimitError: a.limitErr,
 		BacklogError: a.backlogErr, Readings: a.readings}
 }
 

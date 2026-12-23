@@ -1,0 +1,326 @@
+# shellcheck shell=bash
+# shellcheck disable=SC2154 # cluster.test.sh, which sources this file, sets tmp, ns, fake, embed_args and replay_mix_file, and its replay_mix_setup sets run and run_dir
+# test-prewindow.sh: cluster.test.sh's parts of the background work and the pre-window phase
+# (prewindow.sh), sourced by cluster.test.sh, not executable. Each part runs on cluster.test.sh's
+# fakes, fixtures and helpers.
+
+part_background() {
+# ---- the background work: counted at the window's start and end, raised at a multiple -----------
+
+local key start end_ stub run_at pgstop stub_at roll_at bg_at dep want bad flags
+replay_mix_setup "$tmp/root-background"
+# Every run counts each loop's owed work at the window's start and end, at multiple 1, and embeds
+# through the stub embedder.
+run_cluster replay-mix --namespace "$ns" b1 --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
+((RC == 0)) || fail "replay-mix exited $RC: $(cat "$tmp/out")"
+start=$(grep '^background-start-b1 ' "$fake/runner-starts") || fail "replay-mix counted no owed work at the window's start"
+end_=$(grep '^background-end-b1 ' "$fake/runner-starts") || fail "replay-mix counted no owed work at the window's end"
+[[ $start == *"/work/loadgen background -phase start -multiple 1 -out /work/steps/b1/background-start.json -pg-file /work/secrets/background-start-b1."* ]] ||
+  fail "the start's count is not loadgen background -phase start -multiple 1 on the copy's DSN by file: $start"
+[[ $end_ == *"/work/loadgen background -phase end -multiple 1 -out /work/steps/b1/background-end.json -pg-file /work/secrets/background-end-b1."* ]] ||
+  fail "the end's count is not loadgen background -phase end -multiple 1: $end_"
+# Each count reads the copy's NATS, without which loadgen background writes every NATS loop as
+# unmeasured.
+for want in "$start" "$end_"; do
+  [[ $want == *"/pg-url -nats nats://nats.$ns.svc:4222" ]] ||
+    fail "the count does not read the copy's NATS (-nats nats://nats.$ns.svc:4222 after -pg-file): $want"
+done
+bg_at=$(rline2 'background-start-b1' 'sh -c name='); run_at=$(rline 'run -source mix'); pgstop=$(rline2 pg-b1 'kill -TERM')
+end_at=$(rline2 'background-end-b1' 'sh -c name=')
+{ [ -n "$bg_at" ] && [ -n "$end_at" ] && ((bg_at < run_at && pgstop < end_at)); } ||
+  fail "the counts are not at the window's start and end (start $bg_at, run $run_at, pg-statements stop $pgstop, end $end_at)"
+grep -q '^stub-embed-b1 ' "$fake/runner-starts" || fail "a run without --background-multiple started no stub embedder"
+
+# With --stub-embed-latency: the stub embedder, the Deployments rolled to it, then the count,
+# then the run.
+base=$(wc -l <"$fake/kubectl.log")
+run_cluster replay-mix --namespace "$ns" bm --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m \
+  "${embed_args[@]}"
+((RC == 0)) || fail "replay-mix with the stub embedder's flags exited $RC: $(cat "$tmp/out")"
+key=$(jq -r '.secrets.stub_embed_key // empty' "$run_dir/state.json")
+[[ $key =~ ^[0-9a-f]{64}$ ]] || fail "state.json holds no stub embedder key"
+jq -e '.stub_embed == {answer_time: "fallback", latency: "250ms", why: "no record of production'"'"'s embedding calls holds the test'"'"'s day"}' "$run_dir/state.json" >/dev/null ||
+  fail "state.json does not record the stub embedder's answer time: $(jq -c .stub_embed "$run_dir/state.json")"
+stub=$(grep '^stub-embed-bm ' "$fake/runner-starts") || fail "replay-mix started no stub embedder"
+[[ $stub == *"/work/loadgen stub-embed -listen 0.0.0.0:8443 -host stub-embed.$ns.svc -cert-out /work/stub-embed/bm/cert.pem -no-record no record of production's embedding calls holds the test's day -latency 250ms -documents-latency 100ms -key-file /work/secrets/stub-embed-bm."*"/stub-embed-key"* ]] ||
+  fail "the stub embedder is not loadgen stub-embed at --embed-no-record's fallback of 250ms, each document embedding call at 100ms, with its key by file: $stub"
+grep -qE "^stub-embed-bm stub-embed-key 600 700 $key\$" "$fake/runner-credentials" ||
+  fail "the stub embedder read no key of mode 600 in a directory of mode 700 holding the run's key: $(grep stub-embed "$fake/runner-credentials")"
+for f in kubectl.log kubectl-calls.log runner-starts; do
+  ! grep -qF -- "$key" "$fake/$f" || fail "the stub embedder's key is on a command line ($f)"
+done
+grep -qxF "  STUB_EMBED_KEY: $key" "$fake/applied.yaml" || fail "the run's Secret does not hold the stub embedder's key"
+selects "$(doc_of Service stub-embed)" "$(printf '  template:\n    metadata:\n      labels:\n        dispatch-loadtest/run: %s\n        dispatch-loadtest/role: runner\n' "$run")" ||
+  fail "the Service stub-embed does not select the runner pod: $(doc_of Service stub-embed)"
+{ grep -qF '"name": "stub-embed-cert"' "$fake/applied.yaml" && grep -qF 'BEGIN CERTIFICATE' "$fake/applied.yaml"; } ||
+  fail "the stub embedder's certificate did not go into ConfigMap stub-embed-cert"
+dep=$(doc_of Deployment dispatch)
+for want in '              value: azure' "              value: https://stub-embed.$ns.svc:8443" '              value: /var/run/stub-embed/cert.pem' \
+  '                  key: STUB_EMBED_KEY' '            name: stub-embed-cert' '  replicas: 1'; do
+  grep -qxF -- "$want" <<<"$dep" || fail "the Deployment dispatch rolled to the embedder lacks '$want': $dep"
+done
+stub_at=$(rline2 'stub-embed-bm' 'sh -c name='); roll_at=$(awk -v s="${stub_at:-0}" 'NR > s && /rollout status deployment\/dispatch/ { print NR; exit }' "$fake/kubectl.log")
+bg_at=$(rline2 'background-start-bm' 'sh -c name='); run_at=$(awk -v b="$base" 'NR > b && /run -source mix/ { print NR; exit }' "$fake/kubectl.log")
+{ [ -n "$stub_at" ] && [ -n "$roll_at" ] && [ -n "$bg_at" ] && [ -n "$run_at" ] && ((stub_at < roll_at && roll_at < bg_at && bg_at < run_at)); } ||
+  fail "the order is not the stub embedder, the roll to it, the start's count, the run (stub $stub_at, roll $roll_at, count $bg_at, run $run_at)"
+for want in "background-start-bm .*-phase start -multiple 1 -out /work/steps/bm/background-start.json" "background-end-bm .*-phase end -multiple 1 -out /work/steps/bm/background-end.json"; do
+  grep -qE -- "^$want" "$fake/runner-starts" || fail "replay-mix did not count at multiple 1: $(grep '^background-' "$fake/runner-starts")"
+done
+grep -qx 'stub-embed-bm' "$fake/runner-stops" || fail "the stub embedder was not stopped at the run's end"
+
+# A count that fails does not stop the run.
+FAKE_RC_FAIL_JOB=background-start-bs run_cluster replay-mix --namespace "$ns" bs --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 "${embed_args[@]}" \
+  --mix-hour day --duration 1m
+{ ((RC == 0)) && grep -qF 'so the report has no start count' "$tmp/out"; } || fail "a count at multiple 1 that failed stopped the run: $(cat "$tmp/out")"
+
+# Each malformed background flag is refused by name before anything is applied.
+for bad in "--background-multiple 0 --embed-no-record none --stub-embed-latency 1s|--background-multiple '0' is not a whole number from 1 to 100" \
+  "--embed-no-record none --stub-embed-latency fast|--stub-embed-latency 'fast' is not a whole number of ms or s above 0"; do
+  read -r -a flags <<<"${bad%%|*}"
+  run_cluster replay-mix --namespace "$ns" bad --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${flags[@]}"
+  { ((RC != 0)) && grep -qF -- "${bad#*|}" "$tmp/out"; } || fail "replay-mix took ${bad%%|*}: $(cat "$tmp/out")"
+done
+[ ! -d "$run_dir/steps/bad" ] || fail "a refused replay-mix made its step directory"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after the background runs exited $RC: $(cat "$tmp/out")"
+pass "replay-mix counts each loop's owed work at the window's start and end (loadgen background -multiple 1, on the copy's DSN by file and its NATS); it first starts the stub embedder at its stated answer time with the run's key by file, rolls Dispatch to it, counts, and stops the stub at the end; a count that fails does not stop the run; malformed background flags are refused by name before anything is applied"
+}
+
+part_prewindow() {
+# ---- --background-multiple: the pre-window phase's steps 0 to 7, then the window -----------------
+
+local fake_image rates utc_rates bgbase hook got want at prev steps bad flags mark deadline_err unbound_err ci_read pod first second
+fake_image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
+rates=$tmp/prewindow-webhook-rates.json utc_rates=$tmp/prewindow-webhook-rates-utc.json bgbase=$tmp/prewindow-background-base.json
+jq -n '{from: "2026-11-30T04:00:00Z", to: "2026-12-01T04:00:00Z", source: "the relay'"'"'s access lines of POST /webhook/github", lines: 24,
+  deliveries: [{event: "check_run", action: "completed", count: 24, hours: [range(24) | 1]}]}' >"$rates"
+jq '.from = "2026-11-30T00:00:00Z" | .to = "2026-12-01T00:00:00Z"' "$rates" >"$utc_rates"
+jq -n '{phase: "start", multiple: 1, at: "2026-12-20T10:00:00Z", loops: [{loop: "outbox publisher", owed: 200, unit: "events"}]}' >"$bgbase"
+replay_mix_setup "$tmp/root-prewindow" --layout split --api-replicas 2 --github-fake sample --github-fake-image "$fake_image" \
+  --merge-window-no-record "the test's merge window worker has no record of the day"
+split_pods
+hook=$(jq -r .secrets.github_webhook_secret "$run_dir/state.json")
+run_cluster replay-mix --namespace "$ns" pw --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m "${embed_args[@]}" \
+  --merges-per-day 100 --webhook-rates "$rates" --background-multiple 10 --phase-duration 5m --embed-pending 1500 --background-base "$bgbase" --phase-pending 300
+((RC == 0)) || fail "replay-mix --background-multiple 10 exited $RC: $(cat "$tmp/out")"
+
+# The replay's credentials and the delivery settings they give, the file store's rewrite and the
+# Legion stand-in, named in each project's setting, then steps 0 to 7 in their order, then the
+# window: each step's call, by its line in kubectl.log (a runner job's start by the line naming its
+# credentials' directory). The Legion stand-in publishes nothing from step 2, the phase's copies
+# through step 3 and the run's multiple from step 7.
+steps=(
+  "replay's personal token|$(rline 'loadgen mix-credentials')"
+  "delivery settings|$(rline 'loadgen delivery-settings')"
+  "file store's rewrite|$(rline 'file-store-rewrite -pg-file')"
+  "Legion stand-in's settings|$(rline 'loadgen legion-settings')"
+  "the pull request subscribers|$(rline2 "secrets='/work/secrets/pr-subscribers-pw." 'sh -c name=')"
+  "step 0's count|$(rline2 "secrets='/work/secrets/background-before-pw." 'sh -c name=')"
+  "step 1's drain|$(rline2 "secrets='/work/secrets/background-drain-pw." 'sh -c name=')"
+  "step 2's hold of the Legion stand-in's publishing|$(rline "/loadgen/publishing?mode=hold")"
+  "step 2's stop of the worker|$(rline 'scale deployment dispatch-worker --replicas 0')"
+  "step 2's count|$(rline2 "secrets='/work/secrets/background-held-pw." 'sh -c name=')"
+  "step 3's Legion copies|$(rline "/loadgen/publishing?mode=phase&copies=10&for=5m")"
+  "step 3's writes|$(rline2 "secrets='/work/secrets/phase-pw." 'sh -c name=')"
+  "step 3's webhook sender|$(rline2 "secrets='/work/secrets/webhooks-phase-pw." 'sh -c name=')"
+  "step 4's stop of the api and rooms pods|$(rline 'scale deployment dispatch --replicas 0')"
+  "step 4's start of them|$(awk -v b="$base" 'NR > b && index($0, "scale deployment dispatch --replicas 0") { s = 1 } s && index($0, "scale deployment dispatch --replicas 2") { print NR; exit }' "$fake/kubectl.log")"
+  "phase.json into the runner|$(rline ':/work/steps/pw/phase.json')"
+  "steps 5 and 6's raise and count|$(rline2 "secrets='/work/secrets/background-start-pw." 'sh -c name=')"
+  "step 7's start of the worker|$(rline 'scale deployment dispatch-worker --replicas 1')"
+  "step 7's Legion window|$(rline "/loadgen/publishing?mode=window")"
+  "the window's run|$(rline2 "secrets='/work/secrets/replay-mix-pw." 'sh -c name=')"
+  "the window's webhook sender|$(rline2 "secrets='/work/secrets/webhooks-pw." 'sh -c name=')"
+)
+prev=0
+for at in "${steps[@]}"; do
+  { [ -n "${at#*|}" ] && ((${at#*|} > prev)); } || fail "the pre-window phase's ${at%%|*} is not after what comes before it (kubectl.log lines: ${steps[*]})"
+  prev=${at#*|}
+done
+[ "$(grep -c '^background-start-pw ' "$fake/runner-starts")" = 1 ] || fail "the window's start was counted again after the phase counted it: $(grep '^background-start-pw ' "$fake/runner-starts")"
+
+# Each count at M on the copy's DSN by file and its NATS: step 0's setup wait through the copy's
+# Dispatch with its token by file and the api pods named, then its pending target; step 1 through
+# the copy's Dispatch with its token by file, the start's raise from steps 0 and 2.
+for want in "-phase before -multiple 10 -url http://dispatch.$ns.svc:8766 -token-file /work/secrets/background-before-pw." \
+  "-phase drain -multiple 10 -url http://dispatch.$ns.svc:8766 -token-file /work/secrets/background-drain-pw." \
+  "-phase held -multiple 10 -out /work/steps/pw/background-held.json -pg-file /work/secrets/background-held-pw." \
+  "-phase start -multiple 10 -before /work/steps/pw/background-before.json -held /work/steps/pw/background-held.json -phase-record /work/steps/pw/phase.json -out /work/steps/pw/background-start.json -pg-file /work/secrets/background-start-pw."; do
+  got=$(grep -F -- "/work/loadgen background $want" "$fake/runner-starts") || fail "the phase ran no loadgen background $want: $(grep '^background-' "$fake/runner-starts")"
+  [[ $got == *"/pg-url -nats nats://nats.$ns.svc:4222" ]] || fail "the phase's count does not read the copy's NATS: $got"
+done
+grep -qF -- '-out /work/steps/pw/background-drain.json' <<<"$(grep '^background-drain-pw ' "$fake/runner-starts")" || fail "step 1 writes no background-drain.json"
+grep -qE -- " -copy /work/copy/copy.json -api-pods [1-9][0-9]* -embed-pending 1500 -embed-floor 1200 -out /work/steps/pw/background-before.json " <<<"$(grep '^background-before-pw ' "$fake/runner-starts")" ||
+  fail "step 0 names not the copy's copy.json, no api pod count, no pending target or not the floor of four times --phase-pending 300: $(grep '^background-before-pw ' "$fake/runner-starts")"
+[ "$(cut -d' ' -f1 "$fake/legion-publishing" | tr '\n' ' ')" = "hold phase&copies=10&for=5m window " ] ||
+  fail "the Legion stand-in was not told hold, the phase's copies and the window, once each in that order: $(cat "$fake/legion-publishing" 2>/dev/null)"
+
+# Step 3: the mix's writes for T at the run's hour, M copies of each, with the merges driver, and
+# each delivery M times, signed with the listener's secret by file.
+got=$(grep '^phase-pw ' "$fake/runner-starts") || fail "step 3 started no loadgen run"
+for want in "/work/loadgen run -source mix " " -out /work/steps/pw/phase " " -mix /work/steps/pw/mix-2026-11-30.json " \
+  " -mix-hour peak -rate-multiple 1 -session-multiple 1 " " -duration 5m " " -phase-copies 10 " \
+  " -merges-per-day 100 -merge-heads /work/copy/seeded-heads.json -merge-settings /work/copy/delivery-settings.json -github-fake http://github-fake.$ns.svc:9022 "; do
+  [[ $got == *"$want"* ]] || fail "step 3's loadgen run lacks '$want': $got"
+done
+got=$(grep '^webhooks-phase-pw ' "$fake/runner-starts") || fail "step 3 started no webhook sender"
+[[ $got == *"/work/loadgen webhooks -listener http://listener.$ns.svc:9020/webhook/github -secret-file /work/secrets/webhooks-phase-pw."*"/github-webhook-secret -rates /work/steps/pw/webhook-rates.json -heads /work/copy/seeded-heads.json -copy /work/copy/copy.json -mix /work/steps/pw/mix-2026-11-30.json -subscribed /work/steps/pw/pr-subscribers.json -hour peak -duration 5m -phase-copies 10 -out /work/steps/pw/phase/webhooks.json" ]] ||
+  fail "step 3's webhook sender is not loadgen webhooks at the run's hour for T, each delivery 10 times, on the subscribed pull requests, into the phase's directory: $got"
+# The window: the sender through the warm-up and the window at the run's multiple, and the
+# window's writes once each.
+got=$(grep '^webhooks-pw ' "$fake/runner-starts") || fail "the window started no webhook sender"
+[[ $got == *" -subscribed /work/steps/pw/pr-subscribers.json -hour peak -duration 150s -rate-multiple 10 -out /work/steps/pw/webhooks.json" ]] ||
+  fail "the window's webhook sender does not send through the warm-up and the window at the run's multiple, on the subscribed pull requests: $got"
+# The pull request subscribers: production's peak times M on the seeded heads, on the listener's
+# token by file, from before step 0 (above) to the run's end.
+got=$(grep '^pr-subscribers-pw ' "$fake/runner-starts") || fail "replay-mix started no loadgen pr-subscribers"
+[[ $got == *"/work/loadgen pr-subscribers -listener http://listener.$ns.svc:9020 -listener-token-file /work/secrets/pr-subscribers-pw."*"/listener-token -nats nats://nats.$ns.svc:4222 -heads /work/copy/seeded-heads.json -copy /work/copy/copy.json -multiple 10 -out /work/steps/pw/pr-subscribers.json" ]] ||
+  fail "the subscribers are not loadgen pr-subscribers at the run's multiple on the seeded heads with the listener's token by file: $got"
+grep -qx 'pr-subscribers-pw' "$fake/runner-stops" || fail "replay-mix did not stop loadgen pr-subscribers: $(cat "$fake/runner-stops" 2>/dev/null)"
+got=$(grep '^replay-mix-pw ' "$fake/runner-starts") || fail "the window ran no loadgen run"
+[[ $got == *" -step-parts pod_restarts,pg_statements,hub_store,layout,background,stand_ins,pr_subscribers,phase,webhooks "* ]] ||
+  fail "the window's run does not declare each harness part, including the phase and webhook sender: $got"
+[[ $got != *-phase-copies* ]] || fail "the window's run sends copies of each write: $got"
+for want in webhooks-phase-pw webhooks-pw; do
+  grep -qE "^$want github-webhook-secret 600 700 $hook\$" "$fake/runner-credentials" ||
+    fail "the sender $want read no webhook secret of mode 600 in a directory of mode 700 holding the listener's: $(grep webhook "$fake/runner-credentials")"
+done
+! grep -qF -- "$hook" "$fake/kubectl.log" "$fake/kubectl-calls.log" "$fake/runner-starts" "$tmp/out" 2>/dev/null || fail "the webhook secret is on a recorded command line or in the output"
+{ cmp -s "$rates" "$fake/runner/work/steps/pw/webhook-rates.json" && cmp -s "$bgbase" "$fake/runner/work/steps/pw/background-base.json"; } ||
+  fail "replay-mix did not put --webhook-rates and --background-base into the runner's step directory"
+
+# phase.json: M, T, step 0's target, state.json's stub embedder record, and each api and rooms pod
+# step 4 stopped (the worker's is not among them), each found gone no earlier than its scale.
+jq -e --slurpfile st "$run_dir/state.json" '.multiple == 10 and .duration == "5m" and .embed_pending == 1500
+  and .stub_embed != null and .stub_embed == $st[0].stub_embed
+  and [.pods[] | "\(.pod) \(.deployment)"] == ["dispatch-a1 dispatch", "dispatch-a2 dispatch"]
+  and all(.pods[]; (.scaled_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")) and .gone_at >= .scaled_at)' \
+  "$run_dir/steps/pw/phase.json" >/dev/null ||
+  fail "phase.json does not keep M, T, the target, state.json's stub embedder record and each api and rooms pod's stop: $(cat "$run_dir/steps/pw/phase.json" 2>/dev/null)"
+cmp -s "$run_dir/steps/pw/phase.json" "$fake/runner/work/steps/pw/phase.json" || fail "phase.json did not reach the runner's step directory"
+grep -qF 'rollout.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json' "$fake/kubectl.log" &&
+  grep -qE '^pw [^ ]+ .* background-start\.json background-end\.json( |$)' "$fake/job-files-runs" ||
+  fail "replay-mix does not ship the phase's files, the two background counts and the window sender's record with the step's files: $(cat "$fake/job-files-runs")"
+
+# A count that fails stops the run at its step, naming it: the worker is not stopped and no window
+# runs. Before it stops, it prints the check states settler's failures in each live Dispatch pod's
+# log since the phase began, each log read in the run's namespace: the failed reads of a head's CI
+# record counted by the first 120 characters of their error, then those reads in kubectl's time
+# order across the pods, then the settler's other failures, and no other line of the logs. The run
+# that passed read no Dispatch pod's log.
+! grep -qF -- ' -c envoy-dispatch --timestamps ' "$fake/kubectl.log" || fail "a pre-window phase that passed read the Dispatch pods' logs"
+deadline_err="cistore: the watch of the keys of #41 at $(printf 'b%.0s' {1..40}) ended before it delivered them all: context deadline exceeded"
+unbound_err='NATS is not connected, so the CI record reader cannot be bound yet'
+ci_read='level=WARN msg="dispatch: read the CI record of a head whose check states are owed; the issue is settled again later"'
+printf '%s\n' \
+  '2026-12-20T10:00:01.000000000Z time=2026-12-20T10:00:01.000Z level=INFO msg="dispatch: check states settled" issue=BGW-1 marks=1 events=0' \
+  "2026-12-20T10:00:02.000000000Z time=2026-12-20T10:00:02.000Z $ci_read issue=BGW-4 repo=acme/app head=bbbb error=\"$deadline_err\"" \
+  '2026-12-20T10:00:04.000000000Z time=2026-12-20T10:00:04.000Z level=WARN msg="dispatch: settle the check states of an issue" issue=BGW-2 error="read whether BGW-2 exists: conn closed"' \
+  '2026-12-20T10:00:05.000000000Z time=2026-12-20T10:00:05.000Z level=WARN msg="dispatch: refresh the term statistics" error=x' >"$fake/podlog.dispatch-a1"
+printf '%s\n' \
+  "2026-12-20T10:00:01.500000000Z time=2026-12-20T10:00:01.500Z $ci_read issue=BGW-5 repo=acme/app head=cccc error=\"$deadline_err\"" \
+  "2026-12-20T10:00:06.000000000Z time=2026-12-20T10:00:06.000Z $ci_read issue=BGW-6 repo=acme/app head=eeee error=\"$unbound_err\"" >"$fake/podlog.dispatch-worker-w1"
+mark=$(wc -l <"$fake/kubectl.log")
+FAKE_RC_FAIL_JOB=background-drain-pf run_cluster replay-mix --namespace "$ns" pf --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 "${embed_args[@]}" \
+  --mix-hour peak --duration 2m --background-multiple 10 --phase-duration 5m --embed-pending 1500 --webhook-no-record "the test's day holds no delivery"
+{ ((RC != 0)) && grep -qF 'replay-mix pf: the pre-window phase stopped at its count at drain: loadgen background -phase drain ended with 1' "$tmp/out"; } ||
+  fail "a step 1 that failed did not stop the run naming it: exit $RC: $(tail -n 3 "$tmp/out")"
+! grep -qE '^(background-held-pf|phase-pf|replay-mix-pf) ' "$fake/runner-starts" || fail "the run went on past a failed step 1: $(grep -- '-pf ' "$fake/runner-starts")"
+! awk -v b="$mark" 'NR > b' "$fake/kubectl.log" | grep -q 'scale deployment dispatch-worker --replicas 0' || fail "the run stopped the worker after a failed step 1"
+got=$(awk -v b="$mark" 'NR > b' "$fake/kubectl.log")
+for pod in dispatch-a1 dispatch-a2 dispatch-worker-w1; do
+  grep -qE -- "^-n $ns logs $pod -c envoy-dispatch --timestamps --since-time=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z\$" <<<"$got" ||
+    fail "the failed count did not read $pod's log since the phase began in namespace $ns: $(grep -F " logs $pod " "$fake/kubectl.log")"
+done
+grep -qE "^cluster.sh: replay-mix pf: the check states settler's failures in the Dispatch pods' logs since the pre-window phase began at [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z: 3 failed reads of a head's CI record and 1 other lines\$" "$tmp/out" ||
+  fail "the failed count did not say it found 3 failed CI reads and 1 other line of the check states settler since the phase began: $(cat "$tmp/out")"
+for want in "cluster.sh: replay-mix pf:   2: ${deadline_err:0:120}" "cluster.sh: replay-mix pf:   1: $unbound_err" \
+  "2026-12-20T10:00:01.500000000Z dispatch-worker-w1 time=2026-12-20T10:00:01.500Z $ci_read issue=BGW-5 repo=acme/app head=cccc error=\"$deadline_err\"" \
+  "2026-12-20T10:00:02.000000000Z dispatch-a1 time=2026-12-20T10:00:02.000Z $ci_read issue=BGW-4 repo=acme/app head=bbbb error=\"$deadline_err\"" \
+  "2026-12-20T10:00:06.000000000Z dispatch-worker-w1 time=2026-12-20T10:00:06.000Z $ci_read issue=BGW-6 repo=acme/app head=eeee error=\"$unbound_err\"" \
+  '2026-12-20T10:00:04.000000000Z dispatch-a1 time=2026-12-20T10:00:04.000Z level=WARN msg="dispatch: settle the check states of an issue" issue=BGW-2 error="read whether BGW-2 exists: conn closed"'; do
+  grep -qxF -- "$want" "$tmp/out" || fail "the failed count did not print the line '$want': $(cat "$tmp/out")"
+done
+first=$(awk '/dispatch-worker-w1 time=2026-12-20T10:00:01.500Z/ { print NR; exit }' "$tmp/out")
+second=$(awk '/dispatch-a1 time=2026-12-20T10:00:02.000Z/ { print NR; exit }' "$tmp/out")
+{ [ -n "$first" ] && [ -n "$second" ] && ((first < second)); } || fail "the failed CI reads are not in kubectl's time order across the pods: $(cat "$tmp/out")"
+! grep -qE 'check states settled|refresh the term statistics' "$tmp/out" || fail "the failed count printed a log line that is no failure of the check states settler: $(cat "$tmp/out")"
+# A step 3 sender that fails stops the run there, before step 4 and its phase.json.
+FAKE_RC_FAIL_JOB=webhooks-phase-ps run_cluster replay-mix --namespace "$ns" ps --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 "${embed_args[@]}" \
+  --mix-hour peak --duration 2m --webhook-rates "$rates" --background-multiple 10 --phase-duration 5m --embed-pending 1500
+{ ((RC != 0)) && grep -qF 'replay-mix ps: the pre-window phase stopped at step 3: its webhook sender ended with 1' "$tmp/out"; } ||
+  fail "a step 3 sender that failed did not stop the run naming it: exit $RC: $(tail -n 3 "$tmp/out")"
+{ [ ! -e "$run_dir/steps/ps/phase.json" ] && ! grep -qE '^(background-start-ps|replay-mix-ps) ' "$fake/runner-starts"; } ||
+  fail "the run went on past a failed step 3 sender"
+# Subscribers that register no session stop the run before the phase, naming their log.
+FAKE_PR_SUBSCRIBERS_DOWN=1 run_cluster replay-mix --namespace "$ns" pd --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 "${embed_args[@]}" \
+  --mix-hour peak --duration 2m --background-multiple 10 --phase-duration 5m --embed-pending 1500 --webhook-no-record "the test's day holds no delivery"
+{ ((RC != 0)) && grep -qF 'replay-mix pd: loadgen pr-subscribers wrote no record of its sessions and ended with 0, so no pull request is subscribed; its log is /work/logs/pr-subscribers-pd.log' "$tmp/out"; } ||
+  fail "subscribers that registered no session did not stop the run naming them: exit $RC: $(tail -n 3 "$tmp/out")"
+! grep -qE '^(background-before-pd|replay-mix-pd) ' "$fake/runner-starts" || fail "the run went on past subscribers that registered no session"
+# A Legion stand-in that refuses the phase's copies stops the run at step 3, before its writes.
+FAKE_LEGION_PUBLISHING_FAIL=phase run_cluster replay-mix --namespace "$ns" pl --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 "${embed_args[@]}" \
+  --mix-hour peak --duration 2m --background-multiple 10 --phase-duration 5m --embed-pending 1500 --webhook-rates "$rates"
+{ ((RC != 0)) && grep -qF "replay-mix pl: the Legion daemons' stand-in did not take publishing mode phase&copies=10&for=5m" "$tmp/out"; } ||
+  fail "a Legion stand-in that refused the phase's copies did not stop the run naming it: exit $RC: $(tail -n 3 "$tmp/out")"
+! grep -qE '^(phase-pl|replay-mix-pl) ' "$fake/runner-starts" || fail "the run went on to step 3's writes past the Legion stand-in's refusal"
+# A phase with --webhook-no-record runs no sender and says why in its log.
+run_cluster replay-mix --namespace "$ns" pn --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 "${embed_args[@]}" \
+  --mix-hour peak --duration 2m --background-multiple 10 --phase-duration 5m --embed-pending 1500 --webhook-no-record "the test's day holds no delivery"
+((RC == 0)) || fail "replay-mix --webhook-no-record exited $RC: $(tail -n 3 "$tmp/out")"
+grep -qF "replay-mix pn: no webhook sender runs, in the pre-window phase or the window, since the named day holds no delivery to production's listener: the test's day holds no delivery" "$tmp/out" ||
+  fail "replay-mix --webhook-no-record did not say why no sender runs: $(grep -F webhook "$tmp/out")"
+! grep -qE '^webhooks(-phase)?-pn ' "$fake/runner-starts" || fail "replay-mix --webhook-no-record started a webhook sender"
+# A phase above the copy's multiple, read from the runner's copy.json, is refused before the step
+# is made, naming both multiples.
+FAKE_COPY_MULTIPLE=5 run_cluster replay-mix --namespace "$ns" pm --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 "${embed_args[@]}" \
+  --mix-hour peak --duration 2m --background-multiple 10 --phase-duration 5m --embed-pending 1500 --webhook-rates "$rates"
+{ ((RC != 0)) && grep -qF "replay-mix: --background-multiple 10 is above the copy's multiple 5 (/work/copy/copy.json in the runner)" "$tmp/out"; } ||
+  fail "replay-mix took a --background-multiple above the copy's multiple: exit $RC: $(tail -n 3 "$tmp/out")"
+[ ! -d "$run_dir/steps/pm" ] || fail "replay-mix made its step directory before refusing a --background-multiple above the copy's multiple"
+
+# Each malformed or lone phase or sender flag is refused by name before anything is applied, and so
+# is a phase on the fake with neither the day's deliveries nor the words that say it holds none.
+for bad in "--phase-duration 5m|--phase-duration belongs to --background-multiple" \
+  "--embed-pending 1500|--embed-pending belongs to --background-multiple" \
+  "--background-base $bgbase|--background-base belongs to --background-multiple" \
+  "--background-multiple 101|--background-multiple '101' is not a whole number from 1 to 100" \
+  "--background-multiple 10|--background-multiple needs --phase-duration" \
+  "--background-multiple 10 --phase-duration 5m|--background-multiple needs --embed-pending" \
+  "--background-multiple 10 --phase-duration 5x --embed-pending 1500|--phase-duration '5x' is not a whole number of s, m or h" \
+  "--background-multiple 10 --phase-duration 5m --embed-pending 999|--embed-pending '999' is not a whole number above 1000" \
+  "--background-multiple 10 --phase-duration 5m --embed-pending 1000|--embed-pending '1000' is not a whole number above 1000" \
+  "--background-multiple 1 --phase-duration 5m --embed-pending 1500 --background-base $bgbase|--background-base belongs to a multiple above 1" \
+  "--background-multiple 10 --phase-duration 5m --embed-pending 1500 --background-base $tmp/no-such-base.json|--background-base '$tmp/no-such-base.json' is not a file" \
+  "--background-multiple 10 --phase-duration 5m --embed-pending 1500 --background-base $rates|is not the start counts of a run at multiple 1" \
+  "--background-multiple 10 --phase-duration 5m --embed-pending 1500 --background-base $bgbase|--background-base needs --phase-pending" \
+  "--background-multiple 10 --phase-duration 5m --embed-pending 1500 --phase-pending 300|--phase-pending belongs to --background-base" \
+  "--background-multiple 10 --phase-duration 5m --embed-pending 1500 --background-base $bgbase --phase-pending 3x|--phase-pending '3x' is not a whole number" \
+  "--background-multiple 10 --phase-duration 5m --embed-pending 1500 --background-base $bgbase --phase-pending 400|--embed-pending '1500' is not a whole number above 1600" \
+  "--webhook-rates $tmp/no-such-rates.json|--webhook-rates '$tmp/no-such-rates.json' is not a file" \
+  "--webhook-rates $bgbase|is not loadgen webhook-rates' file of a day's deliveries" \
+  "--webhook-rates $rates --webhook-no-record none|--webhook-rates and --webhook-no-record were both given" \
+  "--webhook-rates $utc_rates|--webhook-rates '$utc_rates' is of 2026-11-30T00:00:00Z to 2026-12-01T00:00:00Z, not of the mix's named day, 2026-11-30T04:00:00Z to 2026-12-01T04:00:00Z" \
+  "--background-multiple 10 --phase-duration 5m --embed-pending 1500|needs --webhook-rates FILE, the named day's deliveries to production's listener, or --webhook-no-record WHY"; do
+  read -r -a flags <<<"${bad%%|*}"
+  run_cluster replay-mix --namespace "$ns" bad --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}" "${flags[@]}"
+  { ((RC != 0)) && grep -qF -- "${bad#*|}" "$tmp/out"; } || fail "replay-mix took ${bad%%|*}, or refused it otherwise than '${bad#*|}': exit $RC: $(tail -n 3 "$tmp/out")"
+done
+[ ! -d "$run_dir/steps/bad" ] || fail "a refused replay-mix made its step directory"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after the pre-window runs exited $RC: $(cat "$tmp/out")"
+
+# A phase on a copy of layout all, whose worker role is no Deployment of its own, and a sender
+# beside no GitHub fake, whose heads it names, are refused before the step is made.
+replay_mix_setup "$tmp/root-prewindow-all"
+for bad in "--background-multiple 2 --phase-duration 1m --embed-pending 1500|whose step 2 stops the worker role alone, and run $run has layout all" \
+  "--webhook-rates $rates|and run $run names no --github-fake"; do
+  read -r -a flags <<<"${bad%%|*}"
+  run_cluster replay-mix --namespace "$ns" bad --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}" "${flags[@]}"
+  { ((RC != 0)) && grep -qF -- "${bad#*|}" "$tmp/out"; } || fail "replay-mix took ${bad%%|*}: exit $RC: $(tail -n 3 "$tmp/out")"
+done
+[ ! -d "$run_dir/steps/bad" ] || fail "a refused replay-mix made its step directory"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after the refused pre-window runs exited $RC: $(cat "$tmp/out")"
+pass "replay-mix --background-multiple runs the pre-window phase's steps 0 to 7 in order before the window: the counts at M on the copy's DSN by file and its NATS, the worker stopped for step 2's count, step 3's writes and the merges each sent M times with the webhook sender sending each delivery M times on the listener's secret by file, every api and rooms pod stopped at once and started again, phase.json (M, T, the target, state.json's stub embedder record, each pod's stop) put where judge-input reads, the raise and the start's count, the worker started, then the window with its sender at the run's multiple; a failed count or step 3 sender stops the run naming it, and each malformed phase or sender flag, a phase on layout all and a sender with no GitHub fake are refused before the step is made"
+}

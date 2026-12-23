@@ -1,5 +1,6 @@
 import Cores.Workflow.UnreadRules
 import Cores.Workflow.ProofsReturn
+import Cores.Workflow.ProgressRelease
 
 /-!
 # Main's merged #9982 (22fa0ba1): the rules the copy did not hold, stated over every state
@@ -18,7 +19,8 @@ function of the copy, so a planted function can be refuted; row 10 is in `Unread
   passes on it; `uncompared_read_due`: the read of its head is due again (`ReadDue`), so the rounds and the gate ask it
   (`queue_reads`). Fault: `Faults/ReadAnswersUncompared.lean`.
 - Row 15 (`record/attestations.go:121`): `completion_reads_no_digest`: a completion's inputs are the same with or
-  without the read's digest `read:<task>` among the task's joined inputs. Fault: `Faults/ReadDigestStale.lean`.
+  without the read's digest `read:<task>` among the task's joined inputs, on both report outcomes. Fault:
+  `Faults/ReadDigestStale.lean`.
 - Row 8b (`workflow/attestation.go:1045-1047`): `unread_waits_for_join`: the settle's last pass leaves as it was each
   task whose join is not ready (an input it reads through an attester still runs). Fault:
   `Faults/UnreadJoinUnready.lean`.
@@ -120,12 +122,103 @@ theorem keep_loop (p : Input → Bool) : ∀ (l acc : List Input),
       show (forIn (m := Id) l acc _) = _
       exact keep_loop p l acc
 
-/-- The copy's completion inputs read no `read:` key. -/
-theorem completion_reads_no_digest : CompletionReadsNoDigest completionInputs := by
+/-- The ordinary report has the original rule on every model input, without extra premises. -/
+theorem completion_reads_no_digest_ordinary :
+    CompletionReadsNoDigest (fun s t place => completionInputs s t place false) := by
   intro s t place
   unfold completionInputs dropDigest
-  simp only [keep_loop, List.filter_filter, Bool.and_assoc, Bool.and_self]
-  rfl
+  simp only [joinInputsForReport, reworkReady, Bool.false_and, Bool.not_false, Bool.and_true, Bool.true_or,
+    keep_loop, List.filter_filter, Bool.and_assoc, Bool.and_self] <;> rfl
+
+private theorem headOf_absent {l : List Input} {key : String}
+    (h : ¬ ∃ x ∈ l, x.key = key) : headOf l key = "" := by
+  unfold headOf
+  rcases hb : binarySearchFunc l key (fun x k => compare x.key k) with ⟨i, found⟩
+  cases found with
+  | false => rfl
+  | true =>
+    have hf := binarySearchFunc_found (x := l) (v := key) (cmp := fun x k => compare x.key k) (by rw [hb])
+    rw [hb] at hf
+    have hm : l.getD i default ∈ l := by
+      rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hf.1]
+      exact List.getElem_mem hf.1
+    exact (h ⟨l.getD i default, hm, Std.LawfulEqOrd.eq_of_compare hf.2⟩).elim
+
+/-- Filtering `read:` keys preserves a lookup of any other key, whether present or absent. -/
+private theorem headOf_dropDigest {t : Task} {key : String}
+    (hs : t.joinedInputs.Pairwise (fun a b => a.key < b.key))
+    (hk : "read:".toList.isPrefixOf key.toList = false) :
+    headOf (dropDigest t).joinedInputs key = headOf t.joinedInputs key := by
+  by_cases h : ∃ x ∈ t.joinedInputs, x.key = key
+  · obtain ⟨x, hx, rfl⟩ := h
+    have hs' : (dropDigest t).joinedInputs.Pairwise (fun a b => a.key < b.key) :=
+      List.Pairwise.filter _ hs
+    have hx' : x ∈ (dropDigest t).joinedInputs := by
+      change x ∈ t.joinedInputs.filter (fun i => !("read:".toList.isPrefixOf i.key.toList))
+      exact List.mem_filter.mpr ⟨hx, by simp only [hk, Bool.not_false]⟩
+    rw [Progress.headOf_mem hs' hx', Progress.headOf_mem hs hx]
+  · have h' : ¬ ∃ x ∈ (dropDigest t).joinedInputs, x.key = key := by
+      rintro ⟨x, hx, he⟩
+      simp only [dropDigest, List.mem_filter] at hx
+      exact h ⟨x, hx.1, he⟩
+    rw [headOf_absent h', headOf_absent h]
+
+private theorem taskOf_noReadKey {tasks : List Task}
+    (h : ∀ u ∈ tasks, "read:".toList.isPrefixOf u.id.toList = false) (id : String) :
+    "read:".toList.isPrefixOf (taskOf tasks id).1.id.toList = false := by
+  unfold taskOf
+  rcases hi : taskIndex tasks id with ⟨i, ok⟩
+  cases ok with
+  | false => rfl
+  | true =>
+    have hm := (C5Frames.taskIndex_found (l := tasks) (id := id) (by rw [hi])).2.1
+    rw [hi] at hm
+    exact h _ hm
+
+private theorem joinInputsForReport_dropDigest (tasks : List Task) (t : Task)
+    (hs : t.joinedInputs.Pairwise (fun a b => a.key < b.key))
+    (hr : ∀ id, reworkReady (dropDigest t) (taskOf tasks id).1 true = reworkReady t (taskOf tasks id).1 true) :
+    joinInputsForReport tasks (dropDigest t) true = joinInputsForReport tasks t true := by
+  have hn : (dropDigest t).needs = t.needs := rfl
+  have hi : implementationInputs tasks (dropDigest t) = implementationInputs tasks t := rfl
+  unfold joinInputsForReport
+  simp only [hn, hi]
+  try dsimp only
+  congr 2
+  apply forIn_congr_body
+  intro id acc
+  have hw : headOf (dropDigest t).joinedInputs ("work:" ++ id) = headOf t.joinedInputs ("work:" ++ id) :=
+    headOf_dropDigest hs (by rw [String.toList_append] <;> rfl)
+  have hrid := hr id
+  rcases htask : taskOf tasks id with ⟨need, ok⟩
+  rw [htask] at hrid
+  try dsimp only at hrid ⊢
+  simp only [hrid, hw]
+
+/-- Completion inputs do not read `read:` metadata. A failing report also looks up a possibly reworking
+input by task ID, so that ID must not begin with the reserved `read:` prefix: on arbitrary model inputs,
+otherwise deleting metadata could delete the entry used to decide readiness. The other lookup begins
+with `work:` and cannot collide. Both lookups use binary search, so their list must be sorted by key. -/
+theorem completion_reads_no_digest (s : State) (t : Task) (place : Int64) (fails : Bool)
+    (h : fails = true → t.joinedInputs.Pairwise (fun a b => a.key < b.key) ∧
+      ∀ u ∈ s.tasks, "read:".toList.isPrefixOf u.id.toList = false) :
+    completionInputs s t place fails = completionInputs s (dropDigest t) place fails := by
+  cases fails with
+  | false => exact completion_reads_no_digest_ordinary s t place
+  | true =>
+    obtain ⟨hs, hkeys⟩ := h rfl
+    have hr (id : String) :
+        reworkReady (dropDigest t) (taskOf s.tasks id).1 true = reworkReady t (taskOf s.tasks id).1 true := by
+      unfold reworkReady
+      rw [headOf_dropDigest hs (taskOf_noReadKey hkeys id)]
+    have hj := joinInputsForReport_dropDigest s.tasks t hs hr
+    have hi : implements (dropDigest t) = implements t := rfl
+    have ha : attestedInputs s (dropDigest t) place = attestedInputs s t place := rfl
+    have hid : (dropDigest t).id = t.id := rfl
+    have hf : (dropDigest t).joinedInputs =
+        t.joinedInputs.filter (fun i => !("read:".toList.isPrefixOf i.key.toList)) := rfl
+    unfold completionInputs
+    simp only [hi, hj, ha, hid, hr, hf, keep_loop, List.filter_filter, Bool.and_assoc, Bool.and_self] <;> rfl
 
 /-! ## Row 8b: the join-ready check -/
 
@@ -149,11 +242,14 @@ theorem unready_not_returned {s : State} {t : Task} (hr : (readInputs s t).2 = f
   have hl : readLacksInput s t = false := by
     unfold readLacksInput
     simp [hs]
+  have hm : passMoved s t = false := by
+    unfold passMoved
+    simp [hs]
   constructor
   · unfold returnsLacking
-    simp [hl, hu]
+    simp [hl, hu, hm]
   · unfold rejoinsUnread
-    simp [hu]
+    simp [hu, hm]
 
 /-- The copy's settle waits for a task's join. -/
 theorem unread_waits_for_join : WaitsWhileJoinUnready returnLacking := by
@@ -172,24 +268,24 @@ theorem lackingInputs_mem (s : State) (t : Task) (i : Input) :
 
 /-- Main's rule over what a return carries to the start (`workflow/attestation.go:787-808` at 22fa0ba1): where the
 task's read lacks inputs, its joined head and each input it lacks (`lackingInputs`), which the start names for its
-implementer to merge; else no read can serve it, and the start says so: its passed head and that its step has no run in
-this generation. -/
+implementer to merge; else, where its pass did not go stale (`passMoved`), no read can serve it, and the start
+says so: its passed head and that its step has no run in this generation. -/
 def NamesLacking (why : State → Task → Task → FailedInput) : Prop :=
   ∀ s t u,
     (readLacksInput s t = true →
       (why s t u).lacking = lackingInputs s t ∧ (why s t u).unread = false ∧ (why s t u).head = u.joinedHead) ∧
-    (readLacksInput s t = false →
+    (readLacksInput s t = false → passMoved s t = false →
       (why s t u).unread = true ∧ (why s t u).lacking = [] ∧ (why s t u).head = u.passedHead)
 
 /-- The copy's return names what its head lacks. -/
 theorem start_names_lacking : NamesLacking lackingWhy := by
   intro s t u
-  refine ⟨fun h => ?_, fun h => ?_⟩
+  refine ⟨fun h => ?_, fun h hm => ?_⟩
   · unfold lackingWhy
     simp only [h, ↓reduceIte]
     refine ⟨?_, ?_, ?_⟩ <;> first | trivial | rfl
   · unfold lackingWhy
-    simp only [h, Bool.false_eq_true, ↓reduceIte]
+    simp only [h, hm, Bool.false_eq_true, ↓reduceIte]
     refine ⟨?_, ?_, ?_⟩ <;> first | trivial | rfl
 
 /-! ## Row 7b: no read at a merged gate -/
@@ -210,14 +306,14 @@ theorem merged_gate_asks_no_read : AsksNoMergedRead mergeAttested := by
 /-! ## Row 12: nobody is told that merged work failed -/
 
 /-- Main's rule over a revoke `ret` (`workflow/attestation.go:427-436` at 22fa0ba1, `returnable`): where a failure of
-the task at `ti`, which implements nothing, names failed inputs, the revoke is: the task waits for attestation
-(`waitAttestation`), the tasks that need a failed input whose work is not on main are told its failed head
+the task at `ti`, which implements nothing, names failed inputs and no task verifies, the revoke is: the task waits for
+attestation (`waitAttestation`), the tasks that need a failed input whose work is not on main are told its failed head
 (`failedTells` over those inputs), and each failed input returns in turn (`returnInputTrace`). An input whose work is on
-main is told to nobody. -/
+main is told to nobody. While a task verifies the inputs are held, not returned (`returnAttested_held_trace`). -/
 def TellsOffMain (ret : Stepping → Nat → Handoff → Bool × Stepping) : Prop :=
   ∀ st ti c, st.s.attests = true → implements (st.s.tasks.getD ti default) = false →
     attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ [] →
-    failedFor st ti ≠ [] →
+    failedFor st ti ≠ [] → aTaskVerifies st.s.tasks = false →
     let t := st.s.tasks.getD ti default
     let W := waitAttestation st ti
     (ret st ti c).2 =
@@ -225,8 +321,8 @@ def TellsOffMain (ret : Stepping → Nat → Handoff → Bool × Stepping) : Pro
         (rowAt st.s.rows t.id t.«at» (stepAt t t.«at»).1.role) c (failedFor st ti)).2
 
 /-- The copy's revoke tells no one that merged work failed. -/
-theorem revoke_tells_off_main : TellsOffMain returnAttested := fun st ti c ha himp hin hf =>
-  returnAttested_input_trace st ti c ha himp hin hf
+theorem revoke_tells_off_main : TellsOffMain returnAttested := fun st ti c ha himp hin hf hv =>
+  returnAttested_input_trace st ti c ha himp hin hf hv
 
 /-- The tells of a revoke each name a failed input whose work is not on main (the effect-level reading of
 `revoke_tells_off_main`, from `input_tells_prefix`). -/
@@ -254,6 +350,8 @@ theorem revoke_tells_name_off_main (st : Stepping) (ti : Nat) (c : Handoff)
 #guard_msgs in #print axioms answers_only_compared
 /-- info: 'Workflow.Main9982Rules.uncompared_read_due' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms uncompared_read_due
+/-- info: 'Workflow.Main9982Rules.completion_reads_no_digest_ordinary' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms completion_reads_no_digest_ordinary
 /-- info: 'Workflow.Main9982Rules.completion_reads_no_digest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms completion_reads_no_digest
 /-- info: 'Workflow.Main9982Rules.unread_waits_for_join' depends on axioms: [propext, Classical.choice, Quot.sound] -/

@@ -9,13 +9,13 @@
 # served inside the namespace (manifests/oidc-issuer.yaml), since the namespace's pods reach
 # nothing outside it.
 #
-# Every setting the listener reads from its environment is read from its own code (cmd/listener
-# and the packages of this module it links), and each is classified in
-# loadtest/cluster_listener_settings_test.go: set as production sets it, set to the copy's own, or
-# not set, each with production's source and the reason; a setting production renders for the Go
-# runtime, GOMEMLIMIT, is classified there too. TestEveryListenerSettingIsClassifiedForTheCopy
-# fails by name on a setting no row holds, and TestTheCopysListenerSetsEachSettingAsClassified
-# holds each run shape's render of this file to the rows.
+# Production's renderer lives in a private repository. testdata/production-listener-env.txt holds
+# its listener's rendered setting names and public values at the same commit as Dispatch's values;
+# private URLs and Secret values stay out. cluster_listener_settings_test.go reads that snapshot
+# beside the settings the listener's own code reads, so a setting production starts rendering
+# cannot stay classed as unset. Each setting either keeps production's value or has a stated
+# reason for the copy's value or omission. The tests also check the Go runtime's rendered settings
+# and hold every run shape's render of this file to those classes.
 apiVersion: v1
 kind: Service
 metadata:

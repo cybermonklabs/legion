@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // searchItemsWorkerInterval is how often the worker drains search_items_queue. A second, so that a
@@ -44,10 +45,11 @@ func RunSearchItemsWorker(ctx context.Context, database *store.Store) {
 }
 
 // drainSearchItemsQueue runs the worker's batches until one takes fewer than a full batch
-// (store.SearchItemsQueueBatch), fails, or ctx ends.
+// (store.SearchItemsQueueBatch), fails, or ctx ends. The server's database holds the head's
+// schema (versions.HeadForm).
 func drainSearchItemsQueue(ctx context.Context, database *store.Store) {
 	for ctx.Err() == nil {
-		taken, err := database.DrainSearchItemsQueue(ctx)
+		taken, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm)
 		if err != nil {
 			if ctx.Err() == nil {
 				slog.Error("dispatch: a search items worker batch failed; its queue rows wait for the next tick", "error", err)
@@ -98,7 +100,7 @@ func RunSearchItemsFill(ctx context.Context, database *store.Store, leases duty.
 func runSearchItemsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases) {
 	runLeasedFill(ctx, c, leases, searchItemsFillLease, fillLoop{
 		fill:           database.FillSearchItems,
-		done:           database.SearchItemsFillDone,
+		done:           func(ctx context.Context) (bool, error) { return store.SearchItemsFillDone(ctx, database.Pool) },
 		retry:          searchItemsFillRetry,
 		gone:           store.ErrSearchItemsFillGone,
 		table:          "search_items_fill",

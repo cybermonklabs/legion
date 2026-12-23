@@ -1,5 +1,5 @@
 kind: Changed
-body: '`legion-testpg` starts PostgreSQL with `max_connections` 1055, up from 1047, because a Dispatch server now opens up to 129 connections, one more for the commit stamps'' listener of live delivery''s series.'
+body: '`legion-testpg` starts PostgreSQL with `max_connections` 1079, up from 1063, because a Dispatch server now opens up to 132 connections, two more for the connections that listen for and send the commit times of live delivery''s series.'
 time: 2026-12-02T09:18:50Z
 custom:
     Issue: INFRA-7159

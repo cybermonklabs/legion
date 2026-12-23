@@ -63,13 +63,22 @@ var itemRowLockNoRow = map[string]map[string]string{
 	"internal/dispatch/refs/refs.go": {"queueStamp": itemRowCallersTransaction},
 
 	// Writers that take no owner lock, each by its census entry's own exception.
+	"cmd/dispatch-seed/inbox_reader.go": {
+		"writeInboxReader":         itemRowNoOwnerLock,
+		"writeReaderConversations": itemRowNoOwnerLock,
+	},
 	"cmd/dispatch-seed/write_items.go": {
 		"writeAsks":     itemRowNoOwnerLock,
 		"writeComments": itemRowNoOwnerLock,
 		"writeMessages": itemRowNoOwnerLock,
 	},
+	"going/eval/write.go": {
+		"writeEvalAsks": itemRowNoOwnerLock,
+		"writeComment":  itemRowNoOwnerLock,
+		"writeMessages": itemRowNoOwnerLock,
+	},
 	"internal/dispatch/api/broadcasts.go":       {"writeBroadcast": itemRowNoOwnerLock},
-	"internal/dispatch/docs/decided_wording.go": {"restoreWordings": itemRowNoOwnerLock},
+	"internal/dispatch/docs/decided_wording.go": {"restoreWordings": itemRowCallersTransaction},
 	"internal/cipher/natshold/store.go": {
 		"DeleteCohort": itemRowNoOwnerLock,
 		"Move":         itemRowNoOwnerLock,
@@ -97,7 +106,19 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"shiftTableTimes":  itemRowNoOwnerLock,
 		"writeDeferred":    itemRowNoOwnerLock,
 	},
-	"loadtest/copy_scrub.go": {"scrubTableTextCols": itemRowNoOwnerLock},
+	"loadtest/copy_private_ids.go": {
+		"dropOldKeyRows": itemRowNoOwnerLock,
+		"rewriteRows":    itemRowNoOwnerLock,
+	},
+	"loadtest/copy_private_text.go": {
+		"scrubPrivateNodeAttributes": itemRowNoOwnerLock,
+		"scrubPrivateValueTuples":    itemRowNoOwnerLock,
+	},
+	"loadtest/copy_rename.go": {"renameWholeNames": itemRowNoOwnerLock},
+	"loadtest/copy_scrub.go": {
+		"reseedOneDocumentRoomTx": itemRowNoOwnerLock,
+		"scrubTableTextCols":      itemRowNoOwnerLock,
+	},
 }
 
 // TestTheLockTablePlacesEveryWriterTheCensusNames holds the lock table and the census to each

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -81,6 +83,7 @@ func isVectorType(udtName string) bool {
 // is classified by its rule, PKCols aside, which names the key the scrub updates by and no class;
 // and every pgvector column of a replicate table the copy writes is in VectorCols.
 func TestEveryTableOfTheSchemaHasACopyRule(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 
@@ -128,13 +131,35 @@ func TestEveryTableOfTheSchemaHasACopyRule(t *testing.T) {
 		t.Fatalf("iterate public columns: %v", err)
 	}
 
+	// A partition with no rule of its own takes its partitioned table's, as the copy's own check
+	// does (copyTablesWithNoRule).
+	rootOf := map[string]string{}
+	rootRows, err := database.Pool.Query(ctx, `
+		select c.relname::text, root.relname::text
+		from pg_class c
+		join pg_class root on root.oid = pg_partition_root(c.oid)
+		where c.relnamespace = 'public'::regnamespace and c.relispartition
+	`)
+	if err != nil {
+		t.Fatalf("list public partitions: %v", err)
+	}
+	var partition, root string
+	if _, err := pgx.ForEachRow(rootRows, []any{&partition, &root}, func() error {
+		rootOf[partition] = root
+		return nil
+	}); err != nil {
+		t.Fatalf("list public partitions: %v", err)
+	}
+
 	var failures []string
 	tableSet := map[string]bool{}
 	for _, table := range tables {
 		tableSet[table] = true
 		rule, ok := copyRules[table]
 		if !ok {
-			failures = append(failures, fmt.Sprintf("table %q has no copy rule", table))
+			if _, inherited := copyRules[rootOf[table]]; !inherited {
+				failures = append(failures, fmt.Sprintf("table %q has no copy rule", table))
+			}
 			continue
 		}
 		cols := colsByTable[table]
@@ -257,6 +282,7 @@ func newCopyTestServer(t *testing.T, database *store.Store) http.Handler {
 // has a rebuild-on-read test and that the server rebuilds its rows on read after the copy empties
 // the table.
 func TestCacheTablesRebuildOnRead(t *testing.T) {
+	t.Parallel()
 	// search_term_stats and search_term_totals are both rebuilt by one GET
 	// /api/v1/projects/{key}/related, so set the related check up once and let each table's
 	// subtest check its own rows.
@@ -396,6 +422,7 @@ func copyTestPost(t *testing.T, handler http.Handler, path, body string) []byte 
 // vectors (textversions.FillToHorizon over the copied event log) for the source issue and for its
 // replica, and the single search_text_versions_fill cursor row survives the copy.
 func TestDerivedTablesRebuildAfterTheCopy(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	t.Run("write", func(t *testing.T) {
@@ -406,7 +433,7 @@ func TestDerivedTablesRebuildAfterTheCopy(t *testing.T) {
 	})
 	// Populate search_text_versions (and its fill cursor) from the server writes, as the running
 	// server would, so the copy has source rows to replicate.
-	if err := textversions.FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
+	if err := textversions.FillToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 		t.Fatalf("FillToHorizon before copy: %v", err)
 	}
 	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
@@ -448,6 +475,7 @@ func TestDerivedTablesRebuildAfterTheCopy(t *testing.T) {
 // Without the cursor reset the clone's done survives the copy, the fill does nothing and search_items
 // stays empty, which the per-kind counts below catch.
 func TestCopyResetsTheSearchItemsFillSoTheServerRebuildsIt(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	writeResumeCopySource(t, database)
@@ -455,7 +483,7 @@ func TestCopyResetsTheSearchItemsFillSoTheServerRebuildsIt(t *testing.T) {
 	// it was written, and the worker drains the queue into search_items. The migration recorded the
 	// fill done on the empty database, so a production clone holds search_items full with done true.
 	for {
-		n, err := database.DrainSearchItemsQueue(ctx)
+		n, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm)
 		if err != nil {
 			t.Fatalf("drain search_items_queue for the source: %v", err)
 		}
@@ -463,7 +491,7 @@ func TestCopyResetsTheSearchItemsFillSoTheServerRebuildsIt(t *testing.T) {
 			break
 		}
 	}
-	if done, err := database.SearchItemsFillDone(ctx); err != nil {
+	if done, err := store.SearchItemsFillDone(ctx, database.Pool); err != nil {
 		t.Fatalf("read the source fill's done: %v", err)
 	} else if !done {
 		t.Fatal("the source's search-items fill is not recorded done")
@@ -505,6 +533,7 @@ func TestCopyResetsTheSearchItemsFillSoTheServerRebuildsIt(t *testing.T) {
 // grandchild its inherited row (inherited true), matching the source's counts times 3, while
 // keeping the priority_members_fill singleton row intact.
 func TestCopyKeepsPriorityMembersAcrossReplicas(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 

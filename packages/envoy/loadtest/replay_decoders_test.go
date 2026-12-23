@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -29,6 +30,7 @@ var replayTransport = []string{
 	"(*github.com/sjawhar/envoy/loadtest.api).callRawKeyed",
 	"(*github.com/sjawhar/envoy/loadtest.api).callRetry",
 	"(*github.com/sjawhar/envoy/loadtest.api).callRetryKeyed",
+	"(*github.com/sjawhar/envoy/loadtest.api).callRetryRawKeyed",
 	"(*github.com/sjawhar/envoy/loadtest.replayFetcher).get",
 	"(*github.com/sjawhar/envoy/loadtest.replayFetcher).cached",
 	"(*github.com/sjawhar/envoy/loadtest.replayFetcher).cachedOrUnavailable",
@@ -101,7 +103,7 @@ func decodeRecords() map[string]decodeRecord {
 		"main.servedAskEventPayload":        {servedAskEventPayload{}, "an ask.* event's payload", goType(model.AskEventPayload{})},
 		"main.refsAnswer":                   {refsAnswer{}, "GET /api/v1/issues/{key}/references", goType(model.IssueReferences{})},
 		"main.servedIssue":                  {servedIssue{}, "an issue (POST /api/v1/issues, GET /api/v1/issues/{key})", goType(model.Issue{})},
-		"main.servedIssueSummary":           {servedIssueSummary{}, "a row of GET /api/v1/issues", goType(model.IssueSummary{})},
+		"main.servedIssueSummary":           {servedIssueSummary{}, "a row of GET /api/v1/issues", goType(displaymodel.IssueSummary{})},
 		"main.servedArtifact":               {servedArtifact{}, "a row of an issue's artifact listing", goType(model.Artifact{})},
 		"main.servedArtifactBlock":          {servedArtifactBlock{}, "a block of GET /api/v1/artifacts/{id}/blocks", goType(model.ArtifactBlock{})},
 		"main.servedAsk":                    {servedAsk{}, "an ask", goType(model.Ask{})},
@@ -117,6 +119,7 @@ func decodeRecords() map[string]decodeRecord {
 // decode into a type the list does not name, or a record field the server does not carry, fails
 // by name.
 func TestTheReplayDecodesOnlyFieldsOfTheServersShapes(t *testing.T) {
+	t.Parallel()
 	records := decodeRecords()
 	seen := map[string]bool{}
 	for _, f := range wirecheck.Check(t, "..", []string{"./loadtest"}, "github.com/sjawhar/envoy/internal/dispatch/model", replayTransport) {
@@ -167,6 +170,7 @@ func TestTheReplayDecodesOnlyFieldsOfTheServersShapes(t *testing.T) {
 // The field check names a field a record reads that the server's shape does not carry, at its
 // path, as F-dispatch-server-444 found: a comment answer read for a payload's thread_root_id.
 func TestReadsBeyondNamesAFieldTheServerDoesNotCarry(t *testing.T) {
+	t.Parallel()
 	type reply struct {
 		ID     string `json:"id"`
 		Thread string `json:"thread_root_id"`

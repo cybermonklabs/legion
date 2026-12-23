@@ -28,7 +28,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/errgroup"
 
-	"github.com/sjawhar/envoy/internal/oauthrefusal"
+	"github.com/sjawhar/envoy/cipheroauth"
 )
 
 // replayIDsDDL is the logged-to-local id map a seed writes as it goes and a resumed seed reads,
@@ -119,7 +119,7 @@ func runReplaySeed(args []string) error {
 	s := &replaySeeder{
 		b: b, api: newAPI(ep.dispatch, ep.token, *workers*2+2), pool: pool, rngSeed: *rngSeed,
 		dispatchPID: ep.pids["dispatch"], workers: *workers,
-		lg: newLogger("replay-seed"), start: time.Now(), pause: time.Sleep,
+		lg: newLogger("replay-seed"), start: time.Now(),
 		marks: map[string]int{}, counts: map[string]int{}, rules: map[string]int{}, skipped: map[string]int{},
 	}
 	if *opsLog != "" {
@@ -156,9 +156,9 @@ type replaySeeder struct {
 	workers     int
 	lg          *log.Logger
 	start       time.Time
-	// pause waits out write's backoff before it tries a transient answer again: time.Sleep, which
-	// runReplaySeed sets.
-	pause func(time.Duration)
+	// versionRead is versionSize's statement, which run writes once for the form the database
+	// stores a document version in (versionForm).
+	versionRead string
 
 	mu      sync.Mutex
 	ops     *csv.Writer
@@ -191,6 +191,12 @@ func (s *replaySeeder) run(ctx context.Context, plans []seedIssuePlan) error {
 		return err
 	}
 	s.ids = ids
+	form, err := versionForm(ctx, s.pool)
+	if err != nil {
+		return err
+	}
+	s.versionRead = `select ` + form.SizeOf("") + `, coalesce(` + form.TextOf("") + `, '')
+		from public.artifact_versions where artifact_id = $1 and number = $2`
 	seeded := 0
 	for _, p := range plans {
 		if !p.placeholder() {
@@ -338,11 +344,10 @@ type seedWrite struct {
 }
 
 // write sends one write, retrying a transport error or an outage status (a 408, a 429, a 5xx) with
-// backoff, waited out with pause, and records it in the counts and the ops log. A 2xx or a status
-// in ok returns the body; any other status is a *seedError. A write the seed's context ended
-// returns that context's error alone: its cause is the error another issue's write failed with
-// (errgroup), and wrapped here it would read as this write's own refusal (anchored would take
-// another write's 413 for its quote's).
+// backoff, and records it in the counts and the ops log. A 2xx or a status in ok returns the body;
+// any other status is a *seedError. A write the seed's context ended returns that context's error
+// alone: its cause is the error another issue's write failed with (errgroup), and wrapped here it
+// would read as this write's own refusal (anchored would take another write's 413 for its quote's).
 func (s *replaySeeder) write(ctx context.Context, sw seedWrite) ([]byte, error) {
 	backoff := 250 * time.Millisecond
 	for attempt := 0; ; attempt++ {
@@ -351,7 +356,7 @@ func (s *replaySeeder) write(ctx context.Context, sw seedWrite) ([]byte, error) 
 		after := s.ticks()
 		if res.transient() && attempt < 10 && ctx.Err() == nil {
 			s.lg.Printf("%s %s: transient status %d (%v); retrying in %s", sw.step, sw.logged, res.status, errClass(res.err), backoff)
-			s.pause(backoff)
+			time.Sleep(backoff)
 			backoff = min(2*backoff, 8*time.Second)
 			continue
 		}
@@ -907,13 +912,12 @@ func (s *replaySeeder) history(ctx context.Context, key string, docs map[string]
 	return nil
 }
 
-// versionSize is a version's size as Dispatch serves it (coalesce(size, octet_length(markdown)))
-// and its markdown.
+// versionSize is a version's size as Dispatch serves it (versions.Form.SizeOf) and its text
+// (versions.Form.TextOf), read in the database's form (replaySeeder.versionRead).
 func (s *replaySeeder) versionSize(ctx context.Context, artifactID string, n int) (int, string, error) {
 	var size int
 	var markdown string
-	err := s.pool.QueryRow(ctx, `select coalesce(size, octet_length(markdown)), coalesce(markdown, '')
-		from public.artifact_versions where artifact_id = $1 and number = $2`, artifactID, n).Scan(&size, &markdown)
+	err := s.pool.QueryRow(ctx, s.versionRead, artifactID, n).Scan(&size, &markdown)
 	return size, markdown, err
 }
 
@@ -1287,11 +1291,11 @@ func (s *replaySeeder) anchored(ctx context.Context, kind, key string, d *issueD
 				s.addMark(d.local, 1)
 				return local, s.ids.put(ctx, rowKind, logged, local)
 			}
-			// Only a 4xx that is no outage refuses the quote (oauthrefusal.Refuses): an outage
+			// Only a 4xx that is no outage refuses the quote (cipheroauth.Refuses): an outage
 			// status (a 408 or a 429, past write's retries) says nothing of the quote, so the seed
 			// stops on it rather than anchoring the item on another sentence.
 			var se *seedError
-			if !errors.As(err, &se) || !oauthrefusal.Refuses(se.status) {
+			if !errors.As(err, &se) || !cipheroauth.Refuses(se.status) {
 				return "", err
 			}
 			s.lg.Printf("%s %s: quote refused (branch %s, status %d code %q)", kind, logged, choice.Branch, se.status, se.code)

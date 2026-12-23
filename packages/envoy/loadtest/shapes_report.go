@@ -376,15 +376,15 @@ func ruleRecalls(runs []judgedRun, recalls []shapeRecall) (voided []int) {
 		m := slices.IndexFunc(recalls, func(c shapeRecall) bool { return c.Copy == rec.Copy && c.DumpSnapshot.Equal(rec.DumpSnapshot) })
 		switch {
 		case m < 0:
-			r.Pending = fmt.Sprintf("pending: its copy %s's recall check on dump %s is not in", rec.Copy, stamp(rec.DumpSnapshot))
+			r.Pending = cmp.Or(r.Pending, fmt.Sprintf("pending: its copy %s's recall check on dump %s is not in", rec.Copy, stamp(rec.DumpSnapshot)))
 		case recalls[m].Fault == shapeRecallFaultAwaitingDryRun:
-			r.Pending = fmt.Sprintf("pending: its copy %s's recall check on dump %s waits for a fix's dry run", rec.Copy, stamp(rec.DumpSnapshot))
+			r.Pending = cmp.Or(r.Pending, fmt.Sprintf("pending: its copy %s's recall check on dump %s waits for a fix's dry run", rec.Copy, stamp(rec.DumpSnapshot)))
 		case recalls[m].held():
 			why := "ended " + recalls[m].Outcome
 			if recalls[m].Fault == shapeRecallFaultInput {
 				why = "ended on one of the campaign's inputs"
 			}
-			r.Pending = fmt.Sprintf("held: its copy %s's recall check on dump %s %s, so the copy's runs are held", rec.Copy, stamp(rec.DumpSnapshot), why)
+			r.Pending = cmp.Or(r.Pending, fmt.Sprintf("held: its copy %s's recall check on dump %s %s, so the copy's runs are held", rec.Copy, stamp(rec.DumpSnapshot), why))
 		case recalls[m].Outcome == shapeRecallMiss:
 			c := recalls[m]
 			r.Void, r.Passes, r.VoidClass = true, false, voidRecall
@@ -703,7 +703,10 @@ type shapeLine struct {
 // says why) keeps its verdict, and Lost names the readings it did not ship; the result reads them
 // from ReadFrom, the later run of its shape and kind that shipped them, whose ForLost names the run
 // it was owed for. LateCause is a late run's cause (shape.json's late.cause), and
-// CopyBuildStartedAt, CopyReadyAt and RunStartedAt are shape.json's times its window is judged on.
+// CopyBuildStartedAt, CopyReadyAt and RunStartedAt are shape.json's times its window is judged on
+// beside the judge's lines, JudgeCopyBuild (copy.snapshot_to_build_hours) and JudgeRunStart
+// (run.ready_to_start_hours); WindowFrom says which judged each bound, and HarnessFault, posted for
+// the architect, says how the judge's start and shape.json's disagree, which leaves the run pending.
 type shapeRun struct {
 	Dir                string                  `json:"dir"`
 	Record             shapeRunRecord          `json:"run"`
@@ -716,6 +719,10 @@ type shapeRun struct {
 	CopyReadyAt        *time.Time              `json:"copy_ready_at,omitempty"`
 	RunStartedAt       *time.Time              `json:"run_started_at,omitempty"`
 	PrewarmRanS        *float64                `json:"prewarm_ran_s,omitempty"`
+	JudgeCopyBuild     *shapeLine              `json:"judge_copy_build,omitempty"`
+	JudgeRunStart      *shapeLine              `json:"judge_run_start,omitempty"`
+	WindowFrom         string                  `json:"window_from,omitempty"`
+	HarnessFault       string                  `json:"harness_fault,omitempty"`
 	NotCounted         string                  `json:"not_counted,omitempty"`
 	Pending            string                  `json:"pending,omitempty"`
 	Counted            bool                    `json:"counted"`
@@ -830,9 +837,10 @@ type shapeCaseResult struct {
 // shape; TakeAgain says why the owner takes a shape again: the shape it took had a counted second
 // run fail, or is stopped. Waiting are the shapes, cheapest first, that are neither out nor
 // eligible and cost no more than their case's cheapest eligible shape (every such shape, where none
-// is eligible); Pending are the shapes not out with a run that waits on its copy's recall check,
-// which run nothing more until it is in. NextDump are the runs the next dump owes; the next wave of
-// this dump runs none of their shapes.
+// is eligible); Pending are the shapes not out with a run that waits on its copy's recall check, or
+// on the architect for a harness fault (HarnessFaults, each run's and why), which run nothing more
+// until it is resolved. NextDump are the runs the next dump owes; the next wave of this dump runs
+// none of their shapes.
 // NextDumpRoutes are the shapes a derive's moved copy (-derived) serves whose move finished too
 // late or whose run on it was late, which the next dump restores straight onto the move's disk
 // type. Rerun are the other shapes not out with no counted run, which always run again; SecondRuns
@@ -859,6 +867,7 @@ type shapesSummary struct {
 	TakeAgain       *string              `json:"take_again"`
 	Waiting         []string             `json:"waiting,omitempty"`
 	Pending         []string             `json:"pending,omitempty"`
+	HarnessFaults   []string             `json:"harness_faults,omitempty"`
 	Rerun           []string             `json:"rerun,omitempty"`
 	SecondRuns      []string             `json:"second_runs,omitempty"`
 	SecondRunAsked  []string             `json:"second_run_asked,omitempty"`
@@ -882,7 +891,9 @@ type shapeCopyStop struct {
 	Reason        string      `json:"reason"`
 }
 
-const shapesRule = "a run is void when it started more than 24 hours after its copy was ready, when a void.* line does not " +
+const shapesRule = "a run is void when it started more than 24 hours after its copy was ready (the judge's run.ready_to_start_hours, where shape.json's " +
+	"start lies within 60 s of it, a wider gap being a harness fault for the architect that leaves the run pending, and shape.json's times where the judge " +
+	"left the line unmeasured, as on a seed's dry run), when a void.* line does not " +
 	"pass or the report holds none, when its instance differs from its shape in the shape table, or when it is short (a gated run.* " +
 	"or load.* line does not pass, or a shared run's neighbour load sent under 0.95 of its calibrated schedule in any measured minute) and no CPU or search " +
 	"line fails, a short run that already misses a limit failing; a counted run passes when both database CPU lines pass " +
@@ -898,7 +909,8 @@ const shapesRule = "a run is void when it started more than 24 hours after its c
 	"and dump replaces it; a control counts in no shape; a late run (one that could not start within 24 hours of its copy's ready time), of any kind and for any " +
 	"cause, counts for nothing and runs on the next dump, longest waiting first, and no rule blames a shape for it; a second run " +
 	"and its two controls, which start in one wave of their case on clones of one copy, go to the next dump together where any " +
-	"of the three is late; a run whose copy's build started more than 24 hours after its dump's snapshot goes to the next dump " +
+	"of the three is late; a run whose copy's build started more than 24 hours after its dump's snapshot (the judge's copy.snapshot_to_build_hours, " +
+	"else shape.json's copy_build_started_at) goes to the next dump " +
 	"with its copy void, and so do the planned runs of a copy that died, neither counting toward a stop or a hold, but n4-48's Hyperdisk copy's " +
 	"death makes its runs late from their own steps; a planned run " +
 	"whose clone could not be made and patched in time, with no run, goes to the next dump, late for want of a place only where every place it could take " +
@@ -1165,12 +1177,6 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 			run.VoidClass = class
 		}
 	}
-	if start, ready := run.RunStartedAt, run.CopyReadyAt; start != nil && ready != nil {
-		if _, end := runWindow(*ready); start.After(end) {
-			void(voidRunStart, fmt.Sprintf("it started at %s, %s after its copy was ready at %s, past 24 hours",
-				start.UTC().Format(time.RFC3339), start.Sub(*ready), ready.UTC().Format(time.RFC3339)))
-		}
-	}
 	// The base's build runs no prewarm and none of the head's settings, and a record that names no
 	// settings is no reading of them.
 	if haveSettings && kind != shapeKindControl && settings.DispatchEnv != nil {
@@ -1229,8 +1235,8 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 			if m.State != measurePass {
 				void(voidLineClass(m.ID), fmt.Sprintf("%s is %s", m.ID, m.State))
 			}
-		case m.ID == measureRunDumpAge:
-			// The window is judged on shape.json's times, not on the dump's age.
+		case m.ID == measureCopySnapshotToBuild || m.ID == measureRunReadyToStart:
+			// The window is judged on these beside shape.json's times (judgeWindow).
 			continue
 		case !m.Gated:
 			continue
@@ -1258,6 +1264,7 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 		}
 		run.Lines = append(run.Lines, shapeLine{ID: m.ID, Value: m.Value, Limit: m.Limit, State: m.State})
 	}
+	judgeWindow(&run, rep.Measures, void)
 	if arg.Case == shapeShared && neighbours && load.ScheduleLowestMinuteShare < neighbourMinuteSentFloor {
 		short = append(short, fmt.Sprintf("the neighbour load sent %.3f of its calibrated schedule in its lowest measured minute, under %.2f",
 			load.ScheduleLowestMinuteShare, neighbourMinuteSentFloor))
@@ -1297,6 +1304,80 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 	run.Void = len(run.VoidReasons) > 0
 	run.Passes = !run.Void && len(short) == 0 && run.CPU && run.Search && caseHolds
 	return run, price, nil
+}
+
+// shapeJudgeStartTolerance is how far apart the judge's run start and shape.json's may lie and still
+// agree. shape.json's copy_ready_at is copied from the run's copy.json, which the judge reads too,
+// so only the run's start can differ between them.
+const shapeJudgeStartTolerance = 60 * time.Second
+
+// Where a run's two 24-hour bounds were judged from (WindowFrom): the judge's lines, which decide
+// where they are measured, or shape.json's times alone where the judge left both unmeasured, as on a
+// seed's dry run; a run with one line measured names each bound's source.
+const (
+	shapeWindowFromJudge  = "the judge's copy.snapshot_to_build_hours and run.ready_to_start_hours"
+	shapeWindowFromRecord = "shape.json's times alone: the judge left copy.snapshot_to_build_hours and run.ready_to_start_hours unmeasured"
+)
+
+// judgeWindow judges run's two 24-hour bounds from the judge's lines among measures, where it
+// measured them, and else from shape.json's times. The judge's run start is first held against
+// shape.json's (shapeJudgeStartTolerance): further apart is a harness fault, which leaves the run
+// pending with no verdict on its start; within it, the judge's line decides. The copy's build
+// (copyVoid) is ruled on by the late-run rule.
+func judgeWindow(run *shapeRun, measures []measure, void func(class, reason string)) {
+	line := func(id string) *shapeLine {
+		i := slices.IndexFunc(measures, func(m measure) bool { return m.ID == id && m.Value != nil })
+		if i < 0 {
+			return nil
+		}
+		m := measures[i]
+		return &shapeLine{ID: m.ID, Value: m.Value, Limit: m.Limit, State: m.State}
+	}
+	run.JudgeCopyBuild, run.JudgeRunStart = line(measureCopySnapshotToBuild), line(measureRunReadyToStart)
+	start, ready := run.RunStartedAt, run.CopyReadyAt
+	switch j := run.JudgeRunStart; {
+	case j == nil:
+		if start != nil && ready != nil {
+			if _, end := runWindow(*ready); start.After(end) {
+				void(voidRunStart, fmt.Sprintf("it started at %s, %s after its copy was ready at %s, past 24 hours (shape.json's times: the judge left %s unmeasured)",
+					start.UTC().Format(time.RFC3339), start.Sub(*ready), ready.UTC().Format(time.RFC3339), measureRunReadyToStart))
+			}
+		}
+	case start != nil && ready != nil && (time.Duration(*j.Value*float64(time.Hour))-start.Sub(*ready)).Abs() > shapeJudgeStartTolerance:
+		run.HarnessFault = fmt.Sprintf("the judge's %s is %.4f h, but shape.json's run_started_at %s is %.4f h after its copy_ready_at %s, more than %s apart: the run's start is recorded twice and the records disagree",
+			measureRunReadyToStart, *j.Value, start.UTC().Format(time.RFC3339), start.Sub(*ready).Hours(), ready.UTC().Format(time.RFC3339), shapeJudgeStartTolerance)
+		run.Pending = "pending: a harness fault posted for the architect: " + run.HarnessFault
+	case j.State == measureFail:
+		void(voidRunStart, fmt.Sprintf("the judge's %s is %.2f h, past 24 hours", measureRunReadyToStart, *j.Value))
+	}
+	switch {
+	case run.JudgeCopyBuild != nil && run.JudgeRunStart != nil:
+		run.WindowFrom = shapeWindowFromJudge
+	case run.JudgeCopyBuild == nil && run.JudgeRunStart == nil:
+		run.WindowFrom = shapeWindowFromRecord
+	case run.JudgeCopyBuild != nil:
+		run.WindowFrom = "the judge's " + measureCopySnapshotToBuild + " for its copy's build, shape.json's times for its start: the judge left " + measureRunReadyToStart + " unmeasured"
+	default:
+		run.WindowFrom = "shape.json's times for its copy's build, the judge's " + measureRunReadyToStart + " for its start: the judge left " + measureCopySnapshotToBuild + " unmeasured"
+	}
+}
+
+// copyVoid is why the run's copy is void, its build having started more than 24 hours after its
+// dump's snapshot, "" where it is not: by the judge's copy.snapshot_to_build_hours where the judge
+// measured it, else by shape.json's copy_build_started_at (copyWindow).
+func (r shapeRun) copyVoid() string {
+	if j := r.JudgeCopyBuild; j != nil {
+		if j.State == measureFail {
+			return fmt.Sprintf("the judge's %s is %.2f h, past 24 hours", measureCopySnapshotToBuild, *j.Value)
+		}
+		return ""
+	}
+	if b := r.CopyBuildStartedAt; b != nil {
+		if _, end := copyWindow(r.Record.DumpSnapshot); b.After(end) {
+			return fmt.Sprintf("its build started at %s, past its dump's snapshot plus 24 hours", b.UTC().Format(time.RFC3339))
+		}
+	}
+	return ""
 }
 
 // readWrittenFile reads the file at path, where it exists, into T, the type its writer marshals,
@@ -1486,6 +1567,9 @@ func summarizeShapes(args shapeRunArgs, in shapesInputs) (shapesSummary, error) 
 			run.JobEnded = why
 		}
 		judged = append(judged, judgedRun{arg: arg, run: run, price: price})
+		if run.HarnessFault != "" {
+			sum.HarnessFaults = append(sum.HarnessFaults, fmt.Sprintf("%s, run %s: %s", arg.Name, arg.Dir, run.HarnessFault))
+		}
 	}
 	for dir := range in.jobEnded {
 		if !slices.ContainsFunc(judged, func(j judgedRun) bool { return j.arg.Dir == dir }) {
@@ -2452,14 +2536,11 @@ func ruleLateRuns(runs []judgedRun, unplaced []owedRun, derives []shapeDerive, p
 	for i := range runs {
 		j := &runs[i]
 		rec := j.run.Record
-		if b := j.run.CopyBuildStartedAt; b != nil {
-			if _, end := copyWindow(rec.DumpSnapshot); b.After(end) {
-				j.run.NextDump = true
-				j.run.LateRule = fmt.Sprintf("goes to the next dump: its copy %s's build started at %s, past its dump's snapshot plus 24 hours, so the copy is void; it counts toward no stop and no hold",
-					rec.Copy, stamp(*b))
-				rule.moved = append(rule.moved, i)
-				continue
-			}
+		if why := j.run.copyVoid(); why != "" {
+			j.run.NextDump = true
+			j.run.LateRule = fmt.Sprintf("goes to the next dump: its copy %s is void, %s; it counts toward no stop and no hold", rec.Copy, why)
+			rule.moved = append(rule.moved, i)
+			continue
 		}
 		if !j.run.Late {
 			continue
@@ -2618,7 +2699,7 @@ func nextShapeRuns(sum shapesSummary) string {
 		next = append(next, strings.Join(sum.Rerun, ", ")+" has no counted run yet, so each runs again")
 	}
 	if len(sum.Pending) > 0 {
-		next = append(next, strings.Join(sum.Pending, ", ")+" waits on its copy's recall check before it runs again")
+		next = append(next, strings.Join(sum.Pending, ", ")+" waits on its copy's recall check, or on the architect for a harness fault, before it runs again")
 	}
 	var owed []string
 	for _, n := range sum.NextDump {
@@ -2771,6 +2852,12 @@ func renderShapesMarkdown(sum shapesSummary) string {
 			fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", c.Copy, strings.Join(c.Shapes, ", "), strings.Join(dumps, ", "), c.Reason)
 		}
 	}
+	if len(sum.HarnessFaults) > 0 {
+		b.WriteString("\n**Harness faults, for the architect** (each run stays pending until a fix's records are judged again):\n\n")
+		for _, f := range sum.HarnessFaults {
+			fmt.Fprintf(&b, "- %s\n", f)
+		}
+	}
 	b.WriteString("\nThe next dump owes:\n\n| Shape | Kind | Owed on dump | Waiting since | Run | Steps | Why |\n| --- | --- | --- | --- | --- | --- | --- |\n")
 	for _, n := range sum.NextDump {
 		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s |\n", n.Shape, n.Kind, stamp(n.DumpSnapshot), stamp(n.WaitingSince), cmp.Or(n.Dir, "none: planned, no place"),
@@ -2905,8 +2992,15 @@ does not write; a run without a run.json, or with another kind or layout, is ref
 it. A shape's case is its -run's: shared, beside the other databases under their neighbour load,
 or alone. A ladder run's NAME is its case and its tier's vCPUs (shared-96, alone-64).
 A run is void, and counts for nothing, when:
-  - it started (shape.json's run_started_at, its replay's warm-up) more than 24 hours after its
-    copy was ready (copy_ready_at); the report's run.dump_age_hours is not read;
+  - it started (its replay's warm-up) more than 24 hours after its copy was ready: by the judge's
+    run.ready_to_start_hours (its copy.json's ready time to the run's start) where shape.json's
+    run_started_at less copy_ready_at lies within 60 s of it, the 60 s holding the run's start
+    alone as shape.json copies its ready time from copy.json; further apart is a harness fault
+    (harness_fault, and harness_faults posted for the architect) and the run stays pending (its
+    shape in pending) with no verdict on its start until the records, judged again after the
+    fix, agree; where the judge left the line unmeasured (a seed's dry run), by shape.json's
+    times alone (window_from says which judged each bound; judge_copy_build and judge_run_start
+    post the judge's lines);
   - its graphs-warm.json says the wait gave up (a graph above the bound not walkable, so nothing
     was replayed and it holds no report.json);
   - a void.* line does not pass or the report holds none; the base's build (kind control) is held
@@ -2973,9 +3067,9 @@ own_steps unless the campaign recorded for_place: it could not start within 24 h
 ready time) replayed nothing and counts for nothing; no rule blames its shape for it. The late-run
 rule orders the dumps by snapshot, the campaign's first the earliest that a run, a -derived move or
 a -plan names:
-  - a run whose copy's build started (shape.json's copy_build_started_at) more than 24 hours after
-    its dump's snapshot goes to the next dump with its copy void, counting toward no stop and no
-    hold;
+  - a run whose copy's build started more than 24 hours after its dump's snapshot (the judge's
+    copy.snapshot_to_build_hours where it measured it, else shape.json's copy_build_started_at)
+    goes to the next dump with its copy void, counting toward no stop and no hold;
   - a planned run (-plan, campaign-plan's output for a dump) whose clone_fits is false and that has
     no run directory of its shape, dump and wave goes to the next dump: late from its own steps
     where its copy_fits is false (its copy, n4-48's move, its verdicts' wait, or a place a run
@@ -3062,8 +3156,8 @@ and that the owner takes a shape again
 shapes.json (beside the shapes: cases, each with its shapes in the order the choice reads them
 and price_regional_usd_month, its named shape's, the alone case's with the other databases' own
 instance; controls, near_misses, the counted runs' lines that missed
-their limit by less than 10%, pending, recalls, next_dump, next_dump_routes, copies_late,
-copies_stopped, copies_held_check, windows_late, limits, taken, take_again and campaign_stopped; each shape's layout, its
+their limit by less than 10%, pending, harness_faults, recalls, next_dump, next_dump_routes,
+copies_stopped, copies_held_check, limits, taken, take_again and campaign_stopped; each shape's layout, its
 price_record, its first run's price.json as written, its cpu_p95, the highest of its counted
 runs, its state (pending, late, passed, failed, stopped or held), and each run's counted, its
 neighbour load reached against its targets and its prewarm steps) and SHAPES.md, whose row for
