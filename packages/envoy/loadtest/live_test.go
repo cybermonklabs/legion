@@ -123,6 +123,8 @@ func TestLiveSocketsFollowTheEventsView(t *testing.T) {
 		select {
 		case f := <-frames:
 			got = append(got, f)
+		case <-done:
+			t.Fatalf("socket driver stopped after %d frames, want four after redial", len(got))
 		case <-ctx.Done():
 			t.Fatalf("received %+v, want four event frames after redial", got)
 		}
