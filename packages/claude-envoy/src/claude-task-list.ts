@@ -7,6 +7,7 @@ import {
   type AgentStreamPlanEntry,
   capAgentStreamPlan,
 } from "@legion/contracts"
+import { rememberBoundedEntry } from "@legion/pi-shared/bounded-set"
 import { isNativeClaudeSessionId } from "./claude-session"
 import { claudePlanStatus, fieldsOf, planEntry, stringOf } from "./claude-tool-kinds"
 
@@ -44,6 +45,8 @@ interface TaskEvent {
   readonly order: number
   readonly toolCallId: string
   readonly change: ClaudeTaskChange
+  /** The whole list the oldest updates made, folded into one (`#compact`). */
+  readonly folded?: true
 }
 
 /** The most updates the list keeps one by one; the oldest are then folded into one whole list,
@@ -157,6 +160,9 @@ export class ClaudeTaskList {
   /** The updates whose results were drawn from their calls' arguments before their rows were read
    *  (`preview`), in the order they were drawn, each until its row's own update is added. */
   #previewed: { readonly toolCallId: string; readonly change: ClaudeTaskChange }[] = []
+  /** Where each call that read the list and changed nothing read it, among the updates
+   *  (`read`), its newest `TASK_EVENTS_MAX`. */
+  readonly #reads = new Map<string, { readonly at: number; readonly order: number }>()
 
   /** Takes one update, at `at` (undefined: after every update so far). */
   add(at: number | undefined, toolCallId: string, change: ClaudeTaskChange): void {
@@ -172,6 +178,29 @@ export class ClaudeTaskList {
     while (index > 0 && (this.#events[index - 1]?.at ?? 0) > event.at) index -= 1
     this.#events.splice(index, 0, event)
     if (this.#events.length > TASK_EVENTS_MAX) this.#compact()
+  }
+
+  /** Takes a read of the list by the call `toolCallId`, at `at` (undefined: after every update so
+   *  far), which changed nothing. */
+  read(at: number | undefined, toolCallId: string): void {
+    const place = { at: at ?? this.#events.at(-1)?.at ?? 0, order: this.#added }
+    this.#added += 1
+    rememberBoundedEntry(this.#reads, toolCallId, place, TASK_EVENTS_MAX)
+  }
+
+  /** The list the call `toolCallId` read: the one every update dated before its read makes, an
+   *  update added after the read among them (a subagent's create, whose id the task store gives
+   *  later), and the updates the list folded (`#compact`) always; undefined for a call whose read
+   *  it does not hold. */
+  readList(toolCallId: string): AgentStreamPlan | undefined {
+    const read = this.#reads.get(toolCallId)
+    if (read === undefined) return undefined
+    const after = this.#events.findIndex(
+      (event) =>
+        event.folded !== true &&
+        (event.at > read.at || (event.at === read.at && event.order > read.order)),
+    )
+    return capAgentStreamPlan(this.#fold(after === -1 ? this.#events.length : after))
   }
 
   /**
@@ -258,6 +287,7 @@ export class ClaudeTaskList {
     const base: TaskEvent = {
       at: last.at,
       change: { entries: this.#fold(folded), kind: "replace" },
+      folded: true,
       order: last.order,
       toolCallId: "",
     }

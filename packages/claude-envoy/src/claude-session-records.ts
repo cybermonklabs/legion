@@ -39,6 +39,7 @@ import {
 import {
   CLAUDE_MONITOR_TOOL,
   claudeResultView,
+  claudeToolKind,
   fieldsOf,
   holdsImage,
   imageSource,
@@ -97,6 +98,11 @@ export interface ClaudeSessionRecordsOptions {
 function notifiedEnd(status: string): AgentWorkEnd {
   if (status === "completed") return "completed"
   return status === "killed" || status === "stopped" ? "incomplete" : "failed"
+}
+
+/** Whether a call of the task tool `name` reads the list and changes nothing. */
+function readsTasks(name: string): boolean {
+  return name === "TaskList" || name === "TaskGet"
 }
 
 /** What a call of the task tool `name` with `input` does to the list, a create taking the id
@@ -245,7 +251,7 @@ export class ClaudeSessionRecords {
     this.#subagents = new ClaudeSubagents({
       callResult: (call, toolCallId, failed, at, live) => {
         this.#taskStopped(call, failed, at)
-        this.#taskResult(call, toolCallId, failed, at, undefined, live)
+        this.#taskResult(call, toolCallId, failed, false, at, undefined, live)
       },
       changed: () => {
         this.#childrenChanged = true
@@ -406,12 +412,18 @@ export class ClaudeSessionRecords {
    *  update changed in the list before it (`agentStreamPlanUpdate`). A `TodoWrite` result drawn
    *  before its row is read, as the mod reports one, takes the update from its call (`call`), the
    *  whole new list, until the row's own update is read (`ClaudeTaskList.preview`). A task tool's
-   *  result draws none until its row is read: Claude Code can refuse an update with no error
-   *  (`success: false`), which only that row records and the mod's report does not carry. */
+   *  update draws none until its row is read: Claude Code can refuse an update with no error
+   *  (`success: false`), which only that row records and the mod's report does not carry. A call
+   *  that changed nothing, a read of the list or a refused update, draws the list as it stood, with
+   *  no change; a read drawn before its row is read, the list as the records hold it then. */
   planView(
     toolCallId: string,
     call?: { readonly name: string; readonly input: unknown },
   ): AgentStreamToolResultView | undefined {
+    const read =
+      this.#tasks.readList(toolCallId) ??
+      (call !== undefined && readsTasks(call.name) ? this.#tasks.latest().plan : undefined)
+    if (read !== undefined) return { kind: "plan", plan: read }
     const drawn =
       call?.name === "TodoWrite" ? taskChange(call.name, call.input, toolCallId) : undefined
     const update =
@@ -494,7 +506,8 @@ export class ClaudeSessionRecords {
     this.#taskResult(
       call,
       toolCallId,
-      failed || record?.["success"] === false,
+      failed,
+      record?.["success"] === false,
       at,
       created,
       this.#caughtUp,
@@ -616,17 +629,25 @@ export class ClaudeSessionRecords {
     if (this.#childrenChanged) this.#schedule()
   }
 
-  /** What a task tool's result did to the list, the session's or a subagent's. `created` is a
-   *  create's id where its row records one; elsewhere the task store's is read. */
+  /** What a task tool's result did to the list, the session's or a subagent's: nothing where it
+   *  failed, and where Claude Code `refused` it or it read the list, a read of the list as it
+   *  stood, which goes out again once it is read live. `created` is a create's id where its row
+   *  records one; elsewhere the task store's is read. */
   #taskResult(
     call: CallRecord,
     toolCallId: string,
     failed: boolean,
+    refused: boolean,
     at: number | undefined,
     created: string | undefined,
     live: boolean,
   ): void {
-    if (failed) return
+    if (failed || claudeToolKind(call.name) !== "plan") return
+    if (refused || readsTasks(call.name)) {
+      this.#tasks.read(at, toolCallId)
+      if (live) this.#options.publisher.redrawResult(this.#options.framesSubject(), toolCallId)
+      return
+    }
     const input = fieldsOf(call.input)
     if (call.name !== "TaskCreate" || created !== undefined) {
       const change = taskChange(call.name, call.input, created ?? "")

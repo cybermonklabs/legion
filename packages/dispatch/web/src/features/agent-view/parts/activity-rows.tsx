@@ -1,11 +1,12 @@
 import type { AgentStreamPlanChange, AgentStreamToolCallView } from "@legion/contracts";
 import { Row } from "@legion/design/compositions";
-import { type MouseEvent, type ReactNode, useContext, useId, useState } from "react";
+import { type ReactNode, useContext, useId, useState } from "react";
 
 import { DisclosureToggle } from "../../../components/DisclosureToggle";
 import { TruncatedText } from "../../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../../theme/classes";
 import { dangerText, textSecondaryOnCanvas } from "../../../theme/shell-classes";
+import { isPlainClick } from "../../refs/picture-lightbox";
 import type { AgentToolArtifact, CallChild } from "../conversation";
 import { progressWords, SUBAGENT_STATE_WORDS } from "../plan-subagents";
 import { AgentReadsContext } from "./agent-reads";
@@ -47,7 +48,8 @@ export function planRowWords(artifact: AgentToolArtifact): string {
   const result = artifact.resultView?.kind === "plan" ? artifact.resultView : undefined;
   if (result?.changes !== undefined) return planChangeWords(result.changes, result.changesOmitted);
   const plan = result?.plan ?? (artifact.view?.kind === "plan" ? artifact.view.plan : undefined);
-  return plan === undefined ? TOOL_STATUS_WORDS[artifact.status] : progressWords(plan);
+  if (plan === undefined) return TOOL_STATUS_WORDS[artifact.status];
+  return plan.entries.length === 0 ? "No tasks" : progressWords(plan);
 }
 
 function CallRowRoot({
@@ -147,10 +149,6 @@ export function SubagentFacts({ child }: { child: CallChild }): ReactNode {
 
 const NO_TRANSCRIPT = "no transcript recorded";
 
-function opensInPlace(event: MouseEvent<HTMLAnchorElement>): boolean {
-  return event.button === 0 && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
-}
-
 /** A subagent's row: its title, the link that opens its page where its runtime records a
  *  transcript, with `children` beside it on its line and its last activity under it. */
 export function SubagentOpener({
@@ -173,7 +171,7 @@ export function SubagentOpener({
         open === undefined
           ? undefined
           : (event) => {
-              if (!opensInPlace(event)) return;
+              if (!isPlainClick(event.nativeEvent)) return;
               event.preventDefault();
               open(child);
             }

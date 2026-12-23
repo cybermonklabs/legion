@@ -2,8 +2,8 @@ import { afterEach, expect, mock, test } from "bun:test";
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import type { CallChild } from "../conversation";
-import { SubagentOpener } from "./activity-rows";
+import type { AgentToolArtifact, CallChild } from "../conversation";
+import { PlanRow, SubagentOpener } from "./activity-rows";
 
 afterEach(cleanup);
 
@@ -43,3 +43,30 @@ test("a subagent row's title link opens the subagent's page, and a link in its w
     document.removeEventListener("click", read);
   }
 });
+
+const READ_LIST = {
+  entries: [
+    { content: "Read the notes", id: "1", status: "completed" },
+    { content: "Alpha check", id: "2", status: "pending" },
+    { content: "Beta check", id: "3", status: "pending" },
+  ],
+} as const;
+
+test.each([
+  ["the list it read", READ_LIST, "To-do · 1/3 done"],
+  ["no list", { entries: [] }, "To-do · No tasks"],
+] as const)(
+  "a to-do call whose result holds %s and no change draws the list's state, never its status where change words go",
+  (_label, plan, words) => {
+    const artifact: AgentToolArtifact = {
+      isError: false,
+      kind: "plan",
+      resultView: { kind: "plan", plan },
+      status: "completed",
+      view: { kind: "plan" },
+    };
+    render(<PlanRow argsText="{}" artifact={artifact} toolCallId="toolu_list" />);
+    expect(screen.getByTestId("agent-plan-row")).toHaveTextContent(words);
+    expect(screen.getByTestId("agent-plan-row")).not.toHaveTextContent("completed");
+  }
+);

@@ -18,7 +18,9 @@ import {
   jsonl,
   PROJECT,
   type Row,
+  replayNaming,
   toolCalls,
+  toolResults,
 } from "./agent-stream-claude-records-harness"
 import { running, SESSION, watchRequest } from "./agent-stream-harness"
 import { waitFor } from "./channel-session-harness"
@@ -135,8 +137,9 @@ test("a task tool's result drawn before the records read its row draws no list u
 
 // Claude Code records an update it refused as `success: false`, with no `is_error`, which the
 // mod's report of the result does not carry: the update's result draws no list before its row is
-// read nor after, and a later update says what it changed without the refused change.
-test("a refused to-do update's result draws no list before or after its row is read, and a later update leaves the refused change out", () => {
+// read, and once its row is read it draws the list as it stood, with no change, as a read of the
+// list does; a later update says what it changed without the refused change.
+test("a refused to-do update's result draws no list before its row is read, the list as it stood with no change after, and a later update leaves the refused change out", () => {
   const { drawn, fed, records } = drawnTaskCalls()
   try {
     const create = { activeForm: "Reading the notes", subject: "Read the notes" }
@@ -148,7 +151,11 @@ test("a refused to-do update's result draws no list before or after its row is r
     expect(refused()).toBeUndefined()
     const record = { success: false, taskId: "1", updatedFields: [] }
     for (const row of taskRows("toolu_refused", "TaskUpdate", refusal, record, 500)) fed(row)
-    expect(refused()).toBeUndefined()
+    const pending = { activeForm: "Reading the notes", content: "Read the notes", id: "1" }
+    expect(refused()).toEqual({
+      kind: "plan",
+      plan: { entries: [{ ...pending, status: "pending" }] },
+    })
     const update = { status: "in_progress", taskId: "1" }
     const later = drawn("toolu_later", "TaskUpdate", update)
     expect(later()).toBeUndefined()
@@ -159,10 +166,35 @@ test("a refused to-do update's result draws no list before or after its row is r
       changes: [{ content: "Read the notes", from: "pending", to: "in_progress" }],
       kind: "plan",
     })
+    expect(refused()).toEqual({
+      kind: "plan",
+      plan: { entries: [{ ...pending, status: "pending" }] },
+    })
   } finally {
     records.stop()
   }
 })
+
+// A read of the list where the records hold no task change before it, as the session's first task
+// call, draws the empty list with no change, before its row is read and after: never the call's
+// status where change words go.
+test.each([
+  ["TaskList", {}, { tasks: [] }],
+  ["TaskGet", { taskId: "1" }, { task: null }],
+] as const)(
+  "a %s before any task change draws the empty list with no change, before and after its row is read",
+  (name, input, record) => {
+    const { drawn, fed, records } = drawnTaskCalls()
+    try {
+      const read = drawn("toolu_read", name, input)
+      expect(read()).toEqual({ kind: "plan", plan: { entries: [] } })
+      for (const row of taskRows("toolu_read", name, input, record, 0)) fed(row)
+      expect(read()).toEqual({ kind: "plan", plan: { entries: [] } })
+    } finally {
+      records.stop()
+    }
+  },
+)
 
 /** A step of the turn `turn` whose one part is the call `id` of the tool `name` with `args`, as the
  *  mod reports it once the step is done. */
@@ -304,6 +336,248 @@ test("live, a task tool's result the follower has not read the row of draws no l
     live.mod.close()
   }
 })
+
+/** A call of a Claude Code 2.1.311 session's task tool and its result, as the tester's recorded
+ *  session holds them (trimmed): the call `id` of `name` with `input`, at `offset`, and its result
+ *  row of the words `words` and the record `record`, 10 ms later. */
+interface RecordedCall {
+  readonly id: string
+  readonly name: string
+  readonly input: Row
+  readonly record: Row
+  readonly words: string
+  readonly offset: number
+}
+
+/** The transcript rows of `calls`, as Claude Code 2.1.311 writes them, each call's row after the
+ *  row before it, the first after the row `parent`: a reload reads the chain back from its last
+ *  row. */
+function recordedRows(calls: readonly RecordedCall[], parent: string): Row[] {
+  let before = parent
+  return calls.flatMap(({ id, input, name, offset, record, words }) => {
+    const rows = [
+      chainRow(`call-${id}`, before, offset, {
+        message: {
+          content: [{ caller: { type: "direct" }, id, input, name, type: "tool_use" }],
+          id: `msg_${id}`,
+          model: "claude-haiku-4-5",
+          role: "assistant",
+          type: "message",
+        },
+        type: "assistant",
+      }),
+      chainRow(`result-${id}`, `call-${id}`, offset + 10, {
+        message: {
+          content: [{ content: words, tool_use_id: id, type: "tool_result" }],
+          role: "user",
+        },
+        toolUseResult: record,
+        type: "user",
+      }),
+    ]
+    before = `result-${id}`
+    return rows
+  })
+}
+
+/** A task done earlier in the turn, then the two creates the tester's session made before its
+ *  `TaskList` (`toolu_01Fwo1LeRJ5FfSxVzBUfyqtA`), each with its recorded input and record. */
+const BEFORE_READ: readonly RecordedCall[] = [
+  {
+    id: "toolu_notes",
+    input: { description: "Read the notes", subject: "Read the notes" },
+    name: "TaskCreate",
+    offset: 1_000,
+    record: { task: { id: "1", subject: "Read the notes" } },
+    words: "Task #1 created successfully: Read the notes",
+  },
+  {
+    id: "toolu_notes_done",
+    input: { status: "completed", taskId: "1" },
+    name: "TaskUpdate",
+    offset: 2_000,
+    record: {
+      statusChange: { from: "pending", to: "completed" },
+      success: true,
+      taskId: "1",
+      updatedFields: ["status"],
+    },
+    words: "Updated task #1 status",
+  },
+  {
+    id: "toolu_alpha",
+    input: { description: "Alpha check", subject: "Alpha check" },
+    name: "TaskCreate",
+    offset: 3_000,
+    record: { task: { id: "2", subject: "Alpha check" } },
+    words: "Task #2 created successfully: Alpha check",
+  },
+  {
+    id: "toolu_beta",
+    input: { description: "Beta check", subject: "Beta check" },
+    name: "TaskCreate",
+    offset: 3_300,
+    record: { task: { id: "3", subject: "Beta check" } },
+    words: "Task #3 created successfully: Beta check",
+  },
+]
+
+/** A `TaskList`, whose record lists the store's tasks, and a `TaskGet`, whose record is the one
+ *  task it names (Claude Code 2.1.311's `TaskGet`: `{task: {id, subject, description, status,
+ *  blocks, blockedBy}}`, its words `Task #<id>: <subject>`, `Status:` and `Description:`). */
+const READS: readonly (readonly [string, RecordedCall])[] = [
+  [
+    "TaskList",
+    {
+      id: "toolu_list",
+      input: {},
+      name: "TaskList",
+      offset: 4_000,
+      record: {
+        tasks: [
+          { blockedBy: [], id: "1", status: "completed", subject: "Read the notes" },
+          { blockedBy: [], id: "2", status: "pending", subject: "Alpha check" },
+          { blockedBy: [], id: "3", status: "pending", subject: "Beta check" },
+        ],
+      },
+      words: "#1 [completed] Read the notes\n#2 [pending] Alpha check\n#3 [pending] Beta check",
+    },
+  ],
+  [
+    "TaskGet",
+    {
+      id: "toolu_get",
+      input: { taskId: "3" },
+      name: "TaskGet",
+      offset: 4_000,
+      record: {
+        task: {
+          blockedBy: [],
+          blocks: [],
+          description: "Beta check",
+          id: "3",
+          status: "pending",
+          subject: "Beta check",
+        },
+      },
+      words: "Task #3: Beta check\nStatus: pending\nDescription: Beta check",
+    },
+  ],
+]
+
+/** The list every call of `BEFORE_READ` makes, as a read after them draws it. */
+const READ_VIEW = {
+  kind: "plan",
+  plan: {
+    entries: [
+      { content: "Read the notes", id: "1", status: "completed" },
+      { content: "Alpha check", id: "2", status: "pending" },
+      { content: "Beta check", id: "3", status: "pending" },
+    ],
+  },
+}
+
+/** A create the session makes after its read, which the list the read drew does not hold. */
+const AFTER_READ: RecordedCall = {
+  id: "toolu_gamma",
+  input: { description: "Gamma check", subject: "Gamma check" },
+  name: "TaskCreate",
+  offset: 5_000,
+  record: { task: { id: "4", subject: "Gamma check" } },
+  words: "Task #4 created successfully: Gamma check",
+}
+
+// A `TaskList` or `TaskGet` reads the list and changes nothing: its result draws the list as it
+// stood when the call read it, from the session's own task records, with no change, live, also
+// where the mod's report of the result goes out before the follower reads its row, and after a
+// reload, where a create read after it is no part of that list.
+test.each(READS)(
+  "a %s after two creates draws the list as it read it with no change, live and after a reload",
+  async (_name, read) => {
+    const configDir = temp()
+    const transcript = join(configDir, "projects", PROJECT, `${SESSION}.jsonl`)
+    await mkdir(dirname(transcript), { recursive: true })
+    const prompt = chainRow("prompt", null, 0, {
+      message: { content: "Create two tasks, then list them.", role: "user" },
+      promptSource: "sdk",
+      type: "user",
+    })
+    await writeFile(transcript, jsonl([prompt]))
+    const options = {
+      heldRowMs: AGENT_STREAM_HELD_ROW_MS,
+      transcript: { configDir, sessionId: SESSION },
+    }
+    const at = Date.parse(String(prompt["timestamp"]))
+    const reported = (call: RecordedCall, index: number): ModEvent[] => [
+      callStep(index, call.id, call.name, call.input, at + call.offset),
+      resultReport(call.id, call.name, call.words, at + call.offset + 10),
+    ]
+    const live = running(undefined, SESSION, options)
+    try {
+      await live.control(SESSION, watchRequest)
+      await waitFor(
+        async () => live.frames(SESSION).some((frame) => frame.kind === "subagents"),
+        "the transcript read through",
+      )
+      live.mod.push(...BEFORE_READ.flatMap(reported))
+      await appendFile(transcript, jsonl(recordedRows(BEFORE_READ, "prompt")))
+      await waitFor(
+        async () => resultViews(live.frames(SESSION), "toolu_beta").at(-1) !== undefined,
+        "the creates' rows read",
+      )
+      jest.useFakeTimers()
+      try {
+        live.mod.push(...reported(read, BEFORE_READ.length))
+        await turnsUntil("the read's call", () => toolCalls(live.frames(SESSION)).has(read.id))
+        jest.advanceTimersByTime(AGENT_STREAM_HELD_ROW_MS)
+        await turnsUntil(
+          "the read's result",
+          () => resultViews(live.frames(SESSION), read.id).length > 0,
+        )
+      } finally {
+        jest.useRealTimers()
+      }
+      expect(resultViews(live.frames(SESSION), read.id)).toEqual([READ_VIEW])
+      await appendFile(transcript, jsonl(recordedRows([read, AFTER_READ], "result-toolu_beta")))
+      await waitFor(
+        async () => resultViews(live.frames(SESSION), read.id).length > 1,
+        "the read's result drawn again once its row is read",
+      )
+      expect(resultViews(live.frames(SESSION), read.id)).toEqual(
+        resultViews(live.frames(SESSION), read.id).map(() => READ_VIEW),
+      )
+    } finally {
+      live.runner.stop()
+      live.mod.close()
+    }
+
+    const reloaded = running(undefined, SESSION, options)
+    try {
+      await reloaded.control(SESSION, watchRequest)
+      let attempt = 0
+      let view: unknown
+      let shown = ""
+      await waitFor(
+        async () => {
+          const replay = await replayNaming(reloaded, `_INBOX.reloaded-${attempt++}`, SESSION)
+          shown = JSON.stringify(
+            replay.frames.flatMap((frame) =>
+              frame.kind === "tool-result" ? [[frame.result.toolCallId, frame.result.view]] : [],
+            ),
+          )
+          view = toolResults(replay.frames).get(read.id)?.view
+          return view !== undefined
+        },
+        "the read's result after a reload",
+        () => shown,
+      )
+      expect(view).toEqual(READ_VIEW)
+    } finally {
+      reloaded.runner.stop()
+      reloaded.mod.close()
+    }
+  },
+)
 
 // A taken-up session pins Claude Code's task store, which can differ from the fold of the
 // transcript's updates; a turn's start pins that same list again, never the fold's, so an open
