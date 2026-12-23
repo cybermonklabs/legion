@@ -929,12 +929,29 @@ export class ClaudeOrderDriver implements HostDriver {
    *  answer at the Send's bound; every wait start the dead process saved is at most this clock, so
    *  the bound past it covers them all. It stays inside the Stop's answer window, which the
    *  reference keeps across a restart. */
-  async restart(): Promise<void> {
+  restart(): Promise<void> {
+    return this.#restart(UNKNOWN_SEND_BOUND_MS)
+  }
+
+  /** The process dies, and a new one starts on the same state file before any Send's bound has
+   *  passed. */
+  restartWithinBound(): Promise<void> {
+    return this.#restart(0)
+  }
+
+  async #restart(clockMoves: number): Promise<void> {
     this.#live.dead = true
     void this.#live.transcriptSync.rowSync.close().catch(() => undefined)
     resetUserTurnAcceptsForTests()
-    this.#moveClock(UNKNOWN_SEND_BOUND_MS)
+    this.#moveClock(clockMoves)
     this.#processes.push(await this.#startProcess())
+  }
+
+  /** The host's clock moves past the bound of every Send handed over so far: every wait start is
+   *  at most this clock. */
+  passBound(): Promise<void> {
+    this.#moveClock(UNKNOWN_SEND_BOUND_MS)
+    return Promise.resolve()
   }
 
   /** One heartbeat's call of the router's public recovery entry. */
