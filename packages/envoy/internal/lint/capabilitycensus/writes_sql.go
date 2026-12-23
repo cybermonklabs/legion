@@ -509,9 +509,7 @@ func provenCall(text string, tokens []*pg_query.ScanToken, open int, functions [
 // place in a with list is what tells them apart; a list whose query a search or a cycle clause
 // follows is read as no such list. The first's name follows with or recursive (namesNoCall).
 func commonTableColumns(tokens []*pg_query.ScanToken, name, open int) bool {
-	is := func(at int, kinds ...pg_query.Token) bool {
-		return at >= 0 && at < len(tokens) && slices.Contains(kinds, tokens[at].GetToken())
-	}
+	is := tokenIs(tokens)
 	after := nextToken(tokens, matchingParenthesis(tokens, open))
 	if !is(after, pg_query.Token_AS) {
 		return false
@@ -595,6 +593,14 @@ func previousToken(tokens []*pg_query.ScanToken, before int) int {
 		at--
 	}
 	return at
+}
+
+// tokenIs tests tokens: whether the token at an index is one of kinds, false where tokens holds
+// none there.
+func tokenIs(tokens []*pg_query.ScanToken) func(at int, kinds ...pg_query.Token) bool {
+	return func(at int, kinds ...pg_query.Token) bool {
+		return at >= 0 && at < len(tokens) && slices.Contains(kinds, tokens[at].GetToken())
+	}
 }
 
 // tokenName is the name token, an identifier or a keyword of text, names: a quoted identifier's

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -21,15 +22,16 @@ const migrationsDir = "internal/dispatch/store/migrations"
 // A statement that reads a view runs the calls of the view's query, which its text does not show,
 // so viewCalls holds each view the migrations leave, with each call of it that provenCall cannot
 // prove, none where it makes none; readOnlyFunctions holds each function the migrations create
-// that the census proves only reads (readMigrations); and a migration that makes a statement run
-// what the census does not read fails here: a function or an aggregate named as a built-in of
-// readOnlyBuiltins, which a call of that built-in could resolve to, a cast, an operator, an
-// extension migrationExtensions does not name, which names no other, dynamic SQL the census cannot
-// put together, and an object outside public.
+// that the census proves only reads (readMigrations); Census.Triggers names each trigger they
+// leave that can fire on a write Census.Resolution admits (triggerFaults); and a migration that
+// makes a statement run what the census does not read fails here: a function or an aggregate
+// named as a built-in of readOnlyBuiltins, which a call of that built-in could resolve to, a cast,
+// an operator, an extension migrationExtensions does not name, which names no other, dynamic SQL
+// the census cannot put together, and an object outside public.
 func TestViewCallsAreTheMigrations(t *testing.T) {
 	t.Parallel()
 	read := readMigrations(t, linttest.FromTest(migrationsDir))
-	for _, fault := range read.faults {
+	for _, fault := range append(read.faults, triggerFaults(read.triggers, Stops.Resolution, Stops.Triggers)...) {
 		t.Error(fault)
 	}
 	if !maps.EqualFunc(read.views, viewCalls, slices.Equal) {
@@ -158,15 +160,183 @@ create view labels as select seen_label(key) from steps;`,
 	}
 }
 
+// A trigger the migrations leave on a table an entry of Census.Resolution writes, as their latest
+// create, rename and drop of it and of its table and columns leave it, reports where it can fire
+// on an entry's write and Census.Triggers does not name it: a trigger for each statement, the
+// default, an insert or a delete trigger, and an update trigger with no OF list or whose OF list
+// names a column the entry writes. An update trigger whose OF list names no such column, a
+// trigger on a table no entry writes, one dropped alone or with its table, and one named with the
+// code its reason reads are none; a name whose code moved, and a name of no such trigger, report.
+func TestTheMigrationsNameEachTriggerThatCanFireOnAnAdmittedWrite(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	migration := `create function people_signin_epoch_advance() returns trigger language plpgsql as $$
+begin
+  new.signin_epoch := old.signin_epoch + 1;
+  return new;
+end $$;
+create trigger people_signin_epoch_advance before update of signed_in_at, signin_epoch on people
+  for each row execute function people_signin_epoch_advance();
+create function audited() returns trigger language plpgsql as $$ begin insert into audit values (new.email); return new; end $$;
+create trigger people_confirmed_audit after update of confirmed_at on people for each row execute function audited();
+create trigger people_signed_in after update of signed_in_at on people for each row execute function audited();
+create trigger people_renamed_column after update of confirmed_on on people for each row execute function audited();
+alter table people rename column confirmed_on to confirmed_at;
+create trigger tokens_inserted after insert on agent_tokens for each row execute function audited();
+create trigger tokens_moved after update of last_used_at on agent_tokens for each row execute function audited();
+alter trigger tokens_moved on agent_tokens rename to tokens_kept;
+create trigger read_tokens_deleted after delete on old_read_tokens for each row execute function audited();
+alter table old_read_tokens rename to agent_read_tokens;
+create trigger proofs_statement after update of other on dpop_proofs execute function audited();
+create trigger proofs_dropped after insert on dpop_proofs for each row execute function audited();
+drop trigger if exists proofs_dropped on dpop_proofs;
+create trigger sessions_before after insert on user_sessions for each row execute function audited();
+drop table user_sessions;
+create trigger sessions_updated before update on public.user_sessions for each row execute procedure audited();
+create trigger steps_inserted after insert on steps for each row execute function audited();`
+	if err := os.WriteFile(filepath.Join(dir, "0001_triggers.up.sql"), []byte(migration), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writes := []ResolutionWrite{
+		{Site: SiteKey{Function: "api.server.personalTokenActor", Form: "Exec", Ordinal: 1}, Table: "agent_read_tokens", Columns: []string{"last_used_at"}},
+		{Site: SiteKey{Function: "api.server.personalTokenActor", Form: "Exec", Ordinal: 1}, Table: "agent_tokens", Columns: []string{"last_used_at"}},
+		{Site: SiteKey{Function: "dpopreplay.DPoPProofs.CheckAndSetDPoPProofUsed", Form: "QueryRow", Ordinal: 1}, Table: "dpop_proofs", Columns: []string{"expires_at", "htu", "jti"}},
+		{Site: SiteKey{Function: "peoplestore.PgPeopleStore.Confirm", Form: "Exec", Ordinal: 1}, Table: "people", Columns: []string{"confirmed_at", "refresh_token"}},
+		{Site: SiteKey{Function: "peoplestore.PgSessionStore.RevokeSessions", Form: "Exec", Ordinal: 1}, Table: "user_sessions", Columns: []string{"generation", "login"}},
+		{Site: SiteKey{Function: "peoplestore.PgPeopleStore.EndSubject", Form: "Begin", Ordinal: 1}},
+	}
+	named := map[string]Trigger{
+		"people.people_signin_epoch_advance": {Code: "30ebbb1a363030ae",
+			Reason: "it fires on an update that writes signed_in_at or signin_epoch, which no entry writes, and only sets NEW.signin_epoch"},
+		"agent_read_tokens.read_tokens_deleted": {Code: "2fba94eb54e1c984", Reason: "a delete of a token's row, which no entry makes"},
+		"agent_tokens.tokens_kept":              {Code: "0123456789abcdef", Reason: "a pin of code the trigger no longer hashes to"},
+		"people.people_gone":                    {Code: "0123456789abcdef", Reason: "a name of a trigger the migrations do not leave"},
+	}
+	faults := triggerFaults(readMigrations(t, dir).triggers, writes, named)
+	wantFaults := []string{
+		"the trigger agent_tokens.tokens_inserted can fire on the write of api.server.personalTokenActor (Exec 1), and runs audited",
+		"Census.Triggers pins agent_tokens.tokens_kept as 0123456789abcdef",
+		"the trigger dpop_proofs.proofs_statement can fire on the write of dpopreplay.DPoPProofs.CheckAndSetDPoPProofUsed (QueryRow 1), and runs audited",
+		"the trigger people.people_confirmed_audit can fire on the write of peoplestore.PgPeopleStore.Confirm (Exec 1), and runs audited",
+		"the trigger people.people_renamed_column can fire on the write of peoplestore.PgPeopleStore.Confirm (Exec 1), and runs audited",
+		"the trigger user_sessions.sessions_updated can fire on the write of peoplestore.PgSessionStore.RevokeSessions (Exec 1), and runs audited",
+		"Census.Triggers names people.people_gone, and the migrations leave no such trigger",
+	}
+	if len(faults) != len(wantFaults) {
+		t.Fatalf("the migrations give the faults %q, want those starting %q", faults, wantFaults)
+	}
+	for index, want := range wantFaults {
+		if !strings.HasPrefix(faults[index], want) {
+			t.Errorf("the migrations' fault %d is %q, want one starting %q", index, faults[index], want)
+		}
+	}
+}
+
 // migrationsRead is what readMigrations reads of a directory of migrations: each view, as the
 // latest migration to define it leaves it, with each call of its query, and of each view it
 // reads, that provenCall cannot prove; each function they create that the census proves only
-// reads (readOnlyFunctions), sorted; each extension they create, sorted; and each fault of a
-// migration TestViewCallsAreTheMigrations names, and of a view whose query takes a lock, ends a
-// transaction or is no text the scanner reads.
+// reads (readOnlyFunctions), sorted; each extension they create, sorted; each trigger they leave,
+// by "<table>.<trigger>"; and each fault of a migration TestViewCallsAreTheMigrations names, and of
+// a view whose query takes a lock, ends a transaction or is no text the scanner reads.
 type migrationsRead struct {
 	views                         map[string][]string
 	functions, extensions, faults []string
+	triggers                      map[string]migrationTrigger
+}
+
+// migrationTrigger is a trigger the migrations leave, as the latest create, rename and drop of it,
+// of its table and of its columns leave it: its table and its name; the events it fires on
+// (CreateTrigStmt.Events); each column of its update's OF list, none where it has none; whether it
+// fires for each row, where it fires for each statement otherwise; its function, by name; its
+// statement; and, once readMigrations has read every migration, the text of each definition of its
+// function they leave.
+type migrationTrigger struct {
+	table, name, function, statement string
+	events                           int32
+	columns, functions               []string
+	row                              bool
+}
+
+// The events a trigger fires on, as CreateTrigStmt.Events holds them (Postgres's pg_trigger.h).
+const (
+	triggerInsert = 1 << 2
+	triggerDelete = 1 << 3
+	triggerUpdate = 1 << 4
+)
+
+// key is trigger's name in Census.Triggers.
+func (trigger migrationTrigger) key() string {
+	return trigger.table + "." + trigger.name
+}
+
+// fires reports whether trigger can fire on a write of columns of its table: it fires for each
+// statement, on an insert or a delete, or on an update with no OF list or one that names one of
+// columns.
+func (trigger migrationTrigger) fires(columns []string) bool {
+	switch {
+	case !trigger.row || trigger.events&(triggerInsert|triggerDelete) != 0:
+		return true
+	case trigger.events&triggerUpdate != 0:
+		return len(trigger.columns) == 0 || slices.ContainsFunc(trigger.columns, func(column string) bool { return slices.Contains(columns, column) })
+	}
+	return false
+}
+
+// code is the hash of what an entry of Census.Triggers for trigger reads: its statement, each
+// definition of its function, and the table and columns of each of writes, the entries of
+// Census.Resolution of its table.
+func (trigger migrationTrigger) code(writes []ResolutionWrite) string {
+	lines := map[string]bool{"trigger " + trigger.key() + " " + trigger.statement: true}
+	for _, definition := range trigger.functions {
+		lines["function "+trigger.function+" "+definition] = true
+	}
+	for _, write := range writes {
+		lines["writes "+write.Table+" "+strings.Join(write.Columns, ", ")] = true
+	}
+	return linesHash(lines)
+}
+
+// triggerFaults is the fault of each trigger of triggers on a table an entry of writes
+// (Census.Resolution) writes: one that can fire on such an entry's write (fires) that named
+// (Census.Triggers) does not name, and one named whose code is not what its entry pins; and of each
+// entry of named that names no such trigger.
+func triggerFaults(triggers map[string]migrationTrigger, writes []ResolutionWrite, named map[string]Trigger) []string {
+	var faults []string
+	listed := map[string]bool{}
+	for _, key := range slices.Sorted(maps.Keys(triggers)) {
+		trigger := triggers[key]
+		var admitted []ResolutionWrite
+		var firing []string
+		for _, write := range writes {
+			if write.Table != trigger.table {
+				continue
+			}
+			admitted = append(admitted, write)
+			if trigger.fires(write.Columns) {
+				firing = append(firing, write.Site.Function+" ("+write.Site.Form+" "+strconv.Itoa(write.Site.Ordinal)+")")
+			}
+		}
+		if len(admitted) == 0 {
+			continue
+		}
+		listed[key] = true
+		code := trigger.code(admitted)
+		switch entry, ok := named[key]; {
+		case !ok && len(firing) > 0:
+			faults = append(faults, "the trigger "+key+" can fire on the write of "+strings.Join(firing, ", ")+", and runs "+trigger.function+
+				", whose code the census does not read: name it in Census.Triggers, with what it does where it fires and why a caller's resolution may do "+
+				"that, pinning "+code)
+		case ok && entry.Code != code:
+			faults = append(faults, "Census.Triggers pins "+key+" as "+entry.Code+", and the trigger, each definition of its function and the writes "+
+				"Census.Resolution admits of its table now hash to "+code+": read its reason again against them, and pin the new hash where it holds")
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(named)) {
+		if !listed[key] {
+			faults = append(faults, "Census.Triggers names "+key+", and the migrations leave no such trigger on a table Census.Resolution writes: take it off")
+		}
+	}
+	return faults
 }
 
 // readMigrations reads the *.up.sql migrations of dir, in name order, as the census reads them. A
@@ -185,7 +355,8 @@ func readMigrations(t *testing.T, dir string) migrationsRead {
 	}
 	slices.Sort(paths)
 	var read migrationsRead
-	state := migrationState{queries: map[string]string{}, created: map[string]bool{}, functions: map[string][]migrationFunction{}}
+	state := migrationState{queries: map[string]string{}, created: map[string]bool{}, functions: map[string][]migrationFunction{},
+		triggers: map[string]migrationTrigger{}}
 	for _, path := range paths {
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -218,6 +389,13 @@ func readMigrations(t *testing.T, dir string) migrationsRead {
 	views, faults := viewCallsOf(state.queries, read.functions)
 	read.views, read.faults = views, append(read.faults, faults...)
 	read.extensions = slices.Sorted(maps.Keys(state.created))
+	for key, trigger := range state.triggers {
+		for _, definition := range state.functions[trigger.function] {
+			trigger.functions = append(trigger.functions, definition.text)
+		}
+		state.triggers[key] = trigger
+	}
+	read.triggers = state.triggers
 	return read
 }
 
@@ -346,37 +524,34 @@ func migrationStatements(text string) ([]string, error) {
 }
 
 // migrationState is what readMigrations has read of the migrations so far: the query of each view
-// by its name, each extension created, and each definition of each function and aggregate by its
-// name, each in public (dynamicFault, publicAlone).
+// by its name, each extension created, each definition of each function and aggregate by its
+// name, each in public (dynamicFault, publicAlone), and each trigger by "<table>.<trigger>".
 type migrationState struct {
 	queries   map[string]string
 	created   map[string]bool
 	functions map[string][]migrationFunction
+	triggers  map[string]migrationTrigger
 }
 
 // migrationFunction is one definition of a function a migration creates: its signature
 // (functionSignature); whether it is written in SQL with no SET clause and its body a string
-// literal; and the statements of that body (migrationStatements), none where it has none the
-// scanner reads. An aggregate's definition is none written in SQL.
+// literal; the statements of that body (migrationStatements), none where it has none the scanner
+// reads; and its statement, with each later alter of its name. An aggregate's definition is none
+// written in SQL.
 type migrationFunction struct {
-	signature string
-	sql       bool
-	body      []string
+	signature, text string
+	sql             bool
+	body            []string
 }
 
-// read reads one statement of a migration into state: a create of a view, a drop of views and a
-// rename of one; a create of an extension; and a create of a function or an aggregate, which
-// replaces the definition of its name of the same signature, a drop of one, which takes off each
-// definition of its signature or, where it names none, of its name, and an alter of one, which
-// leaves each definition of its name written in no SQL the census reads. And it answers the
-// statement's fault: a create of a function, a procedure or an aggregate named as a built-in of
-// readOnlyBuiltins, of a cast, of an operator, or of an extension migrationExtensions does not
-// name or with cascade; a rule, a row-level security policy or a domain's check whose text calls
-// what provenCall cannot prove, takes a lock or notifies, or is no text the scanner reads, since a
-// statement runs it where its text does not show it (a domain's check where it casts to the
-// domain, or pg_input_is_valid reads it); a string literal whose text, read as a migration's,
-// creates an object (stringCreate); dynamic SQL the census does not read (dynamicFault); and a
-// create of a schema, or of an object in a schema other than public.
+// read reads one statement of a migration into state: a create (create), a drop of views and a
+// rename of one, a drop of a function or an aggregate, which takes off each definition of its
+// signature or, where it names none, of its name, and an alter of one, which leaves each
+// definition of its name written in no SQL the census reads; and an alter or a drop of a trigger,
+// a drop of a table and a rename of a table or of its column (trigger). And it answers the
+// statement's fault: a create's, a trigger's, an alter of a domain's check (domainCheck), a string
+// literal whose text, read as a migration's, creates an object (stringCreate), and dynamic SQL the
+// census does not read (dynamicFault).
 func (state migrationState) read(statement string) string {
 	scanned, err := pgquery.Scan(statement)
 	if err != nil {
@@ -390,140 +565,18 @@ func (state migrationState) read(statement string) string {
 	if fault := dynamicFault(statement, tokens, 0); fault != "" {
 		return fault
 	}
-	is := func(index int, kinds ...pg_query.Token) bool {
-		return index < len(tokens) && slices.Contains(kinds, tokens[index].GetToken())
-	}
-	// name is the name that starts at index, past any schema's, and the index after it.
-	name := func(index int) (string, int) {
-		for is(index+1, pg_query.Token_ASCII_46) {
-			index += 2
-		}
-		if index >= len(tokens) {
-			return "", index
-		}
-		return tokenName(statement, tokens[index]), index + 1
-	}
-	ifExists := func(index int) int {
-		switch {
-		case is(index, pg_query.Token_IF_P) && is(index+1, pg_query.Token_EXISTS):
-			return index + 2
-		case is(index, pg_query.Token_IF_P) && is(index+1, pg_query.Token_NOT) && is(index+2, pg_query.Token_EXISTS):
-			return index + 3
-		}
-		return index
-	}
-	// outside is the fault of a create of the object whose name starts at index, where the name
-	// names a schema other than public.
-	outside := func(index int) string {
-		schema := ""
-		for is(index+1, pg_query.Token_ASCII_46) {
-			schema, index = tokenName(statement, tokens[index]), index+2
-		}
-		if schema == "" || schema == "public" || index >= len(tokens) {
-			return ""
-		}
-		return "creates " + tokenName(statement, tokens[index]) + " in the schema " + schema + ", and " + publicAlone
-	}
+	is := tokenIs(tokens)
 	routines := []pg_query.Token{pg_query.Token_FUNCTION, pg_query.Token_AGGREGATE, pg_query.Token_ROUTINE}
-	// check is the fault of the domain check the statement holds, "" where it holds none.
-	check := func() string {
-		for at := 0; at+1 < len(tokens); at++ {
-			if is(at, pg_query.Token_CHECK) {
-				return expressionFault("domain check", statement[tokens[at+1].GetStart():])
-			}
-		}
-		return ""
-	}
 	switch {
 	case is(0, pg_query.Token_ALTER) && is(1, pg_query.Token_DOMAIN_P):
-		return check()
+		return domainCheck(statement, tokens)
 	case is(0, pg_query.Token_CREATE):
-		index := 1
-		if is(index, pg_query.Token_OR) && is(index+1, pg_query.Token_REPLACE) {
-			index += 2
-		}
-		for is(index, pg_query.Token_TEMP, pg_query.Token_TEMPORARY, pg_query.Token_RECURSIVE, pg_query.Token_UNLOGGED) {
-			index++
-		}
-		if is(index, pg_query.Token_SCHEMA) {
-			return "creates a schema, and " + publicAlone
-		}
-		if is(index, pg_query.Token_VIEW, pg_query.Token_TABLE, pg_query.Token_SEQUENCE, pg_query.Token_FUNCTION, pg_query.Token_PROCEDURE, pg_query.Token_AGGREGATE,
-			pg_query.Token_DOMAIN_P, pg_query.Token_TYPE_P) {
-			if fault := outside(ifExists(index + 1)); fault != "" {
-				return fault
-			}
-		}
-		switch {
-		case is(index, pg_query.Token_DOMAIN_P):
-			return check()
-		case is(index, pg_query.Token_RULE):
-			for at := index; at+1 < len(tokens); at++ {
-				if is(at, pg_query.Token_AS) {
-					return expressionFault("rule", statement[tokens[at+1].GetStart():])
-				}
-			}
-			return "creates a rule with no text the census finds"
-		case is(index, pg_query.Token_POLICY):
-			for at := index; at+1 < len(tokens); at++ {
-				if is(at, pg_query.Token_ON) {
-					return expressionFault("row-level security policy", statement[tokens[at+1].GetStart():])
-				}
-			}
-			return "creates a row-level security policy with no text the census finds"
-		case is(index, pg_query.Token_VIEW):
-			view, after := name(index + 1)
-			depth := 0
-			for at := after; at+1 < len(tokens); at++ {
-				switch {
-				case is(at, pg_query.Token_ASCII_40):
-					depth++
-				case is(at, pg_query.Token_ASCII_41):
-					depth--
-				case is(at, pg_query.Token_AS) && depth == 0:
-					state.queries[view] = statement[tokens[at+1].GetStart():]
-					return ""
-				}
-			}
-			return "creates the view " + view + " with no query the census finds"
-		case is(index, pg_query.Token_FUNCTION, pg_query.Token_PROCEDURE, pg_query.Token_AGGREGATE):
-			function, after := name(index + 1)
-			if readOnlyBuiltins[function] != "" {
-				return "creates a function named " + function + ", which a call of the built-in readOnlyBuiltins names can resolve to: name it otherwise"
-			}
-			if !is(after, pg_query.Token_ASCII_40) {
-				break
-			}
-			switch definition := functionDefinition(statement, tokens, after); {
-			case is(index, pg_query.Token_FUNCTION):
-				state.define(function, definition)
-			case is(index, pg_query.Token_AGGREGATE):
-				state.define(function, migrationFunction{signature: definition.signature})
-			}
-		case is(index, pg_query.Token_CAST):
-			return "creates a cast, which a statement runs where it casts, naming no function: the census reads no cast"
-		case is(index, pg_query.Token_OPERATOR) && !is(index+1, pg_query.Token_CLASS, pg_query.Token_FAMILY):
-			return "creates an operator, which a statement runs where it uses it, naming no function: the census reads no operator"
-		case is(index, pg_query.Token_EXTENSION):
-			extension, after := name(ifExists(index + 1))
-			state.created[extension] = true
-			for at := after; at < len(tokens); at++ {
-				switch {
-				case is(at, pg_query.Token_SCHEMA) && at+1 < len(tokens) && tokenName(statement, tokens[at+1]) != "public":
-					return "creates " + extension + " in the schema " + tokenName(statement, tokens[at+1]) + ", and " + publicAlone
-				case is(at, pg_query.Token_CASCADE):
-					return "creates the extension " + extension + " with cascade, which creates each extension it needs where no migration names it: " +
-						"create each in a statement of its own"
-				}
-			}
-			if migrationExtensions[extension].reason == "" {
-				return "creates the extension " + extension + ", whose functions, casts and operators no migration shows: name it in migrationExtensions, " +
-					"with why nothing of it a statement of the capability route can reach changes anything outside the statement"
-			}
-		}
+		return state.create(statement, tokens)
+	case is(0, pg_query.Token_ALTER, pg_query.Token_DROP) && is(1, pg_query.Token_TRIGGER) || is(0, pg_query.Token_DROP) && is(1, pg_query.Token_TABLE):
+		return state.trigger(statement)
 	case is(0, pg_query.Token_DROP) && is(1, pg_query.Token_VIEW):
-		for index := ifExists(2); index < len(tokens); index++ {
-			view, after := name(index)
+		for index := pastIfExists(tokens, 2); index < len(tokens); index++ {
+			view, after := statementName(statement, tokens, index)
 			delete(state.queries, view)
 			if !is(after, pg_query.Token_ASCII_44) {
 				break
@@ -531,8 +584,8 @@ func (state migrationState) read(statement string) string {
 			index = after
 		}
 	case is(0, pg_query.Token_DROP) && is(1, routines...):
-		for index := ifExists(2); index < len(tokens); index++ {
-			function, after := name(index)
+		for index := pastIfExists(tokens, 2); index < len(tokens); index++ {
+			function, after := statementName(statement, tokens, index)
 			signature := ""
 			if is(after, pg_query.Token_ASCII_40) {
 				closing := matchingParenthesis(tokens, after)
@@ -545,16 +598,169 @@ func (state migrationState) read(statement string) string {
 			index = after
 		}
 	case is(0, pg_query.Token_ALTER) && is(1, routines...):
-		function, _ := name(2)
+		function, _ := statementName(statement, tokens, 2)
 		for index := range state.functions[function] {
 			state.functions[function][index].sql = false
+			state.functions[function][index].text += "\n" + statement
 		}
 	case is(0, pg_query.Token_ALTER) && is(1, pg_query.Token_VIEW, pg_query.Token_TABLE):
-		view, after := name(ifExists(2))
+		view, after := statementName(statement, tokens, pastIfExists(tokens, 2))
 		if query, ok := state.queries[view]; ok && is(after, pg_query.Token_RENAME) && is(after+1, pg_query.Token_TO) {
-			renamed, _ := name(after + 2)
+			renamed, _ := statementName(statement, tokens, after+2)
 			delete(state.queries, view)
 			state.queries[renamed] = query
+		}
+		if is(1, pg_query.Token_TABLE) && slices.ContainsFunc(tokens, func(token *pg_query.ScanToken) bool { return token.GetToken() == pg_query.Token_RENAME }) {
+			return state.trigger(statement)
+		}
+	}
+	return ""
+}
+
+// create reads a create statement of a migration, whose tokens are tokens, into state: of a
+// view, of an extension, of a function or an aggregate, which replaces the definition of its name
+// of the same signature, and of a trigger (trigger). And it answers the statement's fault: a
+// create of a function, a procedure or an aggregate named as a built-in of readOnlyBuiltins, of a
+// cast, of an operator, or of an extension migrationExtensions does not name or with cascade; a
+// rule, a row-level security policy or a domain's check whose text calls what provenCall cannot
+// prove, takes a lock or notifies, or is no text the scanner reads (expressionFault), since a
+// statement runs it where its text does not show it (a domain's check where it casts to the
+// domain, or pg_input_is_valid reads it); a trigger's; and a create of a schema, or of an object in
+// a schema other than public.
+func (state migrationState) create(statement string, tokens []*pg_query.ScanToken) string {
+	is := tokenIs(tokens)
+	// outside is the fault of a create of the object whose name starts at index, where the name
+	// names a schema other than public.
+	outside := func(index int) string {
+		schema := ""
+		for is(index+1, pg_query.Token_ASCII_46) {
+			schema, index = tokenName(statement, tokens[index]), index+2
+		}
+		if schema == "" || schema == "public" || index >= len(tokens) {
+			return ""
+		}
+		return "creates " + tokenName(statement, tokens[index]) + " in the schema " + schema + ", and " + publicAlone
+	}
+	index := 1
+	if is(index, pg_query.Token_OR) && is(index+1, pg_query.Token_REPLACE) {
+		index += 2
+	}
+	for is(index, pg_query.Token_TEMP, pg_query.Token_TEMPORARY, pg_query.Token_RECURSIVE, pg_query.Token_UNLOGGED) {
+		index++
+	}
+	if is(index, pg_query.Token_SCHEMA) {
+		return "creates a schema, and " + publicAlone
+	}
+	if is(index, pg_query.Token_VIEW, pg_query.Token_TABLE, pg_query.Token_SEQUENCE, pg_query.Token_FUNCTION, pg_query.Token_PROCEDURE, pg_query.Token_AGGREGATE,
+		pg_query.Token_DOMAIN_P, pg_query.Token_TYPE_P) {
+		if fault := outside(pastIfExists(tokens, index+1)); fault != "" {
+			return fault
+		}
+	}
+	switch {
+	case is(index, pg_query.Token_DOMAIN_P):
+		return domainCheck(statement, tokens)
+	case is(index, pg_query.Token_TRIGGER) || is(index, pg_query.Token_CONSTRAINT) && is(index+1, pg_query.Token_TRIGGER):
+		return state.trigger(statement)
+	case is(index, pg_query.Token_RULE):
+		for at := index; at+1 < len(tokens); at++ {
+			if is(at, pg_query.Token_AS) {
+				return expressionFault("rule", statement[tokens[at+1].GetStart():])
+			}
+		}
+		return "creates a rule with no text the census finds"
+	case is(index, pg_query.Token_POLICY):
+		for at := index; at+1 < len(tokens); at++ {
+			if is(at, pg_query.Token_ON) {
+				return expressionFault("row-level security policy", statement[tokens[at+1].GetStart():])
+			}
+		}
+		return "creates a row-level security policy with no text the census finds"
+	case is(index, pg_query.Token_VIEW):
+		view, after := statementName(statement, tokens, index+1)
+		depth := 0
+		for at := after; at+1 < len(tokens); at++ {
+			switch {
+			case is(at, pg_query.Token_ASCII_40):
+				depth++
+			case is(at, pg_query.Token_ASCII_41):
+				depth--
+			case is(at, pg_query.Token_AS) && depth == 0:
+				state.queries[view] = statement[tokens[at+1].GetStart():]
+				return ""
+			}
+		}
+		return "creates the view " + view + " with no query the census finds"
+	case is(index, pg_query.Token_FUNCTION, pg_query.Token_PROCEDURE, pg_query.Token_AGGREGATE):
+		function, after := statementName(statement, tokens, index+1)
+		if readOnlyBuiltins[function] != "" {
+			return "creates a function named " + function + ", which a call of the built-in readOnlyBuiltins names can resolve to: name it otherwise"
+		}
+		if !is(after, pg_query.Token_ASCII_40) {
+			return ""
+		}
+		switch definition := functionDefinition(statement, tokens, after); {
+		case is(index, pg_query.Token_FUNCTION):
+			definition.text = statement
+			state.define(function, definition)
+		case is(index, pg_query.Token_AGGREGATE):
+			state.define(function, migrationFunction{signature: definition.signature, text: statement})
+		}
+	case is(index, pg_query.Token_CAST):
+		return "creates a cast, which a statement runs where it casts, naming no function: the census reads no cast"
+	case is(index, pg_query.Token_OPERATOR) && !is(index+1, pg_query.Token_CLASS, pg_query.Token_FAMILY):
+		return "creates an operator, which a statement runs where it uses it, naming no function: the census reads no operator"
+	case is(index, pg_query.Token_EXTENSION):
+		extension, after := statementName(statement, tokens, pastIfExists(tokens, index+1))
+		state.created[extension] = true
+		for at := after; at < len(tokens); at++ {
+			switch {
+			case is(at, pg_query.Token_SCHEMA) && at+1 < len(tokens) && tokenName(statement, tokens[at+1]) != "public":
+				return "creates " + extension + " in the schema " + tokenName(statement, tokens[at+1]) + ", and " + publicAlone
+			case is(at, pg_query.Token_CASCADE):
+				return "creates the extension " + extension + " with cascade, which creates each extension it needs where no migration names it: " +
+					"create each in a statement of its own"
+			}
+		}
+		if migrationExtensions[extension].reason == "" {
+			return "creates the extension " + extension + ", whose functions, casts and operators no migration shows: name it in migrationExtensions, " +
+				"with why nothing of it a statement of the capability route can reach changes anything outside the statement"
+		}
+	}
+	return ""
+}
+
+// statementName is the name that starts at tokens[index], of statement, past any schema's, and
+// the index after it.
+func statementName(statement string, tokens []*pg_query.ScanToken, index int) (string, int) {
+	for tokenIs(tokens)(index+1, pg_query.Token_ASCII_46) {
+		index += 2
+	}
+	if index >= len(tokens) {
+		return "", index
+	}
+	return tokenName(statement, tokens[index]), index + 1
+}
+
+// pastIfExists is the index past the if exists or the if not exists at tokens[index], index
+// where neither is there.
+func pastIfExists(tokens []*pg_query.ScanToken, index int) int {
+	is := tokenIs(tokens)
+	switch {
+	case is(index, pg_query.Token_IF_P) && is(index+1, pg_query.Token_EXISTS):
+		return index + 2
+	case is(index, pg_query.Token_IF_P) && is(index+1, pg_query.Token_NOT) && is(index+2, pg_query.Token_EXISTS):
+		return index + 3
+	}
+	return index
+}
+
+// domainCheck is the fault of the domain check statement holds, whose tokens are tokens
+// (expressionFault), "" where it holds none.
+func domainCheck(statement string, tokens []*pg_query.ScanToken) string {
+	for at := 0; at+1 < len(tokens); at++ {
+		if tokens[at].GetToken() == pg_query.Token_CHECK {
+			return expressionFault("domain check", statement[tokens[at+1].GetStart():])
 		}
 	}
 	return ""
@@ -579,6 +785,70 @@ func (state migrationState) drop(function, signature string) {
 	if len(state.functions[function]) == 0 {
 		delete(state.functions, function)
 	}
+}
+
+// trigger reads, by Postgres's parser, a statement of a migration that creates, renames or drops
+// a trigger, that renames a table or a column, whose triggers keep to them, or that drops a table,
+// and its triggers with it, into state.triggers. It answers the fault of one the parser does not
+// read, since the census then cannot tell the triggers a write of the table fires.
+func (state migrationState) trigger(statement string) string {
+	tree, err := pgquery.Parse(statement)
+	if err != nil || len(tree.GetStmts()) != 1 {
+		return "holds a statement on a trigger, a table's name or a column's name that Postgres's parser does not read as one statement, so the census " +
+			"cannot tell the triggers a write of the table fires"
+	}
+	switch node := tree.GetStmts()[0].GetStmt().GetNode().(type) {
+	case *pg_query.Node_CreateTrigStmt:
+		created := node.CreateTrigStmt
+		function := nodeNames(created.GetFuncname())
+		trigger := migrationTrigger{table: created.GetRelation().GetRelname(), name: created.GetTrigname(), function: function[len(function)-1],
+			statement: statement, events: created.GetEvents(), columns: nodeNames(created.GetColumns()), row: created.GetRow()}
+		state.triggers[trigger.key()] = trigger
+	case *pg_query.Node_DropStmt:
+		for _, object := range node.DropStmt.GetObjects() {
+			names := nodeNames(object.GetList().GetItems())
+			switch removes := node.DropStmt.GetRemoveType(); {
+			case removes == pg_query.ObjectType_OBJECT_TRIGGER && len(names) >= 2:
+				delete(state.triggers, names[len(names)-2]+"."+names[len(names)-1])
+			case removes == pg_query.ObjectType_OBJECT_TABLE && len(names) >= 1:
+				maps.DeleteFunc(state.triggers, func(_ string, trigger migrationTrigger) bool { return trigger.table == names[len(names)-1] })
+			}
+		}
+	case *pg_query.Node_RenameStmt:
+		renamed := node.RenameStmt
+		for _, key := range slices.Sorted(maps.Keys(state.triggers)) {
+			trigger := state.triggers[key]
+			if trigger.table != renamed.GetRelation().GetRelname() {
+				continue
+			}
+			switch renamed.GetRenameType() {
+			case pg_query.ObjectType_OBJECT_TRIGGER:
+				if trigger.name != renamed.GetSubname() {
+					continue
+				}
+				trigger.name = renamed.GetNewname()
+			case pg_query.ObjectType_OBJECT_TABLE:
+				trigger.table = renamed.GetNewname()
+			case pg_query.ObjectType_OBJECT_COLUMN:
+				trigger.columns = slices.Clone(trigger.columns)
+				if at := slices.Index(trigger.columns, renamed.GetSubname()); at >= 0 {
+					trigger.columns[at] = renamed.GetNewname()
+				}
+			}
+			delete(state.triggers, key)
+			state.triggers[trigger.key()] = trigger
+		}
+	}
+	return ""
+}
+
+// nodeNames is the name each of nodes, String nodes of a parse tree, holds.
+func nodeNames(nodes []*pg_query.Node) []string {
+	names := make([]string, 0, len(nodes))
+	for _, node := range nodes {
+		names = append(names, node.GetString_().GetSval())
+	}
+	return names
 }
 
 // functionDefinition is the definition of a function a create of tokens, of text, makes, whose
