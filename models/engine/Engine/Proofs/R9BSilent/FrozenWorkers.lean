@@ -29,8 +29,7 @@ private theorem attachedCancellationTable (s : RuleRunner.NativeState) (f : Time
   unfold RuleRunner.NativeState.afterAttachedMode
   split
   · unfold NativeDrain.State.followAttached
-    split <;> try rfl
-    cases e <;> try rfl
+    split <;> cases e <;> try rfl
     all_goals unfold NativeDrain.State.switchAttachedGrants; cases next.phase <;> rfl
   · rfl
 
@@ -109,10 +108,15 @@ theorem frozenWorkerEventuallyCancelled (r : Runner Original) (service : DrainDi
         cases succId <;> exact mode
       have step := RuleRunner.Step.drain (rules := Original) (r.state m) (e := event) rfl
         (.cancelWorkerReservation _ _ issue attempt worker succId enabled) keeps (Or.inr (Or.inl rfl)) trivial
+      have offered : ∃ next, RuleRunner.Step Original (r.state m) .dispatch (.drain event) next := ⟨_, step⟩
+      obtain ⟨next, actual⟩ := offered
       have pinned : r.policy m = Original := by simp [Runner.policy]
-      refine ⟨m, after, .drain event, _, ⟨succId, rfl, enabled⟩, ?_, ?_⟩
-      · rw [pinned]; exact step
-      · rw [pinned]; exact Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, quiet])))
+      refine ⟨m, after, .drain event, next, ?_⟩
+      constructor
+      · exact ⟨succId, rfl, enabled⟩
+      · constructor
+        · rw [pinned]; exact actual
+        · rw [pinned]; exact Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, quiet])))
     have actual := (r.nativeStepAt m _ label (by intro _ impossible; cases impossible)).drainEffect
     have wrote := recordsExactCancellation actual
     rw [generation m later] at wrote
@@ -152,6 +156,7 @@ theorem finiteFrozenWorkersCovered (r : Runner Original) (service : DrainDisposi
   refine ⟨k, lower, fun m later => ?_⟩
   have after := Nat.le_trans lower later
   unfold NativeDrain.State.workerCovered
+  dsimp only
   rw [generation m after, frozen m after]
   exact final m later
 
