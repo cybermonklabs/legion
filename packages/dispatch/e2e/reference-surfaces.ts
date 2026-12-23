@@ -2,7 +2,6 @@ import { DISPATCH_TEXT_REFERENCES } from "@legion/contracts";
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import type { Issue } from "../web/src/api/types";
-import { statusGlyph } from "../web/src/components/list/status-glyph";
 import { statusText } from "../web/src/features/project/board-model";
 import { type FakeSession, openAgents, setLiveSessions } from "./agents";
 import {
@@ -389,7 +388,7 @@ export async function expectStatusMark(
   await expect(mark, `${subject} draws one status mark`).toHaveCount(1);
   await expect(mark, `${subject} draws the mark of ${status}`).toHaveAttribute(
     "data-status-glyph",
-    statusGlyph(status)
+    status
   );
   await expect(mark).toHaveAttribute("role", "img");
   await expect(mark, `${subject}'s mark is named by its status`).toHaveAttribute(
@@ -439,7 +438,7 @@ export async function expectIssueReference(reference: Locator, issue: NamedIssue
     })
     .toEqual({
       label: issueReferenceName(issue),
-      marks: [{ glyph: statusGlyph(issue.status), label: statusText(issue.status), role: "img" }],
+      marks: [{ glyph: issue.status, label: statusText(issue.status), role: "img" }],
       text: issue.key,
     });
 }

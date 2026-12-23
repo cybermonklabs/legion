@@ -61,11 +61,11 @@
         "StatusRail",
         "StatusBadge",
         "statusGlyphElement",
-        "statusGlyph",
+        "statusShapes",
         "statusTone",
         "statusGlyphClassName",
-        "eachMark",
-        "MOVING_STATUSES"
+        "MOVING_STATUSES",
+        "drawnInProgress"
       ],
       "retiredNames": [],
       "forms": [
@@ -81,7 +81,7 @@
         "dom-glyph"
       ],
       "signals": [
-        { "module": "theme/classes", "names": ["statusPill", "statusPillDot"] },
+        { "module": "theme/classes", "names": ["statusPill"] },
         { "module": "components/StatusGlyph", "names": "*" },
         { "module": "components/status-glyph", "names": "*" }
       ],
@@ -103,10 +103,11 @@
         "PriorityBadge",
         "PriorityDetails",
         "PriorityWord",
+        "UrgentSquare",
         "PRIORITY_TRIGGER_SELECTOR"
       ],
       "retiredNames": ["RowPriorityTag"],
-      "forms": ["control", "header", "tag", "badge", "details", "word"],
+      "forms": ["control", "design", "header", "tag", "badge", "details", "word"],
       "signals": [{ "module": "theme/classes", "names": ["priorityBadge"] }]
     },
     {
@@ -117,6 +118,7 @@
         "UrgencyBlockPill",
         "UrgencyNotch",
         "UrgencyWord",
+        "UrgencyHeadWord",
         "urgencyAccent",
         "urgencyTint",
         "urgencyMarks",
@@ -124,13 +126,12 @@
         "URGENCY_LABELS",
         "ASK_URGENCIES_ASCENDING",
         "askUrgency",
-        "URGENCY_BADGES",
         "PAGE_URGENCY_NOTCH_TEXT",
         "PAGE_URGENCY_ACCENT"
       ],
       "retiredNames": ["RowUrgencyMark", "AskUrgencyNotch", "URGENCY_NOTCH_TEXT"],
-      "forms": ["badge", "block-pill", "notch", "word", "accent"],
-      "privateNames": ["URGENCY_BADGES", "PAGE_URGENCY_NOTCH_TEXT", "PAGE_URGENCY_ACCENT"],
+      "forms": ["badge", "block-pill", "notch", "word", "head", "accent"],
+      "privateNames": ["PAGE_URGENCY_NOTCH_TEXT", "PAGE_URGENCY_ACCENT"],
       "signals": [
         { "module": "theme/classes", "names": ["askBlockPill", "askUrgencyAccent", "askBlockTint"] }
       ]
@@ -252,7 +253,6 @@
     },
     { "file": "features/issue/IssueHeader.tsx", "parts": ["status", "priority", "holder"] },
     { "file": "features/issue-map/IssueMap.tsx", "parts": ["status", "priority", "holder", "age"] },
-    { "file": "features/issue-page/details-leaves.tsx", "parts": ["status"] },
     { "file": "features/issue-page/details-more.tsx", "parts": ["status"] },
     { "file": "features/issue-page/IssueChildren.tsx", "parts": ["status", "holder"] },
     { "file": "features/issue/RelatedItems.tsx", "parts": ["status"] },
