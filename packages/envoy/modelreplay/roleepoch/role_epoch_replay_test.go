@@ -249,7 +249,7 @@ func (r *replayer) step(before, after decodedState) error {
 			}
 		}
 		raise, err := r.reg.RaiseHolderEpochs(ctx)
-		if err != nil || raise != (store.HolderEpochRaise{Raised: want}) {
+		if err != nil || !reflect.DeepEqual(raise, store.HolderEpochRaise{Raised: want}) {
 			return fmt.Errorf("raise: %+v, %v; want %d raised", raise, err, want)
 		}
 		r.taken["raise"]++

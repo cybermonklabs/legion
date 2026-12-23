@@ -30,16 +30,13 @@ func OpenRoleClaims(ctx context.Context, conn *nats.Conn, options ...OpenOption)
 }
 
 // HolderEpochRaise counts the outcomes of one RaiseHolderEpochs pass over the
-// standing claims of the role bucket. Failures joins (errors.Join) the error of
-// each raise counted in Failed, each naming its role, so it is non-nil exactly
-// when Failed > 0; it is an error rather than a slice so that HolderEpochRaise
-// stays comparable.
+// standing claims of the role bucket. Failures holds the error of each raise
+// that failed, each naming its role.
 type HolderEpochRaise struct {
 	Raised     int
 	Changed    int
 	Unreadable int
-	Failed     int
-	Failures   error
+	Failures   []error
 }
 
 // RaiseHolderEpochs gives each standing claim listed by roleClaimsUntil a raise
@@ -49,21 +46,17 @@ type HolderEpochRaise struct {
 // not know is written back (encodeRoleClaim). A write
 // refused because the claim changed first counts Changed; a record
 // DecodeRoleClaim refuses is left untouched and counts Unreadable; a raise
-// whose clock wait outlasts ctx or a write that fails otherwise counts Failed,
-// and its error goes into Failures.
+// whose clock wait outlasts ctx or a write that fails otherwise goes into
+// Failures.
 // Safe to run more than once.
 func (r *Registry) RaiseHolderEpochs(ctx context.Context) (HolderEpochRaise, error) {
 	claims, err := r.roleClaimsUntil(ctx)
 	if err != nil {
 		return HolderEpochRaise{}, err
 	}
-	var (
-		result   HolderEpochRaise
-		failures []error
-	)
+	var result HolderEpochRaise
 	fail := func(role string, err error) {
-		result.Failed++
-		failures = append(failures, fmt.Errorf("raise role %s's holder epoch: %w", role, err))
+		result.Failures = append(result.Failures, fmt.Errorf("raise role %s's holder epoch: %w", role, err))
 	}
 	for _, scanned := range claims {
 		if scanned.Err != nil {
@@ -100,6 +93,5 @@ func (r *Registry) RaiseHolderEpochs(ctx context.Context) (HolderEpochRaise, err
 			fail(scanned.Role, err)
 		}
 	}
-	result.Failures = errors.Join(failures...)
 	return result, nil
 }

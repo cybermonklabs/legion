@@ -308,25 +308,16 @@ func (kv stalledSessionGetKV) Get(key string) (natsgo.KeyValueEntry, error) {
 	return nil, errors.New("the session bucket's read of the entry never answered")
 }
 
-// callPastStalledReads makes one request of rig's whole stack, on a goroutine of its own, while
+// callPastStalledReads makes one request of rig's whole stack (edgeRig.callBesideStall) while
 // rig's routes run on fake (listenerDeps.clock), and answers it. began is the stall's stream
 // (stallSessionReads), on which each read the stall holds names itself as it starts. For each such
 // read the call waits until a bound is armed on fake at exactly roleHolderReadTimeout past the
 // fake's present, the moment such a read's bound was armed at, and moves the fake there, which
 // ends each read under it as its bound does, until the request answers. The fake moves only to
-// that bound, and only once for each read the stall holds. began is read only by waiting for its
-// next item (testwait.Next), so once the request has answered, the goroutine adds a read of no key
-// to began, which no stall holds: that item ends the wait for a held read once none can come.
+// that bound, and only once for each read the stall holds.
 func callPastStalledReads(t *testing.T, rig *edgeRig, fake *clocktest.Fake, began *testwait.Stream[stalledRead], method, token, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	request := brokerTokenRequest(t, rig.caller, method, path, token, body)
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		recorder := httptest.NewRecorder()
-		rig.handler.ServeHTTP(recorder, request)
-		answered <- recorder
-		began.Add(stalledRead{})
-	}()
+	answered := rig.callBesideStall(t, began, method, token, path, body)
 	asked := method + " " + path
 	for {
 		read := testwait.Next(t, "a read of the stalled session under "+asked+" to begin, or the answer to it", began, func(stalledRead) bool { return true })
@@ -345,55 +336,6 @@ func callPastStalledReads(t *testing.T, rig *edgeRig, fake *clocktest.Fake, bega
 			fake.Advance(roleHolderReadTimeout)
 		}
 	}
-}
-
-// callPastOneStalledHolderRead makes one request of rig's whole stack, on a goroutine of its own,
-// while rig's routes run on fake (listenerDeps.clock), past the one read of the holder's session
-// the stall holds (stallSessionReads, whose stream began is): the holder test of a stated epoch,
-// a leader read. It fails the row where the request answers before that read begins, since the
-// stated epoch was then weighed without the holder test; where the read's context is still live
-// once fake has moved roleHolderReadTimeout on from the moment the read began, since no bound of
-// the read's own holds it then; and where the request reads the holder's session a second time,
-// since the holder test answers once for each holder in a request. In the last two it moves fake
-// past the request's own budget too, so the request answers before the row fails and none of it
-// runs on past the row. Otherwise it answers the request. Once the request has answered, the
-// goroutine adds a read of no key to began, which ends the wait for a held read once none can
-// come; the call reads it, so the next call's wait starts past it.
-func callPastOneStalledHolderRead(t *testing.T, rig *edgeRig, fake *clocktest.Fake, began *testwait.Stream[stalledRead], method, token, path, body string) *httptest.ResponseRecorder {
-	t.Helper()
-	request := brokerTokenRequest(t, rig.caller, method, path, token, body)
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		recorder := httptest.NewRecorder()
-		rig.handler.ServeHTTP(recorder, request)
-		answered <- recorder
-		began.Add(stalledRead{})
-	}()
-	asked := method + " " + path + " " + body
-	next := func(what string) stalledRead {
-		t.Helper()
-		return testwait.Next(t, what+" under "+asked, began, func(stalledRead) bool { return true })
-	}
-	read := next("the holder test's read of the holder's session to begin, or the answer")
-	if read.key == "" {
-		recorder := <-answered
-		t.Fatalf("%s answered %d %s before any read of the holder's session: the holder test was not asked first", asked, recorder.Code, strings.TrimSpace(recorder.Body.String()))
-	}
-	if read.ctx == nil {
-		t.Fatalf("the read of %s's session under %s reached the stalled bucket as a direct get, want the holder test's leader read", read.key, asked)
-	}
-	fake.Advance(roleHolderReadTimeout)
-	if read.ctx.Err() == nil {
-		fake.Advance(listenerSendRequestBudget)
-		testwait.Receive(t, asked+" to answer once its budget ended", answered)
-		t.Fatalf("the holder test's read of %s's session under %s was still under way once the routes' clock passed roleHolderReadTimeout: it is not under a bound of its own", read.key, asked)
-	}
-	if again := next("the answer, once the holder test's read ended"); again.key != "" {
-		fake.Advance(listenerSendRequestBudget)
-		testwait.Receive(t, asked+" to answer once its budget ended", answered)
-		t.Fatalf("%s read %s's session again once the holder test's first read ended: the holder test answers once for each holder in a request", asked, again.key)
-	}
-	return <-answered
 }
 
 // The edge names a role's holder only when that holder is a session of the reader's projects

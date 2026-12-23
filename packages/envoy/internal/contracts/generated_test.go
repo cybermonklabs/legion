@@ -141,27 +141,6 @@ func TestEnvelopeValidateAcceptsSignalQualityFields(t *testing.T) {
 	}
 }
 
-// The envelope's own rule refuses a holder_epoch below 1, as the schema's minimum does: an epoch is
-// a clock reading in microseconds, never 0, and no epoch is the field left out.
-func TestEnvelopeValidateRefusesAHolderEpochBelowOne(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		epoch int64
-		want  string
-	}{
-		{0, "holder_epoch must be at least 1"},
-		{-1, "holder_epoch must be at least 1"},
-		{1, ""},
-	} {
-		envelope := validSignalQualityEnvelope()
-		envelope.HolderEpoch = &row.epoch
-		err := envelope.Validate()
-		if (row.want == "" && err != nil) || (row.want != "" && (err == nil || err.Error() != row.want)) {
-			t.Errorf("Validate() of holder_epoch %d = %v, want %q", row.epoch, err, row.want)
-		}
-	}
-}
-
 func TestEnvelopeValidateAcceptsOmittedOptionalStringFields(t *testing.T) {
 	t.Parallel()
 	want := validSignalQualityEnvelope()

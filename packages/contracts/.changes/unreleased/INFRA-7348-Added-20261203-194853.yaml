@@ -6,7 +6,8 @@ body: |-
   place of such a message too large to relay, and leaves it out of every other envelope. A reader
   that does not know the field drops it and reads every other field as before. Go's envelope
   reader (`Envelope.Validate`, and so `DecodeEnvelope`) refuses a `holder_epoch` below 1, as the
-  schema does.
+  schema does, and ignores a key that differs from `holder_epoch` only in case, as it ignores one
+  that differs from `format`, so it reads the epoch as the native and TypeScript readers do.
 time: 2026-12-03T19:48:53Z
 custom:
     Issue: INFRA-7348

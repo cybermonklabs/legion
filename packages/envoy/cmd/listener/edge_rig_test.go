@@ -318,6 +318,24 @@ func (r *edgeRig) call(t *testing.T, method, token, path, body string) *httptest
 	return recorder
 }
 
+// callBesideStall sends one request through the whole stack, as call does, on a goroutine of its
+// own, and hands its answer over. began is a stall's stream (stallSessionReads), which a caller
+// reads only by waiting for its next item (testwait.Next): once the request has answered, the
+// goroutine adds to began a read of no key, which no stall holds, so that item ends a wait for a
+// held read once none can come.
+func (r *edgeRig) callBesideStall(t *testing.T, began *testwait.Stream[stalledRead], method, token, path, body string) <-chan *httptest.ResponseRecorder {
+	t.Helper()
+	request := brokerTokenRequest(t, r.caller, method, path, token, body)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		recorder := httptest.NewRecorder()
+		r.handler.ServeHTTP(recorder, request)
+		answered <- recorder
+		began.Add(stalledRead{})
+	}()
+	return answered
+}
+
 // subscribe registers session under token for consumer delivery, following topics.
 func (r *edgeRig) subscribe(t *testing.T, token, session string, topics ...string) *httptest.ResponseRecorder {
 	t.Helper()

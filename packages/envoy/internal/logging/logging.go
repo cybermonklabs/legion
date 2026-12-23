@@ -22,6 +22,7 @@ type Option func(*options)
 
 type options struct {
 	instance string
+	level    slog.Level
 }
 
 // WithInstance adds an instance attribute, beside machine_id, to every line the logger writes:
@@ -31,6 +32,11 @@ func WithInstance(instance string) Option {
 	return func(o *options) { o.instance = instance }
 }
 
+// WithLevel makes the logger write lines from level up, in place of INFO.
+func WithLevel(level slog.Level) Option {
+	return func(o *options) { o.level = level }
+}
+
 // New creates a new structured logger with the given machine ID.
 func New(machineID string, opts ...Option) *Logger {
 	return NewWithWriter(machineID, os.Stderr, opts...)
@@ -38,7 +44,7 @@ func New(machineID string, opts ...Option) *Logger {
 
 // NewWithWriter is New writing to w instead of stderr, so a test can read the lines back.
 func NewWithWriter(machineID string, w io.Writer, opts ...Option) *Logger {
-	var o options
+	o := options{level: slog.LevelInfo}
 	for _, opt := range opts {
 		opt(&o)
 	}
@@ -46,7 +52,7 @@ func NewWithWriter(machineID string, w io.Writer, opts ...Option) *Logger {
 	if o.instance != "" {
 		ids = append(ids, slog.String("instance", o.instance))
 	}
-	handler := slog.NewJSONHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo})
+	handler := slog.NewJSONHandler(w, &slog.HandlerOptions{Level: o.level})
 	return &Logger{ids: ids, logger: slog.New(handler)}
 }
 

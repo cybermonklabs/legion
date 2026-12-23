@@ -21,8 +21,9 @@ body: |-
 
   A delete marker that carries a holder epoch answers a lost NATS connection at the loss instead
   of waiting out its send bound. The listener's envelope reader refuses a `holder_epoch` below 1,
-  as the schema does. `envoy-listener raise-holder-epochs` names each role whose raise failed on
-  standard error, and exits 1 when it cannot write its result line.
+  as the schema does, and ignores a key that differs from `holder_epoch` only in case, as the
+  native and TypeScript readers do. `envoy-listener raise-holder-epochs` names each role whose
+  raise failed on standard error, and exits 1 when it cannot write its result line.
 
   The notice the relay sends in place of a role message too large to relay carries that
   message's `holder_epoch`. An edge listener's relay socket passes a notice only when it is byte

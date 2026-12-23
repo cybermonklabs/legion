@@ -989,6 +989,47 @@ func runEdgeStatedEpochOverAHiddenHolder(t *testing.T) {
 	}
 }
 
+// callPastOneStalledHolderRead makes one request of rig's whole stack (edgeRig.callBesideStall)
+// while rig's routes run on fake (listenerDeps.clock), past the one read of the holder's session
+// the stall holds (stallSessionReads, whose stream began is): the holder test of a stated epoch,
+// a leader read. It fails the row where the request answers before that read begins, since the
+// stated epoch was then weighed without the holder test; where the read's context is still live
+// once fake has moved roleHolderReadTimeout on from the moment the read began, since no bound of
+// the read's own holds it then; and where the request reads the holder's session a second time,
+// since the holder test answers once for each holder in a request. In the last two it moves fake
+// past the request's own budget too, so the request answers before the row fails and none of it
+// runs on past the row. Otherwise it answers the request. It reads the read of no key the answer
+// adds to began, so the next call's wait starts past it.
+func callPastOneStalledHolderRead(t *testing.T, rig *edgeRig, fake *clocktest.Fake, began *testwait.Stream[stalledRead], method, token, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	answered := rig.callBesideStall(t, began, method, token, path, body)
+	asked := method + " " + path + " " + body
+	next := func(what string) stalledRead {
+		t.Helper()
+		return testwait.Next(t, what+" under "+asked, began, func(stalledRead) bool { return true })
+	}
+	read := next("the holder test's read of the holder's session to begin, or the answer")
+	if read.key == "" {
+		recorder := <-answered
+		t.Fatalf("%s answered %d %s before any read of the holder's session: the holder test was not asked first", asked, recorder.Code, strings.TrimSpace(recorder.Body.String()))
+	}
+	if read.ctx == nil {
+		t.Fatalf("the read of %s's session under %s reached the stalled bucket as a direct get, want the holder test's leader read", read.key, asked)
+	}
+	fake.Advance(roleHolderReadTimeout)
+	if read.ctx.Err() == nil {
+		fake.Advance(listenerSendRequestBudget)
+		testwait.Receive(t, asked+" to answer once its budget ended", answered)
+		t.Fatalf("the holder test's read of %s's session under %s was still under way once the routes' clock passed roleHolderReadTimeout: it is not under a bound of its own", read.key, asked)
+	}
+	if again := next("the answer, once the holder test's read ended"); again.key != "" {
+		fake.Advance(listenerSendRequestBudget)
+		testwait.Receive(t, asked+" to answer once its budget ended", answered)
+		t.Fatalf("%s read %s's session again once the holder test's first read ended: the holder test answers once for each holder in a request", asked, again.key)
+	}
+	return <-answered
+}
+
 // Off the edge a broker token's stated holder epoch is weighed only for a role the private rule
 // does not refuse it (requestRoleRule, privateHold.refuses), and only against a claim whose holder
 // that rule shows it (holderShown, holderNamed): the request's own

@@ -1280,7 +1280,7 @@ func TestARoleClaimsEpochRisesPastARestoreAndANewRoleBucket(t *testing.T) {
 		if err != nil {
 			t.Fatalf("RaiseHolderEpochs: %v", err)
 		}
-		if want := (HolderEpochRaise{Raised: count}); res != want {
+		if want := (HolderEpochRaise{Raised: count}); !reflect.DeepEqual(res, want) {
 			t.Fatalf("RaiseHolderEpochs = %+v, want %+v", res, want)
 		}
 
@@ -1346,7 +1346,7 @@ func TestARoleClaimsEpochRisesPastARestoreAndANewRoleBucket(t *testing.T) {
 		}
 
 		res, err := restored.RaiseHolderEpochs(context.Background())
-		if err != nil || res != (HolderEpochRaise{Raised: 1}) {
+		if err != nil || !reflect.DeepEqual(res, HolderEpochRaise{Raised: 1}) {
 			t.Fatalf("RaiseHolderEpochs = (%+v, %v), want {Raised: 1}", res, err)
 		}
 
@@ -1816,7 +1816,7 @@ func TestARoleClaimsEpochSurvivesThePreviousBuildsWrites(t *testing.T) {
 		raisedAt := t1.Add(time.Microsecond)
 		raiseClk.Set(raisedAt)
 		raise := testwait.Receive(t, "RaiseHolderEpochs after clock passed copied floor", raiseDone)
-		if raise.err != nil || raise.res != (HolderEpochRaise{Raised: 1}) {
+		if raise.err != nil || !reflect.DeepEqual(raise.res, HolderEpochRaise{Raised: 1}) {
 			t.Fatalf("RaiseHolderEpochs = (%+v, %v), want {Raised: 1}", raise.res, raise.err)
 		}
 		raised := storedRoleClaim(t, reg, role)

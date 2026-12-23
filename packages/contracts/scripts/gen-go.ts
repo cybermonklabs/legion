@@ -1713,8 +1713,8 @@ function renderEnvelope(schema: Schema) {
   );
   const body = keys
     .flatMap((key) => [
-      ...(key === "format"
-        ? ['\tIgnoredFormat ignoredEnvelopeFormat `json:"FORMAT,omitzero"`']
+      ...(key === "format" || key === "holder_epoch"
+        ? [`\tIgnored${name(key)} ignoredEnvelopeKey \`json:"${key.toUpperCase()},omitzero"\``]
         : []),
       envelopeField(key, schema.properties[key], req, wide, types),
     ])

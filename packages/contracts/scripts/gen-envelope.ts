@@ -207,11 +207,12 @@ func (f *EnvelopeFormat) UnmarshalJSON(raw []byte) error {
 }
 
 // encoding/json chooses the first case-insensitive match when there is no exact match.
-// This zero-sized sink precedes Format, so unknown case variants stay ignored without
-// an Envelope.UnmarshalJSON method that would also take over its embedding response types.
-type ignoredEnvelopeFormat struct{}
+// This zero-sized sink precedes Format and HolderEpoch, so a key that differs from theirs
+// only in case stays ignored without an Envelope.UnmarshalJSON method that would also take
+// over its embedding response types.
+type ignoredEnvelopeKey struct{}
 
-func (*ignoredEnvelopeFormat) UnmarshalJSON([]byte) error { return nil }
+func (*ignoredEnvelopeKey) UnmarshalJSON([]byte) error { return nil }
 
 // UnsupportedEnvelopeFormatError means the body waits for a reader of Format, not a dead letter.
 type UnsupportedEnvelopeFormatError struct { Format float64 }

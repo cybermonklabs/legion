@@ -214,31 +214,19 @@ func TestARenewalRefusedAsSupersededLogsTheStandingClaimsEpochOnBothPaths(t *tes
 	s.body = s.body.with("holder_epochs", map[string]uint64{role: stated})
 	superseded := []listenerwire.RoleEffectRefusal{{Role: role, Reason: supersededReason}}
 
-	from := logs.mark()
+	before := len(supersededRenewalLines(t, c.a, s.id))
 	what := fmt.Sprintf("the full registration stating epoch %d for %s", stated, role)
 	answer := c.register(t, s, what, wantFullPath)
 	if refusals := heartbeatRefusals(t, what, answer); !slices.Equal(refusals, superseded) {
 		t.Errorf("%s answered role_refusals %+v, want %+v", what, refusals, superseded)
 	}
-	type refusalLine struct {
-		Msg         string  `json:"msg"`
-		Stated      *uint64 `json:"stated_holder_epoch"`
-		HolderEpoch *uint64 `json:"holder_epoch"`
-	}
-	var refused []refusalLine
-	lines := logs.infoSince(from, s.id)
-	for _, line := range lines {
-		var fields refusalLine
-		if json.Unmarshal([]byte(line), &fields) == nil && fields.Msg == supersededRenewalLine {
-			refused = append(refused, fields)
-		}
-	}
-	if len(refused) != 1 || refused[0].Stated == nil || *refused[0].Stated != stated || refused[0].HolderEpoch == nil || *refused[0].HolderEpoch != standing.HolderEpoch() {
-		t.Errorf("%s wrote the Info lines %q, want exactly one %q carrying stated_holder_epoch %d and holder_epoch %d, the epoch of the claim that refused it",
-			what, lines, supersededRenewalLine, stated, standing.HolderEpoch())
+	if lines := supersededRenewalLines(t, c.a, s.id)[before:]; len(lines) != 1 || lines[0].Level != "INFO" ||
+		lines[0].Stated == nil || *lines[0].Stated != stated || lines[0].HolderEpoch == nil || *lines[0].HolderEpoch != standing.HolderEpoch() {
+		t.Errorf("%s wrote the lines %q, want exactly one at INFO carrying stated_holder_epoch %d and holder_epoch %d, the epoch of the claim that refused it",
+			what, lines, stated, standing.HolderEpoch())
 	}
 
-	from = logs.mark()
+	from := logs.mark()
 	what = fmt.Sprintf("the unchanged heartbeat stating epoch %d for %s", stated, role)
 	answer = c.register(t, s, what, wantUnchangedPath)
 	if refusals := heartbeatRefusals(t, what, answer); !slices.Equal(refusals, superseded) {
