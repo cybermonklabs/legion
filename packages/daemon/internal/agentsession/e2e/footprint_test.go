@@ -40,56 +40,53 @@ const (
 // runtime's two-minute forced collection, after which freed memory goes back to the kernel.
 const settleWindow = 130 * time.Second
 
-// TestDriverMemory measures three workloads. a10 checks how much data one turn reads to
-// resume each of three checkpointed histories. turns_not_sessions compares memory before
-// and after preloading 1,000 sessions and while eight turns are held. checkpoint_history
-// checks the data read and the memory held for eight concurrent turns on 20, 50 and 200 MiB
-// histories. Bazel selects the workloads separately.
-//
-// It fails when the idle driver's memory grows with the sessions it served (control: a driver
-// that keeps a session's history after its turn), or when the bytes a resume reads grow with the
-// history (control: a driver that reads the whole log at each step).
-func TestDriverMemory(t *testing.T) {
-	var historyMu sync.Mutex
+// TestDriverMemoryA10 checks that resuming a turn does not read its whole
+// history. The two topologies use the same three checkpointed fixtures.
+func TestDriverMemoryA10(t *testing.T) {
 	forEachMode(t, func(t *testing.T, m mode) {
-		t.Run("a10", func(t *testing.T) {
-			r := newRig(t, m)
-			r.startAll()
-			driver := r.proc(r.driverRole())
+		r := newRig(t, m)
+		r.startAll()
+		driver := r.proc(r.driverRole())
 
-			c := r.dial()
-			read := map[int]int64{}
-			history := map[int]int64{}
-			for _, size := range []int{20, 50, 200} {
-				sid, bytes := r.fixture(size)
-				history[size] = bytes
-				if loaded := c.load(t, sid, r.workDir); !loaded.FromCheckpoint {
-					t.Fatalf("session/load of the %d MiB history did not start from its checkpoint: %+v", size, loaded)
-				}
-				before := r.dbRead.Load()
-				end := c.prompt(sid, "e2e-resume: answer at once.", "").wait(t, 5*time.Minute)
-				read[size] = r.dbRead.Load() - before
-				if end.Code != string(event.CodeDone) {
-					t.Fatalf("the turn on the %d MiB history ended %s", size, end.Code)
-				}
-				after := r.idleMemory(driver, 10*time.Second)
-				t.Logf("%s: a turn on %s of history read %s from Postgres; the idle driver then holds %s", m, mib(bytes), mib(read[size]), mib(after))
+		c := r.dial()
+		read := map[int]int64{}
+		history := map[int]int64{}
+		for _, size := range []int{20, 50, 200} {
+			sid, bytes := r.fixture(size)
+			history[size] = bytes
+			if loaded := c.load(t, sid, r.workDir); !loaded.FromCheckpoint {
+				t.Fatalf("session/load of the %d MiB history did not start from its checkpoint: %+v", size, loaded)
 			}
-			if read[200] > 2*read[20]+1<<20 || read[200]*20 > history[200] {
-				t.Errorf("resuming 200 MiB of history read %s, against %s for 20 MiB: the bytes a resume reads must not grow with the history", mib(read[200]), mib(read[20]))
+			before := r.dbRead.Load()
+			end := c.prompt(sid, "e2e-resume: answer at once.", "").wait(t, 5*time.Minute)
+			read[size] = r.dbRead.Load() - before
+			if end.Code != string(event.CodeDone) {
+				t.Fatalf("the turn on the %d MiB history ended %s", size, end.Code)
 			}
-		})
-		t.Run("turns_not_sessions", func(t *testing.T) {
-			// Two 130-second settling windows plus preload and held turns take about six minutes.
-			r := newRig(t, m, testwait.Span(7*time.Minute))
-			r.startAll()
-			r.sessionCountMemory(t, r.proc(r.driverRole()))
-		})
-		// Keep the modes serial for unfiltered Go runs: the full-history control can retain large requests.
-		historyMu.Lock()
-		defer historyMu.Unlock()
-		t.Run("checkpoint_history", func(t *testing.T) { checkpointHistoryMemory(t, m) })
+			after := r.idleMemory(driver, 10*time.Second)
+			t.Logf("%s: a turn on %s of history read %s from Postgres; the idle driver then holds %s", m, mib(bytes), mib(read[size]), mib(after))
+		}
+		if read[200] > 2*read[20]+1<<20 || read[200]*20 > history[200] {
+			t.Errorf("resuming 200 MiB of history read %s, against %s for 20 MiB: the bytes a resume reads must not grow with the history", mib(read[200]), mib(read[20]))
+		}
 	})
+}
+
+// Separate top-level tests keep the memory cases independently selectable by
+// Bazel's Go test inventory. None of these four calls t.Parallel: the
+// full-history control can retain large requests.
+func TestDriverMemoryTurnsRun(t *testing.T)   { turnsMemory(t, together) }
+func TestDriverMemoryTurnsSplit(t *testing.T) { turnsMemory(t, apart) }
+
+func TestDriverMemoryCheckpointHistoryRun(t *testing.T)   { checkpointHistoryMemory(t, together) }
+func TestDriverMemoryCheckpointHistorySplit(t *testing.T) { checkpointHistoryMemory(t, apart) }
+
+func turnsMemory(t *testing.T, m mode) {
+	t.Helper()
+	// Two 130-second settling windows plus preload and held turns take about six minutes.
+	r := newRig(t, m, testwait.Span(7*time.Minute))
+	r.startAll()
+	r.sessionCountMemory(t, r.proc(r.driverRole()))
 }
 
 func checkpointHistoryMemory(t *testing.T, m mode) {

@@ -14,7 +14,16 @@ STEP_TESTS = [
 ]
 
 # keep
-MEMORY_TESTS = ["TestDriverMemory"]
+MEMORY_PARTS = [
+    ("turns_run", "TestDriverMemoryTurnsRun", "large", 540),
+    ("turns_split", "TestDriverMemoryTurnsSplit", "large", 540),
+    ("checkpoint_history_run", "TestDriverMemoryCheckpointHistoryRun", "large", 720),
+    ("checkpoint_history_split", "TestDriverMemoryCheckpointHistorySplit", "large", 720),
+    ("a10", "TestDriverMemoryA10", "medium", 240),
+]
+
+# keep
+MEMORY_TESTS = [test for _, test, _, _ in MEMORY_PARTS]
 
 # keep
 TOOLUSER_TESTS = [
@@ -153,7 +162,7 @@ go_test_part(
         of = "e2e_test",
         args = [
             "-test.run",
-            "^TestDriverMemory$$/" + mode + "/" + case,
+            anchored([test]),
         ],
         deadline = deadline,
         # Memory readings must not compete with other test binaries.
@@ -164,13 +173,7 @@ go_test_part(
         ],
         visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
     )
-    for part, mode, case, size, deadline in [
-        ("turns_run", "^run$$", "^turns_not_sessions$$", "large", 540),
-        ("turns_split", "^split$$", "^turns_not_sessions$$", "large", 540),
-        ("checkpoint_history_run", "^run$$", "^checkpoint_history$$", "large", 720),
-        ("checkpoint_history_split", "^split$$", "^checkpoint_history$$", "large", 720),
-        ("a10", "^(run|split)$$", "^a10$$", "medium", 240),
-    ]
+    for part, test, size, deadline in MEMORY_PARTS
 ]
 
 # keep
