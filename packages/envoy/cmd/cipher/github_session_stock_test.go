@@ -45,9 +45,24 @@ const (
 )
 
 func TestGitHubSessionStockCLI(t *testing.T) {
-	binaries := filepath.SplitList(os.Getenv("GH_PILOT_TEST_BIN"))
-	if len(binaries) == 0 {
-		t.Skip("set GH_PILOT_TEST_BIN to the absolute paths of the stock GitHub CLI binaries")
+	var binaries []string
+	if os.Getenv("GO_TEST_RUN_FROM_BAZEL") == "1" {
+		root := os.Getenv("TEST_SRCDIR")
+		paths := filepath.SplitList(os.Getenv("GH_PILOT_TEST_RUNFILES"))
+		if root == "" || len(paths) != 2 {
+			t.Fatal("Bazel must supply TEST_SRCDIR and both stock gh runfiles in GH_PILOT_TEST_RUNFILES")
+		}
+		for _, path := range paths {
+			if path = filepath.FromSlash(path); !filepath.IsLocal(path) {
+				t.Fatalf("stock gh runfile %q is not relative to TEST_SRCDIR", path)
+			}
+			binaries = append(binaries, filepath.Join(root, path))
+		}
+	} else {
+		binaries = filepath.SplitList(os.Getenv("GH_PILOT_TEST_BIN"))
+		if len(binaries) == 0 {
+			t.Skip("set GH_PILOT_TEST_BIN to the absolute paths of the stock GitHub CLI binaries")
+		}
 	}
 	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" {
 		t.Fatal("the stock CLI proof requires a real PostgreSQL via BROKER_TEST_DATABASE_URL")
@@ -68,7 +83,7 @@ func TestGitHubSessionStockCLI(t *testing.T) {
 		})
 	}
 	if len(wantVersions) != 0 {
-		t.Fatalf("stock versions missing from GH_PILOT_TEST_BIN: %v", wantVersions)
+		t.Fatalf("stock gh versions missing: %v", wantVersions)
 	}
 }
 
@@ -460,7 +475,6 @@ func TestGitHubSessionRenewsOrStopsAtExpiry(t *testing.T) {
 				}
 			})
 			stand.Store(rig)
-			buildAgentSecrets(t)
 			id, key := rig.NewSession(t, rig.Operator)
 			keyDir := writeKeyDir(t, key, id)
 			signer := &fileSigner{key: key, enrollmentID: id}
