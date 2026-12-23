@@ -8,13 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
-	"go/importer"
 	"go/parser"
 	"go/token"
 	"go/types"
 	"io"
 	"maps"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -24,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testguardinputs"
 )
 
 type lockFunction struct {
@@ -59,15 +58,7 @@ type interfaceDispatch struct {
 	receiver types.Type
 }
 
-type listedPackage struct {
-	ImportPath string
-	Dir        string
-	GoFiles    []string
-	Deps       []string
-	Export     string
-	Module     *struct{ Main bool }
-	DepOnly    bool
-}
+type listedPackage = testguardinputs.Package
 
 type moduleImporter struct {
 	fset      *token.FileSet
@@ -151,38 +142,38 @@ func listModule(info *types.Info, patterns ...string) (string, *moduleImporter, 
 	if err != nil {
 		return "", nil, err
 	}
-	command := exec.Command("go", append([]string{"list", "-deps", "-export", "-json=ImportPath,Dir,GoFiles,Export,Module,DepOnly,Deps"}, patterns...)...)
-	command.Dir = root
-	var stderr strings.Builder
-	command.Stderr = &stderr
-	output, err := command.Output()
+	listed, bundled, err := testguardinputs.FromEnvironment(filepath.Join(root, "../.."), patterns)
 	if err != nil {
-		return "", nil, fmt.Errorf("list %s: %w\n%s", strings.Join(patterns, " "), err, stderr.String())
+		return "", nil, err
 	}
-	listed := map[string]listedPackage{}
-	decoder := json.NewDecoder(bytes.NewReader(output))
-	for {
-		var pkg listedPackage
-		if err := decoder.Decode(&pkg); errors.Is(err, io.EOF) {
-			break
-		} else if err != nil {
-			return "", nil, fmt.Errorf("decode go list: %w", err)
+	if !bundled {
+		command := exec.Command("go", append([]string{"list", "-deps", "-export", "-json=ImportPath,Dir,GoFiles,Export,Module,DepOnly,Deps"}, patterns...)...)
+		command.Dir = root
+		var stderr strings.Builder
+		command.Stderr = &stderr
+		output, err := command.Output()
+		if err != nil {
+			return "", nil, fmt.Errorf("list %s: %w\n%s", strings.Join(patterns, " "), err, stderr.String())
 		}
-		listed[pkg.ImportPath] = pkg
+		listed = map[string]listedPackage{}
+		decoder := json.NewDecoder(bytes.NewReader(output))
+		for {
+			var pkg listedPackage
+			if err := decoder.Decode(&pkg); errors.Is(err, io.EOF) {
+				break
+			} else if err != nil {
+				return "", nil, fmt.Errorf("decode go list: %w", err)
+			}
+			listed[pkg.ImportPath] = pkg
+		}
 	}
 	fset := token.NewFileSet()
 	return root, &moduleImporter{
-		fset:   fset,
-		listed: listed,
-		exported: importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
-			pkg, ok := listed[path]
-			if !ok || pkg.Export == "" {
-				return nil, fmt.Errorf("no export data for %s", path)
-			}
-			return os.Open(pkg.Export)
-		}),
-		checked: map[string]*types.Package{},
-		info:    info,
+		fset:     fset,
+		listed:   listed,
+		exported: testguardinputs.CompilerImporter(fset, listed),
+		checked:  map[string]*types.Package{},
+		info:     info,
 	}, nil
 }
 

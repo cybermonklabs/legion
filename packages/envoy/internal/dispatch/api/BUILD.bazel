@@ -1,5 +1,6 @@
 load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:guard_inputs.bzl", "go_guard_inputs")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
@@ -400,6 +401,7 @@ go_test(
         "//packages/envoy/poolguard",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testgo",
+        "//packages/envoy/testguardinputs",
         "//packages/envoy/testnatsstream",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
@@ -633,6 +635,17 @@ go_coverage_test_binary(
     coverpkg = COUNTED_WALK_PACKAGES,
 )
 
+go_guard_inputs(
+    name = "api_write_guard_inputs",
+    testonly = True,
+    srcs = [
+        ":commands_go_srcs",
+        "//:go_work",
+        "//packages/envoy:go_tree",
+        "//packages/envoy:tree",
+    ],
+)
+
 # keep
 go_test_part(
     name = "api_write_guards_test",
@@ -651,18 +664,20 @@ go_test_part(
         ]),
     ],
     data = [
+        ":api_write_guard_inputs",
         ":commands_go_srcs",
         "//:go_work",
+        "//packages/envoy:go_tree",
         "//packages/envoy:tree",
     ],
     deadline = 900,
+    env = _API_ENV | {
+        "DISPATCH_GUARD_INPUTS": "$(rlocationpath :api_write_guard_inputs)",
+    },
     services = [],
     shared = True,
     tags = ["resources:memory:7500"],
-    tools = [
-        "go",
-        "source_tree",
-    ],
+    tools = ["source_tree"],
 )
 
 # keep
