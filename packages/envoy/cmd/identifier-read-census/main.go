@@ -199,7 +199,7 @@ type resolution struct {
 
 // resolutions is the resolution of each position stmts hold, each statement's sites as classified
 // names them, in position order.
-func resolutions(stmts []statement, classified map[statement][]site, columns map[string]map[string]bool) []resolution {
+func resolutions(stmts []statement, classified map[statement][]site, sch migrated) []resolution {
 	byPos := map[string]*resolution{}
 	for _, s := range stmts {
 		if s.inlined {
@@ -223,7 +223,7 @@ func resolutions(stmts []statement, classified map[statement][]site, columns map
 		case rebuilds[s.pos].template != "":
 			res.Rules = append(res.Rules, "rebuild")
 		default:
-			for name, tables := range completions(s, columns) {
+			for name, tables := range completions(s, sch) {
 				res.Rules = append(res.Rules, "completed")
 				res.Texts[name] = tables
 			}
@@ -516,6 +516,106 @@ func unusedRebuilds(stmts []statement) error {
 	return fmt.Errorf("no statement is rendered at the position of the rebuild at %s: move the rebuild to its statement's line, or remove it where the code no longer sends that statement", strings.Join(unused, ", "))
 }
 
+// unnamedRelations is the error naming, by position, each name a statement of stmts reads as a
+// table that is neither a table nor a view of the migrations (unknown, by statement, as classify
+// gives it) and none of these, which hold none of the rows of Dispatch's database a request reads;
+// nil where there is none. Each is read in the texts of every statement of stmts and in literals,
+// every string literal of the module (a WITH list's fragment one function writes is read where
+// another fragment of the same statement names it, and the census renders only the functions a
+// route reaches):
+//   - a common table expression a text defines (cteDefinition), its query's parenthesis after a
+//     part or a verb of a format where the code writes it there, whose reads are the defining
+//     text's sites;
+//   - a name a run-time part completes that completes no table or view (classify writes it with
+//     …), where a text defines a common table expression that starts with it or that a part
+//     completes after it (cteStart), as the meaning arms name each kind's meaning_<kind>;
+//   - a name a text hands, as a string literal, to a part the census leaves unread, the call that
+//     writes the common table expression of that name, as refs.standingWalkSQL does;
+//   - the alias a text writes after a part (⟨part⟩ name), or a literal begins with after the space
+//     the code writes it after (` part on …`), which a text reads as the table only where the census
+//     renders the part before it empty, a text no run sends;
+//   - the census's own stand-ins for a part it cannot read (census_unread_N, census_outer:
+//     unreadParts, parseText), whose reads unreadStatements and completions rule;
+//   - a PostgreSQL system catalog: pg_catalog's, which every search path reads before its own
+//     schemas, and information_schema's;
+//   - a relation of the events database, the store telemetry's Reader reads, a ClickHouse database,
+//     not Dispatch's;
+//   - broker_schema_migrations, the broker's migration runner's table (cipher/store's
+//     versionTable), which pgmigrate's statements read on the broker's database, the census reading
+//     them with each store's table as their callers pass it.
+func unnamedRelations(stmts []statement, literals []string, unknown map[statement][]string) error {
+	texts := slices.Clone(literals)
+	for _, s := range stmts {
+		texts = append(texts, s.text)
+		texts = append(texts, strings.Split(s.variants, variantSep)...)
+		texts = append(texts, strings.Split(s.own, variantSep)...)
+	}
+	all := strings.Join(texts, "\n")
+	defined, started := map[string]bool{}, map[string]bool{}
+	for _, m := range cteDefinition.FindAllStringSubmatch(all, -1) {
+		defined[strings.ToLower(m[1])] = true
+	}
+	for _, m := range cteStart.FindAllStringSubmatch(all, -1) {
+		started[strings.ToLower(m[1])] = true
+	}
+	var failed []string
+	for _, s := range stmts {
+		for _, name := range unknown[s] {
+			schema, bare, qualified := strings.Cut(name, ".")
+			if !qualified {
+				schema, bare = "", name
+			}
+			bare, completed := strings.CutSuffix(bare, "…")
+			word := regexp.QuoteMeta(bare)
+			switch {
+			case !completed && defined[bare],
+				completed && (started[bare] || slices.ContainsFunc(slices.Collect(maps.Keys(defined)), func(d string) bool { return strings.HasPrefix(d, bare) })),
+				strings.Contains(bare, "census_unread_"), bare == "census_outer",
+				schema == "pg_catalog", schema == "information_schema", schema == "" && strings.HasPrefix(bare, "pg_"),
+				schema == "events",
+				schema == "" && bare == "broker_schema_migrations",
+				regexp.MustCompile("⟨[^⟩]*[`\"']" + word + "[`\"'][^⟩]*⟩").MatchString(all),
+				regexp.MustCompile(`(?i)⟨[^⟩]*⟩\s+(?:as\s+)?` + word + `\b`).MatchString(all),
+				slices.ContainsFunc(literals, regexp.MustCompile(`(?i)^\s+(?:as\s+)?`+word+`\b`).MatchString):
+				continue
+			}
+			failed = append(failed, s.pos+": "+name)
+		}
+	}
+	if len(failed) == 0 {
+		return nil
+	}
+	slices.Sort(failed)
+	return fmt.Errorf("these statements read as a table a name that no migration creates as a table or a view, so the census cannot name the rows they read: give the census the relation, or a reason it holds none of Dispatch's rows (unnamedRelations):\n\t%s", strings.Join(slices.Compact(failed), "\n\t"))
+}
+
+// moduleLiterals is each string literal of pkgs' source, unquoted.
+func moduleLiterals(pkgs []*packages.Package) []string {
+	var out []string
+	for _, p := range pkgs {
+		for _, f := range p.Syntax {
+			ast.Inspect(f, func(n ast.Node) bool {
+				if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+					if text, err := strconv.Unquote(lit.Value); err == nil {
+						out = append(out, text)
+					}
+				}
+				return true
+			})
+		}
+	}
+	return out
+}
+
+// cteDefinition is a common table expression a text defines: its name, before AS and its query's
+// parenthesis, its column list and MATERIALIZED between them, and between AS and the parenthesis a
+// part or a format's verb, or after MATERIALIZED a part, which the code writes there; cteStart is
+// one whose name a part completes, by the name's start before the part.
+var (
+	cteDefinition = regexp.MustCompile(`(?i)(?:^|[\s,(])([a-z_][a-z0-9_]*)\s*(?:\([^)]*\)\s*)?as\s+(?:(?:(?:not\s+)?materialized\s+)?(?:(?:⟨[^⟩]*⟩|%(?:\[\d+\])?[a-z])\s*)?\(|(?:not\s+)?materialized\s+⟨)`)
+	cteStart      = regexp.MustCompile(`(?i)(?:^|[\s,(])([a-z_][a-z0-9_]*)⟨[^⟩]*⟩[a-z0-9_]*\s*(?:\([^)]*\)\s*)?as\s+(?:(?:not\s+)?materialized\s+)?\(`)
+)
+
 // unreadStatements is the error naming, by position, text and reason, each statement of stmts that
 // has no rebuild and of whose last reading a text reads a table whose name the census cannot read
 // (readsUnreadTable), whatever tables the others name: no site can hold such a read, so the census
@@ -607,7 +707,7 @@ func main() {
 	if apiPkg == nil {
 		fail(errors.New("package internal/dispatch/api not loaded"))
 	}
-	columns, err := censusColumns(filepath.Join(moduleDir, migrationsAt), modulePkgs)
+	sch, err := censusSchema(filepath.Join(moduleDir, migrationsAt), modulePkgs)
 	fail(err)
 	moduleTypes := routegraph.ModuleTypes(prog)
 	globals := renderGlobals(modulePkgs)
@@ -690,12 +790,13 @@ func main() {
 	c := census{BaseCommit: strings.TrimSpace(string(head)), Routes: map[string][]int{}}
 	list := &siteList{index: map[string]int{}}
 	classified := map[statement][]site{}
+	unknown := map[statement][]string{}
 	siteIDs := func(stmts []statement) []int {
 		var ids []int
 		for _, s := range stmts {
 			sites, ok := classified[s]
 			if !ok {
-				sites = classify(s, columns)
+				sites, unknown[s] = classify(s, sch)
 				classified[s] = sites
 			}
 			for _, st := range sites {
@@ -715,7 +816,7 @@ func main() {
 	}
 	muxes, err := routeMuxes(apiPkg, names)
 	fail(err)
-	cut := newCutReads(list, func(st site) ([]site, string, error) { return shadowSites(st, columns) })
+	cut := newCutReads(list, func(st site) ([]site, string, error) { return shadowSites(st, sch) })
 	sitesOf := func(reached []*ssa.Function) []int {
 		ids := append(siteIDs(statementsOf(reached)), layerIDs...)
 		slices.Sort(ids)
@@ -733,7 +834,8 @@ func main() {
 	stmts := slices.Collect(maps.Keys(classified))
 	fail(unusedRebuilds(stmts))
 	fail(unreadStatements(stmts))
-	c.Statements = resolutions(stmts, classified, columns)
+	fail(unnamedRelations(stmts, moduleLiterals(modulePkgs), unknown))
+	c.Statements = resolutions(stmts, classified, sch)
 	for i, res := range c.Statements {
 		if tables := cut.shadowsAt[res.Pos]; len(tables) > 0 {
 			c.Statements[i].Rules = slices.Compact(slices.Sorted(slices.Values(append(res.Rules, "shadow"))))
@@ -4482,22 +4584,22 @@ func (r *readClass) value(e ast.Expr, env map[types.Object]constant.Value) (cons
 	return tv.Value, tv.Value != nil
 }
 
-// censusColumns is each table's columns the census can name: those the migrations in dir leave
-// (schemaColumns), and the migration runner's own table (migrationVersionsTable), which B's
-// statements read like any table: the store's health check reads its newest version, and a
-// document step's catch-up, a post's history read at a cut and the comments, messages and projects
-// shadows the time a migration applied.
-func censusColumns(dir string, pkgs []*packages.Package) (map[string]map[string]bool, error) {
-	columns, err := schemaColumns(dir)
+// censusSchema is the tables and views the census can name: those the migrations in dir leave
+// (schemaOf), and the migration runner's own table (migrationVersionsTable), which B's statements
+// read like any table: the store's health check reads its newest version, and a document step's
+// catch-up, a post's history read at a cut and the comments, messages and projects shadows the
+// time a migration applied.
+func censusSchema(dir string, pkgs []*packages.Package) (migrated, error) {
+	sch, err := schemaOf(dir)
 	if err != nil {
-		return nil, err
+		return migrated{}, err
 	}
 	name, versions, err := migrationVersionsTable(pkgs)
 	if err != nil {
-		return nil, err
+		return migrated{}, err
 	}
-	columns[name] = versions
-	return columns, nil
+	sch.tables[name] = versions
+	return sch, nil
 }
 
 // migrationVersionsTable is the table the migration runner records Dispatch's applied migrations in
@@ -4548,10 +4650,10 @@ var shadowCut = asof.CutAt(time.Unix(0, 0))
 // table as st does, by its keys, its prefix columns and its constants, bound as the store binds
 // it, and the classifier carries those filters into the shadow's read of each table it copies a
 // column of row for row (cteBase). A prefix column is filtered as a key and named a prefix again.
-// columns are the tables the census can name, the migration runner's own among them
-// (migrationVersionsTable). It fails where bound does not parse, or names a table columns does
+// sch is the tables and views the census can name, the migration runner's own table among them
+// (migrationVersionsTable). It fails where bound does not parse, or names a table or view sch does
 // not hold, which the classifier would drop.
-func shadowSites(st site, columns map[string]map[string]bool) (sites []site, bound string, err error) {
+func shadowSites(st site, sch migrated) (sites []site, bound string, err error) {
 	var where []string
 	n := 0
 	member := func(key string) string {
@@ -4583,29 +4685,11 @@ func shadowSites(st site, columns map[string]map[string]bool) (sites []site, bou
 	if err != nil {
 		return nil, bound, fmt.Errorf("%s: the read of %s at a cut does not parse: %w", st.Pos, st.Table, err)
 	}
-	var relations []string
-	var find func(v any)
-	find = func(v any) {
-		switch tv := v.(type) {
-		case map[string]any:
-			if name, _ := tv["relname"].(string); name != "" {
-				relations = append(relations, name)
-			}
-			for _, x := range tv {
-				find(x)
-			}
-		case []any:
-			for _, x := range tv {
-				find(x)
-			}
-		}
-	}
-	find(tree)
-	unknown := slices.DeleteFunc(relations, func(name string) bool { return columns[name] != nil })
+	read, unknown := classifyRead(st.Pos, tree, sch, true)
 	if len(unknown) > 0 {
-		return nil, bound, fmt.Errorf("%s: the shadow of %s reads %s, which no migration and no migration runner creates, so the census cannot name the rows it reads there", st.Pos, st.Table, strings.Join(slices.Compact(slices.Sorted(slices.Values(unknown))), ", "))
+		return nil, bound, fmt.Errorf("%s: the shadow of %s reads %s, which no migration and no migration runner creates, so the census cannot name the rows it reads there", st.Pos, st.Table, strings.Join(unknown, ", "))
 	}
-	for _, s := range classifyRead(st.Pos, tree, columns, true) {
+	for _, s := range read {
 		if s.Table == st.Table && s.Rule == "keyed" {
 			for _, p := range st.Prefix {
 				if at := slices.Index(s.Keys, p); at >= 0 {
@@ -6904,10 +6988,12 @@ func (r *renderer) bodyStatements(info *types.Info, body *ast.BlockStmt, ftype *
 	return out
 }
 
-// tableRef is one table a statement reads, under one alias, and the columns or JSON members
-// (column.member) its constraints set equal to a parameter or another table's column.
+// tableRef is one table a statement reads, under one alias, the schema the statement names it in
+// ("" where it names none), and the columns or JSON members (column.member) its constraints set
+// equal to a parameter or another table's column.
 type tableRef struct {
 	table    string
+	schema   string
 	keys     map[string]bool
 	match    map[string][]string
 	inserted map[string]insertedValue
@@ -6960,9 +7046,9 @@ func (s *scope) cteOf(alias string) string {
 }
 
 // classifier holds the tables one statement reads (refs) and, by the address of each SELECT's
-// parse node, the scope it reads in (scopes).
+// parse node, the scope it reads in (scopes); a read of a view is a read of its definition's query.
 type classifier struct {
-	columns map[string]map[string]bool
+	schema  migrated
 	refs    []*tableRef
 	scopes  map[uintptr]*scope
 	cteUses map[string]int
@@ -6973,26 +7059,28 @@ type classifier struct {
 // (inlined), whose reads that statement's sites hold, though a rebuild at its position is held to
 // its text (drift); graph_tuples whole for a walk start the closure cannot reach (walkUnreached);
 // those of its rebuild where it has one (rebuilds); and otherwise the union of each parsing text's
-// (classifyTree), read whole and unclassified each schema table whose name stands as a word of the
-// SQL of a text of its reading that does not parse (unparsedTexts), whatever a parsing text reads
-// of it, each table a name completed at run time can complete to, read whole (completions), and,
-// read whole and unclassified, each table that none of them reads and that one of s's own texts
-// (its calls left unread, as their callees' statements read their tables where they are written)
-// mentions where it does not parse, or in a ⟨part⟩ where it does.
-func classify(s statement, columns map[string]map[string]bool) []site {
+// (classifyTree), read whole and unclassified each schema table whose name, or the name of a view
+// that reads it (baseTables), stands as a word of the SQL of a text of its reading that does not
+// parse (unparsedTexts), whatever a parsing text reads of it, each table a name completed at run
+// time can complete to, read whole (completions), and, read whole and unclassified, each table
+// that none of them reads and that one of s's own texts (its calls left unread, as their callees'
+// statements read their tables where they are written) mentions, itself or through a view, where
+// it does not parse, or in a ⟨part⟩ where it does. unknown is each name a parsing text reads as a
+// table that is no table or view of sch and that no completion reads, a name a run-time part
+// completes to none of them written with a trailing … (unnamedRelations).
+func classify(s statement, sch migrated) (out []site, unknown []string) {
 	if s.inlined {
 		if r, ok := rebuilds[s.pos]; ok {
 			fail(r.drift(s))
 		}
-		return nil
+		return nil, nil
 	}
 	if s.walkUnreached {
-		return []site{{Table: "graph_tuples", Pos: s.pos, Rule: "whole"}}
+		return []site{{Table: "graph_tuples", Pos: s.pos, Rule: "whole"}}, nil
 	}
 	if sites, ok := rebuilt(s); ok {
-		return sites
+		return sites, nil
 	}
-	var out []site
 	seen, sited, parsed := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	add := func(st site) {
 		if id := siteID(st); !seen[id] {
@@ -7003,18 +7091,20 @@ func classify(s statement, columns map[string]map[string]bool) []site {
 	if s.parsed != "" {
 		for _, text := range strings.Split(s.parsed, variantSep) {
 			parsed[text] = true
-			for _, st := range classifyTree(s.pos, parseText(text), columns) {
+			sites, names := classifyTree(s.pos, parseText(text), sch)
+			for _, st := range sites {
 				sited[st.Table] = true
 				add(st)
 			}
+			unknown = append(unknown, names...)
 		}
 	}
 	for _, text := range s.unparsedTexts() {
 		code, _ := sqlCode(placeholder.ReplaceAllString(text, " "))
 		for _, word := range nameWord.FindAllString(strings.ToLower(code), -1) {
-			if columns[word] != nil {
-				sited[word] = true
-				add(site{Table: word, Pos: s.pos, Rule: "whole-unclassified"})
+			for _, t := range sch.named(word) {
+				sited[t] = true
+				add(site{Table: t, Pos: s.pos, Rule: "whole-unclassified"})
 			}
 		}
 	}
@@ -7024,18 +7114,86 @@ func classify(s statement, columns map[string]map[string]bool) []site {
 			unread = strings.Join(placeholder.FindAllString(text, -1), " ")
 		}
 		for _, m := range mentionedRE.FindAllStringSubmatch(strings.ToLower(unread), -1) {
-			if t := m[1]; columns[t] != nil && !sited[t] {
-				add(site{Table: t, Pos: s.pos, Rule: "whole-unclassified"})
+			for _, t := range sch.named(m[1]) {
+				if !sited[t] {
+					add(site{Table: t, Pos: s.pos, Rule: "whole-unclassified"})
+				}
 			}
 		}
 	}
-	for _, tables := range completions(s, columns) {
+	completed := completions(s, sch)
+	for _, tables := range completed {
 		for _, t := range tables {
 			sited[t] = true
 			add(site{Table: t, Pos: s.pos, Rule: "whole"})
 		}
 	}
-	return out
+	var names []string
+	for _, name := range slices.Compact(slices.Sorted(slices.Values(unknown))) {
+		switch tables, ok := completed["completed "+name+"…"]; {
+		case !ok:
+			names = append(names, name)
+		case len(tables) == 0:
+			names = append(names, name+"…")
+		}
+	}
+	return out, names
+}
+
+// named is the tables a read of name reads: the table name, or each table the view name's
+// definition reads (baseTables); none for any other name.
+func (sch migrated) named(name string) []string {
+	if sch.tables[name] != nil {
+		return []string{name}
+	}
+	return sch.baseTables(name)
+}
+
+// baseTables is each table the definition of the view name reads, through each view it reads.
+func (sch migrated) baseTables(name string) []string {
+	var out []string
+	var walk func(v any)
+	walk = func(v any) {
+		switch tv := v.(type) {
+		case map[string]any:
+			if rel, _ := tv["relname"].(string); rel != "" {
+				if sch.tables[rel] != nil {
+					out = append(out, rel)
+				} else if def := sch.views[rel]; def != nil {
+					walk(def)
+				}
+			}
+			for _, x := range tv {
+				walk(x)
+			}
+		case []any:
+			for _, x := range tv {
+				walk(x)
+			}
+		}
+	}
+	walk(sch.views[name])
+	return slices.Compact(slices.Sorted(slices.Values(out)))
+}
+
+// copyTree is a copy of the parse tree v that shares no map or list with it, so a classifier that
+// keys a scope by the address of its SELECT reads each copy on its own.
+func copyTree(v any) any {
+	switch tv := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(tv))
+		for k, x := range tv {
+			out[k] = copyTree(x)
+		}
+		return out
+	case []any:
+		out := make([]any, len(tv))
+		for i, x := range tv {
+			out[i] = copyTree(x)
+		}
+		return out
+	}
+	return v
 }
 
 // completedName is a name written where a table is named, after a word that names the place or a
@@ -7046,10 +7204,11 @@ var completedName = regexp.MustCompile(`(?i)(\b(?:from|join|into|update|using)\s
 
 // completions is, by "completed" and each name completed at run time in a text of s (completedName),
 // with … where the run-time part stands, the schema tables it can complete to: those whose names
-// start with its start and end with what follows the part. A name that ends a text is one only
-// where it is no schema table and no common table expression the text defines, since a text that
-// ends a complete name is read as that name.
-func completions(s statement, columns map[string]map[string]bool) map[string][]string {
+// start with its start and end with what follows the part, and those each view so named reads
+// (baseTables). A name that ends a text is one only where it is no schema table or view and no
+// common table expression the text defines, since a text that ends a complete name is read as
+// that name.
+func completions(s statement, sch migrated) map[string][]string {
 	out := map[string][]string{}
 	texts := append([]string{s.text}, strings.Split(s.variants, variantSep)...)
 	texts = append(texts, strings.Split(s.own, variantSep)...)
@@ -7064,14 +7223,14 @@ func completions(s statement, columns map[string]map[string]bool) map[string][]s
 			}
 			if part == "" {
 				defines := regexp.MustCompile(`(?i)(?:^|[\s,(])` + regexp.QuoteMeta(start) + `\s*(?:\([^)]*\)\s*)?as\s+(?:(?:not\s+)?materialized\s+)?\(`)
-				if columns[start] != nil || defines.MatchString(text) {
+				if sch.tables[start] != nil || sch.views[start] != nil || defines.MatchString(text) {
 					continue
 				}
 			}
 			name := "completed " + start + "…" + end
-			for t := range columns {
+			for _, t := range append(slices.Collect(maps.Keys(sch.tables)), slices.Collect(maps.Keys(sch.views))...) {
 				if strings.HasPrefix(t, start) && strings.HasSuffix(t, end) && len(t) >= len(start)+len(end) {
-					out[name] = append(out[name], t)
+					out[name] = append(out[name], sch.named(t)...)
 				}
 			}
 			out[name] = slices.Compact(slices.Sorted(slices.Values(out[name])))
@@ -7654,9 +7813,11 @@ func (s statement) readingTexts() []string {
 }
 
 // classifyTree is the sites of one parsed text of the statement at pos: each table it reads, keyed,
-// matched, a conflict or whole.
-func classifyTree(pos string, tree any, columns map[string]map[string]bool) []site {
-	return classifyRead(pos, tree, columns, false)
+// matched, a conflict or whole, a view's read being its definition's; and each name it reads as a
+// table that is neither a table nor a view of the migrations, schema-qualified where the text
+// qualifies it (unknown).
+func classifyTree(pos string, tree any, sch migrated) (sites []site, unknown []string) {
+	return classifyRead(pos, tree, sch, false)
 }
 
 // classifyRead is classifyTree, and where whole is true, tree being a whole statement the census
@@ -7664,8 +7825,8 @@ func classifyTree(pos string, tree any, columns map[string]map[string]bool) []si
 // expression keys the read that column copies (cteBase). A text of B's code is read as a fragment
 // of its statement where it does not parse whole (parseText), and a read of the expression outside
 // the fragment can take rows past the filter, so B's own texts push none.
-func classifyRead(pos string, tree any, columns map[string]map[string]bool, whole bool) []site {
-	c := &classifier{columns: columns, cteUses: map[string]int{}, pushes: whole}
+func classifyRead(pos string, tree any, sch migrated, whole bool) (out []site, unknown []string) {
+	c := &classifier{schema: sch, cteUses: map[string]int{}, pushes: whole}
 	var count func(v any)
 	count = func(v any) {
 		switch tv := v.(type) {
@@ -7684,15 +7845,20 @@ func classifyRead(pos string, tree any, columns map[string]map[string]bool, whol
 	}
 	count(tree)
 	c.walk(tree, nil)
-	var out []site
 	seen := map[string]bool{}
 	for _, ref := range c.refs {
-		if c.columns[ref.table] == nil {
+		columns := c.schema.tables[ref.table]
+		if columns == nil {
+			name := ref.table
+			if ref.schema != "" {
+				name = ref.schema + "." + name
+			}
+			unknown = append(unknown, name)
 			continue
 		}
 		real := func(k string) bool {
 			col, _, _ := strings.Cut(k, ".")
-			return c.columns[ref.table][col]
+			return columns[col]
 		}
 		var keys []string
 		for k := range ref.keys {
@@ -7725,7 +7891,7 @@ func classifyRead(pos string, tree any, columns map[string]map[string]bool, whol
 			out = append(out, st)
 		}
 	}
-	return out
+	return out, slices.Compact(slices.Sorted(slices.Values(unknown)))
 }
 
 func parseJSON(sql string) (tree any, err error) {
@@ -8175,7 +8341,8 @@ func (c *classifier) from(v any, sc *scope) []qual {
 				alias = name
 			}
 		}
-		if schema, _ := body["schemaname"].(string); schema == "" && sc.cte(table) {
+		schema, _ := body["schemaname"].(string)
+		if schema == "" && sc.cte(table) {
 			sc.aliases[alias] = nil
 			if sc.cteAlias == nil {
 				sc.cteAlias = map[string]string{}
@@ -8183,7 +8350,15 @@ func (c *classifier) from(v any, sc *scope) []qual {
 			sc.cteAlias[alias] = table
 			return nil
 		}
-		ref := &tableRef{table: table, keys: map[string]bool{}}
+		if def := c.schema.views[table]; def != nil && (schema == "" || schema == "public") {
+			// The definition's names were resolved where the view was created, not among this
+			// statement's common table expressions, so its query is walked in no scope of the
+			// statement's.
+			c.walk(copyTree(def), nil)
+			sc.aliases[alias] = nil
+			return nil
+		}
+		ref := &tableRef{table: table, schema: schema, keys: map[string]bool{}}
 		sc.aliases[alias] = ref
 		sc.refs = append(sc.refs, ref)
 		c.refs = append(c.refs, ref)
@@ -8308,7 +8483,7 @@ func (c *classifier) column(v any, sc *scope) []colRef {
 	for s := sc; s != nil; s = s.parent {
 		var out []colRef
 		for _, ref := range s.refs {
-			if c.columns[ref.table][col] {
+			if c.schema.tables[ref.table][col] {
 				out = append(out, colRef{ref, key})
 			}
 		}
@@ -8532,7 +8707,7 @@ func (c *classifier) cteBase(v any, sc *scope) []colRef {
 			case len(armScope.refs) == 1 && len(armScope.aliases) == 1:
 				from = armScope.refs[0]
 			}
-			if from != nil && c.columns[from.table][col] {
+			if from != nil && c.schema.tables[from.table][col] {
 				copied = &colRef{from, col}
 			}
 		}
@@ -8748,28 +8923,37 @@ func siteID(st site) string {
 	return string(raw)
 }
 
-// schemaColumns is each table's columns as the migrations leave them, read in file order: created,
-// added, renamed and dropped, and tables renamed and dropped. A baseline (pgmigrate's, a file whose
-// first line is baselineMarker) builds for an empty database what the files it covers build, which
-// stay beside it, so the census reads those files and not the baseline, whose tables would put back
-// the columns of its cut over what the files that sort before it and it does not cover add; it
-// fails naming a covered file the directory does not hold.
-func schemaColumns(dir string) (map[string]map[string]bool, error) {
+// migrated is what the migrations leave: each table with its columns, and each view, plain or
+// materialized, with the query its definition runs, a SelectStmt parse node.
+type migrated struct {
+	tables map[string]map[string]bool
+	views  map[string]any
+}
+
+// schemaOf is the tables and views the migrations leave, read in file order: a table created,
+// its columns added, renamed and dropped, and the table renamed and dropped; a view created,
+// replaced (CREATE OR REPLACE VIEW), renamed and dropped. A baseline (pgmigrate's, a file whose
+// first line is baselineMarker) builds for an empty database what the files it covers build,
+// which stay beside it, so the census reads those files and not the baseline, whose tables would
+// put back the columns of its cut over what the files that sort before it and it does not cover
+// add; it fails naming a covered file the directory does not hold.
+func schemaOf(dir string) (migrated, error) {
 	files, err := filepath.Glob(filepath.Join(dir, "*.up.sql"))
 	if err != nil {
-		return nil, err
+		return migrated{}, err
 	}
 	sort.Strings(files)
 	tables := map[string]map[string]bool{}
+	views := map[string]any{}
 	for _, f := range files {
 		raw, err := os.ReadFile(f)
 		if err != nil {
-			return nil, err
+			return migrated{}, err
 		}
 		if covers, ok := baselineCovers(string(raw)); ok {
 			for _, name := range covers {
 				if !slices.Contains(files, filepath.Join(dir, name)) {
-					return nil, fmt.Errorf("the baseline %s covers %s, which the migrations do not hold, so the census cannot read the columns it builds (schemaColumns)", filepath.Base(f), name)
+					return migrated{}, fmt.Errorf("the baseline %s covers %s, which the migrations do not hold, so the census cannot read the columns it builds (schemaOf)", filepath.Base(f), name)
 				}
 			}
 			continue
@@ -8802,6 +8986,17 @@ func schemaColumns(dir string) (map[string]map[string]bool, error) {
 					}
 				}
 				tables[relname()] = cols
+			case "ViewStmt":
+				view, _ := body["view"].(map[string]any)
+				if name, _ := view["relname"].(string); name != "" {
+					views[name] = body["query"]
+				}
+			case "CreateTableAsStmt":
+				into, _ := body["into"].(map[string]any)
+				rel, _ := into["rel"].(map[string]any)
+				if name, _ := rel["relname"].(string); name != "" && body["objtype"] == "OBJECT_MATVIEW" {
+					views[name] = body["query"]
+				}
 			case "AlterTableStmt":
 				table := relname()
 				for _, cmd := range list(body["cmds"]) {
@@ -8825,10 +9020,15 @@ func schemaColumns(dir string) (map[string]map[string]bool, error) {
 			case "RenameStmt":
 				table := relname()
 				switch body["renameType"] {
-				case "OBJECT_TABLE":
-					if newName, _ := body["newname"].(string); newName != "" && tables[table] != nil {
+				case "OBJECT_TABLE", "OBJECT_VIEW", "OBJECT_MATVIEW":
+					newName, _ := body["newname"].(string)
+					if newName != "" && tables[table] != nil {
 						tables[newName] = tables[table]
 						delete(tables, table)
+					}
+					if newName != "" && views[table] != nil {
+						views[newName] = views[table]
+						delete(views, table)
 					}
 				case "OBJECT_COLUMN":
 					oldName, _ := body["subname"].(string)
@@ -8839,21 +9039,23 @@ func schemaColumns(dir string) (map[string]map[string]bool, error) {
 					}
 				}
 			case "DropStmt":
-				if body["removeType"] != "OBJECT_TABLE" {
-					continue
-				}
 				for _, obj := range list(body["objects"]) {
-					if _, l, ok := node(obj); ok {
-						names := svals(list(l["items"]))
-						if len(names) > 0 {
-							delete(tables, names[len(names)-1])
-						}
+					_, l, ok := node(obj)
+					names := svals(list(l["items"]))
+					if !ok || len(names) == 0 {
+						continue
+					}
+					switch body["removeType"] {
+					case "OBJECT_TABLE":
+						delete(tables, names[len(names)-1])
+					case "OBJECT_VIEW", "OBJECT_MATVIEW":
+						delete(views, names[len(names)-1])
 					}
 				}
 			}
 		}
 	}
-	return tables, nil
+	return migrated{tables: tables, views: views}, nil
 }
 
 // baselineMarker is the first line of a baseline, and coversRE a line of its header that names a
