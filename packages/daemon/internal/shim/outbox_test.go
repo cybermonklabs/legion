@@ -122,6 +122,7 @@ func writeStdout(t *testing.T, stdout *os.File, lines ...[]byte) {
 }
 
 func TestASequenceOhMyPiWritesIsReplayedWholeFromItsFirstChunkAfterABreak(t *testing.T) {
+	t.Parallel()
 	s := outboxShim()
 	frame, sequence := ompSequence(t, "omp-agent-end")
 
@@ -160,6 +161,7 @@ func TestASequenceOhMyPiWritesIsReplayedWholeFromItsFirstChunkAfterABreak(t *tes
 }
 
 func TestAChunkZeroSendsTheAbandonedLinesBeforeItsOwnWholeSequence(t *testing.T) {
+	t.Parallel()
 	s := outboxShim()
 	_, abandoned := ompSequence(t, "omp-abandoned")
 	frame, sequence := ompSequence(t, "omp-agent-end")

@@ -17,16 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// brokerOrigin is the server URL the trusted proxy tests build the router and the broker token
-// check with.
 const brokerOrigin = "http://dispatch.test"
 
-// TestTheTrustedProxyRangesSettingRefusals: DISPATCH_TRUSTED_PROXY_RANGES refuses startup on an
-// empty entry, an entry that is not a CIDR, an IPv4-mapped IPv6 prefix, which no peer's address is
-// ever inside since the server reads each as the IPv4 address it holds, a CIDR not written as the
-// network it names and a range of length 0, IPv4 or IPv6, which would trust every peer's
-// X-Forwarded-For: each alone and each beside a good entry, naming the setting and the entry's
-// position. Unset or blank, it trusts none.
 func TestTheTrustedProxyRangesSettingRefusals(t *testing.T) {
 	for _, row := range []struct{ value, naming string }{
 		{"not-a-cidr", "DISPATCH_TRUSTED_PROXY_RANGES entry 1 of 1 must be a CIDR"},
@@ -55,22 +47,6 @@ func TestTheTrustedProxyRangesSettingRefusals(t *testing.T) {
 	}
 }
 
-// TestAConfiguredPeerIsReadSecondFromTheRight: on the server main builds with
-// DISPATCH_TRUSTED_PROXY_RANGES=127.0.0.1/32, a request through that proxy, which appends to
-// X-Forwarded-For as Google's internal Application Load Balancer does (the client it saw, then its
-// forwarding rule's address, 10.0.0.9), is logged and keyed by the entry second from the right of
-// its one line (netaddr.ForwardedClient): an IPv4 client as it is, an IPv6 client as its /64, and
-// never an entry to its left, which the caller wrote. A header that proxy could not have written
-// (two lines, one entry, none, or a second-to-last entry that is no address) is answered 400
-// FORWARDED_FOR_INVALID before any credential is read: its one dispatch: request line names the
-// proxy's own address, the broker is asked nothing, and no bucket is spent, so the address each
-// such header would have keyed on under the rule for a peer in no range, its rightmost entry or
-// the connection's own, still has its whole bucket.
-//
-// Controls: resolve a configured peer's header as a peer's in no range (the rightmost entry), and
-// the accepted rows log 10.0.0.9 and the refusals reach the broker; read every refusal as the
-// connection's address instead of answering 400, and the refusals answer 401 after asking the
-// broker.
 func TestAConfiguredPeerIsReadSecondFromTheRight(t *testing.T) {
 	rig := trustedProxyRouter(t, map[string]string{"DISPATCH_TRUSTED_PROXY_RANGES": "127.0.0.1/32"})
 	through, broker := rig.through, rig.broker
@@ -92,10 +68,6 @@ func TestAConfiguredPeerIsReadSecondFromTheRight(t *testing.T) {
 		})
 	}
 
-	// Each refusal is sent once more than a bucket holds, each with a token the broker does not
-	// hold: had one reached the broker token check, it would have asked the broker, and the
-	// bucket of the address the request would key on as a peer in no range (spent) would be run
-	// out, so the request through the proxy that keys on that address right after would be 429.
 	for _, row := range []struct {
 		name      string
 		forwarded []string
@@ -136,18 +108,12 @@ func TestAConfiguredPeerIsReadSecondFromTheRight(t *testing.T) {
 	}
 }
 
-// trustedProxyRig is the server trustedProxyRouter builds, the log it writes and the stub broker
-// its broker token check asks.
 type trustedProxyRig struct {
 	logged  *cmdtest.LockedBuffer
 	broker  *ciphertokentest.StubBroker
 	handler http.Handler
 }
 
-// trustedProxyRouter is the server main builds from the settings env names, beside which the
-// trusted proxy tests give it a database of its own and a broker token check that asks a stub
-// broker, at brokerOrigin. The server's request goroutines write the log as JSON while the test
-// reads it.
 func trustedProxyRouter(t *testing.T, env map[string]string) *trustedProxyRig {
 	t.Helper()
 	rig := &trustedProxyRig{logged: &cmdtest.LockedBuffer{}, broker: ciphertokentest.NewStubBroker(t)}
@@ -164,8 +130,6 @@ func trustedProxyRouter(t *testing.T, env map[string]string) *trustedProxyRig {
 	return rig
 }
 
-// through is GET /api/v1/whoami from the trusted proxy (trustedProxyPeer), presenting
-// authorization and carrying the X-Forwarded-For lines forwarded.
 func (rig *trustedProxyRig) through(authorization string, forwarded ...string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(http.MethodGet, brokerOrigin+"/api/v1/whoami", nil)
 	request.RemoteAddr = trustedProxyPeer

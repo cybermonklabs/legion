@@ -11,6 +11,7 @@ import (
 )
 
 func TestAHeldTaskHeldForAVerifyingGetsItsAttestationWaitBack(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	t0 := planGivenAt.Add(time.Minute)
