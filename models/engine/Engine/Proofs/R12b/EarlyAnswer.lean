@@ -66,11 +66,14 @@ theorem answeredWaitWakeFork (s : RuleRunner.State) (key : EscalationKey) (id : 
 claim, even if the mutant takes the wake label indefinitely. -/
 theorem earlyAnswerWithoutWakeRefutesReplay {rules : Rules} {r : Runner rules} {b : Boundary}
     {n : Nat} {w : EscalationKey × Nat} (registered : PersonCase r n w true)
-    (stuck : ∀ m ≥ n, ¬ IssueReplaced r m w.1 ∧ ¬ WakeOn r m w) : ¬ replay r b := by
+    (stuck : ∀ m ≥ n, ¬ IssueReplaced r m w.1 ∧ ¬ WakeOn r m w)
+    (noLegacy : ∀ m ≥ n, ¬ LegacyWakeHandoff r n m w.1 w.2) : ¬ replay r b := by
   intro safe
-  obtain ⟨m, later, replaced | woke⟩ := safe.1.2.2.1 n w.1 w.2 registered.1 registered.2.2
+  obtain ⟨m, later, replaced | handedOff | ⟨woke, _⟩⟩ :=
+    safe.1.2.2.1 n w.1 w.2 registered.1 registered.2.2
   · exact (stuck m later).1 replaced
-  · obtain ⟨seen, pending, removed, held, _⟩ := woke
+  · exact noLegacy m later handedOff
+  · obtain ⟨seen, _, _, pending, removed, held, _⟩ := woke
     exact (stuck m later).2 ⟨pending, seen, removed, held⟩
 
 #print axioms answeredWaitWakeFork
