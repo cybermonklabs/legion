@@ -471,6 +471,15 @@ func TestMembershipPassRetriesAnUnstartedSignedOutCheck(t *testing.T) {
 }
 
 func TestMembershipPassDoesNotStampAClaimCanceledDuringItsUpdate(t *testing.T) {
+	checkMembershipPassCanceledClaim(t, false)
+}
+
+func TestMembershipPassReleasesAClaimWithCommitStillInProgress(t *testing.T) {
+	checkMembershipPassCanceledClaim(t, true)
+}
+
+func checkMembershipPassCanceledClaim(t *testing.T, atCommit bool) {
+	t.Helper()
 	for _, row := range []struct {
 		stamp  string
 		window time.Duration
@@ -492,10 +501,18 @@ func TestMembershipPassDoesNotStampAClaimCanceledDuringItsUpdate(t *testing.T) {
 			} else {
 				passExec(t, pool, "make confirmation due", `update people set confirmed_at = clock_timestamp() - interval '2 hours' where email = $1`, person)
 			}
-			passExec(t, pool, "make the claim wait during its update", `create function test_wait_for_claim() returns trigger language plpgsql
+			passExec(t, pool, "make the claim wait on an advisory lock", `create function test_wait_for_claim() returns trigger language plpgsql
 				as $$ begin perform pg_advisory_xact_lock(4143); return new; end $$`)
-			passExec(t, pool, "attach the wait to the claim stamp", `create trigger test_wait_for_claim before update of `+row.stamp+` on people
-				for each row execute function test_wait_for_claim()`)
+			waitQuery := "%set " + row.stamp + " = now()%"
+			if atCommit {
+				passExec(t, pool, "attach the wait to the claim's COMMIT", `create constraint trigger test_wait_for_claim
+					after update of `+row.stamp+` on people deferrable initially deferred for each row
+					when (new.`+row.stamp+` > coalesce(old.`+row.stamp+`, '-infinity')) execute function test_wait_for_claim()`)
+				waitQuery = "commit"
+			} else {
+				passExec(t, pool, "attach the wait to the claim's UPDATE", `create trigger test_wait_for_claim
+					before update of `+row.stamp+` on people for each row execute function test_wait_for_claim()`)
+			}
 			lock, err := pool.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -512,22 +529,46 @@ func TestMembershipPassDoesNotStampAClaimCanceledDuringItsUpdate(t *testing.T) {
 			}}
 			done := make(chan identity.PassCounts, 1)
 			go func() { done <- pass.Run(ctx) }()
-			testwait.Until(t, "the claimed row to wait inside its UPDATE", func() (struct{}, bool) {
+			testwait.Until(t, "the claimed row to wait on the advisory lock", func() (struct{}, bool) {
 				var waiting bool
 				err := pool.QueryRow(ctx, `select exists(select from pg_stat_activity where datname = current_database()
-					and wait_event = 'advisory' and query like $1)`, "%set "+row.stamp+" = now()%").Scan(&waiting)
+					and wait_event = 'advisory' and query like $1)`, waitQuery).Scan(&waiting)
 				if err != nil {
 					t.Fatal(err)
 				}
 				return struct{}{}, waiting
 			})
 			fake.Advance(row.window)
+			if atCommit {
+				// A correct release waits on the claim's row lock. The old release
+				// instead skips the uncommitted stamp and lets the pass finish.
+				testwait.Until(t, "the release to wait for COMMIT or incorrectly skip the row", func() (struct{}, bool) {
+					select {
+					case counts := <-done:
+						done <- counts
+						return struct{}{}, true
+					default:
+					}
+					var waiting bool
+					err := pool.QueryRow(ctx, `select exists(select from pg_stat_activity where datname = current_database()
+						and wait_event_type = 'Lock' and query like $1)`, "%set "+row.stamp+" = case when%").Scan(&waiting)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return struct{}{}, waiting
+				})
+				if err := lock.Rollback(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
 			first := testwait.Receive(t, "the pass to stop waiting for the claim", (<-chan identity.PassCounts)(done))
 			if first.Forgot != 0 || len(google.takeAsked()) != 0 {
 				t.Fatalf("the canceled claim started work: %+v", first)
 			}
-			if err := lock.Rollback(ctx); err != nil {
-				t.Fatal(err)
+			if !atCommit {
+				if err := lock.Rollback(ctx); err != nil {
+					t.Fatal(err)
+				}
 			}
 			// This DDL waits for the claim's server transaction to finish.
 			passExec(t, pool, "drop the trigger after the claim transaction ends", `drop trigger test_wait_for_claim on people`)

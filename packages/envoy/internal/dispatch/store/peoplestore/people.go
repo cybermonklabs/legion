@@ -518,12 +518,13 @@ func (s *PgPeopleStore) ClaimOverdueConfirmation(ctx context.Context, age time.D
 	return claim, true, nil
 }
 
-// ReleaseOverdueConfirmation restores the last attempt only if the unused claim
-// still owns the current stamp. It never clears a newer attempt.
+// ReleaseOverdueConfirmation restores the previous attempt only if this claim
+// still owns the stamp, even if the claim is still committing. Match by email
+// to wait for its row lock before comparing the stamp.
 func (s *PgPeopleStore) ReleaseOverdueConfirmation(ctx context.Context, claim auth.ConfirmationClaim) error {
 	_, err := s.pool.Exec(ctx, `
-		update people set confirm_tried_at = $3
-		where email = $1 and confirm_tried_at = $2
+		update people set confirm_tried_at = case when confirm_tried_at = $2 then $3 else confirm_tried_at end
+		where email = $1
 	`, claim.Email, claim.TriedAt, claim.PriorTriedAt)
 	if err != nil {
 		return fmt.Errorf("release an unused confirmation claim: %w", err)
@@ -592,8 +593,8 @@ func (s *PgPeopleStore) claimRow(ctx context.Context, query string, ageMicros in
 // unused claim owns the current stamp.
 func (s *PgPeopleStore) ReleaseSignedOutHolder(ctx context.Context, claim auth.SignedOutClaim) error {
 	_, err := s.pool.Exec(ctx, `
-		update people set outliving_checked_at = $3
-		where email = $1 and outliving_checked_at = $2
+		update people set outliving_checked_at = case when outliving_checked_at = $2 then $3 else outliving_checked_at end
+		where email = $1
 	`, claim.Email, claim.CheckedAt, claim.PriorCheckedAt)
 	if err != nil {
 		return fmt.Errorf("release an unused signed-out claim: %w", err)
