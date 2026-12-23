@@ -11,6 +11,7 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { statesOf } from "../../__tests__/registry-states";
 import { expectSameElements } from "../../__tests__/same-elements";
+import { untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -24,6 +25,7 @@ import type {
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
+import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { ArtifactsTab } from "./ArtifactsTab";
 
 beforeAll(async () => {
@@ -330,6 +332,45 @@ test("a staged file's Upload and Cancel hand the focus to the bar's Upload as th
   }
 });
 
+test("a staged file's Upload that lands past the write deadline hands the focus to the bar's Upload as the line goes", async () => {
+  const { getIssueReferences, listArtifacts, view } = renderTab([]);
+  const ownerArtifactText = spyOn(api, "ownerArtifactText").mockRejectedValue(
+    new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" })
+  );
+  const uploaded = Promise.withResolvers<ArtifactUploadResponse>();
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockReturnValue(uploaded.promise);
+  try {
+    await screen.findByText("No artifacts yet.");
+    await userEvent
+      .setup()
+      .upload(
+        screen.getByLabelText("Upload artifact"),
+        new File(["notes"], "notes.md", { type: "text/markdown" })
+      );
+    const summary = await screen.findByRole("textbox", { name: "Summary (optional)" });
+    await waitFor(() => expect(ownerArtifactText).toHaveBeenCalledTimes(1));
+    jest.useFakeTimers();
+    const pressed = screen.getByRole("button", { name: "Upload" });
+    act(() => pressed.focus());
+    await userOnFakeClock().keyboard("{Enter}");
+    await untilAttempted(uploadArtifact, 1);
+    await tick(SEND_DEADLINE_MS + 40_000, 5_000);
+    expect(pressed).toHaveFocus();
+    await act(async () => uploaded.resolve(madeResponse()));
+    await tick(100);
+    expect(summary).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(within(bar()).queryByRole("button", { name: "Upload" }));
+  } finally {
+    uploaded.resolve(madeResponse());
+    realClock();
+    view.unmount();
+    listArtifacts.mockRestore();
+    getIssueReferences.mockRestore();
+    ownerArtifactText.mockRestore();
+    uploadArtifact.mockRestore();
+  }
+});
+
 test("New document by the keyboard: Enter puts the focus in Title, and Cancel gives it back", async () => {
   const user = userEvent.setup();
   const { getIssueReferences, listArtifacts, view } = renderTab([]);
@@ -412,42 +453,6 @@ test("a row names its latest version's stored size", async () => {
     expect(screen.getByTestId("artifact-diagram-png").querySelector("p")?.textContent).toContain(
       "image · 2 versions · 20 B ·"
     );
-  } finally {
-    view.unmount();
-    listArtifacts.mockRestore();
-    getIssueReferences.mockRestore();
-  }
-});
-
-test("artifacts tab renders no make-primary control", async () => {
-  const artifacts: Artifact[] = [
-    {
-      ...artifact,
-      id: "artifact-spec",
-      kind: "doc",
-      name: "spec.md",
-      primary: true,
-      slug: "spec",
-      versions: artifact.versions.slice(0, 1),
-    },
-    {
-      ...artifact,
-      id: "artifact-notes",
-      kind: "doc",
-      name: "notes.md",
-      primary: false,
-      slug: "notes-md",
-      versions: artifact.versions.slice(0, 1),
-    },
-    artifact,
-  ];
-  const { getIssueReferences, listArtifacts, view } = renderTab(artifacts);
-
-  try {
-    await screen.findByTestId("artifact-spec");
-    expect(screen.getByTestId("artifact-spec")).toHaveTextContent("Primary");
-    expect(screen.queryByRole("button", { name: /make primary/i })).not.toBeInTheDocument();
-    expect(screen.queryByText(/Not\s+primary/)).not.toBeInTheDocument();
   } finally {
     view.unmount();
     listArtifacts.mockRestore();

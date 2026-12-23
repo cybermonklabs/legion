@@ -14,18 +14,6 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-// A connection's error prints as its class alone: a lookup's, a dial's through a SOCKS5 proxy, a
-// certificate's name check and a port net cannot read name the server by its host or port, which
-// can be a piece of a credential, and none of it prints. The system's words for a failed call, EOF,
-// a time out, a TLS alert's words, the NATS client's own errors and a server's -ERR refusal as the
-// client relays it print as they are; the client's TLS error keeps its words before the class
-// beneath it. nats.go's refusal of a send while it reconnects, bare, under words of a caller's or
-// joined under the bus's reconnect name, prints as nats.go's own words for a reconnect refusal,
-// never as its raw "outbound buffer limit exceeded", which reads as a client that sent too much.
-// An error the client formatted from what the server sent - its parser's, built as nats.go v1.55.0
-// parser.go:417, :474 and :522 build them, and its CONNECT handshake's (nats.go:3306), and a -ERR
-// the client names no refusal for - prints as ConnectionProtocolError, the made-up bytes in it
-// unprinted; an error with no class prints as ConnectionUnprinted.
 func TestConnectionClass(t *testing.T) {
 	const host = "madeUpHostPiece0123456789"
 	dial := func(err error) error { return &net.OpError{Op: "dial", Net: "tcp", Err: err} }
@@ -102,12 +90,6 @@ func TestConnectionClass(t *testing.T) {
 	}
 }
 
-// A line about the server a connection reached names it by its position in the servers it was
-// configured with, never by its URL: the client authenticates with a URL's userinfo, a user name
-// alone as a token and user:password as a password, and a URL's host can be a piece of a
-// credential a comma split. A URL that names no port matches on its host, a blank entry is no
-// server, and a server the list does not hold is one the cluster advertised. A blank connected URL,
-// which the client reports whenever the connection is not connected, names no server at all.
 func TestServerPosition(t *testing.T) {
 	withUserinfo := "tls://user-marker-0:" + "pw-marker-1@nats.example.test:4223"
 	urls := []string{"nats://127.0.0.1:4222", " ", withUserinfo, "127.0.0.1"}

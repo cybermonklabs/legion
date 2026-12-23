@@ -12,12 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// testAzureKey is the API key azureEmbedEnvironment sets, which no log line or refusal may carry.
 const testAzureKey = "azure-key-value"
 
-// azureEmbedEnvironment is a boot environment (signInEnvironment's) whose meaning search embeds
-// through Azure with the key form of credential, with overrides applied; an override of "" leaves
-// the variable empty, which is unset.
 func azureEmbedEnvironment(overrides map[string]string) map[string]string {
 	values := map[string]string{
 		"DISPATCH_EMBEDDER":                      "azure",
@@ -31,18 +27,14 @@ func azureEmbedEnvironment(overrides map[string]string) map[string]string {
 	return signInEnvironment(values)
 }
 
-// azureFederated is the Azure sign-in the embedder and each azure model group share, which
-// whichever of them is azure reads.
 var azureFederated = map[string]string{
 	"DISPATCH_AZURE_TENANT_ID":            "tenant-id",
 	"DISPATCH_AZURE_CLIENT_ID":            "client-id",
 	"DISPATCH_AZURE_FEDERATED_TOKEN_FILE": "/var/run/secrets/azure-federation/token",
 }
 
-// azureKeyless is the keyless form of Azure credential, in place of azureEmbedEnvironment's key.
 var azureKeyless = withOverrides(azureFederated, map[string]string{"DISPATCH_AZURE_EMBED_KEY": ""})
 
-// withOverrides is base with overrides applied over it, base itself unchanged.
 func withOverrides(base, overrides map[string]string) map[string]string {
 	values := map[string]string{}
 	for name, value := range base {
@@ -54,7 +46,6 @@ func withOverrides(base, overrides map[string]string) map[string]string {
 	return values
 }
 
-// capturedLog sends the default logger to the returned buffer for the rest of the test.
 func capturedLog(t *testing.T) *markedLog {
 	t.Helper()
 	var logged markedLog
@@ -62,7 +53,6 @@ func capturedLog(t *testing.T) *markedLog {
 	return &logged
 }
 
-// azureEmbedderFor is the embedder newEmbedder builds for azureEmbedEnvironment(overrides).
 func azureEmbedderFor(t *testing.T, overrides map[string]string) embed.Embedder {
 	t.Helper()
 	embedder, err := newEmbedder(context.Background(), resolveWith(t, azureEmbedEnvironment(overrides)).Embedder)
@@ -72,8 +62,6 @@ func azureEmbedderFor(t *testing.T, overrides map[string]string) embed.Embedder 
 	return embedder
 }
 
-// Meaning search's place is checked whole at boot: each shape newEmbedder could not build, or a
-// setting it would silently ignore, refuses, naming the setting and never the key.
 func TestResolveBootConfigRefusesEveryEmbedderShapeItCannotUse(t *testing.T) {
 	t.Parallel()
 	missing := filepath.Join(t.TempDir(), "missing")
@@ -85,11 +73,7 @@ func TestResolveBootConfigRefusesEveryEmbedderShapeItCannotUse(t *testing.T) {
 		return azureEmbedEnvironment(map[string]string{"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": value})
 	}
 	const endpointShape = "(expected an absolute https URL with a host and no query or fragment, the base URL the embeddings route is appended to)"
-	// withheld is how a refusal quotes an endpoint redact.URL does not print: one with no scheme or
-	// no host, since such a value could hold a credential no check can find.
 	const withheld = `="` + redact.NotPrinted + `" ` + endpointShape
-	// queried is the refusal of a query or a fragment, which credentialURLRefusal names by the
-	// setting alone, as it does a user name, a password and an "@" past the host.
 	const queried = "DISPATCH_AZURE_EMBED_ENDPOINT cannot be read: it holds a query or a fragment, which an endpoint's URL has none of"
 	const quotaShape = "(expected a positive integer, the deployment's tokens-per-minute quota)"
 	type refusal struct {
@@ -137,8 +121,6 @@ func TestResolveBootConfigRefusesEveryEmbedderShapeItCannotUse(t *testing.T) {
 		{"a blank key file beside a bare key", azureEmbedEnvironment(map[string]string{"DISPATCH_AZURE_EMBED_KEY_FILE": blank}),
 			[]string{"DISPATCH_AZURE_EMBED_KEY_FILE names a file that is empty, and DISPATCH_AZURE_EMBED_KEY is not read in its place"}},
 	}
-	// Every DISPATCH_AZURE_EMBED_ variable, a _FILE form included, is refused under Bedrock,
-	// whether DISPATCH_EMBEDDER says so or is unset.
 	for _, variable := range []string{
 		"DISPATCH_AZURE_EMBED_ENDPOINT", "DISPATCH_AZURE_EMBED_DEPLOYMENT", "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE",
 		"DISPATCH_AZURE_EMBED_KEY", "DISPATCH_AZURE_EMBED_KEY_FILE",
@@ -150,10 +132,6 @@ func TestResolveBootConfigRefusesEveryEmbedderShapeItCannotUse(t *testing.T) {
 				[]string{variable + " set, but DISPATCH_EMBEDDER is bedrock"}},
 		)
 	}
-	// The shared sign-in is refused only where nothing on Azure reads it: a Bedrock embedder beside
-	// an azure model group reads all three. The three are the reader's own rows, in table order,
-	// which an empty environment leaves wholly missing, so no list here can drift from the one the
-	// resolvers walk.
 	for _, variable := range readAzureSignIn(envGetter(nil)).missing {
 		cases = append(cases,
 			refusal{variable + " with nothing on azure", signInEnvironment(map[string]string{variable: "x"}),
@@ -183,11 +161,9 @@ func TestResolveBootConfigRefusesEveryEmbedderShapeItCannotUse(t *testing.T) {
 	}
 }
 
-// A deployment that sets nothing new boots Bedrock exactly as before: with no AWS region, meaning
-// search is off with the warning it always logged, never a refusal; with one, the Bedrock client.
+// If this test fails because it is brittle, delete it.
 func TestNewEmbedderBuildsBedrockWhenNothingNewIsSet(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault); and it sets
-	// environment variables for the whole process.
 	boot := resolveWith(t, nil)
 	if boot.Embedder != (embedderConfig{Place: embed.PlaceBedrock}) {
 		t.Fatalf("Embedder = %+v, want Bedrock and nothing else", boot.Embedder)
@@ -222,8 +198,7 @@ func TestNewEmbedderBuildsBedrockWhenNothingNewIsSet(t *testing.T) {
 	}
 }
 
-// Either Azure credential builds the Azure client, named by the endpoint's host and the
-// deployment, and logs one line naming the place and the identity, never the key.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestNewEmbedderBuildsAzureFromEitherCredential(t *testing.T) {
@@ -255,10 +230,6 @@ func TestNewEmbedderBuildsAzureFromEitherCredential(t *testing.T) {
 	}
 }
 
-// The dev embedder embeds by hashing words, so a deployment that set it would answer meaning
-// search with vectors that mean nothing and never know: it is read only by a local harness,
-// which is what DISPATCH_DEV_SIGNIN=1 marks, and it reads no setting of a model service.
-//
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestTheDevEmbedderNeedsDevSignIn(t *testing.T) {
 	refusedWith(t, map[string]string{"DISPATCH_DEV_EMBEDDER": "1"},

@@ -43,7 +43,7 @@ The validator refuses unknown fields.
 | `faults[].stage` | Optional `simulate` or `exhaustive` on a Quint fault, restricted to a stage that checks its property. |
 | `faults[].timeout` | Optional positive Go duration for this fault's TLC run, in place of the `fault` bound. A fault with no TLC run is refused: one in a Lean model, one on a Go property, one that runs only in `simulate`, by its own `stage` or by its property's, and one whose property no depth with `exhaustive` bounds checks. |
 | `depths` | Bounds for the `ci` and `deep` profiles. A Quint model can also set a `sim` limit. |
-| `depths.<depth>.limit` | Positive Go duration from the first check to the last, excluding tool installation. Required at `ci` (at most `5m`) and whenever `depths.sim` is present. Optional at `deep`. The limit binds only with `--enforce-limit`, which the CI leg passes. Without the flag, the run reports the time against the limit. |
+| `depths.<depth>.limit` | Positive Go duration from the first check to the last, excluding tool preparation. Required at `ci` (at most `5m`) and whenever `depths.sim` is present. Optional at `deep`. The limit binds only with `--enforce-limit`, which the Bazel model leg passes. Without the flag, the run reports the time against the limit. |
 | `depths.<depth>.seeds` | Optional nonempty array of unsigned 64-bit integer strings for Go tests. Accepts decimal and `0x`, `0b` and `0o` prefixes. |
 | `depths.<depth>.cases` | Optional positive integer for the number of fixed test cases. |
 | `depths.<depth>.legs` | Optional array of two or more legs for a Quint model's `ci` or `deep` depth, each with a unique `name` (lowercase words joined by `-`) and a non-empty array of `stages`. At `ci`, CI runs each leg as a Bazel test target of its own (`tests/models/matrix-leg.sh run`), side by side, with `run <id> --leg <name>`, so the depth's wait is its slowest leg's. Each stage the depth runs must be in exactly one leg, except `typecheck`, which legs may repeat; a leg names only stages the depth runs, so no check drops out of the depth and none runs twice. Of the stages the depth runs, those that decide one property are in one leg: a non-temporal property without a `stage` is decided by `simulate` and `exhaustive` together where the depth runs both, while a temporal one is decided by `exhaustive` alone, and a property with a `stage` or a `go_test` by one stage. A planted fault is checked against its property's results, so it goes with them. The leg that runs `exhaustive` therefore runs every TLC check of the depth, so the 350-minute `deep` budget counts the depth as it does without legs. The depth's `limit` applies to each leg. |
@@ -80,12 +80,12 @@ After a combined violation, TLC reruns alone each invariant it left undecided, a
 A rerun with no time left, or one that reaches its share, returns `NORESULT` saying that it followed a combined violation.
 A run that reaches its bound returns `NORESULT`.
 The `transpile` bound is the bound of the entry's one transpile to TLA+, not of the check that happens to run it, so the order the checks reach it in decides no verdict; each check's own bound then covers its TLC run alone.
-It is one deadline, from when the transpile holds its slot of the `--jobs` pool: the wait for the run's Apalache server (another transpile's start of it, or its own, for the first transpile of a run and the first after the server exits) counts in the bound, `quint compile` ends at the deadline, and so does the check after a failed `quint compile` of whether the server still serves (the wait for the server and the connection that probes it), so each transpile takes at most one `transpile` bound, as the `deep` budget and the Job deadline count it.
+The `transpile` bound starts when the transpile holds its slot of the `--jobs` pool. It includes the wait for the run's Apalache server, `quint compile`, and, after a failed compile, the check that the server still serves. Each transpile counts at most once toward the `deep` budget.
 The wait for the slot does not count: it is time other checks spend inside their own bounds, so counting it would make a verdict depend on the machine's load without making the budget any tighter. While a checker waits for slots another holds them, and every holder is bounded, so the sum of the bounds still bounds the run.
 The transpile's time counts once, in the row of the check that ran it.
 A transpile that reaches the `transpile` bound gives every check of that entry `NORESULT` naming the bound and the field that raises it, and the entry is not transpiled again.
 
-The validator checks the 350-minute `deep` budget separately for each model.
+The validator checks a 21,000-second (350-minute) `deep` budget separately for each model.
 For a Lean model, the budget counts the fuzz duration once per Go fuzz target.
 For a Quint model, it adds the bound of every TLC run needed when the invariants hold and simulation finds every requested trace.
 Each run counts at its own `timeout` where it names one, and at its kind's bound otherwise.
@@ -94,14 +94,13 @@ If simulation is absent or a property's effective main file or module differs, t
 The count excludes properties not selected at `deep`, their faults, and properties and faults checked by Go.
 When at least one selected non-temporal hold can run in `exhaustive`, the count adds each family's `timeout` once, because one shard runs per family.
 It also adds the `transpile` bound once for each entry the counted runs read, and once for each counted fault, which patches a tree of its own.
-The Job deadline (see [Build Jobs](#build-jobs)) counts otherwise: `job` runs `exhaustive` alone, with no simulation to settle a check, so it counts the depth it runs as if simulation were absent, adding the TLC run of each check that a sampled witness or another simulated result would otherwise settle, with the transpiles those runs read. It adds no family, since `job` refuses a model whose depth runs families.
 
 ## Commands
 
 Run these commands from the repository root.
-The command searches up from its working directory until it finds `tools/go.mod` and `.github/ci-tools.yaml` in the same directory.
-Commands work in an exported checkout without `.git`, except `run --changed-since`, `select --changed-since` and `job` without `--commit`.
-`validate`, `list`, `select`, `run` and `job` need `git` on `PATH` to check the fault patches.
+The command searches up from its working directory until it finds `tools/go.mod` and `go.work` in the same directory.
+Commands work in an exported checkout without `.git`, except `run --changed-since` and `select --changed-since`.
+`validate`, `list`, `select` and `run` need `git` on `PATH` to check the fault patches.
 
 ```sh
 go -C tools run ./models/cmd/models validate
@@ -109,13 +108,21 @@ go -C tools run ./models/cmd/models list
 go -C tools run ./models/cmd/models list --json
 go -C tools run ./models/cmd/models select --depth ci --all
 go -C tools run ./models/cmd/models select --depth deep --model role-epoch
-go -C tools run ./models/cmd/models tools
-go -C tools run ./models/cmd/models run role-epoch --depth ci
-go -C tools run ./models/cmd/models run role-epoch --depth sim --seed 0x7348 --samples 10000 --steps 30
-go -C tools run ./models/cmd/models run airlock --depth ci
 go -C tools run ./models/cmd/models build-go
 go -C tools run ./models/cmd/models cpus
 ```
+
+Run model checks through Bazel so the declared tools are available:
+
+```sh
+bazel test --config=ci \
+  //tests/models:formal_models_validate \
+  //packages/envoy/modelreplay/roleepoch:formal_model_role-epoch \
+  //packages/envoy/internal/cipher/proxyrules:formal_model_airlock
+```
+
+Continuous integration runs the `ci` depth.
+Run the `deep` depth on demand with `models run <id> --depth deep` and the pinned model tools supplied in its environment.
 
 `validate` checks paths, declarations, bounds and whether each fault patch applies to the current files.
 For source and patch headers, the validator reads UTF-8 and treats CRLF and lone CR as LF.
@@ -167,11 +174,8 @@ A check that the limit stops before it starts reports `seed=none`.
 
 Lean `axioms`, `go-tests` and `fuzz` first need a successful build, even if you omit `build`.
 Only `axioms` can pass a theorem. Lean can build a theorem that uses `sorry`.
-If `lake` is not on `PATH`, `run` uses elan from `$ELAN_HOME` or, when unset, `MODELS_TOOLS_DIR/elan`.
-When needed, it installs elan with [the pinned installer](../../.github/actions/install-elan/install.sh).
-Use the same installation prerequisites as for `tools` below.
-Before timing the model's checks, `run` calls `lake --version` in the model's directory.
-Elan installs the version in the model's `lean-toolchain` file if necessary.
+The Lean target supplies `MODELS_LAKE` as the absolute path to its pinned `lake`, beside the matching `lean` executable.
+Before timing the model's checks, `run` calls that `lake` with `--version` in the model's directory.
 The command and its time appear on standard error, not in the model's checker or wall time.
 
 Put `go` on `PATH` for `go-tests` and `fuzz`.
@@ -336,8 +340,8 @@ Unknown names exit `2`. No matching models print `[]` and exit `0`.
 `select` and `run` both accept `--changed-since <rev>` to compare the named commit with `HEAD`, not with uncommitted changes.
 The comparison also applies to named models.
 Changes to the runner or shared tool pins select every model that matches the stage and property filters.
-Changes under `.github/actions/install-elan` select Lean models. Changes under `.github/actions/install-model-tools` select Quint models.
-Changes to `.bun-version` or under `.github/actions/setup-bun` select models with a family whose generator is pinned Bun.
+The shared tool inputs include `MODULE.bazel`, `bazel/tools/`, `bazel/ci_tools.bzl` and `.github/ci-tools.yaml`.
+Changes to `.bun-version` select models with a family whose generator is pinned Bun.
 Other changes select models whose model, code, fault, input or axioms script paths match.
 A path that is a symlink, or passes through one, also matches at every repository path its resolution passes through: each link it follows and the path it ends at, since validation and the scratch copy follow the whole chain, so retargeting a link in the middle changes what they read.
 So does each symlink inside the model's directory and inside each directory its code, inputs, fault patches or generator files name: the selection walks those directories as the scratch copy reads them, through linked directories inside the repository, leaving out `.git`, `.jj`, `__pycache__` and `.lake`, and stopping at a directory link that forms a cycle.
@@ -370,7 +374,7 @@ A relative replacement in `go.work` or in a member's `go.mod` keeps its text. An
 A fault's patch may name a module no input of the model names: its patched workspace is read while the copy is still open, and each module it reaches that the workspace before the patch did not is copied then, also when the tree holds part of it, such as a `go.mod` the patch changes. The copy replaces no file the patch wrote and restores no path the patch deletes or renames away, as `git apply --summary` names them.
 The metadata reads are `go mod edit -json` and `go work edit -json`, under the caller's context, with `GOWORK=off` and `GOTOOLCHAIN=local` over the environment, so neither reads a workspace it was not given nor downloads a toolchain. They honour the `GOFLAGS` entries those two commands define, such as `-json`; `go` ignores the other entries, and an entry no `go` command defines fails the read. The rewrite of an absolute replacement is `go mod edit` under the same context and settings, with `GOFLAGS` cleared, because an entry such as `-json` would print the `go.mod` instead of writing it. A `-replace` without a version rewrites every line of its module, exact versions too, so the rewrite drops each line of a module it rewrites and writes each back by its exact key.
 Replacement symlink chains keep each link's immediate target, so fault patches can retarget an intermediate link. Relative target text is preserved; absolute targets are re-rooted into the scratch tree. A link's text is followed one component at a time, as the kernel does: a path that goes on after a file, or that follows more than 40 links in one lookup, is refused by name. An absolute target that holds a `..` is refused by name too, because such a target is measured against the repository boundary as text. A fault may retarget only a relative link: validation refuses a fault patch that touches a symlink with an absolute target, the runner refuses such a fault before it copies the tree, and both name the link. A replacement target may be reached through links, but a member of a Go test's workspace may not: manifest validation, and the runner where it runs without validation, refuse a Go test whose module, the `tools` module or a module the root `go.work` uses has a path, as the manifest or the `go.work` names it, that passes through a symbolic link, and name the module and the link. Go joins a member's relative replacement paths to that path, while the scratch tree names the member where the link leads, so the two could build different modules.
-Go trees also carry the model manifest, every model's manifest-validation inputs, model command sources, installer and tool pins, so nested commands can load the complete manifest before selecting a model.
+Go trees also carry the model manifest, every model's manifest-validation inputs and model command sources, so nested commands can load the complete manifest before selecting a model.
 Sandboxed model targets also declare every model's validation inputs, because the command validates the complete manifest before selecting a model.
 The runner refuses to copy a symlink that leaves the repository or a non-regular file. A Go tree follows each link as the kernel does, by the rules above. Any other tree copies what a link leads to through `os.Root`, so it also refuses a directory cycle, a link with an absolute target and a chain past eight links.
 If the runner refuses a copy, the check gives `NORESULT`.
@@ -378,29 +382,7 @@ The runner removes its scratch trees after the checks.
 
 ### Tools
 
-`tools` uses [the pinned installer](../../.github/actions/install-model-tools/install.sh) to install Quint and its Rust evaluator.
-`run` installs these tools only if it selects a Quint model.
-The installer needs Linux (x86_64 or aarch64) with GNU coreutils, bash 4.2 or later, curl, tar, and Python 3 with PyYAML.
-It refuses with one line that names the missing prerequisites.
-Set `MODELS_TOOLS_DIR` to choose an install directory.
-A relative `MODELS_TOOLS_DIR` is relative to the repository root.
-If it is unset or empty, `tools` uses `legion-models-tools` in the system temporary directory (`$TMPDIR` when set).
-`tools` creates the directory with mode `0700` and refuses a symlink, a directory you do not own, or a directory group or others can write to.
-The command prints four `NAME=value` lines: `QUINT`, `QUINT_VERSION`, `QUINT_HOME` and `QUINT_EVALUATOR_VERSION`.
-Export those settings and add the directory that contains `QUINT` to `PATH`:
-
-```bash
-tool_settings=$(go -C tools run ./models/cmd/models tools) && {
-  while IFS= read -r setting; do
-    export "$setting"
-  done <<< "$tool_settings"
-  export PATH="${QUINT%/*}:$PATH"
-}
-```
-
-`tools --java` also installs the pinned Java runtime and Apalache, and prints `JAVA_HOME` and `APALACHE_VERSION`.
-The `exhaustive` stage runs TLC only with `MODELS_JAVA=1`, with `$JAVA_HOME/bin` first on `PATH`.
-A family that the stage or property filters exclude does not cause `run` to install Java.
+Bazel supplies `QUINT`, `QUINT_HOME`, `QUINT_ROW` and `QUINT_EVALUATOR_ROW` for Quint and its Rust evaluator. The launcher supplies `MODELS_JAVA=1` on a leg that needs exhaustive checks; those legs also declare `JAVA_HOME` and `APALACHE_ROW`. The runner reads versions from the declared row files and refuses missing tools rather than fetching them.
 The stage transpiles each entry it checks to TLA+ once, with `quint compile --target=tlaplus --invariant true`, and runs TLC itself on that module for each check: the combined hold run, each property and each rerun.
 One Apalache server serves every transpile of a `run`: the run starts `apalache-mc server --port=0` from the pinned Apalache when the first transpile needs it so the kernel chooses the port, never Apalache's default `8822`, reads the assigned port from the child process's own listening socket in `/proc/<pid>/fd` and `/proc/<pid>/net/tcp` and `tcp6`, gives each transpile that owned port with `--server-endpoint`, and stops the server when the run ends, also on an interrupt or a limit.
 The wait for the server's start counts in the bound of the transpile that waits for it (see [TLC time bounds](#tlc-time-bounds)).
@@ -413,43 +395,6 @@ A wrapper is named `<n>_run`, for the entry's nth run. A Quint module name canno
 An entry is a scratch tree, a main file and a module, so the temporal module and each fault's patched tree get a transpile of their own.
 A failed transpile gives `NORESULT` for each check of that entry, naming the module, and is not retried for the next check.
 Without `MODELS_JAVA=1`, each check that still needs TLC reports `NOTRUN`.
-Use that option only in CI or a build Job, not in a development pod.
-
-The role epoch replay needs the pinned Quint on `PATH` and the exported `QUINT_HOME`.
-Run it from the repository root:
-
-```sh
-go -C packages/envoy test -count=1 -v -run '^TestTheRoleEpochCodeFollowsTheOneHolderModel$' ./modelreplay/roleepoch
-```
-
-### Build Jobs
-
-Run the exhaustive stage in CI or in an approved Kubernetes build namespace.
-For models with input families at `deep`, the `formal-models` job of `.github/workflows/ci-results.yaml` runs the families with `MODELS_JAVA=1` at the depth `deep`: its daily schedule on main runs each model a check of `.dispatch/spec` names.
-The `job` command refuses those models at `deep`.
-For other exhaustive runs, `job` prints a Job manifest without contacting Kubernetes.
-Use the digest-pinned Debian image shown by `job --help` or in the `NOTRUN` line:
-
-```sh
-go -C tools run ./models/cmd/models job role-epoch --depth deep --stage exhaustive \
-  --image 'docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e' \
-  | kubectl -n '<the build namespace>' create -f -
-```
-
-Replace `<the build namespace>` with your build namespace before submitting the Job.
-The Job installs `python3 python3-yaml git curl ca-certificates patch jq` from signed distribution packages.
-It fetches the specified commit, installs the Go version named in that commit's `tools/go.mod` after checking the archive against Go's published SHA-256, and builds the command.
-It runs `--stage exhaustive --jobs 1` with `MODELS_JAVA=1`.
-`--commit SHA` requires a full commit SHA and defaults to `git rev-parse HEAD`.
-The Job provides no credentials and does not mount a service-account token.
-
-The Job deadline is 1,800 seconds for setup plus the sum of the TLC time bounds for the exhaustive stage alone.
-It rounds the sum up to a whole second and counts each run by kind without relying on simulation.
-The Job does not pass `--enforce-limit`. The runner reports the time against any limit for the selected depth.
-
-Use `--node-selector KEY=VALUE` to select nodes and `--runtime-class NAME` to choose the pod runtime.
-Use `--label KEY=VALUE` to add a label to the pod template. You can repeat `--node-selector` and `--label`.
-If your build namespace requires a build class, pass `--node-selector 'cloud.google.com/compute-class=<a build class>'` with the class your namespace admits.
 
 ## Add a model
 

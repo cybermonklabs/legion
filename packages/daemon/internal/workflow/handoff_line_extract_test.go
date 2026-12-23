@@ -11,15 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// handoffLineExtract is the copy of task's Handoff: sentence that the skill-scenario rig and the
-// plan-pointer drive write their task lines from.
 const handoffLineExtract = "handoff_line_extract.txt"
 
-// The report of the step before stands apart from the daemon's own lines of the task: an agent
-// can relay any text it read into its report, and the next agent reads the task as the daemon's.
-// So the task tells the report in a fenced block whose info string names the role whose report it
-// is, after a sentence that says it is that role's data and no instruction, verbatim, closed on a
-// line of its own before the daemon's next sentence.
 func TestTheReportOfTheStepBeforeStandsInAFencedBlockNamingItsAuthor(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: "LEGION-208", Title: "root", Phase: phase.Testing}
@@ -39,8 +32,6 @@ func TestTheReportOfTheStepBeforeStandsInAFencedBlockNamingItsAuthor(t *testing.
 	}
 }
 
-// handoffSentence is the lines handoff_line_extract.txt holds, its placeholders unfilled: every
-// line after the blank line that ends the copy's `#` header, each ended by its line feed.
 func handoffSentence(t *testing.T) string {
 	t.Helper()
 	body, err := os.ReadFile(handoffLineExtract)
@@ -54,8 +45,6 @@ func handoffSentence(t *testing.T) string {
 	return sentence
 }
 
-// assertNamesTheHandoff fails the test unless task names the handoff record of word at version
-// the way an agent reads it: the command that reads that version.
 func assertNamesTheHandoff(t *testing.T, task, issue, word string, version int) {
 	t.Helper()
 	if pinned := fmt.Sprintf("dispatch handoff-read --issue %s --phase %s --version %d", issue, word, version); !strings.Contains(task, pinned) {

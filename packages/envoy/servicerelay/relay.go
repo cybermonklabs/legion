@@ -1,5 +1,3 @@
-// Package servicerelay lets a local HTTP client use its session's Cipher credential
-// at one HTTPS service without receiving the token or signing key.
 package servicerelay
 
 import (
@@ -27,7 +25,6 @@ import (
 	tokenclient "github.com/sjawhar/envoy/internal/cipherclient"
 )
 
-// Config describes one relay and the session or role whose requests it signs.
 type Config struct {
 	Listen   string
 	Upstream *url.URL
@@ -35,8 +32,6 @@ type Config struct {
 	Roots    *x509.CertPool
 }
 
-// Serve starts a relay. It reports configuration and bind errors before returning.
-// Canceling ctx closes the listener and cancels its requests.
 func Serve(ctx context.Context, cfg Config) error {
 	_, err := start(ctx, cfg)
 	return err
@@ -214,7 +209,6 @@ func upstreamTransport(upstream *url.URL, roots *x509.CertPool) *http.Transport 
 	}
 }
 
-// ClientTLS trusts only roots when supplied. The service certificate must be valid for name.
 func ClientTLS(roots *x509.CertPool, name string) *tls.Config {
 	return &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots, ServerName: name}
 }

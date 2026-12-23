@@ -19,25 +19,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// Each row starts the whole daemon and lets its rank reader accept Dispatch's decision. The
-// read set watches both a project and a foreign issue. Subsequent rank reads stay held, so the
-// persisted read-to-unread transition cannot be hidden by a replacement decision. The future
-// project's give-up uses hold_release_test.go's controlled consumers on the same durable and
-// database, with real NATS deliveries and the real HTTP client, not a production timing switch.
 func TestAForgedRankCueLeavesTheRealCueItsInvalidation(t *testing.T) {
 	t.Parallel()
 	t.Run("a forged future project update", func(t *testing.T) {
 		r, read, release := newRankCueBus(t)
 		id := r.freshID()
 		r.board.setLogHorizon(id - 1)
-		// A stored higher event is not readable yet either: the log must honor its horizon,
-		// not simply return the next stored event and misclassify this future id as a gap.
 		higher := r.issueUpdated("ELSE-1", "todo", 2)
 		r.store(higher)
 		seq := r.publishProjectUpdate(id, r.projectUpdate(id, 50))
 		marker := rankCueMarker(r, id)
-		// The exemption control commits a marker instead of reading HTTP. Either that effect
-		// or a second lookup ends the barrier, so the control fails on state, not a timeout.
 		testwait.Eventually(t, "the future cue to retry or commit a forged marker", func() bool {
 			return r.processedAs("dispatch", marker) || len(r.board.logReadsAfter(id-1)) >= 2
 		})
@@ -52,8 +43,6 @@ func TestAForgedRankCueLeavesTheRealCueItsInvalidation(t *testing.T) {
 		}
 
 		giveUpFutureRankCue(t, r, seq, id, read)
-		// Boot the whole daemon again, with the event still absent, and let its own reader
-		// restore the accepted decision and in-memory foreign watch after the restart.
 		beforeRestart := r.board.rankReadCount()
 		release()
 		r.restart(nil)
@@ -69,8 +58,6 @@ func TestAForgedRankCueLeavesTheRealCueItsInvalidation(t *testing.T) {
 	t.Run("a gap id", func(t *testing.T) {
 		r, read, _ := newRankCueBus(t)
 		id := r.board.skipEventID()
-		// The next event belongs to an unrelated issue, not the subject's project. A global
-		// log must include it and prove this gap, rather than answer an empty project feed.
 		higher := r.issueUpdated("ELSE-1", "todo", 2)
 		var event map[string]any
 		if err := json.Unmarshal(higher.raw(), &event); err != nil {
@@ -237,8 +224,6 @@ func requireRealRankCue(t *testing.T, r *busRig, id int64, read record.RankState
 	if !reflect.DeepEqual(state.Decision, read.Decision) || state.Unread == nil || state.Unread.Reason != reason {
 		t.Fatalf("real cue dispatch-%d left rank unread %+v; want the held decision invalidated by %q", id, state.Unread, reason)
 	}
-	// Deliver it again: the scoped marker must leave the accepted decision and its first
-	// invalidation unchanged. Count persisted applications, never HTTP calls or callbacks.
 	r.handled(publish())
 	if again := r.rankState(); !reflect.DeepEqual(again, state) {
 		t.Fatalf("duplicate cue dispatch-%d changed the rank state: %+v, want %+v", id, again, state)
@@ -252,10 +237,6 @@ func requireRealRankCue(t *testing.T, r *busRig, id int64, read record.RankState
 	}
 }
 
-// The existing controlled-consumer give-up harness shortens only ConsumerSpec's test bounds.
-// It takes over the stopped daemon's durable and failed delivery, retaining the actual bus,
-// HTTP project-event reader and database failure journal. The whole daemon is restarted by
-// the caller before the real event is stored and delivered.
 func giveUpFutureRankCue(t *testing.T, r *busRig, seq uint64, id int64, read record.RankState) {
 	t.Helper()
 	r.d.stop()

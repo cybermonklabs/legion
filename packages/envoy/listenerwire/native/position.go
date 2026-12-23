@@ -7,15 +7,11 @@ import (
 	"time"
 )
 
-// LegacyPosition is a session's legacy position: the source stream's identity and the session's
-// source position on it, which only the listener's durable acknowledgements advance.
 type LegacyPosition struct {
 	SourceStreamID string
 	SourceSeq      uint64
 }
 
-// NativePosition is a native context's position, each field as the parent design's "Context
-// admission and eligibility" gives it.
 type NativePosition struct {
 	MailboxStreamID    string
 	MailboxSubject     string
@@ -53,8 +49,6 @@ type nativePositionWire struct {
 	Repeats            uint64          `json:"repeats"`
 }
 
-// LegacyPositionKey is the key of a session's legacy position, <sid>.legacy, of a session id of
-// the legacy path (ValidLegacySessionID).
 func LegacyPositionKey(sid string) (string, error) {
 	if !ValidLegacySessionID(sid) {
 		return "", fmt.Errorf("native: %q is not a session id of the legacy path", sid)
@@ -62,9 +56,6 @@ func LegacyPositionKey(sid string) (string, error) {
 	return sid + "." + LegacyPositionToken, nil
 }
 
-// NativePositionKey is the key of a native context's position, n.<pkey>, where <pkey> is
-// textDigest of PositionKeyTag over the session id and the context id: 66 bytes, whatever the
-// session id's length. A reader computes it from the session and context it reads for.
 func NativePositionKey(sid, ctx string) (string, error) {
 	if err := checkContext(sid, ctx); err != nil {
 		return "", err
@@ -76,11 +67,6 @@ func NativePositionKey(sid, ctx string) (string, error) {
 	return NativePositionKeyToken + "." + pkey, nil
 }
 
-// PredecessorProgressKey is the key of a successor's progress through one predecessor's context
-// mailboxes, p.<pred>, where <pred> is textDigest of PredecessorProgressKeyTag over the successor's
-// session id sid, its context id ctx and the predecessor's session id predecessor, in that order:
-// 66 bytes, whatever the two session ids' lengths. A reader computes it from the successor's
-// session and context and the predecessor.
 func PredecessorProgressKey(sid, ctx, predecessor string) (string, error) {
 	if err := checkContext(sid, ctx); err != nil {
 		return "", err
@@ -100,13 +86,6 @@ func checkContext(sid, ctx string) error {
 	return err
 }
 
-// RegistrationStream is the registration_stream a native position names for identity, the
-// identity of ENVOY_NOTIFICATIONS of the registration in force's resolved pair, the pair
-// ResolveRegistration returns for it: the SHA-256 of the identity's bytes as 64 lowercase
-// hexadecimal characters, with no domain tag and no length prefix (plainDigest), so catch-up and
-// both native libraries name one stream by one digest. An identity that ValidStreamID refuses is
-// refused. The TypeScript twin is registrationStream in packages/contracts'
-// src/envoy-native-records.ts.
 func RegistrationStream(identity string) (string, error) {
 	if !ValidStreamID(identity) {
 		return "", fmt.Errorf("native: %q is not a stream identity", identity)
@@ -114,7 +93,6 @@ func RegistrationStream(identity string) (string, error) {
 	return plainDigest(identity), nil
 }
 
-// Key is p's key, read from its mailbox subject.
 func (p NativePosition) Key() (string, error) {
 	sid, ctx, ok := parseSessionMailbox(p.MailboxSubject)
 	if !ok {
@@ -123,7 +101,6 @@ func (p NativePosition) Key() (string, error) {
 	return NativePositionKey(sid, ctx)
 }
 
-// KeySubject is the subject of p's key (NativePositionKeySubject), read from its mailbox subject.
 func (p NativePosition) KeySubject() (string, error) {
 	key, err := p.Key()
 	return keySubject(PositionsBucket, key, err)
@@ -138,7 +115,6 @@ func parseSessionMailbox(subject string) (sid, ctx string, ok bool) {
 	return sid, ctx, found && ValidNativeSessionID(sid) && ValidContextID(ctx)
 }
 
-// EncodeLegacyPosition writes p as the bucket stores it, refusing what DecodeLegacyPosition refuses.
 func EncodeLegacyPosition(p LegacyPosition) ([]byte, error) {
 	raw, err := encodeRecord(legacyPositionWire{Protocol: PositionProtocol, SourceStreamID: p.SourceStreamID, SourceSeq: p.SourceSeq}, p.SourceStreamID)
 	if err != nil {
@@ -150,7 +126,6 @@ func EncodeLegacyPosition(p LegacyPosition) ([]byte, error) {
 	return raw, nil
 }
 
-// DecodeLegacyPosition reads a legacy position the bucket stores.
 func DecodeLegacyPosition(raw []byte) (LegacyPosition, error) {
 	r := readRecord("legacy position", raw, 0)
 	r.keys([]string{"protocol", "source_stream_id", "source_seq"})
@@ -165,7 +140,6 @@ func DecodeLegacyPosition(raw []byte) (LegacyPosition, error) {
 	return p, nil
 }
 
-// EncodeNativePosition writes p as the bucket stores it, refusing what DecodeNativePosition refuses.
 func EncodeNativePosition(p NativePosition) ([]byte, error) {
 	wire := nativePositionWire{
 		Protocol:           PositionProtocol,
@@ -194,12 +168,6 @@ func EncodeNativePosition(p NativePosition) ([]byte, error) {
 	return raw, nil
 }
 
-// DecodeNativePosition reads a native context's position the bucket stores. It refuses an
-// unknown protocol version or outcome, a missing or unknown field, a mailbox subject that is no
-// session context's, a registration_stream that is not 64 lowercase hexadecimal characters, a
-// sequence past JSONSequenceMax, a time that is not canonical, an accounted_seq above 0 with no
-// accounted_at, and a source of which one half names no source and the other does: an empty
-// source_stream_id with a source_seq above 0, or a stream identity with source_seq 0.
 func DecodeNativePosition(raw []byte) (NativePosition, error) {
 	r := readRecord("native position", raw, 0)
 	r.keys([]string{"protocol", "mailbox_stream_id", "mailbox_subject", "mailbox_seq", "registration_seq", "registration_stream", "read_seq", "source_stream_id", "source_seq", "accounted_seq", "outcome", "repeats"}, "accounted_at")
