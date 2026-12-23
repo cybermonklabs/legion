@@ -364,7 +364,6 @@ GROUPS = [
         "TestEdgeForwardedAddressRefusesWhatGoogleDidNotForward",
         "TestEdgeFrameVerdict",
         "TestEdgeFrameVerdictCountsARoleMarkOnlyOnAnAgentSubject",
-        "TestEdgeFrameVerdictOnGeneratedDispatchFrames",
         "TestEdgeFrameVerdictPassesADispatchFrameOnlyOfAListedProject",
         "TestEdgeFrameVerdictTellsARoleAsTheRelayDoes",
         "TestEdgeHoldsRolesToTheTokensProjects",
@@ -614,6 +613,7 @@ GROUPS = [
         "TestWithEveryWebhookProviderEnabledGhostWisprAnswers404",
     ],
     [
+        "TestEdgeFrameVerdictOnGeneratedDispatchFrames",
         "TestTheFilteredRoutesMatchTheSubjectWalk1",
         "TestTheFilteredRoutesMatchTheSubjectWalk2",
         "TestTheFilteredRoutesMatchTheSubjectWalk3",

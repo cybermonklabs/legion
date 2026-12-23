@@ -114,22 +114,23 @@ func generatedDispatchFrames() []string {
 // side's control that its oracle finds such cards (dispatch-frame-property.test.ts). The fixture
 // must hold this tree's frames and verdicts; `go test ./cmd/listener -run
 // TestEdgeFrameVerdictOnGeneratedDispatchFrames -update-dispatch-property` rewrites it.
+// If this test fails because it is brittle, delete it.
 func TestEdgeFrameVerdictOnGeneratedDispatchFrames(t *testing.T) {
 	t.Parallel()
 	own := contracts.LegacyAgentSubject("ses_v")
 	frames := generatedDispatchFrames()
 	// A frame's verdict is a function of that frame alone (edgeFrameVerdict with no repository
-	// reader keeps no state), so the frames are judged in dispatchPropertyShards subtests, each a
-	// leaf of its own. The shards run in turn in this test's one parallel slot, so the property's
-	// CPU work holds one slot of the leg and not one per shard. Each shard writes the verdicts of
-	// its own run of frames into passes, which are read back in frame order after the group's
-	// t.Run returns.
+	// reader keeps no state), so the frames are judged in dispatchPropertyShards parallel
+	// subtests, each writing the verdicts of its own run of frames into passes, which are read back
+	// in frame order after the group's t.Run returns. The test runs in a target of its own
+	// (test_groups.bzl), so its shards take that target's parallel slots.
 	passes := make([]bool, len(frames))
 	t.Run("verdicts", func(t *testing.T) {
 		size := (len(frames) + dispatchPropertyShards - 1) / dispatchPropertyShards
 		for start := 0; start < len(frames); start += size {
 			end := min(start+size, len(frames))
 			t.Run(fmt.Sprintf("frames_%06d_to_%06d", start, end-1), func(t *testing.T) {
+				t.Parallel()
 				projects := []string{"PRIV"}
 				for i := start; i < end; i++ {
 					passes[i] = edgeFrameVerdict(nil, "ses_v", projects, own, []byte(frames[i])) == framePasses()

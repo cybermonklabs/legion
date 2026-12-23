@@ -217,6 +217,7 @@ func runRecordCounterRows(t *testing.T) {
 		{name: "rollback empties claimant row", term: "role_claim"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			r := newCounterTermRig(t, false)
 			const id, role = "ses_counter", "legion-counter-controller"
 			topics := growCounterRecords(t, r, id)
