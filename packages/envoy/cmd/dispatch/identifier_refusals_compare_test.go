@@ -17021,20 +17021,6 @@ func (c *identifierEffectContext) bindOwnBuilds() {
 	_ = c.binder.BindPair(l.BuiltCommit, r.BuiltCommit, identifierOwnBuildsSource)
 }
 
-// bindReceiptBuilds binds, in a B-to-H comparison whose two windows each hold release_pass_receipts
-// rows, the commit B's process serves to the commit H's serves, where each side's /healthz commit is
-// the commit the harness built for it: each boot upserts its passes' receipts keyed by pass and its
-// own release build (identifierEffectBuildColumns), so the two sides' receipts of one pass pair once
-// the two builds bind, and the stack-build rule then holds each build column to its own side.
-func (c *identifierEffectContext) bindReceiptBuilds() {
-	l, r := c.lAnswer, c.rAnswer
-	if c.cfg.Mode != compareBToH || len(c.left.Tables["release_pass_receipts"]) == 0 || len(c.right.Tables["release_pass_receipts"]) == 0 ||
-		l.BuildCommit == "" || r.BuildCommit == "" || l.BuildCommit != l.BuiltCommit || r.BuildCommit != r.BuiltCommit {
-		return
-	}
-	_ = c.binder.BindPair(l.BuiltCommit, r.BuiltCommit, identifierOwnBuildsSource)
-}
-
 // The spans the CI reconcile's listings of a workflow's runs take from their clock
 // (cireconcile/ciresults.go, the same values at W 6cece6d2, B ccd91893 and H): CIResultsRetention,
 // the watermark's floor (:24 at W, :23 at B and H); CIResultsSweepReach, CIResultsRerunLimit,
@@ -19541,7 +19527,6 @@ func compareIdentifierRequestEffects(lAnswer, rAnswer identifierObservedAnswer, 
 	ctx.countersByChange(res)
 	ctx.bindFixtureTokens()
 	ctx.bindOwnBuilds()
-	ctx.bindReceiptBuilds()
 	ctx.dropOneSidedTokenUses(res)
 	ctx.leaveOutSignInRefreshes(res)
 	ctx.judgeOwedSeqs(res)
@@ -25899,10 +25884,10 @@ func TestIdentifierWToBAnnouncementHoldsEachSideToItsOwnBuild(t *testing.T) {
 }
 
 // TestIdentifierBToHPassReceiptsBindByEachSidesBuild holds a B-to-H pair of boot windows' release
-// pass receipts to each side's own build (bindReceiptBuilds, identifierEffectBuildColumns): the
-// receipts of the same passes, each keyed by its own side's commit, pair and bind. A receipt that
-// names the other side's build or a third, a side whose process the harness did not build from its
-// /healthz commit, and a pass on one side alone fail.
+// pass receipts to each side's own build (identifierEffectBuildColumns): the receipts of the same
+// passes, each keyed by its own side's commit, pair and bind. A receipt that names the other side's
+// build or a third, a side whose process the harness did not build from its /healthz commit, and a
+// pass on one side alone fail.
 func TestIdentifierBToHPassReceiptsBindByEachSidesBuild(t *testing.T) {
 	t.Parallel()
 	const bBuild, hBuild, third = "298a7f84cee49e726c8f0e7f85faaa7d3b083517", "977ae0c7959c2d2b0f7c2b1e6b8a5b4a3c2d1e0f", "6cece6d2631cdcae657df24b08c873a9acc6e08d"
