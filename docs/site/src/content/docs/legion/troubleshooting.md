@@ -1246,7 +1246,8 @@ The wake pacing is off unless the deployment sets `worker_wakes_per_minute`.
 With no key, or a value of 0, a restart's wakes leave when they are due.
 Where a rate is set, it bounds the wakes the daemon causes a minute, with `worker_wake_burst` (1 by default) bounding how many may leave at once.
 A tree whose process has not come back yet may then be waiting its turn.
-A deployment sets its rate from a measurement of its own waves of wakes.
+Each wake makes its session read its whole context again, which the model provider counts as uncached input.
+To choose a rate, multiply it by your sessions' typical context size and keep the product under your provider's per-minute limit on uncached input.
 A wave sustains about two thirds of the rate, because each wake waits its turn and then a random part of up to one interval more.
 A wake for a role that has an Envoy message waiting, the relaunch of a role whose own process died, and the merger's start after an architect signs off an issue wait in a first queue that the pacing lets out ahead of the rest, which keep one turn in four ([legion.yaml](/legion/legion/running-legion/#legionyaml)).
 The line `supervise: wake ran` of a wake that queue let out names its current `reason` (`message`,
@@ -1378,13 +1379,14 @@ it reaches the claim before the boot raises the relaunch.
 
 After a boot onto a new plugin contract, `wakesWaiting` lists only relaunches already waiting in the pacing.
 It does not list a relaunch held for a turn's end.
-The ready sessions whose work needs a plugin contract above the one they registered are counted in `.claimsToRefresh` of the same body.
+The sessions whose task needs a plugin contract above the one they registered are counted in `.claimsToRefresh` of the same body.
 
 ```sh
 legion state --config legion.yaml --json | jq '.claimsToRefresh'
 ```
 
-The count includes every ready session whose unconfirmed task carries a minimum plugin contract above the session's registered one; a production look's task carries the number of contract entry `20261127185859` (`report-gives-its-look-id`).
+The count includes every session whose process has reported ready (the claim is ready, idle or in a turn) and whose unconfirmed task carries a minimum plugin contract above the session's registered one; a production look's task carries the number of contract entry `20261127185859` (`report-gives-its-look-id`).
+It leaves out a session in a pod update round and a Claude Code role in a pod, whose launch installs no plugin.
 It excludes every session whose work needs no newer contract: a new plugin contract alone restarts no session, the daemon-managed controller included, and such a session runs its work on the plugin it registered, however old.
 A counted session is relaunched onto the current plugin with its task, which reaches the new process in the same prompt as the record of the relaunch; the task never goes to the older plugin.
 Until then the daemon serves the session's calls on its recorded contract.
@@ -1413,7 +1415,7 @@ Read it with the daemon's log:
   A refusal before that check passes writes no such line.
 
 - **`api: refused a call from a process on another plugin contract`** at Warn, with `session=` and `route=`, reports a refused call of the operator-managed controller recorded at another contract.
-  A claim's calls and its registration are served on any contract, below its work's minimum as well.
+  A claim's calls and its registration are served on any contract, below its work's minimum as well, with one exception: a plugin that reads only Legion's six roles is refused the registration of a role outside those six.
 
 - **`supervise: the ready process cannot take the work it owes; the work stays owed`** at Warn, with `claim=`, `delivery=`, `registered=`, `required=` and the reason under `error=`, reports a ready process whose work needs a newer contract than a relaunch can bring, for example a relaunched process that registered below the work's minimum again.
 

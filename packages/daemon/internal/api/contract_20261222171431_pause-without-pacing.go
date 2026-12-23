@@ -1,14 +1,15 @@
 package api
 
-// 20261222171431 pause-without-pacing: a resume lets the held work out at once where
-// `worker_wakes_per_minute` sets no rate, rather than through a pacing: the pause's gate is the
-// supervisor's own and needs no pacer.
+// 20261222171431 pause-without-pacing: `worker_wakes_per_minute` has no default any more. A
+// `legion.yaml` without the key loads 0, which turns the wake pacing off; before this entry it
+// loaded 8. `GET /legion/v1/state` then shows `worker_wakes_per_minute: 0` in its settings.
+// `worker_wake_burst` keeps its default of 1.
 //
-// `worker_wakes_per_minute` has no default any more: a `legion.yaml` that names no rate loads 0,
-// the pacing off, where it loaded 8, so the settings of `GET /legion/v1/state` read
-// `worker_wakes_per_minute: 0` for such a file. `worker_wake_burst` keeps its default of 1. No
-// key, request or answer changes its shape, and no code is added or removed, so DaemonAPIFloor
-// does not move: a plugin below this entry reads the pause's answer and the settings as it did.
+// When the pacing is off, a project resume releases the work the pause held at once. The pause
+// holds that work itself and needs no pacing to release it.
+//
+// No key, request, answer or refusal code changes, so DaemonAPIFloor does not move: a plugin
+// whose contract is below this entry's number reads the pause's answer and the settings as before.
 const pauseWithoutPacingContract = 20261222171431
 
 func init() {

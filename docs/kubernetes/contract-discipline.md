@@ -13,8 +13,8 @@ The replacement's first task prompt gives the relaunch record before the task in
 The work never goes to the older plugin: a daemon that cannot install a plugin at the minimum leaves the process running and the work owed.
 A registration below the minimum is accepted, a launch's included, and keeps its recorded contract: the work's delivery decides the relaunch, which runs once for that work, and a relaunched process that still registers below the minimum is not relaunched again; its ready logs `supervise: the ready process cannot take the work it owes; the work stays owed` (`registered`, `required`) and the work stays owed.
 
-When pacing is configured, a task's relaunch uses a `launch` wake; the boot's and the sweep's relaunch of a ready claim that holds such work uses `plugin-refresh`.
-`claimsToRefresh` counts the ready claims that hold work above their recorded contract; `wakesWaiting` lists queued wakes.
+When pacing is configured, a task's relaunch uses a `launch` wake; the boot's and the sweep's relaunch of a claim that holds such work uses `plugin-refresh`.
+`claimsToRefresh` counts the claims that hold work above their recorded contract, among claims whose process has reported ready (ready, idle or in a turn); `wakesWaiting` lists queued wakes.
 A claim waiting in the pacing can appear in both.
 
 The lane opens no plugin update round.
@@ -78,6 +78,7 @@ its plugin is the built `packages/claude-envoy` that `LEGION_CLAUDE_PLUGIN_DIR` 
 The same task and turn rules apply to these panes.
 
 A registration on an older contract is accepted, below a launch's minimum as well, and a registered process on an older contract is served until work needs a newer one.
+The one registration refused for its contract is that of a role outside Legion's six from a plugin that reads only those six.
 The operator-managed controller instead receives 409 `STALE_PLUGIN_CONTRACT` with the instruction to run `legion controller start` from the daemon's release.
 A claim whose launch installs no plugin (a Claude Code role in a pod) is never refused on its contract: nothing relaunches it, so it is served on its old contract until its pod is next made, such as by the update round of a floor raised above its pod, and the next pod brings the configured image.
 Every other undecodable request body is logged `api: refused an undecodable request body` naming the route and the decoder's error.

@@ -938,12 +938,11 @@ const legionHeldOutboxRow = z.object({
  * moment earlier or later, so two reads can name two moments: for example, a wake ahead of it in
  * its own queue that leaves moves it earlier, and a wake that joins and is let out ahead of it
  * moves it later. The kinds are the daemon's three paced lanes: `launch`, a role process it is
- * about to start, including a task-triggered replacement, and `plugin-refresh`, the stale-plugin
- * lane's relaunch of a ready claim whose work requires a higher contract than it registered
- * (contract 73, entry 20261222171432). Both
- * wait in the claim's machine. A restart reads what work the claim still holds through its own
- * paths; and `catch-up`, the notice a start writes to an architect already running in place of a
- * launch, whose outbox row stands held while its place waits in the queue. A launch the daemon
+ * about to start, including the relaunch a task raises for a claim registered below that task's
+ * minimum plugin contract; `plugin-refresh`, the boot's or the sweep's relaunch of a claim that
+ * holds such a task (contract 73, entry 20261222171432); and `catch-up`, the notice a start
+ * writes to an architect already running in place of a launch, whose outbox row stands held
+ * while its place waits in the queue. A launch the daemon
  * holds out of the pacing because its claim's launches failed `launch_failure_limit` times within
  * the hour takes no turn and is never one of these: only its claim view's `wake` names it, as
  * `launch-held` (entry 20261206051627). `kind` is an unconstrained

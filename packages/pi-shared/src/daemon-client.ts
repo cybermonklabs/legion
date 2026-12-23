@@ -489,23 +489,24 @@ function retiredClaimRefusal(error: unknown): boolean {
 /** Which of the two builds is behind, for the refusals of an answer this build cannot read (the
  * success `LegionDaemonContractError` names, and the non-success `LegionDaemonApiError` that is
  * not the daemon's refusal shape): this build's contract and the one the daemon stated. A new
- * daemon release alone relaunches no process, the daemon-managed Oh My Pi controller included:
- * the daemon serves a process on the contract it registered. An Oh My Pi role whose owed,
- * unconfirmed work names a newer minimum plugin contract than the one it registered is
- * relaunched once onto the daemon's plugin with that work: at once when it is idle or ready, at
- * its turn's end when it is in a turn (`refreshPlugin` and `sendPending` in the daemon's
- * `internal/supervise/`). A Claude Code role in a pod installs
- * no plugin (`NoPluginInstall`): its plugin is its image's own claude-envoy, so a pod update
- * round or the issue's next pod replaces it. A process below the daemon waits for one of those
- * replacements. A process above it is told that the daemon is older and nothing of a
- * cure: an Oh My Pi process the daemon relaunches goes onto the daemon's plugin even where that
- * plugin is older than this build. */
+ * daemon release does not restart a running process, the daemon-managed Oh My Pi controller
+ * included: the daemon serves it on the contract it registered. The daemon relaunches an Oh My Pi
+ * process onto its own plugin only when the process holds an unconfirmed task whose minimum
+ * plugin contract is above the one it registered: at once when it is idle or ready, at its turn's
+ * end when it is in a turn (`refreshPlugin` and `sendPending` in the daemon's
+ * `internal/supervise/`). A Claude Code role in a pod installs no plugin (`NoPluginInstall`): its
+ * plugin is its image's own claude-envoy, which only a pod update round or the issue's next pod
+ * replaces. An operator's stop and retry of an Oh My Pi claim also relaunches its process onto the
+ * daemon's plugin. A process below the daemon gets a newer build only in one of these ways. A
+ * process above the daemon is told that the daemon is
+ * older and nothing of a cure: an Oh My Pi process the daemon relaunches goes onto the daemon's
+ * plugin even where that plugin is older than this build. */
 function contractStanding(mine: number, daemon: number | undefined): string {
   if (daemon === undefined) {
     return `This build speaks daemon API contract ${mine}. The daemon stated no contract, so this build cannot say which side is behind.`;
   }
   if (mine < daemon) {
-    return `This build speaks daemon API contract ${mine}. The daemon speaks ${daemon}. This process is behind the daemon and waits for its replacement.`;
+    return `This build speaks daemon API contract ${mine}. The daemon speaks ${daemon}. This process is behind the daemon. Nothing updates it while it waits: it moves to a newer build only when the daemon relaunches it for a task that needs a newer contract, when its pod is replaced, or when an operator stops and retries its claim.`;
   }
   if (mine > daemon) {
     return `This build speaks daemon API contract ${mine}. The daemon speaks ${daemon}. The daemon is older than this build.`;

@@ -64,9 +64,11 @@ type State struct {
 	// every moment outside a wave. With `daemon.startedAt` and ClaimsToRefresh it is what says
 	// whether a wave is still running.
 	WakesWaiting []WakeWaiting `json:"wakesWaiting"`
-	// ClaimsToRefresh counts stale claims that reached ready and hold work,
-	// including work not yet in WakesWaiting. The same count is available
-	// when the daemon has no compatible plugin source.
+	// ClaimsToRefresh counts the claims that hold a task whose minimum plugin contract is above
+	// the contract the claim registered, among claims whose process has reported ready (ready,
+	// idle or in a turn), outside a pod update round, and whose launch installs a plugin. It
+	// counts such a claim whether or not its relaunch waits in WakesWaiting, and also where this
+	// daemon cannot install a plugin that meets the minimum.
 	ClaimsToRefresh int `json:"claimsToRefresh"`
 	// Paused is the project's open pause while the project is paused (dispatch://INFRA-3759,
 	// decision 25): who paused, since when and why, the claims whose stop it still waits on, and

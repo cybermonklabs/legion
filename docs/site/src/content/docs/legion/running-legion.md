@@ -1413,7 +1413,8 @@ What each part is for:
   The pacing is off unless a rate is set.
   With no key, or a value of 0, every wake leaves when it is due.
   **`worker_wake_burst`** (1 by default) is how many wakes may leave at once before the rate holds the next one back.
-  A deployment sets its rate from a measurement of its own waves of wakes; the rate is per daemon.
+  Each wake makes its session read its whole context again, which the model provider counts as uncached input: to choose a rate, multiply it by your sessions' typical context size and keep the product under your provider's per-minute limit on uncached input.
+  The rate is per daemon.
   The rate is a ceiling, not the rate a wave keeps: each wake waits its turn and then a random part of up to one interval more, so a long wave sustains about two thirds of the rate.
   Each paced wake waits in one of two queues.
   The first holds the wake of a role
@@ -2356,8 +2357,8 @@ Closing the terminal leaves the project without one, and the daemon logs
 
   The `wakes waiting` line appears only while the daemon's pacing is holding a wake (`worker_wakes_per_minute`, above).
   With no rate set, no wake waits in the pacing and the line is absent.
-  The line identifies each claim and its wake: `launch` starts a process; `plugin-refresh` replaces a stale process for work still waiting on it; `catch-up` tells an architect that already runs about new work.
-  A release alone does not restart existing processes. The daemon waits out a running turn and checks the remaining work before replacing a stale process.
+  The line identifies each claim and its wake: `launch` starts a process; `plugin-refresh` relaunches a process onto the current plugin because its waiting task needs a newer plugin contract than the process registered; `catch-up` tells an architect that already runs about new work.
+  A release alone does not restart existing processes. Before it relaunches a process for a newer plugin contract, the daemon waits for a running turn to end and checks again that the task still waits.
   The controller is exempt from the pacing.
   The line gives the pacing's estimate, at the read, of the moment it lets that wake out, by its place in the queues (`wakes waiting: 2 — legion-widgets-widgets-12-implementer launch due 2026-10-03T09:13:08Z; …`).
   A waiting wake holds a place and no moment of its own.
@@ -2372,7 +2373,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   retry by a person or the controller (`legion claims retry`), or a person's re-admission of the
   issue, launches the claim sooner.
 
-  `legion state --json | jq .claimsToRefresh` counts ready claims eligible for plugin refresh whose work needs a higher contract than the claim registered.
+  `legion state --json | jq .claimsToRefresh` counts the claims whose waiting task needs a higher plugin contract than the claim registered, among claims whose process has reported ready (ready, idle or in a turn).
+  It leaves out claims in a pod update round and Claude Code roles in pods.
   The count can include a claim that has no wake in `wakesWaiting`, for example while its current turn runs.
   Zero does not mean every session is on the current plugin.
 

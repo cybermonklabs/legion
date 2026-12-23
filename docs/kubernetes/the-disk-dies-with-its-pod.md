@@ -442,7 +442,7 @@ one change that breaks every pod of the project at once, such as a raised floor 
 Neither limit ends a round, pauses one, or holds back the message of one that is open:
 the gate stands only where a new round would open, so a change reaches a few pods first and the rest as those finish.
 Only an ask that reached a worker is charged against either limit, since an issue with no claim to ask opens no round and holds no slot.
-An issue a limit holds back still follows [Contract discipline](contract-discipline.md#contract-discipline): an idle session moves with its next daemon task, and the contract relaunch takes no pod update slot.
+An issue a limit holds back still follows [Contract discipline](contract-discipline.md#contract-discipline): its session moves to the current plugin only when a task needs a newer plugin contract than the session registered, and that relaunch takes no pod update slot.
 Nothing of that pace is in the store, because neither key decides a round, so a daemon that has just booted opens its first round at its first sweep.
 The walk weighs every issue before any replacement starts, and the scheduler then starts each replacement the walk decided, in key order, on a goroutine of its own, outside the walk's turn (`schedulePodUpdates`, `replacePodForRound`):
 a replacement waits its pod out, its read up to the round's workspace-read budget (above) and its call up to a sweep interval, so one made where it is decided would hold every issue behind it in the walk for those minutes, and the limit a minute would open one round per slow walk rather than the rounds a minute the project asks for.

@@ -198,7 +198,7 @@ func (s *server) refusedDeploymentRole(w http.ResponseWriter, r *http.Request, c
 	case !s.pluginRelaunchable:
 		remedy = "this daemon relaunches onto no plugin until runtime.kubernetes.plugins names one"
 	default:
-		remedy = "this process must register with a plugin that reads that role"
+		remedy = "so this registration is refused, and nothing is asked of this process: the claim's next launch installs the current plugin, which reads that role"
 	}
 	s.log.Warn("api: refused the registration of a role outside Legion's six from a plugin below "+
 		"the contract that reads such a role", "claim", c.Token, "role", c.Role,

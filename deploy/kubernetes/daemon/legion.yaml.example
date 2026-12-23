@@ -60,8 +60,11 @@ consumer_names: fixed                  # how the daemon names its durable consum
 #                                      # processes it starts, and the tasks and notices it queues to
 #                                      # wake a session that is already running. The pacing is off
 #                                      # unless a rate is set: with no key, or 0, every wake leaves
-#                                      # when it is due. A deployment sets a rate from a measurement
-#                                      # of its own waves of wakes; the rate is per daemon
+#                                      # when it is due. Each wake makes its session read its whole
+#                                      # context again, which the model provider counts as uncached
+#                                      # input: pick a rate that, times your sessions' typical context
+#                                      # size, stays under your provider's per-minute limit on
+#                                      # uncached input. The rate is per daemon
 # worker_wake_burst: 1                 # under a rate, how many wakes may leave at once before the
 #                                      # rate holds the next one back; 1 by default, and a value
 #                                      # below 1 is refused
