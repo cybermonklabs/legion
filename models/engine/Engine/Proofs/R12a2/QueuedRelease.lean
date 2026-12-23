@@ -308,7 +308,7 @@ private theorem sendAfterSecond (merge : OpaqueMerge.State) :
     subst a
     exact ⟨Or.inl ⟨issue, rfl, rfl, Or.inl rfl⟩, Rules.permitsEpochZero _ _ _ rfl⟩
   · change s.native.drain.permitsFleet s.fleet (.send 3) t .original
-    exact StartReceipt.send (x := issue) (key := key) ⟨rfl, rfl, rfl⟩ rfl rfl rfl rfl
+    exact StartReceipt.send (x := issue) (key := key) ⟨rfl, rfl, rfl⟩ rfl rfl rfl
       rfl rfl ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩
       ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩ rfl rfl
 
@@ -871,16 +871,155 @@ private theorem repeatedPending (merge : OpaqueMerge.State) (n : Nat) :
   have phases : j = 0 ∨ j = 1 ∨ j = 2 ∨ j = 3 ∨ j = 4 := by omega
   rcases phases with h | h | h | h | h <;> rw [h] <;> exact frame.pending
 
-private theorem repeatedIssue (merge : OpaqueMerge.State) (n : Nat) :
-    (world ((repeatedRun merge).state n)).dispatch.issues 0 = some issue := by
-  have frozen (q : Nat) : (world (repeats merge q)).dispatch.issues 0 = some issue := by
+private theorem repeatedWorld (merge : OpaqueMerge.State) (n : Nat) :
+    world ((repeatedRun merge).state n) = world (repaused merge) := by
+  have frozen (q : Nat) : world (repeats merge q) = world (repaused merge) := by
     induction q with
     | zero => rfl
     | succ _ prior => exact prior
-  apply everyRoundPhase merge n (P := fun s => (world s).dispatch.issues 0 = some issue)
+  apply everyRoundPhase merge n (P := fun s => world s = world (repaused merge))
   intro q j bound
   have phases : j = 0 ∨ j = 1 ∨ j = 2 ∨ j = 3 ∨ j = 4 := by omega
   rcases phases with h | h | h | h | h <;> rw [h] <;> exact frozen q
+
+private theorem repeatedIssue (merge : OpaqueMerge.State) (n : Nat) :
+    (world ((repeatedRun merge).state n)).dispatch.issues 0 = some issue := by
+  rw [repeatedWorld]
+  rfl
+
+private theorem repeatedAttempt (merge : OpaqueMerge.State) (n id : Nat)
+    (a : Attempt) (found : (world ((repeatedRun merge).state n)).daemon.attempts id = some a) :
+    id = 3 ∧ a = pending := by
+  rw [repeatedWorld] at found
+  change put (fun _ : SessionId => none) 3 (some pending) id = some a at found
+  by_cases fixed : id = 3
+  · subst id
+    exact ⟨rfl, (Option.some.inj found).symm⟩
+  · simp [put, fixed] at found
+
+private theorem noRepeatedReader (merge : OpaqueMerge.State) (n : Nat) (k : EscalationKey) (id : SessionId) :
+    ¬ (world ((repeatedRun merge).state n)).currentArchitect k id := by
+  rintro ⟨_, found⟩
+  have same := (repeatedAttempt merge n id _ found).2
+  cases same
+
+private theorem repeatedNoRetirement {rules : Rules} (merge : OpaqueMerge.State) {n id}
+    {t : RuleRunner.State}
+    (move : RuleRunner.Step rules ((repeatedRun merge).state n) .daemon (.retireOlder id) t) : False := by
+  cases move
+  expose_names
+  have eq := (repeatedAttempt merge n id _ found).2
+  subst attempt
+  have one := repeatedIssue merge n
+  change (world ((repeatedRun merge).state n)).dispatch.issues 0 = some row at current
+  have fixed := Option.some.inj (current.symm.trans one)
+  subst row
+  exact Nat.lt_irrefl 0 older
+
+private theorem repeatedNoChoice {rules : Rules} (merge : OpaqueMerge.State) {n k owed}
+    {t : RuleRunner.State}
+    (move : RuleRunner.Step rules ((repeatedRun merge).state n) .dispatch (.openChoice k owed) t) : False := by
+  cases move
+  expose_names
+  obtain ⟨_, id, live⟩ := ready
+  exact noRepeatedReader merge n k id live
+
+private theorem repeatedNoReplacement {rules : Rules} (merge : OpaqueMerge.State) {n owed attempt}
+    {t : RuleRunner.State}
+    (move : RuleRunner.Step rules ((repeatedRun merge).state n) .daemon (.replaceSilent owed attempt) t) : False := by
+  cases move
+  expose_names
+  exact noRepeatedReader merge n _ _ architect
+
+/-- These selectors never become enabled merely because the retained clock
+runs out: the same pending row has no reader and its epoch stays current. -/
+theorem repeatedReleaseReaderAndRetirementServices (merge : OpaqueMerge.State) :
+    (∀ duty attempt, DutyService (repeatedRun merge) duty attempt) ∧
+    (∀ key, Services (repeatedRun merge) .dispatch fun e => ∃ owed, e = .openChoice key owed) ∧
+    (∀ id attempt, Services (repeatedRun merge) .daemon (· = .replaceSilent id attempt)) ∧
+    (∀ attempt, Services (repeatedRun merge) .daemon (· = .retireOlder attempt)) := by
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · intro duty attempt n repeated
+    obtain ⟨m, _, ⟨next, f, z, moved, _⟩, _⟩ := repeated n (Nat.le_refl _)
+    cases moved
+    expose_names
+    exact (noRepeatedReader merge m _ _ reader).elim
+  · intro key n repeated
+    obtain ⟨m, _, _, _, ⟨owed, rfl⟩, moved, _⟩ := repeated n (Nat.le_refl _)
+    exact (repeatedNoChoice merge moved).elim
+  · intro id attempt n repeated
+    obtain ⟨m, _, _, _, rfl, moved, _⟩ := repeated n (Nat.le_refl _)
+    exact (repeatedNoReplacement merge moved).elim
+  · intro attempt n repeated
+    obtain ⟨m, _, _, _, rfl, moved, _⟩ := repeated n (Nat.le_refl _)
+    exact (repeatedNoRetirement merge moved).elim
+
+#print axioms repeatedReleaseReaderAndRetirementServices
+
+private theorem roundEpoch (merge : OpaqueMerge.State) (n episode : Nat)
+    (active : (fleet ((repeatedRun merge).state n)).release = .active episode) : episode = 2 + n / 5 := by
+  let q := n / 5
+  let j := n % 5
+  have frame := repeatsFrame merge q
+  have phases : j = 0 ∨ j = 1 ∨ j = 2 ∨ j = 3 ∨ j = 4 := by dsimp [j]; omega
+  change (fleet (roundState merge q j)).release = .active episode at active
+  rcases phases with h | h | h | h | h <;> rw [h] at active
+  · exact Fleet.Release.active.inj (active.symm.trans frame.active)
+  · exact Fleet.Release.active.inj (active.symm.trans frame.active)
+  · exact Fleet.Release.active.inj (active.symm.trans frame.active)
+  · exact Fleet.Release.active.inj (active.symm.trans frame.active)
+  · cases active
+
+private theorem fleetCompletionRequiresEpisode {s next : TimedFleet.State} {part episode}
+    (move : TimedFleet.Step s part (.finishRelease episode) next) : s.fleet.release = .active episode := by
+  cases move
+  cases ‹Fleet.Step _ _ _ _›
+  assumption
+
+private theorem repeatedFinishOnlyCurrent (merge : OpaqueMerge.State) {n episode : Nat} {e t}
+    (selected : timedEvent e = some (.finishRelease episode))
+    (move : RuleRunner.Step skipsDrain ((repeatedRun merge).state n) .daemon e t) :
+    episode = 2 + n / 5 := by
+  have scope : ∀ {f}, TimedFleet.Step ((repeatedRun merge).state n).fleet .daemon (.finishRelease episode) f →
+      episode = 2 + n / 5 := fun actual => roundEpoch merge n episode (fleetCompletionRequiresEpisode actual)
+  cases e <;> simp [timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent,
+    RuleRunner.EligibilityVerdict.event] at selected
+  case fleet =>
+    subst_vars
+    cases move with
+    | fleet actual _ _ _ _ _ _ => cases actual; exact scope (by assumption)
+    | admission actual _ _ _ _ _ _ =>
+      cases actual with
+      | native actual => exact scope actual
+      | observed external => cases external
+    | parent actual _ _ _ _ _ =>
+      cases actual with
+      | native actual _ => exact scope actual
+      | observed external => cases external
+  case gap =>
+    have off : ((repeatedRun merge).state n).gap = none :=
+      congrArg (fun x => x.2.1) (roundTransport merge n)
+    cases move
+    have active := ‹((repeatedRun merge).state n).gap = some _›
+    rw [off] at active
+    cases active
+  case dutyInput => cases ‹NativeDuties.Duty› <;> cases selected
+  case duties =>
+    cases ‹NativeDuties.Event› <;> first | cases selected | cases ‹NativeDuties.Duty› <;> cases selected
+
+/-- Each exact episode can remain selected only until its own real
+completion. Endless releases do not give a recurring offer for an old end. -/
+theorem repeatedReleaseCompletesOneEpisode (merge : OpaqueMerge.State) (ep : Nat) :
+    Services (repeatedRun merge) .daemon (fun e => timedEvent e = some (.finishRelease ep)) := by
+  intro n recurs
+  obtain ⟨m, after, e, t, selected, moved, _⟩ := recurs (n + 5 * ep) (by omega)
+  have uniform : (repeatedRun merge).originalUntil = 0 := rfl
+  have actual : RuleRunner.Step skipsDrain ((repeatedRun merge).state m) .daemon e t := by
+    simpa only [Runner.policy, uniform, Nat.not_lt_zero, ite_false] using moved
+  have same := repeatedFinishOnlyCurrent merge selected actual
+  omega
+
+#print axioms repeatedReleaseCompletesOneEpisode
 
 private theorem neverChoseSendOrCancel (merge : OpaqueMerge.State) (n : Nat) :
     (¬ Seen (repeatedRun merge) n (.send 3)) ∧

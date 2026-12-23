@@ -22,7 +22,7 @@ unchanged mode rows, not on which release episode just completed. -/
 theorem send {s : RuleRunner.State} {t : TimedFleet.State} {x : Issue} {key : EscalationKey}
     (h : Common s t x) (root : key.issue = 0)
     (prior : (world s).daemon.attempts 3 = some ⟨key, .architect, .pending⟩)
-    (sent : t.sent 3 = some ()) (outbox : (NativeDrain.world t).daemon.runtimeOutbox 3 = some key)
+    (sent : t.sent 3 = some ())
     (authored : (s.native.drain.rows 0).effects (.start, 3) = some intent)
     (notQueued : (s.native.drain.rows 0).effects (.executionGrant, 3) = none)
     (startActive : (s.native.drain.ledger s.fleet 0).activeAt x intent)
