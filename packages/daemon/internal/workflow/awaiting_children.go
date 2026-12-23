@@ -549,7 +549,7 @@ func openChildNames(open []record.OpenChild) string {
 // start's (returnClause over returns), each start named by its place (waitStart.named). returns is
 // the held start at its place on the walk of the issue's run and the start the return takes it to
 // where the pull request has not merged (Walk.childrenReturn of hold.Start: the first step after
-// the implementer's, record.ReturnStep), each with the role of its step. It carries the summary and
+// the implementer's, Walk.returnPlace), each with the role of its step. It carries the summary and
 // the verdict the phase-finished notice it replaces carried, and the phase the parent left. The
 // architect's levers are the children: the notice names no move of a child under another started
 // issue, which would make that issue wait too (dispatch://INFRA-3320 R11).
@@ -678,7 +678,7 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 		if err != nil {
 			return false, err
 		}
-		_, report, stepBefore, err := e.acceptedReport(ctx, tx, issue, w)
+		report, stepBefore, err := e.acceptedReport(ctx, tx, issue, w)
 		if err != nil {
 			return false, err
 		}
@@ -826,7 +826,7 @@ func undeliveredStart(issue record.Issue, at phase.Phase, role claim.Role, owed 
 //   - A held start of planning or implementing starts that phase, with the task the start held,
 //     which carries the reason its transition wrote. A held start of testing, reviewing or
 //     accepting starts the first step of the issue's walk after the implementer's, which stands
-//     at or before the held start (record.ReturnStep): testing on today's line, and reviewing on
+//     at or before the held start (Walk.returnPlace): testing on today's line, and reviewing on
 //     a walk of an implementer, a reviewer and the owner's acceptance, since no round before the
 //     wait ran on a base that carries the children's merges. That step's worker, read on its
 //     task's walk at the place the return moved it to (Walk.endingRole), gets a task of its own that
@@ -1198,16 +1198,18 @@ func (e *Engine) KeepWaitChildren(ctx context.Context, tx pgx.Tx, issue record.I
 	return true, e.WriteIssue(ctx, tx, issue)
 }
 
-// waitingRefusal refuses sign_off or stop_task on a parent in awaiting_children
-// (WAITING_ON_CHILDREN): each acts on a phase or on a task in one, and the parent stands in none.
-// The reason names the open children as the daemon reads them now, the start the parent
-// holds and where the return takes it on w, the walk of its run, which the caller has read
-// (goesBack). To the architect, whose sign-off and stop these are, it ends with the architect's
-// levers, which are the children, the sentence on a status not taken yet and the rules for ending a
-// child (record.StatusNotTakenYet, record.EndChildRule), as every refusal over children still in the
-// workflow does; to any other requester it names the architect that acts on them. The move back's
-// refusal says the same in the workflow core's words (its waitingRefusalWords). A parent whose last
-// open child has gone since the last admission pass is told that the next pass brings it back.
+// waitingRefusal refuses act — stop_task (actStopTask) — of requester on issue, which stands in
+// awaiting_children (the sign-off's and the move back's are the workflow core's) (WAITING_ON_CHILDREN,
+// dispatch://INFRA-3320 R11): it acts on a phase or on the task standing in one, and the parent
+// stands in none, so it writes nothing. The reason names the open children as the daemon reads them
+// now, the start the parent holds and where the return takes it on w, the walk of its run, which
+// the caller has read (goesBack). To the architect, whose stop this is, it ends with the
+// architect's levers, which are the children, the sentence on a status not taken yet and the rules
+// for ending a child (record.StatusNotTakenYet, record.EndChildRule), as every refusal over
+// children still in the workflow does; to any other requester it names the architect that acts on
+// them. The move back's refusal says the same in the workflow core's words (its
+// waitingRefusalWords). A parent whose last open child has gone since the last admission pass is
+// told that the next pass brings it back.
 func (e *Engine) waitingRefusal(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, act architectAct, requester claim.Role) (intake.Result, error) {
 	open, err := e.childrenOpen(ctx, tx, issue, nil)
 	if err != nil {
@@ -1348,7 +1350,7 @@ func returnStarts(r childrenReturn) string {
 
 // goesBack is where the return takes a parent holding the start r.Held, as the refusals of an act
 // on it say (waitingRefusal), r.Back being the step the walk of its run returns that start to
-// (record.ReturnStep): a held testing, reviewing, step or accepting to the first step of the walk
+// (Walk.returnPlace): a held testing, reviewing, step or accepting to the first step of the walk
 // after the implementer's, where that step stands before the held start, testing on today's line,
 // unless its pull request merged during the wait (ReturnFromChildren); and to the held start
 // itself where the walk holds no such step, where the start is a held planning or implementing, or

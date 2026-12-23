@@ -19,9 +19,11 @@ import (
 )
 
 // EventsRunner is the workflow core's runner (Runner) as the engine's handlers and settle reach
-// it: an apply in the transaction they hold open (corerun.Runner.ApplyIn).
+// it: an apply in the transaction they hold open (corerun.Runner.ApplyIn), and the state an apply
+// loads, read and never written (corerun.Runner.StateIn), which a judgement before the apply reads.
 type EventsRunner interface {
 	ApplyIn(ctx context.Context, tx pgx.Tx, subject, key string, e composed.WorkflowEvent) (corerun.Result[composed.WorkflowEffect], error)
+	StateIn(ctx context.Context, tx pgx.Tx, subject string, e composed.WorkflowEvent) (composed.WorkflowState, error)
 }
 
 // Events is the workflow core's runner as the engine reaches it (the engine's CoreEvents): each
@@ -195,6 +197,53 @@ func (e Events) SettleStart(ctx context.Context, tx pgx.Tx, issue, key, task str
 		return fmt.Errorf("settle %s before the start of task %s: %w", issue, task, err)
 	}
 	return heldApply(result, fmt.Sprintf("settle %s before the start of task %s", issue, task))
+}
+
+// SignOff applies the owner's sign-off of task of issue, "" where the call names none, under key,
+// in the fact's transaction (workflow.NewSignOff): the core judges it as the sign_off route judged
+// it (JudgeSignOff), and answers its refusal; otherwise the acceptance's sign-off is written (Save)
+// and the task moves where the settle's sign-off pass moves it, its start carried as any move's.
+// The event spends no key (Core.Spent). Its source time is the engine's clock (Engine.Now).
+func (e Events) SignOff(ctx context.Context, tx pgx.Tx, issue, key, task string) (*intake.Refusal, error) {
+	result, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewSignOff(TimeOf(e.core.flow.Now()), task)))
+	if err != nil {
+		return nil, fmt.Errorf("apply the sign-off of %s: %w", issue, err)
+	}
+	if err := heldApply(result, "apply the sign-off of "+issue); err != nil {
+		return nil, err
+	}
+	for _, effect := range result.Effects {
+		if effect.Part == composed.PartWorkflow && effect.Workflow.Kind == workflow.EffectRefuse {
+			return refusalOf(effect.Workflow.Refuse), nil
+		}
+	}
+	return nil, nil
+}
+
+// JudgeSignOff is the core's judgement of the owner's sign-off of task of issue, "" where the call
+// names none, on the state the record holds in tx, loaded as the sign_off event's apply loads it,
+// its kept effects among it (corerun.Runner.StateIn), and never written
+// (workflow.SignOffJudgement, the judgement the sign_off event applies): its refusal, nil where
+// none refuses it, and the task it judged: the task it accepts, or the task whose wait for the join
+// of its needs refuses it.
+func (e Events) JudgeSignOff(ctx context.Context, tx pgx.Tx, issue, task string) (*intake.Refusal, string, error) {
+	state, err := e.runner.StateIn(ctx, tx, issue, Event(issue, workflow.NewSignOff(TimeOf(e.core.flow.Now()), task)))
+	if err != nil {
+		return nil, "", fmt.Errorf("judge the sign-off of %s: %w", issue, err)
+	}
+	if len(state.Issues) != 1 {
+		return nil, "", fmt.Errorf("judge the sign-off of %s: the load holds %d issues, want 1", issue, len(state.Issues))
+	}
+	refusal, judged := workflow.SignOffJudgement(state.Issues[0], task)
+	if refusal != nil {
+		return refusalOf(*refusal), judged, nil
+	}
+	return nil, judged, nil
+}
+
+// refusalOf is the core's refusal r as the fact answers it.
+func refusalOf(r workflow.Refusal) *intake.Refusal {
+	return &intake.Refusal{Status: int(r.Status), Code: r.Code, Message: r.Words}
 }
 
 // Delivered tells the core, in the fact's transaction, that the outbox row carrying the start its
