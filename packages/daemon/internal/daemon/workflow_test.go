@@ -27,10 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 )
 
-// The engine runs the default steps of its own project (`projects.<KEY>.default_steps`, read
-// through config.Project.RunsByDefault): the steps an issue whose owner gives no plan stores at its
-// first step. A project that names none runs today's line up to the owner's acceptance, the tester
-// before the reviewer.
 func TestTheProjectsDefaultStepsReachTheEngine(t *testing.T) {
 	t.Parallel()
 	steps := []planwords.Step{{Role: "implementer"}, {Role: "reviewer"}}
@@ -45,10 +41,6 @@ func TestTheProjectsDefaultStepsReachTheEngine(t *testing.T) {
 	}
 }
 
-// The project's `review_on_github` reaches both of its readers: the engine, where under `comment`
-// no review of the review App decides a round, and the role prompts boot composes (prepare), whose
-// reviewer's and merger's texts are that review's composition (prompts.NewForReview). A project
-// that leaves it at `approve` gives neither.
 func TestTheProjectsReviewOnGitHubReachesTheEngineAndThePrompts(t *testing.T) {
 	t.Parallel()
 	for _, review := range []prompts.Review{prompts.ReviewComment, prompts.ReviewApprove} {
@@ -111,7 +103,6 @@ func composedText(t *testing.T, composer *prompts.Composer, role claim.Role) str
 	return text.String()
 }
 
-// The engine's deployment holds the types of Legion's built-in steps.
 func TestTheDeploymentReachesTheEngine(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{Project: "DEMO", Projects: map[string]config.Project{"DEMO": {}}}
@@ -142,14 +133,10 @@ func (loginTokens) InstalledUnder(context.Context, appauth.AppRole, ghrepo.Repos
 	return true, nil
 }
 
-// InstalledOwners answers each App installed on no account, which the boot's proof of each App's
-// key takes (proveAppKeys): opening the workflow builds no gh bundle, and a test that builds one
-// names its owners itself.
 func (loginTokens) InstalledOwners(context.Context, appauth.AppRole) ([]string, error) {
 	return nil, nil
 }
 
-// Forget drops nothing: every lease is minted afresh.
 func (loginTokens) Forget(appauth.AppRole, string) {}
 
 func (t loginTokens) ReadToken(ctx context.Context, role appauth.AppRole, _ string) (appauth.Lease, error) {
@@ -188,14 +175,6 @@ func openWorkflowLoggedOnLogins(t *testing.T, apps config.GitHubApps, tokens log
 	return err
 }
 
-// The engine reads every push and review against the review App's login (workflow's
-// byReviewApp): a review by it decides a round only when its Legion footer names the reviewer's
-// session and the pull request's current head, the daemon reads its whole body and never asks
-// GitHub for its author's write access (reviewBody, reviewerCanWrite), and a push by it is recorded
-// as the review App's (record.ClassifiedPush.ByReviewApp, which nothing outside internal/record and
-// classify's tests reads). Two Apps keep a review from coming from the account that wrote the
-// change, so where the file leaves github_apps.one_app_for_both_roles unset, boot refuses a review
-// App with no login before anything else opens. A boot that took it would end at the key proof instead.
 func TestOpenWorkflowRefusesAReviewLoginItCannotTellFromTheImplementers(t *testing.T) {
 	t.Parallel()
 	err := openWorkflowOnLogins(t, config.GitHubApps{}, loginTokens{appauth.Implement: "legion-implementer[bot]"})
@@ -204,16 +183,6 @@ func TestOpenWorkflowRefusesAReviewLoginItCannotTellFromTheImplementers(t *testi
 	}
 }
 
-// github_apps.one_app_for_both_roles runs one App in both roles, so the boot reads that App's login
-// alone, as the implement App's, and the engine tells the reviewer's reviews by it: the review
-// role names that App too, and a read of it as the review App would read the one App again. With
-// the setting off the boot reads two Apps' logins and refuses one login for both, as it always
-// has. A row past the logins read ends at the key proof, the next step (openWorkflow), where the
-// test stops it (errKeyProofStops), and by then the boot has said in one line which Apps the
-// project's roles work as: the project, the setting, each role's App id and the reviewer's login.
-// An App that names no login is refused, since an empty login is no one's. The whole boot of each
-// file shape, through the key proof and a mint of the review role's lease, is
-// bootAndMintTheReviewSet's.
 func TestOpenWorkflowTakesOneAppForBothRolesUnderTheSetting(t *testing.T) {
 	t.Parallel()
 	twoApps := config.GitHubApps{Implement: config.GitHubApp{AppID: "1"}, Review: config.GitHubApp{AppID: "2"}}
@@ -305,10 +274,6 @@ func TestTheBootLineNamesTheImplementCredential(t *testing.T) {
 	}
 }
 
-// The boot reads the review App's bot login, the login the engine reads every push and review
-// against, under the App's own JWT, with no owner to mint for: the review App's own, or, under
-// github_apps.one_app_for_both_roles, the one App's, read once as the implement App's and never
-// again as the review App's.
 func TestAppLoginsAtBootReturnsTheReviewAppLogin(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -352,10 +317,6 @@ func (c countedLogins) AppLogin(_ context.Context, role appauth.AppRole) (string
 	return "legion-" + string(role) + "[bot]", nil
 }
 
-// An attempt of the logins read after one that failed on the review App reads the review App
-// alone, as the key proof skips an App it proved: the implement App's login was read, and in
-// token mode each read of an App runs its token_command, whose grant may wait on a person's
-// approval.
 func TestTheLoginsReadReadsNoAppAgainOnceItReadItsLogin(t *testing.T) {
 	t.Parallel()
 	reads := countedLogins{}
@@ -368,13 +329,6 @@ func TestTheLoginsReadReadsNoAppAgainOnceItReadItsLogin(t *testing.T) {
 	}
 }
 
-// Each wait the start decides for GitHub's rate limit on an App call (startWaits.wait), one row for
-// each App call's row of the plan's table "One rate-limit refusal of a start's call", on the
-// production policy and a clock of the test's own, so no row waits: GitHub's time with at most the
-// maximum, or, where GitHub names none, a minute doubling for each further such refusal of that
-// call, ending at the start's end, after which the call ends the start; and the total waited, the
-// sum of the waits, each cut at that end. The start's calls run one after the other
-// (openWorkflow), so no two waits of a start overlap.
 func TestStartWaitsDecidesEachWait(t *testing.T) {
 	t.Parallel()
 	if want := (rateLimitPolicy{Max: time.Hour, Bound: 70 * time.Minute, NoTime: time.Minute}); productionAppCalls().rateLimits != want {

@@ -17,26 +17,6 @@ import (
 
 const pingAfterIdle = time.Second
 
-// A bounded transaction (BoundAfterAcquire) holds its caller for its write bound when the database
-// stops answering, not for its wait in the pool's queue, and it still begins when the server has
-// closed the pooled connection it is handed. Each case runs on the daemon's own pool configuration
-// (PoolConfig), with an acquire bound far longer than the write's, and the database stops
-// answering through testdb.Outage:
-//
-//   - a server that answers no connection: the pool's dial for the transaction ends at the write
-//     bound (PoolConfig's BeforeConnect);
-//   - a server that goes silent before a transaction's BEGIN: the BEGIN runs under the write bound;
-//   - a server that goes silent while a connection sits idle past the pool's ping threshold
-//     (pingAfterIdle): a bounded transaction is handed it unpinged, and its BEGIN is the check,
-//     under the write bound;
-//   - a server that closed the pooled connection while it sat idle, as a restart, a
-//     pg_terminate_backend or an idle_session_timeout does: the BEGIN meets the server's FATAL,
-//     and the transaction begins on another connection (Pool.BeginTx).
-//
-// Before, pgxpool.BeginTx ran the dial's wait, the health ping and the BEGIN on the one context
-// TransactWith gave the acquire bound, so each of the first three held the caller for the whole
-// acquire bound (thirty seconds for a claim write, against the five the claim's machine is
-// promised).
 func TestABoundedTransactionOnADatabaseThatStopsAnsweringEndsAtItsWriteBound(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -58,8 +38,6 @@ func TestABoundedTransactionOnADatabaseThatStopsAnsweringEndsAtItsWriteBound(t *
 			{"any other dial", ctx, 2 * time.Minute},
 		} {
 			connConfig := config.ConnConfig.Copy()
-			// pgxpool gives every dial two minutes before BeforeConnect runs, where dsn names none
-			// (pgx v5.13.0 pgxpool/pool.go:291-293).
 			connConfig.ConnectTimeout = 2 * time.Minute
 			if err := config.BeforeConnect(dial.ctx, connConfig); err != nil || connConfig.ConnectTimeout != dial.want {
 				t.Fatalf("%s after BeforeConnect: connect timeout %s (%v), want %s", dial.name, connConfig.ConnectTimeout, err, dial.want)
@@ -130,21 +108,13 @@ func TestABoundedTransactionOnADatabaseThatStopsAnsweringEndsAtItsWriteBound(t *
 		name  string
 		conns int
 	}{
-		// One connection: the transaction is handed the one the server closed, and its second try
-		// is a fresh dial.
 		{"a server that closed the pool's one connection while it sat idle", 1},
-		// Every connection of a pool of three, as a restart closes them all: the transaction is
-		// handed each closed one in turn and its fourth try, the pool's size and one more, is a
-		// fresh dial.
 		{"a server that closed every connection of a pool of three while they sat idle", 3},
 	} {
 		t.Run(closed.name, func(t *testing.T) {
 			t.Parallel()
 			pool := storeWith(t, map[string]string{"pool_max_conns": strconv.Itoa(closed.conns)}).Pool()
 			ended := idleBackends(t, pool, closed.conns)
-			// A pgx pool and not pgx.Connect: the test DSN carries pool_max_conns
-			// (testdb.PoolBounded), which a plain connection sends the server as a setting it
-			// refuses.
 			closer, err := pgxpool.New(ctx, testDSN(t))
 			if err != nil {
 				t.Fatal(err)
@@ -156,8 +126,6 @@ func TestABoundedTransactionOnADatabaseThatStopsAnsweringEndsAtItsWriteBound(t *
 					t.Fatalf("terminate the pool's connection (backend %d) = %t (%v), want it ended", backend, terminated, err)
 				}
 			}
-			// Past the ping threshold, so an unbounded acquire would ping each connection and
-			// replace it.
 			time.Sleep(pingAfterIdle + 500*time.Millisecond)
 			backend, took, err := bounded(ctx, pool, 3*time.Second, 2*time.Second)
 			if err != nil {
@@ -170,8 +138,6 @@ func TestABoundedTransactionOnADatabaseThatStopsAnsweringEndsAtItsWriteBound(t *
 	}
 }
 
-// bounded runs one transaction on pool under BoundAfterAcquire(acquire, write), and answers the
-// backend it ran on and how long it took.
 func bounded(ctx context.Context, pool *Pool, acquire, write time.Duration) (backend int, took time.Duration, err error) {
 	boundedCtx, cancel := pg.BoundAfterAcquire(pg.ForConcurrentWorker(ctx), acquire, write)
 	defer cancel()
@@ -182,8 +148,6 @@ func bounded(ctx context.Context, pool *Pool, acquire, write time.Duration) (bac
 	return backend, time.Since(started), err
 }
 
-// idleBackends opens n connections of pool at once and gives them back, so the pool holds n idle
-// connections, and answers their backends.
 func idleBackends(t *testing.T, pool *Pool, n int) []int {
 	t.Helper()
 	ctx := context.Background()
@@ -203,7 +167,6 @@ func idleBackends(t *testing.T, pool *Pool, n int) []int {
 	return backends
 }
 
-// poolOn is a pool on dsn as the daemon builds its own (PoolConfig), closed at the test's end.
 func poolOn(t *testing.T, dsn string) *Pool {
 	t.Helper()
 	config, err := pg.PoolConfig(dsn)

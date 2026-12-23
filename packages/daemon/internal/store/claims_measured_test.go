@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
-// measuredPair is one line of claims-measured.txt.
 type measuredPair struct {
 	kind, now, main, identifiers string
 }
@@ -64,7 +63,6 @@ func parseMeasuredPairs(input io.Reader) ([]measuredPair, error) {
 	return pairs, scanner.Err()
 }
 
-// readStatementTexts reads the historical fixture, which holds one line per SQL text.
 func readStatementTexts(t *testing.T, path string) map[string][]string {
 	t.Helper()
 	raw, err := os.ReadFile(path)
@@ -82,16 +80,10 @@ func readStatementTexts(t *testing.T, path string) map[string][]string {
 	return texts
 }
 
-// changedStatement is whether this change writes the texts of the statement a pair measures: a
-// changed pair's, or StepAgentClaims', a problem pair whose texts this change writes. Only such a
-// statement has a cost bar against the merge base, and it must send a text the merge base's texts
-// of it lack.
 func changedStatement(pair measuredPair) bool {
 	return pair.kind == "changed" || pair.now == "internal/record Postgres.StepAgentClaims 1"
 }
 
-// statementOrder is the order a statement's key names in its last field: its place, from 1, among
-// the statements of claims its function sends, as the inventory counts them.
 func statementOrder(key string) (int, error) {
 	order, err := strconv.Atoi(key[strings.LastIndexByte(key, ' ')+1:])
 	if err != nil || order < 1 {
@@ -102,8 +94,6 @@ func statementOrder(key string) (int, error) {
 
 var unreadHistoricalSQL = regexp.MustCompile(`\{[^{}]*[^{}0-9,][^{}]*\}`)
 
-// historicalTextMatches compares a sent statement with a historical fixture. Braced
-// labels in that fixture represent parts the historical extraction could not read.
 func historicalTextMatches(text, sent string) bool {
 	var pattern strings.Builder
 	pattern.WriteString("^")
@@ -118,7 +108,6 @@ func historicalTextMatches(text, sent string) bool {
 	return regexp.MustCompile(pattern.String()).MatchString(flattenHistoricalSQL(sent))
 }
 
-// flattenHistoricalSQL removes line comments outside quoted text before collapsing whitespace.
 func flattenHistoricalSQL(text string) string {
 	var kept strings.Builder
 	var quote byte
@@ -151,15 +140,6 @@ func flattenHistoricalSQL(text string) string {
 	return strings.Join(strings.Fields(kept.String()), " ")
 }
 
-// measuredSeed writes ten times production's claims of project alpha: 141,000 claims, 25,200 of
-// them live (5,040 issues of five roles each, ALPHA-1 to ALPHA-5040) and 115,800 retired (23,160
-// closed issues, ALPHA-10001 to ALPHA-33160), under 26 trees (roots ALPHA-1, ALPHA-201, …,
-// ALPHA-5001), each holding about 200 live issues and 890 closed ones, as a production tree holds
-// the retired claims of its closed children; a pending delivery for about every fifth live claim,
-// the issues rows of the live issues, 50 slots, and each claim's failure padded with 256 characters
-// of digests, so the rows
-// take about the room production's whole-table read of claims took, 14,052 rows in 6,399 shared
-// blocks (a reference for the workload, not a measure of a row's width).
 const measuredSeed = `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 	failure, launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation)
 select format('legion-alpha-alpha-%s-%s', i, r.role), 'alpha', 'ALPHA-' || ((i - 1) / 200 * 200 + 1), 'ALPHA-' || i, r.role, 1,
@@ -178,12 +158,6 @@ from generate_series(0, 115799) as n,
 	lateral (select n / 5 + 10001 as i, (array['architect', 'planner', 'implementer', 'tester', 'reviewer'])[n % 5 + 1] as role) as r;
 ` + measuredSeedRest
 
-// measuredSpreadSeed writes measuredSeed's rows, its claims in one statement ordered by each claim's
-// place within its own kind, (n + 0.5) / 25200 for the nth live claim and (n + 0.5) / 115800 for
-// the nth retired one, so four or five retired claims stand between two live ones and, once the
-// pages keep the room the test leaves them (fillfactor 70), every page of claims holds a live
-// claim: the table PostgreSQL's cost model supposes when it plans a read of the live claims, on
-// which a read through claims_live saves least.
 const measuredSpreadSeed = `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 	failure, launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation)
 select token, project, tree, issue, role, generation, session, session_file, state,
@@ -207,8 +181,6 @@ from (
 order by place;
 ` + measuredSeedRest
 
-// measuredSeedRest is what both seeds write beside their claims: a pending delivery for about every
-// fifth live claim, the issues rows of the live issues and 50 slots; then it analyzes the database.
 const measuredSeedRest = `insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at)
 select token, 'delivery-' || token, 'a task', now() from claims where state <> 'retired' and right(md5(token), 1) in ('0', '1', '2');
 insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
@@ -217,23 +189,19 @@ from generate_series(1, 5040) as i;
 insert into slots (issue, index, admitted_at) select 'ALPHA-' || i, i, now() from generate_series(1, 50) as i;
 analyze`
 
-// measuredRow is one pair as the run measured it.
 type measuredRow struct {
 	pair      measuredPair
 	main, now pgplan.Measurement
 }
 
-// returnedRows is the rows a measured statement returned: its plan root's rows over its loops.
 func returnedRows(t *testing.T, plan json.RawMessage) int64 {
 	t.Helper()
 	root := pgplan.Nodes(t, plan)[0]
 	return int64(root.Rows * root.Loops)
 }
 
-// placeholderNumber matches a parameter of a statement's text.
 var placeholderNumber = regexp.MustCompile(`\$(\d+)`)
 
-// parameters is the highest parameter number sql names.
 func parameters(sql string) int {
 	most := 0
 	for _, match := range placeholderNumber.FindAllStringSubmatch(sql, -1) {
@@ -244,9 +212,6 @@ func parameters(sql string) int {
 	return most
 }
 
-// claimsAtMeasurementBase applies the merge base's migrations in version order, including
-// claims_reads, and builds no online index. beforeClaimsReadIndexes instead serves the tests
-// of claims_reads itself, whose starting schema predates the measurement's merge base.
 func claimsAtMeasurementBase(t *testing.T) (string, *Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -285,11 +250,6 @@ func measurementMigration(t *testing.T) migrations.Migration {
 	return all[at]
 }
 
-// seededClaimsAtBase builds the merge base's schema: every embedded migration but
-// claims_without_deduplication, with no online index. It holds seed, and answers its database,
-// store and claim counts. Full statistics of failure sample every row, so both file copies plan
-// from the same statistics rather than two random samples. Autovacuum is off on every user
-// table and its TOAST table, so neither visibility maps nor statistics move during measurement.
 func seededClaimsAtBase(t *testing.T, seed string) (string, *Store, [2]int) {
 	t.Helper()
 	ctx := context.Background()
@@ -313,8 +273,6 @@ func seededClaimsAtBase(t *testing.T, seed string) (string, *Store, [2]int) {
 	return dsn, st, counts
 }
 
-// claimsPages is the heap pages of claims in st's database, read through st's own pool, which no
-// meter records.
 func claimsPages(t *testing.T, st *Store) int64 {
 	t.Helper()
 	var pages int64
@@ -324,39 +282,17 @@ func claimsPages(t *testing.T, st *Store) int64 {
 	return pages
 }
 
-// liveReads are the reads of the project's live claims this change measures on both seeds, each by
-// its inventory line: IdlePods, which it moved into storetext.LiveRead's planner setting, and
-// LiveClaimsTx and RecordClaimsTx, which plan with storetext.LiveReadPageCost at the merge base too.
 var liveReads = []string{"internal/store Store.IdlePods 1", "internal/store Store.LiveClaimsTx 1", "internal/store Store.RecordClaimsTx 1"}
 
-// recentClaimIssues is the inventory line of RecentClaimIssues, the one measured read that plans
-// with its caller's planner setting and reads claims through claims_issue_lifecycle.
 const recentClaimIssues = "internal/record Postgres.RecentClaimIssues 1"
 
-// shownReads are the reads of the shown claims, each by its inventory line, whose texts this
-// change leaves alone. ShownClaimsTx and recordedNames scope storetext.LiveReadPageCost to their
-// own statement, and RecentClaimIssues uses its caller's planner setting. On the first seed each
-// reads claims through its index and none scans claims sequentially (requireThroughClaimsLive),
-// and recordedNames and RecentClaimIssues read no more than their pins (shownReadPins).
-// RecentClaimIssues reads through its index on the second seed too.
 var shownReads = []string{"internal/store Store.ShownClaimsTx 1", "internal/store recordedNames 1", recentClaimIssues}
 
-// shownReadPins is the most shared blocks a call recordedNames and RecentClaimIssues may read in
-// each plan form on the first seed. The owner accepted them as the measured numbers: at main
-// c88a0f6d each read 44 blocks more than at main b1706c03 (19,295 and 20,136), while the
-// ten-times heap of claims held 20,143 pages, as it does at the merge base. At main 7b240592 each
-// reads 13 blocks more (19,339 and 20,180 before), from #7128's column issues.gateway_class_seq,
-// which makes every issues row wider: build Job daemon-go-z9hvh, with that column's alter table
-// taken out of its migration, read 19,339 and 20,180 again.
 var shownReadPins = map[string]int64{
 	"internal/store recordedNames 1": 19352,
 	recentClaimIssues:                20193,
 }
 
-// liveReadCalls is a call of each of liveReads and shownReads through st, by its inventory line, on
-// the seeds' project, alpha. LiveClaimsTx's statement is sent through LiveClaims, the read the
-// minute sweeps and the pod update request make, which runs LiveClaimsTx in a read-only transaction
-// of its own, and ShownClaimsTx's through ShownClaims, which does the same.
 func liveReadCalls(ctx context.Context, st *Store) map[string]func() error {
 	tx := func(body func(ctx context.Context, tx pgx.Tx) error) func() error {
 		return func() error { return Transact(ctx, st.pool, body) }
@@ -384,10 +320,6 @@ func liveReadCalls(ctx context.Context, st *Store) map[string]func() error {
 	}
 }
 
-// requireThroughClaimsLive fails t unless each plan form of statement, the read key sent on seed,
-// reads claims through its index (an index scan of claims using it) and scans no claim
-// sequentially, naming the read and the form. The index is claims_live, and for RecentClaimIssues,
-// which reads live and retired claims by issue, claims_issue_lifecycle.
 func requireThroughClaimsLive(t *testing.T, key, seed string, statement *pgplan.Statement) {
 	t.Helper()
 	index := "claims_live"
@@ -428,8 +360,6 @@ type relationExecution struct {
 	tables    int
 }
 
-// The views list TOAST tables and their indexes themselves. Count each relation's own heap or
-// index blocks, not the parent table's repeated toast_blks and tidx_blks columns as well.
 const measuredRelationSQL = `with relations as (
 	select io.schemaname::text as schema, io.relname::text as name, io.relid as table_oid,
 		io.relname::text as table_name, false as is_index,
@@ -526,8 +456,6 @@ func movingMeasuredRelations(delta map[string]relationAccess) []string {
 	return moved
 }
 
-// Node buffer counts already include parallel workers. Subtract each child's inclusive count
-// exactly once; adding the per-worker detail would count its buffers twice.
 func measuredPlanTables(t *testing.T, plan json.RawMessage) map[string]int64 {
 	t.Helper()
 	nodes := pgplan.Nodes(t, plan)
@@ -568,9 +496,6 @@ func measuredPlanFailures(t *testing.T, execution relationExecution) ([]string, 
 	return failures, len(actual)
 }
 
-// The prepared custom form has typed literals, as pgplan's Custom does, so both forms execute
-// cached plans. force_custom_plan on a parameterized statement would plan again inside the
-// measured interval and could probe an index's ends.
 func (meter *measuredRelationMeter) measure(t *testing.T, label string, statement *pgplan.Statement, form pgplan.Form, setting, control bool) relationExecution {
 	t.Helper()
 	ctx := context.Background()
@@ -706,7 +631,6 @@ func (meter *measuredRelationMeter) measure(t *testing.T, label string, statemen
 		}
 		if access.table == "public.claims" {
 			execution.RowsRead += access.returned
-			// The table's counter already includes its indexes' heap fetches.
 			if !access.index {
 				execution.HeapRowsFetched += access.fetched
 			}
@@ -722,14 +646,6 @@ func (meter *measuredRelationMeter) measure(t *testing.T, label string, statemen
 	return execution
 }
 
-// spreadFailures holds read, a live read measured on the spread seed with its planner setting
-// (storetext.LiveReadPageCost), to alone, the same statement measured without it: the heap and the
-// indexes of claims within the seed's allowances, every other user relation (user, which counts a
-// user table's TOAST relations) to alone's blocks, and the plan's own shared blocks within both
-// allowances. A catalog relation (pg_catalog, information_schema, a catalog's TOAST) is not
-// compared: its counters come from pg_statio across the window, and a backend's syscache or
-// relcache miss there (the role check behind the pg_stat views after an invalidation, say) is not
-// a read of the measured plan, which the whole-statement bound still holds.
 func spreadFailures(t *testing.T, read, alone relationExecution, seed spreadSeed) []string {
 	t.Helper()
 	var failures []string
@@ -889,20 +805,6 @@ func writeSpreadTable(t *testing.T, table *strings.Builder, seed spreadSeed) {
 	}
 }
 
-// Each problem pair and moved read is recorded beside the merge base, on its schema. Both
-// statements of a pair must return the same number of rows, above zero, so a pair whose two
-// answers differ in size, or are empty, fails. Only a statement whose texts this change writes
-// (changedStatement) has a cost bar against that base: at this head, StepAgentClaims must read
-// fewer shared blocks. The daemon sends no whole-project read of claims, so production's
-// EveryClaimOfProjectTx has no pair.
-//
-// The base has every migration except claims_without_deduplication. The head applies that
-// migration under 30 s, then times BuildClaimIndexes separately, with no duration bound.
-// Each of liveReads uses claims_live on the first seed, and each of shownReads its index, which
-// RecentClaimIssues also uses on the second seed; recordedNames and RecentClaimIssues read no more
-// than their pins (shownReadPins). The second seed, whose every occupied heap page holds a live
-// claim, counts one execution per side and plan form, checks its four per-relation bounds and
-// rejects the token-ordered control's extra heap work.
 func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("LEGION_CLAIMS_MEASURE") == "" {
@@ -956,9 +858,6 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 	}
 	calls := map[string]func() error{
 		"internal/record Postgres.SessionClaimsTree 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			// The session of the tree's last claim in its index's order, a retired child's:
-			// production's read of this statement took 718 shared blocks a call, the cost of a read
-			// that walks most of a tree before it finds its session.
 			_, err := records.SessionClaimsTree(ctx, tx, "ALPHA-1", "ses-r115704")
 			return err
 		}),
@@ -990,9 +889,6 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 	maps.Copy(calls, liveReadCalls(ctx, nowStore))
 	atMain := readStatementTexts(t, "testdata/claims-statements-at-main.txt")
 	var rows []measuredRow
-	// measuredNow is the statement each pair's call sent, as the run measured it, by the pair: the
-	// statement of claims at the order its key names (statementOrder), since a function can send
-	// another statement of claims before the one a pair measures.
 	measuredNow := map[string]*pgplan.Statement{}
 	pairs := readMeasuredPairs(t)
 	for _, pair := range pairs {
@@ -1054,8 +950,6 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			rows = append(rows, measuredRow{pair: pair, main: mainSent[0].Measured[form], now: statement.Measured[form]})
 		}
 	}
-	// firstSeed is the statement key sent on the first seed: its pair's, else that of a call of it
-	// alone.
 	firstSeed := func(key string) *pgplan.Statement {
 		if statement := measuredNow[key]; statement != nil {
 			return statement
@@ -1070,7 +964,6 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		}
 		return sent[0]
 	}
-	// The first bound: on the first seed each live read reads claims through claims_live.
 	for _, key := range liveReads {
 		requireThroughClaimsLive(t, key, "the first seed", firstSeed(key))
 	}
@@ -1143,8 +1036,6 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			strings.TrimPrefix(row.key, "internal/"), row.measured.Form, blocks.Hit, blocks.Read, blocks.Hit+blocks.Read, pin,
 			row.measured.RowsRead, row.measured.HeapRowsFetched, row.measured.Workers, row.measured.ExecutionTime)
 	}
-	// The table is written however the second seed's run ends, a seed or a migration that fails it
-	// included, so the first seed's measurement is never lost to it.
 	defer func() {
 		t.Logf("cd-measured:\n%s", table.String())
 		if out := os.Getenv("LEGION_CLAIMS_MEASURE_OUT"); out != "" {

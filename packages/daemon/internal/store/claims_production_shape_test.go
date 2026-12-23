@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
-// These are the statements at 0aa49c56, whose schema and planner settings the base copy keeps.
 const productionShapeBaseIdlePods = `select distinct issue from claims
 			where project = $1 and not retired and state not in ('failed', 'suspended') and issue <> '' order by issue`
 
@@ -93,7 +92,6 @@ func holdProductionShapeSnapshot(t *testing.T, dsn string) pgx.Tx {
 	if err != nil {
 		t.Fatal("parse the snapshot connection's configuration")
 	}
-	// The store's idle transaction bound would end the snapshot before the dead rows are written.
 	conn, err := pgx.ConnectConfig(ctx, config.ConnConfig)
 	if err != nil {
 		t.Fatal(err)
@@ -104,8 +102,6 @@ func holdProductionShapeSnapshot(t *testing.T, dsn string) pgx.Tx {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = snapshot.Rollback(context.Background()) })
-	// A repeatable-read transaction takes its snapshot, and so its xmin, at its first statement.
-	// This one reads no table, so it holds no lock that a later migration's alter table waits for.
 	var one int
 	if err := snapshot.QueryRow(ctx, "select 1").Scan(&one); err != nil {
 		t.Fatal(err)
@@ -113,17 +109,6 @@ func holdProductionShapeSnapshot(t *testing.T, dsn string) pgx.Tx {
 	return snapshot
 }
 
-// Each read uses its own indexes, with fewer shared blocks than at 0aa49c56, while a snapshot
-// keeps the claim writes' dead versions and the statistics still describe the visible seed.
-// Building claims_architect updates those statistics, so the head restores all three before a
-// first call; the base retains its schema, including deduplication, throughout. Once both
-// snapshots end and both copies are vacuumed and analyzed, the head still reads through indexes
-// with at most 110% of the base's blocks. The base's stale plans are the negative controls: a
-// sequential scan for IdlePods and claims_tree for StepAgentClaims' architect arm.
-//
-// The seed writes about 110,000 heap pages on each copy, so this skips without
-// LEGION_CLAIMS_MEASURE. testdata/migrations-at-0aa49c56.txt pins migration names rather than a
-// version cutoff: a lower-versioned migration can merge after a higher-versioned one.
 func TestIdlePodsAndStepAgentClaimsOnATableOfProductionsShape(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("LEGION_CLAIMS_MEASURE") == "" {
@@ -161,7 +146,6 @@ func TestIdlePodsAndStepAgentClaimsOnATableOfProductionsShape(t *testing.T) {
 	headSetup := meteredStore(t, headDSN, nil)
 	applyProductionShapeMigrations(t, headSetup, laterMigrations)
 	for _, index := range claimIndexes {
-		// A concurrent build waits for the held snapshot; the daemon's build path is tested separately.
 		build := strings.Replace(index.build, "create index concurrently", "create index", 1)
 		if build == index.build {
 			t.Fatalf("%s has no concurrent create index to make plain", index.name)

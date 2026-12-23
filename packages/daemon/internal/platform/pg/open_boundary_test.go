@@ -10,14 +10,6 @@ import (
 	"golang.org/x/tools/go/packages"
 )
 
-// No production file of the daemon module outside platform/pg and internal/testpg names a driver
-// function or method that opens a connection, or hands one out of a pgx pool: it reads each name's
-// object from the type checker, so an alias, a function value or a method value counts, and a
-// different function of the same name does not. Its control is the scan of platform/pg itself,
-// which must find such names, so a scan that loaded nothing fails.
-//
-// Control: dial store.ProjectLock's session with pgx.ConnectConfig again: the test fails, naming
-// packages/daemon/internal/store/project_lock.go.
 func TestNoFileOutsidePlatformPgOpensAConnection(t *testing.T) {
 	t.Parallel()
 	module := testcheckout.In(t, "../../..")
@@ -63,14 +55,11 @@ func TestNoFileOutsidePlatformPgOpensAConnection(t *testing.T) {
 	}
 }
 
-// pooledHandOuts are the methods of *pgxpool.Pool that take a connection out of the pool.
 var pooledHandOuts = map[string]bool{
 	"Acquire": true, "AcquireFunc": true, "AcquireAllIdle": true, "Begin": true, "BeginTx": true,
 	"Exec": true, "Query": true, "QueryRow": true, "SendBatch": true, "CopyFrom": true, "Ping": true,
 }
 
-// opensConnection reports whether fn opens a connection to the server or takes one out of a pgx
-// pool: a Connect function of pgx or pgconn, a constructor of pgxpool.Pool, or a hand-out of it.
 func opensConnection(fn *types.Func) bool {
 	if fn.Pkg() == nil {
 		return false

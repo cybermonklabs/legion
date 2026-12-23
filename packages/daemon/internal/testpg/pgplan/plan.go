@@ -7,11 +7,6 @@ import (
 	"testing"
 )
 
-// planNode is what the walks read of one "Plan" node of `EXPLAIN (FORMAT JSON)`. The walk is the
-// one envoy's internal/explaintest descends (its planNode, nodesUnder), written again here because
-// the daemon module cannot import that package (module github.com/sjawhar/envoy), with the fields
-// these walks read that explaintest does not: a bitmap heap scan's lossy blocks, a Gather's
-// workers, an index scan's searches, and an insert's arbiter indexes and conflicting rows.
 type planNode struct {
 	NodeType                  string            `json:"Node Type"`
 	RelationName              string            `json:"Relation Name"`
@@ -40,13 +35,6 @@ type planNode struct {
 	Plans                     []json.RawMessage `json:"Plans"`
 }
 
-// Node is one node of a plan as the walks answer it: its type, relation, index and subplan name,
-// its index condition (empty where it carries none), its filter and recheck condition, the
-// position of the node it is directly under (-1 for the root), and what an analyzed plan measured
-// of it, each per loop where EXPLAIN prints a per-loop figure (Rows, RowsRemovedByFilter,
-// RowsRemovedByIndexRecheck) and a total over its loops where PostgreSQL 18 prints one (Index
-// Searches). A Bitmap Index Scan names no relation in its plan; the walk gives it the relation of
-// the Bitmap Heap Scan whose bitmap it builds, so a scan of a relation's index is that relation's.
 type Node struct {
 	Type, Relation, Index        string
 	IndexCond, Filter, Recheck   string
@@ -69,7 +57,6 @@ type Node struct {
 	SharedReadBlocks             float64
 }
 
-// String names the node as a failure cites it.
 func (n Node) String() string {
 	parts := []string{n.Type}
 	if n.Relation != "" {
@@ -84,8 +71,6 @@ func (n Node) String() string {
 	return strings.Join(parts, " ")
 }
 
-// OnePlan is the one "Plan" node of raw, an `EXPLAIN (FORMAT JSON)` answer. A statement explains to
-// a top-level array of one plan; any other number is refused with the whole answer printed.
 func OnePlan(t testing.TB, raw []byte) json.RawMessage {
 	t.Helper()
 	plan, err := onePlan(raw)
@@ -108,8 +93,6 @@ func onePlan(raw []byte) (json.RawMessage, error) {
 	return plans[0].Plan, nil
 }
 
-// Nodes is every node of plan, one "Plan" node of `EXPLAIN (FORMAT JSON)`, each before its
-// children, in the order the plan lists them.
 func Nodes(t testing.TB, plan json.RawMessage) []Node {
 	t.Helper()
 	nodes, err := nodesOf(plan)
@@ -168,7 +151,6 @@ func nodesUnder(raw json.RawMessage, parent int, nodes []Node) ([]Node, error) {
 	return nodes, nil
 }
 
-// SeqScans is every sequential scan of relation in plan, a parallel one included.
 func SeqScans(t testing.TB, plan json.RawMessage, relation string) []Node {
 	t.Helper()
 	var scans []Node
@@ -180,8 +162,6 @@ func SeqScans(t testing.TB, plan json.RawMessage, relation string) []Node {
 	return scans
 }
 
-// isIndexScan reports whether a node of this type reads a relation through an index, and so can
-// carry an Index Cond.
 func isIndexScan(nodeType string) bool {
 	switch nodeType {
 	case "Index Scan", "Index Only Scan", "Bitmap Index Scan":
@@ -190,9 +170,6 @@ func isIndexScan(nodeType string) bool {
 	return false
 }
 
-// IndexScans is every index scan of relation in plan: each Index Scan, Index Only Scan and Bitmap
-// Index Scan that reads one of its indexes, with the index and its condition. A Bitmap Heap Scan
-// is not one: its rows come from the Bitmap Index Scans under it, which are.
 func IndexScans(t testing.TB, plan json.RawMessage, relation string) []Node {
 	t.Helper()
 	var scans []Node
@@ -204,17 +181,11 @@ func IndexScans(t testing.TB, plan json.RawMessage, relation string) []Node {
 	return scans
 }
 
-// Scans is every scan of relation in plan that reads its rows or its index entries: its
-// sequential scans and its index scans (IndexScans). A Bitmap Heap Scan counts through the Bitmap
-// Index Scans under it, so a bitmap over one index is one scan.
 func Scans(t testing.TB, plan json.RawMessage, relation string) []Node {
 	t.Helper()
 	return append(SeqScans(t, plan, relation), IndexScans(t, plan, relation)...)
 }
 
-// LossyScans is each Bitmap Heap Scan of relation in plan whose bitmap went lossy (Lossy Heap
-// Blocks above zero) or whose recheck removed rows: such a scan reads rows its index condition does
-// not hold, and EXPLAIN's per-loop average of the rows it removed cannot count them.
 func LossyScans(t testing.TB, plan json.RawMessage, relation string) []Node {
 	t.Helper()
 	var lossy []Node
@@ -226,7 +197,6 @@ func LossyScans(t testing.TB, plan json.RawMessage, relation string) []Node {
 	return lossy
 }
 
-// ParallelNodes is each Gather or Gather Merge node of plan, with its Workers Launched.
 func ParallelNodes(t testing.TB, plan json.RawMessage) []Node {
 	t.Helper()
 	var gathers []Node
@@ -238,8 +208,6 @@ func ParallelNodes(t testing.TB, plan json.RawMessage) []Node {
 	return gathers
 }
 
-// ConflictArbiters is the Conflict Arbiter Indexes of each ModifyTable node of plan that inserts
-// with `on conflict`, in the order the plan lists them.
 func ConflictArbiters(t testing.TB, plan json.RawMessage) []string {
 	t.Helper()
 	var arbiters []string
@@ -251,8 +219,6 @@ func ConflictArbiters(t testing.TB, plan json.RawMessage) []string {
 	return arbiters
 }
 
-// ConflictingTuples is the Conflicting Tuples of each ModifyTable node of plan, summed: the rows an
-// `insert ... on conflict` found already stored.
 func ConflictingTuples(t testing.TB, plan json.RawMessage) int64 {
 	t.Helper()
 	var conflicting float64
@@ -264,13 +230,10 @@ func ConflictingTuples(t testing.TB, plan json.RawMessage) int64 {
 	return int64(conflicting)
 }
 
-// Blocks is the shared buffers a plan hit in the cache and read into it.
 type Blocks struct {
 	Hit, Read int64
 }
 
-// SharedBlocks is the shared buffers plan's root, and so its whole tree, hit and read, as an
-// analyzed plan with BUFFERS reports them: in a parallel plan they count its workers' too.
 func SharedBlocks(t testing.TB, plan json.RawMessage) Blocks {
 	t.Helper()
 	nodes := Nodes(t, plan)
@@ -280,10 +243,6 @@ func SharedBlocks(t testing.TB, plan json.RawMessage) Blocks {
 	return Blocks{Hit: int64(nodes[0].SharedHitBlocks), Read: int64(nodes[0].SharedReadBlocks)}
 }
 
-// indexSearchesOf is the Index Searches plan's index scans report for the indexes named in
-// indexes, each a total over the scan's loops (PostgreSQL 18), and the probes an `insert ... on
-// conflict` into relation makes of its arbiter indexes outside any scan node: one of each arbiter
-// for each row the insert handles, the rows it inserted and the rows it found conflicting.
 func indexSearchesOf(nodes []Node, relation string, indexes map[string]bool) int64 {
 	var searches float64
 	for _, node := range nodes {

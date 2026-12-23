@@ -14,20 +14,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 )
 
-// importMarker is a module whose top-level code writes name into the test's marker directory, so
-// a marker is present exactly when Oh My Pi imported the module.
 func importMarker(name string) string {
 	return "import { writeFileSync } from \"node:fs\";\n" +
 		"writeFileSync(process.env.LEGION_TEST_MARKS + \"/" + name + "\", \"imported\\n\");\n" +
 		"export default function () {}\n"
 }
 
-// A pod's agent runs agentArgv in the repository's working copy. On the pinned binary that argv
-// imports the repository's extensions, hooks and TypeScript custom commands, each of which runs
-// its module code at import, as a tmux pane's agent always has, and the Envoy and Legion plugins
-// load beside them as the two explicit extensions: exactly the five markers, so a plugin root the
-// argv dropped, or a fixture Oh My Pi never looked at, shows as a missing one.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (testbin.OMPDir points TMPDIR at its directory).
 func TestTheAgentArgvImportsTheRepositorysExtensionsHooksAndCommands(t *testing.T) {
 	omp := testbin.OMP(t)
@@ -51,10 +43,6 @@ func TestTheAgentArgvImportsTheRepositorysExtensionsHooksAndCommands(t *testing.
 	}
 	testbin.OMPHome(t, omp, home)
 	fixturegit.Isolated(t, home).Run(repo, fixturegit.InitWorkTree(repo, "")...)
-	// A profile whose one model is an operator's provider that nothing listens on: RPC mode starts
-	// only on a profile with a model, and naming it keeps the test off any credential the machine
-	// carries (a devbox's instance role reaches Amazon Bedrock; a runner has none, and the metadata
-	// service is held off besides). get_state makes no model call, so the provider is never dialled.
 	agent := filepath.Join(home, ".omp", "profiles", "legion", "agent")
 	for name, content := range map[string]string{
 		"models.yml": "providers:\n  operator:\n    baseUrl: http://127.0.0.1:9\n    auth: apiKey\n    api: anthropic-messages\n" +
@@ -85,8 +73,6 @@ func TestTheAgentArgvImportsTheRepositorysExtensionsHooksAndCommands(t *testing.
 	cmd := exec.CommandContext(ctx, pod[0], pod[1:]...)
 	cmd.Dir = repo
 	cmd.Env = append(slices.Clone(environ), "LEGION_TEST_MARKS="+marks)
-	// One RPC request, then end of input: Oh My Pi answers it after its session has loaded every
-	// extension, hook and command, and exits when stdin closes.
 	cmd.Stdin = strings.NewReader(`{"type":"get_state","id":"1"}` + "\n")
 	out, err := cmd.CombinedOutput()
 	if err != nil {

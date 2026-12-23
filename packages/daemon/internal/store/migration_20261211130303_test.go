@@ -19,15 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The migration adds its three checks NOT VALID, so it reads no row of claims or of
-// pending_task_deliveries. A check added valid reads every row of its table under the migration's
-// ACCESS EXCLUSIVE lock, and a daemon runs its migrations at boot, before it serves: INFRA's
-// claims heap is 3.49 GB. The test counts each table's sequential scans in
-// the migration's own transaction (phaseWorkScans), over tables of many rows. The control, in the
-// same transaction, adds each check again valid under another name, as the migration's text before
-// NOT VALID added it: each counts one scan of its table that reads every row, so a count that
-// cannot see a check's scan fails the test, and the rows already there meet each check. Once the
-// migration commits, each check stands NOT VALID and refuses a row written below 0.
 func TestPhaseWorkRevisionAddsItsChecksWithoutReadingTheirTables(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -55,8 +46,6 @@ func TestPhaseWorkRevisionAddsItsChecksWithoutReadingTheirTables(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A failure below ends the test inside the transaction; the rollback gives the connection back
-	// before the store's own cleanup closes the pool. The release absorbs a second rollback.
 	t.Cleanup(func() { _ = tx.Rollback(ctx) })
 	before := phaseWorkScans(t, ctx, tx)
 	if _, err := tx.Exec(ctx, migrationNamed(t, "20261211130303_phase_work_revision.up.sql")); err != nil {
@@ -113,13 +102,8 @@ func TestPhaseWorkRevisionAddsItsChecksWithoutReadingTheirTables(t *testing.T) {
 	}
 }
 
-// phaseWorkScanCount is the sequential scans of one table and the rows they read.
 type phaseWorkScanCount struct{ scans, read int64 }
 
-// phaseWorkScans is the sequential scans of claims and of pending_task_deliveries that tx's
-// session counted so far and has not yet flushed, with the rows they read
-// (pg_stat_xact_user_tables). A session flushes its counts only between transactions, so the
-// difference of two readings in one transaction is what ran between them.
 func phaseWorkScans(t *testing.T, ctx context.Context, tx pgx.Tx) map[string]phaseWorkScanCount {
 	t.Helper()
 	rows, err := tx.Query(ctx, `select relname::text, seq_scan, seq_tup_read from pg_stat_xact_user_tables
@@ -142,13 +126,8 @@ func phaseWorkScans(t *testing.T, ctx context.Context, tx pgx.Tx) map[string]pha
 	return counts
 }
 
-// phaseWorkShapesEnv, set to 1, runs TestPhaseWorkRevisionTimeAtProductionClaimShapes, which
-// writes gigabytes of claims: a build Job sets it (scripts/e2e/daemon-go-job.sh --env), and no CI
-// run does.
 const phaseWorkShapesEnv = "LEGION_PHASE_WORK_REVISION_SHAPES"
 
-// phaseWorkInlineChecks is the migration as #8908 merged it, each check inline in its column's
-// ADD COLUMN: the control, which PostgreSQL validates by reading every row of each table.
 const phaseWorkInlineChecks = `alter table claims
   add column work_revision bigint not null default 0 check (work_revision >= 0),
   add column work_revision_op text not null default '',
@@ -156,8 +135,6 @@ const phaseWorkInlineChecks = `alter table claims
 alter table pending_task_deliveries
   add column phase_assignment_revision bigint not null default 0 check (phase_assignment_revision >= 0);`
 
-// phaseWorkShape is one daemon database's claims heap: its pages, its live claims, and where the
-// figures come from.
 type phaseWorkShape struct {
 	Name   string `json:"name"`
 	Pages  int64  `json:"target_pages"`
@@ -165,9 +142,6 @@ type phaseWorkShape struct {
 	Source string `json:"source"`
 }
 
-// phaseWorkShapeResult is what the timing test measured on one shape: the heap it built, each
-// rolled-back run of the control and of the migration's own text, and the migration as the daemon
-// applies it.
 type phaseWorkShapeResult struct {
 	Shape          phaseWorkShape `json:"shape"`
 	HeapBytes      int64          `json:"heap_bytes"`
@@ -179,17 +153,6 @@ type phaseWorkShapeResult struct {
 	Server         string         `json:"server_version"`
 }
 
-// The migration at the claims heaps of the two largest daemon databases. Each shape is built from
-// the migration's previous version: three claims to a heap page (each holds a 1,760-byte filler
-// stored in the row), the rows between the live ones deleted and the table vacuumed, so the heap
-// keeps the production page count with only the production live rows, as a plain VACUUM leaves
-// INFRA's. pending_task_deliveries holds one delivery for each live claim. On it, two rounds each
-// time the control (phaseWorkInlineChecks) and the migration's text, each in a transaction rolled
-// back, then the daemon applies the migration (pg.Pool.Migrate) and that is timed. The control reads
-// every row of both tables and takes longer than any run of the migration's text, which reads none
-// (pg_stat_xact_user_tables, phaseWorkScans), and the migration's apply ends inside 30 s.
-// The results go to the build Job's artifacts as phase-work-revision-shapes.json.
-//
 //nolint:paralleltest // it times migrations over gigabytes of heap, and a test beside it would share the server's disk and buffers with the runs it times.
 func TestPhaseWorkRevisionTimeAtProductionClaimShapes(t *testing.T) {
 	if os.Getenv(phaseWorkShapesEnv) != "1" {
@@ -218,8 +181,6 @@ func TestPhaseWorkRevisionTimeAtProductionClaimShapes(t *testing.T) {
 	}
 }
 
-// timePhaseWorkRevisionAt builds shape in a database of its own and times the migration on it
-// (TestPhaseWorkRevisionTimeAtProductionClaimShapes).
 func timePhaseWorkRevisionAt(t *testing.T, version int, shape phaseWorkShape) phaseWorkShapeResult {
 	t.Helper()
 	ctx := context.Background()
@@ -228,8 +189,6 @@ func timePhaseWorkRevisionAt(t *testing.T, version int, shape phaseWorkShape) ph
 	total := shape.Pages * 3
 	for _, statement := range []string{
 		`alter table claims alter column session_file set storage plain`,
-		// Row n is live where n*live/total steps up, so the live rows spread evenly to the heap's last
-		// page and VACUUM truncates none of it.
 		`insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 			launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 			select format('legion-legion-legion-%s-implementer', n), 'legion', 'LEGION-' || n, 'LEGION-' || n,
@@ -258,8 +217,6 @@ func timePhaseWorkRevisionAt(t *testing.T, version int, shape phaseWorkShape) ph
 		Scan(&result.HeapBytes, &result.HeapPages, &result.LiveRows, &result.Server); err != nil {
 		t.Fatal(err)
 	}
-	// The shape is what the times are about: a heap that missed the production page count, or the
-	// live rows, would time some other table.
 	if result.LiveRows != shape.Live || result.HeapPages < shape.Pages*99/100 || result.HeapPages > shape.Pages*101/100 {
 		t.Fatalf("%s's claims came out at %d pages and %d live rows, want %d pages (within 1%%) and %d live rows",
 			shape.Name, result.HeapPages, result.LiveRows, shape.Pages, shape.Live)
@@ -305,8 +262,6 @@ func timePhaseWorkRevisionAt(t *testing.T, version int, shape phaseWorkShape) ph
 	return result
 }
 
-// timePhaseWorkArm runs sql in a transaction it then rolls back, and answers the milliseconds sql
-// took. Each table must have been scanned scans times, each scan reading its live rows.
 func timePhaseWorkArm(t *testing.T, ctx context.Context, st *Store, name, sql string, scans, live int64) float64 {
 	t.Helper()
 	tx, err := st.pool.BeginTx(ctx, pgx.TxOptions{})
@@ -349,12 +304,8 @@ func TestTheWayBackOfPhaseWorkRevision(t *testing.T) {
 	}
 }
 
-// terminalCapabilityHashVersion is 20261222212959_terminal_capability_hash, which adds the claims
-// columns PutClaim writes (terminal_capability_hash, terminal_capability_generation).
 const terminalCapabilityHashVersion = 20261222212959
 
-// The older release cannot judge work revisions. The way back removes every certificate and
-// pending assignment mark before it removes the revision columns.
 func TestTheWayBackOfPhaseWorkRevisionRemovesUnjudgeableEvidence(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

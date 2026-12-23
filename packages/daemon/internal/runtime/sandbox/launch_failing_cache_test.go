@@ -17,20 +17,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// stillInitAnotherRepositoryWarning is what a launch logs when it replaces a pod still before its
-// launchers that fills a clone of another repository than the launch's.
 const stillInitAnotherRepositoryWarning = "sandbox runtime: replacing a pod still in workspace-init that fills a clone of another repository than its issue's"
 
-// cacheRunningBetweenBackOffs is a crash-looping cache's container in the moment it runs between
-// two of its back-offs: running, not ready, restarted.
 func cacheRunningBetweenBackOffs(p *corev1.Pod) {
 	p.Status.ContainerStatuses = []corev1.ContainerStatus{{
 		Name: cacheContainer, RestartCount: 5, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
 	}}
 }
 
-// initializingFrom is a pod's status while the workspace-init attempt it started at runs: the
-// moment the wait for its launcher reads its fill's attempt from.
 func initializingFrom(at time.Time) func(*corev1.Pod) {
 	return func(p *corev1.Pod) {
 		initializing(p)
@@ -38,14 +32,8 @@ func initializingFrom(at time.Time) func(*corev1.Pod) {
 	}
 }
 
-// initializingNow is initializingFrom the rig's clock, the moment the controller stand-in stamps on
-// each pod it makes: the cache's pod made before the issue pod has not been ready since before the
-// attempt began.
 func (g *rig) initializingNow() func(*corev1.Pod) { return initializingFrom(*g.now.Load()) }
 
-// failCache puts the cache of repo in a crash loop (crashLooping) and waits until the runtime's
-// store holds it failing, and then for two rechecks more, so the launch's wait for its role
-// launcher has read it so.
 func (g *rig) failCache(repo ghrepo.Repository) {
 	g.t.Helper()
 	cacheStored(g, repo)
@@ -60,15 +48,6 @@ func (g *rig) failCache(repo ghrepo.Repository) {
 	time.Sleep(2 * recheckInterval)
 }
 
-// A launch whose pod's workspace-init waits for a repository cache that is failing gives the pod
-// no more time for that wait: no clone can be filled while the cache crash-loops, so the wait stops
-// extending its deadline once it sees the cache failing, and the launch gives up at the boot
-// timeout, naming the cache, rather than at the end of ProvisionBound (295 minutes at the
-// defaults). A crash-looping cache's container runs for a moment between its back-offs, so the
-// wait reads the cache as failing from then until it sees it ready. Before, a cache that never
-// became ready (one that refuses its repository's object format, say) held the launch, the machine
-// that ran it and the issue pod's launch turn for the whole bound at each of the claim's three
-// tries.
 func TestALaunchGivesUpAtTheBootTimeoutOnAPodWhoseRepositoryCacheIsFailing(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withTestBootTimeout())
@@ -96,10 +75,6 @@ func TestALaunchGivesUpAtTheBootTimeoutOnAPodWhoseRepositoryCacheIsFailing(t *te
 	}
 }
 
-// A cache that was failing and then becomes ready lets its pod's fill go on, so the wait extends
-// its deadline again while the pod provisions, past the boot timeout, and the launch starts the
-// role once the launcher connects, charged nothing: only a cache that stays failing ends the wait
-// early.
 func TestALaunchWaitsAgainOnceItsFailingRepositoryCacheIsReady(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withTestBootTimeout())
@@ -132,12 +107,6 @@ func TestALaunchWaitsAgainOnceItsFailingRepositoryCacheIsReady(t *testing.T) {
 	}
 }
 
-// A claim whose launch's pod waits for a failing repository cache fails its launch at each try
-// within the boot timeout, so its launch budget runs out and the claim is failed, reported as every
-// launch whose failures ran out is, within minutes rather than the hours three tries of
-// ProvisionBound took. Its machine then takes the end of the update round posted to it while it
-// launched, which it could take only once the launch had ended: until it does, the claim records
-// the round, and the daemon refuses to replace the issue's pod (409 POD_CHANGING).
 func TestAClaimWhoseRepositoryCacheFailsFailsItsLaunchAndTakesTheEndOfItsRound(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withTestBootTimeout())
@@ -172,8 +141,6 @@ func TestAClaimWhoseRepositoryCacheFailsFailsItsLaunchAndTakesTheEndOfItsRound(t
 	}
 }
 
-// readyCacheSince is the cache's pod ready since at: it passed its readiness probe then, a minute
-// after its node started it.
 func readyCacheSince(at time.Time) func(*corev1.Pod) {
 	return func(p *corev1.Pod) {
 		started := metav1.NewTime(at.Add(-time.Minute))
@@ -184,14 +151,6 @@ func readyCacheSince(at time.Time) func(*corev1.Pod) {
 	}
 }
 
-// A cache that was ready at some moment of the workspace-init attempt may have served it already:
-// workspace-init asks the cache every CachePoll and goes on at its first ready answer, so the
-// attempt may be past the cache, in its jj steps or the checkout. A launch into such a pod keeps
-// waiting on it as before, even when the cache's pod is then evicted and reads failing, since the
-// eviction says nothing of a fill that no longer needs the cache. Only a cache that has not been
-// ready at any moment since the attempt began ends the wait early. Here the cache is ready when
-// the attempt begins and is evicted a second later, so its pod has been not ready only since after
-// the attempt began.
 func TestALaunchKeepsWaitingOnAFillWhoseCacheWasReadyDuringItsAttempt(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withTestBootTimeout())
@@ -231,12 +190,6 @@ func TestALaunchKeepsWaitingOnAFillWhoseCacheWasReadyDuringItsAttempt(t *testing
 	}
 }
 
-// The kubelet writes a pod's first Ready condition, False, at its first status of the pod, with
-// the pod's StartTime, so a cache pod made before the fill's attempt began but first reached by its
-// node a moment after reads not ready only since then, though it has never been ready. A Ready
-// condition born False with the pod's start has never been True, so the wait reads the cache as
-// not ready since the pod's creation, and a crash-looping cache whose node came late still ends
-// the wait at the boot timeout.
 func TestALaunchGivesUpOnANeverReadyCacheWhoseNodeReachedItAfterTheAttemptBegan(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withTestBootTimeout())
@@ -269,11 +222,6 @@ func TestALaunchGivesUpOnANeverReadyCacheWhoseNodeReachedItAfterTheAttemptBegan(
 	}
 }
 
-// A workspace-init the kubelet restarted (initRestartGrace) keeps the clone an earlier attempt
-// renamed into place, and uses it without asking the cache (workspace's ensureRepoClone), so a
-// restarted attempt is read against the pod's first one: here the cache was ready while the first
-// attempt ran and was evicted before the second began, and the launch keeps waiting on the second,
-// as it does on a first attempt the cache was ready during.
 func TestALaunchKeepsWaitingOnARestartedFillWhoseEarlierAttemptTheCacheServed(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withTestBootTimeout())
@@ -322,10 +270,6 @@ func TestALaunchKeepsWaitingOnARestartedFillWhoseEarlierAttemptTheCacheServed(t 
 	}
 }
 
-// A kept volume can hold the clone an earlier pod filled, which workspace-init uses without asking
-// the cache at all (workspace's ensureRepoClone), so a launch into a pod of a kept volume keeps
-// waiting on it however long its cache fails: the rule reads only a pod whose disk is new, every
-// fill of which comes from the cache.
 func TestALaunchIntoAKeptVolumeKeepsWaitingWhileItsCacheFails(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(keptVolumes(SandboxMicroVM)), withTestBootTimeout())
@@ -353,13 +297,6 @@ func TestALaunchIntoAKeptVolumeKeepsWaitingWhileItsCacheFails(t *testing.T) {
 	}
 }
 
-// A cache whose pod is never scheduled, or whose volume never binds, stays starting, and a fill
-// that can only be waiting for it gets the share of workspace.CacheWaitTimeout its pod has to be
-// scheduled and its volume bound (workspace.CacheStartTimeout, which the rig shortens to a
-// second): once the cache has been starting that long, the wait gives the pod no more time and the
-// launch gives up at the boot timeout, naming the cache. A cache starting for less than that is
-// waited on, as one whose pod is about to be scheduled. The cache's moments are the API server's,
-// read against the rig's wall clock, which the test moves.
 func TestALaunchGivesUpOnAPodWhoseRepositoryCacheStaysStarting(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -414,12 +351,6 @@ func TestALaunchGivesUpOnAPodWhoseRepositoryCacheStaysStarting(t *testing.T) {
 	}
 }
 
-// An operator's stop of a claim whose launch waits on a pod still provisioning acts at once rather
-// than after the launch: it cancels the start in flight before it takes the machine's lock, as a
-// suspension does, and retires the claim, well inside a caller's two-minute timeout. Before, the
-// stop waited on the lock for as long as the launch ran, up to ProvisionBound at each try, logged
-// nothing while it did, and retired the claim long after its caller had given up. The request now
-// says, as it starts to wait for the decision in progress, what it waits behind.
 func TestAStopOfAClaimWhoseLaunchWaitsOnAProvisioningPodActsAtOnce(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withTestBootTimeout())
@@ -437,7 +368,6 @@ func TestAStopOfAClaimWhoseLaunchWaitsOnAProvisioningPodActsAtOnce(t *testing.T)
 		t.Fatalf("the launch ended while its pod still provisioned: %v", err)
 	case <-time.After(g.opts.BootTimeout + time.Second):
 	}
-	// A resume, which cancels no start, waits behind the launch, and says so as it starts to.
 	resumed := make(chan error, 1)
 	go func() {
 		resumed <- machine.Handle(g.ctx, supervise.RequestResume{Claim: spec.Claim, By: supervise.SuspendedByOperator})
@@ -469,12 +399,6 @@ func TestAStopOfAClaimWhoseLaunchWaitsOnAProvisioningPodActsAtOnce(t *testing.T)
 	testwait.Receive(t, "the resume", resumed)
 }
 
-// A stop cancels the start in flight only where it can act once it holds the machine's lock, since
-// a start it cut and then refused would leave the claim launching with no process until the next
-// boot. So these stops cancel nothing, and the launch runs on and starts the role: a stop of a
-// tree's root, which only the tree's close ends; the controller's stop of a claim the operator's
-// suspension holds; a stop nobody asked (Asked false), which is the daemon's own; and a stop whose
-// source is neither the operator nor the controller.
 func TestAStopThatCannotActCancelsNoStart(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -535,16 +459,6 @@ func TestAStopThatCannotActCancelsNoStart(t *testing.T) {
 	}
 }
 
-// A launch that finds its issue's pod still before its launchers (beforeLaunchers: in
-// workspace-init, or before it) and filling a clone of another repository than the launch's own
-// replaces the pod, so the role starts in a pod of its issue's repository now, with that
-// repository's cache: no launcher of such a pod has run since its init containers began, so no
-// role's process runs in it and none an update round could ask first. Kept, it would fill the clone
-// of a repository the issue no longer names, from that repository's cache, which may never become
-// ready: an issue whose repository moved and moved back kept such a pod for as long as its launch
-// waited on it. A pod of the same repository is kept, and so is one of the other name of a
-// configured rename, which is the same repository; and so is a pod past its launchers whose
-// repository moved: its roles' work is the update round's to keep (podupdate's repository drift).
 func TestALaunchReplacesAPodStillInWorkspaceInitForAnotherRepository(t *testing.T) {
 	t.Parallel()
 	moved := ghrepo.MustParse("sjawhar/legion-moved")

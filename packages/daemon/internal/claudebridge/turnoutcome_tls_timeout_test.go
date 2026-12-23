@@ -17,12 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The Claude bridge's turn report: a report through the client startTurnReports builds, to a daemon
-// that takes the connection and never answers TLS, fails after http.DefaultTransport's 10 s with
-// the error the report's client with no record (&http.Client{}) gives the same report, and the
-// record under it (turnTLSTimeouts) writes one line naming legion, the host and port alone and the
-// handshake timeout as its event, with neither the boot token the report carries nor its path.
-//
 //nolint:paralleltest // it sets the package variable turnTLSTimeouts.
 func TestTheClaudeBridgesTurnReportClientRecordsATLSHandshakeTimeout(t *testing.T) {
 	var stderr testlog.Buffer
@@ -55,8 +49,6 @@ func TestTheClaudeBridgesTurnReportClientRecordsATLSHandshakeTimeout(t *testing.
 		}
 		return err
 	}
-	// The same report through a client with no record, beside it, so the two wait out their 10 s at
-	// once.
 	bare := make(chan error, 1)
 	go func() { bare <- report(&http.Client{}) }()
 	recorded := report(reports.client)

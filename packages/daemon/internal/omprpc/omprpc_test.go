@@ -29,12 +29,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// peerVariable makes the test binary a stand-in RPC peer (TestMain) whose behaviour the variable's
-// value names: "frames", "exits", "held", "chunks" or "stubborn".
 const peerVariable = "LEGION_OMPRPC_TEST_PEER"
 
-// descriptorsVariable makes the test binary start a client with descriptors left for one pipe
-// alone (TestMain, startShortOfDescriptors).
 const descriptorsVariable = "LEGION_OMPRPC_TEST_DESCRIPTORS"
 
 func TestMain(m *testing.M) {
@@ -48,12 +44,7 @@ func TestMain(m *testing.M) {
 	os.Exit(testwait.Run(m))
 }
 
-// startShortOfDescriptors lowers the process's descriptor limit so that one pipe can be made and
-// not two, and starts a client, which fails for want of its second pipe; then it makes a pipe,
-// which only a descriptor Start left open can keep it from. It writes what went wrong on stderr
-// and answers 1, or answers 0.
 func startShortOfDescriptors() int {
-	// The first pipe opens the poller's descriptors too, which every later pipe shares.
 	r, w, err := os.Pipe()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -88,18 +79,6 @@ func startShortOfDescriptors() int {
 	return 0
 }
 
-// peer is a stand-in for Oh My Pi's RPC mode. Every mode but unready writes the ready frame first.
-//   - frames: writes a line that is no JSON, a frame of a type the pin never writes, then a notice;
-//     writes the type of each command it reads on stderr (`command <type>`); answers `slow` only
-//     after the next command, get_messages_page with the two pages of pagedMessages (the second
-//     for the cursor the first names; an error for a page of any other limit than messagesPage),
-//     and every other command at once, echoing its type; exits on stdin's end.
-//   - exits: answers nothing, writes "dying" on stderr after reading one command and exits 3.
-//   - held: writes on stderr the line the pin writes as it stops a session another process writes,
-//     under OMP_SESSION_EXCLUSIVE=1, and exits 1.
-//   - stubborn: ignores SIGTERM and stdin's end, starts a child of its own in its process group, and
-//     waits to be killed.
-//   - unready: writes nothing, reads nothing, and waits until a signal ends it.
 func peer(mode string) {
 	out := bufio.NewWriter(os.Stdout)
 	write := func(line string) {
@@ -127,7 +106,6 @@ func peer(mode string) {
 		fmt.Fprintln(os.Stderr, "Session 01a2 stops (open-elsewhere): another omp process holds it. OMP_SESSION_EXCLUSIVE=1 keeps it from moving to another id.")
 		os.Exit(1)
 	case "chunks":
-		// Frame "a" in two lines, cut after its first by frame "b" in one, then a notice.
 		chunk := func(id string, index, count int, frame, part string) string {
 			return fmt.Sprintf(`{"type":"rpc_chunk","chunkId":%q,"index":%d,"count":%d,"byteLength":%d,"data":%q}`,
 				id, index, count, len(frame), base64.StdEncoding.EncodeToString([]byte(part)))
@@ -186,14 +164,12 @@ func peer(mode string) {
 	}
 }
 
-// pagedMessages are the messages the frames peer's get_messages_page answers, over two pages.
 var pagedMessages = []string{
 	`{"role":"user","content":"first"}`,
 	`{"role":"assistant","content":[{"type":"text","text":"second"}]}`,
 	`{"role":"user","content":[{"type":"text","text":"third"}]}`,
 }
 
-// startPeer starts the stand-in peer in mode.
 func startPeer(t *testing.T, mode string, grace time.Duration, log *slog.Logger) *Client {
 	t.Helper()
 	self, err := os.Executable()
@@ -214,7 +190,6 @@ func startPeer(t *testing.T, mode string, grace time.Duration, log *slog.Logger)
 	return c
 }
 
-// lockedBuffer is a log sink safe for the client's goroutines.
 type lockedBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -232,8 +207,6 @@ func (b *lockedBuffer) String() string {
 	return b.buf.String()
 }
 
-// TestClientDropsWhatIsNoFrameOfThePin reads a line that is no JSON and a frame of a type the pin
-// never writes: each is logged and dropped, the next frame is delivered, and calls go on working.
 func TestClientDropsWhatIsNoFrameOfThePin(t *testing.T) {
 	logs := &lockedBuffer{}
 	c := startPeer(t, "frames", time.Second, slog.New(slog.NewTextHandler(logs, nil)))
@@ -258,9 +231,6 @@ func TestClientDropsWhatIsNoFrameOfThePin(t *testing.T) {
 	}
 }
 
-// TestClientDropsAChunkedFrameANewFrameCuts reads frame "a" in rpc_chunk lines, cut after its first
-// line by frame "b", whole in one line, then a notice: frame "a" is dropped with a log line naming
-// it, as Oh My Pi's own reader refuses such a sequence, and frame "b" and the notice are delivered.
 func TestClientDropsAChunkedFrameANewFrameCuts(t *testing.T) {
 	logs := &lockedBuffer{}
 	c := startPeer(t, "chunks", time.Second, slog.New(slog.NewTextHandler(logs, nil)))
@@ -284,8 +254,6 @@ func TestClientDropsAChunkedFrameANewFrameCuts(t *testing.T) {
 	}
 }
 
-// TestClientAnswersEachCallByItsID has two calls in flight whose responses come in the other order:
-// each call gets its own, and a response that is no success is the call's error with its code.
 func TestClientAnswersEachCallByItsID(t *testing.T) {
 	c := startPeer(t, "frames", time.Second, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -311,8 +279,6 @@ func TestClientAnswersEachCallByItsID(t *testing.T) {
 	}
 }
 
-// TestClientFailsACallWhoseProcessExits has the process exit with a call in flight: the call fails
-// with ErrExited, naming the exit and what the process wrote on stderr, and the events close.
 func TestClientFailsACallWhoseProcessExits(t *testing.T) {
 	c := startPeer(t, "exits", time.Second, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -332,9 +298,6 @@ func TestClientFailsACallWhoseProcessExits(t *testing.T) {
 	}
 }
 
-// TestClientReadsAProcessStoppedOverItsSession has the process write the line the pin writes as it
-// stops, under OMP_SESSION_EXCLUSIVE=1, a session another process writes, and exit 1: once it has
-// exited, SessionHeld says so.
 func TestClientReadsAProcessStoppedOverItsSession(t *testing.T) {
 	c := startPeer(t, "held", time.Second, nil)
 	testwait.Returns(t, "the peer's output to end", func() {
@@ -347,9 +310,6 @@ func TestClientReadsAProcessStoppedOverItsSession(t *testing.T) {
 	}
 }
 
-// TestEachMessageReadsEveryPage reads a session of two pages: every message comes, in order, the
-// second page asked for by the cursor the first named, each page for the most messages a page holds
-// (the peer refuses a page of any other limit).
 func TestEachMessageReadsEveryPage(t *testing.T) {
 	c := startPeer(t, "frames", time.Second, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -367,8 +327,6 @@ func TestEachMessageReadsEveryPage(t *testing.T) {
 	}
 }
 
-// TestCloseEndsAProcessNotYetReadyAtOnce closes a process that has written no ready frame: it reads
-// no command, so Close signals it at once rather than sending abort and waiting out the grace.
 func TestCloseEndsAProcessNotYetReadyAtOnce(t *testing.T) {
 	self, err := os.Executable()
 	if err != nil {
@@ -390,9 +348,6 @@ func TestCloseEndsAProcessNotYetReadyAtOnce(t *testing.T) {
 	}
 }
 
-// TestCloseKillsAProcessThatWillNotEnd closes a process that ignores stdin's end and SIGTERM, and
-// holds a child of its own in its group: once the grace is over, Close kills the whole group and
-// returns with the process reaped.
 func TestCloseKillsAProcessThatWillNotEnd(t *testing.T) {
 	c := startPeer(t, "stubborn", 300*time.Millisecond, nil)
 	var child int
@@ -431,9 +386,6 @@ func TestCloseKillsAProcessThatWillNotEnd(t *testing.T) {
 	c.Close()
 }
 
-// TestCloseAbortsOnlyWhereNoAbortSucceeded closes a ready process twice over: Close alone sends its
-// own abort, and Close after an Abort that succeeded sends none, so an answer's end, which aborts
-// before it closes (internal/answer's run.stop), sends one abort and not two.
 func TestCloseAbortsOnlyWhereNoAbortSucceeded(t *testing.T) {
 	aborts := func(c *Client) int { return strings.Count(c.Stderr(), "command abort\n") }
 	closed := startPeer(t, "frames", time.Second, nil)
@@ -453,9 +405,6 @@ func TestCloseAbortsOnlyWhereNoAbortSucceeded(t *testing.T) {
 	}
 }
 
-// TestStartLeavesNoPipeOpenWhereItFails runs startShortOfDescriptors in a process of its own, since
-// it lowers that process's descriptor limit: Start fails for want of a pipe and leaves none of its
-// own open.
 func TestStartLeavesNoPipeOpenWhereItFails(t *testing.T) {
 	self, err := os.Executable()
 	if err != nil {
@@ -468,10 +417,6 @@ func TestStartLeavesNoPipeOpenWhereItFails(t *testing.T) {
 	}
 }
 
-// TestClientRunsThePinnedOMP drives the pinned Oh My Pi in RPC mode against a stand-in Anthropic
-// endpoint: it is ready, takes a host tool, lists it in get_state, sends the host tool call the
-// model makes, takes its result, ends the prompt with prompt_result, keeps the result in the
-// session, and exits once Close closes its stdin, well within the grace.
 func TestClientRunsThePinnedOMP(t *testing.T) {
 	omp := testbin.OMP(t)
 	var mu sync.Mutex

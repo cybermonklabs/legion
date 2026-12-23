@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// syncKind is how a random history's synchronize of one move is delivered: on time, late - after
-// a newer synchronize was applied, so it moves no head (NameMove) - or never.
 type syncKind int
 
 const (
@@ -21,21 +19,13 @@ const (
 	lostSync
 )
 
-// sentStep is one push of a random history whose synchronizes name their move and its sender, and
-// how that move's synchronize is delivered.
 type sentStep struct {
 	push record.ClassifiedPush
 	sync syncKind
 }
 
-// pushSenders are the accounts a random history's pushes come from: the review App's and two
-// people's.
 var pushSenders = []string{"app", "alice", "bob"}
 
-// sentHistory is one random history with moves made again - fresh commits, returns that undo the
-// move before them, the same two heads pushed again - each push a random sender's. Each
-// synchronize but the last is delivered on time or late; with lose, one of them is never
-// delivered.
 func sentHistory(rng *rand.Rand, lose bool) []sentStep {
 	var steps []sentStep
 	cur := "h0"
@@ -73,22 +63,12 @@ func sentHistory(rng *rand.Rand, lose bool) []sentStep {
 	return steps
 }
 
-// sentDeliveries is a history's facts: the reference - each push before the first synchronize
-// delivered on time at or after its move, each late synchronize just after that one's settlement
-// - one other order of delivery, and the oracle's: the reference with each head a move made again
-// reaches renamed as a fresh commit, named its head back by named.
 type sentDeliveries struct {
 	reference, order, oracle []runFact
 	named                    map[string]string
 }
 
-// sentFacts builds a history's deliveries. A random order places each push anywhere and each late
-// synchronize anywhere after the synchronize that made it late; a bounded one also delivers no push
-// before the synchronize of the head its move left, and the pushes of the same two heads in the
-// order they were made.
 func sentFacts(rng *rand.Rand, steps []sentStep, bounded bool) sentDeliveries {
-	// GitHub's clock is to the second: each synchronize is in the second of the one before it or the
-	// next, so moves share a second about half the time.
 	base := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
 	ticks := make([]time.Duration, len(steps))
 	for k := range ticks {
@@ -124,7 +104,6 @@ func sentFacts(rng *rand.Rand, steps []sentStep, bounded bool) sentDeliveries {
 		p.Before, p.SHA = label(i-1), label(i)
 		return p
 	}
-	// next[k] is the first step at or after k whose synchronize is delivered on time.
 	next := make([]int, len(steps))
 	for k := len(steps) - 1; k >= 0; k-- {
 		next[k] = k
@@ -135,7 +114,6 @@ func sentFacts(rng *rand.Rand, steps []sentStep, bounded bool) sentDeliveries {
 	synced := func(p record.ClassifiedPush, k int, late bool) runFact {
 		return runFact{head: p.SHA, before: p.Before, sender: p.Sender, at: clock(k), late: late, made: k + 1}
 	}
-	// The skeleton is each on-time synchronize and its settlement, in order.
 	var skeleton, oracleSkeleton [][2]runFact
 	onTimeAt := make([]int, len(steps))
 	failing := map[int][]string{}
@@ -168,7 +146,6 @@ func sentFacts(rng *rand.Rand, steps []sentStep, bounded bool) sentDeliveries {
 			}
 		}
 	}
-	// One other order: a random walk over the skeleton, each extra fact placed once it may be.
 	type extra struct {
 		fact  runFact
 		after int
@@ -229,9 +206,6 @@ func sentFacts(rng *rand.Rand, steps []sentStep, bounded bool) sentDeliveries {
 	return d
 }
 
-// gapLoops is whether a synchronize delivered on time follows skipped ones whose moves, with its
-// own, make a loop: a head the branch reached twice between that synchronize and the one before it
-// delivered on time (h0 for the first), that head included.
 func gapLoops(steps []sentStep) bool {
 	at := "h0"
 	visited := map[string]bool{at: true}
@@ -250,9 +224,6 @@ func gapLoops(steps []sentStep) bool {
 	return false
 }
 
-// sameSecondReversed is whether order delivers a synchronize after one of a move made later in the
-// same second of GitHub's clock: two synchronizes the clock cannot order, delivered in the reverse
-// of their order.
 func sameSecondReversed(order []runFact) bool {
 	var seen []runFact
 	for _, f := range order {
@@ -269,7 +240,6 @@ func sameSecondReversed(order []runFact) bool {
 	return false
 }
 
-// onTimeIndex is the step index of the j-th on-time synchronize.
 func onTimeIndex(onTimeAt []int, steps []sentStep, j int) int {
 	for k, s := range steps {
 		if s.sync == onTime && onTimeAt[k] == j {
@@ -279,18 +249,6 @@ func onTimeIndex(onTimeAt []int, steps []sentStep, j int) int {
 	return -1
 }
 
-// Random histories whose synchronizes name their move and its sender (Arrival) - fresh commits,
-// forced returns that undo the move before them, the same two heads pushed again by the same or
-// another sender, a red or green settlement at every synchronize delivered on time, some
-// synchronizes delivered late - are judged alike in every order GitHub may deliver their pushes and
-// late synchronizes in, close their head run, and are judged as the oracle judges them: the same
-// history with every move made again aimed at a fresh commit. No history is left out. Two pushes of
-// the same two heads that differ - the floor of a rule that reads the pushes alone - are told apart
-// by their senders. A history one of whose synchronizes is never delivered is the floor of this
-// rule: no fact says which push a move the daemon never saw synchronize took; those are judged and
-// counted apart, and logged. LEGION_RUN_FUZZ_ITERS sets the number of histories of each order (the
-// long mode), LEGION_RUN_FUZZ_SEED the seed, as for the run's own fuzz: a value neither empty nor a
-// positive number fails the test rather than running none of it.
 func TestEveryOrderOfASendersMovesIsJudgedAsTheOracleJudgesThem(t *testing.T) {
 	iters, seed := 2000, uint64(11)
 	if s := os.Getenv("LEGION_RUN_FUZZ_ITERS"); s != "" {

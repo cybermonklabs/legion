@@ -140,7 +140,6 @@ func (r *rig) startWatchedPrompt(w *inboxClient, body string) string {
 	switch body {
 	case toolStop, "stoppable interrupt-at-init.jsonl", "stoppable interrupt-race-success.jsonl",
 		"stoppable interrupt-in-stop-hook.jsonl", "stop-provider":
-		// The model frame proves that the bridge has processed the step's init.
 		if got := r.nextRaw()["type"]; got != "legion_set_model" {
 			r.t.Fatalf("want the step's init before stop, got %s", got)
 		}
@@ -148,7 +147,6 @@ func (r *rig) startWatchedPrompt(w *inboxClient, body string) string {
 	return turn
 }
 
-// The feature sign is this socket's path; the old delivery shape still works.
 func TestTheBridgeTellsClaudeCodeItReadsAStopLine(t *testing.T) {
 	for _, inherited := range []string{"", "/different/inbox.sock"} {
 		t.Run("inherited="+inherited, func(t *testing.T) {
@@ -174,9 +172,6 @@ func TestALineWithNoKindIsADeliveryWhateverElseItCarries(t *testing.T) {
 	}
 }
 
-// One subtest for each state of the bridge a stop line can find that no test of its own holds:
-// an exit of Claude Code, a held first line, a second stop of one turn and a stop before or after
-// the step's init each have a named test.
 func TestAStopLineInEachBridgeState(t *testing.T) {
 	for _, command := range []bool{false, true} {
 		t.Run(fmt.Sprintf("idle command=%t", command), func(t *testing.T) {
@@ -244,7 +239,7 @@ func TestAStopLineInEachBridgeState(t *testing.T) {
 		c := r.requestStop("held-stop", turn)
 		r.logged("held-stop waits for Claude Code's output")
 		r.expectInterrupts(0)
-		for range 3*framesHighWater + 1 { // the burst plus the tool call of interrupt-tool.jsonl
+		for range 3*framesHighWater + 1 {
 			if got := r.nextWithSummaries()["type"]; got != "tool_execution_start" {
 				t.Fatalf("while draining backpressure, got %s", got)
 			}
@@ -262,7 +257,7 @@ func TestAStopLineInEachBridgeState(t *testing.T) {
 		r.logged("held-stop waits for Claude Code's output")
 		r.release("stop-result")
 		r.sawInput("out natural result")
-		r.endPrompt("prompt", false) // also drains the tool summaries
+		r.endPrompt("prompt", false)
 		c.stopAnswer("held-stop", "nothing")
 		r.prompt("next", "say next")
 		r.expect("agent_start", nil)
@@ -271,11 +266,6 @@ func TestAStopLineInEachBridgeState(t *testing.T) {
 	})
 }
 
-// A stop put off while the shim is behind sends its interrupt only once the bridge has acted on
-// everything Claude Code wrote before the shim caught up. Here the result has reached the bridge
-// only in part, as a line written into a pipe the bridge has stopped reading does: the bridge
-// holds half a line that no channel offers the loop, and the rest of it ends the step, so the stop
-// is nothing and Claude Code reads no interrupt.
 func TestADeferredStopWaitsForTheLineClaudeCodeIsWriting(t *testing.T) {
 	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
 	turn := r.beginStopPrompt("stop-split-result")
@@ -289,7 +279,6 @@ func TestADeferredStopWaitsForTheLineClaudeCodeIsWriting(t *testing.T) {
 			t.Fatalf("while draining backpressure, got %s", got)
 		}
 	}
-	// The loop has taken the shim's request with the shim caught up, so it has judged the stop.
 	if !r.state("judged") {
 		t.Fatal("the turn ended before the rest of its result was written")
 	}
@@ -312,7 +301,6 @@ func testEarlyStop(t *testing.T, command bool) {
 	if command {
 		r.sawInput(`"request_id":"command-open"`)
 	} else {
-		// The dropped interrupt was measured on a turn after the first.
 		r.prompt("warmup", "say first")
 		r.expect("agent_start", nil)
 		r.endPrompt("warmup", false)
@@ -333,7 +321,6 @@ func testEarlyStop(t *testing.T, command bool) {
 	r.expectInterrupts(2)
 }
 
-// Only the step's init spends the retry, and no next init inherits it.
 func TestAStopBeforeTheStepsInitIsWrittenAgainAtThatInit(t *testing.T) {
 	t.Run("a dropped interrupt is written again at the step's init", func(t *testing.T) { testEarlyStop(t, false) })
 	t.Run("command init is not the step's", func(t *testing.T) { testEarlyStop(t, true) })
@@ -383,7 +370,6 @@ func testAbortedResult(t *testing.T, body string, interrupts int) {
 	r.expectInterrupts(interrupts)
 }
 
-// The nested control response is never the result, regardless of result subtype.
 func TestAStopIsAnsweredStoppedOnlyAtTheAbortedResult(t *testing.T) {
 	for _, tc := range []struct {
 		file       string
@@ -397,7 +383,6 @@ func TestAStopIsAnsweredStoppedOnlyAtTheAbortedResult(t *testing.T) {
 	}
 }
 
-// The same process takes the next prompt and delivery in the same session.
 func TestAStoppedTurnEndsOnceWithNoProviderFailure(t *testing.T) {
 	r := newReportingRig(t, "--resume", sessionID)
 	turn := r.beginStopPrompt(toolStop)
@@ -435,7 +420,6 @@ func TestAStoppedTurnEndsOnceWithNoProviderFailure(t *testing.T) {
 	}
 }
 
-// Only unechoed person deliveries captured for the stop are withdrawn, in delivery order.
 func TestAStopWithdrawsThePersonsDeliveriesItHeld(t *testing.T) {
 	for _, person := range []bool{true, false} {
 		t.Run(fmt.Sprintf("taking is a person=%t", person), func(t *testing.T) {
@@ -472,7 +456,6 @@ func TestAStopWithdrawsThePersonsDeliveriesItHeld(t *testing.T) {
 	}
 }
 
-// A stop leaves non-person deliveries and post-press deliveries in order.
 func TestAStopLeavesAnAgentsDeliveryToStartTheNextTurn(t *testing.T) {
 	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
 	w := r.idleWatch()
@@ -518,9 +501,6 @@ func TestADeliveryAfterTheStopLineIsNotTheStops(t *testing.T) {
 	}
 }
 
-// A normal result can stop the bridge's next step, not the model step that ended. A turn Claude
-// Code started by itself has no next step of the bridge's, so its stop is nothing and its queue
-// starts the next turn.
 func TestAStepThatEndsBeforeTheInterruptTakes(t *testing.T) {
 	for _, queue := range []string{"none", "person", "agent"} {
 		t.Run(queue, func(t *testing.T) {
@@ -608,7 +588,6 @@ func TestAStepThatEndsBeforeTheInterruptTakes(t *testing.T) {
 	})
 }
 
-// The timer starts when the loop takes the line, not when it writes control.
 func TestAStopThatNoResultAnswersInThreeSecondsDidNotTake(t *testing.T) {
 	for _, backpressure := range []bool{false, true} {
 		t.Run(fmt.Sprintf("backpressure=%t", backpressure), func(t *testing.T) {
@@ -644,7 +623,7 @@ func TestAStopThatNoResultAnswersInThreeSecondsDidNotTake(t *testing.T) {
 				}
 			}
 			inbox.deliveryAnswer("keep", "", "")
-			r.endPrompt("prompt", false) // kept delivery is a step of the original turn
+			r.endPrompt("prompt", false)
 			if backpressure {
 				r.expectInterrupts(0)
 			} else {
@@ -654,7 +633,6 @@ func TestAStopThatNoResultAnswersInThreeSecondsDidNotTake(t *testing.T) {
 	}
 }
 
-// Both callers get the same outcome and different request ids.
 func TestASecondStopOfATurnGetsTheFirstsAnswer(t *testing.T) {
 	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
 	turn := r.beginStopPrompt(toolStop)
@@ -669,7 +647,6 @@ func TestASecondStopOfATurnGetsTheFirstsAnswer(t *testing.T) {
 	r.expectInterrupts(1)
 }
 
-// An earlier delivery awaiting its echo does not share the stop connection's queue.
 func TestAStopLineIsAnsweredOnItsOwnConnection(t *testing.T) {
 	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
 	turn := r.beginStopPrompt(toolStop)
@@ -687,7 +664,6 @@ func TestAStopLineIsAnsweredOnItsOwnConnection(t *testing.T) {
 	r.expect("agent_end", nil)
 }
 
-// Two watches see the same edges, a late watch gets the current state, and turns have new ids.
 func TestTheTurnsWatchNamesATurnBeforeClaudeCodesInit(t *testing.T) {
 	for _, delivery := range []bool{true, false} {
 		t.Run(fmt.Sprintf("delivery=%t", delivery), func(t *testing.T) {
@@ -758,8 +734,6 @@ func TestTheTurnsWatchNamesATurnBeforeClaudeCodesInit(t *testing.T) {
 	t.Run("an unread watch cannot hold shutdown", func(t *testing.T) {
 		clock := &stopClock{}
 		r := newRigOn(t, clock, "--resume", sessionID)
-		// Fill the socket with one large watch id and verify that the blocked reader does not
-		// prevent a turn's edges, or keep its connection open during shutdown.
 		w := r.watch(strings.Repeat("w", 1<<20))
 		r.logged("turn watch subscribed")
 		r.prompt("next", "say next")
@@ -809,8 +783,6 @@ func TestAnInboxLineOfAnUnknownKindIsRefused(t *testing.T) {
 	}
 }
 
-// A stop or turns line that lacks what its kind needs is refused naming that line and what it
-// lacks, and the bridge writes no interrupt for it, though the turn it names runs.
 func TestAStopOrTurnsLineIsRefusedNamingWhatItLacks(t *testing.T) {
 	r := newRig(t, "--resume", sessionID)
 	turn := r.beginStopPrompt("wait finish")
@@ -831,8 +803,6 @@ func TestAStopOrTurnsLineIsRefusedNamingWhatItLacks(t *testing.T) {
 	}
 	r.release("finish")
 	r.endPrompt("prompt", false)
-	// Claude Code reads its input in order, so an interrupt written for a refused line is read
-	// before the next prompt.
 	r.prompt("next", "say next")
 	r.expect("agent_start", nil)
 	r.endPrompt("next", false)
@@ -857,7 +827,6 @@ func TestAStopWhenClaudeCodeHasExitedIsAnError(t *testing.T) {
 	turn := r.beginStopPrompt(toolStop)
 	c := r.requestStop("exited", turn)
 	r.waitInterrupts(1)
-	// SIGTERM ends the stand-in before it writes a result (the result gate remains closed).
 	r.stopped()
 	c.deliveryAnswer("exited", "Claude Code has exited", "")
 	r.expectInterrupts(1)

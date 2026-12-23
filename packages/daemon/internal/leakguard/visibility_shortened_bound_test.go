@@ -6,13 +6,6 @@ import (
 	"time"
 )
 
-// A bound the caller's deadline shortened (ghReadContext), as the capability report's `github` row
-// shortens it through LEGION_GH_DEADLINE, can be a second or two, and a gh slowed by a busy CPU
-// alone passes it after GitHub's status line reached it. That stop leaves curlReserve of the
-// caller's bound, so the read goes on to curl as a stop by that bound does where gh heard nothing,
-// and the call is answered within the caller's deadline: it is not refused. The guard's whole bound
-// (ghReadBound) is a minute here, so only the caller's deadline of 12 s less a reserve of 9 s stops
-// gh, 3 s in.
 func TestAShortenedBoundsStopOfAGhThatHeardGitHubGoesOnToCurl(t *testing.T) {
 	t.Parallel()
 	caller := 12 * time.Second
