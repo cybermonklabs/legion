@@ -1292,7 +1292,7 @@ theorem alternatingArchitectService (merge : OpaqueMerge.State) (key : Escalatio
     rw [facts.sameFleet] at found
     by_cases exact : key.issue = 0
     · assumption
-    · change put (fun _ => none) 0 _ key.issue = some row at found
+    · change (put (put (fun _ => none) 0 _) 0 _) key.issue = some row at found
       simp [put, exact] at found
   exact (noTrackedStartInCycle merge m key id onlyRoot next action).elim
 
