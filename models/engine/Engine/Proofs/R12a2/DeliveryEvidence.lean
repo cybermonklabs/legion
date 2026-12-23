@@ -669,8 +669,10 @@ private theorem deliveredCleanIssue (merge : OpaqueMerge.State) (outside wrong :
   · rw [ite_eq_right same]
     have absent := deliveryCutElsewhere merge outside i same
     cases wrong
-    · change ((world (submittedBoth merge outside)).stopFamily close.key (bearing (observed outside))
-        (.person 0)).dispatch.issues i = none
+    · have frame : (world (deliveredClean merge outside false)).dispatch.issues =
+          ((world (submittedBoth merge outside)).stopFamily close.key (bearing (observed outside))
+            (.person 0)).dispatch.issues := by cases outside <;> rfl
+      rw [frame]
       simp [World.stopFamily, put, close, same, absent]
     · change put (world (submittedBoth merge outside)).dispatch.issues 0 (some (terminalRow outside true)) i = none
       rw [put, ite_eq_right same]
@@ -860,7 +862,7 @@ private theorem deliveryGrantEdge (merge : OpaqueMerge.State) (wrong : Bool) (n 
 
 private def forkIndex (outside : Bool) : Nat := if outside then 16 else 14
 
-private noncomputable def deliveryTape (merge : OpaqueMerge.State) (outside wrong : Bool) (n : Nat) : RuleRunner.State :=
+private def deliverySharedState (merge : OpaqueMerge.State) (outside : Bool) (n : Nat) : RuleRunner.State :=
   if n ≤ 6 then grantLaunchState merge n else
   match n with
   | 7 => configuredReadyBuffer merge
@@ -878,11 +880,16 @@ private noncomputable def deliveryTape (merge : OpaqueMerge.State) (outside wron
       match n - (forkIndex outside - 2) with
       | 0 => beforeClose merge outside
       | 1 => submitted merge outside
-      | 2 => submittedBoth merge outside
-      | 3 => deliveredCloseAnswer merge outside wrong
-      | 4 => deliveredStopAnswer merge outside wrong
-      | 5 => deliveredRetired merge outside wrong
-      | _ => deliveredClean merge outside wrong
+      | _ => submittedBoth merge outside
+
+private noncomputable def deliveryTape (merge : OpaqueMerge.State) (outside wrong : Bool) (n : Nat) : RuleRunner.State :=
+  if n ≤ 6 then grantLaunchState merge n
+  else if n ≤ forkIndex outside then deliverySharedState merge outside n
+  else match n - forkIndex outside with
+    | 1 => deliveredCloseAnswer merge outside wrong
+    | 2 => deliveredStopAnswer merge outside wrong
+    | 3 => deliveredRetired merge outside wrong
+    | _ => deliveredClean merge outside wrong
 
 private def deliveryTapeEvent (outside : Bool) (n : Nat) : RuleRunner.Event :=
   if n < 6 then grantLaunchEvent n else
@@ -965,14 +972,14 @@ private theorem deliveredSubmitEdge (merge : OpaqueMerge.State) (outside wrong :
       (submitted merge outside) := by
   cases wrong
   · exact submitStep merge outside
-  · exact deliveryMutantFleet (submitStep merge outside) (fun _ h => h)
+  · exact deliveryMutantFleet (submitStep merge outside) (fun _ h => by cases outside <;> exact h)
 
 private theorem deliveredSubmitStopEdge (merge : OpaqueMerge.State) (outside wrong : Bool) :
     RuleRunner.Step (deliveredPolicy wrong) (submitted merge outside) .agent (.fleet stopSubmission)
       (submittedBoth merge outside) := by
   cases wrong
   · exact submitStop merge outside
-  · exact deliveryMutantFleet (submitStop merge outside) (fun _ h => h)
+  · exact deliveryMutantFleet (submitStop merge outside) (fun _ h => by cases outside <;> exact h)
 
 private theorem deliveryLocal {rules : Rules} {s t : RuleRunner.State} {part e}
     (step : RuleRunner.Step rules s part e t) (quiet : s.native.pendingInput = none) :
@@ -994,11 +1001,12 @@ private theorem deliveryTapeStep (merge : OpaqueMerge.State) (outside wrong : Bo
   have phases : n = 6 ∨ n = 7 ∨ n = 8 ∨ n = 9 ∨ n = 10 ∨ n = 11 ∨ n = 12 ∨
       n = 13 ∨ n = 14 ∨ n = 15 ∨ n = 16 ∨ n = 17 ∨ n = 18 ∨ n = 19 := by omega
   rcases phases with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
-  · exact deliveryLocal (configuredReadyIngress merge _) rfl
-  · exact ⟨configuredReadyHandler merge _ (by cases wrong <;> rfl), rfl, .inr (.inr ⟨_, rfl, .inl rfl⟩)⟩
-  · exact deliveryLocal (deliveredBasisEdge merge wrong) rfl
-  · exact deliveryLocal (deliveredCheckEdge merge wrong) rfl
-  · exact deliveryLocal (deliveredSelectionEdge merge wrong) rfl
+  · cases outside <;> exact deliveryLocal (configuredReadyIngress merge _) rfl
+  · cases outside <;>
+      exact ⟨configuredReadyHandler merge _ (by cases wrong <;> rfl), rfl, .inr (.inr ⟨_, rfl, .inl rfl⟩)⟩
+  · cases outside <;> exact deliveryLocal (deliveredBasisEdge merge wrong) rfl
+  · cases outside <;> exact deliveryLocal (deliveredCheckEdge merge wrong) rfl
+  · cases outside <;> exact deliveryLocal (deliveredSelectionEdge merge wrong) rfl
   · cases outside
     · exact deliveryLocal (deliveredOpenEdge merge wrong) rfl
     · exact deliveryLocal (deliveredOutsideEdge merge wrong) rfl
@@ -1150,7 +1158,8 @@ private theorem receiptMetadata (merge : OpaqueMerge.State) (outside wrong : Boo
   let p := undeliveredReplyPrefix merge outside wrong
   let t := undeliveredQuietTail merge outside wrong
   by_cases before : n < 9
-  · simpa only [before, ite_true] using (p.joinBefore t init.1 init.2.1 init.2.2).2 n before
+  · simp only [before, ite_true]
+    exact (p.joinBefore t init.1 init.2.1 init.2.2).2 n before
   · simp only [before, ite_false]
     let k := n - 9
     have shift : n = 9 + k := by dsimp [k]; omega
@@ -1262,9 +1271,10 @@ private theorem undeliveredSampleBootLimits (merge : OpaqueMerge.State) (outside
   rw [((undeliveredBefore merge outside wrong).1 0 (Nat.zero_le _)).1]
   rfl
 
-local macro "delivery_cases " n:Lean.Parser.Tactic.elimTarget b:ident : tactic =>
-  `(tactic| delivery_index $n <;> cases $b <;>
-    simp (disch := omega) [Nat.add_assoc, engineCommands, key, Seen])
+attribute [local simp] Nat.add_assoc engineCommands key Seen
+
+local macro "delivery_cases " n:Lean.Parser.Tactic.elimTarget "," b:Lean.Parser.Tactic.elimTarget : tactic =>
+  `(tactic| delivery_index $n <;> cases $b <;> simp (disch := omega))
 
 set_option maxHeartbeats 1400000 in
 private theorem undeliveredFits (merge : OpaqueMerge.State) (outside wrong : Bool) :
@@ -1275,29 +1285,29 @@ private theorem undeliveredFits (merge : OpaqueMerge.State) (outside wrong : Boo
     FairContinuation.sampleScriptDelivers (fun _ _ _ _ => rfl),
     FairContinuation.sampleScriptListed, FairContinuation.sampleScriptOrdered,
     undeliveredSampleBootLimits merge outside wrong⟩
-  · intro n entry; delivery_cases n outside
+  · intro n entry; delivery_cases n, outside
   · intro n entry
-    delivery_cases n outside <;> (intro _ same; cases same <;> simp_all)
-  · intro n id; delivery_cases n outside
-  · intro n stop; delivery_cases n outside
+    delivery_cases n, outside <;> (intro _ same; cases same <;> simp_all)
+  · intro n id; delivery_cases n, outside
+  · intro n stop; delivery_cases n, outside
   · intro n id
-    delivery_cases n outside
+    delivery_cases n, outside
     all_goals
       intro same
       subst id
       exact ⟨6, by decide, rfl⟩
-  · intro n ask; delivery_cases n outside
-  · intro n episode; delivery_cases n outside
-  · intro n episode; delivery_cases n outside
-  · intro n id; delivery_cases n outside
-  · intro n; delivery_cases n outside
-  · intro n e; delivery_cases n outside
-  · intro n req; delivery_cases n outside
-  · intro n req; delivery_cases n outside
-  · intro n req; delivery_cases n outside
-  · intro n e; delivery_cases n outside
+  · intro n ask; delivery_cases n, outside
+  · intro n episode; delivery_cases n, outside
+  · intro n episode; delivery_cases n, outside
+  · intro n id; delivery_cases n, outside
+  · intro n; delivery_cases n, outside
+  · intro n e; delivery_cases n, outside
+  · intro n req; delivery_cases n, outside
+  · intro n req; delivery_cases n, outside
+  · intro n req; delivery_cases n, outside
+  · intro n e; delivery_cases n, outside
   · intro n e
-    delivery_cases n outside <;> (intro same; cases same; trivial)
+    delivery_cases n, outside <;> (intro same; cases same; trivial)
 
 private theorem sameDeliveryReceiptState (merge : OpaqueMerge.State) (outside wrong : Bool) (k : Nat)
     (within : k ≤ 9) :
@@ -1323,14 +1333,14 @@ private theorem undeliveredCausal (merge : OpaqueMerge.State) (outside wrong : B
     CausalInputs (undeliveredRun merge outside wrong) (undeliveredInputs outside) := by
   refine ⟨undeliveredFits merge outside wrong, ?_, ?_, ?_⟩
   · intro n id
-    delivery_cases n outside
+    delivery_cases n, outside
     all_goals
       intro same
       subst id
       exact ⟨5, by decide, close.key, rfl, rfl, rfl⟩
-  · intro n stop; delivery_cases n outside
+  · intro n stop; delivery_cases n, outside
   · intro n req
-    delivery_cases n outside
+    delivery_cases n, outside
     all_goals
       intro same
       subst req
@@ -1371,13 +1381,7 @@ private theorem undeliveredSharedStates (outside : Bool) :
   obtain ⟨stateB, mailB⟩ := (undeliveredBefore deliveryMerge outside true).1 n within
   refine ⟨stateG.trans (?_ : deliveryTape deliveryMerge outside false n = _), mailG.trans mailB.symm⟩
   rw [stateB]
-  by_cases boot : n ≤ 6
-  · simp only [deliveryTape, boot, ite_true]
-  · have small : n ≤ 16 := by cases outside <;> simp [forkIndex] at before <;> omega
-    have phases : n = 7 ∨ n = 8 ∨ n = 9 ∨ n = 10 ∨ n = 11 ∨ n = 12 ∨
-        n = 13 ∨ n = 14 ∨ n = 15 ∨ n = 16 := by omega
-    rcases phases with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-      cases outside <;> first | rfl | (simp [forkIndex] at before)
+  simp only [deliveryTape, before, ite_true]
 
 private theorem undeliveredSharedEvents (outside : Bool) :
     ∀ n < forkIndex outside,
