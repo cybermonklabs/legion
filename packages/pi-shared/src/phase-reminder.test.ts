@@ -1717,6 +1717,10 @@ test("the wait an update answer creates arms no reminder, where background work 
   expect(timers[0]?.delayMs).toBe(DEFAULT_STALL_LIMITS.reminderMs);
 });
 
+/** When `DECLARED_WAIT` was declared, and its wake an hour later. */
+const DECLARED_AT = "2026-12-08T12:00:00Z";
+const WAKE_AT = "2026-12-08T13:00:00Z";
+
 const DECLARED_WAIT: NonNullable<LegionOwed["wait"]> = {
   id: "wait-a",
   issue: "LEGION-208",
@@ -1727,8 +1731,8 @@ const DECLARED_WAIT: NonNullable<LegionOwed["wait"]> = {
   attempt: 1,
   claim: implementer.claimToken,
   waitingOn: "the check result",
-  declaredAt: "2026-12-08T12:00:00Z",
-  wakeAt: "2026-12-08T13:00:00Z",
+  declaredAt: DECLARED_AT,
+  wakeAt: WAKE_AT,
   takenEntry: 1,
 };
 
@@ -1740,9 +1744,19 @@ const ARCHITECT_WAIT: NonNullable<LegionOwed["wait"]> = {
   claim: architect.claimToken,
 };
 
-test("an authoritative declared wait has no ordinary reminder, timer, or architect notice", async () => {
+/** The clock of a test whose declared wait still stands: the time `DECLARED_WAIT` was declared,
+ * an hour before its wake. A phase worker in a standing wait arms its timer at the wait's wake,
+ * and asks again at the reminder's interval once that wake has passed, so such a test reads this
+ * clock rather than the real one, which is past the fixture's wake. */
+const DECLARED_NOW = Date.parse(DECLARED_AT);
+/** The delay from `DECLARED_NOW` to `DECLARED_WAIT`'s wake, and that wake as a wake report reads. */
+const WAKE_DELAY_MS = Date.parse(WAKE_AT) - DECLARED_NOW;
+const WAKE_REPORT = new Date(Date.parse(WAKE_AT)).toISOString();
+
+test("an authoritative declared wait has no ordinary reminder or architect notice, and its timer is at the wait's wake", async () => {
   const { reminder, timers, sent, published } = rig({
     owed: async () => ({ ...OWES, wait: DECLARED_WAIT }),
+    now: () => DECLARED_NOW,
   });
   reminder.waitDeclared(DECLARED_WAIT.id);
   await reminder.armResumeReminder();
@@ -1750,8 +1764,13 @@ test("an authoritative declared wait has no ordinary reminder, timer, or archite
     reminder.turnStarted();
     expect(await reminder.settle(said(text))).toBeUndefined();
   }
-  expect(reminder.phaseWake()).toEqual({ nextReminderAt: null });
-  expect(timers).toEqual([]);
+  expect(reminder.phaseWake()).toEqual({ nextReminderAt: WAKE_REPORT });
+  expect(timers.map((timer) => timer.delayMs)).toEqual([
+    WAKE_DELAY_MS,
+    WAKE_DELAY_MS,
+    WAKE_DELAY_MS,
+    WAKE_DELAY_MS,
+  ]);
   expect(sent).toEqual([]);
   expect(published).toEqual([]);
 });
@@ -1825,6 +1844,7 @@ test("an old news response cannot cancel a replacement declaration", async () =>
   const { reminder, timers, entries } = rig({
     owed: async () => ({ ...OWES, wait: replacement }),
     reportNews: () => response.promise,
+    now: () => DECLARED_NOW,
   });
   reminder.waitDeclared(DECLARED_WAIT.id);
   const reporting = reminder.news("old-delivery");
@@ -1833,13 +1853,14 @@ test("an old news response cannot cancel a replacement declaration", async () =>
   await reporting;
   expect(await reminder.settle(said("The replacement still waits."))).toBeUndefined();
   expect(entries.at(-1)?.waitId).toBe(replacement.id);
-  expect(timers).toEqual([]);
+  expect(timers.map((timer) => timer.delayMs)).toEqual([WAKE_DELAY_MS]);
 });
 
 // The wait a record names is the process's copy of the daemon's, and it may have ended while the
 // process was away: its time came, and the start that says so never reached a turn. Only the
-// daemon's answer that the wait still stands keeps the resume timer off.
-test("a restored wait the daemon has ended arms the resume reminder, and one it still holds arms none", async () => {
+// daemon's answer that the wait still stands keeps the resume timer off; the one timer armed then
+// is at the wait's wake.
+test("a restored wait the daemon has ended arms the resume reminder, and one it still holds arms only its wake", async () => {
   const restore: PhaseStallEntry = {
     state: "active",
     count: 0,
@@ -1852,10 +1873,14 @@ test("a restored wait the daemon has ended arms the resume reminder, and one it 
   await fireLast(ended.timers);
   expect(ended.sent).toEqual([reminderText("", WORK)]);
 
-  const standing = rig({ restore, owed: async () => ({ ...OWES, wait: DECLARED_WAIT }) });
+  const standing = rig({
+    restore,
+    owed: async () => ({ ...OWES, wait: DECLARED_WAIT }),
+    now: () => DECLARED_NOW,
+  });
   await standing.reminder.armResumeReminder();
-  expect(standing.timers).toEqual([]);
-  expect(standing.reminder.phaseWake()).toEqual({ nextReminderAt: null });
+  expect(standing.timers.map((timer) => timer.delayMs)).toEqual([WAKE_DELAY_MS]);
+  expect(standing.reminder.phaseWake()).toEqual({ nextReminderAt: WAKE_REPORT });
 });
 
 // No host reads a WAITING line any more: the reply's words buy no quiet wait, so a worker that
@@ -1911,20 +1936,29 @@ test("a resumed worker whose standing wait only the daemon names gets nothing fr
 
 // The prompt that tells the agent its wait's time came ends that wait, so a refusal of that
 // prompt's turn must arm the next timer on the daemon's answer rather than on the copy, for a
-// phase worker and for an architect alike.
-test("a refused turn arms its timer once the daemon has ended the wait the process knows, and none while it stands", async () => {
+// phase worker and for an architect alike. While the wait stands, a phase worker's timer is at the
+// wait's wake, and an architect's wait arms none.
+test("a refused turn arms its timer once the daemon has ended the wait the process knows, and only the wake's while it stands", async () => {
   for (const [claim, answer, wait] of [
     [implementer, OWES, DECLARED_WAIT],
     [architect, OWES_NOTHING, ARCHITECT_WAIT],
   ] as const) {
     let owed: LegionOwed = { ...answer, wait };
-    const { reminder, timers } = rig({ claim: () => claim, owed: async () => owed });
+    const { reminder, timers } = rig({
+      claim: () => claim,
+      owed: async () => owed,
+      now: () => DECLARED_NOW,
+    });
+    const atWake = claim.role === "architect" ? [] : [WAKE_DELAY_MS];
     const refused = { kind: "refused", message: "Overloaded: the model is busy" } as const;
     reminder.waitDeclared(wait.id);
 
     reminder.turnStarted();
     expect(await reminder.settle(refused), claim.role).toBeUndefined();
-    expect(timers, claim.role).toEqual([]);
+    expect(
+      timers.map((timer) => timer.delayMs),
+      claim.role
+    ).toEqual(atWake);
 
     owed = answer;
     reminder.turnStarted();
@@ -1932,7 +1966,7 @@ test("a refused turn arms its timer once the daemon has ended the wait the proce
     expect(
       timers.map((timer) => timer.delayMs),
       claim.role
-    ).toEqual([DEFAULT_STALL_LIMITS.reminderMs]);
+    ).toEqual([...atWake, DEFAULT_STALL_LIMITS.reminderMs]);
   }
 });
 
