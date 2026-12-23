@@ -35,15 +35,11 @@ var Analyzer = &analysis.Analyzer{
 }
 
 const (
-	// module is the prefix of every import path of this module.
-	module = report.ModulePath + "/"
-	// specgraphPackage is the package whose imports the rule judges.
+	module           = report.ModulePath + "/"
 	specgraphPackage = module + "internal/dispatch/specgraph"
-	// pgx is the prefix of every package of the database driver.
-	pgx = "github.com/jackc/pgx"
+	pgx              = "github.com/jackc/pgx"
 )
 
-// refusedTrees are the packages specgraph may not reach, each with the packages below it.
 var refusedTrees = []string{
 	module + "internal/dispatch/store",
 	module + "internal/dispatch/graphstore",
@@ -60,7 +56,6 @@ func (*Reach) AFact() {}
 
 func (r *Reach) String() string { return "reaches " + strings.Join(r.Packages, " ") }
 
-// refused is whether the package path is one specgraph may not reach.
 func refused(path string) bool {
 	if strings.HasPrefix(path, pgx) {
 		return true
@@ -70,8 +65,6 @@ func refused(path string) bool {
 	})
 }
 
-// reachOf is the refused packages the package imported reaches, sorted: itself where it is one,
-// and those its fact names.
 func reachOf(pass *analysis.Pass, imported *types.Package) []string {
 	var fact Reach
 	pass.ImportPackageFact(imported, &fact)
@@ -84,8 +77,6 @@ func reachOf(pass *analysis.Pass, imported *types.Package) []string {
 }
 
 func run(pass *analysis.Pass) (any, error) {
-	// No package imports a main package, a test's generated one among them, so its reach serves
-	// no pass and it exports none.
 	if pass.Pkg.Name() != "main" {
 		var reached []string
 		if refused(pass.Pkg.Path()) {

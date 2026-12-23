@@ -99,6 +99,7 @@ import {
   LegionWaveReleaseRequest,
   LegionWaveReleaseResponse,
   legionStateMessage,
+  legionWorkerMessage,
 } from "./legion-api";
 import { DISPATCH_KEY_PATTERN, isStepRole, LEGION_ROLES, roleToken } from "./legion-roles";
 import { PlanRatingCases } from "./plan-rating-cases";
@@ -303,6 +304,7 @@ const CLAIM_SECRET = fixtureSecret("claim");
 /** Every fixture the Go golden test writes, with the schema that must accept it. A new fixture
  * with no entry here fails its row of the drift gate rather than going unchecked. */
 const schemas: Record<string, z.ZodType> = {
+  "worker-events.json": legionWorkerMessage,
   // Written by internal/daemon's TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds: the
   // state route's body for a caller at this contract, over the daemon's own state source of a
   // seeded database.
@@ -576,53 +578,6 @@ const schemas: Record<string, z.ZodType> = {
     endedBy: z.array(z.enum(LEGION_PROJECT_RELEASE_ENDERS)),
     ended: z.array(z.enum(LEGION_RELEASED_CLAIM_ENDS)),
   }),
-  // Nor this one: the code of a completion refused for its phase entry and the words that
-  // refusal tells the worker to act on (`StaleEntryCode` and `StaleEntryInstruction` in
-  // `internal/intake/facts.go`), written by `internal/api`'s TestStaleEntryInstructionGolden so
-  // that `packages/pi-shared/src/legion-phase-ops.test.ts` can hold the `legion` tool's
-  // description for that code to the daemon's own text, word for word.
-  "stale-entry.json": z.strictObject({
-    code: z.literal("HANDOFF_STALE_ENTRY"),
-    instruction: z.string().min(1),
-  }),
-  // Nor this one: the code of a completion read against a run a later owed start supersedes and
-  // the words that refusal tells the worker to act on (`RunSupersededInstruction` in
-  // `internal/core/workflow/words.go`), written by `internal/api`'s
-  // TestRunSupersededInstructionGolden so that `packages/pi-shared/src/legion-phase-ops.test.ts`
-  // can hold the `legion` tool's description for that code to the daemon's own text, word for word.
-  "run-superseded.json": z.strictObject({
-    code: z.literal("HANDOFF_RUN_SUPERSEDED"),
-    instruction: z.string().min(1),
-  }),
-  // Nor this one: the code of a completion of an issue held for its plan's tasks that no task
-  // needs and the words that refusal tells the worker to act on (`PlanSinksHeldInstruction` in
-  // `internal/record/record_holds.go`), written by `internal/api`'s
-  // TestPlanSinksHeldInstructionGolden so that `packages/pi-shared/src/legion-phase-ops.test.ts`
-  // can hold the `legion` tool's description for that code to the daemon's own text, word for word.
-  "plan-sinks-held.json": z.strictObject({
-    code: z.literal("PLAN_SINKS_HELD"),
-    instruction: z.string().min(1),
-  }),
-  // Nor this one: the code of a completion that is not of its task's own current run at the place
-  // the task stands at and the words that refusal tells the worker to act on
-  // (`NotCurrentStepInstruction` in `internal/core/workflow/words.go`), written by
-  // `internal/api`'s TestNotCurrentStepInstructionGolden so that
-  // `packages/pi-shared/src/legion-phase-ops.test.ts` can hold the `legion` tool's description for
-  // that code to the daemon's own text, word for word.
-  "not-current-step.json": z.strictObject({
-    code: z.literal("HANDOFF_NOT_CURRENT_STEP"),
-    instruction: z.string().min(1),
-  }),
-  // Nor this one: the rules for ending a child (`record.EndChildRule` in
-  // `internal/record/project.go`) and the sentence on a status the daemon has not taken yet
-  // (`record.StatusNotTakenYet`), which the daemon's refusals and notices over children carry,
-  // written by `internal/api`'s TestTheEndChildRuleGolden so that
-  // `packages/pi-legion/src/tools.test.ts` can hold the `legion` tool's description to the
-  // daemon's own text, word for word.
-  "end-child-rule.json": z.strictObject({
-    rule: z.string().min(1),
-    notTakenYet: z.string().min(1),
-  }),
   // `api.HandoffCompleteRequest` as the completion that ends the retro sends it, rated: the one
   // request of the route that carries the rating the retro asks for, written by `internal/api`'s
   // TestHandoffCompleteRequestRatedGolden from Go's own struct. The request schema is strict, so
@@ -765,10 +720,7 @@ test("LegionOperatorClaimsResponse keeps a page's next cursor", () => {
   expect(LegionOperatorClaimsResponse.parse(final).next).toBeUndefined();
 });
 
-// The populated state golden holds LEGION-220 with a start of `checker` that waits for its pod,
-// built before the deployment defined the role (the daemon's populatedOutbox), and LEGION-208 with
-// none: each start parses as its role and the token of the claim it starts, and the issue no such
-// start waits on carries no key.
+// LEGION-220 has a pod made before its plan named the checker; LEGION-208 has no waiting start.
 test("a served issue keeps each start that waits for its pod, by its role and its claim", () => {
   const state = fixture("state.json");
   expect(droppedFromState(state)).toBeUndefined();
@@ -1362,8 +1314,8 @@ test("the gate names a key no schema names, and is blind under the loose blocks"
 
 // `workers` is keyed by a plain string, so the schema no longer holds the role names and the gate
 // above cannot see a role the Go side adds. The key list it held is held here instead: every
-// worker key of every golden is a role of the step grammar, one of Legion's six or a role of the
-// deployment (the deployment roles' contract entry), as LEGION-241's `checker` is.
+// worker key in the fixtures follows the step grammar, including a plan role such as LEGION-241's
+// `checker`.
 test("every golden's worker keys are roles of the step grammar", () => {
   const states = Object.keys(schemas).filter((name) => schemas[name] === LegionStateResponse);
   expect(states.length).toBeGreaterThan(0);
@@ -1612,11 +1564,11 @@ test("the phase lists are the daemon's, with awaiting_person after admitted and 
   ).toBeTrue();
 });
 
-// A step of a role of the deployment runs as the phase `step`, and the issue names the role that
+// A step of a role of the issue's plan runs as the phase `step`, and the issue names the role that
 // works it, `stepRole`, at `step` and while a hold keeps it out of that step. An issue whose pod
 // was built before that role names it in `startWaitsForPod` (the deployment-role-steps entry) and
 // holds no claim of it; a held issue keeps the failed claim of that role as its worker.
-test("the state golden carries an issue at step and the role of the deployment that works it", () => {
+test("the state golden carries an issue at step and the role of the issue's plan that works it", () => {
   const state = LegionStateResponse.parse(fixture("state.json"));
   const atStep = state.issues["LEGION-240"];
   expect([atStep?.phase, atStep?.stepRole]).toEqual(["step", "checker"]);
@@ -2833,7 +2785,7 @@ test("every request the plugin sends parses and names its required fields", () =
       { grantId: "controller-grant-1", key: "legion-outbox:41" },
     ],
     [
-      "claim recovery of a deployment role",
+      "claim recovery of a role of the issue's plan",
       LegionClaimRequest,
       { grantId: "grant-208", issue: "LEGION-209", role: "checker" },
     ],
@@ -4094,7 +4046,7 @@ test("a reader at the previous contract parses the state body this daemon serves
   const builtin = new Set<string>(LEGION_ROLES);
   // The golden carries all three kinds: a failed claim, a claim the operator suspended — the
   // entry a `suspendedBy` would have ridden on — and the retired claim contract 56 added. Every
-  // entry but the retired one and a deployment role's (below) is read by the 45 reader as it
+  // entry but the retired one and a plan role's (below) is read by the 45 reader as it
   // stands.
   const older = state.strandedClaims.filter(
     (stranded) => stranded.state !== "retired" && builtin.has(stranded.role)
@@ -4118,14 +4070,11 @@ test("a reader at the previous contract parses the state body this daemon serves
     expect(refused.error?.issues[0]?.path).toEqual(["state"]);
   }
 
-  // A claim of a role of the deployment (the deployment roles' contract entry), LEGION-241's
-  // checker, is the other entry this reader cannot take: its role enum names Legion's six. That is
-  // why the state route serves a pod below that entry the report without it (`api`'s row of
-  // `stateNarrowings` for the roles of a deployment, pinned on the Go side) rather than the body it
-  // would refuse.
-  const deployed = state.strandedClaims.filter((stranded) => !builtin.has(stranded.role));
-  expect(deployed).toEqual([{ issue: "LEGION-241", role: "checker", state: "failed" }]);
-  for (const stranded of deployed) {
+  // LEGION-241's plan role checker is the other entry this reader cannot take: its role enum names
+  // only Legion's six. The state route omits it for clients below the contract that opened the enum.
+  const planRoles = state.strandedClaims.filter((stranded) => !builtin.has(stranded.role));
+  expect(planRoles).toEqual([{ issue: "LEGION-241", role: "checker", state: "failed" }]);
+  for (const stranded of planRoles) {
     const refused = strandedClaimAt45.safeParse(stranded);
     expect(refused.success).toBeFalse();
     expect(refused.error?.issues[0]?.path).toEqual(["role"]);
@@ -4403,7 +4352,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   // the start-waits-for-pod entry's (dispatch://INFRA-4333), entry 20261201150105's, which
   // serves each issue without its `startWaitsForPod` (`withoutStartWaitsForPod`); the roles of a
   // deployment's, entry 20261202111020's (`deploymentRolesContract`), which serves the state
-  // golden's issues at step and its claims of a role of the deployment as a caller below that entry
+  // golden's issues at step and its claims of a role of the issue's plan as a caller below that entry
   // reads them (`belowDeploymentRoles`); the start-wait token's, entry 20261203092931's
   // (`startWaitTokenContract`), which serves each issue's `startWaitsForPod` as the roles of its
   // starts (`withoutStartWaitTokens`), a list the start-waits-for-pod entry's band already leaves off
@@ -4815,7 +4764,7 @@ test("the state golden shows a claim's capability report beside its locator", ()
 // one entry for each claim state the rule names: LEGION-210's failed implementer, whose issue is
 // held, LEGION-218's tree architect, which the operator suspended, LEGION-219's tree architect,
 // which the close of the run before retired and which only its tree's admission would start
-// again (contract 56), and LEGION-241's failed checker, a role of the deployment (the deployment
+// again (contract 56), and LEGION-241's failed checker, a role of the issue's plan (the deployment
 // roles' contract entry) — three keys each, neither the suspended nor the retired one wider than
 // the failed one — and a state with none carries an empty list rather than none.
 test("the state golden names the claims nothing will wake, and the list may be left out", () => {
@@ -5653,11 +5602,9 @@ test("a claim's registration and the controller's are told apart by their schema
   expect(LegionControllerRegisterResponse.safeParse(claim).success).toBeFalse();
 });
 
-// A role of the deployment (the deployment roles' contract entry): a claim of it registers, an
-// operator acts on it, and the state names it among the claims nothing will wake, the wakes the
-// pacing holds and the stops an open pause waits on. The controller's claim holds no issue, so no
-// request of a claim recovery may name it.
-test("a claim, a registration and an operator's claim take a role of the deployment", () => {
+// The response schemas can name a plan role for an issue's claim. The controller's claim holds no
+// issue, so no request for claim recovery may name it.
+test("a claim, a registration and an operator's claim take a role of the issue's plan", () => {
   const registration = { ...fixtureBody("register.json"), role: "checker" };
   expect(LegionRegisterResponse.safeParse(registration).error?.issues ?? []).toEqual([]);
 
@@ -5877,12 +5824,12 @@ test("a state change carries the issue generation as a positive integer", () => 
   }
 });
 
-// A move between two steps of roles the deployment defines moves no phase, so the step role is the
+// A move between two steps of roles the issue's plan defines moves no phase, so the step role is the
 // field its change names, from one role to the other, and the move out of the step names it going to
 // null. A claim of such a role names it as the claim's role. A step role is a name of the step
 // grammar, `^[a-z][a-z0-9-]{0,31}$`, which a phase's name fits too: a name outside it (`Checker`)
 // is refused, and so is a claim of the controller, which is no role of an issue's claim.
-test("a state change carries the step role and a claim of a role the deployment defines", () => {
+test("a state change carries the step role and a claim of a role the issue's plan defines", () => {
   expect(
     legionStateMessage.safeParse(
       changeMessage({ field: "stepRole", old: "checker", new: "linter" })

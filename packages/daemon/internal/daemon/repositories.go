@@ -1034,12 +1034,17 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 	if after == nil {
 		after = time.After
 	}
+	// The refresh timer and the branch cache must agree on when a held branch expires.
+	clockNow := time.Now
+	if w.defaultBranches != nil {
+		clockNow = w.defaultBranches.now
+	}
 	w.prepareAtStart(ctx)
 	retry := w.reads().retry
 	var reread, recovery, heard, live, follow, listedWrites, issueReconcile retrying
 	liveFailed := false
 	for {
-		now := time.Now()
+		now := clockNow()
 		bad := w.badAnswers()
 		reread.stand(len(bad) != 0, now, retry)
 		unread := append(w.recoveringReasons(), w.unreadReasons()...)
@@ -1083,7 +1088,7 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 		case <-w.issueReconcileWake:
 			w.reconcileOwed(ctx)
 		case <-timer:
-			now := time.Now()
+			now := clockNow()
 			if isDue(reread.due, now) {
 				w.log.Info("workflow: reading GitHub again for the repositories whose last answer was bad",
 					"waiting", bad, "waited", reread.wait.String())
@@ -1230,7 +1235,7 @@ func (w *workflowRuntime) rereadHeldBranches(ctx context.Context, now time.Time)
 
 // refreshLive is the refresher's sixth job, the live records read again: the cache set and the
 // repositories the live records name (refreshCacheRepositories), read in one transaction under the
-// project barrier held exclusive (store.TransactScoped), so a record committed meanwhile is either
+// project barrier held exclusive (store.ReadScoped), so a record committed meanwhile is either
 // in the read or names its repository after it (hearRecorded), and then Dispatch's webhook App
 // checked on each repository the read added that no preparation checked (uncheckedLive), each
 // check bounded by reads().attempt and repositoryReads of them at once. Each write that can

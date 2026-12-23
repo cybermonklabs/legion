@@ -55,6 +55,9 @@ func planNode(issue record.Issue, walks []Walk, stored *record.StoredPlan) recor
 	for i, w := range walks {
 		needs := append([]string{}, w.Needs...)
 		node.Tasks[i] = record.PlanRecordTask{ID: w.Task, Steps: plan.Words(record.NamedSteps(w.Steps)), Needs: &needs}
+		if task, ok := stored.TaskOf(w.Task); ok {
+			node.Tasks[i].BlockID = task.BlockID
+		}
 		if attesterLists != nil {
 			attesterLists[i] = attestersByTask[w.Task]
 			if attesterLists[i] == nil {
@@ -203,6 +206,7 @@ func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issu
 func (e *Engine) defaultRows(issue record.Issue, earlier []record.PlanStep, held []record.KeyName, claims record.NameClaims) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
 	version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Source: record.PlanSourceDefault, GivenAt: e.now()}
 	task := record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: defaultTask, BlockText: "The project's default steps.",
+		BlockID:        "default:" + PlanID(issue.Key, issue.Generation),
 		StepsByDefault: true, State: record.TaskWaiting}
 	steps := record.NameAgents(earlier, held, claims, planSteps(e.cfg.Deployment.Roles, issue.Key, issue.Generation, defaultTask, e.cfg.DefaultSteps))
 	return version, []record.PlanTask{task}, steps
@@ -211,7 +215,7 @@ func (e *Engine) defaultRows(issue record.Issue, earlier []record.PlanStep, held
 // planSteps is steps as the rows of the steps of task of issue's plan at generation: each at its
 // place from 1, with its agent key, the type its role has in roles, the roles the plan's steps
 // can name as plan.RolesOf answers them over the engine's deployment (Config.Deployment): Legion's,
-// the deployment's and the plan's own, so a role the deployment or the plan defines is stored with
+// and the plan's own, so a role the plan defines is stored with
 // its own type, and whether it runs together with the step before it. It is the one writer of a
 // stored step's type, which the step record names and the return of a failed step, the count of a
 // review round and the commit of a review step read.
