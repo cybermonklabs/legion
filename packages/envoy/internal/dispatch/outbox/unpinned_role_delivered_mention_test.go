@@ -12,37 +12,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// A role route's forward whose holder a mention of the comment delivered to carries that
-// mention's own key (roleFallbackKey), and the holder's host claimed that key when the send
-// landed, so the copy is dropped there. It therefore waits for no attempt of the comment that
-// names no session yet, however many of them are owed a send and however little one key stands
-// for them: the wait exists to keep a copy from reaching that host under a key no mention
-// claimed, beside a mention a sender may yet pin to this very holder, and a copy the host drops
-// is no such double (mentionHolds.keyedByADeliveredMention, roleCopyWaitsForAMention).
-//
-// That wait is what this round changed. waitsForAnUnnamedMention answers true here - two
-// unpinned mentions target two roles this read can name no holder for, so no one key stands for
-// either, and a resend of each is owed within unnamedForwardBound - and the forward took the
-// wait whatever key it was about to carry
-// (TestAForwardWaitsForTwoUnnamedMentionsPastTheirLease, which is this comment without the
-// holder's own mention and still waits). It bought nothing and it cost the holder this comment
-// and every later event of the issue behind it, for up to that bound: a forward that waits
-// holds its key against the owner's later events (destination.waiting, planChains), which is
-// what the later event here stands for.
-//
-// The boundary is the delivered mention and no wider. A mention of this holder that only failed
-// keys the forward too, and that key may be one its host never claimed - a send that failed may
-// never have landed - so a forward carrying it waits exactly as before, which is why the
-// settled key prefers a delivered mention at all (mentionDeliveries.settledKeys,
-// settledMention.beats). The holder's own live mention is a wait of its own and is untouched:
-// a live mention is in no settled map, so no key of it can be carried
-// (TestAForwardToALiveHolderWaitsForThatHoldersOwnMention).
-//
-// The holder claims the role after the comment was written, which is what puts a role forward
-// and the holder's own mention on one comment: the comment's payload suppresses no route, since
-// the route was held by nobody when it was written, so the role route is published and resolves
-// to a session this comment mentions (resolveRoleHolders, destinations.leftToMention leaving
-// that session's own copy to the mention that delivered it).
 func TestAForwardKeyedByADeliveredMentionSkipsTheWaitForAnUnnamedMention(t *testing.T) {
 	t.Parallel()
 	const routed = "routed-to-a-session-either-unnamed-mention-may-name"
@@ -71,24 +40,14 @@ func TestAForwardKeyedByADeliveredMentionSkipsTheWaitForAnUnnamedMention(t *test
 				mentionOf(holder),
 				model.Mention{Target: firstTarget, Delivery: "steer"},
 				model.Mention{Target: secondTarget, Delivery: "steer"})},
-			// No suppression: nobody held the route when the comment was written.
 		},
 	})
-	// The mention of the holder itself reached it: its host claimed that send's key.
 	seedMentionDelivery(t, rig.database, commentID, holder, "sent")
-	// Both role mentions' senders died with their sends in flight, so a resend of each is owed
-	// and the outbox waits neither out any longer (model.MentionResumedSQL). Neither role is
-	// claimed, so this read can name no holder for either and no one key stands for them
-	// (unpinnedRoleMentions.keyFor).
 	seedDelivery(t, rig.database, commentID, firstTarget, "", "resumed")
 	seedDelivery(t, rig.database, commentID, secondTarget, "", "resumed")
 
-	// The role is claimed after the comment was written, which is how its holder comes to have
-	// a mention of that comment delivered already.
 	rig.claim(t, routed, holder, session.SessionEntry{SelfSubscribed: true})
 
-	// The owner's next event of the same issue, which a waiting forward holds behind the
-	// holder's key (destination.key, planChains).
 	laterBody := "and one more thing"
 	laterID := seedComment(t, rig.database, "T-1", alice, laterBody, nil)
 	later := appendEvent(t, rig.database, rig.broker, model.Event{
@@ -130,20 +89,6 @@ func TestAForwardKeyedByADeliveredMentionSkipsTheWaitForAnUnnamedMention(t *test
 	}
 }
 
-// The same comment with the holder's own mention failed rather than delivered: the forward
-// waits, exactly as it does for a holder no mention of the comment reached at all
-// (TestAForwardWaitsForTwoUnnamedMentionsPastTheirLease). A failed mention's key is no key the
-// holder's host is known to have claimed - a send that failed may never have landed, and one
-// that never landed claims nothing - so a copy carrying it can be shown beside the mention a
-// resend pins to this very holder, which is the double the wait exists to stop
-// (mentionDeliveries.settledKeys, settledMention.beats,
-// mentionHolds.keyedByADeliveredMention).
-//
-// It is the boundary of the skip above and the guard on it: the skip reads the settled
-// mentions that delivered and no others, and a reading that counted a failed mention among
-// them would send this copy under a key that may claim nothing. Nothing else in the package
-// pins that line, the comment's other mentions naming no session at all
-// (TestAForwardCarriesTheKeyOfALiveUnnamedMentionBesideASettledOne).
 func TestAForwardKeyedByAFailedMentionStillWaitsForAnUnnamedMention(t *testing.T) {
 	t.Parallel()
 	const routed = "routed-to-a-session-either-unnamed-mention-may-name"
@@ -175,10 +120,7 @@ func TestAForwardKeyedByAFailedMentionStillWaitsForAnUnnamedMention(t *testing.T
 				model.Mention{Target: secondTarget, Delivery: "steer"})},
 		},
 	})
-	// The mention of the holder itself failed: its send may never have landed, so nothing says
-	// that host claimed the key it went under.
 	seedMentionDelivery(t, rig.database, commentID, holder, "failed")
-	// Both role mentions are owed a resend and no one key stands for them, as above.
 	seedDelivery(t, rig.database, commentID, firstTarget, "", "resumed")
 	seedDelivery(t, rig.database, commentID, secondTarget, "", "resumed")
 

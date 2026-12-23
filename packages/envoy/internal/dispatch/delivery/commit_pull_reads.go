@@ -13,72 +13,29 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// CommitPullReadStaleAfter is how long one commit's read-through stands before another may be
-// claimed for that commit. Each read costs one GET /repos/{owner}/{repo}/commits/{sha}/pulls for
-// each page GitHub lists, at most commitPullPages, and a whole history read's calls
-// (fetchCommitMessagesWithToken) per pull request GitHub names whose head is in the pull request's
-// own repository and whose links, cited GitHub issue, branch and body `Dispatch:` trailer name no
-// issue Dispatch holds, whatever its title or body mentions, since that one's commit messages are
-// read too (attributeHead). The Verification tab refetches an issue's results on every
-// result.recorded, so without a bound every refetch would spend those calls again for every
-// result at a commit heading no pull request Dispatch knows — for ever, since nothing about such a
-// commit is stored. Five minutes is the span every other answer about a commit is believed for
-// (BranchCommitStaleAfter) and the longest the reconcile waits between two passes
-// (ReconcileInterval), so a pull request opened at a recorded commit is read as that result's
-// basis within it.
 const CommitPullReadStaleAfter = 5 * time.Minute
 
-// CommitPullSettledFor is how long the answer "GitHub names a pull request for this commit whose
-// head is another commit" holds later read-throughs (Settle) where Dispatch may hear of no event
-// that moves it: a deployment where no GitHub pull_request delivery arrived lately
-// (PullRequestEventsArrive), a fork, whose parent's pull requests can take a head at the commit,
-// a repository read under a former name, and an answer naming a pull request of another
-// repository (api/results_comparison.go, comparisonReader.holdsUntilHeadMoves). The hour avoids
-// retrying that answer every CommitPullReadStaleAfter, while a pull request opened at the
-// recorded commit, which no event tells Dispatch of there, becomes a basis on a later read.
 const CommitPullSettledFor = time.Hour
 
-// CommitPullHeldMost is the longest a held answer stands (CommitPullHeldUntil), and the window in
-// which a pull_request delivery counts as evidence that GitHub's events arrive
-// (PullRequestEventsArrive).
 const CommitPullHeldMost = 24 * time.Hour
 
 const commitPullHeldSpread = uint32(CommitPullHeldMost / 2 / time.Second)
 
-// CommitPullHeldUntil is the moment a held answer about sha, claimed at claimed, ends:
-// claimed + CommitPullHeldMost/2 + (h mod 43200) seconds, h the FNV-1a 32 hash of sha and 43200
-// the seconds in twelve hours. So answers recorded together, as a deploy's first reads record
-// thousands, end spread over twelve hours in whole seconds rather than in one hour, and every
-// process computes the same moment from the commit alone.
 func CommitPullHeldUntil(sha string, claimed time.Time) time.Time {
 	hash := fnv.New32a()
 	_, _ = hash.Write([]byte(sha))
 	return claimed.Add(CommitPullHeldMost/2 + time.Duration(hash.Sum32()%commitPullHeldSpread)*time.Second)
 }
 
-// CommitPullHold is what holds one repository-and-commit pair at a moment (CommitPullReads.Held):
-// nothing, a claim whose holder has not ended it, one whose holder stored GitHub's answer, or one
-// its holder failed. A read refused a claim reads it to choose what it answers the commit with
-// (api/results_comparison.go, comparisonReader.readThroughHead).
 type CommitPullHold int
 
 const (
-	// CommitPullUnheld is no hold: nothing is held for the pair, or the span of what was held
-	// has passed. Claim grants a claim of it.
 	CommitPullUnheld CommitPullHold = iota
-	// CommitPullInFlight is a granted claim its holder has not ended: the holder is asking
-	// GitHub, or storing what GitHub answered. A read refused by it answers the commit for its
-	// own request, since what the holder is finding is not stored yet.
 	CommitPullInFlight
-	// CommitPullCompleted is a claim whose holder stored GitHub's answer (Complete), or a settle
-	// (Settle). A read refused by it reads the stored rows, which hold that answer.
 	CommitPullCompleted
-	// CommitPullFailed is a claim its holder failed (Fail), where its read failed the commit's
-	// discovery. A read refused by it answers the commit's discovery failed and asks GitHub nothing.
 	CommitPullFailed
 )
 
-// String names the hold for a test's failure message.
 func (h CommitPullHold) String() string {
 	switch h {
 	case CommitPullInFlight:
@@ -92,47 +49,12 @@ func (h CommitPullHold) String() string {
 	}
 }
 
-// CommitPullReads holds, for each repository-and-commit pair, what holds it and until when.
-// Claim grants one writer permission to ask GitHub and apply the answer, and later claims are
-// refused until the span ends. The holder ends its claim with one terminal call: Complete or
-// Settle, which hold the pair completed, Fail, which holds it failed, or Release, which drops the
-// entry so the next claim is granted at once. Held and Refuses let speculative planners and
-// read-only callers observe the hold without changing it.
-// Its zero value is an empty cache. The server shares one across requests (api.server.commitPulls).
-//
-// Only the read-time read-through records here, and the one a recorded result makes
-// (api/results.go's readThroughPullRequests) must not: a result recorded while no pull request
-// carries its commit would leave a fresh read behind, and the read a moment after the pull
-// request opened would be refused a read-through of its own and answer `other_commit` — which
-// is the whole of what dispatch://INFRA-1240 repairs.
-//
-// One decision, one lock: Claim tests the hold and records the claim together, so no caller can
-// hold the two apart and two reads that ask at once cannot both be granted. One entry per
-// repository-and-commit pair carries the hold and its span: Claim records CommitPullReadStaleAfter
-// past the read it grants, Complete and Fail keep that span, and Settle records
-// CommitPullSettledFor past GitHub's answer that the pull request's head is elsewhere, which is the
-// longer answer and the one that overwrites the claim that bought it. A claim whose holder never
-// makes its terminal call, a process that stopped mid-read among them, lapses at its span as any
-// other entry does.
-//
-// Each completion is counted (Completions), Complete's and Settle's alike, and the entry it
-// completes carries its count, so a results read that took the count before it read any bases
-// tells a store that finished after it began, which those bases may lack, from one they hold
-// already (CompletedSince).
-//
-// What bounds the map is that one span. A granted claim drops every entry whose span has passed
-// once the map has passed commitPullReadSweepAt, so nothing is kept for ever and a process that
-// reads the results of many issues for weeks holds one entry per commit its last hour asked
-// about. That sweep walks the whole map under the lock, and it runs only on a claim that is
-// granting a GitHub call, so what waits for it is already waiting for a round trip.
 type CommitPullReads struct {
 	mu          sync.Mutex
 	holds       map[commitPullKey]commitPullEntry
 	completions uint64
 }
 
-// commitPullEntry's by and at name the read whose failure a failed hold marks, which may be another
-// read's than the holder's, and cause why it failed (FailedBy).
 type commitPullEntry struct {
 	hold      CommitPullHold
 	claimed   time.Time
@@ -149,13 +71,6 @@ type commitPullKey struct {
 	sha  string
 }
 
-// Claim reports whether sha's pull requests in repoFull may be read through at now — nothing holds
-// the pair, or the span of what held it has passed — and records a claim in flight,
-// CommitPullReadStaleAfter long, when it answers yes, under the one lock that read the hold. The
-// holder passes now to its terminal call (Complete, Settle, Fail, Release).
-//
-// The failed mark (Fail) holds the pair for the span of the claim that asked, so Claim refuses a
-// later read inside it.
 func (c *CommitPullReads) Claim(repoFull, sha string, now time.Time) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -176,21 +91,12 @@ func (c *CommitPullReads) Claim(repoFull, sha string, now time.Time) bool {
 	return true
 }
 
-// Held is what holds sha's pull requests in repoFull at now, CommitPullUnheld where Claim would
-// grant a claim, read under the lock Claim reads the hold under, and records nothing: no claim,
-// and no sweep. A writer's results read asks it once Claim has refused it, and a read-only
-// caller's read asks it where a writer's read claims (api/results_comparison.go,
-// comparisonReader.readThroughHead), so each answers the commit by what refused it and leaves
-// every later read's claim as it found it.
 func (c *CommitPullReads) Held(repoFull, sha string, now time.Time) CommitPullHold {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.heldLocked(commitPullKey{repo: repoFull, sha: sha}, now)
 }
 
-// Refuses reports whether Claim would refuse sha's pull requests in repoFull at now: whether
-// anything holds the pair (Held). The speculative reads of a results read ask it, and fetch
-// nothing for a pair a claim, a failed mark or a settle holds.
 func (c *CommitPullReads) Refuses(repoFull, sha string, now time.Time) bool {
 	return c.Held(repoFull, sha, now) != CommitPullUnheld
 }
@@ -203,8 +109,6 @@ func (c *CommitPullReads) heldLocked(key commitPullKey, now time.Time) CommitPul
 	return entry.hold
 }
 
-// FailedBy is the read whose failure the failed mark holding sha's pull requests in repoFull at now
-// marks (Fail): its id, the moment it read at and its error; false where no failed mark holds the pair.
 func (c *CommitPullReads) FailedBy(repoFull, sha string, now time.Time) (EarlierRead, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -216,20 +120,12 @@ func (c *CommitPullReads) FailedBy(repoFull, sha string, now time.Time) (Earlier
 	return EarlierRead{By: entry.by, At: entry.at, Cause: entry.cause}, true
 }
 
-// Completions is how many entries have become completed so far, by Complete or Settle. A results
-// read takes it before it reads any bases (api/results_comparison.go, newComparisonReader), as the
-// mark CompletedSince tells a later completion by.
 func (c *CommitPullReads) Completions() uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.completions
 }
 
-// CompletedSince reports whether sha's pull requests in repoFull are held completed at now by a
-// completion counted after mark (Completions): another read stored GitHub's answer for the pair,
-// or settled it, after the read that took mark began, so that read's bases and its first read of
-// the stored heads may lack what it stored. A completion counted at or before mark came after its
-// store, and before that read took any bases, so both hold the store already.
 func (c *CommitPullReads) CompletedSince(repoFull, sha string, now time.Time, mark uint64) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -237,25 +133,14 @@ func (c *CommitPullReads) CompletedSince(repoFull, sha string, now time.Time, ma
 	return c.heldLocked(key, now) == CommitPullCompleted && c.holds[key].ended > mark
 }
 
-// Complete ends the claim on sha's pull requests in repoFull granted at claimed: its holder stored
-// GitHub's answer, so a read inside the claim's span reads the stored rows. The span stays the
-// claim's. It reports whether this holder completed it and when that completed hold ends.
 func (c *CommitPullReads) Complete(repoFull, sha string, claimed time.Time) (time.Time, bool) {
 	return c.end(repoFull, sha, claimed, CommitPullCompleted, EarlierRead{})
 }
 
-// Fail ends the claim on sha's pull requests in repoFull granted at claimed, where that claim still
-// holds the pair in flight (end), with a failed mark: Held answers CommitPullFailed for the pair,
-// and FailedBy names failed, the read whose answer failed the discovery, by the id it carried
-// (ReadIDOf) and the moment it read at, the holder's own read or another whose answer the holder
-// took, and cause, why the discovery failed. The span stays the claim's, and the sweep drops the
-// mark after it as it drops any other.
 func (c *CommitPullReads) Fail(repoFull, sha string, claimed time.Time, failed EarlierRead, cause error) {
 	c.end(repoFull, sha, claimed, CommitPullFailed, EarlierRead{By: failed.By, At: failed.At, Cause: causeText(cause)})
 }
 
-// Release drops the claim on sha's pull requests in repoFull granted at claimed, where that claim
-// still holds the pair in flight (end), so the next claim is granted at once.
 func (c *CommitPullReads) Release(repoFull, sha string, claimed time.Time) {
 	c.end(repoFull, sha, claimed, CommitPullUnheld, EarlierRead{})
 }
@@ -284,24 +169,6 @@ func (c *CommitPullReads) end(repoFull, sha string, claimed time.Time, hold Comm
 	return entry.until, true
 }
 
-// Settle holds the asking about one repository and commit off for CommitPullSettledFor, as a
-// completed hold: GitHub has been read for the pair and named a pull request whose head is
-// another commit, so this commit is behind that pull request and nothing a read within that span
-// can learn about it repairs a result there (api/results_comparison.go,
-// comparisonReader.readThroughHead). Without it the pair would be claimed again every
-// CommitPullReadStaleAfter for as long as the result is read, since nothing is stored at a commit
-// no pull request heads. The holder of a claim settles it in place of Complete, with the moment
-// its claim was granted. A retained entry may be settled only while that same claim is in flight:
-// a late terminal call leaves a newer holder's claim or finished hold as it is, and a finished
-// claim is counted once. Where nothing holds the pair, Settle records all the same. It reports
-// whether it settled this holder's claim and when that completed hold ends.
-//
-// It carries a moment because the answer does go stale: GitHub has answered about this commit
-// for now, and a pull request opened later can have its head at it, so the answer is believed
-// for a span and then asked again. The moment is recorded in the same map a claim records in,
-// which is what makes the settling a longer bound of the same kind rather than a second rule:
-// the sweep drops it once it has passed, as it drops every other entry no claim can be refused
-// by.
 func (c *CommitPullReads) Settle(repoFull, sha string, now time.Time) (time.Time, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -318,25 +185,6 @@ func (c *CommitPullReads) Settle(repoFull, sha string, now time.Time) (time.Time
 	return until, true
 }
 
-// RecordCommitPullAnswered records, for every process on the database, that a writer stored
-// GitHub's answer about sha's pull requests in repoFull and that the answer holds every read of
-// the pair off GitHub before notBefore: the commit_pull_reads row of the pair, answered, with the
-// answer's marker (answered_whole_at), a moment past the row's own. Its moment is what a writer's
-// Complete or Settle holds in its own process (the claim's span, or CommitPullSettledFor past the
-// claim), or a held answer's backstop (CommitPullHeldUntil), and the writer records it once its
-// store has returned, so a read that finds the row finds the stored rows too. A row that holds
-// the marker keeps the later of its moment and notBefore, as a settle outlasts a claim's span in
-// the process's own map; a row an earlier release recorded, which holds none, takes notBefore.
-//
-// renamed is whether the writer's own read of the repository found GitHub naming it otherwise
-// than repoFull. Such a writer records no held answer (a renamed repository keeps the short
-// spans), so a held answer the row stands for (one standing more than CommitPullSettledFor past
-// now) was recorded before the rename, and its end is no longer what holds the pair: the writer's
-// record replaces it, and every process shares the short record, as for any renamed repository.
-// The later moment is kept only between records made under one name.
-//
-// The trigger commit_pull_reads_whole_answer takes the marker away on any update that leaves it as
-// it was, such as an earlier release's record of an answer. It writes the pair's row alone.
 func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, sha string, notBefore, now time.Time, renamed bool) error {
 	if _, err := pool.Exec(ctx, `
 		insert into commit_pull_reads (repo, sha, not_before, answered, answered_whole_at) values ($1, $2, $3, true, clock_timestamp())
@@ -353,11 +201,6 @@ func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, s
 	return nil
 }
 
-// SweepCommitPullReads drops every commit_pull_reads row whose moment had passed at now and that
-// no other transaction holds, which refuses nothing. It passes over a row another transaction holds
-// rather than wait for it: a head write deleting the rows of its commit (endCommitPullReads) holds
-// them, and a sweep that waited for one head write while holding another pair's row could cross a
-// second head write deleting that pair's rows under two spellings of its repository.
 func SweepCommitPullReads(ctx context.Context, pool *store.Pool, now time.Time) error {
 	if _, err := pool.Exec(ctx, `
 		delete from commit_pull_reads where (repo, sha) in (
@@ -385,16 +228,6 @@ func endCommitPullReads(ctx context.Context, tx pgx.Tx, repoFull, sha string) er
 	return nil
 }
 
-// AnsweredCommitPulls is each pair, at one of shas, whose commit_pull_reads row holds a stored
-// answer of GitHub's that this build recorded (answered_whole_at) and that still stands at now
-// (RecordCommitPullAnswered), by its repository lowercased and its commit, and whether that answer
-// is a held one: GitHub compares a repository's name without case, and a process records the pair
-// under the spelling its own read resolved, so two rows can hold one pair, and the earliest of
-// their moments decides. An answer standing more than CommitPullSettledFor past now is held
-// (CommitPullHeldUntil), since a claim's span and a settle end within it; a held answer in its
-// last CommitPullSettledFor reads as a settle. A row with no marker, an earlier release's record,
-// counts for nothing. A results read reads it before it reads any bases, so every store such a
-// row stands for is already in those bases.
 func AnsweredCommitPulls(ctx context.Context, q store.Queryer, shas []string, now time.Time) (map[[2]string]bool, error) {
 	rows, err := q.Query(ctx, `
 		select repo, sha, not_before from commit_pull_reads
