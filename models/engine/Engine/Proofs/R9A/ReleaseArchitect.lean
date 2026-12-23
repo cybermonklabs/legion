@@ -132,4 +132,77 @@ theorem dueArchitectClearsOrAuthorsInReleaseGap (r : Runner Original) (input : I
 
 #print axioms dueArchitectClearsOrAuthorsInReleaseGap
 
+private theorem noEarlyArchitectBeforeDue (r : Runner Original) (input : InputTrace) (boot : Boots r)
+    {limits : Limits} (cfg : (r.state 0).native.limits = some limits) (begin first : Nat) (key : EscalationKey)
+    (initial : ¬ LiveOrReplacing (world (r.state begin)) key)
+    (notEligible : ∀ k, begin ≤ k → k < first →
+      ¬ (((fleet (r.state begin)).engine.retries key |>.getD {}).nextAt ≤ (timed (r.state k)).now ∧
+        (fleet (r.state k)).startsOpen)) :
+    ∀ k, begin ≤ k → k ≤ first →
+      ¬ LiveOrReplacing (world (r.state k)) key ∧
+      (fleet (r.state k)).engine.retries key = (fleet (r.state begin)).engine.retries key := by
+  intro k lower upper
+  obtain ⟨d, rfl⟩ := Nat.exists_eq_add_of_le lower
+  clear lower
+  induction d with
+  | zero => exact ⟨initial, rfl⟩
+  | succ d prior =>
+    have previous := prior (by omega)
+    have retry := (retryFrameAt r (begin+d) key previous.1).trans previous.2
+    refine ⟨?_, retry⟩
+    intro live
+    obtain ⟨j, low, high, id, ticket, same, role, written⟩ :=
+      liveArchitectBornInInterval r boot (begin+d) (begin+d+1) key (Nat.le_succ _) previous.1 live
+    have exactCut : j = begin+d := by omega
+    subst j
+    have submission := writtenStartWasSubmitted r (project r input) limits cfg (begin+d) id ticket written
+    have offered := (submission.2.resolve_right (by intro worker; cases role.symm.trans worker.1)).2
+    rw [same] at offered
+    have due := offered.2.2.1
+    rw [previous.2] at due
+    exact notEligible (begin+d) (by omega) (by omega) ⟨due, offered.2.1⟩
+
+/-- Before the first eligible restart cut, the retry cannot author an
+architect early. Without an actual clearance the same debt lasts through
+closed releases and the first open cut where its original deadline is due. -/
+theorem delayedArchitectDebtSurvivesUntilDue (r : Runner Original) (input : InputTrace) (boot : Boots r)
+    {limits : Limits} (cfg : (r.state 0).native.limits = some limits) (begin first : Nat) (key : EscalationKey)
+    (owed : ArchitectOwed (r.state begin) key)
+    (notEligible : ∀ k, begin ≤ k → k < first →
+      ¬ (((fleet (r.state begin)).engine.retries key |>.getD {}).nextAt ≤ (timed (r.state k)).now ∧
+        (fleet (r.state k)).startsOpen))
+    (noClear : ∀ k, begin ≤ k → k ≤ first → ¬ ArchitectCleared r begin key k) :
+    ∀ k, begin ≤ k → k ≤ first → ArchitectOwed (r.state k) key ∧
+      (fleet (r.state k)).engine.retries key = (fleet (r.state begin)).engine.retries key := by
+  obtain ⟨initial, res, occupied, resKey, found, keyed, live, _, paid⟩ := owed.1
+  have current (k : Nat) (low : begin ≤ k) (high : k ≤ first) : (timed (r.state k)).current key := by
+    obtain ⟨d, rfl⟩ := Nat.exists_eq_add_of_le low
+    clear low
+    induction d with
+    | zero => exact ⟨initial, found, keyed.symm, live⟩
+    | succ d prior =>
+      exact (currentOrIssueReplacement r (begin+d) key (prior (by omega))).resolve_right
+        (fun moved => noClear (begin+d+1) (by omega) high (Or.inl (Or.inl moved)))
+  have slot (k : Nat) (low : begin ≤ k) (high : k ≤ first) : (fleet (r.state k)).hasAdmittedSlot key := by
+    obtain ⟨d, rfl⟩ := Nat.exists_eq_add_of_le low
+    clear low
+    induction d with
+    | zero => exact ⟨res, occupied, resKey, paid⟩
+    | succ d prior => exact currentAdmittedSlotPersists r boot (begin+d) key
+        (current _ (by omega) (by omega)) (prior (by omega))
+  intro k low high
+  have owns := boundedModeEpochKeepsNativeOwnership r cfg begin k key initial.modeEpoch owed.2.2
+    (fun m after before => current m after (Nat.le_trans before high))
+    (fun m after before row read => Classical.byContradiction fun changed =>
+      noClear m after (Nat.le_trans before high) (Or.inl (Or.inr ⟨initial, row, found, read, Ne.symm changed⟩)))
+      k low (Nat.le_refl _)
+  have noWait : ¬ (world (r.state k)).openPersonWait key :=
+    fun waiting => noClear k low high (Or.inr waiting)
+  obtain ⟨row, actual, exactKey, active⟩ := current k low high
+  obtain ⟨res, held, same, committed⟩ := slot k low high
+  obtain ⟨idle, retry⟩ := noEarlyArchitectBeforeDue r input boot cfg begin first key owed.2.1 notEligible k low high
+  exact ⟨⟨⟨row, res, held, same, actual, exactKey.symm, active, noWait, committed⟩, idle, owns⟩, retry⟩
+
+#print axioms delayedArchitectDebtSurvivesUntilDue
+
 end Engine.V7.Contracts.Proofs.R9A

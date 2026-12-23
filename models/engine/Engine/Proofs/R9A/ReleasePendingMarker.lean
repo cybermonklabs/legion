@@ -8,15 +8,19 @@ private theorem capturePendingOnFinish {s : RuleRunner.State} {t : TimedFleet.St
     (cfg : s.native.limits = some limits) (pending : PendingStart s id ticket) :
     (s.native.captureFleet s.fleet (.finishRelease episode) t).releasePending id = some (episode, ticket) := by
   obtain ⟨start, sent, result, attempt⟩ := pending
-  simp only [RuleRunner.NativeState.captureFleet, cfg, Option.isSome_some, ite_true]
-  change (match s.native.limits with
-    | none => s.native.releasePending id
-    | some _ =>
-      match s.fleet.starts id, s.fleet.sent id, s.fleet.results id, s.fleet.fleet.engine.world.daemon.attempts id with
-      | some actual, none, none, some ⟨key, role, .pending⟩ =>
-        if key = actual.key ∧ role = actual.role then some (episode, actual) else none
-      | _, _, _, _ => none) = some (episode, ticket)
-  rw [cfg]
+  cases s
+  expose_names
+  cases native
+  expose_names
+  cases cfg
+  change (match fleet.starts id, fleet.sent id, fleet.results id, fleet.fleet.engine.world.daemon.attempts id with
+    | some actual, none, none, some ⟨key, role, .pending⟩ =>
+      if key = actual.key ∧ role = actual.role then some (episode, actual) else none
+    | _, _, _, _ => none) = some (episode, ticket)
+  change fleet.starts id = some ticket at start
+  change fleet.sent id = none at sent
+  change fleet.results id = none at result
+  change fleet.fleet.engine.world.daemon.attempts id = some ⟨ticket.key, ticket.role, .pending⟩ at attempt
   simp [start, sent, result, attempt]
 
 private theorem otherCaptureKeepsMark (s : RuleRunner.NativeState) (f t : TimedFleet.State)
@@ -99,30 +103,27 @@ private theorem timedFinishKeepsTicket {s t : TimedFleet.State} {p id episode ti
   cases ‹Fleet.Step _ _ _ _›
   exact pending
 
-private theorem nativeFinishMarks {s t : RuleRunner.State} {p e limits id episode ticket}
+private theorem nativeFinishCapture {s t : RuleRunner.State} {p e limits episode}
     (move : RuleRunner.Step Original s p e t) (cfg : s.native.limits = some limits)
-    (seen : timedEvent e = some (.finishRelease episode)) (pending : PendingStart t id ticket) :
-    t.native.releasePending id = some (episode, ticket) := by
-  have mark {f : TimedFleet.State} {owner} (step : TimedFleet.Step s.fleet owner (.finishRelease episode) f)
-      (after : f.starts id = some ticket ∧ f.sent id = none ∧ f.results id = none ∧
-        f.fleet.engine.world.daemon.attempts id = some ⟨ticket.key, ticket.role, .pending⟩) :=
-    capturePendingOnFinish (t := f) (episode := episode) cfg (timedFinishKeepsTicket step after)
+    (seen : timedEvent e = some (.finishRelease episode)) :
+    TimedFleet.Step s.fleet p (.finishRelease episode) t.fleet ∧
+      t.native = s.native.captureFleet s.fleet (.finishRelease episode) t.fleet := by
   rcases finishLabel seen with rfl | rfl
   · cases move with
-    | fleet => exact mark (Audit.originalStep (by assumption)) pending
+    | fleet => exact ⟨Audit.originalStep (by assumption), rfl⟩
     | admission =>
       cases ‹AdmissionControls.MoveWith _ _ _ _ _› with
-      | native step => exact mark step pending
+      | native step => exact ⟨step, rfl⟩
       | observed => cases ‹AdmissionControls.DispatchObservation _ _ _›
       | _ => contradiction
     | parent =>
       rcases ParentCapacityControls.originalMoves ‹ParentCapacityControls.MoveWith _ _ _ _ _› with step | ⟨_, step⟩
-      · exact mark step pending
+      · exact ⟨step, rfl⟩
       · cases step
   · cases move
     case gap =>
       cases ‹GapControls.Step _ _ _ _ _›
-      simpa only [RuleRunner.NativeState.captureGap, cfg] using mark (by assumption) pending
+      exact ⟨by assumption, by simp only [RuleRunner.NativeState.captureGap, cfg]⟩
 
 theorem finishReleaseReopens (r : Runner Original) (n episode : Nat)
     (seen : Seen r n (.finishRelease episode)) :
@@ -159,18 +160,30 @@ theorem finishReleaseReopens (r : Runner Original) (n episode : Nat)
 
 #print axioms finishReleaseReopens
 
-/-- The finish edge marks the exact ticket that remains unsent on reopening. -/
-theorem reopenedPendingHasReleaseMark (r : Runner Original) {limits : Limits}
-    (cfg : (r.state 0).native.limits = some limits) (n episode id : Nat) (ticket : StartClock)
-    (finish : Seen r n (.finishRelease episode)) (pending : PendingStart (r.state (n+1)) id ticket) :
-    (r.state (n+1)).native.releasePending id = some (episode, ticket) := by
+theorem configuredFinishCapturesRelease (r : Runner Original) {limits : Limits}
+    (cfg : (r.state 0).native.limits = some limits) (n episode : Nat)
+    (finish : Seen r n (.finishRelease episode)) :
+    TimedFleet.Step (timed (r.state n)) (r.owner n) (.finishRelease episode) (timed (r.state (n+1))) ∧
+      (r.state (n+1)).native = (r.state n).native.captureFleet (timed (r.state n)) (.finishRelease episode)
+        (timed (r.state (n+1))) := by
   have actual := r.nativeStepAt n (r.event n) rfl (by
     intro action wrong
     change timedEvent (r.event n) = _ at finish
     rw [wrong] at finish
     cases finish)
-  exact nativeFinishMarks (by simpa only [Runner.policy, ite_self] using actual)
-    ((r.configurationIsImmutable n).trans cfg) finish pending
+  exact nativeFinishCapture (by simpa only [Runner.policy, ite_self] using actual)
+    ((r.configurationIsImmutable n).trans cfg) finish
+
+#print axioms configuredFinishCapturesRelease
+
+/-- The finish edge marks the exact ticket that remains unsent on reopening. -/
+theorem reopenedPendingHasReleaseMark (r : Runner Original) {limits : Limits}
+    (cfg : (r.state 0).native.limits = some limits) (n episode id : Nat) (ticket : StartClock)
+    (finish : Seen r n (.finishRelease episode)) (pending : PendingStart (r.state (n+1)) id ticket) :
+    (r.state (n+1)).native.releasePending id = some (episode, ticket) := by
+  obtain ⟨actual, native⟩ := configuredFinishCapturesRelease r cfg n episode finish
+  rw [native]
+  exact capturePendingOnFinish ((r.configurationIsImmutable n).trans cfg) (timedFinishKeepsTicket actual pending)
 
 /-- A mark can be replaced by another finish edge, but not lost while the
 same exact ticket remains unsent and pending. -/

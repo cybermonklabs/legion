@@ -27,7 +27,8 @@ private theorem exitBeforeAnyLaterCut (r : Runner Original) (input : InputTrace)
   obtain ⟨first, lower, gone, before⟩ := firstAtOrAfter (p := fun k => ¬ PendingStart (r.state k) id ticket)
     begin bound ⟨bound, later, Nat.le_refl _, left⟩
   have afterBegin : begin < first := by
-    by_contra tooEarly
+    apply Classical.byContradiction
+    intro tooEarly
     have same : first = begin := by omega
     subst first
     exact gone initial
@@ -45,7 +46,8 @@ private theorem exitBeforeAnyLaterCut (r : Runner Original) (input : InputTrace)
       | some token => cases token; rfl
     obtain ⟨j, earlier, _, launched⟩ := startSendOrigin r boot (m+1) id ticket sent stays.1
     have thisEdge : j = m := by
-      by_contra prior
+      apply Classical.byContradiction
+      intro prior
       have already := sentBitPersists r (j+1) id launched.2.1 m (by omega)
       cases pending.2.1.symm.trans already
     subst j
@@ -88,6 +90,23 @@ private theorem sendRoute {e : RuleRunner.Event} {id : Nat} (seen : timedEvent e
   case recoverReady => cases seen
   case eligibility => simp [timedEvent, RuleRunner.Event.capturedFleet, RuleRunner.EligibilityVerdict.event] at seen
 
+private theorem nativeSendHasCurrentKey {s t : RuleRunner.State} {p e limits id ticket}
+    (configured : s.native.limits = some limits) (step : RuleRunner.Step Original s p e t)
+    (pending : PendingStart s id ticket) (seen : timedEvent e = some (.send id)) : s.fleet.current ticket.key := by
+  have current {next} (gate : Original.permitsNativeFleet s (.send id) next) : s.fleet.current ticket.key := by
+    have allowed : Original.allowsNormal s.native ∧ Original.permitsCompetingStart s ∧
+        ∀ attempt, (world s).daemon.attempts id = some attempt →
+          Original.authorizesStartAction s.fleet attempt.key attempt.role ∧ Original.permitsEpoch s.fleet attempt.key := by
+      simpa only [RuleRunner.Rules.permitsNativeFleet, configured] using gate
+    have auth := (allowed.2.2 _ pending.2.2.2).1
+    exact auth.resolve_right (by intro fault; cases fault.1)
+  rcases sendRoute seen with rfl | rfl
+  · cases step <;> first | exact current (by assumption) | cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
+  · cases step
+    case gap =>
+      obtain ⟨next, allowed⟩ : ∃ next, Original.permitsNativeGap s (.fleet (.send id)) next := ⟨_, by assumption⟩
+      exact current (by simpa only [RuleRunner.Rules.permitsNativeGap, configured] using allowed)
+
 private theorem exactSendHasCurrentKey (r : Runner Original) {limits : Limits}
     (cfg : (r.state 0).native.limits = some limits) (m id : Nat) (ticket : StartClock)
     (pending : PendingStart (r.state m) id ticket) (sent : StartSent r m id ticket.key) :
@@ -98,26 +117,8 @@ private theorem exactSendHasCurrentKey (r : Runner Original) {limits : Limits}
     change timedEvent (r.event m) = _ at seen
     rw [wrong] at seen
     cases seen)
-  have step : RuleRunner.Step Original (r.state m) (r.owner m) (r.event m) (r.state (m+1)) :=
-    by simpa only [Runner.policy, ite_self] using raw
-  have configured := (r.configurationIsImmutable m).trans cfg
-  have current {next} (gate : Original.permitsNativeFleet (r.state m) (.send id) next) :
-      (timed (r.state m)).current ticket.key := by
-    have allowed : Original.allowsNormal (r.state m).native ∧ Original.permitsCompetingStart (r.state m) ∧
-        ∀ attempt, (world (r.state m)).daemon.attempts id = some attempt →
-          Original.authorizesStartAction (timed (r.state m)) attempt.key attempt.role ∧
-          Original.permitsEpoch (timed (r.state m)) attempt.key := by
-      simpa only [RuleRunner.Rules.permitsNativeFleet, configured] using gate
-    have auth := (allowed.2.2 _ pending.2.2.2).1
-    exact auth.resolve_right (by intro fault; cases fault.1)
-  rcases sendRoute seen with direct | gap
-  · rw [direct] at step
-    cases step <;> first | exact current (by assumption) | cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
-  · rw [gap] at step
-    cases step
-    case gap =>
-      obtain ⟨next, allowed⟩ : ∃ next, Original.permitsNativeGap (r.state m) (.fleet (.send id)) next := ⟨_, by assumption⟩
-      exact current (by simpa only [RuleRunner.Rules.permitsNativeGap, configured] using allowed)
+  exact nativeSendHasCurrentKey ((r.configurationIsImmutable m).trans cfg)
+    (by simpa only [Runner.policy, ite_self] using raw) pending seen
 
 private theorem currentBetween (r : Runner Original) (begin last : Nat) (key : EscalationKey)
     (seed : (timed (r.state begin)).current key) (final : (timed (r.state last)).current key) :
@@ -203,7 +204,8 @@ theorem reopenedPendingSendsOrRetires (r : Runner Original) (input : InputTrace)
   · obtain ⟨j, lower, invalidAt, earlier⟩ := firstAtOrAfter
       (p := fun k => StartNoLongerOwed r (project r input) k id ticket.key) (n+1) m ⟨m, after, Nat.le_refl _, invalid⟩
     have jLe : j ≤ m := by
-      by_contra tooLate
+      apply Classical.byContradiction
+      intro tooLate
       exact earlier m after (by omega) invalid
     have interval := readyInterval boot (endCut := j) positive ready (fun k first before =>
       pendingOwesReleaseStart (still k first (by omega))
@@ -211,7 +213,8 @@ theorem reopenedPendingSendsOrRetires (r : Runner Original) (input : InputTrace)
     have atM := still m after (Nat.le_refl _)
     rcases invalidAt with key | mode | cancel
     · have jAfter : n+1 < j := by
-        by_contra tooEarly
+        apply Classical.byContradiction
+        intro tooEarly
         have same : j = n+1 := by omega
         exact owed (Or.inl (same ▸ key))
       let k := j-1
@@ -220,7 +223,8 @@ theorem reopenedPendingSendsOrRetires (r : Runner Original) (input : InputTrace)
         still k (by omega) (by omega), Or.inl ⟨earlier k (by omega) (by omega), Or.inl (by rw [next]; exact key)⟩,
         m, by omega, atM, result⟩
     · have jAfter : n+1 < j := by
-        by_contra tooEarly
+        apply Classical.byContradiction
+        intro tooEarly
         have same : j = n+1 := by omega
         exact owed (Or.inr (Or.inl (same ▸ mode)))
       let k := j-1

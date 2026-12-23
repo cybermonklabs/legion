@@ -14,6 +14,24 @@ private def WorkerCleared (r : Runner Original) (b : Boundary) (begin : Nat) (ke
 private def WorkerAuthored (r : Runner Original) (b : Boundary) (key : EscalationKey) (id m : Nat) : Prop :=
   ∃ ticket, ticket.key = key ∧ ticket.role = .worker ∧ SubmittedStart r b m id ticket
 
+private theorem nativeArchitectUsesUnclaimedId {s t : RuleRunner.State} {p e key id limits}
+    (cfg : s.native.limits = some limits) (move : RuleRunner.Step Original s p e t)
+    (seen : timedEvent e = some (.start key id)) : (world s).workerIdUnclaimed id := by
+  have unclaimed {next} (permits : Original.permitsNativeFleet s (.start key id) next) :
+      (world s).workerIdUnclaimed id := by
+    have allowed : Original.allowsNormal s.native ∧ Original.permitsCompetingStart s ∧
+        Original.permitsEpoch s.fleet key ∧
+        (RuleRunner.nativeDeciderOwns s.native.drain s.fleet key ∨
+          Original.authorsForeignStart = true) ∧ (world s).workerIdUnclaimed id := by
+      simpa only [RuleRunner.Rules.permitsNativeFleet, cfg] using permits
+    exact allowed.2.2.2.2
+  rcases architectStartRoute seen with rfl | rfl
+  · cases move <;> first | exact unclaimed (by assumption) | cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
+  · cases move
+    case gap =>
+      obtain ⟨next, gate⟩ : ∃ next, Original.permitsNativeGap s (.fleet (.start key id)) next := ⟨_, by assumption⟩
+      exact unclaimed (by simpa only [RuleRunner.Rules.permitsNativeGap, cfg] using gate)
+
 private theorem workerClaimHasNoArchitectSource (r : Runner Original) {limits : Limits}
     (cfg : (r.state 0).native.limits = some limits) (n id : Nat) (key : EscalationKey)
     (seen : Seen r n (.start key id)) : (world (r.state n)).workerIdUnclaimed id := by
@@ -22,26 +40,8 @@ private theorem workerClaimHasNoArchitectSource (r : Runner Original) {limits : 
     change timedEvent (r.event n) = _ at seen
     rw [wrong] at seen
     cases seen)
-  have actual : RuleRunner.Step Original (r.state n) (r.owner n) (r.event n) (r.state (n+1)) :=
-    by simpa only [Runner.policy, ite_self] using step
-  have configured := (r.configurationIsImmutable n).trans cfg
-  have unclaimed {next} (permits : Original.permitsNativeFleet (r.state n) (.start key id) next) :
-      (world (r.state n)).workerIdUnclaimed id := by
-    have allowed : Original.allowsNormal (r.state n).native ∧ Original.permitsCompetingStart (r.state n) ∧
-        Original.permitsEpoch (timed (r.state n)) key ∧
-        (RuleRunner.nativeDeciderOwns (r.state n).native.drain (timed (r.state n)) key ∨
-          Original.authorsForeignStart = true) ∧ (world (r.state n)).workerIdUnclaimed id := by
-      simpa only [RuleRunner.Rules.permitsNativeFleet, configured] using permits
-    exact allowed.2.2.2.2
-  rcases architectStartRoute seen with plain | tracked
-  · rw [plain] at actual
-    cases actual <;> first | exact unclaimed (by assumption) | cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
-  · rw [tracked] at actual
-    cases actual
-    case gap =>
-      obtain ⟨next, gate⟩ : ∃ next, Original.permitsNativeGap (r.state n) (.fleet (.start key id)) next :=
-        ⟨_, by assumption⟩
-      exact unclaimed (by simpa only [RuleRunner.Rules.permitsNativeGap, configured] using gate)
+  exact nativeArchitectUsesUnclaimedId ((r.configurationIsImmutable n).trans cfg)
+    (by simpa only [Runner.policy, ite_self] using step) seen
 
 private theorem claimedWorkerAuthoredInInterval (r : Runner Original) (input : InputTrace) (boot : Boots r)
     {limits : Limits} (cfg : (r.state 0).native.limits = some limits) {begin m id : Nat} {key : EscalationKey}
@@ -100,7 +100,8 @@ private theorem workerOwedUntilFirstExit (r : Runner Original) (input : InputTra
     clear first
     induction d with
     | zero => exact admitted
-    | succ d prior => exact currentAdmittedSlotPersists r boot (begin+d) key
+    | succ d prior =>
+      exact currentAdmittedSlotPersists r boot (begin+d) key
         (current _ (by omega) (by omega)) (prior (by omega))
   have sameMode (k : Nat) (first : begin ≤ k) (before : k < finish) (row : Issue)
       (read : (world (r.state k)).dispatch.issues key.issue = some row) : row.modeEpoch = initialRow.modeEpoch := by

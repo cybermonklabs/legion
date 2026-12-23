@@ -1,3 +1,4 @@
+import Engine.Proofs.R9A.AttemptDebt
 import Engine.Proofs.R9A.AuthoredStart
 import Engine.Proofs.R9A.EndedFrame
 import Engine.Proofs.R9A.SubmittedProgress
@@ -50,10 +51,13 @@ private theorem nativeKeepsResult {s t : RuleRunner.State} {p e id}
     · exact timedKeepsResult move stored
     · exact observedKeepsResult seen stored
   case applyStop =>
-    change (NativeTiming.applyStop s.fleet _).results id ≠ none
-    unfold NativeTiming.applyStop
-    split <;> try exact stored
-    split <;> first | exact stored | (intro impossible; cases impossible)
+    expose_names
+    cases found : s.fleet.fleet.engine.world.daemon.attempts id with
+    | none => simpa [NativeTiming.applyStop, found] using stored
+    | some a =>
+      by_cases eligible : NativeTiming.retires (Original.stopFromView s stop) a ∧ a.phase = .pending
+      · simp [NativeTiming.applyStop, found, eligible]
+      · simpa [NativeTiming.applyStop, found, eligible] using stored
   case workerClock =>
     cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> simp only [RuleRunner.Rules.afterWorkerClock] <;> exact stored
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; exact stored
@@ -71,7 +75,9 @@ private theorem nativeKeepsResult {s t : RuleRunner.State} {p e id}
   case duties =>
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> try exact stored
     case delivery => contradiction
-    case finalized => exact finalizationKeepsResult ‹NativeFinalization.Step _ _ _ _ _ _› stored
+    case finalized =>
+      have frame := finalizationKeepsResult ‹NativeFinalization.Step _ _ _ _ _ _› stored
+      exact frame
   case finalization => exact finalizationKeepsResult (by assumption) stored
   case eligibility =>
     rcases ‹(_ ∧ _) ∨ (_ ∧ _)› with ⟨_, rfl⟩ | ⟨_, rfl⟩
@@ -135,7 +141,8 @@ theorem pendingEventuallyLeavesQueue (r : Runner Original) (input : InputTrace) 
   obtain ⟨m, after, left⟩ := submittedStartLeavesQueue r input boot service cfg before id ticket
     (writtenStartWasSubmitted r (project r input) limits cfg before id ticket written) joint
   refine ⟨m, ?_, left⟩
-  by_contra tooEarly
+  apply Classical.byContradiction
+  intro tooEarly
   exact left (pendingTicketHistory r boot before begin id ticket written pending m after (by omega))
 
 #print axioms pendingTicketHistory

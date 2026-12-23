@@ -303,4 +303,41 @@ theorem activeEpisodePositive (r : Runner Original) (boot : Boots r) (n episode 
 #print axioms laterReadyEpisodePositive
 #print axioms activeEpisodePositive
 
+/-- Every subsequent ready cut belongs to an actual finish, and the
+current ready interval contains every cut after that finish. -/
+theorem readyGapHasFinish (r : Runner Original) (n first m episode : Nat)
+    (finished : Seen r n (.finishRelease first)) (opened : (fleet (r.state (n+1))).release = .ready first)
+    (after : n+1 ≤ m) (ready : (fleet (r.state m)).release = .ready episode) :
+    ∃ q, n ≤ q ∧ q < m ∧ Seen r q (.finishRelease episode) ∧
+      ∀ k, q < k → k ≤ m → (fleet (r.state k)).release = .ready episode := by
+  obtain ⟨d, rfl⟩ := Nat.exists_eq_add_of_le after
+  clear after
+  induction d generalizing episode with
+  | zero =>
+    have same : first = episode := Fleet.Release.ready.inj (opened.symm.trans ready)
+    subst episode
+    refine ⟨n, Nat.le_refl _, by omega, finished, ?_⟩
+    intro k lower upper
+    have atOpen : k = n+1 := by omega
+    rwa [atOpen]
+  | succ d prior =>
+    rw [← Nat.add_assoc] at ready ⊢
+    rcases releaseAt r (n+1+d) with stable | ⟨_, _, _, _, _, _, active, _⟩ | ⟨last, seen, _, reopened⟩
+    · have also : (fleet (r.state (n+1+d))).release = .ready episode := stable.1.symm.trans ready
+      obtain ⟨q, lower, before, source, continuous⟩ := prior episode also
+      refine ⟨q, lower, by omega, source, ?_⟩
+      intro k past within
+      by_cases latest : k = n+1+d+1
+      · rwa [latest]
+      · exact continuous k past (by omega)
+    · cases active.symm.trans ready
+    · have same : last = episode := Fleet.Release.ready.inj (reopened.symm.trans ready)
+      subst episode
+      refine ⟨n+1+d, by omega, by omega, seen, ?_⟩
+      intro k past within
+      have lastCut : k = n+1+d+1 := by omega
+      rwa [lastCut]
+
+#print axioms readyGapHasFinish
+
 end Engine.V7.Contracts.Proofs.R9A
