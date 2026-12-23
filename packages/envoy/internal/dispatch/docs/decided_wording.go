@@ -227,7 +227,7 @@ func (s *Service) restoreDecidedWording(ctx context.Context, id string, owner st
 	for _, project := range held {
 		keys = append(keys, ProjectCopiesKey(project))
 	}
-	tx, err := s.store.Pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldOwners(owner), store.HoldKeys(keys...))
+	tx, err := s.store.Pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldKeys(keys...))
 	if err != nil {
 		return 0, 0, fmt.Errorf("begin restoring decided asks' wordings: %w", err)
 	}
@@ -236,6 +236,9 @@ func (s *Service) restoreDecidedWording(ctx context.Context, id string, owner st
 		defer cancel()
 		_ = tx.Rollback(rollbackCtx)
 	}()
+	if err := store.LockOwner(ctx, tx, owner); err != nil {
+		return 0, 0, fmt.Errorf("lock the owner of %s: %w", id, err)
+	}
 	queued, ledger := queueWrites(ctx, tx)
 	defer ledger.Discard()
 	wordings, err := s.restoreWordings(queued, tx, []string{id})
