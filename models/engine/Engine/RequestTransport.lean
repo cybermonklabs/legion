@@ -5,7 +5,7 @@ namespace Engine.V7.RequestTransport
 open Engine.V6
 
 inductive Variant where
-  | original | removesRetryContract
+  | original | removesRetryContract | dropsTimedOutRetry
   deriving DecidableEq
 
 inductive Event where
@@ -36,14 +36,14 @@ inductive Step (v : Variant) (fleet : TimedFleet.State) : Cursor → Part → Ev
   | receive (c : Cursor) (reply : WorkReply) (sent : c.wire = some reply) (unseen : c.receipt = none) :
       Step v fleet c .daemon (.receive c.id) { c with wire := none, receipt := some reply, timedOut := false }
   | retry (c : Cursor) (id : Nat) (duty : DispatchDuty) (pending : fleet.fleet.workRequests c.id = some duty)
-      (allowed : c.retryValid id ∨ v = .removesRetryContract ∧
+      (allowed : (c.retryValid id ∧ v ≠ .dropsTimedOutRetry) ∨ v = .removesRetryContract ∧
         (c.receipt = some .preconditionFailed ∧ id = c.id ∨ c.timedOut = true ∧ id ≠ c.id)) :
       Step v fleet c .daemon (.retry id) { c with timedOut := false }
 
 theorem originalRetryUsesUnansweredSameId {fleet c next id p}
     (move : Step .original fleet c p (.retry id) next) : c.retryValid id := by
   cases move with
-  | retry _ _ _ allowed => exact allowed.resolve_right (by simp)
+  | retry _ _ _ allowed => exact (allowed.resolve_right (by simp)).1
 
 private def issue : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
 private def report : AuthoredReport := ⟨⟨0, 0⟩, 2, 3, .workReady, 0, ⟨0, 1⟩, 9⟩
@@ -182,7 +182,7 @@ theorem lostAnswerRetriesSameId :
     Step .removesRetryContract accepted lost .daemon (.retry 6) pending ∧
     ¬ lost.retryValid 6 := by
   exact ⟨.publish _ (.deliver 4) .committed rfl rfl rfl, .lose _ _ rfl rfl,
-    .retry _ _ (.deliver 4) rfl (Or.inl ⟨rfl, rfl, rfl⟩), .receive _ _ rfl rfl,
+    .retry _ _ (.deliver 4) rfl (Or.inl ⟨⟨rfl, rfl, rfl⟩, by decide⟩), .receive _ _ rfl rfl,
     .publish _ (.deliver 4) .committed rfl rfl rfl, .lose _ _ rfl rfl,
     .retry _ _ (.deliver 4) rfl (Or.inr ⟨rfl, Or.inr ⟨rfl, by decide⟩⟩),
     fun bad => (by decide : 6 ≠ 5) bad.2.2⟩
@@ -204,6 +204,14 @@ theorem unansweredWorkExpiresWithoutPublication :
     Step .original submitted lost .daemon (.retry 5) pending ∧
     submitted.fleet.workReplies 5 = none := by
   exact ⟨.silence pending (.deliver 4) rfl rfl rfl rfl,
-    .retry _ _ (.deliver 4) rfl (Or.inl ⟨rfl, rfl, rfl⟩), rfl⟩
+    .retry _ _ (.deliver 4) rfl (Or.inl ⟨⟨rfl, rfl, rfl⟩, by decide⟩), rfl⟩
+
+/-- The selected fault alone removes a lawful expired-request retry. -/
+theorem droppedRetryExcludesSend {fleet c next id p}
+    (move : Step .dropsTimedOutRetry fleet c p (.retry id) next) : False := by
+  cases move with
+  | retry _ _ _ allowed => exact allowed.elim (fun h => h.2 rfl) (fun h => by cases h.1)
+
+#print axioms droppedRetryExcludesSend
 
 end Engine.V7.RequestTransport
