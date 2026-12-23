@@ -1,8 +1,8 @@
 # What the exit status means
 
-The grant line is `agent-secrets: <names> from <source>` on standard error.
+The grant line is `agent-secrets: <names> from <source>` on standard error. `<source>` names the broker and store.
 After that line, read the exit status as the command's own.
-If `agent-secrets: exec <command>: …` follows the grant line, the status is 1 instead.
+If `agent-secrets: exec <command>: …` follows the grant line, the client could not start the command and exits 1.
 
 Without the grant line, read the status as the client's:
 
@@ -19,8 +19,8 @@ Without the grant line, read the status as the client's:
 |---|---|
 | `UNKNOWN_SECRET` | Final. Do not ask again or try a name of your own. |
 | `PENDING_VALUE` | The owner is storing the value now. Ask again in a few minutes. |
-| `REQUEST_PENDING` | A pending request from this session overlaps a secret in this request. The message shows the pending request's session and reason. `agent-secrets request` stops. The use form waits for the decision, then asks again. |
-| `PENDING_REQUEST_LIMIT` | The enrollment has 16 pending requests for a requested secret. The command does not wait on any of them. Use `agent-secrets self` to see them. Ask again after one is decided. |
+| `REQUEST_PENDING` | A pending request from this session overlaps a secret in this request. The message shows the pending request's session and reason. `agent-secrets request` stops. The use form waits for that request to end before asking for its own grant. |
+| `PENDING_REQUEST_LIMIT` | This enrollment already has 16 pending requests for one requested secret across its sessions. The command does not wait on any of them. Use `agent-secrets self` to see them. Ask again after one is decided. |
 
 ## Status 77
 

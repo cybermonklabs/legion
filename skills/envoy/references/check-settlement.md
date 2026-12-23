@@ -6,7 +6,7 @@ Use the Legion daemon's implementation as the reference: `CompareAttemptSets`, `
 ## What a settlement carries
 
 A commit can settle more than once.
-A later settlement can carry `superseded_settlement: "true"`; an exact copy can arrive.
+A later settlement can carry `superseded_settlement: "true"`. An exact copy can arrive. Apply the ordering below either way.
 
 | Field | What it carries |
 | --- | --- |
@@ -18,7 +18,7 @@ A later settlement can carry `superseded_settlement: "true"`; an exact copy can 
 | `statuses` | Each commit status the record holds, as `{context, state, created_at}`. Dispatch's CI reconcile records these from GitHub when its App token has Commit statuses permission. The listener drops GitHub's `status` event. |
 
 - **Show the conclusion.** `conclusion` is GitHub's own word (`success`, `skipped`, `neutral`, `timed_out`, or any other word GitHub uses, including a new one).
-  Show that word; order and decide by run IDs and status groups.
+  Show that word. Order and decide by run IDs and status groups.
   The `skipped` group contains `skipped` and `neutral` runs; neither proves a pass.
   Read the word to tell them apart: a `skipped` run ran nothing on the commit, while a `neutral` run ran and proved nothing.
   An earlier listener puts a `neutral` run in `passed`.
@@ -27,10 +27,10 @@ A later settlement can carry `superseded_settlement: "true"`; an exact copy can 
   Earlier listeners also omit `concluded_runs` and `check_runs_by_app`.
 - **Check App-pinned rules.** Use `check_runs_by_app` for checks the base branch's rules pin to Apps (`integration_id`), and require a passing run from each named App.
   A newer run from another App can hide a named App's run in `check_runs`.
-  Use `check_runs` when `check_runs_by_app` is absent.
+  Use `check_runs` when `check_runs_by_app` is absent. A run that does not identify the named App does not prove an App-pinned pass.
   Keep the highest ID for each name and App across every settlement, even one stale by the attempt set.
 - **Know when a head publishes.** At least one check must have a positive run ID; a status alone never causes publication.
-  A legacy check without a positive run ID appears in the status groups and `failing_checks`, not in `check_runs`.
+  A legacy check without a positive run ID appears in its status group, and in `failing_checks` if it failed. It is absent from `check_runs`.
 
 ## Order settlements of one commit
 
@@ -46,10 +46,12 @@ A later settlement can carry `superseded_settlement: "true"`; an exact copy can 
 
 2. **Keep the fence.** Retain the per-name maximum ID over every accepted set; prune nothing.
    Order check runs by ID, not by timestamp.
+   An accepted settlement can update a run's conclusion at the same ID without advancing the fence.
 3. **Break a same-set tie by `generation`, then `snapshot`.** Higher `generation` is newer; lower is stale.
    At equal `generation`, an identical `snapshot` is a duplicate.
    Drop a different `snapshot` as a conflict: only a recreated record reuses a generation.
 4. **Order statuses separately.** For each context, keep the status with the later `created_at`.
+   If times match, the daemon uses the incoming status only when it accepts the whole settlement.
    Apply a later status even from a stale, duplicate or conflicting settlement. It does not move the attempt set.
    Keep per-App run history separate.
 
@@ -58,25 +60,26 @@ A later settlement can carry `superseded_settlement: "true"`; an exact copy can 
 1. **Apply every reported name.** A live settlement may be incomplete because a webhook was missed or the record was recreated.
    Leave omitted names unchanged; a known failure on an omitted name still stands.
 2. **Keep each check's newest non-`skipped` run beside the fence.** Keep its ID and verdict, using the higher ID among the check's non-`skipped` entries in `check_runs` and `concluded_runs`.
-   Use that verdict while the newest run is `skipped`: a skipped run ran nothing and says nothing about the check's result.
-   An older run reported later in either field changes nothing.
-   A `neutral` run is a verdict its job chose, and decides.
+   Use that verdict while the newest run is `skipped`. A skipped run supplies no verdict of its own.
+   If there is no older verdict, the daemon uses the reported failures and cancellations and keeps those for omitted names.
+   A run with an ID lower than the stored non-`skipped` verdict's ID does not change that verdict.
+   A `neutral` run can replace an older verdict because the job ran. It does not prove a pass.
    Keep the skipped run in the fence: the highest ID still orders settlements, and GitHub's branch protection accepts a skipped required check as passing.
 3. **Keep commit statuses apart from check-run failures.** A status has no check run. A check run with the same name cannot retire the status.
    The head stays red while any check-run failure remains or a retained status is `failure` or `error`.
 
 ## Reconcile with GitHub's rollup
 
-The reference implementation reads no rollup.
+Use this section if your consumer reads GitHub's rollup. The Legion daemon does not read it.
 
 1. **Compare GitHub's attempt set the same way.** Ignore older and mixed sets. Ignore an empty set if the fence already holds IDs.
-   A newer set merges into the fence and takes the identity, with no listener generation.
+   Merge a newer set of run IDs into the fence. Make it the current set without assigning a listener `generation`.
    At the same set, apply GitHub's verdict and keep the listener identity for duplicate detection.
-2. **Replace the failures for an accepted read.** GitHub's read is complete: its failing check runs and failing statuses replace the stored ones wholesale.
+2. **Replace the failures for an accepted read.** Replace the stored check-run failures and status failures with the failures GitHub reports.
 3. **After a terminal (green or red) read, compare effective outcomes at the same set.** Accept a live settlement at that set only if its effective outcome agrees with GitHub's verdict.
    Compute the outcome from the check-run failures it reports, the stored check-run failures it omits, and the failed statuses kept after merging its `statuses`.
    Treat disagreement as stale regardless of `generation`, until the set advances.
-4. **After a pending or cancelled-only read, drop green but keep red.** The read ends GitHub's authority at that set.
+4. **After a pending or cancelled-only read, clear a passing verdict and keep a failing verdict.** The read ends GitHub's authority at that set.
    Apply the next terminal live settlement under the usual generation and duplicate rules.
 
 ## Known gaps

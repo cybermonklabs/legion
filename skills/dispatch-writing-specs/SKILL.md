@@ -5,8 +5,9 @@ description: "Use when writing or changing a spec (including its verification) o
 
 # Writing specs
 
-Reach shared understanding of the design in the Dispatch document with as little of the person's time as possible.
-Use brainstorming to develop the design and your role's guidance for approval and planning responsibilities.
+Agree on the design in Dispatch. Use as little of the person's time as possible.
+This skill covers the Dispatch document. Brainstorming covers the design.
+Your role's guidance says who handles approval and planning.
 
 **Done when:** The spec states the agreed outcomes and limits, and `verification.md` names the evidence and failures for them.
 When the work needs approval, request it after the checks in [Approval](#approval).
@@ -16,12 +17,12 @@ When you write or change the plan, put the tasks and their links in the issue's 
 
 1. **Read the sources.** Read the issue, the code and what the person wrote.
 
-2. **Resolve the open questions.** Send what you found and the questions it leaves open, a few at a time, before the spec states a design.
+2. **Resolve the open questions.** Send the person your findings and a few open questions at a time before writing or revising the design.
    See [Questions](#questions) before asking a person.
 
 3. **Write from the answers.** Write each part only after the answers it rests on.
 
-4. **Correct the request first.** If a premise is wrong or the request has changed, change the request before changing the spec.
+4. **Correct the request first.** If a premise is wrong or the request has changed, record the corrected request on the issue before changing the spec.
 
 ### Questions
 
@@ -29,7 +30,7 @@ Read `skill://asking-well` before asking a person.
 
 ## The outline
 
-Find the issue's project with `dispatch projects` or `search`, not the environment.
+Find the issue's project with `dispatch projects` or `dispatch search`, not the environment.
 Write the spec's `##` parts in this order.
 For a small change, write a few sentences per part, without a matrix.
 
@@ -38,24 +39,27 @@ Part | Content
 `Summary` | The change in the reader's terms, at most 100 words
 `Problem` | What goes wrong, for whom, with counts
 `Goals and non-goals` | What is in and out of scope
-`Requirements` | Each outcome the person cares about and its limits: a `:::requirement` block each, `**R1.**` on, its source (`From:`)
-`Verification` | Observable failures and evidence for outcomes, in the issue's `verification.md`
+`Requirements` | One `:::requirement` block per outcome, with its limits and `From:` source. Number the requirements from `**R1.**`.
+`Verification` | Point to the issue's `verification.md` for observable failures and evidence for the outcomes.
 `Design` | How it meets them; a value and its reason for each limit, size and time
 `Decisions` | The choices the spec rests on (Decisions below)
 
 - **Write checks that can show a real failure.**
-  Use a `:::check` block with `serves`, `surface`, `run`, `when` and `negative_control` (the failure it shows).
+  Use a `:::check` block with `serves`, `surface`, `run`, `when` and `negative_control`.
+  Use `browser`, `cli` or `api` for `surface`. Use `when` to say when to run the check.
+  In `negative_control`, state what to break and what failure the check must show.
   When `run` names tests, name specific tests or files.
   One model run is no check.
-  Write neither a check for each sentence nor a negative control for each clause.
+  Do not derive checks sentence by sentence or negative controls clause by clause.
 
 - **Keep `ci_check` job-specific.**
-  A check with `ci_check` belongs to CI. Name one job that runs on the pull request, other than `ci-ok`, and omit `run`.
+  Put one pull-request job name in `ci_check`, not `ci-ok`. Omit `run` because CI runs the check.
   Define no check for a whole suite or all of CI.
   The merge group or train tests every target the change reaches before it merges.
 
 - **Link blocks.**
-  Point `serves` and `needs` at a block on this issue or an ancestor.
+  In `serves`, link the requirements the block covers. In `needs`, link the tasks it depends on.
+  Use block references on this issue or an ancestor, such as `dispatch://KEY/spec#b-<id>` for a requirement.
   From the blocks alone, another agent must be able to tell what to deliver and what failure each check shows.
 
 - **Keep children few and independent.**
@@ -66,11 +70,11 @@ Part | Content
   A spec states the outcomes the person cares about and their limits, not the steps to reach them.
 
 - **Give each delivery a finish line.**
-  Keep recurring duties out of a running delivery.
-  A person's request after approval that changes what the issue must deliver changes a requirement of this spec.
-  Record it as a new issue only when a person must see or decide that work on its own.
+  Do not add recurring duties to a delivery in progress.
+  After approval, treat a person's request to change the deliverable as a proposed requirement change to this spec.
+  Open a new issue only for work a person must see or decide separately.
   Resolve circular release conditions with a recorded decision.
-  To change a condition based on a person's decision, get that person's decision.
+  If a release condition follows from a person's decision, get that person's decision before changing it.
 
 ## Rules for the text
 
@@ -78,7 +82,7 @@ Part | Content
 
 - Describe the current design, not the person or how people reached it.
   Keep their words out of quotes and uploads.
-  Link each source where the person wrote it, not to a spec's or proxy's restatement.
+  Link to what the person wrote, not to a spec's or proxy's retelling of it.
   With no link, state the design.
 
 - Treat a stated preference as evidence of taste.
@@ -88,34 +92,33 @@ Part | Content
 - Cite code by file and symbol, not by line number.
 
 - Keep only the text a reader needs to understand, decide, build or check.
-  For each issue you name, say what it does for the reader (`skill://plain-words`).
+  For each issue you cite, say why it matters to this reader (`skill://plain-words`).
 
 ## Decisions
 
 - **Record decisions that change a reader's action.**
-  Give a choice its own entry in `## Decisions` only if a disagreeing reader would act differently.
+  Give a choice its own entry in `## Decisions` only if choosing differently would change what the reader does.
   Keep other choices to one spec line each.
 
 - **Keep the choice in the spec.**
   Put the choice first, then the reason and the options weighed.
-  Use a `:::decision` block once the server's block types include `decision`.
+  Use a `:::decision` block if `decision` appears in the server's block types (`dispatch api --path /api/v1/schema/blocks`).
 
-- **Keep an answered ask where it was asked in the spec.**
+- **Keep the answered `:::ask` block where it was asked in the spec.**
   The person's answer is their decision.
   An answer from the person's proxy settles that ask's question alone.
 
 ## Each version
 
 1. **Rewrite what a person's answer, comment or edit touches.** Reread the problem, replace the affected text and delete what the answer contradicts.
-   Answer each comment in its thread.
-   Do not narrate an edit.
+   Address each comment in its own thread. In the reply, do not describe the edit.
 
-2. **Check the draft with a fresh reader before the first approval request.** Give a fresh subagent the spec, verification and stated intent.
+2. **Have a fresh reader review each version before you send it to the person.** First, give a fresh subagent the spec, verification and stated intent.
    Ask whether the design matches that intent, where it has gaps and whether its facts hold.
    Use a shell-capable subagent with a read-only assignment for claims that need commands.
    Read its answer with `wait`.
-   Repeat the review only when a requirement, check or scope changes.
-   Give readers only the change since the last reader's pass.
+   For a version you will not send, review again only if a requirement, check or scope changes.
+   For a repeat review, give the fresh reader only the changes since the last pass.
 
 3. **Name the version.** Use `dispatch doc-edit --summary`.
    Notify workers only of changed requirements, verification or assigned work.
@@ -128,14 +131,15 @@ Part | Content
 
 ## Approval
 
-- **Review under The Spec.** For a spec under a root of The Spec, have a fresh reviewer run `skill://spec-statement-review` before the request.
+- **Review under The Spec.** `dispatch spec-form --issue KEY` reports whether the spec is under a root of The Spec.
+  If it is, have a fresh reviewer run `skill://spec-statement-review` before the request.
   Fix each finding or record it in the spec.
 
-- **Request approval.** Use `--include-verification` to request approval of both the spec and `verification.md`.
-  Request it once every ask block is answered or waived and each claim is checked.
+- **Request approval.** Request approval of the spec and `verification.md` with `dispatch request-approval --include-verification`.
+  Send it once every ask block in the documents has an answer or waiver and you have checked each claim.
   An unrun check never delays the request.
 
-- **Renew approval for a changed requirement or check.** Request it for additions and changes, whether a check gets stronger or weaker.
+- **Renew approval for changed requirements or checks.** Additions and removals count as changes. Stronger and weaker checks both need approval.
   A new version number alone does not warrant renewed approval.
 
 - **After approval.** Read `skill://dispatch-writing-specs/references/approved-specs.md` before deciding where or whether to record a change to the spec or `verification.md`.
@@ -144,7 +148,7 @@ Part | Content
 
 1. **Write tasks on the issue.** Use the issue's `plan.md`, not a repository file.
    Give each task a `:::plan_task` block with `serves` and `needs`.
-   Changes to order, staging and test procedure need neither a spec version nor approval.
+   Put order, staging and test procedure in the plan. These plan edits need neither a spec version nor approval.
 
-2. **Use the role's plan review.** A planner reviews its own finished plan where its role's guidance says so.
-   No person approves a plan, and the spec's author has no plan change reviewed again.
+2. **Use the role's plan review.** The planner reviews its finished plan if its role requires it.
+   No person approves a plan. The architect does not send plan changes back for review.

@@ -2,11 +2,13 @@
 
 ## Scope the profile
 
-A GitHub App credential is a profile.
-To narrow it, run that name alone with `--target ACCOUNT` for one account or `--target ACCOUNT/REPOSITORY` for each repository in one account.
+A GitHub profile is a named broker configuration for a GitHub App credential.
+When you use `--target`, give the profile name as the only secret name in the request.
+Use `--target ACCOUNT` for one account.
+For specific repositories, give one `--target ACCOUNT/REPOSITORY` per repository, all in the same account.
 
-A profile of value `token` puts one token in the name.
-Any other profile value holds the JSON object of installations.
+For installation credentials, the profile's `github.value` selects the format the command receives.
+`token` gives one token. The default, `installations`, gives a JSON object of installations.
 GitHub returns `401` if you send the object as the credential.
 Use the example in `agent-secrets --help` to extract one account's token inside the command.
 
@@ -16,12 +18,14 @@ GitHub returns `403` for calls that need those permissions.
 ## Call GitHub from a pod
 
 In a pod, `gh` refuses `GH_TOKEN`.
-Use `curl` under a GitHub profile such as `GITHUB_READ`, with the header on standard input as shown in `skill://agent-secrets`.
+Use `curl` under the profile your instructions name, such as `GITHUB_READ`.
+Send the header on standard input as shown in `skill://agent-secrets`.
 
 ## Diagnose a `404` from your session's own token
 
 GitHub returns `404` for a repository a token cannot see.
-A `404` under your session's own token shows that token's reach, not your access.
+Your session's default token is the one it uses without a profile request for the call.
+A `404` from that token does not show whether a broker profile can see the repository.
 Request the GitHub profile your instructions name and set `--target` for the call's account or repositories.
 Run the call again.
 

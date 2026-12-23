@@ -2,9 +2,9 @@
 
 For each change other than a comment-or-prose-only change as defined in `skill://legion-fast-feedback`, ask:
 
-1. Does each task name its small case and its one run of the tests that its change reaches?
-2. Does a task test each change with that run?
-3. Does a slow proof omit why no smaller case exists, or what would make one?
-4. Does the plan drop a required check to save time?
+1. Does the task name a small case or slow proof for the change, and one final run of the affected tests?
+2. Does that final run test the change?
+3. If the plan uses a slow proof, does it omit why it is necessary or what would make a faster case possible?
+4. Does the plan drop a required check?
 
-A "no" to the first question is a finding, and so is each "yes" to the other three.
+A "no" to either of the first two questions is a finding. A "yes" to either of the last two is also a finding.

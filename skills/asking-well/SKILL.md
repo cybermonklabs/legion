@@ -9,8 +9,8 @@ Ask for the decision or act only the person can provide.
 Give them enough context to answer from their inbox.
 They triage many issues and may not remember this one.
 
-**Done when:** A fresh reader can name the decision or act, its facts and its consequences without other reading, and you have fixed each valid finding.
-If you send the ask, confirm it waits on the intended person.
+**Done when:** A fresh reader can state the question, the facts it rests on and what the answer changes without other reading. You have fixed each valid finding.
+If you send the ask, confirm that Dispatch expects the intended person to answer.
 
 ## 1. Decide whether a question is needed
 
@@ -18,19 +18,18 @@ Read `skill://using-dispatch` to find existing work and answers.
 Settle what you can from the code, commands, approved request and established practice.
 Use your own access for acts you can do yourself.
 
-Reuse an earlier answer while the facts and factors it rested on remain unchanged.
+Reuse an earlier answer if the facts and reasons for it still hold.
 The answer settles only that question: cite it as `skill://using-dispatch` says, and call the person's words a rule only if they did.
 
 Make routine implementation choices within the approved request yourself.
 A function's return type is usually an engineering choice, not a person's decision.
-When the default is clear, take it and record what you did.
+When the default is clear, use it. Record the choice with the work as `skill://using-dispatch` describes.
 Ask when the remaining question needs the person's authority, taste, risk judgment or something only they can provide.
 
 ## 2. Draft an answerable question
 
 - **Decision.** Ask for one decision or act in a few sentences.
-  Start with the decision or act and the facts it rests on: the outcome, cost or risk the person controls.
-  Put those facts before the question.
+  First state the outcome, cost or risk the person controls. Give the facts they need before asking the question.
   For a standalone ask, read the text limits in `skill://asking-well/references/sending.md#standalone-ask` before drafting.
 
 - **Facts.** State only findings and unknowns that affect the decision.
@@ -40,7 +39,7 @@ Ask when the remaining question needs the person's authority, taste, risk judgme
 
 - **Links.** Link searches and evidence instead of recounting them.
   Link to examples and evidence the reader does not need inline.
-  Link each record with words that describe it, as `skill://plain-words` explains.
+  Link each record you name with words that describe it, as `skill://plain-words` explains.
   Attach a link to the words it supports, not to a separate sentence.
 
 - **Choices.** Give each real choice its own option, with its consequence and cost there rather than in the question.
@@ -60,26 +59,26 @@ Ask when the remaining question needs the person's authority, taste, risk judgme
 
 1. **Apply the language check.** Use `skill://asd-ste100` in strict mode.
 
-2. **Give the draft to a fresh subagent.** Give it the draft and its inline content, without your working context.
+2. **Give the draft to a fresh subagent.** Give it what the recipient will see, including any inline material. Leave out your working context.
 
 3. **Check what the person can answer.** Ask the reader to name the decision or act, check the draft against step 2 and cut what the reader does not need.
-   The edited ask must still be answerable without opening a link and must not introduce the writer.
+   Keep the edited ask answerable without opening a link. Omit any introduction of yourself.
 
 4. **Check the sources.** Ask the reader to check claims against the cited sources and confirm that each named record has a working link.
 
-5. **Fix valid findings.** Read the reader's answer with `wait`.
+5. **Fix valid findings.** Read the review with the `wait` tool.
    Fix each valid finding, such as missing context or an unsupported claim.
 
 ## 4. Put the checked draft where the person can answer
 
-- **Recipient.** Before sending, read `skill://asking-well/references/sending.md#recipient` and identify who will receive the ask.
-  After sending, read the write's answer to confirm it waits on the intended person.
+- **Recipient.** Read `skill://asking-well/references/sending.md#recipient` for whom Dispatch asks.
+  After sending, check the response for the person Dispatch expects to answer. If it does not name that person, read the ask's `asked of` person in `dispatch open-asks`. Confirm this is the intended person.
 
-- **Spec question.** Read `skill://asking-well/references/sending.md#spec-ask-block` for where to put the block and how to lay out facts and options.
+- **Decision in a document.** Read `skill://asking-well/references/sending.md#spec-ask-block` for where to put the block and how to lay out facts and options.
 
 - **No relevant document.** Read `skill://asking-well/references/sending.md#standalone-ask` for `dispatch ask` and its options.
 
 - **Ask operations.** Read `dispatch ask --help` for editing, approval and reply operations on an ask.
 
-- **Answer.** Keep an answered ask fixed and use a new ask for a new decision.
+- **Answer.** Leave the original ask unchanged once it has an answer. Use a new ask for a new decision.
   When an answer's text and selected option disagree, follow the text.

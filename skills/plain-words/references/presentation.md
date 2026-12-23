@@ -1,6 +1,6 @@
 # Presentation patterns
 
-Use the tests in `SKILL.md` and the false-positive floor in `skill://plain-words/references/patterns.md` when applying these catalog rules.
+Use these rules with the tests in `SKILL.md`. Apply the exclusions and density threshold in `skill://plain-words/references/patterns.md`.
 
 ## Formatting
 
@@ -22,11 +22,11 @@ Use the tests in `SKILL.md` and the false-positive floor in `skill://plain-words
 33. **Decorative emoji** in headings and bullets.
     Remove, unless the caller's contract fixes them.
 
-34. **Bullets where two sentences of prose read better**; headers over two-sentence sections; horizontal rules between every section of a short document.
-    Format follows content.
+34. **Layout that adds divisions the text does not need.** Bullets where two sentences of prose read better; headers over two-sentence sections; horizontal rules between every section of a short document.
+    Use the layout that makes the text easiest to read.
 
 35. **Curly quotes** mixed with straight ones.
-    Straight quotes in technical text.
+    Use straight quotes in technical text to fix the mix.
 
 ## Chat artifacts
 
@@ -46,8 +46,8 @@ Use the tests in `SKILL.md` and the false-positive floor in `skill://plain-words
     A cause that was ruled out or a fix that failed stays, stated as a finding; the account of how the agent spent its time goes.
 
 40. **Knowledge-limit disclaimers and gap-filling.** "While details are limited, it likely..."
-    State what the source does not show, or cut the sentence.
+    State what the source does not show. Keep supported inferences at their original level of certainty. Cut the sentence if it adds no information.
     Never present a guess as a fact.
 
 41. **Manufactured thoroughness.** Bare counts ("resolved 11 threads"), scorecards, and lists of everything checked.
-    Say what was decided and why; if nothing non-routine was decided, say nothing.
+    Report decisions that were not routine and why they were made. Leave out the check-count recap.
