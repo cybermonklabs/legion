@@ -24,8 +24,6 @@ import (
 const fragmentName = "prosemirror"
 const marksMapName = "marks"
 
-// outsideSchemaRepair ends every refusal of a tree a document holds outside the Proof schema: what
-// its one repair, a replacement from markdown, discards, and that a person decides it.
 const outsideSchemaRepair = "A replacement from markdown discards every part of the document's current content that the markdown leaves out. A person decides whether to replace the document"
 
 var (
@@ -78,19 +76,11 @@ func (e *OutsideSchemaError) Unwrap() error { return e.Cause }
 // OutsideSchemaError, so every route answers it alike. An operation that would repair a tree
 // outside the schema refuses it as it refuses any other error.
 type NewerContentError struct {
-	Cause error
-	// Elements names the elements this build does not know (pmdoc.UnknownElements), as data: a
-	// caller records what the document holds without recording Cause, whose message carries
-	// whatever the chain that answered the request wrapped it in, the caller's own identity
-	// among it. newerContent fills it wherever this error is made.
+	Cause    error
 	Elements []string
-	// Version is the stored version holding Elements, or 0 for the document's own tree
-	// (skipUnreadableVersion).
-	Version int
+	Version  int
 }
 
-// newerContent is cause, a refusal of an element this build does not know, as the error every
-// route answers DOC_NEWER_CONTENT, naming those elements as data.
 func newerContent(cause error) *NewerContentError {
 	return &NewerContentError{Cause: cause, Elements: pmdoc.UnknownElements(cause)}
 }
@@ -105,11 +95,6 @@ func (e *NewerContentError) Is(target error) bool { return target == ErrDocNewer
 
 func (e *NewerContentError) Unwrap() error { return e.Cause }
 
-// documentSchemaError classifies err from reading, rendering or walking the tree a document holds -
-// a walk inside a write's transaction included, since a peer can have deepened that tree past the
-// schema's depth bound after the write read it: a refusal of an element this build does not know
-// is a NewerContentError, any other schema refusal is an OutsideSchemaError, and any other error is
-// returned as it is.
 func documentSchemaError(err error) error {
 	if err == nil || errors.Is(err, ErrDocOutsideSchema) || errors.Is(err, ErrDocNewerContent) {
 		return err
@@ -123,9 +108,6 @@ func documentSchemaError(err error) error {
 	return err
 }
 
-// producedSchemaError is err from reading or rendering a tree an operation has just written: a
-// schema refusal there is the operation's fault, not the stored document's, so it is a plain
-// ErrDocSchema that no route answers as a repair.
 func producedSchemaError(err error) error {
 	var outside *OutsideSchemaError
 	if errors.As(err, &outside) {
@@ -134,8 +116,6 @@ func producedSchemaError(err error) error {
 	return err
 }
 
-// refusalClasses name document refusals by fixed words rather than the text their messages quote.
-// Ask and check types precede schema wrappers because their refusals can wrap a schema error.
 var refusalClasses = []pmdoc.Refusal{
 	pmdoc.TypeRefusal[*ErrInvalidAskBlock]("the write would leave an ask block unreadable"),
 	pmdoc.TypeRefusal[*ErrAskBlockUnrepresentable]("the ask block cannot carry the text unchanged"),
@@ -160,10 +140,6 @@ func RefusalClass(err error) string {
 	return pmdoc.RefusalClass(err, refusalClasses...)
 }
 
-// roomFailureClasses name the faults other than document refusals that a room's failure or a
-// room's load can carry, each by fixed words chosen before any error is seen, the most particular
-// first: a class is matched by sentinel, never by an error's message, which can quote a document,
-// an update, a credential or a panic's value.
 var roomFailureClasses = [...]struct {
 	class string
 	err   error
@@ -188,15 +164,6 @@ var roomFailureClasses = [...]struct {
 	{"tx_commit_rollback", pgx.ErrTxCommitRollback},
 }
 
-// roomFailureClass is the bounded class a log names a room's failure, a failed room load or a
-// refusal of a failed room by (failRoomLocked, logLoadFailure, awaitRoomRecovery): "room_failed"
-// for the refusal a failed room answers its readers and loads with (errRoomFailed), whatever the
-// class of the failure it wraps, which the refused reader did not meet; else a document refusal's
-// fixed class (RefusalClass), else the first of roomFailureClasses err matches, else "postgres" or
-// "postgres_connect" for an error the database or a connection to it answered, else
-// "unclassified". It never reads err's message, so the log holds no text of the document, its
-// updates, a credential or a panic; the error the service passes on keeps its message and its
-// chain.
 func roomFailureClass(err error) string {
 	if errors.Is(err, errRoomFailed) {
 		return "room_failed"
@@ -218,11 +185,6 @@ func roomFailureClass(err error) string {
 	return "unclassified"
 }
 
-// roomFailureSQLState is the field a log writes beside the class "postgres" (roomFailureClass):
-// "sqlstate", the SQLSTATE code the database answered err with, five digits or upper-case letters
-// that tell a statement timeout (57014), a lock timeout (55P03) and a serialization failure
-// (40001) apart, and never the answer's message. For any other error, or a code of any other
-// shape, it is the empty attribute, which a handler drops.
 func roomFailureSQLState(err error) slog.Attr {
 	answered := store.ReadSQLState(err).PgError()
 	if answered == nil || roomFailureClass(err) != "postgres" || !sqlStateShaped(answered.Code) {
@@ -231,8 +193,6 @@ func roomFailureSQLState(err error) slog.Attr {
 	return slog.String("sqlstate", answered.Code)
 }
 
-// sqlStateShaped reports whether code has the shape of a SQLSTATE code: five digits or upper-case
-// letters.
 func sqlStateShaped(code string) bool {
 	if len(code) != 5 {
 		return false
@@ -260,8 +220,6 @@ func IsTooLarge(err error) bool {
 	return errors.Is(err, ErrDocumentTooLarge) || errors.Is(err, pmdoc.ErrTooManyElements)
 }
 
-// wrapUnlessTooLarge is err behind context, which names the write that failed, unless err refuses a
-// write too large to store (IsTooLarge), which reaches its route in the bound's own words.
 func wrapUnlessTooLarge(err error, context string) error {
 	if IsTooLarge(err) {
 		return err
@@ -269,37 +227,18 @@ func wrapUnlessTooLarge(err error, context string) error {
 	return fmt.Errorf("%s: %w", context, err)
 }
 
-// parseInput parses markdown a caller writes that replaces no live document: a new document's
-// first text, or the empty text a delete splices. Text an insert or an accept writes into a
-// document is parseFragmentInput's.
 func (w writeSearches) parseInput(markdown string) (*pmdoc.Node, error) {
 	return w.parseReplacing(nil, markdown)
 }
 
-// parseFragmentInput parses text written into live, the document as the write found it - an
-// insert's, a replace's `with`, or an accepted suggestion's - where a leading `---` is a rule
-// rather than front matter, except that a closed front-matter block is front matter where the
-// text lands at the document's start (pmdoc.ParseFragmentHolding). The text may hold an element
-// this build reads but cannot create yet where live holds one already, as an upload of the whole
-// document may, and is refused one live holds none of; it may set or change a `minutes` value, such
-// as a `size`, as every write may: before the raise that creates it, in the grammar of the
-// version-16 build that stored the `m` form or as the plain count of minutes (90), its first value
-// in a document included, and after it, only to a count within the bound. A block id the text
-// repeats is refused, as parseInput refuses it. Its tables' short rows are padded on budget, which
-// the write's other markdown shares. The parse is the write's memo's (writeSearches.memo), so a
-// try under the lock mints the ids the build before it minted.
 func (w writeSearches) parseFragmentInput(markdown string, opensDocument bool, budget *pmdoc.WriteBudget, live *pmdoc.Node) (*pmdoc.Node, error) {
 	return uploadedInput(w.memo().ParseFragmentHolding(markdown, opensDocument, budget, live))
 }
 
-// opensDocument reports whether text written at position lands where the document begins: before
-// its first block, or at the start of the text of a first block that is a top-level textblock.
 func opensDocument(tree *pmdoc.Node, position int) bool {
 	if position == 0 {
 		return true
 	}
-	// Only position 1 can be the start of a first top-level textblock's text, and reading the
-	// textblock walks the document, which every replace would pay for otherwise.
 	if position != 1 {
 		return false
 	}
@@ -307,19 +246,11 @@ func opensDocument(tree *pmdoc.Node, position int) bool {
 	return ok && len(at.Ancestors) == 1
 }
 
-// parseReplacing parses markdown a caller writes over live, the document it replaces whole (nil
-// for none), refusing a block id the markdown repeats that live does not already repeat
-// (pmdoc.ParseForWrite).
 func (w writeSearches) parseReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, error) {
 	tree, _, err := w.parseWrittenReplacing(live, markdown)
 	return tree, err
 }
 
-// parseWrittenReplacing is parseReplacing with the read-back of the markdown the parse already
-// made (pmdoc.Spellings.ParseWritten), which a write that stores that markdown and reads it again
-// shares rather than parsing it a second time (Ledger.ReadBackOf). The tree it returns is the
-// parse's as an upload is taken (asUploaded), so the read-back stands for what this write stores
-// only where the two render alike, which its caller compares markdown for.
 func (w writeSearches) parseWrittenReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, pmdoc.WrittenReadBack, error) {
 	parsed, read, err := w.parseWritten(markdown, live)
 	tree, err := writtenInput(markdown, parsed, err)
@@ -329,29 +260,13 @@ func (w writeSearches) parseWrittenReplacing(live *pmdoc.Node, markdown string) 
 	return tree, read, nil
 }
 
-// writtenInput is parsed, the tree pmdoc.ParseWritten or pmdoc.ParseWrittenAsReplacement made of
-// markdown, as a write takes it, or the write's refusal of parseErr, that parse's own: the ask
-// rule's where the parse refused a rendering that does not read back and the markdown holds an
-// ask that breaks its content rule (askRefusalInstead), and otherwise uploadedInput's.
-// parseWrittenReplacing serves every write, and ReplacementRendering the most permissive
-// replacement's answer.
 func writtenInput(markdown string, parsed *pmdoc.Node, parseErr error) (*pmdoc.Node, error) {
-	// The ask rule reads the parse's own refusal, before uploadedInput names it the caller's
-	// (ErrInvalidMarkdown), since that naming does not carry the refusal it wraps.
 	if ask := askRefusalInstead(markdown, parseErr); ask != parseErr {
 		return nil, ask
 	}
 	return uploadedInput(parsed, parseErr)
 }
 
-// askRefusalInstead is err, or the refusal of an ask written with its options and no question
-// where err is the refusal of the rendering this document would be stored as: one that reads back
-// as another document (pmdoc.ErrMisreadRendering) or that no reader reads at all
-// (pmdoc.ErrRenderingRefused). The renderer writes such an ask's empty paragraphs as nothing
-// (both parsers read one back), so markdown writing two of them renders to one the read-back
-// cannot match, and the write is refused for the rendering rather than for the ask. The author's
-// fault is the ask, so it is named: this reads the markdown again without the read-back check and
-// returns the ask rule's own refusal when it has one.
 func askRefusalInstead(markdown string, err error) error {
 	if !errors.Is(err, pmdoc.ErrMisreadRendering) && !errors.Is(err, pmdoc.ErrRenderingRefused) {
 		return err
@@ -366,8 +281,6 @@ func askRefusalInstead(markdown string, err error) error {
 	return err
 }
 
-// uploadedInput is a tree parsed from caller markdown as an upload is taken (asUploaded). A
-// refusal the schema makes of the markdown is ErrInvalidMarkdown, the caller's to fix.
 func uploadedInput(tree *pmdoc.Node, err error) (*pmdoc.Node, error) {
 	if err != nil {
 		if errors.Is(err, pmdoc.ErrSchema) {
@@ -378,27 +291,16 @@ func uploadedInput(tree *pmdoc.Node, err error) (*pmdoc.Node, error) {
 	return asUploaded(tree), nil
 }
 
-// asUploaded is a copy of tree as an upload is taken: without anchor marks, and without any
-// server-owned typed-block attribute, since the server owns those (pmdoc.StripServerOwnedAttrs).
 func asUploaded(tree *pmdoc.Node) *pmdoc.Node {
 	out := pmdoc.StripAnchorMarks(tree)
 	pmdoc.StripServerOwnedAttrs(out)
 	return out
 }
 
-// encodeDocumentTree writes tree into a fresh document and returns the first durable update for
-// callers that create or rebuild a document outside a live room.
 func encodeDocumentTree(tree *pmdoc.Node) ([]byte, error) {
 	return encodeDocumentTreeHolding(pmdoc.Form{}, tree, nil, nil)
 }
 
-// encodeDocumentTreeHolding is encodeDocumentTree for a tree whose content the document holds
-// already as held (pmdoc.UpdateHolding), with margin, the margin records the document keeps, in
-// its marks map under their keys, in the order of the keys, written in form, the form the seed is
-// stored in (formRetry, seedInForm). A rebuild from the latest saved version puts back what that
-// version holds, an element this build may not create yet among it, and the shared automatic
-// rebuild (rebuildUpload) puts back the tree and the margin its fork holds. held and margin nil and
-// this build's own form are encodeDocumentTree.
 func encodeDocumentTreeHolding(form pmdoc.Form, tree, held *pmdoc.Node, margin map[string]any) ([]byte, error) {
 	doc := crdt.New()
 	fragment := doc.GetXmlFragment(fragmentName)
@@ -414,12 +316,8 @@ func encodeDocumentTreeHolding(form pmdoc.Form, tree, held *pmdoc.Node, margin m
 	return crdt.EncodeStateAsUpdateV1(doc, nil), nil
 }
 
-// errDocUnloaded is returned for a room whose live document is not resident (evicted, or never
-// warmed). Callers that can reload do so; nothing dereferences a nil document.
 var errDocUnloaded = errors.New("document is not loaded")
 
-// treeOf reads the tree doc holds. A tree outside the Proof schema is an OutsideSchemaError: an
-// operation that reads a tree it has just written takes that back with producedSchemaError.
 func treeOf(doc *crdt.Doc) (*pmdoc.Node, error) {
 	if doc == nil {
 		return nil, errDocUnloaded
@@ -431,10 +329,6 @@ func treeOf(doc *crdt.Doc) (*pmdoc.Node, error) {
 	return tree, nil
 }
 
-// treeOfUnshared is treeOf for a document nothing else reads or writes while the call runs - a
-// write transaction's fork, read on the request goroutine that holds it (readForkTree, startTree) -
-// which it reads through pmdoc.ReadUnshared, without ygo's ToDelta, and hands back validated once
-// (pmdoc.ValidDocument), so the renders and reads that follow do not validate it again.
 func treeOfUnshared(doc *crdt.Doc) (pmdoc.ValidDocument, error) {
 	if doc == nil {
 		return pmdoc.ValidDocument{}, errDocUnloaded
@@ -457,21 +351,10 @@ func treeOfTransaction(txn *crdt.Transaction, fragment *crdt.YXmlFragment) (*pmd
 	return tree, nil
 }
 
-// rewriteLive rewrites doc's tree in one transaction tagged with origin, in form (pmdoc.Form). edit
-// is handed the tree as it stands, read inside that transaction, which holds the document's lock,
-// and reports whether it changed the tree; only a changed tree is written, spelled first where
-// spell is given (spellWrite: a live write's rewrite of its fork). A rewrite with no spell writes
-// back the tree it read changed only by edit - settlement's reconciled typed-block attributes
-// (repairLive) and the block-id stamp (stampBlockIDs) - and so moves no text of the tree's writers.
-// A repair computed on a tree read before the transaction and written back would revert whatever
-// another writer wrote after that read (LEGION-479). It returns the tree as the transaction left
-// it; whether the transaction changed the document is the update ygo emits for it, or its absence.
 func rewriteLive(doc *crdt.Doc, origin any, form pmdoc.Form, spell func(*pmdoc.Node) (*pmdoc.Node, error), edit func(live *pmdoc.Node) bool) (*pmdoc.Node, error) {
 	return rewriteLiveWith(doc, origin, form, spell, edit, pmdoc.Form.Update)
 }
 
-// rewriteLiveWith is rewriteLive writing the changed tree with write, which is handed form, the
-// transaction, doc's fragment and the tree edit changed, in form and spelled.
 func rewriteLiveWith(doc *crdt.Doc, origin any, form pmdoc.Form, spell func(*pmdoc.Node) (*pmdoc.Node, error), edit func(live *pmdoc.Node) bool, write func(pmdoc.Form, *crdt.Transaction, *crdt.YXmlFragment, *pmdoc.Node) error) (*pmdoc.Node, error) {
 	fragment := doc.GetXmlFragment(fragmentName)
 	var live *pmdoc.Node
@@ -497,19 +380,10 @@ func rewriteLiveWith(doc *crdt.Doc, origin any, form pmdoc.Form, spell func(*pmd
 	return live, nil
 }
 
-// writeJudged writes tree into fragment in form, judged against tree itself
-// (pmdoc.Form.UpdateHolding), so it refuses no element and no `minutes` value tree holds. Its
-// caller holds tree to this: each element and `minutes` value in it is one the document the write
-// replaces holds already, or one judged against that document (refuseUncreatable), and since then
-// only block ids and marks changed. Judged against the document as it stands instead, a sized
-// block given a fresh id would read as a block whose size the write sets, and be refused.
 func writeJudged(form pmdoc.Form, transaction *crdt.Transaction, fragment *crdt.YXmlFragment, tree *pmdoc.Node) error {
 	return form.UpdateHolding(transaction, fragment, tree, tree)
 }
 
-// renderTreeError is what a render of a tree a write parsed answers for err: a tree the renderer
-// refuses is that write's own refusal (ErrDocSchema), where a tree read from a document is the
-// document's (documentSchemaError).
 func renderTreeError(err error) error {
 	if errors.Is(err, pmdoc.ErrSchema) {
 		return fmt.Errorf("%w: %v", ErrDocSchema, err)
@@ -517,10 +391,6 @@ func renderTreeError(err error) error {
 	return err
 }
 
-// renderUnsearched is the markdown of tree with no search (pmdoc.RenderUnsearched): each node of
-// the five writers at its seed or its first choice, as every render that is no write's stored
-// spelling writes it, for a comparison, a message or a weight. A tree the renderer refuses is the
-// write's own refusal (renderTreeError).
 func renderUnsearched(tree *pmdoc.Node) (string, error) {
 	markdown, _, err := pmdoc.RenderUnsearched(tree)
 	countDocumentRender(markdown)
@@ -530,13 +400,6 @@ func renderUnsearched(tree *pmdoc.Node) (string, error) {
 	return markdown, nil
 }
 
-// unsearchedRendering is tree's markdown, block offsets and layout from one whole render with no
-// search (pmdoc.ValidDocument.RenderUnsearchedReading), every block read back at its first
-// reading, for a rendering a room may keep and splice a changed block into later
-// (roomRendering.note): a room's load and a socket's admission make it under no place. It is nil,
-// with no error, where a block does not read back, so the room keeps no rendering and its reads
-// spell the tree within a place (readRendering). A tree that does not render has no rendering and
-// returns the document's rendering error.
 func unsearchedRendering(tree *pmdoc.Node) (*layoutRendering, error) {
 	valid, err := pmdoc.ValidateReadDocument(tree)
 	if err != nil {
@@ -545,7 +408,6 @@ func unsearchedRendering(tree *pmdoc.Node) (*layoutRendering, error) {
 	return unsearchedValidRendering(valid)
 }
 
-// unsearchedValidRendering is unsearchedRendering of a tree its caller validated already.
 func unsearchedValidRendering(valid pmdoc.ValidDocument) (*layoutRendering, error) {
 	markdown, offsets, layout, readsBack, err := valid.RenderUnsearchedReading(everyBlock)
 	countDocumentRender(markdown)
@@ -558,9 +420,6 @@ func unsearchedValidRendering(valid pmdoc.ValidDocument) (*layoutRendering, erro
 	return layoutRenderingWith(markdown, offsets, layout), nil
 }
 
-// readFragmentForRendering is the tree fragment holds, read without pmdoc.Read's deep copy
-// (pmdoc.ReadForRendering), for renderFragmentMarkdown. A nil fragment is a document that is not
-// loaded, and a tree the reader refuses is that document's schema error (documentSchemaError).
 func readFragmentForRendering(fragment *crdt.YXmlFragment) (*pmdoc.Node, error) {
 	if fragment == nil {
 		return nil, errDocUnloaded
@@ -572,12 +431,6 @@ func readFragmentForRendering(fragment *crdt.YXmlFragment) (*pmdoc.Node, error) 
 	return tree, nil
 }
 
-// renderFragmentMarkdown is what fragment renders now with no search (pmdoc.RenderUnsearched), read
-// without pmdoc.Read's copy and with neither its layout nor its tree, for a live write's shadow
-// (roomShadow.renderLocked), which compares one rendering of the room with the next and keeps
-// neither's blocks: both are written at their nodes' first choices, so two renderings differ
-// where the trees do, but where a node no markdown spells has its nearest spelling as its first
-// choice, as an inline HTML value `~~~` writes the text `~~~`: those trees store the same bytes.
 func renderFragmentMarkdown(fragment *crdt.YXmlFragment) (string, error) {
 	tree, err := readFragmentForRendering(fragment)
 	if err != nil {
@@ -588,68 +441,28 @@ func renderFragmentMarkdown(fragment *crdt.YXmlFragment) (string, error) {
 	return markdown, documentSchemaError(err)
 }
 
-// newDocumentCopy is newCappedDocumentCopy at maxUpdateItems, for a decode that runs for no
-// instance with a cap of its own below it.
 func newDocumentCopy(options ...crdt.DocOption) *crdt.Doc {
 	return newCappedDocumentCopy(maxUpdateItems, options...)
 }
 
-// newCappedDocumentCopy builds a fresh document for replay at the instance's pending-queue cap:
-// a copy of its room decodes what that instance decodes and refuses what it would refuse. The
-// cap follows the instance (newRoomServer, loadTree); other callers use newDocumentCopy.
-// See maxUpdateItems for the production and protocol caps.
-// Every copy replays without ygo's format cleanup (crdt.WithFormatCleanup), which follows each
-// remote apply that changes formatted text with a commit of its own: every update a copy applies
-// is one the room committed, and every cleanup the room made is already among them (the room's own
-// repairs and sweeps are local commits, which never clean up; a write's publish and a browser's
-// update reach the room as remote applies, and the cleanup either makes is stored), so a copy that
-// cleaned up would hold a state the room never held - and a compaction that folded such a copy
-// would store it. A write's fork commits its own writes locally, which never clean up.
 func newCappedDocumentCopy(maxPending int, options ...crdt.DocOption) *crdt.Doc {
 	return crdt.New(documentCopyOptions(maxPending, options...)...)
 }
 
-// documentCopyOptions is what newCappedDocumentCopy builds a copy with, for a caller that needs
-// the options rather than a document built from them: a write's fork, which is built from them
-// both by decoding a state into a new document (buildFork) and by cloning the live document
-// (Service.forkPoint), and the two must be the same document (forkOptions).
 func documentCopyOptions(maxPending int, options ...crdt.DocOption) []crdt.DocOption {
 	return append(options, crdt.WithMaxPendingItems(maxPending), crdt.WithFormatCleanup(false))
 }
 
-// emptyUpdateV1 is the V1 encoding of no structs and no delete ranges. ygo logs it beside Parked
-// for a commit that kept only parked bytes, and calls no OnUpdate for that commit
-// (crdt.LoggedUpdate).
 var emptyUpdateV1 = crdt.EncodeStateAsUpdateV1(crdt.New(), nil)
 
-// forkTreeCounts counts the trees read off a write transaction's fork, and the reads that taking
-// the write's rendering in place of one avoided, so a test can assert that a write reads its fork
-// no more often than it means to, and a measurement build can report how often the read is
-// avoided. The service keeps one (Service.forkTrees). Nothing in the service reads them.
 type forkTreeCounts struct {
-	// read counts the trees read off a write transaction's fork (readForkTree): an operation's
-	// reads before and after its write (applyLive), a margin write's read when the write holds no
-	// rendering of its fork (applyMargin), and the reads joined to the transaction (docTree,
-	// heldTree, captureWrite).
-	read atomic.Uint64
-	// renderingReused counts the margin writes (applyMargin) and the joined reads that took the
-	// write's rendering in place of reading the fork (reuseRendering), each a fork read avoided.
+	read            atomic.Uint64
 	renderingReused atomic.Uint64
 }
 
-// listResident lists value under live, a room's resident document, in listing until live is
-// collected: the key holds live weakly, so the listing never keeps an evicted room's document
-// alive, and the entry goes once that document is collected, unless the listing went first.
 func listResident(listing *sync.Map, live *crdt.Doc, value any) {
 	key := weak.Make(live)
 	listing.Store(key, value)
-	// The cleanup holds the listing weakly because runtime.AddCleanup keeps a cleanup's closure
-	// alive for as long as the object it is attached to, and every listing here is a field of the
-	// service (Service.instances, Service.renderings), which reaches every resident room document
-	// through ygo's room table: a closure holding the listing strongly would be a cycle through
-	// live, which would then never be collected, and nor would anything it holds. The nil check
-	// skips the delete only where the listing went first, and a listing that is gone has no entry
-	// left to drop (dispatch://INFRA-1085).
 	owner := weak.Make(listing)
 	runtime.AddCleanup(live, func(key weak.Pointer[crdt.Doc]) {
 		if listing := owner.Value(); listing != nil {

@@ -166,13 +166,16 @@ go_binary(
 )
 
 # These tests use synthetic replay bundles and loopback HTTP only.
+# gazelle:exclude replay_due_date_test.go
 # gazelle:exclude replay_plan_bundle_test.go
 # gazelle:exclude replay_plan_test.go
 # gazelle:exclude replay_reconstruction_fixture_test.go
 # keep
 go_test(
     name = "loadtest_replay_plan_test",
+    size = "medium",
     srcs = [
+        "replay_due_date_test.go",
         "replay_plan_bundle_test.go",
         "replay_plan_test.go",
         "replay_reconstruction_fixture_test.go",
@@ -200,6 +203,10 @@ go_test(
         "stubembed_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "cluster/manifests/oidc-issuer.yaml",  # keep
+        "open-docs-2026-11-30.json",  # keep
+        "routes-polls.txt",  # keep
+        "routes-spec-loop-2026-11-03.txt",  # keep
         "//packages/envoy/cmd/listener",  # keep
     ],
     embed = [":loadtest_lib"],
@@ -279,6 +286,39 @@ filegroup(
         "//scripts/e2e/lib:reads_envoy_loadtest",
     ],
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
+)
+
+# Run the client, planners, relay, delivery reader, and latency reducer on synthetic inputs.
+# gazelle:exclude api_test.go
+# gazelle:exclude live_test.go
+# gazelle:exclude plandocs_test.go
+# gazelle:exclude relay_test.go
+# gazelle:exclude replay_record_test.go
+# gazelle:exclude routes_test.go
+# gazelle:exclude server_latency_test.go
+# gazelle:exclude stepcheck_test.go
+# keep
+go_test(
+    name = "loadtest_run_evidence_test",
+    size = "medium",
+    srcs = [
+        "api_test.go",
+        "live_test.go",
+        "plandocs_test.go",
+        "relay_test.go",
+        "replay_record_test.go",
+        "routes_test.go",
+        "server_latency_test.go",
+        "stepcheck_test.go",
+    ],
+    data = ["routes-spec-loop-2026-11-03.txt"],  # keep
+    embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "@com_github_gorilla_websocket//:websocket",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
 )
 
 # Job test-x86_64: migration and build-record paths over fakes, without a stack.

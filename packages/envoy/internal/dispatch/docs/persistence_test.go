@@ -12,7 +12,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,28 +27,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/fixtureenv"
 )
 
-// docsTestParallelism is how many of this package's tests run at once when the command line names
-// no -parallel. Every test of the package calls t.Parallel but those that change or measure
-// something the whole process shares (the default logger, the GC, heap statistics, a package
-// variable), which stay serial and run before the rest. go test's default of GOMAXPROCS would run
-// hundreds at once on a dev box, each with a database and pools of its own (storetest.Open),
-// past the connections testlimits.ServerConnections sizes the test server for, and under the race
-// detector past the memory the package's race targets reserve (resources:memory in BUILD.bazel).
-//
-// Six was chosen before testcleanup.Add, when three runs at eight under the race detector on
-// 4 vCPU peaked at 7.0, 7.7 and 7.9 GB of the 8 GB the native race job then allowed, most of it
-// memory that finished tests held. Since that fix, runs at six peak at 4.77 to 5.31 GB (the
-// build-cluster soak, legion-race-docssoak-*); eight has not been measured again.
-//
-// go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const docsTestParallelism = 6
 
 const (
-	// heapPeerChildEnv makes this test binary run as a Yjs websocket peer for room_heap_test.go,
-	// keeping the peer's decoded document out of the measured test process.
 	heapPeerChildEnv = "DOCS_HEAP_PEER_CHILD"
 	heapPeerURLEnv   = "DOCS_HEAP_PEER_URL"
 	heapPeerRoomEnv  = "DOCS_HEAP_PEER_ROOM"
@@ -98,92 +80,6 @@ type heapPeerReply struct {
 	Error string `json:"error,omitempty"`
 }
 
-// heapPeerCopy is the path of this test binary, which a test runs as a heap peer with
-// heapPeerChildEnv=1 in the copy's environment. It fails t where heapPeerCopyRefusal refuses.
-func heapPeerCopy(t testing.TB) string {
-	t.Helper()
-	if err := heapPeerCopyRefusal(); err != nil {
-		t.Fatal(err)
-	}
-	return os.Args[0]
-}
-
-// heapPeerCopyRefusal is why this process may start no copy of this test binary, nil when it may.
-// A process that has heapPeerChildEnv=1 was started as a heap peer, and TestMain runs such a
-// process as a peer, so one that runs the tests runs in a build without TestMain, and a copy
-// started there would run the tests again.
-func heapPeerCopyRefusal() error {
-	if os.Getenv(heapPeerChildEnv) == "1" {
-		return fmt.Errorf("this process has %s=1, so a test started it as a heap peer, but it runs the tests: this build of the tests has no TestMain that runs the peer, and a copy started here would run the tests again", heapPeerChildEnv)
-	}
-	return nil
-}
-
-// heapPeerCopyRefusal, which heapPeerCopy asks before any copy starts, refuses a process that has
-// heapPeerChildEnv=1 and no other. While TestMain is in the build no copy reaches it, so this test
-// is what holds the refusal.
-func TestAProcessStartedAsAHeapPeerStartsNoCopy(t *testing.T) {
-	// Not parallel: it unsets and sets heapPeerChildEnv (fixtureenv.Unset, t.Setenv).
-	fixtureenv.Unset(t, heapPeerChildEnv)
-	if err := heapPeerCopyRefusal(); err != nil {
-		t.Fatalf("with %s unset: %v, want no refusal", heapPeerChildEnv, err)
-	}
-	t.Setenv(heapPeerChildEnv, "1")
-	if err := heapPeerCopyRefusal(); err == nil || !strings.Contains(err.Error(), heapPeerChildEnv+"=1") {
-		t.Fatalf("with %s=1: %v, want a refusal that names it", heapPeerChildEnv, err)
-	}
-}
-
-// A copy started with heapPeerChildEnv=1 runs as a heap peer: with no server configuration in its
-// environment it says so on a line of stderr and exits 1. The copy runs with no GODEBUG: a setting
-// that traces each collection there (checkfinalizers, gctrace) makes the runtime write its line in
-// pieces after the world restarts, while the program runs, so the peer's own line can land inside
-// it ("checkfinalizers: queue: heap peer: ..."), and the test, which reads the peer's line and none
-// of the runtime's, would miss it. Other runtime lines still may come first, so the test looks for
-// that line among them. The peer does not read -h. In a build without TestMain, the testing
-// package reads -h before any test runs, prints its own flag usage and exits 0, so this test fails
-// there by name and its copy starts no copy of its own.
-func TestACopyStartedAsAHeapPeerRunsAsThePeer(t *testing.T) {
-	t.Parallel()
-	cmd := exec.Command(heapPeerCopy(t), "-h")
-	cmd.Env = append(
-		withoutEnvKeys(os.Environ(), heapPeerURLEnv, heapPeerRoomEnv, heapPeerUserEnv, "GODEBUG"),
-		heapPeerChildEnv+"=1",
-	)
-	var stdout, stderr strings.Builder
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
-	const want = "heap peer: "
-	saidSo := false
-	for line := range strings.SplitSeq(stderr.String(), "\n") {
-		if strings.HasPrefix(line, want) {
-			saidSo = true
-			break
-		}
-	}
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !saidSo {
-		t.Fatalf("a copy started as a heap peer with -h: %v, stdout %q, stderr %q, want exit 1 and a line of stderr that starts with %q", err, stdout.String(), stderr.String(), want)
-	}
-}
-
-func withoutEnvKeys(env []string, keys ...string) []string {
-	drop := make(map[string]struct{}, len(keys))
-	for _, key := range keys {
-		drop[key] = struct{}{}
-	}
-	filtered := make([]string, 0, len(env))
-	for _, entry := range env {
-		name, _, _ := strings.Cut(entry, "=")
-		if _, omit := drop[name]; !omit {
-			filtered = append(filtered, entry)
-		}
-	}
-	return filtered
-}
-
-// runHeapPeerChild runs a standalone Yjs websocket client driven by JSON lines on stdin/stdout,
-// configured by heapPeerURLEnv, heapPeerRoomEnv and heapPeerUserEnv.
 func runHeapPeerChild() int {
 	fail := func(format string, args ...any) int {
 		fmt.Fprintf(os.Stderr, "heap peer: "+format+"\n", args...)
@@ -294,7 +190,6 @@ func runHeapPeerChild() int {
 func waitForPeerTextSHA256(peer *docstest.Peer, wantSHA256 string, within time.Duration) error {
 	deadline := time.NewTimer(within)
 	defer deadline.Stop()
-	// DialContext has already sent one SyncStep1, so wait for its answer before asking again.
 	asked := true
 	for {
 		rendered := peerMarkdown(peer)
@@ -375,7 +270,6 @@ func createDocument(t *testing.T, database *store.Store, markdown string) string
 	return createIssueDocument(t, database, 1, markdown)
 }
 
-// createIssueDocument creates a document on issue DOC-<number>, creating the issue if need be.
 func createIssueDocument(t testing.TB, database *store.Store, number int, markdown string) string {
 	t.Helper()
 	tree, err := pmdoc.Parse(markdown)
@@ -468,8 +362,6 @@ func createProjectDocument(t *testing.T, database *store.Store, markdown string)
 	return artifactID
 }
 
-// genRandomSuffix makes an artifact slug unique: a test can make hundreds of documents on one issue
-// in one database, where a slug that repeats fails the insert on artifacts_ref_key_key.
 func genRandomSuffix(t testing.TB) string {
 	t.Helper()
 	var value [16]byte

@@ -11,19 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// readSpellingPath is the path a read's spelling names in the lines it logs and to a request's run
-// (spellInRun).
 const readSpellingPath = "read"
 
-// readRendering is tree, a document's tree that a read serves, rendered as the read serves it,
-// with whether the rendering reads back as tree, so that a room may keep it (kept). A read runs no
-// search outside a place: it renders tree with no search, reading every block back at its first
-// reading (pmdoc.ValidDocument.RenderUnsearchedReading), and serves that where every block reads
-// back. Where one does not, it serves what the transaction ctx carries already wrote of this very
-// tree, or else a spelling of tree (spellRead), which reads back as tree wherever it loses nothing.
-// What the transaction wrote is the release before's bytes where the hold path took them
-// (renderedTree.base), which need not read back as tree, so no room keeps them.
-// A tree outside the schema answers the document's refusal (documentSchemaError).
 func (s *Service) readRendering(ctx context.Context, artifactID string, tree *pmdoc.Node) (rendering *layoutRendering, kept bool, err error) {
 	valid, err := pmdoc.ValidateReadDocument(tree)
 	if err != nil {
@@ -32,7 +21,6 @@ func (s *Service) readRendering(ctx context.Context, artifactID string, tree *pm
 	return s.readValidRendering(ctx, artifactID, valid)
 }
 
-// readValidRendering is readRendering of a tree its caller validated already.
 func (s *Service) readValidRendering(ctx context.Context, artifactID string, valid pmdoc.ValidDocument) (rendering *layoutRendering, kept bool, err error) {
 	if written := ledgerFrom(ctx).writtenRendering(artifactID); written.tree != nil && len(written.losses) == 0 && written.tree.EqualWithBlockIDs(valid.Node()) {
 		return layoutRenderingWith(written.markdown, written.offsets, written.layout), !written.base, nil
@@ -43,16 +31,12 @@ func (s *Service) readValidRendering(ctx context.Context, artifactID string, val
 	return s.spelledReadRendering(ctx, artifactID, valid)
 }
 
-// spelledReadRendering is valid's rendering a read spells (spellRead), for a tree a block of which
-// does not read back at its first reading, with whether it reads back as the tree: where the
-// spelling loses nothing, took no hold path and the work bound did not stop it.
 func (s *Service) spelledReadRendering(ctx context.Context, artifactID string, valid pmdoc.ValidDocument) (*layoutRendering, bool, error) {
 	spelling, err := s.spellRead(ctx, artifactID, valid.Node())
 	if err != nil {
 		return nil, false, err
 	}
 	if !spelling.Rendered {
-		// A tree holding no candidate renders once and reads nothing back.
 		markdown, offsets, layout, err := valid.RenderUnsearched()
 		countDocumentRender(markdown)
 		if err != nil {
@@ -65,10 +49,8 @@ func (s *Service) spelledReadRendering(ctx context.Context, artifactID string, v
 	return layoutRenderingWith(spelling.Markdown, spelling.Offsets, spelling.Layout), kept, nil
 }
 
-// everyBlock names every top-level block for a reading (pmdoc.ValidDocument.RenderUnsearchedReading).
 func everyBlock(int) bool { return true }
 
-// readMarkdown is readRendering's markdown alone.
 func (s *Service) readMarkdown(ctx context.Context, artifactID string, tree *pmdoc.Node) (string, error) {
 	rendering, _, err := s.readRendering(ctx, artifactID, tree)
 	if err != nil {
@@ -77,17 +59,6 @@ func (s *Service) readMarkdown(ctx context.Context, artifactID string, tree *pmd
 	return rendering.markdown, nil
 }
 
-// spellRead spells tree as a read serves it (pmdoc.Form{}, the spelling with no room, which a render
-// of the tree writes), outside every lock and within a read's place, seeded from artifactID's
-// latest stored version as a write's tree is (storedSeeds): its seeds are read, on a connection
-// the query returns, before the read waits for its place. A read inside a transaction, which can
-// hold its issue's owner lock or a document's advisory lock, spells through the request's run
-// (spellInRun) instead, which spells before the lock. A spelling that reaches its place's deadline
-// takes the hold path (pmdoc.HeldSpelling), or where the hold path finds no rendering the reader
-// takes, the release before's bytes for the tree unread, as that release rendered every read
-// (pmdoc.Form.Settling, heldForm), and one the work bound stops leaves the nodes it did not read in
-// their nearest spelling: each is logged as a write's is, and counted (logBounds). The tree is not
-// changed: the seeds go on a copy.
 func (s *Service) spellRead(ctx context.Context, artifactID string, tree *pmdoc.Node) (pmdoc.DocumentSpelling, error) {
 	seeded := withBlockIDs(tree, nil)
 	if _, inTransaction := txFromContext(ctx); inTransaction {
@@ -118,11 +89,6 @@ func (s *Service) spellRead(ctx context.Context, artifactID string, tree *pmdoc.
 	return spelling, nil
 }
 
-// readSpellingSource is what a read's spelling of artifactID reads before it takes its place, in
-// one statement on a connection of the service's pool, which the query returns before it answers:
-// the document's issue key, "" for a project document, which its lines name, and its latest stored
-// version's text (versions.TextOf, which reads a delta row's chain), "" for a document with none
-// or whose latest version is a file, which seeds its tree.
 func (s *Service) readSpellingSource(ctx context.Context, artifactID string) (issue, latest string, err error) {
 	err = s.store.Pool.QueryRow(ctx, `
 		select coalesce(a.issue_key, ''),

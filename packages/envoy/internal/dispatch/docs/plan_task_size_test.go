@@ -16,13 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// sizedTasks is a plan of two tasks, a and b, which the tests below give sizes in the room.
 const sizedTasks = ":::plan_task{#a}\nFirst task.\n:::\n\n:::plan_task{#b}\nSecond task.\n:::\n\nNotes.\n"
 
-// useTheBuildBeforeTheRaise makes the process the build of block schema 18, which reads plan_task's
-// size and writes it as the version-16 build of the release before does, until t ends: a test of
-// what a build before the raise to 19 does with a size installs it, since this build creates size.
-// The manifest is the process's, so a test that calls it is not parallel.
 func useTheBuildBeforeTheRaise(t *testing.T) {
 	t.Helper()
 	manifest, err := pmdoc.ManifestAsOfForTest(18)
@@ -36,9 +31,6 @@ func useTheBuildBeforeTheRaise(t *testing.T) {
 	testcleanup.Add(t, restore)
 }
 
-// setLiveAttribute sets attribute name of the top-level block id names to value, straight into
-// the room as a browser's update reaches it: the room judges no element or value of it, so a test
-// can put there a size no write of this build sets.
 func setLiveAttribute(t *testing.T, service *Service, artifactID, id, name string, value any) {
 	t.Helper()
 	err := service.srv.Apply(context.Background(), artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
@@ -54,9 +46,6 @@ func setLiveAttribute(t *testing.T, service *Service, artifactID, id, name strin
 	}
 }
 
-// repeatSizedTask gives task b of sizedTasks's live document the size copied, and task a the size
-// first where it is not nil, and then b the id a, as a browser's copy of a task leaves it until a
-// settlement stamps it.
 func repeatSizedTask(t *testing.T, service *Service, artifactID string, first *float64, copied float64) {
 	t.Helper()
 	if first != nil {
@@ -69,10 +58,6 @@ func repeatSizedTask(t *testing.T, service *Service, artifactID string, first *f
 	}
 }
 
-// requireTaskSizes fails the test unless the live document's block ids are each its own, its
-// first task is a, holding size 90, and its second has an id of its own and holds size 45. The
-// tree read returns a size as the room holds it: the float64 setLiveAttribute gave it, which no
-// write of these tests replaces, since a write leaves an attribute it does not change as it is.
 func requireTaskSizes(t *testing.T, service *Service, artifactID, what string) {
 	t.Helper()
 	live := liveTree(t, service, artifactID)
@@ -371,9 +356,6 @@ func TestAnUploadBesideASizedTasksCopyGivesTheCopyAnIDOfItsOwn(t *testing.T) {
 	waitForDocumentText(t, service, artifactID, uploaded(before))
 }
 
-// splitPlan is a plan of one task, a, holding three paragraphs. A task holds paragraphs alone, so
-// an accept that writes a heading over the middle one splits the task around the heading, and the
-// second half keeps the task's id and attributes.
 const splitPlan = ":::plan_task{#a}\nAlpha.\n\nBeta.\n\nGamma.\n:::\n\nNotes.\n"
 
 // An accepted suggestion is a write, so until the raise that creates size it sets and changes a
@@ -405,13 +387,9 @@ func TestAnAcceptThatSetsOrChangesASizeIsTakenBeforeAndAfterTheRaise(t *testing.
 		seed        func(*testing.T, *Service, string)
 		quote, with string
 		beforeRaise bool
-		// says is the whole refusal, or "" when the accept is taken; blocks are then the
-		// types of the document's top-level blocks after it, and sizes the count each task holds,
-		// "" for none. A count is compared as its digits: a value the accept wrote reaches the
-		// room through its Yjs encoding, which narrows a float64 that fits to a float32.
-		says   string
-		blocks []string
-		sizes  []string
+		says        string
+		blocks      []string
+		sizes       []string
 	}{
 		{name: "a heading splitting a sized task", seed: splitTask(float64(90)), quote: "Beta.", with: split, beforeRaise: true,
 			blocks: splitBlocks, sizes: []string{"90", "90"}},

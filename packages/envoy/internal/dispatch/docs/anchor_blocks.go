@@ -71,12 +71,6 @@ func (s *Service) backfillAnchorBlocks(ctx context.Context, table string, kind r
 	return updated, skipped, nil
 }
 
-// anchorBlockCandidates lists the rows of table whose anchor holds a quote and no block, in id
-// order, as the rows stood when the command started. It takes no lock and decides nothing: each
-// row is read again under its own owner's lock before anything is written of it
-// (backfillAnchorBlock). The cursor is this function's whole body, so it is closed before the
-// first of those transactions opens, which is what keeps the command to one pooled connection
-// at a time (poolguard.ErrNestedAcquire).
 func (s *Service) anchorBlockCandidates(ctx context.Context, table string) ([]string, error) {
 	rows, err := s.store.Pool.Query(ctx, fmt.Sprintf(`
 		select id::text
@@ -103,34 +97,7 @@ func (s *Service) anchorBlockCandidates(ctx context.Context, table string) ([]st
 	return candidates, nil
 }
 
-// backfillAnchorBlock pins the block of one legacy quote anchor in a transaction of its own, and
-// reports whether it updated the row and whether it skipped it.
-//
-// The order of the transaction's statements is this command's requirement, not its style, and a
-// window test declares it (TestXidWindowAnchorBlockBackfill):
-//
-//   - the row's owner lock, which every writer of a comment or an ask row takes before it
-//     writes that row (refs.LockItemOwner). It is advisory, so it assigns no transaction id;
-//   - the re-read of that row's anchor under the lock, so the decision is made on the row as the
-//     lock froze it: a row another writer pinned or deleted while this waited for the lock is
-//     left alone, and the quote resolved below is the quote the row holds now;
-//   - the quote's block, which is document work: it reads the document through this transaction,
-//     as a write route's document work reads through its own (Service.Join), and the reads it
-//     runs are reads, so the transaction still holds no transaction id when they are done;
-//   - the update, the first and only statement that gives this transaction a transaction id;
-//   - the commit.
-//
-// The guard the update carries,
-//
-//	where id = $1 and nullif(anchor->>'block_id', '') is null
-//
-// is there for idempotence: a second run of the command writes nothing, and neither does a row
-// another writer pinned between the re-read and the update. It is not what holds a writer of
-// this row off while the quote is resolved - the owner lock above it is - and it does not stand
-// in for that lock.
 func (s *Service) backfillAnchorBlock(ctx context.Context, table string, kind refs.ItemKind, id string) (updated, unresolved bool, err error) {
-	// The quote's block is document work, which spells nothing under the owner lock: a tree the
-	// transaction meets unspelled is spelled before the lock and the transaction runs again.
 	if runErr := s.SpellingTries(ctx, nil, func(ctx context.Context) {
 		updated, unresolved, err = s.backfillAnchorBlockInTry(ctx, table, kind, id)
 	}); runErr != nil {
@@ -139,7 +106,6 @@ func (s *Service) backfillAnchorBlock(ctx context.Context, table string, kind re
 	return updated, unresolved, err
 }
 
-// backfillAnchorBlockInTry is backfillAnchorBlock's transaction, from its begin to its commit.
 func (s *Service) backfillAnchorBlockInTry(ctx context.Context, table string, kind refs.ItemKind, id string) (bool, bool, error) {
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
@@ -170,13 +136,6 @@ func (s *Service) backfillAnchorBlockInTry(ctx context.Context, table string, ki
 		return false, false, fmt.Errorf("decode %s anchor block: %w", table, err)
 	}
 
-	// The quote is resolved through this transaction, as every document read made while one of
-	// this pool's transactions is open is (Service.Join, queryFrom): a document read that took a
-	// second pooled connection under the open one is what deadlocks the pool
-	// (poolguard.ErrNestedAcquire). The reads it runs here take no transaction id, so the window
-	// still opens at the update below. Nothing is written under this ledger, so none of it is
-	// queued and there is nothing of it to commit; it is discarded as every joiner discards its
-	// own, which hands back whatever live-write handle a read of the document took.
 	joined, ledger := s.Join(ctx, tx)
 	defer ledger.Discard()
 	blockID, err := s.BlockForQuote(joined, anchor.ArtifactID, anchor.Quote)

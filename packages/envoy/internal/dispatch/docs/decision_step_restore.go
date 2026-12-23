@@ -179,21 +179,8 @@ func (s *DecisionStep) RestoreAndConvert(ctx context.Context, project string, co
 	return pass, nil
 }
 
-// restoreIssue runs the third phase on one issue in a transaction of its own, which it commits,
-// or, under dryRun, rolls back. The transaction is that one issue's restore and no more: it begins
-// and ends here, and no other issue's work and no request runs in it. It first reads the fleet
-// (anotherBuildLive) and answers ErrAnotherBuildLive, with nothing written, where a process of
-// another build has gone live since the pass began: no write of the phase meets a build that reads
-// the documents it moves. Its writes run at once, in the order the restore makes them
-// (joinAtOnce), since the restore reads what it wrote earlier in the same transaction: the ask
-// rows it pointed at the spec, the versions it wrote before the events that name them, the nodes
-// it stated. It logs how long the transaction stood open, from its begin to its commit, or to its
-// rollback, which bounds how long it held a transaction id.
-//
 // kept for one release: decisions-step
 func (s *DecisionStep) restoreIssue(ctx context.Context, issue string, work []graphcensus.RestoreWork, convert, dryRun bool) (DecisionIssue, error) {
-	// The restore's writes of the issue's documents spell nothing under its locks: a tree the
-	// transaction meets unspelled is spelled before them and the transaction runs again.
 	var result DecisionIssue
 	var err error
 	if runErr := s.documents.SpellingTries(ctx, nil, func(ctx context.Context) {
@@ -204,8 +191,6 @@ func (s *DecisionStep) restoreIssue(ctx context.Context, issue string, work []gr
 	return result, err
 }
 
-// restoreIssueInTry is restoreIssue's transaction, from its begin to its commit or rollback.
-//
 // kept for one release: decisions-step
 func (s *DecisionStep) restoreIssueInTry(ctx context.Context, issue string, work []graphcensus.RestoreWork, convert, dryRun bool) (DecisionIssue, error) {
 	began := time.Now()
@@ -229,7 +214,6 @@ func (s *DecisionStep) restoreIssueInTry(ctx context.Context, issue string, work
 		}
 	}
 	if err == nil {
-		// Reported only now: until the commit, a later write of the pass could still roll a rebuild back.
 		result.Rebuilt = ledger.stepRebuilt
 	}
 	s.log().Info("dispatch: decisions step ended the transaction of an issue's restore",
@@ -237,11 +221,6 @@ func (s *DecisionStep) restoreIssueInTry(ctx context.Context, issue string, work
 	return result, err
 }
 
-// rewriteGatedSteps takes `decisions` out of each project's list of gated steps that holds it,
-// for project or every project, in code rather than by a migration (F6): a list of `decisions`
-// alone becomes `[spec]`, so no project is left ungated, and every other list keeps its other
-// steps. dryRun rolls it back.
-//
 // kept for one release: decisions-step
 func (s *DecisionStep) rewriteGatedSteps(ctx context.Context, project string, dryRun bool) error {
 	tx, err := s.database.Pool.Begin(ctx)

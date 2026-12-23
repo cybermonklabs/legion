@@ -21,39 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// The stored-order check: whether a document's stored history replays. Folding its stored updates
-// in version order must give, at every update, the class that update stores, and at every
-// version, the markdown that version stores. Its rules:
-//
-//  1. Classes. An update's content_changed is measured against the state its stored prefix folds
-//     to: true when either side does not render, otherwise whether the rendered markdown differs
-//     (the measure the room's commit note applies to a live update, roomRendering.note).
-//  2. Versions. A version's markdown is the render of the fold through its doc_update_version. A
-//     version another renderer version wrote, or none stamped (renderer_version), holds that
-//     render where its markdown reads as it (readsAs): a renderer change leaves every
-//     version stored before it in its renderer's spelling of the same tree. Such a version's
-//     markdown is read for that alone, and only where its md5 and length differ from the render's
-//     (judgeRespelledVersions).
-//  3. Pending. No update is stored ahead of one it depends on: a row that adds parked structs or
-//     deletions is a mismatch unless a later row carries what it parked again, which the commit
-//     that integrates a peer's stored parked edit does (storeParked, judgeParkedRows). A row
-//     still parked when the history ends is counted as awaiting its predecessor, not reported:
-//     the store cannot tell an edit whose predecessor has not arrived from one whose dependency
-//     was never stored.
-//
-// The fold starts from the document's oldest retained update, its base. Compaction folds older
-// history into that row (Compact) and a rebuild replaces the whole history with one row there
-// (RebuildTx), so the base is a state and its own class is not checked. Compaction runs on its
-// own, under no setting a check can hold off: the per-process queue folds a room's rows once
-// compactMinRows of them are older than compactTail or one is older than compactMaxTailAge, and
-// the sweep folds every document due that rule once an hour. So a version created inside the
-// checked window can record an update already folded into the base, and the check compares
-// nothing of it: it counts those versions (VersionsCompacted) rather than passing over them, and
-// a document they leave with no version compared is unchecked. A history rewritten after the
-// base - a prune's checkpoint standing, or a prune that finished and was appended past
-// (PruneAfter, recoverPruneTx) - is refused: the versions recorded against it name updates the
-// store no longer holds.
-
 // StoredOrderDB is what the check reads a document through: a pool it opens one read-only
 // transaction on (*store.Pool, *pgxpool.Pool).
 type StoredOrderDB interface {
@@ -78,26 +45,17 @@ const (
 // StoredOrderMismatch is one stored row the fold disagrees with. It carries no document text:
 // a version's markdown is named by its md5 and byte length on each side.
 type StoredOrderMismatch struct {
-	Kind StoredOrderMismatchKind
-	// Update is the doc_updates version of a class or pending mismatch.
-	Update int64
-	// StoredClass and ExpectedClass are a class mismatch's stored content_changed and the class
-	// the fold measures.
-	StoredClass, ExpectedClass bool
-	// ParkedItems and ParkedDeleteRanges are what the fold holds parked after a pending mismatch's
-	// update.
+	Kind                            StoredOrderMismatchKind
+	Update                          int64
+	StoredClass, ExpectedClass      bool
 	ParkedItems, ParkedDeleteRanges int
-	// Version and DocUpdateVersion name a version mismatch: the artifact_versions number and the
-	// update it records.
-	Version          int
-	DocUpdateVersion int64
-	// StoredMD5 and StoredLength are the version's markdown; FoldMD5 and FoldLength the fold's
-	// render through DocUpdateVersion, empty and zero when FoldRenders is false.
-	StoredMD5    string
-	StoredLength int
-	FoldMD5      string
-	FoldLength   int
-	FoldRenders  bool
+	Version                         int
+	DocUpdateVersion                int64
+	StoredMD5                       string
+	StoredLength                    int
+	FoldMD5                         string
+	FoldLength                      int
+	FoldRenders                     bool
 }
 
 // String is the mismatch on one line, as `envoy-dispatch stored-order` prints it: numbers, classes,
@@ -120,28 +78,13 @@ func (m StoredOrderMismatch) String() string {
 
 // StoredOrderReport is the check of one document.
 type StoredOrderReport struct {
-	ArtifactID string
-	// Base is the version of the oldest retained update, the state the fold starts from; zero for
-	// a document with no stored update.
-	Base int64
-	// UpdatesChecked counts the updates after the base whose class was checked; UpdatesSkipped
-	// those folded unchecked because they were stored before the check's since time.
-	UpdatesChecked, UpdatesSkipped int
-	// VersionsChecked counts the versions compared with the fold; VersionsSkipped those created
-	// before the since time and those recording no stored update at all - a document's first,
-	// written before any row of it was stored, which no fold ever reaches - and
-	// VersionsCompacted those created inside the window recording an update below the base,
-	// which a compaction folded into it: nothing of those was compared either.
+	ArtifactID                                          string
+	Base                                                int64
+	UpdatesChecked, UpdatesSkipped                      int
 	VersionsChecked, VersionsSkipped, VersionsCompacted int
-	// UpdatesAwaitingPredecessor counts the updates after which the fold parks structs no later
-	// row resolves: a peer's edit the room stored ahead of an edit it builds on that has not
-	// arrived (storeParked), or a row whose dependency was never stored, which the store alone
-	// cannot tell apart. A dependency the room held and the store lost also leaves every version
-	// recorded after it rendering text the fold lacks, which the version rule reports.
-	UpdatesAwaitingPredecessor int
-	// Refused says why the document's history cannot be checked; a refused document never passes.
-	Refused    string
-	Mismatches []StoredOrderMismatch
+	UpdatesAwaitingPredecessor                          int
+	Refused                                             string
+	Mismatches                                          []StoredOrderMismatch
 }
 
 // Clean reports a document whose stored history replays: something checked, and no row
@@ -160,8 +103,6 @@ func (r StoredOrderReport) Checked() bool {
 	return r.UpdatesChecked > 0 || r.VersionsChecked > 0
 }
 
-// storedVersion is one artifact_versions row as the check reads it: its markdown by md5 and
-// length, and the renderer version that wrote it (renderer_version), nil where none was stamped.
 type storedVersion struct {
 	number           int
 	docUpdateVersion int64
@@ -216,12 +157,6 @@ func checkStoredOrderTx(ctx context.Context, tx pgx.Tx, artifactID string, since
 		report.Refused = refusal
 		return nil
 	}
-	// The versions each update is compared against, by the update they record. A version created
-	// before since is skipped, and so is one that records no update: the document's first, held
-	// before any row of it was stored, names a state no fold starts from. A version created
-	// inside the window that records an update below the base is counted as compacted, since a
-	// compaction folded that row into the base and the fold no longer reaches it. A document
-	// with no stored update holds no fold at all, so every version of it is skipped.
 	at := make(map[int64][]storedVersion)
 	for _, version := range versions {
 		switch {
@@ -236,7 +171,6 @@ func checkStoredOrderTx(ctx context.Context, tx pgx.Tx, artifactID string, since
 	if count == 0 {
 		return nil
 	}
-	// Both the fold and its parked-prefix replays cut the same marked bytes from this snapshot.
 	cuts, err := readGuardedCuts(ctx, tx, artifactID, last)
 	if err != nil {
 		return err
@@ -244,20 +178,12 @@ func checkStoredOrderTx(ctx context.Context, tx pgx.Tx, artifactID string, since
 	return foldStoredOrder(ctx, tx, artifactID, since, at, cuts, report)
 }
 
-// storedVersionsRead reads document $1's versions in number order: each one's number, the update
-// it records, its date, the md5 of its text (versions.TextOf, the empty text for a version that
-// stores a file), that text's length in bytes (versions.DocumentSizeOf, 0 for a file's) and its
-// renderer version.
 var storedVersionsRead = `
 		select v.number, v.doc_update_version, v.created_at, md5(coalesce(` + versions.TextOf("v") + `, '')),
 		       coalesce(` + versions.DocumentSizeOf("v") + `, 0), v.renderer_version
 		from artifact_versions v where v.artifact_id = $1 order by v.number
 	`
 
-// readStoredVersions reads the document's versions in number order, each markdown as Postgres
-// hashes and measures it, so no document text leaves the database here: the markdown of a version
-// another renderer version wrote is read after the fold, and only where it differs from the fold's
-// render (judgeRespelledVersions).
 func readStoredVersions(ctx context.Context, tx pgx.Tx, artifactID string) ([]storedVersion, error) {
 	rows, err := tx.Query(ctx, storedVersionsRead, artifactID)
 	if err != nil {
@@ -278,12 +204,6 @@ func readStoredVersions(ctx context.Context, tx pgx.Tx, artifactID string) ([]st
 	return versions, nil
 }
 
-// rewrittenHistory names how the stored history was rewritten after its base, or is empty. Every
-// writer appends at the head plus one and only compaction (below the base) and a rebuild (all of
-// it) delete, so the retained updates run without a gap, and a version's doc_update_version never
-// falls below an earlier version's. A prune breaks both: it deletes the updates above its target,
-// so a version recorded before it names an update past the head, and the appends after it reuse
-// those numbers, so a later version records a lower update than an earlier one.
 func rewrittenHistory(versions []storedVersion, first, last, count int64) string {
 	if count > 0 && last-first+1 != count {
 		return fmt.Sprintf("updates are missing between %d and %d: the history was pruned after its base", first, last)
@@ -304,16 +224,13 @@ func rewrittenHistory(versions []storedVersion, first, last, count int64) string
 	return ""
 }
 
-// storedRender is what the fold renders at one update: its markdown, or that it does not render.
 type storedRender struct {
 	markdown string
 	renders  bool
 }
 
-// renderStoredFold renders the fold as the server stores a document (pmdoc.Render, which spells
-// it), so a version compares with the spelling the server would store of the fold's tree. The
-// check runs from an operator's command (cmd/dispatch storedorder), which no request of the server
-// starts, so its spelling takes no place.
+// The check runs from an operator's command (cmd/dispatch storedorder), which no request of the
+// server starts, so its spelling takes no place.
 func renderStoredFold(doc *crdt.Doc) storedRender {
 	tree, err := readFragmentForRendering(doc.GetXmlFragment(fragmentName))
 	if err != nil {
@@ -323,15 +240,6 @@ func renderStoredFold(doc *crdt.Doc) storedRender {
 	return storedRender{markdown: markdown, renders: err == nil}
 }
 
-// foldStoredOrder folds the document's updates in version order into one document, reading one row
-// at a time, and checks each update after the base and each version against the fold. Each checked
-// row that adds parked content is tracked until its own inserted and deleted clocks integrate,
-// independently of unrelated parked content. Resolved rows are judged individually
-// (judgeParkedRows); unresolved rows are counted as awaiting their predecessor. A version another
-// renderer version wrote that differs from the fold's render is judged once the fold is read
-// (judgeRespelledVersions), since the fold's read of the updates holds the transaction until then;
-// until then the fold keeps, by that version's number, the sum of the render it was compared with
-// (pmdoc.RenderingSum), not the render, which is as large as the document.
 func foldStoredOrder(ctx context.Context, tx pgx.Tx, artifactID string, since time.Time, at map[int64][]storedVersion, cuts *guardedCuts, report *StoredOrderReport) error {
 	rows, err := tx.Query(ctx, `
 		select version, update, content_changed, created_at from doc_updates where artifact_id = $1 order by version
@@ -350,9 +258,6 @@ func foldStoredOrder(ctx context.Context, tx pgx.Tx, artifactID string, since ti
 		}
 		lowerRefusedClocks(refusedGuarded, items)
 	})
-	// previous is the fold's render before the row being read, valid while rendered says so: a row
-	// folded unchecked is rendered only when a version records it, so a check over the rows after
-	// a since time does not render every row before it.
 	var previous storedRender
 	rendered := false
 	var parked crdt.ContentIDs
@@ -481,9 +386,6 @@ func foldStoredOrder(ctx context.Context, tx pgx.Tx, artifactID string, since ti
 	return judgeParkedRows(ctx, tx, artifactID, resolved, cuts, report)
 }
 
-// Guarded structs appear in no document encode. Track their clocks from the marked rows
-// instead, excluding integrated and refused suffixes, for the same awaiting-row diagnostic
-// ordinary pending structs receive. This changes no content-class comparison.
 func unlandedGuardedIDs(ids *crdt.IDSet, held crdt.StateVector, refused map[crdt.ClientID]uint64) *crdt.IDSet {
 	pending := crdt.NewIDSet()
 	for _, client := range ids.Clients() {
@@ -500,8 +402,6 @@ func unlandedGuardedIDs(ids *crdt.IDSet, held crdt.StateVector, refused map[crdt
 	return pending
 }
 
-// addedParkedClocks records the ends of the newly parked runs. Extending a pending delete range
-// adds content even when the pending item and range counts do not increase.
 func addedParkedClocks(was, now crdt.ContentIDs) crdt.StateVector {
 	if now.Inserts == nil && now.Deletes == nil {
 		return nil
@@ -529,18 +429,12 @@ func storedClocksReached(have, need crdt.StateVector) bool {
 	return true
 }
 
-// parkedRow is one checked row that added parked content. needed identifies its newly parked
-// runs; through is the first later row whose fold has integrated them all. A deletion resolves
-// once its target clocks integrate, even if another client's structs or deletions still wait.
 type parkedRow struct {
 	mismatch StoredOrderMismatch
 	needed   crdt.StateVector
 	through  int64
 }
 
-// judgeParkedRows advances one shared prefix in omitted-version order. Each comparison copies
-// that prefix and replays only the omitted row's unresolved span, not the older history. Three
-// documents suffice regardless of how many rows wait; suffix work follows the unresolved spans.
 func judgeParkedRows(ctx context.Context, tx pgx.Tx, artifactID string, resolved []*parkedRow, cuts *guardedCuts, report *StoredOrderReport) error {
 	ordered := slices.Clone(resolved)
 	slices.SortFunc(ordered, func(a, b *parkedRow) int {
@@ -567,7 +461,6 @@ func judgeParkedRows(ctx context.Context, tx pgx.Tx, artifactID string, resolved
 			return err
 		}
 	}
-	// Keep the report in resolution order, even when rows resolve in reverse order.
 	for _, row := range resolved {
 		if differs[row] {
 			report.Mismatches = append(report.Mismatches, row.mismatch)
@@ -580,8 +473,6 @@ func compareParkedPrefix(ctx context.Context, tx pgx.Tx, artifactID string, pref
 	full, without := newDocumentCopy(), newDocumentCopy()
 	defer full.Destroy()
 	defer without.Destroy()
-	// Decode a snapshot rather than copying ygo's pending-queue internals: a queue with
-	// emptied slots must rebuild its coverage from content, not retain those slots in a clone.
 	snapshot := crdt.EncodeStateAsUpdateV1(prefix, nil)
 	for _, doc := range []*crdt.Doc{full, without} {
 		if err := decodeStoredState(doc, snapshot); err != nil {
@@ -592,9 +483,6 @@ func compareParkedPrefix(ctx context.Context, tx pgx.Tx, artifactID string, pref
 	err := replayStoredRange(ctx, tx, artifactID, omitted.mismatch.Update-1, omitted.through, cuts, func(version int64, update, guarded []byte) error {
 		var unsubscribe func()
 		if applies && version == omitted.mismatch.Update {
-			// OnUpdate carries only what integrated, not what parked. Earlier rows' parked
-			// content is already in without; retain this row's immediate changes too, so
-			// only its newly parked content must be supplied again by a later row.
 			unsubscribe = full.OnUpdate(func(integrated []byte, _ any) {
 				applies = decodeStoredState(without, integrated) == nil
 			})
@@ -613,7 +501,6 @@ func compareParkedPrefix(ctx context.Context, tx pgx.Tx, artifactID string, pref
 			applies = decodeStoredState(without, update) == nil
 		}
 		if applies {
-			// Guarded parts are not the omitted row's ordinary parked content; both sides get them.
 			applies = restoreGuardedScratch(without, guarded) == nil
 		}
 		return nil
@@ -655,10 +542,6 @@ func replayStoredRange(ctx context.Context, tx pgx.Tx, artifactID string, after,
 	return nil
 }
 
-// sameStoredState compares integrated clocks and deletions, then the encoded parked content.
-// Encoding above the integrated clocks retains parked structs and both integrated and pending
-// deletions, without copying the integrated structs. Equal pending counts alone prove nothing
-// about what a missing predecessor will eventually reveal.
 func sameStoredState(a, b *crdt.Doc) bool {
 	aParked, bParked := a.PendingStats(), b.PendingStats()
 	aClocks, bClocks := a.StateVector(), b.StateVector()
@@ -666,14 +549,11 @@ func sameStoredState(a, b *crdt.Doc) bool {
 		return false
 	}
 	if aParked.Items > 0 || aParked.DeleteRanges > 0 {
-		// Limitation: ygo exposes no decoded pending structs; ContentIDs cannot compare payloads or normalize split runs.
 		return bytes.Equal(crdt.EncodeStateAsUpdateV1(a, aClocks), crdt.EncodeStateAsUpdateV1(b, bClocks))
 	}
 	return sameDeletes(crdt.DeleteSetFromDoc(a), crdt.DeleteSetFromDoc(b))
 }
 
-// sameDeletes reports whether two delete sets cover the same runs. Ranges are normalized, so
-// equal sets compare equal run for run.
 func sameDeletes(was, now *crdt.IDSet) bool {
 	wasClients := was.Clients()
 	if len(wasClients) != len(now.Clients()) {
@@ -687,8 +567,6 @@ func sameDeletes(was, now *crdt.IDSet) bool {
 	return true
 }
 
-// compareStoredVersion compares a version's stored markdown with the fold's render at the update
-// it records, by md5 and length.
 func compareStoredVersion(version storedVersion, fold storedRender) (StoredOrderMismatch, bool) {
 	mismatch := StoredOrderMismatch{
 		Kind:             StoredOrderVersion,
@@ -706,16 +584,6 @@ func compareStoredVersion(version storedVersion, fold storedRender) (StoredOrder
 	return mismatch, mismatch.FoldMD5 != version.md5 || mismatch.FoldLength != version.length
 }
 
-// judgeRespelledVersions reads the markdown of each version respelled names (versions.TextOf),
-// and of no other, and takes out of the report the version mismatch of each whose markdown reads
-// as the fold's render it was compared with, whose sum respelled holds by the version's number:
-// this build renders that markdown again (renderAgain, as readsAs does), and the sum of what it
-// renders is the fold's (pmdoc.RenderingSum, the sum of what pmdoc.SameRendering compares), so the
-// markdown is its renderer's spelling of the fold's tree. A version that declares a schema
-// version this build does not read (versions.Stored.Admit) is not rendered, as one holding an
-// element it does not know renders nothing, and its mismatch keeps its place. The fold compares
-// each version once, at the one update it records, so a version gives at most one mismatch, which
-// its kind and its version's number name. Every other mismatch keeps its place.
 func judgeRespelledVersions(ctx context.Context, tx pgx.Tx, artifactID string, respelled map[int][sha256.Size]byte, report *StoredOrderReport) error {
 	if len(respelled) == 0 {
 		return nil

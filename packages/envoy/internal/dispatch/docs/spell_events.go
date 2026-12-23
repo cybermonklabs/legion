@@ -11,7 +11,6 @@ import (
 // scrape of this series.
 const SpellingEventsMetric = "dispatch_document_spelling_events_total"
 
-// The values of SpellingEventsMetric's label event.
 const (
 	spellingEventWorkBound = "work-bound"
 	spellingEventHoldBound = "hold-bound"
@@ -33,8 +32,6 @@ func (s *Service) RegisterSpellingEvents(registry *metrics.Registry) {
 	s.spellEvents.Store(counter)
 }
 
-// countSpellingEvent counts one event of SpellingEventsMetric; a service whose series is not
-// registered counts nothing.
 func (s *Service) countSpellingEvent(event string) {
 	s.spellEvents.Load().Inc([2]string{"event", event})
 }

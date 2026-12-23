@@ -37,12 +37,10 @@ MODULES = [
     "TestTheBrokerBinaryLinksItsListedModules",
 ]
 
-# The rows that start the github-session relay. Its --runtime-dir check refuses a directory one of
-# whose ancestors belongs to a user other than root and the relay's own (openGitHubSessionDir).
-# CI runs each sandboxed test under linux-sandbox (.github/actions/setup-bazel/sandbox.bazelrc),
-# in a user namespace that maps the runner's uid alone, where every directory of root's, / among
-# them, reads as owned by the overflow uid 65534; so the relay refuses every directory there, and
-# cipher_github_session_test runs these rows outside the sandbox.
+# The relay tests run the agent-secrets binary when the fixture's outer owners pass its checks.
+# Otherwise the Bazel fixture starts the same command body in the Go test binary and supplies
+# root's UID only for untrusted owners outside the fixture. The directory modes, fixture
+# ownership, socket and launcher pipes are still real.
 # keep
 GITHUB_SESSION = [
     "TestGitHubSessionDoesNotStartWithoutAnAirlockGrant",
@@ -326,6 +324,20 @@ _CIPHER_BINARIES = [
     },
 ]
 
+_CIPHER_TEST_DATA = glob(["testdata/**"]) + [
+    ":cipher",
+    ":cipher_test_backoff",
+    ":cipher_test_stamped",
+    "//packages/contracts:fixtures/short-thumbprint.json",
+    "//packages/envoy/internal/cipher/api:all_files",
+]
+
+# cmdtest takes agent-secrets from these binaries rather than building it with the host go.
+_CIPHER_TEST_ENV = {"ENVOY_TEST_BINARIES": json.encode({
+    "command": "agent-secrets",
+    "binaries": _CIPHER_BINARIES,
+})}
+
 go_test(
     name = "cipher_test",
     timeout = "long",  # keep
@@ -486,19 +498,9 @@ go_test(
         "-test.skip",
         anchored(ALONE + BACKEND_COUNT + MODULES + GITHUB_SESSION),
     ],  # keep
-    data = glob(["testdata/**"]) + [
-        ":cipher",  # keep
-        ":cipher_test_backoff",  # keep
-        ":cipher_test_stamped",  # keep
-        "//packages/contracts:fixtures/short-thumbprint.json",  # keep
-        "//packages/envoy/internal/cipher/api:all_files",  # keep
-    ],
+    data = _CIPHER_TEST_DATA,  # keep
     embed = [":cipher_lib"],
-    # cmdtest takes agent-secrets from these binaries rather than building it with the host go.
-    env = {"ENVOY_TEST_BINARIES": json.encode({
-        "command": "agent-secrets",
-        "binaries": _CIPHER_BINARIES,
-    })},  # keep
+    env = _CIPHER_TEST_ENV,  # keep
     # Its rig tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],  # keep
     deps = [
@@ -715,19 +717,50 @@ go_test_part(
     ],
 )
 
-# GITHUB_SESSION, run outside the sandbox, where the relay reads the owners of its runtime
-# directory's ancestors as the host has them. Its rig rows read cipher_test's Postgres server, which
-# a service owner tagged no-sandbox starts on the host's loopback; such an owner stays external
-# (bazel/go/services.bzl's service_test_tags), so Bazel never takes its result from the cache.
+# keep
+alias(
+    name = "github_session_gh_298",
+    actual = select({
+        "@platforms//cpu:aarch64": "@gh_linux_arm64//:gh",
+        "@platforms//cpu:x86_64": "@gh_linux_amd64//:gh",
+    }),
+)
+
+# keep
+alias(
+    name = "github_session_gh_2106",
+    actual = select({
+        "@platforms//cpu:aarch64": "@gh_session_2106_arm64//:bin/gh",
+        "@platforms//cpu:x86_64": "@gh_session_2106_amd64//:bin/gh",
+    }),
+)
+
+# GITHUB_SESSION runs in the sandbox with cipher_test's PostgreSQL service and both pinned
+# GitHub CLI binaries for the test platform. The clients talk only to the test's relay and
+# loopback fixtures.
 # keep
 go_test_part(
     name = "cipher_github_session_test",
+    size = "medium",
+    timeout = "moderate",
     of = "cipher_test",
     args = [
         "-test.run",
         anchored(GITHUB_SESSION),
     ],
-    tags = ["no-sandbox"],
+    data = _CIPHER_TEST_DATA + [
+        ":github_session_gh_2106",
+        ":github_session_gh_298",
+    ],
+    # The wrapper and testwait reserve 35 seconds for diagnostics. The stock clients run before
+    # the renewal cases, which still need time to open their databases.
+    deadline = 120,
+    env = dict(
+        _CIPHER_TEST_ENV,
+        GH_PILOT_TEST_RUNFILES = "$(rlocationpath :github_session_gh_298):$(rlocationpath :github_session_gh_2106)",
+        GITHUB_SESSION_BAZEL_FIXTURE = "1",
+    ),
+    tags = [],
 )
 
 # The commands cipher_modules_test lists and builds with the declared go (this package and

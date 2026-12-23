@@ -11,21 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// decisionsPartTitle is the title of a spec's `## Decisions` part, the part its decisions and its
-// returned answered asks stand in: a level-2 heading with this
-// title, read without regard to case, and every top-level block after it up to the next heading
-// of level 2 or above.
-//
 // kept for one release: decisions-step
 const decisionsPartTitle = "Decisions"
 
-// decisionsPartLevel is the level of a `## Decisions` heading.
-//
 // kept for one release: decisions-step
 const decisionsPartLevel = 2
 
-// headingLevel is a heading node's level, 0 for a node that is no heading.
-//
 // kept for one release: decisions-step
 func headingLevel(node *pmdoc.Node) int {
 	if node.Type != "heading" {
@@ -34,10 +25,6 @@ func headingLevel(node *pmdoc.Node) int {
 	return pmdoc.HeadingLevel(node)
 }
 
-// decisionsPart is where tree's `## Decisions` part stands among its top-level children: the
-// index of its heading and the index after its last block, or -1 and -1 where tree holds none. The
-// first such heading is the part.
-//
 // kept for one release: decisions-step
 func decisionsPart(tree *pmdoc.Node) (int, int) {
 	if tree == nil {
@@ -60,21 +47,12 @@ func decisionsPart(tree *pmdoc.Node) (int, int) {
 	return -1, -1
 }
 
-// hasDecisionsPart reports whether tree holds a `## Decisions` part.
-//
 // kept for one release: decisions-step
 func hasDecisionsPart(tree *pmdoc.Node) bool {
 	start, _ := decisionsPart(tree)
 	return start >= 0
 }
 
-// withoutDecisionsPartBlocks is a copy of tree without each top-level block of its `## Decisions`
-// part drop names, and, where stepsHeading - the heading is the decisions step's doing
-// (carryInput.stepsOwnHeading) - without the heading too once the part holds nothing else, and
-// whether it took anything out. Every other heading stays whatever the part holds: an empty part a
-// person approved is the person's, and a write that deletes it changes what they approved. tree
-// itself, and every node it keeps, is left as it was.
-//
 // kept for one release: decisions-step
 func withoutDecisionsPartBlocks(tree *pmdoc.Node, drop func(*pmdoc.Node) bool, stepsHeading bool) (*pmdoc.Node, bool) {
 	start, end := decisionsPart(tree)
@@ -105,12 +83,6 @@ func withoutDecisionsPartBlocks(tree *pmdoc.Node, drop func(*pmdoc.Node) bool, s
 	return &copied, true
 }
 
-// withoutAddedShapedPointers is a copy of tree with the `shaped` pointers added names taken off
-// the ask block each names by block id, an ask holding an answer (decided), every other pointer
-// of that block kept, and whether it took one off: the pointers the conversion's write gave an
-// answered ask block a document held already (decisionStepCases.shaped). A block left holding no
-// pointer loses the attribute, which it held none of before that write.
-//
 // kept for one release: decisions-step
 func withoutAddedShapedPointers(tree *pmdoc.Node, added map[string][]string, decided map[string]bool) (*pmdoc.Node, bool) {
 	if len(added) == 0 {
@@ -136,24 +108,15 @@ func withoutAddedShapedPointers(tree *pmdoc.Node, added map[string][]string, dec
 	})
 }
 
-// shapedAttribute is the `block[]` attribute of a decision and of an ask that names each spec
-// node it shaped.
-//
 // kept for one release: decisions-step
 const shapedAttribute = "shaped"
 
-// shapedPointersOf is the pointers node's `shaped` attribute holds, in their order, a list of its
-// own (pmdoc.AskView.Shaped).
-//
 // kept for one release: decisions-step
 func shapedPointersOf(node *pmdoc.Node) []string {
 	held, _ := pmdoc.AskOf(node).Shaped()
 	return slices.Clone(held)
 }
 
-// withShapedPointers is a copy of node, an ask block, holding pointers as its `shaped` value, and
-// no such attribute where pointers is empty. node itself is left as it was.
-//
 // kept for one release: decisions-step
 func withShapedPointers(node *pmdoc.Node, pointers []string) *pmdoc.Node {
 	shown := *node
@@ -167,27 +130,12 @@ func withShapedPointers(node *pmdoc.Node, pointers []string) *pmdoc.Node {
 	return &shown
 }
 
-// restoredShape is what the restore's write did to the `shaped` pointers of one ask block it wrote
-// into the spec (decisionStepCases.restoredShaped), beside the pointers the block held as the spec
-// last held it (restoredBlock.held), which the write keeps as each reads once the pass is written
-// (restoredPointers): added is each pointer it gave the block that the block held none of - a
-// pointer of the decisions document's block of its ask, moved with it, and a spec block a section
-// that restates its ask links - and moved is each pointer the block held that it rewrote, to where
-// that pointer reads then, "" where it names no block then (movedPointer). They are all of the
-// block's pointers restoreCase leaves out of its comparison with the block the person approved
-// (restoredAskBlocks): a pointer an agent gave the block, or took off it, since the approval is a
-// difference no case carries.
-//
 // kept for one release: decisions-step
 type restoredShape struct {
 	added []string
 	moved map[string]string
 }
 
-// approvedBlock is node, the block the approved version holds under the restored block's id, with
-// each of its pointers the restore's write rewrote on the block it wrote (moved) read as rewritten,
-// left out where rewritten to no block, and every other pointer as it stands.
-//
 // kept for one release: decisions-step
 func (shape restoredShape) approvedBlock(node *pmdoc.Node) *pmdoc.Node {
 	held := shapedPointersOf(node)
@@ -206,15 +154,11 @@ func (shape restoredShape) approvedBlock(node *pmdoc.Node) *pmdoc.Node {
 	return withShapedPointers(node, pointers)
 }
 
-// writtenBlock is node, the block the restore's write wrote, without the pointers that write added
-// (added), every other pointer kept in its order.
-//
 // kept for one release: decisions-step
 func (shape restoredShape) writtenBlock(node *pmdoc.Node) *pmdoc.Node {
 	if len(shape.added) == 0 {
 		return node
 	}
-	// shapedPointersOf answers a list of its own, which the cut may reorder in place.
 	held := shapedPointersOf(node)
 	count := len(held)
 	kept := slices.DeleteFunc(held, func(pointer string) bool { return slices.Contains(shape.added, pointer) })
@@ -224,10 +168,6 @@ func (shape restoredShape) writtenBlock(node *pmdoc.Node) *pmdoc.Node {
 	return withShapedPointers(node, kept)
 }
 
-// decidedAskBlocks is each ask block of a version, as asksAgreeWithTheirNodes read it (shown),
-// whose ask holds an answer, by block id: its own document's row, or the source of a copy, read
-// answered (asks.StateAnswered).
-//
 // kept for one release: decisions-step
 func decidedAskBlocks(shown versionAsks) map[string]bool {
 	decided := map[string]bool{}
@@ -243,17 +183,6 @@ func decidedAskBlocks(shown versionAsks) map[string]bool {
 	return decided
 }
 
-// restoredAskBlocks is each ask block that stands in version's `## Decisions` part, that the
-// restore's write added (written, decisionStepCases.restored), and that restoreCase takes out of
-// both versions, whatever its ask's state - an answered ask returned, or an ask block of the
-// decisions document moved, open ones among them (D1): one the approved version does not hold
-// under its id, and one it holds under that id byte for byte as the person approved it
-// (sameAskBytes) - its question and options with every link, code span and sub-list they hold,
-// multiple and urgency, and its `shaped` pointers but for what the restore's own write did to
-// them (shaped, restoredShape). A block whose words, bytes or pointers moved since is not among
-// them, so the restore that returns it is a difference no case carries (R7) and the restore
-// reports the approval superseded, and neither is a block an agent wrote there.
-//
 // kept for one release: decisions-step
 func restoredAskBlocks(approved, version *pmdoc.Node, written map[string]bool, shaped map[string]restoredShape) map[string]bool {
 	start, end := decisionsPart(version)
@@ -275,9 +204,6 @@ func restoredAskBlocks(approved, version *pmdoc.Node, written map[string]bool, s
 	return restored
 }
 
-// sameAskBytes reports whether two ask blocks render byte for byte the same once each is cut to
-// what a person approves of an ask (askBytes).
-//
 // kept for one release: decisions-step
 func sameAskBytes(a, b *pmdoc.Node) bool {
 	first, err := askBytes(a)
@@ -288,13 +214,6 @@ func sameAskBytes(a, b *pmdoc.Node) bool {
 	return err == nil && first == second
 }
 
-// askBytes is node, an ask block, as a document holding it alone renders it, without what other
-// cases weigh: the server-owned attributes (pmdoc.ServerAttributes, attributeRemovalCase's) and
-// the readings it closes with (readingCase's). What is left is what the person approved of it -
-// its question and options, each link, code span and sub-list among them, urgency, multiple and
-// its `shaped` pointers - under its id; the pointers the restore's own write changed are taken
-// off before (restoredShape).
-//
 // kept for one release: decisions-step
 func askBytes(node *pmdoc.Node) (string, error) {
 	attrs := node.Attrs
@@ -306,39 +225,15 @@ func askBytes(node *pmdoc.Node) (string, error) {
 	return blockMarkdown(&pmdoc.Node{Type: node.Type, Attrs: attrs, Children: content})
 }
 
-// blockMarkdown is node's markdown as a document holding it alone renders it: what a pointer line
-// the decisions step takes out of a spec is named by (decisionStepCases.pointerLines), since a
-// paragraph's block id is minted afresh by every read of a stored version and its text is the
-// paragraph. It names and compares blocks and is stored nowhere, so it runs no search: each node
-// is written at its first choice (pmdoc.AtFirstChoices), whichever markdown it was read from.
-//
 // kept for one release: decisions-step
 func blockMarkdown(node *pmdoc.Node) (string, error) {
 	markdown, _, err := pmdoc.RenderUnsearched(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{pmdoc.AtFirstChoices(node)}})
 	return markdown, err
 }
 
-// pointerLineLead is the words a spec's pointer line to its issue's decisions document holds
-// before the citation, case folded and its whitespace collapsed, and nothing else: none, `see`,
-// `see the decisions in` (or `at`, or with no `the`), or `the decisions are in` (or `live`, or
-// `at`, or with no `the`), as the release before's spec skill had an agent write the line ("The
-// decisions are in" and the decisions document's dispatch:// address), and `the decisions this
-// spec rests on are in`, the line the tests and the e2e seeds write for it. A paragraph whose
-// words before the citation say anything more, such as "The decisions the board rejected twice
-// are in", is a person's prose, which the step keeps.
-//
 // kept for one release: decisions-step
 var pointerLineLead = regexp.MustCompile(`^(see|see (the )?decisions (in|at)|(the )?decisions( this spec rests on)? (are|live) (in|at))?$`)
 
-// isPointerLine reports whether node is the pointer line of a spec's `## Decisions` part to the
-// issue's decisions document, one of documents by ref_key: a paragraph whose one content is the
-// citation of the document itself (a reference to one of its blocks is not one), read from the
-// paragraph's markdown as every reader of a citation reads it (text.Extract). That citation is the
-// paragraph's one reference and its last word, with nothing after it but a full stop and nothing
-// before it but a lead naming the decisions (pointerLineLead). Every other paragraph is a person's
-// prose, which the step keeps: one that cites the document among other words, or that cites a
-// section of it.
-//
 // kept for one release: decisions-step
 func isPointerLine(node *pmdoc.Node, documents map[string]bool, origins text.Origins) bool {
 	if node.Type != "paragraph" || len(documents) == 0 {

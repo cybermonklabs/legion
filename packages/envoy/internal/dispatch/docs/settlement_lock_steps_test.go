@@ -59,8 +59,6 @@ func TestEverySettlementWriterTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database, service := blockIndexService(t)
-	// The carry's path writes only through a form gate; formKept finds no break, so the carry
-	// decides by the carry's rules alone.
 	service.SetFormGate(formKept)
 	rig := &docsWriterRig{database: database, service: service}
 	for _, writer := range []docsWriter{
@@ -74,18 +72,8 @@ func TestEverySettlementWriterTakesTheStoreLockOrder(t *testing.T) {
 	}
 }
 
-// coreIssue is the issue that owns every document of the settlement paths, whose row each path
-// takes first (ownerStep).
 var coreIssue = "CORE-1"
 
-// settledAskTies is a settlement that opens the ask of a block a new session wrote with its
-// version (editAsVersion), whose `shaped` pointer names the requirement block of the same
-// document. A version written while the block had no ask stated none of its shaped ties, so the
-// settlement, which writes no version, states them beside the ask's row (writeOpenedAskTies): the
-// block_refs rows first, naming the ask's node, and their tuples held for the ask.opened:
-// appendEvents states them under it right after the follows' facts (causedByEvent). The ties'
-// rows are the settlement's first write of block_refs, so the table is held; the ties' tuples come
-// after the follows' and are held by their gate.
 func (r *docsWriterRig) settledAskTies() docsWriter {
 	return docsWriter{
 		name: "the opened ask's ties under its ask.opened",
@@ -125,8 +113,6 @@ func (r *docsWriterRig) settledAskTies() docsWriter {
 	}
 }
 
-// tiesCaused answers nil where the ask the settlement opened for block in document holds a shaped
-// tie caused by the ask.opened that records it.
 func (r *docsWriterRig) tiesCaused(ctx context.Context, document, block string) error {
 	var ties int
 	if err := r.database.Pool.QueryRow(ctx, `
@@ -143,17 +129,7 @@ func (r *docsWriterRig) tiesCaused(ctx context.Context, document, block string) 
 	return nil
 }
 
-// settledRetraction is a settlement that retracts the ask of a block a person deleted from the
-// live document, and writes the version without the block. The retraction goes through the one
-// writer of an ask's answer state (asks.Settle), its facts held for the ask.resolved, and writes
-// the ask's row before the version; the block index then states the block's node gone and deletes
-// its row, the artifact.version is appended with what the index stated under it, and then the
-// ask.resolved and the retraction's facts under it (causedByEvent). The ask's row, the block's
-// node and row, the version's event and its tuples are the first writes of their tables, so each
-// is held as its table; the ask.resolved and the retraction's facts come after a write of theirs
-// and are held by their gates.
 func (r *docsWriterRig) settledRetraction() docsWriter {
-	// ask is the ask the run under way retracts, which its ready opens and its gate names.
 	var ask string
 	return docsWriter{
 		name: "the settled answer's facts under its event",
@@ -165,7 +141,6 @@ func (r *docsWriterRig) settledRetraction() docsWriter {
 			docsVersionEventStep(holdDocsTableWrites("events")),
 			docsCausedTuplesStep("the block index's tuple append", docsVersionEvent, holdDocsTableWrites("graph_tuples")),
 			docsGatedEventStep(r, "the retraction's event", "ask.resolved"),
-			// The retraction writes no node, so its facts are graphstore's plain tuple append.
 			docsCausedPlainTuplesStep("the retraction's facts", "the retraction's event", gatedDocsWrites(r, "insert", "graph_tuples", func() string {
 				return docsAnswerStateTuples(ask)
 			})),
@@ -196,17 +171,6 @@ func (r *docsWriterRig) settledRetraction() docsWriter {
 	}
 }
 
-// settledCopy is the settlement of a document of the issue written with the ask block of another
-// document of it, whose ask is open: the block is a copy of that ask, opens none, and writes no
-// version, so the settlement states the block node's copied_from to its source as a claim at the
-// sentinel (claimCopies). A copy keeps its provenance in its bytes on a fleet of one build
-// (keptAskState: copied_from and copied_from_document, whatever its source's state), so the
-// copy's first settlement, which classifies it, writes that into the copy and versions it, and
-// states the claim under that version's event. The settlement this path holds is therefore the
-// next one, after a session's edit that versions itself (editAsVersion): it finds the copy as the
-// first left it, writes no version, and states the claim again at the sentinel, which appends
-// nothing the node does not hold. That claim is the settlement's first write of graph_tuples, so
-// the table is held. Each run writes a copy of its own.
 func (r *docsWriterRig) settledCopy(t *testing.T, ctx context.Context) docsWriter {
 	const block = "lock-copied"
 	source := blockAskOn(t, r.service, r.settledDocument(t, ctx, "lock-steps-source", "# Source\n\n"+askBlockMarkdown(block)), block).ID
@@ -249,15 +213,7 @@ func (r *docsWriterRig) settledCopy(t *testing.T, ctx context.Context) docsWrite
 	}
 }
 
-// settledInvalidAsk is a settlement of a document whose ask block, opened by an earlier
-// settlement, a person left with an empty question: the block fails the strict read, the
-// settlement writes its `invalid` attribute into the live tree (block.invalid) and versions the
-// document, and states the reason on the ask's node under the version's event
-// (asks.PlanInvalidReasons). The block index's node and row, the version's event and its tuples are
-// the first writes of their tables, so each is held as its table; the block.invalid and the
-// reason come after a write of theirs and are held by their gates.
 func (r *docsWriterRig) settledInvalidAsk() docsWriter {
-	// ask is the ask whose block the run under way empties, which its gate names.
 	var ask string
 	return docsWriter{
 		name: "PlanInvalidReasons",
@@ -291,13 +247,6 @@ func (r *docsWriterRig) settledInvalidAsk() docsWriter {
 	}
 }
 
-// settledDecision is a settlement that versions a decision block a new session wrote into the live
-// document. The version's block index plans the typed-node pass with it (refs.PlanBlocks): its one
-// node write writes the blocks' nodes and the node of the session that introduced the decision
-// (through graphstore's AuthorFacts), in one statement in ascending (kind, id), then the block
-// rows, then the document's block_refs rows, the decision's tie among them, before the
-// artifact.version and what the pass stated under it. The session is new, so its node is held as
-// a row another transaction inserted and has not committed, in that same node statement.
 func (r *docsWriterRig) settledDecision() docsWriter {
 	return docsWriter{
 		name: "the typed-node pass in the block index",
@@ -348,18 +297,7 @@ func (r *docsWriterRig) settledDecision() docsWriter {
 	}
 }
 
-// settledCarry is a settlement whose version holds again, byte for byte, the text a person
-// approved, while the approval request an agent opened over the version that changed it is open.
-// The settlement indexes the version, moves the request to it (MoveApprovalAsk: the request's row
-// and its ask.edited), and carries the approval (carryApproval), whose answer of the request goes
-// through the one writer of an ask's answer state (answerApprovalAsk): the approver's node, then
-// the request's row, then the ask.answered and the answer's facts under it. The approval's
-// artifact.approved and the version's artifact.version follow. The approver is new to each run, so
-// the approver's node is held as a row another transaction inserted and has not committed; the
-// request's answered row, the ask.answered, the answer's facts and the two events after them come
-// after a write of their tables and are held by their gates.
 func (r *docsWriterRig) settledCarry() docsWriter {
-	// request is the approval request the run under way answers, which its gates name.
 	var request string
 	return docsWriter{
 		name: "answerApprovalAsk",
@@ -423,10 +361,6 @@ func (r *docsWriterRig) settledCarry() docsWriter {
 	}
 }
 
-// openMarkedApprovalRequest stores an open approval request by agent over version of document,
-// waiting on the person, as the approval route writes one, and states it on its node as the boot
-// step's backfill states a row written before the store (graphcensus.BackfillAsks), so the
-// request's row names its node and the carry's answer is stated there. It answers the request.
 func (r *docsWriterRig) openMarkedApprovalRequest(t *testing.T, ctx context.Context, document, name string, agent model.Actor, version int) string {
 	t.Helper()
 	documents := []model.AskApprovalDocument{{ArtifactID: document, Name: name, Version: version, RequestedVersion: version}}
@@ -449,8 +383,6 @@ func (r *docsWriterRig) openMarkedApprovalRequest(t *testing.T, ctx context.Cont
 	return request
 }
 
-// answerStateCaused answers nil where the newest answer_state of ask's node is state, caused by an
-// event of type eventType: the run the test followed is the one that committed.
 func (r *docsWriterRig) answerStateCaused(ctx context.Context, ask, state, eventType string) error {
 	var held, caused string
 	err := r.database.Pool.QueryRow(ctx, `
@@ -470,8 +402,6 @@ func (r *docsWriterRig) answerStateCaused(ctx context.Context, ask, state, event
 	return nil
 }
 
-// settledDocument writes a document of CORE-1 holding markdown through the request path and runs
-// the settlement its seed leaves owed, which opens the ask of each ask block it holds.
 func (r *docsWriterRig) settledDocument(t *testing.T, ctx context.Context, slug, markdown string) string {
 	t.Helper()
 	document := writeDocumentThroughTheRequestPath(t, r.service, r.database, slug, markdown)
@@ -482,14 +412,8 @@ func (r *docsWriterRig) settledDocument(t *testing.T, ctx context.Context, slug,
 	return document
 }
 
-// --- the steps the settlement paths share -------------------------------------------------
-
-// docsVersionEvent is the name of a path's version event step (docsVersionEventStep), which the
-// steps it causes name.
 const docsVersionEvent = "the version's event"
 
-// docsVersionEventStep is the append of the artifact.version that records a settlement's version,
-// held by hold.
 func docsVersionEventStep(hold func(t *testing.T, ctx context.Context, holder pgx.Tx, run docsRun)) docsStep {
 	return docsStep{
 		name: docsVersionEvent, order: docsEventStep,
@@ -498,8 +422,6 @@ func docsVersionEventStep(hold func(t *testing.T, ctx context.Context, holder pg
 	}
 }
 
-// docsGatedEventStep is the append of the path's event of type eventType, after an event the path
-// appended before it, so it is held by its gate.
 func docsGatedEventStep(r *docsWriterRig, name, eventType string) docsStep {
 	return docsStep{
 		name: name, order: docsEventStep,
@@ -509,8 +431,6 @@ func docsGatedEventStep(r *docsWriterRig, name, eventType string) docsStep {
 	}
 }
 
-// docsCausedTuplesStep is an append of tuples under the event of the step cause names, or the
-// path's one event where it names none, held by hold.
 func docsCausedTuplesStep(name, cause string, hold func(t *testing.T, ctx context.Context, holder pgx.Tx, run docsRun)) docsStep {
 	return docsStep{
 		name: name, order: docsTupleStep, caused: true, cause: cause, fenced: true,
@@ -519,26 +439,18 @@ func docsCausedTuplesStep(name, cause string, hold func(t *testing.T, ctx contex
 	}
 }
 
-// docsCausedPlainTuplesStep is docsCausedTuplesStep for an append that carries no node of its
-// write, which graphstore queues as a plain insert (docsPlainTupleStatement).
 func docsCausedPlainTuplesStep(name, cause string, hold func(t *testing.T, ctx context.Context, holder pgx.Tx, run docsRun)) docsStep {
 	step := docsCausedTuplesStep(name, cause, hold)
 	step.at = docsPlainTupleStatement
 	return step
 }
 
-// docsBlockRowsAt is the block index's document_blocks rows, written first by the statement at:
-// the delete of a block the version no longer holds, or the insert of one it adds.
 func docsBlockRowsAt(at string) docsStep {
 	step := docsBlockRowsStep("the block nodes")
 	step.at = at
 	return step
 }
 
-// docsAskRowWriteStep is a write of an ask's row by asks.Settle or a move of an approval request:
-// the row names the ask's node, which the path does not write, so no node step orders it. The
-// settlement read the row `for no key update` before, a row share lock no hold here conflicts
-// with.
 func docsAskRowWriteStep(name string, hold func(t *testing.T, ctx context.Context, holder pgx.Tx, run docsRun)) docsStep {
 	return docsStep{
 		name: name, order: docsProjectionStep, fenced: true,
@@ -547,15 +459,10 @@ func docsAskRowWriteStep(name string, hold func(t *testing.T, ctx context.Contex
 	}
 }
 
-// docsAnswerStateTuples is the gate's condition on the answer_state tuple of ask's node.
 func docsAnswerStateTuples(ask string) string {
 	return "new.from_kind = 'ask' and new.from_id = " + docsLiteral(ask) + " and new.kind = " + docsLiteral(graphstore.TupleAnswerState)
 }
 
-// --- the gate -----------------------------------------------------------------------------
-
-// docsGateFunction is the trigger function every gate runs: it takes, in share mode, the advisory
-// key its trigger names, which waits while a holder takes that key alone.
 const docsGateFunction = `
 	create or replace function lock_steps_gate() returns trigger language plpgsql as $$
 	begin
@@ -563,18 +470,8 @@ const docsGateFunction = `
 		return new;
 	end $$`
 
-// docsGateKeys hands out the advisory key of each gate, one no other gate of the test binary
-// takes.
 var docsGateKeys atomic.Int64
 
-// gatedDocsWrites holds a step whose table the path wrote at an earlier step, so no hold of the
-// table stops it there: a trigger before operation on table, on the rows when picks out, waits on
-// an advisory key the holder takes. The trigger is made outside the holder, committed before the
-// run starts, and when is read then, so it names what the run's ready wrote. It stays when the run
-// is over and takes its key at each row it picks out, which nothing holds again: each gate has a
-// key of its own. The write waits in the trigger, so the statement it waits at is the statement
-// that writes the row, and it holds the table's row exclusive lock by then, which an earlier step
-// of the same table already showed.
 func gatedDocsWrites(r *docsWriterRig, operation, table string, when func() string) func(t *testing.T, ctx context.Context, holder pgx.Tx, run docsRun) {
 	return func(t *testing.T, ctx context.Context, holder pgx.Tx, _ docsRun) {
 		t.Helper()
@@ -592,7 +489,6 @@ func gatedDocsWrites(r *docsWriterRig, operation, table string, when func() stri
 	}
 }
 
-// docsLiteral is value as a SQL string literal, for a gate's condition.
 func docsLiteral(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "''") + "'"
 }

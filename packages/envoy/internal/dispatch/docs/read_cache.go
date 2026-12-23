@@ -43,16 +43,11 @@ type DocumentStamp struct {
 	Row     string
 }
 
-// documentStampSQL selects the room $1's DocumentStamp, its version and then its row, in one
-// statement, so the version and the xmin of the row standing there are of one snapshot: the head as
-// head reads it (headVersion), then the row at it by its primary key. A load reads it as a subquery
-// of its own statement (readStoredLog), so its stamp is this one.
 const documentStampSQL = `
 		select h.version, coalesce(u.xmin::text, '') as row_xmin
 		from (select ` + headVersion + ` as version) h
 		left join doc_updates u on u.artifact_id = $1 and u.version = h.version`
 
-// readDocumentStamp is the room's DocumentStamp, read through q (documentStampSQL).
 func readDocumentStamp(ctx context.Context, q store.Queryer, room string) (DocumentStamp, error) {
 	stamp, err := scanDocumentStamp(q.QueryRow(ctx, documentStampSQL, room))
 	if err != nil {
@@ -61,7 +56,6 @@ func readDocumentStamp(ctx context.Context, q store.Queryer, room string) (Docum
 	return stamp, nil
 }
 
-// scanDocumentStamp reads row, a row of documentStampSQL, as the DocumentStamp it names.
 func scanDocumentStamp(row pgx.Row) (DocumentStamp, error) {
 	var stamp DocumentStamp
 	err := row.Scan(&stamp.Version, &stamp.Row)
@@ -79,8 +73,6 @@ const (
 	ColdReadBudgetMax = memorybudget.Ceiling
 )
 
-// readBudgetFor returns the cold-read cache budget in bytes for a process with this
-// Go memory limit. math.MaxInt64 means no limit is configured.
 func readBudgetFor(memoryLimit int64) int64 {
 	if memoryLimit == math.MaxInt64 {
 		return ColdReadBudgetDefault
@@ -88,22 +80,8 @@ func readBudgetFor(memoryLimit int64) int64 {
 	return memorybudget.Share(memoryLimit, ColdReadBudgetMin, ColdReadBudgetMax)
 }
 
-// coldReadTimeout bounds a cold read's fold of the stored history (LoadDocument), which belongs to
-// the document rather than to the request that started it, so no request's end cancels it. It runs
-// on the service's clock (Deps.Clock), so a test drives it with a fake.
 var coldReadTimeout = 60 * time.Second
 
-// documentRead is the rendering, tokens, blocks and paths of one document tree. A cold entry
-// belongs to the stored state its stamp names; a resident entry belongs to a room's fragment
-// generation. Nothing writes the entry once built. Reads hand out its strings, a copy of its
-// blocks (a caller writes References into its slice) and a copy of a path's entries. Table
-// metadata is shared with later reads of the same entry and must not be written through.
-//
-// tree is the tree the entry was rendered from, kept only by the cold reads' cache for a document
-// holding an ask block (TextWithAsks). Resident entries never keep a tree (holdsAsk records that
-// the document holds an ask block so askedText reads the tree under live.View). It is shared too:
-// the attributes are taken off a copy of the path to each block that holds one
-// (withoutAskServerAttributes).
 type documentRead struct {
 	artifactID string
 	stamp      DocumentStamp
@@ -116,17 +94,12 @@ type documentRead struct {
 	weight     int64
 }
 
-// documentReads holds a documentRead for each document a cold read rendered, the most recently
-// read first, while their weights together stay within budget: one entry for a document, a
-// rendering of a newer stamp replacing the older. A read uses an entry only while the store's stamp
-// is still its stamp, so an entry another task's write has moved past is never served.
 type documentReads struct {
 	mu      sync.Mutex
 	entries map[string]*list.Element
 	order   *list.List
 	bytes   int64
 	budget  int64
-	// flights folds each (document, stamp) once however many reads miss it at once.
 	flights singleflight.Group
 }
 
@@ -134,15 +107,12 @@ func newDocumentReads(budget int64) *documentReads {
 	return &documentReads{entries: make(map[string]*list.Element), order: list.New(), budget: budget}
 }
 
-// figures is the cache's weight, its entry count and its budget, for the room figures.
 func (r *documentReads) figures() ReadCacheFigures {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return ReadCacheFigures{Bytes: r.bytes, Entries: len(r.entries), Budget: r.budget}
 }
 
-// get is artifactID's rendering when it was rendered from the state stamp names, which it marks the
-// most recently read; nil otherwise.
 func (r *documentReads) get(artifactID string, stamp DocumentStamp) *documentRead {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -158,11 +128,6 @@ func (r *documentReads) get(artifactID string, stamp DocumentStamp) *documentRea
 	return read
 }
 
-// put stores read as its document's rendering in place of any it held, then drops the least
-// recently read renderings until the cache's weight is within its budget. A rendering heavier than
-// an eighth of the budget is not stored, and the one it replaces goes. put does not compare stamps:
-// a slow fold of an older stamp can replace a newer rendering, which costs the next read a refold,
-// never a stale read, since get serves an entry only at the stamp its caller just read.
 func (r *documentReads) put(read *documentRead) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -185,20 +150,11 @@ func (r *documentReads) removeLocked(element *list.Element) {
 	r.bytes -= read.weight
 }
 
-// Overheads documentRead.weight counts beside the bytes its strings and slices hold: the entry's
-// own struct with its list element and its slot in the cache's map; and a path's slot in the paths
-// map, its key and value and the slot's control byte, at the load a map's table holds just after it
-// grows (7/16 of its slots), so no map is counted as holding fewer slots than it allocated.
 const (
 	readEntryOverhead = int64(unsafe.Sizeof(documentRead{})) + 128
 	readPathOverhead  = (int64(unsafe.Sizeof("")+unsafe.Sizeof(pmdoc.BlockPath{})) + 1) * 16 / 7
 )
 
-// measure is the bytes the rendering's strings and slices hold, and its fixed overheads. A block id
-// is counted where each part of the rendering holds it - a block, a path's key, a table's list of
-// the blocks it holds - but not again on the path entries that name it. Storage that paths share
-// is counted once however many share it (tablePositionsWeight), and so is a table block's rows
-// (blockTableWeight). A kept tree is counted whole (treeWeight).
 func (read *documentRead) measure() int64 {
 	weight := readEntryOverhead + int64(len(read.artifactID)+len(read.stamp.Row)+len(read.markdown)+len(read.token))
 	weight += int64(cap(read.blocks)) * int64(unsafe.Sizeof(model.ArtifactBlock{}))
@@ -230,15 +186,12 @@ func (read *documentRead) measure() int64 {
 	return weight + tablePositionsWeight(positions) + treeWeight(read.tree)
 }
 
-// Overheads treeWeight counts besides attribute heaps: a node's struct, a mark's slot
-// and a child's slot.
 const (
 	treeNodeOverhead  = int64(unsafe.Sizeof(pmdoc.Node{}))
 	treeMarkOverhead  = int64(unsafe.Sizeof(pmdoc.Mark{}))
 	treeChildOverhead = int64(unsafe.Sizeof((*pmdoc.Node)(nil)))
 )
 
-// treeWeight estimates the retained heap of a tree. A nil tree holds none.
 func treeWeight(node *pmdoc.Node) int64 {
 	if node == nil {
 		return 0
@@ -255,11 +208,6 @@ func treeWeight(node *pmdoc.Node) int64 {
 	return weight
 }
 
-// blockTableWeight is the bytes a table block's rows hold beside the strings they name: a cell's
-// id and opening words, and its header's (the header row's), are the strings the table's paths
-// hold (pmdoc.BlockPathsAndTableRows lists them from the same layout), which a path's key and its
-// table position count. A stored tree carries a block id on every row and cell, since settlement
-// mints them before it persists.
 func blockTableWeight(table *model.BlockTable) int64 {
 	weight := int64(unsafe.Sizeof(model.BlockTable{})) + int64(cap(table.Rows))*int64(unsafe.Sizeof(model.BlockTableRow{}))
 	for _, row := range table.Rows {
@@ -268,11 +216,6 @@ func blockTableWeight(table *model.BlockTable) int64 {
 	return weight
 }
 
-// tablePositionsWeight is the bytes the distinct table positions hold, each once however many paths
-// share it (every block in a cell shares its cell's), and the storage they point into, each once
-// however many positions point at it (pmdoc.BlockPathsAndTableRows shares it within a table): a row's cells'
-// opening words, a header's text and its slot in the table's array of headers, and the slots of the
-// table's array of ordinals that Row and Column point at.
 func tablePositionsWeight(positions map[*pmdoc.TablePosition]struct{}) int64 {
 	weight := int64(len(positions)) * int64(unsafe.Sizeof(pmdoc.TablePosition{}))
 	cells := make(map[*string]struct{})
@@ -307,9 +250,6 @@ func tablePositionsWeight(positions map[*pmdoc.TablePosition]struct{}) int64 {
 	return weight
 }
 
-// buildDocumentRead makes the cold cache's entry, named by artifactID and the stored stamp, from
-// tree and its rendering, which render makes, and measures its weight. A refusal leaves the caller
-// to answer from the tree.
 func buildDocumentRead(artifactID string, stamp DocumentStamp, tree pmdoc.ValidDocument, render func() (*layoutRendering, error)) (*documentRead, error) {
 	read, err := assembleDocumentRead(tree, render)
 	if err != nil {
@@ -323,10 +263,6 @@ func buildDocumentRead(artifactID string, stamp DocumentStamp, tree pmdoc.ValidD
 	return read, nil
 }
 
-// assembleDocumentRead reads tree's placement once for all paths and table rows, then makes
-// the blocks and their tokens, with the markdown and offsets of that exact tree that render
-// makes. The entry leaves tree nil; cold-cache callers retain tree themselves when holdsAsk is
-// true (buildDocumentRead). A refusal preserves each read's own error from the tree.
 func assembleDocumentRead(tree pmdoc.ValidDocument, render func() (*layoutRendering, error)) (*documentRead, error) {
 	paths, rows, err := tree.BlockPathsAndTableRows()
 	if err != nil {
@@ -343,13 +279,8 @@ func assembleDocumentRead(tree pmdoc.ValidDocument, render func() (*layoutRender
 	return &documentRead{markdown: content.markdown, token: content.token, blocks: content.blocks, paths: paths, holdsAsk: holdsAsk}, nil
 }
 
-// errRenderingUnread is a render with no search of a tree a block of which does not read back at
-// its first reading (unsearchedRendering), which a read spells within a place instead
-// (readRendering).
 var errRenderingUnread = errors.New("a block of the document does not read back at its first reading")
 
-// unsearchedRead is the render a cold fold makes of tree, its render with no search that reads
-// every block back (unsearchedRendering), or errRenderingUnread where one does not read back.
 func unsearchedRead(tree pmdoc.ValidDocument) func() (*layoutRendering, error) {
 	return func() (*layoutRendering, error) {
 		rendering, err := unsearchedValidRendering(tree)
@@ -360,35 +291,17 @@ func unsearchedRead(tree pmdoc.ValidDocument) func() (*layoutRendering, error) {
 	}
 }
 
-// coldFold is a fold of a document's stored history: read, its rendering, which it stored; tree,
-// the tree it was rendered from, which a read computes its answer from when read is nil because
-// the tree is outside what the rendering takes; treeErr, why the stored document has no tree. All
-// three are zero for a document with no stored state.
 type coldFold struct {
 	read    *documentRead
 	tree    *pmdoc.Node
 	treeErr error
 }
 
-// coldRead is the read of artifactID when neither a transaction's fork nor a resident room holds
-// it: the rendering of the stored state the store's stamp names now, from the cache, or else from
-// one fold of the history (foldDocument) that every read missing that state at once shares. It
-// returns the rendering, or a nil rendering and the tree when the tree is outside what the
-// rendering takes, or neither for a document with no stored state.
-//
-// The fold is the document's: it runs on a context no request's end cancels, bounded by the
-// cache's timeout, so a read whose request ends gets its own context's error at once and leaves
-// the fold to the others. Only the read's own context decides that it ended. A fold that fails
-// fails the room, as a failed room load does, and reaches each read as ErrServiceUnavailable,
-// unless the history does not decode, which is ErrDocumentUnloadable, the state a rebuild repairs.
 func (s *Service) coldRead(ctx context.Context, artifactID string) (*documentRead, *pmdoc.Node, error) {
 	stamp, err := s.persistence.DocumentStamp(ctx, artifactID)
 	return s.coldReadAt(ctx, artifactID, stamp, err)
 }
 
-// coldReadAt is coldRead from the store's answer to the read of artifactID's stamp: stamp, or
-// stampErr, why the store could not read it. coldRead reads the stamp itself; a list's read of
-// many documents reads every one's in one batch (askedTexts, VersionedStore.DocumentStamps).
 func (s *Service) coldReadAt(ctx context.Context, artifactID string, stamp DocumentStamp, stampErr error) (*documentRead, *pmdoc.Node, error) {
 	if stampErr != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -426,16 +339,6 @@ func (s *Service) coldReadAt(ctx context.Context, artifactID string, stamp Docum
 	}
 }
 
-// foldDocument loads artifactID's stored history decoded once (LoadDocument), reads its tree and
-// renders it (foldLoaded), storing the rendering under the stamp the load read in its own
-// transaction, never the one read before the miss, so a write between the two cannot store old
-// content under a new stamp. A tree a block of which does not read back at its first reading is
-// spelled within a read's place (readValidRendering), once for every read that missed the stamp,
-// on the fold's own context; a spelling that fails leaves the fold its tree, as a refused
-// rendering does.
-// Its error is the load's, or a panic recovered from any of it: singleflight re-panics an
-// unrecovered panic of a call it has waiters for in a goroutine nothing can recover, where a read
-// panicking on the request's own goroutine would fail that one request.
 func (s *Service) foldDocument(ctx context.Context, artifactID string) (fold coldFold, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -452,8 +355,6 @@ func (s *Service) foldDocument(ctx context.Context, artifactID string) (fold col
 		}
 		return coldFold{}, err
 	}
-	// A rendering refused leaves the fold its tree, from which each read computes its own answer
-	// and refusal, as it would without the cache.
 	fold, renderErr := foldLoaded(artifactID, loaded)
 	if errors.Is(renderErr, errRenderingUnread) {
 		if valid, err := pmdoc.ValidateReadDocument(fold.tree); err == nil {
@@ -469,12 +370,6 @@ func (s *Service) foldDocument(ctx context.Context, artifactID string) (fold col
 	return fold, nil
 }
 
-// foldLoaded is the fold of loaded, a document its caller has just decoded and holds alone: its
-// tree read once and validated once (pmdoc.ReadUnshared) and rendered with no search without
-// validating it again (buildDocumentRead, unsearchedRead). A tree the read refuses is the fold's
-// treeErr, the read's error through documentSchemaError as treeOf gives it; a tree the rendering
-// refuses, or a block of which does not read back (errRenderingUnread), is the fold's tree without
-// a read, and renderErr is why. A loaded state without a document is the empty fold.
 func foldLoaded(artifactID string, loaded LoadedDocument) (fold coldFold, renderErr error) {
 	if loaded.Doc == nil {
 		return coldFold{}, nil

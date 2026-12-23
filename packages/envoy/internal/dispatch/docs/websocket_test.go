@@ -30,20 +30,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// connectPeer connects login's browser to artifactID's room through the document server at
-// serverURL, at the schema version and creatable version the dashboard presents
-// (schemapage.Query). The socket joins read-only and sends no token: the room applies none of its
-// updates until the answer to one (connectWriter).
 func connectPeer(t *testing.T, serverURL, artifactID, login string) *docstest.Peer {
 	t.Helper()
 	url := "ws" + strings.TrimPrefix(serverURL, "http") + "/ws/doc/" + artifactID + "?" + schemapage.Query()
 	return docstest.Dial(t, url, http.Header{"X-Dispatch-User": []string{login}}, artifactID, crdt.New())
 }
 
-// connectWriter connects login's browser as connectPeer does and sends its token as the dashboard's
-// provider does as its socket opens, so the room takes its edits once the answer comes: a socket
-// joins its room read-only and is made writable by the answer to its token
-// (Service.authorizeSchemaVersion). It does not check the scope the answer grants.
 func connectWriter(t *testing.T, serverURL, artifactID, login string) *docstest.Peer {
 	t.Helper()
 	peer := connectPeer(t, serverURL, artifactID, login)
@@ -53,11 +45,6 @@ func connectWriter(t *testing.T, serverURL, artifactID, login string) *docstest.
 	return peer
 }
 
-// socketDeadline is the shared wait's give-up for a socket read, or zero under -timeout 0.
-// A caller can read on a goroutine other than the test's, where t.Fatalf may not be called,
-// so a give-up that has already passed is reported with t.Errorf.
-// A gorilla connection cannot read again after a timeout, so this deadline ends the read
-// rather than polling it.
 func socketDeadline(t *testing.T) time.Time {
 	t.Helper()
 	deadline, bounded := testwait.GiveUpAt(t)
@@ -67,13 +54,6 @@ func socketDeadline(t *testing.T) time.Time {
 	return deadline
 }
 
-// documentDialer is the dialer a test opens a document socket with: gorilla's DefaultDialer, but
-// with its handshake bounded by the shared wait's give-up, not DefaultDialer's fixed 45 s.
-// The server's whole admission of the socket runs inside that handshake - the issue read,
-// the room's load and the browser's registration (Service.authorize) all come before its 101 - and
-// takes as long as the store and the machine take, so a dial that is merely slow on a loaded
-// machine is not read as one that failed. It is safe on a goroutine other than the test's: a
-// deadline already used up is reported with t.Error, and the dial then fails at once.
 func documentDialer(t *testing.T) *gws.Dialer {
 	t.Helper()
 	dialer := *gws.DefaultDialer
@@ -82,18 +62,16 @@ func documentDialer(t *testing.T) *gws.Dialer {
 		dialer.HandshakeTimeout = time.Until(deadline)
 		if dialer.HandshakeTimeout <= 0 {
 			t.Errorf("the shared wait's give-up for the document handshake has passed")
-			// Zero disables Gorilla's handshake deadline; a negative timeout expires at once.
 			dialer.HandshakeTimeout = -time.Nanosecond
 		}
 	}
 	return &dialer
 }
 
-// authenticateHocuspocusPeer completes token authentication and returns the server's reply.
 func authenticateHocuspocusPeer(t *testing.T, connection *gws.Conn, artifactID string) (subtype uint64, scope string) {
 	t.Helper()
 	sendToken(t, connection, artifactID, "0")
-	decoder := readUntil(t, connection, 2) // Hocuspocus authentication.
+	decoder := readUntil(t, connection, 2)
 	subtype, err := decoder.ReadVarUint()
 	if err != nil {
 		t.Fatalf("read Hocuspocus authentication subtype: %v", err)
@@ -105,13 +83,6 @@ func authenticateHocuspocusPeer(t *testing.T, connection *gws.Conn, artifactID s
 	return subtype, scope
 }
 
-// awaitServerClose reads connection, discarding every frame, until the server ends the socket,
-// and fails the test, naming what, when the read ended on socketDeadline instead. The two ends
-// are different facts, and a read loop that stops at the first error cannot tell them apart: a
-// server that never closed the socket would end the loop at the deadline as surely as one that
-// closed it at once. The server's end is any error that is not a timeout - a close frame
-// (*websocket.CloseError), or the connection closed under the read - and the error it ended on is
-// returned for a row that wants a particular one.
 func awaitServerClose(t *testing.T, connection *gws.Conn, what string) error {
 	t.Helper()
 	connection.SetReadDeadline(socketDeadline(t))
@@ -163,8 +134,7 @@ func TestIssueCloseClosesOpenDocumentConnection(t *testing.T) {
 func TestIssueReopenClosesADocumentConnectionAdmittedWhileClosed(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// recreated gives the room's state the flag a recreated state starts with.
+		name      string
 		recreated bool
 	}{
 		{name: "the state the close flagged closed"},
@@ -189,10 +159,6 @@ func TestIssueReopenClosesADocumentConnectionAdmittedWhileClosed(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			// The premise: the room admitted the reader read-only, so it drops what the reader
-			// types and keeps the connection. The room handles one connection's frames in order, so
-			// once it answers the request the reader sends after its keystroke, it has handled the
-			// keystroke.
 			typeOver(t, reader, "before", "refused")
 			for len(reader.Answers) > 0 {
 				<-reader.Answers
@@ -221,11 +187,7 @@ func TestIssueReopenClosesADocumentConnectionAdmittedWhileClosed(t *testing.T) {
 			}
 
 			setIssueClosed(false)
-			// The regression check: the reopen ends the connection admitted read-only, which the
-			// browser's provider answers by reconnecting.
 			testwait.Receive(t, "the reopen to end the connection admitted while the issue was closed", reader.Ended)
-			// The room a connection now loads takes edits. It loads from the store, so its copy
-			// also shows the read-only reader's keystroke never reached the store.
 			editor := connectWriter(t, httpServer.URL, artifactID, "alice")
 			if err := editor.AwaitText(t, peerMarkdown, "before\n"); err != nil {
 				t.Fatal(err)
@@ -236,13 +198,6 @@ func TestIssueReopenClosesADocumentConnectionAdmittedWhileClosed(t *testing.T) {
 	}
 }
 
-// admittedRequest is request on a request context of its own carrying the admission ServeHTTP
-// puts on every document socket's context, that context's cancel included, and the one read of
-// the document's issue ServeHTTP makes for it, for the person the request's header names, as the
-// header identity ServeHTTP falls back to resolves them (requestCaller), so that only the document
-// service's own conditions can leave it read-only: authorize fills the admission in and takes that
-// read, and cancelling the context with errSchemaRevoked is how a re-check closes the socket
-// (revokeUnless).
 func admittedRequest(t *testing.T, service *Service, request *http.Request) *http.Request {
 	t.Helper()
 	ctx, cancel := context.WithCancelCause(request.Context())
@@ -322,8 +277,6 @@ func TestSchemaAdmissionAuthorizesAPagePresentingItsCreatableVersionReadWrite(t 
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load the document's room: %v", err)
 	}
-	// The token's answer is the admission the socket's own context carries, so it is asked on that
-	// context, as ygo asks it on the one it served the connection on.
 	authenticated, err := service.authorizeSchemaVersion(request.Context(), artifactID, version)
 	if err != nil || authenticated.ReadOnly {
 		t.Fatalf("token authorization = %#v, %v; want read-write", authenticated, err)
@@ -408,9 +361,6 @@ func TestCorruptLoadRefusesTheSocketAndReadsAsUnloadable(t *testing.T) {
 	}
 }
 
-// refusedForTheItemCap checks a refusal naming the item count an update's header declares, the
-// count read from that header alone: the refusal the store writes for that count
-// (itemCapRefusal), rather than the sentence written again here.
 func refusedForTheItemCap(t *testing.T, what string, err error, items uint64) {
 	t.Helper()
 	want := itemCapRefusal(items, maxUpdateItems)
@@ -491,8 +441,6 @@ func TestTheStoreJudgesAnUpdateByItsHeader(t *testing.T) {
 				Settle:      time.Hour,
 			})
 			testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
-			// The failed room's eviction is held, so the failure it carries is still the room's
-			// to read below: the eviction releases the room's state as it goes.
 			hold := make(chan struct{})
 			defer close(hold)
 			service.beforeFailedEviction = func(room string) {
@@ -512,14 +460,6 @@ func TestTheStoreJudgesAnUpdateByItsHeader(t *testing.T) {
 	}
 }
 
-// panickingRoomLoadStore panics in the store read a room's load makes
-// (servicePersistenceAdapter.LoadDoc), for the first load of one room and no other read. That
-// panic is the one way a load fails with nothing of this service still to run on its goroutine:
-// the read hands ygo no bytes, so ygo decodes nothing after it, and a panic out of the hook ygo
-// calls next is recovered there (bootstrapLoadedState) or swallowed by ygo's own safeHook.
-//
-// cancel, where a row sets one, ends the caller's context inside that read and before the panic,
-// so the caller whose Apply meets ygo's answer has gone and can fail nothing.
 type panickingRoomLoadStore struct {
 	VersionedStore
 	room   string
@@ -555,8 +495,7 @@ func (s *panickingRoomLoadStore) Load(ctx context.Context, room string) (persist
 func TestALoadThatPanicsFailsItsRoomWhereThePanicIsMet(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// callerGone ends the caller's context inside the read that panics.
+		name       string
 		callerGone bool
 	}{
 		{name: "a caller still waiting for the load"},
@@ -574,8 +513,6 @@ func TestALoadThatPanicsFailsItsRoomWhereThePanicIsMet(t *testing.T) {
 				Settle:      time.Hour,
 			})
 			testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
-			// The failed room's eviction is held, so the failure the load leaves is still the
-			// room's to read below: the eviction releases the room's state as it goes.
 			evicting := make(chan struct{})
 			releaseEviction := sync.OnceFunc(func() { close(evicting) })
 			defer releaseEviction()
@@ -600,8 +537,6 @@ func TestALoadThatPanicsFailsItsRoomWhereThePanicIsMet(t *testing.T) {
 				t.Error("the panicking load left its record behind, which no instance will take")
 			}
 
-			// The load that begins after it. Its caller waits for the failed room's eviction
-			// (awaitRoomRecovery), so this reads what that load left, not what the one before it did.
 			releaseEviction()
 			if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 				t.Fatalf("the load after the one that panicked: %v, want the document loaded", err)
@@ -709,8 +644,6 @@ func TestDocumentSocketRefusesARoomOutsideTheSchema(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			service, artifactID := newTestService(t)
-			// The refused socket's close takes the service's close-frame span (closeRefusedSocket),
-			// which ends at the shared give-up rather than production's one second of the wall clock.
 			service.srv.CloseFrameTimeout = socketWriteTimeout(clock.DeadlineAt(testwait.GiveUpAt(t)), 0)
 			seedServiceText(t, service, artifactID, "before")
 			test.corrupt(t, service, artifactID)
@@ -755,19 +688,12 @@ func TestShutdownClosesDocumentPeers(t *testing.T) {
 		t.Fatalf("connect live document: response=%#v err=%v", response, err)
 	}
 	defer connection.Close()
-	// The server counts the browser in the socket's authorization (Service.authorize), which ygo
-	// runs before the upgrade, so the count stands before the dial above returns and the read finds
-	// it at once. The read is bounded by the test binary's deadline alone, and its failure prints
-	// the last count.
 	testwait.Until(t, "the document's room to count the browser's connection", func() (string, bool) {
 		state := service.room(artifactID)
 		state.mu.Lock()
 		defer state.mu.Unlock()
 		return fmt.Sprintf("%d connections", len(state.connected)), len(state.connected) == 1
 	})
-	// Sending the Hocuspocus token, the peer's first message, clears ygo's 30-second first-read
-	// HandshakeTimeout deadline, and awaiting its authentication reply confirms ygo has read it,
-	// so awaitServerClose observes Service.Shutdown's close rather than a handshake timeout.
 	subtype, scope := authenticateHocuspocusPeer(t, connection, artifactID)
 	if subtype != 2 {
 		t.Fatalf("document authentication = subtype %d (%q), want authenticated (2)", subtype, scope)
@@ -840,10 +766,6 @@ func TestShutdownReturnsAtItsDeadlineWithAnEditorConnectedAndAnAppendLocked(t *t
 	if err := locker.Commit(context.Background()); err != nil {
 		t.Fatalf("release append lock: %v", err)
 	}
-	// Not waitForPersistedUpdates: Shutdown's CloseRoom evicts this room once the append lands
-	// (room.connected), and the eviction compacts the rows it can (compactRoom), so a row count is
-	// not what says the append landed. The durable-append signal alone proves the locked write
-	// reached the store; the content check below proves what it reached the store as.
 	if err := service.waitForDurableAppends(testwait.Context(t), artifactID); err != nil {
 		t.Fatalf("wait for the locked append to be stored: %v", err)
 	}

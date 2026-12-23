@@ -9,18 +9,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// The builds below are each request's tree made before its transaction begins, from what can be
-// read with no lock held: the resident room's tree in memory, else the stored document read on the
-// pool that owns loads, and the latest version's seeds read on a pooled connection returned before
-// the spelling. Each builds the tree with the code its write runs under the lock and spells it into
-// the request's run (spellInRun), and makes through the run's memo every other search that write
-// makes under the lock (writeSearches): the render of the document before the write where the room
-// keeps no rendering of it (applyLiveOperationIn), the checks and read-backs of the write's own
-// build, and the judgement of an edit's stored text (refuseWrittenTree). So the write under the
-// lock only reuses what the build made. A build that fails, or reads a tree the lock then finds
-// otherwise (a room another process holds, an edit landing in between), costs only a try of the
-// write: the tree under the lock is the one stored, spelled before a later try (SpellingTries). So
-// a build answers nothing.
+// A build that fails, or reads a tree the lock then finds otherwise (a room another process holds,
+// an edit landing in between), costs only a try of the write: the tree under the lock is the one
+// stored, spelled before a later try (SpellingTries). So a build answers nothing.
 
 // SpellUploadBeforeLock spells, into ctx's run, the tree an upload of markdown as the whole text
 // of artifactID stores: a new document's seed where created (SeedText), the replacement of the
@@ -87,14 +78,6 @@ func (s *Service) SpellEditBeforeLock(ctx context.Context, artifactID string, op
 	s.foreseeDecodeCap(ctx, artifactID, tree, batch.tree, spelling, seeds)
 }
 
-// foreseeDecodeCap finds, before an edit's lock, what its record step finds under the lock
-// (recordLiveOperation): whether the update of spelling, the edit's spelling in this build's own
-// form of the tree it writes over before, would pass the decode cap over the live state the edit
-// forks. Where it would, the edit's run starts the write from that state in the tree as written
-// (spellRun.foreseenForm), which the record step would retry it in (formRetry), and written, the
-// batch's tree, is spelled in that form here with its judgement's searches, seeded from seeds: the
-// write under the lock then makes one run of the write and one decode of its state, as the
-// release before makes for the same write.
 func (s *Service) foreseeDecodeCap(ctx context.Context, artifactID string, before, written *pmdoc.Node, spelling pmdoc.DocumentSpelling, seeds *storedSeeds) {
 	run := spellRunFrom(ctx)
 	if run == nil || !spelling.Rendered || len(spelling.Losses) == 0 {
@@ -131,9 +114,6 @@ func (s *Service) foreseeDecodeCap(ctx context.Context, artifactID string, befor
 	}
 }
 
-// stateBeforeLock is a private copy of artifactID's live state as a write's fork reads it, read
-// with no lock held: the resident room's state, cloned in one read of it (forkPoint), else the
-// stored history, loaded on the pool that owns loads (coldFork).
 func (s *Service) stateBeforeLock(ctx context.Context, artifactID string) (*crdt.Doc, error) {
 	if live := s.srv.GetDoc(artifactID); live != nil {
 		var state *crdt.Doc
@@ -226,8 +206,6 @@ func (s *Service) SpellRebuildBeforeLock(ctx context.Context, artifactID string,
 	_, _, _ = s.spelledSeed(ctx, artifactID, pathRebuild, rebuildLatestForm, tree)
 }
 
-// spellSeededBeforeLock spells tree, a write's whole tree of artifactID, into ctx's run, with the
-// latest version's seeds, in the form the write's first run writes it in (spellWrite).
 func (s *Service) spellSeededBeforeLock(ctx context.Context, artifactID, path string, tree *pmdoc.Node) {
 	if s.seedsBeforeLock(ctx, artifactID).seed(tree) != nil {
 		return
@@ -235,11 +213,6 @@ func (s *Service) spellSeededBeforeLock(ctx context.Context, artifactID, path st
 	_, _ = s.spellInRun(ctx, artifactID, path, pmdoc.Form{}, tree)
 }
 
-// treeBeforeLock is artifactID's tree as it stands, read with no lock held, and whether its room
-// keeps a rendering of it, which a write's fork of the room takes in place of rendering the tree
-// before the write (warmFork, applyLiveOperationIn): the resident room's tree, read in memory,
-// else the stored document's, read on the pool that owns loads (storedTree), whose connection
-// goes back before the tree is spelled, which no room's rendering stands for (coldFork).
 func (s *Service) treeBeforeLock(ctx context.Context, artifactID string) (*pmdoc.Node, bool, error) {
 	live := s.srv.GetDoc(artifactID)
 	if live == nil {
@@ -263,17 +236,12 @@ func (s *Service) treeBeforeLock(ctx context.Context, artifactID string) (*pmdoc
 	return valid.Node(), kept, nil
 }
 
-// renderBeforeLock renders tree, artifactID's as treeBeforeLock read it, through the write's memo
-// where its room keeps no rendering (kept), as the write's operation renders the document before
-// it then (applyLiveOperationIn).
 func (s *Service) renderBeforeLock(ctx context.Context, tree *pmdoc.Node, kept bool) {
 	if !kept {
 		_, _, _ = s.searchesOf(ctx).documentMarkdown(tree)
 	}
 }
 
-// seedsBeforeLock is the seeds of artifactID's latest stored version, read on a pooled connection
-// returned before the read answers: none where the document has no version or the read fails.
 func (s *Service) seedsBeforeLock(ctx context.Context, artifactID string) *storedSeeds {
 	_, markdown, err := s.latestStoredVersion(ctx, artifactID)
 	if err != nil {
