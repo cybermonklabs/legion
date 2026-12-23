@@ -35,6 +35,8 @@ const oauthFailedLine = "broker: OAuth request failed"
 // The named revert: log every server error whatever the request's context, and the ended request
 // writes the line.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestAnOAuthRequestThatEndedWritesNoFailureLine(t *testing.T) {
 	capture := &logtest.Recorder{}
@@ -77,8 +79,6 @@ func TestAnOAuthRequestThatEndedWritesNoFailureLine(t *testing.T) {
 	if err := testwait.Receive(t, "the device authorization to end with its caller", ended); err == nil {
 		t.Fatal("the device authorization answered before its caller went away, want it still running")
 	}
-	// The answer is counted once its handler returns, after its caller stopped waiting: wait for
-	// it under either outcome, so one counted failed fails here at once.
 	testwait.Until(t, "the ended request to be counted", func() (struct{}, bool) {
 		return struct{}{}, answersSampled(registry, `outcome="cancelled"`)+answersSampled(registry, `outcome="failed"`) > 0
 	})
@@ -114,6 +114,8 @@ func TestAnOAuthRequestThatEndedWritesNoFailureLine(t *testing.T) {
 //
 // The named revert: answer every server error whose context ended as one whose caller went away,
 // and this request writes no line and is counted cancelled.
+//
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestAnOAuthRequestThatPassesTheRequestBoundIsAFailure(t *testing.T) {
@@ -159,6 +161,8 @@ func TestAnOAuthRequestThatPassesTheRequestBoundIsAFailure(t *testing.T) {
 // The named revert: write the line for every exchange whose key set could not be read, whatever
 // the request's context, and the ended exchange writes it and is counted failed.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestAnExchangeThatEndedDuringItsKeyWaitWritesNoFailureLine(t *testing.T) {
 	capture := &logtest.Recorder{}
@@ -166,8 +170,6 @@ func TestAnExchangeThatEndedDuringItsKeyWaitWritesNoFailureLine(t *testing.T) {
 	f := newExchangeFixture(t, func(*oauth.Config) {})
 	registry := metrics.New()
 	answers := answer.NewAnswers(registry)
-	// The exchange runs hooks.Trade alone, and only on the trade of one of the broker's own access
-	// tokens, so a pod's trade needs no hook.
 	server := httptest.NewServer(answer.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.provider.Token(w, r, oauth.TokenHooks{})
 	}), answers))
@@ -182,8 +184,6 @@ func TestAnExchangeThatEndedDuringItsKeyWaitWritesNoFailureLine(t *testing.T) {
 		request.Header.Set("DPoP", dpopProof(t, newKey(t), server.URL+"/token"))
 		return request
 	}
-	// The key-set endpoint answers the held read with a failure once it is released, so the set
-	// the fixture has never read stays unreadable for the exchange whose caller waits.
 	f.cluster.FailKeys(http.StatusServiceUnavailable)
 	release := f.cluster.HoldKeys(t)
 	reads := f.cluster.JWKSFetches()
@@ -207,8 +207,6 @@ func TestAnExchangeThatEndedDuringItsKeyWaitWritesNoFailureLine(t *testing.T) {
 	if err := testwait.Receive(t, "the exchange to end with its caller", ended); err == nil {
 		t.Fatal("the exchange answered before its caller went away, want it still waiting for the key set")
 	}
-	// The answer is counted once its handler returns, after its caller stopped waiting: wait for
-	// it under either outcome, so one counted failed fails here at once.
 	testwait.Until(t, "the ended exchange to be counted", func() (struct{}, bool) {
 		return struct{}{}, answersSampled(registry, `outcome="cancelled"`)+answersSampled(registry, `outcome="failed"`) > 0
 	})
@@ -269,6 +267,8 @@ func holdAccessTokens(t *testing.T, f *fixture) (pgx.Tx, uint32) {
 // The named revert: log every server error of a revocation whatever the request's context, and the
 // ended revocation writes the line.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestAnOAuthRevocationThatEndedWritesNoFailureLine(t *testing.T) {
 	capture := &logtest.Recorder{}
@@ -300,8 +300,6 @@ func TestAnOAuthRevocationThatEndedWritesNoFailureLine(t *testing.T) {
 	if err := testwait.Receive(t, "the revocation to end with its caller", ended); err == nil {
 		t.Fatal("the revocation answered before its caller went away, want it still waiting on the store")
 	}
-	// The answer is counted once its handler returns, after its caller stopped waiting: wait for
-	// it under either outcome, so one counted failed fails here at once.
 	testwait.Until(t, "the ended revocation to be counted", func() (struct{}, bool) {
 		return struct{}{}, answersSampled(registry, `outcome="cancelled"`)+answersSampled(registry, `outcome="failed"`) > 0
 	})
@@ -312,8 +310,6 @@ func TestAnOAuthRevocationThatEndedWritesNoFailureLine(t *testing.T) {
 		t.Fatalf("the revocation its caller ended wrote %d %q lines, want none", lines, oauthRevocationFailedLine)
 	}
 
-	// A store that cannot be asked while the caller waits: the lock is let go and the pool closed,
-	// so the revocation's transaction cannot begin.
 	if err := holder.Rollback(context.Background()); err != nil {
 		t.Fatalf("release oauth_access_tokens: %v", err)
 	}
@@ -343,6 +339,8 @@ func TestAnOAuthRevocationThatEndedWritesNoFailureLine(t *testing.T) {
 //
 // The named revert: answer every server error of a revocation whose context ended as one whose
 // caller went away, and this revocation writes no line and is counted cancelled.
+//
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestAnOAuthRevocationThatPassesTheRequestBoundIsAFailure(t *testing.T) {

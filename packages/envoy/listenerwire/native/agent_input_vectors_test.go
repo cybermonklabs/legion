@@ -1,8 +1,5 @@
 //go:build natslive
 
-// The agent-input vectors, packages/contracts/fixtures/envoy-native/agent-input.json, which
-// src/envoy-native-subjects.test.ts runs too.
-
 package native_test
 
 import (

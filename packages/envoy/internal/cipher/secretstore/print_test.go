@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestSettingsPrintAFieldOnlyAsTheirWordsLetThem(t *testing.T) {
 	t.Parallel()
 	const field = "hunter2pw-settingsfield-77c1"

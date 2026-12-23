@@ -54,7 +54,6 @@ func TestARemovalAtTheMarkCountsAndOneAfterDoesNot(t *testing.T) {
 		t.Errorf("read %+v, want %+v: the removals at the mark alone", got, want)
 	}
 
-	// The negative control: the same removal dated at the mark rather than a second after it counts.
 	steps[4].at = mark
 	want = []Result{{Index: 0, Added: 10, Standing: 4,
 		Removals: []Removal{{By: 2, Lines: 2}, {By: 3, Lines: 1}, {By: 4, Lines: 3}}}}
@@ -84,8 +83,6 @@ func TestEveryRemoverIsARemovalWhetherTrackedOrNot(t *testing.T) {
 
 func TestACommitOutOfOrderCountsByItsOwnTime(t *testing.T) {
 	t.Parallel()
-	// The chain holds a removal after the mark before the two at or before it, so a reading that
-	// stopped at the first removal past the mark would miss them.
 	r := chainOf(
 		step{at(0, 10, 0), addedPatch("x.txt", 6)},
 		step{at(31, 5, 0), removedPatch("x.txt", 6, 1)},
@@ -99,8 +96,6 @@ func TestACommitOutOfOrderCountsByItsOwnTime(t *testing.T) {
 	}
 }
 
-// Measure carries only the tracked commits' lines, as places shifted by deltas; everyLine holds
-// every line as a list, so the two share no arithmetic of places.
 func TestStandingIsAddedLessTheRemovalsAtTheMark(t *testing.T) {
 	t.Parallel()
 	for _, seed := range []uint64{1, 2, 3} {
@@ -120,9 +115,6 @@ func TestStandingIsAddedLessTheRemovalsAtTheMark(t *testing.T) {
 			t.Errorf("seed %d: %d results, the replay of every line %d", seed, len(got), len(want))
 		}
 
-		// The negative controls: the branch holds removals after a mark, so a Measure that ignored the
-		// mark would differ from everyLine, and removals by a commit dated before the commit the chain
-		// holds before it, so the comparison reads out-of-order commits too.
 		late, early, standing := 0, 0, 0
 		for _, result := range everyLine(t, h.replayed, h.track, func(int, int) bool { return true }) {
 			for _, removal := range result.Removals {
@@ -219,7 +211,6 @@ func TestMeasureRefusesBadInput(t *testing.T) {
 		}
 	}
 
-	// The negative control: the same chain with its indexes in order is measured.
 	good := Input{Chain: chain, Track: []int{0, 1}, Patch: func(i int) ([]FileDiff, error) {
 		return addedPatch(fmt.Sprintf("%d.txt", i), 1), nil
 	}}
@@ -246,12 +237,8 @@ func TestMeasureStopsAtAPatchItCannotRead(t *testing.T) {
 	}
 }
 
-// binaryContent is content git's diff reads as binary: it holds a NUL byte.
 var binaryContent = []byte{0x89, 'P', 'N', 'G', 0, 1, 2, '\n'}
 
-// A text file replaced by binary content before its adder's mark holds no line after it: the
-// commit that made it binary removed both of the adder's lines. The control: the file left as text
-// keeps them.
 func TestATextFileReplacedByBinaryContentLosesItsLines(t *testing.T) {
 	t.Parallel()
 	build := func(binary bool) replayed {
@@ -283,11 +270,6 @@ func TestATextFileReplacedByBinaryContentLosesItsLines(t *testing.T) {
 	}
 }
 
-// Binary content replaced by text again: git's patch gives none of the text's lines, so the commit
-// adds no line the replay counts, and the lines of the text before the binary content stay gone. A
-// later commit's lines are placed in the text as it stands, and the removals after them are read
-// against those places: the deletion of the first two lines of the new text removes nothing
-// tracked, and the deletion of the last line removes one of the later commit's.
 func TestTextAfterBinaryContentPlacesLaterLinesInTheNewText(t *testing.T) {
 	t.Parallel()
 	repo := newGitRepo(t)
