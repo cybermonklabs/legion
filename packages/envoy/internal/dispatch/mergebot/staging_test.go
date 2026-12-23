@@ -225,10 +225,14 @@ func (g *stagingBuilder) DeleteStagingRefs(_ context.Context, req conflicts.Dele
 }
 
 type stagingTokens struct {
-	err error
+	onAccess func()
+	err      error
 }
 
 func (g *stagingTokens) StagingAccess(context.Context, string, bool) (mergebot.StagingAccess, error) {
+	if g.onAccess != nil {
+		g.onAccess()
+	}
 	return mergebot.StagingAccess{Token: "test-token"}, g.err
 }
 
@@ -274,7 +278,7 @@ func (r *stagingRig) recordGroup(t *testing.T) {
 	if r.readiness.Evaluation.InputFingerprint == "" {
 		r.readiness.Evaluation.InputFingerprint = "staging-fixture-input"
 	}
-	if _, err := r.p.Exec(t.Context(), `insert into merge_window_passes(repo,completed) values($1,$2) on conflict(repo) do update set completed=excluded.completed,pending=''`, stagingRepo, r.readiness.Evaluation.InputFingerprint); err != nil {
+	if _, err := r.p.Exec(t.Context(), `insert into merge_window_passes(repo,completed) values($1,$2) on conflict(repo) do update set completed=excluded.completed,pending=''`, r.group.Repo, r.readiness.Evaluation.InputFingerprint); err != nil {
 		t.Fatal(err)
 	}
 	r.readiness.Snapshot.BaseSHA = r.group.BaseSHA
@@ -298,8 +302,18 @@ func (r *stagingRig) recordGroup(t *testing.T) {
 	}
 	r.group.PassAt = now
 	r.group.Judgement = storetest.Judgement(t, r.p, now)
+	r.recordWindowDecision(t, r.group.Repo, r.readiness.Evaluation.InputFingerprint, now, r.group.Judgement)
 	if ok, err := r.s.RecordGroup(t.Context(), r.group); err != nil || !ok {
 		t.Fatalf("record group = %v %v", ok, err)
+	}
+}
+
+func (r *stagingRig) recordWindowDecision(t *testing.T, repo, input string, now time.Time, judgement int64) {
+	t.Helper()
+	if _, err := r.p.Exec(t.Context(), `insert into merge_window_decision_inputs (repo,input,decided_at,judgement) values ($1,$2,$3,$4)
+		on conflict (repo) do update set input=excluded.input, decided_at=excluded.decided_at, judgement=excluded.judgement`,
+		repo, input, now, judgement); err != nil {
+		t.Fatal(err)
 	}
 }
 func (r *stagingRig) step(t *testing.T) {

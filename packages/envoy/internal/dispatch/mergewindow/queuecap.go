@@ -273,7 +273,12 @@ func (w *window) admit(heads []headJudgement) []Admission {
 			}
 			taken = append(taken, w.prs[i].Number)
 			freed[i] = true
-			admissions = append(admissions, w.admission(i, h.head, kind,
+			admitKind := kind
+			if w.s.Bot != nil {
+				// The queued success cannot express this pull request's own verdict.
+				admitKind = h.judged[m].kind
+			}
+			admissions = append(admissions, w.admission(i, h.head, admitKind,
 				fmt.Sprintf("it shares its head with #%d, %s, whose check the queue cap cannot hold%s", w.prs[keeper].Number, reason, fails)))
 		}
 	}

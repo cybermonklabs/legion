@@ -338,26 +338,28 @@ const (
 
 // Staging keeps the built chain, pushes, recovery and verdict of one selected group.
 type Staging struct {
-	Repo           string
-	ID             uuid.UUID // UUIDv7, the staging component of each ref
-	Group          uuid.UUID
-	HalfOf         uuid.UUID // uuid.Nil for none
-	BaseSHA        string
-	Members        []Member
-	SHA, Tree      string         // empty until built
-	Commits        []string       // one per member, in order
-	Pushes         []StagingPush  // ascending by N
-	Cancels        map[string]int // observed cancels by work
-	Retried        []string       // historical target names, displayed in the staging report
-	Verdict        StagingVerdict
-	Halves         [][]int   // split halves by member number
-	ConsumedHalves []int     // one-based half ordinals retired or staged, persisted atomically
-	StartedAt      time.Time // database time
-	StartedMode    string    // the mode it started under; empty for a row from before the mode was recorded
-	EndedAt        time.Time // database time; zero while in flight
-	EndedMode      string    // the mode its verdict was written under; empty while none was, or for a row from before the mode was recorded
-	TestedAt       time.Time // database time the run passed; zero for none
-	RefsDeletedAt  time.Time
+	Repo    string
+	ID      uuid.UUID // UUIDv7, the staging component of each ref
+	Group   uuid.UUID
+	HalfOf  uuid.UUID // uuid.Nil for none
+	BaseSHA string
+	Members []Member
+	// RequireCurrentGroup fences a new bot start against the durable window decision.
+	RequireCurrentGroup bool           `json:"-"`
+	SHA, Tree           string         // empty until built
+	Commits             []string       // one per member, in order
+	Pushes              []StagingPush  // ascending by N
+	Cancels             map[string]int // observed cancels by work
+	Retried             []string       // historical target names, displayed in the staging report
+	Verdict             StagingVerdict
+	Halves              [][]int   // split halves by member number
+	ConsumedHalves      []int     // one-based half ordinals retired or staged, persisted atomically
+	StartedAt           time.Time // database time
+	StartedMode         string    // the mode it started under; empty for a row from before the mode was recorded
+	EndedAt             time.Time // database time; zero while in flight
+	EndedMode           string    // the mode its verdict was written under; empty while none was, or for a row from before the mode was recorded
+	TestedAt            time.Time // database time the run passed; zero for none
+	RefsDeletedAt       time.Time
 }
 
 // StagingHold is the bounded history of unknown results for one unit's exact heads.

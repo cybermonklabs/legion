@@ -37,7 +37,7 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 		return nil, false, false, false
 	}
 	bases := mergewindow.BaseHeads(seen.snapshot)
-	wait, now := false, time.Now()
+	wait := false
 	for _, member := range s.Members {
 		leaves := func(issue, fact string) {
 			left := stagingLeft(s, member, LeftNotReady, run, fact)
@@ -66,18 +66,15 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 			continue
 		}
 		admission, found := memberAdmission(seen.evaluation, member.Number, member.Head)
-		peerRead := (!found || admission.Kind == mergewindow.NotJudged) && peerReadPending(seen.evaluation, member, now)
+		peerRead := (!found || admission.Kind == mergewindow.NotJudged) && peerReadPending(seen.evaluation, member, b.now)
+		gate := &admission
 		if peerRead {
-			// Read the member's own facts while admission is unresolved.
-			admission = mergewindow.Admission{Kind: mergewindow.Free}
-			found = true
-		}
-		if !found {
+			gate = nil
+		} else if !found {
 			leaves(pr.Rank.IssueKey, "no merge window admission at this head")
 			continue
 		}
-		apps := seen.snapshot.Rules.CheckApps
-		if r := Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, apps, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck); !r.Ready {
+		if r := readyAtSnapshot(pr, gate, IssueResults{Read: true}, seen.snapshot); !r.Ready {
 			leaves(pr.Rank.IssueKey, readinessFact(r))
 			continue
 		}
@@ -87,7 +84,7 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 			leaves(pr.Rank.IssueKey, "issue facts unreadable")
 			continue
 		}
-		if r := Ready(pr, admission, results, seen.snapshot.RequiredChecks, apps, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck); !r.Ready {
+		if r := readyAtSnapshot(pr, gate, results, seen.snapshot); !r.Ready {
 			leaves(pr.Rank.IssueKey, readinessFact(r))
 		} else if peerRead {
 			wait = true
@@ -126,11 +123,11 @@ func memberAdmission(e mergewindow.Evaluation, number int, head string) (mergewi
 	return mergewindow.Admission{}, false
 }
 
-func peerReadPending(e mergewindow.Evaluation, member Member, now time.Time) bool {
+func peerReadPending(e mergewindow.Evaluation, member Member, now func() time.Time) bool {
 	for _, h := range e.Heads {
 		if h.Head == member.Head {
 			return slices.ContainsFunc(h.PullRequests, func(v mergewindow.PullRequestVerdict) bool {
-				return v.Number == member.Number && v.Kind == mergewindow.NotJudged && now.Before(v.PeerReadUntil)
+				return v.Number == member.Number && v.Kind == mergewindow.NotJudged && !v.PeerReadUntil.IsZero() && now().Before(v.PeerReadUntil)
 			})
 		}
 	}

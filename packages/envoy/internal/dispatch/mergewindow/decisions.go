@@ -171,7 +171,7 @@ func (e *Evaluator) undecided(ctx context.Context, lease *pgxpool.Conn, repo str
 // decision and no verdict count as free. A decision that stands as recorded is not written again.
 // One transaction holds it all, so a pass whose input did not change fills from what this wrote
 // (fillDecided). PruneJournal deletes old rows.
-func (e *Evaluator) decide(ctx context.Context, lease *pgxpool.Conn, repo, input string, decisions []decision, ids []int64, now time.Time) error {
+func (e *Evaluator) decide(ctx context.Context, lease *pgxpool.Conn, repo, input string, decisions []decision, ids []int64, now time.Time, judgement int64) error {
 	numbers := make([]int32, len(decisions))
 	heads, verdicts, holders, mergeables := make([]string, len(decisions)), make([]string, len(decisions)), make([]string, len(decisions)), make([]string, len(decisions))
 	peerReadUntil := make([]*time.Time, len(decisions))
@@ -204,6 +204,23 @@ func (e *Evaluator) decide(ctx context.Context, lease *pgxpool.Conn, repo, input
 			return err
 		}
 	}
+	// A source event can belong to a different pull request than the changed verdict.
+	if _, err := tx.Exec(ctx, `insert into merge_window_events
+		(repo, number, head, kind, source, source_id, event_at, decided_at, verdict, changed, holders, mergeable, peer_read_until)
+		select $1, d.number, d.head, 'peer_read_decision', 'dispatch', $9, $8, $8,
+			d.verdict, true, d.holders::jsonb, d.mergeable, d.until
+		from unnest($2::int[], $3::text[], $4::text[], $5::text[], $6::text[], $7::timestamptz[])
+			as d (number,head,verdict,holders,mergeable,until)
+		left join merge_window_decisions p on p.repo=$1 and p.number=d.number
+		left join merge_window_decision_inputs prior on prior.repo=$1
+		where (p.peer_read_until is not null or d.until is not null)
+			and ((p.head,p.verdict,p.peer_read_until) is distinct from (d.head,d.verdict,d.until)
+				or coalesce(p.peer_read_until > prior.decided_at,false) is distinct from coalesce(d.until > $8,false))
+			and not exists (select 1 from merge_window_events x
+				where x.repo=$1 and x.id=any($10::bigint[]) and x.number=d.number and x.head=d.head)
+		on conflict do nothing`, repo, numbers, heads, verdicts, holders, mergeables, peerReadUntil, now, input, ids); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, `delete from merge_window_decisions where repo = $1 and not (number = any($2::int[]))`, repo, numbers); err != nil {
 		return err
 	}
@@ -217,8 +234,9 @@ func (e *Evaluator) decide(ctx context.Context, lease *pgxpool.Conn, repo, input
 		repo, numbers, heads, verdicts, holders, mergeables, peerReadUntil); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `insert into merge_window_decision_inputs (repo, input, decided_at) values ($1, $2, $3)
-		on conflict (repo) do update set input = excluded.input, decided_at = excluded.decided_at`, repo, input, now); err != nil {
+	if _, err := tx.Exec(ctx, `insert into merge_window_decision_inputs (repo, input, decided_at, judgement) values ($1, $2, $3, $4)
+		on conflict (repo) do update set input = excluded.input, decided_at = excluded.decided_at, judgement = excluded.judgement`,
+		repo, input, now, judgement); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

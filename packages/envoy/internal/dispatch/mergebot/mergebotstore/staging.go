@@ -112,6 +112,30 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drop
 	if _, err = tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended($1,0))`, staging.Repo); err != nil {
 		return false, err
 	}
+	if staging.RequireCurrentGroup {
+		var current bool
+		err = tx.QueryRow(ctx, `select d.judgement > 0 and d.judgement = j.judgement
+			and coalesce(nullif(p.pending,''),p.completed) = d.input
+			from merge_window_decision_inputs d join merge_window_passes p on p.repo=d.repo
+			join merge_bot_judgements j on j.repo=d.repo
+			where d.repo=$1 for share of d,p,j`, staging.Repo).Scan(&current)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil || !current {
+			return false, err
+		}
+		// RecordGroup locks the marker above before changing the selected group.
+		var latest uuid.UUID
+		err = tx.QueryRow(ctx, `select id from merge_bot_groups where repo=$1
+			order by judgement desc,pass_at desc,id desc limit 1`, staging.Repo).Scan(&latest)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil || latest != staging.Group {
+			return false, err
+		}
+	}
 	// An ending active row may publish a unit hold. Observe that ending before
 	// checking holds, rather than waiting on the unique index after stale reads.
 	var active uuid.UUID
