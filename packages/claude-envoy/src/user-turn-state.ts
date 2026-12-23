@@ -266,6 +266,11 @@ type ReceiptLifecycle = z.infer<typeof ReceiptLifecycleSchema>
  * `late_writes` names the watched Sends answered `transcript_unread`, which only a session whose
  * bridge takes receipts writes; a reader of an earlier release ignores it and writes none, so
  * after a rollback those Sends keep their cannot-tell reply.
+ * `cannot_tell_own_row` names the attempts whose receipt the cannot-tell reply confirmed, in a
+ * session whose bridge takes receipts, while the Send's own row can still supersede that reply
+ * (`ReceiptTurnState.confirmCannotTell`), and `take_pending` keeps the bridge's take each still
+ * waits for; a reader of an earlier release ignores it and writes none, so after a rollback such a
+ * reply stands.
  * `given_up` names the reservations whose give-up error reply is owed (`oweGivenUpReply`); a
  * reader of an earlier release ignores it and writes none, so after a rollback those Sends wait
  * as a release before write receipts has them wait. `card_replies` names the cards, attempts this
@@ -351,6 +356,9 @@ export const UserTurnStateSchema = z.object({
   take_pending: z.array(z.string()).optional(),
   /** A saved bridge take keeps its write-receipt retry from waiting for a second settled line. */
   take_confirmed: z.array(z.string()).optional(),
+  /** Attempts whose receipt the cannot-tell reply confirmed while their own row can still
+   *  supersede it (`ReceiptTurnState.confirmCannotTell`). */
+  cannot_tell_own_row: z.array(z.string()).optional(),
   /** The watched Sends answered `transcript_unread` (`LateWrite`). */
   late_writes: z
     .array(z.object({ key: z.string(), uuid: z.string(), row: z.boolean(), take: z.boolean() }))
@@ -652,13 +660,15 @@ export interface TurnState {
   newWrittenEvidence(): readonly string[]
   /** Records positive native evidence of the attempt `key` names at once, in memory and then on
    *  disk, without posting its receipt. An attempt that holds no reservation, or whose outcome
-   *  Dispatch holds, is left as it is. A Stop's withdrawal of the attempt recorded before the
-   *  write then owes its answer apart from the receipt, as one recorded after it does
-   *  (`stopAnswerDue`), and is saved so with the evidence. A write that fails rejects and leaves
-   *  both in memory, and the next write saves them: `settleNativeWrite` writes again before it
-   *  posts the receipt. Where the host syncs rows (`NativeRowSync`), the disk holds the write only
-   *  once the Send's transcript row is durable; a row that a failed fsync may have dropped
-   *  rejects with `NativeRowUnsyncedError` and holds the write unknown (`writeUnknown`) for good. */
+   *  Dispatch holds, is left as it is, but for a cannot-tell answer its own row supersedes
+   *  (`supersedesCannotTell`, `ReceiptTurnState.confirmCannotTell`). A Stop's withdrawal of the
+   *  attempt recorded before the write then owes its answer apart from the receipt, as one
+   *  recorded after it does (`stopAnswerDue`), and is saved so with the evidence. A write that
+   *  fails rejects and leaves both in memory, and the next write saves them: `settleNativeWrite`
+   *  writes again before it posts the receipt. Where the host syncs rows (`NativeRowSync`), the
+   *  disk holds the write only once the Send's transcript row is durable; a row that a failed
+   *  fsync may have dropped rejects with `NativeRowUnsyncedError` and holds the write unknown
+   *  (`writeUnknown`) for good. */
   recordNativeWrite(key: string): Promise<void>
   /** Persists a native write before confirming it, sharing an in-flight or successful receipt,
    *  and marks a withdrawal of the attempt as `recordNativeWrite` does. An observer that already
@@ -952,6 +962,25 @@ export interface ReceiptTurnState extends TurnState {
    *  from waiting for a second settled line before posting its write-receipt retry. A write that
    *  fails rejects and leaves the take in memory for the next save. */
   confirmTake(key: string): Promise<void>
+  /** Saves the cannot-tell reply posted on the reservation `key` names, of a Send a Stop left
+   *  unknown, as `confirmReceipt` does, and in the same write keeps that reply one the Send's own
+   *  row can still supersede (`cannot_tell_own_row`), as a session that keeps records keeps such
+   *  an answer resting on that row: its row under its attempt's own id, or under the id the
+   *  bridge handed its line over again under, live or found by a later read (`cannotTellRow`,
+   *  `supersedable`), or the bridge's settled line of that line, shows the Send written, and the
+   *  write then recorded (`recordNativeWrite`) waits for the bridge's take as a reserved one's
+   *  does. A write that fails rejects and leaves the reservation as it was. */
+  confirmCannotTell(key: string): Promise<void>
+  /** The attempt whose posted cannot-tell reply its own row `row` supersedes
+   *  (`confirmCannotTell`), but for one whose row a failed fsync may have dropped. */
+  cannotTellRow(row: string): string | undefined
+  /** The attempts whose posted cannot-tell reply their own row can still supersede
+   *  (`confirmCannotTell`), but for one whose row a failed fsync may have dropped. */
+  supersedable(): readonly string[]
+  /** Whether Claude Code's transcript now holds the attempt `key`'s own row (`cannotTellRow`),
+   *  read once with no wait and no fsync; false where this process reads no transcript. A read
+   *  that fails rejects. */
+  rowLanded(key: string): Promise<boolean>
   /** Takes the message-scoped evidence of the reservation `key` names (`legacyUnknown`) as its
    *  own write, in memory (`nativeWritten`), and answers whether it took it: Dispatch's thread of
    *  the message holds this one attempt, so the row can be no other attempt's. A restored
@@ -3010,6 +3039,15 @@ function receiptTurnState(
   )
   const recoveryKeys = new Set(restored.commands.map(([key]) => key))
   const receipts = new Map<string, ReceiptLifecycle>(restored.receipt_states ?? [])
+  /** The receipts a cannot-tell reply confirmed that the Send's own row can still supersede
+   *  (`confirmCannotTell`). */
+  const ownRowAnswers = new Set(
+    (restored.cannot_tell_own_row ?? []).filter((key) => receipts.get(key) === "confirmed"),
+  )
+  /** The receipts a write recorded over the cannot-tell reply its own row supersedes took back
+   *  from confirmed (`recordWritten`), until its receipt is confirmed again: a row a failed fsync
+   *  may have dropped gives each its reply back for good (`saveWritten`). */
+  const reopened = new Set<string>()
   // A restored reservation's own row names its message and attempt (`inboxAttemptUUID`), and is
   // evidence of its write. A row an earlier release wrote names the message alone
   // (`inboxUserUUID`), and can be any attempt's, also a card's of a later attempt: it is no
@@ -3223,7 +3261,10 @@ function receiptTurnState(
   const confirmedTakes = new Set(restored.take_confirmed ?? [])
   const awaitsTake = (key: string): boolean => {
     const receipt = receipts.get(key)
-    return takePending.has(key) && (receipt === "reserved" || receipt === "written")
+    return (
+      takePending.has(key) &&
+      (receipt === "reserved" || receipt === "written" || ownRowAnswers.has(key))
+    )
   }
   /** Whether the reservation `key` names still stands: reserved, or written and unconfirmed. */
   const standing = (key: string): boolean => receipts.has(key) && receipts.get(key) !== "confirmed"
@@ -3281,15 +3322,18 @@ function receiptTurnState(
     if (withdrawals.get(key)?.afterWrite !== true) withdrawals.delete(key)
   }
   /** Forgets what the reservation of `key` stated beside its record (`lateAccepts`,
-   *  `handoffsOwed`), its wait for the bridge's take (`takePending`) and its hand-over's wait start
-   *  (`handedWaitStarts`) once that record is gone, so a reservation of the key made again states
-   *  neither, waits for a take only where its own handling asks for one (`handleAwaitingTake`),
-   *  and has a wait start only once handed over again. */
+   *  `handoffsOwed`), its wait for the bridge's take (`takePending`), its hand-over's wait start
+   *  (`handedWaitStarts`) and the cannot-tell reply its own row could supersede (`ownRowAnswers`,
+   *  `reopened`) once that record is gone, so a reservation of the key made again states neither,
+   *  waits for a take only where its own handling asks for one (`handleAwaitingTake`), and has a
+   *  wait start only once handed over again. */
   const forgetReservation = (key: string): void => {
     lateAccepts.delete(key)
     handoffsOwed.delete(key)
     takePending.delete(key)
     handedWaitStarts.delete(key)
+    ownRowAnswers.delete(key)
+    reopened.delete(key)
   }
   /** Drops the oldest confirmed receipts past the bound (`pruneSettled`), and with each the
    *  withdrawal of its attempt it settled (`retireSettledWithdrawal`) and what its reservation
@@ -3377,6 +3421,7 @@ function receiptTurnState(
       ...(owedHandoffs.length === 0 ? {} : { handoff_pending: owedHandoffs }),
       ...(awaitingTake.length === 0 ? {} : { take_pending: awaitingTake }),
       ...(takesConfirmed.length === 0 ? {} : { take_confirmed: takesConfirmed }),
+      ...(ownRowAnswers.size === 0 ? {} : { cannot_tell_own_row: [...ownRowAnswers] }),
       ...(lateWrites.length === 0 ? {} : { late_writes: [...lateWrites] }),
       ...(rowUuids.size === 0 ? {} : { row_uuids: [...rowUuids] }),
       ...(givenUpOwed.length === 0 ? {} : { given_up: givenUpOwed }),
@@ -3425,6 +3470,7 @@ function receiptTurnState(
     try {
       await write()
       confirmedTakes.delete(key)
+      reopened.delete(key)
     } catch (error) {
       if (previous === undefined) receipts.delete(key)
       else receipts.set(key, previous)
@@ -3461,10 +3507,12 @@ function receiptTurnState(
   // the Stop withdrew owes it. Only the step from reserved marks it, so a write recorded again
   // after `confirmRefusal` answered the withdrawal owes nothing more.
   const recordWritten = (key: string): void => {
-    const unwritten = receipts.get(key) === "reserved"
+    const previous = receipts.get(key)
+    if (previous === "confirmed") reopened.add(key)
+    ownRowAnswers.delete(key)
     receipts.set(key, "written")
     const withdrawal = withdrawals.get(key)
-    if (unwritten && withdrawal !== undefined && withdrawal.afterWrite !== true) {
+    if (previous === "reserved" && withdrawal !== undefined && withdrawal.afterWrite !== true) {
       withdrawals.set(key, { ...withdrawal, afterWrite: true })
     }
   }
@@ -3520,6 +3568,16 @@ function receiptTurnState(
     }
     return candidates
   }
+  /** The row ids that are the attempt `key`'s own row: under its own id (`inboxAttemptUUID`), and
+   *  the one the bridge handed its line over again under (`saveRowUuid`). */
+  const ownRows = (key: string): ReadonlySet<string> => {
+    const attempt = parseAttemptKey(key)
+    const own = new Set<string>()
+    if (attempt !== undefined && attempt.attempt <= ATTEMPT_MAX) own.add(inboxAttemptUUID(attempt))
+    const rehanded = rowUuids.get(key)
+    if (rehanded !== undefined) own.add(rehanded)
+    return own
+  }
   /** Saves the native write of `key` recorded in memory, once its row is durable where this
    *  process syncs rows, or, where the bridge syncs them, once no failure an earlier process saved
    *  holds the row. A row a failed fsync may have dropped holds the write unknown and saves that,
@@ -3538,7 +3596,9 @@ function receiptTurnState(
           unsynced.delete(key)
           if (outcome === "synced") return
           syncFailed.add(key)
-          if (receipts.get(key) === "written") receipts.set(key, "reserved")
+          if (receipts.get(key) === "written") {
+            receipts.set(key, reopened.has(key) ? "confirmed" : "reserved")
+          }
           await write().catch(() => undefined)
           throw new NativeRowUnsyncedError(key)
         },
@@ -3645,6 +3705,20 @@ function receiptTurnState(
       takePending.delete(key)
       return write()
     },
+    confirmCannotTell(key) {
+      if (!receipts.has(key)) return settled
+      const added = !ownRowAnswers.has(key)
+      ownRowAnswers.add(key)
+      return confirm(key).catch((error: unknown) => {
+        if (added) ownRowAnswers.delete(key)
+        throw error
+      })
+    },
+    cannotTellRow: (row) =>
+      [...ownRowAnswers].find((key) => !rowHeld(key) && ownRows(key).has(row)),
+    supersedable: () => [...ownRowAnswers].filter((key) => !rowHeld(key)),
+    rowLanded: (key) =>
+      syncRow === undefined ? Promise.resolve(false) : syncRow.holds(() => ownRows(key)),
     canRecover: standing,
     async retireReservation(key) {
       const previous = receipts.get(key)
@@ -3835,7 +3909,7 @@ function receiptTurnState(
       return keys
     },
     recordNativeWrite(key) {
-      if (!receipts.has(key) || receipts.get(key) === "confirmed") return settled
+      if (!standing(key) && !ownRowAnswers.has(key)) return settled
       if (rowHeld(key)) return Promise.reject(new NativeRowUnsyncedError(key))
       recordWritten(key)
       return saveWritten(key)
@@ -3843,7 +3917,7 @@ function receiptTurnState(
     settleNativeWrite(key, receipt, recorded) {
       const pending = confirmingNative.get(key)
       if (pending !== undefined) return pending
-      if (!receipts.has(key) || receipts.get(key) === "confirmed") return settled
+      if (!standing(key) && !ownRowAnswers.has(key)) return settled
       if (rowHeld(key)) return Promise.reject(new NativeRowUnsyncedError(key))
       if (takePending.has(key)) {
         recordWritten(key)
