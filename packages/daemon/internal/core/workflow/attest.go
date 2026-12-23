@@ -299,8 +299,8 @@ func inputDone(need Task) bool {
 // onMainFailure says whether a failure names at least one task (failed, the tasks attestationReport
 // settles on: the tasks the report names, or the one input of a failure that names none) and every
 // task it names is on main (onMain), an implementing task failed by its own tester or reviewer
-// included. No return can take that work back, so a current report of this failure is refused
-// (FAILED_INPUTS_ON_MAIN), recording nothing. LEGION's decision of 2026-12-17 22:48Z
+// included. Such a failure is main's: no return can take that work back, so a current report of it
+// is refused (FAILED_INPUTS_ON_MAIN), recording nothing. LEGION's decision of 2026-12-17 22:48Z
 // (INFRA-3570, (i)(a)): any current failure that names only merged work is refused. A late report
 // (attestationOf's late) is not refused: it is taken as main takes it, keeping no evidence (LEGION
 // 2026-12-18 17:14Z; main 689380f4 workflow/attestation.go:43-45).

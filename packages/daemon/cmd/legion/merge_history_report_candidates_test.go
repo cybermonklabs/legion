@@ -22,23 +22,46 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func TestMergeHistoryCensusRejectsProgressUsingTheOldMergeRule(t *testing.T) {
+func TestMergeHistoryCensusResumesProgressUsingTheOldMergeRule(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "progress.json")
 	header := censusHeader{Project: "legion"}
-	old := `{"header":{"project":"legion"},"progress":{"issues":{"LEGION-2":{"state":"unread","candidates":[
-		{"number":42,"answer":{"merged":true,"names":false}}]}}}}`
+	old := `{"header":{"project":"legion"},"progress":{"issues":{
+		"LEGION-2":{"stage":"candidates","state":"unread","attempts":8,"failures":2,"cause":"a read failed",
+			"retryAt":"2030-01-01T00:00:00Z","candidates":[
+			{"number":42,"answer":{"merged":true,"names":false}},
+			{"number":43,"answer":{"merged":true,"names":true}},
+			{"number":44,"answer":{"merged":false,"names":false}}]},
+		"LEGION-3":{"stage":"candidates","state":"unread","candidates":[
+			{"number":45,"answer":{"merged":false,"names":false}}]}}}}`
 	if err := os.WriteFile(path, []byte(old), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadCensusProgress(path, header); err == nil || !strings.Contains(err.Error(), "start a new file") {
-		t.Fatalf("load old progress: got %v, want a refusal with instructions for a new file", err)
+	resumed, err := loadCensusProgress(path, header)
+	if err != nil {
+		t.Fatalf("resume old progress: %v", err)
 	}
-	if err := saveCensusProgress(path, header, daemon.CensusProgress{}); err != nil {
+	reopened := resumed.Issues["LEGION-2"]
+	if reopened.Stage != "candidates" || reopened.Attempts != 8 ||
+		reopened.State != "" || reopened.Failures != 0 || reopened.Cause != "" || !reopened.RetryAt.IsZero() {
+		t.Errorf("pending read = %+v, want an immediately runnable read with its attempt count kept", reopened)
+	}
+	if got := reopened.Candidates; len(got) != 3 ||
+		got[0].Number != 42 || got[0].Answer != nil ||
+		got[1].Number != 43 || got[1].Answer == nil || !got[1].Answer.Merged || !got[1].Answer.Names ||
+		got[2].Number != 44 || got[2].Answer == nil || got[2].Answer.Merged {
+		t.Errorf("candidates = %+v, want only the ambiguous answer cleared", got)
+	}
+	if unaffected := resumed.Issues["LEGION-3"]; unaffected.State != "unread" ||
+		len(unaffected.Candidates) != 1 || unaffected.Candidates[0].Answer == nil {
+		t.Errorf("unaffected read = %+v, want its unread state and answer kept", unaffected)
+	}
+	if err := saveCensusProgress(path, header, resumed); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadCensusProgress(path, header); err != nil {
-		t.Fatalf("load progress written by this release: %v", err)
+	current, err := loadCensusProgress(path, header)
+	if err != nil || !reflect.DeepEqual(current, resumed) {
+		t.Fatalf("read upgraded progress: got %+v, %v, want %+v", current, err, resumed)
 	}
 }
 

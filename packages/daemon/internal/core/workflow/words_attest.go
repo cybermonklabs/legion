@@ -90,15 +90,15 @@ func oldHeadWords(head, task, source string) string {
 }
 
 func onMainWords(task string, failed []string) string {
-	return fmt.Sprintf("task %s fails only implementation inputs %v, and the own pull request of each is merged, so no return can take that work back. "+
-		"Pass this step, and tell the architect what failed. Nothing was recorded.", task, failed)
+	return fmt.Sprintf("task %s fails only implementation inputs %v, and the own pull request of each is merged, so its work is already on main: "+
+		"the failure is main's, and no return can take that work back. Pass this step, and tell the architect what fails on main. Nothing was recorded.", task, failed)
 }
 
-// ownOnMainWords refuses a failure that would send back a task whose work counts as merged
-// (ownOnMainFailure).
+// ownOnMainWords is the words of a refused failure that would send back task, whose own pull request
+// merged to main (ownOnMainFailure).
 func ownOnMainWords(task string) string {
-	return fmt.Sprintf("task %s's work counts as merged, so no return can take that work back. "+
-		"Pass this step (a reviewer approves the pull request first, since a review that requests changes fails the step), and tell the architect what failed. Nothing was recorded.", task)
+	return fmt.Sprintf("task %s's own pull request is merged to main, so its work is already on main: the failure is main's, and no return can take that work back. "+
+		"Pass this step (a reviewer approves the pull request first, since a review that requests changes fails the step), and tell the architect what fails on main. Nothing was recorded.", task)
 }
 
 // failureOnMainWords tells the reviewer that the tasks a review fails already count as merged.

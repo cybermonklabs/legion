@@ -191,9 +191,9 @@ func TestAFailureOfAPassedInputStillReturnsIt(t *testing.T) {
 	}
 }
 
-// A failure that names only merged inputs is refused with FAILED_INPUTS_ON_MAIN, unspent.
-// The refusal says which work merged without claiming where it went. Nothing is sent back,
-// and c's pass at the same head is then taken.
+// A failure whose every named input's work is already on main is main's: it is refused
+// FAILED_INPUTS_ON_MAIN, unspent, with nothing stored, nothing returned and no step run again, and
+// c's pass at the same head is then taken.
 //
 // Planted control: attestationOf without the refusal takes the failure, which ends c's run and
 // returns, or holds, work that no return can fix.
@@ -202,8 +202,9 @@ func TestAFailureOfInputsOnMainIsRefused(t *testing.T) {
 	start := doneAttesting(PullRequestMerged, PullRequestMerged)
 	got, effects := Step(start, NewReport(200, cFails("a", "b")))
 	want := []Effect{refuse(1, 409, "FAILED_INPUTS_ON_MAIN",
-		"task c fails only implementation inputs [a b], and the own pull request of each is merged, so no return can take that work back. "+
-			"Pass this step, and tell the architect what failed. Nothing was recorded.")}
+		"task c fails only implementation inputs [a b], and the own pull request of each is merged, so its work is already on main: "+
+			"the failure is main's, and no return can take that work back. Pass this step, and tell the architect what fails on main. "+
+			"Nothing was recorded.")}
 	if !reflect.DeepEqual(effects, want) {
 		t.Fatalf("the failure of inputs on main emitted %+v, want %+v", effects, want)
 	}

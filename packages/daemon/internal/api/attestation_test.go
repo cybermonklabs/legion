@@ -160,7 +160,7 @@ func testAmbiguousAttestationRole(t *testing.T, role claim.Role) {
 
 // An attester's failure that names only inputs whose work is already on main, each one's own pull
 // request merged, is the workflow core's to refuse, FAILED_INPUTS_ON_MAIN with its words and its key
-// unspent: the workflow cannot send merged work back, and the tester's pass of the same read then applies.
+// unspent: the failure is main's, and the tester's pass of the same read then applies.
 func TestAttestationFailureOfInputsOnMainIsRefused(t *testing.T) {
 	for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
 		t.Run(string(role), func(t *testing.T) {
@@ -169,8 +169,9 @@ func TestAttestationFailureOfInputsOnMainIsRefused(t *testing.T) {
 			mergeTaskPullRequests(t, h, key, "a", "b")
 			req.FailedTasks, req.GrantID = []string{"a", "b"}, attester.grant(t)
 			refusedSaying(t, h.complete(req), http.StatusConflict, "FAILED_INPUTS_ON_MAIN",
-				"task c fails only implementation inputs [a b], and the own pull request of each is merged, so no return can take that work back. "+
-					"Pass this step, and tell the architect what failed. Nothing was recorded.")
+				"task c fails only implementation inputs [a b], and the own pull request of each is merged, so its work is already on main: "+
+					"the failure is main's, and no return can take that work back. Pass this step, and tell the architect what fails on main. "+
+					"Nothing was recorded.")
 			if keys := completionKeys(t, h, key); len(keys) != 0 {
 				t.Fatalf("a refused report spent the completion identities %v", keys)
 			}

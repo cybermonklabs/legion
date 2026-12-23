@@ -278,11 +278,31 @@ func loadCensusProgress(path string, want censusHeader) (daemon.CensusProgress, 
 	if err := json.Unmarshal(data, &file); err != nil {
 		return daemon.CensusProgress{}, fmt.Errorf("decode the census's progress file %s: %w", path, err)
 	}
-	if file.Version != censusProgressVersion {
-		return daemon.CensusProgress{}, fmt.Errorf("progress file %s uses format version %d, but this command needs version %d. Keep the old file and start a new file at a different --progress path", path, file.Version, censusProgressVersion)
-	}
+	// Check the header before using or upgrading any saved answers.
 	if names := want.diff(file.Header); names != "" {
 		return daemon.CensusProgress{}, fmt.Errorf("the census's progress file %s belongs to another run: %s; resume it with the run it names, or start a new file", path, names)
+	}
+	switch file.Version {
+	case censusProgressVersion:
+	case 0:
+		for key, progress := range file.Progress.Issues {
+			reopened := false
+			for i := range progress.Candidates {
+				candidate := &progress.Candidates[i]
+				if candidate.Answer != nil && candidate.Answer.Merged && !candidate.Answer.Names {
+					candidate.Answer = nil
+					reopened = true
+				}
+			}
+			if reopened {
+				progress.State, progress.Failures, progress.Cause, progress.RetryAt = "", 0, "", time.Time{}
+				file.Progress.Issues[key] = progress
+			}
+		}
+	default:
+		// The reader cannot interpret saved answers of an unknown version.
+		// Read the selected issues again rather than using that progress.
+		return daemon.CensusProgress{}, nil
 	}
 	return file.Progress, nil
 }
