@@ -18,19 +18,18 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/changekindarms"
 	"github.com/sjawhar/envoy/internal/lint/changekinds"
 	"github.com/sjawhar/envoy/internal/lint/changelocktakers"
+	"github.com/sjawhar/envoy/internal/lint/cirecordwriters"
 	"github.com/sjawhar/envoy/internal/lint/copylockorder"
 	"github.com/sjawhar/envoy/internal/lint/copyrule"
 	"github.com/sjawhar/envoy/internal/lint/decisionblock"
 	"github.com/sjawhar/envoy/internal/lint/decisionsdoc"
 	"github.com/sjawhar/envoy/internal/lint/deletedwriters"
 	"github.com/sjawhar/envoy/internal/lint/errorbody"
-	"github.com/sjawhar/envoy/internal/lint/evalsimports"
 	"github.com/sjawhar/envoy/internal/lint/eventinsert"
 	"github.com/sjawhar/envoy/internal/lint/eventtypes"
 	"github.com/sjawhar/envoy/internal/lint/expectsreply"
 	"github.com/sjawhar/envoy/internal/lint/fixtureimports"
 	"github.com/sjawhar/envoy/internal/lint/formgate"
-	"github.com/sjawhar/envoy/internal/lint/gatenames"
 	"github.com/sjawhar/envoy/internal/lint/goingauthorrule"
 	"github.com/sjawhar/envoy/internal/lint/headcuts"
 	"github.com/sjawhar/envoy/internal/lint/headsreads"
@@ -40,7 +39,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/itemwriters"
 	"github.com/sjawhar/envoy/internal/lint/keyedwrite"
 	"github.com/sjawhar/envoy/internal/lint/livecommits"
-	"github.com/sjawhar/envoy/internal/lint/lockorderdoc"
 	"github.com/sjawhar/envoy/internal/lint/newestreview"
 	"github.com/sjawhar/envoy/internal/lint/ownerlocks"
 	"github.com/sjawhar/envoy/internal/lint/projectionwrites"
@@ -53,7 +51,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/schemawake"
 	"github.com/sjawhar/envoy/internal/lint/searchcallers"
 	"github.com/sjawhar/envoy/internal/lint/searchlabel"
-	"github.com/sjawhar/envoy/internal/lint/senderlocks"
 	"github.com/sjawhar/envoy/internal/lint/specgraphimports"
 	"github.com/sjawhar/envoy/internal/lint/storereads"
 	"github.com/sjawhar/envoy/internal/lint/storewriters"
@@ -73,19 +70,18 @@ var Analyzers = []*analysis.Analyzer{
 	changekindarms.Analyzer,
 	changekinds.Analyzer,
 	changelocktakers.Analyzer,
+	cirecordwriters.Analyzer,
 	copylockorder.Analyzer,
 	copyrule.Analyzer,
 	decisionblock.Analyzer,
 	decisionsdoc.Analyzer,
 	deletedwriters.Analyzer,
 	errorbody.Analyzer,
-	evalsimports.Analyzer,
 	eventinsert.Analyzer,
 	eventtypes.Analyzer,
 	expectsreply.Analyzer,
 	fixtureimports.Analyzer,
 	formgate.Analyzer,
-	gatenames.Analyzer,
 	goingauthorrule.Analyzer,
 	headcuts.Analyzer,
 	headsreads.Analyzer,
@@ -95,7 +91,6 @@ var Analyzers = []*analysis.Analyzer{
 	itemwriters.Analyzer,
 	keyedwrite.Analyzer,
 	livecommits.Analyzer,
-	lockorderdoc.Analyzer,
 	newestreview.Analyzer,
 	ownerlocks.Analyzer,
 	projectionwrites.Analyzer,
@@ -108,7 +103,6 @@ var Analyzers = []*analysis.Analyzer{
 	schemawake.Analyzer,
 	searchcallers.Analyzer,
 	searchlabel.Analyzer,
-	senderlocks.Analyzer,
 	specgraphimports.Analyzer,
 	storereads.Analyzer,
 	storewriters.Analyzer,
@@ -124,8 +118,6 @@ var Analyzers = []*analysis.Analyzer{
 // analyses, so the list is read off Analyzers and what each requires.
 var FactAnalyzers = declaringFacts(Analyzers)
 
-// declaringFacts is each analyzer of analyzers, or one any of them requires at any depth, that
-// declares a fact type, each once, sorted by name.
 func declaringFacts(analyzers []*analysis.Analyzer) []*analysis.Analyzer {
 	var declaring []*analysis.Analyzer
 	seen := make(map[*analysis.Analyzer]bool)

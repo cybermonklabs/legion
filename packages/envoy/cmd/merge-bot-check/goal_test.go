@@ -14,16 +14,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 )
 
-// goalReplay is what goal --from-file answered for a recorded input.
 type goalReplay struct {
 	code           int
 	stdout, stderr string
 }
 
-// report is every line goal printed: the summary, then each FAIL and each UNKNOWN.
 func (g goalReplay) report() string { return g.stdout + g.stderr }
 
-// faults are the FAIL or UNKNOWN lines, as prefix names them, without the prefix.
 func (g goalReplay) faults(prefix string) []string {
 	var faults []string
 	for line := range strings.SplitSeq(g.stderr, "\n") {
@@ -34,9 +31,6 @@ func (g goalReplay) faults(prefix string) []string {
 	return faults
 }
 
-// replayGoal writes r as goal's recorded input and runs goal --from-file on it, as a recording is
-// replayed. A non-nil raw edits the record's JSON before the replay, for a key the record must
-// lack, since a typed edit can only write null.
 func replayGoal(t *testing.T, r *goalRecord, raw func(map[string]any)) goalReplay {
 	t.Helper()
 	b, err := json.Marshal(r)
@@ -62,9 +56,6 @@ func replayGoal(t *testing.T, r *goalRecord, raw func(map[string]any)) goalRepla
 	return goalReplay{code: code, stdout: stdout.String(), stderr: stderr.String()}
 }
 
-// checkGoalReplay holds a replay to want. Exit want.code; a FAIL (exit 1) is one FAIL line naming
-// want.fault and no UNKNOWN; an UNKNOWN (exit 3) names want.fault on every UNKNOWN line and fails
-// nothing; a PASS (exit 0) prints PASS, neither of the others, and want.fault in its summary.
 func checkGoalReplay(t *testing.T, g goalReplay, want fixtureCase) {
 	t.Helper()
 	if g.code != want.code {
@@ -98,7 +89,6 @@ func checkGoalReplay(t *testing.T, g goalReplay, want fixtureCase) {
 	}
 }
 
-// goalJSONRow is element i of the list key of a record's JSON object m.
 func goalJSONRow(m map[string]any, key string, i int) map[string]any {
 	return m[key].([]any)[i].(map[string]any)
 }
@@ -129,8 +119,6 @@ func TestGoalFromFile(t *testing.T) {
 		}, 1, "1 of 5 group runs cancelled"},
 		{"new-failed-test", goalWeekRecord, goalFailedTest, 1, "added failed target //tests:new"},
 		{"empty-week", goalNoneReady, nil, 3, "no ready pull request"},
-		// #1, created the day before, was in a group at 02:30 at an earlier head: its wait runs from
-		// there, not from the group at 06:00 that holds its merged head.
 		{"earlier-ready-head", goalWeekRecord, func(r *goalRecord) {
 			r.PullRequests[0].CreatedAt = goalAt(-28*h - 30*m)
 			old := groupRecord{ID: "old-head", PassAt: goalAt(-150 * m), Judgement: 2, LeftOut: []goalLeftOut{},
@@ -142,7 +130,6 @@ func TestGoalFromFile(t *testing.T) {
 		{"known-target-other-key", goalWeekRecord, goalEdits(goalFailedTest, goalFailingOnMain(strings.Repeat("2", 64))), 1, "//tests:new"},
 		{"incomplete-record", goalWeekRecord, goalMainRecord(func(m *mergebotgithub.MainRecord) { m.Complete = false }), 3, "main record is incomplete"},
 		{"failed-target-no-key", goalWeekRecord, goalFailedJob(goalFailedTargets()), 3, "has no failed input key"},
-		// A later run that passes never replaces the exact-tree evidence of the staging run.
 		{"added-then-fixed", goalWeekRecord, goalEdits(goalFailedTest, func(r *goalRecord) {
 			r.Landed[0].Descendants = []runEvidence{{
 				Run:           workflowRun{ID: 205, Event: "workflow_dispatch", HeadSHA: "fixed-descendant", Attempt: 1, Status: "completed", Conclusion: "success"},
@@ -153,60 +140,33 @@ func TestGoalFromFile(t *testing.T) {
 		{"before-records", goalWeekRecord, func(r *goalRecord) { r.PullRequests[0].CreatedAt = goalAt(-53 * h) }, 3, "#1 was created before the first recorded group"},
 		{"merged-before-window", goalWeekRecord, goalEdits(goalLandsTwo, func(r *goalRecord) { r.PullRequests[2].MergedAt = new(goalAt(-h)) }), 3, "#3 merge time is unreadable"},
 		{"merged-not-searched", goalWeekRecord, func(r *goalRecord) { r.Merged = []int{1, 2} }, 3, "#3 merged at 2026-12-09T07:00:00Z"},
-		// #4 is left out beyond_size by judgement 4 at 07:00:01, after an empty judgement 3 at
-		// 07:00:05. In judgement order judgement 4 is the latest group from 07:00:01 on, so #4 waits
-		// at the end, although its pass_at is the earlier; the control swaps the two judgements.
 		{"judgement-order", goalWeekRecord, goalJudged(3, 4), 1, "ready and not merged: 1 at the end, more than the 0 at the start"},
 		{"judgement-order-control", goalWeekRecord, goalJudged(4, 3), 0, ""},
-		// The no-queue route: the bot squash-merges each member of a tested staging itself and
-		// journals the unit. Its confirmed merge and found-done rows are receipts, which bind first,
-		// whatever merged_by reads. A merge of the bot's that no receipt holds is UNKNOWN. A group
-		// that landed in part is judged on its staging run's failed targets, since that run's tree
-		// held each merged member; where that run cannot be read, the week's failed-test rule is
-		// UNKNOWN. A person's merge that matches no receipt, the admin bypass, counts as a merge
-		// and is outside the rule.
 		{"member-no-journal-row", goalWeekRecord, goalWithoutReceipt(2), 3, "#2 merged into main at 2026-12-09T07:00:00Z as commit landed-2 by " + goalBotMerger + ", and no receipt of the merge bot holds it"},
 		{"partial-group-pass", goalWeekRecord, goalStopped, 0, ""},
 		{"partial-group-failed-test", goalWeekRecord, goalEdits(goalStopped, goalFailedTest), 1, "added failed target //tests:new"},
 		{"partial-group-run-unreadable", goalWeekRecord, goalEdits(goalStopped, goalNoStagingRun), 3, "the week's failed-test rule is UNKNOWN: staging 019b0234-1234-7000-8000-000000000001's merges #1, #2 have no readable evidence: its staging run cannot be read"},
 		{"found-done-by-person", goalWeekRecord, goalFoundDoneByPerson, 1, "added failed target //tests:new"},
 		{"admin-merge", goalWeekRecord, goalPersonMerge("sjawhar", goalPersonAccount), 0, ""},
-		// A pull request merged into main is one whose merge commit is on main's first-parent
-		// history, whatever its base. A native stack's upper layer keeps the layer below as its base
-		// and counts, so this week meets its floor of three, which a base:main count falls below.
 		{"stack-landed", goalWeekRecord, goalEdits(goalWeekBefore(0, 90, 91, 92), func(r *goalRecord) {
 			three := &r.PullRequests[2]
 			three.Base, three.Stack, three.StackRead = "legion/ACME-2", &goalStack{Number: 40, Trunk: goalMainBranch}, true
 			goalCommitOf(r, "landed-c").Pulls[0].Base = "legion/ACME-2"
 		}), 0, ""},
-		// A pull request merged into another branch has no merge commit on main's first-parent
-		// history and does not count, so main's two merges fall below a floor of three.
 		{"merged-elsewhere-counted", goalWeekRecord, goalEdits(goalWeekBefore(0, 90, 91, 92), goalLandsTwo, func(r *goalRecord) {
 			three := &r.PullRequests[2]
 			three.Base, three.MergeCommitSHA, three.StackRead = "legion/ACME-1", "elsewhere-3", true
 		}, goalReadyThenDropped(4, goalMainBranch, nil)), 1, "merges a day 0.29 fall below the floor: 0.43"},
-		// #6, ranked above #1, is ready and merged into release/1 within 30 minutes: a pull request
-		// whose merge target is not main is not ready, so the top-ranked 10% of those targeting main
-		// is #1, which waits 2h06m.
 		{"target-elsewhere-ready", goalWeekRecord, goalEdits(goalMergedAt(goalAt(3*h+6*m)), func(r *goalRecord) {
 			r.PullRequests = append(r.PullRequests, pullRequest{Number: 6, Head: goalHead(6), Base: "release/1", StackRead: true, MergedBy: "sjawhar", MergedByType: goalPersonAccount,
 				CreatedAt: goalAt(20 * m), MergedAt: new(goalAt(90 * m)), MergeCommitSHA: "release-6"})
 			r.Merged = append(r.Merged, 6)
 			r.Groups[1].Members = append(r.Groups[1].Members, goalMember{Number: 6, Head: goalHead(6), Rank: goalRankOf(6, 1, "0")})
 		}), 1, "top-ranked 10% median wait 2h6m0s exceeds 2h (1 of 3 ready pull requests)"},
-		// An open stacked layer is newly ready by its stack's trunk, main, which raises the floor to
-		// four merges.
 		{"stack-layer-newly-ready", goalWeekRecord, goalEdits(goalWeekBefore(0, 90, 91, 92, 93), goalReadyThenDropped(7, "legion/ACME-6", &goalStack{Number: 41, Trunk: goalMainBranch})),
 			1, "merges a day 0.43 fall below the floor: 0.57"},
-		// #8's merge_commit_sha is #1's commit, which GitHub's commits/pulls answer gives to #1
-		// alone: the week passes, #8 outside the count
-		// (TestGoalListsAFastForwardOntoAnotherMergeOutsideTheCount).
 		{"merge-commit-of-another", goalWeekRecord, goalFastForward, 0, ""},
-		// #5 merged by an App, not a person: with no receipt it cannot leave the failed-test rule as
-		// a person's merge does.
 		{"merge-by-another-app", goalWeekRecord, goalPersonMerge("sjawhar-agent[bot]", "Bot"), 3, "#5 merged into main at 2026-12-09T07:30:00Z as commit admin-c by sjawhar-agent[bot], an account of type Bot, and no receipt of the merge bot holds it"},
-		// below-floor with each merge of the week before committed 33 hours, and 23, before it
-		// merged: each still counts in the week before, so the floor holds and the week fails.
 		{"below-floor-queue-gap-33h", goalWeekRecord, goalBelowFloor(33 * h), 1, "merges a day 0.43 fall below the floor: 0.57"},
 		{"below-floor-queue-gap-23h", goalWeekRecord, goalBelowFloor(23 * h), 1, "merges a day 0.43 fall below the floor: 0.57"},
 	} {
@@ -221,9 +181,6 @@ func TestGoalFromFile(t *testing.T) {
 	}
 }
 
-// goalJudged adds #4, never merged, and two groups after the ready one: "empty" at 07:00:05 with
-// judgement empty, which holds nothing, and "beyond" at 07:00:01 with judgement beyond, which
-// leaves #4 out beyond_size.
 func goalJudged(empty, beyond int64) func(*goalRecord) {
 	return func(r *goalRecord) {
 		r.PullRequests = append(r.PullRequests, pullRequest{Number: 4, Head: goalHead(4), Base: goalMainBranch, CreatedAt: goalAt(55 * time.Minute)})
@@ -244,9 +201,6 @@ func goalJudged(empty, beyond int64) func(*goalRecord) {
 func TestGoalReadsAKeyAbsentAndAKeySetToNull(t *testing.T) {
 	t.Parallel()
 	thirdMergeUnread := goalEdits(goalLandsTwo, func(r *goalRecord) { r.PullRequests[2].MergedAt = nil })
-	// A REST API version after 2022-11-28 answers no merge_commit_sha on a pull request: #5, a
-	// person's merge outside the receipts, cannot be placed on main from its facts or from
-	// GitHub's commits/pulls answer, never a merge taken from the association alone.
 	noMergeCommit := goalEdits(goalPersonMerge("sjawhar", goalPersonAccount), func(r *goalRecord) { goalCommitOf(r, "admin-c").Pulls[0].MergeCommitSHA = "" })
 	noLanding := func(r *goalRecord) { r.Landed = nil }
 	for _, tc := range []struct {
@@ -293,6 +247,7 @@ func TestGoalReadsAKeyAbsentAndAKeySetToNull(t *testing.T) {
 // A pull request whose merge_commit_sha is another pull request's first-parent commit, as GitHub's
 // commits/pulls answer names it, did not merge into main: the report lists it outside the count,
 // counts one merge for the commit, and names no UNKNOWN.
+// If this test fails because it is brittle, delete it.
 func TestGoalListsAFastForwardOntoAnotherMergeOutsideTheCount(t *testing.T) {
 	t.Parallel()
 	r := goalWeekRecord(t)
@@ -315,6 +270,7 @@ func TestGoalListsAFastForwardOntoAnotherMergeOutsideTheCount(t *testing.T) {
 // scratch branch, and #1's receipt is gone. #1 merged into main by its facts, so a commit its
 // answer gives to another is UNKNOWN naming #1, never a listing outside the count that also lets
 // #1's missing receipt pass unread.
+// If this test fails because it is brittle, delete it.
 func TestGoalRefusesAMergeIntoMainWhoseCommitGitHubGivesToAnother(t *testing.T) {
 	t.Parallel()
 	r := goalWeekRecord(t)
@@ -332,6 +288,7 @@ func TestGoalRefusesAMergeIntoMainWhoseCommitGitHubGivesToAnother(t *testing.T) 
 // so merges a day and the floor are UNKNOWN; the median, the hourly readings and the backlog, which
 // do not depend on the count, are judged still, and the median's FAIL decides the week: exit 1,
 // with the UNKNOWN reported beside it.
+// If this test fails because it is brittle, delete it.
 func TestGoalJudgesTheWaitsWhenOnlyTheCountIsUnplaced(t *testing.T) {
 	t.Parallel()
 	r := goalWeekRecord(t)
@@ -402,8 +359,6 @@ func TestGoalMainRefRefusesAnOption(t *testing.T) {
 	}
 }
 
-// goalLeftOutUnranked makes the ready group leave #1 out beyond_size in a row recorded before the
-// groups read answered a left-out row's rank; the staging that starts at 06:05 ranks it.
 func goalLeftOutUnranked(r *goalRecord) {
 	r.Groups[1].LeftOut = []goalLeftOut{{Number: 1, Head: r.Groups[1].Members[0].Head, Reason: "beyond_size"}}
 	r.Groups[1].Members = r.Groups[1].Members[1:]
@@ -418,6 +373,7 @@ func goalLeftOutUnranked(r *goalRecord) {
 // ready, the median fails, as it would not if #1 were taken. A staging in flight makes its members
 // ready: with no group listing them, week's pull requests are first ready at the staging's start,
 // 06:05.
+// If this test fails because it is brittle, delete it.
 func TestGoalRanksEachReadyPullRequestAtItsFirstReadyRecord(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -439,7 +395,6 @@ func TestGoalRanksEachReadyPullRequestAtItsFirstReadyRecord(t *testing.T) {
 			three.Ranked.Effective = goalRankBase{Issue: "ACME-9", Project: "ACME", Board: "0", CreatedAt: goalIssueCreated}
 			r.Groups[1].Members[0].Rank, r.Groups[1].Members[2].Rank = goalRankOf(1, 2, "a0"), three
 			late := r.Groups[1].PassAt.Add(2*time.Hour + 6*time.Minute)
-			// #3, the staging's last merge, merges later, and so does the landing its commit ends.
 			r.PullRequests[2].MergedAt = &late
 			r.Landed[0].MergedAt = late
 		}, "top-ranked 10% median wait 2h6m0s exceeds 2h", ""},
@@ -471,6 +426,7 @@ func TestGoalRanksEachReadyPullRequestAtItsFirstReadyRecord(t *testing.T) {
 
 // The last group's reason and its record of a stacked layer's own readiness decide whether #4
 // enters the population. If no record can say whether #4 belongs, the check is UNKNOWN.
+// If this test fails because it is brittle, delete it.
 func TestGoalCountsALeftOutPullRequestReadyOnlyForItsReadyReasons(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

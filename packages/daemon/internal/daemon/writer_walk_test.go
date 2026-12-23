@@ -223,7 +223,7 @@ func formatNode(out *bytes.Buffer, fset *token.FileSet, node ast.Node) error {
 // end and re-hold, and the finish of a refused no-reader notice), and the workflow core's runner
 // and its lock of the composition.
 var wantLockSites = []string{
-	"internal/corerun/apply.go Runner.Apply store.TransactScoped(treelock.Exclusive())",
+	"internal/corerun/apply.go Runner.ApplyJudged store.TransactScoped(treelock.Exclusive())",
 	"internal/corerun/apply.go Runner.DeliverPoint store.TransactScoped(treelock.Exclusive())",
 	"internal/corerun/workflowcore/composed.go composedCore.LockComposition treelock.Ensure(treelock.Ensure)",
 	"internal/api/pod_release.go server.confirmPodRelease store.TransactScoped(treelock.Exclusive())",
@@ -258,6 +258,7 @@ var wantLockSites = []string{
 	"internal/store/idle.go Store.ReleaseIdleIssue TransactScoped(treelock.Exclusive())",
 	"internal/store/idle.go Store.declinePodDelete TransactScoped(treelock.Exclusive())",
 	"internal/store/idle.go releaseIdleIssueTx treelock.Ensure(treelock.Ensure)",
+	"internal/store/issue_release.go NoteConfirmedIssueReleaseTx treelock.Ensure(treelock.Ensure)",
 	"internal/store/issue_release.go Store.issueRelease TransactScoped(treelock.Exclusive())",
 	"internal/store/issue_suspend.go Store.IssueSuspension TransactScoped(treelock.Exclusive())",
 	"internal/store/pause.go Store.Pause TransactScoped(treelock.Exclusive())",

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -35,8 +36,9 @@ const idleTickInterval = time.Minute
 // that Sandbox holds, or that the runtime cannot say (runtime.IssuePodReader), and whether the
 // runtime keeps the issue's volume for its next pod (runtime.IssueVolumeReader). It is the one
 // test of whether a runtime runs a pod per issue, so every rule that asks it gives one answer: the
-// idle pass and its release (attachIdleRelease, outbox.issueSandboxName), whether an issue holds
-// its workspace (workspaceHeldBy) and the rename pass's live-pod rules (bootKeep, podEndKeep).
+// idle pass and its release (attachIdleRelease, outbox.issueSandboxName), the issue's live pod
+// (livePod), whether an issue holds its workspace (workspaceHeldBy) and the rename pass's live-pod
+// rules (bootKeep, podEndKeep).
 // The Kubernetes runtime implements it; a runtime that runs no pods implements none of it, and the
 // daemon then releases nothing, which is also what `runtime: tmux` wants.
 type issuePods interface {
@@ -156,6 +158,114 @@ func (s *supervision) podRepositoryDrifted(ctx context.Context, issue string) bo
 	return reason != ""
 }
 
+// stopViews is one issue's part of a reading of the supervised machines (claimStops.of): the pods
+// their owed pause stops cover, and the first claim whose machine is in a decision (deciding, the
+// zero decidingClaim where none is). That decision can be a pause's stop not yet published as owed
+// or recorded.
+type stopViews struct {
+	owed     pods.PauseStopPods
+	deciding decidingClaim
+}
+
+// issueStopViews is one reading of the machines for issue alone (claimStopViews), and no reading
+// for issue "".
+func (s *supervision) issueStopViews(issue string) stopViews {
+	if issue == "" {
+		return stopViews{}
+	}
+	return s.claimStopViews(issue, "").of(issue)
+}
+
+// owedClaimStops keeps the identity of one claim beside the pause stops its machine owes, for
+// the pause's holds and their once-per-stop log lines.
+type owedClaimStops struct {
+	issue string
+	role  claim.Role
+	stops []supervise.PauseStop
+}
+
+// decidingClaim is the first claim of an issue whose machine was in a decision at a reading of the
+// machines (claimStops.deciding, stopViews.deciding, podPause.deciding, roundClock.deciding).
+type decidingClaim struct {
+	token claim.Token
+	role  claim.Role
+}
+
+// claimStops is one reading of the supervised machines (claimStopViews), each fact of it held
+// once: by issue, the pods the pause stops its machines owe cover (covers, which holds only an
+// issue that owes a stop) and the first claim whose machine is in a decision (deciding, which
+// holds only an issue with one); and by claim, the stops its machine owes (owed). An issue's part
+// of it is of.
+type claimStops struct {
+	covers   map[string]pods.PauseStopPods
+	deciding map[string]decidingClaim
+	owed     map[claim.Token]owedClaimStops
+}
+
+// of is issue's part of the reading: the zero stopViews where its machines owe no stop and none is
+// in a decision.
+func (r claimStops) of(issue string) stopViews {
+	return stopViews{owed: r.covers[issue], deciding: r.deciding[issue]}
+}
+
+// claimStopViews reads every supervised machine whose published claim names issue, including
+// retired claims; issue "" selects every nonempty issue, for a read of the pause's holds
+// (podPauseHolds). except excludes only that token from the deciding answer, not from owed stops,
+// so a launch does not keep itself.
+//
+// Each machine is asked Deciding before OwedPauseStops, without waiting on its decision. A
+// machine publishes what it owes before its decision ends: a decision still in flight is seen by
+// the first question, and one that ended has published its stop by the second. Every caller reads
+// this before the store's stopped rows, so a repair between those reads is found in one of them.
+func (s *supervision) claimStopViews(issue string, except claim.Token) claimStops {
+	var read claimStops
+	for _, m := range s.supervisor.supervised() {
+		c := m.Published()
+		if c.Issue == "" || (issue != "" && c.Issue != issue) {
+			continue
+		}
+		deciding := m.Deciding()
+		owed := m.OwedPauseStops()
+		if c.Token != except && deciding != nil {
+			if _, found := read.deciding[c.Issue]; !found {
+				if read.deciding == nil {
+					read.deciding = map[string]decidingClaim{}
+				}
+				read.deciding[c.Issue] = decidingClaim{token: c.Token, role: c.Role}
+			}
+		}
+		if len(owed) == 0 {
+			continue
+		}
+		if read.owed == nil {
+			read.owed, read.covers = map[claim.Token]owedClaimStops{}, map[string]pods.PauseStopPods{}
+		}
+		read.owed[c.Token] = owedClaimStops{issue: c.Issue, role: c.Role, stops: owed}
+		covers := read.covers[c.Issue]
+		for _, stop := range owed {
+			covers = covers.With(stop.PodUID)
+		}
+		read.covers[c.Issue] = covers
+	}
+	return read
+}
+
+// owedPauseStops is what the pause stops the machines of issue's claims owe the store say of the
+// issue's pods, read through the outbox's one reading of those machines (outbox.stopViewsOf), where
+// pod, the issue's pod as the runtime reads it, is named, and none where it is not or no outbox is
+// attached: a stop covers a pod, so a view that names no pod reads as covered by no stop whatever
+// the stops say (pods.IdleView.PauseStopCovers), and the reading would decide nothing.
+//
+// A pass reads it before its transaction reads the store's stopped rows, as the update round reads
+// the owed stops before the store's (podPauseHolds): a stop whose record lands between the two
+// reads is then in one of them, where the other order could find it in neither.
+func (w *workflowRuntime) owedPauseStops(issue, pod string) pods.PauseStopPods {
+	if pod == "" || w.outbox == nil {
+		return pods.PauseStopPods{}
+	}
+	return w.outbox.stopViewsOf(issue).owed
+}
+
 // tickIdle decides every pod of the project on the daemon's own period (idleTickInterval),
 // under both release rules: the release of a pod no claim owns, whose every claim is failed,
 // retired or suspended (releaseUnownedPods), and the idle release, which takes a pod whose live
@@ -244,13 +354,19 @@ func (w *workflowRuntime) releaseIdlePods(ctx context.Context) {
 // recorded where it completes (outbox.releaseIssue, through recordPodRelease).
 // A pod whose issue the workflow has taken out may be closed here instead (workflow.LeftPodClose,
 // closedLeftPod).
+//
+// The view's stops of the project's pauses (pods.IdleView.PauseStops) gain the stops the machines
+// of the issue's claims owe the store (owedPauseStops), read once before the release reads the
+// view, and merged into each view a decision is handed, so a pod such a stop covers is read whole
+// before its release (idleReleaseRows), as one a store's row names is.
 func (w *workflowRuntime) releaseIdlePod(ctx context.Context, issue string) {
 	now := w.clockNow().UTC()
 	image := w.idleRuntime.IssuePodImage(issue)
 	repositoryDrifted := image != runtime.PodImageUnread && w.idleRepositoryDrifted != nil && w.idleRepositoryDrifted(ctx, issue)
 	var decision workflow.IdleDecision
 	var quiet, holding bool
-	podUID := w.runningPod(issue)
+	podUID := livePod(w.idleRuntime, issue)
+	owed := w.owedPauseStops(issue, podUID)
 	// The release's line and the wake of its lane are hooks of the mark's commit, so a mark whose
 	// reply is lost and that the store says committed still says so and still wakes its lane, and
 	// so are a left pod's close's (closedLeftPod). The kept pod's record stays after the release:
@@ -259,7 +375,7 @@ func (w *workflowRuntime) releaseIdlePod(ctx context.Context, issue string) {
 	// twice: it sets every value it reports on each call, and the values after the call are those
 	// of the decision that counts.
 	marked, err := w.idleStore.ReleaseIdleIssue(ctx, w.projectID, issue, func(view pods.IdleView) (store.IdleReleaseMark, error) {
-		view.PodUID = podUID
+		view.PodUID, view.PauseStops = podUID, view.PauseStops.Merge(owed)
 		decision = workflow.IdleRelease(view, now, w.idlePeriod, image, repositoryDrifted)
 		since, found := view.QuietSince()
 		quiet = found && now.Sub(since) >= w.idlePeriod
@@ -391,6 +507,11 @@ func (w *workflowRuntime) releaseUnownedPods(ctx context.Context) {
 // (recordIdleHold), as the idle pass records its own: that is a pod release would have taken and
 // something else stopped. Five of this rule's eleven holds are such a hold, and recordableHold is
 // what says which. The release itself is recorded where it completes (outbox.releaseIssue).
+//
+// The view's stops of the project's pauses gain the stops the machines of the issue's claims owe
+// the store (owedPauseStops), read once before the release reads the view and merged into each
+// view a decision is handed, as the idle pass adds them: a claim of this issue is stopped, and the
+// stop that stopped it may be one whose record has not landed.
 func (w *workflowRuntime) releaseUnownedPod(ctx context.Context, issue string) (workflow.IdleHold, bool) {
 	now := w.clockNow().UTC()
 	if _, present := w.idleRuntime.IssueSandbox(issue); !present {
@@ -412,7 +533,8 @@ func (w *workflowRuntime) releaseUnownedPod(ctx context.Context, issue string) (
 	var waiting []pods.PodWaitingStart
 	var heldFor string
 	var byOperator, byController []string
-	podUID := w.runningPod(issue)
+	podUID := livePod(w.idleRuntime, issue)
+	owed := w.owedPauseStops(issue, podUID)
 	// The mark's line and the wake of its lane are hooks of its commit, as the idle pass's are. The
 	// pass counts the release from what ReleaseIdleIssue answers, never from a hook, so a hook the
 	// watcher runs later changes no count of a pass. decide can run twice, on the snapshot and
@@ -420,7 +542,7 @@ func (w *workflowRuntime) releaseUnownedPod(ctx context.Context, issue string) (
 	marked, err := w.idleStore.ReleaseIdleIssue(ctx, w.projectID, issue, func(view pods.IdleView) (store.IdleReleaseMark, error) {
 		// The read above, before the release, found the Sandbox, and the rule is asked first on
 		// that answer, as it is on the pod a decline on record is read against.
-		view.PodUID = podUID
+		view.PodUID, view.PauseStops = podUID, view.PauseStops.Merge(owed)
 		if !view.PauseUnused && podLacksAllRoles(w.idleRuntime, issue, view.PauseRolesOnly) {
 			view.PauseUnused = true
 		}
@@ -537,7 +659,7 @@ func heldSuspensions(view pods.IdleView) (byOperator, byController []string) {
 // says the issue's Sandbox holds: its slot or its role, as the runtime reads them, each start
 // judged by the role of its step (the zero podPlanRoles: the release reads
 // no plan), so a start in a slot of another name than its role is marked as judged without asking
-// the plan of its role (podWaiter.unasked), and the notice does not say the deployment defined that
+// the plan of its role (podWaiter.unasked), and the notice does not say the issue's plan named that
 // role. Where the runtime reads nothing of a start, since it cannot say which pod the Sandbox
 // holds (pod is "") or reads no lack of the start, the start's lack stays zero, and the notice
 // names no cause the runtime did not read (podMadeList).
@@ -619,7 +741,7 @@ func (w *workflowRuntime) closeLeftPod(ctx context.Context, issue string) {
 	now := w.clockNow().UTC()
 	var decision workflow.IdleDecision
 	var quiet, holding bool
-	podUID := w.runningPod(issue)
+	podUID := livePod(w.idleRuntime, issue)
 	var gone bool
 	// decide can run twice, on the snapshot and again under the lock (store.ReleaseIdleIssue): it
 	// sets every value it reports on each call, gone included, so a Sandbox gone at the second
@@ -682,12 +804,18 @@ func (w *workflowRuntime) closedLeftPod(ctx context.Context, issue string, decis
 	return nil
 }
 
-// runningPod is the uid of the pod the runtime holds for issue now, read before a pass's
-// transaction as the pod's image is, and "" where the runtime cannot say
-// (runtime.IssuePodReader). The rules read it against a decline's own (pods.IdleView.PodUID): a
-// decline taken in another pod ends, since that pod's disk went with it.
-func (w *workflowRuntime) runningPod(issue string) string {
-	pod, read := w.idleRuntime.IssuePod(issue)
+// livePod is the uid of the pod rt holds for issue now, and "" where rt runs no pod per issue
+// (issuePods) or cannot say which pod the issue's Sandbox holds (runtime.IssuePodReader). The idle
+// passes read it before their transaction, as the pod's image is, against a decline's own pod
+// (pods.IdleView.PodUID): a decline taken in another pod ends, since that pod's disk went with it.
+// A release's check reads it for a role's read, which names no pod (outbox.checkRead), and the
+// release's teardown for a release whose check bound none (outbox.releaseIssue).
+func livePod(rt any, issue string) string {
+	podRuntime, ok := rt.(issuePods)
+	if !ok {
+		return ""
+	}
+	pod, read := podRuntime.IssuePod(issue)
 	if !read {
 		return ""
 	}
@@ -816,9 +944,11 @@ func endIdleHolds(ctx context.Context, st *store.Store, project, issue string, l
 	}
 }
 
-// recordPodRelease writes the record of one completed release: the run it released, the roles
-// whose claims it suspended as released and the moment it completed. It is called from the
-// teardown (releaseIssue), the one place the fact that the release finished is known.
+// podRelease is the record of one completed release: the run it released, the pod it took, the
+// roles whose claims it suspended as released, and its mark (release). The teardown
+// (releaseIssue), the one place the fact that the release finished is known, writes it
+// (recordPodRelease), or, where it gives up on that write, settles the release in its place
+// (settleGivenUp).
 //
 // The roles are the ones this release's own stops suspended, as its mark recorded them
 // (store.ReleaseSuspendedClaim), and never every released claim of the issue: a claim an earlier
@@ -830,8 +960,25 @@ func endIdleHolds(ctx context.Context, st *store.Store, project, issue string, l
 // project's pause told in its words: that start's task becomes the task of the same wake in the
 // release's words (workflow.ReleasedWakeTask, store.PodRelease.WakeTask), since the release takes
 // the pod.
+func (r *outbox) podRelease(issue, pod string, release int64, generation uint64, suspended []store.ReleasedClaim) store.PodRelease {
+	roles := make([]string, 0, len(suspended))
+	claims := make([]string, 0, len(suspended))
+	for _, c := range suspended {
+		if c.Role != "" && !slices.Contains(roles, string(c.Role)) {
+			roles = append(roles, string(c.Role))
+		}
+		claims = append(claims, string(c.Token))
+	}
+	slices.Sort(roles)
+	slices.Sort(claims)
+	return store.PodRelease{Project: r.project, Issue: issue, PodUID: pod, Generation: generation, Roles: roles, Claims: claims,
+		Release: release, WakeTask: workflow.ReleasedWakeTask}
+}
+
+// recordPodRelease writes rel, the record of a completed release (podRelease), at the moment it
+// completed.
 //
-// The record is the release's one-way step too: it names the release's mark (release,
+// The record is the release's one-way step too: it names the release's mark (rel.Release,
 // issue_releases.id; store.Store.RecordPodRelease), and the teardown records the release once the
 // runtime has answered, before its own steps that can fail. So a teardown that runs again after
 // such a step failed finishes the release, asks the runtime nothing and cannot cancel it
@@ -846,24 +993,12 @@ func endIdleHolds(ctx context.Context, st *store.Store, project, issue string, l
 //
 // It answers whether this call wrote the record. The release line follows the record's first
 // write, so a retry whose record was already written logs no second line.
-func (r *outbox) recordPodRelease(ctx context.Context, issue string, release int64, generation uint64, suspended []store.ReleasedClaim) (bool, error) {
+func (r *outbox) recordPodRelease(ctx context.Context, rel store.PodRelease) (bool, error) {
 	if r.supervisor == nil || r.supervisor.store == nil {
 		return true, nil
 	}
-	roles := make([]string, 0, len(suspended))
-	claims := make([]string, 0, len(suspended))
-	for _, c := range suspended {
-		if c.Role != "" && !slices.Contains(roles, string(c.Role)) {
-			roles = append(roles, string(c.Role))
-		}
-		claims = append(claims, string(c.Token))
-	}
-	slices.Sort(roles)
-	slices.Sort(claims)
-	_, wrote, err := r.supervisor.store.RecordPodRelease(ctx, store.PodRelease{
-		Project: r.project, Issue: issue, Generation: generation, Roles: roles, Claims: claims,
-		At: time.Now().UTC(), Release: release, WakeTask: workflow.ReleasedWakeTask,
-	})
+	rel.At = time.Now().UTC()
+	_, wrote, err := r.supervisor.store.RecordPodRelease(ctx, rel)
 	return wrote, err
 }
 
@@ -889,33 +1024,37 @@ func (r *outbox) recordGivenUp(decision store.ReleaseDecision) bool {
 	return !r.now().UTC().Before(decision.MarkedAt.Add(workflow.WakeHeldForRelease))
 }
 
-// clearOrSettleRelease is the last write of a teardown of issue's release, whose mark is release.
-// unrecorded is the error of the record's write where the teardown gave up on it (recordGivenUp),
-// and nil otherwise. A teardown that gave up settles the release in place of the clear of the mark
-// (settleGivenUp); every other teardown clears the mark (store.Store.ClearIssueRelease).
-func (r *outbox) clearOrSettleRelease(ctx context.Context, issue string, release int64, unrecorded error) error {
+// clearOrSettleRelease is the last write of a teardown of issue's release. unrecorded is the error
+// of the write of rel, the release's record (podRelease), where the teardown gave up on it
+// (recordGivenUp), and nil otherwise. A teardown that gave up settles the release in place of the
+// clear of the mark (settleGivenUp); every other teardown clears the mark
+// (store.Store.ClearIssueRelease).
+func (r *outbox) clearOrSettleRelease(ctx context.Context, issue string, rel store.PodRelease, unrecorded error) error {
 	if unrecorded != nil {
-		return r.settleGivenUp(ctx, issue, release, unrecorded)
+		return r.settleGivenUp(ctx, rel, unrecorded)
 	}
 	return r.trees.ClearIssueRelease(ctx, r.project, issue)
 }
 
-// settleGivenUp is the last write of a teardown that gave up on the record of issue's release
-// (recordGivenUp), in place of the clear of the mark: release is the release's mark, and failed
-// the record's error. The store settles the wakes taken under the mark in place of the record and
-// clears the mark, in one transaction that writes nothing to pod_releases
-// (store.Store.SettleUnrecordedRelease). So each such wake keeps its one start, the role's next
-// wake takes no second one, and no wake is taken between the settle and the clear. Once that
-// transaction commits, this logs one ERROR line naming the issue, the release and failed, and
-// answers nil, so the row finishes. Only the attempt whose settle commits logs the line: an
-// attempt whose step before the settle failed runs the row again, and the next attempt writes the
-// record, or, where that write fails again, gives up again.
+// settleGivenUp is the last write of a teardown that gave up on rel, the record of a release
+// (recordGivenUp), in place of the clear of the mark: failed is the record's error. The store
+// settles the wakes taken under the mark in place of the record, queues the worker lane's release
+// events the record would have queued, and clears the mark, in one transaction that writes nothing
+// to pod_releases (store.Store.SettleUnrecordedRelease). So each such wake keeps its one start, the
+// role's next wake takes no second one, no wake is taken between the settle and the clear, and the
+// lane holds the release as a record would leave it. Once that transaction commits, this logs one
+// ERROR line naming the issue, the release and failed, and answers nil, so the row finishes. Only
+// the attempt whose settle commits logs the line: an attempt whose step before the settle failed
+// runs the row again, and the next attempt writes the record, or, where that write fails again,
+// gives up again. Where the release events could not be queued, the settle commits without them
+// and a second ERROR line names that failure.
 //
 // Where a record names the mark after all, the store writes nothing and leaves the mark, and this
 // answers failed: the next attempt reads that record (store.ReleaseDecision.PodTaken). A settle
 // that fails answers its own error, and the row runs again.
-func (r *outbox) settleGivenUp(ctx context.Context, issue string, release int64, failed error) error {
-	recorded, err := r.supervisor.store.SettleUnrecordedRelease(ctx, r.project, issue, release, r.now().UTC(), workflow.ReleasedWakeTask)
+func (r *outbox) settleGivenUp(ctx context.Context, rel store.PodRelease, failed error) error {
+	rel.At = r.now().UTC()
+	recorded, unqueued, err := r.supervisor.store.SettleUnrecordedRelease(ctx, rel)
 	if err != nil {
 		return err
 	}
@@ -923,7 +1062,11 @@ func (r *outbox) settleGivenUp(ctx context.Context, issue string, release int64,
 		return failed
 	}
 	r.log.Error("outbox: the record of a release could not be written within 15 minutes of its mark; the teardown finishes without it and clears the mark, the release records hold no row of this release, and each wake taken during it starts once",
-		"issue", issue, "release", release, "error", failed)
+		"issue", rel.Issue, "release", rel.Release, "error", failed)
+	if unqueued != nil {
+		r.log.Error("outbox: the worker lane's release events of a release whose record could not be written could not be queued either; the lane holds no release of its sessions",
+			"issue", rel.Issue, "release", rel.Release, "pod", rel.PodUID, "error", unqueued)
+	}
 	return nil
 }
 
@@ -931,16 +1074,22 @@ func (r *outbox) settleGivenUp(ctx context.Context, issue string, release int64,
 // log line carries. The cause is the store's answer and not the row's, so a pod taken up again
 // is one reason in the records wherever the release read it: at a role stop, where the start or
 // the delivery arrives, and at the teardown, where the same read runs again. The store names a
-// cause on every cancel it decides, and those three are all it names: the pod was given work, the
-// store no longer authorizes the release, or the project was paused before the release's
-// workspace check ran (store.ReleaseCausePaused: #4115's project pause starts no release). A check
-// that declines the release names its own hold (declineRelease).
+// cause on every cancel it decides: the pod was given work, the store no longer authorizes the
+// release, the project was paused before the release's workspace check ran
+// (store.ReleaseCausePaused: #4115's project pause starts no release), or, at the teardown's commit
+// alone, a stop of a project's pause covers the pod over a check that did not read every head of
+// its disk clean (store.ReleaseCausePauseStopped), which the hold
+// workflow.IdleHoldPauseStoppedAfterCheck names, as it names the teardown's cancel for such a stop
+// that a claim's machine owes (outbox.releaseIssue). A check that declines the release names its
+// own hold (declineRelease).
 func releaseHold(cause store.ReleaseCause) (workflow.IdleHold, string) {
 	switch cause {
 	case store.ReleaseCauseOvertaken:
 		return workflow.IdleHoldOvertaken, "the pod was given work after its release was marked"
 	case store.ReleaseCausePaused:
 		return workflow.IdleHoldPaused, "the project was paused before the release checked its workspace"
+	case store.ReleaseCausePauseStopped:
+		return workflow.IdleHoldPauseStoppedAfterCheck, pauseStoppedAfterCheck
 	}
 	return workflow.IdleHoldUnauthorized, "the store no longer authorizes it"
 }
@@ -966,6 +1115,20 @@ func releaseHold(cause store.ReleaseCause) (workflow.IdleHold, string) {
 // token (record.IssueWorkspaceCheck.Claim). Every claim of the issue shares the one workspace, so
 // any of them reads the same answer.
 //
+// Where a stop of a project's pause covers the pod (pods.IdleView.PauseStopCovers: a stop names
+// the pod, or names none yet), the check is the pod's launcher's read of every head of its disk
+// instead (launcherCheck, with AllHeads): a role the pause stopped can
+// have left a commit on a head that no working copy and no bookmark reaches, which only that read
+// counts, and the stop covers the pod however many roles of it have run since. That check names no
+// role and no claim, since no claim's shim reads it, and the mark still names checkClaim's role. Its
+// ordinary decline tells nobody, and a read of it that finds no reader tells the architect and the
+// controller (declineFor). The teardown then takes the pod the read was made over or
+// nothing (record.IssueRelease.PodUID), so a pod that took that pod's place is never torn down on
+// its read. The teardown carries the read's scope (record.IssueRelease.ReadScope), which its line
+// names. A teardown over the ordinary read reads the stops again, and a stop that covers the pod
+// by then cancels the release (outbox.releaseIssue, store.Store.CommitIssueRelease), so the next
+// pass reads every head.
+//
 // The check and the teardown both name the pod the pass read the runtime holding (view.PodUID,
 // "" where the runtime could not name it): the check discards a read made in another pod, a
 // fallback read through the pod's launcher or a read that found no reader among them
@@ -979,6 +1142,10 @@ func idleReleaseRows(view pods.IdleView, decision workflow.IdleDecision, now tim
 	}
 	mark := store.IdleReleaseMark{Generation: view.Generation, Role: check.Role}
 	rows := markRows{issue: view.Issue, act: "release", now: now, rows: make([]store.IdleReleaseRow, 0, len(decision.Claims)+2)}
+	if view.PauseStopCovers() {
+		check = launcherCheck(view)
+		check.AllHeads = true
+	}
 	if err := rows.add(check, false); err != nil {
 		return store.IdleReleaseMark{}, err
 	}
@@ -993,7 +1160,7 @@ func idleReleaseRows(view pods.IdleView, decision workflow.IdleDecision, now tim
 		}
 	}
 	if err := rows.add(record.IssueRelease{Tree: view.Tree, Generation: view.Generation,
-		TreeGeneration: view.Root.Generation, PodUID: view.PodUID}, false); err != nil {
+		TreeGeneration: view.Root.Generation, PodUID: check.PodUID, ReadScope: shimwire.ReadScope(check.AllHeads)}, false); err != nil {
 		return store.IdleReleaseMark{}, err
 	}
 	mark.Rows = rows.rows
@@ -1078,10 +1245,12 @@ func leftPodCloseRows(view pods.IdleView, decision workflow.IdleDecision, now ti
 }
 
 // launcherCheck is the workspace check the pod's launcher reads where no role process runs in the
-// pod (record.IssueWorkspaceCheck.Launcher, R6 of #5285): of the release of a pod no
-// claim owns and, with Close, of the close of a left pod with no live claim. It names no role,
-// since no role's shim reads it, and names the pod the pass read the runtime holding, which binds
-// the read and the teardown or suspension a clean read lets through (PodUID).
+// pod (record.IssueWorkspaceCheck.Launcher, R6 of #5285): of the release of a pod no claim owns
+// and, with Close, of the close of a left pod with no live claim. With AllHeads it is also the idle
+// release's check of a pod a stop of a project's pause covers, since no role's shim makes the read
+// of every head (idleReleaseRows). It names no role, since no role's shim reads it, and names the
+// pod the pass read the runtime holding, which binds the read and the teardown or suspension a
+// clean read lets through (PodUID).
 func launcherCheck(view pods.IdleView) record.IssueWorkspaceCheck {
 	return record.IssueWorkspaceCheck{Tree: view.Tree, Generation: view.Generation,
 		TreeGeneration: view.Root.Generation, Launcher: true, PodUID: view.PodUID}
@@ -1154,6 +1323,15 @@ func leftPodStopRows(view pods.IdleView, decision workflow.IdleDecision, now, tu
 // deletes nothing. A release of a pod whose Sandbox keeps a volume the next pod mounts deletes no
 // disk, and queues the teardown alone.
 //
+// The launcher's read is of every head of the disk (record.IssueWorkspaceCheck.AllHeads) where a
+// project's pause holds the pod (pods.IdleView.PauseHeld) or a stop of a project's pause covers it
+// (pods.IdleView.PauseStopCovers), whether or not the pause's hold still stands: a role the pause
+// stopped can have left a commit on a head that no working copy and no bookmark reaches, which only
+// that read counts. The teardown carries the read's scope (record.IssueRelease.ReadScope), which
+// its line names, and none where no check reads the disk. A teardown over the ordinary read reads
+// the stops again, and a stop that covers the pod by then cancels the release (outbox.releaseIssue,
+// store.Store.CommitIssueRelease), so the next pass reads every head.
+//
 // The teardown carries the release's boundary flag. The store requires some row of a release to
 // be its boundary (store.ReleaseIdleIssue), and no reader of this release reads it: the
 // boundary's own reader is the cancel that a delivery below the stop of the first role process
@@ -1168,18 +1346,18 @@ func leftPodStopRows(view pods.IdleView, decision workflow.IdleDecision, now, tu
 func unownedReleaseRows(view pods.IdleView, decision workflow.IdleDecision, now time.Time) (store.IdleReleaseMark, error) {
 	rows := markRows{issue: view.Issue, act: "release", now: now}
 	// pod is the pod the launcher's check reads, which binds the teardown (record.IssueRelease's
-	// PodUID): a release that reads nothing binds none.
-	pod := ""
+	// PodUID), and scope that read's scope: a release that reads nothing binds none and names none.
+	pod, scope := "", ""
 	if decision.Read {
 		check := launcherCheck(view)
-		check.AllHeads = view.PauseHeld
-		pod = check.PodUID
+		check.AllHeads = view.PauseHeld || view.PauseStopCovers()
+		pod, scope = check.PodUID, shimwire.ReadScope(check.AllHeads)
 		if err := rows.add(check, false); err != nil {
 			return store.IdleReleaseMark{}, err
 		}
 	}
 	if err := rows.add(record.IssueRelease{Tree: view.Tree, Generation: view.Generation,
-		TreeGeneration: view.Root.Generation, PodUID: pod}, true); err != nil {
+		TreeGeneration: view.Root.Generation, PodUID: pod, ReadScope: scope}, true); err != nil {
 		return store.IdleReleaseMark{}, err
 	}
 	return store.IdleReleaseMark{Generation: view.Generation, SuspendsNoRole: true, Rows: rows.rows}, nil

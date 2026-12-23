@@ -1528,7 +1528,7 @@ func TestAProjectScopedSearchAnswersWhenTheFillsProgressRowCannotBeScanned(t *te
 	// The search runs on a store of one connection, so the connection that holds the cached
 	// plan is the connection it searches on (storetest.SingleConnection, as the issue read's
 	// own prepared-statement test uses it). Preparing the read on every connection of the
-	// shared pool instead means holding all sixty-four of them at once (store.sharedPoolSize),
+	// shared pool (store.sharedPoolSize) instead means holding all its connections at once,
 	// which a busy server refuses with SQLSTATE 53300.
 	deps.Store = storetest.SingleConnection(t, database)
 	served := directServer(deps)
@@ -1543,9 +1543,11 @@ func TestAProjectScopedSearchAnswersWhenTheFillsProgressRowCannotBeScanned(t *te
 	}
 
 	// The keyword check goes through the fixture's handler, whose store is the shared pool and
-	// not the one connection above, so the search below is still the first on that connection.
+	// not the one connection above, so the search below is still the first on that connection. The
+	// search runs past every route, so its context holds the viewer its parameters name for its
+	// transaction to read (snapshotViewerOf).
 	requireNoKeywordHit(t, handler, "q=wibbleflorp&project="+project)
-	response, err := served.runSearch(context.Background(), directSearchOrigin(),
+	response, err := served.runSearch(withHeldViewer(context.Background(), everyProjectViewer), directSearchOrigin(),
 		searchParameters{text: "wibbleflorp", project: project, limit: searchDefaultLimit, viewer: everyProjectViewer})
 	// The search's record is stored on the direct server's own background work, which no cleanup
 	// waits for.

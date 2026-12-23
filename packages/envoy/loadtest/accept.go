@@ -14,8 +14,6 @@ import (
 
 const acceptEvery = time.Second
 
-// The files the accept-backlog sampler reads. Each Linux kernel publishes them; gVisor publishes
-// the first three too, but reads every LISTEN socket's queue as 0 (gvisorKernel).
 const (
 	procNetTCP    = "/proc/net/tcp"
 	procNetTCP6   = "/proc/net/tcp6"
@@ -24,27 +22,11 @@ const (
 	procVersion   = "/proc/version"
 )
 
-// procNetTCPFiles is the two TCP socket tables, in the order listenQueues reads them.
 var procNetTCPFiles = []string{procNetTCP, procNetTCP6}
 
-// acceptSampler reads, once a second, the queue of connections that wait for Dispatch's API
-// listener to accept them, and the box's TCP opens.
-//
-// The queue is the rx_queue of the LISTEN socket (state 0A) whose local port is Dispatch's, in
-// /proc/net/tcp and /proc/net/tcp6: for a listening socket the kernel prints sk_ack_backlog there,
-// the connections whose handshake completed and that no accept has taken yet. Its limit is not on
-// that line: a LISTEN socket's tx_queue is write_seq - snd_una, the bytes it has not had
-// acknowledged, which is 0 for a socket that sends nothing; the limit (sk_max_ack_backlog) is what
-// `ss` shows as Send-Q and /proc/net/tcp does not. Go listens with the backlog
-// /proc/sys/net/core/somaxconn holds, and the kernel caps every listen at that value, so the limit
-// is read from there; tx_queue is kept in each reading as read.
-//
-// /proc/net/snmp's Tcp ActiveOpens and PassiveOpens are the box's connections opened and accepted
-// since boot; their rise per second is how the failing 10x step showed its generator's burst.
 type acceptSampler struct {
-	port int
-	// backlogErr is why no reading reads the queue, set before the first one: a Dispatch URL with
-	// no port, or a kernel that does not publish the queue (gVisor).
+	readFile   func(string) ([]byte, error)
+	port       int
 	backlogErr string
 	limit      *int64
 	limitErr   string
@@ -73,14 +55,9 @@ type acceptFile struct {
 	Readings     []acceptReading `json:"readings"`
 }
 
-// acceptSummary is summary.json's accept: the window's readings of the backlog and of the opens.
-// A value no in-window reading gave is null, and BacklogError, LimitError or OpensError says why,
-// so a backlog that was not read never reads as an empty queue.
 type acceptSummary struct {
-	Port     int `json:"port"`
-	Readings int `json:"readings"`
-	// BacklogMax is the highest rx_queue of the window, BacklogLimit the queue's limit and
-	// SecondsAboveHalf the in-window readings, one a second, whose rx_queue was above half of it.
+	Port                int      `json:"port"`
+	Readings            int      `json:"readings"`
 	BacklogMax          *int64   `json:"backlog_max"`
 	BacklogLimit        *int64   `json:"backlog_limit"`
 	SecondsAboveHalf    *int     `json:"seconds_above_half"`
@@ -92,8 +69,12 @@ type acceptSummary struct {
 }
 
 func newAcceptSampler(dispatchURL string) *acceptSampler {
-	a := &acceptSampler{}
-	if v, err := readInt(procSomaxconn); err != nil {
+	return newAcceptSamplerWithReader(dispatchURL, os.ReadFile)
+}
+
+func newAcceptSamplerWithReader(dispatchURL string, readFile func(string) ([]byte, error)) *acceptSampler {
+	a := &acceptSampler{readFile: readFile}
+	if v, err := a.readInt(procSomaxconn); err != nil {
 		a.limitErr = err.Error()
 	} else {
 		a.limit = &v
@@ -106,18 +87,14 @@ func newAcceptSampler(dispatchURL string) *acceptSampler {
 		a.backlogErr = fmt.Sprintf("the Dispatch URL %s names no port to find its LISTEN socket by", redactURL(dispatchURL))
 		return a
 	}
-	if why, ok := gvisorKernel(procVersion); ok {
+	if why, ok := a.gvisorKernel(procVersion); ok {
 		a.backlogErr = why
 	}
 	return a
 }
 
-// gvisorKernel says why the queue cannot be read when versionFile names a gVisor kernel. gVisor's
-// /proc/net/tcp reads every LISTEN socket's rx_queue and tx_queue as 0 and lists no connection
-// the server has not accepted (dispatch://INFRA-592, round 41: a listener that never accepts,
-// dialled 1,500 times, read 00000000:00000000), so its 0 is no measurement.
-func gvisorKernel(versionFile string) (string, bool) {
-	b, err := os.ReadFile(versionFile)
+func (a *acceptSampler) gvisorKernel(versionFile string) (string, bool) {
+	b, err := a.readFile(versionFile)
 	if err != nil || !strings.Contains(strings.ToLower(string(b)), "gvisor") {
 		return "", false
 	}
@@ -125,8 +102,8 @@ func gvisorKernel(versionFile string) (string, bool) {
 		versionFile, strings.TrimSpace(string(b))), true
 }
 
-func readInt(path string) (int64, error) {
-	b, err := os.ReadFile(path)
+func (a *acceptSampler) readInt(path string) (int64, error) {
+	b, err := a.readFile(path)
 	if err != nil {
 		return 0, err
 	}
@@ -156,7 +133,7 @@ func (a *acceptSampler) read(now, winStart, winEnd time.Time) error {
 			r.RxQueue, r.TxQueue = &rx, &tx
 		}
 	}
-	if b, err := os.ReadFile(procNetSNMP); err != nil {
+	if b, err := a.readFile(procNetSNMP); err != nil {
 		errs = append(errs, err)
 	} else if active, passive, err := snmpOpens(string(b)); err != nil {
 		errs = append(errs, fmt.Errorf("%s: %w", procNetSNMP, err))
@@ -190,7 +167,7 @@ func (a *acceptSampler) listenQueues() (rx, tx int64, err error) {
 	read, found := 0, false
 	var errs []error
 	for _, f := range procNetTCPFiles {
-		b, err := os.ReadFile(f)
+		b, err := a.readFile(f)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -215,10 +192,6 @@ func (a *acceptSampler) listenQueues() (rx, tx int64, err error) {
 	return rx, tx, nil
 }
 
-// listenQueues reads one /proc/net/tcp or /proc/net/tcp6 text: the summed rx_queue and tx_queue
-// of its LISTEN sockets (state 0A) whose local port is port, and whether it holds one. A line is
-// "sl: local_address rem_address st tx_queue:rx_queue ...", every number in hex, the local port
-// after the last colon of local_address (tcp6 writes the address as 32 hex digits).
 func listenQueues(text string, port int) (rx, tx int64, found bool, err error) {
 	for i, line := range strings.Split(text, "\n") {
 		fields := strings.Fields(line)
@@ -250,8 +223,6 @@ func listenQueues(text string, port int) (rx, tx int64, found bool, err error) {
 	return rx, tx, found, nil
 }
 
-// snmpOpens reads /proc/net/snmp's Tcp ActiveOpens and PassiveOpens: the first "Tcp:" line names
-// the counters and the second holds their values.
 func snmpOpens(text string) (active, passive int64, err error) {
 	var names []string
 	for _, line := range strings.Split(text, "\n") {

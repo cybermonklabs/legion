@@ -59,7 +59,7 @@
  *  The 1,373 rows were the default selection in that measurement, not the whole suite.
  *  The three wall-clock projects carry `default: false` (`clockProjectNames` in
  *  `e2e/configurations.ts`). Use `--list` naming `chromium-alone`, `firefox-alone` and
- *  `webkit-alone` to list their rows, including `inbox-dismissed-timing.e2e.ts` in Chromium alone.
+ *  `webkit-alone` to list their rows.
  *
  *  Together the two sets of readings settle every class. A REQUIRED-value option takes the next
  *  token whatever it looks like, a `--ui` included, which is why `--grep --ui` lists rows. An
