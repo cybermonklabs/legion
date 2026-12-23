@@ -343,6 +343,7 @@ func (r *r4PreparedRosterRun) register(s *r4PreparedStack, label, id string, fie
 	ans := r4PreparedTryRegister(r.t, s, id, fields)
 	end := time.Now()
 	r4PreparedRosterAdmission(r.t, r.obs, "register:"+label, http.MethodPost, r4PreparedRosterOwn(r.t, s, before), ans, end, window.end(r.t))
+	r4PreparedKeepSent(r.obs, "register:"+label, r4ListenerSubscribeSent(r4PreparedRegisterBody(id, fields)))
 	r4PreparedEvidence(r.t, []string{"D24"}, fmt.Sprintf("role=%s native registration %s status=%d code=%s", r.obs.Role, label, ans.status, ans.code()))
 	if ans.status == http.StatusOK {
 		r.admitted = append(r.admitted, id)
@@ -521,6 +522,7 @@ func (r *r4PreparedRosterRun) machineListener(s *r4PreparedStack, input identifi
 		http.Header{"Authorization": {"Bearer " + idRefListenerAPIToken}}, r4PreparedJSON(r.t, body))
 	end := time.Now()
 	r4PreparedRosterAdmission(r.t, r.obs, "register:"+sessionID, http.MethodPost, r4PreparedRosterOwn(r.t, s, before), ans, end, window.end(r.t))
+	r4PreparedKeepSent(r.obs, "register:"+sessionID, r4ListenerSubscribeSent(body))
 	if ans.status == http.StatusOK {
 		r.admitted = append(r.admitted, sessionID)
 	}

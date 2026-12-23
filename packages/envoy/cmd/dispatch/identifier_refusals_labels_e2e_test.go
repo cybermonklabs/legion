@@ -37,7 +37,7 @@ func init() {
 // and the refresh of a new project's term statistics (api.ensureSearchTermStats), which also
 // drains the search_term_queue rows the create's triggers wrote.
 var identifierIssueCreateTables = []string{
-	"artifact_version_counts", "artifact_versions", "artifacts", "doc_updates", "document_block_versions", "document_indexed_versions",
+	"artifact_version_counts", "artifact_version_forms", "artifact_versions", "artifacts", "doc_updates", "document_block_versions", "document_indexed_versions",
 	"document_search", "embeddings", "issue_resolved", "issue_sessions", "projects",
 	"question_document_revisions", "question_owner_revisions", "question_version_revisions",
 	"reference_excerpt_freshness", "refs_grammar_owed", "related_checks", "search_coverage_issues",
@@ -104,6 +104,12 @@ var (
 	// move as a write inserts or deletes versions (migration 20261203071001:27-37, their function
 	// 20261203071000:60-105) at B 222d669e and H; W has no such table.
 	identifierVersionCountWrites = []string{"artifact_version_counts"}
+	// The form row each document version's insert writes in the statement that inserts the version
+	// (versions.Insert, versions/versions.go:706-750 at B ccd91893 and H), which the delete of a
+	// document's versions deletes with them (versions.DeleteVersionsOf, :424-426). A file version's
+	// insert writes none (api/artifacts.go:834-837 at B, :845-848 at H), so an agent's upload, which
+	// holds files alone, leaves the table as it was. W has no such table.
+	identifierVersionFormWrites = []string{"artifact_version_forms"}
 	// The blocks and block texts a version's block index writes (refs.BlockIndexing.Queue).
 	identifierDocumentBlockWrites = []string{"document_blocks", "document_block_texts"}
 	// A live document's appended update and its compaction mark (docs' appendUpdatesStatement).
@@ -166,7 +172,7 @@ var (
 	identifierMessageDelete      = [][]string{identifierMessageBlockWrites, identifierItemWindowWrites, identifierOwnerRepairWrites, identifierSessionIssueWrites,
 		identifierSearchIndexWrites, identifierTermQueueWrites, identifierKeywordFillWrites}
 	identifierDocumentVersion = [][]string{identifierDocumentVersionWrites, identifierVersionQuestionWrites, identifierVersionCountWrites,
-		identifierSearchIndexWrites, identifierTermQueueWrites}
+		identifierVersionFormWrites, identifierSearchIndexWrites, identifierTermQueueWrites}
 	identifierDocumentText = append(slices.Clone(identifierDocumentVersion),
 		identifierDocumentBlockWrites, identifierDocumentAppendWrites, identifierDisplayTreeWrites)
 	// An accepted suggestion of an issue's spec writes a version of the issue's primary document in
@@ -495,6 +501,56 @@ func TestIdentifierBuildersNameTheirWritersTables(t *testing.T) {
 		if !routes[route] {
 			t.Errorf("identifierRouteWriteTables names %s, which no inventory entry serves", route)
 		}
+	}
+}
+
+// identifierFileVersionRoutes are the routes whose every version is a file: an agent's
+// conversation holds files and images alone, and its upload refuses a markdown document
+// (api/route_api_v1_agents_{session_id}_artifacts+post.go:16-17 and
+// route_api_v2_agents_{session_id}_artifacts+post.go:14-17 at B ccd91893), so no insert of theirs
+// writes a form row (identifierVersionFormWrites).
+var identifierFileVersionRoutes = []string{"POST /api/v1/agents/{session_id}/artifacts", "POST /api/v2/agents/{session_id}/artifacts"}
+
+// identifierUnformedVersionRoutes names each route of writes whose tables hold a document's version
+// count, which every insert and delete of a version moves, without the form table each document
+// version's insert and delete writes beside it, the routes whose versions are files apart.
+func identifierUnformedVersionRoutes(writes map[string][][]string) []string {
+	var problems []string
+	for _, route := range slices.Sorted(maps.Keys(writes)) {
+		var tables []string
+		for _, set := range writes[route] {
+			tables = identifierWithTables(tables, set)
+		}
+		if slices.Contains(tables, "artifact_version_counts") && !slices.Contains(tables, "artifact_version_forms") && !slices.Contains(identifierFileVersionRoutes, route) {
+			problems = append(problems, route+" writes versions and does not name artifact_version_forms")
+		}
+	}
+	return problems
+}
+
+// TestIdentifierVersionWritersNameTheFormTable holds every route that writes a document version to
+// the form table its insert or delete writes beside the version (identifierVersionFormWrites), with
+// a must-fail control for a version route and for an issue's create that leave it out.
+func TestIdentifierVersionWritersNameTheFormTable(t *testing.T) {
+	t.Parallel()
+	for _, problem := range identifierUnformedVersionRoutes(identifierRouteWriteTables) {
+		t.Error(problem)
+	}
+	withoutForms := func(set []string) []string {
+		return slices.DeleteFunc(slices.Clone(set), func(table string) bool { return table == "artifact_version_forms" })
+	}
+	for route, sets := range map[string][][]string{
+		"POST /api/v1/artifacts/{id}/versions": {identifierDocumentVersionWrites, identifierVersionCountWrites, identifierSessionIssueWrites},
+		"POST /api/v1/issues":                  {withoutForms(identifierIssueCreateTables), identifierTaskProgressWrites},
+	} {
+		unformed := maps.Clone(identifierRouteWriteTables)
+		unformed[route] = sets
+		got := identifierUnformedVersionRoutes(unformed)
+		if len(got) != 1 || got[0] != route+" writes versions and does not name artifact_version_forms" {
+			t.Errorf("%s without the form table must fail naming it alone, got %q", route, got)
+			continue
+		}
+		t.Logf("must-fail control %s", got[0])
 	}
 }
 

@@ -128,18 +128,18 @@ func TestRebuildDriftFailsByName(t *testing.T) {
 func TestUnusedRebuildFailsByName(t *testing.T) {
 	var rendered []statement
 	for pos, r := range rebuilds {
-		rendered = append(rendered, statement{pos: pos, text: r.template, inlined: pos == "internal/dispatch/refs/prefix.go:345"})
+		rendered = append(rendered, statement{pos: pos, text: r.template, inlined: pos == "internal/dispatch/refs/prefix.go:346" || pos == "internal/dispatch/refs/prefix.go:361"})
 	}
 	if err := unusedRebuilds(rendered); err != nil {
 		t.Errorf("a statement at each rebuild's position must pass: %v", err)
 	}
-	const pos = "internal/dispatch/refs/prefix.go:627"
+	const pos = "internal/dispatch/refs/prefix.go:286"
 	moved := slices.Clone(rendered)
 	at := slices.IndexFunc(moved, func(s statement) bool { return s.pos == pos })
 	if at < 0 {
 		t.Fatalf("no rebuild at %s", pos)
 	}
-	moved[at].pos = "internal/dispatch/refs/prefix.go:628"
+	moved[at].pos = "internal/dispatch/refs/prefix.go:287"
 	if err := unusedRebuilds(moved); err == nil || !strings.Contains(err.Error(), pos) {
 		t.Errorf("a rebuild no statement is rendered at must fail naming %s: %v", pos, err)
 	} else {
@@ -377,7 +377,7 @@ func pages() string { return page("subjects s join projects i on i.key = s.key")
 	if err := unreadStatements(closed); err != nil {
 		t.Errorf("a statement whose every table its calls pass is read must pass: %v", err)
 	}
-	opened := functionStatements(t, src+"\nfunc runtime(names []string) string { return page(names[0]) }\n", "chainOf")
+	opened := functionStatements(t, src+"\nfunc (caller) runtime(names []string) string { return page(names[0]) }\n\ntype caller struct{}\n", "chainOf")
 	if got := siteRules(opened, columns); len(got) != 0 {
 		t.Errorf("a parameter a call passes an unread text names no closed set of tables: %q", got)
 	}
@@ -479,7 +479,7 @@ func TestAPartThatNamesATableIsReadAlone(t *testing.T) {
 	if err := unreadStatements(stmts); err != nil {
 		t.Errorf("a statement whose table part the part rule reads must pass: %v", err)
 	}
-	opened := functionStatements(t, src.String()+"\nfunc runtime(name string) string { return read(name, 3) }\n", "read")
+	opened := functionStatements(t, src.String()+"\nfunc (caller) runtime(name string) string { return read(name, 3) }\n\ntype caller struct{}\n", "read")
 	const pos, why = "p.go:269", "parameter table of read: the call at p.go:"
 	if err := unreadStatements(opened); err == nil || !strings.Contains(err.Error(), pos) || !strings.Contains(err.Error(), why) {
 		t.Errorf("a table part a call passes at run time must fail naming %s and %q: %v", pos, why, err)
@@ -512,7 +512,7 @@ func issues() string { return read("issues") }
 		t.Errorf("the record must name the unparsed rule, its texts and the parser's error: %+v", got)
 	}
 	const pos = "p.go:3"
-	if err := unreadStatements(functionStatements(t, src+"\nfunc runtime(names []string) string { return read(names[0]) }\n", "read")); err == nil || !strings.Contains(err.Error(), pos) {
+	if err := unreadStatements(functionStatements(t, src+"\nfunc (caller) runtime(names []string) string { return read(names[0]) }\n\ntype caller struct{}\n", "read")); err == nil || !strings.Contains(err.Error(), pos) {
 		t.Errorf("a statement that does not parse and names a table the census cannot name must fail naming %s: %v", pos, err)
 	} else {
 		t.Logf("must-fail control a table a call passes at run time: %v", err)
@@ -566,7 +566,7 @@ func TestATablePartAfterACommaOrUsingIsRead(t *testing.T) {
 		if err := unreadStatements(stmts); err != nil {
 			t.Errorf("%s: a table part every call passes a text for must pass: %v", what, err)
 		}
-		if err := unreadStatements(functionStatements(t, src+"\nfunc runtime(names []string) string { return read(names[0]) }\n", "read")); err == nil || !strings.Contains(err.Error(), "p.go:3") {
+		if err := unreadStatements(functionStatements(t, src+"\nfunc (caller) runtime(names []string) string { return read(names[0]) }\n\ntype caller struct{}\n", "read")); err == nil || !strings.Contains(err.Error(), "p.go:3") {
 			t.Errorf("%s: a table part a call passes at run time must fail naming p.go:3: %v", what, err)
 		} else {
 			t.Logf("must-fail control a table part %s passed at run time: %v", what, err)
@@ -717,7 +717,7 @@ func asks() string { return notGiven("asks") }
 	if err := unreadStatements(stmts); err != nil {
 		t.Errorf("a schema-qualified table part every call passes a text for must pass: %v", err)
 	}
-	if err := unreadStatements(functionStatements(t, src+"\nfunc runtime(names []string) string { return notGiven(names[0]) }\n", "notGiven")); err == nil || !strings.Contains(err.Error(), "p.go:3") {
+	if err := unreadStatements(functionStatements(t, src+"\nfunc (caller) runtime(names []string) string { return notGiven(names[0]) }\n\ntype caller struct{}\n", "notGiven")); err == nil || !strings.Contains(err.Error(), "p.go:3") {
 		t.Errorf("a schema-qualified table part a call passes at run time must fail naming p.go:3: %v", err)
 	} else {
 		t.Logf("must-fail control a schema-qualified table passed at run time: %v", err)
@@ -1226,11 +1226,12 @@ func functionStatements(t *testing.T, src, name string) []statement {
 
 // outside is the source of each package of another module a package of the tests imports: a
 // codec that writes through what it is given and gives back a value of any type, and stand-ins for
-// a carrier and for errors.
+// a carrier, for errors and for fmt's Sprintf.
 var outside = map[string]string{
 	"example.com/codec": "package codec\n\nfunc Decode(b []byte, v any) error { return nil }\n\nfunc Load[T any]() T { var t T; return t }\n",
 	"context":           "package context\n\ntype Context interface{ Value(key any) any }\n\nfunc WithValue(parent Context, key, val any) Context { return parent }\n",
 	"errors":            "package errors\n\nfunc New(text string) error { return nil }\n\nfunc As(err error, target any) bool { return false }\n",
+	"fmt":               "package fmt\n\nfunc Sprintf(format string, a ...any) string { return \"\" }\n",
 }
 
 // outsideImporter type-checks the packages of outside from their source.
@@ -1762,9 +1763,10 @@ func TestARouteHoldsWhatItReadsAtACutAndWhatItsMembersRead(t *testing.T) {
 // routeHandler, which mounts each route alone, and the router, which mounts each route of the
 // server's route table (routes) in a mux its caller gives, build none. As the must-fail controls,
 // a builder whose routes are no package list of names, whose mux is stored in no field, that takes
-// routeLayers as a method value, that mounts routeHandler, or that mounts routeHandler in a mux its
-// caller gives for routes other than the table's fails naming it, and a server with no
-// routeLayers, or no server, fails naming it.
+// routeLayers as a method value, that mounts routeHandler, that mounts routeHandler in a mux its
+// caller gives for routes other than the table's, that mounts only the table's rows a condition
+// or a continue lets through, or that writes the table's variable or the row before it mounts
+// fails naming it, and a server with no routeLayers, or no server, fails naming it.
 func TestAMuxOfRoutesIsReadByItsList(t *testing.T) {
 	const src = `package p
 
@@ -1818,6 +1820,10 @@ func (s *server) route(m *mux) {
 		"routeLayers taken as a method value": {src + "\nfunc layers(s *server) func(apiRoute) func() { return s.routeLayers }\n", "layers"},
 		"a mux of routeHandler":               {src + "\nfunc handlers(s *server, r apiRoute) *mux { return &mux{handlers: map[string]func(){\"x\": s.routeHandler(r)}} }\n", "handlers"},
 		"members mounted in a caller's mux":   {src + "\nfunc mountReads(m *mux, s *server, byName map[string]apiRoute) {\n\tfor _, name := range readRoutes {\n\t\tm.Handle(name, s.routeHandler(byName[name]))\n\t}\n}\n", "mountReads"},
+		"some rows a condition mounts":        {src + "\nfunc (s *server) mountSome(m *mux) {\n\tfor _, r := range s.routes() {\n\t\tif r.Method == \"GET\" {\n\t\t\tm.Handle(r.Method+\" \"+r.Pattern, s.routeHandler(r))\n\t\t}\n\t}\n}\n", "mountSome"},
+		"some rows a continue lets through":   {src + "\nfunc (s *server) skipSome(m *mux) {\n\tfor _, r := range s.routes() {\n\t\tif r.Method == \"GET\" {\n\t\t\tcontinue\n\t\t}\n\t\tm.Handle(r.Method+\" \"+r.Pattern, s.routeHandler(r))\n\t}\n}\n", "skipSome"},
+		"a table its variable is cut from":    {src + "\nfunc (s *server) mountCut(m *mux) {\n\troutes := s.routes()\n\troutes = routes[:1]\n\tfor _, r := range routes {\n\t\tm.Handle(r.Method+\" \"+r.Pattern, s.routeHandler(r))\n\t}\n}\n", "mountCut"},
+		"a row the body writes":               {src + "\nfunc (s *server) mountOther(m *mux) {\n\tfor _, r := range s.routes() {\n\t\tr = apiRoute{Method: \"GET\"}\n\t\tm.Handle(r.Method+\" \"+r.Pattern, s.routeHandler(r))\n\t}\n}\n", "mountOther"},
 		"a server with no routeLayers":        {strings.ReplaceAll(src, "routeLayers", "layers"), "routeLayers"},
 		"no server":                           {strings.ReplaceAll(src, "server", "srv"), "no server"},
 	} {
@@ -1946,14 +1952,82 @@ func ssaPackage(t *testing.T, src string) (prog *ssa.Program, methods map[string
 }
 
 // handlersSrc is a server whose methods reach its handler called in each way a route can run
-// another route's handler, and read or store its mux field.
+// another route's handler, read or store its mux field, and step a loop of states each of which
+// loads the next from a field.
 const handlersSrc = `package p
 
 type mux struct{ n int }
 
 func (m *mux) serve() { m.n++ }
 
-type server struct{ reads *mux }
+type server struct {
+	reads *mux
+	hook  func()
+	later func()
+	via   func()
+}
+
+func (s *server) setLater(f func()) { s.later = f }
+
+func (s *server) wire() { s.setLater(s.called) }
+
+func (s *server) fires() { s.later() }
+
+func store(s *server, f func()) { s.via = f }
+
+var kept = store
+
+func (s *server) wireVia() { kept(s, s.called) }
+
+func (s *server) firesVia() { s.via() }
+
+type runner func()
+
+func (r runner) run() { r() }
+
+type running interface{ run() }
+
+func (s *server) boxRunner() running { return runner(s.called) }
+
+func (s *server) runsRunner(x running) { x.run() }
+
+type work struct{}
+
+func (w *work) Go(f func()) { go func() { f() }() }
+
+func (s *server) elsewhere() {}
+
+func (s *server) goes(w *work) { w.Go(s.called) }
+
+func (s *server) goesElsewhere(w *work) { w.Go(s.elsewhere) }
+
+type state func() state
+
+type machine struct{ start, next, last state }
+
+var states *machine
+
+func init() { states = &machine{start: first, next: second, last: third} }
+
+func first() state  { return states.next }
+func second() state { return states.last }
+func third() state  { return nil }
+
+func (s *server) steps() {
+	for f := states.start; f != nil; f = f() {
+	}
+}
+
+func (s *server) setHook() { s.hook = s.called }
+
+func apply(f func()) { f() }
+
+func (s *server) passes() { f := s.hook; apply(f) }
+
+func (s *server) binds() {
+	f := s.hook
+	go func() { f() }()
+}
 
 type caller interface{ called() }
 
@@ -1968,6 +2042,26 @@ func (s *server) runs() { h := s.called; h() }
 func (s *server) thunk() { f := (*server).called; f(s) }
 
 func (s *server) invokes() { var c caller = s; c.called() }
+
+func (s *server) anon() { var c interface{ called() } = s; c.called() }
+
+type other struct{}
+
+func (other) called() {}
+
+func (s *server) both(o bool) {
+	var c caller = s
+	if o {
+		c = other{}
+	}
+	c.called()
+}
+
+type box[T any] struct{}
+
+func (box[T]) called() {}
+
+func (s *server) boxes() { var c caller = box[int]{}; c.called() }
 
 func run[T any](s *server) { s.called() }
 
@@ -1989,25 +2083,52 @@ func (s *server) tests() bool { return s.reads == nil }
 func (s *server) stores() { s.reads = &mux{} }
 `
 
-// TestARouteEntersEveryHandlerItReachesAndReadsTheMuxItServes holds the walk (walkRoute) to
-// another route's handler the route reaches: it enters it whether the route calls it, runs it
-// through a method value, a method expression or an interface, calls it from a generic instance
-// or a range-over-func body, or only names it, so its reads are held on the route. It holds the
-// mux field a route reads to readsField and servedMuxes: reading it, a test of it included, serves
-// the mux's routes, and storing into it does not. As the must-fail control, a route that does not
-// read the field serves none.
+// TestARouteEntersEveryHandlerItReachesAndReadsTheMuxItServes holds the walk (walkRoute,
+// flows.successors) to another route's handler the route reaches: it enters it whether the route
+// calls it, runs it through a method value, a method expression or an interface, the interface a
+// module type, a type literal or a generic type's instance implements, calls it from a generic
+// instance or a range-over-func body, hands a value a field holds to a function or a closure that
+// calls it, calls a field a parameter was stored in by code the route does not reach, by a call
+// of the function or a call through a value of its signature, invokes a method of a function
+// type whose receiver is it, or only names it, so its reads are held on the route; an invoke
+// enters each implementation, and a loop of states each of which loads the next from a field
+// enters each state (resolve's fixpoint). It holds the mux field a route reads to readsField and
+// servedMuxes: reading it, a test of it included, serves the mux's routes, and storing into it
+// does not. As the must-fail controls, a route that does not read the field serves none, and a
+// route that hands a function a parameter gives a closure enters none another route hands it.
 func TestARouteEntersEveryHandlerItReachesAndReadsTheMuxItServes(t *testing.T) {
 	prog, methods, server := ssaPackage(t, handlersSrc)
-	moduleTypes := routegraph.ModuleTypes(prog)
+	values := newFlows(prog, false, func(pos token.Pos) string { return prog.Fset.Position(pos).String() })
 	walk := func(name string) []*ssa.Function {
-		return walkRoute([]*ssa.Function{methods[name]}, func(fn *ssa.Function) []*ssa.Function {
-			return routegraph.Successors(prog, fn, moduleTypes)
+		return walkRoute([]*ssa.Function{methods[name]}, values.successors)
+	}
+	method := func(fns []*ssa.Function, recv string) bool {
+		return slices.ContainsFunc(fns, func(fn *ssa.Function) bool {
+			return fn.Name() == "called" && fn.Signature.Recv() != nil && strings.HasSuffix(fn.Signature.Recv().Type().String(), recv)
 		})
 	}
-	for _, name := range []string{"calls", "names", "runs", "thunk", "invokes", "generic", "ranges"} {
+	for _, name := range []string{"calls", "names", "runs", "thunk", "invokes", "anon", "generic", "ranges", "passes", "binds", "fires", "firesVia", "runsRunner", "goes"} {
 		if !slices.Contains(walk(name), methods["called"]) {
 			t.Errorf("a route that reaches another route's handler (%s) must enter it: %v", name, walk(name))
 		}
+	}
+	if got := walk("both"); !slices.Contains(got, methods["called"]) || !method(got, "p.other") {
+		t.Errorf("an invoke must enter each type's method that implements it: %v", got)
+	}
+	if got := walk("boxes"); !method(got, "p.box[int]") {
+		t.Errorf("an invoke must enter the method of a generic type's instance: %v", got)
+	}
+	if got := walk("goesElsewhere"); slices.Contains(got, methods["called"]) {
+		t.Errorf("a function a parameter hands a closure must run only where it is passed: %v", got)
+	}
+	stepped := walk("steps")
+	for _, name := range []string{"first", "second", "third"} {
+		if !slices.ContainsFunc(stepped, func(fn *ssa.Function) bool { return fn.Name() == name }) {
+			t.Errorf("a loop of states must enter each state, %s among them: %v", name, stepped)
+		}
+	}
+	if err := values.err(); err != nil {
+		t.Errorf("every call must resolve: %v", err)
 	}
 	muxes := map[*types.Var][]string{server.Field(0): {"GET /api/v1/a", "GET /api/v1/b"}}
 	for name, want := range map[string][]string{"serves": {"reads"}, "tests": {"reads"}, "stores": nil, "calls": nil} {
@@ -2130,9 +2251,12 @@ func TestARouteHoldsWhatItsDeclarationsColumnsName(t *testing.T) {
 	held := map[string]bool{"POST /api/v2/things": true, "POST /api/v1/things": true}
 	read := func(src string) (map[string][]string, error) {
 		prog, p := ssaRoutes(t, src)
-		roots, err := routeColumnRoots(prog, p, held)
+		d, err := routeColumnRoots(prog, p, held)
+		if err != nil {
+			return nil, err
+		}
 		out := map[string][]string{}
-		for name, fns := range roots {
+		for name, fns := range d.roots {
 			for _, fn := range fns {
 				out[name] = append(out[name], fn.Name())
 			}
@@ -2163,5 +2287,622 @@ func TestARouteHoldsWhatItsDeclarationsColumnsName(t *testing.T) {
 		} else {
 			t.Logf("must-fail control %s: %v", what, err)
 		}
+	}
+}
+
+// importer is the packages a test program built before the one it type-checks.
+type importer map[string]*types.Package
+
+func (i importer) Import(path string) (*types.Package, error) {
+	if p, ok := i[path]; ok {
+		return p, nil
+	}
+	return nil, fmt.Errorf("no package %s", path)
+}
+
+// ssaModule is srcs built to SSA as packages of the module, each at modulePath/<its name> and
+// type-checked in order, so each can import those before it; a source whose first line is a
+// comment "// path <path>" is the package at that path, as a dependency stands in for the one it
+// names, and one outside the module is built from its types alone, as routegraph.Load builds a
+// dependency, so its functions have no body.
+func ssaModule(t *testing.T, srcs ...string) *ssa.Program {
+	t.Helper()
+	fset := token.NewFileSet()
+	prog := ssa.NewProgram(fset, ssa.InstantiateGenerics)
+	built := importer{}
+	for i, src := range srcs {
+		file, err := parser.ParseFile(fset, fmt.Sprintf("p%d.go", i), src, parser.ParseComments)
+		if err != nil {
+			t.Fatal(err)
+		}
+		info := &types.Info{
+			Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{},
+			Implicits: map[ast.Node]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}, Scopes: map[ast.Node]*types.Scope{},
+			Instances: map[*ast.Ident]types.Instance{}, FileVersions: map[*ast.File]string{},
+		}
+		path := modulePath + "/" + file.Name.Name
+		if named, ok := strings.CutPrefix(src, "// path "); ok {
+			path, _, _ = strings.Cut(named, "\n")
+		}
+		pkg, err := (&types.Config{Importer: built}).Check(path, fset, []*ast.File{file}, info)
+		if err != nil {
+			t.Fatal(err)
+		}
+		built[path] = pkg
+		if strings.HasPrefix(path, modulePath+"/") {
+			prog.CreatePackage(pkg, []*ast.File{file}, info, true)
+		} else {
+			prog.CreatePackage(pkg, nil, nil, true)
+		}
+	}
+	prog.Build()
+	return prog
+}
+
+// TestACallThroughAFieldRunsWhatTheProgramStoresThere holds the walk to a call through a function
+// field that another package of the program writes, as cmd/dispatch writes api's Deps: the walk
+// enters each function the program stores there (flows). In the server's whole program
+// (complete), a field no package writes is nil, as a hook only a test sets is, and runs nothing.
+// As the must-fail control, where the census does not hold the whole program, it fails naming
+// the call and the field no package it loads writes.
+func TestACallThroughAFieldRunsWhatTheProgramStoresThere(t *testing.T) {
+	const api = `package p
+
+type Deps struct{ Resolve func() }
+
+type server struct{ deps *Deps }
+
+func (s *server) write() { s.deps.Resolve() }
+`
+	const wiring = `package q
+
+import "github.com/sjawhar/envoy/p"
+
+func Wire() *p.Deps { return &p.Deps{Resolve: func() { read() }} }
+
+func read() {}
+`
+	walk := func(complete bool, srcs ...string) ([]string, error) {
+		prog := ssaModule(t, srcs...)
+		values := newFlows(prog, complete, func(pos token.Pos) string { return prog.Fset.Position(pos).String() })
+		api := prog.ImportedPackage(modulePath + "/p")
+		server := api.Type("server").Type()
+		write := prog.FuncValue(types.NewMethodSet(types.NewPointer(server)).Lookup(api.Pkg, "write").Obj().(*types.Func))
+		var names []string
+		for _, fn := range walkRoute([]*ssa.Function{write}, values.successors) {
+			names = append(names, fn.String())
+		}
+		return names, values.err()
+	}
+	if names, err := walk(false, api, wiring); err != nil || !slices.Contains(names, modulePath+"/q.read") {
+		t.Errorf("a call through a field another package writes must run what it stores: %v %q", err, names)
+	}
+	if names, err := walk(true, api); err != nil || len(names) != 1 {
+		t.Errorf("in the whole program, a field no package writes must run nothing: %v %q", err, names)
+	}
+	if _, err := walk(false, api); err == nil || !strings.Contains(err.Error(), "p0.go:7") || !strings.Contains(err.Error(), "p.Deps#0, which no code of the program writes") {
+		t.Errorf("a call through a field no loaded package writes must fail naming the call and the field: %v", err)
+	} else {
+		t.Logf("must-fail control the writer's package not loaded: %v", err)
+	}
+}
+
+// TestACallThroughAnAtomicPointerRunsWhatItsStoreGives holds the walk to a function a
+// sync/atomic Pointer holds: a call through what Load returns runs each function a Store on the
+// same field gives (heldMethod), a Store through a Pointer a caller passes among them; and to a
+// local variable a call stores through its address: a call through it runs what the store gives
+// (placed). As the must-fail controls, a call through a pointer another call returns, one through
+// a local variable no store writes whose address a call takes, and one through an atomic Pointer a
+// Store the census cannot place writes, fail naming the call or the store.
+func TestACallThroughAnAtomicPointerRunsWhatItsStoreGives(t *testing.T) {
+	const atomic = `// path sync/atomic
+package atomic
+
+type Pointer[T any] struct{ v *T }
+
+func (x *Pointer[T]) Load() *T { return x.v }
+
+func (x *Pointer[T]) Store(val *T) { x.v = val }
+`
+	const api = `package p
+
+import "sync/atomic"
+
+type server struct{ hook, other atomic.Pointer[func()] }
+
+func (s *server) called() {}
+
+func (s *server) set() { f := s.called; s.hook.Store(&f) }
+
+func (s *server) fires() {
+	if h := s.hook.Load(); h != nil {
+		(*h)()
+	}
+}
+
+func (s *server) pointer() *func() { return s.hook.Load() }
+
+func (s *server) through() { (*s.pointer())() }
+
+func fill(p *func()) { *p = func() {} }
+
+func (s *server) fills() {
+	var f func()
+	fill(&f)
+	f()
+}
+
+func keep(p *func()) {}
+
+func (s *server) lends() {
+	var f func()
+	keep(&f)
+	f()
+}
+
+func put(p *atomic.Pointer[func()], f *func()) { p.Store(f) }
+
+func (s *server) setOther() { f := s.called; put(&s.other, &f) }
+
+func (s *server) firesOther() { (*s.other.Load())() }
+`
+	walk := func(name string, srcs ...string) ([]string, error) {
+		prog := ssaModule(t, srcs...)
+		p := prog.ImportedPackage(modulePath + "/p")
+		method := prog.FuncValue(types.NewMethodSet(types.NewPointer(p.Type("server").Type())).Lookup(p.Pkg, name).Obj().(*types.Func))
+		values := newFlows(prog, false, func(pos token.Pos) string { return prog.Fset.Position(pos).String() })
+		var names []string
+		for _, fn := range walkRoute([]*ssa.Function{method}, values.successors) {
+			names = append(names, fn.String())
+		}
+		return names, values.err()
+	}
+	if got, err := walk("fires", atomic, api); !slices.Contains(got, "("+modulePath+"/p.server).called") && !slices.Contains(got, "(*"+modulePath+"/p.server).called") || err != nil {
+		t.Errorf("a call through what an atomic Pointer's Load returns must run what its Store gives: %v %q", err, got)
+	}
+	if got, err := walk("fills", atomic, api); !slices.Contains(got, modulePath+"/p.fill$1") || err != nil {
+		t.Errorf("a call through a local variable a call stores through its address must run what the store gives: %v %q", err, got)
+	}
+	if got, err := walk("firesOther", atomic, api); !slices.Contains(got, "(*"+modulePath+"/p.server).called") || err != nil {
+		t.Errorf("a call through what an atomic Pointer a caller passes holds must run what the Store gives: %v %q", err, got)
+	}
+	unplaced := api + "\nfunc (s *server) hookAt() *atomic.Pointer[func()] { return &s.hook }\n\nfunc (s *server) setVia() { f := s.called; s.hookAt().Store(&f) }\n"
+	for name, c := range map[string]struct{ why, src string }{
+		"through": {"a pointer a call returns", api},
+		"lends":   {"a local variable, which no code of the program writes", api},
+		"fires":   {"which the census cannot place in a slot", unplaced},
+	} {
+		if _, err := walk(name, atomic, c.src); err == nil || !strings.Contains(err.Error(), c.why) {
+			t.Errorf("%s must fail naming the call or the store: %v", name, err)
+		} else {
+			t.Logf("must-fail control %s: %v", name, err)
+		}
+	}
+}
+
+// TestAShadowsDefinitionIsTheCutRules holds the walk to asof's shadow table: a call through a
+// shadow's Definition writes the statement the store binds at a cut, which the census writes
+// itself for each route that reads at a cut (shadowSites), so the walk enters none of the
+// definitions (isShadowDefinition). As the must-fail control, a table of another type's
+// definitions is entered.
+func TestAShadowsDefinitionIsTheCutRules(t *testing.T) {
+	const asof = `// path github.com/sjawhar/envoy/internal/dispatch/asof
+package asof
+
+type shadow struct {
+	Table      string
+	Definition func(cut string) string
+}
+
+var shadows = [...]shadow{{Table: "events", Definition: createdByTheCut("events")}}
+
+func createdByTheCut(table string) func(cut string) string {
+	return func(cut string) string { return "select * from public." + table + " where created_at <= " + cut }
+}
+
+func shadowList(cut string) string { return shadows[0].Definition(cut) }
+`
+	walk := func(src string) []string {
+		prog := ssaModule(t, src)
+		values := newFlows(prog, false, func(pos token.Pos) string { return prog.Fset.Position(pos).String() })
+		var names []string
+		for _, fn := range walkRoute([]*ssa.Function{prog.ImportedPackage(modulePath + "/internal/dispatch/asof").Func("shadowList")}, values.successors) {
+			names = append(names, fn.Name())
+		}
+		if err := values.err(); err != nil {
+			t.Errorf("every call must resolve: %v", err)
+		}
+		return names
+	}
+	if got := walk(asof); slices.Contains(got, "createdByTheCut$1") {
+		t.Errorf("the walk must leave a shadow's definition to the cut rule: %q", got)
+	}
+	if got := walk(strings.NewReplacer("shadow struct", "view struct", "[...]shadow{", "[...]view{").Replace(asof)); !slices.Contains(got, "createdByTheCut$1") {
+		t.Errorf("a call through another table's definitions must run them: %q", got)
+	} else {
+		t.Logf("must-fail control a table of another type: %q", got)
+	}
+}
+
+// declaredSrc is a route whose declaration stores a function the route layers call through a
+// pointer column, an interface column and a helper that returns a function a map holds, and
+// layers that call those and two functions stored outside any declaration: by an assignment, and
+// in a map literal whose key is no constant.
+const declaredSrc = `package p
+
+type replay func()
+
+type hooks struct{ replay replay }
+
+type routeRow struct {
+	Method, Pattern string
+	Handler         func()
+	Replay          replay
+	Hooks           *hooks
+	Any             any
+}
+
+type keyedRoute struct{ replay replay }
+
+type server struct{ table map[string]replay }
+
+func declareRow(row func(*server) routeRow) bool { return true }
+
+func (s *server) create()     {}
+func (s *server) viaPointer() {}
+func (s *server) viaAny()     {}
+func (s *server) viaHelper()  {}
+func (s *server) viaAssign()  {}
+func (s *server) viaKey()     {}
+
+func (s *server) stored() replay { return s.table["x"] }
+
+func (s *server) fill() { s.table["x"] = s.viaHelper }
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: "POST", Pattern: "/api/v2/things", Handler: s.create, Hooks: &hooks{replay: s.viaPointer}, Any: s.viaAny, Replay: s.stored()}
+})
+
+func (s *server) patch(row *routeRow) { row.Replay = s.viaAssign }
+
+func (s *server) keyed(name string) map[string]keyedRoute {
+	return map[string]keyedRoute{name: {replay: s.viaKey}}
+}
+
+func (s *server) layers(route routeRow, keyed keyedRoute) {
+	route.Handler()
+	route.Replay()
+	route.Hooks.replay()
+	route.Any.(func())()
+	keyed.replay()
+}
+`
+
+// TestAFunctionTheLayersCallIsHeldWhereverItIsStored holds the census to each function the route
+// layers call for a route: one the route's declaration stores, through a pointer column, an
+// interface column or a helper that returns what a map holds, is a root of that route
+// (flows.attribute), and one stored outside any declaration, by an assignment or under a key that
+// is no constant, is one the layers' call runs on every route (flows.successors), so each is held.
+// As the must-fail control, a declaration whose pointer column stores what a pointer a call
+// returns holds fails naming the declaration's line.
+func TestAFunctionTheLayersCallIsHeldWhereverItIsStored(t *testing.T) {
+	prog, p := ssaRoutes(t, declaredSrc)
+	d, err := routeColumnRoots(prog, p, map[string]bool{"POST /api/v2/things": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := newFlows(prog, false, func(pos token.Pos) string { return prog.Fset.Position(pos).String() })
+	static := func(roots []*ssa.Function) []*ssa.Function {
+		return walkRoute(roots, func(fn *ssa.Function) []*ssa.Function { return routegraph.Successors(prog, fn, nil) })
+	}
+	if err := values.attribute(d, static); err != nil {
+		t.Fatal(err)
+	}
+	layers := p.Types.Scope().Lookup("server").Type()
+	layersFn := prog.FuncValue(types.NewMethodSet(types.NewPointer(layers)).Lookup(p.Types, "layers").Obj().(*types.Func))
+	held := append(walkRoute(d.roots["POST /api/v2/things"], values.successors), walkRoute([]*ssa.Function{layersFn}, values.successors)...)
+	for _, name := range []string{"viaPointer", "viaAny", "viaHelper", "viaAssign", "viaKey"} {
+		if !slices.ContainsFunc(held, func(fn *ssa.Function) bool { return fn.Name() == name }) {
+			t.Errorf("the route must hold %s, which the layers call for it", name)
+		}
+	}
+	if err := values.err(); err != nil {
+		t.Errorf("every call must resolve: %v", err)
+	}
+	untraced := strings.Replace(declaredSrc, "Hooks: &hooks{replay: s.viaPointer}", "Hooks: &hooks{replay: *s.replayAt()}", 1) + "\nfunc (s *server) replayAt() *replay { return nil }\n"
+	prog, p = ssaRoutes(t, untraced)
+	if d, err = routeColumnRoots(prog, p, map[string]bool{"POST /api/v2/things": true}); err != nil {
+		t.Fatal(err)
+	}
+	values = newFlows(prog, false, func(pos token.Pos) string { return prog.Fset.Position(pos).String() })
+	if err := values.attribute(d, static); err == nil || !strings.Contains(err.Error(), "route_p.go:33") || !strings.Contains(err.Error(), "a pointer a call returns") {
+		t.Errorf("a declaration storing what the census cannot trace must fail naming its line: %v", err)
+	} else {
+		t.Logf("must-fail control a declaration's untraced column: %v", err)
+	}
+}
+
+// otherModuleSrcs are stand-ins for packages of other modules, built without bodies as the
+// census builds a dependency, and a server whose routes take functions from them.
+var otherModuleSrcs = []string{`// path sync
+package sync
+
+func OnceValue[T any](f func() T) func() T { return f }
+`, `// path context
+package context
+
+type Context interface{ Value(key any) any }
+
+func WithValue(parent Context, key, val any) Context { return parent }
+
+type CancelFunc func()
+
+func WithCancel(parent Context) (Context, CancelFunc) { return parent, func() {} }
+`, `// path io
+package io
+
+type Writer interface{ Write(p []byte) (int, error) }
+`, `// path example.com/other
+package other
+
+func Get() any { return nil }
+
+func Hook() func() { return nil }
+
+type Getter interface{ Get() any }
+`, `// path example.com/registry
+package registry
+
+func Register(f func()) {}
+
+func Get() func() { return nil }
+`, `// path example.com/options
+package options
+
+type Options struct{ Hook func() }
+
+func (o *Options) Next() func() { return nil }
+`, `package p
+
+import (
+	"context"
+	"io"
+	"sync"
+
+	"example.com/options"
+	"example.com/other"
+	"example.com/registry"
+)
+
+type server struct{ hook func() }
+
+func (s *server) called() {}
+
+func reached() {}
+
+var query = sync.OnceValue(func() string { reached(); return "select 1" })
+
+func (s *server) once() { _ = query() }
+
+type observerKey struct{}
+
+func withObserver(ctx context.Context, f func()) context.Context {
+	return context.WithValue(ctx, observerKey{}, f)
+}
+
+func (s *server) wire(ctx context.Context) context.Context { return withObserver(ctx, s.called) }
+
+func (s *server) observes(ctx context.Context) {
+	if f, ok := ctx.Value(observerKey{}).(func()); ok {
+		f()
+	}
+}
+
+func (s *server) cancels(ctx context.Context) {
+	_, cancel := context.WithCancel(ctx)
+	cancel()
+}
+
+type sink struct{ s *server }
+
+func (k sink) Write(p []byte) (int, error) { k.s.called(); return 0, nil }
+
+func (s *server) writes(w io.Writer) { w.Write(nil) }
+
+func fill(p *func(), f func()) { *p = f }
+
+func (s *server) fills() { fill(&s.hook, s.called) }
+
+func (s *server) fires() { s.hook() }
+
+func (s *server) at() *func() { return &s.hook }
+
+func (s *server) gets() { other.Get().(func())() }
+
+func (s *server) hooks() { other.Hook()() }
+
+func (s *server) getsVia(g other.Getter) { g.Get().(func())() }
+
+func (s *server) registers() { registry.Register(s.called) }
+
+func (s *server) fromRegistry() { registry.Get()() }
+
+func (s *server) configures() *options.Options { return &options.Options{Hook: s.called} }
+
+func (s *server) fromOptions(o *options.Options) { o.Next()() }
+`}
+
+// TestAFunctionAnotherModuleGivesIsFollowedOrFailsByName holds resolve to what another module's
+// code gives a call: a function sync.OnceValue returns runs the function it was handed, a
+// context's Value is what context.WithValue stores under its key's type, a context's cancel
+// function runs the context's own code, a function a third-party package returns runs its own
+// code where the program hands that package nothing and each module function the program hands
+// it, by a call or a store into its type, where it does, an invoke of an interface another module
+// declares runs each module type's method that implements it, and in the whole program a field a
+// call stores into through a pointer parameter runs what the store gives. As the must-fail
+// controls, an interface another module's function gives, one an interface another module
+// declares gives, a context's Value where a context.WithValue's key has a type the census cannot
+// read, and a call through a field a store the census cannot place may write, fail naming the
+// call or the store.
+func TestAFunctionAnotherModuleGivesIsFollowedOrFailsByName(t *testing.T) {
+	walk := func(name string, srcs ...string) ([]string, error) {
+		prog := ssaModule(t, srcs...)
+		p := prog.ImportedPackage(modulePath + "/p")
+		method := prog.FuncValue(types.NewMethodSet(types.NewPointer(p.Type("server").Type())).Lookup(p.Pkg, name).Obj().(*types.Func))
+		values := newFlows(prog, true, func(pos token.Pos) string { return prog.Fset.Position(pos).String() })
+		var names []string
+		for _, fn := range walkRoute([]*ssa.Function{method}, values.successors) {
+			names = append(names, fn.String())
+		}
+		return names, values.err()
+	}
+	called := "(*" + modulePath + "/p.server).called"
+	for name, want := range map[string]string{"once": modulePath + "/p.reached", "observes": called, "writes": called, "fires": called, "fromRegistry": called, "fromOptions": called, "cancels": "", "hooks": ""} {
+		got, err := walk(name, otherModuleSrcs...)
+		if err != nil || want != "" && !slices.Contains(got, want) || want == "" && slices.Contains(got, called) {
+			t.Errorf("%s must run %q and resolve every call: %v %q", name, want, err, got)
+		}
+	}
+	changed := func(add string) []string {
+		srcs := slices.Clone(otherModuleSrcs)
+		srcs[len(srcs)-1] += add
+		return srcs
+	}
+	for name, c := range map[string]struct {
+		why  string
+		srcs []string
+	}{
+		"gets":     {"an interface a function of another module gives", otherModuleSrcs},
+		"getsVia":  {"an interface another module declares", otherModuleSrcs},
+		"fires":    {"which the census cannot place in a slot", changed("\nfunc (s *server) misplaced() { *s.at() = s.called }\n")},
+		"observes": {"which the census cannot place in a slot", changed("\nvar anyKey any = observerKey{}\n\nfunc withAny(ctx context.Context, f func()) context.Context { return context.WithValue(ctx, anyKey, f) }\n")},
+	} {
+		if _, err := walk(name, c.srcs...); err == nil || !strings.Contains(err.Error(), c.why) {
+			t.Errorf("%s must fail naming the call or the store: %v", name, err)
+		} else {
+			t.Logf("must-fail control %s: %v", name, err)
+		}
+	}
+}
+
+// TestAnInvokeRunsOnlyTheServersTypes holds the walk, in the server's whole program, to the module
+// types the Dispatch command's packages declare: an invoke runs no method of a type of a package
+// the command does not import, such as a test's fake clock (serverPackages). As the must-fail
+// control, the same walk where the census does not hold the command runs it.
+func TestAnInvokeRunsOnlyTheServersTypes(t *testing.T) {
+	srcs := []string{`package p
+
+type clock interface{ Sleep() }
+
+type server struct{ c clock }
+
+type wall struct{}
+
+func (wall) Sleep() {}
+
+func (s *server) waits() { s.c.Sleep() }
+`, `package q
+
+type fake struct{}
+
+func (fake) Sleep() {}
+`, `// path ` + serverPath + `
+package main
+
+import _ "` + modulePath + `/p"
+
+func main() {}
+`}
+	walk := func(complete bool) []string {
+		prog := ssaModule(t, srcs...)
+		p := prog.ImportedPackage(modulePath + "/p")
+		waits := prog.FuncValue(types.NewMethodSet(types.NewPointer(p.Type("server").Type())).Lookup(p.Pkg, "waits").Obj().(*types.Func))
+		values := newFlows(prog, complete, func(pos token.Pos) string { return prog.Fset.Position(pos).String() })
+		var names []string
+		for _, fn := range walkRoute([]*ssa.Function{waits}, values.successors) {
+			names = append(names, fn.String())
+		}
+		return names
+	}
+	fake := "(" + modulePath + "/q.fake).Sleep"
+	if got := walk(true); slices.Contains(got, fake) || !slices.Contains(got, "("+modulePath+"/p.wall).Sleep") {
+		t.Errorf("an invoke in the server's program must run its own types' methods alone: %q", got)
+	}
+	if got := walk(false); !slices.Contains(got, fake) {
+		t.Errorf("an invoke where the census does not hold the server's program must run every module type's method: %q", got)
+	} else {
+		t.Logf("must-fail control the program not held: %q", got)
+	}
+}
+
+// TestASprintfReadsEachArgumentItsVerbsIndex holds the renderer to fmt.Sprintf's explicit argument
+// indexes, as accessrule.PersonSeesProjectSQL writes its rule: each %[n]s is the text of argument
+// n, so the statement a module function gives through one parses and reads the tables it names.
+// As the must-fail control, a format with no index reads its arguments in order.
+func TestASprintfReadsEachArgumentItsVerbsIndex(t *testing.T) {
+	const src = `package p
+
+import "fmt"
+
+func sees(person, alias string) string {
+	return fmt.Sprintf("(%[2]s.owner = %[1]s or exists (select 1 from project_access listed where listed.project_key = %[2]s.key and listed.principal = %[1]s))", person, alias)
+}
+
+func read() string {
+	return "select p.key from projects p where " + sees("$1", "p")
+}
+`
+	const want = "select p.key from projects p where (p.owner = $1 or exists (select 1 from project_access listed where listed.project_key = p.key and listed.principal = $1))"
+	var got []string
+	for _, s := range functionStatements(t, src, "read") {
+		got = append(got, strings.Split(s.variants, variantSep)...)
+		if strings.Join(strings.Fields(s.text), " ") == want {
+			got = append(got, s.text)
+		}
+	}
+	if !slices.Contains(got, want) {
+		t.Errorf("a Sprintf's indexed verbs must read their arguments: %q", got)
+	}
+	if text := sprintfText("%s.%[1]s %s", []string{"a", "b"}); text != "a.a b" {
+		t.Errorf("a verb after an index must read the argument after it: %q", text)
+	}
+	if text := sprintfText("%s %s %%", []string{"a", "b"}); text != "a b %" {
+		t.Errorf("a format with no index must read its arguments in order: %q", text)
+	}
+}
+
+// TestACallNothingRunsPassesNoText holds the parameter rule to the calls that can run: a call
+// written in a function nothing in the module calls or names passes no text the census cannot
+// read, so the statement reads the texts the live calls pass. As the must-fail control, the same
+// function named as a value can run, and its call passes a text the census cannot read.
+func TestACallNothingRunsPassesNoText(t *testing.T) {
+	const src = `package p
+
+func reads(table string) string { return "select 1 from " + table }
+
+func live() string { return reads("issues") }
+
+type server struct{}
+
+func (server) route() string { return live() }
+
+func dead(table string) string { return reads(table) }
+`
+	read := func(src string) (bool, []string) {
+		for _, s := range functionStatements(t, src, "reads") {
+			if strings.Contains(s.text, "select 1 from") {
+				return readsUnreadTable(s), strings.Split(s.variants, variantSep)
+			}
+		}
+		t.Fatal("no statement in reads")
+		return false, nil
+	}
+	if unread, variants := read(src); unread || !slices.Contains(variants, "select 1 from issues") {
+		t.Errorf("a call in a function nothing runs must pass no text: unread %v, %q", unread, variants)
+	}
+	if unread, variants := read(src + "\nvar kept = dead\n"); !unread {
+		t.Errorf("a call in a function named as a value must pass its parameter: %q", variants)
+	} else {
+		t.Logf("must-fail control a caller named as a value: %q", variants)
 	}
 }

@@ -42,9 +42,12 @@ All four are required, and the run refuses a missing or malformed one before it 
 ## What the comparison holds
 
 Each run names its case, its role and its run id (`MERGE_BOT_RUNTIME_RUN_ID`, `<host name>-<role><n>`) in its `run.json`, beside its database dump (`tables.json`), its GitHub stand-in's requests (`github.json`) and its merge-window worker's requests (`worker-http.json`).
+A run's dump is read once the outbox has published every event of its log, which each event's insert wakes it to do, within two of its batches (`runtimeAwaitPublished`, `runtimePublishBound`); an event still unpublished then fails the run naming it.
 For each case, the comparison holds `B`'s first run to `H`'s first and `B`'s second to `H`'s second, with each value a run generates bound to the code that generates it, and each of the eight columns where `H` keeps GitHub's text or a build log line with each lone CR a line feed (`identifierTreeOwnerLoneCRColumns`) held to that one change.
+Each `merge_bot.group_recorded` and `merge_window.stack_lending_changed` event, whose count follows timing as the group rows' does, must match one of the other run's by its payload apart from its group id, judgement or pass number and `pass_at`, which must lie in its run's window (`runtime_recorded_events`, `projectRecordedEvents`); the owner sequence such an event advances, each later event's `seq` of its project, the `owed_seq` the outbox recorded from it and the project's `last_seq`, is recorded only.
 It also holds each tree's two runs to each other, so a content that timing gives one run and not the other fails as variation within a tree, apart from a difference of the builds.
-Its controls change copies of `H`'s runs, never the runs: each of seven changes, such as one more refusal post or one more merge attempt, must add a difference in the table it names, and one more pass that repeats what both trees hold must add none.
+Its controls change copies of `H`'s runs, never the runs: each of nine changes (`runtimeComparisonControls`), such as one more refusal post, one more merge attempt or a group record of another mode, must add a difference in the table it names, and one more pass that repeats what both trees hold, with its group record, must add none.
+So must one more pass inserted before the pass that stored the run's last lending change, which stores that change first: from that pass up to the change each judgement number, group record judgement and lending pass is two higher, and each one past it one higher (`runtimeAddPassStoringLendingFirst`), and numbers otherwise fail the control by name (`runtimeLendingFirstNumbering`).
 
 ## Output and exit
 

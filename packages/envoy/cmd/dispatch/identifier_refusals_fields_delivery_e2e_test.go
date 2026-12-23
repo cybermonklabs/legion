@@ -177,16 +177,21 @@ func init() {
 	for _, spec := range []struct {
 		id      string
 		pattern string
+		field   string
 		branch  string
 	}{
-		{"r20-put-api-v1-projects-key-controller-session-daemon", "/api/v1/projects/{key}/controller", "daemon"},
-		{"r20-put-api-v1-projects-key-controller-session-non-daemon", "/api/v1/projects/{key}/controller", "non-daemon"},
-		{"r20-put-api-v2-projects-key-controller-session-daemon", "/api/v2/projects/{key}/controller", "daemon"},
-		{"r20-put-api-v2-projects-key-controller-session-non-daemon", "/api/v2/projects/{key}/controller", "non-daemon"},
+		{"r20-put-api-v1-projects-key-controller-session-daemon", "/api/v1/projects/{key}/controller", "session", "daemon"},
+		{"r20-put-api-v1-projects-key-controller-session-non-daemon", "/api/v1/projects/{key}/controller", "session", "non-daemon"},
+		{"r20-put-api-v2-projects-key-controller-session-daemon", "/api/v2/projects/{key}/controller", "session", "daemon"},
+		{"r20-put-api-v2-projects-key-controller-session-non-daemon", "/api/v2/projects/{key}/controller", "session", "non-daemon"},
+		{"r20-put-api-v1-projects-key-controller-status-session-daemon", "/api/v1/projects/{key}/controller", "status_session", "daemon"},
+		{"r20-put-api-v1-projects-key-controller-status-session-non-daemon", "/api/v1/projects/{key}/controller", "status_session", "non-daemon"},
+		{"r20-put-api-v2-projects-key-controller-status-session-daemon", "/api/v2/projects/{key}/controller", "status_session", "daemon"},
+		{"r20-put-api-v2-projects-key-controller-status-session-non-daemon", "/api/v2/projects/{key}/controller", "status_session", "non-daemon"},
 	} {
 		registerIdentifierWritingBuilder(
 			spec.id,
-			identifierEntryKey{Method: http.MethodPut, Pattern: spec.pattern, Field: "session", Branch: spec.branch},
+			identifierEntryKey{Method: http.MethodPut, Pattern: spec.pattern, Field: spec.field, Branch: spec.branch},
 			fieldRowStandardForms,
 			fieldRowBuildProjectController,
 		)
@@ -827,10 +832,12 @@ func fieldRowBuildProjectController(t *testing.T, env *identifierCaseEnv, entry 
 	project := fieldRowIsolatedProject(t, env.Stack, entry.ID, form, env.Seq)
 	path := fmt.Sprintf("/api/v%d/projects/%s/controller", entry.Version, project)
 	rev := fieldRowNextControllerRev(env.Stack, project)
-	payload, err := json.Marshal(map[string]any{
-		"session":  sent,
-		"revision": rev,
-	})
+	// A status_session goes with session null, so it alone names the controller.
+	body := map[string]any{"session": sent, "revision": rev}
+	if entry.Field == "status_session" {
+		body["session"], body["status_session"] = nil, sent
+	}
+	payload, err := json.Marshal(body)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -849,18 +856,18 @@ func fieldRowBuildProjectController(t *testing.T, env *identifierCaseEnv, entry 
 		Headers:              headers,
 		Credential:           cred,
 		IdempotencyKey:       fieldRowIdemKey(entry, form, env.Seq),
-		SideTokens:           fieldRowSideTokens("session", form, left, right),
+		SideTokens:           fieldRowSideTokens(entry.Field, form, left, right),
 		ExtraTables:          []string{"project_controllers"},
 		ExpectWarning:        fieldRowIsLoneCRForm(form),
 		ExpectedWarningRoute: "PUT " + entry.Pattern,
-		ExpectedWarningField: "session",
+		ExpectedWarningField: entry.Field,
 		AfterComparison:      fieldRowBindDynamicResponse,
 	}
 	if entry.Branch == "daemon" && form == "interior" {
 		req.AfterWarningWrite = func(t *testing.T, stack *identifierRoleStack, ans httpAnswer) {
 			t.Helper()
 			fieldRowAssertWarningRowExists(t, stack,
-				`SELECT COUNT(*) FROM project_controllers WHERE project_key = $1 AND session = $2 AND published_session = $2`,
+				`SELECT COUNT(*) FROM project_controllers WHERE project_key = $1 AND `+entry.Field+` = $2 AND published_`+entry.Field+` = $2`,
 				project, sent)
 		}
 	}

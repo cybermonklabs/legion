@@ -369,8 +369,11 @@ func (rig *loneCRFieldRig) snapshot(t *testing.T) loneCRStateSnapshot {
 	}
 	tables := databaseFingerprint(t, rig.database)
 	// Authentication bookkeeping is written when a request proves its credential, before
-	// route validation decides whether to accept or refuse; exclude it from route effects.
+	// route validation decides whether to accept or refuse; exclude it from route effects. A
+	// broker token's session is tied to its person there too (recordSessionToken), the one
+	// writer of session_owners.
 	delete(tables, "dpop_proofs")
+	delete(tables, "session_owners")
 	delete(tables, "event_horizon")
 	delete(tables, "github_rate_limits")
 	for _, tokenTable := range []string{"agent_tokens", "agent_read_tokens"} {

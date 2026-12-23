@@ -179,6 +179,19 @@ func r4PreparedObserveLog(obs *r4Observation, name string, lines []string) int {
 	return len(entries)
 }
 
+// r4PreparedObserveProcessLog adds to obs, under name, each line of output, a process's whole
+// output read just now, that keep takes, and the scheduled architecture pass's lines among them
+// under name's scheduled-pass stream, each with its process's life, so they pair by what they name
+// wherever the pass's tick put them (identifierSplitScheduledPasses).
+func r4PreparedObserveProcessLog(obs *r4Observation, name, output string, keep func(level, msg string) bool) {
+	read := time.Now()
+	rest, passes := identifierSplitScheduledPasses(parseR4LogEntries(r4PreparedProducerLines(output, keep), identifierTimeWindow{}), output, read)
+	obs.Logs[name] = append(obs.Logs[name], rest...)
+	if len(passes) > 0 {
+		obs.Logs[name+identifierScheduledPassStream] = append(obs.Logs[name+identifierScheduledPassStream], passes...)
+	}
+}
+
 // r4PreparedOnly is obs with only the entries whose names begin with prefix, so the W run of a
 // case, which takes only the forms a W observation is asked for, meets the same part of B's. A
 // request's window answer (r4ObserveWindow) goes with its request's name.

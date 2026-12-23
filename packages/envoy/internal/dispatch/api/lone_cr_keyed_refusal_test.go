@@ -38,9 +38,9 @@ import (
 // request under that key then runs. Each state the key can be found in when such a request comes
 // keeps the answer the keyed state table gives it, and each parser and multipart form keeps the
 // layer it is answered at today.
+//
+//nolint:paralleltest // its body-limit cases set the environment variable TMPDIR of the whole process (t.Setenv), so the keyed layer spools their bodies where the test reads them.
 func TestALoneCRIdentifierRefusalClaimsNoKey(t *testing.T) {
-	// Not parallel: its body-limit cases set the environment variable TMPDIR of the whole process
-	// (t.Setenv), so the keyed layer spools their bodies where the test reads them.
 	inventory := readIdentifierInventory(t)
 	rig := newKeyedRefusalRig(t)
 	t.Run("snapshot-control", func(t *testing.T) { rig.snapshotControl(t) })
@@ -215,11 +215,13 @@ func (rig *keyedRefusalRig) quiet(t *testing.T) map[string]string {
 	awaitNoSettlementOwed(t, rig.database)
 	tables := databaseFingerprint(t, rig.database)
 	// Authentication records token use before routing and before any pre-claim refusal: a broker
-	// token's verify spends its DPoP proof into dpop_proofs (store/dpopreplay), and
+	// token's verify spends its DPoP proof into dpop_proofs (store/dpopreplay) and ties the
+	// token's session to its person in session_owners (recordSessionToken), and
 	// personalTokenActor updates agent_tokens.last_used_at (agentTokenUse). As the server guide
 	// "Credentials and scopes" states, a refused request writes nothing but the record of the
 	// token's use. Every other table and every other column of agent_tokens stays compared.
 	delete(tables, "dpop_proofs")
+	delete(tables, "session_owners")
 	if _, present := tables["agent_tokens"]; present {
 		var digest string
 		if err := rig.database.Pool.QueryRow(t.Context(),

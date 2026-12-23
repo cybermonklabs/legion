@@ -797,15 +797,17 @@ func loneCRDesignGateCase(version int, entry string, keyed bool) loneCRFieldCase
 	}
 }
 
-func loneCRControllerCase(version int, entry string, daemon, keyed bool) loneCRFieldCase {
+// loneCRControllerCase sends the lone-CR forms in field, the controller's session or, with
+// session null, its status_session, which alone then names the controller.
+func loneCRControllerCase(version int, field, entry string, daemon, keyed bool) loneCRFieldCase {
 	prefix := fmt.Sprintf("/api/v%d", version)
 	project := brokerTestProject
 	if version == 2 {
 		project = otherControllerProject
 	}
 	row := loneCRFieldCase{
-		name: "PUT " + prefix + "/projects/{key}/controller session", entryID: entry,
-		fieldTerms: []string{"session"}, code: "INVALID_PROJECT", keyed: keyed,
+		name: "PUT " + prefix + "/projects/{key}/controller " + field, entryID: entry,
+		fieldTerms: []string{field}, code: "INVALID_PROJECT", keyed: keyed,
 		refuses: []string{loneCRFormInterior},
 		compat: map[string]loneCRCompatAnswer{
 			loneCRFormLeading:  {status: http.StatusBadRequest, code: "INVALID_PROJECT"},
@@ -827,14 +829,19 @@ func loneCRControllerCase(version int, entry string, daemon, keyed bool) loneCRF
 			token = "lone-cr-not-the-daemon-" + project
 			rig.controller.saySession(token, project, "ses_not_the_daemon")
 		}
-		request := rig.caller.presenting(t, http.MethodPut, prefix+"/projects/"+project+"/controller", token, map[string]any{
-			"session": sent, "revision": rig.nextRevision(project),
-		})
+		body := map[string]any{"session": sent, "revision": rig.nextRevision(project)}
+		if field == "status_session" {
+			body["session"], body["status_session"] = nil, sent
+		}
+		request := rig.caller.presenting(t, http.MethodPut, prefix+"/projects/"+project+"/controller", token, body)
 		return loneCRFieldAttempt{
 			request: request,
 			check: func(t *testing.T, _ *httptest.ResponseRecorder, _, _ loneCRStateSnapshot) {
-				if got := storedText(t, rig.database, "the controller", `select coalesce(session, '') || '|' || coalesce(published_session, '') from project_controllers where project_key = $1`, project); got != sent+"|"+sent {
-					t.Errorf("the controller is not stored as sent (digest %s)", loneCRValueDigest(sent))
+				if got := storedText(t, rig.database, "the controller", `select coalesce(`+field+`, '') || '|' || coalesce(published_`+field+`, '') from project_controllers where project_key = $1`, project); got != sent+"|"+sent {
+					t.Errorf("the controller's %s is not stored as sent (digest %s)", field, loneCRValueDigest(sent))
+				}
+				if field != "session" {
+					return
 				}
 				if got := storedText(t, rig.database, "the controller event", `select payload->>'session' from events where project_key = $1 and type = 'project.controller_changed' order by id desc limit 1`, project); got != sent {
 					t.Errorf("project.controller_changed does not carry the session as sent (digest %s)", loneCRValueDigest(sent))
@@ -850,17 +857,22 @@ var loneCRSessionGateFieldCases = []loneCRFieldCase{
 	loneCRInterruptCase(2, "r18-post-api-v2-agents-session-id-interrupts-turn-id"),
 	loneCRDesignGateCase(1, "r19-put-api-v1-issues-key-design-gates-gates-artifact-id", false),
 	loneCRDesignGateCase(2, "r19-patch-api-v2-issues-key-design-gates-artifact-id-plain", true),
-	loneCRControllerCase(1, "r20-put-api-v1-projects-key-controller-session-daemon", true, false),
-	loneCRControllerCase(2, "r20-put-api-v2-projects-key-controller-session-daemon", true, true),
-	loneCRControllerCase(1, "", false, false),
-	loneCRControllerCase(2, "", false, true),
+	loneCRControllerCase(1, "session", "r20-put-api-v1-projects-key-controller-session-daemon", true, false),
+	loneCRControllerCase(2, "session", "r20-put-api-v2-projects-key-controller-session-daemon", true, true),
+	loneCRControllerCase(1, "session", "", false, false),
+	loneCRControllerCase(2, "session", "", false, true),
+	loneCRControllerCase(1, "status_session", "r20-put-api-v1-projects-key-controller-status-session-daemon", true, false),
+	loneCRControllerCase(2, "status_session", "r20-put-api-v2-projects-key-controller-status-session-daemon", true, true),
+	loneCRControllerCase(1, "status_session", "", false, false),
+	loneCRControllerCase(2, "status_session", "", false, true),
 }
 
-// An interrupt's turn, a design gate's document and a project controller's session refuse a
-// lone CR before the relay, the stop request and its log line, and before any gate or controller
-// row. A controller session the existing trim check refuses keeps its answer.
+// An interrupt's turn, a design gate's document and a project controller's session or status
+// session refuse a lone CR before the relay, the stop request and its log line, and before any
+// gate or controller row. A controller session the existing trim check refuses keeps its answer.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault) to read the stop log line.
 func TestSessionAndGateIdentifierWritesRefuseALoneCR(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault) to read the stop log line.
 	stream := agentstream.NewMemory()
 	listener := newQueueingListener(t, map[string]fakeSession{interruptTestSession: {title: "stop target", capabilities: []string{"steer"}}})
 	rig := newLoneCRControllerFieldRig(t, testServerOptions{agentStream: stream, envoyURL: listener.url})

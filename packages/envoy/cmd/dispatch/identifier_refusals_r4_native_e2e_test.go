@@ -19,10 +19,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -160,7 +162,8 @@ func r4NativeMessageWritePrediction(messageID string, created bool, target, sess
 // r4NativeCommentWritePrediction is the write_recipients B's answer to a person's comment commentID
 // names: its comment.created event; the sessions its event's routes reach (routed), first; then
 // the planned attempts of its one mention, to target for session (r4NativeAttemptedItem). The
-// mention's later attempts and receipts come after the answer.
+// answer names the request's own events alone (nameWriteRecipients, api/write_recipients.go:108-121
+// at B 222d669e and H): a receipt the mention sender appends, detached from the request, is not one.
 func r4NativeCommentWritePrediction(commentID string, routed []string, target, session string, plans ...identifierWToBPlannedAttempt) identifierWToBPrediction {
 	attempts := make([]expectedRecipientAttempt, len(plans))
 	for i, plan := range plans {
@@ -2008,6 +2011,70 @@ func init() {
 	})
 }
 
+// r4NativeInterestsHoldBound is how long a case holds a write answer's interests read for the
+// mention sender's settle (r4NativeHoldMentionAnswer): inside the window Dispatch gives every
+// listener call (envoy.CallWindow, internal/dispatch/envoy/client.go:380 at B 222d669e, :382 at H),
+// past which Dispatch's read ends with ErrCallWindow and the answer goes on to read the attempt
+// row in no fixed order. No identifier stack sets DISPATCH_TEST_ENVOY_CALL_DEADLINE, the only
+// other end of that window (boot_config_testing.go:83).
+const r4NativeInterestsHoldBound = dispatchenvoy.CallWindow - time.Second
+
+// r4NativeMentionReceiptSQL reads whether the comment.delivery receipt of attempt 1 of a mention
+// to $3 on issue $2, past event $1, is stored, and the comment it names.
+const r4NativeMentionReceiptSQL = `SELECT payload->>'comment_id' FROM events
+	WHERE id > $1 AND type = 'comment.delivery' AND issue_key = $2 AND payload->>'target' = $3 AND payload->>'attempt' = '1'
+	ORDER BY id LIMIT 1`
+
+// r4NativeHoldMentionAnswer arms, before a person's comment on issueKey mentioning target, the hold
+// that makes s's answer name the mention's attempt as the mention sender settled it, and returns
+// the check to run once the answer named the comment. B and H name a write's recipients from the
+// attempt row as it stands when the answer is written (addRecordedWriteRecipients,
+// api/write_recipients.go:342-353 at B 222d669e and H), while the mention sender settles that
+// attempt detached from the request: an attempt 1 whose resolution left a resolve error is
+// decided, sent once, fails with that error and is settled failed under its comment.delivery
+// receipt (deliverResolvedCommentMention, api/comment_delivery.go:1161-1162 and :1241-1244;
+// sendResolvedDelivery :259-260; completeCommentDelivery :824-851), with no listener call. The
+// answer reads the interests of its event's owner subjects, the issue's legacy subject first,
+// after the write committed and before it reads that row (writeRecipients,
+// api/write_recipients.go:263-291; OwnerSubjects, outbox/publisher.go:1346-1351 and :1941-1946 at B). Holding
+// that read until the receipt is stored makes every answer read the settled row. W names no
+// recipients, so nothing is held on it. The check fails the case by name where no interests read
+// came, where its wait ended without the receipt, or where the receipt is another comment's.
+func r4NativeHoldMentionAnswer(t *testing.T, h *identifierRefusalsHarness, s *identifierRoleStack, issueKey, target, tag string) func(commentID string) {
+	t.Helper()
+	if identifierRunsWarning(h) && s.Input.DispatchCommit == h.Inputs.Warning.DispatchCommit {
+		return func(string) {}
+	}
+	var mark int64
+	if err := s.Pool.QueryRow(context.Background(), `SELECT coalesce(max(id), 0) FROM events`).Scan(&mark); err != nil {
+		t.Fatalf("%s %s read the newest event before the comment: %v", s.Role, tag, err)
+	}
+	subject := contracts.LegacyDispatchIssueSubject(issueKey, "comment.created")
+	result := s.Probes.ListenerProxy.HoldInterestsUntil(subject, r4NativeInterestsHoldBound, func(ctx context.Context) (bool, error) {
+		var comment string
+		err := s.Pool.QueryRow(ctx, r4NativeMentionReceiptSQL, mark, issueKey, target).Scan(&comment)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		return err == nil, err
+	})
+	t.Cleanup(func() { result() })
+	return func(commentID string) {
+		t.Helper()
+		held, err := result()
+		switch {
+		case err != nil:
+			t.Fatalf("%s %s: the comment's interests read of %s waited for the mention's settled receipt and %v", s.Role, tag, subject, err)
+		case !held:
+			t.Fatalf("%s %s: the comment's answer made no interests read of %s through the listener proxy, so nothing ordered its write_recipients after the mention sender's settle", s.Role, tag, subject)
+		}
+		var comment string
+		if err := s.Pool.QueryRow(context.Background(), r4NativeMentionReceiptSQL, mark, issueKey, target).Scan(&comment); err != nil || comment != commentID {
+			t.Fatalf("%s %s: the receipt the hold waited for names comment %q, want the answer's %q (err=%v)", s.Role, tag, comment, commentID, err)
+		}
+	}
+}
+
 func r4NativePostMentionAndMessage(t *testing.T, h *identifierRefusalsHarness, s *identifierRoleStack, issueKey, target, delivery, tag string) (resolveErr, msgErr, receiptErr, readCopyErr string, attempts r4NativeAttemptSet) {
 	t.Helper()
 	start := time.Now().UTC()
@@ -2025,6 +2092,7 @@ func r4NativePostMentionAndMessage(t *testing.T, h *identifierRefusalsHarness, s
 		Credential: credPersonCookie,
 		UserAgent:  h.nextUserAgent("cmt-" + tag + "-" + s.Role),
 	}
+	settled := r4NativeHoldMentionAnswer(t, h, s, issueKey, target, tag)
 	cAns, cObs, _ := r4NativeObservedSend(t, s, commentReq)
 	if cAns.status != http.StatusCreated {
 		t.Fatalf("%s %s create comment status=%d", s.Role, tag, cAns.status)
@@ -2035,6 +2103,7 @@ func r4NativePostMentionAndMessage(t *testing.T, h *identifierRefusalsHarness, s
 	if err := json.Unmarshal(cAns.body, &cOut); err != nil || cOut.ID == "" {
 		t.Fatalf("%s %s decode comment id: err=%v", s.Role, tag, err)
 	}
+	settled(cOut.ID)
 	var resPtr *string
 	if err := s.Pool.QueryRow(context.Background(),
 		`SELECT resolve_error FROM comment_deliveries WHERE comment_id = $1 ORDER BY attempt ASC LIMIT 1`,
@@ -2123,11 +2192,12 @@ func r4NativePostMentionAndMessage(t *testing.T, h *identifierRefusalsHarness, s
 // r4NativeMentionAndMessagePlans is, by answer, the attempts r4NativePostMentionAndMessage's comment
 // and message, to target in mode delivery, make B record. Every caller gives a target B resolves to
 // no session, which the helper requires of the mention's resolve error and the message's delivery
-// error, so the mention's attempt 1 stays pending, the message's attempt 1 fails, and a role
-// target's attempts name no holder.
+// error, so the mention's attempt 1 is settled failed by the mention sender before the answer reads
+// it (r4NativeHoldMentionAnswer), the message's attempt 1 fails, and a role target's attempts name
+// no holder.
 func r4NativeMentionAndMessagePlans(target, delivery string) map[string][]identifierWToBPlannedAttempt {
 	return map[string][]identifierWToBPlannedAttempt{
-		"comment": r4NativePlannedFor(target, "", identifierWToBPlannedAttempt{Attempt: 1, Delivery: delivery, State: "pending"}),
+		"comment": r4NativePlannedFor(target, "", identifierWToBPlannedAttempt{Attempt: 1, Delivery: delivery, State: "failed"}),
 		"message": r4NativePlannedFor(target, "", identifierWToBPlannedAttempt{Attempt: 1, Delivery: delivery, State: "failed"}),
 	}
 }
@@ -2148,6 +2218,34 @@ func r4NativeMentionAndMessagePredictions(commentID, messageID, target string, p
 	return map[string]identifierWToBPrediction{
 		"comment": r4NativeCommentWritePrediction(commentID, []string{idRefSharedAgentSess}, target, "", plans["comment"]...),
 		"message": r4NativeMessageWritePrediction(messageID, true, target, "", plans["message"]...),
+	}
+}
+
+// TestIdentifierR4NativeMentionPlanIsTheSettledAttempt holds r4NativePostMentionAndMessage's comment
+// prediction to the value B's answer names once the hold ordered its read after the mention
+// sender's settle (r4NativeHoldMentionAnswer), as census 22 recorded it on B for
+// layout-checksum/interior-cr: the attempt failed, and comment.created the one event. A prediction
+// naming the attempt pending, which an answer read before the settle names, fails on that attempt.
+func TestIdentifierR4NativeMentionPlanIsTheSettledAttempt(t *testing.T) {
+	t.Parallel()
+	const comment, session = "defe0c85-56db-4c16-ae56-aa632a2aa1e6", "r4-p02-sha-interior-cr"
+	target := "session:" + session
+	got, err := decodeStrictJSON([]byte(`{"known":true,"items":[{"kind":"session","id":"` + idRefSharedAgentSess + `","state":"routed"},` +
+		`{"kind":"session","id":"` + session + `","state":"attempted","attempts":[{"item_id":"` + comment + `","target":"` + target + `","state":"failed","kept":false,"attempt":1,"delivery":"aside"}]}],"event_ids":[16]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := func(plans map[string][]identifierWToBPlannedAttempt) expectedWriteRecipients {
+		p := r4NativeMentionAndMessagePredictions(comment, "m-1", target, plans)["comment"]
+		return expectedWriteRecipients{Known: p.Known, Items: p.Items, EventIDs: []int64{16}}
+	}
+	if err := validateWriteRecipients(got, want(r4NativeMentionAndMessagePlans(target, "aside")), newIdentifierIDBinder()); err != nil {
+		t.Fatalf("B's answer after the settle must be the prediction: %v", err)
+	}
+	pending := r4NativeMentionAndMessagePlans(target, "aside")
+	pending["comment"][0].State = "pending"
+	if err := validateWriteRecipients(got, want(pending), newIdentifierIDBinder()); err == nil || err.Error() != "items[1].attempts[0] mismatch" {
+		t.Errorf("a prediction naming the attempt pending must fail on it, got %v", err)
 	}
 }
 
@@ -4283,10 +4381,11 @@ const (
 // holder's session record from the session bucket stream's leader, the target read
 // (internal/roles/roles.go:274 at both; role_holder.go:110-111 and :271-274 at W, :110-111 and
 // :281-284 at B; internal/session/registry.go:1512-1514 at W and :1887-1889 at B). Nothing the
-// route does before the first claim read sends a request: B's size check sends nothing
-// (bus.Client.TooLargeToPublish, internal/bus/nats.go:3841), and the sender limit is the process's
-// own count. Each entry names its bucket's stream and the key it reads, and the worker that reads
-// it.
+// route does before the first claim read sends a request: B's size check of a role send sends
+// nothing (bus.Client.TooLargeToStore, internal/bus/payload_size.go:122-129 at B ccd91893, called at
+// cmd/listener/api.go:1203 there; it reads only the connection's max payload, payload_size.go:42-51),
+// and the sender limit is the process's own count. Each entry names its bucket's stream and the key
+// it reads, and the worker that reads it.
 var r4NativeMovedRoleOffPathReads = []struct{ subject, lastBySubj string }{
 	// The selection bucket's cutover marker, which the marker gate's reconnect hook reads on each new
 	// connection (internal/bus/marker_gate.go:103-104 and :138 at W, :157-158 and :192 at B; guardFixedNaming installs

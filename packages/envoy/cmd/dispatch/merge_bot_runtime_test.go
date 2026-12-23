@@ -316,6 +316,9 @@ func runtimeLandRefusal(t *testing.T, name string) {
 	if err := runtimeAwaitHorizon(t.Context(), h.database.Pool, runtimeHorizonBound, r4EventLogResetPoll); err != nil {
 		t.Fatal(err)
 	}
+	if err := runtimeAwaitPublished(t.Context(), h.database.Pool, runtimePublishBound, r4EventLogResetPoll); err != nil {
+		t.Fatal(err)
+	}
 	if err := h.process.Cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatalf("stop the server: %v", err)
 	}
@@ -354,6 +357,41 @@ func TestMergeBotRuntimeHorizonWaitNamesTheEventsItLacks(t *testing.T) {
 	}
 	if err := runtimeAwaitHorizon(ctx, database.Pool, time.Minute, 50*time.Millisecond); err != nil {
 		t.Errorf("a horizon at the newest event must end the wait at once, got %v", err)
+	}
+}
+
+// TestMergeBotRuntimePublishWaitNamesTheEventsItLacks holds the end of a compared run's wait for the
+// outbox (runtimeAwaitPublished) to its bound, on a database no Dispatch process serves, so that no
+// outbox publishes: events with no published_at fail the wait naming each, one backing off with
+// the time it backs off until, and once each holds one the wait ends at once.
+func TestMergeBotRuntimePublishWaitNamesTheEventsItLacks(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	var first, last int64
+	if err := database.Pool.QueryRow(ctx, `
+		with project as (insert into projects (key, name, default_assignee) values ('RTPB', 'RTPB', 'alice') returning key),
+		written as (
+			insert into events (project_key, seq, type, actor, payload, notify)
+			select key, n, 'merge_bot.group_recorded', '{"kind":"system","id":"runtime-publish"}', '{}', false from project, generate_series(1, 2) n
+			returning id)
+		select min(id), max(id) from written`).Scan(&first, &last); err != nil {
+		t.Fatalf("seed two events: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update events set next_attempt_at = '2026-12-23T10:00:00Z' where id = $1`, last); err != nil {
+		t.Fatalf("back the last event off: %v", err)
+	}
+	err := runtimeAwaitPublished(ctx, database.Pool, 300*time.Millisecond, 50*time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("the outbox has not published events %d (merge_bot.group_recorded), %d (merge_bot.group_recorded, backing off until ", first, last)) {
+		t.Errorf("events with no published_at must fail the wait at its bound naming each: %v", err)
+	} else {
+		t.Logf("must-fail control unpublished events: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update events set published_at = now() where id between $1 and $2`, first, last); err != nil {
+		t.Fatalf("publish the events: %v", err)
+	}
+	if err := runtimeAwaitPublished(ctx, database.Pool, time.Minute, 50*time.Millisecond); err != nil {
+		t.Errorf("a log the outbox published whole must end the wait at once, got %v", err)
 	}
 }
 

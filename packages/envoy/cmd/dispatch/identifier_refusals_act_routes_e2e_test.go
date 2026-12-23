@@ -91,8 +91,10 @@ func init() {
 		{http.MethodPut, "/api/v1/asks/{id}/asked-of", nil, false, false},
 		{http.MethodPost, "/api/v1/asks/{id}/answer", []string{"?session", "actor.id"}, false, false},
 		{http.MethodPost, "/api/v1/asks/{id}/decline", []string{"?session", "actor.id"}, false, false},
+		{http.MethodPost, "/api/v1/asks/{id}/resolve", []string{"?session|other-session-ask", "actor.id|other-session-ask"}, false, false},
 		{http.MethodPut, "/api/v1/asks/{id}/agreement", nil, false, false},
-		{http.MethodPut, "/api/v2/asks/{id}/state", []string{"?session|state:answered", "actor.id|state:answered", "?session|state:declined", "actor.id|state:declined", "actor.id|state:answered/unchanged", "actor.id|state:declined/unchanged"}, false, false},
+		{http.MethodPut, "/api/v2/asks/{id}/state", []string{"?session|state:answered", "actor.id|state:answered", "?session|state:declined", "actor.id|state:declined", "actor.id|state:answered/unchanged", "actor.id|state:declined/unchanged",
+			"?session|state:resolved/other-session-ask", "actor.id|state:resolved/other-session-ask", "?session|state:retracted/other-session-ask", "actor.id|state:retracted/other-session-ask"}, false, false},
 		{http.MethodPost, "/api/v1/comments/{id}/accept", nil, true, false},
 		{http.MethodPost, "/api/v1/comments/{id}/reject", nil, true, false},
 		{http.MethodPost, "/api/v1/comments/{id}/reopen", nil, true, false},
@@ -155,7 +157,9 @@ func actRowRegisterMount(m actRowMount) {
 			} else if credential == "broker-other-session" {
 				forms = actRowFormsBrokerOth
 			}
-			if strings.Contains(prefix, "reword") {
+			// A close of another session's ask reads the body actor first (requireActor), as a
+			// reword does, before askCloser reaches the act.
+			if strings.Contains(prefix, "reword") || strings.Contains(prefix, "other-session-ask") {
 				if credential == "person-token" && field == "actor.id" {
 					forms = actRowFormsRewordActP
 				} else if credential == "person-token" {
@@ -314,6 +318,21 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 		case strings.HasSuffix(pattern, "/agreement"):
 			body["answer_event_id"], body["agreed"] = actRowSeedAnswer(t, env, id), true
 		case strings.HasSuffix(pattern, "/rewrites"):
+		case strings.Contains(entry.Branch, "other-session-ask/"):
+			// The seeded ask is the shared agent session's, so the closing session is another's.
+			state, _, _ := strings.Cut(strings.TrimPrefix(entry.Branch, "state:"), "/")
+			if entry.Version == 2 {
+				body["state"], body["reason"] = state, "Settled elsewhere."
+			} else {
+				body["kind"], body["reason"] = "resolved", "Settled elsewhere."
+			}
+			if entry.Field == "?session" && cred == actRowCredPersonal {
+				actorSession := strings.TrimSpace(session)
+				if actorSession == "" {
+					actorSession = actRowRewordSession
+				}
+				body["actor"] = map[string]string{"kind": "session", "id": actorSession}
+			}
 		default:
 			body["question"] = "Which revised option should proceed?"
 			if entry.Field == "?session" {
@@ -612,14 +631,14 @@ func actRowRecipientSeeds(entry identifierInventoryEntry) *identifierRecipientSe
 		return ask("ask.asked_of", idRefPersonEmail)
 	case "POST /api/v1/asks/{id}/answer":
 		return ask("ask.answered", "")
-	case "POST /api/v1/asks/{id}/decline":
+	case "POST /api/v1/asks/{id}/decline", "POST /api/v1/asks/{id}/resolve":
 		return ask("ask.resolved", "")
 	case "PUT /api/v1/asks/{id}/state":
 		switch {
 		case strings.Contains(entry.Branch, "/unchanged"):
 			// The builder sets the state first, so this write changes nothing and appends no event.
 			return &identifierRecipientSeeds{Actor: person}
-		case strings.HasPrefix(entry.Branch, "state:declined"):
+		case strings.HasPrefix(entry.Branch, "state:declined"), strings.HasPrefix(entry.Branch, "state:resolved"), strings.HasPrefix(entry.Branch, "state:retracted"):
 			return ask("ask.resolved", "")
 		}
 		return ask("ask.answered", "")

@@ -548,9 +548,9 @@ func (rig *loneCRFieldRig) subscribe(session, key string) {
 // the write, before the access log names the caller and before any row, event, tuple, blob or
 // listener send. The bound branch of a broker token keeps its trim and compare, and a route-specific
 // writer check that already refuses every lone-CR spelling keeps its answer.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault) to read each request's access-log line.
 func TestABodyActorIDWithALoneCRIsRefusedBeforeAnyWrite(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault) to read each
-	// request's access-log line.
 	logs := captureLog(t)
 
 	live := &liveRegistry{}
@@ -855,6 +855,12 @@ var loneCRRow2Routes = []loneCRActRoute{
 	loneCRAskStateRoute("answered", true),
 	loneCRAskStateRoute("declined", false),
 	loneCRAskStateRoute("declined", true),
+	loneCRAskCloseRoute("/api/v1", "resolved", false),
+	loneCRAskCloseRoute("/api/v1", "resolved", true),
+	loneCRAskCloseRoute("/api/v2", "resolved", false),
+	loneCRAskCloseRoute("/api/v2", "resolved", true),
+	loneCRAskCloseRoute("/api/v2", "retracted", false),
+	loneCRAskCloseRoute("/api/v2", "retracted", true),
 	{
 		name: "PUT /api/v2/asks/{id}/state an equal answer (no-op compare)", branch: "state:answered/unchanged/", via: []string{"warnLoneCRActSession"}, viaBody: true, keyed: true, skipsCompare: true,
 		personEntry: "r02-put-api-v2-asks-id-state-actor-id-state-answered-unchanged-person-token",
@@ -979,6 +985,37 @@ func loneCRAskStateRoute(state string, viaBody bool) loneCRActRoute {
 	return route
 }
 
+// loneCRAskCloseRoute is a person-scope credential's close of an ask another session asked, which
+// askCloser records as the person through actingPerson and actSessionFromBody, after requireActor
+// has read the body actor (actorFirst): POST /api/v1/asks/{id}/resolve, or the resolved or
+// retracted arm of PUT /api/v2/asks/{id}/state.
+func loneCRAskCloseRoute(prefix, state string, viaBody bool) loneCRActRoute {
+	route := loneCRActRoute{
+		name: "POST /api/v1/asks/{id}/resolve", branch: "other-session-ask/", via: []string{"actingPerson"}, viaBody: viaBody, keyed: true, actorFirst: true,
+		personEntry: "r02-post-api-v1-asks-id-resolve-q-session-other-session-ask-person-token",
+		brokerEntry: "r02-post-api-v1-asks-id-resolve-q-session-other-session-ask-broker-own-session",
+	}
+	if prefix == "/api/v2" {
+		route.name, route.branch = "PUT /api/v2/asks/{id}/state", "state:"+state+"/other-session-ask/"
+		route.personEntry = "r02-put-api-v2-asks-id-state-q-session-state-" + state + "-other-session-ask-person-token"
+		route.brokerEntry = "r02-put-api-v2-asks-id-state-q-session-state-" + state + "-other-session-ask-broker-own-session"
+	}
+	if viaBody {
+		route.via = loneCRActBodyVia
+		route.personEntry = strings.Replace(route.personEntry, "-q-session-", "-actor-id-", 1)
+		route.brokerEntry = strings.Replace(route.brokerEntry, "-q-session-", "-actor-id-", 1)
+	}
+	route.prepare = func(t *testing.T, rig *loneCRFieldRig, actor map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
+		key := rig.newIssue(t, rig.project(t, "BAC"), "").Key
+		ask := openAskAs(t, rig.handler, key, "session-asking", "Which option "+loneCRShortID()+"?")
+		if prefix == "/api/v1" {
+			return http.MethodPost, "/api/v1/asks/" + ask + "/resolve", loneCRWithActor(map[string]any{"kind": state, "reason": "Settled elsewhere."}, actor), loneCRChanged("events")
+		}
+		return http.MethodPut, "/api/v2/asks/" + ask + "/state", loneCRWithActor(map[string]any{"state": state, "reason": "Settled elsewhere."}, actor), loneCRChanged("events")
+	}
+	return route
+}
+
 func loneCRCredentialStateRoute(state string, approveOnly bool) loneCRActRoute {
 	return loneCRActRoute{
 		name: "PUT /api/v2/credential-requests/{id}/state", branch: "state:" + state + "/", via: []string{"actingPerson", "noteActingAgent"}, keyed: true, approveOnly: approveOnly,
@@ -1066,9 +1103,9 @@ func loneCRActReadCase(method string, broker bool) loneCRFieldCase {
 // is refused on every write that reads it, for a personal token and for a broker token naming its
 // own session with a CR around it; a broker token naming another session keeps its 403. The reads
 // answer as they did. The equal-answer no-op compare, which skips the write, still refuses it.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault) to read each request's access-log line, where noteActingAgent would name the act's session.
 func TestAnActSessionWithALoneCRIsRefusedOnWritesAndReadOnReads(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault) to read each
-	// request's access-log line, where noteActingAgent would name the act's session.
 	logs := captureLog(t)
 	broker := newFakeBrokerRig(t)
 	rig := newLoneCRBrokerFieldRig(t, testServerOptions{agentSecretsURL: broker.server.URL},

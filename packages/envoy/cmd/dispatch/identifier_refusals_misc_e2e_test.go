@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -40,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -1053,6 +1055,7 @@ func TestFamMiscWriterLogWaitsAndNamesThroughTheCapturesMark(t *testing.T) {
 			values ('FWWS', 'issue', 'FWWS-1', 'user', 'bob', 'found', 'meaning_and_keywords', 1)`); err != nil {
 		t.Fatal(err)
 	}
+	identifierDrainKeptCounts(ctx, t, database)
 	registration := `time=` + time.Now().Add(-time.Minute).UTC().Format(time.RFC3339Nano) + ` level=INFO msg="dispatch: registered this server process" instance=control` + "\n"
 	stack := &identifierRoleStack{Role: "B", Pool: pool, DatabaseURL: url, servingOutput: func(text string) (string, error) {
 		if strings.Contains(registration, text) {
@@ -2510,6 +2513,97 @@ var famMiscServingProcessTables = map[string]string{
 	"server_process_excerpts_owed_by_document": "20261205112557_reference_excerpt_owed.up.sql:54",
 	"server_process_mergeable_barriers":        "20261210080924_server_process_mergeable_barriers.up.sql:12",
 	"server_process_rank_lock_order":           "20261217112819_server_process_rank_lock_order.up.sql:19",
+	"server_process_version_forms":             "20261222010750_server_processes_version_forms.up.sql:23",
+}
+
+// famMiscRegistrationCreate is a migration's first statement that creates a table of the serving
+// processes' registry: server_processes, and each table whose rows a process's registration writes
+// beside its server_processes row under the same name prefix (processes/processes.go).
+var famMiscRegistrationCreate = regexp.MustCompile(`^create table (?:if not exists )?(server_process\w*) \(`)
+
+// famMiscRegistrationTableProblems names each registry table a migration of migrations creates
+// that tables does not cite at the line of its first create, or that allowances, the recovery
+// start's, does not allow, and each table tables names that no migration creates.
+func famMiscRegistrationTableProblems(migrations fs.FS, tables map[string]string, allowances map[string]recoveryStartupAllowance) ([]string, error) {
+	names, err := fs.Glob(migrations, "migrations/*.up.sql")
+	if err != nil {
+		return nil, err
+	}
+	created := map[string]string{}
+	for _, name := range names {
+		raw, err := fs.ReadFile(migrations, name)
+		if err != nil {
+			return nil, err
+		}
+		for i, line := range strings.Split(string(raw), "\n") {
+			if m := famMiscRegistrationCreate.FindStringSubmatch(line); m != nil && created[m[1]] == "" {
+				created[m[1]] = strings.TrimPrefix(name, "migrations/") + ":" + strconv.Itoa(i+1)
+			}
+		}
+	}
+	if len(created) == 0 {
+		return nil, fmt.Errorf("no migration of %d creates a server_process table", len(names))
+	}
+	var problems []string
+	for _, table := range slices.Sorted(maps.Keys(created)) {
+		if cite := tables[table]; cite != created[table] {
+			problems = append(problems, fmt.Sprintf("registry table %s, created at %s, is cited as %q", table, created[table], cite))
+		}
+		if _, allowed := allowances[table]; !allowed {
+			problems = append(problems, fmt.Sprintf("registry table %s, created at %s, has no recovery start allowance", table, created[table]))
+		}
+	}
+	for _, table := range slices.Sorted(maps.Keys(tables)) {
+		if created[table] == "" {
+			problems = append(problems, fmt.Sprintf("registry table %s is created by no migration", table))
+		}
+	}
+	return problems, nil
+}
+
+// TestFamMiscServingProcessTablesAreTheRegistryTables holds famMiscServingProcessTables and the
+// recovery start's allowances to the registry tables the migrations create, with a must-fail
+// control for each way they part.
+func TestFamMiscServingProcessTablesAreTheRegistryTables(t *testing.T) {
+	t.Parallel()
+	judge := func(tables map[string]string, allowances map[string]recoveryStartupAllowance) []string {
+		t.Helper()
+		problems, err := famMiscRegistrationTableProblems(store.Migrations(), tables, allowances)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return problems
+	}
+	for _, problem := range judge(famMiscServingProcessTables, recoveryStartupAllowances) {
+		t.Error(problem)
+	}
+	const table = "server_process_version_forms"
+	unlisted := maps.Clone(famMiscServingProcessTables)
+	delete(unlisted, table)
+	unallowed := maps.Clone(recoveryStartupAllowances)
+	delete(unallowed, table)
+	miscited := maps.Clone(famMiscServingProcessTables)
+	miscited[table] = "20261222010750_server_processes_version_forms.up.sql:22"
+	invented := maps.Clone(famMiscServingProcessTables)
+	invented["server_process_invented"] = "20261222010750_server_processes_version_forms.up.sql:23"
+	for _, control := range []struct {
+		name       string
+		tables     map[string]string
+		allowances map[string]recoveryStartupAllowance
+		want       string
+	}{
+		{"a registry table the list leaves out", unlisted, recoveryStartupAllowances, "registry table " + table + ", created at 20261222010750_server_processes_version_forms.up.sql:23, is cited as \"\""},
+		{"a registry table with no recovery allowance", famMiscServingProcessTables, unallowed, "registry table " + table + ", created at 20261222010750_server_processes_version_forms.up.sql:23, has no recovery start allowance"},
+		{"a cite of another line", miscited, recoveryStartupAllowances, "is cited as \"20261222010750_server_processes_version_forms.up.sql:22\""},
+		{"a table no migration creates", invented, recoveryStartupAllowances, "registry table server_process_invented is created by no migration"},
+	} {
+		problems := judge(control.tables, control.allowances)
+		if len(problems) != 1 || !strings.Contains(problems[0], control.want) {
+			t.Errorf("%s must fail naming %q alone, got %q", control.name, control.want, problems)
+			continue
+		}
+		t.Logf("must-fail control %s: %s", control.name, problems[0])
+	}
 }
 
 // famMiscSelectPriorRows is the rows of snap, one side's prior state, the check holds
@@ -3902,6 +3996,13 @@ var famMiscTokenTables = []string{"agent_tokens", "agent_read_tokens"}
 // (agentTokenUse, api/agent_tokens.go:45-48 at B 222d669e).
 const famMiscTokenInterval = time.Minute
 
+// famMiscTokenUnstamped is how much later than a token's last use a request may still leave it
+// unstamped: a lookup that found the use not due, at most famMiscTokenInterval after it, keeps the
+// token for up to identifierIdentityCacheTTL (identity.IdentityCacheTTL, 5 s,
+// internal/dispatch/identity/cache.go:24 at B ccd91893 and H), and a request it serves makes no
+// lookup and no stamp. A stamp still needs its now() past the last use plus famMiscTokenInterval.
+const famMiscTokenUnstamped = famMiscTokenInterval + identifierIdentityCacheTTL
+
 // famMiscUsedTokenRow is a token row as a read of its table found it: its table, id and token_hash
 // in hex, its last use, whether it is revoked, and its columns but last_used_at as JSON, which show
 // a change of any other.
@@ -4073,8 +4174,9 @@ type famMiscTokenValue struct {
 // returned breaks recordUse, revoked where it was, under spans, in send order, the requests
 // carrying its token on the database's clock; "" where it keeps it. Only the end is read, so it
 // follows every history recordUse allows, request by request: a request whose now() can be at most
-// the last use plus the interval may have stamped nothing, which leaves the last use, and one whose
-// now() can be past it may have stamped, which makes the last use a value in its span past it. The
+// the last use plus the interval and the identity cache's time (famMiscTokenUnstamped) may have
+// stamped nothing, which leaves the last use, and one whose now() can be past the last use plus the
+// interval may have stamped, which makes the last use a value in its span past it. The
 // row keeps recordUse where last is a last use some history leaves: prior itself where the step
 // stamped nothing.
 func famMiscTokenStampFinding(prior, last *time.Time, revoked bool, spans [][2]time.Time) string {
@@ -4102,8 +4204,8 @@ func famMiscTokenStampFinding(prior, last *time.Time, revoked bool, spans [][2]t
 		if len(values) > 0 {
 			least := values[0].lo
 			for _, v := range values {
-				if !span[0].After(v.hi.Add(famMiscTokenInterval)) {
-					next = append(next, famMiscTokenValue{lo: famMiscLaterOf(v.lo, span[0].Add(-famMiscTokenInterval)), hi: v.hi, by: v.by})
+				if !span[0].After(v.hi.Add(famMiscTokenUnstamped)) {
+					next = append(next, famMiscTokenValue{lo: famMiscLaterOf(v.lo, span[0].Add(-famMiscTokenUnstamped)), hi: v.hi, by: v.by})
 				} else if v.by < 0 && priorLeft < 0 {
 					priorLeft = i
 				}
@@ -4124,7 +4226,7 @@ func famMiscTokenStampFinding(prior, last *time.Time, revoked bool, spans [][2]t
 			return fmt.Sprintf("no stamp, though a request was sent at %s on a row never used", at(spans[0][0]))
 		}
 		if priorLeft >= 0 {
-			return fmt.Sprintf("no stamp, though a request was sent at %s, surely past its last use plus %s", at(spans[priorLeft][0]), famMiscTokenInterval)
+			return fmt.Sprintf("no stamp, though a request was sent at %s, surely past its last use plus %s", at(spans[priorLeft][0]), famMiscTokenUnstamped)
 		}
 		return ""
 	}
@@ -4141,8 +4243,8 @@ func famMiscTokenStampFinding(prior, last *time.Time, revoked bool, spans [][2]t
 			continue
 		}
 		for _, span := range spans[i+1:] {
-			if span[0].After(last.Add(famMiscTokenInterval)) {
-				return fmt.Sprintf("no second stamp, though a request was sent at %s, surely past the stamp at %s plus %s", at(span[0]), at(*last), famMiscTokenInterval)
+			if span[0].After(last.Add(famMiscTokenUnstamped)) {
+				return fmt.Sprintf("no second stamp, though a request was sent at %s, surely past the stamp at %s plus %s", at(span[0]), at(*last), famMiscTokenUnstamped)
 			}
 		}
 	}
@@ -7766,14 +7868,15 @@ func TestFamMiscCountsDeriveForEveryKind(t *testing.T) {
 
 // TestFamMiscTokenUseFollowsRecordUse holds a builder's stamps of its tokens' use to recordUse
 // (famMiscJudgeTokenUse), each request judged against the latest stamp: a stamp past the last use
-// plus the interval inside its request's span, no stamp where no request was surely past it,
-// either outcome for a request whose span holds the last use plus the interval, and a chain of
-// stamps each past the one before plus the interval pass; a stamp not past the last use plus the
-// interval, no stamp though a request was sent surely past it, a stamp outside every request's
-// span, a second stamp within the interval of the one before, no second stamp though a request was
-// sent surely past the first plus the interval, and a change of another column each fail by name,
-// on the prior state too, naming the row, why and the measured skew. A stamp one side's builder
-// made and the other's did not leaves both rows held and paired.
+// plus the interval inside its request's span, no stamp where no request was surely past it plus
+// the identity cache's time (famMiscTokenUnstamped), either outcome for a request whose span holds
+// the last use plus the interval, or lies in the cache's time past it, and a chain of stamps each
+// past the one before plus the interval pass; a stamp not past the last use plus the interval, no
+// stamp though a request was sent surely past it and the cache's time, a stamp outside every
+// request's span, a second stamp within the interval of the one before, no second stamp though a
+// request was sent surely past the first plus the interval and the cache's time, and a change of
+// another column each fail by name, on the prior state too, naming the row, why and the measured
+// skew. A stamp one side's builder made and the other's did not leaves both rows held and paired.
 func TestFamMiscTokenUseFollowsRecordUse(t *testing.T) {
 	t.Parallel()
 	t0 := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
@@ -7802,11 +7905,11 @@ func TestFamMiscTokenUseFollowsRecordUse(t *testing.T) {
 		{"a stamp, none within its interval, then a stamp past it", at(125100), "", [][2]int{span(61000, 61200), span(100000, 100200), span(125000, 125200)}, ""},
 		{"a second stamp just past the first's earliest value plus the interval", at(121100), "", [][2]int{span(61000, 61200), span(121000, 121200)}, ""},
 		{"a stamp not past the last use plus the interval", at(59200), "", [][2]int{span(59000, 59500)}, "not past its last use"},
-		{"no stamp, the request sent surely past the interval", t0, "", [][2]int{span(61000, 61200)}, "no stamp, though a request was sent"},
+		{"no stamp, the request sent surely past the interval and the identity cache's time", t0, "", [][2]int{span(66000, 66200)}, "no stamp, though a request was sent"},
 		{"a stamp outside the request's span", at(65000), "", [][2]int{span(61000, 61200)}, "outside the span of every request"},
-		{"a second stamp within the interval of the one before", at(62100), "", [][2]int{span(61000, 61200), span(62000, 62200)}, "a second stamp at"},
-		{"no second stamp though a request was sent surely past the first plus the interval", at(61100), "", [][2]int{span(61000, 61200), span(122000, 122200)}, "no second stamp"},
-		{"no second stamp though a request sent within the first stamp's span past its earliest value had to stamp", at(61100), "", [][2]int{span(61000, 61200), span(121150, 121300)}, "no second stamp"},
+		{"a second stamp within the interval of the one before", at(67100), "", [][2]int{span(66000, 66200), span(67000, 67200)}, "a second stamp at"},
+		{"no second stamp though a request was sent surely past the first plus the interval and the cache's time", at(61100), "", [][2]int{span(61000, 61200), span(127000, 127200)}, "no second stamp"},
+		{"no second stamp though a request sent within the first stamp's span past its earliest value had to stamp", at(61100), "", [][2]int{span(61000, 61200), span(126150, 126300)}, "no second stamp"},
 		{"a column other than last_used_at changed", at(61100), `{"name":"renamed"}`, [][2]int{span(61000, 61200)}, "a column other than last_used_at changed"},
 	}
 	for _, c := range cases {
@@ -7819,6 +7922,7 @@ func TestFamMiscTokenUseFollowsRecordUse(t *testing.T) {
 		}
 	}
 	minute := t0.Add(famMiscTokenInterval)
+	band := t0.Add(famMiscTokenUnstamped)
 	for _, c := range []struct {
 		what      string
 		last      time.Time
@@ -7828,7 +7932,9 @@ func TestFamMiscTokenUseFollowsRecordUse(t *testing.T) {
 		{"a stamp exactly the interval past the last use", minute, minute.Add(-time.Millisecond), minute.Add(time.Millisecond), "not past its last use"},
 		{"a stamp a microsecond more than the interval past the last use", minute.Add(time.Microsecond), minute.Add(-time.Millisecond), minute.Add(time.Millisecond), ""},
 		{"no stamp, the request sent exactly the interval past the last use", t0, minute, minute.Add(time.Millisecond), ""},
-		{"no stamp, the request sent a microsecond more than the interval past the last use", t0, minute.Add(time.Microsecond), minute.Add(time.Millisecond), "no stamp, though a request was sent"},
+		{"no stamp, the request sent a microsecond more than the interval past the last use, inside the identity cache's time", t0, minute.Add(time.Microsecond), minute.Add(time.Millisecond), ""},
+		{"no stamp, the request sent exactly the interval and the identity cache's time past the last use", t0, band, band.Add(time.Millisecond), ""},
+		{"no stamp, the request sent a microsecond more than the interval and the identity cache's time past the last use", t0, band.Add(time.Microsecond), band.Add(time.Millisecond), "no stamp, though a request was sent"},
 	} {
 		got := famMiscTokenStampFinding(ptr(t0), ptr(c.last), false, [][2]time.Time{{c.send, c.ans}})
 		if c.want == "" && got != "" || c.want != "" && !strings.Contains(got, c.want) {

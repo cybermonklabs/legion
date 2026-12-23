@@ -2319,7 +2319,8 @@ func r4ObserveWindow(obs *r4Observation, name string, delta *identifierRequestEf
 // catalog's list of the tables with their primary keys (identifierGuardedTable), and one statement
 // that reads every row of them with its xmin beside it (identifierSnapshotTable.XMin), each
 // artifact_versions row also with its render stamp witness, as captureEffectTables reads it
-// (identifierEffectSnapshot.RenderStamps). A partitioned table's rows are read through it, every
+// (identifierEffectSnapshot.RenderStamps), and each token row with the expiry its mint's default
+// gives it (identifierEffectSnapshot.TokenLifetimeEnds). A partitioned table's rows are read through it, every
 // partition's under the root's name and key. A third statement then reads the rows a document
 // compaction writes with their xmin (readIdentifierDocRows), by which a window names one
 // (identifierCompactionLandings), a fourth each decision keep's document and block
@@ -2347,20 +2348,24 @@ func captureSchemaRows(ctx context.Context, pool *pgxpool.Pool) (identifierEffec
 			WHERE i.indrelid = c.oid AND i.indisprimary), '{}'),
 			c.relname = 'artifact_versions' AND EXISTS (
 				SELECT 1 FROM pg_attribute a
-				WHERE a.attrelid = c.oid AND a.attname = 'head_version' AND a.attnum > 0 AND NOT a.attisdropped)
+				WHERE a.attrelid = c.oid AND a.attname = 'head_version' AND a.attnum > 0 AND NOT a.attisdropped),
+			c.relname IN ('agent_tokens', 'agent_read_tokens') AND EXISTS (
+				SELECT 1 FROM pg_attribute a
+				WHERE a.attrelid = c.oid AND a.attname = 'expires_at' AND a.attnum > 0 AND NOT a.attisdropped)
 		FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 		WHERE n.nspname = 'public' AND `+identifierGuardedTable+` ORDER BY c.relname`)
 	if err != nil {
 		return identifierEffectSnapshot{}, fmt.Errorf("list the tables of schema public: %w", err)
 	}
 	type table struct {
-		name    string
-		pk      []string
-		stamped bool
+		name     string
+		pk       []string
+		stamped  bool
+		lifetime bool
 	}
 	tables, err := pgx.CollectRows(listed, func(row pgx.CollectableRow) (table, error) {
 		var tbl table
-		err := row.Scan(&tbl.name, &tbl.pk, &tbl.stamped)
+		err := row.Scan(&tbl.name, &tbl.pk, &tbl.stamped, &tbl.lifetime)
 		return tbl, err
 	})
 	if err != nil {
@@ -2376,8 +2381,11 @@ func captureSchemaRows(ctx context.Context, pool *pgxpool.Pool) (identifierEffec
 			query.WriteString("\nUNION ALL ")
 		}
 		stamp := "NULL::text"
-		if tbl.stamped {
+		switch {
+		case tbl.stamped:
 			stamp = `(SELECT u.xmin::text FROM public.doc_updates u WHERE u.artifact_id = r.artifact_id AND u.version = r.head_version)`
+		case tbl.lifetime:
+			stamp = identifierTokenLifetimeEnd
 		}
 		fmt.Fprintf(&query, `SELECT %d, row_to_json(r)::text, %s, r.xmin::text FROM %s r`, i, stamp, pgx.Identifier{"public", tbl.name}.Sanitize())
 	}
@@ -2407,7 +2415,13 @@ func captureSchemaRows(ctx context.Context, pool *pgxpool.Pool) (identifierEffec
 			snap.Rows[tbl.name].Rows[row.key] = row.cols
 			snap.Rows[tbl.name].XMin[row.key] = row.xmin
 			snap.Counts[tbl.name]++
-			if row.stamp != nil {
+			switch {
+			case row.stamp != nil && tbl.lifetime:
+				if snap.TokenLifetimeEnds == nil {
+					snap.TokenLifetimeEnds = map[string]string{}
+				}
+				snap.TokenLifetimeEnds[row.key] = *row.stamp
+			case row.stamp != nil:
 				if snap.RenderStamps == nil {
 					snap.RenderStamps = map[string]string{}
 				}
@@ -7594,6 +7608,47 @@ func TestIdentifierR4WindowWaitsForTheKeptCounts(t *testing.T) {
 	}
 }
 
+// identifierDrainKeptCounts runs the kept backlink counts' worker (refs.KeptCounts) on database
+// until it has no unit to run, for a test of a database every migration made that no process
+// serves: such a database holds the pending rows its migrations leave (20261222135742 marks
+// everything at B'), which no worker drains, and a settle waits until none stands
+// (identifierKeptCountsOwed). Its bound, 500 units, is main's fill of a test database
+// (askCountFill, api/ask_kept_count_test.go). It first marks a pending row as the triggers mark
+// one and fails unless that row is owed, the control that an undrained row holds a settle, and
+// fails where the passes leave any work owed.
+func identifierDrainKeptCounts(ctx context.Context, t *testing.T, database *store.Store) {
+	t.Helper()
+	owed := func() []string {
+		t.Helper()
+		var marks, pending, uncounted int
+		if err := database.Pool.QueryRow(ctx, identifierKeptCountsOwedQuery).Scan(&marks, &pending, &uncounted); err != nil {
+			t.Fatalf("read the kept backlink counts' work owed: %v", err)
+		}
+		kinds, _ := identifierKeptCountsOwed(true, marks, pending, uncounted)
+		return kinds
+	}
+	if _, err := database.Pool.Exec(ctx, `select public.backlink_mark_pending('everything', array[''])`); err != nil {
+		t.Fatalf("mark a pending backlink count: %v", err)
+	}
+	if kinds := owed(); !slices.Contains(kinds, "kept_counts_pending") {
+		t.Fatalf("must-fail control: a pending row the kept backlink counts' worker has not expanded must be owed, got %v", kinds)
+	}
+	worker := &refs.KeptCounts{Pool: database.Pool}
+	for range 500 {
+		worked, err := worker.Pass(ctx)
+		if err != nil {
+			t.Fatalf("a kept backlink counts' unit: %v", err)
+		}
+		if !worked {
+			if kinds := owed(); len(kinds) > 0 {
+				t.Fatalf("the kept backlink counts' worker has no unit to run and leaves work owed: %v", kinds)
+			}
+			return
+		}
+	}
+	t.Fatal("the kept backlink counts' worker still had work after 500 units")
+}
+
 // TestIdentifierClosingSettleWaitsForAKeptCountsMark holds a capture's closing settle to the kept
 // backlink counts' worker on a database every migration made: a mark that stands when the settle
 // starts holds it until a stand-in for the worker deletes it as the worker does, under the guard's
@@ -7602,6 +7657,7 @@ func TestIdentifierR4WindowWaitsForTheKeptCounts(t *testing.T) {
 func TestIdentifierClosingSettleWaitsForAKeptCountsMark(t *testing.T) {
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
+	identifierDrainKeptCounts(ctx, t, database)
 	pool, err := pgxpool.New(ctx, database.Pool.Config().ConnString())
 	if err != nil {
 		t.Fatal(err)
@@ -7664,6 +7720,7 @@ func TestIdentifierClosingSettleWaitsForAKeptCountsMark(t *testing.T) {
 func TestIdentifierClosingSettleWaitsForTheNodeBackfill(t *testing.T) {
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
+	identifierDrainKeptCounts(ctx, t, database)
 	pool, err := pgxpool.New(ctx, database.Pool.Config().ConnString())
 	if err != nil {
 		t.Fatal(err)
@@ -7803,6 +7860,7 @@ func TestIdentifierSettleReadsEveryKindAgainAfterABackfill(t *testing.T) {
 func TestIdentifierClosingSettleWaitsForARequestsTermStatsRefresh(t *testing.T) {
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
+	identifierDrainKeptCounts(ctx, t, database)
 	pool, err := pgxpool.New(ctx, database.Pool.Config().ConnString())
 	if err != nil {
 		t.Fatal(err)

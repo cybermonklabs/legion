@@ -188,7 +188,8 @@ func (g *r4PreparedArchGitHub) serve(w http.ResponseWriter, r *http.Request) {
 // r4PreparedArchLogStream names the stream of every line the architecture importer logs: a pass's
 // failed sync or failed listing (architecture's syncAll), a push's import (push.go) and a
 // component tree it could not store (Importer.storeComponentTrees). A sync a route asks for logs
-// nothing of its own: its answer carries the failure.
+// nothing of its own: its answer carries the failure. A scheduled pass's own two lines go to the
+// stream's scheduled-pass stream (r4PreparedObserveProcessLog).
 const r4PreparedArchLogStream = "architecture-log"
 
 func r4PreparedArchLogged(_, msg string) bool {
@@ -197,7 +198,7 @@ func r4PreparedArchLogged(_, msg string) bool {
 
 // r4PreparedObserveArchLog adds to obs every architecture importer line s's process has written.
 func r4PreparedObserveArchLog(obs *r4Observation, s *r4PreparedStack) {
-	r4PreparedObserveLog(obs, r4PreparedArchLogStream, r4PreparedProducerLines(s.Process.Output.String(), r4PreparedArchLogged))
+	r4PreparedObserveProcessLog(obs, r4PreparedArchLogStream, s.Process.Output.String(), r4PreparedArchLogged)
 }
 
 func r4PreparedSeedArchSource(t *testing.T, s *r4PreparedStack, project, repo string, priorError *string) {

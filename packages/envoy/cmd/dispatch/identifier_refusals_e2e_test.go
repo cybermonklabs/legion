@@ -873,6 +873,8 @@ type identifierListenerProxy struct {
 	sendChange chan struct{}
 	// holds are the send holds a case armed, by target session (HoldSends).
 	holds map[string]*identifierSendHold
+	// interestHolds are the interests-read holds a case armed, by subject (HoldInterestsUntil).
+	interestHolds map[string]*identifierInterestHold
 }
 
 // identifierSendHold keeps each send to one session from the listener until the case that armed
@@ -920,6 +922,87 @@ func (lp *identifierListenerProxy) heldSend(target string) *identifierSendHold {
 	return hold
 }
 
+// identifierInterestHold keeps each interests read of one subject from the listener until settled
+// reports its fact, polled while the read waits, or bound has passed since the read arrived;
+// reached records that a read arrived, and failed why a wait ended without the fact.
+type identifierInterestHold struct {
+	bound   time.Duration
+	settled func(context.Context) (bool, error)
+	reached atomic.Bool
+	mu      sync.Mutex
+	failed  error
+}
+
+// HoldInterestsUntil holds every interests read of subject (GET /v1/interests/?subject=,
+// envoy.Client.ListInterests) at the proxy, before it reaches the listener, until settled reports
+// true or bound passes from the read's arrival. A case arms it before a write whose answer reads
+// the interests of its event's owner subjects after the write committed and before it reads a row
+// a detached writer settles (writeRecipients, api/write_recipients.go:263-291 at B 222d669e and
+// H), so the answer reads that row as the detached writer left it. The returned result, called
+// once the answer is read, disarms the hold and reports whether a read waited and, where a wait
+// ended without the fact, why.
+func (lp *identifierListenerProxy) HoldInterestsUntil(subject string, bound time.Duration, settled func(context.Context) (bool, error)) (result func() (held bool, err error)) {
+	hold := &identifierInterestHold{bound: bound, settled: settled}
+	lp.mu.Lock()
+	if lp.interestHolds == nil {
+		lp.interestHolds = map[string]*identifierInterestHold{}
+	}
+	lp.interestHolds[subject] = hold
+	lp.mu.Unlock()
+	return func() (bool, error) {
+		lp.mu.Lock()
+		if lp.interestHolds[subject] == hold {
+			delete(lp.interestHolds, subject)
+		}
+		lp.mu.Unlock()
+		hold.mu.Lock()
+		defer hold.mu.Unlock()
+		return hold.reached.Load(), hold.failed
+	}
+}
+
+// heldInterests is the hold armed for interests reads of subject, nil where none is, marking that
+// a read arrived.
+func (lp *identifierListenerProxy) heldInterests(subject string) *identifierInterestHold {
+	lp.mu.Lock()
+	defer lp.mu.Unlock()
+	hold := lp.interestHolds[subject]
+	if hold != nil {
+		hold.reached.Store(true)
+	}
+	return hold
+}
+
+// await waits, for the read whose context is ctx, until the hold's fact holds, recording why where
+// the read ended or the bound passed first.
+func (h *identifierInterestHold) await(ctx context.Context) {
+	deadline := time.Now().Add(h.bound)
+	for {
+		ok, err := h.settled(ctx)
+		if err == nil && ok {
+			return
+		}
+		if !time.Now().Before(deadline) {
+			h.fail(fmt.Errorf("the fact the interests read waits for did not hold within %s (last read error: %v)", h.bound, err))
+			return
+		}
+		select {
+		case <-ctx.Done():
+			h.fail(fmt.Errorf("the held interests read ended before its fact held: %w", ctx.Err()))
+			return
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
+func (h *identifierInterestHold) fail(err error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.failed == nil {
+		h.failed = err
+	}
+}
+
 // TestIdentifierListenerProxyHoldsASendUntilReleased holds the proxy's send hold: a send to the held
 // session reaches the listener only after the release, which then reports it held, while a send to
 // another session passes at once; a hold no send reached reports none.
@@ -963,6 +1046,70 @@ func TestIdentifierListenerProxyHoldsASendUntilReleased(t *testing.T) {
 	}
 	if proxy.HoldSends("ses-idle")() {
 		t.Error("a hold no send reached must report none")
+	}
+}
+
+// TestIdentifierListenerProxyHoldsAnInterestsReadUntilItsFact holds the proxy's interests-read
+// hold: a read of the held subject reaches the listener only once the hold's fact holds, and the
+// result then reports it held with no failure, while a read of another subject passes at once; a
+// read whose fact never holds goes on once the bound passes and the result names the failure; a
+// hold no read reached reports none.
+func TestIdentifierListenerProxyHoldsAnInterestsReadUntilItsFact(t *testing.T) {
+	var reached atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached.Add(1)
+		_, _ = io.WriteString(w, `[]`)
+	}))
+	t.Cleanup(upstream.Close)
+	proxy := startIdentifierListenerProxy(t, upstream.URL)
+	client := &http.Client{Timeout: 10 * time.Second}
+	read := func(subject string) <-chan int {
+		done := make(chan int, 1)
+		go func() {
+			resp, err := client.Get(proxy.URL() + "/v1/interests/?subject=" + url.QueryEscape(subject))
+			if err != nil {
+				done <- 0
+				return
+			}
+			_ = resp.Body.Close()
+			done <- resp.StatusCode
+		}()
+		return done
+	}
+	const subject = "notifications.dispatch.issue.K-1.comment.created"
+	var settled atomic.Bool
+	asked := make(chan struct{}, 1)
+	result := proxy.HoldInterestsUntil(subject, time.Minute, func(context.Context) (bool, error) {
+		select {
+		case asked <- struct{}{}:
+		default:
+		}
+		return settled.Load(), nil
+	})
+	held := read(subject)
+	if status := <-read("notifications.dispatch.issue.K-2.comment.created"); status != http.StatusOK || reached.Load() != 1 {
+		t.Fatalf("a read of another subject must pass at once: status=%d reached=%d", status, reached.Load())
+	}
+	<-asked
+	if reached.Load() != 1 {
+		t.Fatalf("the held read reached the listener before its fact held: reached=%d", reached.Load())
+	}
+	settled.Store(true)
+	if status := <-held; status != http.StatusOK || reached.Load() != 2 {
+		t.Fatalf("the held read must reach the listener once its fact holds: status=%d reached=%d", status, reached.Load())
+	}
+	if wasHeld, err := result(); !wasHeld || err != nil {
+		t.Errorf("the result must report the read it held, with no failure: held=%t err=%v", wasHeld, err)
+	}
+	never := proxy.HoldInterestsUntil(subject, 100*time.Millisecond, func(context.Context) (bool, error) { return false, nil })
+	if status := <-read(subject); status != http.StatusOK {
+		t.Fatalf("a read whose fact never holds must go on once the bound passes: status=%d", status)
+	}
+	if wasHeld, err := never(); !wasHeld || err == nil {
+		t.Errorf("the result must name the bound the held read passed: held=%t err=%v", wasHeld, err)
+	}
+	if wasHeld, err := proxy.HoldInterestsUntil("notifications.dispatch.issue.K-3.comment.created", time.Minute, func(context.Context) (bool, error) { return true, nil })(); wasHeld || err != nil {
+		t.Errorf("a hold no read reached must report none: held=%t err=%v", wasHeld, err)
 	}
 }
 
@@ -1071,6 +1218,11 @@ func startIdentifierProxy(t *testing.T, targetURL string, dateless bool) *identi
 					rec.status = 0
 					return
 				}
+			}
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/interests/" {
+			if hold := lp.heldInterests(r.URL.Query().Get("subject")); hold != nil {
+				hold.await(r.Context())
 			}
 		}
 		rp.ServeHTTP(rec, r)
@@ -4361,6 +4513,7 @@ func (s *identifierRoleStack) signInAndMintTokens(t *testing.T) identifierCreden
 		if err := json.Unmarshal(ans.body, &out); err != nil || out.Token == "" {
 			t.Fatalf("%s decode minted %s token: err=%v body=%s", s.Role, scope, err, string(ans.body))
 		}
+		s.noteTokenExpiry(t, "idref-"+scope)
 		return out.Token
 	}
 
@@ -4369,6 +4522,35 @@ func (s *identifierRoleStack) signInAndMintTokens(t *testing.T) identifierCreden
 		PersonalPersonToken: mintPersonal("person"),
 		PersonalReadToken:   mintPersonal("read"),
 	}
+}
+
+// noteTokenExpiry notes the expires_at the row of s's fixture token name holds
+// (identifierTokenExpiries), by which the comparison binds the Dispatch-Token-Expires header each
+// answer to a request carrying the token names. A row with no expires_at is W's, whose token tables
+// have no such column, and notes nothing.
+func (s *identifierRoleStack) noteTokenExpiry(t *testing.T, name string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	rows, err := s.Pool.Query(ctx, `
+		SELECT `+actRowTokenExpiryColumn+` FROM agent_tokens t WHERE owner = $1 AND name = $2
+		UNION ALL
+		SELECT `+actRowTokenExpiryColumn+` FROM agent_read_tokens t WHERE owner = $1 AND name = $2`, idRefPersonEmail, name)
+	if err != nil {
+		t.Fatalf("%s read the expiry of fixture token %s: %v", s.Role, name, err)
+	}
+	expiries, err := pgx.CollectRows(rows, pgx.RowTo[*string])
+	if err != nil || len(expiries) != 1 {
+		t.Fatalf("%s read the expiry of fixture token %s: %d rows, %v; want one row", s.Role, name, len(expiries), err)
+	}
+	if expiries[0] == nil {
+		return
+	}
+	at, err := time.Parse(time.RFC3339Nano, *expiries[0])
+	if err != nil {
+		t.Fatalf("%s fixture token %s expires_at %q: %v", s.Role, name, *expiries[0], err)
+	}
+	identifierTokenExpiries.note(at, s.Role, name)
 }
 
 // ensureSeedProject creates the project key on s, after the delivery rank cutover where s's build
@@ -11081,8 +11263,14 @@ var identifierFixtureTokenNames = []string{"idref-person", "idref-read", "actrow
 // (identifierBindFixtureTokens), each read from its own side's database. A request sent with one of
 // them writes its id into the rows and messages it makes (an actor's act.token_id, a
 // writing_check_events row's token_id), and no answer carries it. A read that fails binds nothing.
+// It also binds the own paths of the two stacks' GitHub stand-ins (identifierBindStandInPaths).
 func bindFixtureTokenRows(t *testing.T, left, right *identifierRoleStack, binder *identifierIDBinder) {
 	t.Helper()
+	if left.Probes != nil && right.Probes != nil {
+		if err := identifierBindStandInPaths(left.Probes.GitHubURL, right.Probes.GitHubURL, binder); err != nil {
+			t.Errorf("%s-to-%s GitHub stand-ins: %v", left.Role, right.Role, err)
+		}
+	}
 	rows := func(s *identifierRoleStack) (map[string][]identifierFixtureTokenRow, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()

@@ -143,7 +143,8 @@ type identifierTableFingerprint struct {
 
 // captureEffectTables reads the storage of one effect snapshot from pool: every row of
 // defaultSnapshotTables and of extraTables, the case's compared set, with its xmin (XMin), the
-// render stamp witness of each artifact_versions row it reads (RenderStamps), the last_seq of each
+// render stamp witness of each artifact_versions row it reads (RenderStamps), the default expiry of
+// each token row it reads (TokenLifetimeEnds), the last_seq of each
 // owner its events rows name whose table it reads no rows of (identifierReadOwnerSeqs), the
 // fingerprint of every other table of schema public (identifierGuardedTable), which
 // identifierTableGuard holds unchanged between two snapshots, each partition with its root and
@@ -250,6 +251,15 @@ func captureEffectTables(ctx context.Context, pool *pgxpool.Pool, extraTables, r
 					FROM artifact_versions r ORDER BY 1`
 			}
 		}
+		lifetime := false
+		if slices.Contains(identifierTokenTables, tbl) && !readOnly[tbl] {
+			if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1 AND column_name = 'expires_at')`, tbl).Scan(&lifetime); err != nil {
+				return identifierEffectSnapshot{}, fmt.Errorf("check the expiry of %s: %w", tbl, err)
+			}
+			if lifetime {
+				query = fmt.Sprintf(`SELECT row_to_json(r)::text, %s, r.xmin::text FROM %s r ORDER BY 1`, identifierTokenLifetimeEnd, tbl)
+			}
+		}
 		rows, err := pool.Query(ctx, query)
 		if err != nil {
 			return identifierEffectSnapshot{}, fmt.Errorf("snapshot table %s: %w", tbl, err)
@@ -285,7 +295,13 @@ func captureEffectTables(ctx context.Context, pool *pgxpool.Pool, extraTables, r
 			}
 			rowMap[rowKey] = cols
 			xmins[rowKey] = xmin
-			if stamp != nil {
+			switch {
+			case stamp != nil && lifetime:
+				if snap.TokenLifetimeEnds == nil {
+					snap.TokenLifetimeEnds = map[string]string{}
+				}
+				snap.TokenLifetimeEnds[rowKey] = *stamp
+			case stamp != nil:
 				if snap.RenderStamps == nil {
 					snap.RenderStamps = map[string]string{}
 				}
@@ -1444,7 +1460,7 @@ func identifierOwnRequestRowChanges(table string, before, after map[string]map[s
 				}
 				switch {
 				case len(moved) == 0 && mustMove:
-					refuse(key, "last_used_at=%v did not move, though it was null or more than a minute before the window opened", old["last_used_at"])
+					refuse(key, "last_used_at=%v did not move, though it was null or more than %s before the window opened", old["last_used_at"], identifierTokenUseGap+identifierIdentityCacheTTL)
 					continue
 				case len(moved) > 0 && !authenticated:
 					refuse(key, "moved %s, though no access line of a request that presented the token names its owner %v", strings.Join(moved, ", "), old["owner"])
@@ -1587,12 +1603,28 @@ func identifierSignInRefreshesOf(before, after map[string]map[string]any, span i
 // it again (api/agent_tokens.go agentTokenUse, :45-48 at W 6cece6d2, B 222d669e and H).
 const identifierTokenUseGap = time.Minute
 
+// identifierTokenLifetimeEnd is a snapshot's read of a token row r's expiry where its mint named
+// none, in the database's own arithmetic and as JSON renders a timestamptz: the column's default,
+// now() + interval '90 days' (migration 20261222114300_agent_token_expiry.up.sql:28 and :30 at B
+// ccd91893 and H), which agentTokenInsert leaves to decide (api/agent_tokens.go:41-43,52-54), beside
+// created_at's default now() of the same insert.
+const identifierTokenLifetimeEnd = `to_jsonb(r.created_at + interval '90 days') #>> '{}'`
+
+// identifierIdentityCacheTTL is the longest a process serves a personal token from its identity
+// cache with no lookup, and so with no stamp of its use: the time to the token's expiry cut to
+// identity.IdentityCacheTTL, 5 s, from the lookup that kept it (internal/dispatch/identity/cache.go:24
+// and :459, lookUpPersonalToken in api/agent_tokens.go:546-560, at B ccd91893 and H; W 6cece6d2
+// keeps no token).
+const identifierIdentityCacheTTL = 5 * time.Second
+
 // identifierTokenUseOwed is whether a presented token's last_used_at must, may or must not move:
 // agentTokenUse writes it at most once per identifierTokenUseGap, so the side's own earlier value
-// (before) decides. Null, or more than
-// identifierTokenUseGap before the window opened, and the request's use must move it (mustMove);
-// less than the gap before the window closed, and it must not move (mayMove false); between the
-// two, either holds. So a move on one side alone is no difference between the sides.
+// (before) decides. A lookup that found the use not yet due, at most the gap after the last use,
+// keeps the token for up to identifierIdentityCacheTTL, and a request inside that time is served
+// with no lookup and no stamp. So null, or more than the gap and that time before the window
+// opened, and the request's use must move it (mustMove); less than the gap before the window
+// closed, and it must not move (mayMove false); between the two, either holds. So a move on one
+// side alone is no difference between the sides.
 func identifierTokenUseOwed(before any, window identifierTimeWindow) (mustMove, mayMove bool) {
 	if before == nil {
 		return true, true
@@ -1602,7 +1634,7 @@ func identifierTokenUseOwed(before any, window identifierTimeWindow) (mustMove, 
 		return false, true
 	}
 	switch {
-	case was.Before(window.Start.Add(-identifierTokenUseGap)):
+	case was.Before(window.Start.Add(-identifierTokenUseGap - identifierIdentityCacheTTL)):
 		return true, true
 	case was.After(window.End.Add(-identifierTokenUseGap)):
 		return false, false
@@ -4476,9 +4508,11 @@ func TestIdentifierEventHorizonRuleHoldsEachSideToItsOwnLog(t *testing.T) {
 // and a presented token's last use moving as its own earlier value decides
 // (identifierTokenUseOwed) where the request's own access line names the token's owner, as the
 // token's caller or as the credential a named session kept, pass; so does a token that stayed
-// where the request's line is anonymous, a route the build does not mount. A jti from another
-// request, a proof's expires_at outside its bounds, a last use outside the window, a move the
-// earlier value owed that is missing, a move it forbade, another token's row moving, a token that
+// where the request's line is anonymous, a route the build does not mount, and one whose last use
+// lies less than the gap and the identity cache's time before the window, which a kept token
+// serves unstamped (identifierIdentityCacheTTL). A jti from another request, a proof's expires_at
+// outside its bounds, a last use outside the window, a move the earlier value owed that is missing,
+// past that band too, a move it forbade, another token's row moving, a token that
 // moved under an anonymous line or one naming another caller, and a request tied to no access line
 // or to two fail. Requests that share one User-Agent tie as a group, one line since the window
 // opened for each of its requests in the window, after it up to the reading, and still in flight
@@ -4541,6 +4575,10 @@ func TestIdentifierOwnRequestRuleBindsEachWriteToItsPresentation(t *testing.T) {
 		{"a move between the bounds", "agent_tokens", token("aa", at(-59*time.Second)), token("aa", at(time.Second)), authenticated, false},
 		{"no move between the bounds", "agent_tokens", token("aa", at(-59*time.Second)), token("aa", at(-59*time.Second)), authenticated, false},
 		{"no move of a fresh last use", "agent_tokens", token("aa", at(-10*time.Second)), token("aa", at(-10*time.Second)), authenticated, false},
+		{"no move of a last use 64 s old, which the identity cache may still serve", "agent_tokens", token("aa", at(-64*time.Second)),
+			token("aa", at(-64*time.Second)), authenticated, false},
+		{"no move of a last use 66 s old, past the gap and the identity cache's 5 s", "agent_tokens", token("aa", at(-66*time.Second)),
+			token("aa", at(-66*time.Second)), authenticated, true},
 		{"an unauthenticated 404 whose presented token stayed", "agent_tokens", token("aa", at(-5*time.Minute)), token("aa", at(-5*time.Minute)), anonymous, false},
 		{"a last use outside the window", "agent_tokens", token("aa", at(-5*time.Minute)), token("aa", at(10*time.Second)), authenticated, true},
 		{"an authenticated request whose stale presented token did not move", "agent_tokens", token("aa", at(-5*time.Minute)), token("aa", at(-5*time.Minute)), authenticated, true},
