@@ -117,7 +117,9 @@ private theorem publish (merge : OpaqueMerge.State) :
   have move : TimedFleet.Step s.fleet .dispatch newVerdict.event t :=
     .base _ _ _ _ (.admission _ _ _ _ (.eligibility _ 0 afterRow true rfl) trivial trivial) trivial trivial
   refine .eligibility _ _ raw (.native move) rfl (.inl ⟨id, rfl⟩) (by intro _ impossible; cases impossible) ?_
-  apply uncommitted (fun _ x found => ⟨x, found, rfl, rfl⟩)
+  change s.native.drain.permitsFleet s.fleet newVerdict.event t .original
+  apply uncommitted (s := s) (event := newVerdict.event) (t := t)
+    (fun _ x found => ⟨x, found, rfl, rfl⟩)
   · rintro _ ⟨kind, _⟩
     cases kind <;> rfl
   · rintro _ ⟨kind, _⟩
@@ -145,7 +147,8 @@ private theorem replyDrain (merge : OpaqueMerge.State) (bad : Bool) :
       · refine ⟨x, ?_, rfl, rfl⟩
         change put (world s).dispatch.issues 0
           (some { afterRow with row := afterRow.row.edit .in_progress false }) i = some x
-        simpa [put, atIssue] using found
+        rw [put, if_neg atIssue]
+        exact found
   · rintro _ ⟨kind, _⟩ _ captured
     cases kind <;> cases captured
   · rintro i ⟨kind, id⟩ recorded
@@ -165,7 +168,7 @@ private theorem replyDrain (merge : OpaqueMerge.State) (bad : Bool) :
       intro effect found
       have same : (⟨3, .admissionGrant, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj found
       subst effect
-      exact ⟨afterRow, rfl, Or.inl ⟨by intro h; cases h, rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
+      exact ⟨afterRow, rfl, Or.inl ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
 
 /-- A configured prefix reserves revision 1, reparents the issue, and publishes
 an eligible verdict at revision 2. Only the stale-revision mutant commits the
