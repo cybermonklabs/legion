@@ -272,6 +272,70 @@ theorem staleBlockerViewReserves :
 
 #print axioms staleBlockerViewReserves
 
+private theorem stopFamilyKeepsMode {w : World} {issue j : IssueId} {x y : Issue} {actor : StopActor}
+    (root : w.dispatch.issues issue = some x) (found : w.dispatch.issues j = some y) :
+    ∃ row, (w.stopFamily (x.key issue) x actor).dispatch.issues j = some row ∧
+      row.modeEpoch = y.modeEpoch ∧ row.stepless = y.stepless := by
+  classical
+  by_cases same : j = issue
+  · subst j
+    have equal : x = y := Option.some.inj (root.symm.trans found)
+    subst y
+    exact ⟨_, by simp [World.stopFamily, Issue.key, put], rfl, rfl⟩
+  · by_cases child : w.stopDescendant issue j
+    · by_cases done : y.row.status = .done
+      · exact ⟨y, by simp [World.stopFamily, Issue.key, put, same, child, found, done], rfl, rfl⟩
+      · exact ⟨y.withStop (y.key j) actor,
+          by simp [World.stopFamily, Issue.key, put, same, child, found, done], rfl, rfl⟩
+    · exact ⟨y, by simp [World.stopFamily, Issue.key, put, same, child, found], rfl, rfl⟩
+
+private def stopLabel (i : IssueId) : TimedFleet.Event := .base (.admission (.stopWaiting i))
+
+/-- A common authorized stop can settle the waiting issue after the
+blocker fork. It does not consume or remove the bad arm's held slot. -/
+theorem stopWaitingPreservesReservation (rules : Rules) (s : RuleRunner.State)
+    (i : IssueId) (row : Issue) (actor : StopActor)
+    (found : (world s).dispatch.issues i = some row) (queued : row.row.status = .todo)
+    (authorized : row.custody.authorizesStop actor)
+    (unattached : s.modeIssue = none) (ungapped : s.gap = none)
+    (unbuffered : s.native.pendingInput = none) :
+    ∃ t, RuleRunner.Step rules s .dispatch (.fleet (stopLabel i)) t ∧
+      (world t).dispatch.issues i = some (row.withStop (row.key i) actor) ∧
+      (fleet t).occupied = (fleet s).occupied ∧ (fleet t).grants = (fleet s).grants := by
+  let w := (world s).stopFamily (row.key i) row actor
+  let f : TimedFleet.State := {
+    s.fleet with fleet := { (fleet s) with engine := { (fleet s).engine with world := w } } }
+  let t : RuleRunner.State := {
+    s with
+    fleet := f
+    native := s.native.captureFleet s.fleet (stopLabel i) f }
+  have dispatch : TimedFleet.Step s.fleet .dispatch (stopLabel i) f :=
+    .base _ _ _ _ (.admission _ _ _ _ (.stopWaiting _ i row actor found queued authorized)
+      trivial trivial) trivial trivial
+  have modes : s.keepsMode f := by
+    intro _ h
+    rw [unattached] at h
+    cases h
+  have native : rules.permitsNativeFleet s (stopLabel i) f := by
+    cases configured : s.native.limits <;>
+      simp [RuleRunner.Rules.permitsNativeFleet, configured, stopLabel, RuleRunner.Rules.allowsNormal, unbuffered]
+  have drain : rules.permitsDrainFleet s (stopLabel i) f := by
+    cases configured : s.native.limits with
+    | none => simp [RuleRunner.Rules.permitsDrainFleet, configured]
+    | some limits =>
+      simp only [RuleRunner.Rules.permitsDrainFleet, configured]
+      refine ⟨fun j x present => stopFamilyKeepsMode (j := j) (actor := actor) found present, ?_, ?_⟩
+      · rintro j ⟨kind, rid⟩ effect captured
+        cases kind <;> cases captured
+      · rintro j ⟨kind, rid⟩ consumed
+        cases kind <;> cases consumed
+  refine ⟨t, .fleet s (.native dispatch) modes ungapped trivial
+    (Or.inr (by simp [stopLabel, TimedFleet.ParentCapacityControls.removedRule])) native drain, ?_, rfl, rfl⟩
+  change w.dispatch.issues i = _
+  simp [w, World.stopFamily, Issue.key, put]
+
+#print axioms stopWaitingPreservesReservation
+
 #print axioms typedBlockerAdmissionOutcomes
 #print axioms typedBlockerEditFork
 
