@@ -10,26 +10,7 @@ private def tick (s : RuleRunner.State) : RuleRunner.State :=
 
 private theorem tickDoesNotTouchDrain (d : NativeDrain.State) (before after : TimedFleet.State) :
     d.afterFleet before .tick after = d := by
-  have frames : (d.afterFleet before .tick after).rows = d.rows := by
-    funext i
-    have effects : (fun a => (NativeDrain.captureQueue d before after .tick i a).orElse
-        (fun _ => (d.rows i).effects a)) = (d.rows i).effects := by
-      funext a
-      obtain ⟨kind, id⟩ := a
-      cases kind <;> rfl
-    have receipts : (fun a => if NativeDrain.captureCommit before after .tick i a then
-        ((d.rows i).effects a).map OpaqueModeDrain.Effect.epoch else (d.rows i).receipts a) =
-        (d.rows i).receipts := by
-      funext a
-      obtain ⟨kind, id⟩ := a
-      cases kind <;> rfl
-    unfold NativeDrain.State.afterFleet
-    dsimp only
-    rw [effects, receipts]
-  calc
-    d.afterFleet before .tick after = { d with rows := (d.afterFleet before .tick after).rows } := rfl
-    _ = { d with rows := d.rows } := by rw [frames]
-    _ = d := by cases d; rfl
+  exact NativeDrain.afterFleetUnchanged (by rintro _ ⟨kind, _⟩; cases kind <;> exact ⟨rfl, rfl⟩)
 
 private theorem tickDrain (s : RuleRunner.State) : (tick s).native.drain = s.native.drain := by
   unfold tick RuleRunner.NativeState.captureFleet
