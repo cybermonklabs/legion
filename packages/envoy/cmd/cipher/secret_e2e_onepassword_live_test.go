@@ -55,15 +55,10 @@ func onePasswordE2ERig(t *testing.T, options ...ciphertest.Option) (*ciphertest.
 	ctx := testwait.Context(t)
 	vault, readWrite := os.Getenv("BROKER_ONEPASSWORD_VAULT"), os.Getenv("OP_SERVICE_ACCOUNT_TOKEN")
 	prefix := onepasswordtest.LivePrefix(t)
-	// The registry's entry, as cipherd mounts it: the lookup is the test's, so ciphertest links no
-	// store of its own.
 	backend, err := backends.Lookup(onepassword.Name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The guard runs once the store is open, so the settings the broker refuses refuse first, and
-	// before the rig's first read of the vault, since its lookup reads the vault list and every call
-	// after it can write.
 	guard := func(ctx context.Context) error {
 		return onepasswordtest.GuardLiveVault(ctx, vault, onepasswordtest.VaultTitle(readWrite))
 	}
@@ -73,10 +68,6 @@ func onePasswordE2ERig(t *testing.T, options ...ciphertest.Option) (*ciphertest.
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { onepasswordtest.ArchiveUnder(t, writer, prefix) })
-	// raw is the SDK itself, signed in with the read-write token, for what the store's own code
-	// must not answer: an item deleted for good, which no onepassword.Client call does (Archive
-	// leaves it in the vault's Archive, where the store still lists it), and the stored value,
-	// read from the item's credential field.
 	raw, err := sdk.NewClient(ctx, sdk.WithServiceAccountToken(readWrite), sdk.WithIntegrationInfo("cipher live test", "1"))
 	if err != nil {
 		t.Fatalf("sign in to the SDK with the read-write token: %v", err)
@@ -91,7 +82,6 @@ func onePasswordE2ERig(t *testing.T, options ...ciphertest.Option) (*ciphertest.
 	}
 	stores := newTestStores(t)
 	stores.onepassword = onepassword.Options{}
-	// titled is every item of the vault whose title is the one a session asks for as name.
 	titled := func(name string) []onepassword.Overview {
 		overviews, err := writer.List(ctx)
 		if err != nil {

@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -62,6 +63,12 @@ func (v validator) family(in object, kind, field string, names set) error {
 	if shardTokens != 1 {
 		return v.error(field+".generate", "expected exactly one {shard} in the generator arguments")
 	}
+	if program == "quint" {
+		if !quintGeneratorPinned() {
+			return v.error(field+".generate[0]", "QUINT_ROW does not name a declared Quint pin; run the Bazel formal-model target")
+		}
+		return nil
+	}
 	if GeneratorIsTool(v.root, program) {
 		v.recordPath(filepath.Join(v.root, generatorPins[program].path))
 		return nil
@@ -78,9 +85,8 @@ type generatorPin struct {
 }
 
 var generatorPins = map[string]generatorPin{
-	"bun":   {".bun-version", regexp.MustCompile(`^\s*[0-9]+\.[0-9]+\.[0-9]+\S*\s*$`)},
-	"go":    {"tools/go.mod", regexp.MustCompile(`(?m)^go[ \t]+[0-9]+\.[0-9]+(?:\.[0-9]+)?[ \t]*$`)},
-	"quint": {ToolRows, regexp.MustCompile(`(?m)^  - name: quint[ \t]*\n(?:    [^\n]+\n)*?    version:[ \t]+[0-9]+\.[0-9]+\.[0-9]+`)},
+	"bun": {".bun-version", regexp.MustCompile(`^\s*[0-9]+\.[0-9]+\.[0-9]+\S*\s*$`)},
+	"go":  {"tools/go.mod", regexp.MustCompile(`(?m)^go[ \t]+[0-9]+\.[0-9]+(?:\.[0-9]+)?[ \t]*$`)},
 }
 
 func (p generatorPin) valid(root string) bool {
@@ -88,8 +94,18 @@ func (p generatorPin) valid(root string) bool {
 	return err == nil && p.pattern.Match(data)
 }
 
+var quintRowPattern = regexp.MustCompile(`^quint(-aarch64)?[ \t]+[0-9]+\.[0-9]+\.[0-9]+[ \t]+[a-f0-9]{64}[ \t\n\r]*$`)
+
+func quintGeneratorPinned() bool {
+	row, err := ReadSource(os.Getenv("QUINT_ROW"))
+	return err == nil && quintRowPattern.Match(row)
+}
+
 // GeneratorIsTool matches the validator's precedence when a repository file has a tool's name.
 func GeneratorIsTool(root, program string) bool {
+	if program == "quint" {
+		return quintGeneratorPinned()
+	}
 	pin := generatorPins[program]
 	return pin.path != "" && pin.valid(root)
 }

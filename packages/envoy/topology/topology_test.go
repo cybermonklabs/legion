@@ -2,6 +2,7 @@ package topology_test
 
 import (
 	"bytes"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -16,7 +17,9 @@ import (
 
 func TestTheBrokerDeliversCIUpdatesOnlyToTheirOwnLane(t *testing.T) {
 	t.Parallel()
-	_, uri := testnats.Start(t)
+	// JetStream checks the streams' declared limits even though this test writes only two messages.
+	_, uri := testnats.StartConfig(t,
+		fmt.Sprintf("jetstream { max_file_store: %d }", testnats.LargeFileStoreLimit), nil, true)
 	owner, err := bus.ConnectOwningStream([]string{uri}, bus.WithEnvironment(func(string) (string, bool) { return "", false }))
 	if err != nil {
 		t.Fatalf("start the notification stream: %v", err)
