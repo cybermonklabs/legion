@@ -49,6 +49,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/envoy/testgo"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -280,8 +281,8 @@ func buildProofLegion(t *testing.T, root, work string) string {
 	} {
 		build.Dir = filepath.Join(root, "packages", "daemon")
 		build.Env = append(os.Environ(), "GOFLAGS=")
-		if out, err := build.CombinedOutput(); err != nil {
-			t.Fatalf("%v from %s: %v\n%s", build.Args, build.Dir, err, out)
+		if _, err := testgo.Output(build); err != nil {
+			t.Fatalf("%v from %s: %v", build.Args, build.Dir, err)
 		}
 	}
 	return binary

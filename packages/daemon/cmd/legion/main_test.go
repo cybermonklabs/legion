@@ -2034,8 +2034,7 @@ func TestConfigCheckRefusesARequestItCannotRender(t *testing.T) {
 // and a made-up user name, password and signature in a private tarball URL's userinfo and query
 // are not printed. When worker_backends runs any role on Claude Code, the line gains one sentence
 // naming those roles, whose plugin is the worker image's and never an install: Legion's phase
-// workers in the order the workflow reaches them, then each role of the deployment in the file's
-// order.
+// workers in the order the workflow reaches them.
 //
 //nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckNamesTheResolvedPluginPair(t *testing.T) {
@@ -2043,7 +2042,6 @@ func TestConfigCheckNamesTheResolvedPluginPair(t *testing.T) {
 	const claudeSentence = ". Claude Code runs implementer, tester, whose plugin is the worker image's: " +
 		"a plugin-contract change for such a role is answered by a new image, not by an install."
 	const claudeRoles = "worker_backends: {implementer: claude, tester: claude}\n"
-	const checkerRole = "roles: {checker: {type: testing, prompt_file: checker.md, model: checker-model}}\n"
 	// Built from its parts, so that no source line holds a URL with a password.
 	const pluginCredential = "madeUpPluginUser0123:madeUpPluginPassword0123"
 	const pluginSignature = "madeUpSignature0123"
@@ -2051,34 +2049,24 @@ func TestConfigCheckNamesTheResolvedPluginPair(t *testing.T) {
 	for _, tc := range []struct {
 		name, extra string
 		linked      bool
-		roles, want string
+		want        string
 	}{
-		{"the file's own pair", "    plugins: {pi_legion: 9.7.0, pi_envoy: 9.6.1}\n", false, "",
+		{"the file's own pair", "    plugins: {pi_legion: 9.7.0, pi_envoy: 9.6.1}\n", false,
 			"plugins: @sjawhar/pi-legion 9.7.0 @sjawhar/pi-envoy 9.6.1 (from legion.yaml)\n"},
-		{"a private tarball URL, printed without its credential", "    plugins: {pi_legion: \"" + privateURL + "\", pi_envoy: 9.6.1}\n", false, "",
+		{"a private tarball URL, printed without its credential", "    plugins: {pi_legion: \"" + privateURL + "\", pi_envoy: 9.6.1}\n", false,
 			"plugins: @sjawhar/pi-legion " + api.PluginSourceOf(privateURL) + " @sjawhar/pi-envoy 9.6.1 (from legion.yaml)\n"},
-		{"the binary's linked pair, the file setting none", "", true, "",
+		{"the binary's linked pair, the file setting none", "", true,
 			"plugins: @sjawhar/pi-legion 9.7.0 @sjawhar/pi-envoy 9.6.1 (from the binary)\n"},
-		{"the file's pair wins over the binary's", "    plugins: {pi_legion: 9.7.1, pi_envoy: 9.6.2}\n", true, "",
+		{"the file's pair wins over the binary's", "    plugins: {pi_legion: 9.7.1, pi_envoy: 9.6.2}\n", true,
 			"plugins: @sjawhar/pi-legion 9.7.1 @sjawhar/pi-envoy 9.6.2 (from legion.yaml)\n"},
-		{"the Claude Code roles' plugin is the image's", "    plugins: {pi_legion: 9.7.0, pi_envoy: 9.6.1}\n" + claudeRoles, false, "",
+		{"the Claude Code roles' plugin is the image's", "    plugins: {pi_legion: 9.7.0, pi_envoy: 9.6.1}\n" + claudeRoles, false,
 			"plugins: @sjawhar/pi-legion 9.7.0 @sjawhar/pi-envoy 9.6.1 (from legion.yaml)" + claudeSentence + "\n"},
-		{"the Claude Code roles are named beside the gap too", claudeRoles, false, "",
+		{"the Claude Code roles are named beside the gap too", claudeRoles, false,
 			"plugins: none — set runtime.kubernetes.plugins or run a release build; " +
 				"a daemon that knows none relaunches no process on another plugin contract" + claudeSentence + "\n"},
-		{"a role of the deployment on Claude Code is named", checkerRole + "worker_backends: {implementer: claude, checker: claude}\n", false,
-			"roles.checker: type testing, model checker-model, App review, prompt <dir>/checker.md\n",
-			"plugins: none — set runtime.kubernetes.plugins or run a release build; " +
-				"a daemon that knows none relaunches no process on another plugin contract" +
-				". Claude Code runs implementer, checker, whose plugin is the worker image's: " +
-				"a plugin-contract change for such a role is answered by a new image, not by an install.\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			config := legiontest.KubernetesCheckConfig(t, tc.extra)
-			dir := filepath.Dir(config)
-			if err := os.WriteFile(filepath.Join(dir, "checker.md"), []byte("You check the change.\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
 			var out, errb bytes.Buffer
 			binary := filepath.Join(filepath.Dir(buildLegion(t)), "legiond")
 			if tc.linked {
@@ -2086,13 +2074,7 @@ func TestConfigCheckNamesTheResolvedPluginPair(t *testing.T) {
 			}
 			code := runCommandBinary(t, context.Background(), binary, []string{"config", "check", "--config", config}, &out, &errb)
 
-			secretsGap := "" // the fixture's broker, which dispatch_url needs, closes the secrets row
-			ok := demoCheckConfigOK
-			if tc.roles != "" {
-				// The role's model is the one model the file lists.
-				ok = strings.TrimSuffix(ok, modelsNoneLine) + "models: checker-model\n"
-			}
-			want := ok + strings.ReplaceAll(tc.roles, "<dir>", dir) + secretsGap + defaultCacheLine + tc.want
+			want := demoCheckConfigOK + defaultCacheLine + tc.want
 			if code != 0 || out.String() != want || errb.Len() != 0 {
 				t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 			}

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 	"golang.org/x/tools/go/packages"
 
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -129,7 +130,7 @@ func linkedPackages(ctx context.Context, dir string) ([]string, error) {
 	list := exec.CommandContext(ctx, "go", "list", "-deps", "-f", "{{.ImportPath}}", "./cmd/legion", "./cmd/legiond")
 	list.Dir = dir
 	list.WaitDelay = time.Second
-	out, err := list.Output()
+	out, err := testgo.Output(list)
 	if err != nil {
 		return nil, fmt.Errorf("go list -deps ./cmd/legion ./cmd/legiond: %w", err)
 	}
