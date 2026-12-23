@@ -71,6 +71,7 @@ go_test(
         "nats_jetstream",
         "postgres",
     ],
+    shards = 8,  # keep
     tags = ["x86_64"],  # keep
     deps = [
         "//packages/daemon/internal/api",
