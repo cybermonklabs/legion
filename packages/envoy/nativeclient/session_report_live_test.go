@@ -5,6 +5,7 @@ package nativeclient_test
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -108,6 +109,37 @@ func acknowledgesLive(t *testing.T, req listenerwire.CatchupRegisterRequest, b n
 	}
 }
 
+// reportsAndRegistrations is each report and registration among events, in order.
+func reportsAndRegistrations(events []string) []string {
+	return slices.DeleteFunc(events, func(e string) bool { return !strings.HasPrefix(e, "report ") && !strings.HasPrefix(e, "register") })
+}
+
+// takeOf takes the first call of verb of context cid the test has not taken yet, and is nil when
+// the stand-in holds none.
+func (s *scriptedCatchup) takeOf(cid string, verb listenerwire.CatchupVerb) *scriptedCall {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, c := range s.calls.all() {
+		if c.ctx == cid && c.verb == verb && !s.taken[c] {
+			s.taken[c] = true
+			return c
+		}
+	}
+	return nil
+}
+
+// sentOfVerbs is how many requests of each of verbs, of context ctx, tap's wire carried from the
+// session.
+func sentOfVerbs(t *testing.T, tap *wireTap, ctx string, verbs ...listenerwire.CatchupVerb) map[listenerwire.CatchupVerb]int {
+	t.Helper()
+	all := tap.carried.all()
+	sent := map[listenerwire.CatchupVerb]int{}
+	for _, verb := range verbs {
+		sent[verb] = len(sentOn(all, serviceSubject(t, verb, ctx)))
+	}
+	return sent
+}
+
 // go-v-report-before-replacement, case 1: the host holds an applied follow of one issue subject and
 // the library a pending follow of another, which catch-up refuses; the tail check that follows
 // answers a retired challenge, and in a second run an unknown challenge over a head that carries
@@ -204,19 +236,21 @@ func TestGoVReportBeforeReplacementCase3NoRegistrationBeforeAppliedAndTheRetryKe
 	b := liveBinding(t, x.liveRig, x.ctx, native.ContextChallengeRetired, stateOf("a retirement"), native.ContextRetirementPair{Seq: 31, Stream: x.pair.Stream}, time.Now())
 	x.s.tailChallenge(t, x.s.next(t, listenerwire.CatchupVerbTail), b, time.Time{})
 	key := recordKeyOf(t, b)
-	x.until("the report given with no answer", func() bool { return slices.Contains(x.events.all(), "report "+key+" silent") })
+	given := []string{"report " + key + " wait", "report " + key + " error", "report " + key + " silent"}
+	// The third report waits for HostAnswer on the session's clock, which only the test moves, so a
+	// registration taken before it went before any applied.
+	x.until("the report given with no answer, or a registration", func() bool {
+		return slices.ContainsFunc(x.events.all(), func(e string) bool { return e == given[2] || strings.HasPrefix(e, "register") })
+	})
+	if got := reportsAndRegistrations(x.events.all()); !slices.Equal(got, given) {
+		t.Fatalf("before the host's applied the reports and registrations went as %q, want %q", got, given)
+	}
 	x.clock.Advance(reportHostAnswer)
 	reg := x.s.next(t, listenerwire.CatchupVerbRegister)
 	req := reg.register(t)
 	acknowledgesLive(t, req, b)
-	want := []string{"report " + key + " wait", "report " + key + " error", "report " + key + " silent", "report " + key + " applied", registerEvent(req.Change, true)}
-	var got []string
-	for _, e := range x.events.all() {
-		if strings.HasPrefix(e, "report ") || strings.HasPrefix(e, "register") {
-			got = append(got, e)
-		}
-	}
-	if !slices.Equal(got, want) {
+	want := append(slices.Clone(given), "report "+key+" applied", registerEvent(req.Change, true))
+	if got := reportsAndRegistrations(x.events.all()); !slices.Equal(got, want) {
 		t.Fatalf("the reports and registrations went as %q, want %q", got, want)
 	}
 	reg.lose()
@@ -397,7 +431,19 @@ func TestGoVReportBeforeReplacementCase7ARefusedChangeOrRetirementRecovers(t *te
 			acknowledgesLive(t, req, b, change)
 			before(t, x.events, "report "+recordKeyOf(t, b)+" applied", registerEvent(req.Change, true))
 			x.s.registered(t, reg, req.Change, x.pair, 0, time.Time{})
-			again := x.s.nextOf(t, c.ctx, verb)
+			// The step that takes the registration sends the change again; a library that ends the
+			// change there instead drops the context, as a retirement's final answer does.
+			var again *scriptedCall
+			x.until("the "+string(verb)+" sent again, or the context dropped", func() bool {
+				if again == nil {
+					again = x.s.takeOf(c.ctx, verb)
+				}
+				_, held := x.views(s)[c.ctx]
+				return again != nil || !held
+			})
+			if again == nil {
+				t.Fatalf("the session dropped context %s with no %s again under change %s", c.ctx, verb, change)
+			}
 			if again.change(t) != change {
 				t.Fatalf("the %s went again under change %s, want %s", verb, again.change(t), change)
 			}
@@ -450,12 +496,34 @@ func TestGoVReportBeforeReplacementCase7ARefusedChangeOrRetirementRecovers(t *te
 	t.Run("ending", func(t *testing.T) {
 		t.Parallel()
 		x := newReportRig(t, true)
-		s := x.start(t, "s", nil, heldIssue)
+		tap := newWireTap()
+		s := x.start(t, "s", tap.on, heldIssue)
 		x.connect(t, s)
+		verbs := []listenerwire.CatchupVerb{listenerwire.CatchupVerbTail, listenerwire.CatchupVerbRegister, listenerwire.CatchupVerbRetire}
+		want := sentOfVerbs(t, tap, x.ctx, verbs...)
+		want[listenerwire.CatchupVerbRetire]++
 		ended := endOf(t, s)
 		retire := x.s.next(t, listenerwire.CatchupVerbRetire)
 		x.s.refuse(t, retire, native.ContextRefusalUnknown, 0)
-		report := endedWell(t, testwait.Receive(t, "the session's end", ended))
+		// EndSession returns once the session has closed its connections, which writes every
+		// request it made to the wire; a session that does not end shows its next request there.
+		var got endResult
+		end := false
+		x.until("the session's end, or a request after its refused retirement", func() bool {
+			if !end {
+				select {
+				case got = <-ended:
+					end = true
+				default:
+				}
+			}
+			sent := sentOfVerbs(t, tap, x.ctx, verbs...)
+			return end || slices.ContainsFunc(verbs, func(v listenerwire.CatchupVerb) bool { return sent[v] > want[v] })
+		})
+		if sent := sentOfVerbs(t, tap, x.ctx, verbs...); !maps.Equal(sent, want) {
+			t.Fatalf("the ending session sent requests %v, want %v: its one retirement and nothing after its refusal", sent, want)
+		}
+		report := endedWell(t, got)
 		if len(report.Retirements) != 1 || report.Retirements[0].Refusal == nil || report.Retirements[0].Refusal.Refused != native.ContextRefusalUnknown {
 			t.Fatalf("the end reported %+v, want the unknown refusal", report.Retirements)
 		}
@@ -477,9 +545,18 @@ func TestGoVReportBeforeReplacementCase8AnEqualRegistrationIsSuccessAndWritesNot
 	b := liveBinding(t, x.liveRig, x.ctx, native.ContextChallengeUnknown, stateOf("a head that carries lost"), native.ContextRetirementPair{}, time.Now())
 	x.s.tailChallenge(t, x.s.next(t, listenerwire.CatchupVerbTail), b, time.Time{})
 	reg := x.s.next(t, listenerwire.CatchupVerbRegister)
+	refusals := len(slices.DeleteFunc(x.counts.all(), func(c nativeclient.Count) bool { return c.Context != x.ctx || c.Reason != nativeclient.CountRefusal }))
 	x.s.registered(t, reg, "0f0e0d0c0b0a09080706050403020100", x.pair, 0, time.Time{})
 	// The session took its first tail answer as a challenge, so it holds no mailbox identity yet:
-	// the admission sends the connect tail check its read waits for.
+	// the admission sends the connect tail check its read waits for, in the step that takes the
+	// answer, and an answer taken as no result is counted in its step.
+	x.until("the registration's answer taken", func() bool {
+		counted := slices.DeleteFunc(x.counts.all(), func(c nativeclient.Count) bool { return c.Context != x.ctx || c.Reason != nativeclient.CountRefusal })
+		return x.s.untaken(listenerwire.CatchupVerbTail) > 0 || len(counted) > refusals
+	})
+	if v, err := s.View(testwait.Context(t)); err != nil || !v.Registered || v.RegistrationSeq != x.pair.Seq || v.RegistrationStream != x.pair.Stream {
+		t.Fatalf("the session took the equal registration's answer as %+v (%v), want the registration in force %+v", v, err, x.pair)
+	}
 	x.s.tailRegistered(t, x.s.next(t, listenerwire.CatchupVerbTail), x.pair, 0, time.Time{})
 	v := x.awaitView(s, "the registration in force", func(v nativeclient.ContextView) bool { return v.Registered && !v.Reading })
 	if v.RegistrationSeq != x.pair.Seq || v.RegistrationStream != x.pair.Stream {

@@ -135,6 +135,35 @@ func retriedAfterRefusal(t *testing.T, r *liveRig, c *mailboxCatchup) {
 	}
 }
 
+// refusedBelow waits until session s has counted a frame it refused, and returns that count,
+// failing t at once when the session's position has reached seq, the frame whose predecessor does
+// not parse, or its host has been shown more than before calls. A session whose position passed
+// that frame never reads past it, so the wait for its retried read would only reach its bound:
+// the position is checked here. The view is read after the counts and the host's calls, so it
+// holds every step that made them.
+func refusedBelow(t *testing.T, r *liveRig, s *nativeclient.Session, seq uint64, before int) nativeclient.Count {
+	t.Helper()
+	return testwait.Until(t, "a count of "+nativeclient.CountFrameRefused, func() (nativeclient.Count, bool) {
+		calls, counts := r.host.calls.all(), r.counts.all()
+		v, err := s.View(testwait.Context(t))
+		if err != nil {
+			t.Fatalf("the session's view: %v", err)
+		}
+		if v.MailboxSeq >= seq || v.ReadSeq >= seq {
+			t.Fatalf("waiting for a count of %s, the session moved its position to mailbox_seq %d and read_seq %d, past the frame %d whose predecessor does not parse", nativeclient.CountFrameRefused, v.MailboxSeq, v.ReadSeq, seq)
+		}
+		if len(calls) > before {
+			t.Fatalf("waiting for a count of %s, the host was shown %q", nativeclient.CountFrameRefused, shown(calls))
+		}
+		for _, n := range counts {
+			if n.Reason == nativeclient.CountFrameRefused {
+				return n, true
+			}
+		}
+		return nativeclient.Count{}, false
+	})
+}
+
 // go-v-term-markers, case 1: on a live frame, a session-mailbox copy whose Envoy-Mailbox-Predecessor
 // value does not parse, followed by a valid copy that names it as its predecessor; the catch-up
 // stand-in answers unavailable to a read past the first. The library counts the first copy, gives
@@ -147,7 +176,7 @@ func TestGoVTermMarkersCase1ACopyWhosePredecessorDoesNotParseIsDropped(t *testin
 	r, c, _, s := termStart(t)
 	bad := storeAfter(t, r, 1, badPredecessor)
 	storeAfter(t, r, 2, predecessorOf(t, c, bad))
-	if got := countedOrShown(t, r, nativeclient.CountFrameRefused, 0); got.Detail != native.RefusalInvalidHeader {
+	if got := refusedBelow(t, r, s, bad, 0); got.Detail != native.RefusalInvalidHeader {
 		t.Fatalf("the copy whose predecessor does not parse was counted %+v, want a frame refused for an invalid header", got)
 	}
 	retriedAfterRefusal(t, r, c)
@@ -223,7 +252,7 @@ func TestGoVTermMarkersCase2ATermMarkerIsCheckedLikeACopy(t *testing.T) {
 		r.copies(1)
 		term := storeFanoutMarker(t, r, termMarker(r, c.identity, q), badPredecessor)
 		storeAfter(t, r, 2, predecessorOf(t, c, term))
-		if got := countedOrShown(t, r, nativeclient.CountFrameRefused, 1); got.Detail != native.RefusalInvalidHeader {
+		if got := refusedBelow(t, r, s, term, 1); got.Detail != native.RefusalInvalidHeader {
 			t.Fatalf("the term marker whose predecessor does not parse was counted %+v, want a frame refused for an invalid header", got)
 		}
 		retriedAfterRefusal(t, r, c)

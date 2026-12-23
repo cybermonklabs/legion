@@ -787,6 +787,8 @@ func TestLibsVRoleRetentionCase2ALiveGapFrameOf20GoesBefore30UnderOneDigestForEv
 				r.svc.push(roleCopy(30, 20))
 			}
 			r.wantShown("gap "+kind+" 20", "copy 30")
+			// Before receipt 30: a receipt of 20 would go first and hold receipt 30 behind it.
+			r.noRecordNames(20)
 			r.retryThenCommit(r.wantReceipt(30, 1, 1, 7))
 			r.noRecordNames(20)
 		})
@@ -956,9 +958,23 @@ func TestLibsVRoleRetentionCase5ARefusedPairEndsItsQueueAndALaterEpochStartsFrom
 	}
 
 	r.svc.answer(old30, success(30, 30))
-	r.countOf(nativeclient.CountReplyUnmatched, 1)
+	// A frame at the old pair sent after the late success, which the session takes in the order the
+	// stand-in sent them: once it is counted, the late success has been taken or dropped, whatever the
+	// session did with it.
+	r.svc.send(r.svc.roleFrameAt(roleCopy(50, 40), r.svc.stream, 1, 7))
+	r.countOf(nativeclient.CountWrongPair, 2)
 	if v := r.roleView(); v.HolderEpoch != 9 || v.Pending != 30 || !slices.Equal(v.Queued, []uint64{40}) || v.Committed != 20 {
 		t.Fatalf("role view %+v after the old pair's late success, want it to change nothing", v)
+	}
+	_, _, prefix := r.subjects()
+	var unmatched []string
+	for _, c := range r.counts.all() {
+		if c.Reason == nativeclient.CountReplyUnmatched {
+			unmatched = append(unmatched, c.Detail)
+		}
+	}
+	if len(unmatched) != 1 || !strings.HasPrefix(unmatched[0], prefix+".") {
+		t.Fatalf("the session counted the replies %q as naming no request, want the old pair's late success under %s alone", unmatched, prefix)
 	}
 	if n := r.svc.receiptsOf(40); n != 0 {
 		t.Fatalf("the session sent %d receipts of 40 before the newer pair's answer to 30", n)
@@ -1013,6 +1029,8 @@ func TestLibsVRoleRetentionCase6GapEvidenceAtOrBelowAMovedPositionIsReported(t *
 			})
 			r.svc.push(roleCopy(30, 20))
 			r.wantShown("gap expired 20", "copy 30")
+			// Before receipt 30: a receipt of 20 would go first and hold receipt 30 behind it.
+			r.noRecordNames(20)
 			r.svc.commit(r.wantReceipt(30, 1, 1, 7))
 			r.awaitRole("receipt 30 committed", func(v nativeclient.RoleView) bool { return v.Committed == 30 && v.Pending == 0 })
 			r.svc.wantWrites(30)

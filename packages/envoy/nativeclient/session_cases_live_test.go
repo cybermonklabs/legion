@@ -819,17 +819,20 @@ func TestLibsVClocksALostCatchupReadIsAskedAgainOnlyOnceTheHeldClockReachesR(t *
 // session's first request fail by taking ENVOY_MAILBOXES' identity off the stream's metadata, which
 // every read captures first, for as long as that request runs (the proxy holds the request until
 // then), and puts it back once the answer is on the session's wire. No stand-in answers: the
-// answer and its retry_after_ms are the service's. The session arms the retry one retry_after_ms
-// on, on its clock; moved short of it, the clock fires nothing and no second request goes; moved
-// to it, the next request goes under a new request id from the same durable cursor, the service
-// answers it, and the host gets each copy once, in order. Catches: an unavailable read asked again
-// at once, or on the wall clock, which no move of the session's clock reaches, never, or under the
-// refused request's id.
+// answer and its retry_after_ms are the service's. The session's clock stands half of R
+// (Periods.CatchupAnswer) ahead of the wall clock, moved on before the start, so a deadline taken
+// from a wall-clock read lands half of R off. The session arms the retry one retry_after_ms on, on
+// its clock; moved short of it, the clock fires nothing and no second request goes; moved to it,
+// the next request goes under a new request id from the same durable cursor, the service answers
+// it, and the host gets each copy once, in order. Catches: an unavailable read asked again at
+// once, a retry armed from a wall-clock read or on the wall clock, which no move of the session's
+// clock fires at its interval, one asked again never, or under the refused request's id.
 func TestLibsVClocksAnUnavailableCatchupReadIsAskedAgainOnlyOnceTheHeldClockReachesItsInterval(t *testing.T) {
 	t.Parallel()
 	r := newLiveRig(t, true)
 	r.position()
 	seqs := []uint64{r.store(1), r.store(2)}
+	r.clock.Advance(sessionPeriods.CatchupAnswer / 2)
 	read := serviceSubject(t, listenerwire.CatchupVerbCatchup, r.ctx)
 	proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL())
 	held := proxy.Withhold(read, "")

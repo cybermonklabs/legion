@@ -726,8 +726,19 @@ func TestLibsVProtocolInjectedMessagesAreDroppedAndCounted(t *testing.T) {
 			t.Fatalf("publish a frame: %v", err)
 		}
 	}
-	if c := r.countOf(nativeclient.CountReplyUnmatched, 1); !strings.HasPrefix(c.Detail, prefix+".") {
-		t.Fatalf("the unmatched reply names %q", c.Detail)
+	// The reply aimed at the prefix is judged either way the session can take it: as a reply that
+	// names no request, or as the answer of the request in flight, which its decoder refuses. The
+	// wait ends on both, so the reason is read by value.
+	judged := awaitRecorded(t, "the reply under the prefix judged", r.counts, func(all []nativeclient.Count) (nativeclient.Count, bool) {
+		for _, c := range all {
+			if (c.Reason == nativeclient.CountReplyUnmatched && strings.HasPrefix(c.Detail, prefix+".")) || c.Reason == nativeclient.CountReplyRefused {
+				return c, true
+			}
+		}
+		return nativeclient.Count{}, false
+	})
+	if judged.Reason != nativeclient.CountReplyUnmatched {
+		t.Fatalf("the reply under the prefix was counted %+v, want one that names no request", judged)
 	}
 	r.countOf(nativeclient.CountControlRefused, 1)
 	r.countOf(nativeclient.CountFrameRefused, 3)

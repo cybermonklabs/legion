@@ -91,6 +91,7 @@ go_test(
         "session_refusal_markers_live_test.go",
         "session_registration_standin_live_test.go",
         "session_report_live_test.go",
+        "session_restore_activation_live_test.go",
         "session_restore_live_test.go",
         "session_rig_test.go",
         "session_role_pages_live_test.go",

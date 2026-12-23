@@ -469,23 +469,6 @@ func (s *mailboxCatchup) stored(t *testing.T, seq uint64) native.StoredCopy {
 	return native.StoredCopy{Subject: item.Subject, Sequence: item.Sequence, StoredAt: item.Time, Headers: item.Header}
 }
 
-// countedOrShown waits until the session has counted reason, and returns the first such count,
-// failing t at once when its host has been shown more than before calls meanwhile.
-func countedOrShown(t *testing.T, r *liveRig, reason string, before int) nativeclient.Count {
-	t.Helper()
-	return testwait.Until(t, "a count of "+reason, func() (nativeclient.Count, bool) {
-		if calls := r.host.calls.all(); len(calls) > before {
-			t.Fatalf("waiting for a count of %s, the host was shown %q", reason, shown(calls))
-		}
-		for _, c := range r.counts.all() {
-			if c.Reason == reason {
-				return c, true
-			}
-		}
-		return nativeclient.Count{}, false
-	})
-}
-
 // refusedOrTaken waits until session s has counted a frame it refused, and returns that count,
 // failing t at once when it took the withheld item instead: its host was shown more than the first
 // copy or told of a withheld copy, or its position moved past the first copy.

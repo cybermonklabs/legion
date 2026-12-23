@@ -59,6 +59,29 @@ func registeredWrites(t *testing.T, tap *wireTap, ctx string) []native.NativePos
 	return out
 }
 
+// settled waits until session s owes the rig's context's position nothing: its read has ended, and
+// the store holds the position the session holds, which tap's wire carried last; and returns how
+// many positions of that context the wire carried by then.
+func (x *reportRig) settled(t *testing.T, s *nativeclient.Session, tap *wireTap) int {
+	t.Helper()
+	n := 0
+	x.awaitView(s, "the session's position written and stored", func(v nativeclient.ContextView) bool {
+		stored, _, ok := x.storedPosition(x.ctx)
+		written := positionsWritten(t, tap.carried.all(), x.ctx)
+		n = len(written)
+		return ok && n > 0 && !v.Reading && positionOfView(stored, v) && positionOfView(written[n-1], v)
+	})
+	return n
+}
+
+// positionOfView says p is the position view v shows.
+func positionOfView(p native.NativePosition, v nativeclient.ContextView) bool {
+	return p.MailboxStreamID == v.MailboxStreamID && p.MailboxSeq == v.MailboxSeq && p.ReadSeq == v.ReadSeq &&
+		p.RegistrationSeq == v.RegistrationSeq && p.RegistrationStream == v.RegistrationStream &&
+		p.SourceStreamID == v.SourceStreamID && p.SourceSeq == v.SourceSeq &&
+		p.AccountedSeq == v.AccountedSeq && p.AccountedAt.Equal(v.AccountedAt) && p.Repeats == v.Repeats
+}
+
 // mergedFromZero is how many merged-view reads from read_seq 0 the stand-in served.
 func (s *scriptedCatchup) mergedFromZero() int {
 	s.mu.Lock()
@@ -140,8 +163,16 @@ func TestGoVPairChangeCase2AnEarlierRegistrationsMarkerChangesNoPosition(t *test
 	tap := newWireTap()
 	s := x.start(t, "s", tap.on, heldIssue)
 	x.s.tailRegistered(t, x.s.next(t, listenerwire.CatchupVerbTail), x.pair, 0, time.Time{})
+	// M1 comes in the connect read: the session holds it for the tail check that decides its pair,
+	// and only passing it moves mailbox_seq above 0.
+	v := x.awaitView(s, "M1 held for its tail check, or passed", func(v nativeclient.ContextView) bool {
+		return x.s.untaken(listenerwire.CatchupVerbTail) > 0 || v.MailboxSeq > 0
+	})
+	if v.RegistrationSeq != x.pair.Seq || v.RegistrationStream != x.pair.Stream || v.MailboxSeq != 0 {
+		t.Fatalf("view %+v when the session read M1, want R2's pair %+v kept and M1 held for its tail check", v, x.pair)
+	}
 	x.s.tailRegistered(t, x.s.next(t, listenerwire.CatchupVerbTail), x.pair, 0, time.Time{})
-	v := x.awaitView(s, "the marker passed", func(v nativeclient.ContextView) bool { return v.MailboxSeq > 0 && !v.Reading })
+	v = x.awaitView(s, "the marker passed", func(v nativeclient.ContextView) bool { return v.MailboxSeq > 0 && !v.Reading })
 	if v.RegistrationSeq != x.pair.Seq || v.RegistrationStream != x.pair.Stream {
 		t.Fatalf("view %+v, want R2's pair %+v kept", v, x.pair)
 	}
@@ -196,8 +227,20 @@ func TestGoVPairChangeCase3APairThatComesBackActivatesAtItsNewMarker(t *testing.
 	if point, known := nativeclient.SessionActivationPoint(second, x.ctx); !known || point != again {
 		t.Fatalf("after the restart the session activated at (%d, %t), want the new old35 marker %d", point, known, again)
 	}
+	written := x.settled(t, second, tap)
 	before := len(registeredWrites(t, tap, x.ctx))
 	rebuilt := storeRegistrationMarkerUnder(t, x.liveRig, identity, 35)
+	// The session owed its position nothing when the marker was stored, so the first position it
+	// writes after it is the one the marker causes.
+	caused := awaitRecorded(t, "the position the rebuilt marker caused", tap.carried, func(all []carried) (native.NativePosition, bool) {
+		if w := positionsWritten(t, all, x.ctx); len(w) > written {
+			return w[written], true
+		}
+		return native.NativePosition{}, false
+	})
+	if caused.Outcome == native.OutcomeRegistered || caused.RegistrationSeq != x.pair.Seq || caused.RegistrationStream != x.pair.Stream || caused.MailboxSeq != rebuilt {
+		t.Fatalf("the rebuilt marker of the pair held was written as %+v, want it passed at %d under that pair, not registered", caused, rebuilt)
+	}
 	x.awaitView(second, "the rebuilt marker passed", func(v nativeclient.ContextView) bool { return v.MailboxSeq >= rebuilt })
 	if after := len(registeredWrites(t, tap, x.ctx)); after != before || x.s.untaken(listenerwire.CatchupVerbTail) != 0 {
 		t.Fatalf("the rebuilt marker of the pair held wrote %d registered positions and sent %d tail checks, want none", after-before, x.s.untaken(listenerwire.CatchupVerbTail))

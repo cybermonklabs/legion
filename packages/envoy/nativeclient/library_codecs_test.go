@@ -2,11 +2,14 @@ package nativeclient_test
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -191,10 +194,12 @@ func vectorBinding(t *testing.T) *native.ContextBinding {
 // Each catch-up request the session sends goes out as its shared vector's text, and each answer's
 // shared vector is taken as that request's answer: the tail check, the read, the inherited read,
 // the registration, a follow and an unfollow, the retirement and the dead letter, with the
-// catch-up gap, the challenge, the context commit answer and the context refusal they carry. Each
-// subtest is one form, and fails when that form's codec in listenerwire writes or reads a member
-// the vector does not hold. Catches: a library that writes or reads any of them through a codec of
-// its own, or through no codec at all, whose output the swap leaves where the vector is.
+// catch-up gap, the challenge, the context commit answer and the context refusal they carry; and a
+// challenge whose members, or its binding's, come in another order or padded with white space is
+// taken as its canonical text, whose binding the next registration acknowledges. Each subtest is
+// one form, and fails when that form's codec in listenerwire writes or reads a member the vector
+// does not hold. Catches: a library that writes or reads any of them through a codec of its own,
+// or through no codec at all, whose output the swap leaves where the vector is.
 func TestTheLibraryCodecsOfTheCatchupRequestsAndAnswers(t *testing.T) {
 	t.Parallel()
 	start := func(t *testing.T) *sessionRig {
@@ -304,14 +309,14 @@ func TestTheLibraryCodecsOfTheCatchupRequestsAndAnswers(t *testing.T) {
 		empty := sha256.Sum256(nil)
 		body = strings.Replace(body, `"`+hex.EncodeToString(empty[:])+`"`, `"`+hex.EncodeToString(created[:])+`"`, 1)
 		r.requireTaken("the tail check's unknown challenge over a creation record", p, strings.Replace(body, `"`+vectorRequestID+`"`, `"`+memberText(t, p.msg.Data, "request_id")+`"`, 1))
-		q := awaitRecorded(t, "the host's question over the missing head", r.host.questions, func(all []hostQuestion) (hostQuestion, bool) {
-			if len(all) == 0 {
-				return hostQuestion{}, false
-			}
-			return all[0], true
-		})
-		if q.context != r.ctx || q.seen == nil || !q.seen.Equal(time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)) {
-			t.Fatalf("the host was asked %+v, want context %s with the challenge's generation_seen", q, r.ctx)
+		// The host answers the question known, so the challenge's report follows it; a challenge the
+		// library does not take for a missing head gets that report with no question before it.
+		if g := r.hostCall(1).gap; g == nil || g.Kind != nativeclient.GapContextUnknown {
+			t.Fatalf("the host's first call is %+v, want the challenge's context_unknown report", r.hostCall(1))
+		}
+		asked := r.host.questions.all()
+		if len(asked) != 1 || asked[0].context != r.ctx || asked[0].seen == nil || !asked[0].seen.Equal(time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)) {
+			t.Fatalf("before the report the host was asked %+v, want one question over context %s with the challenge's generation_seen", asked, r.ctx)
 		}
 	})
 
@@ -432,6 +437,66 @@ func TestTheLibraryCodecsOfTheCatchupRequestsAndAnswers(t *testing.T) {
 			r.requireTaken(fmt.Sprintf("the answer of part %d", n), p, strings.Replace(answer, `"stored":0`, stored, 1))
 		}
 	})
+
+	t.Run("ContextChallengeOrders", func(t *testing.T) {
+		t.Parallel()
+		for _, name := range vectorNames(t, "context-records", "challenge_orders") {
+			value := nativeVector(t, "context-records", "challenge_orders", name, "value")
+			want := memberRaw(t, []byte(nativeVector(t, "context-records", "challenge_orders", name, "canonical")), "challenge")
+			if got := acknowledged(t, "the registration's challenge "+name, value); got != want {
+				t.Fatalf("after the challenge %s the session acknowledged\n  %s\nwant the binding of the challenge's canonical text\n  %s", name, got, want)
+			}
+		}
+	})
+
+	t.Run("ContextBindingOrders", func(t *testing.T) {
+		t.Parallel()
+		for _, name := range vectorNames(t, "context-records", "binding_orders") {
+			value := nativeVector(t, "context-records", "binding_orders", name, "value")
+			canonical := nativeVector(t, "context-records", "binding_orders", name, "canonical")
+			challenge := ""
+			for _, c := range vectorNames(t, "context-records", "challenges") {
+				if text := nativeVector(t, "context-records", "challenges", c, "value"); strings.Contains(text, canonical) {
+					challenge = strings.Replace(text, canonical, value, 1)
+					break
+				}
+			}
+			if challenge == "" {
+				t.Fatalf("no challenge vector carries the binding %s", canonical)
+			}
+			if got := acknowledged(t, "a registration's challenge whose binding is "+name, challenge); got != canonical {
+				t.Fatalf("after a challenge whose binding is %s the session acknowledged\n  %s\nwant the binding's canonical text\n  %s", name, got, canonical)
+			}
+		}
+	})
+}
+
+// acknowledged answers the first registration of a session whose first change id is the vectors'
+// with challenge, a challenge answer's text, and returns the binding its next registration
+// acknowledges, as the session wrote it.
+func acknowledged(t *testing.T, what, challenge string) string {
+	t.Helper()
+	change, err := hex.DecodeString(vectorChange)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := startSessionRig(t, nil, func(cfg *nativeclient.SessionConfig) {
+		cfg.Activated = false
+		cfg.Random = io.MultiReader(bytes.NewReader(change), rand.Reader)
+	})
+	r.answerTail(r.requestOf(listenerwire.CatchupVerbTail, 1), 20)
+	r.requireTaken(what, r.requestOf(listenerwire.CatchupVerbRegister, 1), challenge)
+	return memberRaw(t, r.requestOf(listenerwire.CatchupVerbRegister, 2).msg.Data, "acknowledges")
+}
+
+// memberRaw is the text of member name of raw, one JSON object, as raw holds it.
+func memberRaw(t *testing.T, raw []byte, name string) string {
+	t.Helper()
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &object); err != nil || object[name] == nil {
+		t.Fatalf("%s holds no member %s", raw, name)
+	}
+	return string(object[name])
 }
 
 // memberNames is the name of each member of raw, one JSON object, at each depth, in order, each
@@ -530,10 +595,11 @@ func partItems(t *testing.T, body []byte) int {
 }
 
 // Each role service request the session sends goes out as its shared vector's text, and each
-// answer's shared vector is taken as that request's answer: the ordered role read with its gaps,
-// a role receipt and a refusal receipt with their answer, and a lease read with its answer, whose
-// fields in another order the session refuses. Catches: a library that writes or reads any of
-// them through a codec of its own, or that reads a lease read's members in any order.
+// answer's shared vector is taken as that request's answer: the ordered role read with its gaps and
+// with each pair of page bounds the vectors hold, a role receipt and a refusal receipt with their
+// answer, and a lease read with its answer, whose fields in another order the session refuses.
+// Catches: a library that writes or reads any of them through a codec of its own, or that reads a
+// lease read's members in any order.
 func TestTheLibraryCodecsOfTheRoleRequestsAndAnswers(t *testing.T) {
 	t.Parallel()
 	start := func(t *testing.T) *sessionRig {
@@ -562,6 +628,55 @@ func TestTheLibraryCodecsOfTheRoleRequestsAndAnswers(t *testing.T) {
 				p = r.applied(read, subject, i+1)
 			}
 			r.requireTaken("the role read's answer "+name, p, nativeVector(t, "role-catchup", "answers", name, "encoded"))
+		}
+	})
+
+	t.Run("RolePageBoundsRequestAndAnswer", func(t *testing.T) {
+		t.Parallel()
+		r := start(t)
+		subject, err := native.RoleCatchupSubject(session, r.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(filepath.Join(nativeVectorDir, "role-catchup.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The vectors' description of a request, which is not its wire text.
+		type input struct {
+			Request   string `json:"request"`
+			Project   string `json:"project"`
+			Role      string `json:"role"`
+			Position  uint64 `json:"position,string"`
+			MaxFrames int    `json:"max_frames"`
+			MaxBytes  int64  `json:"max_bytes"`
+		}
+		type row struct {
+			Name    string `json:"name"`
+			Request input  `json:"request"`
+			Encoded string `json:"encoded"`
+		}
+		var vectors struct {
+			PageBounds struct {
+				Requests []row `json:"requests"`
+				Answers  []row `json:"answers"`
+			} `json:"page_bounds"`
+		}
+		if err := json.Unmarshal(raw, &vectors); err != nil || len(vectors.PageBounds.Requests) == 0 || len(vectors.PageBounds.Answers) == 0 {
+			t.Fatalf("role-catchup.json holds no requests and answers of page_bounds (%v)", err)
+		}
+		n := 0
+		read := func(in input) published {
+			n++
+			return r.applied(nativeclient.SendRoleCatchup{Context: r.ctx, Request: native.RoleCatchupRequest{
+				Request: in.Request, Project: in.Project, Role: in.Role, Position: in.Position, MaxFrames: in.MaxFrames, MaxBytes: in.MaxBytes,
+			}}, subject, n)
+		}
+		for _, v := range vectors.PageBounds.Requests {
+			sameBody(t, "a role read "+v.Name, read(v.Request), v.Encoded)
+		}
+		for _, v := range vectors.PageBounds.Answers {
+			r.requireTaken("the role read's answer "+v.Name, read(v.Request), v.Encoded)
 		}
 	})
 
@@ -661,7 +776,8 @@ func TestTheLibraryCodecsOfASend(t *testing.T) {
 		t.Fatalf("the reservation went as\n  %s\nwant the shared vector, under the session's request id\n  %s", reserve.data, want)
 	}
 	answer(reserve, catchupVector(t, "CatchupReserveAnswer", "a counted reservation"))
-	stored := awaitRecorded(t, "the send's store", r.stores, func(all []storeCall) (storeCall, bool) {
+	stored := testwait.UntilBeforeAnswer(t, "the send's store", "the send", done, func() (storeCall, bool) {
+		all := r.stores.all()
 		if len(all) == 0 {
 			return storeCall{}, false
 		}
@@ -683,9 +799,9 @@ func TestTheLibraryCodecsOfASend(t *testing.T) {
 }
 
 // frameVector is row name of list in the native vector file file: the header block a frame of it
-// carries, its headers and the headers a republish adds, and the frame it decodes to, nil for one
-// the decoder refuses.
-func frameVector(t *testing.T, file, list, name string) (map[string][]string, map[string]any) {
+// carries, its headers and the headers a republish adds, its body, and the frame it decodes to, nil
+// for one the decoder refuses.
+func frameVector(t *testing.T, file, list, name string) (map[string][]string, []byte, map[string]any) {
 	t.Helper()
 	row := vectorRow(t, filepath.Join(nativeVectorDir, file+".json"), list, name)
 	header := map[string][]string{}
@@ -700,13 +816,19 @@ func frameVector(t *testing.T, file, list, name string) (map[string][]string, ma
 			header[pair[0]] = append(header[pair[0]], pair[1])
 		}
 	}
+	var body string
+	if raw, ok := row["body"]; ok {
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Fatalf("frame %q holds no text body: %v", name, err)
+		}
+	}
 	var frame map[string]any
 	if decoded, ok := row["frame"]; ok {
 		if err := json.Unmarshal(decoded, &frame); err != nil {
 			t.Fatalf("frame %q holds no decoded frame: %v", name, err)
 		}
 	}
-	return header, frame
+	return header, []byte(body), frame
 }
 
 // vectorNames is the name of each row of list in the native vector file file.
@@ -747,32 +869,36 @@ func vectorMachine(t *testing.T, sid, ctx string, position *native.NativePositio
 }
 
 // The library takes each frame the vectors hold that the decoder takes, live or from catch-up, of a
-// session or a role mailbox, copy, marker or gap, fan-out's markers and the frames of an inherited
-// and of an ordered role read among them, with no refusal of its header block, and refuses each
-// frame the decoder refuses; and a republished copy of the session's own mailbox, its header block
-// the vector's and its body the envelope vector's, reaches the host with the vector's publication
-// digest, origin and envelope. Catches: a library that reads a frame's header block or a copy's
-// envelope through a codec of its own, or takes a frame the decoder refuses.
+// session or a role mailbox, copy, marker or gap, fan-out's markers, gap markers, withheld gaps,
+// refusal markers and the frames of an inherited and of an ordered role read among them, with no
+// refusal of its header block or body, and refuses each frame the decoder refuses; and a
+// republished copy of the session's own mailbox, its header block the vector's and its body the
+// envelope vector's, reaches the host with the vector's publication digest, origin and envelope.
+// Catches: a library that reads a frame's header block or a copy's envelope through a codec of its
+// own, or takes a frame the decoder refuses.
 func TestTheLibraryCodecsOfTheFramesItTakes(t *testing.T) {
 	t.Parallel()
 	ctx := contextID(t, "scope-o")
-	for _, list := range [][2]string{{"frames", "decodes"}, {"frames", "fanout_markers"}, {"inherited-read", "frames"}, {"role-catchup", "frames"}} {
+	for _, list := range [][2]string{
+		{"frames", "decodes"}, {"frames", "fanout_markers"}, {"frames", "gap_marker_decodes"}, {"frames", "withheld_gap_decodes"},
+		{"frames", "refusal_marker_decodes"}, {"inherited-read", "frames"}, {"role-catchup", "frames"},
+	} {
 		for _, name := range vectorNames(t, list[0], list[1]) {
-			header, frame := frameVector(t, list[0], list[1], name)
+			header, body, frame := frameVector(t, list[0], list[1], name)
 			sid := "ses_a"
 			if s, ok := frame["mailbox_session"].(string); ok {
 				sid = s
 			}
-			effects := vectorMachine(t, sid, ctx, nil).Step(nativeclient.LiveMessage{Now: t0, Context: ctx, Header: header})
+			effects := vectorMachine(t, sid, ctx, nil).Step(nativeclient.LiveMessage{Now: t0, Context: ctx, Header: header, Data: body})
 			refused := slices.ContainsFunc(all[nativeclient.Count](effects), func(c nativeclient.Count) bool { return c.Reason == nativeclient.CountFrameRefused })
 			if refused != (frame == nil) {
-				t.Errorf("the library refused %s's frame %q: %t, want %t, among %s", list[0], name, refused, frame == nil, show(effects))
+				t.Errorf("the library refused %s's %s frame %q: %t, want %t, among %s", list[0], list[1], name, refused, frame == nil, show(effects))
 			}
 		}
 	}
 
 	name := "a republished frame of a session copy, carrying the stored copy's Nats-TTL: 72h"
-	header, frame := frameVector(t, "frames", "decodes", name)
+	header, _, frame := frameVector(t, "frames", "decodes", name)
 	sid, mailboxCtx, stream := frame["mailbox_session"].(string), frame["mailbox_context"].(string), frame["mailbox_stream_id"].(string)
 	mailbox := frame["subject"].(string)
 	var last uint64
@@ -806,6 +932,45 @@ func TestTheLibraryCodecsOfTheFramesItTakes(t *testing.T) {
 	}
 	if e := delivered.Envelope; e.EventID != "event" || e.Topic != "notifications.agent.INFRA.ses_b" || e.Sender == nil || e.Sender.SessionID != "ses_a" {
 		t.Fatalf("the host got envelope %+v, want the envelope vector's", e)
+	}
+}
+
+// The library reads each Envoy-Mailbox-Predecessor value of frames.json's mailbox_predecessors on
+// a live session copy the decoder takes: it takes the copy under each value the vector reads, and
+// refuses it under each value the vector refuses. Catches: a library that finds the header or reads
+// its value through a codec of its own.
+func TestTheLibraryCodecsOfAMailboxPredecessorItReads(t *testing.T) {
+	t.Parallel()
+	ctx := contextID(t, "scope-o")
+	frames := filepath.Join(nativeVectorDir, "frames.json")
+	// The header's name is the vectors', not the library's constant, so a name swapped in
+	// listenerwire moves the library and not this test.
+	var predecessor struct {
+		Header string `json:"header"`
+	}
+	if err := json.Unmarshal(vectorRow(t, frames, "refusal_marker_decodes", "a refusal marker carrying Envoy-Mailbox-Predecessor")["refused"], &predecessor); err != nil || predecessor.Header == "" {
+		t.Fatalf("frames.json names no refused predecessor header: %v", err)
+	}
+	header, _, frame := frameVector(t, "frames", "decodes", "a republished frame of a session copy, carrying the stored copy's Nats-TTL: 72h")
+	for _, name := range vectorNames(t, "frames", "mailbox_predecessors") {
+		row := vectorRow(t, frames, "mailbox_predecessors", name)
+		var value string
+		var refused bool
+		if err := json.Unmarshal(row["value"], &value); err != nil {
+			t.Fatalf("predecessor %q holds no text value: %v", name, err)
+		}
+		if raw, ok := row["refused"]; ok {
+			if err := json.Unmarshal(raw, &refused); err != nil {
+				t.Fatalf("predecessor %q's refused is no bool: %v", name, err)
+			}
+		}
+		carried := maps.Clone(header)
+		carried[predecessor.Header] = []string{value}
+		effects := vectorMachine(t, frame["mailbox_session"].(string), ctx, nil).Step(nativeclient.LiveMessage{Now: t0, Context: ctx, Header: carried})
+		got := slices.ContainsFunc(all[nativeclient.Count](effects), func(c nativeclient.Count) bool { return c.Reason == nativeclient.CountFrameRefused })
+		if got != refused {
+			t.Errorf("the library refused a copy whose predecessor is %q (%s): %t, want %t, among %s", value, name, got, refused, show(effects))
+		}
 	}
 }
 
