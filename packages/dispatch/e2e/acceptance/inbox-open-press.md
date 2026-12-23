@@ -778,6 +778,7 @@ A node of the pinned type can still run the same product at half the speed of an
 `--record` names the Job's record inside the artifacts: `press/run.json`, `builds.json`, or `placement.json` for a Job with no record of its own; the runner packs the artifacts directory by its own name, so the archive holds the record under that name.
 `launch` creates the Job on the manager that `TIMING_KUBECONFIG` names, tries a create the quota refused or the network cut off again after looking the Job up by its run label, and starts a follower in a session of its own, which the end of the caller's shell does not end.
 `status` and `wait` decide a launch from the manager's record of the Job and the run's stored pod log and artifacts, never from a runner process: a launch is collected once its log has the exit line and its archive holds the record with an ended placement, so a build that failed or a spec that wrote no `run.json` is partial, and a step after `wait <dir>... &&` starts only once each launch is collected.
+The archive stays in the store: `status` reads the record from it as it streams and keeps no copy in `<dir>`, since a two-build Job's archive is gigabytes, so a reader of the artifacts takes them from `gs://<bucket>/out/legion/<run>/artifacts.tar.gz`, both named in `<dir>/launch.json`.
 `wait` keeps the last placement line of each launch's log as `<dir>/placement.json`; a placement whose command never ended takes the end of the manager's record of the Job (a `Failed` condition's `lastTransitionTime`, the `completionTime`, a `Complete` condition's `lastTransitionTime`, or the first read that found the Job gone), named in `endedFrom`, and only a launch the manager never showed keeps no end.
 `e2e/acceptance/timing-record-check.ts` holds each timed record to the run terms: the committed label value, a 6 CPU request, the committed machine type, the CPU model of every other timed record, both calibration medians inside the bound the terms post (`--calibration-bound <low>,<high>`, in ms), a start after 2026-12-16T04:14:04Z or a later `--after`, a command that ended, the commit its side builds, and no other Job of the record set on its node in an overlapping window, a run with no end at all holding its node from its start on; an untimed record is never of record, so a set of records none of which is timed fails.
 A record whose calibration falls outside the bound is never judged, and its Job is launched once more at the same head and terms.
@@ -793,7 +794,8 @@ TIMING_KUBECONFIG=<manager kubeconfig> LEGION_REMOTE_TEST=<legion-remote-test.sh
     cd packages/dispatch && OUT=/work/out/press MODE=gate SEED=small bash e2e/acceptance/inbox-open-press.sh"
 TIMING_KUBECONFIG=<manager kubeconfig> \
   packages/dispatch/e2e/acceptance/timing-job-launch.sh wait <dir> &&
-  tar -xzf <dir>/artifacts.tar.gz -C <dir> &&
+  gcloud storage cat "gs://$(jq -r .bucket <dir>/launch.json)/out/legion/$(jq -r .run <dir>/launch.json)/artifacts.tar.gz" |
+    tar -xz -C <dir> &&
   (cd packages/dispatch && bun e2e/acceptance/timing-record-check.ts \
     --head <head> <dir>/out/press/run.json)
 ```

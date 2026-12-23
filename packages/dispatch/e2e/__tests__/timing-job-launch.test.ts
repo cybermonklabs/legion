@@ -27,6 +27,7 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   realpathSync,
@@ -152,6 +153,7 @@ case $2 in
     $found || { echo "ERROR: (gcloud.storage.ls) One or more URLs matched no objects." >&2; exit 1; }
     ;;
   cp) [[ $3 == -r ]] || cp "$(local_of "$3")" "$4" ;;
+  cat) cat "$(local_of "$3")" ;;
 esac
 `,
 } as const;
@@ -1432,17 +1434,14 @@ async function launched(r: Rig): Promise<{ dir: string; pid: number }> {
   return { dir, pid: Number(readFileSync(join(dir, "follower.pid"), "utf8").trim()) };
 }
 
-/** Makes the manager and the store show the launched run collected, and answers the stored
- *  archive. */
-function collect(r: Rig, dir: string): string {
+/** Makes the manager and the store show the launched run collected. */
+function collect(r: Rig, dir: string): void {
   copyFileSync(join(fixtures, "manager-complete.json"), join(r.state, "manager/legion-rt-1.json"));
-  const runId = json(join(dir, "launch.json")).run;
-  storeRun(r, runId, collectedStore);
-  return join(r.state, "store/out/legion", runId, "artifacts.tar.gz");
+  storeRun(r, json(join(dir, "launch.json")).run, collectedStore);
 }
 
 test(
-  "launch's follower is a durable runner: a session of its own that reads nothing, writes only its log, outlives a hangup and collects the run",
+  "launch's follower is a durable runner: a session of its own that reads nothing, writes only its log, outlives a hangup and collects the run, reading its archive from the store without a copy",
   async () => {
     const r = await rig();
     const { dir, pid } = await launched(r);
@@ -1465,18 +1464,18 @@ test(
         `KUBECONFIG=${r.env.TIMING_KUBECONFIG} -n ${namespace} create -f ${join(dir, "launched.json")}`
       );
       process.kill(-pid, "SIGHUP");
-      const archive = collect(r, dir);
+      collect(r, dir);
       await eventually("the follower's outcome", () => existsSync(join(dir, "outcome")));
       expect(readFileSync(join(dir, "outcome"), "utf8")).toStartWith("collected job=legion-rt-1 ");
       await eventually("the follower's end", () => !stat(pid).alive);
       expect({
         log: readFileSync(join(dir, "pod.log"), "utf8"),
-        artifacts: readFileSync(join(dir, "artifacts.tar.gz")).equals(readFileSync(archive)),
+        archived: readdirSync(dir).filter((name) => name.includes("artifacts")),
         kept: json(join(dir, "placement.json")),
         deleted: !existsSync(join(r.state, "manager/legion-rt-1.json")),
       }).toEqual({
         log: fixture("pod-collected.pod-log.txt"),
-        artifacts: true,
+        archived: [],
         kept: { placement: JSON.parse(endedPlacement) },
         deleted: true,
       });
