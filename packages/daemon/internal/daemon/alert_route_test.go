@@ -132,6 +132,7 @@ func TestAnAlertIsPublishedToTheAlertTopicAndRetriedUntilTheTopicTakesIt(t *test
 	}
 }
 
+//nolint:paralleltest // it sets an environment variable of the whole process.
 func TestTheAlertRouteTakesItsTopicFromTheEnvironment(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	t.Setenv(alertline.TopicVariable, "")

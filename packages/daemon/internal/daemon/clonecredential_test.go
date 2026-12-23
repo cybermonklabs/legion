@@ -48,6 +48,7 @@ var literalRootCases = []struct{ name, root, sibling string }{
 	{"ordinary", "root", ""},
 }
 
+//nolint:paralleltest // it sets environment variables of the whole process.
 func TestTmuxBootRewritesEveryOlderClonesCredentialHelper(t *testing.T) {
 	if _, err := os.Stat(realGit); err != nil {
 		t.Skipf("no git at %s: %v", realGit, err)

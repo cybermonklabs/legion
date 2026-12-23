@@ -383,6 +383,7 @@ func TestTheBootWaitsOutARefusalOfItsServiceTokenThroughTheAuthService(t *testin
 	requireLogsNoToken(t, out.String(), token)
 }
 
+//nolint:paralleltest // it calls t.Setenv (LEGION_OMP_PATH), since CheckStart resolves Oh My Pi from the process's own environment (os.Getenv), as `legion config check` does.
 func TestCheckStartNamesTheAccountOfTheDaemonsServiceToken(t *testing.T) {
 	omp, err := os.Executable()
 	if err != nil {

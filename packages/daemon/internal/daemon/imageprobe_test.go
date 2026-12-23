@@ -285,6 +285,7 @@ func TestTheImageProbeRequiresTheRolePromptsReferences(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it changes the whole process's working directory.
 func TestTheImageProbeResolvesARelativePluginRoot(t *testing.T) {
 	f := newImageOmp(t, []string{"available"}, []string{"yes"}, []string{"refuses"})
 	home := imageHome(t, contractCurrent)

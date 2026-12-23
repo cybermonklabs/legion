@@ -500,6 +500,7 @@ func TestTheGateRefusesAManifestItCannotRead(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it sets environment variables of the whole process.
 func TestTheLoadProbeRunsWhatAPaneRunsAndPassesOnTheLoadedMarker(t *testing.T) {
 	f := newFakeOmp(t, "yes")
 	gate, logged := gateUnder(t, f, contractCurrent)
@@ -1002,6 +1003,7 @@ func TestTheLoadProbeStopsWithTheDaemon(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it sets environment variables of the whole process.
 func TestRunGatesThePluginUnderThePaneEnvironmentBeforeItBoots(t *testing.T) {
 	thisDaemons := `{"daemonApiVersion":` + strconv.Itoa(api.DaemonAPIVersion()) + `}`
 	previous := strconv.Itoa(api.DaemonAPIVersion() - 1)
@@ -1082,6 +1084,7 @@ func TestRunGatesThePluginUnderThePaneEnvironmentBeforeItBoots(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it sets environment variables of the whole process.
 func TestTheTmuxGateAsksForWhatTheRolePromptsName(t *testing.T) {
 	cfg := testConfig(t)
 	home := t.TempDir()
@@ -1112,6 +1115,7 @@ func TestTheTmuxGateAsksForWhatTheRolePromptsName(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it sets environment variables of the whole process.
 func TestTheGateProbesWithTheProviderKeysAPaneGets(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.ProviderKeys = []config.ProviderKey{{Env: "GEMINI_API_KEY", Secret: "GEMINI_API_KEY_TESTS"}}

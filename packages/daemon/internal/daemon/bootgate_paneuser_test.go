@@ -58,6 +58,7 @@ func TestABootWithNoPaneUserStopsWhereItsGateRefuses(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it sets environment variables of the whole process.
 func TestALaunchUnderAPaneUserRunsTheBootGateAgainBeforeItsPaneStarts(t *testing.T) {
 	t.Setenv("LEGION_TEST_PG_DSN", "postgres://legion@127.0.0.1:1/legion?sslmode=disable&connect_timeout=1")
 	t.Setenv("OMP_PROFILE", "gate")
