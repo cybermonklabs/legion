@@ -24,7 +24,7 @@ private theorem afterDutyDrainKeepsFinal (s : RuleRunner.State) (i generation : 
       all_goals
         rename_i a
         cases a <;> obtain ⟨issue, epoch, duty⟩ := address <;>
-          simp [NativeDutyDrain.State.conclude, prior]
+          simp [NativeDutyDrain.State.installWorkerNudges, NativeDutyDrain.State.conclude, prior]
 
 private theorem finalDispositionFrame {s t : RuleRunner.State} {p e} (move : RuleRunner.Step Original s p e t)
     (address : NativeDutyDrain.Address) (value : Disposition)
@@ -42,6 +42,12 @@ private theorem finalDispositionFrame {s t : RuleRunner.State} {p e} (move : Rul
       cases move
       cases identified
       simpa [RuleRunner.Rules.afterNativeDutyDrain, NativeDutyDrain.State.inherit] using prior
+    case cancelWorkerReservation owner attempt source successor =>
+      cases move
+      cases identified
+      cases successor <;> cases stamp : source.nudge <;>
+        simpa [RuleRunner.Rules.afterNativeDutyDrain, NativeDutyDrain.State.inherit,
+          NativeDutyDrain.State.seedWorkerNudge, stamp] using prior
   case dutyDrain =>
     expose_names
     have noPrior := allowed.2.2.2.1
@@ -205,7 +211,7 @@ theorem frozenTypedDutyEventuallySettles (r : Runner Original) (boot : Boots r) 
       · rcases correct m past with missing | known
         · exact missing
         · exact (never ⟨m, past, Or.inr known⟩).elim
-    obtain ⟨k, after, owner, chosen, label, legal⟩ := dispositions.2.2 issue epoch duty n (by
+    obtain ⟨k, after, owner, chosen, label, legal⟩ := dispositions.2.2.1 issue epoch duty n (by
       intro j lower
       obtain ⟨m, later, quiet, live⟩ := Outbox.quietLiveIssueRecurs r boot fullDispatch limits configured j issue
         (fun m h => mode m (Nat.le_trans lower h))

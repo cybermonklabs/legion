@@ -84,7 +84,7 @@ private theorem replacementFrame {rules : Rules} {s t : RuleRunner.State} {p id 
       (fleet t).occupied = (fleet s).occupied ∧
       (world t).daemon.attempts attempt = some ⟨d.key, .architect, .ended⟩ := by
   cases step with
-  | replaceSilent _ _ d _ nudge _ stored _ _ _ nudged _ _ _ _ =>
+  | replaceSilent _ _ d _ nudge _ stored _ _ _ nudged _ _ _ _ _ =>
     refine ⟨rfl, d, nudge, stored, stored, nudged, nudged, rfl, ?_⟩
     change put _ attempt (some (⟨d.key, .architect, .ended⟩ : Attempt)) attempt = _
     simp [put]
@@ -188,6 +188,8 @@ theorem stableReaderEventuallyReplaces (r : Runner Original) (boot : Boots r)
     (configured : ∀ k, (r.state k).native.limits = some limits)
     (mode : (r.state n).keepsMode (r.state n).fleet)
     (due : owed.deadline ≤ (timed (r.state n)).now)
+    (inheritedProgress : ∀ k ≥ n, (r.state k).pendingInheritedWorkerNudge id →
+      ∃ m ≥ n, ∃ stamp, (world (r.state m)).daemon.nudged id = some stamp)
     (stable : ∀ k ≥ n, (∀ j, n ≤ j → j < k → r.event j ≠ .replaceSilent id attempt) →
       (world (r.state k)).dispatch.obligations id = some owed ∧
       (world (r.state k)).dispatch.decided id = none ∧ (timed (r.state k)).current owed.key ∧
@@ -227,7 +229,8 @@ theorem stableReaderEventuallyReplaces (r : Runner Original) (boot : Boots r)
           cases known : (world (r.state k)).daemon.nudged id with
           | none => rfl
           | some t => exact (absent ⟨k, later, t, known⟩).elim
-        exact ⟨stored, pending, Nat.le_trans due (clockMonotone r n k later), fresh, current, live⟩)
+        exact ⟨stored, pending, Nat.le_trans due (clockMonotone r n k later), fresh, current, live,
+          fun inherited => absent (inheritedProgress k later inherited)⟩)
     exact absent ⟨k + 1, Nat.le_trans later (Nat.le_succ k), _, (selectedNudgeUsesSample r k id limits (configured k) selected).1⟩
   obtain ⟨nudgeAt, nudgeLater, nudge, noted⟩ := eventualNudge
   let start := max readAt nudgeAt
@@ -251,6 +254,8 @@ theorem stableReaderSettlesSilentDuty (r : Runner Original) (input : InputTrace)
     (configured : ∀ k, (r.state k).native.limits = some limits)
     (mode : (r.state n).keepsMode (r.state n).fleet)
     (due : owed.deadline ≤ (timed (r.state n)).now)
+    (inheritedProgress : ∀ k ≥ n, (r.state k).pendingInheritedWorkerNudge id →
+      ∃ m ≥ n, ∃ stamp, (world (r.state m)).daemon.nudged id = some stamp)
     (stable : ∀ k ≥ n, (∀ j, n ≤ j → j < k → r.event j ≠ .replaceSilent id attempt) →
       (world (r.state k)).dispatch.obligations id = some owed ∧
       (world (r.state k)).dispatch.decided id = none ∧ (timed (r.state k)).current owed.key ∧
@@ -263,7 +268,7 @@ theorem stableReaderSettlesSilentDuty (r : Runner Original) (input : InputTrace)
       ArchitectOwed (r.state (m + 1)) owed.key := by
   have initially := (stable n (Nat.le_refl _) (fun j lower earlier => (Nat.not_lt_of_ge lower earlier).elim)).1
   obtain ⟨m, after, selected⟩ := stableReaderEventuallyReplaces r boot n id owed attempt limits
-    service configured mode due stable
+    service configured mode due inheritedProgress stable
   obtain ⟨stamp, wrote, sampled, grace, ended, owedNext⟩ :=
     selectedReplacementSettlesDueWork r boot n m id owed attempt initially after selected
   exact ⟨m, after, stamp, wrote, sampled, grace, ended, owedNext⟩

@@ -36,6 +36,12 @@ private theorem nativeMarkerFrame {s t : RuleRunner.State} {p event}
       cases move
       cases identified
       simp [RuleRunner.Rules.afterNativeDutyDrain, NativeDutyDrain.State.inherit] <;> split <;> rfl
+    case cancelWorkerReservation owner attempt source successor =>
+      cases move
+      cases identified
+      cases successor <;> cases stamp : source.nudge <;>
+        simp [RuleRunner.Rules.afterNativeDutyDrain, NativeDutyDrain.State.inherit,
+          NativeDutyDrain.State.seedWorkerNudge, stamp]
   case dutyDrain =>
     expose_names
     cases conclusion : disposition.conclusion <;> simp [NativeDutyDrain.State.record, conclusion]
