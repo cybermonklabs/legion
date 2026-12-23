@@ -23,12 +23,6 @@ import (
 // it; keep it a single-line string constant.
 const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442"
 
-// databaseURLEnv names the Postgres server a test is given. It is spelled here rather than taken
-// from internal/dispatch/store/storetest, which declares the same name as DatabaseURLEnv:
-// importing that package would pull Dispatch's whole store, and with it its dependency tree, into
-// every module that builds this one — among them packages/envoy/infra, whose go.work.sum would
-// grow for a test helper's one string. The two must stay in step; they are one variable with one
-// meaning, "the Postgres server this lane provides".
 const databaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 
 // noServer is what URL says where DISPATCH_TEST_DATABASE_URL is unset.
@@ -60,14 +54,10 @@ func URL(t testing.TB) string {
 	return databaseOn(t, server)
 }
 
-// databaseOn creates a database of this test's own on the server raw names, and drops it when the
-// test ends: testdb.DatabaseOn over that server's postgres database, as storetest's admin
-// connection uses it.
 func databaseOn(t testing.TB, raw string) string {
 	t.Helper()
 	server, err := url.Parse(raw)
 	if err != nil {
-		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		t.Fatalf("%s does not parse", databaseURLEnv)
 	}
 	server.Path = "/postgres"

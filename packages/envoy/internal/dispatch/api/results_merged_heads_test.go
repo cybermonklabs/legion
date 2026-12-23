@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// wirePassSubject is one subject of a check's pass_stands, as the wire carries it.
 type wirePassSubject struct {
 	Basis struct {
 		Kind        string `json:"kind"`
@@ -31,14 +30,12 @@ type wirePassSubject struct {
 	Reason string `json:"reason"`
 }
 
-// wirePassStands is a check's pass_stands as the wire carries it, with the members this rule adds.
 type wirePassStands struct {
 	Answer   string            `json:"answer"`
 	Reason   string            `json:"reason"`
 	Subjects []wirePassSubject `json:"subjects"`
 }
 
-// passStandsOnWire is check blockID's pass_stands as GET /api/v1/issues/{issue}/results answers it.
 func passStandsOnWire(t *testing.T, handler http.Handler, issue, blockID string) wirePassStands {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
@@ -67,7 +64,6 @@ func passStandsOnWire(t *testing.T, handler http.Handler, issue, blockID string)
 	return wirePassStands{}
 }
 
-// subjectAt is the subject of stands at commit, failing the test where none is.
 func subjectAt(t *testing.T, stands wirePassStands, commit string) wirePassSubject {
 	t.Helper()
 	for _, subject := range stands.Subjects {
@@ -79,8 +75,6 @@ func subjectAt(t *testing.T, stands wirePassStands, commit string) wirePassSubje
 	return wirePassSubject{}
 }
 
-// jobResult is one result as the wire carries it, read apart from the server's own type, so
-// each test reads the names a client reads.
 type jobResult struct {
 	ID              string      `json:"id"`
 	IssueKey        string      `json:"issue_key"`
@@ -99,7 +93,6 @@ type jobResult struct {
 	CreatedAt       time.Time   `json:"created_at"`
 }
 
-// jobRecorded decodes a 201 answer of the record route, failing the test on any other.
 func jobRecorded(t *testing.T, what string, response *httptest.ResponseRecorder) jobResult {
 	t.Helper()
 	if response.Code != http.StatusCreated {
@@ -110,7 +103,6 @@ func jobRecorded(t *testing.T, what string, response *httptest.ResponseRecorder)
 	}](t, response).Result
 }
 
-// passStandsFrom fails the test unless the check's pass_stands is answer, from roles.
 func passStandsFrom(t *testing.T, check displaymodel.CheckBlock, what, answer string, roles ...string) {
 	t.Helper()
 	if check.PassStands.Answer != answer || !slices.Equal(check.PassStands.Roles, roles) {

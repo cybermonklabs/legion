@@ -27,7 +27,6 @@ import (
 // eight. Each fails its row.
 func TestALiveAnswerHoldsUntilItsSoonestBoundRoundedDown(t *testing.T) {
 	t.Parallel()
-	// at is a whole second on the test's clock, and every row's now is at or a fraction past it.
 	at := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 	second := func(offset int64) int64 { return at.Unix() + offset }
 	for _, row := range []struct {

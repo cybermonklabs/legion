@@ -1,3 +1,5 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
 # Tests first migrate the store, then run the reader, and may stop, kill or configure it again.
 # They take the binary as a runfile rather than starting the reader in svcinit.
 alias(
@@ -8,3 +10,5 @@ alias(
     }),
     visibility = ["//visibility:public"],
 )
+
+all_files()

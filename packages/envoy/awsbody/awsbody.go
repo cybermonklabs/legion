@@ -61,7 +61,6 @@ func (c client) Do(request *http.Request) (*http.Response, error) {
 	return c.inner.Do(request)
 }
 
-// readCloser is an io.ReadCloser and nothing more.
 type readCloser struct {
 	io.ReadCloser
 }

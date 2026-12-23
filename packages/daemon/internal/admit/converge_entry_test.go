@@ -14,55 +14,25 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// convergeGeneration is the generation every tree of this file runs at. One is enough: what the
-// convergence reads is the entry a role stands on, a phase worker's its run's, against the entry
-// its claim was given, and both are counted within one generation.
 const convergeGeneration = 1
 
-// convergeRow is one shape the convergence is asked about: a running tree, a member of it
-// standing in a worker phase and holding a slot, the role standing on seededEntry with the work of
-// it, a phase worker on the entry its run stands on, and the claim as the one field this row is
-// about leaves it.
-//
-// A row the convergence sends the work of that entry sets started. A row it leaves alone names a
-// flip as well: the same fixture under keys of its own with that one field changed, which must be
-// sent the work. Without it a row would read as quiet for a reason nobody stated — a tree the
-// fixture never opened, a phase that names no role — and prove nothing about the field it names.
 type convergeRow struct {
-	name string
-	// root and key are the tree's root and the member the convergence judges.
-	root, key string
-	// flipRoot and flipKey are the tree and member of the flipped copy, seeded beside this row
-	// when flip is set.
+	name              string
+	root, key         string
 	flipRoot, flipKey string
-	// flip changes the one field this row is about into the shape that is sent the work. It is
-	// required of a row that is not started and is never set on one that is.
-	flip func(*convergeRow)
-	// stands selects the phase of this fixture's default-line step.
-	stands phase.Phase
-	// lingers records the root as a park left it: phase done at a status that is not todo, with
-	// a linger deadline ahead.
-	lingers bool
-	// unslotted leaves the member holding none of the cap's slots.
-	unslotted bool
-	// claimed records a claim of the role, in state and suspended by suspendedBy. A row without
-	// one is a role the daemon holds no claim of at all, which was given nothing.
-	claimed     bool
-	state       supervise.ClaimState
-	suspendedBy supervise.SuspendSource
-	// given is the entry the claim was last queued a task of (record.RoleClaim.GivenEntry).
-	given int64
-	// holdsTask gives the claim a confirmed delivery of the member's own generation and phase:
-	// the work of the entry it was given, which it is still holding.
-	holdsTask bool
-	// started is whether the convergence sends the member's role the work seededEntry names.
-	started bool
-	// why is what this row reads, and for a row that is left alone, the field its flip changes.
-	why string
+	flip              func(*convergeRow)
+	stands            phase.Phase
+	lingers           bool
+	unslotted         bool
+	claimed           bool
+	state             supervise.ClaimState
+	suspendedBy       supervise.SuspendSource
+	given             int64
+	holdsTask         bool
+	started           bool
+	why               string
 }
 
-// convergeRows is the whole table: the shapes the convergence sends the work of their entry to,
-// and the shapes it leaves alone, each of the second kind with the flip that must be sent it.
 func convergeRows() []convergeRow {
 	return []convergeRow{
 		{
@@ -122,11 +92,6 @@ func convergeRows() []convergeRow {
 			why: "this row changes the root's own record alone, to the one a park left: nothing of a tree that has left the workflow is started again until its re-admission",
 		},
 		{
-			// The one holder record.AtWork answered false for was a merger whose READY a closed
-			// design gate held, and that state is gone with READY: the merger merges the head it
-			// read, so merging is a worker's phase and every role this pass reaches is at work.
-			// The row stays as the backstop that keeps record.AtWork the one statement of what
-			// work is, read here in the phase that used to be the exception.
 			name: "a member in merging, the phase that was the exception", root: "LEGION-940", key: "LEGION-941", stands: phase.Merging,
 			claimed: true, state: supervise.StateWorking, given: seededEntry - 1, started: true,
 			why: "merging is a worker's phase on this release, so its merger is sent the work of the entry its run stands on as any other phase worker is (record.AtWork)",
@@ -146,8 +111,6 @@ func convergeRows() []convergeRow {
 	}
 }
 
-// convergeCase is one seeded member and what the convergence owes it: its key, the role of its
-// phase, whether that role is sent the work of seededEntry, and why.
 type convergeCase struct {
 	key     string
 	role    claim.Role
@@ -155,10 +118,6 @@ type convergeCase struct {
 	why     string
 }
 
-// seedConvergeRows records every row of the table and the flipped copy of each row that is left
-// alone, and answers the cases to read afterwards with the number of the cap's slots the fixture
-// took. The cap is that number, so the pass promotes nothing and every start row a case reads is
-// the convergence's own.
 func seedConvergeRows(t *testing.T, pool *pgxpool.Pool, rows []convergeRow) ([]convergeCase, int) {
 	t.Helper()
 	var cases []convergeCase
@@ -191,11 +150,6 @@ func seedConvergeRows(t *testing.T, pool *pgxpool.Pool, rows []convergeRow) ([]c
 	return cases, slots
 }
 
-// seedConvergeRow records one row: its tree, the member and its slot, the role's phases row, the
-// role standing on seededEntry naming the work of that entry (a phase worker on the run of its
-// step, recordtest.SeedEntry; the architect, which runs no step, on its row), and the claim with
-// the entry it was given and the task it holds. The phases row names the role's claim token
-// whether or not a claim row exists, as a transition writes it.
 func seedConvergeRow(t *testing.T, pool *pgxpool.Pool, row convergeRow) {
 	t.Helper()
 	seedTreeAndMember(t, pool, row.root, row.key, row.stands, convergeGeneration, row.lingers)
@@ -228,9 +182,6 @@ func seedConvergeRow(t *testing.T, pool *pgxpool.Pool, row convergeRow) {
 	seedStandingEntry(t, pool, record.PhaseRow{Issue: row.key, Role: role, Claim: token}, seededEntry, seededEntryTask(row.key), fixedNow)
 }
 
-// convergeStart is one start row of a member: its id, which says whether a later run wrote the
-// row again — a replacement is a row of its own (record.Store.EnqueueStart) — with the role it
-// starts, the task it carries and the entry that task is of.
 type convergeStart struct {
 	id    int64
 	role  claim.Role
@@ -238,7 +189,6 @@ type convergeStart struct {
 	entry int64
 }
 
-// convergeStarts is every supervise start row of issue, oldest first.
 func convergeStarts(t *testing.T, pool *pgxpool.Pool, issue string) []convergeStart {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select id, coalesce(payload->>'role', ''), coalesce(payload->>'task', ''),
@@ -264,9 +214,6 @@ func convergeStarts(t *testing.T, pool *pgxpool.Pool, issue string) []convergeSt
 	return starts
 }
 
-// assertConverged reads every case against the start rows its member holds: one row carrying the
-// work of its phase entry, at that entry, for a case the convergence sends the work to, and no
-// row at all for one it leaves alone.
 func assertConverged(t *testing.T, pool *pgxpool.Pool, cases []convergeCase) {
 	t.Helper()
 	for _, c := range cases {
@@ -289,10 +236,6 @@ func assertConverged(t *testing.T, pool *pgxpool.Pool, cases []convergeCase) {
 	}
 }
 
-// assertNoSecondStart reads that a second run of the convergence wrote nothing: every member
-// holds the row ids it held before, so no row was replaced and none was added. A replacement
-// carries the earlier row's creation time but an id of its own (record.Store.EnqueueStart), so
-// the ids are what tell one write from two where the count cannot.
 func assertNoSecondStart(t *testing.T, pool *pgxpool.Pool, cases []convergeCase, before map[string][]convergeStart) {
 	t.Helper()
 	for _, c := range cases {
@@ -311,7 +254,6 @@ func assertNoSecondStart(t *testing.T, pool *pgxpool.Pool, cases []convergeCase,
 	}
 }
 
-// startsNow is the start rows every case's member holds, by key.
 func startsNow(t *testing.T, pool *pgxpool.Pool, cases []convergeCase) map[string][]convergeStart {
 	t.Helper()
 	held := make(map[string][]convergeStart, len(cases))
@@ -321,8 +263,6 @@ func startsNow(t *testing.T, pool *pgxpool.Pool, cases []convergeCase) map[strin
 	return held
 }
 
-// applySweep applies one entry sweep, the fact the daemon's own ticker applies when nothing else
-// of the project does (intake.EntrySweep, the daemon's tickEntrySweep).
 func applySweep(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID string) {
 	t.Helper()
 	if _, err := applyRankedFact(t, context.Background(), pool, "entry-sweep", eventID, intake.EntrySweep{}, engineStub{}, admission); err != nil {

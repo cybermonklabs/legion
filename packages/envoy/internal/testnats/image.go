@@ -1,47 +1,32 @@
 //go:build natslive
 
-// A server here runs on the Docker daemon's network (NetworkMode host) and binds its client port,
-// and its monitoring port where a caller opens it with -m -1, on a loopback address of its own
-// (testport.LoopbackIP) and a port the kernel chooses there (-a, -p -1); the start reads both from
-// the server's log. A port Docker publishes on a host port of its own choosing is one its allocator
-// picks, without asking the kernel whether another program holds it, and ten taken ports in a row
-// fail the start, "address already in use"
-// (docs/testing/a-container-a-test-starts-publishes-no-host-port-that-docker-chooses.md). So the
-// test runs in the daemon's network namespace, as with CI's test Docker, the job's own Docker or a
-// rootful Docker on this Linux machine, and a start elsewhere fails naming it (reachable); and a
-// configuration given here opens no other listener, which on that network would be the machine's
-// port. StartImageIsolated runs a server on a bridge network instead, for a test that needs the
-// container's own loopback and fixed ports.
-
 package testnats
 
 import (
 	"context"
 	"crypto/rand"
-	"io"
+	"errors"
+	"fmt"
 	"net"
-	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/docker/docker/api/types/container"
+	"github.com/docker/go-connections/nat"
 	"github.com/testcontainers/testcontainers-go"
 	tcnats "github.com/testcontainers/testcontainers-go/modules/nats"
 	"github.com/testcontainers/testcontainers-go/wait"
 
-	"github.com/sjawhar/envoy/internal/testbridge"
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
+const imageClientPort nat.Port = "4222/tcp"
+
 const imageConfigPath = "/etc/nats/nats-server.conf"
 
-// The lines nats-server logs, in 2.10 and 2.15 alike, once it has bound its client port and its
-// monitoring port, each with the address and port it bound; it logs both before it is ready.
-var (
-	clientListening  = regexp.MustCompile(`Listening for client connections on (\S+:\d+)`)
-	monitorListening = regexp.MustCompile(`Starting http monitor on (\S+:\d+)`)
-)
+const imageStartTries = 5
 
 // StartImageConfig runs image as a NATS test container whose whole configuration is config, at
 // /etc/nats/nats-server.conf, with the arguments -c /etc/nats/nats-server.conf and then serverArgs
@@ -61,37 +46,16 @@ func StartImageConfig(t testing.TB, image, config string, serverArgs []string, a
 // client URL once nats-server logs that it is ready, with no client's wait: for a configuration
 // that admits no probe from outside (an auth callout holds a client with no credential, and a
 // task's configuration may name no user the probe could be). nats-server 2.15.1 and 2.15.3 log
-// that line once its client listener is open. Such a test starts the container on its final
-// configuration rather than stop it and start it again on another: a server started again binds
-// a port the kernel chooses anew, which the URL returned here does not name.
-// options go after the start's own (startImage): a volume mount, say, for a store a later
+// that line once its client listener is open, and Docker publishes the port before the server
+// starts. Such a test starts the container on its final configuration rather than stop it and
+// start it again on another: Docker publishes the client port again at each start, and while the
+// container is stopped another process can take that port, so the start is refused, "address
+// already in use".
+// options go after the start's own (startImageAt): a volume mount, say, for a store a later
 // container of the same test reads again.
 func StartImageReady(t testing.TB, image, config string, serverArgs []string, options ...testcontainers.ContainerCustomizer) (*tcnats.NATSContainer, string) {
 	t.Helper()
 	return startImage(t, image, config, serverArgs, options...)
-}
-
-// ImageMonitor is the monitoring endpoint, http://<address>:<port>, of the server a container of
-// StartImageConfig or StartImageReady runs, whose serverArgs open monitoring with -m -1: the
-// address and port the server logged it bound.
-func ImageMonitor(t testing.TB, ctr *tcnats.NATSContainer) string {
-	t.Helper()
-	return "http://" + loggedAddress(t, ctr, monitorListening, "monitoring")
-}
-
-// StartImageIsolated runs image on config with serverArgs, as StartImageReady does, on Docker's
-// default bridge network rather than the daemon's, publishing none of its ports
-// (testbridge.NoPublish), and returns it once nats-server logs that it is ready. Its loopback and
-// its ports are its own, as an ECS task's are, so serverArgs may name fixed ports; nothing outside
-// the container reaches them, and the test reaches the server through Exec alone.
-func StartImageIsolated(t testing.TB, image, config string, serverArgs []string) *tcnats.NATSContainer {
-	t.Helper()
-	ctr, err := tcnats.Run(context.Background(), image, imageStart(config, serverArgs, "", left(t))...)
-	testcontainers.CleanupContainer(t, ctr)
-	if err != nil {
-		t.Fatalf("start NATS on %s on Docker's default bridge network: %v", image, err)
-	}
-	return ctr
 }
 
 const imageStoreDir = "/data"
@@ -127,75 +91,111 @@ func ImageStore(t testing.TB) []testcontainers.ContainerCustomizer {
 
 func startImage(t testing.TB, image, config string, serverArgs []string, options ...testcontainers.ContainerCustomizer) (*tcnats.NATSContainer, string) {
 	t.Helper()
-	args := append(append([]string(nil), serverArgs...), "-a", testport.LoopbackIP().String(), "-p", "-1")
-	ctr, err := tcnats.Run(context.Background(), image, append(imageStart(config, args, "host", left(t)), options...)...)
-	testcontainers.CleanupContainer(t, ctr)
+	local, err := localDaemon(context.Background())
 	if err != nil {
-		t.Fatalf("start NATS on %s: %v", image, err)
+		t.Fatalf("find where the Docker daemon publishes a container's ports: %v", err)
 	}
-	address := loggedAddress(t, ctr, clientListening, "client")
-	reachable(t, address)
-	return ctr, "nats://" + address
+	publishOn := testport.LoopbackPorts
+	if !local {
+		publishOn = func(n int) (string, []int, error) { return "", make([]int, n), nil }
+	}
+	var refused []string
+	before := func() string {
+		if len(refused) == 0 {
+			return ""
+		}
+		return "\nafter Docker refused, as in use:\n" + strings.Join(refused, "\n")
+	}
+	for range imageStartTries {
+		host, ports, err := publishOn(1)
+		if err != nil {
+			t.Fatalf("choose a loopback port to publish NATS on: %v%s", err, before())
+		}
+		address := "Docker's default binding"
+		if host != "" {
+			address = net.JoinHostPort(host, strconv.Itoa(ports[0]))
+		}
+		ctr, err := startImageAt(image, config, serverArgs, host, ports[0], left(t), options)
+		if testport.AddressInUse(err) {
+			refused = append(refused, fmt.Sprintf("%s: %v", address, errors.Join(err, testcontainers.TerminateContainer(ctr))))
+			continue
+		}
+		testcontainers.CleanupContainer(t, ctr)
+		if err != nil {
+			t.Fatalf("start NATS on %s at %s: %v%s", image, address, err, before())
+		}
+		return ctr, ImageURL(t, ctr)
+	}
+	t.Fatalf("start NATS on %s: Docker refused every one of %d published addresses as in use:\n%s", image, imageStartTries, strings.Join(refused, "\n"))
+	return nil, ""
 }
 
-// imageStart is the options of each start here: the arguments -c imageConfigPath and then args,
-// config at imageConfigPath, the network mode network ("" for Docker's default bridge), one CPU and
-// 512 MiB, as every container the repository's tests and proofs start is capped on a shared host
-// (a test server holds a few small streams), no port published (testbridge.NoPublish), and a wait
-// up to ready for the server's ready line: the time left of the test's wait on a server's own fact
-// (left), in place of testcontainers' own 60 s for the strategy and again for the log line, since
-// how long Docker takes to start a container on a loaded machine is not what any caller measures.
-// That line replaces the NATS module's own wait, a dial of a published client port.
-func imageStart(config string, args []string, network container.NetworkMode, ready time.Duration) []testcontainers.ContainerCustomizer {
-	return []testcontainers.ContainerCustomizer{
-		testcontainers.WithCmd(append([]string{"-c", imageConfigPath}, args...)...),
+func startImageAt(image, config string, serverArgs []string, host string, port int, ready time.Duration, options []testcontainers.ContainerCustomizer) (*tcnats.NATSContainer, error) {
+	return tcnats.Run(context.Background(), image, append([]testcontainers.ContainerCustomizer{
+		testcontainers.WithCmd(append([]string{"-c", imageConfigPath}, serverArgs...)...),
 		testcontainers.WithFiles(testcontainers.ContainerFile{
 			Reader:            strings.NewReader(config),
 			ContainerFilePath: imageConfigPath,
 			FileMode:          0o644,
 		}),
 		testcontainers.WithHostConfigModifier(func(hostConfig *container.HostConfig) {
-			hostConfig.NetworkMode = network
 			hostConfig.NanoCPUs = 1_000_000_000
 			hostConfig.Memory = 512 << 20
+			if host == "" {
+				return
+			}
+			if hostConfig.PortBindings == nil {
+				hostConfig.PortBindings = nat.PortMap{}
+			}
+			hostConfig.PortBindings[imageClientPort] = []nat.PortBinding{{HostIP: host, HostPort: strconv.Itoa(port)}}
 		}),
-		testbridge.NoPublish(),
 		testcontainers.WithWaitStrategyAndDeadline(ready, wait.ForLog("Server is ready").WithStartupTimeout(ready)),
-	}
+	}, options...)...)
 }
 
-// loggedAddress is the address and port, <address>:<port>, that the server ctr runs logged it
-// bound, in the last line of its log that line matches; what names the listener in a failure. The
-// start returned once the server logged that it was ready, which it logs after its listeners.
-func loggedAddress(t testing.TB, ctr testcontainers.Container, line *regexp.Regexp, what string) string {
-	t.Helper()
-	logs, err := ctr.Logs(context.Background())
+func localDaemon(ctx context.Context) (local bool, err error) {
+	provider, err := testcontainers.NewDockerProvider()
 	if err != nil {
-		t.Fatalf("read the log of NATS container %s for its %s address: %v", ctr.GetContainerID(), what, err)
+		return false, err
 	}
-	defer logs.Close()
-	text, err := io.ReadAll(logs)
+	defer func() { err = errors.Join(err, provider.Close()) }()
+	host, err := provider.DaemonHost(ctx)
 	if err != nil {
-		t.Fatalf("read the log of NATS container %s for its %s address: %v", ctr.GetContainerID(), what, err)
+		return false, err
 	}
-	found := line.FindAllSubmatch(text, -1)
-	if len(found) == 0 {
-		t.Fatalf("the server of NATS container %s logged no line %q, so its %s address is unknown; its log:\n%s", ctr.GetContainerID(), line, what, text)
-	}
-	return string(found[len(found)-1][1])
+	return localDaemonHost(host), nil
 }
 
-// reachable fails t unless this process opens a TCP connection to address, where a server on the
-// Docker daemon's network logged it listens for clients: a daemon whose network is not this
-// process's (a DOCKER_HOST on another machine, Docker Desktop's machine, a rootless Docker) runs
-// it where this process does not reach, and the start names that here rather than in each test.
-// The dial waits for the time left of the test's wait on a server's own fact (left), since how
-// long a loaded machine takes to answer is not what the start measures.
-func reachable(t testing.TB, address string) {
+func localDaemonHost(host string) bool {
+	ip := net.ParseIP(host)
+	return host == "localhost" || (ip != nil && ip.IsLoopback())
+}
+
+// ImageServer is the part of the container StartImageConfig returns that ImageURL reads.
+type ImageServer interface {
+	Inspect(context.Context) (*container.InspectResponse, error)
+	Host(context.Context) (string, error)
+}
+
+// ImageURL is the client URL of an image server StartImageConfig started: its client port, as
+// Docker published it, on the server's loopback address (startImage), or at the Docker daemon's
+// host where the port took Docker's default binding of every address.
+func ImageURL(t testing.TB, ctr ImageServer) string {
 	t.Helper()
-	conn, err := (&net.Dialer{Timeout: left(t)}).Dial("tcp", address)
+	ctx := context.Background()
+	info, err := ctr.Inspect(ctx)
 	if err != nil {
-		t.Fatalf("%s could not be reached from this process (%v): the NATS container runs on its Docker daemon's network (--network host), so the test must run in that network namespace, as with CI's test Docker, the job's own Docker or a rootful Docker on this Linux machine", address, err)
+		t.Fatalf("inspect the NATS container: %v", err)
 	}
-	_ = conn.Close()
+	if info.NetworkSettings == nil || len(info.NetworkSettings.Ports[imageClientPort]) == 0 {
+		t.Fatalf("the NATS container publishes no %s", imageClientPort)
+	}
+	binding := info.NetworkSettings.Ports[imageClientPort][0]
+	host := binding.HostIP
+	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+		if host, err = ctr.Host(ctx); err != nil {
+			t.Fatalf("read the Docker daemon's host: %v", err)
+		}
+	}
+	return "nats://" + net.JoinHostPort(host, binding.HostPort)
 }

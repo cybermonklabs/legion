@@ -134,10 +134,6 @@ func TestAStoppedTaskLeavesTheOtherTasksRunning(t *testing.T) {
 	}
 }
 
-// startsSince is every start of key's outbox newer than mark (lastOutboxID), oldest first: the
-// starts a write after mark queued. A start written over its task's start that no delivery ran is
-// among them, since it is a row of its own (record.Postgres.EnqueueStart), while the starts of its
-// role (roleStartsOf) name its agent no more often than before.
 func startsSince(t *testing.T, pool *pgxpool.Pool, key string, mark int64) []record.SuperviseRequest {
 	t.Helper()
 	var starts []record.SuperviseRequest
@@ -149,10 +145,6 @@ func startsSince(t *testing.T, pool *pgxpool.Pool, key string, mark int64) []rec
 	return starts
 }
 
-// seedAToE writes the plan of root, standing at admitted with its admission slot: tasks a to e of
-// one step each, each step its own agent's, but c, whose implementer is followed by its own tester,
-// which attests it, where c needs b, d needs a and c, and e needs d, so e is the task that merges,
-// each waiting. Its first step then starts a and b.
 func seedAToE(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
 	t.Helper()
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
@@ -219,8 +211,6 @@ func TestAStoppedTaskHoldsOnlyTheTasksThatNeedIt(t *testing.T) {
 	}
 }
 
-// keyed is the plan_task block of task id as a version gives it: "Do <id>." with text added, its
-// steps as words, `role` or `role:key`, and needs.
 func keyed(t *testing.T, id, text string, words []string, needs ...string) plan.Task {
 	t.Helper()
 	steps, err := plan.ParseSteps(strings.Join(words, " "))
@@ -230,7 +220,6 @@ func keyed(t *testing.T, id, text string, words []string, needs ...string) plan.
 	return plan.Task{ID: id, Text: "Do " + id + "." + text, Needs: needs, Steps: steps}
 }
 
-// stepWords is the stored steps of task of key's plan at its generation, each `role:key`.
 func stepWords(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string) []string {
 	t.Helper()
 	stored := planStandingOf(t, pool, engine, key, issueOf(t, pool, engine, key).Generation).plan
@@ -435,9 +424,6 @@ func TestAVersionMovesTheBaseOfAWaitingTaskAndNotOfAStartedOne(t *testing.T) {
 	planBaseChange(t, record.TaskRunning)
 }
 
-// Removing the only task that needs c makes c the merging task. Its base
-// moves from its join branch to main, even though its own block is unchanged. c's own tester
-// attests its work, so removing d, whose tester attested it too, leaves it attested.
 func planBaseChange(t *testing.T, state record.TaskState) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -498,11 +484,6 @@ func TestAVersionThatNeedsTheMergingTaskAtItsRetroIsRefused(t *testing.T) {
 	}
 }
 
-// keyedTesterStep seeds the root standing in testing at generation 1, whose plan holds tasks a,
-// `implementer reviewer:k`, which needs b and so is the task that merges, and b, `implementer
-// tester:k`, the agent of key k named k (seedKeyed): a waits and b runs at its tester's step,
-// step 2. The fixture explicitly starts that stored run under k's claim at entry 1, and writes
-// its step report under the same claim. It answers the engine the test drives, the root and k's claim.
 func keyedTesterStep(t *testing.T, pool *pgxpool.Pool) (*Engine, record.Issue, claim.Token) {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Testing)
@@ -516,8 +497,6 @@ func keyedTesterStep(t *testing.T, pool *pgxpool.Pool) (*Engine, record.Issue, c
 	return returnEngine(), root, k
 }
 
-// assertStepAndClaimAgree reads both directions from stored runs: the worker of b's tester
-// step and the current run owned by that claim must identify b's step 2.
 func assertStepAndClaimAgree(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, k claim.Token, when string) {
 	t.Helper()
 	var worker claim.Token

@@ -21,14 +21,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// defectHead is the head of the pull request a role saw a defect at: 40 lowercase hex.
 const defectHead = "4d2f6a0c8e1b3d5f7a9c0e2b4d6f8a1c3e5b7d90"
 
-// defectText is the defect these tests report.
 const defectText = "The retry never stops: internal/retry/loop.go:42 loops after the budget ends."
 
-// reportDefectAs posts report_defect with grant, naming issue, text and head, and check where it
-// is not empty.
 func reportDefectAs(h *harness, grant, issue, text, head, check string) *httptest.ResponseRecorder {
 	body := map[string]any{"grantId": grant, "issue": issue, "defect": text, "head": head}
 	if check != "" {
@@ -37,20 +33,17 @@ func reportDefectAs(h *harness, grant, issue, text, head, check string) *httptes
 	return h.request(http.MethodPost, "/legion/v1/defects/report", body, nil)
 }
 
-// withdrawDefectAs posts withdraw_defect with grant, naming issue, the defect's id and reason.
 func withdrawDefectAs(h *harness, grant, issue, defect, reason string) *httptest.ResponseRecorder {
 	return h.request(http.MethodPost, "/legion/v1/defects/withdraw",
 		map[string]any{"grantId": grant, "issue": issue, "defect": defect, "reason": reason}, nil)
 }
 
-// defectAnswer is what report_defect and withdraw_defect answer, read field by field.
 type defectAnswer struct {
 	Defect     string  `json:"defect"`
 	State      string  `json:"state"`
 	NextChange *uint64 `json:"nextChange"`
 }
 
-// answeredDefect holds recorder to a 200 and reads its answer.
 func answeredDefect(t *testing.T, recorder *httptest.ResponseRecorder) defectAnswer {
 	t.Helper()
 	if recorder.Code != http.StatusOK {
@@ -63,8 +56,6 @@ func answeredDefect(t *testing.T, recorder *httptest.ResponseRecorder) defectAns
 	return answer
 }
 
-// setIssueColumns runs `update issues set <set> where key = $1` with args after the key: the
-// record written as a test needs it, past the workflow.
 func setIssueColumns(t *testing.T, h *harness, key, set string, args ...any) {
 	t.Helper()
 	if _, err := h.store.Pool().Exec(context.Background(), "update issues set "+set+" where key = $1", append([]any{key}, args...)...); err != nil {
@@ -72,19 +63,12 @@ func setIssueColumns(t *testing.T, h *harness, key, set string, args ...any) {
 	}
 }
 
-// mergedWithItsMergerAtWork stands statusRoot in verifying through the merge itself: at its merge
-// with its merger at work (standAtTheMerge), then GitHub's merge of its pull request applied
-// through the daemon's own handlers (mergeThePullRequest). So the issue's record says the merger's
-// completion of the merged generation is owed because the merge said so, and no statement of this
-// test wrote it.
 func mergedWithItsMergerAtWork(t *testing.T, h *harness, handlers []intake.Handler, merger claim.Token) {
 	t.Helper()
 	standAtTheMerge(t, h, merger)
 	mergeThePullRequest(t, h, handlers)
 }
 
-// standAtTheMerge stands statusRoot in merging as GitHub's merge finds it: its merger, the claim
-// merger, at work on the entry its start raised, and its pull request open at defectHead.
 func standAtTheMerge(t *testing.T, h *harness, merger claim.Token) {
 	t.Helper()
 	acceptPhase(t, h, statusRoot, phase.Merging)
@@ -100,10 +84,6 @@ func standAtTheMerge(t *testing.T, h *harness, merger claim.Token) {
 	seedEntryRun(t, h, statusRoot, claim.RoleMerger, record.RunEntry{Entry: 1, Task: "Merge pull request #42."})
 }
 
-// mergeThePullRequest applies GitHub's merge of statusRoot's pull request through the daemon's own
-// handlers, and fails the test unless the issue then stands in verifying. Whether the merger's
-// completion of the merged generation is owed is what the workflow reads from the merger's row at
-// the merge (record.Issue.MergerCompletionOwed).
 func mergeThePullRequest(t *testing.T, h *harness, handlers []intake.Handler) {
 	t.Helper()
 	if _, err := intake.ApplyFact(context.Background(), h.store.Pool(), "github", "merged-"+statusRoot, intake.PullRequestMerged{
@@ -116,7 +96,6 @@ func mergeThePullRequest(t *testing.T, h *harness, handlers []intake.Handler) {
 	}
 }
 
-// issuePhaseOf is where key's record stands now.
 func issuePhaseOf(t *testing.T, h *harness, key string) phase.Phase {
 	t.Helper()
 	var at phase.Phase
@@ -126,7 +105,6 @@ func issuePhaseOf(t *testing.T, h *harness, key string) phase.Phase {
 	return at
 }
 
-// defectRow is one row of defects, as these tests read it.
 type defectRow struct {
 	id         int64
 	generation int64
@@ -139,7 +117,6 @@ type defectRow struct {
 	reason     string
 }
 
-// defectRows is every defect of issue, oldest first.
 func defectRows(t *testing.T, h *harness, issue string) []defectRow {
 	t.Helper()
 	rows, err := h.store.Pool().Query(context.Background(), `select id, generation, kind, text, role, head, check_block,
@@ -162,8 +139,6 @@ func defectRows(t *testing.T, h *harness, issue string) []defectRow {
 	return got
 }
 
-// seedDefect records defect on its issue through the record layer and answers its id: a reason
-// the daemon read (a check's, a production check's) or a defect another call reported.
 func seedDefect(t *testing.T, h *harness, defect record.Defect) int64 {
 	t.Helper()
 	var id int64
@@ -177,7 +152,6 @@ func seedDefect(t *testing.T, h *harness, defect record.Defect) int64 {
 	return id
 }
 
-// noticesOfKindOn counts the notices of kind queued on issue.
 func noticesOfKindOn(t *testing.T, h *harness, issue, kind string) int {
 	t.Helper()
 	var count int
@@ -188,7 +162,6 @@ func noticesOfKindOn(t *testing.T, h *harness, issue, kind string) int {
 	return count
 }
 
-// storedWaitOn reads the stored wait of issue (issues.close_wait), the zero wait where none is stored.
 func storedWaitOn(t *testing.T, h *harness, issue string) record.StoredWait {
 	t.Helper()
 	var encoded []byte
@@ -205,9 +178,6 @@ func storedWaitOn(t *testing.T, h *harness, issue string) record.StoredWait {
 	return wait
 }
 
-// closeWaitRequestsOn is the id of each request for new work the close of issue waits on: the
-// close's own rule (record.CloseWaitOf) over the open defects the record holds of issue, which is
-// what the workflow hands it.
 func closeWaitRequestsOn(t *testing.T, h *harness, issue string) []string {
 	t.Helper()
 	var open []record.Defect
@@ -368,10 +338,6 @@ func TestReportDefectAnswersEachCase(t *testing.T) {
 		})
 	}
 
-	// Who owns the issue is held twice: the route holds a phase worker to its own issue and refuses
-	// the controller, and the workflow holds an architect to the rule of sign_off. Each of these
-	// callers would be taken by the other holds alone: the child's implementer stands in retro as
-	// the root does, and the child's architect is an architect of the tree.
 	for _, tc := range []struct {
 		name  string
 		grant func(t *testing.T, h *harness) string
@@ -428,9 +394,6 @@ func TestReportDefectAnswersEachCase(t *testing.T) {
 		})
 	}
 
-	// A check is a typed block's id, which holds any character that is not a control character, up
-	// to Dispatch's own bound: a role naming one of these reports with it rather than being refused
-	// and having to report without it, which would leave the report joining no reason.
 	for _, check := range []string{"q:1", "décision", "a b", "c-done", strings.Repeat("c", dispatchbody.MaxBlockIDBytes)} {
 		t.Run("the check "+check+" is a block id the report takes", func(t *testing.T) {
 			t.Parallel()
@@ -446,8 +409,6 @@ func TestReportDefectAnswersEachCase(t *testing.T) {
 		})
 	}
 
-	// The head of a pull request in a SHA-256 repository is 64 lowercase hex digits, and a report
-	// at it is recorded with that head, as one at a SHA-1 repository's 40 is.
 	t.Run("a head of a SHA-256 repository is recorded", func(t *testing.T) {
 		t.Parallel()
 		h, _, _ := statusHarness(t)
@@ -496,8 +457,6 @@ func TestReportDefectAnswersEachCase(t *testing.T) {
 func TestWithdrawDefectAnswersEachCase(t *testing.T) {
 	t.Parallel()
 
-	// reported is the harness with the root in retro and one defect its implementer reported, that
-	// defect's id, and the implementer's claim.
 	reported := func(t *testing.T) (*harness, string, liveClaim) {
 		t.Helper()
 		h, _, _ := statusHarness(t)
@@ -528,8 +487,6 @@ func TestWithdrawDefectAnswersEachCase(t *testing.T) {
 		}
 	})
 
-	// A request for new work that the controller or an architect made is the owning architect's
-	// to withdraw, as a reported defect is, and its withdrawal ends the close's wait on it.
 	t.Run("the owning architect withdraws a request the controller made with its reason", func(t *testing.T) {
 		t.Parallel()
 		h, _, _ := statusHarness(t)
@@ -559,8 +516,6 @@ func TestWithdrawDefectAnswersEachCase(t *testing.T) {
 		}
 	})
 
-	// Only the owning architect withdraws: the route refuses a phase worker and the controller, and
-	// the workflow an architect of the tree that does not own the issue by the rule of sign_off.
 	for _, tc := range []struct {
 		name  string
 		grant func(t *testing.T, h *harness, implementer liveClaim) string
@@ -582,8 +537,6 @@ func TestWithdrawDefectAnswersEachCase(t *testing.T) {
 		})
 	}
 
-	// The reason is written into close-wait.md, so it is held to what Dispatch takes in a document's
-	// message as the defect's text is.
 	for _, tc := range []struct {
 		name, reason, code string
 	}{
@@ -615,7 +568,6 @@ func TestWithdrawDefectAnswersEachCase(t *testing.T) {
 			t.Parallel()
 			h, _, _ := statusHarness(t)
 			setIssue(t, h, statusRoot, func(issue *record.Issue) { issue.Phase, issue.Status = phase.Verifying, "testing" })
-			// A check's reason names its deciding result, as the record requires of it.
 			reason := record.Defect{Issue: statusRoot, Generation: 1, Kind: kind, Text: "it failed", Check: "c-done",
 				ReportedAt: time.Date(2026, 11, 27, 5, 0, 0, 0, time.UTC)}
 			if kind == record.DefectKindCheck {
@@ -649,8 +601,6 @@ func TestWithdrawDefectAnswersEachCase(t *testing.T) {
 		refused(t, withdrawDefectAs(h, architect.grant(t), statusRoot, strconv.FormatInt(id, 10), "fixed"), http.StatusConflict, "DEFECT_IN_MERGED_CHANGE")
 	})
 
-	// A request for new work a person made ends with no pull request only on that person's word:
-	// the owning architect asks the person, whose done closes the issue.
 	t.Run("a request of a person is refused DEFECT_REQUEST_OF_A_PERSON", func(t *testing.T) {
 		t.Parallel()
 		h, _, _ := statusHarness(t)
@@ -710,9 +660,6 @@ func TestAWithdrawalStaysInTheWaitUntilAVersionShowsIt(t *testing.T) {
 				ids = append(ids, seedDefect(t, h, record.Defect{Issue: statusRoot, Generation: 1, Kind: record.DefectKindDefect, Text: text,
 					Role: tc.reporter, Head: defectHead, ReportedAt: reportedAt}))
 			}
-			// The second reason runs onto a line of its own by a carriage return, which Dispatch
-			// turns into a line feed when it parses the upload: a document that split the text on
-			// "\n" alone would write that part at the start of a line.
 			reasons := []string{"same as the cache defect", "fixed by the retro\r## Closed"}
 			architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
 			for i, reason := range reasons {
@@ -732,11 +679,6 @@ func TestAWithdrawalStaysInTheWaitUntilAVersionShowsIt(t *testing.T) {
 					t.Errorf("close-wait.md lacks the reason %q:\n%s", reason, document)
 				}
 			}
-			// Dispatch reads the document as it stands after that normalisation
-			// (dispatchbody.LineFeeds): every line of a role's text sits four spaces past its
-			// item's content column, which CommonMark reads as code whatever the line holds, so
-			// none of them is a heading. A block quote would not do: `> ## Closed` is a heading
-			// inside the quote.
 			for _, line := range strings.Split(dispatchbody.LineFeeds(document), "\n") {
 				if strings.TrimSpace(line) == "## Closed" && !strings.HasPrefix(line, "      ") {
 					t.Errorf("close-wait.md holds a line of a reason where CommonMark reads a heading:\n%s", document)
@@ -749,7 +691,6 @@ func TestAWithdrawalStaysInTheWaitUntilAVersionShowsIt(t *testing.T) {
 	}
 }
 
-// closeWaitDocumentOn is close-wait.md as the row that writes it renders issue's record now.
 func closeWaitDocumentOn(t *testing.T, h *harness, issue string) string {
 	t.Helper()
 	var document string
@@ -770,6 +711,7 @@ func closeWaitDocumentOn(t *testing.T, h *harness, issue string) string {
 // report in retro, the first defect of a fresh record, and the owning architect's withdrawal of
 // it (`defect-report.json` and `defect-withdraw.json`, which the contracts package parses).
 func TestTheDefectCallsAnswerTheirGoldens(t *testing.T) {
+	t.Parallel()
 	h, _, _ := statusHarness(t)
 	acceptPhase(t, h, statusRoot, phase.Retro)
 	implementer := newLiveClaim(t, h, statusRoot, claim.RoleImplementer)

@@ -42,11 +42,6 @@ import (
 // the image before Bazel runs a test; keep it a single-line string constant.
 const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:bb05d66d2963b1cc48073190781c3dd29e2c4c88a2ae2986bf58e38c86d89c6e"
 
-// The variables an opted-in target gives this package. TESTS3_WEED is the runfiles path of
-// SeaweedFS's weed, supplied as $(rlocationpath //bazel/seaweedfs:weed) with that label in data.
-// The other five describe //bazel/seaweedfs:server for a target that opts into the seaweedfs
-// service: its S3 endpoint, its master's and filer's weed addresses, its -filer.collection, and
-// its log.
 const (
 	weedEnv            = "TESTS3_WEED"
 	endpointEnv        = "TESTS3_ENDPOINT"
@@ -57,15 +52,8 @@ const (
 	logEnv             = "TESTS3_LOG"
 )
 
-// collection is the -filer.collection of each server this package starts itself from the runfiles
-// weed: the collection the filer writes its own files into, and never a bucket's name.
-// one-collection.sh grows it and the bucket's collection before anything is written, so no write
-// grows a collection; that file says why a write must not.
 const collection = "tests3"
 
-// oneCollection is one-collection.sh, the one implementation of that rule, which
-// .github/scripts/dispatch-browser-wait-for-store.sh runs for the browser suite's server too.
-//
 //go:embed one-collection.sh
 var oneCollection string
 
@@ -73,39 +61,14 @@ var oneCollection string
 const noServer = "neither " + endpointEnv + " nor " + weedEnv + " is set, so there is no S3-compatible server to run the test against: " +
 	"run bazel test <the test's target>, whose seaweedfs service (services = [\"seaweedfs\"] in its BUILD.bazel) starts one and sets both."
 
-// scriptDeadline bounds one run of a step of one-collection.sh. The script bounds each wait of its
-// own and fails by name when one runs out, and the head of that file says how. A prepare whose
-// waits each ran to the end of their bounds would take at most 233 s: 71 s for the volume server
-// (its 60 s, a second's pause and one request's 10 s), 21 s for each of the two grows, and 60 s for
-// each of two shells, the one that makes the bucket and the one that lists the collections; a
-// check, 70 s. On a store that stops answering, the first wait that meets it fails by name within
-// its own bound, 71 s at most. prepare ended within seconds of the S3 port answering in this
-// script's runs on a dev box, and 11 to 12 s after it with the volume server held back 10 s. So a
-// step still running at 6 minutes is one the script did not end, and it fails the test by name,
-// where the Go timeout that rules_go sets from the target's Bazel timeout would end the whole
-// package with no name.
 const scriptDeadline = 6 * time.Minute
 
-// requestDeadline bounds one request to the server. Its answers come within a second, and a
-// write that waits on storage being made gets its 500 when the filer gives up after 10 s, so a
-// request still open at a minute is to a server that stopped answering.
 const requestDeadline = time.Minute
 
-// portDeadline bounds a start of this store until its S3 port answers, in both places that start
-// it: startWeedServer's wait here, and the S3 port's wait of
-// .github/scripts/dispatch-browser-wait-for-store.sh in the shard job. The wait ends when the
-// port answers; its 2 minutes decide only a store that never does, and are the slowest store start
-// read in CI, 66.2 s, plus 15 per cent, rounded up to the next whole minute.
 const portDeadline = 2 * time.Minute
 
-// stopDeadline bounds the wait for a server startWeedServer started to exit once it was killed,
-// and for a step of one-collection.sh to give up its output once its deadline killed it.
 const stopDeadline = 10 * time.Second
 
-// server is a SeaweedFS server one-collection.sh runs against, and collection its
-// -filer.collection: its master's and filer's addresses in weed's form,
-// <host>:<port>.<gRPC port>, its log, its weed, and a directory for its scripts. A process start
-// also records its ports in portFlags' order.
 type server struct {
 	endpoint, master, filer, log string
 	weed, dir                    string
@@ -123,19 +86,15 @@ type server struct {
 func Start(t testing.TB, bucket string) string {
 	t.Helper()
 	ctx := context.Background()
-	// Each phase logs one line as it ends, so the Time of that line's go test -json event splits the
-	// test's time into the server's start, its prepare, the first object and its checks.
 	s := serverFor(t)
 	endpoint := s.endpoint
 	path := s.script(t, "one-collection.sh", oneCollection)
-	// prepare makes the bucket and grows its collection and the server's own.
 	collections := s.collection + "," + bucket
 	t.Log("tests3: the S3 port answers")
 	if code, output := runServerScript(ctx, t, s, path, "prepare", collections); code != 0 {
 		t.Fatalf("give the S3-compatible server the bucket and its collections: exit %d:\n%s", code, output)
 	}
 	t.Log("tests3: prepare ended")
-	// The first object, written, read back and deleted, which proves the server takes one.
 	object := endpoint + "/" + bucket + "/tests3-readiness"
 	if status, body := call(ctx, t, http.MethodPut, object, "ready"); status != http.StatusOK {
 		t.Fatalf("write the first object: %d %s", status, body)
@@ -151,8 +110,6 @@ func Start(t testing.TB, bucket string) string {
 		t.Fatalf("check the S3-compatible server after its first write: exit %d:\n%s", code, output)
 	}
 	t.Log("tests3: check ended")
-	// The same check when the test is done with the server, so a write of the test's own that
-	// grew storage fails it by name. A cleanup registered after the server's runs before it.
 	t.Cleanup(func() {
 		if code, output := runServerScript(ctx, t, s, path, "check", collections); code != 0 {
 			t.Errorf("check the S3-compatible server after the test: exit %d:\n%s", code, output)
@@ -163,11 +120,6 @@ func Start(t testing.TB, bucket string) string {
 	return endpoint
 }
 
-// serverFor is the server TESTS3_ENDPOINT names, which the target's seaweedfs service gives ready
-// before the test starts, or else one this starts from TESTS3_WEED. Configured runfiles inputs
-// never fall back to the host. With neither variable it fails t under Bazel, whose target has lost
-// its server, and on GitHub Actions, where GITHUB_ACTIONS is "true" and a skip would be a pass that
-// tested nothing, which the remote cache would keep; elsewhere it skips t.
 func serverFor(t testing.TB) server {
 	t.Helper()
 	endpoint, configured := os.LookupEnv(endpointEnv)
@@ -216,9 +168,6 @@ func toolPath(t testing.TB, name string) string {
 	return path
 }
 
-// portFlags are weed server's flags for the ports a process start listens on, each gRPC port
-// among them: a weed shell reaches an unnamed gRPC port at the HTTP port plus 10000, which can
-// pass 65535 for a port the kernel chose, so each address names it.
 var portFlags = []string{
 	"-master.port", "-master.port.grpc",
 	"-volume.port", "-volume.port.grpc",
@@ -226,16 +175,6 @@ var portFlags = []string{
 	"-s3.port", "-s3.port.grpc",
 }
 
-// startWeedServer starts a server of t's own from weedPath, with its own data directory and log,
-// killed when t ends, and answers once GET / on its S3 port answers 200 within portDeadline.
-// An early exit or a deadline fails t with the end of its log. Preparation through weed.Start's
-// return is process-start in the timing file; then through GET / with 200 is process-ready.
-//
-// It listens on 127.0.0.1 alone, on ports the kernel chose and t holds for its whole life
-// (testport.Reserve): each reservation binds with SO_REUSEADDR and never listens, so weed binds
-// beside it and no other socket asking the kernel for a port gets one of them. The filer's and
-// S3 gateway's unix sockets use a short directory of t's own (testtmp), so none is left behind.
-// The rest of its flags are //bazel/seaweedfs:server's (bazel/seaweedfs/weed_server.sh).
 func startWeedServer(t testing.TB) server {
 	t.Helper()
 	began := time.Now()
@@ -282,7 +221,6 @@ func startWeedServer(t testing.TB) server {
 		exit = weed.Wait()
 		close(exited)
 	}()
-	// Start registers its final check after this cleanup, so that check runs before the kill.
 	t.Cleanup(func() {
 		defer func() { _ = log.Close() }()
 		_ = weed.Process.Kill()
@@ -314,7 +252,6 @@ func startWeedServer(t testing.TB) server {
 	}
 }
 
-// tail is the last 200 lines of the file at path, as one-collection.sh prints a server's log.
 func tail(path string) string {
 	text, err := os.ReadFile(path)
 	if err != nil {
@@ -324,8 +261,6 @@ func tail(path string) string {
 	return string(bytes.Join(lines[max(0, len(lines)-200):], []byte("\n")))
 }
 
-// script writes text beside s, under the fork lock because servers start commands beside other
-// tests' writes (testexec.WriteFile).
 func (s server) script(t testing.TB, name, text string) string {
 	t.Helper()
 	path := filepath.Join(s.dir, name)
@@ -335,9 +270,6 @@ func (s server) script(t testing.TB, name, text string) string {
 	return path
 }
 
-// runServerScript runs one step of the script at path beside s, for collections, one-collection.sh's
-// list, with s's own weed first on PATH, and fails t where the step could not run or did not end
-// within scriptDeadline.
 func runServerScript(ctx context.Context, t testing.TB, s server, path, step, collections string) (int, string) {
 	t.Helper()
 	code, output, err := runWeedScriptWithin(ctx, s, path, step, collections, scriptDeadline)
@@ -347,9 +279,6 @@ func runServerScript(ctx context.Context, t testing.TB, s server, path, step, co
 	return code, output
 }
 
-// runWeedScriptWithin runs the script for collections and s's log, master and filer. At the
-// deadline its whole process group is killed, including weed shell, timeout and wget, so no
-// step the deadline ended is left running.
 func runWeedScriptWithin(ctx context.Context, s server, path, step, collections string, deadline time.Duration) (int, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
@@ -376,8 +305,6 @@ func runWeedScriptWithin(ctx context.Context, s server, path, step, collections 
 	return 0, output.String(), nil
 }
 
-// call sends one anonymous request with body and answers the status and the body of the answer;
-// a request with no answer within requestDeadline fails t.
 func call(ctx context.Context, t testing.TB, method, url, body string) (int, string) {
 	t.Helper()
 	status, answer, err := request(ctx, method, url, body, requestDeadline)
@@ -387,8 +314,6 @@ func call(ctx context.Context, t testing.TB, method, url, body string) (int, str
 	return status, answer
 }
 
-// request is call with its deadline given, which answers an error naming the request when it
-// could not be sent or had no whole answer by then.
 func request(ctx context.Context, method, url, body string, deadline time.Duration) (int, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()

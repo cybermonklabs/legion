@@ -145,8 +145,8 @@ Each bullet says what the helper does not do, so a site that must keep its own b
 
 - A listener a client dials — a test NATS server, a relay, proxy or fake in front of one — listens on `testport.ListenLoopback()`, in `packages/envoy` and in `packages/daemon` alike: a port the kernel chooses at a loopback address of its own, one of `127.0.0.0/8` chosen at random on Linux (`LoopbackIP`), and `127.0.0.1` elsewhere.
   A client a test leaves behind keeps dialing its server's address (a bus client reconnects forever), and the kernel gives a freed port to the next listener that asks, in the same test binary or in another one `go test` runs beside it; on `127.0.0.1` that listener's test takes the stranger's connections for its own.
-  So does every server `packages/envoy/internal/testnats` and `packages/daemon/internal/testnats` start in its process: an in-process server's relay and nats-server's own client, monitoring and route listeners, a leaf node listener a test's configuration opens (in `packages/envoy` the configuration names a `testport.LoopbackIP` address itself, since the start sets only the client and monitoring hosts), and, in `packages/envoy`, the client listener of a NATS container on the host's network (`-a` at a `testport.LoopbackIP` address, `-p -1`), so a leftover client cannot reach it, whichever port it gets.
-  The daemon's release containers (`internal/testnats/cmd/natsimage`) run on the host's network at `127.0.0.1`, on ports the kernel chooses; there the leak check (`leakcheck.go`) is what fails the test that leaves a client behind.
+  So does every server `packages/envoy/internal/testnats` and `packages/daemon/internal/testnats` start in its process: an in-process server's relay and nats-server's own client, monitoring and route listeners, a leaf node listener a test's configuration opens (in `packages/envoy` the configuration names a `testport.LoopbackIP` address itself, since the start sets only the client and monitoring hosts), and, in `packages/envoy`, a container's published client port, so a leftover client cannot reach it, whichever port it gets.
+  The daemon's containers run through Testcontainers, which publishes their ports on the host; there the leak check (`leakcheck.go`) is what fails the test that leaves a client behind.
   `internal/testnats/cmd/natsd` serves the scripts and TypeScript stacks.
   Without `-a`, it selects its loopback address through `testport.Claim`.
   On Linux, its ownership record reserves that address.
@@ -168,7 +168,9 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   The event store helper (`internal/eventstoreimage`) runs the store's NATS, ClickHouse and reader on a Docker network of the store's own, publishing nothing, and the test dials each at its address there (`testbridge.Address`).
 
 - Three listeners keep their own addresses, each for its own reason.
-  `internal/smoke`'s NATS container is on a Docker network of the test's own and publishes no port: the listener container reaches it there by its alias, and the test process dials it at its address on that network (`testbridge.Address`) before the listener starts, to provision the buckets the listener copies (`startSmokeNATS`), and from `TestSmokeASendWhileTheStreamLacksTheAgentSubjectAnswers503`, which creates and narrows the stream there before the listener starts, then subscribes there and reads the stream to see that a refused send leaves nothing.
+  `internal/smoke`'s NATS container is on a Docker network of the test's own and publishes no port:
+  the listener container reaches it there by its alias, and the test process dials it at its address on that network (`testbridge.Address`)
+  before the listener starts, to provision the buckets the listener copies (`startSmokeNATS`).
   `infra/core`'s `nats_monitor_test.go` server keeps the address its start script binds, which is what that test checks.
   `infra/host/heldportwrapper`'s test address accepts no connection, so a stranger changes nothing it checks.
   A test closes every client it opens before its server, and registers the close as soon as the connect succeeds, so a setup that fails closes it too: a client left open, a bus client among them, keeps dialing its server's address after its test has ended, and reaches the test server of any binary that later gets that port.
