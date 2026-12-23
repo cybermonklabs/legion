@@ -143,18 +143,23 @@ private theorem arriveGrant (faulty : Bool) : SenderStep (settled faulty) offere
 private theorem receiveGrant (faulty : Bool) : SenderStep (settled faulty) arrived .daemon (.receive grantRef) (settledSender faulty) := by
   cases faulty <;> exact .receive _ _ (.grant (reply _)) notWork (by intro h; cases h) rfl rfl rfl rfl
 
-private def sample (faulty : Bool) : Nat → RuleRunner.State
+private def commonSample : Nat → RuleRunner.State
   | 0 => RuleRunner.grantLaunchState merge 0
   | 1 => RuleRunner.grantLaunchState merge 1
   | 2 => RuleRunner.grantLaunchState merge 2
-  | 3 => raceState merge faulty 0
-  | 4 => raceState merge faulty 1
-  | 5 => raceState merge faulty 2
-  | 6 => ready
+  | 3 => raceState merge false 0
+  | 4 => raceState merge false 1
+  | 5 => raceState merge false 2
+  | _ => ready
+
+private def divergedSample (faulty : Bool) : Nat → RuleRunner.State
   | 7 => replied faulty
   | 8 => created faulty
   | 9 => reparented faulty
   | _ => settled faulty
+
+private def sample (faulty : Bool) (n : Nat) : RuleRunner.State :=
+  if n ≤ 6 then commonSample n else divergedSample faulty n
 
 def label : Nat → RuleRunner.Event
   | 0 => RuleRunner.grantLaunchEvent 0
@@ -182,11 +187,12 @@ def signal : Nat → Option SenderAction
   | 12 => some (.receive grantRef)
   | _ => none
 
-private def sender (faulty : Bool) : Nat → SenderState
-  | 11 => offered
-  | 12 => arrived
-  | _ + 13 => settledSender faulty
-  | _ => {}
+private def sender (faulty : Bool) (n : Nat) : SenderState :=
+  if n < 11 then {} else
+    match n with
+    | 11 => offered
+    | 12 => arrived
+    | _ => settledSender faulty
 
 private theorem keepsFleet {s t : RuleRunner.State} {p e} (actual : RuleRunner.Step Original s p (.fleet e) t)
     (guard : (rules true).permitsNativeFleet s e t.fleet) : RuleRunner.Step (rules true) s p (.fleet e) t := by
@@ -476,15 +482,8 @@ private theorem tailTicks {faulty : Bool} {tail : Runner (rules faulty)} {states
 
 private theorem sameRaceStates (n : Nat) (early : n ≤ 6) :
     sample false n = sample true n ∧ sender false n = sender true n := by
-  rcases n with _ | _ | _ | _ | _ | _ | _ | later
-  · exact ⟨rfl, rfl⟩
-  · exact ⟨rfl, rfl⟩
-  · exact ⟨rfl, rfl⟩
-  · exact ⟨rfl, rfl⟩
-  · exact ⟨rfl, rfl⟩
-  · exact ⟨rfl, rfl⟩
-  · exact ⟨rfl, rfl⟩
-  · omega
+  have noMail : n < 11 := by omega
+  simp only [sample, sender, if_pos early, if_pos noMail, and_self]
 
 private theorem sharedStates (a : Runner Original) (b : Runner (rules true))
     (aUniform aAt aMail bUniform bAt bMail) :
@@ -524,11 +523,21 @@ private theorem followsRaceTail {faulty : Bool} {r : Runner (rules faulty)}
   ⟨follows.1, tailStarts (faulty := faulty) initial follows, raceTailMail (faulty := faulty) follows,
     tailTicks (faulty := faulty) follows, fair⟩
 
-private theorem pairedRaceTails :
+private theorem raceTailsFromPolicies
+    (good : Policy Original Nat Unit) (bad : Policy (rules true) Nat Unit)
+    (same : bad.scheduler = good.scheduler)
+    (goodTail : ∀ {a states actions}, states 0 = 0 → good.Follows a states actions → Temporal a → RaceTail false a)
+    (badTail : ∀ {b states actions}, states 0 = 0 → bad.Follows b states actions → Temporal b → RaceTail true b) :
     ∃ (a : Runner Original) (b : Runner (rules true)), RaceTail false a ∧ RaceTail true b := by
-  have paired := Policy.pairedFairRun (policy false) (policy true) rfl 0
-  obtain ⟨a, b, _, _, start, ga, ba, aFair, bFair⟩ := paired
-  exact ⟨a, b, followsRaceTail (faulty := false) start ga aFair, followsRaceTail (faulty := true) start ba bFair⟩
+  obtain ⟨a, b, _, _, start, ga, ba, aFair, bFair⟩ := Policy.pairedFairRun good bad same 0
+  exact ⟨a, b, goodTail start ga aFair, badTail start ba bFair⟩
+
+private theorem pairedRaceTails :
+    ∃ (a : Runner Original) (b : Runner (rules true)), RaceTail false a ∧ RaceTail true b :=
+  raceTailsFromPolicies (policy false) (policy true)
+    (Settled.sameClockSchedule (raceQuiet false) (raceQuiet true) .original .stopRace (emptySlots false) (emptySlots true))
+    (fun start follows fair => followsRaceTail (faulty := false) start follows fair)
+    (fun start follows fair => followsRaceTail (faulty := true) start follows fair)
 
 /-- Both arms fulfill the same external inputs and clean up the exact
 obsolete holding. The mutant's old-ID commitment, not a later release,

@@ -443,6 +443,12 @@ def policy {s mail} (q : CutQuiet s mail) (profile : Profile) (empty : (fleet s)
     Policy profile.rules Nat Unit :=
   policyWithRelease q profile (fun _ => emptyReleaseQuiet empty profile.rules)
 
+theorem sameClockSchedule {s t mail otherMail} (a : CutQuiet s mail) (b : CutQuiet t otherMail)
+    (left right : Profile) (aEmpty : (fleet s).occupied = []) (bEmpty : (fleet t).occupied = []) :
+    (policy b right bEmpty).scheduler = (policy a left aEmpty).scheduler := rfl
+
+#print axioms sameClockSchedule
+
 #print axioms policyWithRelease
 #print axioms policy
 
