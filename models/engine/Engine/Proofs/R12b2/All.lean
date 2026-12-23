@@ -15,4 +15,5 @@ import Engine.Proofs.R12b2.Violations
 import Engine.Proofs.R12b2.WorkCommit
 import Engine.Proofs.R12b2.WorkerLaunch
 import Engine.Proofs.R12b2.WorkerClockControls
+import Engine.Proofs.R12b2.WorkerMeter
 import Engine.Proofs.R12b2.WorkOriginal
