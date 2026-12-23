@@ -44,7 +44,6 @@ import Engine.Proofs.R9BSilent.RestoredDrainOutcome
 import Engine.Proofs.R9BSilent.CrossDutyControl
 import Engine.Proofs.R9BSilent.NudgeInstallHistory
 import Engine.Proofs.R9BSilent.CompetingDeparture
-import Engine.Proofs.R9BSilent.TerminalOrdinaryReady
-import Engine.Proofs.R9BSilent.LatestAbortRetirement
 import Engine.Proofs.R9BSilent.FirstNudgeInstall
 import Engine.Proofs.R9BSilent.DrainFenceOrigin
+import Engine.Proofs.R9BSilent.NudgeOnwardStamps

@@ -37,7 +37,6 @@ private theorem replayViewOrigin {s t : RuleRunner.State} {p e} (step : RuleRunn
   case applyStop =>
     apply mappedView rfl
     intro cursor
-    simp only [RuleRunner.Rules.stopGap]
     split
     · exact Or.inl rfl
     · exact Or.inr rfl
@@ -84,7 +83,8 @@ theorem replayObservedRunEpochNotFuture (r : Runner Original) (boot : Boots r) (
           rw [found] at observed
           have exactEpoch := congrArg Prod.snd (Option.some.inj observed)
           obtain ⟨next, recorded, monotone⟩ := Outbox.issueRunEpochAdvances r n issue row found (n+1) (Nat.le_succ _)
-          exact ⟨next, recorded, exactEpoch ▸ monotone⟩
+          change row.row.basis.epoch = ep at exactEpoch
+          exact ⟨next, recorded, by omega⟩
 
 #print axioms replayObservedRunEpochNotFuture
 
