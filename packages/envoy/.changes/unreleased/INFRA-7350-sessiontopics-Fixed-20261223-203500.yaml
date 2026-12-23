@@ -1,0 +1,5 @@
+kind: Fixed
+body: The session-topic analyzer runs in Bazel's non-race Go builds as well as the Envoy code-rules check.
+time: 2026-12-23T20:35:00Z
+custom:
+    Issue: INFRA-7350
