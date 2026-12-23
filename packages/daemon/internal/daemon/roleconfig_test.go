@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
-// The tmux boot gate reads each named role's PI_CONFIG_FILES as its pane will start Oh My Pi on it
-// (runtime.tmux.pi_config_files, then the role's own): a role file Oh My Pi cannot parse refuses
-// the boot, naming the role, the file and Oh My Pi's error line, rather than failing each launch of
-// that role; a role file Oh My Pi starts on, or no key at all, passes.
 func TestTheTmuxBootGateRefusesARoleOverlayOhMyPiCannotParse(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -59,10 +55,7 @@ func TestTheTmuxBootGateRefusesARoleOverlayOhMyPiCannotParse(t *testing.T) {
 	}
 }
 
-// The gate boot builds for a tmux daemon (prepare) refuses a role file Oh My Pi cannot parse,
-// before the plugin gate's load probes run, naming the role and the file.
 func TestTheTmuxBootRefusesARoleOverlayOhMyPiCannotParse(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
 	t.Setenv("LEGION_TEST_PG_DSN", "postgres://legion:legion@127.0.0.1:1/legion?sslmode=disable&connect_timeout=1")
 	dir := t.TempDir()
 	omp := filepath.Join(dir, "omp")
@@ -97,14 +90,6 @@ func TestTheTmuxBootRefusesARoleOverlayOhMyPiCannotParse(t *testing.T) {
 	}
 }
 
-// The tmux boot gate reads, from one help of the configured Oh My Pi as a pane runs it, whether it
-// takes the --resume-in-cwd every pane's resume carries (checkPaneResumeInCWD). Help that lists
-// the flag passes. Help that lists no such flag, and help that could not be read, refuse the boot,
-// naming the Oh My Pi's version or that it could not be read, and naming the invocation without
-// the launch prefix's argument, which can carry a credential. A deployment that puts every phase
-// worker on Claude Code still reads it, since its architect runs on Oh My Pi alone: no
-// configuration has no Oh My Pi role. A regression that passed such an Oh My Pi would leave every
-// resumed pane stopping at an unknown flag; one that quoted the prefix would print its secret.
 func TestTheTmuxBootGateRefusesAnOhMyPiThatDoesNotTakeResumeInCWD(t *testing.T) {
 	t.Parallel()
 	const token = "madeUpPrefixToken0123456789"

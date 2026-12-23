@@ -20,24 +20,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-// namedSync is a synchronize from a listener that sends its before and its sender.
 func namedSync(before, head, sender string, at time.Time) intake.Fact {
 	return intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Before: before, Sender: sender, HeadSHA: head, UpdatedAt: at}
 }
 
-// sentPush is a push by sender, the account the push's webhook names.
 func sentPush(before, after, sender string) intake.Fact {
 	push := pushedFromTo(before, after, sender).(intake.Push)
 	push.Sender = sender
 	return push
 }
 
-// A synchronize older than the newest applied (classify.LateLifecycle) moves no head and opens and
-// reopens no head run. With no head run open, or with one none of whose arrivals it can be a
-// skipped move of (classify.NameMove), it changes nothing at all: every table reads as before it.
-// With an arrival that waits for it - a synchronize said the branch moved from a head the record
-// never held - it records the move's push by its sender on the head run and replays the run, which
-// can close it; the head stays where it was.
 func TestALateSynchronizeOnlyNamesTheMoveAWaitingArrivalTook(t *testing.T) {
 	t.Parallel()
 	const dev = "legion-implementer[bot]"
@@ -206,8 +198,6 @@ func recoverySync(before, head string, at time.Time) intake.PullRequestSynchroni
 	return intake.PullRequestSynchronized{Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-208", Before: before, HeadSHA: head, UpdatedAt: at}
 }
 
-// An open pull request on a finished issue receives no ordinary merge-state reads. A head
-// read requested here can only come from recovery, not from a review waiting to advance.
 func headRecoveryFixture(t *testing.T, head string, at time.Time) (*pgxpool.Pool, func(...intake.Fact), func(string, time.Time) bool) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -316,10 +306,6 @@ func takeHeadRecoveryAnswer(t *testing.T, pool *pgxpool.Pool, engine *Engine, he
 		HeadSHA: head, UpdatedAt: at, ReadHeadSHA: pr.HeadSHA, ReadHeadUpdatedAt: pr.HeadUpdatedAt})
 }
 
-// The push handler records each push's sender, and the synchronize's sender picks its move's push
-// by it: two pushes of head..h1 on their way, the review App's first and the implementer's
-// second, and h1's synchronize naming the implementer. The implementer's push is the one the move
-// takes, so the head run closes on it, and neither push is left recorded without its sender.
 func TestASynchronizesSenderPicksItsPushInTheWorkflow(t *testing.T) {
 	t.Parallel()
 	const dev = "legion-implementer[bot]"
@@ -339,7 +325,6 @@ func TestASynchronizesSenderPicksItsPushInTheWorkflow(t *testing.T) {
 	}
 }
 
-// probePullRequest reads the pull request back.
 func probePullRequest(t *testing.T, pool *pgxpool.Pool) record.PullRequest {
 	t.Helper()
 	var pr *record.PullRequest
@@ -354,13 +339,6 @@ func probePullRequest(t *testing.T, pool *pgxpool.Pool) record.PullRequest {
 	return *pr
 }
 
-// A synchronize carries the base GitHub named when it was sent, so one older than the newest
-// applied (classify.LateLifecycle) - late, or replayed from a message the intake gave up on, however
-// late - names a base the pull request may have left since. Here the newest synchronize, the
-// arrival of head-d, came after the pull request was retargeted onto release; the late synchronize
-// of the move to head-x, sent while it was still on main, is the move that arrival waits for, so it
-// records its push on the head run (classify.NameMove) and writes the pull request. It writes no
-// base: the record keeps release, and the head the arrival left.
 func TestALateSynchronizeKeepsTheNewerBase(t *testing.T) {
 	t.Parallel()
 	const dev = "legion-implementer[bot]"

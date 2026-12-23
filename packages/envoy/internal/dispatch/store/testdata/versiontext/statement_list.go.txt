@@ -1,5 +1,0 @@
-package statementlist
-
-// resetStatements are whole statements, each read as SQL on its own: one empties the versions,
-// the other clears the comments' vectors, and neither reads a version's text.
-var resetStatements = []string{`truncate artifact_versions`, `update comments set search = null`}

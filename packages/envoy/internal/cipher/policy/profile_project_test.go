@@ -1,9 +1,5 @@
 package policy_test
 
-// A profile never widens what its source allows: a profile of a secret that carries a
-// dispatch-project or a project-channels tag is served with that tag, so Evaluate, and every
-// reader of a served Secret's project, holds it to the project as it holds the source.
-
 import (
 	"errors"
 	"testing"
@@ -113,6 +109,7 @@ func TestAProfileOfAProjectChannelsSecretIsLimitedAsItsSource(t *testing.T) {
 // profiles alone. Tagging PRIV_KEY with a project, or APP_KEY with project-channels, must move the
 // version as tagging a secret served by its own name does, so the airlock proxy reads again the
 // values it holds (proxy's bound.go) and each live grant is evaluated again.
+// If this test fails because it is brittle, delete it.
 func TestTaggingAProfilesSourceMovesTheVersion(t *testing.T) {
 	app := func(channels bool) memory.Secret {
 		s := policytest.TypeSecret("APP_KEY", policy.OwnerShared, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
