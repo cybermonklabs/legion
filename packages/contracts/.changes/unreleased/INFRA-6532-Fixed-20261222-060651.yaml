@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  Daemon API contract entry `20261222060341` records that `register_plan` no longer refuses a plan because an implementation task has no tester or reviewer. The request and response shapes are unchanged.
+time: 2026-12-22T06:06:51Z
+custom:
+  Issue: INFRA-6532
