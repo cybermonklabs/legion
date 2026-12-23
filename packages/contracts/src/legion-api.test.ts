@@ -2824,7 +2824,7 @@ test("every request the plugin sends parses and names its required fields", () =
     [
       "claim recovery",
       LegionClaimRequest,
-      { grantId: "grant-208", issue: "LEGION-209", role: "implementer" },
+      { grantId: "grant-208", claim: "legion-legion-legion-209-implementer" },
     ],
     ["pod update", LegionPodUpdateRequest, { grantId: "grant-208", issue: "LEGION-209" }],
     [
@@ -2835,7 +2835,7 @@ test("every request the plugin sends parses and names its required fields", () =
     [
       "claim recovery of a deployment role",
       LegionClaimRequest,
-      { grantId: "grant-208", issue: "LEGION-209", role: "checker" },
+      { grantId: "grant-208", claim: "legion-legion-legion-209-checker" },
     ],
     [
       "gate register",
@@ -5691,10 +5691,6 @@ test("a claim, a registration and an operator's claim take a role of the deploym
   expect(stop.safeParse({ issue: "LEGION-241", role: "checker" }).success).toBeFalse();
 
   expect(
-    LegionClaimRequest.safeParse({ grantId: "grant-208", issue: "LEGION-209", role: "controller" })
-      .success
-  ).toBeFalse();
-  expect(
     LegionRegisterResponse.safeParse({ ...registration, role: "Checker" }).success
   ).toBeFalse();
 });
@@ -6085,18 +6081,19 @@ test("sign_off, retry_or_escalate and request_backward_move take an optional non
   }
 });
 
-test("claim actions take an optional non-empty planTask naming the task of the role's step", () => {
-  const base = { grantId: "grant-208", issue: "LEGION-209", role: "implementer" };
-  for (const claim of [undefined, "legion-legion-legion-209-implementer-2"]) {
-    const request = { ...base, ...(claim === undefined ? {} : { claim }) };
-    expect(LegionClaimRequest.parse(request)).toEqual(request);
-    expect(LegionClaimRequest.parse({ ...request, planTask: "b" })).toEqual({
-      ...request,
-      planTask: "b",
-    });
-    for (const planTask of ["", 7]) {
-      expect(LegionClaimRequest.safeParse({ ...request, planTask }).success).toBeFalse();
-    }
+test("claim actions require a non-empty claim token and accept no other selector", () => {
+  const grantId = "grant-208";
+  const request = { grantId, claim: "legion-legion-legion-209-implementer-2" };
+  expect(LegionClaimRequest.parse(request)).toEqual(request);
+  for (const body of [
+    { grantId },
+    { grantId, claim: "" },
+    { grantId, claim: 7 },
+    { ...request, issue: "LEGION-209" },
+    { ...request, role: "implementer" },
+    { ...request, planTask: "b" },
+  ]) {
+    expect(LegionClaimRequest.safeParse(body).success).toBeFalse();
   }
 });
 

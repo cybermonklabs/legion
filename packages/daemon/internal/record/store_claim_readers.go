@@ -526,18 +526,18 @@ func (s *Postgres) RoleHolders(ctx context.Context, tx pgx.Tx, issue string) ([]
 			continue
 		}
 		c.holder.Claim = claim.Token(c.token)
-		c.holder.WorksStep = worksStep(runs, issue, c.project, c.holder.Role, c.holder.Claim)
+		c.holder.WorksStep = ClaimWorksStep(runs, issue, c.project, c.holder.Role, c.holder.Claim)
 		holders = append(holders, c.holder)
 	}
 	return holders, nil
 }
 
-// worksStep is whether token, a claim of role on issue in project, works role's step as runs, the
+// ClaimWorksStep is whether token, a claim of role on issue in project, works role's step as runs, the
 // issue's open runs, give it: the claim of an open run the role works (Run.Role) that names a claim
 // of project (Run.ClaimOf), and, where no such run is open, the role's own claim (claim.NewToken),
 // the claim a start of the role runs under. So a second agent of the role works the step its own
 // open run is of, and the role's own claim works none while only that agent's run is open.
-func worksStep(runs []Run, issue, project string, role claim.Role, token claim.Token) bool {
+func ClaimWorksStep(runs []Run, issue, project string, role claim.Role, token claim.Token) bool {
 	ran := false
 	for _, run := range runs {
 		if run.Ref.Issue() != issue || run.Role != role {

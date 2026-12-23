@@ -1,5 +1,5 @@
 kind: Fixed
-body: The controller can pass `planTask` to stop, retry, suspend, resume, compact, or start a fresh session for one task's agent when several tasks share a role.
+body: The controller's stop, retry, suspend, resume, compact, and fresh-session actions require the agent's claim token from `read_state`. They no longer ask for an issue, role, or plan task.
 time: 2026-12-23T01:43:29.721026999Z
 custom:
     Issue: pr12473

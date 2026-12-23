@@ -23,17 +23,10 @@ export const legionStepRole = z.string().refine(isStepRole, {
     "a role of the step grammar, ^[a-z][a-z0-9-]{0,31}$, and not the controller or a name an issue pod uses for itself",
 });
 
-/** `api.ClaimRequest`, what either of the two recoveries names: the agent on `role` of
- * `issue`, under the caller's controller grant. The two are actions on an agent (stop, retry,
- * suspend, resume_agent, compact and fresh session of one agent, named by its issue and role); the
- * controller's other four (`POST /legion/v1/agents/stop|retry|suspend|resume`, the agent-actions
- * contract) take the same body and the same door, and answer `LegionAgentActionResponse`
- * (`legion-api.ts`). The
- * project's controller is no role here, so no body can name its agent (`INVALID_ROLE`);
- * `NOT_THE_CONTROLLER`, the daemon's refusal of the controller's own agent, belongs to the
- * operator's door, and this one never gives it. Nor can a body name another project's agent: the
- * daemon builds the token from its own project, so such a claim is one it does not supervise
- * (`NO_CLAIM`).
+/** The request the controller's six agent actions send: a controller grant and the agent token
+ * listed by `read_state`. The daemon reads the issue and role from the claim. An unknown claim,
+ * a claim outside the project, or the controller's own claim is `NO_CLAIM`. Deployed callers
+ * may still send the older issue-and-role request to the same routes.
  *
  * The controller's door gives `SUSPENDED_BY_OPERATOR` (409) to every request that would get past a
  * suspension the operator holds, held for the agent's turn or landed, before it reads anything else
@@ -58,19 +51,6 @@ export const legionStepRole = z.string().refine(isStepRole, {
  * project's resume's to bring back. A suspension above the caller is refused in its own code
  * first, bar under the controller's `compact`, which the door lets past it. `stop` and `suspend`
  * start nothing and still run.
- *
- * `claim` names an agent by its claim token, as `read_state` and `legion claims list` show it.
- * When two non-retired claims of the issue hold the same role, the daemon refuses a request
- * without `claim` or `planTask` (409 `CLAIM_REQUIRED`) and lists the tokens.
- * A token that is not of the issue is `INVALID_CLAIM` (400); one the daemon does not supervise
- * is `NO_CLAIM` (404); one that holds another role is `CLAIM_NOT_OF_ROLE` (409).
- *
- * Without `claim`, `planTask` names the task whose step of `role` the request reaches. A task not
- * in the plan or without a step of that role is refused `PLAN_TASK_NOT_OF_ROLE` (409), even with `claim`.
- * With fewer than two non-retired claims and no selector, multiple open runs are refused
- * `TASK_REQUIRED` (409).
- * A daemon predating the agent-door-claim or claim-by-plan-task entry refuses the corresponding
- * field, so leave it out when calling that daemon.
  *
  * For the step's worker, compaction and fresh session check under the claim's lock that the
  * claim still works the step. A fresh session that cancels a start in flight checks at the
@@ -133,10 +113,7 @@ export const legionStepRole = z.string().refine(isStepRole, {
  * `CLAIM_UNSETTLED` and no refusal at all for `fresh_session`. */
 export const LegionClaimRequest = z.strictObject({
   grantId: nonEmptyString,
-  issue: nonEmptyString,
-  role: legionStepRole,
-  claim: nonEmptyString.optional(),
-  planTask: nonEmptyString.optional(),
+  claim: nonEmptyString,
 });
 
 /** `api.FreshSessionResponse`, what became of a fresh session. It is empty wherever the claim

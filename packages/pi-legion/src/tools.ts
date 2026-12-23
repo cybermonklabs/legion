@@ -1,9 +1,7 @@
 import {
   DESIGN_GATE_STEPS,
   isLegionRole,
-  isStepRole,
   LEGION_ROLES,
-  STEP_ROLE_PATTERN,
   tokenAgent,
   zodSchemaApi,
 } from "@legion/contracts";
@@ -81,9 +79,7 @@ export interface LegionControllerToolSession {
 
 export type LegionToolSession = LegionClaimToolSession | LegionControllerToolSession;
 
-/** The controller's actions on one agent of its project, each naming the agent by `issue` and
- * `role`: the two recoveries and the four the operator runs as `legion claims` commands, which the
- * daemon serves the controller alone, on routes of their own. */
+/** These routes need a controller grant, unlike the operator's claim commands. */
 const AGENT_ACTIONS = [
   "fresh_session",
   "compact",
@@ -98,7 +94,7 @@ type AgentAction = (typeof AGENT_ACTIONS)[number];
 const isAgentAction = (operation: string): operation is AgentAction =>
   (AGENT_ACTIONS as readonly string[]).includes(operation);
 
-const AGENT_FIELDS = ["issue", "role", "claim", "planTask"] as const;
+const AGENT_FIELDS = ["claim"] as const;
 
 /** Each session kind's operations, in the order the tool's `op` enum lists them. The phase ops
  * (`@legion/pi-shared/legion-phase-ops`) are an architect's too, and `read_build` is every
@@ -732,17 +728,9 @@ function toolSchema(pi: PiApi): unknown {
       .optional(),
     phase: z.enum([...LEGION_PHASES]).optional(),
     settings: z.boolean().optional(),
-    // A claim's role, one of Legion's six or a role of the deployment (the deployment roles'
-    // contract entry): the role grammar of Dispatch's step record. The operation's own check
-    // (`isStepRole`) also refuses the controller, whose claim holds no issue.
-    role: z.string().regex(STEP_ROLE_PATTERN).optional(),
     claim: z
       .string()
       .describe("The claim token from read_state, selecting one agent for a controller action")
-      .optional(),
-    planTask: z
-      .string()
-      .describe("ID of the `plan_task` block in the issue's current plan")
       .optional(),
     // The give-ups replay_give_up and discard_give_up take: one record by its id, or a consumer's
     // open records through a stream sequence, checked whole before a grant is minted
@@ -1547,31 +1535,9 @@ export function createLegionTool(deps: {
           if (operation === "read_state")
             return readState(await client.state(active.reader), parameters);
           if (isAgentAction(operation)) {
-            // Validated whole before its grant is minted with the registration's secret. The
-            // daemon decides which agents it reaches.
-            const issue = requiredString(parameters, operation, "issue");
-            const role = parameters.role;
-            if (typeof role !== "string" || !isStepRole(role)) {
-              throw new Error(
-                `${operation} requires role ${LEGION_ROLES.join(", ")} or a role of the deployment`
-              );
-            }
-            const claim =
-              parameters.claim === undefined
-                ? undefined
-                : requiredString(parameters, operation, "claim");
-            const planTask =
-              parameters.planTask === undefined
-                ? undefined
-                : requiredString(parameters, operation, "planTask");
+            const claim = requiredString(parameters, operation, "claim");
             const { grantId } = await controllerGrant(active.sessionID);
-            return await agentAction(client, operation, {
-              grantId,
-              issue,
-              role,
-              ...(claim === undefined ? {} : { claim }),
-              ...(planTask === undefined ? {} : { planTask }),
-            });
+            return await agentAction(client, operation, { grantId, claim });
           }
           // The project's pause and its resume name no issue: the daemon acts on its own project.
           // Each is validated whole before its grant is minted, and each answer is the daemon's

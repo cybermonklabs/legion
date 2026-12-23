@@ -3497,41 +3497,37 @@ test("the controller reads the state without a grant and sets an issue's status 
     { grantId: "controller-grant-1", issue: "LEGION-208", status: "backlog", expectedSequence: 10 },
   ]);
 
-  // fresh_session names the claim by its issue and role, and mints the controller's grant as
-  // set_status does: the daemon decides which claims it reaches. Its answer is the daemon's own,
-  // so the controller reads why nothing restarted the claim's phase; nothing else records it.
-  await expect(
-    run({ op: "fresh_session", issue: "LEGION-209", role: "implementer" })
-  ).resolves.toEqual({
+  const implementerClaim = "legion-omp-legion-209-implementer";
+  // The daemon's response explains why nothing restarted the claim's phase.
+  await expect(run({ op: "fresh_session", claim: implementerClaim })).resolves.toEqual({
     content: [{ type: "text", text: JSON.stringify(notRestarted) }],
     details: notRestarted,
   });
   expect(minted).toEqual(["ses_controller", "ses_controller"]);
   expect(calls.at(-1)).toEqual([
     "freshSession",
-    { grantId: "controller-grant-1", issue: "LEGION-209", role: "implementer" },
+    { grantId: "controller-grant-1", claim: implementerClaim },
   ]);
 
   // compact names the claim the same way and returns the daemon's own answer: a compaction Oh
   // My Pi refused or skipped says so and names why, and the claim is back either way.
-  await expect(run({ op: "compact", issue: "LEGION-209", role: "implementer" })).resolves.toEqual({
+  await expect(run({ op: "compact", claim: implementerClaim })).resolves.toEqual({
     content: [{ type: "text", text: "{}" }],
     details: {},
   });
   expect(calls.at(-1)).toEqual([
     "compact",
-    { grantId: "controller-grant-1", issue: "LEGION-209", role: "implementer" },
+    { grantId: "controller-grant-1", claim: implementerClaim },
   ]);
   // A claim of a role of the deployment (the deployment roles' contract entry) is recovered as
   // Legion's own roles' are.
-  await run({ op: "fresh_session", issue: "LEGION-209", role: "checker" });
+  const checkerClaim = "legion-omp-legion-209-checker";
+  await run({ op: "fresh_session", claim: checkerClaim });
   expect(calls.at(-1)).toEqual([
     "freshSession",
-    { grantId: "controller-grant-1", issue: "LEGION-209", role: "checker" },
+    { grantId: "controller-grant-1", claim: checkerClaim },
   ]);
-  // Refused before any mint: a status the board does not have, a missing issue, a missing
-  // sequence or one below 1, a role no claim is on — the controller's own among them — and every
-  // operation of a claim.
+  // Refuse invalid status and recovery inputs before minting a grant.
   const before = calls.length;
   const noSequence =
     "set_status requires sequence, the last_seq of your newest reading of the issue";
@@ -3543,15 +3539,12 @@ test("the controller reads the state without a grant and sets an issue's status 
     [{ op: "set_status", status: "todo", sequence: 10 }, "set_status requires issue"],
     [{ op: "set_status", issue: "LEGION-208", status: "todo" }, noSequence],
     [{ op: "set_status", issue: "LEGION-208", status: "todo", sequence: 0 }, noSequence],
-    [{ op: "fresh_session", issue: "LEGION-209" }, "fresh_session requires role architect"],
+    [{ op: "fresh_session" }, "fresh_session requires claim"],
+    [{ op: "fresh_session", claim: "" }, "fresh_session requires claim"],
+    [{ op: "fresh_session", claim: 42 }, "fresh_session requires claim"],
     [
-      { op: "fresh_session", issue: "LEGION-209", role: "controller" },
-      "fresh_session requires role architect",
-    ],
-    [{ op: "fresh_session", role: "implementer" }, "fresh_session requires issue"],
-    [
-      { op: "fresh_session", issue: "LEGION-209", role: "implementer", status: "todo" },
-      'fresh_session does not accept field "status"; it takes issue, role, claim, planTask',
+      { op: "fresh_session", claim: implementerClaim, status: "todo" },
+      'fresh_session does not accept field "status"; it takes claim',
     ],
     [
       { op: "read_state", to: "planning" },
@@ -3724,19 +3717,16 @@ test("the controller can stop the claim named in read_state", async () => {
   const { calls, daemon } = recordingDaemon({ answers: { stopAgent: answer } });
   const result = await controllerTool(daemon, []).execute(
     "",
-    { op: "stop", issue: "LEGION-209", role: "implementer", claim: claimToken },
+    { op: "stop", claim: claimToken },
     undefined,
     undefined,
     context("ses_controller")
   );
   expect(result.details).toEqual(answer);
-  expect(calls.at(-1)).toEqual([
-    "stopAgent",
-    { grantId: "controller-grant-1", issue: "LEGION-209", role: "implementer", claim: claimToken },
-  ]);
+  expect(calls.at(-1)).toEqual(["stopAgent", { grantId: "controller-grant-1", claim: claimToken }]);
 });
 
-test("the controller stops, retries, suspends and resumes an agent it names by issue and role", async () => {
+test("the controller stops, retries, suspends and resumes an agent it names by claim", async () => {
   const minted: string[] = [];
   // What the daemon answers each action (agent-*.json): the claim's state after it, and who
   // holds a suspension over the agent.
@@ -3751,6 +3741,7 @@ test("the controller stops, retries, suspends and resumes an agent it names by i
   const run = (parameters: Record<string, unknown>) =>
     tool.execute("", parameters, undefined, undefined, context("ses_controller"));
 
+  const claim = "legion-omp-legion-209-tester";
   // Each names the claim as fresh_session and compact do, mints the controller's grant, and
   // returns the daemon's answer whole.
   for (const [op, route] of [
@@ -3760,27 +3751,23 @@ test("the controller stops, retries, suspends and resumes an agent it names by i
     ["resume_agent", "resumeAgent"],
   ] as const) {
     const answer = answers[route];
-    await expect(run({ op, issue: "LEGION-209", role: "tester" })).resolves.toEqual({
+    await expect(run({ op, claim })).resolves.toEqual({
       content: [{ type: "text", text: JSON.stringify(answer) }],
       details: answer,
     });
-    expect(calls.at(-1)).toEqual([
-      route,
-      { grantId: "controller-grant-1", issue: "LEGION-209", role: "tester" },
-    ]);
+    expect(calls.at(-1)).toEqual([route, { grantId: "controller-grant-1", claim }]);
   }
   expect(minted).toEqual(["ses_controller", "ses_controller", "ses_controller", "ses_controller"]);
 
-  // Refused before any mint: a missing role, the controller's own, a missing issue and a field
-  // none of the four takes.
+  // Invalid selectors must not mint a grant or call the daemon.
   const before = calls.length;
   for (const [parameters, message] of [
-    [{ op: "stop", issue: "LEGION-209" }, "stop requires role architect"],
-    [{ op: "retry", issue: "LEGION-209", role: "controller" }, "retry requires role architect"],
-    [{ op: "suspend", role: "tester" }, "suspend requires issue"],
+    [{ op: "stop" }, "stop requires claim"],
+    [{ op: "retry", claim: "" }, "retry requires claim"],
+    [{ op: "suspend", claim: 42 }, "suspend requires claim"],
     [
-      { op: "resume_agent", issue: "LEGION-209", role: "tester", reason: "why" },
-      'resume_agent does not accept field "reason"; it takes issue, role, claim, planTask',
+      { op: "resume_agent", claim, reason: "why" },
+      'resume_agent does not accept field "reason"; it takes claim',
     ],
   ] as const) {
     const result = await run(parameters);
@@ -3807,7 +3794,7 @@ test("the controller stops, retries, suspends and resumes an agent it names by i
   });
   const refused = await controllerTool(refusing.daemon, []).execute(
     "",
-    { op: "resume_agent", issue: "LEGION-209", role: "tester" },
+    { op: "resume_agent", claim },
     undefined,
     undefined,
     context("ses_controller")
@@ -3825,37 +3812,43 @@ test.each([
   ["suspend", "/legion/v1/agents/suspend", "agent-suspend.json"],
   ["compact", "/legion/v1/claims/compact", "compact.json"],
   ["fresh_session", "/legion/v1/claims/fresh-session", "fresh-session.json"],
-] as const)(
-  "%s sends the selector for one of several agents of the same role",
-  async (op, route, fixture) => {
-    const { posted, daemon } = goldenDaemon({ [route]: fixture });
-    const tool = controllerTool(daemon, []);
-    const target = { issue: "LEGION-209", role: "implementer" };
-    const selectors = [
-      { planTask: "add-route" },
-      { planTask: "update-form" },
-      { claim: "legion-omp-legion-209-implementer-2" },
-    ];
-    for (const selector of selectors) {
-      const parameters = { op, ...target, ...selector };
-      const result = await tool.execute(
-        "",
-        parameters,
-        undefined,
-        undefined,
-        context("ses_controller")
-      );
-      expect(result.isError).toBeUndefined();
-      expect((tool.parameters as z.ZodType).parse(parameters)).toEqual(parameters);
-    }
-    expect(posted).toEqual(
-      selectors.map((selector) => [
-        route,
-        { grantId: "controller-grant-1", ...target, ...selector },
-      ])
-    );
+] as const)("%s targets an agent by claim alone", async (op, route, fixture) => {
+  const { posted, daemon } = goldenDaemon({ [route]: fixture });
+  const minted: string[] = [];
+  const tool = controllerTool(daemon, minted);
+  const run = (parameters: Record<string, unknown>) =>
+    tool.execute("", parameters, undefined, undefined, context("ses_controller"));
+
+  const missing = await run({ op });
+  expect(missing.isError).toBe(true);
+  expect(missing.content).toEqual([
+    { type: "text", text: expect.stringContaining(`${op} requires claim`) },
+  ]);
+  expect(minted).toEqual([]);
+  expect(posted).toEqual([]);
+
+  const claim = "legion-legion-legion-209-implementer-2";
+  const parameters = { op, claim };
+  for (const [field, value] of [
+    ["issue", "LEGION-209"],
+    ["role", "implementer"],
+    ["planTask", "add-route"],
+  ] as const) {
+    const refused = await run({ ...parameters, [field]: value });
+    expect(refused.isError).toBe(true);
+    expect(refused.content).toEqual([
+      { type: "text", text: expect.stringContaining(`${op} does not accept field "${field}"`) },
+    ]);
   }
-);
+  expect(minted).toEqual([]);
+  expect(posted).toEqual([]);
+
+  const result = await run(parameters);
+  expect(result.isError).toBeUndefined();
+  expect((tool.parameters as z.ZodType).parse(parameters)).toEqual(parameters);
+  expect(minted).toEqual(["ses_controller"]);
+  expect(posted).toEqual([[route, { grantId: "controller-grant-1", claim }]]);
+});
 
 // The controller's replace_pod names the issue alone, mints the controller's grant as set_status
 // does, and returns the daemon's answer whole: the round over the issue's pod, its reasons, and
@@ -4156,9 +4149,7 @@ test("an architect's operation set is the tree's operations and none of the agen
   ]);
 });
 
-// An agent action from an architect's session, named whole with its issue and role, is refused by
-// the operation's name as every operation outside its kind's list is, before a grant is minted or
-// a request sent.
+// The controller grant must not be minted from an architect's session even for a valid selector.
 test("an architect's agent action is refused as unavailable before any grant", async () => {
   for (const architect of [claimSession("architect"), claimSession("architect", "LEGION-209")]) {
     const { calls, daemon } = recordingDaemon({});
@@ -4176,7 +4167,7 @@ test("an architect's agent action is refused as unavailable before any grant", a
       await expect(
         tool.execute(
           "",
-          { op, issue: "LEGION-209", role: "tester" },
+          { op, claim: "legion-omp-legion-209-tester" },
           undefined,
           undefined,
           context()
@@ -4545,28 +4536,22 @@ test("pause and resume are offered to no architect and no phase worker", async (
   expect(posted).toEqual([]);
 });
 
-// The controller's resume_agent and the project's resume are two operations: resume_agent names
-// an agent by issue and role and posts that agent's resume, and resume names no issue and is
-// refused the agent's two fields. A resume_agent the daemon refuses because the project is paused
-// reaches the controller in the daemon's own words, which name the resume operation that lifts
-// the pause, so a controller that meant the project's resume reads which operation that is.
-test("resume_agent resumes an agent, resume names no issue, and a paused project's refusal names resume", async () => {
+// A paused agent's refusal must name the separate operation that lifts the project pause.
+test("resume_agent targets one claim, and the paused project's refusal names resume", async () => {
   const { calls, daemon } = recordingDaemon({ answers: { resumeAgent: { state: "launching" } } });
   const tool = controllerTool(daemon, []);
+  const claim = "legion-legion-legion-209-tester";
   await tool.execute(
     "",
-    { op: "resume_agent", issue: "LEGION-209", role: "tester" },
+    { op: "resume_agent", claim },
     undefined,
     undefined,
     context("ses_controller")
   );
-  expect(calls.at(-1)).toEqual([
-    "resumeAgent",
-    { grantId: "controller-grant-1", issue: "LEGION-209", role: "tester" },
-  ]);
+  expect(calls.at(-1)).toEqual(["resumeAgent", { grantId: "controller-grant-1", claim }]);
   const asProject = await tool.execute(
     "",
-    { op: "resume", issue: "LEGION-209", role: "tester" },
+    { op: "resume", claim },
     undefined,
     undefined,
     context("ses_controller")
@@ -4574,7 +4559,7 @@ test("resume_agent resumes an agent, resume names no issue, and a paused project
   expect(asProject.content).toEqual([
     {
       type: "text",
-      text: 'resume does not accept field "issue"; resume does not accept field "role"; it takes none',
+      text: 'resume does not accept field "claim"; it takes none',
     },
   ]);
 
@@ -4598,7 +4583,7 @@ test("resume_agent resumes an agent, resume names no issue, and a paused project
   });
   const refused = await controllerTool(refusing.daemon, []).execute(
     "",
-    { op: "resume_agent", issue: "LEGION-209", role: "tester" },
+    { op: "resume_agent", claim },
     undefined,
     undefined,
     context("ses_controller")
