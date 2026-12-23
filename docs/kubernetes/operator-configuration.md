@@ -868,6 +868,7 @@ each issue's pod (every role of it alike) and the image probe's.
 - **`runtime.kubernetes.providers_secret`** names the Secret the operator supplies in the pods' namespace.
   Omit it to use `legion-<project>-providers`.
   The loader refuses a name that is not a DNS-1123 subdomain.
+  New pods use the configured name; existing pods keep their original Secret volume.
 
 - **`provider_keys`** (top-level) maps each variable Oh My Pi reads to a key of the providers Secret.
   The pod mounts each named key as a file named for its variable, and the shim exports each into Oh My Pi's environment, never its own.

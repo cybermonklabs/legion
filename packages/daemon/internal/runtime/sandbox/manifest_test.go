@@ -2037,13 +2037,20 @@ func TestTheProvidersSecretReachesEveryPodAsItsOwnFiles(t *testing.T) {
 				t.Errorf("the claim's Secret carries NATS_NKEY_SEED: %v", slices.Sorted(maps.Keys(l.secrets)))
 			}
 			worker := r.podTemplate(l).Spec
+			controller := controllerSpec(t)
+			controller.Secrets = spec.Secrets
+			controllerPod := podOf(t, r, controller)
 			probe := r.probeManifest("legion-probe", ImageProbe{Contract: 5}, time.Time{}).Spec.PodTemplate.Spec
 			workerProcess := workerOf(t, r, spec)
 			for _, pod := range []struct {
 				spec      corev1.PodSpec
 				container string
 				agent     corev1.Container
-			}{{worker, workerContainer, workerProcess}, {probe, probeContainer, containerNamed(t, probe, probeContainer)}} {
+			}{
+				{worker, workerContainer, workerProcess},
+				{controllerPod, "controller", workerOf(t, r, controller)},
+				{probe, probeContainer, containerNamed(t, probe, probeContainer)},
+			} {
 				var volumes []corev1.Volume
 				for _, volume := range pod.spec.Volumes {
 					if volume.Name == providersVolume || (volume.Secret != nil &&

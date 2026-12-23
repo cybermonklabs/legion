@@ -78,7 +78,8 @@ type Kubernetes struct {
 	Pod PodConfig
 	// AgentSecrets is the secrets broker every pod is enrolled with (runtime.kubernetes.agent_secrets);
 	// nil when the deployment enrolls none, in which case pods carry no token for it.
-	AgentSecrets    *AgentSecretsConfig
+	AgentSecrets *AgentSecretsConfig
+	// ProvidersSecret is the operator's override; empty uses the project-derived Secret name.
 	ProvidersSecret string
 	// SessionStore is `runtime.kubernetes.session_store`, settled: where every pod's Oh My Pi keeps
 	// its sessions. The database whose whole postgres:// URL the providers Secret key

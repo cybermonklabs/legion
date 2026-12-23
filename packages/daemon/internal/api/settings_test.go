@@ -253,6 +253,7 @@ var settingsExcluded = map[string]string{
 	"Kubernetes.Context":                 "the context inside the daemon's cluster credential file",
 	"Config.FactScope":                   "the daemon's own write serialization (treelock.UseSerial), which no pod acts on",
 	"Kubernetes.Pod":                     "not a daemon setting: the operator's pod pieces, which every pod reads from its own spec and whose lists are Kubernetes API types with no legion.yaml-shaped rendering",
+	"Kubernetes.ProvidersSecret":         "the name of a credential source; pods read it from their own volume specification, not GET /legion/v1/state",
 	"PodConfig.Env":                      "runtime.kubernetes.pod: the operator's free text, delivered to every pod's spec",
 	"PodConfig.Volumes":                  "runtime.kubernetes.pod: Kubernetes API types naming the operator's Secrets, ConfigMaps, claims and NFS exports",
 	"PodConfig.VolumeMounts":             "runtime.kubernetes.pod: Kubernetes API types",

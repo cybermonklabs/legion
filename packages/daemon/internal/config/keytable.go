@@ -762,7 +762,7 @@ var nestedKeys = []memberGroup{
 		{Name: "pod", Default: "a pod carries only what Legion gives it", RequiredBy: "no",
 			Description: "What the operator adds to every pod Legion runs, the image probe's included: its variables, volumes, mounts and ServiceAccount, the model route among them, since Legion holds none."},
 		{Name: "providers_secret", Default: "`legion-<project>-providers`", RequiredBy: "no",
-			Description: "The Kubernetes Secret the worker pods and image probe mount for provider keys, the NATS seed, and the session database URL, where configured. The name must be a DNS-1123 subdomain."},
+			Description: "The Kubernetes Secret that issue pods, the controller pod, and the image probe mount for provider keys, the NATS seed, and the session database URL, where configured. The name must be a DNS-1123 subdomain."},
 		{Name: "session_store", Default: "none: a file that names no store is refused", RequiredBy: "yes",
 			Description: "Where every pod's Oh My Pi keeps its conversation: `postgres`, whose URL the providers Secret holds, or `cloudsql-iam`, which each pod signs in to over IAM; `pvc` and an omitted key are refused, since a conversation kept as a file on the pod's own disk dies with the pod and the next launch's resume fails on it."},
 		{Name: "capture_session_evidence", Default: "`false`", RequiredBy: "no",
