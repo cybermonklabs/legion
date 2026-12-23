@@ -1,5 +1,6 @@
 load("@rules_itest//:itest.bzl", "itest_service", "itest_service_group", "named_port")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 
 alias(
     name = "clickhouse",
@@ -157,3 +158,5 @@ itest_service_group(
     ],
     visibility = ["//visibility:public"],
 )
+
+all_files()
