@@ -9,8 +9,8 @@
  *  greps the tag and `visual` inverts it (e2e/playwright.config.ts), so each row runs under
  *  exactly one project and each project writes into its own `__screenshots__` directory.
  *
- *  WHERE IT RUNS. `//packages/dispatch:e2e_visual` supplies Chromium and its fonts from Bazel.
- *  The manual command `e2e/visual-run.sh` uses the pinned Playwright image. Both provide the
+ *  WHERE IT RUNS. `//packages/dispatch:e2e_visual` uses Chromium and fonts that Bazel extracts
+ *  from the pinned Playwright image. `e2e/visual-run.sh` runs that image manually. Both provide the
  *  shared seed; a plain `bun run e2e` selects these rows but does not provide that seed,
  *  so the rows skip themselves.
  *

@@ -2416,7 +2416,9 @@ it and `visual` inverts it, so every row runs under exactly one project and read
 baseline directory of that project alone. Each also names ` @phone-only` on its own side of
 that split, so a phone row written here with that tag alone lands in `visual-phone` rather
 than in both projects at once; no row of this spec carries it today.
-Run `bazel test //packages/dispatch:e2e_visual` to compare with the declared Chromium and fonts.
+Run `bazel test //packages/dispatch:e2e_visual` to compare against the baselines.
+Bazel extracts Chromium, fonts and font libraries from the pinned Playwright image without
+starting Docker. The image version determines which bytes the test uses.
 For a manual run or baseline update, use `e2e/visual-run.sh` from `packages/dispatch`, which runs
 the same projects in the pinned Playwright image. Both commands seed the stack before Playwright
 starts. Direct Playwright runs do not provide that seed, so the spec skips those rows.

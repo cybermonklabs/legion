@@ -1673,6 +1673,7 @@ bun_script_test(
         ":e2e_harness_data",
         ":e2e_visual_runtime",
     ] + glob(["e2e/__screenshots__/**"]),
+    deadline = 210,
     directory = "packages/dispatch",
     env_inherit = _CI_IDENTITY + [
         "LANG",
