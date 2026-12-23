@@ -11,13 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// deliveryPluginContractFloorRelease names the release whose way back the header of
-// 20261223043624_delivery_plugin_contract_floor carries, as a failure to read that block names it.
 const deliveryPluginContractFloorRelease = "the release that holds work to its minimum plugin contract"
 
-// The field that release added to the outbox payloads the release before decodes strictly
-// (record.DecodeOutboxPayload's DisallowUnknownFields): the minimum plugin contract of a start
-// (record.SuperviseRequest.MinPluginContract).
 var minPluginContractFields = []string{"MinPluginContract"}
 
 // The way back of 20261223043624 is its block alone: the last paragraph of the header, after the

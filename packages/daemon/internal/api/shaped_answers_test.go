@@ -1662,7 +1662,7 @@ func TestTheExemptionsFromTheStaleRefusalStandWithAHeader(t *testing.T) {
 }
 
 // staleWith is the claim as makeStale left it, with one more field of the stale window set on it
-// — the open update round, or the ready, idle or working state — written to the store and the
+// — the open update round, or the working state a turn leaves — written to the store and the
 // machine rebuilt from it, as makeStale writes its own.
 func staleWith(t *testing.T, h *harness, token claim.Token, with func(*supervise.Claim)) {
 	t.Helper()

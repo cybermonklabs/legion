@@ -6,10 +6,10 @@ package daemon
 // (supervise's wakeRan) and the claims the operator's own routes answer with. Every wait here is
 // the harness clock moving (waveClock): nothing sleeps for a wake's turn.
 //
-// The pace is eight wakes a minute in bursts of one, the rate these tests chose (testWakeRate,
+// The pace is the shipped one, eight wakes a minute in bursts of one (testWakeRate,
 // testWakeBurst in wake_catch_up_test.go), so one interval is 7.5 s and a minute holds at most
-// nine paced wakes. The wave is forty claims: forty wakes at that pace span five minutes of the
-// test clock.
+// nine paced wakes. The wave is forty claims, the size of the roll of 2026-11-04 cut to what a
+// test can read: forty wakes at that pace span five minutes of the test clock.
 
 import (
 	"context"
@@ -253,10 +253,9 @@ func (r *waveRuntime) launchesOf(token claim.Token) int {
 	return count
 }
 
-// waveConfig is a daemon at the pace these tests chose whose every other timer is put out past
-// the wave's own span: forty wakes at eight a minute span five minutes of the test clock, and a
-// boot timeout or a probe firing inside that span would launch something the pacing never
-// reserved.
+// waveConfig is a daemon at the shipped pace whose every other timer is put out past the wave's
+// own span: forty wakes at eight a minute span five minutes of the test clock, and a boot timeout
+// or a probe firing inside that span would launch something the pacing never reserved.
 func waveConfig(t *testing.T) config.Config {
 	t.Helper()
 	cfg := testConfig(t)
@@ -276,8 +275,10 @@ func waveClaims(t *testing.T, cfg config.Config, role claim.Role, build func(i i
 	return waveClaimsOf(t, cfg, role, waveSize, build)
 }
 
-// waveClaimsOf is waveClaims over a wave of count claims rather than the file's own size, for a
-// test that reads a wave of another size end to end.
+// waveClaimsOf is waveClaims over a wave of count claims rather than the file's own size: the
+// stale-plugin lane is bounded by a gate of its own (supervise.RefreshGate), so a test of that
+// bound seeds more claims than the rate it is held to, and a test that reads one wave end to end
+// seeds exactly what the gate admits at once.
 func waveClaimsOf(t *testing.T, cfg config.Config, role claim.Role, count int, build func(i int, token claim.Token) supervise.Claim) []claim.Token {
 	t.Helper()
 	return waveClaimsFrom(t, cfg, role, 1, count, build)
@@ -1303,8 +1304,6 @@ func TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt(t *testing
 	cfg := waveConfig(t)
 	tokens := waveClaimsOf(t, cfg, claim.RoleImplementer, testWakeRate, func(i int, token claim.Token) supervise.Claim {
 		c := liveClaim(i, token, api.DaemonAPIVersion())
-		// Idle rather than working: a worker in a turn has the relaunch of a stale address held
-		// for that turn's end, which is a wait of its own and not the pacing's.
 		c.State = supervise.StateIdle
 		return c
 	})
@@ -1398,9 +1397,6 @@ func resumedPrevious(t *testing.T, rt *waveRuntime, token claim.Token) runtime.L
 	return runtime.Locator{}
 }
 
-// reportStaleAddresses has the runtime report each of tokens' processes at a stale address, as
-// the runtime reports a process whose address a launch now is no longer handed, which relaunches
-// each idle claim through the wake pacing (supervise's repoint).
 func reportStaleAddresses(t *testing.T, d *daemon, rt *waveRuntime, clock *waveClock, tokens []claim.Token) {
 	t.Helper()
 	for _, token := range tokens {
@@ -1602,10 +1598,10 @@ func TestARestartRaisesTheRelaunchOfARecordedDeathInItsOwnWave(t *testing.T) {
 
 // pacedLaneTree is a lane tree whose claims' launches wait in a pacer whose limiter a wave of forty
 // has already spent, so the next launch this issue raises is held exactly as the fortieth of a
-// roll is: the limiter is the daemon's own, at the pace these tests chose, and the pacer and the
-// machines keep the lane's own held clock so a wake's turn is a moment the test fires. The deps
-// are set before any machine exists, which is how the daemon sets them (newSupervisor, then run's
-// own Deps).
+// roll is: the limiter is the daemon's own, at the shipped pace, and the pacer and the machines
+// keep the lane's own held clock so a wake's turn is a moment the test fires. The deps are set
+// before any machine exists, which is how the daemon sets them (newSupervisor, then run's own
+// Deps).
 func pacedLaneTree(t *testing.T, log *slog.Logger) *laneTree {
 	t.Helper()
 	tree := startLaneTree(t, log)

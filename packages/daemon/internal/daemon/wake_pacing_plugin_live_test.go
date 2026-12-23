@@ -64,9 +64,6 @@ func TestWakePacingAndLoadedPluginCutoverLive(t *testing.T) {
 	t.Run("first-start-settings-copies", wakePluginFirstStarts)
 }
 
-// wakePluginVariant is one run of wakePluginCutover. register ends the run with a
-// registration from the idle claim's loaded old plugin in place of its next task, so
-// the variants that send that task keep a stale process to replace.
 type wakePluginVariant struct {
 	controller, background, register bool
 }
@@ -155,14 +152,8 @@ func wakePluginNoRate(t *testing.T) {
 			return state.Paused != nil && len(state.Paused.WaitsOn) == 0
 		})
 		for _, token := range tokens {
-			// The listener's real no-holder report is the wake input.
 			wakePluginPublish(r, token, "PAUSED-WAKE-"+string(token), false)
 		}
-		// A worker's message while its session is ended starts nothing: the report marks its claim
-		// (workflow's listenerWake, markMessage), Envoy keeps the message, and the resume starts
-		// the queued owner of each open step (workflow's projectResumed). Only a root architect's
-		// ended session is woken by a message (sessionWake). So the pause holds no start of these
-		// claims, and each claim carries the mark of its message.
 		wakePluginAwait(r, "every-message-marks-its-claim", time.Minute, func() bool {
 			for _, token := range tokens {
 				var marked bool
@@ -209,8 +200,6 @@ func wakePluginNoRate(t *testing.T) {
 				r.fails("released-row-id", "held row %d missing from %+v", row.ID, released)
 			}
 		}
-		// The resume itself starts each worker: one start of the queued owner of its issue's
-		// phase (workflow's projectResumed, startQueuedOwners), not a released wake.
 		starts := append(wakePluginLines(r, mark, "workflow: the resume starts a queued claim that owns its issue's phase"),
 			wakePluginLines(r, mark, "workflow: the resume starts a queued claim behind the entry its run names on that entry's work")...)
 		for _, token := range tokens {
@@ -228,8 +217,6 @@ func wakePluginNoRate(t *testing.T) {
 	})
 }
 
-// wakePluginRateZeroPause pauses and resumes a daemon whose file sets the rate to 0, on a rig
-// of its own with no claim, so no step of another case decides whether the pause is reached.
 func wakePluginRateZeroPause(t *testing.T) {
 	r := wakePluginRig(t, "rate-zero-pause")
 	zero := wakePluginConfig(r, "rate-zero-config.json", "worker_wakes_per_minute: 0\n")
@@ -289,9 +276,6 @@ func wakePluginUnpaced(r *rig, tokens []claim.Token, mark int) {
 	r.note("%d real wake launches span %s; every wake says paced=false, waited=false, rate=0", len(tokens), last.Sub(first))
 }
 
-// wakePluginOldTree checks the clean old plugin checkout the run names (wakePluginOldRootEnv) and
-// answers its path, its revision and the plugin contract its source declares, which is below this
-// daemon's.
 func wakePluginOldTree(r *rig) (root, revision string, contract int) {
 	r.t.Helper()
 	root = os.Getenv(wakePluginOldRootEnv)
@@ -324,9 +308,6 @@ func wakePluginCutover(t *testing.T, v wakePluginVariant) {
 	overlays := map[claim.Token]string{idle: wakePluginOverlay(r, idleModel), working: wakePluginOverlay(r, workModel), controllerToken: wakePluginOverlay(r, controllerModel)}
 	seeds := []rigSeed{{issue: idleKey, phase: phase.Implementing, role: claim.RoleImplementer, task: "OLD-IDLE-SEED"},
 		{issue: workingKey, phase: phase.Implementing, role: claim.RoleImplementer, task: "OLD-WORKING-SEED"}}
-	// The registration variant keeps a second idle session on the old plugin. Under one wake a
-	// minute, a build that relaunches idle sessions at boot leaves one of the two waiting, and
-	// that build's answer to a waiting stale session's calls is read.
 	var idle2 claim.Token
 	var idle2Model *wakePluginModel
 	if v.register {
@@ -336,11 +317,6 @@ func wakePluginCutover(t *testing.T, v wakePluginVariant) {
 		overlays[idle2] = wakePluginOverlay(r, idle2Model)
 		seeds = append(seeds, rigSeed{issue: idle2Key, phase: phase.Implementing, role: claim.RoleImplementer, task: "OLD-IDLE-TWO-SEED"})
 	}
-	// The managed-controller variant also adopts a worker that has registered and is not yet
-	// ready: the observing proxy holds its genuine old plugin's `claims/ready` until after the
-	// new-contract boot, so the stop and the adoption both find it registered (v-wake-refresh:
-	// an idle managed controller, an idle worker, a registered worker and a worker in a turn,
-	// each on an older plugin, in one boot).
 	var registered claim.Token
 	if controller {
 		registeredKey := r.cfg.Project + "-4"
@@ -355,7 +331,6 @@ func wakePluginCutover(t *testing.T, v wakePluginVariant) {
 	r.rt.overlays = func(token claim.Token) []string { return []string{overlays[token]} }
 	var profileMu sync.Mutex
 	oldLaunches := true
-	// oldNext is one claim whose next launch alone takes the old bundles again.
 	var oldNext claim.Token
 	r.rt.claimEnvironment = func(token claim.Token) []string {
 		profileMu.Lock()
@@ -384,8 +359,6 @@ func wakePluginCutover(t *testing.T, v wakePluginVariant) {
 	if v.register {
 		r.cfg.WorkerWakesPerMinute, r.cfg.WorkerWakeBurst = 8, 1
 	}
-	// With no relaunch source the production degraded mode accepts the old
-	// registration unchanged. This is fixture bootstrap, not an older daemon.
 	r.cfg.Runtime.Kubernetes.Plugins = nil
 	r.boot()
 	wakePluginQuiet(r, idle)
@@ -448,9 +421,6 @@ func wakePluginCutover(t *testing.T, v wakePluginVariant) {
 		oldRegistered = r.rt.current(registered)
 		registeredBefore = r.claim(registered)
 	}
-	// adoptedKept says whether every adopted session but the working one still runs on the process,
-	// session and launch generation it had at the stop, with no boot relaunch decided since mark: the
-	// idle workers, and the managed controller and the registered worker where the variant has them.
 	adoptedKept := func(mark int) bool {
 		for token, pane := range idles {
 			c := r.claim(token)
@@ -507,8 +477,6 @@ func wakePluginCutover(t *testing.T, v wakePluginVariant) {
 	})
 	if controller {
 		r.step("registered-old-worker-completes-its-start-on-its-process", func() {
-			// The registration the old daemon took is adopted: the old process's held ready now
-			// reaches the new daemon, which takes it on the same process and launch generation.
 			observer.releaseReady(registered)
 			wakePluginAwait(r, "registered-worker-ready-on-its-process", time.Minute, func() bool {
 				c := r.claim(registered)
@@ -526,8 +494,6 @@ func wakePluginCutover(t *testing.T, v wakePluginVariant) {
 	}
 	if v.register {
 		r.step("a-stale-idle-sessions-calls-are-served-right-after-the-boot", func() {
-			// A build that relaunches idle sessions at boot runs one relaunch at once and leaves
-			// the other waiting its turn; the session no wake has run for is the stale one.
 			for _, token := range []claim.Token{idle2, idle} {
 				ran := slices.ContainsFunc(wakePluginLines(r, mark, wakePluginRan), func(line loggedRecord) bool { return line.Attrs["claim"] == string(token) })
 				if pane := idles[token]; !ran && pane.running() && r.rt.current(token) == pane {
@@ -588,7 +554,6 @@ func wakePluginCutover(t *testing.T, v wakePluginVariant) {
 			return ok
 		})
 		wakePluginEvidence(r, "first-replacement-model-request.json", json.RawMessage(first.body))
-		// Inspect only the newly appended user messages, never the old history.
 		var request messagesRequest
 		if err := json.Unmarshal([]byte(first.body), &request); err != nil {
 			r.fails("first-request-json", "%v", err)
@@ -658,7 +623,6 @@ func wakePluginCutover(t *testing.T, v wakePluginVariant) {
 	})
 }
 
-// The same driver runs against the pre-change daemon, which served raw states.
 func wakePluginInTurn(c api.OperatorClaim) bool {
 	return c.State == "working" || (c.State == "running" && c.LastTurnStart != nil &&
 		(c.LastTurnEnd == nil || c.LastTurnEnd.Before(*c.LastTurnStart)))
@@ -712,8 +676,6 @@ func wakePluginStartBackground(r *rig, token claim.Token, model *wakePluginModel
 	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
 		r.fails("background-fifo", "%v", err)
 	}
-	// The FIFO has no writer. This real async job cannot finish merely because
-	// the proof is slow, and its recorded pid/start ticks bound the cleanup.
 	command := "printf '%s\\n' \"$$\" > " + shellprefix.Word(pidFile) + "; IFS= read -r held < " + shellprefix.Word(fifo)
 	marker := "REAL-OLD-BACKGROUND-" + randomSuffix(r.t)
 	model.callBash(marker, "sh -c "+shellprefix.Word(command))
@@ -757,10 +719,6 @@ func wakePluginStartBackground(r *rig, token claim.Token, model *wakePluginModel
 	return &job
 }
 
-// wakePluginOldCalls has token's loaded old plugin take a message turn and reads the daemon's
-// answers to that turn's activity, owed and turn-outcome calls at the old contract. The calls
-// that follow the turn's end can come after the daemon reads the claim idle again, so the answers
-// are read once the calls stop, and every one of them must be served.
 func wakePluginOldCalls(r *rig, observer *wakePluginHTTP, token claim.Token, model *wakePluginModel, session string, pane *localPane, oldContract int, evidence string) {
 	r.t.Helper()
 	marker := "OLD-SURFACE-" + randomSuffix(r.t)
@@ -777,8 +735,6 @@ func wakePluginOldCalls(r *rig, observer *wakePluginHTTP, token claim.Token, mod
 		}
 		return true
 	}
-	// The calls are kept and judged before the turn's own tool result is awaited, so a build that
-	// refuses them is shown refusing them even where the refused process never finishes its turn.
 	testwait.Holds(time.Minute, 50*time.Millisecond, answered)
 	seen, settled := len(observer.callsSince(since, session)), time.Now()
 	testwait.Holds(30*time.Second, 100*time.Millisecond, func() bool {
@@ -807,14 +763,6 @@ func wakePluginOldCalls(r *rig, observer *wakePluginHTTP, token claim.Token, mod
 	wakePluginQuiet(r, token)
 }
 
-// wakePluginIdleActivity has token's loaded old plugin start an owned job that outlives the
-// message turn that starts it, and keeps the plugin's own activity report that says the job
-// runs and reaches the daemon after the daemon recorded that turn's end. The claim is read all
-// along: the last read that ended before the report reached the daemon shows the claim idle on
-// its old process with the message turn ended, and the first read that began after the answer
-// shows the same process, session, generation and turn, so the daemon read the claim idle when
-// it answered. The job's end starts a turn of its own, since Oh My Pi hands the session the
-// job's result, and the helper waits that turn out before it returns.
 func wakePluginIdleActivity(r *rig, observer *wakePluginHTTP, token claim.Token, model *wakePluginModel, session string, pane *localPane, oldContract int, evidence string) {
 	r.t.Helper()
 	const job = "sleep 12"
@@ -879,8 +827,6 @@ func wakePluginIdleActivity(r *rig, observer *wakePluginHTTP, token claim.Token,
 		r.fails("owned-job-ended", "%s's old plugin reported no end of its job %q; its calls: %+v", token, job, observer.callsSince(since, session))
 	}
 	wakePluginQuiet(r, token)
-	// Every call of the step is judged once the job's own turn has ended: the message turn's, the
-	// running-job report's and the job end's alike.
 	calls := observer.callsSince(since, session)
 	wakePluginEvidence(r, evidence+"-calls.json", map[string]any{"claim": token, "session": session, "calls": calls})
 	for _, c := range calls {
@@ -890,7 +836,6 @@ func wakePluginIdleActivity(r *rig, observer *wakePluginHTTP, token claim.Token,
 	}
 }
 
-// wakePluginClaimRead is one read of a claim from the daemon, with when it began and ended.
 type wakePluginClaimRead struct {
 	Began time.Time         `json:"began"`
 	Ended time.Time         `json:"ended"`
@@ -901,10 +846,6 @@ func sameMoment(a, b *time.Time) bool {
 	return a == nil && b == nil || a != nil && b != nil && a.Equal(*b)
 }
 
-// Make the next process of this marked claim load the same older bundles. Its registration stands
-// (R43): the replacement keeps running on the older plugin, its claim records no failure, no
-// second replacement starts, and the marked task stays owed and reaches no model. The ready logs
-// the owed work with both contracts.
 func wakePluginStaleRegistration(r *rig, observer *wakePluginHTTP, token claim.Token, model *wakePluginModel, session string, pane *localPane, oldContract int, armOld func()) {
 	r.t.Helper()
 	panesOf := func() []*localPane {
@@ -930,8 +871,6 @@ func wakePluginStaleRegistration(r *rig, observer *wakePluginHTTP, token claim.T
 		}
 		return false
 	})
-	// The line is spelled out rather than read from the supervise package, so a build that logs
-	// another line, or refuses the registration instead, fails here.
 	const owedLine = "supervise: the ready process cannot take the work it owes; the work stays owed"
 	var owed []loggedRecord
 	wakePluginAwait(r, "owed-work-line-names-both-contracts", paneReady, func() bool {
@@ -1095,8 +1034,6 @@ type wakePluginHeldCatchUp struct {
 
 func wakePluginArchitectStart(r *rig, key string) int64 {
 	r.t.Helper()
-	// Only the ordinary start input is queued here. The running daemon's outbox
-	// applies its paced ready; the workflow and pacer alone write the catch-up.
 	row, err := record.NewOutboxRow(key, record.SuperviseRequest{Op: "start", Tree: key, Role: claim.RoleArchitect, Generation: 1}, time.Now())
 	if err != nil {
 		r.fails("architect-start-row", "%v", err)
@@ -1222,8 +1159,6 @@ func wakePluginLines(r *rig, mark int, msg string) []loggedRecord {
 	return lines
 }
 
-// The local runtime waits for an old process to exit before resuming its
-// session, so the daemon's unpaced boot decision is the "at once" evidence.
 func wakePluginRelaunchDecided(r *rig, mark int, token claim.Token, trigger string) bool {
 	decided, ran := false, false
 	for _, line := range wakePluginLines(r, mark, "") {
@@ -1359,7 +1294,6 @@ func (m *wakePluginModel) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 				case call.result <- result:
 				default:
 				}
-				// A non-WAITING settle makes the real phase reminder ask claims/owed.
 				streamAnthropicText(w, m.name, "The loaded build has been read.")
 				return
 			}
@@ -1381,9 +1315,6 @@ func (m *wakePluginModel) finishWithoutWaiting(marker string) {
 	m.activeResult = marker
 }
 
-// openingTurnCarrying is whether a role turn's opening request carries marker anywhere in its
-// turn (turnOf), not only in its newest message: a notice the host or a plugin adds beside the
-// published message, such as one a daemon restart raises, can come after it.
 func openingTurnCarrying(body []byte, seen seenRequest, marker string) bool {
 	if seen.side || seen.subagent {
 		return false
@@ -1406,14 +1337,6 @@ func (m *wakePluginModel) holdPrompt(marker string) *heldRequest {
 	return m.held
 }
 
-// firstTurnAfter is the first request after at that is a turn of the session: neither the
-// plugin's own side question (isSideQuestion) nor Oh My Pi's own upkeep. Every turn of a session
-// offers the session's tools, and an upkeep request offers none; the step-models stand-in reads
-// requests the same way (step_models_live_test.go). A process Oh My Pi has just started asks its
-// small model, which is this same stand-in, to rewrite each skill's description into a routing
-// hint (roleProfileSkillHintMarker), so a relaunched process's first request can be one of those
-// rewrites, before the session's first prompt. A body that does not decode is returned, so that the
-// caller fails on it.
 func (m *wakePluginModel) firstTurnAfter(at time.Time) (wakePluginRequest, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1440,8 +1363,6 @@ func (m *wakePluginModel) requestCarryingAfter(at time.Time, text string) (wakeP
 	return wakePluginRequest{}, false
 }
 
-// turnsCarrying is the turn text (turnOf) of each request after at whose conversation carries
-// text: where the host put the message that carried it, and what it put beside it.
 func (m *wakePluginModel) turnsCarrying(at time.Time, text string) []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1456,17 +1377,14 @@ func (m *wakePluginModel) turnsCarrying(at time.Time, text string) []string {
 }
 
 type wakePluginHTTPCall struct {
-	// Received is when the call reached the observer, and At when the daemon's answer left it.
-	Received time.Time `json:"received"`
-	At       time.Time `json:"at"`
-	Route    string    `json:"route"`
-	Session  string    `json:"session"`
-	Claim    string    `json:"claim"`
-	Contract int       `json:"contract"`
-	Status   int       `json:"status"`
-	// Body is the daemon's answer to a refused call; a served call's answer is not kept.
-	Body string `json:"body,omitempty"`
-	// Activity is what an activity report said, without the claim's secret beside it.
+	Received time.Time                 `json:"received"`
+	At       time.Time                 `json:"at"`
+	Route    string                    `json:"route"`
+	Session  string                    `json:"session"`
+	Claim    string                    `json:"claim"`
+	Contract int                       `json:"contract"`
+	Status   int                       `json:"status"`
+	Body     string                    `json:"body,omitempty"`
 	Activity *wakePluginActivityReport `json:"activity,omitempty"`
 }
 
@@ -1476,22 +1394,15 @@ type wakePluginActivityReport struct {
 	Kinds   []string  `json:"kinds"`
 }
 
-// This proxy observes the actual plugin calls without changing requests, responses
-// or registration contracts, including during the degraded bootstrap. The one thing it can do
-// beside observing is hold a claim's `claims/ready` (holdReady) until releaseReady: the request
-// is forwarded unchanged then, so the claim stays registered and not ready meanwhile.
 type wakePluginHTTP struct {
-	url   string
-	proxy *httputil.ReverseProxy
-	mu    sync.Mutex
-	calls []wakePluginHTTPCall
-	// readyGates holds the ready of each claim held, until its channel is closed; readyHeld
-	// counts the ready calls each gate has held.
+	url        string
+	proxy      *httputil.ReverseProxy
+	mu         sync.Mutex
+	calls      []wakePluginHTTPCall
 	readyGates map[claim.Token]chan struct{}
 	readyHeld  map[claim.Token]int
 }
 
-// holdReady holds every `claims/ready` of token from now until releaseReady.
 func (o *wakePluginHTTP) holdReady(token claim.Token) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -1501,7 +1412,6 @@ func (o *wakePluginHTTP) holdReady(token claim.Token) {
 	o.readyGates[token] = make(chan struct{})
 }
 
-// releaseReady lets token's held ready calls, and every later one, through to the daemon.
 func (o *wakePluginHTTP) releaseReady(token claim.Token) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -1511,14 +1421,12 @@ func (o *wakePluginHTTP) releaseReady(token claim.Token) {
 	}
 }
 
-// heldReadies is how many ready calls of token the proxy has held.
 func (o *wakePluginHTTP) heldReadies(token claim.Token) int {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return o.readyHeld[token]
 }
 
-// readyGate answers the gate a ready call of token waits on, counting the call, or nil.
 func (o *wakePluginHTTP) readyGate(token claim.Token) chan struct{} {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -1620,7 +1528,6 @@ func (o *wakePluginHTTP) servedSince(at time.Time, session, route string, contra
 	return false
 }
 
-// callsSince is every call of session after at, in the order the daemon answered them.
 func (o *wakePluginHTTP) callsSince(at time.Time, session string) []wakePluginHTTPCall {
 	var calls []wakePluginHTTPCall
 	for _, call := range o.snapshot() {

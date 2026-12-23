@@ -166,8 +166,11 @@ func repoints(c *letGoCell) {
 	c.h.observe(runtime.StaleAddress)
 }
 
-// A refresh replaces only for a task not yet taken. Queue the requirement
-// where the cell holds no delivery; an existing result-to-come is not demand.
+// relaunchesOntoTheCurrentPlugin is the stale-plugin lane's post over a claim whose process speaks
+// an older contract than the daemon's (refreshPlugin), as
+// TestARelaunchRecordsTheTaskTakenBackFromATurnWhoseResultWasStillToCome drives it: the harness's
+// register() walk records h.deps's contract, so the relaunched process comes up on the contract
+// this daemon now speaks.
 func relaunchesOntoTheCurrentPlugin(c *letGoCell) {
 	c.h.t.Helper()
 	c.h.deps.PluginContract, c.h.m.deps.PluginContract = 25, 25

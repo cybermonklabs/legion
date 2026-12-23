@@ -682,7 +682,7 @@ func (w *workflowRuntime) reviewCommits(ctx context.Context, issue string, role 
 // (supervise.Deps.FirstMessageKeepEnds): firstMessageKeepBound after the first-message start
 // (record.SuperviseRequest.FirstMessage) was queued, where that start is c's newest
 // (supervise.Claim.LastStartRow), of the run c's issue stands in, and still queued: the outbox holds
-// it through its message's first turn, or until the keep ends if no turn begins (awaitFirstMessageTurn), so
+// it until its message starts a turn of the claim or the keep ends (awaitFirstMessageTurn), so
 // while it is queued the claim's launch is that start's, before the role's step, whose start runs
 // behind it (record's outboxInOrder). The zero time answers every other claim: one no start gave,
 // one whose newest start is a step's, a production check's look or any other start, one whose

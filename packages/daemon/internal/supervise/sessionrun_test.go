@@ -166,8 +166,6 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 		h.dies()
 		h.wantEnds(1)
 
-		// The relaunched process registers on an older plugin: the registration stands (S24) and
-		// relaunches nothing.
 		older := h.deps.PluginContract - 1
 		registerOlder := func(when string) {
 			t.Helper()
@@ -195,8 +193,6 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 		h.wantResumedSince(resumes, spawns, session)
 		h.wantEnds(1)
 
-		// The resumed process registers on the older plugin again, and work that needs the current
-		// plugin relaunches it onto that plugin, charging nothing.
 		h.wantState(StateLaunching)
 		registerOlder("after the resumed process's registration")
 		resumes, spawns = h.startsSoFar()

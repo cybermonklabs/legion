@@ -16,8 +16,9 @@ import (
 
 const stalePassReadFailed = "supervise: the plugin refresh could not read which plugin this claim can install"
 
-// staleProbers are idle custom roles on old plugins with marked work. The
-// Kubernetes sweep reads each issue's plan to find out if the role can install it.
+// staleProbers are n stale idle probers, each of an issue of its own, with a recorded session and
+// a locator: claims the stale-plugin pass reads the plan of under Kubernetes, since prober is none
+// of Legion's roles.
 func staleProbers(t *testing.T, n int) []supervise.Claim {
 	t.Helper()
 	project, err := claim.ProjectToken("legion")

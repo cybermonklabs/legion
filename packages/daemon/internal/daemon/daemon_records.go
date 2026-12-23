@@ -62,10 +62,10 @@ import (
 // It is also where the outbox learns of its rows: every write that makes a row due — Enqueue,
 // NameUndeliveredHookPrompt where it opens a message, and ExpediteOutbox — wakes the row's lane
 // (outbox.wake) once the transaction has committed, through the transaction's commit hooks
-// (pg.OnCommit), so no lane runs a row it cannot yet read, and no lane polls for one.
-// A state row the store queues itself — the write of an issue, a slot, a design gate or the
-// admission block that moved what the state lane carries (record.Postgres.PublishState lists
-// them) — wakes the project's state lane the same way, through the call the store
+// (pg.OnCommit), so no lane runs a row it cannot yet read, and no lane polls for one. A state
+// row the store queues itself — the write of an issue, a slot, a design gate or the admission
+// block that moved what the state lane carries (record.Postgres.PublishState lists them) — wakes
+// the project's state lane the same way, through the call the store
 // makes once it has queued the row (publishRecordStates). wake is nil where there is no workflow
 // to wake, or where the writer wakes its own lanes once it commits: the API-only daemon, the state
 // route's reads and the project's pause. A standing change wakes the gateway-class lane

@@ -83,10 +83,6 @@ func TestMarkedWorkUsesItsOwnPluginContractFloor(t *testing.T) {
 				return
 			}
 			if !tc.installs {
-				// The machine kept the task owed because this process cannot run it, and said so
-				// for this delivery (supervise.PluginContractUnavailable.Delivery): the outbox takes
-				// that as the start done and finishes the row (keptPluginBlockedTask), rather than
-				// retrying a start the claim already holds.
 				testwait.Eventually(t, "the outbox finishing the start whose task the machine kept owed", func() bool {
 					var left int
 					var lastError string
@@ -170,10 +166,6 @@ func readyPluginFloorAttempt(t *testing.T, r *pauseDaemonRig, c supervise.Claim,
 	}
 }
 
-// readyOlderAttempt registers an attempt of c's claim on contract below its work's floor, has the
-// same process register again, and has it say it is ready, each through the daemon's own routes,
-// and requires each to be answered as any process's is (R43). It returns the secret the last
-// registration issued.
 func readyOlderAttempt(t *testing.T, r *pauseDaemonRig, token claim.Token, register claim.RegisterRequest, generation uint64) string {
 	t.Helper()
 	var registered claim.RegisterResponse
@@ -278,10 +270,6 @@ func TestAMarkedDirectLaunchBelowItsFloorIsAcceptedAndRestartsOnceForItsTask(t *
 	if err != nil || !found || c.Pending != nil || c.Locator == nil || c.Start.MinPluginContract != floor {
 		t.Fatalf("located direct launch before queueing = %+v, found %t, error %v; want only its persisted launch requirement %d", c, found, err, floor)
 	}
-	// The direct launch's shim says no hello. The fake runtime does not end the stream of a process
-	// its relaunch stops, as a real process's exit does, so a stream left open here would keep the
-	// claim's slot bound and refuse the replacement's hello ("already bound to a live stream"). The
-	// task's relaunch decides the same with no stream (raiseStaleTaskRelaunchUnheard).
 	launch := lastLaunch(t, r.rt.Runtime, token)
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: "ses_floor_direct", OmpSessionFile: "/sessions/ses_floor_direct.jsonl",

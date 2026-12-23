@@ -108,10 +108,10 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 		return
 	}
-	// The session the claim is held to and the answer both come from the claim the secret was
-	// checked against (authenticated). The claim holds its session as the store keeps it, so the
-	// request's is compared as the store would keep it (HoldsSession). The position below reads the
-	// stored claim again, in its own snapshot, only to find the run of the entry it serves.
+	// The session the claim is held to, the stale check and the answer all come from the claim the
+	// secret was checked against (authenticated). The claim holds its session as the store keeps it,
+	// so the request's is compared as the store would keep it (HoldsSession). The position below reads
+	// the stored claim again, in its own snapshot, only to find the run of the entry it serves.
 	if c.Session != "" && !c.HoldsSession(req.SessionID) {
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 		return

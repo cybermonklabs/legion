@@ -427,9 +427,6 @@ func (s *server) releaseWouldTake(w http.ResponseWriter, r *http.Request, grant 
 	return false
 }
 
-// heldAnswer is a writer that keeps the one answer written to it, its status and body, so that a
-// route can choose which answer goes out once the reads that wrote to it have ended. Its header is
-// the route's own, so what the answer's writer sets there is set on the route's answer.
 type heldAnswer struct {
 	header http.Header
 	status int

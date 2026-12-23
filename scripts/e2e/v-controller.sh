@@ -1,14 +1,4 @@
 #!/usr/bin/env bash
-# Run the whole-daemon v-controller proof off this machine through daemon-go-job.sh.
-# With --control, run one mutated proof first, then the unmodified proof.
-# See scripts/e2e/docs/v-controller.md. The backlog and todo points and the registry proof
-# (TestTheDaemonKeepsOpenStepsWhenADeploymentDropsARoleOrModel) are Agents B's (#11585).
-#
-#   LEGION_BUILD_JOB_SETTINGS=<settings.json> \
-#     bash scripts/e2e/v-controller.sh --ref <commit> [--control idle-release|hand-over-gate|stored-suspension] [--out <dir>]
-#
-# Its last line is PASS, `control bites at <point>`, or `FAIL ...`; it exits 0 for the first two, 1
-# for a FAIL, 2 for an input it refuses and 3 when a Job gave no evidence.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -80,8 +70,6 @@ fi
 mkdir -p "$out"
 echo "commit $commit, evidence $out"
 
-# run_job DIR [PATCH] runs the test in one Job, its evidence in DIR and the client's own output in
-# DIR.client.log, and writes the client's exit status to DIR.status.
 run_job() {
   local dir=$1 status=0
   local -a patched=()
@@ -93,24 +81,16 @@ run_job() {
   echo "$status" >"$dir.status"
 }
 
-# test_output DIR writes the test's own output, decoded from the step's `go test -json` log, to
-# DIR/test.txt.
 test_output() {
   jq -r 'select(.Action == "output") | .Output // empty' "$1/step-1.log" >"$1/test.txt" 2>/dev/null
 }
 
-# failures prints each line of the test's own failures in DIR/test.txt: each starts with a point's
-# name or UNKNOWN, which tells them from the lines the test only logs.
 failures() {
   local alternatives='UNKNOWN ' point
   for point in "${points[@]}"; do alternatives+="|$point: "; done
   grep -E "^ +open_step_sessions_test\.go:[0-9]+: ($alternatives)" "$1/test.txt" | sed -E 's/^ +//' || true
 }
 
-# passed DIR says why the run in DIR is no pass, on stdout, and returns 1; it returns 0, printing
-# nothing, for a run whose Job passed the test, whose own `--- PASS` line stands, and which printed
-# the `ok` line of every point. A -run that matched nothing, or a test that skipped, prints no
-# `--- PASS` line and no point.
 passed() {
   local dir=$1 status missing point
   status=$(cat "$dir.status")
@@ -126,10 +106,6 @@ passed() {
     { echo "its daemon logged a mutation in $control_log"; return 1; }
 }
 
-# bites DIR says, on stdout, why the control's run in DIR is no bite and returns 1, or prints its
-# failure and returns 0 for a bite: the run failed, its daemon logged the mutation, it printed the
-# ok line of every point before the control's point and not that point's, and its first failure is
-# the control's own sentence.
 bites() {
   local dir=$1 status before failure
   status=$(cat "$dir.status")

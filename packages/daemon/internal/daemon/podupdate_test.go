@@ -341,8 +341,10 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: api.DaemonAPIVersion(),
-		// Marked work can replace a below-floor worker where its launch installs
-		// a qualifying plugin. That installation is not a registration exemption.
+		// This daemon can relaunch a stale process onto a plugin, as the supervision's own plan
+		// says it can: a registration's relaunch and its refusal are decided by this field alone
+		// (staleRegistration), and a rig that left it false would accept every stale registration
+		// whatever the rest of the rule says.
 		PluginRelaunchable: true,
 		NoPluginInstall: func(ctx context.Context, c supervise.Claim) (bool, error) {
 			return noPluginInstall(ctx, s.cfg, s.backends, c)
@@ -2604,8 +2606,6 @@ func TestStalePluginLeavesAClaudeWorkerBelowTheContractToItsRound(t *testing.T) 
 		t.Fatalf("the stale registration started %d processes, want none", len(resumes))
 	}
 
-	// Ordinary work goes to the process it runs. End the task's turn so the
-	// claim holds nothing for the round below.
 	rig.handle(claim.RoleImplementer, supervise.RequestDeliver{Claim: before.Token, Task: "work the phase"})
 	m.Wait()
 	prompts := rig.workers[claim.RoleImplementer].Prompts()

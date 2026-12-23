@@ -37,7 +37,8 @@ func TestAProviderErrorsNoticeWakesItsLaneOnlyOnceItsRowCommits(t *testing.T) {
 		t.Fatalf("open the store: %v", err)
 	}
 	defer st.Close()
-	// A controller that is registered, so a notice queued for it would be written.
+	// A controller that is registered, since an unregistered one is told nothing (admit's
+	// wakeController).
 	token, err := claim.ProjectToken("CAPTURE")
 	if err != nil {
 		t.Fatal(err)

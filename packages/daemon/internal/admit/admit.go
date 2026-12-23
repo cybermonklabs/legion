@@ -1051,17 +1051,29 @@ func (a *Admission) slotFree(judged *passJudgement) bool {
 // issue Legion waits on another issue for, one it has still to start or one it started that gave
 // its slot back, every issue nothing starts at all, and every issue whose phase worker nothing
 // will prompt (silentWorkers). So a tick that wakes nobody has judged them all the same, and
-// nothing here judges anything a second time. Every other kind is queued as the caller built it.
-// Slot wakes and ticks stand one per project. A tree-stalled notice stands one per tree so a
-// pending notice of one tree does not prevent another stalled tree from being named.
+// nothing here judges anything a second time. Every other kind is queued as the caller built it,
+// so a kind that says something of its own — the role and the reason of TellController's —
+// carries it here.
+//
+// Which notices count as the same one is the kind's own rule (record.NoticePerClaim): a kind
+// that speaks for the project is one wake per project, which is what the slot wakes and the tick
+// want, and a kind that speaks for one claim is one wake per claim — its issue, its role and the
+// claim the notice names (record.Notice.Claim, none for the role's own claim). The second is the
+// provider-errors notice: in an outage every claim's turns fail, each claim owes a notice of its
+// own, and the machine tells at exactly the sixth turn in a row, so a notice dropped because
+// another claim's still waited would never be sent. Two claims of one issue, an architect and
+// its worker, or a role's second claim (a second agent of the role on its own numbered claim),
+// are two such claims, which is why the role and the claim are part of the key. The tree-stalled
+// notice is keyed the same way with no role and no claim at all, which keys it by its issue alone:
+// a role and a claim that are empty are terms the pending read leaves out.
 //
 // It answers whether it queued a row. Two of its own rules queue nothing and are no error: no
 // controller is registered, and the controller that registers next reads the project's state at
-// its start, so a wake queued now would only repeat it; and an older notice of the same kind, and
-// for a tree-stalled notice of the same issue, still waits unsent. A caller that records something
-// of its own about the wake must know which happened, and one does: the stalled-tree rule marks a
-// root only for a notice that went into the outbox, in this same transaction, so a tree that
-// stopped while no controller ran is told at a later pass instead of being marked told and lost
+// its start, so a wake queued now would only repeat it; and an older notice of the same
+// kind, issue, role and claim still waits unsent. A caller that records something of its own about
+// the wake must know which happened, and one does: the stalled-tree rule marks a root only for
+// a notice that went into the outbox, in this same transaction, so a tree that stopped while
+// no controller ran is told at a later pass instead of being marked told and lost
 // (tellStalledTrees). Every other caller has nothing to record and drops the answer.
 func (a *Admission) wakeController(ctx context.Context, tx pgx.Tx, notice record.ControllerNotice, issue string, dueAt time.Time) (bool, error) {
 	session, err := a.store.ControllerSession(ctx, tx, a.project)

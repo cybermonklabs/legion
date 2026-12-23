@@ -1,7 +1,13 @@
 package supervise
 
-// A task's minimum contract governs replacement. Ordinary work remains on its adopted process, a
-// marked attempt that registers below its floor is accepted, and its work restarts it once.
+// A claim whose recorded plugin contract differs from the daemon's — re-adopted at boot with an
+// earlier daemon's contract (or none at all), or registering again still stale after its first
+// relaunch — is relaunched onto the current plugin the way one holding a moved address is
+// (repoint): these tests pin that it is relaunched at once through the launch path a death uses,
+// charged nothing the first time, charged as any launch failure the next time the relaunch was
+// already made for this daemon's contract and still did not land on it, ignored while a claim is
+// still launching (its own registration decides it), and that a current registration clears the
+// mark the relaunch left.
 
 import (
 	"context"
@@ -291,7 +297,6 @@ func TestARegistrationBelowItsPendingWorkTakesOneRestartForThatWork(t *testing.T
 				t.Fatalf("the restart is marked for %d, want %d", got, h.deps.PluginContract)
 			}
 
-			// The replacement loads the older plugin again.
 			h.connect()
 			older.Generation = h.generation()
 			if err := h.handle(older); err != nil {

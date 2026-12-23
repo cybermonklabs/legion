@@ -193,8 +193,11 @@ var FailureCauses = []FailureCause{
 // it costs none; one whose process is already stopped is relaunchRefused's. That check is a guard
 // of this site's and no outcome question: it asks whether the tree may launch at all, which no
 // event of the claim's answers. The retry relaunchRefused arms restores the machine's
-// stale-plugin intent (retryHolding); no such intent is on the machine on this path today, since
-// a relaunch after a failure is no relaunch of the stale-plugin lane.
+// stale-plugin intent (retryHolding), so the kind that retry is recorded under is read off that
+// same intent here (pluginIntent.waitsUnder, relaunchLater). No such intent is on the machine on
+// this path today, since a relaunch after a failure is no relaunch of the stale-plugin lane, so
+// the kind is the launch kind; it is read off the intent rather than written as the launch kind so
+// that the two cannot drift apart.
 //
 // o is what failed the process this relaunch replaces, from the caller that saw it. Where the
 // policy charges o, the cause derived from it (failureCause) is recorded on the claim before the
@@ -412,7 +415,7 @@ func (c *Claim) lastLaunchFailureCause() string {
 // charged and exempt as it was, and takes its place in the pacing then; launchFailuresFull reads
 // the window again there, so a failure that came in between holds it again. The retry is an
 // ordinary launch's, WakeLaunch, and restores no stale-plugin intent, as a session store's wait is
-// (startWaitsForStore). The hold writes one
+// (startWaitsForStore): a refresh credit held for an hour would stop the lane. The hold writes one
 // line (launchFailureHoldLine), and the claim's view names it as a waiting wake of its own kind,
 // due at until (WakeLaunchHeld, publish), so the state read shows when the claim runs again.
 //

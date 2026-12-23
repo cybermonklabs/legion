@@ -1,10 +1,5 @@
 package daemon
 
-// The reads the wake pacing driver's first-start case (wake_pacing_first_start_live_test.go) makes,
-// kept apart from the live run so the package's ordinary build tests them: each project's settings
-// copy loaded through the daemon's own config loader, what an old daemon's boot left owed at its
-// stop, that inventory joined to a new boot's wakes, and the busiest minute of a list of moments.
-
 import (
 	"crypto/sha256"
 	"encoding/hex"
@@ -24,30 +19,17 @@ import (
 const wakePluginRestored = "wake: restored a held catch-up into the pacing"
 const wakePluginRan = "supervise: wake ran"
 
-// wakeFirstStartParked and wakeFirstStartDropped begin the lines of a launch that joins the wake
-// pacing to wait for its turn and of a waiting launch the daemon drops (supervise's wakeQueued and
-// dropLoggedWake); each line goes on to say why.
 const (
 	wakeFirstStartParked  = "supervise: this launch waits for its turn in the wake pacing"
 	wakeFirstStartDropped = "supervise: the launch waiting for its turn in the wake pacing was dropped"
 )
 
-// wakeFirstStartSettingsEnv names the directory of the settings copies the first-start case reads:
-// SOURCE, and the rendered legion.yaml of each project of wakeFirstStartProjects, named
-// <token>-legion.yaml. A copy holds a deployment's private names, so the directory is a private
-// input of the run, and nothing of it is kept in the repository.
 const wakeFirstStartSettingsEnv = "LEGION_E2E_WAKE_SETTINGS_DIR"
 
-// wakeFirstStartProjects are the four projects whose first daemon start the case measures, by the
-// token each copy's file is named for and the project its `project:` names.
 var wakeFirstStartProjects = []struct{ token, project string }{
 	{"infra", "INFRA"}, {"bet", "BET"}, {"ossv", "OSSV"}, {"linux", "LINUX"},
 }
 
-// wakeFirstStartLoaded are the top-level keys of a copy that the case reads through
-// config.LoadForValidation, in a document of their own beside a project, a state directory and a
-// database: the wake pacing's two keys and the other keys a first start reads. A key the copy
-// leaves out stays out of that document, so the build under test decides its value.
 var wakeFirstStartLoaded = []string{
 	"worker_wakes_per_minute", "worker_wake_burst", "admission_cap", "admission_p0_bound",
 	"worker_boot_timeout_seconds", "launch_failure_limit", "controller_session_max_age_hours",
@@ -55,11 +37,6 @@ var wakeFirstStartLoaded = []string{
 	"production_check_hours",
 }
 
-// wakeFirstStartSettings is one project's settings copy as the case reads it: the file and its
-// SHA-256, the lines of SOURCE that name no file, the project, the document the loader read, each
-// key the case applies as the copy writes it, the loaded keys the copy leaves out, what the copy
-// says that the rig keeps its own value for, and every other top-level key by name alone, since
-// the rig keeps its own value for each.
 type wakeFirstStartSettings struct {
 	Token     string                  `json:"token"`
 	File      string                  `json:"file"`
@@ -74,9 +51,6 @@ type wakeFirstStartSettings struct {
 	Effective wakeFirstStartEffective `json:"effective"`
 }
 
-// wakeFirstStartEffective is what a copy sets for a first start, as the build under test settles
-// it: the loader's values for wakeFirstStartLoaded, and `controller`, which the loader reads only
-// beside keys the rig keeps its own of, read as YAML. Durations are their text.
 type wakeFirstStartEffective struct {
 	Rate                     int                     `json:"rate"`
 	Burst                    int                     `json:"burst"`
@@ -93,10 +67,6 @@ type wakeFirstStartEffective struct {
 	loaded                   config.Config
 }
 
-// apply sets on cfg what the copy says of a first start: the wake pacing's rate and burst, the
-// admission cap and P0 bound, the boot timeout, the launch failure limit, the controller session
-// age, the pod update bounds, the production check bound and who launches the controller. Every
-// other setting stays the rig's.
 func (e wakeFirstStartEffective) apply(cfg *config.Config) {
 	cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst = e.loaded.WorkerWakesPerMinute, e.loaded.WorkerWakeBurst
 	cfg.AdmissionCap, cfg.AdmissionP0Bound = e.loaded.AdmissionCap, e.loaded.AdmissionP0Bound
@@ -107,10 +77,6 @@ func (e wakeFirstStartEffective) apply(cfg *config.Config) {
 	cfg.ControllerLaunch = e.ControllerLaunch
 }
 
-// wakeFirstStartReadSettings reads the copy of each project of wakeFirstStartProjects from dir:
-// its SHA-256 must be the one SOURCE names for it and its `project:` the project its name says.
-// The loaded keys go through config.LoadForValidation in a document written under scratch; the
-// rest is read as YAML. It answers an error that names the variable when dir is empty.
 func wakeFirstStartReadSettings(dir, scratch string) ([]wakeFirstStartSettings, error) {
 	if dir == "" {
 		return nil, fmt.Errorf("%s is unset: it must name the directory holding SOURCE and the four settings copies {infra,bet,ossv,linux}-legion.yaml", wakeFirstStartSettingsEnv)
@@ -132,8 +98,6 @@ func wakeFirstStartReadSettings(dir, scratch string) ([]wakeFirstStartSettings, 
 	return copies, nil
 }
 
-// wakeFirstStartSource reads SOURCE: a line `<file> ... sha256 <hex> ...` names the SHA-256 of
-// that file, and every other line that is not blank is a note on where the copies came from.
 func wakeFirstStartSource(body string) (sums map[string]string, notes []string) {
 	sums = map[string]string{}
 	for line := range strings.Lines(body) {
@@ -222,9 +186,6 @@ func wakeFirstStartReadCopy(dir, scratch, token, project string, sums map[string
 	} else {
 		s.Absent = append(s.Absent, "controller")
 	}
-	// The rig keeps its own idle release, which releases no pod while the case runs: a pod the copy's
-	// release would take while the overlapping run sets the other projects up is no part of a first
-	// start's load.
 	if release := wakeFirstStartPath(top, "runtime", "kubernetes", "idle_release"); release != nil {
 		var written any
 		if err := release.Decode(&written); err != nil {
@@ -247,7 +208,6 @@ func wakeFirstStartReadCopy(dir, scratch, token, project string, sums map[string
 	return s, nil
 }
 
-// wakeFirstStartMapping is the mapping a parsed document holds, or nil.
 func wakeFirstStartMapping(root *yaml.Node) *yaml.Node {
 	if root.Kind == yaml.DocumentNode && len(root.Content) == 1 {
 		root = root.Content[0]
@@ -258,7 +218,6 @@ func wakeFirstStartMapping(root *yaml.Node) *yaml.Node {
 	return root
 }
 
-// wakeFirstStartPairs is a mapping's keys in order and the value of each.
 func wakeFirstStartPairs(mapping *yaml.Node) ([]string, map[string]*yaml.Node) {
 	var keys []string
 	values := map[string]*yaml.Node{}
@@ -270,7 +229,6 @@ func wakeFirstStartPairs(mapping *yaml.Node) ([]string, map[string]*yaml.Node) {
 	return keys, values
 }
 
-// wakeFirstStartPath is the value under the nested keys of mapping, or nil.
 func wakeFirstStartPath(mapping *yaml.Node, keys ...string) *yaml.Node {
 	node := mapping
 	for _, key := range keys {
@@ -290,18 +248,12 @@ func wakeFirstStartScalar(node *yaml.Node) string {
 	return node.Value
 }
 
-// wakeFirstStartLine is one line of a daemon's log as the case reads it: when the rig kept it, its
-// message and its fields as the rig's recording log decodes them (decodeAttr).
 type wakeFirstStartLine struct {
 	At      time.Time      `json:"at"`
 	Message string         `json:"message"`
 	Fields  map[string]any `json:"fields"`
 }
 
-// wakeFirstStartOwed is a claim whose launch was waiting for its turn in an old boot's wake pacing
-// when that boot stopped: its last join line had no wake line after it. A drop line after the
-// last join is kept with its cause, and the launch stays owed: the claim's start stays owed in
-// the store, and the new boot's wakes show whether it raised the launch again.
 type wakeFirstStartOwed struct {
 	Claim    string    `json:"claim"`
 	Kind     string    `json:"kind"`
@@ -309,25 +261,18 @@ type wakeFirstStartOwed struct {
 	Dropped  string    `json:"dropped,omitempty"`
 }
 
-// wakeFirstStartHeld is a catch-up row an old boot held in its wake pacing at its stop.
 type wakeFirstStartHeld struct {
 	Row      int64     `json:"row"`
 	Issue    string    `json:"issue"`
 	HeldFrom time.Time `json:"heldFrom"`
 }
 
-// wakeFirstStartInventory is what an old boot left owed at its stop: the launches that waited for
-// their turn, the stale-plugin refreshes that did (which a new daemon may never raise again), and
-// the catch-up rows it held.
 type wakeFirstStartInventory struct {
 	Launches  []wakeFirstStartOwed `json:"launches"`
 	Refreshes []wakeFirstStartOwed `json:"refreshes"`
 	Held      []wakeFirstStartHeld `json:"held"`
 }
 
-// wakeFirstStartOwedAtStop reads an old boot's lines, oldest first, for each claim whose last join
-// of the wake pacing had no wake line after it: launches of kind launch, and refreshes of kind
-// plugin-refresh. Each list is in the order of the joins.
 func wakeFirstStartOwedAtStop(lines []wakeFirstStartLine) (launches, refreshes []wakeFirstStartOwed) {
 	owed := map[string]*wakeFirstStartOwed{}
 	for _, line := range lines {
@@ -365,8 +310,6 @@ func wakeFirstStartOwedAtStop(lines []wakeFirstStartLine) (launches, refreshes [
 	return launches, refreshes
 }
 
-// wakeFirstStartWake is one wake line of a boot (supervise's wakeRan, and the outbox's for a
-// catch-up): the claim, the kind, the row a catch-up names, when the rig kept it, and every field.
 type wakeFirstStartWake struct {
 	Claim  string         `json:"claim"`
 	Kind   string         `json:"kind"`
@@ -385,25 +328,17 @@ func wakeFirstStartWakeOf(line wakeFirstStartLine) wakeFirstStartWake {
 	return w
 }
 
-// wakeFirstStartMatch is an owed launch or refresh and the new boot's wake that raised it.
 type wakeFirstStartMatch struct {
 	Owed wakeFirstStartOwed `json:"owed"`
 	Wake wakeFirstStartWake `json:"wake"`
 }
 
-// wakeFirstStartRestore is a held row, the new boot's line that restored it into the pacing and
-// the catch-up's wake line that names it, each nil where the boot wrote none.
 type wakeFirstStartRestore struct {
 	Held    wakeFirstStartHeld  `json:"held"`
 	Restore *wakeFirstStartLine `json:"restore"`
 	Wake    *wakeFirstStartWake `json:"wake"`
 }
 
-// wakeFirstStartJoin is an inventory joined to a new boot's lines: every wake of the boot and every
-// launch that waited for its turn in it; each owed launch matched to the boot's first wake of its
-// claim that starts a process within the bound, or unmatched; each owed refresh so raised again or
-// forgotten; each held row with its restore line and its wake; and the wakes of claims the
-// inventory did not owe.
 type wakeFirstStartJoin struct {
 	Wakes     []wakeFirstStartWake    `json:"wakes"`
 	Waits     []wakeFirstStartLine    `json:"waits"`
@@ -415,9 +350,6 @@ type wakeFirstStartJoin struct {
 	Extra     []wakeFirstStartWake    `json:"extra"`
 }
 
-// wakeFirstStartJoinBoot joins inventory to lines, the new boot's lines from its boot at booted
-// on. An owed launch or refresh is raised again by a wake of kind launch or plugin-refresh of its
-// claim no later than within after booted.
 func wakeFirstStartJoinBoot(inventory wakeFirstStartInventory, lines []wakeFirstStartLine, booted time.Time, within time.Duration) wakeFirstStartJoin {
 	var join wakeFirstStartJoin
 	restores := map[int64]wakeFirstStartLine{}
@@ -483,9 +415,6 @@ func wakeFirstStartJoinBoot(inventory wakeFirstStartInventory, lines []wakeFirst
 	return join
 }
 
-// wakeFirstStartWindow is the busiest minute among a list of moments: of the moments in
-// [From, To], sorted, the most that fall in one window [Start, Start+60 s), and its Start, the
-// zero time when no moment fell in [From, To].
 type wakeFirstStartWindow struct {
 	From   time.Time   `json:"from"`
 	To     time.Time   `json:"to"`
@@ -514,8 +443,6 @@ func wakeFirstStartWindowOf(events []time.Time, from, to time.Time) wakeFirstSta
 	return w
 }
 
-// wakeFirstStartUnion is the busiest minute of several projects' moments taken together, with each
-// project's share of the moments in that minute.
 type wakeFirstStartUnion struct {
 	wakeFirstStartWindow
 	Shares map[string]int `json:"shares"`
@@ -541,8 +468,6 @@ func wakeFirstStartUnionOf(events map[string][]time.Time, from, to time.Time) wa
 	return union
 }
 
-// wakeFirstStartSpan is how far apart the earliest and the latest of moments are, and false where
-// a moment is the zero time, a start the log never named, or there is none.
 func wakeFirstStartSpan(moments []time.Time) (time.Duration, bool) {
 	if len(moments) == 0 || slices.ContainsFunc(moments, time.Time.IsZero) {
 		return 0, false
@@ -551,9 +476,6 @@ func wakeFirstStartSpan(moments []time.Time) (time.Duration, bool) {
 	return last.Sub(first), true
 }
 
-// ---- the reads' own tests -------------------------------------------------------------------------
-
-// wakeFirstStartAt is a moment s seconds after a fixed start, for the tests' made-up lines.
 func wakeFirstStartAt(s float64) time.Time {
 	return time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC).Add(time.Duration(s * float64(time.Second)))
 }
@@ -725,9 +647,6 @@ func TestWakeFirstStartSpanNeedsEveryStart(t *testing.T) {
 	}
 }
 
-// writeWakeFirstStartCopies writes a settings directory: SOURCE naming each file's SHA-256 and the
-// four copies, each body its project's line and then extra's entry for its token, or extra's entry
-// alone where that entry writes a project line of its own.
 func writeWakeFirstStartCopies(t *testing.T, extra map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -789,7 +708,6 @@ func TestWakeFirstStartSettingsLoadsEachCopysFirstStartKeys(t *testing.T) {
 		t.Fatalf("infra's loaded document = %q, want its first-start keys and nothing the rig keeps", infra.Document)
 	}
 
-	// The rate and burst a copy leaves out are the loader's own for a document that sets neither.
 	bare := filepath.Join(t.TempDir(), "legion.yaml")
 	if err := os.WriteFile(bare, []byte("project: BET\nstate_dir: ./state\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\n"), 0o600); err != nil {
 		t.Fatal(err)

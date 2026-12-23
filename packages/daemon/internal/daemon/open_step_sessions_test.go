@@ -27,10 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// oldSleep and oldBackstop are the defaults of the idle release this release deleted
-// (`runtime.kubernetes.idle_release`: idle_minutes 10 and backstop_minutes 60): a pod quiet for
-// oldSleep was released and each of its claims stopped, and the released worker of an open phase
-// was woken oldBackstop after the release.
 const (
 	oldSleep    = 10 * time.Minute
 	oldBackstop = 60 * time.Minute
@@ -91,10 +87,6 @@ func TestTheDaemonKeepsOneSessionOnEachOpenStep(t *testing.T) {
 		bBefore := w.d.claim(b)
 		launchesBefore = w.launchCount(a, "Resume")
 		mark := len(w.rt.Calls())
-		// The retry of the refused start waits its backoff on the daemon's clock (supervise's
-		// backOff), whose Sleep returns at once. The test holds each sleep that begins after the
-		// refusal until it has read the failure that refusal recorded, so the retry cannot replace
-		// that failure before the read.
 		release := w.clock.holdSleepsAfter(func() bool { return w.refusedStartOf(a) })
 		defer release()
 		w.pod.refuseNextStart(a, errOneRefusal)
@@ -206,8 +198,6 @@ func TestTheDaemonKeepsOneSessionOnEachOpenStep(t *testing.T) {
 	})
 }
 
-// openStepWalk is the check's walk over the tasks rig: the clock it moves, the pod passes it
-// counts, the claim of each task's open step, and the claims the test holds in a turn of their own.
 type openStepWalk struct {
 	*tasksRig
 	clock  *openStepClock
@@ -216,10 +206,6 @@ type openStepWalk struct {
 	held   map[claim.Token]bool
 }
 
-// newOpenStepWalk boots the tasks rig with Dispatch's events on the daemon's broker, over a
-// runtime the pod pass runs over, on one clock for the whole daemon. The pod pass is fast and the
-// sweep runs each second, so a wait for passes begun after a jump of the clock is seconds long. The
-// silence bound is production's: it is the kept path that sends a quiet worker its task again.
 func newOpenStepWalk(t *testing.T) *openStepWalk {
 	t.Helper()
 	w := &openStepWalk{clock: newOpenStepClock(t), passes: &podPassCounter{}, open: map[string]claim.Token{}, held: map[claim.Token]bool{}}
@@ -229,8 +215,6 @@ func newOpenStepWalk(t *testing.T) *openStepWalk {
 			o.orphanSweep = time.Second
 			o.storeTracer = w.passes
 		}})
-	// The daemon's whole log is the evidence that a control's mutated code ran
-	// (scripts/e2e/v-controller.sh); diagnose prints only its end.
 	t.Cleanup(func() {
 		if dir := os.Getenv("LEGION_GO_JOB_ARTIFACTS"); dir != "" {
 			if err := os.WriteFile(filepath.Join(dir, "v-controller-daemon.log"), []byte(w.logs.String()), 0o644); err != nil {
@@ -244,9 +228,6 @@ func newOpenStepWalk(t *testing.T) *openStepWalk {
 	return w
 }
 
-// point runs one point between its `== name` and `ok name` lines, then reads the issue's Dispatch
-// status and the daemon's record of every claim of the issue and prints them under it. Each
-// failure of a point starts with its name, which is how a control's run is read.
 func (w *openStepWalk) point(name, status string, body func()) {
 	w.t.Helper()
 	w.step(name, func() {
@@ -270,13 +251,11 @@ func (w *openStepWalk) point(name, status string, body func()) {
 	})
 }
 
-// recordText is one claim's record as a point prints it.
 func recordText(c api.OperatorClaim) string {
 	return fmt.Sprintf("%s %s (process %s, session %s, lastStartFailure %q)",
 		c.Token, c.State, incarnationOf(c), c.Session, c.LastStartFailure)
 }
 
-// incarnationOf is the process a claim records, "none" where it records none.
 func incarnationOf(c api.OperatorClaim) string {
 	if c.Locator == nil {
 		return "none"
@@ -284,7 +263,6 @@ func incarnationOf(c api.OperatorClaim) string {
 	return c.Locator.Incarnation
 }
 
-// records is the daemon's record of each claim of the issue, by token.
 func (w *openStepWalk) records() []api.OperatorClaim {
 	w.t.Helper()
 	records := slices.DeleteFunc(w.d.claims(), func(c api.OperatorClaim) bool { return c.Issue != w.key })
@@ -301,8 +279,6 @@ func (w *openStepWalk) recordTexts() []string {
 	return texts
 }
 
-// eachOpenStepHasItsAgent holds that the tasks with an open run are a and b, and that the agent the
-// walk gave each open step has a record, running with a process where run is set.
 func (w *openStepWalk) eachOpenStepHasItsAgent(name string, run bool) {
 	w.t.Helper()
 	var openTasks []string
@@ -328,8 +304,6 @@ func (w *openStepWalk) eachOpenStepHasItsAgent(name string, run bool) {
 	}
 }
 
-// keptRunning holds that each claim of incarnations still runs in its process, the open steps' agents
-// first, so the sentence of a fault that stops every claim names an open step.
 func (w *openStepWalk) keptRunning(name string, incarnations map[claim.Token]string) {
 	w.t.Helper()
 	records := w.records()
@@ -361,7 +335,6 @@ func (w *openStepWalk) keptRunning(name string, incarnations map[claim.Token]str
 	}
 }
 
-// incarnations is the process each claim of the issue records now.
 func (w *openStepWalk) incarnations() map[claim.Token]string {
 	w.t.Helper()
 	held := map[claim.Token]string{}
@@ -371,7 +344,6 @@ func (w *openStepWalk) incarnations() map[claim.Token]string {
 	return held
 }
 
-// sessions is the session each claim of the issue records now.
 func (w *openStepWalk) sessions() map[claim.Token]string {
 	w.t.Helper()
 	held := map[claim.Token]string{}
@@ -381,8 +353,6 @@ func (w *openStepWalk) sessions() map[claim.Token]string {
 	return held
 }
 
-// quietSince is the latest moment a claim of the issue began or ended a turn or said it was ready,
-// on the daemon's clock: the start of the quiet the old idle release measured.
 func (w *openStepWalk) quietSince() time.Time {
 	w.t.Helper()
 	var since time.Time
@@ -399,8 +369,6 @@ func (w *openStepWalk) quietSince() time.Time {
 	return since
 }
 
-// quietUntil moves the daemon's clock to quiet past since, and waits for two pod passes and two
-// sweeps begun after the move: a pass that began before it may have read the moment before.
 func (w *openStepWalk) quietUntil(name string, since time.Time, quiet time.Duration) {
 	w.t.Helper()
 	at := since.Add(quiet)
@@ -416,11 +384,6 @@ func (w *openStepWalk) quietUntil(name string, since time.Time, quiet time.Durat
 		at.Format(time.RFC3339), quiet, w.passes.count()-passes, len(w.rt.CallsOf("ReconcileOrphans"))-sweeps)
 }
 
-// watch runs check until done answers true, at each poll and once after: what a point must not see
-// can land after the read that would otherwise end it, so the point watches until the work that
-// could make it has run, counted by done rather than timed. check fails the point itself. A done
-// that never answers true within 30s is no clean window, and fails the point as unknown; until
-// names what done waits for, for that failure.
 func (w *openStepWalk) watch(name, until string, done func() bool, check func()) {
 	w.t.Helper()
 	if !testwait.Holds(30*time.Second, 50*time.Millisecond, func() bool {
@@ -432,9 +395,6 @@ func (w *openStepWalk) watch(name, until string, done func() bool, check func())
 	check()
 }
 
-// passesRun is a done for watch: one whole pod pass and one whole orphan sweep that both began
-// after this call, which are what act on a quiet claim. Each loop runs one pass or sweep at a
-// time, so the second start after the call ends the first one that began after it.
 func (w *openStepWalk) passesRun() (until string, done func() bool) {
 	passes, sweeps := w.passes.count(), len(w.rt.CallsOf("ReconcileOrphans"))
 	until = fmt.Sprintf("a whole pod pass and orphan sweep after pod pass %d and sweep %d", passes, sweeps)
@@ -443,8 +403,6 @@ func (w *openStepWalk) passesRun() (until string, done func() bool) {
 	}
 }
 
-// stopsAndStarts is each call of methods the runtime recorded, after the first mark, of a claim of
-// the issue.
 func (w *openStepWalk) stopsAndStarts(mark int, methods ...string) []string {
 	w.t.Helper()
 	ofIssue := w.sessions()
@@ -469,7 +427,6 @@ func (w *openStepWalk) stopsAndStarts(mark int, methods ...string) []string {
 	return seen
 }
 
-// launchesOf is each launch of token the runtime recorded after its first mark calls.
 func (w *openStepWalk) launchesOf(mark int, token claim.Token) []string {
 	var launched []string
 	for _, call := range w.rt.Calls()[mark:] {
@@ -480,15 +437,12 @@ func (w *openStepWalk) launchesOf(mark int, token claim.Token) []string {
 	return launched
 }
 
-// refusedStartOf says whether the pod's launcher refused a start of token.
 func (w *openStepWalk) refusedStartOf(token claim.Token) bool {
 	w.pod.mu.Lock()
 	defer w.pod.mu.Unlock()
 	return slices.ContainsFunc(w.pod.refusedStarts, func(start string) bool { return strings.HasPrefix(start, string(token)+" ") })
 }
 
-// awaitNewLaunch waits for the daemon's launch of a claim of role on the issue that the rig plays
-// none of yet, and meets it (attach): its pane registers and says it is ready.
 func (w *openStepWalk) awaitNewLaunch(name string, role claim.Role) claim.Token {
 	w.t.Helper()
 	var token claim.Token
@@ -509,16 +463,12 @@ func (w *openStepWalk) awaitNewLaunch(name string, role claim.Role) claim.Token 
 	return token
 }
 
-// openOwnTurn is c's agent beginning a turn of its own, as from its own reminder, which the test
-// holds open until closeOwnTurn.
 func (w *openStepWalk) openOwnTurn(c *stepClaimant) {
 	w.t.Helper()
 	c.send(shimwire.AgentStart{})
 	c.waitState(supervise.StateWorking)
 }
 
-// closeOwnTurn ends the turn openOwnTurn began, its report before its agent_end, as Oh My Pi ends
-// one.
 func (w *openStepWalk) closeOwnTurn(c *stepClaimant) {
 	w.t.Helper()
 	c.mu.Lock()
@@ -529,19 +479,6 @@ func (w *openStepWalk) closeOwnTurn(c *stepClaimant) {
 	c.waitState(supervise.StateIdle)
 }
 
-// settle is the walk's barrier before a point reads what the daemon did. It passes over every
-// prompt an agent of the issue holds, and returns once, with no prompt passed over and no claim of
-// the issue but one the test holds in a turn since, the work that could send a prompt has run:
-// a whole pod pass and a whole orphan sweep that both began after the last prompt (passesRun; the
-// sweep is where the daemon tells the workflow of a worker nothing will prompt, which sends a
-// quiet worker its task again past the silence bound, tellSilentPhaseWorkers), and then the
-// outbox holds no row of the issue and no claim of the issue holds a pending delivery, so nothing
-// the daemon queued is still on its way to an agent (deliveriesOwed). A prompt or a turn met
-// meanwhile starts the barrier again from the passes, and so does a prompt waiting for the walk
-// at its end (promptWaiting). An agent in a turn makes a quiet check meaningless. A prompt that
-// tells a step of a task must tell that agent's own open step (passOverOne). Nothing here is
-// timed: a barrier that does not complete within stepRecordsWait proves nothing settled, and
-// fails as unknown, naming what it still waited for.
 func (w *openStepWalk) settle(name string) {
 	w.t.Helper()
 	until, done := w.passesRun()
@@ -567,9 +504,6 @@ func (w *openStepWalk) settle(name string) {
 	}
 }
 
-// deliveriesOwed is each row of the issue the daemon's outbox holds and each pending delivery a
-// claim of the issue holds, as a line of what it is: what the daemon has queued and not yet
-// finished, which may still send an agent a prompt.
 func (w *openStepWalk) deliveriesOwed() []string {
 	w.t.Helper()
 	rows, err := w.st.Pool().Query(w.t.Context(), `select id, kind, coalesce(payload->>'op', ''), attempts, next_at, last_error
@@ -603,8 +537,6 @@ func (w *openStepWalk) deliveriesOwed() []string {
 	return owed
 }
 
-// promptWaiting says whether a prompt waits for the walk: one it held back (queue), or one an
-// agent of the issue has received and the walk has not passed over.
 func (w *openStepWalk) promptWaiting() bool {
 	if len(w.queue) > 0 {
 		return true
@@ -617,7 +549,6 @@ func (w *openStepWalk) promptWaiting() bool {
 	return false
 }
 
-// passOverPrompts passes over each prompt waiting for the walk, and says whether there was one.
 func (w *openStepWalk) passOverPrompts(name string) bool {
 	w.t.Helper()
 	passed := false
@@ -654,7 +585,6 @@ func (w *openStepWalk) passOverPrompts(name string) bool {
 	return passed
 }
 
-// passOverOne passes over prompt to c, which may tell only c's own open step.
 func (w *openStepWalk) passOverOne(name string, c *stepClaimant, prompt shimwire.Prompt) {
 	w.t.Helper()
 	if step, ok := taskStepOf(prompt); ok && w.open[step.task] != c.token {
@@ -669,14 +599,11 @@ func openStepFirstLine(prompt shimwire.Prompt) string {
 	return first
 }
 
-// working says whether a claim of the issue the test does not hold is working.
 func (w *openStepWalk) working() bool {
 	w.t.Helper()
 	return w.anyClaimInTurn(func(token claim.Token) bool { return !w.held[token] })
 }
 
-// Decode the operator's wire field. An older daemon without the field must
-// fail the check, not count as a daemon with no agent in a turn.
 func (w *openStepWalk) anyClaimInTurn(wants func(claim.Token) bool) bool {
 	w.t.Helper()
 	status, body := w.d.request(http.MethodGet, "/legion/v1/operator/claims", nil, true)
@@ -709,19 +636,11 @@ func (w *openStepWalk) anyClaimInTurn(wants func(claim.Token) bool) bool {
 	return inTurn
 }
 
-// openStepClock is every clock the daemon reads (overrides.clock), behind the wall clock by a shift
-// a jump moves. It starts behind by more than the two jumps together: the engine stamps the rows
-// it queues on this clock, and the outbox judges a row due by the wall clock, so a clock ahead of
-// the wall would leave each row queued after a jump waiting that far. Its timers fire on their own
-// at their moment, since the pod's start gate waits on them, and a jump fires every timer it
-// passes. Its Sleep returns at once, unless the test holds it (holdSleepsAfter).
 type openStepClock struct {
-	t      *testing.T
-	mu     sync.Mutex
-	shift  time.Duration
-	timers map[*openStepTimer]bool
-	// holdAfter, while the test holds sleeps, says whether a Sleep that begins now waits for gate;
-	// held counts the sleeps that waited (holdSleepsAfter, sleepsHeld).
+	t         *testing.T
+	mu        sync.Mutex
+	shift     time.Duration
+	timers    map[*openStepTimer]bool
 	holdAfter func() bool
 	gate      chan struct{}
 	held      int
@@ -779,10 +698,6 @@ func (c *openStepClock) Sleep(ctx context.Context, _ time.Duration) error {
 	return ctx.Err()
 }
 
-// holdSleepsAfter holds each Sleep that begins once after answers true, until the release it
-// answers runs, so the test reads what the daemon recorded before the try that sleep stands in
-// front of while that try cannot run. after runs outside the clock's lock. The release may run
-// more than once.
 func (c *openStepClock) holdSleepsAfter(after func() bool) (release func()) {
 	gate := make(chan struct{})
 	c.mu.Lock()
@@ -799,15 +714,12 @@ func (c *openStepClock) holdSleepsAfter(after func() bool) (release func()) {
 	}
 }
 
-// sleepsHeld is how many sleeps the test has held (holdSleepsAfter).
 func (c *openStepClock) sleepsHeld() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.held
 }
 
-// jumpTo moves the clock to at, fires each timer due by then and moves the wall timer of each
-// other to its moment. It refuses a move back, and one within a minute of the wall clock.
 func (c *openStepClock) jumpTo(at time.Time) {
 	c.t.Helper()
 	c.mu.Lock()
@@ -853,8 +765,6 @@ func (t *openStepTimer) Stop() bool {
 	return true
 }
 
-// podPassCounter counts the daemon's pod passes by the first statement of each, the list of pods
-// of issues that left the workflow (store.LeftPods, which closeLeftPods reads first).
 type podPassCounter struct{ passes atomic.Int64 }
 
 func (p *podPassCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, q pgx.TraceQueryStartData) context.Context {

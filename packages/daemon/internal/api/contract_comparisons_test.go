@@ -194,8 +194,6 @@ var contractComparisonRows = []contractComparisonRow{
 	}},
 	{row: "Work requiring a plugin contract", compares: []comparisonSite{
 		comparedIn("internal/supervise/plugin.go", "Claim.NeedsPluginContract", "c.PluginContract < floor"),
-		// A relaunch onto this daemon's plugin that already ran for the work and came up below it
-		// raises no second one (R43).
 		comparedIn("internal/supervise/plugin.go", "Claim.PluginRelaunchSpent", "c.PluginRelaunchFor == daemonContract", "c.PluginContract < daemonContract"),
 		comparedIn("internal/supervise/plugin.go", "Machine.pluginRefreshAvailable", "m.deps.PluginContract < floor"),
 		comparedIn("internal/daemon/daemon_reconciliation.go", "supervision.refreshStalePlugins", "api.DaemonAPIVersion() < c.PluginContractFloor()"),
@@ -208,9 +206,6 @@ var contractComparisonRows = []contractComparisonRow{
 		{"internal/supervise/plugin.go", "Claim.PluginRefreshWanted"},
 		{"internal/daemon/daemon_reconciliation.go", "supervision.refreshStalePlugins"},
 	}},
-	// A work item's minimum plugin contract travels with the work: the outbox row, the claim's start
-	// and the delivery each keep it, refuse a negative one and store 0 as none, and the outbox and
-	// the boot ask whether a kept task still carries the floor it was queued with.
 	{row: "A work item's minimum plugin contract kept with the work", compares: []comparisonSite{
 		comparedIn("internal/daemon/outbox.go", "keptPluginBlockedTask", "blocked.Required == task.MinPluginContract"),
 		comparedIn("internal/daemon/supervisor.go", "supervisor.restore", "floor != p.MinPluginContract"),
@@ -219,8 +214,6 @@ var contractComparisonRows = []contractComparisonRow{
 		comparedIn("internal/store/claims.go", "scanClaim", "start.MinPluginContract < 0"),
 		comparedIn("internal/store/claims.go", "pluginContractFloorColumn", "d.MinPluginContract == 0", "d.MinPluginContract < 0"),
 	}},
-	// A registration on this daemon's own contract ends a plugin round an earlier daemon left; one on
-	// any other contract stands (R43).
 	{row: "Registration work", compares: []comparisonSite{
 		comparedIn("internal/supervise/table.go", "register", "r.PluginContract == m.deps.PluginContract"),
 		comparedIn("internal/supervise/table.go", "reregister", "r.PluginContract == m.deps.PluginContract"),

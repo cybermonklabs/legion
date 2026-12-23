@@ -451,9 +451,9 @@ func HeldNamesCapRefusal(max int) Refusal {
 // staleContract renders the opening sentence a stale-caller refusal shares: got is the contract
 // the plugin declared, 0 when it declared none; want is the daemon's own (api.DaemonAPIVersion,
 // which this package cannot import, so the caller names it). remedy is the clause that tells the
-// caller what happens next — StalePluginContract's relaunch under way (an older release's word),
-// StaleControllerContract's restart instruction. The sentence is a contract
-// item — quoted in pi-legion's changelog and its docs — and may not be reworded here alone.
+// caller what happens next — StalePluginContract's relaunch, StaleControllerContract's restart
+// instruction. The sentence is a contract item — quoted in pi-legion's changelog and its docs —
+// and may not be reworded here alone.
 func staleContract(got, want int, remedy string) Refusal {
 	if got == 0 {
 		return Refusal{Status: http.StatusConflict, Message: fmt.Sprintf(

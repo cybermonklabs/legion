@@ -23,8 +23,7 @@ import (
 )
 
 const (
-	// wakeRate is eight wakes a minute, the rate these tests chose, and wakeInterval what one
-	// costs at it.
+	// wakeRate is the shipped default, eight wakes a minute, and wakeInterval what one costs at it.
 	wakeRate     = 8
 	wakeInterval = time.Minute / wakeRate
 	// wakePart is the jitter every paced release of these tests draws: half an interval, so a
@@ -59,7 +58,7 @@ func pacedDeps(rate int) func(*Deps) {
 // pacedHarness is a harness whose machines take their places in one such pacer (pacedDeps), which
 // a restart builds afresh (harness.pace). tune is whatever else the test's own Deps need, set
 // before the first machine exists, as the daemon sets them (openSupervision, then the machines it
-// builds).
+// builds): the stale-plugin refresh gate is set that way (plugin_refresh_gate_test.go).
 func pacedHarness(t *testing.T, rate int, tune ...func(*Deps)) *harness {
 	t.Helper()
 	h := newBareHarness(t)
@@ -1203,7 +1202,9 @@ func TestATaskDeliveredWhileALaunchWaitsItsTurnWaitsForTheProcessThatLaunchStart
 
 	h.relaunched()
 
-	// The relaunch record and the ordinary task reach the replacement together.
+	// The stale process left no report the daemon took (a stale plugin's report is refused), so
+	// its let-go at the launch's turn recorded its background work as unknown, and the task
+	// carries that sentence in front of it (dispatch://INFRA-3276 R3).
 	ended := h.claim().EndedWork
 	if ended.Cause != endRepointed || !ended.Tells() {
 		t.Fatalf("the launch's turn recorded %+v, want an untold end of the stale-address process", ended)
@@ -1323,8 +1324,6 @@ func TestARefreshWhoseTaskWasTakenWhileItWaitedLeavesNoMark(t *testing.T) {
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateReady)
 
-	// The original registration meets the task's floor, so its prompt is
-	// acknowledged. A repeated registration then declares a lower contract.
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", MinPluginContract: 24, ID: "outbox:7", Row: 7, Generation: 7})
 	sent := h.pending().ID
 	h.m.deps.PluginContract = 25
@@ -2049,8 +2048,11 @@ func TestALaunchRefusedAtItsTurnBindsTheTurnItsAcknowledgedPromptAwaits(t *testi
 	store := &unansweredCheckLaunchStore{memStore: h.store}
 	h.m.deps.Store = store
 
-	// The task is acknowledged before a stale-address replacement is parked,
-	// so refusal must leave the original process and rearm its turn bound.
+	// The task is sent and the agent acknowledges it, which is what arms the bound; the sweep
+	// then finds the claim's plugin stale and relaunches it, and that launch waits its turn
+	// over the process the agent is on. The contract moves between the two, as it does in life:
+	// a task handed to a claim already stale is held rather than sent, so no prompt of it would
+	// be acknowledged and no bound armed (sendPending's staleRefusesClaim).
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", Row: 7})
 	acked := h.wantPrompts(1)[0].DeliveryID
 	if _, awaiting := h.m.timers[TimerTurn]; !awaiting {
@@ -2326,7 +2328,9 @@ func TestAStalePluginRelaunchRefusedAtItsTurnLeavesNoMarkBehind(t *testing.T) {
 		t.Fatalf("the claim is marked for %d after its relaunch was refused, want 0: that relaunch started no process", got.PluginRelaunchFor)
 	}
 
-	// Repeating the old registration does not schedule another launch.
+	// The agent of the process that was never replaced registers again, on the contract it is
+	// still running. It is the first stale registration this claim has had relaunched, so it is
+	// relaunched and charged nothing, and refused as every stale registration is.
 	store.failing = false
 	err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
 		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: 24})
@@ -2851,7 +2855,8 @@ func TestAStalePluginRelaunchThatRunsMarksTheClaim(t *testing.T) {
 			stored.PluginRelaunchFor)
 	}
 
-	// The replacement loads the older plugin again and registers below the work's floor.
+	// The process that relaunch started speaks the old contract too — the plugin it was put on
+	// is itself behind this daemon — so its registration is the second stale one in a row.
 	h.connect()
 	register := RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
 		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: 24}

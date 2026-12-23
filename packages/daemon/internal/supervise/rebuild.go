@@ -226,7 +226,7 @@ func (m *Machine) settleRefusal(ctx context.Context) {
 // A read that fails, or that finds no row, builds nothing: the read is owed (Machine.rereadOwed)
 // and tried again at the probe interval (TimerReread), and the claim decides nothing until one
 // lands (awaitRead). What the refused decision held is given back all the same, and that
-// decision's end gives back the rest (unlock's dropPluginIntent and endPodPark); it
+// decision's end gives back the rest (unlock's endPodPark and endRefreshLane); it
 // publishes nothing, so every reader reads the claim as it was published before that decision.
 func (m *Machine) reread(ctx context.Context, store string) {
 	reading, cancel := m.bounded(ctx)
@@ -315,9 +315,9 @@ func (m *Machine) rereadWait() error {
 // recorded is taken and settles the confirmation the rebuild leaves in doubt (restoredDoubt):
 // an acknowledgement adds a prompt whose result is awaited, and a refusal takes it back.
 //
-// The start parked at the issue pod's gate and the record of a logged join stay in their fields:
-// unlock gives them back against the claim the decision leaves, as it does at the end of every
-// decision (endPodPark, endLoggedWake).
+// The start parked at the issue pod's gate, the refresh credit and the record of a logged join
+// stay in their fields: unlock gives them back against the claim the decision leaves, as it does
+// at the end of every decision (endPodPark, endRefreshLane, endLoggedWake).
 func (m *Machine) giveBackHeld() {
 	m.disarmAll()
 	m.wake, m.relaunch = nil, nil
@@ -357,8 +357,8 @@ func (m *Machine) giveBackHeld() {
 //   - sentThrough: the stream's registration sequence goes on rising in this daemon's run.
 //   - answer, steppedAt, openCalls: what this daemon observed of the agent; the stall backstop's
 //     fence reads steppedAt.
-//   - podPark, parkedWake: kept to the end of the decision, and settled there by unlock against
-//     the rebuilt claim (giveBackHeld, endLoggedWake).
+//   - podPark, refreshCredit, parkedWake: kept to the end of the decision, and settled there by
+//     unlock against the rebuilt claim (giveBackHeld, endLoggedWake).
 //   - askDelivered: a publish of an update round's ask that happened and whose mark the store
 //     refused (PublishUpdateAsk), which the row read again does not hold.
 //   - bootRelaunchOwed: whether the boot's relaunch of a launch it released is still to be

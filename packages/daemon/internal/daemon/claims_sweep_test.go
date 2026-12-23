@@ -76,7 +76,6 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 	}
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	resumed := len(resumesOf(rt, token))
-	// decided returns once the claim's machine has decided every event posted to it before.
 	decided := func(what string) {
 		done := make(chan struct{})
 		sup.drained(token, done)

@@ -25,13 +25,14 @@ import (
 )
 
 // priorityWakeRig runs real outbox start rows, the listener's reports and the runtime's
-// observations against machines backed by Postgres, under the pace these tests chose with no
-// jitter, so each turn is one interval after the turn before it. Its clock moves one turn at a
-// time (run), and restart reads the claims the store holds into new machines in front of a fresh
-// pacer, as a daemon's boot does. stateDir is the daemon's state directory, which a restart keeps:
-// a start of a claim queued over the session it kept provisions the issue's workspace there before
-// it relaunches the claim (the outbox's supervise), as the daemon always can, since its
-// configuration requires a state directory and its boot makes it.
+// observations against machines backed by Postgres, under the shipped pace with no jitter, so each
+// turn is one interval after the turn before it. Its clock moves one turn at a time (run), and
+// restart reads the claims the store holds into new machines in front of a fresh pacer, as a
+// daemon's boot does. The tests on it are the ones dispatch://INFRA-5682 R1 and R2 name. stateDir
+// is the daemon's state directory, which a restart keeps: a start of a claim queued over the
+// session it kept provisions the issue's workspace there before it relaunches the claim (the
+// outbox's supervise), as the daemon always can, since its configuration requires a state
+// directory and its boot makes it.
 type priorityWakeRig struct {
 	t        *testing.T
 	pool     *store.Pool

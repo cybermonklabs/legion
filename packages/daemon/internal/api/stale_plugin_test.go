@@ -169,8 +169,6 @@ func TestAReplacementBelowItsFloorIsServedOnReadyAndGrants(t *testing.T) {
 	}
 }
 
-// newRegisteredClaim is role's claim of issue whose agent has registered on this daemon's
-// contract and has not said it is ready.
 func newRegisteredClaim(t *testing.T, h *harness, issue string, role claim.Role) liveClaim {
 	t.Helper()
 	token, boot := h.launch(issue, role)
@@ -206,7 +204,6 @@ func TestAStaleClaimIsServedInATurnAndBeforeItsReady(t *testing.T) {
 		claim func(*testing.T, *harness, string) liveClaim
 		state supervise.ClaimState
 	}{
-		// newLiveClaim delivers the run's task and starts its turn through the machine.
 		{name: "in a turn", state: supervise.StateWorking, claim: func(t *testing.T, h *harness, issue string) liveClaim {
 			return newLiveClaim(t, h, issue, claim.RoleTester)
 		}},
@@ -273,7 +270,6 @@ func TestAStaleClaimIsServedInATurnAndBeforeItsReady(t *testing.T) {
 	}
 }
 
-// failureCodeOf is the code of a refusal's Failure body, "" for an answer that carries none.
 func failureCodeOf(t *testing.T, answer *httptest.ResponseRecorder) string {
 	t.Helper()
 	var body struct {
@@ -307,8 +303,6 @@ func TestAMarkedLaunchAcceptsRegistrationBelowItsFloor(t *testing.T) {
 		t.Fatalf("the registration on contract %d below the launch's floor %d = %d, want 200; body %s",
 			old, DaemonAPIVersion(), answer.Code, answer.Body)
 	}
-	// The locator is compared by the process it names: two reads of the store give two copies of
-	// its runtime-specific parts behind pointers.
 	kept := h.stored(token)
 	if kept.State != supervise.StateRegistered || kept.Generation != launched.Generation || kept.PluginContract != old ||
 		kept.Session != "ses_stale_launch" || kept.Locator == nil || kept.Locator.Claim != launched.Locator.Claim ||
@@ -339,9 +333,6 @@ func TestAMarkedLaunchAcceptsRegistrationBelowItsFloor(t *testing.T) {
 	}
 }
 
-// idleStale is a worker as a boot on a new contract finds it between two tasks: registered on
-// this daemon's contract, handed a task whose turn has ended, and then recorded at the contract
-// before this daemon's (harness.makeStale). Its grant was minted while it was current.
 type idleStale struct {
 	liveClaim
 	contract    int
@@ -504,8 +495,6 @@ func TestAnIdleStaleSessionsCallsAndRegistrationRetryAreServed(t *testing.T) {
 	}
 }
 
-// refusalSentence is the sentence of a refusal answered with status, in either shape a route
-// refuses with: a claim route's {"error": …} or a Failure that adds a code.
 func refusalSentence(t *testing.T, answer *httptest.ResponseRecorder, status int) string {
 	t.Helper()
 	if answer.Code != status {

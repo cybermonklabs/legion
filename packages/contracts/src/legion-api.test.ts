@@ -4778,11 +4778,9 @@ test("the state golden names the wakes the pacing holds, and the key may be abse
   expect(LegionStateResponse.safeParse(unnamed).success).toBeFalse();
 });
 
-// The count of claims the stale-plugin lane has left (contract 73): the golden counts the claims
-// that reached ready and owe unconfirmed work above the contract they registered, which the lane
-// relaunches once with that work. A release alone leaves the lane nothing, the daemon-managed
-// controller included, so the controller's golden counts 0, and a state whose lane has nothing
-// left carries 0 rather than no key. The key is not required for
+// The count of claims the stale-plugin lane has left (contract 73): the golden names everything
+// that lane has left to do, the claim whose wake it already holds among them, and a
+// state whose lane has nothing left carries 0 rather than no key. The key is not required for
 // the same reason `wakesWaiting` is not: a daemon at this contract leaves it off the state it
 // serves a caller whose pod's plugin is older than 73, and off no other body it serves
 // (`api.stateFor`, `withoutClaimsToRefresh`). So a body without the key parses and a reader of

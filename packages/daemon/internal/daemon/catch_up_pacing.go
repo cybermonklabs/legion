@@ -102,27 +102,6 @@ func (p *catchUpPacing) again(what string, id int64, issue string, err error, wr
 	go writeAgainUntilMade(p.ctx, retry, write, failed)
 }
 
-// join takes the held row id a place at the back of the pacer's second queue and binds the row's
-// release to it, and answers whether it gave the row a place. A place the pacer lets out at once
-// releases the row here. A row that already holds a place, or whose join is under way, joins
-// nothing.
-//
-// The row is read first, and joins only while it is still held: a drop of the row that committed
-// before this join began left no row, and one that lands while the read runs takes the entry out
-// of places, so a row that is gone takes no place and spends no turn. mu is not held across the
-// read, because a reader of the daemon's state holds a connection while it asks for an estimate
-// (estimate), and the read needs one.
-//
-// The estimate the place was given as it joined goes with its release, as a machine's paced launch
-// keeps the one its join was given (supervise's wake.dueAtJoin): the let-out writes it on the row
-// beside what moved the place meanwhile, for the line the catch-up's wake writes
-// (record.ReleaseHeldCatchUp, the outbox's wakeRan). It is the pacer's own record of the join,
-// taken inside Join (wakepace.Place.Joined), because the pending turn's timer may let the place out
-// before Join returns: a place already let out when its release is bound may have waited a turn,
-// and its estimate then is its let-out moment. A place let out at its join was given no due time.
-//
-// A daemon that paces nothing has no queue to join, and makes the row due at once; it answers
-// whether the row was still held to be made due.
 func (p *catchUpPacing) join(ctx context.Context, id int64, issue string) (bool, error) {
 	if p.pacer == nil {
 		return p.release(ctx, id, issue, record.CatchUpLetOut{At: p.now()})
@@ -184,10 +163,6 @@ func (p *catchUpPacing) letOut(id int64, issue string, out record.CatchUpLetOut)
 	p.again("let out a held catch-up", id, issue, release(p.ctx), release)
 }
 
-// release makes the held row id due at the let-out out, recording how the pacer let it out for
-// the line its wake writes (record.ReleaseHeldCatchUp), and wakes the row's lane once that
-// commits. It answers whether the row was still held: a row that was dropped or released already
-// is left as it is, and wakes nothing.
 func (p *catchUpPacing) release(ctx context.Context, id int64, issue string, out record.CatchUpLetOut) (bool, error) {
 	ctx, cancel := context.WithTimeout(pg.Worker(ctx, pg.ClassSupervise), readyReleaseTimeout)
 	defer cancel()
@@ -238,14 +213,6 @@ func (p *catchUpPacing) estimate(id int64) time.Time {
 // pacer's second queue again, in the order of their ids, before supervision places a relaunch, so
 // a catch-up that was waiting before the restart is not put behind the restart's own backlog. A
 // daemon whose operator has turned the pacing off makes each due at once instead (join).
-//
-// For each row it gives a place or makes due, it writes `wake: restored a held catch-up into the
-// pacing` with the row, its issue and the moment its hold began (record.Notice.PacedFrom), so a
-// reader of a restart's log can tell the wakes the restart inherited from the ones it caused; the
-// catch-up's wake line names the same row when it runs (the outbox's wakeRan). A row gone by its
-// join writes none. The payload is decoded for that moment alone, and the join reads none of it:
-// a row this daemon cannot decode is restored all the same, and its line carries the decode error
-// in place of the moment, since one such row must not stop the daemon's start.
 func (p *catchUpPacing) restore(ctx context.Context, records record.Store, project string) error {
 	rows, err := store.ReadOnly(ctx, p.pool, "read held catch-ups", func(ctx context.Context, tx pgx.Tx) ([]record.OutboxRow, error) {
 		return records.WaitingNotices(ctx, tx, project, record.CatchUpHeldAt.Add(-time.Microsecond))

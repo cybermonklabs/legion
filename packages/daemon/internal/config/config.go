@@ -218,12 +218,13 @@ type Config struct {
 	PromptFailureLimit int
 	PromptRetireLimit  int
 
-	// WorkerWakesPerMinute and WorkerWakeBurst bound the wakes the daemon causes a minute — the
+	// WorkerWakesPerMinute and WorkerWakeBurst are the pace of the wakes the daemon causes — the
 	// role processes it launches, and the tasks and notices it queues to wake a live session in
-	// place of a launch (internal/wakepace). The pacing is off unless a deployment sets
-	// `worker_wakes_per_minute`: a rate of 0, the value with no key, paces nothing. Where a rate
-	// is set, `worker_wake_burst` (1 by default) is how many wakes may leave at once before the
-	// rate holds the next one back.
+	// place of a launch — so that a restart or a wave of plugin deliveries does not push an
+	// Anthropic organization over its per-minute uncached-input cap (internal/wakepace).
+	// `worker_wakes_per_minute` is 8 by default and `worker_wake_burst` 1, which hold a minute to
+	// 9 paced wakes. A rate of 0 turns the pacing off: nothing is paced then, and no bound of this
+	// kind holds.
 	WorkerWakesPerMinute int
 	WorkerWakeBurst      int
 

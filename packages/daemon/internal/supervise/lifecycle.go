@@ -433,7 +433,9 @@ func (m *Machine) checkLaunch(ctx context.Context) error {
 }
 
 // relaunchRefused is a relaunch checkLaunch refused, relaunch the call that made it
-// (relaunchAfterFailure, launchAfter, runWake) and so the one to try again. A claim that records
+// (relaunchAfterFailure, launchAfter, runWake) and so the one to try again, and kind the wake kind
+// the refused launch waits under, which the retry records with it (relaunchLater): the lane's own
+// kind for a launch of the stale-plugin lane, WakeLaunch for every other. A claim that records
 // its process, or runs none — a spawn, a resume, a retry — is left as it was: the error goes back
 // to whoever asked for it, and this arms nothing and starts nothing, and writes nothing but the end
 // of the start it was owed (below).
@@ -445,11 +447,31 @@ func (m *Machine) checkLaunch(ctx context.Context) error {
 // the report that raised the relaunch made it, and the next report of the same process, the
 // one that raises the relaunch again, is what changes it.
 //
-// Why the retry such a refusal may arm carries the intent is where retryHolding states it: the
+// The credit of the refresh gate a machine may hold goes back at the end of the decision this
+// refusal belongs to, which is where every credit of this lane goes back (endRefreshLane,
+// dispatch://INFRA-2712 R1), unless a launch of the lane is still owed there (laneLaunchOwed).
+// This is the refusal of every launch there is, wherever it came from — the launch path's own
+// pre-check, the recheck the wake's turn makes and the relaunch a failure raises (launchAfter,
+// runWake, relaunchAfterFailure) — and a refused launch raises no wake. So a refused launch of
+// the stale-plugin lane keeps its credit only through the retry this arms, which records the
+// lane's kind and owes the launch that credit was admitted on; a refusal that arms no retry, or
+// that ends the claim's session, owes the lane nothing, and the credit goes back as the decision ends.
+//
+// No refresh wake can be waiting on the machine when this runs, and the refusal parks none, so
+// the retry is the one thing the credit of a refused launch of this lane can be held for: a
+// credit is taken over a claim that holds no wake at all (refreshPlugin's own guard), the turn of
+// a parked wake takes it off the machine before anything is rechecked (wakeNow,
+// runParkedLaunchNow), and no decision of this package raises a launch over one still waiting
+// (endRefreshLane lists them).
+//
+// Why the retry such a refusal may arm carries the intent, and what holding the credit through
+// it costs the gate, is where retryHolding and the gate state it (retryHolding, RefreshGate): the
 // launch that retry makes then waits under the lane that raised it rather than under the launch
-// kind every other launch takes (reserveWake). A retry armed here with the bare relaunch would
-// park under `launch`, where the reader this kind exists for counts no refresh of a claim the
-// lane is still working through (api.State.ClaimsToRefresh).
+// kind every other launch takes (reserveWake, dispatch://INFRA-2712 R4). A retry armed here with
+// the bare relaunch would park under `launch`, where the reader this kind exists for counts no
+// refresh of a claim the lane is still working through, and where the machine holds no credit for
+// it, so a relaunch of the lane would wait in the pacing outside the gate's bound
+// (api.State.ClaimsToRefresh, laneLaunchOwed).
 //
 // Two roads reach this line with an intent on the machine, and each is a retry of this lane
 // refused a second time: the retry a failed write of StateLaunching or an unanswered hold of the
@@ -461,7 +483,8 @@ func (m *Machine) checkLaunch(ctx context.Context) error {
 // The wake's turn took the intent off the wake it was parked with and puts it back only past
 // both steps, which is past this refusal, so that caller wraps the intent its own wake carried
 // (runWake, holdPluginRelaunch). A relaunch after a launch failure is no relaunch of this lane
-// at all: nothing of that path raises one (relaunchAfterFailure).
+// at all: the charged road a stale registration takes raises none, and nothing else of that
+// path does either (relaunchAfterFailure, staleRegistration).
 //
 // What one refused relaunch leaves behind is put right by the caller that left it, never here.
 // The one such thing is the watch a park took off the process the relaunch was to replace, and
@@ -474,8 +497,8 @@ func (m *Machine) checkLaunch(ctx context.Context) error {
 // No plugin mark is touched here, by this refusal or by any other. A stale-plugin relaunch
 // writes PluginRelaunchFor where its launch starts the process that replaces the stale one
 // (launchNow, commitPluginRelaunch), so a refused relaunch has written none, and the mark the
-// claim carries names the relaunch that did run — which is what stops a second relaunch onto the
-// same plugin for the same work (Claim.PluginRelaunchSpent).
+// claim carries names the relaunch that did run — which is what the charged second stale
+// registration in a row rests on (staleRegistration).
 //
 // A live claim that records none has already let its process go: a retirement's relaunch whose
 // stop already ended the process (the registration deadline and a prompt retirement check before
@@ -652,8 +675,8 @@ func (m *Machine) admitForOpenRun(ctx context.Context, relaunch func(context.Con
 // the launch after an admission at the window's end whose check the store did not answer while the
 // claim still stood as the request found it (reviveAfterWindow) — over a claim with no process
 // whose launch is the machine's to make, once its caller has written its own line: the launch is
-// tried again at the probe interval with relaunch, holding the intent the launch carried
-// (retryHolding), and the claim is written launching (relaunchLater).
+// tried again at the probe interval with relaunch, recorded under kind, holding the intent the
+// launch carried (retryHolding), and the claim is written launching (relaunchLater).
 // It answers the decision that raised the launch err, with whatever that write answered.
 func (m *Machine) retryLaunchAtProbe(ctx context.Context, relaunch func(context.Context) error, err error) error {
 	m.relaunchLater(m.deps.Timeouts.Probe, m.retryHolding(m.pluginRelaunch, relaunch))
@@ -726,7 +749,12 @@ func (m *Machine) watchAgain() {
 }
 
 // waitingRelaunch is the relaunch relaunchLater left waiting (Machine.relaunch): retry is the
-// call TimerRelaunch makes again.
+// call TimerRelaunch makes again, and kind the wake kind relaunchLater's caller recorded for the
+// launch it retries, which is the stale-plugin lane's own for a retry of that lane's launch and
+// WakeLaunch for every other. The two are one value so that one assignment sets both and one
+// clears both, and neither is left standing without the other. kind is the caller's argument, not
+// read off the intent retry restores, so the two agree only because each caller of relaunchLater
+// passes that intent's kind (relaunchLater).
 type waitingRelaunch struct {
 	retry func(context.Context) error
 	// until is the moment a launch held for its claim's failed launches may run
@@ -768,9 +796,11 @@ func (m *Machine) relaunchLater(wait time.Duration, relaunch func(context.Contex
 }
 
 // relaunchAgain is the relaunch relaunchLater left waiting (TimerRelaunch): it is tried again as
-// it was first made, charged as that call charges it. The retry is taken off the machine first. A
-// retry of the boot's relaunch makes this decision one of that relaunch (waitingRelaunch.boot,
-// endBootRelaunch).
+// it was first made, charged as that call charges it. The retry is taken off the machine first, so
+// the end of this decision holds the credit of a launch of the stale-plugin lane only for what
+// this retry leaves owed: the wake its launch leaves on the machine, in the pacing or held by a
+// gate, or a retry of its own (laneLaunchOwed). A retry of the boot's relaunch makes this decision
+// one of that relaunch (waitingRelaunch.boot, endBootRelaunch).
 func relaunchAgain(m *Machine, ctx context.Context, _ Event) error {
 	relaunch := m.relaunch
 	m.relaunch = nil

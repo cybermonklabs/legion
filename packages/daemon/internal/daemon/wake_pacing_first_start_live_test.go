@@ -2,18 +2,6 @@
 
 package daemon
 
-// The wake pacing driver's first-start case (first-start-settings-copies): the first daemon start
-// of this build on each of four projects' own settings, read from private copies of the legion.yaml
-// each project's daemon boots on (wakeFirstStartSettingsEnv). Each project's start is measured on a
-// rig of its own, then the four again on four rigs booted back to back. Before each first start the
-// rig makes what the pre-change daemon leaves at its stop, on this binary at that daemon's pacing:
-// owed implementer launches waiting for their turn, sessions on the old plugin (one working, two
-// idle) and a catch-up row held in the pacing. The first start then boots with the current plugin
-// source, new launches on the current plugin, and the rate and burst the copy loads through the
-// daemon's own loader; the case never sets that rate itself. The reads it judges by — the inventory
-// at the stop, its join to the first start's wakes and the busiest minute — are
-// wake_pacing_first_start_test.go's, which the package's ordinary build tests.
-
 import (
 	"context"
 	"encoding/json"
@@ -36,29 +24,13 @@ import (
 )
 
 const (
-	// wakeFirstStartLaunches is how many implementer launches each project's old start owes at its
-	// boot: more than the old start lets out at wakeFirstStartOldRate before it stops, so its stop
-	// leaves launches owed.
-	wakeFirstStartLaunches = 10
-	// wakeFirstStartOldRate and wakeFirstStartOldBurst are the old start's pacing: the value the
-	// pre-change daemon gave the absent key, which the old start stands in for on this binary. No
-	// first start the case measures runs at them unless the copy itself loads them.
+	wakeFirstStartLaunches                        = 10
 	wakeFirstStartOldRate, wakeFirstStartOldBurst = 8, 1
-	// wakeFirstStartWatchBound bounds the watch of the first starts, from the last of their boots.
-	wakeFirstStartWatchBound = 4 * time.Minute
-	// wakeFirstStartQuiet is how long a first start goes with no wake, once every owed wake ran,
-	// before the watch counts it settled: the busiest minute is then behind it.
-	wakeFirstStartQuiet = time.Minute
-	// wakeFirstStartMatchWithin is how soon after a first start's boot a wake of an owed launch's
-	// claim matches that launch.
-	wakeFirstStartMatchWithin = 2 * time.Minute
-	// wakeFirstStartSweep is the outbox's sweep in every boot of the case, as the held catch-up case
-	// boots: the held row is caught before the next turn lets it out, and a restored row runs at
-	// once.
-	wakeFirstStartSweep = 50 * time.Millisecond
-	// wakeFirstStartSeedMark begins each implementer's seed task; the model holds the first seed
-	// turn that carries it.
-	wakeFirstStartSeedMark = "FIRST-START-SEED "
+	wakeFirstStartWatchBound                      = 4 * time.Minute
+	wakeFirstStartQuiet                           = time.Minute
+	wakeFirstStartMatchWithin                     = 2 * time.Minute
+	wakeFirstStartSweep                           = 50 * time.Millisecond
+	wakeFirstStartSeedMark                        = "FIRST-START-SEED "
 )
 
 func wakePluginFirstStarts(t *testing.T) {
@@ -95,12 +67,9 @@ func wakePluginFirstStarts(t *testing.T) {
 			f.bootstrap()
 			starts = append(starts, f)
 		}
-		// The old starts run after every rig is up, one after another, so the first one's working
-		// turn has been held for minutes, not for the four rigs' setup, when its first start boots.
 		for _, f := range starts {
 			f.oldStart()
 		}
-		// Back to back in this goroutine: each boot returns once its daemon serves.
 		for _, f := range starts {
 			f.firstStart()
 		}
@@ -112,8 +81,6 @@ func wakePluginFirstStarts(t *testing.T) {
 	})
 }
 
-// wakeFirstStart is one project's first start on its rig: the copy, the rig's model, the old plugin
-// profile, the claims, what the old start left and when each boot began.
 type wakeFirstStart struct {
 	r                   *rig
 	settings            wakeFirstStartSettings
@@ -126,7 +93,6 @@ type wakeFirstStart struct {
 	architectKey        string
 	architect           claim.Token
 
-	// mu guards old, which the runtime reads at each launch (environment).
 	mu  sync.Mutex
 	old bool
 
@@ -149,10 +115,6 @@ type wakeFirstStart struct {
 	settled bool
 }
 
-// newWakeFirstStart starts the rig of one project's first start in run (separate or overlapping),
-// with its log under evidence/<token>-<run>, on a database of its own, with the copy's first-start
-// settings applied, the old plugin installed in a profile of its own and one model every role of
-// the rig takes its turns from.
 func newWakeFirstStart(t *testing.T, evidence string, s wakeFirstStartSettings, run string) *wakeFirstStart {
 	t.Helper()
 	if os.Getenv(liveDaemonLogEnv) != "" {
@@ -162,8 +124,6 @@ func newWakeFirstStart(t *testing.T, evidence string, s wakeFirstStartSettings, 
 		panes: map[claim.Token]*localPane{}, generations: map[claim.Token]uint64{}}
 	r := wakePluginRig(t, f.name)
 	f.r = r
-	// testDSN gives a test one database, and the overlapping run boots four daemons in one test: each
-	// takes a clone of its own, as each project's daemon runs on a database of its own.
 	dsn := testpg.Clone(t, "legion_daemon_run")
 	st, err := store.Open(context.Background(), dsn)
 	if err != nil {
@@ -198,8 +158,6 @@ func newWakeFirstStart(t *testing.T, evidence string, s wakeFirstStartSettings, 
 	return f
 }
 
-// environment is a launch's environment: an implementer launches on the old plugin profile until
-// the first start, as the pods the old daemon started ran the plugin of their day.
 func (f *wakeFirstStart) environment(token claim.Token) []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -213,8 +171,6 @@ func (f *wakeFirstStart) seedTask(key string) string {
 	return wakeFirstStartSeedMark + key + " END"
 }
 
-// sessions are the old plugin's sessions the old start left running: the working one, then the
-// two idle ones.
 func (f *wakeFirstStart) sessions() []claim.Token {
 	return append([]claim.Token{f.working}, f.idles...)
 }
@@ -224,14 +180,9 @@ func (f *wakeFirstStart) boot() {
 	f.r.bootWith(func(o *overrides) { o.outboxSweep = wakeFirstStartSweep })
 }
 
-// bootstrap brings the architect up, and the controller where the copy has the daemon launch it,
-// on the current plugin, and stops the daemon: fixture bootstrap on this binary at the old
-// daemon's pacing, with no plugin source, as the cutover cases boot.
 func (f *wakeFirstStart) bootstrap() {
 	r := f.r
 	r.t.Helper()
-	// With no plugin source, production's degraded mode accepts the old plugin's registration
-	// unchanged in the old start too.
 	r.cfg.Runtime.Kubernetes.Plugins = nil
 	r.cfg.WorkerWakesPerMinute, r.cfg.WorkerWakeBurst = wakeFirstStartOldRate, wakeFirstStartOldBurst
 	r.seed(rigSeed{issue: f.architectKey, phase: phase.Accepting, role: claim.RoleArchitect, task: "FIRST-START-ARCHITECT " + f.architectKey + " END"})
@@ -246,12 +197,6 @@ func (f *wakeFirstStart) bootstrap() {
 	r.d.stop()
 }
 
-// oldStart makes what the pre-change daemon leaves at its stop. It boots with every implementer's
-// launch due on the old plugin at the old daemon's pacing and lets out three launches: the model
-// holds the first seed turn, so that session is working at the stop, and the next two settle idle,
-// while the rest wait for their turn. Right after a let-out an ordinary architect start makes the
-// workflow write a catch-up that the pacing holds, and the daemon stops. The inventory is read from
-// that boot's lines and from the held rows its stop left in the outbox.
 func (f *wakeFirstStart) oldStart() {
 	r := f.r
 	r.t.Helper()
@@ -324,7 +269,6 @@ func (f *wakeFirstStart) oldStart() {
 		f.name, wakeFirstStartOldRate, wakeFirstStartOldBurst, f.launched, f.working, f.idles, len(f.inventory.Launches), len(f.inventory.Refreshes), len(f.inventory.Held))
 }
 
-// launchedSince is each implementer whose launch ran since mark, in the order of its first wake.
 func (f *wakeFirstStart) launchedSince(mark int) []claim.Token {
 	var launched []claim.Token
 	for _, line := range wakePluginLines(f.r, mark, wakePluginRan) {
@@ -336,8 +280,6 @@ func (f *wakeFirstStart) launchedSince(mark int) []claim.Token {
 	return launched
 }
 
-// heldRows is every catch-up row the outbox holds in the wake pacing (record.CatchUpHeldAt) after
-// row after, with the moment its hold began.
 func (f *wakeFirstStart) heldRows(after int64) []wakeFirstStartHeld {
 	r := f.r
 	r.t.Helper()
@@ -367,8 +309,6 @@ func (f *wakeFirstStart) heldRows(after int64) []wakeFirstStartHeld {
 	return held
 }
 
-// firstStart boots the daemon of this build's first start on the project: the current plugin
-// source enabled, new launches on the current plugin, and the rate and burst the copy loads.
 func (f *wakeFirstStart) firstStart() {
 	r := f.r
 	r.t.Helper()
@@ -385,8 +325,6 @@ func (f *wakeFirstStart) join() wakeFirstStartJoin {
 	return wakeFirstStartJoinBoot(f.inventory, wakeFirstStartLines(f.r, f.mark), f.booted, wakeFirstStartMatchWithin)
 }
 
-// settledAt is whether the first start has settled by now: every owed launch matched, every held
-// row woken, and wakeFirstStartQuiet since its last wake, or since its boot where it woke nothing.
 func (f *wakeFirstStart) settledAt(now time.Time) bool {
 	join := f.join()
 	if len(join.Unmatched) > 0 || slices.ContainsFunc(join.Restored, func(restore wakeFirstStartRestore) bool { return restore.Wake == nil }) {
@@ -401,9 +339,6 @@ func (f *wakeFirstStart) settledAt(now time.Time) bool {
 	return now.Sub(last) >= wakeFirstStartQuiet
 }
 
-// wakeFirstStartWatch watches first starts until each has settled (settledAt), or until
-// wakeFirstStartWatchBound after the last of their boots, and records when the watch ended. The
-// measured window of each is its boot to that end.
 func wakeFirstStartWatch(starts []*wakeFirstStart) {
 	end := starts[len(starts)-1].booted.Add(wakeFirstStartWatchBound)
 	testwait.Holds(time.Until(end), time.Second, func() bool {
@@ -421,8 +356,6 @@ func wakeFirstStartWatch(starts []*wakeFirstStart) {
 	}
 }
 
-// judge writes the first start's evidence and then checks it, one step for each named assertion,
-// so that every one of them is read even where an earlier one failed.
 func (f *wakeFirstStart) judge() {
 	r, s := f.r, f.settings
 	r.t.Helper()
@@ -524,9 +457,6 @@ func (f *wakeFirstStart) judge() {
 	})
 }
 
-// wakeFirstStartOverlap writes the overlapping run's sum — each daemon's boot and start, how far
-// apart the starts were, and the busiest minute of the four projects' wakes and model requests
-// taken together, with each project's share — and checks that the four started inside one minute.
 func wakeFirstStartOverlap(evidence string, starts []*wakeFirstStart) {
 	r := starts[0].r
 	r.t.Helper()
@@ -564,7 +494,6 @@ func wakeFirstStartOverlap(evidence string, starts []*wakeFirstStart) {
 	})
 }
 
-// wakeFirstStartLines is the rig daemon's lines from mark on, as the first-start reads take them.
 func wakeFirstStartLines(r *rig, mark int) []wakeFirstStartLine {
 	var lines []wakeFirstStartLine
 	for _, line := range wakePluginLines(r, mark, "") {
@@ -573,7 +502,6 @@ func wakeFirstStartLines(r *rig, mark int) []wakeFirstStartLine {
 	return lines
 }
 
-// wakeFirstStartJoins is every line since mark of a launch that joined the wake pacing to wait.
 func wakeFirstStartJoins(r *rig, mark int) []loggedRecord {
 	var joins []loggedRecord
 	for _, line := range wakePluginLines(r, mark, "") {
@@ -584,8 +512,6 @@ func wakeFirstStartJoins(r *rig, mark int) []loggedRecord {
 	return joins
 }
 
-// wakeFirstStartStartedAt is when the daemon of lines said it started, the zero time where it did
-// not.
 func wakeFirstStartStartedAt(lines []wakeFirstStartLine) time.Time {
 	for _, line := range lines {
 		if line.Message == "legion daemon started" {
@@ -604,7 +530,6 @@ func wakeFirstStartEvidence(t *testing.T, dir, name string, value any) {
 	writeProofFile(t, filepath.Join(dir, name), string(body)+"\n")
 }
 
-// requestTimes is when each request reached the model.
 func (m *wakePluginModel) requestTimes() []time.Time {
 	m.mu.Lock()
 	defer m.mu.Unlock()

@@ -176,9 +176,22 @@ func (s *server) refuseOperatorControllerLaunch(w http.ResponseWriter, r *http.R
 		"%s is a launch of the daemon's own controller, and this daemon leaves the controller to its operator (controller: operator)", launch.Claim))
 }
 
-// An older plugin cannot decode a role outside the built-in enumeration.
-// Refuse before returning an unreadable registration, without raising a replacement.
-// Use the registration's declared contract, not its request header.
+// refusedDeploymentRole answers the registration of c, the claim of launch, from a plugin of
+// contract pluginContract with a 409 that plugin reads, and reports true, where the plugin cannot
+// read c's role in the answer and no relaunch can move the process onto a plugin that can. A
+// plugin below deploymentRolesContract's entry reads a registration's `role` with an enumeration
+// of Legion's six (floorRole), so it refuses the whole answer for any role outside those six.
+// Such a registration is stale, and its machine refuses it itself and relaunches the process onto
+// the current plugin, which reads the role, unless no relaunch can move the process's plugin: a
+// claim whose launch installs no plugin, whose plugin is its pod image's own, and every claim of a
+// daemon that can relaunch onto no plugin (supervise's staleRegistration, which lets the
+// registration stand there). Those two are refused here, and the Warn line and the sentence name
+// the remedy: a newer pod image, or a plugin source in `runtime.kubernetes.plugins`. A read of
+// whether the claim's launch installs a plugin that fails (it can read the plan of the claim's
+// issue) decides nothing, as at the machine: one Warn line names its error, unless the caller hung
+// up, and the claim is judged as one whose launch installs a plugin. The plugin's own declaration
+// is read, not its header: a plugin states the same number in the header from
+// shapedAnswersContract on, and one below that states none.
 func (s *server) refusedDeploymentRole(w http.ResponseWriter, r *http.Request, c supervise.Claim, launch BootToken,
 	pluginContract int) bool {
 	first := entryNumber(deploymentRolesContract)
@@ -530,11 +543,12 @@ func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, cal
 // A claim whose session has ended (queued) answers 409 CLAIM_RETIRED, the code's wire name, even
 // after its machine has left memory. The end clears the capability, so after authentication fails
 // the machine's state decides the refusal, or the stored claim does when no machine exists. Other
-// unknown claims and wrong secrets answer claim.InvalidSecret. A successful report answers 204, as
-// ready and exit do. A relaunch can move the claim on after the check, while the report is on its
-// way to the store, and what it is answered then depends on when the store's statement began
-// (store.Store.PutClaimActivity). One that began after the launch's write committed finds no row at
-// its launch and is refused with
+// unknown claims and wrong secrets answer
+// claim.InvalidSecret; a stale plugin gets the stale-contract 409. A successful report answers
+// 204, as ready and exit do. A relaunch can move the claim on after the check, while the report
+// is on its way to the store, and what it is answered
+// then depends on when the store's statement began (store.Store.PutClaimActivity). One that began
+// after the launch's write committed finds no row at its launch and is refused with
 // claim.InvalidSecret too, since its secret was that launch's. One whose update waited behind the
 // row lock that write held writes nothing, since the update checks the generation again against
 // the row the launch committed, and answers 204, since the store answers from the row as the
@@ -682,8 +696,8 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, into any, strict bool) (
 	return body, unstorableJSON(body)
 }
 
-// refuseBadBody is the 400 every undecodable body gets that names no stale operator's controller:
-// the decoder's error, never the body itself (it may carry a secret), logged with the route.
+// refuseBadBody is the 400 every undecodable body gets that names no stale caller: the decoder's
+// error, never the body itself (it may carry a secret), logged with the route.
 func (s *server) refuseBadBody(w http.ResponseWriter, r *http.Request, err error) {
 	s.log.Warn("api: refused an undecodable request body", "route", r.URL.Path, "error", err)
 	s.refuse(w, r, http.StatusBadRequest, "invalid request body: "+err.Error())
@@ -691,15 +705,15 @@ func (s *server) refuseBadBody(w http.ResponseWriter, r *http.Request, err error
 
 // identityCheck is readBody's lenient fallback for a route family that has a caller to name: it
 // reads body's identity fields leniently (unknown fields ignored) and, when they authenticate a
-// caller the daemon refuses for its recorded contract — the operator's controller recorded at
-// another contract (refuseIfStaleController) — writes that refusal and reports true. Every other
-// route passes no check: any undecodable body there gets refuseBadBody, a claim's on an older
-// plugin included (R43).
+// caller whose recorded contract differs from this daemon's, writes the stale-plugin refusal and
+// reports true. A route with no stale identity (register, the operator routes, the
+// controller secret and GitHub-credential routes) passes no check: any undecodable body there
+// gets refuseBadBody.
 type identityCheck func(w http.ResponseWriter, r *http.Request, body []byte) bool
 
 // readBody decodes the request's one JSON object strictly, refusing a member the route does not
 // read. On a decode failure it tries check's lenient identity read before refusing: a caller it
-// can still name whose controller record speaks another contract is refused with the
+// can still name whose claim or controller record speaks another contract is refused with the
 // stale-plugin 409 instead of the 400 every other undecodable body gets.
 func (s *server) readBody(w http.ResponseWriter, r *http.Request, into any, check identityCheck) bool {
 	body, err := decodeJSON(w, r, into, true)
@@ -725,8 +739,6 @@ func (s *server) readRegisterBody(w http.ResponseWriter, r *http.Request, into *
 	return true
 }
 
-// logStaleRefusal is the one log line the stale operator's controller's refusal writes: never the
-// body, never a secret.
 func (s *server) logStaleRefusal(r *http.Request, identityKey, identityValue string, got int) {
 	s.log.Warn("api: refused a call from a process on another plugin contract",
 		"route", r.URL.Path, identityKey, identityValue, "pluginContract", got, "daemonApiVersion", DaemonAPIVersion())

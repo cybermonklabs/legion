@@ -560,11 +560,13 @@ func controllerSecretHeld(stored controller.Record, secret string) bool {
 }
 
 // refuseIfStaleController is the stale-caller refusal for the operator's controller record
-// (LEGION-164): the operator's own `legion controller start` is never the daemon's to relaunch, so
-// it is stale, with claim.StaleControllerContract's sentence telling the operator to restart it,
-// whenever its recorded contract differs at all. When the deployment launches its own controller
-// (`controller: daemon`), the caller this record names is a claim the daemon restarts only for
-// work that needs the current plugin (R43), so its calls are served on its recorded contract.
+// (LEGION-164). When the deployment launches its own controller (`controller: daemon`), the caller named
+// by this record is a claim: its machine (claim.ControllerToken) carries the contract its own
+// registration recorded, so it is refused by the same rule and sentence (claim.StalePluginContract,
+// staleClaim) any other claim is — no machine recorded means nothing is stale. Otherwise (the
+// operator's own `legion controller start`) the daemon never relaunches the operator's controller,
+// so there is no relaunch to wait for: it is stale, with claim.StaleControllerContract's sentence,
+// whenever its recorded contract differs at all.
 func (s *server) refuseIfStaleController(w http.ResponseWriter, r *http.Request, stored controller.Record) bool {
 	if s.controllerLaunched || stored.PluginContract == DaemonAPIVersion() {
 		return false

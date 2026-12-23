@@ -465,8 +465,7 @@ func (r *newsPathRig) connect(issue string, role claim.Role) (*supervise.Machine
 }
 
 // connectWorker is the worker of role on issue, under sup, coming up on the process its start
-// launched (newsPathRig.connect), its connection registered on sup's fake connections, and its
-// plugin declaring sup's contract, the plugin a launch installs.
+// launched (newsPathRig.connect), its connection registered on sup's fake connections.
 func connectWorker(t *testing.T, ctx context.Context, sup *supervisor, issue string, role claim.Role) (*supervise.Machine, *fake.Conn) {
 	t.Helper()
 	token := mustClaimToken(t, issue, role)

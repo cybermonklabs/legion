@@ -348,10 +348,6 @@ func bringUp(ctx context.Context, t *testing.T, machine *supervise.Machine, toke
 	bringUpOn(ctx, t, machine, token, 0)
 }
 
-// bringUpOn is bringUp with a process whose plugin declares contract at its registration: the
-// daemon's own (supervise.Deps.PluginContract) for the plugin a launch installs, which work that
-// needs a numbered contract (supervise.Delivery.MinPluginContract) requires. 0 declares none, as
-// bringUp's process does.
 func bringUpOn(ctx context.Context, t *testing.T, machine *supervise.Machine, token claim.Token, contract int) {
 	t.Helper()
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
@@ -738,8 +734,6 @@ func TestARetroAndALookOfOneClaimAreServedInTurn(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root := checkRoot()
 			r := newRetroOutboxRig(t, []record.Issue{root})
-			// The look's report gives its look id, so the implementer's plugin speaks the look report's
-			// contract: the rig's daemon speaks this build's, and the implementer registers on it.
 			r.sup.deps.PluginContract = api.DaemonAPIVersion()
 			check := openCheck(root, "a1b2c3d4")
 			putProductionCheck(t, r.pool, r.records, check)

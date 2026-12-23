@@ -429,8 +429,8 @@ func keepsWakePlace(cause string) bool {
 
 // stopsFirst is whether a launch that lets the claim's process go under cause stops that process
 // before its start (launchTry.stopFirst, launchTries): every replacement of a process that still
-// runs and that nothing else asked to stop — a stale plugin (relaunchStale), a stale address
-// (repoint), a reviewer's moved head (relaunchAtReviewHead), the stall backstop
+// runs and that nothing else asked to stop — a stale plugin (relaunchStale, staleRegistration), a
+// stale address (repoint), a reviewer's moved head (relaunchAtReviewHead), the stall backstop
 // (backstopStalledTurn) and a controller turn past its bound (endTurnPastBound). The start waits
 // that process out (runtime.Runtime's Resume), and the tmux runtime waits its whole stop grace for
 // a pane nobody told to exit and then refuses the start, which the launch would charge as a launch
@@ -490,9 +490,8 @@ func endNeverReady(never string) string { return "its agent " + never + ", so th
 // behind that record's sentence (Delivery.message). So does a reviewer's relaunch after a turn its
 // process ran at a head the record had left (endReviewTurn): that turn may have been a request the
 // process could not read, and the record's sentence is what prompts the next process to do it at
-// the recorded head (queueRelaunch). So does a stale-plugin relaunch of a claim holding a task
-// (endStalePlugin): the record goes in front of that task, telling the replacement why its
-// process changed. A record still untold is replaced as the union of the two (joined).
+// the recorded head (queueRelaunch). A record still untold is replaced as the union of the two
+// (joined).
 //
 // A claim stored working is in a turn, except where it is working for nothing that runs
 // (endState): while a compaction runs with no turn started under it, since compactStart puts the

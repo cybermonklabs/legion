@@ -2857,7 +2857,7 @@ func (f *lookIDFixture) loggedIndex(from int, want func(loggedRecord) bool) int 
 // look it names on the daemon of the run, stops that daemon, writes into the store what a daemon of
 // the release before this change leaves there (bootOver, seedOlder), and boots the daemon at the
 // head on that store, as a deploy of this change boots it. The tester's claim of each part is one
-// that release registered (lookIDOldContract): the task the boot gives it relaunches its process,
+// that release registered (lookIDOldContract): the boot's stale-plugin lane relaunches its process,
 // or the boot's new start of the look resumes it where the look's end suspended it, and its agent
 // registers on this change's contract (cameUpOnThisContract). The part passes when the boot gives
 // the open look a look id of its own and keeps its number and the check open (lookGivenAnID, parts
@@ -2925,8 +2925,8 @@ func (r *lookIDLive) upgrade() {
 // entry report-gives-its-look-id (api/contract_20261127185859_report-gives-its-look-id.go), read
 // from the build's own numbering (api.NumberedEntries), since the entry's constant is a symbol the
 // base commit lacks. At the base commit, which has no such entry, it is the number below the base's
-// own contract. Either way it is not the running daemon's contract, so the next task the daemon
-// hands a live idle claim registered on it relaunches that claim (supervise's StaleTask).
+// own contract. Either way it is not the running daemon's contract, so the boot's stale-plugin lane
+// relaunches a live claim registered on it.
 func lookIDOldContract() int {
 	for _, entry := range api.NumberedEntries() {
 		if entry.Slug == "report-gives-its-look-id" {
@@ -3098,7 +3098,7 @@ func (f *lookIDFixture) olderLookStarts(check record.ProductionCheck, n int, rea
 // stop comes once every start row of the checked issue has run (awaitStartsRan), so the store
 // holds no row under the stopped daemon's lease, which would hold back each row of the issue until
 // the lease ran out. The pane tester's agent played, when not nil, is not reconnected: the claim's
-// next process is the one the task the boot gives it relaunches, which needs no hello, or, for a
+// next process is the one the boot's stale-plugin lane relaunches, or, for a
 // claim the look's end suspended, the one the boot's new start of the look resumes
 // (cameUpOnThisContract). It answers the moment of the stop, after which a part reads what reached
 // a connection, and how many launches of the tester the run had made by then.
@@ -3168,8 +3168,8 @@ func (r *lookIDLive) lookGivenAnID(f *lookIDFixture, n int, opened time.Time, st
 	r.note("the boot gave look %d a look id of its own, made for that look of the check, and kept the check open at look %d, the look open", n, n)
 }
 
-// cameUpOnThisContract is the tester the release before registered, come up again: the task the
-// boot gives it relaunches its session (supervise's raiseStaleTaskRelaunchUnheard), or, for a
+// cameUpOnThisContract is the tester the release before registered, come up again: the boot's
+// stale-plugin lane relaunches its session (supervise's refreshPlugin), or, for a
 // claim the look's end suspended, the boot's new start of the look resumes it (what names which),
 // and its agent registers on the running daemon's contract (register) and reports ready (resume).
 // It answers that agent.

@@ -938,12 +938,6 @@ const legionHeldOutboxRow = z.object({
  * holds a place and no moment of its own. A change to the queues or to the pace can move that
  * moment earlier or later, so two reads can name two moments: for example, a wake ahead of it in
  * its own queue that leaves moves it earlier, and a wake that joins and is let out ahead of it
- * moves it later. The kinds are the daemon's three paced lanes: `launch`, a role process it is
- * about to start, including the relaunch a task raises for a claim registered below that task's
- * minimum plugin contract; `plugin-refresh`, the boot's or the sweep's relaunch of a claim that
- * holds such a task (contract 73, entry 20261223043623); and `catch-up`, the notice a start
- * writes to an architect already running in place of a launch, whose outbox row stands held
- * while its place waits in the queue. A launch the daemon
  * holds out of the pacing because its claim's launches failed `launch_failure_limit` times within
  * the hour takes no turn and is never one of these: only its claim view's `wake` names it, as
  * `launch-held` (entry 20261206051627). `kind` is an unconstrained
@@ -2358,19 +2352,18 @@ const legionPaused = z.object({
  * the keys it does not name, where the shapes around it drop theirs; `consumers` is the lag
  * of the daemon's durable consumers, never null, empty for a daemon with no workflow (contract 43);
  * `wakesWaiting` is every wake the daemon's pacing is holding until its turn, in claim order, never
- * null, empty while no wake waits its turn, and always where no rate is set (contract 53). A
- * launch held out of the pacing for its failed launches is not among them (entry
- * 20261206051627). It is optional
+ * null, empty at every moment outside a restart or a refresh wave (contract 53). A launch held out
+ * of the pacing for its failed launches is not among them (entry 20261206051627). It is optional
  * here only because a daemon at this contract leaves it off one body: a reader before 53 refuses
  * the key outright, empty as surely as naming a wake, so the route strips it for a caller below
  * 53: the contract its plugin states, else the highest its pod's claims record (`api.stateFor`,
  * `withoutWakesWaiting`). A reader that finds it absent has been served that stripped body and
  * learns nothing about which wakes wait; it is never a daemon older than this plugin, whom the
  * boot gate and `legion probe-image` refuse. `claimsToRefresh` is how many claims the stale-plugin
- * lane can act on because their work requires a higher contract than they registered (contract 73, entry 20261223043623).
- * The count can include work not yet in `wakesWaiting`. No count is added for a session just
- * because its contract differs. It is optional for the
- * same reason `wakesWaiting` is and no other: the route strips it
+ * lane still has to relaunch onto the daemon's plugin, a number and never null, 0 when the lane has
+ * nothing left (contract 73). It is what `wakesWaiting` cannot say: that lane holds at most one
+ * minute of the pacing at a time, so its waiting wakes are what it has admitted and this is what it
+ * has left. It is optional for the same reason `wakesWaiting` is and no other: the route strips it
  * for a caller below 73, read the same way, since a reader before 73 refuses the key when it is 0
  * as surely as when it names a number (`api.stateFor`, `withoutClaimsToRefresh`). A caller that
  * states no contract and whose pod's claims record none, or that the daemon can place in no pod,

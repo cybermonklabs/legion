@@ -325,9 +325,8 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 
 	t.Run("the pacing lets out three of the first queue to one of the second, an interval apart", func(t *testing.T) {
 		h := newBareHarness(t)
-		// The pace of the rate these tests chose (wakeRate), with no jitter, so each let-out is
-		// read at its exact moment: the jitter is the limiter's, and spreads a release past its
-		// turn.
+		// The pace of the shipped default rate, with no jitter, so each let-out is read at its
+		// exact moment: the jitter is the limiter's, and spreads a release past its turn.
 		limiter := wakepace.New(wakeRate, 1, nil)
 		interval := limiter.Interval()
 		if want := 7500 * time.Millisecond; interval != want {

@@ -30,9 +30,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The pace these tests hold the daemon to: eight wakes a minute in bursts of one, the rate these
-// tests chose (config.Config.WorkerWakesPerMinute, WorkerWakeBurst), whose interval is what one
-// wake costs.
+// The pace these tests hold the daemon to: the shipped eight wakes a minute in bursts of one
+// (config.Config.WorkerWakesPerMinute, WorkerWakeBurst), whose interval is what one wake costs.
 const (
 	testWakeRate     = 8
 	testWakeBurst    = 1
@@ -43,15 +42,15 @@ const (
 // offset from it and no test needs a wall clock.
 var wakeOrigin = time.Date(2026, 11, 5, 9, 0, 0, 0, time.UTC)
 
-// pacedWakes is the daemon's own wake limiter at the pace these tests chose, with the jitter the
-// daemon spreads its paced releases by (openSupervision's rand.N): a test that reads the schedule
-// reads the production one, gaps and all.
+// pacedWakes is the daemon's own wake limiter at the shipped pace, with the jitter the daemon
+// spreads its paced releases by (openSupervision's rand.N): a test that reads the schedule reads
+// the production one, gaps and all.
 func pacedWakes() *wakepace.Limiter {
 	return wakepace.New(testWakeRate, testWakeBurst, rand.N[time.Duration])
 }
 
-// wakePaceOf is the supervise pacing the daemon hands its machines from limiter at the pace these
-// tests chose: a pacer over that one limiter on the machines' clock, and its Interval, as run and
+// wakePaceOf is the supervise pacing the daemon hands its machines from limiter at the shipped
+// pace: a pacer over that one limiter on the machines' clock, and its Interval, as run and
 // openSupervision build them.
 func wakePaceOf(limiter *wakepace.Limiter, clock supervise.Clock) supervise.WakePace {
 	pacer := supervise.NewPacer(limiter, clock)
@@ -944,9 +943,6 @@ func TestHeldCatchUpsRejoinInIDOrderAndADeletedRowGivesUpItsPlace(t *testing.T) 
 	}
 }
 
-// restoredCatchUpLine is the line the boot writes for each held catch-up its restore gives a place
-// in the pacing or, with the pacing off, makes due (catchUpPacing.restore). Its words and its
-// fields are what a reader of a restart's log matches the restart's inherited wakes by.
 const restoredCatchUpLine = "wake: restored a held catch-up into the pacing"
 
 // The boot writes one line for each held catch-up it restores, naming the row, its issue and the
@@ -976,7 +972,6 @@ func TestARestoreLogsTheRowOfEachHeldCatchUpItRestores(t *testing.T) {
 				log: slog.New(slog.NewJSONHandler(logged, nil))}
 			records := projectRecords{Store: record.NewStore(), project: "LEGION", catchUps: pacing}
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-			// Each row's hold began a minute before the one written after it.
 			keys := []string{"LEGION-1", "LEGION-2", "LEGION-3"}
 			var ids []int64
 			heldFrom := map[int64]time.Time{}

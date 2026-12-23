@@ -233,8 +233,6 @@ func TestADaemonWithNoPacingSettingLetsEveryWakeOutAndHoldsAPause(t *testing.T) 
 	bootAt := r.clock.Now()
 	r.boot()
 
-	// unpacedLaunch requires token's one launch since launch number since, at the boot's moment,
-	// and its one wake line since mark, which says the pacing held nothing.
 	unpacedLaunch := func(token claim.Token, since, mark int) {
 		t.Helper()
 		testwait.Eventually(t, fmt.Sprintf("the launch of %s", token), func() bool { return len(r.rt.launchesOf(token)) > since })
@@ -253,8 +251,6 @@ func TestADaemonWithNoPacingSettingLetsEveryWakeOutAndHoldsAPause(t *testing.T) 
 	}
 	for _, token := range launching {
 		unpacedLaunch(token, 0, 0)
-		// The machine has recorded the launch, so the pause below meets a launched claim rather
-		// than a start under way.
 		testwait.Eventually(t, fmt.Sprintf("%s to record its launch", token), func() bool {
 			c := r.claim(token)
 			return c.State == supervise.StateLaunching && c.Locator != nil
@@ -305,9 +301,6 @@ func TestADaemonWithNoPacingSettingLetsEveryWakeOutAndHoldsAPause(t *testing.T) 
 	for _, token := range idle {
 		unpacedLaunch(token, 0, mark)
 	}
-	// The resume also starts the queued owner of each phase the pause stopped mid-launch (A's
-	// projectResumed), however many of those the pause reached; what this daemon owes is that every
-	// launch the resume makes runs at once, at the boot's moment, unpaced.
 	for _, launched := range r.rt.launches()[before:] {
 		if !launched.at.Equal(bootAt) {
 			t.Fatalf("the resume launched %+v after the boot's moment %s, want every launch at once: this daemon paces nothing", launched, bootAt)
@@ -436,7 +429,6 @@ func TestATaskRelaunchesAnIdleStaleSessionWithTheRecordAndTheTaskInOnePrompt(t *
 
 	r.boot()
 
-	// The boot's pass has run by the time the daemon serves, and posted the idle sessions nothing.
 	for _, token := range []claim.Token{idle.Token, registering.Token} {
 		if lines := r.linesOf(relaunched, token); len(lines) != 0 {
 			t.Fatalf("the boot relaunched the idle session %s (%v), want it left on its plugin until its next task", token, lines)
@@ -446,7 +438,6 @@ func TestATaskRelaunchesAnIdleStaleSessionWithTheRecordAndTheTaskInOnePrompt(t *
 		}
 	}
 
-	// The idle session's own calls are served before its task.
 	if err := r.d.reportActivity(idle.Token, idle.Session, secret, claim.BackgroundWork{Running: true, Kinds: []string{"subagent"}}); err != nil {
 		t.Fatalf("the idle stale session's activity report: %v", err)
 	}
@@ -462,7 +453,6 @@ func TestATaskRelaunchesAnIdleStaleSessionWithTheRecordAndTheTaskInOnePrompt(t *
 		t.Fatalf("the idle stale session's turn outcome = %d; body %s", status, body)
 	}
 
-	// The second idle session's process registers again on its older contract.
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: pauseRigBootToken(registering.Token), SessionID: registering.Session, OmpSessionFile: registering.SessionFile,
 		AgentID: "agent", PluginContract: registering.PluginContract,
@@ -543,10 +533,6 @@ func TestATaskRelaunchesAnIdleStaleSessionWithTheRecordAndTheTaskInOnePrompt(t *
 	if c.PluginContract != api.DaemonAPIVersion() {
 		t.Fatalf("the relaunched claim records contract %d, want the daemon's %d", c.PluginContract, api.DaemonAPIVersion())
 	}
-	// The record in front of a task ends with what to do about that task, so it is not the
-	// sentence of the record alone (supervise.RelaunchSentence), which the machine's own table
-	// test compares whole; here the prompt is that record's one paragraph, opening with the same
-	// cause, and the task behind it.
 	front, behind := strings.CutSuffix(prompt.Message, "\n\n"+task)
 	because, _, _ := strings.Cut(supervise.RelaunchSentence(c.EndedWork), ". ")
 	if !behind || strings.Contains(front, "\n\n") || !strings.HasPrefix(front, because) {

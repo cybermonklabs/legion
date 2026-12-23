@@ -113,10 +113,10 @@ type pacingLive struct {
 }
 
 // newPacingLive readies a daemon over the package's broker whose clock starts at start and stands
-// still, at the pace these tests chose with no jitter, whose Dispatch board lists every issue it
-// holds — the boot lingers closed a recorded issue the listing does not name — and whose outbox
-// sweeps its lanes every second, so a catch-up row the proof makes due runs within a second
-// (makeDue). Nothing is seeded and nothing booted yet.
+// still, at the shipped pace with no jitter, whose Dispatch board lists every issue it holds — the
+// boot lingers closed a recorded issue the listing does not name — and whose outbox sweeps its lanes
+// every second, so a catch-up row the proof makes due runs within a second (makeDue). Nothing is
+// seeded and nothing booted yet.
 func newPacingLive(t *testing.T, start time.Time) *pacingLive {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
@@ -202,7 +202,7 @@ func (r *pacingLive) unfinished(n int, issue string) supervise.Claim {
 }
 
 // idle is the implementer of issue idle on a tmux pane of its own (idleRole), on contract: the
-// daemon's own, or an older one.
+// daemon's own, or an older one, which the boot's stale-plugin pass refreshes through the pacing.
 func (r *pacingLive) idle(n int, issue string, contract int) supervise.Claim {
 	r.t.Helper()
 	return r.idleRole(n, issue, issue, claim.RoleImplementer, contract)
@@ -219,8 +219,8 @@ func (r *pacingLive) idleRole(n int, issue, tree string, role claim.Role, contra
 	return c
 }
 
-// stale is the implementer of issue idle on a plugin contract older than the daemon's, which the
-// boot's stale-plugin pass posts nothing for while it is idle (staleInATurn seeds one in a turn).
+// stale is the implementer of issue idle on a plugin contract older than the daemon's, whose
+// plugin refresh the boot's stale-plugin pass raises through the pacing.
 func (r *pacingLive) stale(n int, issue string) supervise.Claim {
 	r.t.Helper()
 	return r.idle(n, issue, supervise.PodUpdateContract-1)
@@ -832,9 +832,6 @@ func (r *pacingLive) laterCatchUp(issue, parent string) *pacingWake {
 	return w
 }
 
-// staleTurn is a stale claim in a turn that began before the boot, so the boot's pass holds its
-// relaunch for that turn's end (supervise's holdStaleRelaunch), and the agent that runs the turn
-// once dial connects it (waveTurn). name is the name of the refresh the turn's end raises.
 type staleTurn struct {
 	name      string
 	claim     supervise.Claim
@@ -842,8 +839,6 @@ type staleTurn struct {
 	turn      *waveTurn
 }
 
-// staleInATurn seeds an implementer with marked work waiting behind an older
-// plugin's turn, which the test will end after boot.
 func (r *pacingLive) staleInATurn(n int, priority liveDispatchPriority, name string) *staleTurn {
 	r.t.Helper()
 	c := r.stale(n, r.key(n))
@@ -858,8 +853,6 @@ func (r *pacingLive) staleInATurn(n int, priority liveDispatchPriority, name str
 	return held
 }
 
-// dial connects the turn's agent to the booted daemon at address, and waits for the claim to stay
-// working on the agent's answer that the turn still runs.
 func (h *staleTurn) dial(t *testing.T, r *pacingLive, address string) {
 	t.Helper()
 	h.turn = dialWaveTurn(t, address, h.bootToken, h.claim.Token)

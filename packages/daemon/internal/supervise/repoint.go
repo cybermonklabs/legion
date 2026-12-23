@@ -675,12 +675,10 @@ func (m *Machine) replaceProcess(ctx context.Context, interruption string, outOf
 //
 // Its first step can end the replacement where it stands: a take-back the store refuses returns
 // here with the claim's process kept, nothing relaunched and no wake raised (interrupted). A
-// stale-plugin relaunch that ends there is raised again by what raised it, which reads the claim as
-// stale as it left it: for the relaunch a task raised for an idle or ready claim, the next send of
-// that task (sendPending, StaleTask); for the lane's relaunch of a claim whose owed work needs a
-// newer plugin contract, raised at once or at its turn's end, the next pass (refreshStalePlugins
-// in internal/daemon). A take-back that lands marks the task as taken from that process's turn,
-// which the let-go that follows records (Machine.cutTurnOf), here or at the parked launch's turn.
+// stale-plugin relaunch that ends there is raised again by the next pass, which reads the claim
+// as stale as it left it (refreshStalePlugins in internal/daemon). A take-back that lands marks
+// the task as taken from that process's turn, which the let-go that follows records
+// (Machine.cutTurnOf), here or at the parked launch's turn.
 func (m *Machine) replaceNow(ctx context.Context, interruption string, outOfMemory bool, ending string) error {
 	if err := m.interrupted(ctx, interruption, outOfMemory); err != nil {
 		return err

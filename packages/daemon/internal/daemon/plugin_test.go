@@ -1,11 +1,15 @@
 package daemon
 
-// An adopted process is refreshed only when it holds work that needs a newer plugin.
-// The full boot tests drive that decision through claims the daemon loaded from the store
-// (startDaemonLogging, seedWorkflowTree), including the opposite case where an unmarked
-// session stays on its original process.
-// The smaller boot tests drive the refresh pass directly over a supervisor, and the
-// registration tests exercise the HTTP answer an agent reads.
+// A process on a plugin contract this daemon does not speak — re-adopted at boot on another
+// contract (or none), or registering stale after its own relaunch — is relaunched onto the current
+// plugin and, for a registration, refused in words. The boot tests that pin the contract comparison
+// itself (relaunched onto another contract, or left alone on the daemon's own) boot the real daemon
+// (startDaemonLogging) over claims seeded in the store first (seedWorkflowTree): what they pin is
+// what the daemon's own boot does with claims it loaded from the store itself, not a bare
+// supervisor's. The still-launching and held-suspension boot cases drive refreshStalePlugins
+// directly over a bare supervisor (no store, no HTTP) instead: the same construction outbox_test.go's
+// newOutboxSupervisor uses, since what they pin needs no store round-trip. The registration tests
+// drive the real HTTP route, since what they pin is the 409 body an agent and an operator read.
 
 import (
 	"context"
@@ -40,8 +44,10 @@ import (
 )
 
 // newPluginSupervisor is a bare supervisor over the fake runtime, deps set for the stale-plugin
-// trigger. The machine's Deps and the boot pass's plan each have their own
-// PluginRelaunchable input; the bare supervision tests supply both.
+// trigger: contract is the daemon's own (supervise.Deps.PluginContract) and relaunchable its
+// PluginRelaunchable — the registration path's own switch (staleRegistration); the boot pass reads
+// s.plan.pluginRelaunchable instead, which the boot tests below set on the bare *supervision they
+// build around this supervisor.
 func newPluginSupervisor(t *testing.T, contract int, relaunchable bool) (*supervisor, *fake.Runtime) {
 	t.Helper()
 	rt := fake.NewRuntime()
@@ -61,15 +67,11 @@ func pluginTestLocator(token claim.Token) *runtime.Locator {
 	return &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: "4242:1", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}
 }
 
-// The lines the stale-plugin lane writes of a claim: its relaunch as it is raised, and the
-// relaunch it holds for the claim's turn to end.
 const (
 	staleRelaunchMessage = "supervise: the process speaks another plugin contract; relaunching it onto the current plugin"
 	staleHoldMessage     = "supervise: the process speaks another plugin contract; its relaunch waits for the agent's turn to end"
 )
 
-// loggedOf is every line of the daemon's JSON log logs whose message is msg and whose claim is
-// token.
 func loggedOf(t *testing.T, logs *syncBuffer, msg string, token claim.Token) []map[string]any {
 	t.Helper()
 	var of []map[string]any
@@ -81,8 +83,6 @@ func loggedOf(t *testing.T, logs *syncBuffer, msg string, token claim.Token) []m
 	return of
 }
 
-// awaitHeldForTurn waits until token's machine holds its stale-plugin relaunch for the end of the
-// turn it is in, which is what its machine decides of the boot pass's post, and answers the line.
 func awaitHeldForTurn(t *testing.T, logs *syncBuffer, token claim.Token) map[string]any {
 	t.Helper()
 	var held []map[string]any
@@ -93,10 +93,6 @@ func awaitHeldForTurn(t *testing.T, logs *syncBuffer, token claim.Token) map[str
 	return held[0]
 }
 
-// staleShim is the shim of a pane an earlier daemon launched, saying hello with bootToken over the
-// worker stream of the daemon that built record, and answering the protocol's negotiation and the
-// state probe on its own goroutine from then on, streaming while inTurn holds (shim.inTurn), which
-// the turn's own agent_start and agent_end move.
 func staleShim(t *testing.T, record *built, bootToken string, inTurn bool) *shim {
 	t.Helper()
 	record.mu.Lock()
@@ -127,17 +123,11 @@ func staleShim(t *testing.T, record *built, bootToken string, inTurn bool) *shim
 	return sh
 }
 
-// staleBoot is what a daemon on an earlier plugin contract left in the store for a boot on a new
-// one (seedStaleBoot): on one tree, an idle claim, and a claim in a turn that began an hour before
-// the boot with no task pending, each recording a live tmux process on plugin contract 0 and the
-// boot token its pane's shim says hello with; and the project controller's claim, ready on
-// contract 0.
 type staleBoot struct {
 	controller, idle, working       claim.Token
 	idleBootToken, workingBootToken string
 }
 
-// seedStaleBoot seeds cfg's store with a staleBoot.
 func seedStaleBoot(t *testing.T, cfg config.Config) staleBoot {
 	t.Helper()
 	project, err := claim.ProjectToken(cfg.Project)
@@ -165,8 +155,6 @@ func seedStaleBoot(t *testing.T, cfg config.Config) staleBoot {
 	seedWorkflowTree(t, cfg.PostgresDSN, project,
 		record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: cfg.Project, Tree: root, Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress", HandedOver: true, Rank: "U"},
 		live(idle, claim.RoleArchitect, supervise.StateIdle, seed.idleBootToken), inTurn)
-	// The controller's launch ran the rebuilt role profile, so the keeper finds no address of
-	// another profile to repoint (controllerKeeper.compareProfile).
 	putClaim(t, cfg, supervise.Claim{Token: seed.controller, Project: project, Role: claim.RoleController, Generation: 1,
 		State: supervise.StateReady, Session: "ses_controller", SessionFile: filepath.Join(cfg.StateDir, "controller.jsonl"),
 		PluginContract: 0, Locator: pluginTestLocator(seed.controller), LaunchProfile: runtime.RebuiltRoleProfile})
@@ -642,8 +630,6 @@ func TestBootTakesEveryClaimOutOfItsPluginRoundAndRefreshesTheLiveOne(t *testing
 				MinPluginContract: 24},
 		}
 	}
-	// The live claim is in a turn it began a minute ago; the queued claim records no process: the
-	// end of its session let its own go (supervise's letGo).
 	working := inRound(live, claim.RoleImplementer, supervise.StateWorking, pluginTestLocator(live))
 	working.LastTurnStart = now.Add(-time.Minute)
 	claims := []supervise.Claim{working, inRound(queued, claim.RoleTester, supervise.StateQueued, nil)}

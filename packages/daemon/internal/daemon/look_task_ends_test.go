@@ -99,9 +99,7 @@ func newLookEndsRig(t *testing.T, base time.Time) *lookEndsRig {
 	conns := sup.deps.Conns.(*fake.Conns)
 	// The daemon's supervisor reads claims through the store its machines write (openSupervision
 	// gives newSupervisor the one store): the agent door's fresh session reads the role's claims
-	// through it (ambiguousRoleClaims). The rig's daemon speaks this build's contract, and its tester
-	// registers on it (readyTester, reconnectAndReady): a look's task needs the look report's
-	// contract, which is below it.
+	// through it (ambiguousRoleClaims).
 	sup.store = st
 	sup.deps.Store, sup.deps.PluginContract = st, api.DaemonAPIVersion()
 	sup.deps.StepStands = r.answers.stepStands

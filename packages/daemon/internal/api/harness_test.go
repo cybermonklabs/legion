@@ -628,8 +628,6 @@ func (h *harness) ready(token claim.Token, session string, generation uint64) {
 	}
 }
 
-// makeStale adopts a built-in worker that registered on an old plugin. It
-// preserves its capability and leaves its launch unmarked.
 func (h *harness) makeStale(t *testing.T, token claim.Token, session, secret string, contract int) {
 	h.seedStaleClaim(t, token, session, secret, contract, 0)
 }

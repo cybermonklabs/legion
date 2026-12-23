@@ -16,7 +16,7 @@ import (
 
 func TestAnOpenProductionLookRequiresOnlyItsReportPluginContract(t *testing.T) {
 	t.Parallel()
-	floor, ok := api.ContractNumber(20261127185859) // report-gives-its-look-id
+	floor, ok := api.ContractNumber(20261127185859)
 	if !ok || floor >= api.DaemonAPIVersion() {
 		t.Fatalf("the look report's contract must predate the daemon: floor %d found=%t, daemon %d", floor, ok, api.DaemonAPIVersion())
 	}

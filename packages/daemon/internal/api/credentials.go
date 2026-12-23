@@ -126,7 +126,8 @@ func (s *server) claimGrant(w http.ResponseWriter, r *http.Request, req GrantReq
 }
 
 // claimForGrant finds the claim session, tree and issue name and authenticates it with secret, as
-// the claim form of the grants route does. It reads that one claim (Supervisor.GrantClaim), the
+// the claim form of the grants route does; the lenient identity read of an undecodable grants
+// body (grantIdentityCheck) uses it too. It reads that one claim (Supervisor.GrantClaim), the
 // first in token order that matches, in any state: authentication checks the machine's current
 // capability, which a machine whose session has ended does not hold.
 func (s *server) claimForGrant(ctx context.Context, sessionID, secret, tree, issue string) (*supervise.Machine, bool, error) {
@@ -138,10 +139,10 @@ func (s *server) claimForGrant(ctx context.Context, sessionID, secret, tree, iss
 	return m, ok, nil
 }
 
-// grantIdentityCheck is readBody's identity check for the grants route's controller form
-// ({sessionId, secret}), told apart the same way grant's own dispatch does: the operator's
-// controller recorded at another contract is refused (refuseIfStaleController). The claim form and
-// the operator form have no stale identity: a claim on an older plugin is served (R43).
+// grantIdentityCheck is readBody's identity check for the grants route: the claim form
+// ({sessionId, secret, tree, issue}) or the controller form ({sessionId, secret}), told apart the
+// same way grant's own dispatch does. The operator form (neither session nor secret) has no stale
+// identity.
 func (s *server) grantIdentityCheck(w http.ResponseWriter, r *http.Request, body []byte) bool {
 	var id GrantRequest
 	if json.Unmarshal(body, &id) != nil || id.Tree != "" || id.Issue != "" || (id.SessionID == "" && id.Secret == "") {
@@ -154,9 +155,11 @@ const timeFormat = "2006-01-02T15:04:05.999999999Z07:00"
 
 // redeem is every route's one grant check. A grant serves each request of the command it was
 // minted for until it expires, and a claim grant only while its claim is supervised under the
-// registration that minted it; the credential routes check that again after their GitHub await.
-// A claim grant is served whatever plugin contract its claim records (R43). A claim grant it takes
-// notes its claim as the request's requester (noteRequester), whose stream apply waits for.
+// registration that minted it; the credential routes check that again after their GitHub await. A
+// claim grant whose claim speaks another plugin contract than the daemon's is refused the
+// stale-caller 409 here, once every other check has passed: every grant-bearing route takes its
+// claim caller's staleness from this one place. A claim grant it takes notes its claim as the
+// request's requester (noteRequester), whose stream apply waits for.
 //
 // A controller grant is returned here without consulting the controller record at all (LEGION-164):
 // its own staleness is refused at mint (controllerSessionGrant -> refuseIfStaleController), grants

@@ -300,20 +300,18 @@ func TestARelaunchParkedOverALiveProcessHoldsNoRow(t *testing.T) {
 	})
 }
 
-// parkedOverItsProcess creates role's claim on issue, the root of its own tree, idle on the process
-// it records, which speaks the contract before the daemon's (liveClaim), under the stale-plugin
-// relaunch parked in the wake pacing over that process. The pacing lets the relaunch's place out
-// an hour ahead (parkedFor) and the machines' clock fires no timer the test does not fire
-// (heldClock), so the relaunch waits through the whole test. It is raised by a StalePlugin post
-// that reaches the claim idle, as a post the claim's turn's end crossed does (supervise's
-// refreshPlugin).
+// parkedOverItsProcess creates role's claim on issue, the root of its own tree, as the stale-plugin
+// wave of TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt leaves one: idle on
+// the process it records, which speaks the contract before the daemon's (liveClaim), under the
+// relaunch that lane raises for it, parked in the wake pacing over that process. The pacing lets
+// the relaunch's place out an hour ahead (parkedFor) and the machines' clock fires no timer the
+// test does not fire (heldClock), so the relaunch waits through the whole test. It is posted as
+// the daemon's pass posts an idle claim's, holding a credit of the refresh gate (StalePlugin.Credit).
 func parkedOverItsProcess(t *testing.T, sup *supervisor, issue string, role claim.Role) *supervise.Machine {
 	t.Helper()
 	ctx := context.Background()
-	// A machine takes its deps where it is built, so the clock, the pacing and the plugin the
-	// daemon can install go in before the claim is created. The claim's marked work needs this
-	// daemon's plugin, and a daemon that can install none raises no relaunch for it (supervise's
-	// pluginRefreshAvailable).
+	// A machine takes its deps where it is built, so the clock and the pacing go in before the
+	// claim is created.
 	sup.deps.Clock = &heldClock{}
 	sup.deps.WakePace = parkedFor(sup.deps.Clock, time.Hour)
 	sup.deps.PluginRelaunchable = true

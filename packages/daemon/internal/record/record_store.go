@@ -1554,19 +1554,15 @@ type Store interface {
 	// controller start` mints under, and "" when no session holds one. A caller that wants whether
 	// some session holds the registration reads this and compares against "".
 	ControllerSession(ctx context.Context, tx pgx.Tx, project string) (string, error)
-	// ControllerNoticePending says whether the outbox of the Dispatch project key project still
-	// holds an unpublished controller notice of kind, so a wake is never queued behind an
-	// identical one. Issue "" reads every issue of the project, which is what a wake about the
-	// project alone asks; an issue narrows the read to that issue's rows, which is what a kind
-	// keyed by its issue asks (the tree-stalled notice, admit's wakeController).
 	ControllerNoticePending(ctx context.Context, tx pgx.Tx, project string, kind NoticeKind, issue string) (bool, error)
 	// ControllerNoticesPending is that same read made of many issues at once: the issues among
 	// issues whose own unpublished controller notice of kind the outbox of the Dispatch project
 	// key project still holds, as a set keyed by issue. It is the one statement above with the
 	// issue term taken as a list, in the caller's own transaction, so every issue's answer here is
-	// the answer ControllerNoticePending gives it. No issues at all reads nothing — the query is
-	// not made — and a wake about the project alone, which names no issue, is the single read's
-	// ask and not this one's.
+	// the answer ControllerNoticePending gives it; role narrows each issue's rows to that role
+	// exactly as it does there, and a role of "" narrows nothing. No issues at all reads nothing —
+	// the query is not made — and a wake about the project alone, which names no issue, is the
+	// single read's ask and not this one's.
 	//
 	// It is for the caller that must ask this of every root of one pass and may make no read per
 	// root: the stalled-tree rule asks it of the trees it is about to tell (admit's

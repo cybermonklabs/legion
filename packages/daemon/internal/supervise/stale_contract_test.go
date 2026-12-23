@@ -118,7 +118,6 @@ func TestAStalePluginRelaunchThatDecidesNothingStillSendsTheWaitingTask(t *testi
 	t.Parallel()
 	h := updateHarness(t, PodUpdateContract-2)
 	h.reach(StateIdle)
-	// A turn of the agent's own holds the next task until the turn ends.
 	h.advance(time.Minute)
 	h.must(StreamTurnStart{Claim: h.token})
 	h.wantState(StateWorking)

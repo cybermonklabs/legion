@@ -486,7 +486,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 // (repositoryCachesOf), the supervisor, the claims and their sessions' stored capability reports
 // (reportsOfClaims). The state route reads nothing else the boot gives a supervision
 // (stateSource); the image probe's report comes after, from run. openSupervision builds the
-// daemon's supervision with it and adds what runs the claims, and the
+// daemon's supervision with it and adds what runs the claims, the refresh gate among them, and the
 // state fixtures build theirs with it (TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds),
 // so a field set here reaches the fixtures as it reaches the daemon's state.
 func newSupervision(cfg config.Config, log *slog.Logger, p plan, rt runtime.Runtime, sup *supervisor, claims []supervise.Claim,
@@ -609,7 +609,7 @@ func (p plan) tellBootCall(ctx context.Context, call string, began time.Time) {
 // after that reconciliation proves any pre-crash pane absent or reaped; a failed listing leaves it
 // unfinished until the bounded retry succeeds. The relaunches run after hellos are
 // resolved, on a goroutine of their own, so start returns, and the API serves, without waiting for
-// any (relaunchUnfinished): each stale claim that moves without a task is posted its boot
+// any (relaunchUnfinished): every re-adopted claim on another plugin contract is posted its boot
 // stale-plugin relaunch (refreshStalePlugins) before any claim is relaunched, but for one whose
 // record says its end is decided (recordedDeaths), which is relaunched for that end in the
 // unfinished launches' own pass and order, on this daemon's contract; a claim a refused attempt

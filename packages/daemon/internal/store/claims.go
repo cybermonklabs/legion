@@ -2253,16 +2253,11 @@ func resumeOf(column []byte, id string) ([]byte, error) {
 	return []byte(stored.Wait), nil
 }
 
-// storedStartWork extends claims.start_obligation without changing the
-// keys that identify the obligation. An earlier daemon replaces this object
-// when it writes a start, so its replacement has no inherited floor.
 type storedStartWork struct {
 	supervise.StartObligation
 	MinPluginContract int `json:"minPluginContract,omitempty"`
 }
 
-// A pending delivery's floor belongs to that delivery, not its claim. An
-// earlier daemon can replace the row without writing this column.
 type storedPluginContractFloor struct {
 	Delivery string `json:"delivery"`
 	Minimum  int    `json:"minimum"`

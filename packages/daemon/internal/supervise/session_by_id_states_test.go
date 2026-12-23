@@ -390,8 +390,8 @@ func TestAResumeByOhMyPisOwnLookupThatDoesNotRegisterIsForgottenAtTheNextTry(t *
 		r.wantForgotAfterAgentLookup(0, 0)
 		r.connect()
 
-		// The old image still supports this unmarked launch. Register it without
-		// losing the new session or launching it again before its first ready.
+		// The forget ran in a pod kept from before the boot, which carries the earlier release's
+		// plugin: the stale-plugin relaunch resumes the fresh agent's new file.
 		from := len(r.rt.Calls())
 		if err := r.registerAs(newSession, newSessionFile, r.olderContract()); err != nil {
 			t.Fatalf("the unmarked registration on the image's contract = %v, want acceptance", err)

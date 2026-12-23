@@ -244,9 +244,13 @@ func TestAFreshSessionRefusedWhileTheRelaunchWaitsItsTurnSaysTheClaimIsUnsettled
 // launch, and the window it leaves is the one above: a claim stored working with a launch in
 // flight over the process it still records.
 //
-// Rebuild the idle claim from its older registration and its next marked task.
-// The sweep parks its refresh, then an unrelated turn runs on the original
-// process while that wake waits.
+// The claim is seeded stale as the API's own stale-caller fixture seeds one — written at an
+// earlier contract and its machine rebuilt from the store (harness.makeStale) — but with the
+// capability it registered with left as it is, since nothing here calls as the claim. The sweep
+// then finds it, the pacing parks its relaunch over the process it still runs
+// (supervise.refreshPlugin), and the live process takes a turn of its own, which is what leaves
+// the claim stored working under the park (TestATurnTheReplacedProcessConfirmedIsTakenBackAt
+// TheLaunchsTurn in supervise).
 func workingUnderAParkedRefresh(t *testing.T, h *harness) claim.Token {
 	t.Helper()
 	park := pacedUntilParked(h)

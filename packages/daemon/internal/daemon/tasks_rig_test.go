@@ -248,8 +248,6 @@ func newTasksRigWith(t *testing.T, options tasksRigOptions) *tasksRig {
 		dispatch.natsURL = natsURL
 	}
 	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, dispatch), 1, config.Project{}, nil)
-	// The log lives on the owner's rig (stepRecordsRig.logs), so it is set once that rig is: boot
-	// makes one where none is given.
 	if options.logs != nil {
 		r.logs = options.logs
 	}

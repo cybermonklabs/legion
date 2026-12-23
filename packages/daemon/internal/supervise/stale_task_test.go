@@ -1,13 +1,5 @@
 package supervise
 
-// A claim on an older plugin contract, in each state and at each event the machine decides: one
-// row for each machine row of the state table of the lazy relaunch. A release alone relaunches no
-// claim. A task the daemon hands an idle claim registered below the task's minimum plugin contract
-// relaunches it once, and the task reaches the new process in the same prompt as the relaunch's
-// record; a claim in a turn with such a task queued behind it is relaunched at that turn's end,
-// and one working on a task it already confirmed is not; and a turn a message starts on an idle
-// stale claim runs on the old plugin.
-
 import (
 	"context"
 	"errors"
@@ -20,30 +12,17 @@ import (
 )
 
 const (
-	// staleRelaunchLine is the line every stale-plugin relaunch writes as it is raised
-	// (relaunchStale), with the trigger that raised it.
-	staleRelaunchLine = "supervise: the process speaks another plugin contract; relaunching it onto the current plugin"
-	// staleHoldLine is the line a relaunch held for the claim's turn writes (holdStaleRelaunch).
-	staleHoldLine = "supervise: the process speaks another plugin contract; its relaunch waits for the agent's turn to end"
-	// staleDroppedLine is the line a stale-plugin relaunch's wake writes where its claim started a
-	// turn while it waited (runWake, refreshOverturned).
-	staleDroppedLine = "supervise: this plugin refresh is dropped"
-	// owedWorkUnavailableLine is the line a ready writes where the work the claim owes needs a
-	// plugin contract its process cannot take and no relaunch can bring (finishReady).
+	staleRelaunchLine       = "supervise: the process speaks another plugin contract; relaunching it onto the current plugin"
+	staleHoldLine           = "supervise: the process speaks another plugin contract; its relaunch waits for the agent's turn to end"
+	staleDroppedLine        = "supervise: this plugin refresh is dropped"
 	owedWorkUnavailableLine = "supervise: the ready process cannot take the work it owes; the work stays owed"
 )
 
-// stale makes the daemon of h speak the next plugin contract, onto which it can relaunch, so the
-// claim the walk brought up on the harness's own contract is stale. The harness's own
-// registrations record the new contract (register), so a process a relaunch starts comes up
-// current.
 func stale(h *harness) {
 	h.deps.PluginContract, h.m.deps.PluginContract = refreshContract, refreshContract
 	h.m.deps.PluginRelaunchable = true
 }
 
-// wantNoStaleRelaunch is a claim no stale-plugin relaunch was raised for, and whose process the
-// runtime was asked to replace no more often than resumes times.
 func (h *harness) wantNoStaleRelaunch(resumes int) {
 	h.t.Helper()
 	if lines := h.logs.lines(staleRelaunchLine); len(lines) != 0 {
@@ -59,9 +38,6 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 		drive func(t *testing.T)
 	}{
 		{
-			// Idle or ready | the daemon hands it a task: one relaunch, of the launch kind, which
-			// the line names as the task's; the task waits for the launch, and the new process's
-			// first prompt is the relaunch's record and the task together.
 			name: "idle, a task",
 			drive: func(t *testing.T) {
 				h := pacedHarness(t, wakeRate)
@@ -103,8 +79,6 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 			},
 		},
 		{
-			// Idle or ready | the daemon's own delivery of a relaunch's record (relaunchAfterDrop):
-			// sent to the stale process as it is, with no relaunch raised.
 			name: "ready, the daemon's own delivery of a relaunch's record",
 			drive: func(t *testing.T) {
 				h := newHarness(t)
@@ -115,9 +89,6 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 				h.must(StreamTurnStart{Claim: h.token})
 				h.reportActivity("subagent")
 				h.observe(runtime.Gone)
-				// The death's relaunch comes up current and ready with no connection, so its task
-				// waits for the shim's hello; meanwhile the daemon moves to the next contract and the
-				// issue leaves the task's phase.
 				h.connect()
 				h.register()
 				h.conns.Remove(h.token)
@@ -140,8 +111,6 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 			},
 		},
 		{
-			// Idle or ready | a task sendPending drops: dropped, with no relaunch and no delivery
-			// of a record.
 			name: "idle, a task the send drops",
 			drive: func(t *testing.T) {
 				h := newHarness(t)
@@ -164,10 +133,6 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 			},
 		},
 		{
-			// Idle or ready, its process's shim not connected | the daemon hands it a task: the
-			// relaunch replaces that process, so the task raises it with no hello, as one
-			// relaunch of the launch kind that the line names as the task's, and the new process's
-			// first prompt is the relaunch's record and the task together.
 			name: "idle with no connection, a task",
 			drive: func(t *testing.T) {
 				h := pacedHarness(t, wakeRate)
@@ -195,8 +160,6 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 			},
 		},
 		{
-			// Idle or ready, its process's shim not connected | a task the send's drop decision
-			// drops: no relaunch, and the task waits for the hello, whose send drops it.
 			name: "idle with no connection, a task the send drops",
 			drive: func(t *testing.T) {
 				h := newHarness(t)
@@ -227,9 +190,6 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 			},
 		},
 		{
-			// Idle or ready, its process's shim not connected, a task held from before the boot |
-			// the runtime cannot read the process: the reading raises the relaunch the task owes,
-			// since that process may never say hello or read alive again.
 			name: "idle with no connection and a task held from before the boot, an uncertain reading",
 			drive: func(t *testing.T) {
 				h := newHarness(t)
@@ -259,8 +219,6 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 			},
 		},
 		{
-			// Idle or ready, a reviewer whose head moved | a task: the relaunch at the record's
-			// head decides first, and the task goes to the process it starts.
 			name: "idle reviewer whose head moved, a task",
 			drive: func(t *testing.T) {
 				h, recorded := newReviewerHarness(t, "head-1")
@@ -284,8 +242,6 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 			},
 		},
 		{
-			// Idle or ready | a message starts a turn: the turn runs on the old plugin, a post
-			// that reaches it holds nothing, and its end relaunches nothing.
 			name: "idle, a message turn",
 			drive: func(t *testing.T) {
 				h := newHarness(t)
@@ -309,7 +265,6 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 			},
 		},
 		{
-			// A task already taken in the current turn cannot make the machine replace that process.
 			name: "working on a confirmed task, the pass",
 			drive: func(t *testing.T) {
 				h := newHarness(t)
@@ -326,7 +281,6 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 			},
 		},
 		{
-			// Finishing the only task leaves no work to refresh the claim for.
 			name: "working, posted, the turn ends with no task pending",
 			drive: func(t *testing.T) {
 				h := pacedHarness(t, wakeRate)
@@ -351,8 +305,6 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 			},
 		},
 		{
-			// A task queued behind a running message turn gives the sweep work
-			// to refresh for, once the message turn ends.
 			name: "working, posted, the turn ends with a task pending",
 			drive: func(t *testing.T) {
 				h := newHarness(t)
@@ -384,8 +336,6 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 			},
 		},
 		{
-			// A message turn that starts before a queued refresh runs keeps the
-			// process. The pending task still gives its eventual relaunch a cause.
 			name: "a turn-end relaunch waits in the pacing, a turn starts",
 			drive: func(t *testing.T) {
 				h, waiting := refreshParked(t)
@@ -413,9 +363,6 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 			},
 		},
 		{
-			// A task's relaunch waits in the pacing | a message starts a turn before the let-out:
-			// the let-out lets no process go, the turn runs on, the task stays pending, and the
-			// turn's end raises the relaunch again.
 			name: "a task's relaunch waits in the pacing, a turn starts",
 			drive: func(t *testing.T) {
 				h := pacedHarness(t, wakeRate)
@@ -457,9 +404,6 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 			},
 		},
 		{
-			// A post that crosses its turn's end: the claim was posted in a turn, and the turn
-			// ended and a message turn began before the machine took the post. The message turn
-			// holds no relaunch, and its end relaunches nothing.
 			name: "a post that crosses its turn's end into a message turn",
 			drive: func(t *testing.T) {
 				h := newHarness(t)
@@ -481,8 +425,6 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 			},
 		},
 		{
-			// Failed, launching, queued | any: nothing; the claim's next launch starts a process on
-			// this daemon's plugin by itself.
 			name: "no process, any event",
 			drive: func(t *testing.T) {
 				for _, state := range []ClaimState{StateFailed, StateLaunching, StateQueued} {
@@ -505,7 +447,6 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 			},
 		},
 		{
-			// A marked task cannot reach a below-floor plugin no installer can replace.
 			name: "no plugin install, a marked task",
 			drive: func(t *testing.T) {
 				h := newHarness(t)
@@ -538,8 +479,6 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 			},
 		},
 		{
-			// Any, where the daemon cannot relaunch onto a plugin (degraded) | a task: sent at
-			// once, since no relaunch is coming.
 			name: "a daemon that cannot relaunch, a task",
 			drive: func(t *testing.T) {
 				h := newHarness(t)

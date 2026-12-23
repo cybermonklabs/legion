@@ -153,10 +153,6 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	operatorStopped := launch(206, "operator stopped/retried launch", ordinary, false)
 	operatorWaiting := launch(207, "operator retry of still-waiting launch", own, false)
 	marked := launch(220, "Second launch marked after a turn", inherited, false)
-	// The plugin refreshes are turn-end relaunches: each claim is stale and in a turn that began
-	// before the boot, so the boot's pass holds its relaunch for that turn's end, and the refresh
-	// joins Second when the test ends the turn (laterPluginRefresh). An idle stale claim would
-	// join nothing: only its next task relaunches it.
 	var refreshes []*pacingWake
 	var refreshTurns []*staleTurn
 	for i := 301; i <= 303; i++ {
@@ -164,8 +160,6 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	}
 	markedTurn := r.staleInATurn(304, own, "plugin refresh moved to First after the charged launch")
 
-	// This claim's turn stays held past the boot: it takes no refresh place until the test ends
-	// it, after the controller's actions.
 	heldTurn := r.staleInATurn(305, ordinary, "plugin refresh raised by the held turn's end")
 
 	// Only actual process deaths charge a relaunch. Displaced processes instead join Second.

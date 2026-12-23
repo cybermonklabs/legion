@@ -152,8 +152,8 @@ func bootState(t *testing.T, d *daemon) map[string]json.RawMessage {
 
 // refreshCountSource is a source over cfg's project reading st, with the one rule the claims do
 // not carry: a claim of role reviewer is a role whose launch installs no plugin, which is what a
-// Claude Code role under Kubernetes is to the daemon's own source (noPluginInstall). Nothing else
-// of the source matters to the count.
+// Claude Code role under Kubernetes is to the daemon's own source (noPluginInstall). Nothing
+// else of the source matters to the count.
 func refreshCountSource(t *testing.T, cfg config.Config, st *store.Store) *source {
 	t.Helper()
 	project, err := claim.ProjectToken(cfg.Project)
@@ -266,7 +266,6 @@ func TestTheStateCountsTheClaimsTheStalePluginLaneHasLeftToRefresh(t *testing.T)
 			want++
 		}
 	}
-	// A controller with no pending work is not counted either.
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
 		t.Fatal(err)

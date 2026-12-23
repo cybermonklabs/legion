@@ -97,8 +97,6 @@ func newBuilderRig(t *testing.T) *builderRig {
 	admission := admit.New(records, engine, 2, builderProject, quietLogger())
 	answers := &workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine, admission}, log: quietLogger()}
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	// The rig's daemon speaks this build's contract, and its agents register on it (boot, live): a
-	// production look's task needs the look report's contract, which is below it.
 	sup.deps.Store, sup.deps.PluginContract = st, api.DaemonAPIVersion()
 	sup.deps.StepStands = answers.stepStands
 	sup.deps.RootHears = answers.rootHears

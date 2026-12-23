@@ -21,9 +21,10 @@ import (
 // the agent reads. An answer with no round at all would be an answer for every round in turn,
 // which is the one thing the round carries it to stop.
 //
-// Like every claim route, it serves a claim on whatever plugin contract the claim records (R43):
-// the claims this route exists to hear from can be ones on an older plugin, which finish their
-// turn, push and signal here, and refusing one would leave the round no early answer from it.
+// It does not call refuseIfStaleClaim, and may not: the claims this route exists to hear from are
+// exactly the stale ones. A claim in an open update round is served on its previous contract
+// (staleClaim) so that it can finish its turn, push and signal here; refusing it would leave the
+// round no early answer from it, and the round would wait for its bound.
 //
 // The project release asks its roles under a round of its own, "release:<id>", through the
 // plugin's same operation, which takes any round, so the plugin needs no change of its own. An

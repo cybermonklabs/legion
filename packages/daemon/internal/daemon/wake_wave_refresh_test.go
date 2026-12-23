@@ -1,15 +1,24 @@
 package daemon
 
-// The stale-plugin lane's wave beside the launches of new roots, driven through the daemon itself
-// on the wave rig beside this file (wake_wave_test.go) and read from what an operator of a
-// running wave reads: the moments the launches reach the runtime, and the one line each wake
-// writes where it runs (supervise's wakeRan).
+// The stale-plugin lane's own wave, over a fleet larger than the gate: the before-merge proof of
+// checks c-bound and c-pace of dispatch://INFRA-2712/artifact/verification-md, driven through the
+// daemon itself on the wave rig beside this file (wake_wave_test.go) and read from what an
+// operator of a running wave reads — the schedule the state serves (api.State.WakesWaiting), the
+// count the state serves beside it (api.State.ClaimsToRefresh), the moments the launches reach
+// the runtime, and the one line each wake writes where it runs (supervise's wakeRan).
 //
-// Two things of the rig are this file's own: the worker shim that puts a seeded claim in a turn
-// and takes it out of one (waveTurn), which the booted kept-place proof drives too
-// (wake_kept_live_test.go), and the pairing of each wake's line to the moment its launch ran
-// (wakeMomentsOfRun), which is how the 60-second windows are counted from the lines the daemon
-// writes rather than from the runtime's record alone.
+// What the rig next door drives is one admitted wave end to end; what these two drive is a fleet:
+// a hundred and twenty live claims on an earlier plugin contract, which at the shipped rate of
+// eight wakes a minute is fifteen minutes of refresh, with the launches of twelve roots the same
+// boot raises queued in the same pacing. The gate (supervise.RefreshGate) is what holds the lane
+// to one minute of that pacing at a time, and these cases are what say the operator can see it.
+//
+// Three things of the rig are this file's own, because only a fleet needs them: the worker shim
+// that puts a seeded claim in a turn and takes it out of one during the wave (waveTurn), the
+// settled readings the gate's bound is asserted on (settledRefreshes, decision P8 of
+// dispatch://INFRA-2712/artifact/plan-md), and the pairing of each wake's line to the moment its
+// launch ran (pacedWakeMoments), which is how the 60-second windows of check c-pace are counted
+// from the lines the daemon writes rather than from the runtime's record alone.
 
 import (
 	"bufio"
@@ -30,14 +39,18 @@ import (
 )
 
 const (
-	// refreshWaveSweep is the orphan sweep of the case below, on the wall clock as the daemon's
-	// own ticker is: half a second rather than the daemon's minute, so the sweeps that run while
-	// the wave drains read its claims again many times over in the test's own time.
 	refreshWaveSweep = 500 * time.Millisecond
-	// refreshWaveRounds bounds the rounds the case below drives, a round being every wake one
-	// reading of the pacing holds, run to its turn: the turns the boot held relaunches for end
-	// together, so a round or two drains the wave, and the bound keeps a wave that never drains
-	// from running to the test binary's deadline.
+	// refreshWaveRounds is the most rounds of the gate the drain of the fleet may take, a round
+	// being one sweep's worth of admissions run to their turns. The lane's own number is the
+	// claims it has to refresh divided by the rate — 118 at 8 is 15 — and this allows two thirds
+	// again on top of it, for the three things a round can spend on no relaunch: an admission
+	// granted for a claim the pass read idle that has started a turn since, which that claim
+	// gives back after the pass has walked on (refreshPlugin's hold, the one window in which a
+	// claim in a turn holds a credit at all); the killed claim's own re-post; and a correction
+	// that keeps a credit one sweep longer because the claim views it reads lag a decision in
+	// flight (reading 6 and decision P2 of dispatch://INFRA-2712/artifact/plan-md). It is the
+	// drain assertion of check c-bound: a lane that admitted one claim a sweep would need 118
+	// of these rounds.
 	refreshWaveRounds = 25
 )
 

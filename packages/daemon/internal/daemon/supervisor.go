@@ -439,15 +439,11 @@ func (s *supervisor) Step(ctx context.Context, token claim.Token) (supervise.Ste
 // state a claim holds only with a recorded process cannot survive a repair. Each repair is logged
 // with the state it was stored in, and written back into claims, so the boot's later passes over
 // them (refreshStalePlugins, replayTerminal) read it as restored rather than as a live claim with
-// no process. A production look's task no turn has confirmed, which a release before this one
-// wrote with its look id and no plugin contract floor, takes the look report's floor
-// (lookTaskFloor) in the store and in claims before its machine is built, so the claim's sends read
-// it from its stored delivery.
+// no process.
 //
-// Each write of a repaired claim or delivery runs on a bound of its own (claimCall), made just
-// before it and cancelled as soon as it returns, so no one budget covers the loop; ctx, which a
-// stop of the daemon ends, is read at the head of each claim, so a stop ends the loop between two
-// claims.
+// Each write of a repaired claim runs on a bound of its own (claimCall), made just before it and
+// cancelled as soon as it returns, so no one budget covers the loop; ctx, which a stop of the
+// daemon ends, is read at the head of each claim, so a stop ends the loop between two claims.
 func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]claim.Token, error) {
 	var unfinished []claim.Token
 	for i, c := range claims {
@@ -1103,7 +1099,9 @@ func (b *inbox) take() (inboxItem, bool) {
 }
 
 // close ends the inbox. A mark it still holds is closed, since no event before it will be
-// handled now and its asker waits for nothing more.
+// handled now and its asker waits for nothing more. A refresh post it still holds gives back the
+// credit of the stale-plugin refresh gate it carries, since no machine will decide that post and
+// the post is the credit's one holder until one does (supervise.RefreshGate, its rule of return).
 func (b *inbox) close() {
 	b.mu.Lock()
 	b.closed = true

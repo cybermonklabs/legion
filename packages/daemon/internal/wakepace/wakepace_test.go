@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	// rate is eight wakes a minute, the rate these tests chose.
+	// rate is the operator's eight wakes a minute, the pace the plan's worked example uses.
 	rate = 8
 	// interval is what one wake costs at that rate.
 	interval = time.Minute / rate

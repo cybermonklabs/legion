@@ -720,9 +720,6 @@ func TestPodUpdateRoundServesAWorkerOnItsPreviousContract(t *testing.T) {
 		fleetIssue{key: fleetIssueB, phase: phase.Planning, pod: fleetPodB,
 			roles: []claim.Role{claim.RoleArchitect, claim.RolePlanner}},
 	)
-	// The planner's process registered on the contract before this daemon's, which is what a
-	// deployment's own release leaves running until each pod is replaced, and had not said it is
-	// ready when this daemon started over it.
 	registered := rig.claimOf(fleetIssueB, claim.RolePlanner)
 	registered.State, registered.PluginContract = supervise.StateRegistered, api.DaemonAPIVersion()-1
 	if _, err := rig.sup.store.PutClaim(rig.ctx, registered); err != nil {

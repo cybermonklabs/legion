@@ -220,7 +220,6 @@ func goneUnderReplacement(kind string, verdict runtime.ObservationKind) func(*on
 		h := r.machine(role, state, func(c *supervise.Claim) {
 			if kind == "plugin" {
 				c.PluginContract = 23
-				// This task was already owed when the replacement was raised.
 				c.Pending = &supervise.Delivery{
 					ID: "outbox:marked-work", Task: "continue the plan", Generation: c.Generation,
 					QueuedAt: queued, MinPluginContract: 24,
@@ -256,7 +255,6 @@ func goneUnderReplacement(kind string, verdict runtime.ObservationKind) func(*on
 				r.t.Fatalf("the reports lost the refresh's original raise: ended %v, owed since %v, want %v",
 					stored.ProcessEndedAt(), stored.OwedStartSince(), raised)
 			}
-			// The older task dates the slot; the launch keeps its own time.
 			return "working", queued
 		}
 		return "working", raised

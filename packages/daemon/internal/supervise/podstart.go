@@ -19,7 +19,8 @@ package supervise
 // booting, and a timer of the gate's own ends the load: PodStarts.settle), or an end of the
 // process before that: a death, a relaunch at a new generation, a failure or an end of the
 // claim's session. Every decision of a machine ends by reading which (Machine.unlock, endPodLoad),
-// so a path added later keeps the rule by ending its decision.
+// so a path added later keeps the rule by ending its decision, as the refresh lane's credit is
+// kept (endRefreshLane).
 //
 // No start waits under its machine's lock. A start the gate cannot grant where it asks parks on
 // the machine, as the wake pacing parks a launch (askPod, wake.park): the claim stays written
@@ -75,8 +76,8 @@ package supervise
 // order is read at each grant, over the starts waiting then, and the pod remembers that a request
 // has led its run of starts until it holds nothing and nothing waits in it.
 //
-// It is one per daemon, shared by every machine and safe for concurrent use: a machine asks it
-// inside its decision, holding its own lock, and the gate never
+// It is one per daemon, shared by every machine and safe for concurrent use, as the refresh gate
+// is (RefreshGate): a machine asks it inside its decision, holding its own lock, and the gate never
 // takes a machine's lock, so no machine takes another's. A pod is keyed by its issue, which is
 // what one Sandbox serves; the project controller runs in a pod of its own and asks nothing
 // (Machine.gated). A daemon whose roles run in no pod builds none (Deps.PodStarts), and the

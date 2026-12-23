@@ -44,10 +44,6 @@ func readyClaimAs(t *testing.T, sup *supervisor, token claim.Token, role claim.R
 	readyClaimOn(t, sup, token, role, session, 0)
 }
 
-// readyClaimOn is readyClaimAs with an agent whose plugin declares contract at its registration:
-// the daemon's own (supervisor.deps.PluginContract) for the plugin a launch installs, which work
-// that needs a numbered contract (supervise.Delivery.MinPluginContract) requires. 0 declares none,
-// as readyClaimAs's agent does.
 func readyClaimOn(t *testing.T, sup *supervisor, token claim.Token, role claim.Role, session string, contract int) {
 	t.Helper()
 	machine, ok := sup.Machine(token)

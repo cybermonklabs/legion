@@ -51,9 +51,6 @@ func newCloseNoticeRig(t *testing.T, cfg workflow.Config, members ...pathMember)
 	r.runner.handlers = []intake.Handler{r.engine, r.admission}
 	answers := &workflowRuntime{pool: r.pool, records: r.records}
 	r.sup.deps.LookHolds, r.sup.deps.RetroAfterCloseHolds = answers.lookHolds, answers.retroAfterCloseHolds
-	// The rig's daemon speaks this build's contract, which its workers register on (connectWorker),
-	// before any start of the rig creates a claim: a production look's task needs the look report's
-	// contract, which is below it.
 	r.sup.deps.PluginContract = api.DaemonAPIVersion()
 	return r
 }

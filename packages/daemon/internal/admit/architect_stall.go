@@ -396,12 +396,13 @@ func (a *Admission) architectTookNothing(ctx context.Context, tx pgx.Tx, root re
 //
 // In launching, shim_connected and registered a launch is under way and no
 // agent is up to take a prompt yet, so the task counts nothing. A launch the wake pacing has
-// parked stands there (supervise's waitOnMachine persists the claim launching), and where a
-// deployment sets a rate (worker_wakes_per_minute) the pacing lets launches out at it. After a
-// pause, the resume lets every launch the pause held out through it, so an architect near the back
-// can wait past the bound before its agent is up. Counting that wait would raise the arm about a
-// stall the resume's queue made and spend the arm's one mark for the run. A wave of wakes no pause
-// held queues launches the same way, and the rule is the same for it.
+// parked stands there (supervise's waitOnMachine persists the claim launching), and the pacing
+// lets launches out at its rate (worker_wakes_per_minute, 8 by default, one every 7.5 seconds).
+// After a pause, the resume lets every launch the pause held out through it, so an architect
+// ninety launches back waits about eleven minutes for its own, past the bound. Counted through
+// that wait, its task would raise the arm before its agent was up, about a stall the resume's
+// queue made, and spend the arm's one mark for the run. A wave of wakes no pause held queues
+// launches the same way, and the rule is the same for it.
 //
 // A task a let-go took back from a turn (supervise.Delivery.Interrupted) is one a turn of the
 // architect did confirm. Every relaunch takes the claim's task back so (supervise's
@@ -574,10 +575,11 @@ const architectGateWake = 90 * time.Minute
 // admission and for a re-admission the two are one moment, since the promotion that takes the
 // slot raises the entry in the same transaction (promoteHolds).
 //
-// The architect can take no turn of the entry before the wake pacing lets its launch out, and
-// where a rate is set a resume lets every launch a pause held out through the pacing at that rate.
-// So a root the resume's own pass admits, or one whose architect the pause stopped, would
-// otherwise count the architect's wait in that queue against its 90 minutes. Two moments say
+// The architect can take no turn of the entry before the wake pacing lets its launch out, and a
+// resume lets every launch a pause held out through the pacing, 8 a minute by default. So a root
+// the resume's own pass admits, or one whose architect the pause stopped, would otherwise count
+// the architect's wait in that queue, about eleven minutes at ninety launches and longer in a
+// larger project, against its 90 minutes. Two moments say
 // when that wait ended. The claim's last ready, which the ready of every launch writes, is when
 // its agent was up again after the pause, after the pacing let its launch out; it counts only
 // where it is after the pause's end, as a production check's look bound reads it after a pause

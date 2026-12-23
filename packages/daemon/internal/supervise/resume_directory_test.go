@@ -20,8 +20,8 @@ import (
 // keptOldPod stands the rig for a Kubernetes daemon that knows a plugin pair, launching into a kept
 // pod that cannot show its Oh My Pi takes --resume-in-cwd. Such a daemon can relaunch a stale
 // process onto its plugin (Deps.PluginRelaunchable: internal/daemon's prepare sets it where the
-// runtime is tmux or a pair is known, and the spec builder gives the pair only where one is). A
-// registration on an older plugin still stands and records its contract (register).
+// runtime is tmux or a pair is known, and the spec builder gives the pair only where one is), so a
+// registration on an older plugin is refused and relaunched (staleRegistration) rather than kept.
 // Every Resume is recorded and answered runtime.ErrResumeDirectoryUnknown, having started nothing,
 // as the Sandbox runtime's relaunch answers it (resumeDirectoryUnknown).
 func keptOldPod(h *harness) {
@@ -122,8 +122,10 @@ func TestAResumeRefusedForAnUnknownResumeDirectoryStartsOneFreshAgentAndNoLoop(t
 		r.wantNoLoop(seeded)
 	})
 
-	// An ordinary fresh spawn can register the old image's plugin. Its later
-	// marked task, not its registration, calls for the Resume that is refused.
+	// The fresh agent of a new claim loads the old image's plugin and registers on its older
+	// contract. The registration is recorded, refused, and relaunched at once, uncharged
+	// (staleRegistration), and that relaunch's Resume of the just-registered session is the one
+	// the runtime refuses.
 	t.Run("a new claim's fresh Spawn into an old pod", func(t *testing.T) {
 		r := newByIDRig(t, queuedClaim(), keptOldPod)
 		r.launch()

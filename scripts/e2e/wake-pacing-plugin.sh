@@ -1,40 +1,4 @@
 #!/usr/bin/env bash
-# Usage (Linux, with Go, git, jj, jq, Bun and the pinned OMP installed):
-#   (cd "$LEGION_E2E_OLD_PLUGIN_ROOT" && bun install --frozen-lockfile)
-#   bun install --frozen-lockfile
-#   TMPDIR=/absolute/scratch LEGION_OMP_PATH=/opt/omp/bin/omp \
-#     LEGION_TEST_PG_DSN='postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable' \
-#     LEGION_E2E_OLD_PLUGIN_ROOT=/absolute/old-checkout \
-#     LEGION_E2E_WAKE_SETTINGS_DIR=/absolute/private/settings-copies \
-#     bash scripts/e2e/wake-pacing-plugin.sh
-# The clean old checkout must be f7705423a455c87742034d80b5b62f0f02a56b96.
-# RT_SECOND_ROOT is accepted as its default. Install dependencies separately in
-# both trees; sharing node_modules can resolve workspace imports to the wrong tree.
-# LEGION_OMP_PATH may be set to the remote runner's LEGION_TEST_OMP.
-# LEGION_E2E_WAKE_SETTINGS_DIR is a private directory holding SOURCE and the four
-# projects' settings copies, {infra,bet,ossv,linux}-legion.yaml, which the
-# first-start-settings-copies case reads; the full proof and that case refuse to
-# run without it. Never commit the copies: they hold a deployment's private names.
-# WAKE_PACING_PLUGIN_EVIDENCE_DIR, when set, must be under the caller's TMPDIR.
-# Otherwise lib/live-rig.sh keeps a fresh evidence directory there.
-#
-# Real: daemon run(), PostgreSQL, NATS, pinned Envoy, worker-shim, OMP and old/current
-# packed plugins. Scripted: HTTP model replies and the rig's Dispatch/GitHub inputs.
-# Kubernetes configuration enables pause; localRuntime is the external process
-# boundary. No Sandbox installer, pod deletion, container or real model is used.
-# Bootstrap uses the production Plugins=nil degraded mode to register old loaded
-# plugins unchanged. Before measured startup, the source is enabled and future
-# launches select the current installed profile. No contract metadata is rewritten.
-#
-# Negative control: overlay only this script and the driver's files
-# (wake_pacing_plugin_live_test.go, wake_pacing_first_start_live_test.go and
-# wake_pacing_first_start_test.go) onto the main commit that the tested head last
-# merged, install that tree's dependencies, and run the SAME command with the SAME
-# f770... old checkout and settings copies.
-# Expect exit 1 at behavioral assertions, not a compile/input error. The old plugin
-# contract is 337, below both daemons'; the run records each daemon's contract.
-# The omitted rate remains the control's valid configured default, 8; no proof is
-# disabled. No control is accepted merely because its command returned nonzero.
 set -euo pipefail
 # shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh
 . "$(dirname "$0")/lib/subreaper.sh"
@@ -62,7 +26,6 @@ if [ -n "$evidence_dir" ]; then
     *) refuse 'WAKE_PACING_PLUGIN_EVIDENCE_DIR must be under the caller TMPDIR' ;;
   esac
 fi
-# WAKE_PACING_PLUGIN_CASE runs one case of the driver, such as loaded-old-plugin-registration.
 pattern='^TestWakePacingAndLoadedPluginCutoverLive$'
 case_name=${WAKE_PACING_PLUGIN_CASE:-}
 if [ -n "$case_name" ]; then

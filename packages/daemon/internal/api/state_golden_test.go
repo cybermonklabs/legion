@@ -225,9 +225,6 @@ func populatedState(t *testing.T) State {
 	return composedFixture(t, apifixture.Path("state.json"))
 }
 
-// populatedStateToRefresh is the populated state with one claim left to refresh. The populated
-// record's stale claims are ones the lane moves with their next task or leaves to their pod round,
-// so its count is 0, and a test of the route's strip of the count needs one to take.
 func populatedStateToRefresh(t *testing.T) State {
 	t.Helper()
 	state := populatedState(t)

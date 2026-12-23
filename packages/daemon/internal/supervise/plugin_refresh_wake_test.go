@@ -3,15 +3,15 @@ package supervise
 // The wake kind the stale-plugin refresh lane parks under (WakePluginRefresh), and what every
 // decision that reads a waiting wake makes of it. The lane's relaunch is a launch in everything
 // it does — it waits at the same gate, it replaces the claim's process at its turn, it marks the
-// claim where it starts the replacement — and the kind lets an operator reading
-// GET /legion/v1/state distinguish the lane's turn-end relaunches from the launches that start
-// a tree's work.
+// claim where it starts the replacement — and the kind exists for one reader, outside the
+// daemon: an operator reading `GET /legion/v1/state` through a plugin wave tells the lane's
+// wakes from the launches that start a tree's work by it, which no reading of the wave of
+// 2026-11-10 could do while the two were one kind (dispatch://INFRA-2712 R4).
 //
-// So these tests come in two halves. The first two say which lane parks which kind: the lane's
-// turn-end relaunch parks the lane's own, and the relaunch a stale registration raises keeps the
-// launch kind, because that is one claim's own launch rather than the lane's work through a
-// fleet. The rest hold every decision that reads a waiting wake to answering of a parked refresh
-// exactly
+// So these tests come in two halves. The first two say which lane parks which kind: the refresh
+// pass's relaunch parks the lane's own, and the relaunch a stale registration raises keeps the
+// launch kind, because that is one claim's own launch rather than the lane the gate bounds. The
+// rest hold every decision that reads a waiting wake to answering of a parked refresh exactly
 // what the test beside it holds that decision to for a parked launch (StartsProcess,
 // launchWaits): the suspension its turn ends (wakeNow, endHeld), the compaction refused
 // (TestACompactionAskedOverALaunchWaitingItsTurnIsNotTaken), the observation and the probe that
@@ -27,10 +27,6 @@ package supervise
 // — the suspension is not ended at its turn, the compaction is taken, the observation and the
 // probe are acted on, and an operator's task waits out a paced turn — which is what each test
 // below reads.
-//
-// The last two hold the re-read the lane's wake makes at its turn (refreshOverturned, runWake): a
-// claim that started a turn inside the wait, or registered on this daemon's contract, is
-// relaunched by that wake not at all.
 
 import (
 	"context"
@@ -52,40 +48,41 @@ const (
 	refreshContract = PodUpdateContract + 1
 )
 
-// refreshParked is a live stale claim whose turn-end relaunch waits for a paced turn over the
-// process the claim still runs (refreshPlugin, relaunchStale, waitOnMachine). An idle stale
-// claim is not put here merely by a new contract: its next task raises its relaunch under
-// WakeLaunch instead. It answers the harness and the wake that waits.
+// refreshParked is the window a plugin wave leaves most of a fleet in: a live claim whose plugin
+// this daemon does not speak, with the lane's relaunch reserved and waiting its paced turn over
+// the process the claim still runs (refreshPlugin, relaunchStale, waitOnMachine). It answers the
+// harness and the wake that waits.
 //
 // The walk to the state asked for spends the limiter's burst, so the relaunch raised after it
 // is one the pacing holds rather than one that runs where it is raised, which is the whole of
 // what these tests are about. The claim keeps the process it records and the state it is in,
-// because the park writes neither (waitOnMachine). The daemon speaks refreshContract, and so do
-// the harness's own registrations (register), as stale(h) has it: a process a relaunch starts
-// comes up on this daemon's plugin, as a relaunch onto it does, so a test that walks a relaunched
-// claim back to ready has the work its relaunch was for sent to it, rather than held for a
-// registration below that work's floor (PluginRelaunchSpent).
+// because the park writes neither (waitOnMachine). PluginRelaunchable is left as the harness leaves
+// it, false: the lane's own pass never reads it — the daemon's pass and the registration path
+// do (refreshStalePlugins, staleRegistration) — so a test that walks a relaunched claim back to
+// ready has its registration accepted rather than refused for a contract this harness gives it
+// no way to speak.
 //
 // rate is the pace it is parked at, which decides when the turn comes: one interval of that
 // rate and the jitter's half-interval after the burst is spent (pacedDeps). Every test here
-// takes the rate these tests chose (wakeRate) but one, which needs its turn to fall inside another
-// bound of the claim's (refreshWakeRate).
+// takes the shipped rate but one, which needs its turn to fall inside another bound of the
+// claim's (refreshWakeRate).
 func refreshParked(t *testing.T) (*harness, WakeWaiting) {
 	t.Helper()
 	return refreshParkedAt(t, wakeRate, StateReady)
 }
 
-// refreshParkedIdle is that same window over a claim whose turn has ended, which is the state a
-// turn-end relaunch finds its claim in (afterTurn), and the one a post that crossed its turn's end
-// reaches.
+// refreshParkedIdle is that same window over a claim whose turn has ended, which is the state
+// the lane's own pass finds most of a fleet in: a claim in a turn is held back for its end
+// (holdStaleRelaunch), so what a sweep posts and the gate admits is mostly idle claims.
 func refreshParkedIdle(t *testing.T) (*harness, WakeWaiting) {
 	t.Helper()
 	return refreshParkedAt(t, wakeRate, StateIdle)
 }
 
-// refreshWakeRate is twice the rate these tests chose, which puts the turn of a second wake 7.5s
-// out rather than 11.25s, inside the stop deadline (testStop), so a test of what the turn does
-// reads the turn rather than the deadline that would otherwise have run first.
+// refreshWakeRate is twice the shipped rate, which puts the turn of a second wake 7.5s out
+// rather than 11.25s: inside the stop deadline a held suspension is bounded by (testStop,
+// holdSuspension), so a test of what the turn does to that hold reads the turn rather than the
+// deadline that would otherwise have run first.
 const refreshWakeRate = 2 * wakeRate
 
 func refreshParkedAt(t *testing.T, rate int, state ClaimState) (*harness, WakeWaiting) {
@@ -652,9 +649,6 @@ func TestARefreshWhoseClaimIsInATurnAtItsTurnRelaunchesNothingAndItsTaskRelaunch
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 	waiting := h.wantWaitingWake(WakePluginRefresh)
 
-	// The claim takes a task and starts a turn inside the wait. The task waits for the process
-	// the relaunch would start, as every task delivered over a waiting launch does (sendPending),
-	// so the turn is one of the worker's own.
 	h.must(StreamTurnStart{Claim: h.token})
 	h.wantState(StateWorking)
 
@@ -673,8 +667,6 @@ func TestARefreshWhoseClaimIsInATurnAtItsTurnRelaunchesNothingAndItsTaskRelaunch
 		t.Fatalf("the aborted refresh logged %v, want one line saying why it relaunched nothing", lines)
 	}
 
-	// The turn ends with the task still pending: the task raises the claim's relaunch, which
-	// waits its own turn under the launch kind.
 	h.mustQuiet(StreamTurnEnd{Claim: h.token})
 
 	h.wantWaitingWake(WakeLaunch)
@@ -700,8 +692,6 @@ func TestARefreshWhoseClaimRegisteredCurrentInsideTheWaitRelaunchesNothing(t *te
 	h.m.deps.PluginRelaunchable = true
 	kept := h.locator()
 
-	// The task is sent and the agent acknowledges it, which is what arms the bound the park
-	// takes away (acked, waitOnMachine).
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", Row: 7, MinPluginContract: h.deps.PluginContract})
 	acked := h.wantPrompts(1)[0].DeliveryID
 	h.must(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
@@ -713,7 +703,6 @@ func TestARefreshWhoseClaimRegisteredCurrentInsideTheWaitRelaunchesNothing(t *te
 		t.Fatal("the park left the turn bound of the process the refresh replaces armed, want it disarmed")
 	}
 
-	// The shim reconnects inside the wait and the agent registers on this daemon's own contract.
 	h.must(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
 		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: refreshContract})
 
@@ -733,9 +722,6 @@ func TestARefreshWhoseClaimRegisteredCurrentInsideTheWaitRelaunchesNothing(t *te
 	}
 }
 
-// cleanupReservedAfterFirstCheckStore answers one lifecycle recheck and refuses every one after
-// it with a reserved tree cleanup, which is the launch path's second check refusing where the
-// first passed: an operator's close reserves the tree's cleanup between the two.
 type cleanupReservedAfterFirstCheckStore struct {
 	*memStore
 	answered int
@@ -749,9 +735,6 @@ func (s *cleanupReservedAfterFirstCheckStore) CheckLaunch(ctx context.Context, c
 	return s.memStore.CheckLaunch(ctx, c)
 }
 
-// taskTheAgentTook hands the claim a task and reads back the delivery its agent was prompted
-// with: a task that was never prompted is settled by the turn that ends rather than left in the
-// worker's hands (acked, resultPending).
 func (h *harness) taskTheAgentTook() string {
 	h.t.Helper()
 	h.must(RequestDeliver{Claim: h.token, Task: "review the pull request", ID: "outbox:42", Row: 42, Generation: 7})
@@ -762,12 +745,6 @@ func (h *harness) taskTheAgentTook() string {
 	return p.ID
 }
 
-// turnEndsWithItsResultToCome leaves the claim idle holding sent confirmed: the agent's turn on
-// the task it was handed starts and ends before Oh My Pi says which turn that prompt's was, so
-// settle retires nothing (turnEnded's resultPending branch, turnOver). The start names the
-// delivery, as a reconnecting shim's replay of a start it already saw does (turnStarted): a bare
-// start inside a parked wake's wait is attributed to no delivery at all, because the park
-// disarmed the wait for the prompt (waitOnMachine).
 func (h *harness) turnEndsWithItsResultToCome(sent string) {
 	h.t.Helper()
 	h.must(StreamTurnStart{Claim: h.token, DeliveryID: sent})
