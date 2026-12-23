@@ -2529,13 +2529,13 @@ theorem configuredOriginalChoiceReplacement (merge : OpaqueMerge.State) :
   have nudge := nudgeRelease (choiceClockFrame merge since (since + 1)) debt (Nat.le_of_eq time.symm) unacted fresh live
   have steps := replaceReleaseChoice merge since
   refine ⟨u, elapsed u, _, ?_, steps.1, steps.2, rfl⟩
-  have initial : RuleRunner.Path Original (connectedAtPause merge) (readReleaseChoice merge since) :=
+  have delivered : RuleRunner.Path Original (connectedAtPause merge) (readReleaseChoice merge since) :=
     .next (.next .initial opened) (readsReleaseChoice merge since)
   -- Concatenate just the realized clock edges, retaining the canonical
   -- initial source sample of the obligation.
   have joined (n : Nat) : RuleRunner.Path Original (connectedAtPause merge) (steppedClock s n) := by
     induction n with
-    | zero => exact initial
+    | zero => exact delivered
     | succ n ih => exact .next ih (livePauseTick _ _ (choiceClockFrame merge since n))
   exact .next (joined _) nudge
 
@@ -2892,5 +2892,238 @@ private theorem repeatedTimedDispatchServices (merge : OpaqueMerge.State) :
       (fun label => timedEvent label = some (.base (.engine (.engine (.commitAsk id)))))) :=
   ⟨fun e handler => repeatedTimedFamily merge (fun _ seen => ⟨e, seen, .inl handler⟩),
     fun _ => repeatedTimedFamily merge (fun _ seen => ⟨_, seen, .inr trivial⟩)⟩
+
+private def repeatNativeView (s : RuleRunner.State) :=
+  (s.native.workers, s.native.duties, s.native.finalization, s.native.drain.control)
+
+private theorem repeatNativeUnchanged (merge : OpaqueMerge.State) (n : Nat) :
+    repeatNativeView ((repeatedRun merge).state n) = repeatNativeView (repaused merge) := by
+  have round (q : Nat) : repeatNativeView (repeats merge q) = repeatNativeView (repaused merge) := by
+    induction q with
+    | zero => rfl
+    | succ q ih =>
+      have cut := repeatsFrame merge q
+      have later := elapsedFrame cut
+      refine Eq.trans ?_ ih
+      simp [repeatNativeView, repeats, elapsed, nextPause, gapAfter, ended, queueNext, capture,
+        NativeState.captureFleet, NativeState.afterFleet, NativeState.recordReleaseEnd, setRelease,
+        NativeDuties.State.captureFleet, NativeDrain.State.afterFleet, cut.limits, later.active]
+  apply everyRoundPhase merge n (P := fun s => repeatNativeView s = repeatNativeView (repaused merge))
+  intro q phase below
+  have frame := repeatsFrame merge q
+  have later := elapsedFrame frame
+  refine Eq.trans ?_ (round q)
+  rcases (show phase = 0 ∨ phase = 1 ∨ phase = 2 ∨ phase = 3 ∨ phase = 4 by omega) with
+    rfl | rfl | rfl | rfl | rfl <;>
+    simp [repeatNativeView, roundState, elapsed, gapAfter, ended, queueNext, capture,
+      NativeState.captureFleet, NativeState.afterFleet, NativeState.recordReleaseEnd, setRelease,
+      NativeDuties.State.captureFleet, NativeDrain.State.afterFleet, frame.limits, later.active]
+
+private theorem repeatedNoDrainRecovery (merge : OpaqueMerge.State) (n : Nat) (i : IssueId) :
+    let s := (repeatedRun merge).state n
+    let ledger := s.native.drain.ledger s.fleet i
+    (¬ NativeDrain.InDrain s.native.drain s.fleet i) ∧ ledger.process ≠ .crashed := by
+  have absent : ((repeatedRun merge).state n).native.drain.control i = none :=
+    congrArg (fun view => view.2.2.2 i) (repeatNativeUnchanged merge n)
+  have ground (row : Option Issue) :
+      let c := (row.map fun x =>
+        ({ phase := .active (NativeDrain.issueMode x), epoch := x.modeEpoch } : NativeDrain.Control)).getD {}
+      (¬ ∃ old target, c.phase = .draining old target) ∧ c.process ≠ .crashed := by
+    cases row <;> exact ⟨by rintro ⟨_, _, no⟩; cases no, by intro no; cases no⟩
+  let s := (repeatedRun merge).state n
+  have controls := ground ((world s).dispatch.issues i)
+  unfold NativeDrain.InDrain
+  dsimp only [NativeDrain.State.ledger]
+  rw [absent]
+  exact ⟨fun possible => controls.1 possible.2, controls.2⟩
+
+private theorem repeatedNoScopedService (merge : OpaqueMerge.State) {p label}
+    (deny : ∀ {m next}, RuleRunner.Step skipsDrain ((repeatedRun merge).state m) p label next → False) :
+    Services (repeatedRun merge) p (· = label) := by
+  intro first recurs
+  obtain ⟨m, _, _, next, rfl, move, _⟩ := recurs first (Nat.le_refl _)
+  have actual : RuleRunner.Step skipsDrain ((repeatedRun merge).state m) p label next := by
+    simpa only [Runner.policy, repeatedRun, Nat.not_lt_zero, ite_false] using move
+  exact (deny actual).elim
+
+private theorem repeatedNoGapService (merge : OpaqueMerge.State) (e : GapControls.Event) :
+    Services (repeatedRun merge) .daemon (· = .gap e) := by
+  apply repeatedNoScopedService merge
+  intro n t move
+  cases move
+  have on : ((repeatedRun merge).state n).gap = some _ := by assumption
+  rw [congrArg (fun x => x.2.1) (roundTransport merge n)] at on
+  cases on
+
+private theorem repeatedNoRequestService (merge : OpaqueMerge.State) (e : RequestTransport.Event) :
+    Services (repeatedRun merge) .daemon (· = .request e) := by
+  apply repeatedNoScopedService merge
+  intro n t move
+  cases move
+  have on : ((repeatedRun merge).state n).request = some _ := by assumption
+  rw [congrArg Prod.fst (roundTransport merge n)] at on
+  cases on
+
+private theorem repeatedNoExpiryOther (merge : OpaqueMerge.State) (id : SessionId) :
+    Services (repeatedRun merge) .daemon (· = .queueExpired id) := by
+  by_cases saved : id = 3
+  · subst id
+    exact repeatedReleaseFencesExpiry merge
+  apply repeatedNoScopedService merge
+  intro n t move
+  cases move
+  expose_names
+  exact saved (repeatedAttempt merge n id _ pending.2.2).1
+
+private theorem repeatedNoWorkerService (merge : OpaqueMerge.State) (e : NativeWorker.Event) :
+    Services (repeatedRun merge) .daemon (· = .workerClock e) := by
+  apply repeatedNoScopedService merge
+  intro n t move
+  cases move
+  cases ‹NativeWorker.Step _ _ _ _ _ .daemon _ _ _›
+  all_goals
+    have found : ∃ id k, (world ((repeatedRun merge).state n)).daemon.attempts id =
+        some ⟨k, .worker, .running⟩ := ⟨_, _, by assumption⟩
+    obtain ⟨id, k, found⟩ := found
+    have different := (repeatedAttempt merge n id _ found).2
+    cases different
+
+private theorem repeatedNoCancelStart (merge : OpaqueMerge.State) (i : IssueId) (id : SessionId) :
+    Services (repeatedRun merge) .daemon (· = .drain (.cancelStart i id)) := by
+  apply repeatedNoScopedService merge
+  intro n t move
+  cases move
+  cases ‹NativeDrain.Step _ _ .daemon (.cancelStart _ _) _ _›
+  exact (repeatedNoDrainRecovery merge n i).1 (by assumption)
+
+private theorem repeatedNoRecovery (merge : OpaqueMerge.State) (i : IssueId) :
+    Services (repeatedRun merge) .dispatch (· = .drain (.boot i)) := by
+  apply repeatedNoScopedService merge
+  intro n t move
+  cases move
+  cases ‹NativeDrain.Step _ _ .dispatch (.boot _) _ _›
+  exact (repeatedNoDrainRecovery merge n i).2 (by assumption)
+
+private theorem repeatedNoAuthorizeStartCancel (merge : OpaqueMerge.State) (i : IssueId) (id : SessionId) :
+    Services (repeatedRun merge) .dispatch (· = .drain (.authorizeStartCancellation i id)) := by
+  apply repeatedNoScopedService merge
+  intro n t move
+  cases move
+  cases ‹NativeDrain.Step _ _ .dispatch (.authorizeStartCancellation _ _) _ _›
+  exact (repeatedNoDrainRecovery merge n i).1 (by assumption)
+
+private theorem repeatedNoSendRetry (merge : OpaqueMerge.State) (req : RequestRef) :
+    SenderService (repeatedRun merge) (SenderOwner req) (.retry req) := by
+  intro first recurs
+  obtain ⟨m, _, t, move, _⟩ := recurs first (Nat.le_refl _)
+  cases move
+  have seen : settledGrantMail.expired req = some () := by assumption
+  change (fun _ : RequestRef => none) req = some () at seen
+  cases seen
+
+private theorem repeatedNoChosenService (merge : OpaqueMerge.State) {p : Part} {selects}
+    (deny : ∀ {m label next}, selects label →
+      RuleRunner.Step skipsDrain ((repeatedRun merge).state m) p label next → False) :
+    Services (repeatedRun merge) p selects := by
+  intro first recurs
+  obtain ⟨m, _, label, next, selectsLabel, move, _⟩ := recurs first (Nat.le_refl _)
+  have actual : RuleRunner.Step skipsDrain ((repeatedRun merge).state m) p label next := by
+    simpa only [Runner.policy, repeatedRun, Nat.not_lt_zero, ite_false] using move
+  exact (deny selectsLabel actual).elim
+
+private theorem repeatedNoSessionSource (merge : OpaqueMerge.State) (id seq : Nat) :
+    Services (repeatedRun merge) .dispatch (fun e => ∃ owed, e = .duties (.session id seq owed)) := by
+  apply repeatedNoChosenService merge
+  intro n e t chosen move
+  obtain ⟨owed, rfl⟩ := chosen
+  cases move
+  cases ‹NativeDuties.Step _ _ _ .dispatch (.session _ _ _) _ _ _›
+  exact vacantAt (congrArg (fun view => view.2.1.failures id) (repeatNativeUnchanged merge n)) (by assumption)
+
+private theorem repeatedNoWorkerSource (merge : OpaqueMerge.State) (id since : Nat) :
+    Services (repeatedRun merge) .dispatch (fun e => ∃ owed, e = .workerDueSource (.commit id since owed)) := by
+  apply repeatedNoChosenService merge
+  intro n e t chosen move
+  obtain ⟨owed, rfl⟩ := chosen
+  cases move
+  cases ‹WorkerDueSource.Step _ _ _ .dispatch _ _ _›
+  exact vacantAt (congrArg (fun view => view.1.due (id, since)) (repeatNativeUnchanged merge n)) (by assumption)
+
+private theorem repeatedNoFinalizedSource (merge : OpaqueMerge.State)
+    (key : NativeFinalization.DeliveryKey) (result : NativeFinalization.Result) :
+    Services (repeatedRun merge) .dispatch (fun e => ∃ owed, e = .duties (.finalized key result owed)) := by
+  apply repeatedNoChosenService merge
+  intro n e t chosen move
+  obtain ⟨owed, rfl⟩ := chosen
+  have absent : ((repeatedRun merge).state n).native.finalization.outcomes key = none :=
+    congrArg (fun view => view.2.2.1.outcomes key) (repeatNativeUnchanged merge n)
+  cases move <;> try contradiction
+  all_goals
+    cases ‹NativeDuties.Step _ _ _ .dispatch (.finalized _ _ _) _ _ _›
+    cases ‹NativeFinalization.Step _ _ .dispatch (.record _ _) _ _›
+    exact vacantAt absent (by assumption)
+
+private theorem repeatedNoFinalizationPublish (merge : OpaqueMerge.State)
+    (key : NativeFinalization.DeliveryKey) (result : NativeFinalization.Result) :
+    Services (repeatedRun merge) .dispatch (· = .finalization (.publish key result)) := by
+  apply repeatedNoScopedService merge
+  intro n t move
+  cases move
+  cases ‹NativeFinalization.StepWith _ _ _ .dispatch _ _ _›
+  exact vacantAt (congrArg (fun view => view.2.2.1.recorded key) (repeatNativeUnchanged merge n)) (by assumption)
+
+private theorem repeatedSuffixTemporal (merge : OpaqueMerge.State) : Temporal (repeatedRun merge) := by
+  obtain ⟨timedDaemon, start, enqueue⟩ := repeatedTimedDaemonServices merge
+  obtain ⟨timedDispatch, ask⟩ := repeatedTimedDispatchServices merge
+  obtain ⟨duty, choice, silent, retire⟩ := repeatedReleaseReaderAndRetirementServices merge
+  refine ⟨?_, ?_, repeatedEnvoy merge, repeatedSuffixClock merge, repeatedOperator merge⟩
+  · exact ⟨timedDaemon, start, fun id => repeatedNoGapService merge (.endObsolete id),
+      fun id => repeatedNoRequestService merge (.retry id), repeatedNoSendRetry merge,
+      repeatedNoExpiryOther merge, fun id since => repeatedNoWorkerService merge (.due id since),
+      fun id => repeatedNoWorkerService merge (.exhaust id), silent,
+      fun id => duty (.work id), fun id => duty (.refusal id), enqueue,
+      fun key => duty (.parent key), repeatedNoCancelStart merge, retire⟩
+  · refine ⟨timedDispatch, ask, repeatedNoSessionSource merge, repeatedNoWorkerSource merge,
+      repeatedNoFinalizedSource merge, repeatedNoFinalizationPublish merge, repeatedNoRecovery merge, ?_,
+      choice, repeatedNoAuthorizeStartCancel merge⟩
+    intro _ attached
+    cases attached
+
+#print axioms repeatedSuffixTemporal
+
+private def repeatBootPrefix (merge : OpaqueMerge.State) : FairContinuation.Prefix skipsDrain 13 where
+  state := releasePrefixState merge
+  sender := releasePrefixSender
+  owner := releasePrefixOwner
+  event := releasePrefixEvent
+  senderEvent := releasePrefixSenderEvent
+  valid n before := by
+    by_cases common : n < 12
+    · exact sharedReleasePrefix merge n common skipsDrain (.inr rfl)
+    have cut : n = 12 := by omega
+    subst n
+    exact (repeatedReleaseSharesBootPrefix merge).2.1
+
+private theorem repeatBootCarry (merge : OpaqueMerge.State) : (repeatBootPrefix merge).ReleaseCarry := by
+  intro n before ep active unended
+  have inEpisode : n = 9 ∨ n = 10 ∨ n = 11 := by
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
+    all_goals first | omega | cases active
+  rcases inEpisode with rfl | rfl | rfl
+  · have same : ep = 1 := (Fleet.Release.active.inj active).symm
+    subst ep
+    exact .inl ⟨10, by decide, by decide, rfl, rfl⟩
+  · have same : ep = 1 := (Fleet.Release.active.inj active).symm
+    subst ep
+    exact .inl ⟨10, by decide, by decide, rfl, rfl⟩
+  · have same : ep = 1 := (Fleet.Release.active.inj active).symm
+    subst ep
+    cases unended
+
+theorem repeatedReleaseFromBootTemporal (merge : OpaqueMerge.State) : Temporal (repeatedReleaseFromBoot merge) :=
+  (repeatBootPrefix merge).temporalJoin (repeatedRun merge) rfl rfl rfl
+    (repeatBootCarry merge) (repeatedSuffixTemporal merge)
+
+#print axioms repeatedReleaseFromBootTemporal
 
 end Engine.V7.Contracts.Proofs.R12a2
