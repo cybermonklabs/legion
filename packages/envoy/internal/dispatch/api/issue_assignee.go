@@ -269,6 +269,9 @@ type whoamiAgent struct {
 // read GET /auth/whoami, and it reads a dashboard link at any of them as the reference its path
 // names.
 func (s *server) whoami(w http.ResponseWriter, r *http.Request) {
+	// requestViewerOf below reads this resolution, so a person resolves once a request: a second
+	// resolution could meet a sign-in that ended after the first, and answer that end as a fault.
+	r = s.withResolvedCaller(r)
 	actor, human, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)

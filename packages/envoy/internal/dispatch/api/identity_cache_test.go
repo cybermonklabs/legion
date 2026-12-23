@@ -740,6 +740,46 @@ func TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest(t *testing.T) {
 			refused(t, "the token's next request after its revoke", p.serve(bearer(secret)), "TOKEN_REVOKED")
 		}
 	}
+	// heldRefresh holds a cookie's refresh once it has written the person's confirmation, retires
+	// the refresh token while it is held, and sends a second request: the one that began after the
+	// retirement is refused, and the held one, whose refresh confirmed the person first, is answered.
+	// Both requests read path, which reads the person and then the person's viewer (requestViewerOf).
+	heldRefresh := func(path string) func(t *testing.T, p *revocationProcess) {
+		request := func(cookie *http.Cookie) *http.Request {
+			request := httptest.NewRequest(http.MethodGet, "http://dispatch.test"+path, nil)
+			request.AddCookie(cookie)
+			return request
+		}
+		return func(t *testing.T, p *revocationProcess) {
+			cookie := p.signIn(t, "google-subject-a")
+			if _, err := p.raw.Pool.Exec(t.Context(), `update people set confirmed_at = now() - interval '2 hours' where email = $1`, revokedPerson); err != nil {
+				t.Fatalf("date the confirmation two hours back: %v", err)
+			}
+			held := &heldConfirmation{SignInRule: p.membership.Rule, wrote: make(chan struct{}), letGo: make(chan struct{})}
+			p.membership.Rule = held
+			release := sync.OnceFunc(func() { close(held.letGo) })
+			testcleanup.Add(t, release)
+			confirmed := make(chan *httptest.ResponseRecorder, 1)
+			go func() { confirmed <- p.serve(request(cookie)) }()
+			testwait.Receive(t, "the cookie's request to write its refresh's confirmation", held.wrote)
+			p.retireAnEarlierReleasesToken(t)
+			ids, answered := make(chan uint64, 1), make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				ids <- goroutinetest.ID()
+				answered <- p.serve(request(cookie))
+			}()
+			after := testwait.Receive(t, "the request after the retirement to start", ids)
+			testwait.Until(t, "the request after the retirement to be answered or to wait on the held refresh", func() (bool, bool) {
+				settled := len(answered) > 0 || waitsOnARefresh(after)
+				return settled, settled
+			})
+			release()
+			refused(t, "the cookie's request that began after the retirement", testwait.Receive(t, "the request after the retirement to be answered", answered), "NO_IDENTITY")
+			if response := testwait.Receive(t, "the held request to be answered", confirmed); response.Code != http.StatusOK {
+				t.Errorf("the request whose refresh was held: status=%d body=%s, want 200: its refresh confirmed the person before the retirement", response.Code, response.Body.String())
+			}
+		}
+	}
 	for _, row := range []struct {
 		name string
 		run  func(t *testing.T, p *revocationProcess)
@@ -795,35 +835,8 @@ func TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest(t *testing.T) {
 			p.retireAnEarlierReleasesToken(t)
 			refused(t, "the cookie's next request after the retirement", p.serve(withCookie(cookie)), "NO_IDENTITY")
 		}},
-		{"a retirement while a refresh of the cookie's confirmation is held", func(t *testing.T, p *revocationProcess) {
-			cookie := p.signIn(t, "google-subject-a")
-			if _, err := p.raw.Pool.Exec(t.Context(), `update people set confirmed_at = now() - interval '2 hours' where email = $1`, revokedPerson); err != nil {
-				t.Fatalf("date the confirmation two hours back: %v", err)
-			}
-			held := &heldConfirmation{SignInRule: p.membership.Rule, wrote: make(chan struct{}), letGo: make(chan struct{})}
-			p.membership.Rule = held
-			release := sync.OnceFunc(func() { close(held.letGo) })
-			testcleanup.Add(t, release)
-			confirmed := make(chan *httptest.ResponseRecorder, 1)
-			go func() { confirmed <- p.serve(withCookie(cookie)) }()
-			testwait.Receive(t, "the cookie's request to write its refresh's confirmation", held.wrote)
-			p.retireAnEarlierReleasesToken(t)
-			ids, answered := make(chan uint64, 1), make(chan *httptest.ResponseRecorder, 1)
-			go func() {
-				ids <- goroutinetest.ID()
-				answered <- p.serve(withCookie(cookie))
-			}()
-			after := testwait.Receive(t, "the request after the retirement to start", ids)
-			testwait.Until(t, "the request after the retirement to be answered or to wait on the held refresh", func() (bool, bool) {
-				settled := len(answered) > 0 || waitsOnARefresh(after)
-				return settled, settled
-			})
-			release()
-			refused(t, "the cookie's request that began after the retirement", testwait.Receive(t, "the request after the retirement to be answered", answered), "NO_IDENTITY")
-			if response := testwait.Receive(t, "the held request to be answered", confirmed); response.Code != http.StatusOK {
-				t.Errorf("the request whose refresh was held: status=%d body=%s, want 200: its refresh confirmed the person before the retirement", response.Code, response.Body.String())
-			}
-		}},
+		{"a retirement while a refresh of the cookie's confirmation is held", heldRefresh("/api/v1/whoami")},
+		{"a retirement while a refresh of the cookie's confirmation is held, on GET /api/v2/me", heldRefresh("/api/v2/me")},
 		{"a revoke of a personal token that writes", tokenRevoke([]string{model.ScopePerson})},
 		{"a revoke of a read-only personal token", tokenRevoke([]string{model.ScopeRead, model.ScopePerson})},
 		{"a change of a personal token's scopes", func(t *testing.T, p *revocationProcess) {
