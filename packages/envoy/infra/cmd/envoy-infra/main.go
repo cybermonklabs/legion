@@ -79,7 +79,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	}
 	if len(args) == 1 && args[0] == "--version" {
 		if _, err := fmt.Fprintln(stdout, version); err != nil {
-			fmt.Fprintf(stderr, "envoy-infra: could not print the version: %v\n", err)
+			stderrf(stderr, "envoy-infra: could not print the version: %v\n", err)
 			return 1
 		}
 		return 0
@@ -87,9 +87,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	help := len(args) > 0 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help")
 	if !help {
 		// The words given are not echoed: a seed pasted there must not reach the terminal.
-		fmt.Fprintln(stderr, "envoy-infra: the command is seed, render, routes, topology, roles, streams, buckets or hold, or --version alone")
+		stderrf(stderr, "envoy-infra: the command is seed, render, routes, topology, roles, streams, buckets or hold, or --version alone\n")
 	}
-	fmt.Fprintln(stderr, "usage: envoy-infra --version")
+	stderrf(stderr, "usage: envoy-infra --version\n")
 	seed.Command(ctx, []string{"--help"}, stdout, stderr, stores)
 	render.Command([]string{"--help"}, stdout, stderr)
 	heldcmd.Run(ctx, "buckets", []string{"--help"}, stdout, stderr, deps)
@@ -102,4 +102,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 		return 0
 	}
 	return 2
+}
+
+// stderrf drops a failed write: stderr is where a failure is reported, so it has nowhere else to
+// go, and the exit code still carries the outcome.
+func stderrf(stderr io.Writer, format string, args ...any) {
+	_, _ = fmt.Fprintf(stderr, format, args...)
 }

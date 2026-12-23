@@ -68,9 +68,15 @@ func TestADeniedBucketLookupIsNotSentAgain(t *testing.T) {
 // row that never moves fake sees a request end only on an answer or a refusal.
 func grantedClient(t *testing.T, fake *clocktest.Fake, allow ...string) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
+	return grantedClientWith(t, fake, nil, allow...)
+}
+
+// grantedClientWith is grantedClient for a client that also takes options.
+func grantedClientWith(t *testing.T, fake *clocktest.Fake, options []ConnectOption, allow ...string) (*nats.Conn, nats.JetStreamContext) {
+	t.Helper()
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, append([]string{"_INBOX.>"}, allow...)...)
-	client, err := Connect([]string{grant.URL}, answered(t, WithClock(fake), WithEnvironment(testnats.SeedOnly(seed)))...)
+	client, err := Connect([]string{grant.URL}, answered(t, append([]ConnectOption{WithClock(fake), WithEnvironment(testnats.SeedOnly(seed))}, options...)...)...)
 	if err != nil {
 		t.Fatalf("connect the granted client: %v", err)
 	}
@@ -101,6 +107,101 @@ func TestARaiseTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("the refused raise = %v, want it to name %q", err, want)
 		}
+	}
+}
+
+// A read from the bucket stream's leader that the grant refuses ends at once, with the server's
+// refusal of its stream message get, rather than after its own wait, RequestTimeout for a ctx with
+// no deadline: kvwatch's settleFor reads LastRevisionFromLeader that way at the end of every scan,
+// and a refusal named only at the end of that wait holds the read for those ten seconds. The rows
+// read under a ctx with no deadline, so each read's bound is armed on the client's clock
+// (leaderMessage), which the row never moves (grantedClient), and the read ends, if at all, on the
+// refusal.
+func TestALeaderReadTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
+	t.Parallel()
+	const bucket = "envoy_denied_leader"
+	stream := "KV_" + bucket
+	conn, js := grantedClient(t, clocktest.New(time.Now()), accountInfoSubject(), openSubject(bucket), createSubject(bucket), "$KV."+bucket+".>")
+	kv, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	if err != nil {
+		t.Fatalf("create the bucket: %v", err)
+	}
+	requireReadsEndOnTheirRefusal(t, stream, []refusedRead{
+		{"GetFromLeader", func() error {
+			_, err := kv.GetFromLeader(context.Background(), "key")
+			return err
+		}},
+		{"LastRevisionFromLeader", func() error {
+			_, err := kv.LastRevisionFromLeader(context.Background(), "key")
+			return err
+		}},
+	})
+}
+
+// A read from the bucket stream's leader that a handle reading by stream message gets makes, as an
+// edge listener's handles make for every key, ends at once when the grant refuses it, with the
+// server's refusal of its stream message get, rather than after the client's request wait: Get,
+// GetRevision, Create's read of the marker a key that holds an entry may hold, and GetLatest's
+// marker read (newestMarker). The client's request wait is an hour (WithRequestWait), armed on the
+// client's clock (leaderGet), which the row never moves (grantedClient), so each read ends, if at
+// all, on the refusal.
+func TestAStreamMessageReadTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
+	t.Parallel()
+	const bucket = "envoy_denied_message_reads"
+	stream := "KV_" + bucket
+	conn, js := grantedClientWith(t, clocktest.New(time.Now()), []ConnectOption{WithStreamMessageReads(), WithRequestWait(time.Hour)},
+		accountInfoSubject(), openSubject(bucket), createSubject(bucket), "$KV."+bucket+".>")
+	kv, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	if err != nil {
+		t.Fatalf("create the bucket: %v", err)
+	}
+	if !kv.readsFromLeader() {
+		t.Fatal("a handle of a client with stream message reads reads with direct gets")
+	}
+	if _, err := kv.Put("key", []byte("value")); err != nil {
+		t.Fatalf("store the key: %v", err)
+	}
+	requireReadsEndOnTheirRefusal(t, stream, []refusedRead{
+		{"Get", func() error {
+			_, err := kv.Get("key")
+			return err
+		}},
+		{"GetRevision", func() error {
+			_, err := kv.GetRevision("key", 1)
+			return err
+		}},
+		{"Create", func() error {
+			_, err := kv.Create("key", []byte("again"))
+			return err
+		}},
+		{"GetLatestMarker", func() error {
+			_, err := kv.newestMarker("key")
+			return err
+		}},
+	})
+}
+
+// refusedRead is one read a row makes of a bucket whose stream's leader the grant refuses it.
+type refusedRead struct {
+	name string
+	read func() error
+}
+
+// requireReadsEndOnTheirRefusal makes each read in a subtest of its own and requires it to end,
+// within the row, with the server's refusal of the stream message get of stream.
+func requireReadsEndOnTheirRefusal(t *testing.T, stream string, reads []refusedRead) {
+	t.Helper()
+	for _, row := range reads {
+		t.Run(row.name, func(t *testing.T) {
+			read := runCall(func() (struct{}, error) { return struct{}{}, row.read() })
+			_, err := read.await(t, "the "+row.name+" the grant refuses to end on the refusal: no wait of it ends within the row")
+			if !errors.Is(err, ErrPublishDenied) {
+				t.Fatalf("a %s the grant refuses = %v, want ErrPublishDenied", row.name, err)
+			}
+			if want := `Permissions Violation for Publish to "$JS.API.STREAM.MSG.GET.` + stream + `"`; !strings.Contains(err.Error(), want) {
+				t.Fatalf("the refused %s = %v, want it to name %q", row.name, err, want)
+			}
+		})
 	}
 }
 

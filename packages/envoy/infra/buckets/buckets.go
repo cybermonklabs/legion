@@ -612,7 +612,18 @@ func createBuckets(ctx context.Context, stdout, stderr io.Writer, conn *nats.Con
 	}
 	for _, bucket := range buckets {
 		if !slices.Contains(absent, bucket) {
-			fmt.Fprintf(stdout, "%s present at %d copies with its own configuration: left as it is\n", bucket, replicas)
+			if _, err := fmt.Fprintf(stdout, "%s present at %d copies with its own configuration: left as it is\n", bucket, replicas); err != nil {
+				return printResult(stderr, err)
+			}
+		}
+	}
+	// Once a create has begun, a line that cannot be written must not strand the creates after it:
+	// the failure is kept for the run's exit (printResult), and the lines after it are dropped.
+	var printErr error
+	printed := func(_ int, err error) {
+		if printErr == nil && err != nil {
+			printErr = err
+			stdout = io.Discard
 		}
 	}
 	for _, bucket := range absent {
@@ -624,9 +635,9 @@ func createBuckets(ctx context.Context, stdout, stderr io.Writer, conn *nats.Con
 		})
 		if err == nil {
 			if kv.CreateConfirmedByServer() {
-				fmt.Fprintf(stdout, "created %s (%d copies)\n", bucket, replicas)
+				printed(fmt.Fprintf(stdout, "created %s (%d copies)\n", bucket, replicas))
 			} else {
-				fmt.Fprintf(stdout, "created %s (%d copies), unless another client created it at the same moment\n", bucket, replicas)
+				printed(fmt.Fprintf(stdout, "created %s (%d copies), unless another client created it at the same moment\n", bucket, replicas))
 			}
 			continue
 		}
@@ -687,9 +698,9 @@ func createBuckets(ctx context.Context, stdout, stderr io.Writer, conn *nats.Con
 			fmt.Fprintf(stderr, "  differs: KV_%s: %s\n", bucket, strings.Join(differences, "; "))
 			return 1
 		}
-		fmt.Fprintf(stdout, "%s present at %d copies with its own configuration%s: left as it is\n", bucket, replicas, made)
+		printed(fmt.Fprintf(stdout, "%s present at %d copies with its own configuration%s: left as it is\n", bucket, replicas, made))
 	}
-	return 0
+	return printResult(stderr, printErr)
 }
 
 // noServerVersion refuses a create whose connection reports no server version where the version
@@ -698,6 +709,16 @@ func createBuckets(ctx context.Context, stdout, stderr io.Writer, conn *nats.Con
 func noServerVersion(stderr io.Writer, undone string) int {
 	fmt.Fprintf(stderr, "envoy-infra buckets create: refused: the connection reports no server version, as one that is not connected does, and each bucket is judged against the stream its create makes on the hub's version; %s: run create again\n", undone)
 	return 1
+}
+
+// printResult is the exit of a run whose output is err's: 1, saying so on stderr, when its output
+// could not be written, so a caller that reads the output never takes a cut-off run for a whole one.
+func printResult(stderr io.Writer, err error) int {
+	if err != nil {
+		fmt.Fprintf(stderr, "envoy-infra buckets: could not print its result: %v\n", err)
+		return 1
+	}
+	return 0
 }
 
 // stopped fails a create whose ctx has ended, naming ctx's cause: main ends ctx on an interrupt or

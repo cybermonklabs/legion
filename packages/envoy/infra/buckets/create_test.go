@@ -217,9 +217,9 @@ func TestACreateWhoseOwnAnswerWasLostNamesNoOtherClient(t *testing.T) {
 // of the same create, after the first made the bucket, is that run.
 func TestACreateOfABucketThereWithItsOwnConfigurationIsPresent(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
-	_, uri := testnats.Start(t)
+	hub, uri := testnats.Start(t)
 	conn, js := jetStream(t, uri)
-	requests := watchStreamRequests(t, conn)
+	requests := watchStreamRequests(t, hub, conn)
 	args := []string{"create", "--nats", uri, "--bucket", bus.KnownSessionBucket, "--bucket", bus.RoleClaimBucket}
 	wantFirst := "created " + bus.KnownSessionBucket + " (1 copies)" + uncertainCreateSuffix +
 		"created " + bus.RoleClaimBucket + " (1 copies)" + uncertainCreateSuffix
@@ -677,7 +677,7 @@ const ownInbox = "_INBOX_buckets_test"
 // subject's is a usage error.
 func TestAListenersUserRunsCreateOnTheInboxPrefixItNames(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
-	uri, seed := listenerUserServer(t)
+	_, uri, seed := listenerUserServer(t)
 	t.Setenv("NATS_NKEY_SEED", seed)
 	code, stdout, stderr := runCreate(t, "create", "--bucket", bus.KnownSessionBucket, "--nats", uri)
 	if want := "created " + bus.KnownSessionBucket + " (1 copies)" + uncertainCreateSuffix; code != 0 || stdout != want {
@@ -825,7 +825,7 @@ func TestACreateInterruptedInItsRefusalWaitCreatesNothing(t *testing.T) {
 	stream := "KV_" + bus.KnownSessionBucket
 	server, uri := testnats.StartConfig(t, gkeUsers(t, public, watcher, "$JS.API.STREAM.CREATE."+stream), []string{"-js"}, true)
 	conn, js := jetStream(t, uri)
-	requests := watchStreamRequests(t, conn)
+	requests := watchStreamRequests(t, server, conn)
 	t.Setenv("NATS_NKEY_SEED", seed)
 
 	ctx, interrupt := context.WithCancelCause(context.Background())
@@ -1076,7 +1076,8 @@ func TestACreateOnAConnectionReportingNoServerVersionIsRefusedForThat(t *testing
 		{"control: a present bucket, the version read off the connected connection", true, false, 0, bus.KnownSessionBucket + " present at 1 copies with its own configuration: left as it is\n", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			uri, js := server(t)
+			hub, uri := testnats.Start(t)
+			_, js := jetStream(t, uri)
 			if c.present {
 				makeBuckets(t, js, bus.KnownSessionBucket)
 			}
@@ -1089,7 +1090,7 @@ func TestACreateOnAConnectionReportingNoServerVersionIsRefusedForThat(t *testing
 					t.Fatalf("a closed connection reports server version %q, want none: this row holds nothing", version)
 				}
 			}
-			requests := watchStreamRequests(t, conn)
+			requests := watchStreamRequests(t, hub, conn)
 			var stdout, stderr strings.Builder
 			code := createBuckets(t.Context(), &stdout, &stderr, versions, reads, []string{bus.KnownSessionBucket}, 1)
 			if code != c.code || stdout.String() != c.stdout || stderr.String() != c.stderr {
@@ -1667,10 +1668,10 @@ func TestCreateMakesAMissingBucketAsAListenersUser(t *testing.T) {
 	}
 	reference := streamOf(t, referenceJS, bus.SessionBucket)
 
-	uri, seed := listenerUserServer(t)
+	hub, uri, seed := listenerUserServer(t)
 	t.Setenv("NATS_NKEY_SEED", seed)
 	watcher, js := jetStream(t, uri)
-	requests := watchStreamRequests(t, watcher)
+	requests := watchStreamRequests(t, hub, watcher)
 	resends := recordResends(t)
 	code, stdout, stderr := runCreate(t, "create", "--bucket", bus.SessionBucket, "--nats", uri)
 	if want := "created " + bus.SessionBucket + " (1 copies)" + uncertainCreateSuffix; code != 0 || stdout != want || stderr != "" {
@@ -1704,7 +1705,7 @@ func TestCreateMakesAMissingBucketAsAListenersUser(t *testing.T) {
 // opens no hold, makes each missing bucket, leaves each one there as it is, and exits 0.
 func TestCreateMakesAMissingBucketWithAnotherClientConnected(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
-	uri, seed := listenerUserServer(t)
+	_, uri, seed := listenerUserServer(t)
 	listener, err := testnats.ConnectSeed(t, uri, seed, natsgo.Name("envoy-listener"))
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
@@ -1731,7 +1732,7 @@ func TestCreateMakesAMissingBucketWithAnotherClientConnected(t *testing.T) {
 // configuration, messages and key.
 func TestCreateLeavesABucketThatIsThereAsItIs(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
-	uri, seed := listenerUserServer(t)
+	hub, uri, seed := listenerUserServer(t)
 	watcher, js := jetStream(t, uri)
 	config, _ := bus.CopiedBucketConfig(bus.SessionBucket, 1)
 	kv, err := js.CreateKeyValue(&config)
@@ -1744,7 +1745,7 @@ func TestCreateLeavesABucketThatIsThereAsItIs(t *testing.T) {
 	stream, missing := "KV_"+bus.SessionBucket, "KV_"+bus.RoleClaimBucket
 	before := streamOf(t, js, bus.SessionBucket)
 	t.Setenv("NATS_NKEY_SEED", seed)
-	requests := watchStreamRequests(t, watcher)
+	requests := watchStreamRequests(t, hub, watcher)
 	present := bus.SessionBucket + " present at 1 copies with its own configuration: left as it is\n"
 
 	for _, c := range []struct {
@@ -1935,7 +1936,7 @@ func TestCreateLeavesABucketMadeAfterItsReadAsItIs(t *testing.T) {
 	t.Setenv("NATS_NKEY_SEED", seed)
 	t.Setenv(bus.ReplicasEnvVar, "3")
 	watcher, js := jetStream(t, uri)
-	requests := watchStreamRequests(t, watcher)
+	requests := watchStreamRequests(t, cluster.Servers[0], watcher)
 	for _, c := range []struct {
 		name, bucket, trigger string
 		makeBucket            func(natsgo.JetStreamContext) error

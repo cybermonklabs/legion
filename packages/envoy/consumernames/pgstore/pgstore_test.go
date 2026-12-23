@@ -2,14 +2,13 @@ package pgstore
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/consumernames/consumernamestest"
 )
 
 // A sentinel's family round-trips through the store: what the caller gives is what State reads
@@ -27,126 +26,44 @@ func TestASentinelsFamilyRoundTrips(t *testing.T) {
 	}
 }
 
-// The store's WriteSentinel writes its own family itself: a state that names no family is written
-// naming the store's, and one that names another family is refused, naming both, with nothing
-// written, so no caller writes another family's sentinel, or one its store cannot read, by
-// mistake. The control is the family-less sentinel put under the key as bytes, which the store
-// refuses to read. (The KV store's half is consumernames' own row of this name.)
-func TestWriteSentinelWritesItsStoresOwnFamily(t *testing.T) {
-	ctx := context.Background()
-	db := newMemPG()
-	family := daemonFamily(t, "legion-go")
-	store := newStore(t, family, db)
-	revision, err := store.WriteSentinel(ctx, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}, 0)
-	if err != nil {
-		t.Fatalf("WriteSentinel of a state naming no family = %v", err)
-	}
-	if state, err := store.State(ctx); err != nil || state.Family != family || state.Cutover != consumernames.CutoverDone {
-		t.Errorf("the sentinel written with no family read back as %+v, %v; want the store's family %s, done", state, err, family)
-	}
-	_, err = store.WriteSentinel(ctx, consumernames.StoreState{Family: consumernames.DispatchFamily, Cutover: consumernames.CutoverRolledBack}, revision)
-	if !errors.Is(err, consumernames.ErrSentinelFamily) || !strings.Contains(err.Error(), `"`+consumernames.DispatchFamily+`"`) || !strings.Contains(err.Error(), `"`+family+`"`) {
-		t.Errorf("WriteSentinel of another family's state = %v; want ErrSentinelFamily naming both families", err)
-	}
-	if state, err := store.State(ctx); err != nil || state.Cutover == consumernames.CutoverRolledBack {
-		t.Errorf("after the refused write the sentinel reads %+v, %v; want the one written before", state, err)
-	}
-	data, err := json.Marshal(consumernames.StoreState{Key: consumernames.PGSentinelKey(family), Cutover: consumernames.CutoverDone})
-	if err != nil {
-		t.Fatal(err)
-	}
-	db.rows[consumernames.PGSentinelKey(family)] = pgRow{data: data, revision: 9}
-	if state, err := store.State(ctx); !errors.Is(err, consumernames.ErrMalformedSentinel) {
-		t.Errorf("control: a sentinel under the key that names no family read as %+v, %v; want ErrMalformedSentinel", state, err)
-	}
-}
-
-// The store reads only a sentinel that names its own family, the one New was given: a key alone
-// cannot tell two stores apart, so a well-formed sentinel naming another family, or one naming
-// none, under the store's sentinel key is a malformed sentinel, never a marker read. The control is
-// a sentinel of its own family, read. Without the family, the store read another store's sentinel
-// as its own: Dispatch's store took a daemon's done marker, which a creator in the fixed mode
-// would obey. (The KV store's half is consumernames' own row of this name.)
-func TestEachStoreReadsOnlyTheSentinelOfItsOwnFamily(t *testing.T) {
-	ctx := context.Background()
-	others := map[string][]string{
-		consumernames.DispatchFamily: {consumernames.SessionFamily, daemonFamily(t, "legion-go")},
-		daemonFamily(t, "legion-go"): {daemonFamily(t, "legion-other"), consumernames.DispatchFamily, consumernames.SessionFamily},
-	}
-	for _, family := range []string{consumernames.DispatchFamily, daemonFamily(t, "legion-go")} {
-		t.Run("the store of "+family, func(t *testing.T) {
-			db := newMemPG()
-			store := newStore(t, family, db)
-			sentinel := func(of string) {
-				data, err := json.Marshal(consumernames.StoreState{Key: consumernames.PGSentinelKey(family), Family: of, Cutover: consumernames.CutoverDone})
-				if err != nil {
-					t.Fatal(err)
-				}
-				db.rows[consumernames.PGSentinelKey(family)] = pgRow{data: data, revision: 1}
-			}
-			for _, other := range append(others[family], "") {
-				sentinel(other)
-				state, err := store.State(ctx)
-				if !errors.Is(err, consumernames.ErrMalformedSentinel) || errors.Is(err, consumernames.ErrNoSentinel) {
-					t.Fatalf("the store of %s reading a sentinel of the family %q = %+v, %v; want ErrMalformedSentinel, never a missing sentinel", family, other, state, err)
-				}
-				if other != "" && (!errors.Is(err, consumernames.ErrSentinelFamily) || !strings.Contains(err.Error(), other)) {
-					t.Fatalf("the store of %s reading a sentinel of the family %q = %v; want ErrSentinelFamily naming it", family, other, err)
-				}
-			}
-			sentinel(family)
-			if state, err := store.State(ctx); err != nil || state.Family != family || state.Cutover != consumernames.CutoverDone {
-				t.Fatalf("control: the store of %s reading its own family's sentinel = %+v, %v", family, state, err)
-			}
-		})
-	}
-}
-
-// A sentinel row that is there but is not the store's own exact sentinel is never a missing
-// sentinel: a creator in the fixed mode reads ErrNoSentinel as no marker (Dispatch and the daemons
-// do), so such a row must be a failed read, which never runs fixed names over a store a newer
-// build may have converted, and it still refuses every call in the fresh mode. The rows are
-// another family's sentinel, a sentinel under another key, one carrying a field this build does
-// not know (as a newer operator build's could), and the server's STREAM.INFO answer. The control is
-// the absent row, the one missing sentinel. (The KV store's half is consumernames' own row of this
+// The store keeps the contract every store keeps (consumernamestest.StoreContract), for Dispatch's
+// family and a daemon's, on the database in memory the other rows use and on a real Postgres.
+// (KVStore's run, and that of the store the protocol's rows run on, are consumernames' row of this
 // name.)
-func TestAMalformedSentinelIsNeverNoMarker(t *testing.T) {
+func TestEachStoreKeepsTheRecordContract(t *testing.T) {
 	ctx := context.Background()
-	family := consumernames.DispatchFamily
-	key := consumernames.PGSentinelKey(family)
-	malformed := map[string]string{
-		"another family's sentinel":        fmt.Sprintf(`{"key":%q,"family":"daemon/legion-other","cutover":"done"}`, key),
-		"a sentinel under another key":     fmt.Sprintf(`{"key":"envoy.sentinel/daemon/legion-other","family":%q,"cutover":"done"}`, family),
-		"a field this build does not know": fmt.Sprintf(`{"key":%q,"family":%q,"cutover":"done","epoch":2}`, key, family),
-		"a STREAM.INFO answer":             `{"type":"io.nats.jetstream.api.v1.stream_info_response","total":0}`,
-	}
-	rows := func(t *testing.T, store *Store, put func(data string)) {
-		if _, err := store.State(ctx); !errors.Is(err, consumernames.ErrNoSentinel) {
-			t.Fatalf("control: State with no sentinel row = %v, want ErrNoSentinel", err)
-		}
-		for row, data := range malformed {
-			put(data)
-			_, err := store.State(ctx)
-			if errors.Is(err, consumernames.ErrNoSentinel) || !errors.Is(err, consumernames.ErrMalformedSentinel) || !consumernames.IsSelectionStateLost(err) {
-				t.Fatalf("State over %s = %v; want ErrMalformedSentinel, which is no missing sentinel and refuses every call", row, err)
-			}
-		}
-	}
-	t.Run("in memory", func(t *testing.T) {
-		db := newMemPG()
-		rows(t, newStore(t, family, db), func(data string) {
-			db.rows[key] = pgRow{data: []byte(data), revision: 1}
+	for _, family := range []string{consumernames.DispatchFamily, daemonFamily(t, "legion-go")} {
+		key := consumernames.PGSentinelKey(family)
+		t.Run("in memory, the store of "+family, func(t *testing.T) {
+			consumernamestest.StoreContract(t, func(t *testing.T) consumernamestest.Subject {
+				db := newMemPG()
+				return consumernamestest.Subject{
+					Store:       newStore(t, family, db),
+					Family:      family,
+					SentinelKey: key,
+					PutSentinel: func(_ *testing.T, data []byte) {
+						db.rows[key] = pgRow{data: data, revision: db.rows[key].revision + 1}
+					},
+				}
+			})
 		})
-	})
-	t.Run("on a real Postgres", func(t *testing.T) {
-		pool := pgTestDatabase(t)
-		rows(t, newStore(t, family, pool), func(data string) {
-			if _, err := pool.Exec(ctx, `insert into `+table+` (logical, record, revision) values ($1, $2, 1)
-				on conflict (logical) do update set record = excluded.record`, key, data); err != nil {
-				t.Fatal(err)
-			}
+		t.Run("on a real Postgres, the store of "+family, func(t *testing.T) {
+			consumernamestest.StoreContract(t, func(t *testing.T) consumernamestest.Subject {
+				pool := pgTestDatabase(t)
+				return consumernamestest.Subject{
+					Store:       newStore(t, family, pool),
+					Family:      family,
+					SentinelKey: key,
+					PutSentinel: func(t *testing.T, data []byte) {
+						if _, err := pool.Exec(ctx, `insert into `+table+` (logical, record, revision) values ($1, $2, 1)
+							on conflict (logical) do update set record = excluded.record`, key, data); err != nil {
+							t.Fatal(err)
+						}
+					},
+				}
+			})
 		})
-	})
+	}
 }
 
 // The store reads and writes the same self-keyed records: a write stamps the record and the
@@ -259,43 +176,4 @@ func TestAStoreIsMadeOnlyForAFamilyItCanKeep(t *testing.T) {
 			t.Fatalf("control: New(%q) = %v, %v; want the store of that family", family, store, err)
 		}
 	}
-}
-
-// The store refuses to write a record every read of the key would refuse (EncodeRecord), as
-// ErrMalformedRecord with nothing written, so a writer outside Names that builds one fails at its
-// own write and the key stays readable for every other reader. The control is the same record
-// with the abandoned name retired, written and read back. (The KV store's half is consumernames'
-// own row of this name.)
-func TestAStoreRefusesToWriteARecordNoReaderWouldRead(t *testing.T) {
-	ctx := context.Background()
-	until := time.Unix(1_700_000_000, 0)
-	store := newStore(t, consumernames.DispatchFamily, newMemPG())
-	prefix := consumernames.DispatchDeliveryDurable
-	a, x := prefix+"~AAAAAAAAAAAAAAAAAAAAAA", prefix+"~XXXXXXXXXXXXXXXXXXXXXX"
-	for i, c := range []struct {
-		name   string
-		record consumernames.Record
-	}{
-		{name: "an abandoned name that is not retired", record: consumernames.Record{Start: 1, Retired: []string{a}, Abandoned: []consumernames.Abandoned{{Name: x, Until: until}}}},
-		{name: "an abandoned name with no time", record: consumernames.Record{Start: 1, Retired: []string{a, x}, Abandoned: []consumernames.Abandoned{{Name: x}}}},
-		{name: "an operation reserved at no time", record: consumernames.Record{Start: 1, Op: &consumernames.Op{Kind: consumernames.OpCreate, Candidate: x}}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			logical := fmt.Sprintf("%s-%d", prefix, i)
-			_, err := store.Write(ctx, logical, c.record, 0)
-			_, _, read := store.Read(ctx, logical)
-			if !errors.Is(err, consumernames.ErrMalformedRecord) || !errors.Is(read, consumernames.ErrNoRecord) {
-				t.Fatalf("Write of %+v = %v, and the key then reads %v; want ErrMalformedRecord, nothing written (ErrNoRecord)", c.record, err, read)
-			}
-		})
-	}
-	t.Run("control: the abandoned name retired too", func(t *testing.T) {
-		sound := consumernames.Record{Start: 1, Retired: []string{a, x}, Abandoned: []consumernames.Abandoned{{Name: x, Until: until}}}
-		if _, err := store.Write(ctx, prefix, sound, 0); err != nil {
-			t.Fatalf("Write of %+v = %v", sound, err)
-		}
-		if record, _, err := store.Read(ctx, prefix); err != nil || len(record.Abandoned) != 1 || len(record.Retired) != 2 {
-			t.Fatalf("Read of the written record = %+v, %v; want it as written", record, err)
-		}
-	})
 }
