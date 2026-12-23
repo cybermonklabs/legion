@@ -853,7 +853,7 @@ test("an explicit omission at a cut is no structured source for an older copy's 
 });
 
 test.each([false, true])(
-  "Stop excludes a fresh queued message and preserves other messages, answers and comments (compacting: %s)",
+  "Stop excludes a fresh queued message and preserves other messages, answers and comments (compacting: %j)",
   async (compacting) => {
     const session = {};
     const read = readingDispatch(
@@ -1069,7 +1069,7 @@ test("one session's Stop does not suppress the same Dispatch id in another sessi
 });
 
 test.each([false, true])(
-  "another extension copy's rendered list cannot restore a withdrawn Send (unrelated items: %s)",
+  "another extension copy's rendered list cannot restore a withdrawn Send (unrelated items: %j)",
   async (hasOtherItems) => {
     const kept = hasOtherItems ? RETAINED : [];
     const items = [WITHDRAWN, ...kept];
@@ -1232,7 +1232,7 @@ test("a Stop leaves an unaffected capped historical list byte-for-byte and appen
 });
 
 test.each([false, true])(
-  "historical Stop filtering follows shown kind/id identities, not source positions (message shown: %s)",
+  "historical Stop filtering follows shown kind/id identities, not source positions (message shown: %j)",
   async (messageShown) => {
     const retained = writtenBefore(2, WITHDRAWN.id, "Keep this retained answer.", ANSWER);
     const items = messageShown ? [retained, WITHDRAWN] : [WITHDRAWN, retained];

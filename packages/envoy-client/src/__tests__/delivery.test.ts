@@ -715,7 +715,7 @@ describe("renderInbound dispatch events", () => {
   // still be making of it. It ends as still running, under its one key; where only silence put it
   // in that wait, Dispatch may not hold it at all, and the error says that it may be running.
   test.each([false, true])(
-    "a delivery reply ends at its named minute, after silence alone: %s",
+    "a delivery reply ends at its named minute, after silence alone: %j",
     async (silent) => {
       jest.useFakeTimers();
       const otherFetch = globalThis.fetch;

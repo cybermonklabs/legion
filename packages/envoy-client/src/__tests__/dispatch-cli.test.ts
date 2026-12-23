@@ -1070,7 +1070,7 @@ describe("the dispatch CLI", () => {
   // A write Dispatch is, or may be, still running waits past the command's usual minute, so the
   // command says so once, under the write's key, so its caller does not stop it as a hang.
   test.each([false, true])(
-    "stderr reports the run wait once, after silence alone: %s",
+    "stderr reports the run wait once, after silence alone: %j",
     async (silent) => {
       jest.useFakeTimers();
       try {

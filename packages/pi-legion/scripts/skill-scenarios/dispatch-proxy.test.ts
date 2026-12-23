@@ -440,7 +440,7 @@ test("with --writes, only successful document edits log the redacted reply evide
 });
 
 test.each([false, true])(
-  "with --writes, an accepted cookie write is other even with own bearer (%s)",
+  "with --writes, an accepted cookie write is other even with own bearer (%j)",
   async (withOwn) => {
     const dir = freshDir();
     const writes = path.join(dir, "dispatch-writes.jsonl");

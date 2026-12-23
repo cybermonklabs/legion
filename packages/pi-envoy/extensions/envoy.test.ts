@@ -1039,7 +1039,7 @@ describe("the live view's stop", () => {
   });
 
   test.each([false, true])(
-    "a synchronous abort exception releases withdrawn claims without a ledger or private entry (synchronous agent_end: %s)",
+    "a synchronous abort exception releases withdrawn claims without a ledger or private entry (synchronous agent_end: %j)",
     async (synchronousEnd) => {
       const hostAnswer = Promise.withResolvers<UserInputResult>();
       const host = createQueuedInputHost(() => hostAnswer.promise);
@@ -26344,7 +26344,7 @@ describe("envoy OMP extension", () => {
   });
 
   test.each([false, true])(
-    "a subagent that outlives its parent's shutdown reports no address (another root: %s)",
+    "a subagent that outlives its parent's shutdown reports no address (another root: %j)",
     async (anotherRoot) => {
       const fixture = transcriptFixture();
       try {

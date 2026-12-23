@@ -210,7 +210,7 @@ test("the list goes after the request's last message, as a message of its own", 
 });
 
 test.each([false, true])(
-  "an emptied cached list keeps failure handling correct after Stop (no answers route: %s)",
+  "an emptied cached list keeps failure handling correct after Stop (no answers route: %j)",
   async (withoutCommand) => {
     const now = Date.parse("2026-10-27T12:00:00.000Z");
     const item = {
@@ -2260,7 +2260,7 @@ test("a targeted message below the full-list cap becomes a delta only after its 
 });
 
 test.each([false, true])(
-  "Stop filtering an empty delta preserves earlier answers (cut read: %s)",
+  "Stop filtering an empty delta preserves earlier answers (cut read: %j)",
   async (cut) => {
     const session = {};
     const complete = answeredWith(threadComment);
@@ -3189,7 +3189,7 @@ test("a real tool result still prevents a historical notice from classifying a l
 });
 
 test.each([true, false])(
-  "a private request replays an unrecorded compaction decision rather than older lists (compacting: %s)",
+  "a private request replays an unrecorded compaction decision rather than older lists (compacting: %j)",
   async (compacting) => {
     const session = {};
     await withSessionAnswers(
