@@ -147,6 +147,10 @@ func RenameCandidates(ctx context.Context, tx pgx.Tx, project, from string, keys
 		{RenameTableFlowRuns, `select issue, ''::text, ''::text from flow_runs where project=$1
 			and (lower(delivery_repo)=lower($2) or lower(delivery_pr_repo)=lower($2))
 			and ($3::text[] is null or issue=any($3))`},
+		{RenameTableFlowObservations, `select '', '', '' from flow_merge_observations
+			where project=$1 and repo=lower($2) and $3::text[] is null`},
+		{RenameTableFlowLegacyRepos, `select '', '', '' from flow_legacy_repos
+			where project=$1 and lower(repo)=lower($2) and $3::text[] is null`},
 	} {
 		rows, err := tx.Query(ctx, read.sql, project, from, keys)
 		if err != nil {
@@ -314,28 +318,13 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 	}
 	written.Rows[RenameTableClearedPullRequests] = cleared
 
-	tag, err = tx.Exec(ctx, `with moved as (
-			delete from flow_merge_observations where project=(select project from issues where key=$1) and repo=lower($2)
-			returning project, number, issue, first_recorded_at)
-		insert into flow_merge_observations (project, repo, number, issue, first_recorded_at)
-		select project, lower($3), number, issue, first_recorded_at from moved
-		on conflict (project, repo, number) do update set first_recorded_at =
-			least(flow_merge_observations.first_recorded_at, excluded.first_recorded_at)`, issue, from, to)
-	if err != nil {
-		return RenameWrite{}, fmt.Errorf("write %s over %s on the flow merge observations of %s: %w", to, from, issue, err)
+	var project string
+	if err := tx.QueryRow(ctx, `select coalesce((select project from issues where key=$1), '')`, issue).Scan(&project); err != nil {
+		return RenameWrite{}, err
 	}
-	written.Rows[RenameTableFlowObservations] = int(tag.RowsAffected())
-
-	var legacy int
-	if err := tx.QueryRow(ctx, `with moved as (
-			delete from flow_legacy_repos where project=(select project from issues where key=$1) and lower(repo)=lower($2)
-			returning project),
-		kept as (
-			insert into flow_legacy_repos (project, repo) select distinct project, $3 from moved on conflict do nothing)
-		select count(*) from moved`, issue, from, to).Scan(&legacy); err != nil {
-		return RenameWrite{}, fmt.Errorf("write %s over %s on the legacy flow repositories of %s: %w", to, from, issue, err)
+	if err := renameFlowRepository(ctx, tx, project, from, to, written.Rows); err != nil {
+		return RenameWrite{}, err
 	}
-	written.Rows[RenameTableFlowLegacyRepos] = legacy
 
 	for _, write := range []struct {
 		table RenameTable
@@ -368,4 +357,35 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 	}
 	written.Rows[RenameTableCloseComments] = moved
 	return written, nil
+}
+
+// RenameFlowRepository moves project history that need not have a current issue.
+func RenameFlowRepository(ctx context.Context, tx pgx.Tx, project, from, to string) (RenameWrite, error) {
+	written := RenameWrite{Rows: make(map[RenameTable]int)}
+	err := renameFlowRepository(ctx, tx, project, from, to, written.Rows)
+	return written, err
+}
+
+func renameFlowRepository(ctx context.Context, tx pgx.Tx, project, from, to string, rows map[RenameTable]int) error {
+	tag, err := tx.Exec(ctx, `with moved as (
+			delete from flow_merge_observations where project=$1 and repo=lower($2)
+			returning project, number, issue, first_recorded_at)
+		insert into flow_merge_observations (project, repo, number, issue, first_recorded_at)
+		select project, lower($3), number, issue, first_recorded_at from moved
+		on conflict (project, repo, number) do update set first_recorded_at =
+			least(flow_merge_observations.first_recorded_at, excluded.first_recorded_at)`, project, from, to)
+	if err != nil {
+		return fmt.Errorf("rename flow merge observations of %s: %w", project, err)
+	}
+	rows[RenameTableFlowObservations] = int(tag.RowsAffected())
+	var legacy int
+	if err := tx.QueryRow(ctx, `with moved as (
+			delete from flow_legacy_repos where project=$1 and lower(repo)=lower($2) returning project),
+		kept as (
+			insert into flow_legacy_repos (project, repo) select distinct project, $3 from moved on conflict do nothing)
+		select count(*) from moved`, project, from, to).Scan(&legacy); err != nil {
+		return fmt.Errorf("rename legacy flow repositories of %s: %w", project, err)
+	}
+	rows[RenameTableFlowLegacyRepos] = legacy
+	return nil
 }

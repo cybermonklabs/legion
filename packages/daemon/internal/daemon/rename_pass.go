@@ -275,9 +275,11 @@ func (p renamePass) rename(ctx context.Context, candidate record.RenameCandidate
 	if !slices.Contains(names, from) {
 		names = append(slices.Clone(names), from)
 	}
-	if why := p.keep(candidate.Issue, names); why != "" {
-		p.log.Info(renameKeptLine, "issue", candidate.Issue, "from", from, "to", to, "reason", why)
-		return
+	if candidate.Issue != "" {
+		if why := p.keep(candidate.Issue, names); why != "" {
+			p.log.Info(renameKeptLine, "issue", candidate.Issue, "from", from, "to", to, "reason", why)
+			return
+		}
 	}
 	written, err := p.write(ctx, candidate.Issue, from, to)
 	if err != nil {
@@ -315,7 +317,12 @@ func (p renamePass) write(ctx context.Context, issue, from, to string) (record.R
 	var written record.RenameWrite
 	err := store.TransactScoped(attempt, p.pool, "rename "+issue+"'s repository", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		if written, err = record.RenameIssueRepository(ctx, tx, issue, from, to); err != nil {
+		if issue == "" {
+			written, err = record.RenameFlowRepository(ctx, tx, p.project, from, to)
+		} else {
+			written, err = record.RenameIssueRepository(ctx, tx, issue, from, to)
+		}
+		if err != nil {
 			return err
 		}
 		wrote := len(written.Deleted) > 0
