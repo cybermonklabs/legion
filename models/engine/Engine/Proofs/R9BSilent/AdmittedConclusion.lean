@@ -81,11 +81,13 @@ theorem admittedDrainEventuallyConcludes (r : Runner Original) (boot : Boots r) 
     (mode : ∀ m ≥ fence+1, (r.state m).keepsMode (timed (r.state m)))
     (notReplaced : ∀ m ≥ fence+1, (∀ j, fence+1 ≤ j → j < m → ¬ Outbox.DrainExitLabel (r.state j) (r.event j) key.issue) →
       ¬ IssueReplaced r m key)
-    (typed : ∀ m ≥ fence+1, (∀ j, fence+1 ≤ j → j < m → ¬ Outbox.DrainExitLabel (r.state j) (r.event j) key.issue) →
-      ∀ duty debt, (r.state m).native.dutyDrain.snapshots (key.issue, epoch, duty) = some debt →
-      (∃ record, NativeDutyDrain.CanRecord (r.state m).native.dutyDrain (timed (r.state m)) key.issue .a2 epoch duty record) ∧
-      ∀ record, NativeDutyDrain.CanRecord (r.state m).native.dutyDrain (timed (r.state m)) key.issue .a2 epoch duty record →
-        record.debt = debt) :
+    (typed : (∀ m ≥ fence+1, ¬ Outbox.DrainExitLabel (r.state m) (r.event m) key.issue) →
+      ∀ duty debt, (r.state (fence+1)).native.dutyDrain.snapshots (key.issue, epoch, duty) = some debt →
+      (∀ m ≥ fence+1, ∀ record,
+        NativeDutyDrain.CanRecord (r.state m).native.dutyDrain (timed (r.state m)) key.issue .a2 epoch duty record →
+        record.debt = debt) ∧
+      ∃ ready ≥ fence+1, ∀ m ≥ ready,
+        ∃ record, NativeDutyDrain.CanRecord (r.state m).native.dutyDrain (timed (r.state m)) key.issue .a2 epoch duty record) :
     ∃ m > fence, (∀ j, fence < j → j ≤ m → CutoverRunAt (r.state j) key (epoch+1) res ∧
       ((r.state j).native.drain.ledger (timed (r.state j)) key.issue).phase = .draining .a2 .a1 ∧
       ((r.state j).native.drain.ledger (timed (r.state j)) key.issue).epoch = epoch+1) ∧
@@ -109,7 +111,7 @@ theorem admittedDrainEventuallyConcludes (r : Runner Original) (boot : Boots r) 
         rw [rowEpoch]) window (fun m later => (sameRun m later).2.2.2) noExit mode
     obtain ⟨typedAt, typedLower, typedCovered⟩ := typedDrainGetsFiniteCoverage r boot service.2.1 limits config
       fence key.issue epoch row seen rowEpoch activeBefore stamped fenced window mode
-      (fun m later => typed m later (fun j after _ => noExit j after))
+      (typed noExit)
     let later := max ordinaryAt typedAt
     have past : start ≤ later := Nat.le_trans lower (Nat.le_max_left ..)
     obtain ⟨m, after, _, exit⟩ := Outbox.coveredDrainGetsConclusion r boot service.2.1 limits config

@@ -19,7 +19,8 @@ private theorem nativeAbortRestoresRow {d d' : NativeDrain.State} {f g : TimedFl
   obtain ⟨row, visible, belongs, _⟩ := before
   have same := Option.some.inj (visible.symm.trans found)
   subst row
-  exact ⟨⟨_, by simp [NativeDrain.reflect, NativeDrain.world, put], belongs, rfl, rfl⟩, rfl, rfl⟩
+  refine ⟨⟨{ x with stepless := true, modeEpoch := epoch+1 }, ?_, belongs, rfl, rfl⟩, rfl, rfl⟩
+  simp [NativeDrain.reflect, NativeDrain.world, put]
 
 private theorem modeAbortReturnsA2 {s t : OpaqueModeDrain.State} {p epoch target}
     (before : s.phase = .draining .a2 target)
@@ -101,7 +102,8 @@ theorem abortOffersStaleRetirement (r : Runner Original) (m epoch id old : Nat) 
   have stale : (r.state (m+1)).staleNativeIncumbent id ⟨key, .architect, .running⟩ :=
     ⟨by rw [config]; rfl, rfl, own, ticket, old, tickets.symm ▸ stored, sameKey, role, stamp, newEpoch.symm ▸ older⟩
   rw [pinned]
-  exact ⟨_, .retireOlder _ id _ row (attempts.symm ▸ reader.2) found (Or.inr stale) (by decide),
+  exact ⟨_, .retireOlder _ id _ row (attempts.symm ▸ reader.2) found (Or.inr stale)
+      (show AttemptPhase.running ≠ .ended by decide),
     Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, buffer.trans quiet]))⟩
 
 #print axioms abortOffersStaleRetirement

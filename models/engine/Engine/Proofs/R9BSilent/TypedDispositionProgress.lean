@@ -41,13 +41,13 @@ private theorem finalDispositionFrame {s t : RuleRunner.State} {p e} (move : Rul
     case transfer =>
       cases move
       cases identified
-      simpa [RuleRunner.Rules.afterNativeDutyDrain, NativeDutyDrain.State.inherit] using prior
+      simp [RuleRunner.Rules.afterNativeDutyDrain, NativeDutyDrain.State.inherit] <;> split <;> exact prior
     case cancelWorkerReservation owner attempt source successor =>
       cases move
       cases identified
       cases successor <;> cases stamp : source.nudge <;>
-        simpa [RuleRunner.Rules.afterNativeDutyDrain, NativeDutyDrain.State.inherit,
-          NativeDutyDrain.State.seedWorkerNudge, stamp] using prior
+        simp [RuleRunner.Rules.afterNativeDutyDrain, NativeDutyDrain.State.inherit,
+          NativeDutyDrain.State.seedWorkerNudge, stamp] <;> split <;> exact prior
   case dutyDrain =>
     expose_names
     have noPrior := allowed.2.2.2.1
@@ -156,13 +156,14 @@ theorem frozenTypedDutyEventuallySettles (r : Runner Original) (boot : Boots r) 
     (phase : ∀ m ≥ n, ∃ target, ((r.state m).native.drain.ledger (timed (r.state m)) issue).phase = .draining .a2 target)
     (stamp : ∀ m ≥ n, ((r.state m).native.drain.ledger (timed (r.state m)) issue).epoch = epoch + 1)
     (initial : (r.state n).native.dutyDrain.proposals (issue, epoch, duty) = none)
-    (lawful : ∀ m ≥ n,
-      (r.state m).native.dutyDrain.cut (timed (r.state m)) issue .a2 epoch duty = some debt ∧
-      (∃ record, NativeDutyDrain.CanRecord (r.state m).native.dutyDrain (timed (r.state m)) issue .a2 epoch duty record) ∧
-      (∀ record, NativeDutyDrain.CanRecord (r.state m).native.dutyDrain (timed (r.state m)) issue .a2 epoch duty record →
-        record.debt = debt)) :
+    (exactDebt : ∀ m ≥ n, ∀ record,
+      NativeDutyDrain.CanRecord (r.state m).native.dutyDrain (timed (r.state m)) issue .a2 epoch duty record →
+      record.debt = debt)
+    (available : ∃ ready ≥ n, ∀ m ≥ ready,
+      ∃ record, NativeDutyDrain.CanRecord (r.state m).native.dutyDrain (timed (r.state m)) issue .a2 epoch duty record) :
     ∃ k ≥ n, ∀ m ≥ k, ((r.state m).native.dutyDrain.resolve (timed (r.state m)) issue epoch duty).isSome := by
   classical
+  obtain ⟨ready, readyLater, recordable⟩ := available
   have correct : ∀ m ≥ n, (r.state m).native.dutyDrain.proposals (issue, epoch, duty) = none ∨
       (r.state m).native.dutyDrain.proposals (issue, epoch, duty) = some ⟨debt, .carry⟩ := by
     intro m after
@@ -194,7 +195,7 @@ theorem frozenTypedDutyEventuallySettles (r : Runner Original) (boot : Boots r) 
             · obtain ⟨a, tail⟩ := Prod.mk.inj touches
               obtain ⟨b,c⟩ := Prod.mk.inj tail
               subst owner gen selected
-              have sameRecord := exactCarryEntry valid carry (lawful (n+k) (Nat.le_add_right ..)).2.2
+              have sameRecord := exactCarryEntry valid carry (exactDebt (n+k) (Nat.le_add_right ..))
               exact Or.inr (by simpa [NativeDutyDrain.State.record, carry, put] using congrArg some sameRecord)
             · simpa [NativeDutyDrain.State.record, carry, put, touches] using prior
   have fullDispatch := dispatch
@@ -211,32 +212,35 @@ theorem frozenTypedDutyEventuallySettles (r : Runner Original) (boot : Boots r) 
       · rcases correct m past with missing | known
         · exact missing
         · exact (never ⟨m, past, Or.inr known⟩).elim
-    obtain ⟨k, after, owner, chosen, label, legal⟩ := dispositions.2.2.1 issue epoch duty n (by
+    obtain ⟨k, after, owner, chosen, label, legal⟩ := dispositions.2.2.1 issue epoch duty ready (by
       intro j lower
       obtain ⟨m, later, quiet, live⟩ := Outbox.quietLiveIssueRecurs r boot fullDispatch limits configured j issue
-        (fun m h => mode m (Nat.le_trans lower h))
-      have past := Nat.le_trans lower later
+        (fun m h => mode m (Nat.le_trans readyLater (Nat.le_trans lower h)))
+      have fromReady := Nat.le_trans lower later
+      have past := Nat.le_trans readyLater fromReady
       obtain ⟨target, active⟩ := phase m past
-      obtain ⟨record, can⟩ := (lawful m past).2.1
+      obtain ⟨record, can⟩ := recordable m fromReady
       obtain ⟨noFinal, noProposal⟩ := empty m past
       have allowed : (r.state m).dutyDrainMayRecord issue epoch duty record := by
         refine ⟨by rw [configured m]; rfl, live, stamp m past, noFinal, target, active, Or.inl ⟨noProposal, can⟩⟩
-      have offered : RuleRunner.Step Original (r.state m) .dispatch (.dutyDrain issue epoch duty record) _ :=
-        .dutyDrain _ _ _ _ _ allowed
-      have urgency : RuleRunner.NativeUrgency.permits Original (r.state m) (.dutyDrain issue epoch duty record) :=
-        Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, quiet]))
+      let next : RuleRunner.State := { r.state m with native := { (r.state m).native with
+        dutyDrain := (r.state m).native.dutyDrain.record issue epoch duty record } }
       have pinned : r.policy m = Original := by simp [Runner.policy]
-      exact ⟨m, later, _, _, ⟨record, rfl, allowed⟩, pinned.symm ▸ offered, pinned.symm ▸ urgency⟩)
+      refine ⟨m, later, .dutyDrain issue epoch duty record, next, ⟨record, rfl, allowed⟩, ?_, ?_⟩
+      · rw [pinned]
+        exact .dutyDrain _ _ _ _ _ allowed
+      · rw [pinned]
+        exact Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, quiet])))
     have edge := r.nativeStepAt k _ label (by intro _ impossible; cases impossible)
     have pinned : r.policy k = Original := by simp [Runner.policy]
     rw [pinned, owner] at edge
     obtain ⟨allowed, wrote⟩ := writtenDutyRecord edge
     apply never
-    refine ⟨k+1, Nat.le_trans after (Nat.le_succ k), ?_⟩
+    refine ⟨k+1, Nat.le_trans (Nat.le_trans readyLater after) (Nat.le_succ k), ?_⟩
     rw [wrote]
     cases kind : chosen.conclusion with
     | carry =>
-      have sameRecord := exactCarryEntry allowed kind (lawful k after).2.2
+      have sameRecord := exactCarryEntry allowed kind (exactDebt k (Nat.le_trans readyLater after))
       exact Or.inr (by simp [NativeDutyDrain.State.record, sameRecord, put])
     | handled | cancelled => exact Or.inl (by simp [NativeDutyDrain.State.record, kind, put])
   obtain ⟨k, after, done⟩ := once
@@ -247,9 +251,11 @@ theorem frozenTypedDutyEventuallySettles (r : Runner Original) (boot : Boots r) 
     induction offset with
     | zero => exact done
     | succ j prior => exact settledTypedFrame r (k+j) issue epoch duty limits (configured (k+j)) debt prior
-  refine ⟨k, after, fun m later => resolveFromExactRecord (stays m later) ?_⟩
-  obtain ⟨record, allowed⟩ := (lawful m (Nat.le_trans after later)).2.1
-  exact ⟨record, allowed, (lawful m (Nat.le_trans after later)).2.2 record allowed⟩
+  refine ⟨max k ready, Nat.le_trans after (Nat.le_max_left ..), fun m later => ?_⟩
+  have past := Nat.le_trans (Nat.le_max_left k ready) later
+  have enabled := Nat.le_trans (Nat.le_max_right k ready) later
+  obtain ⟨record, allowed⟩ := recordable m enabled
+  exact resolveFromExactRecord (stays m past) ⟨record, allowed, exactDebt m (Nat.le_trans readyLater enabled) record allowed⟩
 
 #print axioms frozenTypedDutyEventuallySettles
 
