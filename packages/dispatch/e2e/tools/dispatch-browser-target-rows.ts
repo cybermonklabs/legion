@@ -59,7 +59,7 @@ export type TargetRecord = {
 class InputError extends Error {}
 
 /** The seconds of Playwright run one spec group may take: browser-groups.bzl packs each group to
- *  about 360 s, so a leg of a group and its setup ends inside the 10 minutes a test-browser leg
+ *  about 35 s of rows, and a group and its setup must end inside the 10 minutes a test-browser leg
  *  may take. */
 export const GROUP_SECONDS = 600;
 

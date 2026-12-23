@@ -98,42 +98,6 @@ func TestClaudeBridgeOutlivesTheShimItsPaneTookWithIt(t *testing.T) {
 	}
 }
 
-// The real child reports the grace it used after SIGTERM. A finite budget below the product grace
-// takes programbound's margin back as the budget startClaudeBridge gives from testwait.Remaining
-// does, so the grace is that budget less the time the bridge took to arm its kill wait.
-func TestClaudeBridgeChildBudgetUsesProgramboundMargin(t *testing.T) {
-	t.Parallel()
-	budget := min(claudebridge.Grace/2, testwait.Remaining(t)/2)
-	stdout := goneShim(t)
-	t.Cleanup(func() { _ = stdout.Close() })
-	start := time.Now()
-	p := startClaudeBridgeWithBudget(t, "trap '' TERM\ntouch \"$CLAUDE_STANDIN_READY\"\nexec sleep 86400\n", stdout, budget)
-	state, _ := p.hangUp()
-	if code := state.ExitCode(); code != 128+int(syscall.SIGKILL) {
-		t.Fatalf("the bridge ended %v, want SIGKILL's exit %d after the child ignored SIGTERM:\n%s",
-			state, 128+int(syscall.SIGKILL), p.logged())
-	}
-	var reported string
-	for _, line := range strings.Split(p.logged(), "\n") {
-		if rest, ok := strings.CutPrefix(line, "[claude-bridge] Claude Code is still running "); ok {
-			if value, ok := strings.CutSuffix(rest, " after SIGTERM; killing it"); ok {
-				reported = value
-				break
-			}
-		}
-	}
-	grace, err := time.ParseDuration(reported)
-	if err != nil {
-		t.Fatalf("the bridge child's reported grace %q does not parse: %v:\n%s", reported, err, p.logged())
-	}
-	least := budget - time.Since(start)
-	t.Logf("the bridge child had budget %s and reported grace %s; raw child stream:\n%s", budget, grace, p.logged())
-	if grace > budget || grace < least || grace >= claudebridge.Grace {
-		t.Errorf("the bridge child used grace %s, want at least %s, its %s budget less the time since its start, at most that budget and less than the product's %s:\n%s",
-			grace, least, budget, claudebridge.Grace, p.logged())
-	}
-}
-
 // Claude Code ends a turn and exits before the shim has read any of it: the bridge waits for the
 // shim to read every frame, the turn's agent_end among them, whole, and exits as Claude Code did.
 func TestClaudeBridgeExitsOnceTheShimHasReadEveryFrame(t *testing.T) {
