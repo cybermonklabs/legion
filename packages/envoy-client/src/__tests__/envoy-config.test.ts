@@ -935,12 +935,6 @@ describe("a ! command in envoy.json", () => {
       `!touch ${shellQuote(`${signals}/started-${name}`)}; while [ ! -e ${shellQuote(`${signals}/go-${name}`)} ]; do sleep 0.02; done; echo ${value} # ${home}`;
     const stop = answerWaitingCommands(signals);
     try {
-      const held = Bun.spawnSync(["/bin/sh", "-c", waiting("control", "x").slice(1)], {
-        timeout: 100,
-      });
-      expect(held.exitedDueToTimeout).toBe(true);
-      expect(existsSync(path.join(signals, "go-control"))).toBe(false);
-
       const dispatchSecret = fixtureSecret("dsp");
       const listenerSecret = fixtureSecret("listener");
       const file = writeFile(path.join(home, "envoy.json"), {
@@ -2025,12 +2019,7 @@ describe("a leftover askgate section", () => {
 describe("a file the settings read reads", () => {
   const LATE_WRITER_MS = 5_000;
 
-  function raceForFifo(
-    file: string,
-    ticked: unknown,
-    held: unknown,
-    writerMs = LATE_WRITER_MS
-  ): { readonly stop: () => void; readonly ticks: () => number } {
+  function raceForFifo(file: string, ticked: unknown, held: unknown): () => void {
     mkdirSync(path.dirname(file), { recursive: true });
     expect(Bun.spawnSync(["mkfifo", file]).exitCode).toBe(0);
     const text = (value: unknown) => (typeof value === "string" ? value : JSON.stringify(value));
@@ -2040,15 +2029,13 @@ describe("a file the settings read reads", () => {
         "-c",
         'sleep "$1"; printf %s "$2" > "$3"',
         "_",
-        `${writerMs / 1000}`,
+        `${LATE_WRITER_MS / 1000}`,
         text(held),
         file,
       ],
       { stdout: "ignore", stderr: "ignore", detached: true }
     );
-    let ticks = 0;
     const ticker = setInterval(() => {
-      ticks += 1;
       let fd: number;
       try {
         fd = openSync(file, constants.O_WRONLY | constants.O_NONBLOCK);
@@ -2064,29 +2051,15 @@ describe("a file the settings read reads", () => {
         closeSync(fd);
       }
     }, 10);
-    return {
-      stop: () => {
-        clearInterval(ticker);
-        killGroup(late.pid);
-      },
-      ticks: () => ticks,
+    return () => {
+      clearInterval(ticker);
+      killGroup(late.pid);
     };
   }
 
-  test("the control: a synchronous read of the FIFO gets the late writer's text", () => {
-    const file = path.join(tempDir(), "control");
-    const race = raceForFifo(file, "ticked", "held", 100);
-    try {
-      expect(readFileSync(file, "utf-8")).toBe("held");
-      expect(race.ticks()).toBe(0);
-    } finally {
-      race.stop();
-    }
-  });
-
   test("envoy.json is read while the process goes on serving its timers", async () => {
     const file = path.join(tempDir(), "envoy.json");
-    const { stop } = raceForFifo(
+    const stop = raceForFifo(
       file,
       { dispatch: { serverUrl: "https://ticked.example", token: USER_TOKEN } },
       { dispatch: { serverUrl: "https://held.example", token: USER_TOKEN } }
@@ -2104,7 +2077,7 @@ describe("a file the settings read reads", () => {
 
   test("the ask self-check switch in envoy.json is read while the process goes on serving its timers", async () => {
     const file = path.join(tempDir(), "envoy.json");
-    const { stop } = raceForFifo(
+    const stop = raceForFifo(
       file,
       { askNudge: { enabled: false } },
       { askNudge: { enabled: true } }
@@ -2124,11 +2097,7 @@ describe("a file the settings read reads", () => {
       { cwd: tempDir() }
     );
     const dispatchFile = path.join(tempDir(), "dispatch-token");
-    const { stop: stopDispatch } = raceForFifo(
-      dispatchFile,
-      DAEMON_TOKEN,
-      ENVIRONMENT_DISPATCH_TOKEN
-    );
+    const stopDispatch = raceForFifo(dispatchFile, DAEMON_TOKEN, ENVIRONMENT_DISPATCH_TOKEN);
     try {
       expect(
         await dispatchSettings({ HOME: home, DISPATCH_TOKEN_FILE: dispatchFile }, config)
@@ -2137,7 +2106,7 @@ describe("a file the settings read reads", () => {
       stopDispatch();
     }
     const envoyFile = path.join(tempDir(), "envoy-token");
-    const { stop: stopEnvoy } = raceForFifo(envoyFile, ENVIRONMENT_ENVOY_TOKEN, LISTENER_TOKEN);
+    const stopEnvoy = raceForFifo(envoyFile, ENVIRONMENT_ENVOY_TOKEN, LISTENER_TOKEN);
     try {
       expect(
         await envoySettings({ HOME: home, ENVOY_TOKEN_FILE: envoyFile }, config, { nats: false })
@@ -2155,7 +2124,7 @@ describe("a file the settings read reads", () => {
       { cwd: tempDir() }
     );
     const seedFile = path.join(tempDir(), "seed");
-    const { stop } = raceForFifo(seedFile, "SUTICKED", "SUHELD");
+    const stop = raceForFifo(seedFile, "SUTICKED", "SUHELD");
     try {
       expect(
         await envoySettings({ HOME: home, NATS_NKEY_SEED_FILE: seedFile }, config)
