@@ -166,6 +166,16 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readString, func(f *fileConfig, v *string) { f.DaemonURL = v }),
 		},
 		{
+			Name: "tls_cert_file", Default: "none (serve HTTP)", RequiredBy: "when `tls_key_file` is set",
+			Description: "The TLS certificate chain in PEM format. With its key, the API port serves HTTPS and the worker stream at `/stream`. A relative path resolves from `legion.yaml`. Set `daemon_url` to the HTTPS name on the certificate.",
+			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.TLSCertFile = v }),
+		},
+		{
+			Name: "tls_key_file", Default: "none (serve HTTP)", RequiredBy: "when `tls_cert_file` is set",
+			Description: "The private key in PEM format for `tls_cert_file`. A relative path resolves from `legion.yaml`.",
+			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.TLSKeyFile = v }),
+		},
+		{
 			Name: "worker_stream_port", Default: "`port` + 1", RequiredBy: "no",
 			Description: "The TCP port the worker stream listens on, which every pod's shim dials; it must differ from `port`.",
 			Read:        reads(readInt, func(f *fileConfig, v *int) { f.WorkerStreamPort = v }),

@@ -1,6 +1,6 @@
 // Package stream is the daemon's end of the worker stream: the one listener every
-// `legion worker-shim` dials — over a unix socket under tmux, over TCP from a pod — the hello that
-// authenticates a shim by its pane's boot token, and the connection that carries the daemon's
+// `legion worker-shim` dials: a Unix socket under tmux, TCP from a pod, or a secure WebSocket. The hello
+// authenticates a shim by its boot token, and the connection carries the daemon's
 // requests to Oh My Pi and its turn facts back.
 //
 // It is a peer of the runtime, not a part of it. The runtime reports process facts; this package
@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 )
 
 var _ runtime.Conns = (*Listener)(nil)
@@ -141,8 +142,8 @@ type Listener struct {
 	wg sync.WaitGroup
 }
 
-// Listen binds addr — "unix:///<absolute path>" or "tcp://<host>:<port>" — or takes it from
-// opts.Listen, and serves it until ctx ends.
+// Listen binds a Unix or TCP address, or takes it from opts.Listen. A wss:// address names
+// the endpoint served by the API listener; it does not bind a second socket.
 //
 // A unix path whose socket a dead listener left behind (a daemon killed before it could unlink)
 // is taken over; one a live listener still serves, or a path that is not a socket, is refused.
@@ -155,13 +156,16 @@ func Listen(ctx context.Context, addr string, resolve HelloResolver, opts Option
 		return nil, err
 	}
 	var ln net.Listener
-	if opts.Listen != nil {
-		ln, err = opts.Listen(network, address)
-	} else {
-		ln, err = listen(network, address, opts.RPCTimeout)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("worker stream %s is unavailable: %w", addr, err)
+	if network != "wss" {
+		if opts.Listen != nil {
+			ln, err = opts.Listen(network, address)
+		} else {
+			ln, err = listen(network, address, opts.RPCTimeout)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("worker stream %s is unavailable: %w", addr, err)
+		}
+		addr = network + "://" + ln.Addr().String()
 	}
 	// Right after the bind, and before anything can dial it: under a pane user the socket is the
 	// group's, 0660, since a shim running as that user connects to it and the socket the kernel
@@ -185,7 +189,7 @@ func Listen(ctx context.Context, addr string, resolve HelloResolver, opts Option
 		launcherWait = defaultLauncherWait
 	}
 	l := &Listener{
-		addr:              network + "://" + ln.Addr().String(),
+		addr:              addr,
 		ln:                ln,
 		resolve:           resolve,
 		timeout:           opts.RPCTimeout,
@@ -198,8 +202,10 @@ func Listen(ctx context.Context, addr string, resolve HelloResolver, opts Option
 		launcherWait:      launcherWait,
 		started:           time.Now(),
 	}
-	l.wg.Add(1)
-	go l.accept()
+	if ln != nil {
+		l.wg.Add(1)
+		go l.accept()
+	}
 	context.AfterFunc(ctx, l.shutdown)
 	return l, nil
 }
@@ -325,7 +331,10 @@ func parseAddr(addr string) (network, address string, err error) {
 		}
 		return "tcp", hostPort, nil
 	}
-	return "", "", fmt.Errorf("worker stream address %q is neither unix:///<path> nor tcp://<host>:<port>", addr)
+	if strings.HasPrefix(addr, "wss://") {
+		return "wss", addr, transport.ValidateAddress(addr)
+	}
+	return "", "", fmt.Errorf("worker stream address %q must be unix:///<path>, tcp://<host>:<port> or wss://<host>:<port>"+transport.Path, addr)
 }
 
 // listen binds the address, taking over a unix socket file no listener serves any more.
@@ -375,17 +384,23 @@ func (l *Listener) accept() {
 			continue
 		}
 		delay = 0
-		l.mu.Lock()
-		if l.closed {
-			l.mu.Unlock()
-			nc.Close()
-			continue
+		if l.trackOrClose(nc) {
+			go l.serve(nc)
 		}
-		l.accepted[nc] = struct{}{}
-		l.wg.Add(1)
-		l.mu.Unlock()
-		go l.serve(nc)
 	}
+}
+
+func (l *Listener) trackOrClose(nc net.Conn) bool {
+	l.mu.Lock()
+	if l.closed {
+		l.mu.Unlock()
+		nc.Close()
+		return false
+	}
+	l.accepted[nc] = struct{}{}
+	l.wg.Add(1)
+	l.mu.Unlock()
+	return true
 }
 
 // serve is one connection's life: its hello, then — if the hello is accepted — its stream until
@@ -645,7 +660,9 @@ func (l *Listener) shutdown() {
 	l.closed = true
 	close(l.registered)
 	close(l.launcherInstalled)
-	l.ln.Close()
+	if l.ln != nil {
+		l.ln.Close()
+	}
 	for nc := range l.accepted {
 		nc.Close()
 	}

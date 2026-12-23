@@ -4049,7 +4049,7 @@ func TestControllerPodMemoryGuardRunsInTheRolesDirFormAtTheControllerPodsSetting
 	served := make(chan struct{})
 	go func() {
 		defer close(served)
-		_, err := m.serve(ctx, listener.Addr().String())
+		_, err := m.serve(ctx, listener.Addr().String(), testDialTCP)
 		listener.codeReturned(err)
 	}()
 	t.Cleanup(func() {
@@ -4226,7 +4226,7 @@ func servedManager(t *testing.T, token string, cfg Config, reports ...shimwire.L
 	served := make(chan struct{})
 	go func() {
 		defer close(served)
-		listener.codeReturned(m.serveUntil(ctx, listener.Addr().String()))
+		listener.codeReturned(m.serveUntil(ctx, listener.Addr().String(), testDialTCP))
 	}()
 	t.Cleanup(func() {
 		cancel()

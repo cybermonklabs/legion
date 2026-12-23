@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -54,6 +55,8 @@ const stateReadBound = 60 * time.Second
 
 // Options are what the routes answer from.
 type Options struct {
+	// WorkerStream upgrades the TLS worker endpoint. Nil keeps the route absent.
+	WorkerStream http.Handler
 	// State answers GET /legion/v1/state.
 	State StateSource
 	// StateTransactions opens the repeatable-read, read-only snapshot the state projection uses:
@@ -725,6 +728,9 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 	mux := http.NewServeMux()
 	for _, route := range s.routes() {
 		mux.HandleFunc(route.pattern, route.handler)
+	}
+	if opts.WorkerStream != nil {
+		mux.Handle("GET "+transport.Path, opts.WorkerStream)
 	}
 	handler := trackTransactions(noteRequesters(mux))
 	return &http.Server{

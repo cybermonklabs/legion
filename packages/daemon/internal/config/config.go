@@ -110,6 +110,8 @@ type Config struct {
 	Project  string
 	Port     int
 	Bind     string
+	// TLSCertFile and TLSKeyFile enable HTTPS and the secure worker-stream upgrade on Port.
+	TLSCertFile, TLSKeyFile string
 	// AdvertiseHost is `advertise_host`: the host every pod's shim dials the worker stream at in
 	// Bind's place, so Bind can be the unspecified address a daemon running as a pod listens on; ""
 	// (the default) has pods dial Bind. Only runtime: kubernetes accepts it, and readAdvertiseHost
@@ -449,6 +451,12 @@ type Config struct {
 	Warnings []string
 }
 
+// APITLSRequested reports whether either TLS file was configured. A partial pair must not
+// make the daemon fall back to plaintext.
+func (c *Config) APITLSRequested() bool {
+	return c.TLSCertFile != "" || c.TLSKeyFile != ""
+}
+
 const (
 	defaultPort         = 13370
 	defaultBind         = "127.0.0.1"
@@ -582,6 +590,8 @@ type fileConfig struct {
 	Kubernetes       *Kubernetes
 	Tmux             *Tmux
 	DaemonURL        *string
+	TLSCertFile      *string
+	TLSKeyFile       *string
 	OmpInvocation    *string
 	OmpLaunchPrefix  []string
 	ProviderKeys     []ProviderKey
@@ -2087,6 +2097,16 @@ func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 			return err
 		}
 		cfg.DaemonURL = normalized
+	}
+	if (file.TLSCertFile == nil) != (file.TLSKeyFile == nil) {
+		return errors.New("tls_cert_file and tls_key_file must be set together")
+	}
+	if file.TLSCertFile != nil {
+		if !strings.HasPrefix(cfg.DaemonURL, "https://") {
+			return errors.New("tls_cert_file and tls_key_file require an https:// daemon_url")
+		}
+		cfg.TLSCertFile = underConfig(*file.TLSCertFile, configDir)
+		cfg.TLSKeyFile = underConfig(*file.TLSKeyFile, configDir)
 	}
 
 	if file.OmpInvocation != nil {

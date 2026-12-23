@@ -225,6 +225,7 @@ go_library(
         "//packages/daemon/internal/stateevent",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/store/storetext",
+        "//packages/daemon/internal/stream/transport",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/treelock",

@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -54,6 +55,7 @@ const WorkspaceRecreatedVariable = "LEGION_WORKSPACE_RECREATED"
 // live in a fresh `g<generation>` directory for exactly that generation's lifetime.
 type Config struct {
 	Connect, Token, Sandbox, Role, PodUID, PrivateDir string
+	StreamCAFile                                      string
 	RolesDir                                          string
 	Roles                                             []string
 	// TestPostgres has this launcher serve the pod's own PostgreSQL for tests (testpg.go), which
@@ -175,9 +177,22 @@ func Run(ctx context.Context, cfg Config) error {
 	if err := cfg.validate(); err != nil {
 		return err
 	}
-	address, err := tcpAddress(cfg.Connect)
+	var address string
+	network := "tcp"
+	var err error
+	if strings.HasPrefix(cfg.Connect, "wss://") {
+		address = cfg.Connect
+		network = "wss"
+		err = transport.ValidateAddress(address)
+	} else {
+		address, err = tcpAddress(cfg.Connect)
+	}
 	if err != nil {
-		return err
+		return fmt.Errorf("launcher: %w", err)
+	}
+	dial, err := transport.NewDial(network, cfg.StreamCAFile)
+	if err != nil {
+		return fmt.Errorf("launcher: %w", err)
 	}
 	pids := &pidGuard{}
 	managers, err := newManagers(cfg, pids)
@@ -209,7 +224,7 @@ func Run(ctx context.Context, cfg Config) error {
 		// (manager.logf), since this form has no roles log, and its server is waited on before
 		// Run returns, as the memory watch is.
 		metadata := serveMetadataFor(ctx, cfg, managers, managers[0].logf)
-		err := managers[0].serveUntil(ctx, address)
+		err := managers[0].serveUntil(ctx, address, dial)
 		if metadata != nil {
 			<-metadata
 		}
@@ -268,7 +283,7 @@ func Run(ctx context.Context, cfg Config) error {
 		running.Add(1)
 		go func() {
 			defer running.Done()
-			_ = m.serveUntil(ctx, address)
+			_ = m.serveUntil(ctx, address, dial)
 		}()
 	}
 	running.Wait()
@@ -445,14 +460,14 @@ func newManagers(cfg Config, guard *pidGuard) ([]*manager, error) {
 // failures as redial.Log asks: the first since the daemon last accepted a connection, each of
 // another text than the one before it, and else a line a minute that counts them. serve logs each
 // connection the daemon accepts.
-func (m *manager) serveUntil(ctx context.Context, address string) error {
+func (m *manager) serveUntil(ctx context.Context, address string, dial transport.Dial) error {
 	clk := m.clock
 	if clk == nil {
 		clk = clock.Real()
 	}
 	var failed redial.Log
 	for {
-		acknowledged, err := m.serve(ctx, address)
+		acknowledged, err := m.serve(ctx, address, dial)
 		if ctx.Err() != nil {
 			m.stopActive()
 			return ctx.Err()
@@ -502,8 +517,8 @@ func (m *manager) logf(format string, args ...any) {
 // waits for its role's gh files is read at once and ends that wait, whatever the daemon sent
 // between them. It reports whether the daemon acknowledged the hello, and why the connection
 // ended.
-func (m *manager) serve(ctx context.Context, address string) (acknowledged bool, err error) {
-	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
+func (m *manager) serve(ctx context.Context, address string, dial transport.Dial) (acknowledged bool, err error) {
+	conn, err := dial(ctx, address)
 	if err != nil {
 		return false, fmt.Errorf("dial %s: %w", address, err)
 	}
@@ -891,10 +906,10 @@ func namedInPart(what string, flags ...namedFlag) error {
 func tcpAddress(addr string) (string, error) {
 	address, ok := strings.CutPrefix(addr, "tcp://")
 	if !ok || address == "" {
-		return "", fmt.Errorf("launcher: connect %q is not tcp://host:port", addr)
+		return "", fmt.Errorf("connect %q is not tcp://host:port or wss://host:port"+transport.Path, addr)
 	}
 	if _, _, err := net.SplitHostPort(address); err != nil {
-		return "", fmt.Errorf("launcher: connect %q is not tcp://host:port: %w", addr, err)
+		return "", fmt.Errorf("connect %q is not tcp://host:port: %w", addr, err)
 	}
 	return address, nil
 }

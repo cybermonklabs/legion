@@ -952,6 +952,30 @@ func TestStateAddressDialsLoopbackForAWildcardBind(t *testing.T) {
 	}
 }
 
+func TestOperatorUsesTheConfiguredHTTPSIdentity(t *testing.T) {
+	t.Parallel()
+	path := writeFile(t, "legion.yaml", `project: DEMO
+bind: 0.0.0.0
+port: 13370
+state_dir: .legion
+postgres_dsn: postgres://legion@127.0.0.1:5432/legion
+daemon_url: https://daemon.example.test
+tls_cert_file: server.pem
+tls_key_file: server.key
+`)
+	for _, tc := range []struct {
+		port int
+		want string
+	}{
+		{0, "https://daemon.example.test"},
+		{9443, "https://daemon.example.test:9443"},
+	} {
+		if endpoint, _, err := daemonAddress(path, tc.port); err != nil || endpoint != tc.want {
+			t.Fatalf("daemonAddress(port=%d) = %q, %v; want %q", tc.port, endpoint, err, tc.want)
+		}
+	}
+}
+
 // workflowConfig writes a Stage 3 configuration whose two GitHub Apps read their keys through a
 // private_key_command that leaves marker behind and fails: a command that ran it is seen twice
 // over, in the marker and in the refusal. The operator and Dispatch bearer files it names exist, and
