@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { routeAnswer } from "../../test/route-answers";
 import { dispatch } from "./dispatch-in-process";
 
@@ -14,7 +14,7 @@ const ACROSS_OPERATION = "POST /api/v1/delivery-rank";
 const SESSION = "delivery-rank-session";
 const AT = "2026-12-08T00:00:00Z";
 const TOKEN = fixtureSecret("dsp");
-const makeDirectory = temporaryDirectories("dispatch-delivery-rank");
+const suiteHome = temporaryDirectory("dispatch-delivery-rank");
 const INPUT = {
   returned: ["CORE-2", "CORE-1"],
   starting: ["CORE-3"],
@@ -78,7 +78,7 @@ let status: number;
 let route: string;
 
 beforeEach(() => {
-  home = makeDirectory();
+  home = mkdtempSync(join(suiteHome, "case-"));
   requests = [];
   status = 200;
   route = ROUTE;

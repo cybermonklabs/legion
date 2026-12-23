@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { dispatch } from "./dispatch-in-process";
 
 type ListRow = { setting: string; scope: string; value?: unknown; error?: string };
 
-const makeDirectory = temporaryDirectories("dispatch-config-shapes");
+const suiteHome = temporaryDirectory("dispatch-config-shapes");
 const actor = "settings-session";
 let home: string;
 let server: Bun.Server<undefined>;
@@ -29,7 +30,7 @@ let newIssue: { label: string; session: string };
 let multipleProjects: boolean;
 
 beforeEach(() => {
-  home = makeDirectory();
+  home = mkdtempSync(join(suiteHome, "case-"));
   requests = [];
   project = { key: "CORE", gated_steps: [], proven_sessions: false };
   assignee = "old@example.com";

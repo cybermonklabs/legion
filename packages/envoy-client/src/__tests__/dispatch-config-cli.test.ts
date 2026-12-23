@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { dispatch } from "./dispatch-in-process";
 
-const makeDirectory = temporaryDirectories("dispatch-config-cli");
+const suiteHome = temporaryDirectory("dispatch-config-cli");
 const session = "config-cli-session";
 let home: string;
 let server: Bun.Server<undefined>;
@@ -17,7 +18,7 @@ let recipients: boolean;
 let requests: { method: string; path: string; body: unknown }[];
 
 beforeEach(() => {
-  home = makeDirectory();
+  home = mkdtempSync(join(suiteHome, "case-"));
   current = null;
   refusal = false;
   rejectReads = false;

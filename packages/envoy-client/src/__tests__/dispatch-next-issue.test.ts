@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { IDEMPOTENCY_KEY_HEADER, type IssueSummary, type OpenAsk } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { readStandinBody } from "@legion/test-fixtures/standin-body";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { routeAnswer } from "../../test/route-answers";
 import { AT, issueBody, UUID } from "./dispatch-command-surface-responses";
 import { dispatch } from "./dispatch-in-process";
@@ -12,7 +13,7 @@ import { dispatch } from "./dispatch-in-process";
 const ROUTE = "/api/v1/delivery-rank";
 const SESSION = "next-issue-session";
 const TOKEN = fixtureSecret("dsp");
-const makeDirectory = temporaryDirectories("dispatch-next-issue");
+const suiteHome = temporaryDirectory("dispatch-next-issue");
 
 interface RecordedRequest {
   method: string;
@@ -82,7 +83,7 @@ function ranked(keys: string[]): unknown {
 }
 
 beforeEach(() => {
-  home = makeDirectory();
+  home = mkdtempSync(join(suiteHome, "case-"));
   requests = [];
   issues = [summary("CORE-1")];
   asks = [];
