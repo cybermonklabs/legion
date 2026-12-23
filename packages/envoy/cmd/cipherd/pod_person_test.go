@@ -1,8 +1,3 @@
-// pod_person_test.go drives a person's pod of a role namespace through the compiled broker and the
-// compiled agent-secrets: every person's pod of the namespace runs as its one account, the person
-// is read from the pod's owner label at a stand-in of the cluster's API server, and admitted while
-// the namespace's roster group, read at a stand-in Directory, lists them. No setting names any
-// account or any person.
 package main
 
 import (

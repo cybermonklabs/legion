@@ -12,17 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-// A keyed request's display-tree store that makes the partition of its version leaves the
-// request's Idempotency-Key unmarked. The store runs as storeTreesDetached runs it, on a context
-// detached from the request's write attempt (detachedFrom), and markRequestKeyCommitted marks only
-// a transaction of an attempt. The partition ensure's CREATE TABLE and ATTACH PARTITION are writes
-// in its transaction's record, so the same store on the attempt's own context marks the key (the
-// second control): a change that ran the store on the request's attempt would mark the key of a
-// request that wrote nothing, and a repeat after a crash would then be answered KEY_COMMITTED with
-// the write never made; this test fails then. Each database is fresh, so no boot has made the
-// partition of this build's version and the store makes it (the precondition and the partition
-// read after the store check that it did). The first control shows the step is live on the
-// attempt's context: a transaction of it that writes a row marks the key.
 func TestAKeyedStoreThatMakesItsVersionsPartitionLeavesTheKeyUnmarked(t *testing.T) {
 	t.Parallel()
 	const key = "partition-ensure-writes-nothing"

@@ -45,7 +45,6 @@ const (
 	searchOutcomeCanceled = "canceled"
 )
 
-// SearchRecordStatuses are the statuses the search writer records.
 var SearchRecordStatuses = []string{searchOutcomeOK, searchOutcomeFailed, searchOutcomeTimedOut, searchOutcomeCanceled}
 
 const (
@@ -56,7 +55,6 @@ const (
 	searchFallbackMeaningTimeout = contracts.SearchDegradedMeaningTimeout
 )
 
-// SearchRecordFallbackReasons are the reasons the search writer records for a keyword fallback.
 var SearchRecordFallbackReasons = []string{
 	searchFallbackNoEmbedder, searchFallbackEmbedTimeout, searchFallbackEmbedCancelled, searchFallbackEmbedFailed, searchFallbackMeaningTimeout,
 }
@@ -465,7 +463,6 @@ func (w *searchStatusWriter) WriteHeader(status int) {
 	w.ResponseWriter.WriteHeader(status)
 }
 
-// Unwrap is the writer this one wraps (http.ResponseController's convention).
 func (w *searchStatusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func searchRouteOf(r *http.Request) searchorigin.Route {

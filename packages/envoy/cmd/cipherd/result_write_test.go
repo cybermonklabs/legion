@@ -1,11 +1,3 @@
-// result_write_test.go drives the REAL compiled broker's airlock with a CI run's result write: the
-// run trades its token for a placeholder (result_grant_test.go), and a write carrying the
-// placeholder through the broker's proxy port reaches a TLS stand-in for Dispatch with the run's
-// results token, which the broker pod minted for itself, and a DPoP proof of that pod's own key.
-// The stand-in is the broker's private destination (resultsUpstream, whose URL names the bound host
-// itself): BROKER_AIRLOCK_TEST_RESOLVE names where that host is, BROKER_AIRLOCK_TEST_DIAL_ALLOW lets
-// the proxy dial that loopback address, and BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE trusts its
-// certificate.
 package main
 
 import (

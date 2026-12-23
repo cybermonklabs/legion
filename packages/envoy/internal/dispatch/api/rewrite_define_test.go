@@ -765,23 +765,12 @@ func TestARewriteSendsNoSideQuestionToAHostWithoutBtw(t *testing.T) {
 	}
 }
 
-// The side question's answer is read only within its wait: an answer that comes before
-// sideQuestionWait ends refines the applied rewrite, and one that comes after it refines nothing,
-// since the run has ended on its first rewrite. The test shortens the wait and lets every run it
-// started end before it puts the wait back, since each run's goroutine reads it; so it runs alone,
-// never in parallel with another test of the package.
-//
 // If this test fails because it is brittle, delete it.
-//
-// If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // it sets the package's sideQuestionWait, which every run of the package reads.
 func TestARewriteReadsTheWritersAnswerOnlyWithinItsWait(t *testing.T) {
-	kept := sideQuestionWait
-	testcleanup.Add(t, func() { sideQuestionWait = kept })
-	sideQuestionWait = 5 * time.Second
+	t.Parallel()
+	fake := clocktest.New(time.Now())
 	logged, logger := serverLog()
-	rig := newRewriteRigWith(t, []string{"btw", "steer"}, rewriteRigOptions{logger: logger, rules: []modeltest.Rule{refineRule(t)}})
+	rig := newRewriteRigWith(t, []string{"btw", "steer"}, rewriteRigOptions{clock: fake, logger: logger, rules: []modeltest.Rule{refineRule(t)}})
 	const (
 		inTime = "The node is the test runner, answered in time."
 		late   = "The node is the test runner, answered too late."
@@ -789,8 +778,12 @@ func TestARewriteReadsTheWritersAnswerOnlyWithinItsWait(t *testing.T) {
 
 	early := rig.ask(rewriteQuestion)
 	rig.rewrite(early)
+	earlyQuestion := rig.sideQuestionOf(early)
+	firstRead := fake.Now().Add(sideQuestionPoll)
+	fake.AwaitArmedAt(t, "the first rewrite's wait before its next read of the answer", firstRead)
 	rig.waitRewrite(early, model.RewriteRewritten)
-	rig.answerSideQuestion(rig.sideQuestionOf(early), inTime)
+	rig.answerSideQuestion(earlyQuestion, inTime)
+	fake.Set(firstRead)
 	if record := awaitRunRecord(t, logged, rig.runRow(early).run); record["outcome"] != "rewritten" || record["refined_ms"] == "0" {
 		t.Fatalf("the first run's record is %v, want a rewrite that the answer within the wait refined", record)
 	}
@@ -802,8 +795,11 @@ func TestARewriteReadsTheWritersAnswerOnlyWithinItsWait(t *testing.T) {
 	}
 
 	after := rig.ask(rewriteQuestion)
+	asked := fake.Now()
 	rig.rewrite(after)
 	question := rig.sideQuestionOf(after)
+	fake.AwaitArmedAt(t, "the second rewrite's wait before its next read of the answer", asked.Add(sideQuestionPoll))
+	fake.Set(asked.Add(sideQuestionWait))
 	if record := awaitRunRecord(t, logged, rig.runRow(after).run); record["outcome"] != "rewritten" || record["refined_ms"] != "0" {
 		t.Fatalf("the second run's record is %v, want a rewrite with no refine", record)
 	}

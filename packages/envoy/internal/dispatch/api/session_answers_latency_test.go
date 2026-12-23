@@ -16,15 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestTheAnswersReadIsTimedAsTheAccessLogTimesIt reads a session's answers through the route, on
-// the package's test server with a sessionanswers.Latency in its dependencies. The Latency and the
-// access log read one clock, the server's (Deps.Clock, accesslog.HandlerOn): a fake that moves only
-// when the test moves it, and that hands the test each instant the Latency reads, a read's begin
-// and its end. A read made while the clock stands still is timed at nothing, and is no slow read. A
-// read that a transaction holds, by its lock on message_deliveries, which the answers statement
-// reads, while the test moves the clock 900 ms, is a slow read while it runs past 800 ms and, once
-// it ended, for the 10 s after its end. Each read's time is the time its access-log line records,
-// and a read of another route is not timed. No time the machine takes decides any of it.
 // If this test fails because it is brittle, delete it.
 func TestTheAnswersReadIsTimedAsTheAccessLogTimesIt(t *testing.T) {
 	t.Parallel()
@@ -99,11 +90,6 @@ func TestTheAnswersReadIsTimedAsTheAccessLogTimesIt(t *testing.T) {
 	}
 }
 
-// TestTheV2AnswersReadIsTimedToo reads a session's answers through GET
-// /api/v2/agents/{session_id}/answers, which reads sessionanswers.List as the /api/v1 route does, so
-// a slow read of it is one the keyword fill pauses on as well: the read is timed, on the server's
-// clock as the /api/v1 read is, at the time its access-log line records, and an /api/v2 read of the
-// session's messages is not timed.
 // If this test fails because it is brittle, delete it.
 func TestTheV2AnswersReadIsTimedToo(t *testing.T) {
 	t.Parallel()

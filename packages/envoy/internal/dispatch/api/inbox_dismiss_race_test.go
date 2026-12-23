@@ -90,19 +90,6 @@ func awaitWaitersBehind(t *testing.T, holder pgx.Tx, want int, what, behind stri
 	})
 }
 
-// The Agent half's dismissal is cleared by the trigger of migration 20261105093507, in the
-// transaction the reply is written in, which is what makes "dismissed" on this half a mark
-// existing and nothing else: no read compares the mark against the thread's newest reply, and
-// none has to read a dismissed thread at all.
-//
-// What clears it is a session's reply, at any depth and whatever its time. The trigger compares
-// the mark with nothing, for the reason migration 20261105093501's header gives for the clear
-// beside it, and a dismiss that had drawn the reply is turned away before it writes a mark at
-// all, by what the page drew (inboxDismissCheckAgentRoots).
-//
-// What does not clear it is a reply of the person's own, however new, since a reply they send
-// from the Dismissed view leaves the thread there, exactly as their own reply leaves a Reply
-// thread's mark where it stands.
 func TestADismissedAgentThreadComesBackOnASessionReplyWhateverItsTime(t *testing.T) {
 	t.Parallel()
 	seed := seedInboxRead(t)
@@ -214,37 +201,6 @@ func dismissChangedNothingAndLeftTheThread(
 	threadLeftUnreadInTheInbox(t, handler, thread, mark)
 }
 
-// A dismiss reads the rows it changes before it writes their marks, and between the two it waits
-// for every lock the order takes. A reply by somebody else that commits inside that window leaves
-// its thread in the Inbox, unread: the alternative is a thread dismissed over a write nobody has
-// drawn, which nothing undoes - user_threads_record and the trigger of 20261105093507 each clear
-// a mark that is already there, and a mark written after they have run is not.
-//
-// The window is made rather than waited for, as TestInboxReadRacingAnotherMarkAll makes its
-// crossing, and it is the real one rather than a thread back-dated into it: every row holds the
-// row of a document the request dismisses a thread of. That document is step 1 of the request's
-// lock order (markInboxReadThreads, api/inbox_read.go), taken after the read and before the
-// issues and every write, so a request queued on it has read its rows and written none, and
-// WaitForStatementBehind watches for that one statement rather than counting whoever waits. The
-// reply each row then writes lands somewhere the gate does not reach - another issue's thread, or
-// an Agent thread, which has no owner row at all - so it commits while the dismiss waits.
-//
-// Postgres bounds the queued dismiss by its statement_timeout from the moment it queues, while the
-// row takes its steps, so every row that holds a dismiss builds its server with a bound past any
-// run (seedHeldInboxRead): on the real ten seconds a loaded machine slow over those steps answered
-// a correct run 500.
-//
-// The Agent row dismisses a Reply thread beside its root for that gate alone: an agent-only
-// request locks no owner, and the one row it would queue on, its own dismissal, is the row it is
-// about to write.
-//
-// What no row here reaches is the reply whose own transaction began before the dismiss did.
-// Every writer here opens its transaction once the dismiss is already queued, so its reply is
-// stamped after the dismiss began; the rows whose writer begins first, and whose write therefore
-// carries the older stamp of the two, are the tests below this one. What orders those: on the
-// Reply half the caller's own rows, which step 3 of that order locks and the trigger's update
-// waits on; on the Agent half the thread's root, which the dismiss takes at step 2 and the
-// clearing trigger takes `for key share` before its delete.
 func TestDismissLeavesAThreadRepliedToWhileItRan(t *testing.T) {
 	t.Parallel()
 	type window struct {
@@ -323,26 +279,6 @@ func holdSessionReply(t *testing.T, database *store.Store, parent string) gateHo
 	return hold
 }
 
-// The reply first, which is the half of the window the test above cannot reach: a session reply
-// written and not committed when the dismiss reaches the Agent thread's root. The reply holds that
-// root - its clearing trigger takes it before the delete (migration 20261105093507) - and the
-// dismiss waits there, at the level that conflicts with the trigger's (inboxDismissLockAgentRoots,
-// step 2 of the lock order). The check that follows, a statement of its own and so a snapshot of
-// its own, holds the committed reply: it is unread and it is none of the ids the page drew, so
-// the root is dropped and nothing writes a mark for it. The thread ends where a reply nobody has
-// read leaves it: in the Inbox, unread.
-//
-// Without that lock the dismiss waits nowhere, its check reads a snapshot the reply is not in and
-// the mark is written, and the reply's trigger has already run and found nothing to delete - a
-// thread dismissed under a reply nobody has read, which is what this row is red for.
-//
-// The interleave is made rather than waited for, as the test above makes its own. The gate is the
-// document of the Reply thread the request names, step 1, taken after the read and before every
-// lock and every write: a dismiss queued there has already read every row it will write, so the
-// reply this test then writes is one no read of that request saw, and what leaves the thread
-// alone is the check at the root rather than anything the request read before it. The reply goes
-// two deep, under the reply already in the thread, where a follow-up lands: its own foreign key
-// then holds its parent and not the root, so the only lock on the root is the trigger's.
 func TestDismissLeavesAnAgentThreadWhoseReplyCommitsAsItWrites(t *testing.T) {
 	t.Parallel()
 	seed := seedHeldInboxRead(t)
@@ -366,14 +302,6 @@ func TestDismissLeavesAnAgentThreadWhoseReplyCommitsAsItWrites(t *testing.T) {
 		agentThreadDismissal(t, database, "alice", seed.agent))
 }
 
-// The dismiss first, the same pair the other way round, which is what says the lock did not simply
-// make the dismiss win. The gate here is the caller's own row for the Reply thread the request
-// names, step 3 of the lock order, so the dismiss queued there is holding the Agent root it took
-// at step 2; the reply then arrives, waits at that root, and the dismiss commits its mark first.
-// The reply's trigger is given the root next, finds the mark that dismiss committed and deletes
-// it in the reply's own transaction, the two times deciding nothing (migration 20261105093507
-// compares them with nothing): the thread comes back, unread, and the count the dismiss answered
-// says the mark it deleted was really written.
 func TestADismissHoldingTheAgentRootGivesTheThreadBackOnTheReply(t *testing.T) {
 	t.Parallel()
 	seed := seedHeldInboxRead(t)
@@ -406,9 +334,6 @@ func TestADismissHoldingTheAgentRootGivesTheThreadBackOnTheReply(t *testing.T) {
 		agentThreadDismissal(t, database, "alice", seed.agent))
 }
 
-// The own reply and Dismiss take the same root lock before writing the person's marks: the reply
-// its read marks, the Dismiss its dismissal. Force each to wait for the other at the root in turn;
-// both requests must commit, and the person's own reply leaves the Dismiss's mark where it stands.
 func TestAPersonsOwnAgentReplyAndADismissOfItsRootNeitherWaitsOnTheOther(t *testing.T) {
 	t.Parallel()
 	notAnswered := func(t *testing.T, dismiss, reply <-chan *httptest.ResponseRecorder) func() {
@@ -473,25 +398,6 @@ func TestAPersonsOwnAgentReplyAndADismissOfItsRootNeitherWaitsOnTheOther(t *test
 	})
 }
 
-// The writer first, on the Agent half, with its transaction begun before the dismiss was sent:
-// the window no row above reaches. The reply is stamped before the dismiss's mark, by migration
-// 20261105093501's header's rule, and commits after the dismiss read its rows - a reply the
-// person cannot have seen, carrying the older of the two stamps. What turns the dismiss away is
-// what the page drew: the reply is unread and it is none of the ids the press carried
-// (inboxDismissCheckAgentRoots, read under the root lock in a statement of its own). No mark is
-// written, the thread is not counted and its replies are not marked read.
-//
-// The lock the dismiss waits at when the reply commits is the thread's root, taken `for update`
-// at step 2 of the lock order: the reply's own clearing trigger holds it `for key share` until
-// that transaction ends (migration 20261105093507). The reply goes two deep, under the reply
-// already in the thread, where a follow-up lands, so its foreign key holds its parent and the
-// only lock it has on the root is the trigger's.
-//
-// Which clause refuses it is the drawn-unread one: the reply's stamp leaves the thread's newest
-// session reply where the page drew it, so the newest-reply equality passes and this row stays
-// green with the equality alone removed. With the drawn-unread clause gone the mark is written,
-// and the trigger that ran inside the reply's transaction found no mark to delete: a thread
-// dismissed with a reply nobody has read.
 func TestDismissLeavesAnAgentThreadWhoseOlderReplyCommitsAtItsRoot(t *testing.T) {
 	t.Parallel()
 	seed := seedHeldInboxRead(t)
@@ -508,19 +414,6 @@ func TestDismissLeavesAnAgentThreadWhoseOlderReplyCommitsAtItsRoot(t *testing.T)
 		"the thread holds a reply the page never drew")
 }
 
-// The same pair the other way round, with the writer's transaction begun first all the same: the
-// dismiss holds the Agent thread's root and commits its mark, and the reply - stamped before
-// that mark, since its transaction began before the dismiss was sent - waits at the root and
-// commits after. The trigger of 20261105093507 deletes the root's mark whatever its time, so the
-// thread is back in the Inbox, unread, and the count the dismiss answered says the mark the
-// trigger deleted was really written.
-//
-// The lock the dismiss waits at while the reply queues is the caller's own row for the Reply
-// thread it names beside the root, step 3 of the lock order: a dismiss queued there is holding
-// the root it took at step 2, which is what makes the reply wait.
-//
-// With the trigger's old comparison back - delete only a mark older than the reply - the mark
-// outlives a reply nobody has read, and nothing afterwards would remove it.
 func TestADismissHoldingTheAgentRootGivesTheThreadBackOnAnOlderReply(t *testing.T) {
 	t.Parallel()
 	seed := seedHeldInboxRead(t)
@@ -555,19 +448,6 @@ func TestADismissHoldingTheAgentRootGivesTheThreadBackOnAnOlderReply(t *testing.
 		agentThreadDismissal(t, database, "alice", seed.agent))
 }
 
-// The Reply half's own window with the writer first: a comment whose transaction began before
-// the dismiss was sent, so user_threads_record stamps replied_at before that dismiss's mark, and
-// which commits while the dismiss waits - before its update statement runs, so that statement's
-// own snapshot holds the comment. The update must leave the row alone: the row's version is the
-// one that trigger's increment just moved and no longer the one the page drew.
-//
-// The lock the dismiss waits at when the comment commits is the document of the other Reply
-// thread it names, step 1 of the lock order, taken after the read and before the caller's rows
-// and every write. The comment lands in an issue's thread, which that gate does not reach, so
-// nothing of it waits.
-//
-// With the version check gone nothing is left between the update and the row: it writes the mark
-// over a comment nobody has read.
 func TestDismissLeavesAReplyThreadWhoseOlderCommentCommitsBeforeItWrites(t *testing.T) {
 	t.Parallel()
 	seed := seedHeldInboxRead(t)
@@ -589,18 +469,6 @@ func TestDismissLeavesAReplyThreadWhoseOlderCommentCommitsBeforeItWrites(t *test
 		threadDismissal(t, database, "alice", seed.first))
 }
 
-// The same half with the trigger first, which is the one thing the row above does not reach: the
-// comment's own transaction runs user_threads_record over the caller's row (migration
-// 20261105093501) and holds that row, and the dismiss queues on it. That is the re-check. Read
-// committed gives the dismiss the row version the trigger wrote once the comment commits, and
-// the update's `where` is checked against that version rather than against the one this request
-// read: the version differs, so the row is skipped, where the row above skipped it off a
-// snapshot taken after the comment had already committed.
-//
-// The lock the dismiss waits at is that same user_threads row, step 3 of the lock order
-// (inboxReadLockThreads, which the update behind it re-locks). The comment's transaction began
-// before the dismiss was sent, so its write is one the page cannot have drawn however the two
-// times fall, and the version the trigger moved under this row lock is what refuses the press.
 func TestDismissSkipsAReplyThreadWhoseTriggerHoldsTheRowItWrites(t *testing.T) {
 	t.Parallel()
 	seed := seedHeldInboxRead(t)
@@ -619,21 +487,6 @@ func TestDismissSkipsAReplyThreadWhoseTriggerHoldsTheRowItWrites(t *testing.T) {
 		threadDismissal(t, database, "alice", seed.first))
 }
 
-// Two replies whose transactions interleave with inverted starts, which is what the newest reply
-// alone cannot see. A begins first and commits last; B begins after A and commits before it, so
-// A lands under the older stamp and the thread's newest session reply by stamp is B both before
-// and after A commits. The dismissal names B, which is what the page drew, so the first test the
-// check makes passes; A is unread and is none of the ids the page drew as unread, so the second
-// fails and no mark is written. The thread stays in the Inbox with A unread.
-//
-// The lock the dismiss waits at when A commits is the thread's root, which A's clearing trigger
-// holds `for key share`. B holds nothing by then - it committed before the dismiss was sent -
-// and `for key share` is the level two replies in one thread share without queueing behind each
-// other. A committing inside that window is what separates this row from the one below it,
-// where the same pair of replies is settled before the press is sent at all.
-//
-// With the drawn-unread test gone the equality passes alone and the mark is written over A; with
-// the check gone altogether nothing refuses the press at all.
 func TestDismissLeavesAnAgentThreadWhoseInterleavedRepliesInvertTheirStamps(t *testing.T) {
 	t.Parallel()
 	seed := seedHeldInboxRead(t)
@@ -657,17 +510,6 @@ func TestDismissLeavesAnAgentThreadWhoseInterleavedRepliesInvertTheirStamps(t *t
 		"the thread holds a reply nobody has read")
 }
 
-// The same inverted pair with both replies settled before the press is sent, which is the row
-// the version is for: A begins first and commits last, B begins after A and commits before it,
-// and A lands between the page's draw and the press. Nothing about the thread's newest reply
-// moves - A is the older of the two stamps, so B stays the newest by `created_at desc, id desc`
-// - and nothing about its times tells the press anything. What refuses it is the drawn-unread
-// clause: A is unread for this caller and is none of the ids the page drew as unread.
-//
-// This is the row the Agent half's own check was built for. Held to the replies that were unread
-// at its own read instead of to the ids the page drew, the check finds A among them and lets the
-// press through, and the thread is dismissed with A unread: the window the test above cannot
-// reach, since there the reply commits after that read has run.
 func TestDismissLeavesAnAgentThreadWhoseOlderReplyLandsBeforeThePress(t *testing.T) {
 	t.Parallel()
 	seed := seedInboxRead(t)
@@ -699,16 +541,6 @@ func TestDismissLeavesAnAgentThreadWhoseOlderReplyLandsBeforeThePress(t *testing
 		"the thread holds a reply the page never drew")
 }
 
-// The Reply half's own version of that row, and the one that says what the version counts. A
-// comment whose transaction began before another comment's and committed after it moves neither
-// of the two columns a write usually moves: replied_at takes the newer of the two stamps and
-// last_reply_id moves only with it, so both stand exactly where the page drew them. The version
-// moves all the same - user_threads_record increments it for every write by somebody else,
-// whatever that write's time or id (migration 20261105093501) - and the press carrying the
-// version the page drew writes nothing.
-//
-// Read off the row itself: the version moved, last_reply_id and replied_at did not. A dismissal
-// held to either of those columns dismisses this thread over a comment nobody has read.
 func TestDismissLeavesAReplyThreadWhoseOlderCommentLandsBeforeThePress(t *testing.T) {
 	t.Parallel()
 	seed := seedInboxRead(t)

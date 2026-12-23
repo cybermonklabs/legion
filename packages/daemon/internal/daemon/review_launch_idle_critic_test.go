@@ -58,9 +58,6 @@ func TestAnIdleReviewRoleLaunchesWithoutAPullRequest(t *testing.T) {
 			records := record.NewStore()
 			cfg := config.Config{}
 			if tc.unplanned {
-				// This case models a record from before plans were stored. seedIssueAt would
-				// create today's default plan for an implementing issue, so write the issue's
-				// standing directly and check that no plan exists.
 				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 					issue := record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key,
 						Project: "CAPTURE", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}
@@ -137,8 +134,6 @@ func TestAnIdleReviewRoleLaunchesWithoutAPullRequest(t *testing.T) {
 	}
 }
 
-// standAtTheImplementer starts issue key on the default steps words and stands its task at the
-// implementer's running step, moving it there where moved, with no pull request recorded.
 func standAtTheImplementer(t *testing.T, pool *store.Pool, records *record.Postgres, cfg config.Config, key, words string, moved bool) {
 	t.Helper()
 	ctx := context.Background()

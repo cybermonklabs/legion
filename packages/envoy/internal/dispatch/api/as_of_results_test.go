@@ -1,14 +1,7 @@
-// as_of_results_test.go holds the read of an issue's results at a cut to what the equality
-// harness (as_of_equality_test.go) cannot see: the GitHub reads and
-// the writes of the present read, which the harness's server, holding no App key, never makes.
 package api
 
 import (
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"maps"
 	"net/http"
@@ -53,11 +46,7 @@ func (g *pastResultsGitHub) serve(mux *http.ServeMux) http.HandlerFunc {
 
 func newPastResultsRig(t *testing.T) (http.Handler, *pastResultsGitHub, *server) {
 	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate fixture key: %v", err)
-	}
-	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	pemText := fixtureAppPEM(t)
 	github := &pastResultsGitHub{t: t}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
@@ -107,19 +96,6 @@ const pastResultsChecks = ":::check{#k1 surface=\"cli\" run=\"go test ./...\" ne
 	"The default branch answers at the merged commit.\n" +
 	":::\n"
 
-// TestPastTimeResultsWriteNothingAndAskGitHubNothing: a read of an issue's results at a cut asks
-// GitHub nothing and writes nothing (decision 11), though the same read at the present asks GitHub
-// and writes on the same state. The issue's Verification document holds a check its pull request
-// heads answer, a check its default branch answers and a check CI proves. A result of the first
-// stands at the head of a pull request that no row holds, and a result of the second at a commit
-// the default branch carries, which no row records. So the present read asks GitHub for the
-// commit's pull requests, for a compare and for check runs, and stores a pull request head, a
-// branch answer and the head's attribution event. The read at the cut is a writer's read, made
-// with GitHub shut: it answers each check and result of the cut, leaves out every field of the
-// comparison and of CI's run, each check's version and digest and whether the words of each
-// result moved, and names each in Dispatch-As-Of-Absent. The tracer finds no write of it to
-// pull_request_heads, branch_commits or events, and the counts of those rows do not move. ?at=
-// with a cut is refused 400 AS_OF_NOT_SERVED naming at, and asks GitHub nothing either.
 func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 	t.Parallel()
 	handler, github, served := newPastResultsRig(t)
@@ -218,18 +194,6 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 	}
 }
 
-// TestARespelledChecksWordsAreLeftOutAtACut: a check whose text another renderer version
-// stored keeps its changed version when the next version writes it in this build's spelling, and
-// its digest moves (refs.BlockIndexing.KeepRespelled). A result recorded against the check before
-// the respelling and one recorded after it each read check_words_moved false at the present: the
-// words moved only where the digest and the version both differ from the result's
-// (comparisonReader.answer). A version that rewords the check moves both, and each result reads
-// check_words_moved true. A read of the results at a cut after the respelling, and at one after
-// the rewording, leaves out the check's version and sha256 and whether the words of each result
-// moved, and names each in Dispatch-As-Of-Absent, though the present read gave them then: the
-// block index can be written after a version is saved, and no record gives the time of that
-// write. So does the read at the cut after the respelling once the block index holds the
-// rewording's version.
 func TestARespelledChecksWordsAreLeftOutAtACut(t *testing.T) {
 	t.Parallel()
 	handler, database, served := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
@@ -304,16 +268,6 @@ func TestARespelledChecksWordsAreLeftOutAtACut(t *testing.T) {
 	requireLeftOut(t, "at the cut after the respelling, read after the rewording", respelled)
 }
 
-// TestAChecksDigestThatAReindexChangedInPlaceIsLeftOutAtACut: a re-index of a stored version in
-// place, the block index's reconciliation of a document owed an index (docs' indexOwedDocument),
-// indexes the live text at that version and writes no version. Where it writes in this build's
-// spelling a check whose text another renderer version recorded, it keeps the check's changed
-// version, records no text and moves the check's digest (refs.BlockIndexing.KeepRespelled), and
-// no record gives the time. A read of the results at a cut taken before it leaves out the version
-// and the sha256 of both checks and whether the words of the pass moved, and names each in
-// Dispatch-As-Of-Absent, whatever the block index holds: the version at the cut under the digest
-// the read then gave, no version while the document is owed its index, the digest the re-index
-// moved, and a later version.
 func TestAChecksDigestThatAReindexChangedInPlaceIsLeftOutAtACut(t *testing.T) {
 	t.Parallel()
 	handler, database, served := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
@@ -389,14 +343,6 @@ func TestAChecksDigestThatAReindexChangedInPlaceIsLeftOutAtACut(t *testing.T) {
 
 const indexedAfterTheCutBlockBound = 20
 
-// TestAVersionFirstIndexedAfterTheCutGivesNoCheckDigestAtTheCut: a version of the Verification
-// document that holds more blocks than the server's bound, which the test sets low
-// (Deps.DeferBlockIndexBlocks) so the write defers with a short list, is saved with its block
-// index owed, and the block-index reconciliation indexes it later. No record gives the time of
-// that index. A read of the results at a cut taken while the version is owed its index leaves out
-// each check's version and sha256 and whether the words of the pass moved, and names each in
-// Dispatch-As-Of-Absent, before the reconciliation and after it: it gives no value from the index
-// that the reconciliation wrote after the cut.
 func TestAVersionFirstIndexedAfterTheCutGivesNoCheckDigestAtTheCut(t *testing.T) {
 	t.Parallel()
 	options := resultsGitHubOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",

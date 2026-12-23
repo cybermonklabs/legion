@@ -38,7 +38,6 @@ export function PinButton({
   quiet = false,
   title,
 }: {
-  /** Describes the write while it holds the button, without replacing the toggle's name. */
   busy?: string;
   className?: string;
   label: string;

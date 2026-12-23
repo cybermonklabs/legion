@@ -431,11 +431,6 @@ test("the delete asks first, says the removal is permanent, sends the delete and
   }
 });
 
-// The removal of a document (`RemoveDocument`) is pressed through the header's Delete and the
-// Delete of the dialog it opens, by the keyboard here. The dialog's Delete is held while the
-// delete and the issue read after it are out, so it keeps the reader's focus. That read takes
-// the header away, the dialog and both Deletes with it, and the focus goes on to the control
-// still drawn before them rather than to the page's body.
 test("Remove hands the focus on once its write lands", async () => {
   const user = userEvent.setup();
   const write = Promise.withResolvers<void>();
@@ -471,7 +466,7 @@ test("Remove hands the focus on once its write lands", async () => {
   const view = render(
     <MemoryRouter initialEntries={[documentPath]}>
       <QueryClientProvider client={client}>
-        {/* Today's issue page draws the header within the shell's main. */}
+        {}
         <main>
           <Link to={buildIssuePath({ key: "CORE-1", kind: "issue" })}>Overview</Link>
           <IssueDocument />
@@ -485,7 +480,6 @@ test("Remove hands the focus on once its write lands", async () => {
     await user.keyboard("{Enter}");
     const dialog = screen.getByRole("dialog", { name: "Delete Lauch notes?" });
     const pressed = within(dialog).getByRole("button", { name: "Delete" });
-    // The dialog's Delete takes the focus a frame after the dialog opens (`useDialog`).
     await afterFrameAndTasks();
     expect(pressed).toHaveFocus();
     await user.keyboard("{Enter}");

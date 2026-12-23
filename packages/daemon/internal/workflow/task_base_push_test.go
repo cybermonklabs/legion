@@ -45,19 +45,6 @@ func assertPushRecorded(t *testing.T, pool *pgxpool.Pool, key string, number int
 	}
 }
 
-// A push on a task's branch is also a push on the base of each pull request based on that branch.
-// Task c needs b and z needs c, so z is the task that merges and c's pull request, #45 on
-// legion/<KEY>.c, is based on b's branch, legion/<KEY>.b. b is done and keeps its pull
-// request #44 open against main; c stands at its tester's step. A push on b's branch records the
-// commit it left that branch at on #45 (record.PullRequest.BaseMoved), asks once for GitHub's merge
-// state of the issue, since c stands in testing, and is recorded on b's own pull request, as each
-// push on a pull request's branch is. A push on c's branch, on which no pull request is based,
-// marks no base and asks for no read. No task moves and nothing is queued.
-//
-// The fault it catches is a pull request whose base moved and whose merge state the daemon still
-// reads as clean: a push on a task's branch decodes as the push of that branch's own pull request
-// (intake's decodePush: the branch is an issue's), never as a base push. Its control: the push's
-// handling without the base push, where #45's base stays unmarked and no read is asked.
 func TestAPushOnTheBranchOfANeedMovesTheBaseOfItsDependent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

@@ -20,10 +20,6 @@ func waitingOnIssueMember() Issue {
 			Reason: "It gave its admission slot back to wait on LEGION-7 at 2026-11-10T15:11:32Z."}}
 }
 
-// A caller below waitingOnIssueContract reads `kind` with the four words before it and refuses
-// the whole body for a fifth, so it is served every member of that kind without its `kind`, and
-// every other field of the member and every member of another kind as they are; a caller at the
-// contract is served the word. The state the source answered keeps the word for the next caller.
 func TestWaitingOnIssueKindIsServedFromItsContract(t *testing.T) {
 	t.Parallel()
 	state := whyAndLineFieldsState()

@@ -53,8 +53,6 @@ func rankBoot(t *testing.T, pool *pgxpool.Pool, a *Admission) {
 	}
 }
 
-// A decision stored before a restart still orders the line after it: the boot marks it unread and
-// asks for a fresh read, and the issue the stored decision ranks first takes the free slot.
 func TestRankBootPromotesByTheStoredDecisionAndReadsAgain(t *testing.T) {
 	t.Parallel()
 	pool, a := migratedPool(t), quiet(t, 1)
@@ -88,12 +86,6 @@ func TestRankBootPromotesByTheStoredDecisionAndReadsAgain(t *testing.T) {
 	}
 }
 
-// A pass that gives one issue its slot back and starts another's first phase in one round leaves
-// slot holders and a line that the decision it read no longer covers, and no fact after it is
-// sure to run a pass. So the pass asks for the next rank read itself once it commits, from the
-// judgement its block was taken from, and writes no rank state. The pass is an owed pass over a
-// store with the state events on, as the daemon's timer runs it, and the decision is current for
-// the line before it, so the pass asks nothing before it promotes.
 func TestAPassAsksForRankAfterReturningASlotAndStartingAFirstPhase(t *testing.T) {
 	t.Parallel()
 	const queued = "LEGION-3"
@@ -131,10 +123,6 @@ func TestAPassAsksForRankAfterReturningASlotAndStartingAFirstPhase(t *testing.T)
 	}
 }
 
-// An answer read while a link held the line's one issue back, applied after the link's blocker
-// finished, was read for other issues waiting for a slot than wait now. It still ranks that issue,
-// so it is taken with no unread state, the issue takes the free slot, and the pass reads again for
-// the issues that wait for a slot now, whose comparison with the holders the slots reading needs.
 func TestRankTakesAnAnswerReadForOtherIssuesWaitingForASlotAndReadsAgain(t *testing.T) {
 	t.Parallel()
 	rankRuleWaiting(t, false)
@@ -186,11 +174,6 @@ func buildRuleRank(t *testing.T, pool *pgxpool.Pool, a *Admission, ask intake.Ra
 	return answer
 }
 
-// An answer read while two returned issues stood in one order, applied after they swapped with
-// no key joining or leaving the line, was read for another line: Dispatch kept the order sent in
-// each band, which its first depends on. It still ranks both, so it is taken with no unread state
-// and orders the returned issues in the line's own order, and the pass reads again for the new
-// order.
 func TestRankTakesAnAnswerReadForAnotherOrderOfTheReturnedIssuesAndReadsAgain(t *testing.T) {
 	t.Parallel()
 	rankRuleLine(t, false)
@@ -237,11 +220,6 @@ func rankRuleLine(t *testing.T, revisions bool) {
 	assertSlots(t, pool, []record.Slot{{Issue: newer, Index: 0, AdmittedAt: fixedNow}})
 }
 
-// An unchanged answer asks for no further read when returned work stands in two bands against the
-// line's own order. The older issue came back first at P2 and the newer after it at P1, both behind a
-// full cap, so the line holds them oldest first and Dispatch ranks the newer first; then a new
-// root joins, which the decision does not rank, and the pass asks. The control puts both in one
-// band.
 func TestAnUnchangedAnswerAsksNoFurtherReadForReturnedWorkInTwoBands(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -327,11 +305,6 @@ func TestRankUnreadIsProjectLocalAndCanBeRetried(t *testing.T) {
 	}
 }
 
-// An answer read before a rank input changed under the fact lock is kept with that change as its
-// unread state, and still ranks the waiting issue onto the free slot; so is one read before an
-// issue joined the line, which waits behind it. An answer that ranks no entry of the line is kept
-// and starts none. One for another project, or one that orders no line, is refused and leaves no
-// decision. Each asks for a fresh read.
 func TestRankKeepsStaleAnswersAndRefusesMalformedOnesUnderTheFactLock(t *testing.T) {
 	t.Parallel()
 	const foreign, outsider, returning = "OTHER-3", "OTHER-4", spParent
@@ -442,11 +415,6 @@ func TestRankHolderBoardMoveInvalidatesAnAnswerInFlightAndAfterAcceptance(t *tes
 	}
 }
 
-// An answer that does not cover the holders still ranks the line: it is taken with no unread
-// state, the waiting issue takes a free slot, and the pass reads again for the holders the slots
-// reading compares the first waiting issue with. An answer that covers the holders of now is
-// current whatever holders the request named, so its own pass asks nothing, and the next pass
-// reads again for the holder its grant added.
 func TestRankTakesAnAnswerReadForOtherHoldersAndReadsAgain(t *testing.T) {
 	t.Parallel()
 	rankRuleHolders(t, false)
@@ -526,9 +494,6 @@ func TestRankP0ExceptionUsesTheIssuesOwnResolvedPriority(t *testing.T) {
 	}
 }
 
-// A decision with hidden inputs expires at its deadline, which asks for a fresh read. Until that
-// read is answered the expired decision still orders the line, so the issue it ranks takes a slot
-// freed after the expiry.
 func TestRankExpiredHiddenInputsAskAgainAndStillOrderTheLine(t *testing.T) {
 	t.Parallel()
 	rankRuleHiddenExpiry(t, false)

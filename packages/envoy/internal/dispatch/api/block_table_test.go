@@ -16,12 +16,6 @@ const (
 	notesOpening = "Notes on what each owner still owes this…"
 )
 
-// A table's entry in GET /blocks lists its rows and cells, each placed exactly where GET
-// /blocks/{block_id} places that row or cell from the same live tree: a plain table written as
-// markdown, and one holding cells that span columns and rows, as a pasted HTML table does, where a
-// cell's column is its index in its row (the index delete_column takes) rather than the column the
-// markdown writes it in. The table stays one entry: the list holds the paragraph and the two tables
-// alone, and the issue route lists the same rows.
 func TestBlocksListATablesRowsAndCellsWhereTheBlockRoutePlacesThem(t *testing.T) {
 	t.Parallel()
 	documentService, handler, _ := browserDocumentService(t)
@@ -62,16 +56,6 @@ func TestBlocksListATablesRowsAndCellsWhereTheBlockRoutePlacesThem(t *testing.T)
 	}
 }
 
-// GET /blocks of a document a room holds lays its tables out on the one budget of the empty cells
-// spans add that a render of the document spends, in document order (pmdoc.TableRows), never a
-// budget per table: a browser can paste tables whose spans each fill a budget, and a listing that
-// gave each its own laid six of them out at several times the bound one request may hold. The
-// document holds the small spanned table, six tables whose header cell spans 1,000 columns and the
-// 100 rows below it, and the small table again. One GET /blocks allocates at most that bound and
-// lists every table with its rows; both small tables are placed where GET /blocks/{block_id}
-// places them; the second, past the budget, is listed under the headers GET /text draws it with,
-// Owner spanning nothing, so its Oct 1 is under Due where the first one's is under Owner; and
-// delete_row on one of its listed rows removes that row.
 func TestBlocksOfAHeldDocumentShareOneSpanBudget(t *testing.T) {
 	t.Parallel()
 	documentService, handler, _ := browserDocumentService(t)
@@ -136,11 +120,6 @@ func TestBlocksOfAHeldDocumentShareOneSpanBudget(t *testing.T) {
 	}
 }
 
-// A column GET /blocks lists for a cell is the one delete_column removes it with: delete_column
-// removes the cell at that index from every row, so each row loses exactly the cell the listing
-// names at that column - Due in the header, and under the rowspan the second cell of the shorter
-// row, which the listing shows is soon. A column taken from the markdown (2, after Owner's two
-// columns) would remove Notes from the header instead.
 func TestDeleteColumnWithAListedColumnRemovesThatCell(t *testing.T) {
 	t.Parallel()
 	documentService, handler, _ := browserDocumentService(t)

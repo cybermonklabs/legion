@@ -20,6 +20,7 @@ bun_test(
     ),
     data = _LANE_DATA,
     script = "test:main",
+    tools = ["jj"],
 )
 
 bun_test(
@@ -38,6 +39,7 @@ bun_script_test(
         "//packages/envoy-client:test_support",
         "//packages/test-fixtures:srcs",
     ],
+    tools = ["node"],
 )
 
 filegroup(

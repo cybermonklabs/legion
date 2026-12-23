@@ -26,9 +26,6 @@ func searchRecordsLeft(t *testing.T, database *store.Store) []string {
 	return ids
 }
 
-// A record aged 90 days and a second is deleted with its opened hits, and one of 89 days is kept
-// with its own: each is alice's, with a hit she opened from it through the route, and one pass of
-// the sweep leaves the younger record and its hit alone.
 func TestTheSweepDeletesARecordPastNinetyDaysWithItsOpenedHits(t *testing.T) {
 	t.Parallel()
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{})
@@ -54,9 +51,6 @@ func TestTheSweepDeletesARecordPastNinetyDaysWithItsOpenedHits(t *testing.T) {
 	requireOpenedHits(t, database, "the record of 89 days", kept, storedOpenedHit{Rank: 1, Kind: "issue", ItemID: "OLD-2"})
 }
 
-// One pass deletes at most 1,000 records, the oldest first, so no statement on the table runs
-// long: of 1,001 records past 90 days, one pass deletes the 1,000 oldest and leaves the youngest
-// of them, and the next pass deletes it. A record of today stays through both.
 func TestOnePassOfTheSweepDeletesAtMostOneThousandOldestFirst(t *testing.T) {
 	t.Parallel()
 	_, database, _, _ := newRegisteredTestServer(t, testServerOptions{})
@@ -93,10 +87,6 @@ func cutList(ids []string) []string {
 	return ids[:min(len(ids), 5)]
 }
 
-// The maintenance pass sweeps the search records beside the keys and the answer runs, so a record
-// past its 90 days goes with no loop of its own. The test triggers one pass (maintenancePass, the
-// work RunMaintenanceSweep runs at each tick) and reads the records once it has returned, rather
-// than running the loop on a shortened interval and waiting for one of its ticks.
 func TestTheMaintenancePassSweepsSearchRecords(t *testing.T) {
 	t.Parallel()
 	_, database, _, _ := newRegisteredTestServer(t, testServerOptions{})

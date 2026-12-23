@@ -53,17 +53,6 @@ func (d *heldCheckReads) Text(ctx context.Context, artifactID string) (string, e
 	return d.API.Text(ctx, artifactID)
 }
 
-// A results write whose check was reworded between its resolve and its locks reads the check's
-// words again - and reads them with the two issues' owner locks given back, never while it holds
-// them. While that read is held, no transaction holds the issue's owner lock, and a PATCH of the
-// recording issue, which takes that lock, answers: the read cannot end until the test lets it go,
-// so the PATCH did not wait it out. No clock decides either. Before the read moved out of the
-// locked window, a PATCH waited the whole read out, which for a document no room holds is a cold
-// read of up to a minute (docs/read_cache.go).
-//
-// The result recorded is still judged by the check as the transaction that writes it sees the
-// check: the version the second upload wrote and the digest it left, not the ones the resolve
-// read.
 func TestAResultsWriteReadsTheChecksWordsWithBothIssuesOwnerLocksFree(t *testing.T) {
 	t.Parallel()
 	reads := &heldCheckReads{
@@ -154,11 +143,6 @@ func (d *contendedCheckReads) Text(ctx context.Context, artifactID string) (stri
 	return d.API.Text(ctx, artifactID)
 }
 
-// A results write whose check a document version rewords at each of its two attempts records
-// nothing and is refused 409 CHECK_CONTENDED. The refusal carries Retry-After: 1: what the
-// caller waits for is the version that moved the check landing, which has landed by the time a
-// retry a second later asks, and no budget of its own that a longer wait would refill
-// (checkContendedRetryAfter).
 func TestAResultsWriteRefusesACheckRewordedAtEveryAttempt(t *testing.T) {
 	t.Parallel()
 	reads := &contendedCheckReads{stop: t.Context().Done(), held: make(chan int), let: make(chan struct{}, resolutionAttempts)}
@@ -252,16 +236,6 @@ func offerCheckRead[T any](to chan<- T, value T, stop <-chan struct{}) error {
 	}
 }
 
-// A check whose words one version replaced and a later version restored is a resolution the
-// locks contradict, even though the digest they find is the one it was read against. The index
-// row is read at version 1 and its digest; version 2 rewords the check, and the words the route
-// reads are version 2's; version 3 restores version 1's words, so under the locks the digest is
-// version 1's again while changed_version is 3. Only the version says the words in hand are a
-// version this transaction does not see, so the write compares both: it gives the locks back,
-// reads the check again against the version and digest it found, and records the result against
-// those. Comparing the digest alone takes the resolution the locks contradict, which records the
-// check at version 1 under version 3's digest - the check as a version this transaction cannot
-// see.
 func TestAResultsWriteReadsTheCheckAgainWhenALaterVersionRestoredItsDigest(t *testing.T) {
 	t.Parallel()
 	reads := &restoredCheckReads{

@@ -19,17 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// An admitted root's architect is launched with the start admission queues, which carries its
-// first task (workflow.ArchitectStartTask). Once its claim is ready, the daemon also tells it what
-// its tree holds.
-// Each launch's ready tells it again, as the TypeScript daemon sends the catch-up at every ready of
-// an active root: a relaunch in the same generation may be an architect that died during its first
-// turn, or a fresh agent whose workspace was lost, and neither was woken. A ready is one fact per
-// launch, so the boot's replay of one already applied tells nothing more. A catch-up the launch
-// before never had delivered is dropped, so the new agent is given one catch-up, the current one.
-// The notice states each design-gate step the root must hold open, whether a person must approve
-// it, and that nothing has registered it yet, so the architect knows what to register and
-// whether to ask for approval.
 func TestARootArchitectIsToldItsTreeAtEachLaunchsReady(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -80,10 +69,6 @@ func TestARootArchitectIsToldItsTreeAtEachLaunchsReady(t *testing.T) {
 	}
 }
 
-// A root a hand-over created at this generation is said to be handed over in its architect's
-// catch-up, whatever the phase, so the architect resumes rather than decomposing the tree anew; it
-// is said to be carried as well when its old root's gate came with it, so the architect registers
-// no spec. The same root at a later generation (closed and reopened) is a root like any other.
 func TestACatchUpMarksAHandedOverRootInEveryPhase(t *testing.T) {
 	t.Parallel()
 	for _, at := range []phase.Phase{phase.Planning, phase.Reviewing, phase.Accepting} {
@@ -119,11 +104,6 @@ func TestACatchUpMarksAHandedOverRootInEveryPhase(t *testing.T) {
 	}
 }
 
-// A decision kept while nobody in a running tree could hear it (its architect's claim had ended)
-// reaches the architect's next launch, a `legion claims retry` relaunch among them, in that
-// launch's catch-up: a catch-up that was never delivered leaves the decision kept, so the relaunch
-// whose ready drops it names it again, and only the forget of what a delivered catch-up named (the
-// outbox's notice) leaves nothing for the launch after.
 func TestARelaunchedArchitectsCatchUpNamesTheDecisionsKeptForIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -166,13 +146,6 @@ func TestARelaunchedArchitectsCatchUpNamesTheDecisionsKeptForIt(t *testing.T) {
 	}
 }
 
-// INFRA-3136 R2 at the moment a catch-up is composed: a decision kept for a running tree is named
-// only while it is still the person's word (classify.ReviewSuperseded), asked of the gate as it
-// stands. Nothing clears this tree's gate, so the catch-up itself is what asks. A changes request
-// the person's approval came after is dropped, and its row deleted. A changes request made after
-// that approval is named. Dispatch's order decides: the sequences when both marks carry one, even
-// where the two times say the other thing, and a kept approval that is the gate's own approval
-// stands.
 func TestACatchUpNamesAKeptDecisionOnlyWhileNoLaterApprovalSupersededIt(t *testing.T) {
 	t.Parallel()
 	approvedAt := time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)
@@ -255,14 +228,6 @@ func lastCatchUp(t *testing.T, pool *pgxpool.Pool) record.CatchUp {
 	return *got
 }
 
-// An issue in accepting waits for the architect that owns it alone: no worker runs there, and the
-// one phase-finished notice that moved it there reaches no architect whose claim has failed: it
-// passes a child's failed architect for the one above, and ends undelivered when a root's has
-// failed (the outbox's notice), so a retried architect was never told. Its catch-up is its only
-// wake, and it names every issue in accepting whose acceptance is that architect's, whatever each
-// is waiting for: the acceptance itself is refused while an issue beneath it is still in the
-// workflow (signOff), and the catch-up is what tells the architect the issue is there to be
-// decided.
 func TestACatchUpNamesEveryIssueWaitingForTheArchitectsAcceptance(t *testing.T) {
 	t.Parallel()
 	const base = "the tree of LEGION-1 at generation 1 as the daemon records it now; start or resume it as your role says"
@@ -301,9 +266,6 @@ func TestACatchUpNamesEveryIssueWaitingForTheArchitectsAcceptance(t *testing.T) 
 	}
 }
 
-// A Verification document its architect registered as criteria beside a deployment of spec alone
-// holds the tree as the spec does, so the catch-up states it as a step of its own, after the
-// spec and gated as the spec is. A root that registered none is told the spec alone, as before.
 func TestACatchUpStatesARegisteredVerificationDocumentAsAGatedStep(t *testing.T) {
 	t.Parallel()
 	spec := record.CatchUpGate{Step: record.DesignStepSpec, Gated: true, Artifact: "artifact-1", Version: 4, Approved: 4, Open: true}
@@ -333,9 +295,6 @@ func TestACatchUpStatesARegisteredVerificationDocumentAsAGatedStep(t *testing.T)
 	}
 }
 
-// Only a live tree's architects are told their issues. A tree that lingers or has left the
-// workflow is told nothing, nor is a phase worker on the root; a child's own architect is told
-// the child and the issues under it, with no gate.
 func TestOnlyALiveTreesArchitectsAreToldTheirIssues(t *testing.T) {
 	t.Parallel()
 	lingering := func(root *record.Issue) {
@@ -425,11 +384,6 @@ func catchUpRows(t *testing.T, pool *pgxpool.Pool) []int64 {
 	return ids
 }
 
-// The catch-up a start writes in place of a launch waits its turn in the daemon's wake pacing:
-// the ready carries the mark only that start sets (intake.ClaimReady.Paced). The row is written
-// held, with no due moment, and once it has committed the daemon's hook is told its id to join
-// it to the pacing's queue (Config.HoldCatchUp). A launch's own ready holds no catch-up, and
-// without pacing both kinds are due at once.
 func TestAPacedReadysCatchUpIsWrittenHeldForTheWakePacing(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 5, 9, 0, 0, 0, time.UTC)
@@ -495,11 +449,6 @@ func TestAPacedReadysCatchUpIsWrittenHeldForTheWakePacing(t *testing.T) {
 	}
 }
 
-// TreeCatchUp is the record half of the catch-up QueueCatchUp queues, with the notice's reason,
-// and a pure read of the record: the outbox composes it again where it delivers the row, inside
-// its read-only read of the tree (the daemon's readNoticeTree), so the architect reads the tree
-// as the record holds it then. Read at once after the queueing, in a read-only transaction, it is
-// the queued tree and reason exactly; the launch and the kept decisions are the queueing's alone.
 func TestTreeCatchUpIsTheQueuedCatchUpsTreeReadWithoutAWrite(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -537,14 +486,6 @@ func TestTreeCatchUpIsTheQueuedCatchUpsTreeReadWithoutAWrite(t *testing.T) {
 	}
 }
 
-// A tester whose claim becomes ready holding only the task of a production check look that no
-// longer holds (record.LookHolds) holds no work of its phase: the claim's send drops that task
-// (supervise's look fence), so the worker would be sent nothing. So it is queued its phase's
-// resume task, as a claim holding nothing is (readyWorkerTask, heldLookEnded); the role run reads
-// the task's look and look id with the task (record.RoleClaim). One case is enough: the issue of
-// a ready phase worker is in the workflow, and record.LookHolds reads that before the look's end,
-// so whether the look ended changes nothing. The look here stays open with the task's own look id,
-// so the issue's new run is the one reason the task no longer holds.
 func TestAReadyTesterHoldingAnEndedLooksTaskIsSentItsPhaseTask(t *testing.T) {
 	t.Parallel()
 	opened := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)

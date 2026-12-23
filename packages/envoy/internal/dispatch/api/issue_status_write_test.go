@@ -197,12 +197,6 @@ func requirePublishedMarkedEvent(t *testing.T, published <-chan model.Event, key
 	}
 }
 
-// The marked status write stores its caller's UUID on the write's own issue.updated, at a sequence
-// above the one the caller read, and on no other event, and the bus carries that event with it. A
-// reopen of a closed issue restores the asks the close withdrew, and their ask.opened events come
-// before the status event, so the marked event is not always the one right above the sequence read:
-// they carry no write_id. A repeat under the same Idempotency-Key is the first answer again, and
-// writes no second event.
 func TestAMarkedStatusWriteStoresItsUUIDOnItsEventAndPublishesIt(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -278,9 +272,6 @@ func TestAMarkedStatusWriteStoresItsUUIDOnItsEventAndPublishesIt(t *testing.T) {
 	})
 }
 
-// A marked status write's body without write_id, with a write_id that is no UUID, without
-// expected_sequence or without status is refused 400 with the code the route declares for it, at
-// both versions, and writes no event and leaves the status as it was.
 func TestAMarkedStatusWriteWithNoUUIDIsRefusedAndWritesNothing(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -333,8 +324,6 @@ func TestAMarkedStatusWriteWithNoUUIDIsRefusedAndWritesNothing(t *testing.T) {
 	}
 }
 
-// A marked status write at a sequence the issue has moved past is answered as PATCH answers its
-// status write at that sequence, at each version, and writes no event.
 func TestAMarkedStatusWriteAtAStaleSequenceAnswersAsPatchAndWritesNoEvent(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -365,13 +354,6 @@ func TestAMarkedStatusWriteAtAStaleSequenceAnswersAsPatchAndWritesNoEvent(t *tes
 	}
 }
 
-// A marked status write is refused to whom PATCH refuses its status write, with PATCH's answer,
-// and writes nothing:
-//
-//   - a broker token that names one project, on an issue of a private project it does not name:
-//     403 PROJECT_SCOPE, where a token that names that project writes. Such a token covers every
-//     public project (access.CredentialCovers), so the route's own project check (its row's
-//     Scope and ProjectOf) is the only thing that refuses it here.
 func TestAMarkedStatusWriteRefusesWhomPatchRefuses(t *testing.T) {
 	t.Parallel()
 
@@ -493,15 +475,6 @@ func (r *markedWriteIDRig) requireOneRow(t *testing.T) {
 	}
 }
 
-// A marked status write whose UUID an event already carries is refused 409 with the code the
-// route declares for it, at each version, and writes no event and leaves the status as it was:
-// on the issue whose event carries the UUID, at the sequence that issue stands at now and under a
-// request key of its own, and on another issue, with the UUID in upper case too, which is the same
-// UUID. A repeat of the first write under its own Idempotency-Key is still that write's stored
-// answer, and event_write_ids holds the UUID's one row, naming its event.
-//
-// The subtests run in order and do not call t.Parallel: each reads the issues as the ones before
-// it left them.
 func TestAMarkedStatusWriteWhoseUUIDAnEventCarriesIsRefusedAndWritesNoEvent(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -533,12 +506,6 @@ func TestAMarkedStatusWriteWhoseUUIDAnEventCarriesIsRefusedAndWritesNoEvent(t *t
 	t.Run("event_write_ids holds the UUID's one row", r.requireOneRow)
 }
 
-// The way back of event_write_ids by hand (20261207134734_event_write_ids.down.sql), run on a
-// database whose table holds one UUID, refuses with SQLSTATE 55000, saying that the events that
-// carry the UUIDs stay and that a copy of one would land on a second event, and leaves the table,
-// its row and the migration's version row; a marked status write that then reuses that UUID, at
-// the sequence its issue stands at and under a request key of its own, is refused 409 still, at
-// each version, and writes no event.
 func TestAMarkedStatusWriteReusingAUUIDIsRefusedStillAfterTheWayBackOfItsTableRefuses(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

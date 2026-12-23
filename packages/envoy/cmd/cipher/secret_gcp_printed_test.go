@@ -1,12 +1,3 @@
-// packages/envoy/cmd/cipher/secret_gcp_printed_test.go
-//
-// What the GCP store forms print about Google's servers and the credentials file
-// GOOGLE_APPLICATION_CREDENTIALS names: the userinfo endpoint's and a token endpoint's status and
-// registered code, never their body or a library's text; the variable, never the file's path or
-// content, except in a command printed for running again, which carries the path of the file the
-// sign-in read. Each test puts a made-up secret where a person or a server could put one, runs the
-// form, and reads its standard error; a control row in each shows the clean case still works and
-// still prints what it did.
 package main
 
 import (

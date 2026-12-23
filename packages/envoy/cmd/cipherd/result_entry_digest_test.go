@@ -1,8 +1,3 @@
-// result_entry_digest_test.go drives REAL compiled brokers on one database with a result grant
-// made under another results entry than theirs: a grant records the digest of the profile
-// DISPATCH_RESULTS_TOKEN and the private destination it was made under (result_grants.entry_digest),
-// and a broker whose own differs serves it nothing (requests.MintedKind.EntryDigest). The
-// helpers are result_write_test.go's, result_entry_start_test.go's and main_test.go's.
 package main
 
 import (

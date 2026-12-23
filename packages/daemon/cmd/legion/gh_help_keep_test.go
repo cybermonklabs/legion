@@ -119,25 +119,6 @@ func errorText(err error) string {
 }
 
 // If this test fails because it is brittle, delete it.
-// The keep answers every path of gh's saved help as that help does, and so decides every call
-// ghroute.TargetOf resolves under that help as the help decides it, a call that reads the working
-// directory's git remotes included, with no list of calls to keep up to date: TargetOf reads gh's
-// help only through its help argument, a path at a time, and runs no gh itself (it calls no
-// ghroute.ReadHelp). The help is gh 2.98.0's saved help (ghHelpDir) and each release's saved walk
-// (ghHelpWalkDir), each directory read under a state of its own. Its paths are every file's, read
-// as the path ghroutetest.SavedHelp reads it for (gh.txt gh's own help, else the path's words
-// joined by "_"), help topics among them, and, where no file holds them, an unknown command, gh's
-// default alias co, and a subcommand pr does not list, which gh answers with pr's help
-// (savedHelpPaths). A walk saves no gh alias's help, so its saved help refuses co as gh refuses an
-// unknown command; ghHelpDir holds the help gh printed for co. Two files are no path's help and
-// are skipped: VERSION, `gh --version`'s first line, and ghHelpDir's reference.txt, gh's
-// reference, which regenerate-gh-help.sh saves from `gh help reference` (the 2.98.0 walk's
-// reference.txt, the help of the topic reference, holds the same text and is read). A first keep
-// reads every path from gh, whose answer here is the saved help's, as nothing is kept yet, and
-// keeps each help gh printed; a new keep of the same state reads each kept path from its copy,
-// reading nothing from gh, and a refused path from gh again, since a refusal is never kept
-// (readThroughBothKeeps). Each answer, its text or its error's, is the saved help's. A directory
-// that yields no path fails, and so does a walk of no release.
 func TestGhHelpKeepAnswersEveryPathAsGhsSavedHelp(t *testing.T) {
 	t.Parallel()
 	dirs := []string{ghHelpDir}
@@ -241,12 +222,6 @@ func readThroughBothKeeps(t *testing.T, what string, paths [][]string, files int
 	return refused
 }
 
-// The guard's own visibility reads run one gh process, the read itself, and read no gh help: the
-// REST read and the GraphQL read, with the repository's token and with the caller's, and the
-// shared check's own read, which `legion gh` answers through the guard's REST read. So does the
-// shared check's fork-parent lookup, which `legion gh` answers with one run of gh, the lookup
-// itself (answerParentLookup). Each call has a role volume of its own (legionCommand) and no state
-// directory, so no kept help could stand in for a help read.
 func TestLegionGhReadsNoHelpForTheGuardsVisibilityReads(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
@@ -284,14 +259,6 @@ func TestLegionGhReadsNoHelpForTheGuardsVisibilityReads(t *testing.T) {
 	}
 }
 
-// A repeated `gh api` call that the guard checks whole runs one gh process, the call itself. The
-// first call reads gh's help of gh and of gh api and the guard's read of the destination's
-// visibility, and keeps both in the role's own state volume, which the two calls share
-// (testRoleStateEnv): the helps (ghHelpKeep), and the private the stand-in answers, which the
-// guard keeps there for two minutes (leakguard's Guard.keepVisibility). The second call, well
-// inside those two minutes, reads no help and no visibility. The stand-in check is not the one
-// the read rule was proven against and the deployment names a rule file (the fixture's), so the
-// guard runs whole and reads the visibility on the first call.
 func TestLegionGhRunsOneGhProcessForARepeatedAPICall(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
@@ -319,9 +286,6 @@ func TestLegionGhRunsOneGhProcessForARepeatedAPICall(t *testing.T) {
 	}
 }
 
-// A second call reads no help: its keep answers gh's own help and gh api's from the copies the
-// first call kept, which are what gh printed, in files of mode 0600 owned by this user, in a
-// directory of mode 0700.
 func TestGhHelpKeepReadsEachHelpOnce(t *testing.T) {
 	t.Parallel()
 	stub, log := loggingGh(t)
@@ -349,12 +313,6 @@ func TestGhHelpKeepReadsEachHelpOnce(t *testing.T) {
 	}
 }
 
-// With no role volume, as in a tmux pane, a call whose environment names no XDG_STATE_HOME keeps
-// the helps under the home's own state directory, `$HOME/.local/state` (xdgstate.StateHome),
-// rather than keeping none: a tmux pane inherits the operator's environment, which need name no
-// state home, and a pane that kept nothing would start gh for every help of every call. A call
-// told a relative XDG_STATE_HOME keeps them there too, since a relative value is no state home,
-// and a call that is told neither variable still keeps nothing and reads each help from gh again.
 func TestTheGhHelpCacheFallsBackToHomeLocalState(t *testing.T) {
 	t.Parallel()
 	stub, log := loggingGh(t)
@@ -391,11 +349,6 @@ func TestTheGhHelpCacheFallsBackToHomeLocalState(t *testing.T) {
 	}
 }
 
-// `legion gh` keeps gh's help in the role's own state volume: under ghRoleStateBase's
-// legion-gh/help, here the directory the test hook names (testRoleStateEnv), one copy of gh's own
-// help and one of gh api's, each a file of mode 0600 this user owns in a directory of mode 0700,
-// and nothing under $XDG_STATE_HOME/legion-gh/help. The volume needs no XDG_STATE_HOME: with none
-// set, the copies are kept in it all the same.
 func TestGhHelpKeepIsInTheRoleVolume(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
@@ -452,11 +405,6 @@ func TestGhHelpKeepIsInTheRoleVolume(t *testing.T) {
 	}
 }
 
-// Where the role volume is there, a copy under $XDG_STATE_HOME/legion-gh/help is never read,
-// though it holds gh's help under exactly this call's inputs: a keep with no role volume kept it
-// there and reads it back with no gh, and a keep with the volume then reads both helps from gh
-// again, keeps them in the volume under the same names, and reads them from there on the call
-// after.
 func TestGhHelpKeepReadsNoCopyInTheStateDirectoryWhereThereIsARoleVolume(t *testing.T) {
 	t.Parallel()
 	stub, log := loggingGh(t)
@@ -486,10 +434,6 @@ func TestGhHelpKeepReadsNoCopyInTheStateDirectoryWhereThereIsARoleVolume(t *test
 	}
 }
 
-// With no role volume this user can write, as in a tmux pane, which has none, the copies are kept
-// under $XDG_STATE_HOME/legion-gh/help, and the call after reads them and runs no gh. The volume's
-// place is a missing path, a file, or a directory this user cannot write (made only where the test
-// does not run as root, which may write any), and nothing is made in it.
 func TestGhHelpKeepIsInTheStateDirectoryWhereThereIsNoRoleVolume(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -540,13 +484,6 @@ func TestGhHelpKeepIsInTheStateDirectoryWhereThereIsNoRoleVolume(t *testing.T) {
 	}
 }
 
-// A change to anything gh's help is printed from makes the next call read the help from gh
-// again, and the call after that reads it from the copy kept anew. The gh is reached through a
-// link, as a gh on PATH often is, and each change to the binary is made to the file the link ends
-// at: its size alone, its modification time alone, and another file renamed over it. The rest are
-// an alias added to the gh directory's config.yml, config.yml rewritten in place with its size and
-// its modification time kept, config.yml made unreadable, a hosts.yml written, an extension
-// installed, and a variable that changes how gh prints.
 func TestGhHelpKeepReadsAgainAfterItsInputsChange(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -650,8 +587,6 @@ func TestGhHelpKeepReadsAgainAfterItsInputsChange(t *testing.T) {
 	}
 }
 
-// A variable of the caller's that gh is never handed (ghChildEnviron) changes no help gh prints,
-// so the copies kept without it still answer: the call after it is set runs no gh.
 func TestGhHelpKeepKeysOnlyWhatGhIsHanded(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"GH_FORCE_TTY", "GH_PAGER", "GH_DEBUG", "GH_EDITOR", "GH_TELEMETRY"} {
@@ -675,10 +610,6 @@ func TestGhHelpKeepKeysOnlyWhatGhIsHanded(t *testing.T) {
 	}
 }
 
-// A gh whose links end at a multiplexer, as mise's shim does, keeps nothing: the multiplexer picks
-// the gh it runs on each run, so the file the link ends at stays the same while the gh behind it
-// changes. Every call reads both helps from the gh the multiplexer picked, the call after another
-// gh was picked too.
 func TestGhHelpKeepKeepsNothingForAMultiplexer(t *testing.T) {
 	t.Parallel()
 	stub, log := loggingGh(t)
@@ -716,12 +647,6 @@ func TestGhHelpKeepKeepsNothingForAMultiplexer(t *testing.T) {
 	}
 }
 
-// A kept copy that is not this user's alone is not read, and the help is read from gh: a copy
-// its group or others may write, one in a directory others may write, a keep whose directory and
-// copy another user owns, a copy alone another user owns (made only where the test runs as root,
-// which alone can give a file away), a link in the copy's place and a link in the directory's.
-// Where the directory is still this user's, the fresh read is kept again, as a file of mode 0600
-// in a directory of mode 0700.
 func TestGhHelpKeepIgnoresACopyThatIsNotTheUsersAlone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -803,12 +728,6 @@ func TestGhHelpKeepIgnoresACopyThatIsNotTheUsersAlone(t *testing.T) {
 	}
 }
 
-// ghOpenPrivate refuses a link in the directory's place and a link in the copy's place where the
-// open itself follows the link: under gVisor, the kernel every Legion pod runs, an open of a link
-// to a directory with O_DIRECTORY|O_NOFOLLOW opens the directory the link names, where Linux
-// answers ELOOP. Here both opens follow every link, so only ghOpenPrivate's own check of each path
-// can refuse one; a directory and a copy that are no link are still opened.
-//
 //nolint:paralleltest // it sets the package variables ghOpenAt and ghOpenDir.
 func TestGhOpenPrivateRefusesALinkItsOpenFollowed(t *testing.T) {
 	openDir, openAt := ghOpenDir, ghOpenAt
@@ -865,9 +784,6 @@ func TestGhOpenPrivateRefusesALinkItsOpenFollowed(t *testing.T) {
 	}
 }
 
-// ghPrivate, the check a copy and its directory are each read under, holds a file owned by the
-// user it is asked about with no permission for its group or others, and no file of another
-// user's or one its group or others may read or write.
 func TestGhPrivateIsTheUsersAlone(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "copy")

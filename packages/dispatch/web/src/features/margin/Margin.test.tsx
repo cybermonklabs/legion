@@ -1091,7 +1091,6 @@ test("composeForMark rejects when the composer is dismissed unsaved", async () =
   }
 });
 
-/** The words of CORE-1's spec a compose opened on the selection is anchored to. */
 const SELECTION_ANCHOR = {
   artifact: specArtifact.id,
   mark_id: "m-9",
@@ -1099,9 +1098,6 @@ const SELECTION_ANCHOR = {
   quote: "jumps over the lazy dog",
 };
 
-/** CORE-1's spec on a fake document runtime whose editor comments on its selection - the
- *  selection bar's Comment, and the editor's chord - by opening a compose on `SELECTION_ANCHOR`,
- *  as the real editor does once it has written the selection's mark (`commentOnSelection`). */
 function specCommentingOnSelection(): FakeDocumentRuntime {
   const fake = fakeDocumentRuntime({ text: "The quick brown fox jumps over the lazy dog." });
   const createEditor = fake.runtime.createEditor;
@@ -1118,13 +1114,6 @@ function specCommentingOnSelection(): FakeDocumentRuntime {
   return fake;
 }
 
-// The compose's own close - Close or Escape over an empty field, Close and then Discard of the
-// question it asks over a draft, or Discard draft over a send the reader stopped - takes it out of
-// the margin. On a desktop the reader opens a compose from a selection in the document, with the
-// selection bar's Comment, whose press leaves the focus where it is, or with the editor's chord,
-// which acts only while the editor has the focus: the document editor is the compose's opener, and
-// the focus goes back to it. A compose the margin showed on arrival has no opener, and the focus
-// goes to the Comments tab.
 test.each([
   "Close",
   "Escape in the field",
@@ -1188,7 +1177,6 @@ test.each([
         return editor;
       });
       if (!stopped) {
-        // The real editor's root is editable text, which takes the focus.
         documentEditor.root.contentEditable = "true";
         act(() => documentEditor.root.focus());
         documentEditor.selectionEmpty = false;

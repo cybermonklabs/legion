@@ -200,10 +200,6 @@ const sentBack: Comment = {
   ...commentDeliveryFields(),
 };
 
-/** Draws an open ask with no options in the page's main content, as the shell draws it - the
- *  region a held control hands the focus on in - writes question-shaped words in its box and
- *  presses Answer, which offers the pair with Ask back instead focused, then Tabs on to Answer with
- *  it anyway and answers that button. The thread is read again once a question back lands. */
 async function focusAnswerAnyway(user: UserEvent) {
   const asked = openAsk({ options: [] });
   const { view } = renderCard(
@@ -230,9 +226,6 @@ async function focusAnswerAnyway(user: UserEvent) {
   return { anyway, box, view };
 }
 
-// `b` pressed from Answer with it anyway sends the box as a question back, and the question's
-// landing takes the offered pair away with the button that held the focus: the focus goes on to
-// the card's Answer, which stays, never to the page body.
 test("`b` on Answer with it anyway hands the focus on once its question back lands", async () => {
   const user = userEvent.setup();
   const landing = Promise.withResolvers<Comment>();
@@ -251,9 +244,6 @@ test("`b` on Answer with it anyway hands the focus on once its question back lan
   }
 });
 
-// After Dispatch refused a question back, Answer with it anyway stands refused, already held as
-// `b` presses it again, so that hold is no write of the retried question back: the press `b` arms
-// is held through that question back's own answer, and its landing still hands the focus on.
 test("`b` again on Answer with it anyway after a refused question back hands the focus on once it lands", async () => {
   const user = userEvent.setup();
   const landing = Promise.withResolvers<Comment>();
@@ -266,7 +256,6 @@ test("`b` again on Answer with it anyway after a refused question back hands the
     await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
     await card().findByRole("alert");
     expect(anyway).toHaveAttribute("aria-disabled", "true");
-    // The reader goes elsewhere, which ends that first press, and comes back.
     await user.click(box);
     act(() => anyway.focus());
     posted.mockImplementation(() => landing.promise);
@@ -582,9 +571,6 @@ test("a failed rewrite reads Rewrite failed, its reason only in the tooltip, and
   }
 });
 
-// `r` presses no control, and its retry draws Rewriting… in the badge's place at once: from the
-// badge, the focus goes on to a control of the card that stays, never to the page body. The card
-// stands in the page's main content, as the shell draws it, the region the focus is handed on in.
 test("`r` on Rewrite failed hands the focus on at its press", async () => {
   const user = userEvent.setup();
   const stopFocusFixup = emulateChromiumFocusFixup();

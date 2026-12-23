@@ -27,7 +27,6 @@ const (
 	nearCopyNotMade = "not_made"
 )
 
-// NearCopyOutcomes are the outcomes recorded by the near-copy gate.
 var NearCopyOutcomes = []string{nearCopyRefused, nearCopyForced, nearCopyNudged, nearCopyPassed, nearCopyNotMade}
 
 const (
@@ -36,7 +35,6 @@ const (
 	nearCopyNotMadeUnrecorded = "unrecorded"
 )
 
-// NearCopyNotMadeReasons describe why a near-copy check has no result.
 var NearCopyNotMadeReasons = []string{nearCopyNotMadeBound, nearCopyNotMadeFailed, nearCopyNotMadeUnrecorded}
 
 const (
@@ -46,7 +44,6 @@ const (
 	nearCopyStageScore   = "score"
 )
 
-// NearCopyReadStages are the stages at which a near-copy read can end.
 var NearCopyReadStages = []string{nearCopyStageConnect, nearCopyStageTerms, nearCopyStageKeys, nearCopyStageScore}
 
 const nearCopyRecordTimeout = time.Second

@@ -37,14 +37,11 @@ export function GitHubAccountSection(): ReactNode {
     onMutate: pressOfWrite,
     onSuccess: (status, _input, press: WritePress) => {
       invalidateGitHubSnippets();
-      // A disconnect that landed with no answer stays held through the account's re-read, which
-      // is what takes Disconnect away.
       if (status === null) {
         return holdThroughRead(invalidateWaitingForPaused(queryClient, query.queryKey), press);
       }
       replaceQueryData(queryClient, query.queryKey, () => status);
     },
-    // So does one that may have been made: the same read draws it.
     onError: (error, _input, press) =>
       endedWithoutVerdict(error)
         ? holdThroughRead(invalidateWaitingForPaused(queryClient, query.queryKey), press ?? null)

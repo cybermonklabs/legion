@@ -31,45 +31,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// The tests of what Dispatch's keyed layer answers a status write the daemon made under a key and
-// sent again: a key past its window, whose repeat Dispatch runs afresh; KEY_COMMITTED, which says
-// that some transaction of the key's request committed and not which one, so the issue's Dispatch
-// event log decides; and a close whose settlement of its documents commits aside from the request
-// and marks no key, so the repeat is answered the close's own kept answer. Every answer is the real
-// scratch Dispatch's. A test changes only what a day's wait or a lost answer leaves in the key's own
-// row of Dispatch's request_keys, with the statements Dispatch's own keyed-layer tests use
-// (request_keys_test.go: TestAKeyPastItsWindowIsUnusedAgain's age and loseAnswer), each scoped to
-// the one key's row. No test writes committed_at, which only the key's own request's transactions
-// set, and none builds a Dispatch answer.
-
-// scratchAgentKeyLogin is the login a scratch Dispatch keeps the keys of the shared agent bearer
-// under (Dispatch's requestKeyAgentToken): the bearer the daemon's client sends.
 const scratchAgentKeyLogin = "agent-token"
 
-// expireScratchKey ages a key's row past the key's window (IdempotencyKeyTTL, a day), as
-// TestAKeyPastItsWindowIsUnusedAgain ages one: a repeat that finds the row before the sweep does
-// takes the key as unused, deletes the row and runs the request again.
 const expireScratchKey = `update request_keys set created_at = now() - interval '25 hours'
 	where login = $1 and idempotency_key = $2`
 
-// loseScratchAnswer leaves a key's row as a Dispatch process that died after its request committed,
-// and before the answer was kept, leaves it (loseAnswer of Dispatch's request_keys_test.go): the
-// stored answer cleared and the lease long lapsed. It touches only a row beside a commit its
-// request's own transaction marked, and it writes no committed_at.
 const loseScratchAnswer = `update request_keys set status = null, headers = null, response = null,
 	leased_at = now() - interval '2 minutes'
 	where login = $1 and idempotency_key = $2 and committed_at is not null`
 
-// scratchKeyRow is a scratch Dispatch's request_keys row of one key of the shared agent bearer: the
-// status of the answer it keeps (0 for none), whether its request committed a write (committed_at),
-// and whether the row stands past the key's window.
 type scratchKeyRow struct {
 	status    int
 	committed bool
 	expired   bool
 }
 
-// readScratchKey reads key's row from the scratch Dispatch database at database.
 func readScratchKey(ctx context.Context, database, key string) (scratchKeyRow, error) {
 	conn, err := pgx.Connect(ctx, database)
 	if err != nil {
@@ -88,8 +64,6 @@ func readScratchKey(ctx context.Context, database, key string) (scratchKeyRow, e
 	return row, nil
 }
 
-// updateScratchKey runs statement, expireScratchKey or loseScratchAnswer, on key's row of the
-// scratch Dispatch database at database, and answers how many rows it changed.
 func updateScratchKey(ctx context.Context, database, statement, key string) (int64, error) {
 	conn, err := pgx.Connect(ctx, database)
 	if err != nil {
@@ -103,7 +77,6 @@ func updateScratchKey(ctx context.Context, database, statement, key string) (int
 	return tag.RowsAffected(), nil
 }
 
-// scratchKeyOf is readScratchKey on the test's own goroutine.
 func scratchKeyOf(t *testing.T, database, key string) scratchKeyRow {
 	t.Helper()
 	row, err := readScratchKey(context.Background(), database, key)
@@ -113,7 +86,6 @@ func scratchKeyOf(t *testing.T, database, key string) scratchKeyRow {
 	return row
 }
 
-// ownWriteRowText is one row of the daemon's fenced status writes as ownWriteRowsIn reads it.
 func ownWriteRowText(reading int64, status string, requester claim.Role, person string) string {
 	quoted := func(value string) string {
 		if value == "" {
@@ -124,7 +96,6 @@ func ownWriteRowText(reading int64, status string, requester claim.Role, person 
 	return fmt.Sprintf("(%d,%s,%s,%s)", reading, status, quoted(string(requester)), quoted(person))
 }
 
-// ownWriteOperationAt is the key and the landed sequence of issue's row at reading.
 func ownWriteOperationAt(t *testing.T, pool *store.Pool, issue string, reading int64) (string, int64) {
 	t.Helper()
 	var operation string
@@ -136,7 +107,6 @@ func ownWriteOperationAt(t *testing.T, pool *store.Pool, issue string, reading i
 	return operation, landed
 }
 
-// failureOf is a route's refusal as it answered it.
 func failureOf(t *testing.T, answer *httptest.ResponseRecorder) api.Failure {
 	t.Helper()
 	var failure api.Failure
@@ -146,8 +116,6 @@ func failureOf(t *testing.T, answer *httptest.ResponseRecorder) api.Failure {
 	return failure
 }
 
-// keyedStatusSend is one status request a route sent through a test's client, and Dispatch's
-// real answer to it.
 type keyedStatusSend struct {
 	reading dispatch.Issue
 	status  string
@@ -155,13 +123,6 @@ type keyedStatusSend struct {
 	err     error
 }
 
-// expiredKeyRetry is the real Dispatch client of a second set_status request of an original
-// write, the same status asked by the same asker at the same reading
-// (record.OwnWriteAsker.SameWrite), which the route sends again under the original's key. Its
-// route's read of the child is a real read, taken before the original write goes and held until
-// the test releases it, so the route's own check of the caller's reading passes and the request
-// reaches Dispatch's keyed layer at that reading. It keeps each status request it sends with
-// Dispatch's answer, which the route gets unchanged.
 type expiredKeyRetry struct {
 	dispatch.Client
 	reading  *fenceOrderGate
@@ -192,10 +153,6 @@ func (d *expiredKeyRetry) sends() []keyedStatusSend {
 	return slices.Clone(d.sent)
 }
 
-// lostRefusalDispatch is the real Dispatch client of an original set_status request that Dispatch
-// refuses, and whose refusal its route never gets: a real message overtakes the request's reading
-// first, as causalRefused's does, Dispatch refuses the request ISSUE_CHANGED and keeps that answer
-// under its key, and the connection then ends, so the route cannot tell whether its write landed.
 type lostRefusalDispatch struct {
 	dispatch.Client
 	mu   sync.Mutex
@@ -221,9 +178,6 @@ func (d *lostRefusalDispatch) sends() []keyedStatusSend {
 	return slices.Clone(d.sent)
 }
 
-// startKeyedStatusRoute starts the real set_status route over client for asker, who decided todo
-// on the child at sequence: the operator's grant for a person, a session's controller grant for
-// the controller, as beginCausalRoute mints them.
 func startKeyedStatusRoute(t *testing.T, r *causalRig, client dispatch.Client, asker claim.Role, session string, sequence int64) *fenceOrderHTTP {
 	t.Helper()
 	var grant credential.Grant
@@ -244,9 +198,6 @@ func startKeyedStatusRoute(t *testing.T, r *causalRig, client dispatch.Client, a
 	})
 }
 
-// runExpiredKeyRetry is one row of TestAnExpiredKeysFreshRefusalKeepsTheOriginalRequestAgainstScratchDispatch:
-// asker's original todo on the closed child, committed with its answer lost or refused with its
-// refusal lost, and asker's second request of that same write after the original's key expired.
 func runExpiredKeyRetry(t *testing.T, asker claim.Role, committed bool) {
 	t.Helper()
 	d, client, rootSeq := causalDispatch(t)
@@ -292,7 +243,6 @@ func runExpiredKeyRetry(t *testing.T, asker claim.Role, committed bool) {
 		t.Fatalf("the rows after the original write = %q, want its own, %q", got, rows)
 	}
 
-	// The original key's row as Dispatch kept it, then past its window.
 	kept := scratchKeyOf(t, database, key)
 	wantKept := http.StatusOK
 	if !committed {
@@ -347,9 +297,6 @@ func runExpiredKeyRetry(t *testing.T, asker claim.Role, committed bool) {
 		if len(events) != 1 || events[0].kind != "message.created" || len(statusEvents) != 0 {
 			t.Fatalf("the events after the original reading = %+v, want only the message that overtook it, no status event", events)
 		}
-		// The next write past the message: its own fact would pass over the original's reading, so
-		// its preparation reads the event log, which holds no status event of the original's, and
-		// drops the original's row before the fact applies (intake.SettleOwnWrites).
 		fresh := r.beginCausalRoute(t, record.RequesterPerson, causalLanded)
 		if fresh.readingSeq != reading.LastSeq+1 || fresh.own == nil || fresh.echo == nil || fresh.request == nil {
 			t.Fatalf("the next write = %+v, want its committed request past the message at %d", fresh, reading.LastSeq+1)
@@ -374,9 +321,6 @@ func runExpiredKeyRetry(t *testing.T, asker claim.Role, committed bool) {
 		t.Fatalf("the status events after the original reading = %+v, Dispatch at %d; want only the original's todo at %d",
 			statusEvents, before.LastSeq, original.echo.Seq)
 	}
-	// A later todo of another asker on the child the original reopened: its own fact would pass over
-	// the original's event, so its preparation applies that event first, from the event log, with
-	// the original's asker, and the later todo only reasserts the status of the change it opened.
 	laterAsker := claim.RoleController
 	if asker == claim.RoleController {
 		laterAsker = record.RequesterPerson
@@ -395,7 +339,6 @@ func runExpiredKeyRetry(t *testing.T, asker claim.Role, committed bool) {
 		t.Fatalf("the rows after the event log applied the original = %q, want none", left)
 	}
 	r.started(mnwChild, 2, asker)
-	// The consumer's own deliveries of both events come after and change nothing.
 	r.consumerApply(t, *original.echo)
 	original.echoApplied = true
 	r.consumerApply(t, *later.echo)
@@ -405,23 +348,6 @@ func runExpiredKeyRetry(t *testing.T, asker claim.Role, committed bool) {
 		[]causalRouteAction{{write: 0, kind: "write"}, {write: 1, kind: "write"}, {write: 1, kind: "own"}, {write: 0, kind: "echo"}, {write: 1, kind: "echo"}})
 }
 
-// A status write a caller asked for whose answer never reached its route, and a second request of
-// that same write, the same status asked by the same asker at the same reading, which the route
-// sends again under the original's key (record.OwnWriteAsker.SameWrite). The second request's real
-// read of the child is taken before the original write goes and held, so the route's own check of
-// the caller's reading passes and the request reaches Dispatch at that stale reading. Before it is
-// released, the original key's row in Dispatch's own request_keys is aged past the key's window: a
-// day's wait. Dispatch then takes the key as unused, runs the request afresh and refuses it
-// ISSUE_CHANGED, naming the key back and not replayed, and keeps that run's own row. The refusal is
-// a verdict on the repeat alone and says nothing of the original request, so the route answers 409
-// and keeps the original's row with its asker, and no request is recorded. The issue's event log
-// settles the row once a later write's own fact would pass over it (catchUpOwnWrites, from the
-// route's prepareObserved). An original that committed is applied as its own event with its
-// asker: its request stands exactly once, carried by the change it opened, the later todo only
-// reasserts that change's status, and the consumer's late delivery of either event changes
-// nothing. An original Dispatch refused left a message and no status event past its reading, so
-// the log drops its row and the later write's request stands alone. Each request then meets its
-// asker's withdrawal and close rules (assertCausalRequests).
 func TestAnExpiredKeysFreshRefusalKeepsTheOriginalRequestAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -437,43 +363,27 @@ func TestAnExpiredKeysFreshRefusalKeepsTheOriginalRequestAgainstScratchDispatch(
 	}
 }
 
-// closeSend is one request of close_root's status write, and Dispatch's real answer to it.
 type closeSend struct {
 	write   dispatch.AcceptanceWrite
 	written dispatch.Issue
 	err     error
 }
 
-// eventsRead is one read of an issue's event log the route made through a test's client: the
-// issue, the sequence it read after, and how many close requests the client had sent by then.
 type eventsRead struct {
 	issue string
 	after int64
 	sent  int
 }
 
-// lostCloseAnswer is the real Dispatch client of close_root, but for the answer to the close's
-// first request. Once Dispatch has answered that request, landed or refused ISSUE_CHANGED, and has
-// kept that answer under its key, the route gets a broken connection in place of the answer, and
-// the client leaves the key's row as a Dispatch process that died between the request's commit and
-// the keeping of its answer leaves it (loseScratchAnswer). That statement clears only an answer kept
-// beside a commit the key's request marked, so the row of a request that committed nothing keeps
-// its answer, as when the connection ends after Dispatch kept it. Every request is the route's own,
-// sent by the route through the real client, and every other answer is Dispatch's, unchanged: the
-// route's own retry under the same key meets what Dispatch makes of the row. A first answer of any
-// other kind, or a row the client cannot read or change, goes to the route as it came. It records
-// each read of an event log the route makes, and passes the read to Dispatch unchanged.
 type lostCloseAnswer struct {
 	dispatch.Client
 	database string
 	mu       sync.Mutex
 	sent     []closeSend
 	reads    []eventsRead
-	// kept is the first request's key row as Dispatch kept it, lost the rows loseScratchAnswer
-	// changed, and lostErr why it could not read or change them.
-	kept    scratchKeyRow
-	lost    int64
-	lostErr error
+	kept     scratchKeyRow
+	lost     int64
+	lostErr  error
 }
 
 var errCloseAnswerLost = errors.New("the connection ended before Dispatch's answer to the close arrived")
@@ -503,30 +413,22 @@ func (d *lostCloseAnswer) EventsAfter(ctx context.Context, key string, after int
 	return d.Client.EventsAfter(ctx, key, after)
 }
 
-// outcome is every request the client sent, and what it found and changed of the first one's row.
 func (d *lostCloseAnswer) outcome() ([]closeSend, scratchKeyRow, int64, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return slices.Clone(d.sent), d.kept, d.lost, d.lostErr
 }
 
-// logReads is every read of an event log the route made through the client.
 func (d *lostCloseAnswer) logReads() []eventsRead {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return slices.Clone(d.reads)
 }
 
-// closeDecisionAsk is a document that holds one ask block, which becomes an ask only once Dispatch
-// settles the document.
 const closeDecisionAsk = "# Close decision\n\n:::ask{#close-unchanged urgency=\"med\" multiple=\"false\"}\nDoes the tree close with no change?\n:::\n"
 
-// closeRootReason is the reason of every close_root the tests make.
 const closeRootReason = "The human decided no change is needed."
 
-// scratchSettlementOf reads, from the scratch Dispatch database at database, how many settlements
-// the document artifact still owes (doc_settlements_pending), and how many asks issue holds and how
-// many of them are open.
 func scratchSettlementOf(t *testing.T, database, artifact, issue string) (pending, asks, open int) {
 	t.Helper()
 	ctx := context.Background()
@@ -543,7 +445,6 @@ func scratchSettlementOf(t *testing.T, database, artifact, issue string) (pendin
 	return pending, asks, open
 }
 
-// statusWritesOf is every status write the outbox holds for issue, oldest first.
 func statusWritesOf(t *testing.T, r *mnwRig, issue string) []record.StatusWrite {
 	t.Helper()
 	rows, err := r.pool.Query(r.ctx, `select payload from outbox where issue = $1 and kind = $2 order by id`, issue, string(record.OutboxKindDispatchStatus))
@@ -565,9 +466,6 @@ func statusWritesOf(t *testing.T, r *mnwRig, issue string) []record.StatusWrite 
 	return writes
 }
 
-// deliverLogged delivers events, oldest first, as the Dispatch consumer delivers them: an issue
-// fact through the daemon's preparation (consumerApply), any other fact through the handlers, and
-// an event the consumer applies nothing of not at all.
 func deliverLogged(t *testing.T, r *causalRig, events []loggedEvent) {
 	t.Helper()
 	for _, event := range events {
@@ -581,16 +479,6 @@ func deliverLogged(t *testing.T, r *causalRig, events []loggedEvent) {
 	}
 }
 
-// newCloseRootRig is the smallest close_root the real workflow takes, over a real Dispatch whose
-// documents settle an hour after a change (DISPATCH_TEST_SETTLE_DELAY) and so wait for a close to
-// settle them first. The person makes project ACME on acme/widgets and its one issue, ACME-1. With
-// a document, the person uploads it while the issue is open and carries no label, which leaves the
-// document owing its settlement and no ask indexed. Then the person moves ACME-1 to in_progress
-// under the legion label. The daemon records it as admission leaves a root, at that sequence:
-// admitted, holding its slot, its tree's lifecycle open, with no child, gate, pull request or
-// resting root anywhere. The root's architect is supervised so that its grant redeems, as
-// newCausalRig's is. It answers the rig and the document's id, "" where document is "" and nothing
-// was uploaded.
 func newCloseRootRig(t *testing.T, document string) (*causalRig, string) {
 	t.Helper()
 	server := startScratchDispatchOn(t, scratchDispatchOptions{env: []string{"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_SETTLE_DELAY=1h"}})
@@ -663,8 +551,6 @@ func newAdmittedCloseRootRig(t *testing.T, d *mnwDispatch, client *dispatch.HTTP
 	return &causalRig{mnwRig: r, d: d, client: client, sup: sup, grants: credential.New(nil), owner: owner, architect: machine.Claim()}
 }
 
-// keyCommittedAPI is the daemon's API over client with the real workflow as the acceptance judge,
-// sending a keyed request again a millisecond after an answer that settles nothing.
 func keyCommittedAPI(r *causalRig, client dispatch.Client) http.Handler {
 	return api.NewServer("127.0.0.1", 0, api.Options{Project: mnwToken, DispatchProject: mnwProject,
 		Steps: config.DesignGateRootIssues.Steps(), Supervisor: r.sup, Grants: r.grants, Pool: r.pool, Record: r.records,
@@ -696,15 +582,8 @@ func (d *lateCloseRefusal) SetStatusAtKeyed(ctx context.Context, read dispatch.I
 	return d.Client.SetStatusAtKeyed(ctx, read, status, key)
 }
 
-// A refused close_root undoes its own Dispatch close: directly where the write back reaches
-// Dispatch, else through the queued set-back. Where a person closes the parent after the daemon's
-// close and before its undo, Dispatch keeps both closed and answers the undo with the child as it
-// stands (dispatch.StatusKept): the daemon writes nothing back, leaves no set-back queued, and
-// keeps no row of its own status write that the child's next event would take as the daemon's.
 func TestARefusedCloseRootReopensItsDispatchChild(t *testing.T) {
 	t.Parallel()
-	// The rule is read at boot, after its project exists. All four rows use that same
-	// server and rule, but each has its own pair of Dispatch issues and daemon database.
 	board := startScratchDispatchOn(t, scratchDispatchOptions{})
 	dispatchCall(t, board.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": mnwProject, "name": "Refused close"}, nil)
 	dispatchCall(t, board.base, http.MethodPut, "/api/v1/projects/"+mnwProject+"/default-repository", map[string]string{"repo": liveRepo}, nil)
@@ -716,12 +595,8 @@ func TestARefusedCloseRootReopensItsDispatchChild(t *testing.T) {
 	for _, c := range []struct {
 		name                    string
 		childTitle, parentTitle string
-		// direct has the route's write back reach Dispatch. Without it the stand-in fails that write
-		// in transport, and the outbox's queued set-back makes the undo.
-		direct bool
-		// personClosesParent has a person close the parent after the daemon's close and before its
-		// undo: Dispatch keeps both closes, and the undo writes nothing.
-		personClosesParent bool
+		direct                  bool
+		personClosesParent      bool
 	}{
 		{name: "direct undo", direct: true, childTitle: "Export invoice receipts", parentTitle: "Improve monthly billing"},
 		{name: "queued set-back", childTitle: "Move expired logs", parentTitle: "Reduce storage use"},
@@ -749,8 +624,6 @@ func TestARefusedCloseRootReopensItsDispatchChild(t *testing.T) {
 			running := r.issue(child.Key)
 			direct, closesParent := c.direct, c.personClosesParent
 			remote := &lateCloseRefusal{Client: client, deferUndo: !direct}
-			// The person's close before the direct undo is made in the close's own answer, before the
-			// route judges the close and writes it back; its status is checked once the route answers.
 			var parentClosed atomic.Int64
 			remote.after = func(ctx context.Context) error {
 				if closesParent && direct {
@@ -775,9 +648,6 @@ func TestARefusedCloseRootReopensItsDispatchChild(t *testing.T) {
 			if closesParent && direct && parentClosed.Load() != http.StatusOK {
 				t.Fatalf("the person's close of the parent before the direct undo answered %d, want 200", parentClosed.Load())
 			}
-			// A deferred undo's direct write back failed in transport (lateCloseRefusal), which
-			// settles nothing: its row stands, as for any write that may have landed, until the
-			// issue's next event takes it. Only a row the outbox's set-back leaves is the set-back's.
 			var unsettled []string
 			if remote.deferUndo {
 				if shown := scratchIssueOf(t, board.base, child.Key); shown.Status != "done" {
@@ -819,8 +689,6 @@ func TestARefusedCloseRootReopensItsDispatchChild(t *testing.T) {
 	}
 }
 
-// closeRootThrough makes the root architect's close_root of mnwRoot through handler, under a grant
-// of its own, and answers the route's answer.
 func closeRootThrough(t *testing.T, r *causalRig, handler http.Handler) *httptest.ResponseRecorder {
 	t.Helper()
 	grant, err := r.grants.Mint(r.architect)
@@ -832,16 +700,8 @@ func closeRootThrough(t *testing.T, r *causalRig, handler http.Handler) *httptes
 	}).finish(t)
 }
 
-// assertCloseTaken checks that the close_root of mnwRoot the route answered 200 was taken, the
-// close's status landed at landed by its request under key at landedReading, and the root first
-// read at reading. The workflow took the close: the root is done, lingering and out of its slot,
-// with the close's own status row queued and every set-back dropped. The request's row stands for
-// the done's own event, the one status change Dispatch's log holds after reading, the daemon's.
-// Delivered as the consumer delivers them, the events after reading take that row and leave the
-// root as the close left it, with no request.
 func assertCloseTaken(t *testing.T, r *causalRig, reading, landedReading, landed int64, key string) {
 	t.Helper()
-	// This synchronous rig has no timer to pay the close's admission pass.
 	settleOwedPasses(t, r.pool, r.handlers...)
 	closed := r.issue(mnwRoot)
 	if closed.Phase != phase.Done || closed.Status != record.DoneStatus || !closed.Lingers() || r.slotted(mnwRoot) {
@@ -877,19 +737,6 @@ func assertCloseTaken(t *testing.T, r *causalRig, reading, landedReading, landed
 	}
 }
 
-// The root architect's close_root of an admitted root, judged by the real workflow, over a real
-// Dispatch where the root's document owes its settlement of an ask block. Dispatch settles the
-// document before the close's status transaction (settleIssueBeforeClose), aside from the request's
-// attempt, since the settlement is not the request's write: its commit opens the ask and appends
-// ask.opened, and marks no Idempotency-Key. The status transaction then finds the issue past the
-// close's reading and refuses it ISSUE_CHANGED, writing no status, and the key keeps that answer
-// beside no commit. The first answer is lost on its way to the route (lostCloseAnswer), and the
-// route's own retry of the same request under the same key is answered that kept refusal,
-// replayed: Dispatch's verdict on the request, not KEY_COMMITTED. So the route drops the request's
-// row and retires its set-back, reads the issue again, and makes the close under a new key at that
-// reading. The ask is open already, so that request opens no second one, its status lands, and the
-// workflow takes the close (assertCloseTaken). Dispatch's log after the first reading holds the one
-// ask.opened, before the second reading, and one status change, the daemon's done.
 func TestACloseRootsSettlementMarksNoKeySoItsRefusalReplaysAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	r, artifact := newCloseRootRig(t, closeDecisionAsk)

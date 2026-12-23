@@ -97,13 +97,6 @@ const (
 	signedInLogin = "alice@d.example"
 )
 
-// A browser opens a document's socket on every page load and every reconnect, and an eviction or a
-// deploy reconnects every browser of a room at once. Admitting one reads what it needs once: the
-// document's issue once, whether the room is warm or cold and with the Hocuspocus authentication
-// frame the provider sends once the socket is open, the caller once, by the socket's credential
-// rule, whose caller the sight gate behind it reads to refuse a restricted member at the upgrade,
-// and what that caller sees once, since the check behind the gate reads the viewer the gate
-// carried (documentSocketViewer, roomReadBy, viewerAt).
 // If this test fails because it is brittle, delete it.
 func TestASocketOpenReadsTheIssueAndTheCallerOnce(t *testing.T) {
 	t.Parallel()
@@ -160,11 +153,6 @@ func TestASocketOpenReadsTheIssueAndTheCallerOnce(t *testing.T) {
 	}
 }
 
-// TestARestrictedMemberIsRefusedEitherSocket: both sockets stand behind the sight gate's
-// until-private rule at the upgrade (holdUntilPrivate): a restricted member's cookie is refused
-// 403 RESTRICTED_MEMBER on GET /ws/live and on GET /ws/doc/{room} before either socket opens,
-// though that member is on the access list of the document's project, and a full member's cookie
-// opens both on the same server.
 func TestARestrictedMemberIsRefusedEitherSocket(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

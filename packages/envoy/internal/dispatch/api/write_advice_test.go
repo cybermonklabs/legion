@@ -202,9 +202,6 @@ func TestWriteAdviceOmitsDecisionBlocksWhenMarkdownCannotBeParsed(t *testing.T) 
 	}
 }
 
-// An advised response is the payload's own fields with "advice" after them, each value byte for
-// byte as it encodes alone, with no comma after a payload that has no field; a payload that is no
-// JSON object is refused.
 // If this test fails because it is brittle, delete it.
 func TestAnAdvisedResponseWritesTheAdviceAfterThePayloadsOwnFields(t *testing.T) {
 	t.Parallel()
@@ -229,8 +226,6 @@ func TestAnAdvisedResponseWritesTheAdviceAfterThePayloadsOwnFields(t *testing.T)
 	}
 }
 
-// A code block before an ask - a spec that shows a snippet, then asks about it - neither hides the
-// ask from the count nor adds the opening quoted in the code to the openings stored as text.
 func TestReadDocumentBlocksReadsPastCode(t *testing.T) {
 	t.Parallel()
 	blocks := readDocumentBlocks("Context\n\n```md\n:::ask{urgency=\"med\"}\n```\n\n:::ask{urgency=\"med\"}\nShip it?\n:::\n\nThen write :::callout{kind=\"note\"} as text.\n")
@@ -239,8 +234,6 @@ func TestReadDocumentBlocksReadsPastCode(t *testing.T) {
 	}
 }
 
-// An opening longer than the stretch an example quotes - a long name, or a long run of colons - is
-// quoted whole rather than taking the write's response down after the write committed.
 func TestReadDocumentBlocksQuotesLongOpenings(t *testing.T) {
 	t.Parallel()
 	name := strings.Repeat("n", 90)
@@ -252,10 +245,6 @@ func TestReadDocumentBlocksQuotesLongOpenings(t *testing.T) {
 	}
 }
 
-// A typed block opening a document stores as text - inside a line, where the parser cannot make
-// it a block - is reported beside the decision-block count, so a writer who meant a block hears
-// that it is text rather than only that the document holds no decisions (LEGION-416). A mention
-// in code is not an opening, and a document whose openings all became blocks reports none.
 func TestWriteAdviceReportsTypedBlockOpeningsStoredAsText(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -434,9 +423,6 @@ func TestWriteAdviceCountsSessionWritesSinceLastHumanEvent(t *testing.T) {
 	}
 }
 
-// Each session hears its own consecutive-write count, not the issue's: the client renders the
-// number as "You've sent N messages on KEY with no human response", so a second session's writes
-// must not inflate the first session's count, and a human event resets both.
 func TestWriteAdviceCountsOnlyTheCallingSessionsOwnWrites(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{clock: clocktest.Held(), settle: pastTheRun})
@@ -653,11 +639,6 @@ func rawAdviceFields(t *testing.T, what, responseBody string) map[string]json.Ra
 	return rawAdvice
 }
 
-// A Legion child issue sits in triage until its daemon releases it, so a write there has to say
-// who owns the status: the client prints no triage line on such an issue rather than telling the
-// session to do the one thing the daemon undoes. The answer is the claim routes' own helper, so
-// it reads the label in whatever case it was typed and the issue's parents' labels too, and it is
-// resolved only where it decides that line - a session's write on an issue still in triage.
 func TestWriteAdviceAnswersWhoOwnsTheIssuesStatus(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -699,8 +680,6 @@ func TestWriteAdviceAnswersWhoOwnsTheIssuesStatus(t *testing.T) {
 	}
 }
 
-// The walk runs where its answer is used and nowhere else: an issue past triage prints no triage
-// line whatever the answer would be, so an ordinary write on an ordinary issue gains no query.
 func TestWriteAdviceLeavesWhoOwnsTheStatusUnaskedPastTriage(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -723,12 +702,6 @@ func TestWriteAdviceLeavesWhoOwnsTheStatusUnaskedPastTriage(t *testing.T) {
 	}
 }
 
-// The walk is the last advice query and the only one whose failure the advice survives: every
-// issue is created in triage, so it runs for every session-authored `dispatch issue`, and
-// dropping the whole advice for it would drop the two queries already answered - and, on a
-// creation, every suggestion that creation would have offered, since issue_create.go computes
-// and persists them only once the advice survives, after it. A failed walk costs its own field
-// alone.
 func TestWriteAdviceKeepsItsFieldsWhenTheLegionWalkFails(t *testing.T) {
 	t.Parallel()
 	handler, _ := newFailingAdviceHandler(t, "legion_managed_status", 0)
@@ -765,11 +738,6 @@ func TestWriteAdviceKeepsItsFieldsWhenTheLegionWalkFails(t *testing.T) {
 	}
 }
 
-// An edit's advice counts the ask blocks the edit added, as the server's parser reads the document
-// it wrote: an opener is a block inside a blockquote or a list item, or behind more than three
-// colons, and quoted in code it is text - in a fence at the top level, in a fence in a list item,
-// or in indented code. A block the edit moved or reworded was already there. The inserts are the
-// shared table's rows (decisionBlockInsert), and each one's ask blocks are the ids it names.
 func TestDocumentEditAdviceCountsTheAskBlocksTheEditAdded(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -904,15 +872,6 @@ func TestWriteAdviceOnIdempotentExternalIssueCreate(t *testing.T) {
 	}
 }
 
-// A session's write reports its 5,001 writes as the cap, contracts.SessionWritesSinceHumanMax,
-// even with a long issue history. The count's savepoint must carry the 500 ms statement_timeout.
-// Separately, the count's plan must read no more rows of events than the cap's writes and the
-// person's last event (requireAdviceCountThroughItsIndexes), not the issue's events or the whole
-// log. Read the setting
-// before disabling it for the count and its EXPLAIN, so the result depends on the work done, not
-// on how fast Postgres ran. The write's wall-clock time depends on the machine, so it is a service
-// level that only TestWriteAdviceOnALongIssueHistoryAnswersUnderTwoSeconds holds, in benchtime's
-// timing lane.
 func TestWriteAdviceStaysBoundedOnLongIssueHistory(t *testing.T) {
 	t.Parallel()
 	probe := &adviceCountProbe{}
@@ -964,16 +923,7 @@ func TestWriteAdviceStaysBoundedOnLongIssueHistory(t *testing.T) {
 	requireAdviceCountThroughItsIndexes(t, explaintest.OnePlan(t, plan), "the count a session's write sends")
 }
 
-// TestWriteAdviceOnALongIssueHistoryAnswersUnderTwoSeconds is the service level of the row above,
-// in benchtime's timing lane (benchtime.Timing): the session's write on the issue of 5,000 events
-// answers, advice and all, in under two seconds on the machine's clock. The count keeps the
-// 500 ms statement_timeout writeAdvice sets, so a count past it costs the write its advice and
-// fails here; the time includes the hook's read of that setting. The reading is a shared runner's
-// load as much as the advice's own work, so only this twin holds it; the count's plan is the row
-// above's, which every run checks.
-//
 // If this test fails because it is brittle, delete it.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it holds the write's time on the machine's clock to two seconds, which the load of the package's parallel tests could push past.
@@ -1075,9 +1025,6 @@ func seedAdviceHistory(t *testing.T, database *store.Store, issueKey, actor stri
 	}
 }
 
-// A session's write whose advice query cannot finish still commits, without its advice. The
-// query queues on a lock that is released at cleanup or at the shared wait's give-up.
-// The savepoint's 500 ms statement_timeout ends the query first (newFailingAdviceHandler).
 func TestWriteAdviceFailureDoesNotAbortWrite(t *testing.T) {
 	t.Parallel()
 	handler, database := newFailingAdviceHandler(t, "session_writes_since_human", 0)
@@ -1109,8 +1056,6 @@ func TestWriteAdviceFailureDoesNotAbortWrite(t *testing.T) {
 	}
 }
 
-// Only a session's write runs the issue-advice queries, so only a session's document edit can
-// meet one that fails; what it keeps is the document's own block count and the block's check.
 func TestDocumentEditAdviceKeepsCountWhenIssueAdviceFails(t *testing.T) {
 	t.Parallel()
 	handler, _ := newFailingAdviceHandler(t, "session_writes_since_human", 0)

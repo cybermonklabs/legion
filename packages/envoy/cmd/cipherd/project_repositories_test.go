@@ -1,8 +1,3 @@
-// project_repositories_test.go drives GET /v1/project-repositories on the REAL compiled broker,
-// over HTTP, on a real Postgres, with the edge listener's entry read from BROKER_NATS_SERVICES and
-// Dispatch's answer read through BROKER_PROJECT_REPOSITORIES_URL and its token file, as a
-// deployment sets them: what cmd/cipherd wires, and not only what the API package does with what
-// it is given.
 package main
 
 import (

@@ -529,8 +529,6 @@ func openLinkRowHoldsClose(issue, rowIssue string, state record.PullRequestState
 	return rowIssue == issue && state == record.PullRequestOpen
 }
 
-// OpenLinkedHolds reads the recorded-open part of setHolds for the controller's overdue merges.
-// A missing or refused row names no pull request a merger can report.
 func (e *Engine) OpenLinkedHolds(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]*record.LinkedPullRequestRow, error) {
 	rows, err := record.LinkedPullRequestRows(ctx, tx, issues, e.cfg.RepositoryRenames)
 	if err != nil || len(rows) == 0 {

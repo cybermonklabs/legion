@@ -101,18 +101,6 @@ func newClosedInRetroClaim(t *testing.T, h *harness, served, kept int64) (liveCl
 	return implementer, run
 }
 
-// The report of the retro Legion runs after a done issue's close (INFRA-5602's s2, s3). The
-// claim whose worker took that retro's task completes with the rating of the plan and its reason
-// and with no verdict: the route answers 200 and applies the one fact of that report, carrying
-// the run the claim serves, and does nothing else: no status write, since the status stays as
-// the close left it, and no read of GitHub, since the retro pushed nothing. The same report sent
-// again is answered as already recorded, with nothing more applied.
-//
-// Each other shape is refused before the fact is applied, with nothing recorded, so the same
-// report sent again in its right shape is then taken under the key the refused one would have
-// taken: one that carries what no retro's report carries, a verdict or the wake of a production
-// check's pending report. Each refusal names the field. A report with no rating, or with the
-// commit the plugin's step path attaches, is taken (TestARetroReportWithNoRatingIsTaken).
 func TestACompletionOfADoneIssuesRetroAfterItsCloseIsTakenWithItsRating(t *testing.T) {
 	t.Parallel()
 	t.Run("a rating and its reason, and no verdict", func(t *testing.T) {
@@ -178,15 +166,6 @@ func TestACompletionOfADoneIssuesRetroAfterItsCloseIsTakenWithItsRating(t *testi
 	}
 }
 
-// The retro's own turn that was running when a person closed its issue reports the retro the close
-// kept for it (servedRetroRun's second rule). The claim took the task of the
-// retro phase before the close, which carries no retro after a close, so ServingRetro answers none,
-// and the record of that retro names the phase entry of the turn it kept (record.RunRetro.Entry).
-// A completion from the retro's agent serving that run and that entry of the retro's stored role
-// (record.Run.Role) is the retro's report: answered 200, with the one fact of that report applied.
-// The control: the same turn on an earlier entry of the retro, which the record does not name, is
-// no report of that retro, and the done issue refuses it, CHECK_LOOK_NOT_SERVED, with nothing
-// recorded.
 func TestTheRetrosOwnTurnRunningAtTheCloseReportsTheRetroTheCloseKept(t *testing.T) {
 	t.Parallel()
 	const kept = 3
@@ -222,12 +201,6 @@ func TestTheRetrosOwnTurnRunningAtTheCloseReportsTheRetroTheCloseKept(t *testing
 	}
 }
 
-// The retro Legion runs after a done issue's close is what its agent owes while the record holds
-// it open (owedBy, by the rule the completion route takes the retro's report on: servedRetroRun),
-// as an open look of a check is what a tester owes there: the end-of-turn reminder of the claim
-// whose worker took the retro's task names that retro, where the issue's phase, done, names
-// nothing. Once the record ends the retro, here at its bound, the claim owes nothing, though it
-// still serves the retro's run.
 func TestClaimOwedIsTheRetroAfterTheCloseItsAgentWorks(t *testing.T) {
 	t.Parallel()
 	h, _, _ := newEntryHarness(t)
@@ -244,27 +217,6 @@ func TestClaimOwedIsTheRetroAfterTheCloseItsAgentWorks(t *testing.T) {
 	implementer.owesNothing(t)
 }
 
-// A completion that carries no rating, from a claim that still serves a retro of no phase whose
-// report the record already holds, is no second report of that retro (answerCompletion,
-// retroReportRecorded): in implementing, the route reads it as the phase completion it is, and
-// every report of a retro answers as before. The claim keeps the retro's marker until a turn
-// confirms a phase's or a look's task (supervise.Claim.ServingRetro), so a worker whose retro after
-// the close was reported, and whose issue then moved on to a new run in implementing, holds that
-// run's task queued behind the retro's turn while it still serves the retro. The test holds that it
-// does before step 1, which proves nothing without the marker.
-//
-//  1. The worker's completion of implementing, with no rating, is refused HANDOFF_STALE_GENERATION,
-//     naming the queued task, with nothing recorded: no fact and no processed event under the
-//     completion's key. The step reports with t.Errorf, so the steps after it run where it fails.
-//  2. The retro's report sent again, rated, still reaches the retro's route and is answered as
-//     already recorded, with no new fact: the marker stays for it.
-//  3. Once the queued task's turn starts, the same completion is taken as generation 2's one
-//     completion: step 1 spent no key of it.
-//
-// An open retro, one beside the merge, answers as before:
-//
-//  4. Its rated report, carrying a commit, is taken as one RetroReport, and no phase completion is
-//     recorded. Its report with no rating is taken as well (TestARetroReportWithNoRatingIsTaken).
 func TestAnUnratedCompletionAfterItsRetrosReportIsAPhaseCompletion(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -345,11 +297,6 @@ func TestAnUnratedCompletionAfterItsRetrosReportIsAPhaseCompletion(t *testing.T)
 	})
 }
 
-// A reported retro beside the merge leaves its marker on the claim until a phase task's turn
-// starts. When the merger sends the work back within that run, an unrated implementing completion
-// must reach the entry fence, not be taken as a second report of the retro. Its refusal records
-// nothing, the rated retro report remains idempotent, and the same completion applies in the
-// returned task's turn.
 func TestAnUnratedCompletionAfterARetroReportWaitsForTheSameRunsReturnedPhaseTask(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -443,11 +390,6 @@ func TestAnUnratedCompletionAfterARetroReportWaitsForTheSameRunsReturnedPhaseTas
 	}
 }
 
-// A late report with no rating of the retro beside the merge that the merger's return stopped is
-// refused RETRO_NOT_OPEN, naming that stop, with nothing recorded, as the rated one is
-// (TestTheReportOfARetroBesideTheMergeIsTaken). The route reads an unrated completion as no
-// report only of a retro its own report ended (retroReportRecorded), so a retro that ended any
-// other way still answers its agent's late report, rated or not, with the stop.
 func TestAnUnratedLateReportOfARetroTheMergersReturnStoppedIsRefusedNotOpen(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
