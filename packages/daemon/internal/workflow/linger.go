@@ -811,7 +811,8 @@ func (e *Engine) snapshotRow(issue record.Issue, own *record.PullRequest, set []
 }
 
 // keepMergeOfRun writes merge as issue's merge snapshot and answers whether that changed the snapshot.
-func (e *Engine) keepMergeOfRun(ctx context.Context, tx pgx.Tx, issue *record.Issue, merge record.PullRequest) (bool, error) {
+// Refreshing the snapshot of a verifying issue does not take a linked merge.
+func (e *Engine) keepMergeOfRun(ctx context.Context, tx pgx.Tx, issue *record.Issue, merge record.PullRequest, takingLinked bool) (bool, error) {
 	before := issue.Merge
 	if _, err := e.store.PutMergeSnapshot(ctx, tx, issue.Key, e.mergeOf(*issue, merge)); err != nil {
 		return false, err
@@ -822,7 +823,11 @@ func (e *Engine) keepMergeOfRun(ctx context.Context, tx pgx.Tx, issue *record.Is
 	}
 	issue.Merge = fresh.Merge
 	if e.snapshotNames(*issue, merge.Repo, merge.Number) {
-		if err := e.deliveryOfRun(ctx, tx, *issue, issue.Merge); err != nil {
+		var takenLinked *record.PullRequest
+		if takingLinked && merge.Linked && merge.Task == "" {
+			takenLinked = &merge
+		}
+		if err := e.deliveryOfRun(ctx, tx, *issue, issue.Merge, takenLinked); err != nil {
 			return false, err
 		}
 	}
@@ -1021,7 +1026,7 @@ func (e *Engine) judgeVerifyingSet(ctx context.Context, tx pgx.Tx, issue record.
 			return judgedMerge{}, err
 		}
 		if merge != nil {
-			changed, err := e.keepMergeOfRun(ctx, tx, &issue, *merge)
+			changed, err := e.keepMergeOfRun(ctx, tx, &issue, *merge, false)
 			if err != nil {
 				return judgedMerge{}, err
 			}

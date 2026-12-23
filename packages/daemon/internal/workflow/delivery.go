@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func (e *Engine) deliveryOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue, snapshot record.Merge) error {
+func (e *Engine) deliveryOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue, snapshot record.Merge, takenLinked *record.PullRequest) error {
 	run, err := e.store.OpenFlowRunOf(ctx, tx, issue)
 	if err != nil || run == nil {
 		return err
@@ -25,7 +25,12 @@ func (e *Engine) deliveryOfRun(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil {
 		return err
 	}
-	if !record.IssueMerged(own) || own.Number != snapshot.Number || !e.sameRepository(own.Repo, snapshot.Repo) {
+	pr := own
+	linked := own == nil && takenLinked != nil
+	if linked {
+		pr = takenLinked
+	}
+	if !record.IssueMerged(pr) || pr.Number != snapshot.Number || !e.sameRepository(pr.Repo, snapshot.Repo) {
 		judge("not-delivered", "not-the-merging-tasks-own-merge")
 		return nil
 	}
@@ -33,11 +38,17 @@ func (e *Engine) deliveryOfRun(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil {
 		return err
 	}
-	if !ownMergeOfRun(own, issue, retro) {
+	var ofRun bool
+	if linked {
+		ofRun = madeInRun(pr, false, issue, retro)
+	} else {
+		ofRun = ownMergeOfRun(pr, issue, retro)
+	}
+	if !ofRun {
 		judge("not-delivered", "workflow-does-not-attribute-merge-to-run")
 		return nil
 	}
-	legacy, observedInRun, err := e.store.FlowMergeObservation(ctx, tx, issue.Project, *own, run.BeganAt)
+	legacy, observedInRun, err := e.store.FlowMergeObservation(ctx, tx, issue.Project, *pr, run.BeganAt)
 	if err != nil {
 		return err
 	}
@@ -45,16 +56,20 @@ func (e *Engine) deliveryOfRun(ctx context.Context, tx pgx.Tx, issue record.Issu
 		judge("not-delivered", "merge-before-record")
 		return nil
 	}
-	if own.MergedAt.IsZero() && !observedInRun {
+	if pr.MergedAt.IsZero() && !observedInRun {
 		judge("not-delivered", "undated-merge-not-first-observed-in-run")
 		return nil
 	}
-	delivered, err := e.store.DeliverFlowRun(ctx, tx, run.ID, issue, *own, e.now())
+	delivered, err := e.store.DeliverFlowRun(ctx, tx, run.ID, issue, *pr, e.now())
 	if err != nil {
 		return err
 	}
 	if delivered {
-		judge("delivered", "workflow-recorded-own-merge")
+		if linked {
+			judge("delivered", "workflow-took-linked-merge")
+		} else {
+			judge("delivered", "workflow-recorded-own-merge")
+		}
 	} else {
 		judge("not-delivered", "pull-request-already-delivered")
 	}

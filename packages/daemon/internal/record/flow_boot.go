@@ -3,6 +3,7 @@ package record
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -47,13 +48,10 @@ func (s *Postgres) InitFlowBoot(ctx context.Context, tx pgx.Tx, project string, 
 }
 
 func (s *Postgres) seedFlowLegacy(ctx context.Context, tx pgx.Tx, project string) error {
-	// A cleared row no longer says whether it was merged. Treat an undated replay of it as
-	// old rather than crediting a new run without evidence.
+	// A tombstone is written even when a pull request never merged.
 	if _, err := tx.Exec(ctx, `insert into flow_merge_observations (project, repo, number, issue, first_recorded_at)
 		select $1, lower(repo), number, issue, '-infinity' from (
 			select p.repo, p.number, p.issue from pull_requests p join issues i on i.key=p.issue where i.project=$1 and p.state='merged'
-			union all
-			select p.repo, p.number, p.issue from cleared_pull_requests p join issues i on i.key=p.issue where i.project=$1
 			union all
 			select coalesce(nullif(merge_repo,''), nullif(github_repo,''), repo), merge_number, key from issues
 			where project=$1 and merge_number is not null
@@ -94,6 +92,17 @@ func (s *Postgres) seedFlowLegacy(ctx context.Context, tx pgx.Tx, project string
 		}
 		if c.missingRow {
 			keys = append(keys, flowPullKey{c.snapshotRepo, c.number})
+		} else if own == nil && c.number != 0 {
+			sets, err := s.PullRequestSetsOf(ctx, tx, []string{c.key})
+			if err != nil {
+				return err
+			}
+			for _, pr := range sets[c.key] {
+				if pr.Number == c.number && strings.EqualFold(pr.Repo, c.snapshotRepo) && pr.Linked && pr.Task == "" && IssueMerged(&pr) {
+					keys = append(keys, flowPullKey{pr.Repo, pr.Number})
+					break
+				}
+			}
 		}
 		for _, key := range keys {
 			tag, err := tx.Exec(ctx, `insert into flow_legacy_repos (project, repo) select $1, $3
