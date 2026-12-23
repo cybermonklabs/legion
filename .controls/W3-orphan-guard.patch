@@ -1,0 +1,11 @@
+--- a/packages/dispatch/web/src/features/inbox/ThreadPane.tsx
++++ b/packages/dispatch/web/src/features/inbox/ThreadPane.tsx
+@@ -285,7 +285,7 @@
+   // A comment anchored to text of a document opens in that document, whether the document is an
+   // issue's (the row carries `issue`) or a project's (the row carries `document`).
+   const inDocument = row.kind === "comment" && anchor !== undefined;
+-  if (inDocument && !anchor.orphaned && blockId !== null && blockId !== undefined) {
++  if (inDocument && blockId !== null && blockId !== undefined) {
+     return (
+       <ThreadDocumentBody
+         anchor={{ blockId, markId: anchor.mark_id }}

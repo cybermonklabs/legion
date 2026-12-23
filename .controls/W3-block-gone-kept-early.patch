@@ -1,0 +1,11 @@
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -1657,7 +1657,7 @@
+     ) {
+       return null;
+     }
+-    if (footerInBlock || blockGone) return null;
++    if (footerInBlock) return null;
+     return (
+       <div data-inbox-pane-body={paneBody} data-inbox-pane-early="">
+         <InboxOpenPaintScope threadId={item}>
