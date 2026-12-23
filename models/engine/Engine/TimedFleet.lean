@@ -15,6 +15,7 @@ inductive StartResult where
   | timedOut (atTime : Nat)
   | runtimeRefused (atTime : Nat)
   | obsolete (atTime : Nat)
+  | queueExpired (atTime : Nat)
   deriving DecidableEq, Repr
 
 inductive ReleaseActor where

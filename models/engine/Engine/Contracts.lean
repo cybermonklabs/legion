@@ -140,6 +140,7 @@ def Boots {rules : Rules} (r : Runner rules) : Prop :=
 -- Recognize both routings of a timed input; neither is a projected run.
 def timedEvent : RuleRunner.Event → Option TimedFleet.Event
   | .fleet e | .gap (.fleet e) => some e
+  | .acceptReady id => some (.connected id)
   | _ => none
 
 def Seen {rules : Rules} (r : Runner rules) (n : Nat) (e : TimedFleet.Event) : Prop :=
@@ -208,11 +209,7 @@ inductive ActionId where
   | ask (request : Nat) | cancel (request : Nat)
   deriving DecidableEq
 
-structure RetentionRecord where
-  architect : SessionId
-  worker : SessionId
-  deadline : Nat
-  reason : String
+abbrev RetentionRecord := NativeTiming.RetentionRecord
 
 structure IssueModeLedger where
   phase : OpaqueModeDrain.Phase
@@ -1163,7 +1160,7 @@ private def configuredIdle (limits : Limits) (merge : OpaqueMerge.State) : Runne
   sender _ := {}
   senderEvent _ := none
   valid n := ⟨.fleet _ (.native (.tick _)) (by simp [RuleRunner.State.keepsMode])
-    rfl trivial, rfl⟩
+    rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩, rfl⟩
 
 theorem everyConfigurationCanBoot (limits : Limits) (merge : OpaqueMerge.State) :
     ∃ r : Runner Original, ∃ input, Boots r ∧ FitsInputs r input ∧ r.limits = limits := by
@@ -1359,14 +1356,18 @@ noncomputable def project {rules : Rules} (r : Runner rules) (input : InputTrace
     creationOrder := fun i => (selectObserved fun n => Seen r n (.base (.engine (.engine (.create i))))).getD 0
     runtimeReady := fun n id => r.event n = .ingress (.ready id)
     deliveryReceipts := fun _ _ _ => False
-    sourceCommit := fun n => selectObserved fun (source, key, owed) =>
-      ∃ report, source = .report report ∧ ActualReport r n report key owed
+    sourceCommit := fun n => match r.event n with
+      | .workerDueSource event =>
+        (WorkerDueSource.sourceCommit event (r.state (n + 1)).native.workerSources).map
+          fun ((attempt, sequence), key, id) => (.session attempt sequence, key, id)
+      | _ => selectObserved fun (source, key, owed) =>
+        ∃ report, source = .report report ∧ ActualReport r n report key owed
     failureSequence := fun _ _ => none
     actionOf := fun i id act => ∃ n d, (world (r.state n)).agents.decisions id = some d ∧
       d.key.issue = i ∧ act = .worker d.request
     actionIntent := ActionIntentAt r
     actionReceipt := ActualCommit r
-    queueExpired := fun _ _ => False
+    queueExpired := fun n id => r.event n = .queueExpired id
     cancelledStart := CancelledStartAt r
     attemptMode := fun id => (selectObserved fun epoch => ∃ n ticket x, StartWritten r n id ticket ∧
       (world (r.state n)).dispatch.issues ticket.key.issue = some x ∧ x.modeEpoch = epoch).getD 0
@@ -1378,14 +1379,17 @@ noncomputable def project {rules : Rules} (r : Runner rules) (input : InputTrace
     stopFeedInput := fun n s => r.event n = .ingress (.stopFeed s)
     workerLimit := r.limits.worker
     workerActivity := fun n id => (world (r.state n)).daemon.clocks id ≠ (world (r.state (n + 1))).daemon.clocks id
-    keepRunning := fun _ _ => False
+    keepRunning := fun n id => ∃ obligation record,
+      r.event n = .workerClock (.retain obligation record) ∧ record.worker = id
     workerBudget := r.limits.workerBudget
-    workerSpent := fun _ _ => 0
-    workerExhausted := fun _ _ => False
-    retained := fun _ _ => none
+    workerSpent := fun n id => (r.state n).native.spent id
+    workerExhausted := fun n id => r.event n = .workerClock (.exhaust id)
+    retained := fun n id => match r.event n with
+      | .workerClock (.retain owed record) => if id = owed then some record else none
+      | _ => none
     choiceAction := fun n key => ∃ id decision, (world (r.state n)).agents.decisions id ≠ some decision ∧
       (world (r.state (n + 1))).agents.decisions id = some decision ∧ decision.key = key
-    stillWorking := fun n id => input.at n = some (.heartbeat id)
+    stillWorking := fun n id => r.event n = .workerClock (.heartbeat id)
     personAnswer := fun n ask person => input.at n = some (.personAnswer ask person)
     askEscalated := fun _ _ => False
     awaitingChoice := fun n key => (∃ a, (world (r.state n)).currentArchitect key a) ∧
@@ -1445,6 +1449,58 @@ theorem projectedReplyEffects {rules : Rules} (r : Runner rules) (input : InputT
   change (_ ∨ _ ↔ _) ∧ (_ ∨ _ ↔ _) ∧ (_ ∨ _ ↔ _)
   rw [r.senderLabelAt n (.lose req), r.senderLabelAt n (.retry req), r.senderLabelAt n (.silence req)]
   exact ⟨Iff.rfl, or_comm, Iff.rfl⟩
+
+theorem Runner.nativeStepAt {rules : Rules} (r : Runner rules) (n : Nat) (e : RuleRunner.Event)
+    (taken : r.event n = e) (different : ∀ a, e ≠ .sender a) :
+    RuleRunner.Step (r.policy n) (r.state n) (r.owner n) e (r.state (n + 1)) := by
+  have step := r.valid n
+  cases tag : r.senderEvent n with
+  | none =>
+    rw [tag, taken] at step
+    exact step.1
+  | some action =>
+    exact (different action (taken.symm.trans ((r.senderLabelAt n action).mp tag))).elim
+
+theorem projectedQueueExpiry {rules : Rules} (r : Runner rules) (input : InputTrace) (n id : Nat) :
+    (project r input).queueExpired n id ↔ r.event n = .queueExpired id ∧
+      RuleRunner.Step (r.policy n) (r.state n) (r.owner n) (.queueExpired id) (r.state (n + 1)) :=
+  ⟨fun taken => ⟨taken, r.nativeStepAt n _ taken (by intro a impossible; cases impossible)⟩,
+    And.left⟩
+
+theorem projectedWorkerExhaustion {rules : Rules} (r : Runner rules)
+    (input : InputTrace) (n id : Nat) :
+    (project r input).workerExhausted n id ↔ r.event n = .workerClock (.exhaust id) ∧
+      RuleRunner.Step (r.policy n) (r.state n) (r.owner n) (.workerClock (.exhaust id)) (r.state (n + 1)) :=
+  ⟨fun taken => ⟨taken, r.nativeStepAt n _ taken (by intro a impossible; cases impossible)⟩,
+    And.left⟩
+
+theorem projectedRetention {rules : Rules} (r : Runner rules) (input : InputTrace)
+    (n id : Nat) (record : RetentionRecord) :
+    (project r input).retained n id = some record ↔ r.event n = .workerClock (.retain id record) := by
+  change (match r.event n with
+    | .workerClock (.retain owed actual) => if id = owed then some actual else none
+    | _ => none) = some record ↔ _
+  cases r.event n with
+  | workerClock event =>
+    cases event with
+    | retain owed actual =>
+      by_cases same : id = owed
+      · subst owed
+        simp
+      · simp [same, Ne.symm same]
+    | _ => simp
+  | _ => simp
+
+theorem projectedRunningWorkerSource {rules : Rules} (r : Runner rules)
+    (input : InputTrace) (n : Nat) (event : WorkerDueSource.Event) (attempt sequence owed : Nat)
+    (key : EscalationKey) (taken : r.event n = .workerDueSource event)
+    (seen : WorkerDueSource.sourceCommit event (r.state (n + 1)).native.workerSources =
+      some ((attempt, sequence), key, owed)) :
+    (project r input).sourceCommit n = some (.session attempt sequence, key, owed) ∧
+    ∃ duty, (world (r.state (n + 1))).dispatch.obligations owed = some duty ∧ duty.key = key := by
+  have move := r.nativeStepAt n _ taken (by intro a impossible; cases impossible)
+  refine ⟨?_, move.workerDueEffect.sourceAtomic seen⟩
+  simp only [project, taken, seen, Option.map]
 
 def CertifiedOriginal (premise : Runner Original → Prop) (property : Scenario Original) : Prop :=
   ∀ (r : Runner Original) input, Boots r → CausalInputs r input → premise r → property r (project r input)

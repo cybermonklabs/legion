@@ -18,6 +18,7 @@ inductive Variant where
   | skipsArchitectRecovery
   | dropsReportObligation | acceptsUnapprovedLateReport
   | restartsDeadlineOnActivity
+  | ignoresReadyPriority | delaysStopIntake
   deriving DecidableEq, Repr
 
 inductive CloseEvidenceWith : Variant → CloseBasis → CloseBasis → Prop where
@@ -328,6 +329,16 @@ private theorem nativeStart : Step (start granted) .daemon (.start root 8) pendi
 private theorem nativeSend : Step pending .daemon (.send 8) sent :=
   .send _ _ clock _ ⟨rfl, rfl, rfl⟩ (.engine _ _ _ _ (.engine _ _ _ _
     (.sendStart _ 8 ⟨root, .architect, .pending⟩ active rfl rfl rfl rfl) rfl) trivial ⟨0, rfl⟩)
+
+theorem sentReceiptFixture :
+    ∃ before after : TimedFleet.State, ∃ ticket : StartClock, ∃ next : World,
+      Reachable before ∧ TimedFleet.Step before .daemon (.send 8) after ∧
+      after.pending 8 ticket ∧ after.sent 8 = some () ∧ after.current ticket.key ∧
+      after.now + 1 = ticket.dueAt ∧
+      Move after.fleet.engine.world .daemon (.receiveRunning 8) next := by
+  exact ⟨pending, sent, clock, runningFleet.engine.world, .next reachedGranted nativeStart,
+    nativeSend, ⟨rfl, rfl, rfl⟩, rfl, ⟨active, rfl, rfl, Or.inl rfl⟩, rfl,
+    .receiveRunning _ 8 ⟨root, .architect, .pending⟩ active rfl rfl rfl rfl rfl⟩
 
 private theorem reachedRunning : Reachable running := by
   have connected : Step sent .daemon (.connected 8) running := by

@@ -232,6 +232,21 @@ private theorem beforeReconnect (v : Variant) : Path v start resumed := by
     (.native submitted stoppedStep (Or.inl (by decide)) (Or.inl trivial)))
     (.native stopped resume (Or.inl (by decide)) (Or.inl trivial))
 
+theorem committedStopFixture :
+    ∃ before after : TimedFleet.State, ∃ receipt : StopReceipt, ∃ attempt : Attempt,
+      TimedFleet.Step before .dispatch (.base (.terminal (.answer 2))) after ∧
+      (∃ row, after.fleet.engine.world.dispatch.issues receipt.stopped.issue = some row ∧
+        row.stopped = some receipt) ∧
+      after.fleet.engine.world.daemon.attempts 5 = some attempt ∧
+      attempt.key.issue = receipt.stopped.issue ∧ attempt.key.epoch < receipt.newEpoch ∧
+      attempt.phase = .running := by
+  have commit : TerminalCommit stopReq submittedFleet.fleet.engine.world stoppedWorld :=
+    .stop _ root (.person 0) 0 0 issue rfl rfl (Or.inl rfl) rfl rfl (by intro _ h; cases h)
+  exact ⟨submittedFleet, stoppedFleet, ⟨root, .person 0, 1⟩, running,
+    .base submittedFleet .dispatch (.terminal (.answer 2)) _
+      (.terminal _ _ _ _ (.accept _ 2 stopReq stoppedWorld rfl rfl commit) trivial) trivial trivial,
+    ⟨_, rfl, rfl⟩, rfl, rfl, by decide, rfl⟩
+
 structure Run (v : Variant) where
   state : Nat → State
   owner : Nat → Part
