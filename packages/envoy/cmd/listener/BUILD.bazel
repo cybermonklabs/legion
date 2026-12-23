@@ -359,6 +359,7 @@ _LISTENER_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/contracts:fixtures/dispatch-targeted-delivery.json",
     "//packages/contracts:fixtures/envoy-session-no-interests.json",
     "//packages/contracts:fixtures/relay-too-large-notice.json",
+    "//packages/contracts:fixtures/relayed-per-session-form-frames.json",
     "//packages/envoy/infra/gcp:clusteredhub_listener.go",
     "//packages/envoy/infra/gcp:testdata/clustered-hub-listener-pod.golden",
     "//packages/envoy/infra/gcp:testdata/dispatch-listener-pod.golden",

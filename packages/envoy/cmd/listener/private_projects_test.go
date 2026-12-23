@@ -66,14 +66,15 @@ type privateRig struct {
 // privateRigOptions are what a row sets on the rig's copy and relays before its routes and relays
 // take them: now, the copy's clock where it is not the wall clock's; unread, a copy the rig reads
 // nothing into, so it holds no list until the row's own read; noBucket, a hub with no provisioned
-// private-projects bucket, which the row creates (createBucket), and which implies unread; and
-// nakDelay, the first wait of a frame the relay gives back, production's where
-// it is zero.
+// private-projects bucket, which the row creates (createBucket), and which implies unread;
+// nakDelay, the first wait of a frame the relay gives back, production's where it is zero; and
+// url, a server the row started itself, where it is not the pooled server.
 type privateRigOptions struct {
 	now      func() time.Time
 	unread   bool
 	noBucket bool
 	nakDelay time.Duration
+	url      string
 }
 
 func newPrivateRig(t *testing.T) *privateRig {
@@ -91,12 +92,18 @@ func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 		private.now = options.now
 	}
 	met := metrics.New()
-	rig := newEdgeRigServing(t, nil, func(relays *sessionRelays) {
+	configure := func(relays *sessionRelays) {
 		relays.private, relays.privateWithheld = private, newPrivateWithheldCounter(met)
 		if options.nakDelay > 0 {
 			relays.nakDelay = options.nakDelay
 		}
-	})
+	}
+	var rig *edgeRig
+	if options.url == "" {
+		rig = newEdgeRigServing(t, nil, configure)
+	} else {
+		rig = newEdgeRigServingOn(t, nil, newRelayRigUnownedOnAs(t, relayRigClient(t, options.url), options.url, relayPauseFirst, relayPauseMax, nil), configure)
+	}
 	conn = rig.harness.client.Connection
 	onStillClock(rig.deps, rig.harness.sessionClock)
 	rig.deps.privateProjects = private

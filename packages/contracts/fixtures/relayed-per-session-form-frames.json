@@ -1,0 +1,55 @@
+{
+  "session": "ses_forms_a",
+  "frames": [
+    {
+      "headers": {
+        "Envoy-Delivered": "1",
+        "Envoy-Stored-At": "2026-12-23T10:40:09.836165008Z",
+        "Envoy-Stream-Id": "77d3435152449ab12eb331974ba102ed",
+        "Envoy-Stream-Seq": "1",
+        "Envoy-Subject": "notifications.agent.ses_forms_a"
+      },
+      "data": "{\"event_id\":\"forms-dispatch-PRIV\",\"source\":\"dispatch\",\"source_event_id\":\"41\",\"topic\":\"notifications.agent.PRIV.ses_forms_a\",\"dedupe_key\":\"dispatch-form-PRIV\",\"issued_at\":1795464000000,\"payload_summary\":\"comment.created\",\"payload\":\"{\\\"id\\\":41,\\\"issue_key\\\":\\\"PRIV-1\\\",\\\"artifact_id\\\":null,\\\"project\\\":\\\"PRIV\\\",\\\"seq\\\":7,\\\"type\\\":\\\"comment.created\\\",\\\"actor\\\":{\\\"kind\\\":\\\"user\\\",\\\"id\\\":\\\"alice\\\"},\\\"notify\\\":true,\\\"created_at\\\":\\\"2026-11-23T20:00:00Z\\\",\\\"payload\\\":{\\\"id\\\":\\\"6f1c2a3b-4d5e-4f60-8a1b-2c3d4e5f6a7b\\\",\\\"issue_key\\\":\\\"PRIV-1\\\",\\\"artifact_id\\\":null,\\\"author\\\":{\\\"kind\\\":\\\"user\\\",\\\"id\\\":\\\"alice\\\"},\\\"body\\\":\\\"The build is green.\\\",\\\"anchor\\\":null,\\\"reply_to\\\":null,\\\"answers\\\":null,\\\"ask_id\\\":null,\\\"turn\\\":null,\\\"resolved\\\":false,\\\"resolved_by\\\":null,\\\"resolved_at\\\":null,\\\"edited_at\\\":null,\\\"deleted_at\\\":null,\\\"deleted_by\\\":null,\\\"suggestion\\\":null,\\\"created_at\\\":\\\"2026-11-23T20:00:00Z\\\",\\\"mentions\\\":[],\\\"deliveries\\\":[],\\\"reply_block\\\":null,\\\"artifact_name\\\":\\\"spec\\\",\\\"suppress_route\\\":false},\\\"quiet\\\":false}\",\"trace_id\":\"trace-forms-dispatch-PRIV\"}"
+    },
+    {
+      "headers": {
+        "Envoy-Delivered": "1",
+        "Envoy-Stored-At": "2026-12-23T10:40:09.842757556Z",
+        "Envoy-Stream-Id": "77d3435152449ab12eb331974ba102ed",
+        "Envoy-Stream-Seq": "2",
+        "Envoy-Subject": "notifications.agent.ses_forms_a"
+      },
+      "data": "{\"event_id\":\"forms-dispatch-none\",\"source\":\"dispatch\",\"source_event_id\":\"forms-direct-message\",\"topic\":\"notifications.agent._.ses_forms_a\",\"dedupe_key\":\"agent.ses_forms_a.m-1:steer\",\"issued_at\":1795464000000,\"payload_summary\":\"approved, go ahead\",\"payload\":\"{\\\"event\\\":{\\\"id\\\":0,\\\"issue_key\\\":null,\\\"artifact_id\\\":null,\\\"project\\\":\\\"\\\",\\\"seq\\\":0,\\\"type\\\":\\\"message.created\\\",\\\"actor\\\":{\\\"kind\\\":\\\"user\\\",\\\"id\\\":\\\"alice\\\"},\\\"notify\\\":false,\\\"created_at\\\":\\\"0001-01-01T00:00:00Z\\\",\\\"payload\\\":{\\\"id\\\":\\\"5a660655-04ad-4ce0-8a9b-93dd03c412b7\\\",\\\"issue_key\\\":null,\\\"author\\\":{\\\"kind\\\":\\\"user\\\",\\\"id\\\":\\\"alice\\\"},\\\"body\\\":\\\"Look at the build.\\\",\\\"target\\\":\\\"session:ses_forms_a\\\",\\\"in_reply_to\\\":null,\\\"broadcast_id\\\":null,\\\"created_at\\\":\\\"2026-11-23T20:00:00Z\\\",\\\"edited_at\\\":null,\\\"deleted_at\\\":null,\\\"deleted_by\\\":null,\\\"deliveries\\\":[],\\\"reply_block\\\":null}},\\\"delivery\\\":{\\\"attempt\\\":1,\\\"mode\\\":\\\"steer\\\"}}\",\"trace_id\":\"trace-forms-dispatch-none\"}"
+    },
+    {
+      "headers": {
+        "Envoy-Delivered": "1",
+        "Envoy-Stored-At": "2026-12-23T10:40:09.844373489Z",
+        "Envoy-Stream-Id": "77d3435152449ab12eb331974ba102ed",
+        "Envoy-Stream-Seq": "3",
+        "Envoy-Subject": "notifications.agent.ses_forms_a"
+      },
+      "data": "{\"event_id\":\"forms-merge-state\",\"source\":\"github\",\"source_event_id\":\"merge_state.85723b4b15b75cb25fd11b2ef8f57151.ses_forms_a\",\"topic\":\"notifications.agent.ses_forms_a\",\"dedupe_key\":\"github.merge_state.85723b4b15b75cb25fd11b2ef8f57151.ses_forms_a\",\"issued_at\":1795464000000,\"payload_summary\":\"pull request acme/pub#7 conflicts with main at 4f1c2a3: merge main into it\",\"payload\":\"{\\\"kind\\\":\\\"merge_state\\\",\\\"repo\\\":\\\"acme/pub\\\",\\\"number\\\":\\\"7\\\",\\\"url\\\":\\\"https://github.com/acme/pub/pull/7\\\",\\\"head_sha\\\":\\\"4f1c2a3b4d5e4f608a1b2c3d4e5f6a7b8c9d0e1f\\\",\\\"base_ref\\\":\\\"main\\\",\\\"mergeable\\\":\\\"CONFLICTING\\\",\\\"confirmed_at\\\":1795464000000}\",\"trace_id\":\"trace-forms-merge-state\"}"
+    },
+    {
+      "headers": {
+        "Envoy-Delivered": "1",
+        "Envoy-Stored-At": "2026-12-23T10:40:09.865848363Z",
+        "Envoy-Stream-Id": "77d3435152449ab12eb331974ba102ed",
+        "Envoy-Stream-Seq": "4",
+        "Envoy-Subject": "notifications.agent.ses_forms_a"
+      },
+      "data": "{\"event_id\":\"forms-broker-wake\",\"source\":\"envoy\",\"source_event_id\":\"forms-broker-wake\",\"topic\":\"notifications.agent.ses_forms_a\",\"dedupe_key\":\"agent.ses_forms_a.secret-request-req-forms-1\",\"issued_at\":1795464000000,\"payload_summary\":\"secret request approved\",\"payload\":\"{\\\"type\\\":\\\"secret-request\\\",\\\"request_id\\\":\\\"req-forms-1\\\",\\\"state\\\":\\\"approved\\\"}\",\"trace_id\":\"trace-forms-broker-wake\"}"
+    },
+    {
+      "headers": {
+        "Envoy-Delivered": "1",
+        "Envoy-Stored-At": "2026-12-23T10:40:09.869352477Z",
+        "Envoy-Stream-Id": "77d3435152449ab12eb331974ba102ed",
+        "Envoy-Stream-Seq": "5",
+        "Envoy-Subject": "notifications.agent.ses_forms_a"
+      },
+      "data": "{\"event_id\":\"forms-notice\",\"source\":\"envoy\",\"source_event_id\":\"forms-dropped-role-copy\",\"topic\":\"notifications.agent.ses_forms_a\",\"dedupe_key\":\"envoy.dead-letter.legion-priv-priv-1-tester.4\",\"issued_at\":1795464000000,\"payload_summary\":\"Envoy dropped your message to role legion-priv-priv-1-tester: no session took it.\",\"payload\":\"Envoy dropped a message that you published to role legion-priv-priv-1-tester.\\nThe event ID of the message is forms-dropped-role-copy.\",\"trace_id\":\"trace-forms-notice\"}"
+    }
+  ]
+}

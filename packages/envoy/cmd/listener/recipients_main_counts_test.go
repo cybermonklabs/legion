@@ -21,8 +21,9 @@ import (
 // TestRecipientCountsEqualMainsOverOneThousandPublishes writes testdata/recipient-counts-at-main.json
 // at the baseline commit testdata/README.md names, with the files it names copied in.
 // TestTheTooLargeNoticeFixtureIsTheBuildersOwn writes packages/contracts/fixtures/relay-too-large-notice.json
-// at this tree, as its test's command says.
-var update = flag.Bool("update", false, "write the fixture of the test -run names instead of comparing with it: testdata/recipient-counts-at-main.json at its documented baseline, or packages/contracts/fixtures/relay-too-large-notice.json at this tree")
+// at this tree, as its test's command says, and TestEachPerSessionFormReachesOnlyTheSessionItNames
+// writes packages/contracts/fixtures/relayed-per-session-form-frames.json from its run 2.
+var update = flag.Bool("update", false, "write the fixture of the test -run names instead of comparing with it: testdata/recipient-counts-at-main.json at its documented baseline, or packages/contracts/fixtures/relay-too-large-notice.json or packages/contracts/fixtures/relayed-per-session-form-frames.json at this tree")
 
 // recipientCountsAtMain holds the recipient counts the listener's main branch answered, at the
 // commit testdata/README.md names, for the publishes of recipientCountCases.
