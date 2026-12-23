@@ -12,7 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// sender is a status delivery's sender: login and id, or none (nil).
+// sender is a status delivery's sender, or a listed status's creator: login and id, or none (nil).
+// The record keeps neither; a test gives one to show it is not kept.
 type sender struct {
 	login string
 	id    int64
@@ -54,14 +55,10 @@ func (s testStatus) delivery(t *testing.T, seq uint64) Message {
 	return deliveryOf(t, contracts.GithubStatusKind, mustJSON(t, body), seq)
 }
 
-// served is the status as the reader serves it.
+// served is the status as the reader serves it: no creator, whoever sent or created it.
 func (s testStatus) served() cievidence.Status {
-	status := cievidence.Status{ID: s.id, Context: s.context, State: cievidence.StatusState(s.state), CreatedAt: s.created.UTC(),
+	return cievidence.Status{ID: s.id, Context: s.context, State: cievidence.StatusState(s.state), CreatedAt: s.created.UTC(),
 		TargetURL: "https://example.invalid/" + s.context, Description: s.state + " " + s.context}
-	if s.by != nil && s.by.login != "ghost" {
-		status.CreatorLogin, status.CreatorID = s.by.login, s.by.id
-	}
-	return status
 }
 
 // statusAnswer is a repair or backfill answer of context at sha holding statuses, read at readAt
@@ -103,14 +100,13 @@ func statusesOf(head Head, context string) []cievidence.Status {
 	return statuses
 }
 
-// The newest status of each context is kept in every state, pending included, with its sender as
-// its creator (plan D17): success, then a newer pending; an older failure
-// leaves pending; at an equal created_at the higher id wins; a newer status whose sender is ghost,
-// then a newer one with no sender, each replace the row with an unknown creator. Mutants:
+// The newest status of each context is kept in every state, pending included, and with no creator
+// (plan D17; INFRA-7179 v29 dropped the creator): success, then a newer pending; an older failure
+// leaves pending; at an equal created_at the higher id wins; newer statuses whose sender is ghost or
+// absent replace it the same way. ci_commit_statuses has no creator column. Mutants:
 // terminal-only (the pending is dropped; fails); the id tie-break dropped (the equal-time success
-// does not replace; fails); the creator left empty (fails at the first); the ghost login stored as a
-// creator (fails); the earlier creator carried over to a newer status (fails).
-func TestTheNewestStatusOfEachContextIsKeptPendingIncludedWithItsSender(t *testing.T) {
+// does not replace; fails); a delivery's sender served as the creator (fails at the first).
+func TestTheNewestStatusOfEachContextIsKeptPendingIncludedWithNoCreator(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
 	var seq sequence
@@ -136,6 +132,26 @@ func TestTheNewestStatusOfEachContextIsKeptPendingIncludedWithItsSender(t *testi
 	}
 	if head := readHead(t, pool, testRepo, sha); !head.Whole() || !head.Known {
 		t.Errorf("the head = known %t, gaps %s; want known and whole", head.Known, gapText(head))
+	}
+	var columns []string
+	rows, err := pool.Query(t.Context(), `select column_name from information_schema.columns
+		where table_name = 'ci_commit_statuses' and column_name like '%creator%' order by column_name`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		columns = append(columns, name)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(columns) != 0 {
+		t.Errorf("ci_commit_statuses has the creator columns %v, want none", columns)
 	}
 }
 

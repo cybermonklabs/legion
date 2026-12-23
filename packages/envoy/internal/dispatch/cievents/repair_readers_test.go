@@ -126,32 +126,29 @@ func TestEachRepairReaderReadsItsOneObject(t *testing.T) {
 	}
 }
 
-// statusContextAnswer is GitHub's GraphQL answer naming context's newest status at the head, by
-// creator (JSON), or naming none where context is null.
-func statusContextAnswer(context, creator string) string {
+// statusContextAnswer is GitHub's GraphQL answer naming context's newest status at the head, or
+// naming none where context is "".
+func statusContextAnswer(context string) string {
 	if context == "" {
 		return `{"data":{"repository":{"object":{"status":{"context":null}}}}}`
 	}
 	return `{"data":{"repository":{"object":{"status":{"context":{"context":"` + context + `","state":"FAILURE",` +
-		`"description":"2 failed","targetUrl":"https://ci.example/1","createdAt":"2026-12-19T10:00:00Z","creator":` + creator + `}}}}}}`
+		`"description":"2 failed","targetUrl":"https://ci.example/1","createdAt":"2026-12-19T10:00:00Z"}}}}}}`
 }
 
 // A status read is one GraphQL query of the context's newest status at the head, with the owner,
 // name, commit and context as its variables, answered as one status answer: that status, its state
-// lower-cased, a Bot creator's login with "[bot]" and its databaseId as its id. A creator
-// with no databaseId, or a null one, is unknown; a context GitHub names none of is no status.
-// Mutants: "[bot]" dropped; a creator with no databaseId kept (each fails).
+// lower-cased, its createdAt and texts, and no creator (INFRA-7179's spec v29 dropped it); a
+// context GitHub names none of is no status. The answer body names no creator member. Mutant: the
+// creator member kept in the answer (fails).
 func TestTheStatusReadAsksForOneContextInOneGraphQLQuery(t *testing.T) {
 	object := lanerepair.Object{Kind: contracts.GithubStatusKind, Repo: testRepo, HeadSHA: readerSHA, Name: "ci/marked"}
 	for _, row := range []struct {
 		name, answer string
 		statuses     []string
 	}{
-		{"a bot", statusContextAnswer("ci/marked", `{"__typename":"Bot","login":"legion-bot","databaseId":77}`), []string{"failure legion-bot[bot] 77"}},
-		{"a user", statusContextAnswer("ci/marked", `{"__typename":"User","login":"alice","databaseId":5}`), []string{"failure alice 5"}},
-		{"no database id", statusContextAnswer("ci/marked", `{"__typename":"Bot","login":"legion-bot"}`), []string{"failure  "}},
-		{"a null creator", statusContextAnswer("ci/marked", `null`), []string{"failure  "}},
-		{"no such context", statusContextAnswer("", ""), nil},
+		{"a status", statusContextAnswer("ci/marked"), []string{"failure 2026-12-19T10:00:00Z"}},
+		{"no such context", statusContextAnswer(""), nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			rig := newReaderRig(t, func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, row.answer) })
@@ -168,10 +165,13 @@ func TestTheStatusReadAsksForOneContextInOneGraphQLQuery(t *testing.T) {
 			}
 			var got []string
 			for _, status := range answer.Statuses {
-				got = append(got, status.State+" "+status.CreatorLogin+" "+status.CreatorID)
+				got = append(got, status.State+" "+status.CreatedAt)
 			}
 			if !slices.Equal(got, row.statuses) {
 				t.Errorf("the answer holds %v, want %v", got, row.statuses)
+			}
+			if strings.Contains(string(answers[0].Body), `"creator"`) {
+				t.Errorf("the answer's body %s names a creator, want none", answers[0].Body)
 			}
 			sent := rig.requests()
 			if len(sent) != 1 || sent[0].method != http.MethodPost || sent[0].path != "/graphql" {

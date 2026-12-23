@@ -87,10 +87,9 @@ func countsOf(line backfillLastLine) stepCounts {
 // over thirteen heads.
 //
 //   - B1, an open head with no row, whose status list holds no status; B2, an open head with rows
-//     and one gap (a completed suite with one run of two), whose list holds a status, with a
-//     creator, of a context the record lacks; B3, whole but for one status context that a recorded
-//     lane gap makes an incomplete read, GitHub's newest of it the one the record holds, by the
-//     same creator; B4, whole with no status; B5, of a pull request merged 31 days before, with no
+//     and one gap (a completed suite with one run of two), whose list holds a status of a context
+//     the record lacks; B3, whole but for one status context that a recorded lane gap makes an
+//     incomplete read, GitHub's newest of it the one the record holds; B4, whole with no status; B5, of a pull request merged 31 days before, with no
 //     row; B7, an open head whole until a second lane gap withholds a newer status of its context.
 //     Every fact of B1-B4 and B7 has a GitHub time 5 minutes 30 seconds to 6 minutes after the
 //     activation's stored time, and so do the fake's answers for them.
@@ -113,7 +112,7 @@ func countsOf(line backfillLastLine) stepCounts {
 // reads not whole: B2's listed status then has a row and B3's context reads complete, while B8-B13
 // stay not whole. A second lane gap then makes B7's context incomplete. The full run reads B1, B2,
 // B3, B7, B8 (its list to its end), B9 (10 pages, not the 11th) and B10-B13, never B4, B5 or B6;
-// then each head but B9 reads whole, each context as GitHub's newest status with its creator. After
+// then each head but B9 reads whole, each context as GitHub's newest status. After
 // a suspension and a second activation B6's third context reads incomplete by the rule, and a third
 // full run reads every open head again, B4 among them, never B5 or B6. Each row a run adds or
 // rewrites holds one of that run's own lane messages (backfill:<kind>:…), and every call counts
@@ -175,7 +174,7 @@ func TestTheBackfillStep(t *testing.T) {
 	// and B6's first an incomplete read. Every other status is written after the gap.
 	rig.openPR(3, b3)
 	rig.storeRunAt(b3, 301, 31, "build", at(5, 30))
-	rig.storeStatusAt(b3, "ci/b3", "success", "legion-bot[bot]", 77, 3001, at(5, 40))
+	rig.storeStatusAt(b3, "ci/b3", "success", 3001, at(5, 40))
 	rig.recordLaneGap()
 	rig.deliverStatus(b6, b6Before, "success", 6002, at(-20, 0), "legion-bot[bot]", 77)
 	rig.deliverStatus(b8, "ci/b8", "success", 8100, at(-40, 0), "legion-bot[bot]", 77)
@@ -187,7 +186,7 @@ func TestTheBackfillStep(t *testing.T) {
 	rig.openPR(12, b12)
 	rig.storeSuiteAt(b12, 121, 1, at(4, 30))
 	rig.storeCheckRunAt(b12, 1201, 121, "build", at(4, 30), at(4, 35))
-	rig.storeStatusAt(b12, "ci/b12", "success", "legion-bot[bot]", 77, 12001, at(4, 45))
+	rig.storeStatusAt(b12, "ci/b12", "success", 12001, at(4, 45))
 	rig.storeSuiteAt(b13, 131, 2, at(-10, 0))
 	rig.storeCheckRunAt(b13, 1301, 131, "lint", at(-10, 0), at(5, 30))
 	rig.storeCheckRunAt(b13, 1302, 131, "test", at(-10, 0), at(5, 40))
@@ -199,7 +198,7 @@ func TestTheBackfillStep(t *testing.T) {
 	rig.storeRunAt(b4, 401, 41, "build", at(5, 30))
 	rig.openPR(7, b7)
 	rig.storeRunAt(b7, 701, 71, "build", at(5, 30))
-	rig.storeStatusAt(b7, "ci/b7", "success", "legion-bot[bot]", 77, 7001, at(5, 35))
+	rig.storeStatusAt(b7, "ci/b7", "success", 7001, at(5, 35))
 
 	// What GitHub holds of each head.
 	rig.github.head(b1, &fakeHead{
@@ -381,14 +380,14 @@ func TestTheBackfillStep(t *testing.T) {
 			t.Errorf("the --statuses-only run did not read the status list of %s", sha)
 		}
 	}
-	if got := rig.heldStatus(b2, "ci/b2"); got != (heldStatus{state: "success", login: "b2-ci[bot]", id: 2, held: true}) {
-		t.Errorf("after the --statuses-only run B2's listed status is held as %+v, want success by b2-ci[bot] (2)", got)
+	if got := rig.heldStatus(b2, "ci/b2"); got != (heldStatus{state: "success", held: true}) {
+		t.Errorf("after the --statuses-only run B2's listed status is held as %+v, want success", got)
 	}
 	if gap, ok := rig.touched(b3, "ci/b3"); ok {
 		t.Errorf("after the --statuses-only run B3's context still reads %+v", gap)
 	}
-	if got := rig.heldStatus(b3, "ci/b3"); got != (heldStatus{state: "success", login: "legion-bot[bot]", id: 77, held: true}) {
-		t.Errorf("after the --statuses-only run B3's context is held as %+v, want success by legion-bot[bot] (77)", got)
+	if got := rig.heldStatus(b3, "ci/b3"); got != (heldStatus{state: "success", held: true}) {
+		t.Errorf("after the --statuses-only run B3's context is held as %+v, want success", got)
 	}
 	for _, sha := range []string{b8, b9, b10, b11, b12, b13} {
 		if rig.whole(sha) {
@@ -439,11 +438,11 @@ func TestTheBackfillStep(t *testing.T) {
 		sha, name string
 		want      heldStatus
 	}{
-		{b7, "ci/b7", heldStatus{state: "failure", login: "b7-ci[bot]", id: 7, held: true}},
-		{b8, "ci/b8", heldStatus{state: "failure", login: "other-ci[bot]", id: 5, held: true}},
-		{b8, "ci/b8-page2", heldStatus{state: "failure", login: "page-two-ci[bot]", id: 6, held: true}},
-		{b10, "ci/b10", heldStatus{state: "failure", login: "b10-ci[bot]", id: 10, held: true}},
-		{b11, "ci/b11", heldStatus{state: "failure", login: "b11-ci[bot]", id: 11, held: true}},
+		{b7, "ci/b7", heldStatus{state: "failure", held: true}},
+		{b8, "ci/b8", heldStatus{state: "failure", held: true}},
+		{b8, "ci/b8-page2", heldStatus{state: "failure", held: true}},
+		{b10, "ci/b10", heldStatus{state: "failure", held: true}},
+		{b11, "ci/b11", heldStatus{state: "failure", held: true}},
 	} {
 		if got := rig.heldStatus(c.sha, c.name); got != c.want {
 			t.Errorf("after the full run %s's %s is held as %+v, want %+v", c.sha, c.name, got, c.want)

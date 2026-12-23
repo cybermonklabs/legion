@@ -321,14 +321,14 @@ func TestEachRawCIReaderAnswersGitHubsBodyAndStatus(t *testing.T) {
 
 // statusContextQueryText is the status context query of the CI repair's plan, written out here
 // rather than read from the code, so a change to the query the code sends fails the test.
-const statusContextQueryText = `query($owner:String!,$name:String!,$oid:GitObjectID!,$context:String!){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{status{context(name:$context){context state description targetUrl createdAt creator{__typename login ... on Bot{databaseId} ... on User{databaseId} ... on Organization{databaseId}}}}}}}}`
+const statusContextQueryText = `query($owner:String!,$name:String!,$oid:GitObjectID!,$context:String!){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{status{context(name:$context){context state description targetUrl createdAt}}}}}}`
 
 // StatusContextJSON asks for one context of one commit in one GraphQL request, the plan's query
 // with its four variables, and answers GitHub's whole JSON answer and status, a 502 included.
 func TestStatusContextJSONAsksForOneContextInOneGraphQLRequest(t *testing.T) {
 	for _, status := range []int{http.StatusOK, http.StatusBadGateway} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
-			answer := `{"data":{"repository":{"object":{"status":{"context":{"context":"ci/marked","state":"FAILURE","description":"1 failed","targetUrl":null,"createdAt":"2026-12-18T10:00:00Z","creator":{"__typename":"Bot","login":"legion-bot","databaseId":77}}}}}}}`
+			answer := `{"data":{"repository":{"object":{"status":{"context":{"context":"ci/marked","state":"FAILURE","description":"1 failed","targetUrl":null,"createdAt":"2026-12-18T10:00:00Z"}}}}}}`
 			if status != http.StatusOK {
 				answer = `{"message":"Bad Gateway"}`
 			}

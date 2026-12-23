@@ -119,19 +119,19 @@ func TestTheWindowTakesTheNewestRunOfARequiredCheckAcrossWorkflows(t *testing.T)
 }
 
 // The record's commit statuses reach the view through WindowView: each context's newest status, in
-// any state, with its creator, merged with the runs of its name. Mutant: WindowView reading no
-// status (ci/legacy in no set; fails).
-func TestTheWindowViewHoldsEachContextsNewestStatusWithItsCreator(t *testing.T) {
+// any state, with its time, merged with the runs of its name. Mutant: WindowView reading no status
+// (ci/legacy in no set; fails).
+func TestTheWindowViewHoldsEachContextsNewestStatus(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 20, 1, 0, 0, 0, time.UTC)
 	head := Head{Known: true, Statuses: []cievidence.Status{
-		{ID: 1, Context: "ci/legacy", State: cievidence.StatePending, CreatedAt: at, CreatorLogin: "ci-bot", CreatorID: 9},
+		{ID: 1, Context: "ci/legacy", State: cievidence.StatePending, CreatedAt: at},
 	}}
 	view := WindowView(head, "")
 	if want := map[string]string{"ci/legacy": "pending"}; !reflect.DeepEqual(view.Running, want) || len(view.Passed) != 0 {
 		t.Errorf("Running = %v and Passed = %v, want ci/legacy running and nothing passed", view.Running, view.Passed)
 	}
-	if want := []WindowStatus{{Context: "ci/legacy", State: "pending", CreatorLogin: "ci-bot", CreatorID: 9, CreatedAt: at}}; !reflect.DeepEqual(view.Statuses, want) {
+	if want := []WindowStatus{{Context: "ci/legacy", State: "pending", CreatedAt: at}}; !reflect.DeepEqual(view.Statuses, want) {
 		t.Errorf("Statuses = %+v, want %+v", view.Statuses, want)
 	}
 }
@@ -158,7 +158,7 @@ func TestWindowStatusesMergeWithRunsOfTheirName(t *testing.T) {
 		{Context: "build", State: "pending", CreatedAt: at},
 		{Context: "unit", State: "success", CreatedAt: at},
 		{Context: "e2e", State: "pending", CreatedAt: at},
-		{Context: "ci/legacy", State: "success", CreatorLogin: "ci-bot", CreatorID: 9, CreatedAt: at},
+		{Context: "ci/legacy", State: "success", CreatedAt: at},
 		{Context: "ci/broken", State: "error", CreatedAt: at},
 	})
 	if want := map[string]string{"docs": "neutral", "ci/legacy": "success"}; !reflect.DeepEqual(view.Passed, want) {

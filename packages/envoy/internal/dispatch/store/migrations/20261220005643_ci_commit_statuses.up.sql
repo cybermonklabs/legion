@@ -14,10 +14,6 @@
 --                        on a marker row of a context with no status held yet.
 --   target_url, description
 --                        the status's fields.
---   creator_login, creator_id
---                        the status's creator: a delivery's sender, or the status list's creator;
---                        both null for an unknown creator. A newer status replaces the whole row, its
---                        creator included.
 --   body_omitted         the lane carried a delivery of the context as a marker, its body left out, and
 --                        no later delivery or answer of the context since has carried its status.
 --   read_at, read_status, read_phase, first_stored_at, last_delivery_at, last_message_at,
@@ -39,8 +35,6 @@ create table ci_commit_statuses (
     created_at timestamptz,
     target_url text not null default '',
     description text not null default '',
-    creator_login text,
-    creator_id bigint,
     body_omitted boolean not null default false,
     read_at timestamptz,
     -- read_status holds an HTTP status, which integer holds.

@@ -52,13 +52,12 @@ type RunRef struct {
 	Unresolved bool   `json:"unresolved,omitempty"`
 }
 
-// WindowStatus is one commit status as the window keeps it: its context, state, creator and time.
+// WindowStatus is one commit status as the window keeps it: its context, state and time. The
+// record keeps no creator of a status (INFRA-7179's spec v29), so the window holds none.
 type WindowStatus struct {
-	Context      string    `json:"context"`
-	State        string    `json:"state"`
-	CreatorLogin string    `json:"creator_login"`
-	CreatorID    int64     `json:"creator_id"`
-	CreatedAt    time.Time `json:"created_at"`
+	Context   string    `json:"context"`
+	State     string    `json:"state"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 // windowPending is the Running detail of a name a pending status runs.
@@ -93,8 +92,7 @@ func WindowView(h Head, verdictAppID string) WindowChecks {
 	}
 	statuses := make([]WindowStatus, len(h.Statuses))
 	for i, status := range h.Statuses {
-		statuses[i] = WindowStatus{Context: status.Context, State: string(status.State), CreatorLogin: status.CreatorLogin,
-			CreatorID: status.CreatorID, CreatedAt: status.CreatedAt}
+		statuses[i] = WindowStatus{Context: status.Context, State: string(status.State), CreatedAt: status.CreatedAt}
 	}
 	view.MergeStatuses(statuses)
 	names := slices.Concat(slices.Collect(maps.Keys(view.Passed)), slices.Collect(maps.Keys(view.Failed)), slices.Collect(maps.Keys(view.Running)))

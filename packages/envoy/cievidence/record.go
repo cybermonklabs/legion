@@ -144,14 +144,12 @@ const (
 // status of that context in any state, pending included (CompareStatus).
 type Status struct {
 	// ID is GitHub's id of the status.
-	ID           int64       `json:"id"`
-	Context      string      `json:"context"`
-	State        StatusState `json:"state"`
-	CreatedAt    time.Time   `json:"created_at"`
-	TargetURL    string      `json:"target_url"`
-	Description  string      `json:"description"`
-	CreatorLogin string      `json:"creator_login"`
-	CreatorID    int64       `json:"creator_id"`
+	ID          int64       `json:"id"`
+	Context     string      `json:"context"`
+	State       StatusState `json:"state"`
+	CreatedAt   time.Time   `json:"created_at"`
+	TargetURL   string      `json:"target_url"`
+	Description string      `json:"description"`
 }
 
 // ReadPoint is where a read answer stands: its snapshot boundary, the record sequence of the

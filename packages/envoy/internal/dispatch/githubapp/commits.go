@@ -297,15 +297,12 @@ func (limit PageLimitError) Error() string {
 var errStatusListCapped = errors.New("githubapp: the status list reached its page cap")
 
 // CommitStatusList reads the commit's status list, GET /repos/{owner}/{repo}/commits/{sha}/statuses,
-// newest first, each status with its creator (nil where GitHub names none), following GitHub's
-// next-page links: where want names contexts, until every one of them has been seen; where it
-// names none, to the end; at most maxPages pages either way. Each status carries who set it, which
-// the combined status does not. before, where it is not
-// nil, runs before each page's request. end is whether the read reached the list's last page: only
-// then does the read hold each creator's newest status of each context, since a read that stopped
-// once it saw every wanted context, or at maxPages, may not have reached a creator whose newest
-// status is on a later page. A page GitHub refuses, or one that does not decode, ends the read with
-// its error, beside the statuses the pages before it held.
+// newest first, following GitHub's next-page links: where want names contexts, until every one of
+// them has been seen; where it names none, to the end; at most maxPages pages either way. before,
+// where it is not nil, runs before each page's request. end is whether the read reached the list's
+// last page; a read that stopped once it saw every wanted context, or at maxPages, did not. A page
+// GitHub refuses, or one that does not decode, ends the read with its error, beside the statuses
+// the pages before it held.
 func (c *Client) CommitStatusList(ctx context.Context, token, owner, repo, sha string, want map[string]bool, maxPages int, before func()) (statuses []github.RepoStatus, end bool, err error) {
 	if c == nil {
 		return nil, false, ErrNoAppKey

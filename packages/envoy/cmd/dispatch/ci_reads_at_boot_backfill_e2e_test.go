@@ -662,9 +662,10 @@ func bootReadsBackfillStep(t *testing.T) {
 			t.Errorf("B9 reads whole after a status-list read cut at 10 pages: %+v", record(b(9)))
 		}
 	})
+	// B8's, B10's and B11's statuses are not required here: the --statuses-only run reads those
+	// status lists too, and an unchanged status writes no new row.
 	bootReadsBackfillRows(t, "the full run", lane, database.Pool, heads, fullFrom, beforeFull,
-		map[string][]string{"B1": {"check_run 81001", "check_suite 81101", "workflow_run 81201/1"}, "B2": {"check_run 82002"}, "B7": {"status ci/b7"},
-			"B8": {"status ci/b8", "status ci/b8-more"}, "B10": {"status ci/b10"}, "B11": {"status ci/b11"}},
+		map[string][]string{"B1": {"check_run 81001", "check_suite 81101", "workflow_run 81201/1"}, "B2": {"check_run 82002"}, "B7": {"status ci/b7"}},
 		open("B1", "B2", "B3", "B7", "B8", "B9", "B10", "B11", "B12", "B13"))
 	bootReadsBackfillLine(t, "the full run", fullOutput, fullRequests, 10, 1)
 
@@ -709,9 +710,11 @@ func bootReadsBackfillStep(t *testing.T) {
 		open("B1", "B2", "B3", "B4", "B7", "B8", "B9", "B10", "B11", "B12", "B13"))
 	bootReadsBackfillLine(t, "the third run", thirdOutput, thirdRequests, 11, -1)
 
-	t.Run("the fake takes no check-run, suite, workflow-run or status request without the backfill's User-Agent", func(t *testing.T) {
+	// The server's CI repair reads a short suite on its own (B2's); no results read and no
+	// merge-window read starts any CI read of the step.
+	t.Run("the fake takes no check-run, suite, workflow-run or status request but the backfill's and the CI repair's", func(t *testing.T) {
 		for _, r := range github.counter.Requests() {
-			if (bootReadsCIKind(r.Kind) || r.Kind == githubtest.WorkflowRuns) && r.UserAgent != ciBackfillUserAgent {
+			if (bootReadsCIKind(r.Kind) || r.Kind == githubtest.WorkflowRuns) && r.UserAgent != ciBackfillUserAgent && r.UserAgent != ciRepairUserAgent {
 				t.Errorf("the fake took %s (%s) from %q", bootReadsTarget(r), r.Kind, r.UserAgent)
 			}
 		}
