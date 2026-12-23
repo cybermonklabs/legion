@@ -364,6 +364,7 @@ go_test(
 # keep
 tool_harness_test(
     name = "cluster_test",
+    size = "medium",
     src = "cluster/cluster.test.sh",
     data = glob(
         ["cluster/**"],
@@ -377,7 +378,6 @@ tool_harness_test(
     deadline_variable = "LEGION_PROOF_DEADLINE_MS",
     parts = "--parts",
     shard_count = 4,
-    size = "medium",
     tags = ["x86_64"],
     tools = ["helm"],
 )
@@ -397,6 +397,7 @@ go_test(
 # keep
 harness_test(
     name = "vm_test",
+    size = "medium",
     src = "vm/vm.test.sh",
     data = glob(
         ["vm/**"],
@@ -405,7 +406,6 @@ harness_test(
     deadline = 300,
     parts = "--parts",
     shard_count = 4,
-    size = "medium",
     tags = ["x86_64"],
 )
 
