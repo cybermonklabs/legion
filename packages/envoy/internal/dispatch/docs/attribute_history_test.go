@@ -13,11 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The versions of the document this test writes. Version 1 holds two callouts side by side,
-// version 2 drops the second, subject, version 3 brings it back where it was, and version 4
-// moves it under the first, holder. Between them subject's state is stated three times - live,
-// gone, live - and its part_of three times: the document asserted, the document retracted and
-// holder asserted.
 const (
 	historyFirst = ":::callout{#holder kind=\"note\" title=\"\"}\nThe block that later holds the subject.\n:::\n\n" +
 		":::callout{#subject kind=\"note\" title=\"\"}\nThe block whose history this test reads.\n:::\n"
@@ -26,8 +21,6 @@ const (
 		":::callout{#subject kind=\"note\" title=\"\"}\nThe block whose history this test reads.\n:::\n\n::::\n"
 )
 
-// storedTuple is one row of graph_tuples as the log holds it, xmin included: an update that
-// wrote a row back with the same values still moves the transaction that last wrote it.
 type storedTuple struct {
 	seq                    int64
 	fromKind, fromID, kind string
@@ -40,7 +33,6 @@ type storedTuple struct {
 	xmin                   string
 }
 
-// storedTupleLog is every tuple row the store holds, oldest first.
 func storedTupleLog(t *testing.T, database *store.Store) []storedTuple {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -65,10 +57,6 @@ func storedTupleLog(t *testing.T, database *store.Store) []storedTuple {
 	return log
 }
 
-// requireOnlyAppended fails unless the log after a step is the log before it, with any rows the
-// step added above its highest sequence: the row count and the highest sequence never move down,
-// and every row the step found is still there exactly as it was. An update or a delete of a
-// tuple row breaks one of the three. How many rows a step adds is the histories' to read below.
 func requireOnlyAppended(t *testing.T, step string, before, after []storedTuple) {
 	t.Helper()
 	highest := func(log []storedTuple) int64 {
@@ -90,8 +78,6 @@ func requireOnlyAppended(t *testing.T, step string, before, after []storedTuple)
 	t.Logf("%s appended %d tuples, up to sequence %d", step, len(after)-len(before), highest(after))
 }
 
-// versionCause is what one version of the document says about the facts its index stated: when
-// the version was written, the writer its row records, and the event that recorded it.
 type versionCause struct {
 	number int
 	at     time.Time
@@ -99,8 +85,6 @@ type versionCause struct {
 	event  int64
 }
 
-// causeOfVersion reads a version's own row for its time and its writer, the first of its
-// authors (refs.ReadIndexedVersion), beside the event that recorded it.
 func causeOfVersion(t *testing.T, database *store.Store, artifactID string, number int, event int64) versionCause {
 	t.Helper()
 	cause := versionCause{number: number, event: event}
@@ -118,11 +102,6 @@ func causeOfVersion(t *testing.T, database *store.Store, artifactID string, numb
 	return cause
 }
 
-// tupleShape is what an attribute's history and a relation's must agree on, row by row, for the
-// two reads to be one read: the node the row is about, and which of the fields every history
-// row carries are set - its far end, its time, its writer, its cause - and whether it holds a
-// legacy sequence. The values those fields hold are each history's own, since the two facts
-// were stated by different versions.
 type tupleShape struct {
 	fromKind, fromID string
 	farEndSet        bool
@@ -144,8 +123,6 @@ func shapeOfTuple(tuple graphstore.Tuple) tupleShape {
 	}
 }
 
-// requireStatedBy fails unless one history row carries the time, the writer and the event of
-// the version that stated it.
 func requireStatedBy(t *testing.T, what string, tuple graphstore.Tuple, cause versionCause) {
 	t.Helper()
 	if !tuple.At.Equal(cause.at) || !tuple.Who.SameAs(cause.writer) || tuple.SourceEvent != cause.event {
@@ -228,8 +205,6 @@ func TestAnAttributeHistoryWrittenByTheBlockIndexReadsBackAsARelationHistoryDoes
 			subject, len(attribute), len(relation), attribute, relation)
 	}
 
-	// The attribute's history: three values, each with its time, its writer and the write that
-	// caused it, in the order they were written.
 	for index, want := range []struct {
 		value string
 		cause versionCause
@@ -244,8 +219,6 @@ func TestAnAttributeHistoryWrittenByTheBlockIndexReadsBackAsARelationHistoryDoes
 		}
 		requireStatedBy(t, "state value "+want.value+" of "+subject, value, want.cause)
 	}
-	// The relation's history: the document asserted by version 1, then retracted and holder
-	// asserted by version 4, which moved the block.
 	for index, want := range []struct {
 		toKind, toID string
 		asserted     bool
@@ -262,8 +235,6 @@ func TestAnAttributeHistoryWrittenByTheBlockIndexReadsBackAsARelationHistoryDoes
 		}
 		requireStatedBy(t, "part_of tuple of "+subject+" to "+want.toKind+"/"+want.toID, far, want.cause)
 	}
-	// The two reads are one read: row for row, the same node, the same fields set, in log
-	// order and in time order alike.
 	for index := range attribute {
 		if value, far := shapeOfTuple(attribute[index]), shapeOfTuple(relation[index]); value != far {
 			t.Errorf("row %d reads back differently as an attribute and as a relation:\nattribute %+v\nrelation  %+v",
@@ -280,7 +251,6 @@ func TestAnAttributeHistoryWrittenByTheBlockIndexReadsBackAsARelationHistoryDoes
 		}
 	}
 
-	// The node row is the projection of its tuples: its state column holds the newest value.
 	node, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, refs.BlockNodeKind, subject)
 	if err != nil || !found {
 		t.Fatalf("read the node of %s: found %t, %v", subject, found, err)
@@ -289,9 +259,6 @@ func TestAnAttributeHistoryWrittenByTheBlockIndexReadsBackAsARelationHistoryDoes
 		t.Errorf("graph_nodes.state holds %q for %s, want the newest value %q", node.State, subject, newest)
 	}
 
-	// A value is no node, so it is the far end of no edge. The block's row names its node, so
-	// the store answers its edges and the block's own edge is among them: the arm is live and
-	// a zero below is the value being kept out rather than the arm answering nothing.
 	var edges, literals int
 	if err := database.Pool.QueryRow(ctx, `
 		select count(*) filter (where kind = 'part_of' and to_kind = 'artifact' and to_id = $3),
