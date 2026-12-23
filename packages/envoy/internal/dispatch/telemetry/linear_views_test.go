@@ -224,11 +224,18 @@ func quadraticInPlace(t *testing.T, store *telemetrytest.Store, view string) (re
 
 // refreshSelect is the SELECT of the refresh of events.issue_timeline_rows as its newest migration
 // writes it: the stale issues from the refresh's mark on, the first 2,000, each with its visits,
-// segments and life from the live views.
+// segments, life, state spans and pull requests from the live views. A later migration gives the
+// refresh a new query with ALTER TABLE ... MODIFY QUERY, so the newer of that statement and the
+// timeline migration's CREATE holds it.
 func refreshSelect(t *testing.T) string {
 	t.Helper()
-	statement := timelineStatement(t, "CREATE MATERIALIZED VIEW IF NOT EXISTS events."+timelineRefresh+"\n")
-	const as = "SQL SECURITY DEFINER AS\n"
+	create := "CREATE MATERIALIZED VIEW IF NOT EXISTS events." + timelineRefresh + "\n"
+	modify := "ALTER TABLE events." + timelineRefresh + " MODIFY QUERY\n"
+	start, as := create, "SQL SECURITY DEFINER AS\n"
+	if newestMigrationHolding(t, modify) > newestMigrationHolding(t, create) {
+		start, as = modify, modify
+	}
+	statement := timelineStatement(t, start)
 	at := strings.Index(statement, as)
 	if at < 0 {
 		t.Fatalf("events.%s's statement holds no %q", timelineRefresh, as)

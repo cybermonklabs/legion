@@ -91,11 +91,14 @@ func prerequisiteEdgesFixture(t *testing.T) *timelineFixture {
 	return f
 }
 
-// prerequisiteEdgesStore is a migrated store holding the fixture above.
+// prerequisiteEdgesStore is a migrated store holding the fixture above, its edges stored by a
+// refresh after it (refreshBlockers), the refreshes' schedules held.
 func prerequisiteEdgesStore(t *testing.T) *telemetrytest.Store {
 	t.Helper()
 	store := migratedStore(t)
+	holdBlockerRefreshes(t, store)
 	prerequisiteEdgesFixture(t).send(store)
+	refreshBlockers(t, store)
 	return store
 }
 
@@ -167,7 +170,7 @@ func TestAStackedPullRequestIsABlockedByEdgeWithNoLink(t *testing.T) {
 		t.Errorf("events.issue_blocked_by_edges of TL-40, TL-41 and TL-42:\n got %s\nwant %s", got, wantEdges)
 	}
 
-	restore = changedViewOf(t, store, prerequisiteEdgesMigration, "issue_blocked_by_edges", "WHERE c.issue_key != b.issue_key", "WHERE 0")
+	restore = changedBlockerRules(t, store, "issue_blocked_by_edges_rules", "WHERE c.issue_key != b.issue_key", "WHERE 0")
 	if got := timelineRows(t, store, edgesQuery); got != "" {
 		t.Errorf("control: events.issue_blocked_by_edges with no recorded wait gives %q, want no edge, as a read of blocked_by alone", got)
 	}
@@ -175,10 +178,12 @@ func TestAStackedPullRequestIsABlockedByEdgeWithNoLink(t *testing.T) {
 	restore = changedViewOf(t, store, prerequisiteEdgesMigration, "pull_request_prerequisites",
 		"arrayFilter(i -> has(sets[i].2, p) AND (i = 1 OR NOT has(sets[i - 1].2, p)), arrayEnumerate(sets))",
 		"arrayFilter(i -> i = length(sets) AND has(sets[i].2, p), arrayEnumerate(sets))")
+	refreshBlockers(t, store)
 	if got := timelineRows(t, store, edgesQuery); strings.Contains(got, "waits_for_layer") {
 		t.Errorf("control: events.pull_request_prerequisites that reads the newest record alone still finds TL-41's edge to TL-40: %q", got)
 	}
 	restore()
+	refreshBlockers(t, store)
 }
 
 // legion_reader reads none of the recorded waits but as edges between issues: until TL is marked

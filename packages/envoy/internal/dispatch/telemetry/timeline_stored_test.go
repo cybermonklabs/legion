@@ -15,21 +15,28 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The timeline migration's refreshable views: the refresh that stores each stale issue's visits
-// and segments in events.issue_timeline_rows, and the reconcile that marks again each issue changed
-// 10 to 25 minutes before.
+// The refreshable views of the timeline: the refresh that stores each stale issue's visits and
+// segments in events.issue_timeline_rows, and the reconcile that marks again each issue changed 10
+// to 25 minutes before (20261222030000_issue_timeline); the CI refresh that stores each stale
+// issue's CI in events.issue_ci_rows, and the mark of each issue whose stored CI moves by the clock
+// (20261223060000_stored_ci_segments).
 const (
 	timelineRefresh   = "issue_timeline_rows_refresh"
 	timelineReconcile = "timeline_changes_reconcile"
+	ciRefresh         = "issue_ci_rows_refresh"
+	ciDue             = "timeline_changes_ci_due"
 )
 
-// holdTimelineRefreshes moves the refresh's and the reconcile's schedules to once a year, as the
-// admin login, so that only the test's own runs (refreshTimeline, reconcileTimeline) happen and
-// none lands between a test's write and its read. A stopped view (SYSTEM STOP VIEW) would refuse
-// those runs too.
+// holdTimelineRefreshes moves the refreshable views' schedules to once a year, as the admin login,
+// so that only the test's own runs (refreshTimeline, reconcileTimeline, refreshCI) happen and none
+// lands between a test's write and its read. A stopped view (SYSTEM STOP VIEW) would refuse those
+// runs too. A view that a store migrated only part way does not hold yet is left out.
 func holdTimelineRefreshes(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
-	for _, view := range []string{timelineRefresh, timelineReconcile} {
+	for _, view := range []string{timelineRefresh, timelineReconcile, ciRefresh, ciDue} {
+		if count(t, store, "SELECT count() FROM system.tables WHERE database = 'events' AND name = '"+view+"'") == 0 {
+			continue
+		}
 		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "ALTER TABLE events."+view+" MODIFY REFRESH EVERY 1 YEAR APPEND"); err != nil {
 			t.Fatalf("hold events.%s's schedule: %v", view, err)
 		}
@@ -63,6 +70,24 @@ func reconcileTimeline(t *testing.T, store *telemetrytest.Store) {
 	runRefreshable(t, store, timelineReconcile)
 }
 
+// refreshCI runs the CI refresh now (runRefreshable).
+func refreshCI(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	runRefreshable(t, store, ciRefresh)
+}
+
+// settleCI waits until the newest change is more than 10 seconds old by the server's clock, the CI
+// refresh's margin, and runs the CI refresh (refreshCI): after it, a CI refresh computes again only
+// the issues a new change marks, as settleTimeline does for the timeline.
+func settleCI(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	testwait.Until(t, "the newest change past the CI refresh's 10-second margin", func() (string, bool) {
+		got := store.Query(t, telemetrytest.Admin, "SELECT now64(3, 'UTC') > max(changed_at) + INTERVAL 10 SECOND FROM events.timeline_changes")
+		return got, got == "1"
+	})
+	refreshCI(t, store)
+}
+
 // restoreAll marks every issue of the store changed and refreshes until every one is stored again,
 // as the admin login, so the stored rows follow a view a control changed.
 func restoreAll(t *testing.T, store *telemetrytest.Store) {
@@ -71,6 +96,16 @@ func restoreAll(t *testing.T, store *telemetrytest.Store) {
 		t.Fatal(err)
 	}
 	refreshUntilStored(t, store)
+}
+
+// refreshIssue marks one issue changed and refreshes (refreshTimeline), as the admin login, so its
+// stored row follows a view a control changed.
+func refreshIssue(t *testing.T, store *telemetrytest.Store, project, issue string) {
+	t.Helper()
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "INSERT INTO events.timeline_changes (project, issue_key) VALUES ('"+project+"', '"+issue+"')"); err != nil {
+		t.Fatal(err)
+	}
+	refreshTimeline(t, store)
 }
 
 // refreshUntilStored refreshes (refreshTimeline) until no issue is stale, at most 50 times.
@@ -126,24 +161,43 @@ func scheduleTimelineRefresh(t *testing.T, store *telemetrytest.Store) {
 	}
 }
 
-// storedAndLive answers project TL's stored visits and segments and the live views' (stage_visits,
-// issue_intervals), each as a row per issue: its count and a hash of the columns that do not run
-// to now (a visit's minutes and ages, an open segment's end) as the admin login. The stored
-// segments are read through events.issue_timeline.
+// storedAndLive answers project TL's stored visits, segments, state spans and pull requests and the
+// live views' (stage_visits, issue_intervals, issue_state_spans, issue_pull_requests), each as a row
+// per issue: its count and a hash of the columns that do not run to now (a visit's minutes and
+// ages, an open segment's end) as the admin login. The stored segments are read through
+// events.issue_timeline.
 func storedAndLive(t *testing.T, store *telemetrytest.Store) (stored, live string) {
 	t.Helper()
 	const visits = "SELECT issue_key, count(), sum(cityHash64(stage, visit, vid, started_at, start_record, ended_at, end_record, session, return_row, " +
 		"returned_to_stage, working_source, attempt)) FROM %s WHERE project = 'TL' GROUP BY issue_key ORDER BY issue_key"
 	const segments = "SELECT issue_key, count(), sum(cityHash64(position, from_at, if(open, NULL, to_at), kind, segment, state, person, detail, ref)) " +
 		"FROM %s WHERE project = 'TL' GROUP BY issue_key ORDER BY issue_key"
-	// The stored visits, each tuple's columns as named columns of one row per visit.
+	// A span's and a pull request's columns are hashed as one tuple's text, as cityHash64 of a NULL
+	// argument is NULL, which sum() would leave out.
+	const spans = "SELECT issue_key, count(), sum(cityHash64(toString(tuple(field, role, step, value, started_at, ended_at)))) " +
+		"FROM %s WHERE project = 'TL' GROUP BY issue_key ORDER BY issue_key"
+	const pulls = "SELECT issue_key, count(), sum(cityHash64(toString(tuple(toString(repo), number, opened_at, reviewed_at, approved_at, queued_at, merged_at, " +
+		"closed_at, code_owner_wait_s, queue_wait_s, awaiting_approval_since, in_queue_since, queue_removals, queue_stays)))) " +
+		"FROM %s WHERE project = 'TL' GROUP BY issue_key ORDER BY issue_key"
+	// The stored visits, spans and pull requests, each tuple's columns as named columns of one row
+	// per element.
 	const storedVisits = "(SELECT project, issue_key, v.stage AS stage, v.visit AS visit, v.vid AS vid, v.started_at AS started_at, " +
 		"v.start_record AS start_record, v.ended_at AS ended_at, v.end_record AS end_record, v.session AS session, v.return_row AS return_row, " +
 		"v.returned_to_stage AS returned_to_stage, v.working_source AS working_source, v.attempt AS attempt FROM events.issue_timeline_rows FINAL ARRAY JOIN visits AS v)"
-	stored = store.Query(t, telemetrytest.Admin, fmt.Sprintf(visits, storedVisits)) + "\n--\n" +
-		store.Query(t, telemetrytest.Admin, fmt.Sprintf(segments, "events.issue_timeline"))
-	live = store.Query(t, telemetrytest.Admin, fmt.Sprintf(visits, "events.stage_visits")) + "\n--\n" +
-		store.Query(t, telemetrytest.Admin, fmt.Sprintf(segments, "events.issue_intervals"))
+	const storedSpans = "(SELECT project, issue_key, s.field AS field, s.role AS role, s.step AS step, s.value AS value, s.started_at AS started_at, " +
+		"s.ended_at AS ended_at FROM events.issue_timeline_rows FINAL ARRAY JOIN spans AS s)"
+	const storedPulls = "(SELECT project, issue_key, p.repo AS repo, p.number AS number, p.opened_at AS opened_at, p.reviewed_at AS reviewed_at, " +
+		"p.approved_at AS approved_at, p.queued_at AS queued_at, p.merged_at AS merged_at, p.closed_at AS closed_at, p.code_owner_wait_s AS code_owner_wait_s, " +
+		"p.queue_wait_s AS queue_wait_s, p.awaiting_approval_since AS awaiting_approval_since, p.in_queue_since AS in_queue_since, " +
+		"p.queue_removals AS queue_removals, p.queue_stays AS queue_stays FROM events.issue_timeline_rows FINAL ARRAY JOIN pull_requests AS p)"
+	stored = strings.Join([]string{store.Query(t, telemetrytest.Admin, fmt.Sprintf(visits, storedVisits)),
+		store.Query(t, telemetrytest.Admin, fmt.Sprintf(segments, "events.issue_timeline")),
+		store.Query(t, telemetrytest.Admin, fmt.Sprintf(spans, storedSpans)),
+		store.Query(t, telemetrytest.Admin, fmt.Sprintf(pulls, storedPulls))}, "\n--\n")
+	live = strings.Join([]string{store.Query(t, telemetrytest.Admin, fmt.Sprintf(visits, "events.stage_visits")),
+		store.Query(t, telemetrytest.Admin, fmt.Sprintf(segments, "events.issue_intervals")),
+		store.Query(t, telemetrytest.Admin, fmt.Sprintf(spans, "events.issue_state_spans")),
+		store.Query(t, telemetrytest.Admin, fmt.Sprintf(pulls, "events.issue_pull_requests"))}, "\n--\n")
 	return stored, live
 }
 

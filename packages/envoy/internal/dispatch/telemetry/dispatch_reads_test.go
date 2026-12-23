@@ -81,6 +81,17 @@ func segment(t *testing.T, issueType string, position int, kind, name, from, to 
 		"minutes": fixtureTime(t, to).Sub(fixtureTime(t, from)).Minutes(), "open": map[bool]int{false: 0, true: 1}[open]}
 }
 
+// storedPull is an element of a stored row's pull requests (events.issue_timeline_rows'
+// pull_requests) as the refresh stores it from events.issue_pull_requests: repo#number opened at
+// opened, merged at merged ("" for not merged), with no review and no stay in the queue.
+func storedPull(repo string, number int, opened, merged string) map[string]any {
+	element := map[string]any{"repo": repo, "number": number, "opened_at": at(opened)}
+	if merged != "" {
+		element["merged_at"] = at(merged)
+	}
+	return element
+}
+
 // readsStore is a migrated store holding the fixture, its timeline refreshes held so that no
 // refresh writes the stored rows again, and a reader of it as legion_dispatch_reader, Dispatch's
 // login.
@@ -103,13 +114,17 @@ func readsStore(t *testing.T) (*telemetrytest.Store, *telemetry.Reader) {
 	}
 
 	type storedRow struct {
-		Project    string           `json:"project"`
-		IssueKey   string           `json:"issue_key"`
-		Visits     []map[string]any `json:"visits"`
-		Segments   []map[string]any `json:"segments"`
-		Life       map[string]any   `json:"life"`
-		ComputedAt string           `json:"computed_at"`
+		Project      string           `json:"project"`
+		IssueKey     string           `json:"issue_key"`
+		Visits       []map[string]any `json:"visits"`
+		Segments     []map[string]any `json:"segments"`
+		Life         map[string]any   `json:"life"`
+		PullRequests []map[string]any `json:"pull_requests"`
+		ComputedAt   string           `json:"computed_at"`
 	}
+	// Each row's pull requests are those the credits and deliveries below give its issue
+	// (events.issue_pull_requests), as the refresh stores them: events.project_lead_times_public reads
+	// them through events.issue_pull_requests_public.
 	rows := []storedRow{
 		{Project: readsProject, IssueKey: "DR-1", ComputedAt: at("12-15 11:00"),
 			Life: map[string]any{"issue_type": "feature", "filed_at": at("12-15 08:00"), "done_at": nil},
@@ -127,7 +142,8 @@ func readsStore(t *testing.T) (*telemetrytest.Store, *telemetry.Reader) {
 				segment(t, "feature", 4, "stage", "tester", "12-15 09:30", "12-15 10:00", false),
 				segment(t, "feature", 5, "stage", "implementer", "12-15 10:00", "12-15 10:45", false),
 				segment(t, "feature", 6, "stage", "tester", "12-15 10:45", "12-15 11:00", true),
-			}},
+			},
+			PullRequests: []map[string]any{storedPull("acme/app", 7, "12-15 08:00", "12-15 10:00"), storedPull("acme/app", 9, "12-12 08:00", "12-13 08:00")}},
 		{Project: readsProject, IssueKey: "DR-2", ComputedAt: at("12-16 11:05"),
 			Life: map[string]any{"issue_type": "bug", "filed_at": at("12-16 09:00"), "done_at": at("12-16 11:00")},
 			Visits: []map[string]any{
@@ -141,11 +157,14 @@ func readsStore(t *testing.T) (*telemetrytest.Store, *telemetry.Reader) {
 				segment(t, "bug", 2, "stage", "reviewer", "12-16 10:00", "12-16 10:20", false),
 				segment(t, "bug", 3, "stage", "implementer", "12-16 10:20", "12-16 10:50", false),
 				segment(t, "bug", 4, "stage", "reviewer", "12-16 10:50", "12-16 11:00", false),
-			}},
+			},
+			PullRequests: []map[string]any{storedPull("acme/app", 8, "12-14 08:00", "12-16 08:00"), storedPull("acme/shared", 3, "12-17 08:00", "12-17 09:00"),
+				storedPull("acme/app", 10, "12-16 08:00", "")}},
 		{Project: hiddenProject, IssueKey: "DH-1", ComputedAt: at("12-15 10:05"),
-			Life:     map[string]any{"issue_type": "bug", "filed_at": at("12-15 09:00"), "done_at": at("12-15 10:00")},
-			Visits:   []map[string]any{visit(t, "bug", "implementer", 1, "12-15 09:00", "12-15 10:00", "")},
-			Segments: []map[string]any{segment(t, "bug", 1, "stage", "implementer", "12-15 09:00", "12-15 10:00", false)}},
+			Life:         map[string]any{"issue_type": "bug", "filed_at": at("12-15 09:00"), "done_at": at("12-15 10:00")},
+			Visits:       []map[string]any{visit(t, "bug", "implementer", 1, "12-15 09:00", "12-15 10:00", "")},
+			Segments:     []map[string]any{segment(t, "bug", 1, "stage", "implementer", "12-15 09:00", "12-15 10:00", false)},
+			PullRequests: []map[string]any{storedPull("acme/secret", 5, "12-15 09:00", "12-15 11:00")}},
 	}
 	var stored strings.Builder
 	for _, row := range rows {
@@ -156,7 +175,7 @@ func readsStore(t *testing.T) (*telemetrytest.Store, *telemetry.Reader) {
 		stored.Write(line)
 		stored.WriteByte('\n')
 	}
-	exec("INSERT INTO events.issue_timeline_rows (project, issue_key, visits, segments, life, computed_at) FORMAT JSONEachRow\n" + stored.String())
+	exec("INSERT INTO events.issue_timeline_rows (project, issue_key, visits, segments, life, pull_requests, computed_at) FORMAT JSONEachRow\n" + stored.String())
 
 	// Each run attempt's rows: its repository, id, attempt, action (with its rank), conclusion,
 	// workflow, event, start and end.

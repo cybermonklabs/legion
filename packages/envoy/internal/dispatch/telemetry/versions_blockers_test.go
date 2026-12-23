@@ -126,11 +126,14 @@ func versionsBlockersIssues(t *testing.T) *timelineFixture {
 // versionsBlockersMigration is the migration of the views these tests read.
 const versionsBlockersMigration = "20261222063651_versions_prompts_blockers.up.sql"
 
-// versionsBlockersStore is a migrated store holding the fixture above.
+// versionsBlockersStore is a migrated store holding the fixture above, its blocker waits stored by
+// a refresh after it (refreshBlockers), the refreshes' schedules held.
 func versionsBlockersStore(t *testing.T) *telemetrytest.Store {
 	t.Helper()
 	store := migratedStore(t)
+	holdBlockerRefreshes(t, store)
 	versionsBlockersIssues(t).send(store)
+	refreshBlockers(t, store)
 	return store
 }
 
@@ -319,11 +322,12 @@ func TestTheReleaseAResumedSessionLoaded(t *testing.T) {
 
 // The hours TL-10 and TL-11 waited on TL-9, against a hand sum: TL-10's 3 + 2 hours, TL-11's 4 + 0.5,
 // 9.5 in all; TL-11's 4 + 1 hours on TL-12, which the store holds no event of, TL-14's open wait on
-// it, clipped to the window, and TL-15's hour on PV-1. The controls: a rule that ignores the
-// blocker's done, or the waiter's, gives TL-9 another sum. Every read is bounded by the sort key:
-// 1,000 old issue events of another project, each naming a blocker, add fewer than 1,000 rows to what
-// the summary reads, where the view made again to find the blockers in every project's events reads
-// at least 1,000 more (the control).
+// it, clipped to the window, and TL-15's hour on PV-1. The controls: a snapshot of rules that ignore
+// the blocker's done, or the waiter's, gives TL-9 another sum. Every read is bounded by the sort key
+// of the stored waits (20261223110000_blocker_waits_stored): 2,000 old issue events of another
+// project, each naming a blocker, stored by a refresh, add fewer than 1,000 rows to what the summary
+// reads, where the view made again to read every project's stored waits reads at least 1,000 more
+// (the control).
 func TestTheHoursIssuesWaitedOnABlocker(t *testing.T) {
 	store := versionsBlockersStore(t)
 
@@ -370,7 +374,7 @@ func TestTheHoursIssuesWaitedOnABlocker(t *testing.T) {
 		{"ignores the blocker's done", "\n            AND NOT arrayExists(x -> x.1 <= m AND m < x.2, blocker_done)", ""},
 		{"ignores the waiter's done", " AND NOT arrayExists(x -> x.1 <= m AND m < x.2, waiter_done)", ""},
 	} {
-		restore := changedViewOf(t, store, versionsBlockersMigration, "issue_blocker_waits", control.from, control.to)
+		restore := changedBlockerRules(t, store, "issue_blocker_waits_rules", control.from, control.to)
 		if got := timelineRows(t, store, blockerQuery); got == wantBlocker {
 			t.Errorf("control: events.issue_blocker_waits that %s still gives TL-9 %q", control.what, got)
 		}
@@ -402,19 +406,21 @@ func TestTheHoursIssuesWaitedOnABlocker(t *testing.T) {
 	before := read()
 	const unrelated = "INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at) " +
 		"SELECT 30000000 + number, 'issue.created', 'ZZOLD', concat('ZZOLD-', toString(number)), 'user', 'ann@example.com', " +
-		"toDateTime64('2025-01-01 00:00:00', 3, 'UTC'), '{\"status\":\"todo\",\"labels\":[],\"blocked_by\":[\"ZZOLD-1\"]}', now64(3) FROM numbers(1000)"
+		"toDateTime64('2025-01-01 00:00:00', 3, 'UTC'), '{\"status\":\"todo\",\"labels\":[],\"blocked_by\":[\"ZZOLD-1\"]}', now64(3) FROM numbers(2000)"
 	if err := admin.Exec(t.Context(), unrelated); err != nil {
 		t.Fatalf("%s: %v", unrelated, err)
 	}
+	refreshBlockers(t, store)
 	after := read()
-	t.Logf("TL's blocker summary read %d rows, and %d once 1,000 events of another project are stored", before, after)
+	t.Logf("TL's blocker summary read %d rows, and %d once 2,000 waits of another project are stored", before, after)
 	if after-before >= 1000 {
-		t.Errorf("TL's blocker summary read %d rows more once 1,000 events of another project are stored, want fewer than 1,000", after-before)
+		t.Errorf("TL's blocker summary read %d rows more once 2,000 waits of another project are stored, want fewer than 1,000", after-before)
 	}
-	restore := changedViewOf(t, store, versionsBlockersMigration, "issue_blocker_waits",
-		"WHERE project = splitByChar('-', {issues:String})[1] AND issue_key LIKE {issues:String} AND whole)", "WHERE whole)")
+	restore := changedViewOf(t, store, blockerWaitsStoredMigration, "issue_blocker_waits",
+		"AND project = splitByChar('-', {issues:String})[1] AND issue_key LIKE {issues:String}",
+		"AND lower(toString(project)) = lower(splitByChar('-', {issues:String})[1]) AND ilike(issue_key, {issues:String})")
 	if unbounded := read(); unbounded-after < 1000 {
-		t.Errorf("control: the blocker summary that finds the blockers in every project's events read %d rows, %d more than the bounded one, want at least 1,000 more", unbounded, unbounded-after)
+		t.Errorf("control: the blocker summary that reads every project's stored waits read %d rows, %d more than the bounded one, want at least 1,000 more", unbounded, unbounded-after)
 	}
 	restore()
 }

@@ -117,11 +117,13 @@ type reviewItem struct {
 	SubmittedMillis int64  `json:"submitted_ms"`
 }
 
+// prRun is a pull request's newest events.git_pr_runs row. StateMillis is its state_at: the time of
+// the source of the state it records.
 type prRun struct {
-	PR        uint64 `json:"pr"`
-	RunMillis int64  `json:"run_ms"`
-	HeadSHA   string `json:"head_sha"`
-	State     string `json:"state"`
+	PR          uint64 `json:"pr"`
+	StateMillis int64  `json:"state_ms"`
+	HeadSHA     string `json:"head_sha"`
+	State       string `json:"state"`
 }
 
 type conflictState struct {
@@ -309,6 +311,7 @@ func (j *gitFactsJob) checkStore(ctx context.Context) error {
 type pullState struct {
 	number  uint64
 	state   string
+	stateAt time.Time
 	created time.Time
 }
 
@@ -343,7 +346,7 @@ func (j *gitFactsJob) readRepository(ctx context.Context, r *gitRun, repo codeRe
 	var backfillFrom time.Time
 	githubReviews := map[uint64][]githubReview{}
 	if backfill {
-		if list, backfillFrom, err = j.backfillList(ctx, repo); err != nil {
+		if list, backfillFrom, err = j.backfillList(ctx, repo, r.at); err != nil {
 			return err
 		}
 		for _, p := range list {
@@ -394,7 +397,8 @@ func (j *gitFactsJob) readRepository(ctx context.Context, r *gitRun, repo codeRe
 			return fmt.Errorf("read the merges of #%d: %w", p.number, err)
 		}
 		mergeRows = append(mergeRows, rows...)
-		runRows = append(runRows, gitPRRunRow{Repo: repo.name, PR: p.number, RunAt: r.stamp, HeadSHA: head, State: p.state})
+		runRows = append(runRows, gitPRRunRow{Repo: repo.name, PR: p.number, RunAt: r.stamp, HeadSHA: head, State: p.state,
+			StateAt: p.stateAt.Format(millisLayout)})
 	}
 	conflictRows, err := j.conflicts(ctx, r, read, list, last)
 	if err != nil {
@@ -454,29 +458,25 @@ func runList(items []pullItem, runs []prRun) []pullState {
 	for _, run := range runs {
 		newest[run.PR] = run
 	}
-	states := map[uint64]string{}
+	states := map[uint64]pullState{}
 	for _, item := range items {
-		run, ran := newest[item.Number]
-		switch {
-		case !ran || item.ReceivedMillis > run.RunMillis:
-			states[item.Number] = item.found()
-		case run.State == "open":
-			states[item.Number] = "open"
+		if run, ran := newest[item.Number]; !ran || item.ReceivedMillis > run.StateMillis {
+			states[item.Number] = pullState{number: item.Number, state: item.found(), stateAt: time.UnixMilli(item.ReceivedMillis).UTC()}
 		}
 	}
 	for number, run := range newest {
-		if _, seen := states[number]; !seen && run.State == "open" {
-			states[number] = "open"
+		if _, applied := states[number]; !applied && run.State == "open" {
+			states[number] = pullState{number: number, state: "open", stateAt: time.UnixMilli(run.StateMillis).UTC()}
 		}
 	}
 	list := make([]pullState, 0, len(states))
 	for _, number := range slices.Sorted(maps.Keys(states)) {
-		list = append(list, pullState{number: number, state: states[number]})
+		list = append(list, states[number])
 	}
 	return list
 }
 
-func (j *gitFactsJob) backfillList(ctx context.Context, repo codeRepository) ([]pullState, time.Time, error) {
+func (j *gitFactsJob) backfillList(ctx context.Context, repo codeRepository, at time.Time) ([]pullState, time.Time, error) {
 	recent, err := j.github.pullsCreatedSince(ctx, repo.name, gitBackfillSince)
 	if err != nil {
 		return nil, time.Time{}, err
@@ -505,7 +505,7 @@ func (j *gitFactsJob) backfillList(ctx context.Context, repo codeRepository) ([]
 	list := make([]pullState, 0, len(byNumber))
 	for _, number := range slices.Sorted(maps.Keys(byNumber)) {
 		p := byNumber[number]
-		list = append(list, pullState{number: number, state: p.found(), created: p.CreatedAt})
+		list = append(list, pullState{number: number, state: p.found(), stateAt: at, created: p.CreatedAt})
 	}
 	return list, from, nil
 }
@@ -1256,12 +1256,15 @@ type gitApprovalRow struct {
 	Dismissed    uint8  `json:"dismissed"`
 }
 
+// gitPRRunRow is an events.git_pr_runs row. StateAt is the time of the source of State, which
+// runList compares a stored item's received_at with.
 type gitPRRunRow struct {
 	Repo    string `json:"repo"`
 	PR      uint64 `json:"pr"`
 	RunAt   string `json:"run_at"`
 	HeadSHA string `json:"head_sha"`
 	State   string `json:"state"`
+	StateAt string `json:"state_at"`
 }
 
 type gitRunRow struct {

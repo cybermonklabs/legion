@@ -62,7 +62,8 @@ VALUES (1, 'example-org/example-repo', '`+reviewerLogin+`', 'legion-reviewer'), 
 
 	h := buildFactsHistory(t)
 	seq := 0
-	deliver := func(t *testing.T, kind, action string, number uint64, received time.Time, payload map[string]string) {
+	// deliver stores a delivery the listener sent at received and the store wrote at written.
+	deliver := func(t *testing.T, kind, action string, number uint64, received, written time.Time, payload map[string]string) {
 		t.Helper()
 		seq++
 		text, err := json.Marshal(payload)
@@ -71,7 +72,8 @@ VALUES (1, 'example-org/example-repo', '`+reviewerLogin+`', 'legion-reviewer'), 
 		}
 		var body bytes.Buffer
 		if err := json.NewEncoder(&body).Encode(map[string]any{"fact_key": strconv.Itoa(seq), "repository": survivalRepo,
-			"kind": kind, "action": action, "number": number, "received_at": received.Format(millisLayout), "payload": string(text)}); err != nil {
+			"kind": kind, "action": action, "number": number, "received_at": received.Format(millisLayout),
+			"written_at": written.Format(millisLayout), "payload": string(text)}); err != nil {
 			t.Fatal(err)
 		}
 		if err := admin.Exec(ctx, "INSERT INTO events.github_deliveries FORMAT JSONEachRow\n"+body.String()); err != nil {
@@ -80,7 +82,7 @@ VALUES (1, 'example-org/example-repo', '`+reviewerLogin+`', 'legion-reviewer'), 
 	}
 	review := func(t *testing.T, number, id uint64, action, state, commit string, submitted time.Time) {
 		t.Helper()
-		deliver(t, "review", action, number, submitted.Add(time.Minute), map[string]string{"review_id": strconv.FormatUint(id, 10),
+		deliver(t, "review", action, number, submitted.Add(time.Minute), submitted.Add(time.Minute), map[string]string{"review_id": strconv.FormatUint(id, 10),
 			"state": state, "commit_id": commit, "author": "a-person", "submitted_at": submitted.Format(time.RFC3339)})
 	}
 	review(t, 1, 11, "submitted", "APPROVED", h.m1, factsAt(1.6))
@@ -130,6 +132,7 @@ VALUES (1, 'example-org/example-repo', '`+reviewerLogin+`', 'legion-reviewer'), 
 		for sql, want := range map[string]string{
 			"SELECT ok, tip, toString(backfill_from) FROM events.git_runs FINAL":                                            "1\t" + h.b2 + "\t2026-11-01 00:00:00.000",
 			"SELECT groupArray(pr) FROM (SELECT pr FROM events.git_pr_runs FINAL WHERE run_at = " + stamp + " ORDER BY pr)": "[1,2,3]",
+			"SELECT count() FROM events.git_pr_runs FINAL WHERE state_at = " + stamp:                                        "3",
 			"SELECT groupArray((pr, conflicted, conflict_files)) FROM (SELECT * FROM events.git_merges FINAL ORDER BY pr)":  "[(1,0,[]),(3,1,['shared.txt'])]",
 			"SELECT groupArray((pr, conflicted)) FROM (SELECT * FROM events.git_conflicts FINAL ORDER BY pr)":               "[(1,0),(2,1),(3,0)]",
 			"SELECT groupArray(pr) FROM (SELECT pr FROM events.git_base_commits FINAL ORDER BY committed_at)":               "[10,11]",
@@ -146,7 +149,8 @@ VALUES (1, 'example-org/example-repo', '`+reviewerLogin+`', 'legion-reviewer'), 
 	if !t.Run("AForcePushDropsAMergeFromTheCurrentView", func(t *testing.T) {
 		rebased := h.remote.commitOn(h.b1, factsAt(3.2), "first, rebased", map[string]string{"f1.txt": lines("f1", 1, 3)})
 		h.remote.pull(1, rebased)
-		deliver(t, "pr", "synchronize", 1, factsAt(3.2), map[string]string{"state": "open", "merged": "false", "head_sha": rebased})
+		// The store writes the synchronize after the next run's stamp; that run reads it all the same.
+		deliver(t, "pr", "synchronize", 1, factsAt(3.2), factsAt(4.5), map[string]string{"state": "open", "merged": "false", "head_sha": rebased})
 		asked := h.github.count()
 		if err := jobAt(4).run(ctx); err != nil {
 			t.Fatal(err)
@@ -159,6 +163,12 @@ VALUES (1, 'example-org/example-repo', '`+reviewerLogin+`', 'legion-reviewer'), 
 		}
 		if got := count(t, "SELECT count() FROM events.git_merges_current WHERE pr = 3"); got != "1" {
 			t.Fatalf("#3's current merges = %s, want its one", got)
+		}
+		// #1's state is the synchronize's, as of its send time; #3's, with no item, the backfill's.
+		for pr, want := range map[int]string{1: factsStamp(3.2), 3: factsStamp(3)} {
+			if got := count(t, "SELECT toString(state_at) FROM events.git_pr_runs FINAL WHERE pr = "+strconv.Itoa(pr)); got != want {
+				t.Fatalf("#%d's state_at = %q, want %q", pr, got, want)
+			}
 		}
 		if h.github.count() != asked {
 			t.Fatalf("the run after the backfill read %v from GitHub", h.github.requests[asked:])
