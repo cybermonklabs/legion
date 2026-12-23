@@ -1,0 +1,53 @@
+Control stop-runs-started-again (rows two-sends-stop, two-sends-stop-records): a Stop whose cancel
+could not remove the started Send F leaves F to run once, and this bridge breaks that rule: after the
+Stop's interrupt it writes each person's Send the stopped turn took to Claude Code again under a
+fresh row id, so F runs a second time, with a second transcript row and model request.
+diff --git a/packages/daemon/internal/claudebridge/bridge.go b/packages/daemon/internal/claudebridge/bridge.go
+index c8aeb36a7e..bbe9f29b78 100644
+--- a/packages/daemon/internal/claudebridge/bridge.go
++++ b/packages/daemon/internal/claudebridge/bridge.go
+@@ -238,6 +238,8 @@ type bridge struct {
+ 	toShim, toClaude *output
+ 	frames           *shimwire.Writer
+ 	encoded          lineCopy
++	// turnTaken is each person's Send taken in the turn running.
++	turnTaken []delivery
+ 	// native is the user UUIDs of this session's native transcript, read at the first delivery
+ 	// with a UUID, added to at each echo of one and by each later read, and nil until a read
+ 	// succeeds. A later read starts whenever a step ends without the echo of a delivery it sent
+@@ -1632,6 +1634,7 @@ func (b *bridge) beginRun(prompt string) {
+ 	var id [16]byte
+ 	_, _ = rand.Read(id[:]) // crypto/rand.Read always fills its buffer
+ 	b.turn, b.promptRun, b.turnOwn, b.hasTurnOwn = hex.EncodeToString(id[:]), prompt, ownResult{}, false
++	b.turnTaken = nil
+ 	b.emit(shimwire.AgentStart{})
+ 	b.publishTurn()
+ }
+diff --git a/packages/daemon/internal/claudebridge/evidence.go b/packages/daemon/internal/claudebridge/evidence.go
+index 543cd0064f..4f862d9cf5 100644
+--- a/packages/daemon/internal/claudebridge/evidence.go
++++ b/packages/daemon/internal/claudebridge/evidence.go
+@@ -627,6 +627,9 @@ func (b *bridge) decideTaken(uuid, evidence string) {
+ 	}
+ 	for _, d := range found {
+ 		b.log.Printf("Envoy delivery %s is taken: its %s", d.id, evidence)
++		if d.message != "" {
++			b.turnTaken = append(b.turnTaken, d)
++		}
+ 		b.answerTaken(d, evidence)
+ 	}
+ 	b.startQueued()
+diff --git a/packages/daemon/internal/claudebridge/stop.go b/packages/daemon/internal/claudebridge/stop.go
+index f773c51004..ad9e034995 100644
+--- a/packages/daemon/internal/claudebridge/stop.go
++++ b/packages/daemon/internal/claudebridge/stop.go
+@@ -516,6 +516,9 @@ func (b *bridge) pressStop(p *turnStop, cancels []string) {
+ 	if b.pendingStop == p && !p.held {
+ 		p.retry = b.stepping() && (!b.input.initialized || b.commandInit || b.commandResult)
+ 		b.interrupt()
++		for _, d := range b.turnTaken {
++			b.writeUser(d.content, d.blocks, uuid.NewString())
++		}
+ 		p.interruptFrom = b.interrupts
+ 	}
+ }

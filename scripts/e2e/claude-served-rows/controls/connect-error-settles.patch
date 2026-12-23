@@ -1,0 +1,21 @@
+Control connect-error-settles (row inbox-never-opens): a Send whose inbox connection never opened
+is settled, where it must wait: the plugin reads a connection that failed before it opened as the
+bridge's lasting drop of the line, so the relay gives the frame up and the given-up reply fails the
+attempt, where a Send nothing has written keeps its pending write receipt and the waiting line.
+diff --git a/packages/claude-envoy/src/legion-inbox.ts b/packages/claude-envoy/src/legion-inbox.ts
+index 66dc2c1902..483424a290 100644
+--- a/packages/claude-envoy/src/legion-inbox.ts
++++ b/packages/claude-envoy/src/legion-inbox.ts
+@@ -774,7 +774,11 @@ export function createInboxNotifier(
+       (error) => {
+         if (current?.socket === socket) current = undefined
+         for (const pending of waiting.splice(0)) {
+-          pending.failed(opened ? new InboxUnansweredError(pending.id, error) : error)
++          pending.failed(
++            opened
++              ? new InboxUnansweredError(pending.id, error)
++              : new InboxDropError(pending.id, "hook", error.message),
++          )
+         }
+       },
+     )
