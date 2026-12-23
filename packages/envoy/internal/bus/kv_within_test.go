@@ -393,10 +393,10 @@ func TestKeyValueWithinWithStreamMessageReadsSendsNoDirectGet(t *testing.T) {
 	if _, err := kv.CreateWithin(ctx, key, []byte("third")); !errors.Is(err, nats.ErrKeyExists) || !IsCASConflict(err) {
 		t.Fatalf("CreateWithin(%s) over live value = %v, want nats.ErrKeyExists", key, err)
 	}
-	if sent := requestFor(t, directGets, stream, noRequestFor); sent != nil {
+	if sent := requestBeforeMarker(t, kv.Conn(), directGets, stream); sent != nil {
 		t.Fatalf("a WithStreamMessageReads handle sent the direct get %s", sent.Subject)
 	}
-	if requestFor(t, streamMsgGets, stream, testwait.Remaining(t, 30*time.Second)) == nil {
+	if awaitRequest(t, streamMsgGets, stream) == nil {
 		t.Fatalf("a WithStreamMessageReads handle sent no stream message get of %s", stream)
 	}
 }

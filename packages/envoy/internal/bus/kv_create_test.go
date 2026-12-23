@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The create of a bucket's stream that EnsureKeyValue makes one request at a time
@@ -43,28 +44,33 @@ func TestABucketStreamIsCreatedAsNatsGoCreatesIt(t *testing.T) {
 	for index, row := range []struct {
 		name   string
 		config func(bucket string) *nats.KeyValueConfig
+		// held: a stream of another name holds the bucket's subjects first, so the server
+		// refuses each create of the bucket's stream.
+		held bool
 	}{
 		{"the fields a start sets", func(bucket string) *nats.KeyValueConfig {
 			return &nats.KeyValueConfig{Bucket: bucket, TTL: time.Hour, Storage: nats.MemoryStorage, Replicas: 1}
-		}},
+		}, false},
 		{"every scalar field, a short age among them", func(bucket string) *nats.KeyValueConfig {
 			return &nats.KeyValueConfig{Bucket: bucket, Description: "described", History: 5, TTL: 30 * time.Second, MaxBytes: 1 << 20, MaxValueSize: 1024, Storage: nats.FileStorage, Compression: true}
-		}},
+		}, false},
 		{"a republish", func(bucket string) *nats.KeyValueConfig {
 			return &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, RePublish: &nats.RePublish{Source: ">", Destination: "republished." + bucket + ".>"}}
-		}},
+		}, false},
 		{"a mirror", func(bucket string) *nats.KeyValueConfig {
 			return &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, Mirror: &nats.StreamSource{Name: bucket + "_origin", OptStartTime: &start}}
-		}},
+		}, false},
 		{"sources", func(bucket string) *nats.KeyValueConfig {
 			return &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, Sources: []*nats.StreamSource{{Name: bucket + "_one"}, {Name: "KV_" + bucket + "_two"}}}
-		}},
-		{"a placement the server cannot meet", func(bucket string) *nats.KeyValueConfig {
+		}, false},
+		// nats-server v2.15.4, without a cluster, takes a placement in a cluster it does not have,
+		// so the refusal comes from the subjects another stream holds.
+		{"a placement, on subjects another stream holds", func(bucket string) *nats.KeyValueConfig {
 			return &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, Placement: &nats.Placement{Cluster: "nowhere"}}
-		}},
+		}, true},
 		{"a history past the most nats.go takes", func(bucket string) *nats.KeyValueConfig {
 			return &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, History: nats.KeyValueMaxHistory + 1}
-		}},
+		}, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			bucket := fmt.Sprintf("envoy_create_as_natsgo_%d", index)
@@ -81,10 +87,18 @@ func TestABucketStreamIsCreatedAsNatsGoCreatesIt(t *testing.T) {
 				t.Fatalf("flush the watcher: %v", err)
 			}
 			t.Cleanup(func() { _ = js.DeleteStream(stream) })
+			if row.held {
+				holder := &nats.StreamConfig{Name: bucket + "_holder", Subjects: []string{"$KV." + bucket + ".>"}, Storage: nats.MemoryStorage}
+				if _, err := js.AddStream(holder); err != nil {
+					t.Fatalf("add the stream that holds %s's subjects: %v", bucket, err)
+				}
+				t.Cleanup(func() { _ = js.DeleteStream(holder.Name) })
+			}
 
 			_, natsFirst := js.CreateKeyValue(row.config(bucket))
 			_, ours := createBucketStream(t.Context(), conn, js, row.config(bucket))
 			_, natsSecond := js.CreateKeyValue(row.config(bucket))
+			markerArrived(t, conn, watcher)
 
 			if natsFirst == nil {
 				// The stream is there, so both later creates are answered "stream name already in
@@ -161,16 +175,48 @@ func sameErrorText(a, b error) bool {
 	return a.Error() == b.Error()
 }
 
-// requireSameRequests reads every request requests receives until none arrives for a second, and
-// fails the row unless their number is one of counts and their payloads are equal.
+// markerArrived publishes a marker on sender, the connection that sends the row's requests, and
+// waits until the test's give-up for it to reach watcher. The server hands watcher sender's
+// messages in the order sender sent them, and nats.go's reader queues each message on its
+// subscription as it reads it, in that order, so once the marker has arrived every request sender
+// sent before it is held by watcher's subscriptions (requireSameRequests).
+func markerArrived(t *testing.T, sender, watcher *nats.Conn) {
+	t.Helper()
+	subject := nats.NewInbox()
+	marker, err := watcher.SubscribeSync(subject)
+	if err != nil {
+		t.Fatalf("subscribe to the marker: %v", err)
+	}
+	defer func() { _ = marker.Unsubscribe() }()
+	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the marker's subscription: %v", err)
+	}
+	if err := sender.Publish(subject, nil); err != nil {
+		t.Fatalf("publish the marker: %v", err)
+	}
+	if err := sender.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the marker: %v", err)
+	}
+	if _, err := marker.NextMsg(testwait.UntilGiveUp(t)); err != nil {
+		if errors.Is(err, nats.ErrTimeout) {
+			testwait.NoteGaveUp(t)
+		}
+		t.Fatalf("the marker sent after the row's requests did not reach the watcher: %v", err)
+	}
+}
+
+// requireSameRequests reads every request requests holds once the marker sent after them has
+// arrived (markerArrived), and fails the row unless their number is one of counts and their
+// payloads are equal.
 func requireSameRequests(t *testing.T, kind string, requests *nats.Subscription, counts ...int) {
 	t.Helper()
+	held, _, err := requests.Pending()
+	if err != nil {
+		t.Fatalf("count the %s requests: %v", kind, err)
+	}
 	var sent [][]byte
-	for {
-		message, err := requests.NextMsg(time.Second)
-		if errors.Is(err, nats.ErrTimeout) {
-			break
-		}
+	for range held {
+		message, err := requests.NextMsg(testwait.UntilGiveUp(t))
 		if err != nil {
 			t.Fatalf("read the %s requests: %v", kind, err)
 		}

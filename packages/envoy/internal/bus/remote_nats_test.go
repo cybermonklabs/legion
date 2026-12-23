@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testsocks5"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -76,8 +77,8 @@ func TestConnectOwningStreamRefusesANATSServerThatIsNotThisMachines(t *testing.T
 	before := streamConfig(t, js)
 	remote := remoteLookingURL(t, uri)
 
-	err := refusedAtOnce(t, func() error {
-		client, err := bus.ConnectOwningStream([]string{remote})
+	err := refusedBeforeAnyDial(t, func(dialClock bus.DialOption) error {
+		client, err := bus.ConnectOwningStream([]string{remote}, dialClock)
 		if err == nil {
 			client.Close()
 		}
@@ -119,8 +120,8 @@ func TestDialRefusesANATSServerThatIsNotThisMachines(t *testing.T) {
 	uri := testnats.URL(t)
 	remote := remoteLookingURL(t, uri)
 
-	err := refusedAtOnce(t, func() error {
-		conn, err := bus.Dial("relay", []string{remote}, os.LookupEnv)
+	err := refusedBeforeAnyDial(t, func(dialClock bus.DialOption) error {
+		conn, err := bus.Dial("relay", []string{remote}, os.LookupEnv, dialClock)
 		if err == nil {
 			conn.Close()
 		}
@@ -150,8 +151,8 @@ func TestConnectRefusesANATSServerThatIsNotThisMachines(t *testing.T) {
 	uri := testnats.URL(t)
 	remote := remoteLookingURL(t, uri)
 
-	err := refusedAtOnce(t, func() error {
-		client, err := bus.Connect([]string{remote})
+	err := refusedBeforeAnyDial(t, func(dialClock bus.DialOption) error {
+		client, err := bus.Connect([]string{remote}, dialClock)
 		if err == nil {
 			client.Close()
 		}
@@ -312,25 +313,34 @@ func remoteLookingURL(t *testing.T, uri string) string {
 	return remote
 }
 
-// refusalBound is how long refusedAtOnce waits for a connect to return. A refusal reads the URL
-// and dials nothing, so it returns at once. A missed refusal makes the bus's ten attempts a second
-// apart, nine seconds at least, and outside a sandbox each dial of TEST-NET-1 waits out the bus's
-// connect timeout, five seconds: either way it is still dialling at this bound.
-const refusalBound = 5 * time.Second
-
-// refusedAtOnce runs connect on a goroutine of its own and returns its error, and fails t where
-// connect has not returned within refusalBound. A refusal is otherwise waited for with
-// testwait.Receive, which sets no span of its own; this wait keeps one so that a missed refusal
-// fails fast, rather than after the attempts of a connect that dials.
-func refusedAtOnce(t *testing.T, connect func() error) error {
+// refusedBeforeAnyDial runs connect on a goroutine of its own, handed a dial clock of its own
+// (bus.WithDialClock) that nothing moves, and returns its error. A refusal reads the URL and dials
+// nothing. A connect that dialled and failed waits for its next try on that clock (connectTrying),
+// which arms it and holds the connect there. So the row waits until the test's give-up for the
+// connect to return or for that clock to be armed, and fails naming the dial where it was armed.
+func refusedBeforeAnyDial(t *testing.T, connect func(dialClock bus.DialOption) error) error {
 	t.Helper()
+	dialClock := clocktest.New(time.Unix(1_700_000_000, 0))
 	answer := make(chan error, 1)
-	go func() { answer <- connect() }()
-	err, returned := testwait.Within(answer, refusalBound)
-	if !returned {
-		t.Fatalf("the connect had not returned %s after it began, want a refusal, which dials nothing and returns at once", refusalBound)
+	go func() { answer <- connect(bus.WithDialClock(dialClock)) }()
+	type outcome struct {
+		err      error
+		returned bool
+		armed    []time.Time
 	}
-	return err
+	got := testwait.Until(t, "the connect to return, or to arm its wait after a failed dial", func() (outcome, bool) {
+		select {
+		case err := <-answer:
+			return outcome{err: err, returned: true}, true
+		default:
+		}
+		armed := dialClock.Armed()
+		return outcome{armed: armed}, len(armed) > 0
+	})
+	if !got.returned {
+		t.Fatalf("the connect dialled: it armed its wait after a failed dial, due at %v, want a refusal, which dials nothing", got.armed)
+	}
+	return got.err
 }
 
 // reachThroughTestProxy sends every bus connection of the process through a SOCKS5 server of the

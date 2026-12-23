@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -56,11 +58,19 @@ func unsignedToken(expiry time.Time) string {
 // that fails so is made again, presenting its token again: Dial's at its next try, the keeper's
 // probe at its next servicePoll, and the reconnect at nats.go's next attempt, which
 // Stats().Reconnects counts as a reconnect of its own, since nats.go counts each attempt whose dial
-// succeeded, before its handshake (v1.55.0 nats.go:3578). So it counts the connection's cuts and
-// returns by the connection's own events, the bus's `envoy nats disconnected` and `envoy nats
-// reconnected` lines (nats.go reports one disconnect for each cut and one reconnect for each
-// return, however many attempts the return took), and reads the order of the presentations and of
-// the hub's record of the CONNECTs.
+// succeeded, before its handshake (v1.55.0 nats.go:3578), and moves the connection's status to
+// RECONNECTING again. Nor does it read nats.go's status-change channel, which holds ten moves and
+// drops the rest. It counts the connection's cuts and returns by the connection's own callbacks,
+// which nats.go runs once for each cut and once for each return, however many attempts the return
+// took, and never drops: the row wraps the disconnect, reconnect and close callbacks the bus gave
+// the connection and records each call in order. nats.go runs a connection's callbacks one at a
+// time, in the order it queued them, so once the close's callback has run, every callback queued
+// before it has run too. The row reads the cuts after the close. It also reads the order of the
+// presentations and of the hub's record of the CONNECTs, while the connection is still open.
+//
+// The keeper reads and waits on a fake clock the row moves (bus.WithKeeperClock): past its renewal
+// of the first token and each wait between its tries, until it arms the renewal of the later one.
+// It waits there on a clock nothing moves again, so it makes no other cut while the row runs.
 func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
@@ -133,14 +143,18 @@ func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
 		return labels
 	}
 
-	first = unsignedToken(time.Now().Add(natscred.ServiceRenewBefore + 2*time.Second))
+	// The fake stands on a whole second, so each token's expiry, which the token carries to the
+	// second, falls exactly on the deadline the keeper arms for it.
+	start := time.Unix(time.Now().Unix(), 0)
+	keeperClock := clocktest.New(start)
+	first = unsignedToken(start.Add(natscred.ServiceRenewBefore + 2*time.Second))
 	tokenFile := write("token", first)
 	environment := map[string]string{bus.ServiceTokenFileEnvVar: tokenFile, bus.AllowRemoteEnvVar: "1"}
 	logs := captureBusLogs()
 	nc, err := bus.Dial("service-token-test", []string{url}, func(name string) (string, bool) {
 		value, set := environment[name]
 		return value, set
-	}, bus.WithLogger(logs.logger))
+	}, bus.WithLogger(logs.logger), bus.WithKeeperClock(keeperClock))
 	require.NoError(t, err)
 	defer nc.Close()
 	t.Cleanup(func() {
@@ -149,26 +163,59 @@ func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
 		}
 	})
 	require.True(t, nc.IsConnected())
-	// events is how many times the connection has been cut and has come back, as its writer has
-	// written the lines its own callbacks hand it. Only this connection writes to logs: the probe
-	// has no callbacks.
-	name := nc.Opts.Name
-	events := func() (cuts, returns int) {
-		return logs.count(name, "envoy nats disconnected"), logs.count(name, "envoy nats reconnected")
+	// events is each callback nats.go has run on the connection, in its order: "cut" for a
+	// disconnect, "return" for a reconnect and "close" for the close. Only this connection's
+	// callbacks are wrapped: the probe has none.
+	var events []string
+	note := func(event string) {
+		mu.Lock()
+		defer mu.Unlock()
+		events = append(events, event)
 	}
-
-	later = unsignedToken(time.Now().Add(50 * time.Minute))
-	require.NoError(t, os.WriteFile(tokenFile, []byte(later), 0o600))
-	testwait.Until(t, "the connection to come back from the keeper's cut", func() (string, bool) {
-		cuts, returns := events()
-		return fmt.Sprintf("%d cut(s), %d return(s), %s, presented %v", cuts, returns, nc.Status(), presentations()), returns >= 1 && nc.IsConnected()
+	recorded := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(events)
+	}
+	disconnected, reconnected, closed := nc.DisconnectErrHandler(), nc.ReconnectHandler(), nc.ClosedHandler()
+	nc.SetDisconnectErrHandler(func(c *nats.Conn, err error) {
+		note("cut")
+		if disconnected != nil {
+			disconnected(c, err)
+		}
 	})
-	require.Never(t, func() bool {
-		cuts, returns := events()
-		return cuts > 1 || returns > 1
-	}, 3*time.Second, 100*time.Millisecond, "the connection was cut again once it was back")
-	cuts, returns := events()
-	require.Equal(t, [2]int{1, 1}, [2]int{cuts, returns}, "the connection's cuts and returns")
+	nc.SetReconnectHandler(func(c *nats.Conn) {
+		note("return")
+		if reconnected != nil {
+			reconnected(c)
+		}
+	})
+	closedRan := make(chan struct{})
+	nc.SetClosedHandler(func(c *nats.Conn) {
+		if closed != nil {
+			closed(c)
+		}
+		note("close")
+		close(closedRan)
+	})
+	name := nc.Opts.Name
+
+	later = unsignedToken(start.Add(50 * time.Minute))
+	require.NoError(t, os.WriteFile(tokenFile, []byte(later), 0o600))
+	renewal := start.Add(50*time.Minute - natscred.ServiceRenewBefore)
+	for {
+		armed := keeperClock.AwaitArmedWhere(t, "the keeper to arm the later token's renewal, or a wait before it", func(armed []time.Time) bool {
+			return len(armed) > 0
+		})
+		if slices.ContainsFunc(armed, renewal.Equal) {
+			break
+		}
+		keeperClock.Set(armed[0])
+	}
+	testwait.Until(t, "the connection to come back from the keeper's cut", func() (string, bool) {
+		got := recorded()
+		return fmt.Sprintf("callbacks %v, %s, presented %v", got, nc.Status(), presentations()), slices.Contains(got, "return") && nc.IsConnected()
+	})
 	// The hub's record of the connection's CONNECTs and its probes', in the order it took them. A
 	// loaded machine leaves CONNECTs in it that were made again, refused or given up on by the
 	// client after the hub admitted them, so the row reads its order alone: the connection's
@@ -185,10 +232,26 @@ func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
 		record = append(record, connection.Name+" ("+state+")")
 	}
 	t.Logf("the hub took the connection's and its probes' CONNECTs as %q", record)
+	labels := presentations()
+
+	nc.Close()
+	testwait.Receive(t, "the connection's close callback, which nats.go runs after every callback it queued before it", closedRan)
+	got := recorded()
+	// The close reports a disconnect of its own, right before it, of the connection it found up.
+	before := got[:len(got)-1]
+	if n := len(before); n >= 2 && before[n-1] == "cut" && before[n-2] == "return" {
+		before = before[:n-1]
+	}
+	cuts := 0
+	for _, event := range before {
+		if event == "cut" {
+			cuts++
+		}
+	}
+	require.Equal(t, []string{"cut", "return"}, before, "the connection was cut %d times by the time the keeper armed the later token's renewal (its callbacks up to its close: %v), want once, and back once", cuts, got)
 	probed := slices.IndexFunc(record, func(each string) bool { return strings.HasPrefix(each, name+" probe (") })
 	require.True(t, probed >= 0 && record[len(record)-1] == name+" (open)",
 		"the hub took the connection's and its probes' CONNECTs as %q; want the connection's reconnect last and open, after a probe", record)
-	labels := presentations()
 	moved := slices.Index(labels, "later")
 	require.True(t, moved >= 1 && len(labels)-moved >= 2 && !slices.Contains(labels[moved:], "first") && !slices.Contains(labels, "another"),
 		"the auth service was presented %v; want the first token, then the later one at least twice (the admitted probe and the reconnect), and nothing else", labels)

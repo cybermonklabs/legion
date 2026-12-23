@@ -88,10 +88,10 @@ func TestAClientWithStreamMessageReadsReadsAndCreatesWithNoDirectGet(t *testing.
 		t.Fatalf("Create(%s) over a live value answered %v, want nats.ErrKeyExists", key, err)
 	}
 
-	if sent := requestFor(t, directGets, stream, noRequestFor); sent != nil {
+	if sent := requestBeforeMarker(t, client.Conn, directGets, stream); sent != nil {
 		t.Fatalf("the client that reads with stream message gets sent the direct get %s", sent.Subject)
 	}
-	if requestFor(t, streamMsgGets, stream, testwait.Remaining(t, 30*time.Second)) == nil {
+	if awaitRequest(t, streamMsgGets, stream) == nil {
 		t.Fatalf("the client that reads with stream message gets sent no stream message get of %s", stream)
 	}
 
@@ -106,7 +106,7 @@ func TestAClientWithStreamMessageReadsReadsAndCreatesWithNoDirectGet(t *testing.
 	if _, err := plain.Get(key); err != nil {
 		t.Fatalf("the plain client's Get(%s): %v", key, err)
 	}
-	if requestFor(t, directGets, stream, testwait.Remaining(t, 30*time.Second)) == nil {
+	if awaitRequest(t, directGets, stream) == nil {
 		t.Fatalf("the plain client's Get(%s) drew no direct get on the wire, so the reading cannot see one", key)
 	}
 }
@@ -152,7 +152,7 @@ func TestABoundCreateOnAClientWithStreamMessageReadsSendsNoDirectGet(t *testing.
 	if _, err := kv.CreateWithin(t.Context(), key, []byte("third")); !errors.Is(err, nats.ErrKeyExists) || !IsCASConflict(err) {
 		t.Fatalf("a bound Create(%s) over a live value answered %v, want nats.ErrKeyExists", key, err)
 	}
-	if sent := requestFor(t, directGets, stream, noRequestFor); sent != nil {
+	if sent := requestBeforeMarker(t, kv.Conn(), directGets, stream); sent != nil {
 		t.Fatalf("the bound Create of the client that reads with stream message gets sent the direct get %s", sent.Subject)
 	}
 
@@ -170,7 +170,7 @@ func TestABoundCreateOnAClientWithStreamMessageReadsSendsNoDirectGet(t *testing.
 	if _, err := plain.CreateWithin(t.Context(), key, []byte("plain")); err != nil {
 		t.Fatalf("the plain client's bound Create(%s) over its delete marker: %v", key, err)
 	}
-	if requestFor(t, directGets, stream, testwait.Remaining(t, 30*time.Second)) == nil {
+	if awaitRequest(t, directGets, stream) == nil {
 		t.Fatalf("the plain client's bound Create(%s) drew no direct get on the wire, so the reading cannot see one", key)
 	}
 }

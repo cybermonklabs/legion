@@ -31,9 +31,10 @@ type ConnectOption interface{ apply(*connectOpts) }
 
 // DialOption is a ConnectOption Dial honours too: WithConnectInBackground, WithSilentCutDetection,
 // WithSilentCutPingInterval, WithPromptReconnect, WithWriteDeadline, WithInboxPrefix, WithLogger,
-// WithReconnectErrClock, WithClock, WithDialClock, WithReconnectWait and WithRedialWait. Dial's
-// name and environment are its parameters, so WithName and WithEnvironment are not DialOptions,
-// and neither are the options of a client's JetStream (WithReplicas, WithPublishAcknowledgementClock).
+// WithReconnectErrClock, WithClock, WithDialClock, WithKeeperClock, WithReconnectWait and
+// WithRedialWait. Dial's name and environment are its parameters, so WithName and WithEnvironment
+// are not DialOptions, and neither are the options of a client's JetStream (WithReplicas,
+// WithPublishAcknowledgementClock).
 type DialOption func(*connectOpts)
 
 func (o DialOption) apply(opts *connectOpts) { o(opts) }
@@ -111,11 +112,13 @@ type connectOpts struct {
 	closedHook         func()
 	closeSettleBound   time.Duration
 	// clock is WithClock's clock and dialClock WithDialClock's, each clock.Real once
-	// parseConnectOptions has run; reconnectWait and requestWait are WithReconnectWait's and
-	// WithRequestWait's waits, zero for the bus's own; and connectedVersion is
-	// withConnectedVersion's read of the server's version, nil for natsversion.ConnectedVersion.
+	// parseConnectOptions has run; keeperClock is WithKeeperClock's, nil for the real clock;
+	// reconnectWait and requestWait are WithReconnectWait's and WithRequestWait's waits, zero for
+	// the bus's own; and connectedVersion is withConnectedVersion's read of the server's version,
+	// nil for natsversion.ConnectedVersion.
 	clock            clock.Clock
 	dialClock        clock.Clock
+	keeperClock      clock.Clock
 	reconnectWait    time.Duration
 	requestWait      time.Duration
 	connectedVersion func(context.Context, *nats.Conn) (string, error)
@@ -578,6 +581,17 @@ func WithClock(c clock.Clock) DialOption {
 // is: no deployment sets it, and no caller outside a test may.
 func WithDialClock(c clock.Clock) DialOption {
 	return func(o *connectOpts) { o.dialClock = c }
+}
+
+// WithKeeperClock replaces the clock a service token's keeper reads and waits on, the process's
+// (clock.Real), with c: its wait for the renewal of the token a connection presented and its waits
+// between tries (natscred.KeepingOn, keepAlongside). Nothing else runs on it. nil keeps clock.Real.
+// A test hands it a clocktest.Fake, which reports each wait the keeper arms, and moves the fake
+// past a wait once the keeper has armed it, rather than wait it out. It is exported for the tests
+// of the programs that connect through this package, as WithDialClock is: no deployment sets it,
+// and no caller outside a test may.
+func WithKeeperClock(c clock.Clock) DialOption {
+	return func(o *connectOpts) { o.keeperClock = c }
 }
 
 // WithReconnectWait has every connection the client makes, the first and each one it dials to
@@ -1139,7 +1153,8 @@ type Client struct {
 // It takes the DialOptions: WithConnectInBackground, which returns the connection before it has
 // connected (a core subscription made on it before then is sent once it connects),
 // WithSilentCutDetection, WithPromptReconnect, WithWriteDeadline, WithInboxPrefix, WithLogger,
-// WithReconnectErrClock, and, for a test, WithClock, WithDialClock, WithReconnectWait and WithRedialWait.
+// WithReconnectErrClock, and, for a test, WithClock, WithDialClock, WithKeeperClock,
+// WithReconnectWait and WithRedialWait.
 //
 // For JetStream-backed publishing or a durable consumer, use Connect; to reconcile the stream
 // this codebase owns, ConnectOwningStream.
@@ -1155,7 +1170,7 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 			return nil, err
 		}
 	}
-	credential, err := credential(environment)
+	credential, err := credential(environment, opts.keeperClock)
 	if err != nil {
 		return nil, err
 	}
@@ -1243,7 +1258,7 @@ func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client,
 	if err := refuseRemoteNATS(configured, opts.environment); err != nil {
 		return nil, err
 	}
-	credential, err := credential(opts.environment)
+	credential, err := credential(opts.environment, opts.keeperClock)
 	if err != nil {
 		return nil, err
 	}

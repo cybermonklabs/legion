@@ -69,7 +69,7 @@ type TokenReader interface {
 // at expiry. Once it has reconnected, the Keeper waits for that reconnect to present a token
 // before it reads the next expiry.
 func Service(reader TokenReader) (nats.Option, Keeper) {
-	return serviceCredentialOf(reader, ServiceUser)
+	return serviceCredentialOf(reader, ServiceUser, nil)
 }
 
 // StepDown is the credential of the leader step-down service: Service's, its option and its
@@ -77,13 +77,13 @@ func Service(reader TokenReader) (nats.Option, Keeper) {
 // service answers the account's stepdown entry of BROKER_NATS_SERVICES, with natsgrant.StepDown,
 // and never another entry the account holds.
 func StepDown(reader TokenReader) (nats.Option, Keeper) {
-	return serviceCredentialOf(reader, StepDownUser)
+	return serviceCredentialOf(reader, StepDownUser, nil)
 }
 
 // serviceCredentialOf is the option and the Keeper of a service's credential that presents user
-// and the token reader answers.
-func serviceCredentialOf(reader TokenReader, user string) (nats.Option, Keeper) {
-	credential := &serviceCredential{user: user, reader: reader}
+// and the token reader answers, its Keeper waiting on keeperClock (nil is the real clock).
+func serviceCredentialOf(reader TokenReader, user string, keeperClock clock.Clock) (nats.Option, Keeper) {
+	credential := &serviceCredential{user: user, reader: reader, clock: keeperClock}
 	return allOf(nats.UserInfoHandler(credential.userInfo), nats.IgnoreAuthErrorAbort()), credential
 }
 
@@ -92,8 +92,9 @@ func serviceCredentialOf(reader TokenReader, user string) (nats.Option, Keeper) 
 type serviceCredential struct {
 	user   string
 	reader TokenReader
-	// clock is nil but in a test: the Keeper waits beside a connection to a real server, which no
-	// synctest bubble can hold, so its test moves a clocktest.Fake instead.
+	// clock is nil but in a test (KeepingOn, or this package's own tests): the Keeper waits beside
+	// a connection to a real server, which no synctest bubble can hold, so its test moves a
+	// clocktest.Fake instead.
 	clock clock.Clock
 
 	mu        sync.Mutex

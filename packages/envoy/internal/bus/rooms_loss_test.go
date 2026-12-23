@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -23,7 +24,7 @@ import (
 // row logs the time from the event for diagnosis alone.
 //
 // A Rooms.Request whose wait had no exit at a replacement or a close would wait out its deadline,
-// the shared wait's (testwait.Context), and the row would fail at the shared give-up.
+// the test's (testnats.Context), and the row would fail there.
 //
 //nolint:paralleltest // each row bounds the bus's answer to 100 ms after an event's report.
 func TestARoomRequestWhoseConnectionIsReplacedOrClosedEndsAtTheLoss(t *testing.T) {
@@ -36,10 +37,11 @@ func TestARoomRequestWhoseConnectionIsReplacedOrClosedEndsAtTheLoss(t *testing.T
 			require.NoError(t, err)
 			flushRoomConnection(t, rig.admin)
 
-			// The request's bound is the shared wait's, not a span of the row's own: the row waits
-			// for steps the machine can delay while the request is out, and a request whose bound
-			// ended first would answer that end, not the loss.
-			ctx := testwait.Context(t)
+			// The request's bound is the test's deadline (testnats.Context), not a span of the row's
+			// own: the row waits for steps the machine can delay while the request is out, and a
+			// request whose bound ended first would answer that end, not the loss. Rooms.Request
+			// refuses a context with no deadline, and testnats.Context shows one under -timeout 0 too.
+			ctx := testnats.Context(t)
 			type answer struct {
 				replies bus.RoomReplies
 				err     error

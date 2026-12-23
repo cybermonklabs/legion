@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `natscred.FromEnvironment` takes options, `natscred.Option`; its one option, `natscred.KeepingOn(clock.Clock)`, sets the clock a service token's keeper reads and waits on. `bus.WithKeeperClock` passes a clock through to it from `bus.Dial` and the bus's clients. Only tests set them: with neither set, or a nil clock, the keeper runs on the real clock with the timing it has today, and every existing caller of `FromEnvironment` is unchanged.
+time: 2026-12-23T04:53:02Z
+custom:
+  Issue: INFRA-8447

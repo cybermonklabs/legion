@@ -2,6 +2,7 @@ package bus_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -10,7 +11,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -24,10 +25,10 @@ import (
 // its deadline, and one whose deadline ends first fails with that same name. Neither is in the
 // bucket or the stream once the server is back.
 //
-// The controls: a send on the client's own connection during the outage fails with nats.go's
-// refusal, whose text the two writes' errors must not hold; and once the server is back, the same
-// key and the same publish, sent again, are read by the row's observer, so the observer would read
-// either write had it reached the server.
+// The control: a send on the client's own connection during the outage fails with nats.go's
+// refusal, whose text the two writes' errors must not hold. Once the server is back, the same key
+// and the same publish, sent again, are the bucket's first message and the stream's one message on
+// the topic, so neither refused write reached the server ahead of them.
 //
 // A KV write whose caller holds a deadline waits for the connection within it (bus.BoundedOn); the
 // listener's TestAWriteThroughANATSReconnectWaitsOrFailsByName drives that through its routes.
@@ -41,7 +42,9 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
 	)
 	bufferRefusal := natsgo.ErrReconnectBufExceeded.Error()
 	srv, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bustest.Answered(t)...)
+	// The stored publish's own bound (publishBound) runs on the acknowledgement clock, a fake held
+	// until the test's give-up, so only a write's own deadline ends it.
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.AnsweredUnderAnyTimeout(t, bus.WithPublishAcknowledgementClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -106,40 +109,52 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
 	t.Run("neither write reaches the server once it is back", func(t *testing.T) {
 		srv.Start(t)
 		waitFor(t, "the client to reconnect", client.Connected)
-		// A write held anywhere and sent on the reconnect would be on the server within this.
-		time.Sleep(2 * time.Second)
+		// The same two writes, sent now, are the later action: the writes refused while
+		// reconnecting returned with their errors, and nats.go sends what it held for the
+		// connection ahead of anything sent once it is back, so either one, sent on the reconnect,
+		// lands ahead of them. The publish carries an event id of its own, so the stream's
+		// duplicate window keeps the two apart.
+		revision, err := kv.Put(key, []byte("sent once the server is back"))
+		if err != nil {
+			t.Fatalf("the KV write once the server is back: %v", err)
+		}
+		again := item
+		again.EventID = item.EventID + "-again"
+		// The shared wait's context, not a span of the row's own; the publish's own publishBound
+		// (PublishWithin) runs on the acknowledgement clock the row holds until its give-up.
+		if err := client.PublishWithin(testwait.Context(t), again); err != nil {
+			t.Fatalf("the publish once the server is back: %v", err)
+		}
 		observer := testnats.Connect(t, uri)
 		t.Cleanup(observer.Close)
 		js, err := observer.JetStream(testnats.MaxWait(t))
 		if err != nil {
 			t.Fatalf("open JetStream: %v", err)
 		}
+		if revision != 1 {
+			t.Errorf("the KV write once the server is back is the bucket's message %d, want its first: the KV write that failed while reconnecting landed ahead of it", revision)
+		}
 		bucket, err := js.KeyValue("reconnect-writes")
 		if err != nil {
 			t.Fatalf("open the bucket: %v", err)
 		}
-		if entry, err := bucket.Get(key); !errors.Is(err, natsgo.ErrKeyNotFound) {
-			t.Errorf("the KV write that failed while reconnecting is in the bucket: %v, %v", entry, err)
+		if entry, err := bucket.Get(key); err != nil || entry.Revision() != revision {
+			t.Errorf("the observer read %v, %v of the bucket, want the KV write sent once the server was back, at %d", entry, err, revision)
 		}
-		if message, err := js.GetLastMsg(bus.Stream, item.Topic); !errors.Is(err, natsgo.ErrMsgNotFound) {
-			t.Errorf("the publish that failed while reconnecting is in the stream: %v, %v", message, err)
+		info, err := js.StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: item.Topic})
+		if err != nil {
+			t.Fatalf("read the stream's messages on %s: %v", item.Topic, err)
 		}
-
-		// The control: the same two writes, sent now, are what the observer reads.
-		if _, err := kv.Put(key, []byte("sent once the server is back")); err != nil {
-			t.Fatalf("control: the KV write once the server is back: %v", err)
+		if held := info.State.Subjects[item.Topic]; held != 1 {
+			t.Errorf("the stream holds %d messages on %s, want the one published once the server was back: the publish that failed while reconnecting is in the stream", held, item.Topic)
 		}
-		// The shared wait's context, not a span of the row's own; the publish still ends at the bus's
-		// own publishBound (PublishWithin).
-		ctx := testwait.Context(t)
-		if err := client.PublishWithin(ctx, item); err != nil {
-			t.Fatalf("control: the publish once the server is back: %v", err)
+		last, err := js.GetLastMsg(bus.Stream, item.Topic)
+		if err != nil {
+			t.Fatalf("the observer did not read the publish sent once the server was back: %v", err)
 		}
-		if _, err := bucket.Get(key); err != nil {
-			t.Errorf("control: the observer did not read the KV write sent once the server was back: %v", err)
-		}
-		if _, err := js.GetLastMsg(bus.Stream, item.Topic); err != nil {
-			t.Errorf("control: the observer did not read the publish sent once the server was back: %v", err)
+		var stored contracts.Envelope
+		if err := json.Unmarshal(last.Data, &stored); err != nil || stored.EventID != again.EventID {
+			t.Errorf("the stream's last message on %s is %s (%v), want the publish sent once the server was back, %s", item.Topic, last.Data, err, again.EventID)
 		}
 	})
 }

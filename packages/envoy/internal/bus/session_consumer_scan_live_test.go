@@ -16,8 +16,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -52,7 +52,7 @@ func TestASessionConsumerHandsOverItsOwnMessagesInBothFormsBehindOtherSessionsTr
 	t.Run("stored while the session was released", func(t *testing.T) {
 		owner, consumers := liveSessionConsumers(t, testnats.HubImage)
 		pull, own := releasedAndRegisteredAgain(t, owner, consumers)
-		requireHandedOver(t, pull, own)
+		requireHandedOver(t, owner, pull, own)
 	})
 	t.Run("sent while the pull waits", func(t *testing.T) {
 		owner, consumers := liveSessionConsumers(t, testnats.HubImage)
@@ -72,10 +72,10 @@ func TestASessionConsumerHandsOverItsOwnMessagesInBothFormsBehindOtherSessionsTr
 		}
 		pull := pullSession(t, consumers, scanSession)
 		// The pull request reaches the server and the consumer reads to the stream's end before
-		// the traffic is stored: nothing is handed over meanwhile.
-		requireNoMessage(t, pull, liveQuietWindow)
+		// the traffic is stored: the marker, stored there, is the first message handed over.
+		requireMarkerNext(t, owner, pull, scanSubjects[0])
 		publishOthers(t, owner, otherSessionsTraffic)
-		requireHandedOver(t, pull, publishOwn(t, owner, scanSession))
+		requireHandedOver(t, owner, pull, publishOwn(t, owner, scanSession))
 	})
 }
 
@@ -187,24 +187,26 @@ func releasedAndRegisteredAgain(t *testing.T, owner *Client, consumers *SessionC
 	return register(), own
 }
 
-// liveQuietWindow is how long a case waits to see that a pull hands over nothing.
-const liveQuietWindow = 500 * time.Millisecond
-
 // liveSessionConsumers starts image, owns the stream on it and connects SessionConsumers beside
-// the owner, both closed when the test ends.
+// the owner, both closed when the test ends. The consumers' ack wait is past the test binary's
+// deadline (pastTheDeadline), so no delivery again comes while the row runs and a marker handed
+// over first proves nothing was to come ahead of it (requireMarkerNext). Both clients' requests
+// and start steps wait to the give-up, or a year under -timeout 0 (AnsweredUnderAnyTimeout); the
+// pulls run on a held clock (WithPullClock), so no stall on the machine's clock ends them.
 func liveSessionConsumers(t *testing.T, image string) (*Client, *SessionConsumers) {
 	t.Helper()
 	_, uri := testnats.StartImageConfig(t, image, "jetstream {}\n", liveServerArgs, true)
-	owner, err := ConnectOwningStream([]string{uri}, WithEnvironment(liveServerEnvironment))
+	owner, err := ConnectOwningStream([]string{uri}, AnsweredUnderAnyTimeout(t, WithEnvironment(liveServerEnvironment))...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, WithEnvironment(liveServerEnvironment))
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, AnsweredUnderAnyTimeout(t, WithEnvironment(liveServerEnvironment), WithPullClock(clocktest.Held()))...)
 	if err != nil {
 		t.Fatalf("connect session consumers: %v", err)
 	}
 	t.Cleanup(consumers.Close)
+	consumers.ackWait = pastTheDeadline(t)
 	return owner, consumers
 }
 
@@ -233,8 +235,10 @@ func publishOwn(t *testing.T, owner *Client, session string) []ownMessage {
 	return own
 }
 
-// requireHandedOver requires pull to hand over want, in order, and nothing after it.
-func requireHandedOver(t *testing.T, pull *SessionPull, want []ownMessage) {
+// requireHandedOver requires pull to hand over want, in order, and then the marker it stores after
+// them on the session's own subject, first (requireMarkerNext): nothing after want comes ahead of
+// it.
+func requireHandedOver(t *testing.T, owner *Client, pull *SessionPull, want []ownMessage) {
 	t.Helper()
 	for _, message := range want {
 		got := next(t, pull)
@@ -245,5 +249,5 @@ func requireHandedOver(t *testing.T, pull *SessionPull, want []ownMessage) {
 			t.Fatalf("ack %d: %v", got.StreamSeq, err)
 		}
 	}
-	requireNoMessage(t, pull, liveQuietWindow)
+	requireMarkerNext(t, owner, pull, scanSubjects[0])
 }

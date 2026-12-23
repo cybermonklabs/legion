@@ -5,7 +5,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -35,22 +34,16 @@ func leaderReadBucket(t *testing.T, bucket string) (string, KeyValue) {
 	return uri, kv
 }
 
-// requestFor is the next message the subscription holds whose subject names stream, waited for up
-// to wait, and nil where none came: the requests of the other rows sharing this server, and of
-// this row's own setup, name another stream and are passed over. A row waiting for a request that
-// must come gives the test binary's deadline less testwait's margin (testwait.Remaining), so a
-// request a loaded machine sends late is still read; one showing a request is absent gives
-// noRequestFor.
-func requestFor(t *testing.T, sub *nats.Subscription, stream string, wait time.Duration) *nats.Msg {
+// awaitRequest is the next message sub holds whose subject names stream, for a request the row
+// needs sent: the requests of the other rows sharing this server, and of this row's own setup,
+// name another stream and are passed over. It waits until the test's give-up, so a request a
+// loaded machine sends late is still read, and answers nil there.
+func awaitRequest(t *testing.T, sub *nats.Subscription, stream string) *nats.Msg {
 	t.Helper()
-	deadline := time.Now().Add(wait)
 	for {
-		left := time.Until(deadline)
-		if left <= 0 {
-			return nil
-		}
-		msg, err := sub.NextMsg(left)
+		msg, err := sub.NextMsg(testwait.UntilGiveUp(t))
 		if errors.Is(err, nats.ErrTimeout) {
+			testwait.NoteGaveUp(t)
 			return nil
 		}
 		if err != nil {
@@ -62,9 +55,40 @@ func requestFor(t *testing.T, sub *nats.Subscription, stream string, wait time.D
 	}
 }
 
-// noRequestFor is the quiet wait requestFor's absence takes: long enough for a request already
-// sent to reach this subscriber, since the read that would have sent it has already answered.
-const noRequestFor = 500 * time.Millisecond
+// requestBeforeMarker is the first message whose subject names stream among those sub holds ahead
+// of a marker that conn, the connection the row's reads went out on, publishes now, or nil where
+// none came ahead of it. The marker goes to a subject under sub's own wildcard that names no
+// stream and carries no reply, so nothing answers it. The server hands a subscriber one
+// connection's messages in the order that connection sent them, so once the marker has arrived
+// every request conn sent before it is already in sub. It waits for the marker until the test's
+// give-up.
+func requestBeforeMarker(t *testing.T, conn *nats.Conn, sub *nats.Subscription, stream string) *nats.Msg {
+	t.Helper()
+	marker := strings.TrimSuffix(sub.Subject, ">") + "MARK_" + strings.TrimPrefix(nats.NewInbox(), nats.InboxPrefix)
+	if err := conn.Publish(marker, nil); err != nil {
+		t.Fatalf("publish the marker %s: %v", marker, err)
+	}
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the marker %s: %v", marker, err)
+	}
+	var first *nats.Msg
+	for {
+		msg, err := sub.NextMsg(testwait.UntilGiveUp(t))
+		if errors.Is(err, nats.ErrTimeout) {
+			testwait.NoteGaveUp(t)
+			t.Fatalf("the marker %s did not reach the subscription to %s", marker, sub.Subject)
+		}
+		if err != nil {
+			t.Fatalf("read the requests of %s: %v", stream, err)
+		}
+		if msg.Subject == marker {
+			return first
+		}
+		if first == nil && strings.Contains(msg.Subject, stream) {
+			first = msg
+		}
+	}
+}
 
 // A Get of a key is a direct get, which nats-server answers from any copy of the bucket's stream
 // that is 90% caught up, and the leader-answered read is the stream message get of the bucket's
@@ -106,14 +130,14 @@ func TestTheLeaderReadSendsTheStreamMessageGetWhereGetSendsTheDirectGet(t *testi
 	if _, err := kv.Get(key); err != nil {
 		t.Fatalf("Get(%s): %v", key, err)
 	}
-	direct := requestFor(t, directGets, stream, testwait.Remaining(t, 30*time.Second))
+	direct := awaitRequest(t, directGets, stream)
 	if direct == nil {
 		t.Fatalf("Get(%s) sent no direct get of %s; this read is the one the leader need not answer", key, stream)
 	}
 	if want := "$JS.API.DIRECT.GET." + stream + ".$KV." + bucket + "." + key; direct.Subject != want {
 		t.Errorf("Get(%s) sent %s, want %s", key, direct.Subject, want)
 	}
-	if sent := requestFor(t, streamMsgGets, stream, noRequestFor); sent != nil {
+	if sent := requestBeforeMarker(t, kv.Conn(), streamMsgGets, stream); sent != nil {
 		t.Errorf("Get(%s) sent %s too, want the direct get alone", key, sent.Subject)
 	}
 
@@ -122,7 +146,7 @@ func TestTheLeaderReadSendsTheStreamMessageGetWhereGetSendsTheDirectGet(t *testi
 	if _, err := kv.GetFromLeader(ctx, key); err != nil {
 		t.Fatalf("GetFromLeader(%s): %v", key, err)
 	}
-	leader := requestFor(t, streamMsgGets, stream, testwait.Remaining(t, 30*time.Second))
+	leader := awaitRequest(t, streamMsgGets, stream)
 	if leader == nil {
 		t.Fatalf("GetFromLeader(%s) sent no stream message get of %s; a direct get would be answered by a copy that is behind", key, stream)
 	}
@@ -132,7 +156,7 @@ func TestTheLeaderReadSendsTheStreamMessageGetWhereGetSendsTheDirectGet(t *testi
 	if want := `"last_by_subj":"$KV.` + bucket + "." + key + `"`; !strings.Contains(string(leader.Data), want) {
 		t.Errorf("GetFromLeader(%s) asked %s, want it to carry %s: the newest message on the key's subject", key, leader.Data, want)
 	}
-	if sent := requestFor(t, directGets, stream, noRequestFor); sent != nil {
+	if sent := requestBeforeMarker(t, kv.Conn(), directGets, stream); sent != nil {
 		t.Errorf("GetFromLeader(%s) sent %s, want no direct get at all: a copy that is behind answers one", key, sent.Subject)
 	}
 }

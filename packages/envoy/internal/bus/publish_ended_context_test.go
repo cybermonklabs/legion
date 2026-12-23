@@ -2,6 +2,7 @@ package bus
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync/atomic"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -27,11 +29,14 @@ import (
 // context before sending the publish request (publishJetStream says where), and this is what
 // keeps an upgrade that stopped doing so from going unnoticed.
 //
-// Each case subscribes before it publishes and flushes the publisher's connection after, so a
-// message that was sent has reached the server, and been handed on, before the subscriber is read.
-// A context ends two ways, and both are refused: a deadline already past, the case above, and a
-// cancel with the deadline still ahead; publishConfirmed's check of the context before it publishes
-// sees both. The control is the same call with a live context, which must publish and be received.
+// Each case subscribes before it publishes. A context ends two ways, and both are refused: a
+// deadline already past, the case above, and a cancel with the deadline still ahead;
+// publishConfirmed's check of the context before it publishes sees both. The control is the same
+// call with a live context, on the same connection, which must publish and be received, and it is
+// the marker too: the server hands the subscriber one connection's messages in the order that
+// connection sent them, so a refused publish that was sent anyway reaches the subscriber ahead of
+// it, and the live publish carries an event id of its own, so the stream's duplicate window keeps
+// the two apart where it captures the topic.
 func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -45,7 +50,11 @@ func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			uri := testnats.URL(t)
-			client, err := ConnectOwningStream([]string{uri}, answered(t)...)
+			// The live publish's own bound (publishBound) runs on the client's clock for a core
+			// topic and on its acknowledgement clock for a stored one: a fake held until the
+			// test's give-up, so only the publish's own context ends it.
+			heldClock := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+			client, err := ConnectOwningStream([]string{uri}, AnsweredUnderAnyTimeout(t, WithClock(heldClock), WithPublishAcknowledgementClock(heldClock))...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
@@ -89,35 +98,33 @@ func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 				if publishErr == nil {
 					t.Fatalf("publish under %s succeeded, want it refused", ended.name)
 				}
-				if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
-					t.Fatalf("flush the publisher's connection: %v", err)
-				}
-				if message, err := received.NextMsg(500 * time.Millisecond); err == nil {
-					t.Fatalf("the subscriber received %s from a publish under %s, whose caller was told it failed: %v", string(message.Data), ended.name, publishErr)
-				}
 				if !errors.Is(publishErr, ended.err) {
 					t.Fatalf("publish under %s = %v, want an error naming %v", ended.name, publishErr, ended.err)
 				}
 			}
-			if !tc.core {
-				if _, err := client.JS().GetLastMsg(Stream, tc.topic); !errors.Is(err, nats.ErrMsgNotFound) {
-					t.Fatalf("the stream's last message on %s after the refused publishes: %v, want none", tc.topic, err)
-				}
-			}
 
-			// The control: a live context publishes, the subscriber receives it, and the stream
-			// retains it where it captures the topic.
 			// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 			live := testwait.Context(t)
-			if err := client.PublishWithin(live, envelope); err != nil {
+			marker := envelope
+			marker.EventID = "evt-live-context"
+			if err := client.PublishWithin(live, marker); err != nil {
 				t.Fatalf("publish under a live context: %v", err)
 			}
-			if _, err := received.NextMsgWithContext(live); err != nil {
+			first, err := received.NextMsgWithContext(live)
+			if err != nil {
 				t.Fatalf("the subscriber received nothing from the live publish: %v", err)
 			}
+			var got contracts.Envelope
+			if err := json.Unmarshal(first.Data, &got); err != nil || got.EventID != marker.EventID {
+				t.Fatalf("the subscriber received %s ahead of the live publish, %s: a publish under an ended context, whose caller was told it failed, was sent", first.Data, marker.EventID)
+			}
 			if !tc.core {
-				if _, err := client.JS().GetLastMsg(Stream, tc.topic); err != nil {
-					t.Fatalf("the stream did not retain the live publish on %s: %v", tc.topic, err)
+				info, err := client.JS().StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: tc.topic})
+				if err != nil {
+					t.Fatalf("read the stream's messages on %s: %v", tc.topic, err)
+				}
+				if held := info.State.Subjects[tc.topic]; held != 1 {
+					t.Fatalf("the stream holds %d messages on %s, want the live publish alone: a refused publish was stored", held, tc.topic)
 				}
 			}
 		})

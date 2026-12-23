@@ -26,6 +26,7 @@ const roomRelay = "dispatch.rooms.doc-1.relay"
 type roomConnectionTest struct {
 	admin  *nats.Conn
 	client *bus.Client
+	first  *nats.Conn
 	proxy  *testnats.Proxy
 	rooms  *bus.Rooms
 }
@@ -59,7 +60,7 @@ func roomConnection(t *testing.T, hook func(context.Context, *nats.Conn) error) 
 	testnats.CreateStreamOn(t, admin, nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}})
 	env := map[string]string{bus.ServiceTokenFileEnvVar: tokenFile, bus.AllowRemoteEnvVar: "1"}
 	proxy := testnats.StartProxy(t, hub.URL())
-	client, err := bus.Connect([]string{proxy.URL()}, bus.Answered(t, bus.WithLogger(logger), bus.WithEnvironment(func(name string) (string, bool) {
+	client, err := bus.Connect([]string{proxy.URL()}, bus.AnsweredUnderAnyTimeout(t, bus.WithLogger(logger), bus.WithEnvironment(func(name string) (string, bool) {
 		value, ok := env[name]
 		return value, ok
 	}))...)
@@ -69,7 +70,7 @@ func roomConnection(t *testing.T, hook func(context.Context, *nats.Conn) error) 
 	rooms, err := bus.NewRooms(client, [][]byte{make([]byte, 32)})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = rooms.Close() })
-	return roomConnectionTest{admin, client, proxy, rooms}
+	return roomConnectionTest{admin, client, client.Connection(), proxy, rooms}
 }
 
 func flushRoomConnection(t *testing.T, conn *nats.Conn) {
@@ -106,20 +107,21 @@ func (rig roomConnectionTest) replace(t *testing.T, old *nats.Conn) {
 	waitFor(t, "a replacement connection", func() bool { return rig.client.Connection() != old })
 }
 
-func settledRoomEvents(t *testing.T, client *bus.Client) uint64 {
+// quietRoomEvents reads the client's connection events, all covered by its reconnect hooks, once
+// none is still to come. The client counts an event only at a reconnect, at a replacement it
+// installs or at a background first connect (queueReconnect, ensureConnWithContext), so with the
+// connection it was made with still its own, never reconnected and connected, and no event's work
+// queued or running (ReconnectWorkDone), there is none to come.
+func quietRoomEvents(t *testing.T, rig roomConnectionTest) uint64 {
 	t.Helper()
-	var last uint64
-	var since time.Time
-	return testwait.Until(t, "the event and coverage counts to agree for 100 ms", func() (uint64, bool) {
-		events, covered := bus.HookCoverage(client)
-		now := time.Now()
-		if events != covered {
-			since = time.Time{}
-		} else if since.IsZero() || last != events {
-			last, since = events, now
-		}
-		return events, !since.IsZero() && now.Sub(since) >= 100*time.Millisecond
-	})
+	conn := rig.client.Connection()
+	require.Same(t, rig.first, conn, "the client replaced the connection it was made with")
+	require.Zero(t, conn.Stats().Reconnects, "the client's connection reconnected, an event the client counts")
+	require.Equal(t, nats.CONNECTED, conn.Status())
+	require.True(t, rig.client.ReconnectWorkDone(), "the work of a connection event is queued or running")
+	events, covered := bus.HookCoverage(rig.client)
+	require.Equal(t, events, covered, "the reconnect hooks covered %d of %d connection events", covered, events)
+	return events
 }
 
 func waitRoomCoverage(t *testing.T, client *bus.Client, before uint64) uint64 {
@@ -210,7 +212,7 @@ func TestARoomLossIsSignalledAtEachConnectionEvent(t *testing.T) {
 		default:
 		}
 		old := rig.client.Connection()
-		before := settledRoomEvents(t, rig.client)
+		before := quietRoomEvents(t, rig)
 		rig.replace(t, old)
 		waitRoomCoverage(t, rig.client, before)
 		flushRoomConnection(t, rig.client.Connection())
@@ -241,7 +243,7 @@ func TestARoomLossIsSignalledAtEachConnectionEvent(t *testing.T) {
 		default:
 		}
 		old := rig.client.Connection()
-		before := settledRoomEvents(t, rig.client)
+		before := quietRoomEvents(t, rig)
 		rig.cut(t)
 		for n := range 10 {
 			wire := bus.SealRoomForTest(rig.rooms, roomRelay, []byte{byte(n)})
@@ -272,7 +274,7 @@ func TestARoomLossIsSignalledAtEachConnectionEvent(t *testing.T) {
 		})
 		got := make(chan string, 1)
 		sub := rig.subscribe(t, roomRelay, 8, func(msg bus.RoomMessage) { got <- string(msg.Data) }, nil)
-		before := settledRoomEvents(t, rig.client)
+		before := quietRoomEvents(t, rig)
 		for range 3 {
 			rig.cut(t)
 			rig.proxy.Restore()
@@ -312,7 +314,7 @@ func TestARoomLossIsSignalledAtEachConnectionEvent(t *testing.T) {
 		})
 		got := make(chan string, 1)
 		sub := rig.subscribe(t, roomRelay, 8, func(msg bus.RoomMessage) { got <- string(msg.Data) }, nil)
-		before := settledRoomEvents(t, rig.client)
+		before := quietRoomEvents(t, rig)
 		rig.cut(t)
 		rig.proxy.Restore()
 		testwait.Receive(t, "the retry to enter the held hook", entered)
@@ -345,7 +347,7 @@ func TestARoomLossIsSignalledAtEachConnectionEvent(t *testing.T) {
 		})
 		oldGot, newGot := make(chan string, 1), make(chan string, 1)
 		old := rig.subscribe(t, roomRelay, 8, func(msg bus.RoomMessage) { oldGot <- string(msg.Data) }, nil)
-		before := settledRoomEvents(t, rig.client)
+		before := quietRoomEvents(t, rig)
 		rig.cut(t)
 		rig.proxy.Restore()
 		// The run that covers the reconnect is held at the test's hook, before the room hook, and
@@ -378,10 +380,11 @@ func TestARoomRequestAcrossAConnectionEvent(t *testing.T) {
 			require.NoError(t, err)
 			flushRoomConnection(t, rig.admin)
 
-			// The request's bound is the shared wait's (testwait.Context), not a span of the row's
+			// The request's bound is the test's deadline (testnats.Context), not a span of the row's
 			// own: the row waits for steps the machine can delay while the request is out, and a
-			// request whose bound ended first would answer that end.
-			ctx := testwait.Context(t)
+			// request whose bound ended first would answer that end. Rooms.Request refuses a context
+			// with no deadline, and testnats.Context shows one under -timeout 0 too.
+			ctx := testnats.Context(t)
 			type result struct {
 				replies bus.RoomReplies
 				err     error
@@ -400,7 +403,7 @@ func TestARoomRequestAcrossAConnectionEvent(t *testing.T) {
 			require.True(t, verified)
 			require.Equal(t, "query", string(body))
 			old := rig.client.Connection()
-			before := settledRoomEvents(t, rig.client)
+			before := quietRoomEvents(t, rig)
 			if row.replace {
 				rig.replace(t, old)
 			} else {

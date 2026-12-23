@@ -234,23 +234,23 @@ func TestConfigurationErrorsStillFailTheConstructorInTheBackground(t *testing.T)
 		{"another machine's server", []string{"nats://nats.example.test:4222"}, nil, bus.ErrRemoteNATS.Error()},
 		{"a proxy that is not an address", local, map[string]string{bus.SOCKS5ProxyEnvVar: "127.0.0.1", bus.AllowRemoteEnvVar: "1"}, bus.SOCKS5ProxyEnvVar},
 	}
-	constructors := map[string]func(urls []string, environment func(string) (string, bool)) error{
-		"Connect": func(urls []string, environment func(string) (string, bool)) error {
-			client, err := bus.Connect(urls, bus.WithEnvironment(environment), bus.WithConnectInBackground())
+	constructors := map[string]func(urls []string, environment func(string) (string, bool), dialClock bus.DialOption) error{
+		"Connect": func(urls []string, environment func(string) (string, bool), dialClock bus.DialOption) error {
+			client, err := bus.Connect(urls, bus.WithEnvironment(environment), bus.WithConnectInBackground(), dialClock)
 			if err == nil {
 				client.Close()
 			}
 			return err
 		},
-		"ConnectOwningStream": func(urls []string, environment func(string) (string, bool)) error {
-			client, err := bus.ConnectOwningStream(urls, bus.WithEnvironment(environment), bus.WithConnectInBackground())
+		"ConnectOwningStream": func(urls []string, environment func(string) (string, bool), dialClock bus.DialOption) error {
+			client, err := bus.ConnectOwningStream(urls, bus.WithEnvironment(environment), bus.WithConnectInBackground(), dialClock)
 			if err == nil {
 				client.Close()
 			}
 			return err
 		},
-		"Dial": func(urls []string, environment func(string) (string, bool)) error {
-			conn, err := bus.Dial("background-config-test", urls, environment, bus.WithConnectInBackground())
+		"Dial": func(urls []string, environment func(string) (string, bool), dialClock bus.DialOption) error {
+			conn, err := bus.Dial("background-config-test", urls, environment, bus.WithConnectInBackground(), dialClock)
 			if err == nil {
 				conn.Close()
 			}
@@ -259,13 +259,11 @@ func TestConfigurationErrorsStillFailTheConstructorInTheBackground(t *testing.T)
 	}
 	for _, tc := range cases {
 		for name, construct := range constructors {
-			started := time.Now()
-			err := construct(tc.urls, lookupOf(tc.environment))
+			err := refusedBeforeAnyDial(t, func(dialClock bus.DialOption) error {
+				return construct(tc.urls, lookupOf(tc.environment), dialClock)
+			})
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("%s with %s: %v, want a refusal naming %q", name, tc.name, err, tc.want)
-			}
-			if elapsed := time.Since(started); elapsed >= time.Second {
-				t.Fatalf("%s with %s took %s to fail: it dialled", name, tc.name, elapsed)
 			}
 		}
 	}

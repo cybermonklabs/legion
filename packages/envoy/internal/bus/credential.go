@@ -5,6 +5,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/natscred"
 )
 
@@ -17,9 +18,10 @@ const (
 )
 
 // credential reads the shared environment rules and runs a service's keeper beside each
-// connection. The public parser itself never starts a keeper or connects.
-func credential(lookup func(string) (string, bool)) (nats.Option, error) {
-	option, keeper, err := natscred.FromEnvironment(lookup)
+// connection, the keeper waiting on keeperClock (WithKeeperClock; nil is the real clock). The
+// public parser itself never starts a keeper or connects.
+func credential(lookup func(string) (string, bool), keeperClock clock.Clock) (nats.Option, error) {
+	option, keeper, err := natscred.FromEnvironment(lookup, natscred.KeepingOn(keeperClock))
 	if err != nil || keeper == nil {
 		return option, err
 	}

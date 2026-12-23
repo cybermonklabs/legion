@@ -5,7 +5,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -71,7 +70,7 @@ func TestTheRevisionLeaderReadSendsTheStreamMessageGetAndAnswersAsGetRevisionDoe
 		t.Errorf("GetRevisionFromLeader(ses_live, %d) = %s = %q at %d (%v, created %s), want ses_live = \"live\" at %d, a put with its stored time",
 			live, entry.Key(), entry.Value(), entry.Revision(), entry.Operation(), entry.Created(), live)
 	}
-	request := requestFor(t, streamMsgGets, stream, testwait.Remaining(t, 30*time.Second))
+	request := awaitRequest(t, streamMsgGets, stream)
 	if request == nil {
 		t.Fatalf("GetRevisionFromLeader sent no stream message get of %s", stream)
 	}
@@ -81,7 +80,7 @@ func TestTheRevisionLeaderReadSendsTheStreamMessageGetAndAnswersAsGetRevisionDoe
 	if want := `"seq":` + strconv.FormatUint(live, 10); !strings.Contains(string(request.Data), want) {
 		t.Errorf("GetRevisionFromLeader asked %s, want it to carry %s", request.Data, want)
 	}
-	if sent := requestFor(t, directGets, stream, noRequestFor); sent != nil {
+	if sent := requestBeforeMarker(t, kv.Conn(), directGets, stream); sent != nil {
 		t.Errorf("GetRevisionFromLeader sent %s, want no direct get at all: no listener's grant holds one by sequence", sent.Subject)
 	}
 
