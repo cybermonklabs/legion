@@ -61,13 +61,13 @@ _MANIFEST_READS = [
 # the command by its runfiles path, which checkout.sh expands.
 step_test(
     name = "formal_models_validate",
+    size = "small",
     command = [
         "env",
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "validate",
     ],
     data = _MANIFEST_READS,
-    tags = ["no-sandbox"],
 )
 
 # Job test-arm64: each model `models select --depth ci` gives is a target of its own (matrix-leg.sh
@@ -75,6 +75,7 @@ step_test(
 # ci` gives exactly these ids, so a model added to the manifest without its target fails here.
 step_test(
     name = "formal_models_listed",
+    size = "small",
     command = [
         "bash",
         "tests/models/matrix-leg.sh",
@@ -128,7 +129,6 @@ step_test(
         "stall-notice-envoy/quint",
     ],
     data = _MANIFEST_READS + ["matrix-leg.sh"],
-    tags = ["no-sandbox"],
 )
 
 # keep
