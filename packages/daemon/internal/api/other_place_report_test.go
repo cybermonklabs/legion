@@ -21,9 +21,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// Task a of LEGION-208 walks the deployment's roles `other next`, both of the type testing, its own
-// pull request open, so its work is not on main; task z runs next at its own step 1, so some task
-// runs next at step. next's claim fails or passes a's step 2 while a stands at step 1, its next run
+// Task a of LEGION-208 walks the roles `other next`, which the test puts in the engine's role table
+// (workflow.Config.Deployment), both of the type testing, its own pull request open, so its work
+// is not on main; task z runs next at its own step 1, so some task runs next at step. next's claim
+// fails or passes a's step 2 while a stands at step 1, its next run
 // ended and its other run open, or fails it while a stands at step 2 waiting for its agent: the
 // workflow core refuses the completion 409 HANDOFF_NOT_CURRENT_STEP, unspent: a stays where it
 // stands with no pass counted, no defect is recorded, nothing is queued, no event is marked

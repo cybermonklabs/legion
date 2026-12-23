@@ -23,7 +23,6 @@ go_library(
         "providerkeys.go",
         "repository_renames.go",
         "roleconfig.go",
-        "roleprompts.go",
         "roles.go",
         "stage3.go",
         "stallbackstop.go",
@@ -100,6 +99,8 @@ go_test(
         "memory_guard_test.go",
         "memory_test.go",
         "models_test.go",
+        "opens_linux_test.go",
+        "opens_other_test.go",
         "plan_guidance_test.go",
         "pod_resources_test.go",
         "pod_update_grace_minutes_test.go",
@@ -114,7 +115,7 @@ go_test(
         "review_on_github_test.go",
         "role_keys_test.go",
         "roleconfig_test.go",
-        "roleprompts_test.go",
+        "rolepromptfiles_test.go",
         "roles_test.go",
         "sandbox_test.go",
         "service_token_file_test.go",
@@ -163,5 +164,13 @@ go_test(
         "//packages/envoy/consumernames",
         "//packages/envoy/testexec",
         "@io_k8s_api//core/v1:core",
-    ],
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "//packages/envoy/testopen",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/envoy/testopen",
+        ],
+        "//conditions:default": [],
+    }),
 )

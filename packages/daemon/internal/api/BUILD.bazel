@@ -134,6 +134,7 @@ go_library(
         "contract_20261221104227_shared-return.go",
         "contract_20261221104757_deployment-roles-setting-removed.go",
         "contract_20261221110851_experiment-owner-plan-selection.go",
+        "contract_20261221112141_deployment-prompt-overrides-removed.go",
         "contract_20261221143320_live-launches-complete.go",
         "contract_20261221154702_working-copy-command.go",
         "contract_20261221195623_blocker-merge-ends-wait.go",

@@ -189,9 +189,9 @@ func UnattestedSince(given, inForce Plan, d Deployment, held, kept StepTypes) (r
 // openTaskPullRequest), and its steps read that one: their work attests the work of the tasks it
 // needs. A task that needs no task and has no implementer attests nothing, and this release
 // refuses it (noImplementer), as it refuses a task with no implementer whose step of a role of the
-// deployment has the type implementation, for which Legion opens no pull request. A role of
-// the deployment reports pass or fail and reads no pull request, so it needs no implementer before
-// it. The role decides, never the step's type.
+// plan has the type implementation, for which Legion opens no pull request. A role of the plan
+// reports pass or fail and reads no pull request, so it needs no implementer before it. The role
+// decides, never the step's type.
 var readsPullRequest = map[string]bool{"tester": true, "reviewer": true, "acceptance": true}
 
 // stepReasons adds Supported's causes in the steps of t to found, in this order: each step that

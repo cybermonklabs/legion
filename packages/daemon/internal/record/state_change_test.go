@@ -466,7 +466,7 @@ const stepRoleField = record.StateFieldStepRole
 // the move already wrote. The step role is the role of the step's open run (stepRoleSQL), so
 // each move ends the run of the step the task leaves and opens the run of the step it enters, as
 // the delivered start of that step opens it.
-func TestAMoveFromOneDeploymentStepToAnotherQueuesTheStepRoleItMoved(t *testing.T) {
+func TestAMoveFromOnePlanRoleStepToAnotherQueuesTheStepRoleItMoved(t *testing.T) {
 	r := newChangeRig(t)
 	issue := changeIssue("LEGION-50", phase.Step)
 	at := func(position int) record.TaskPlace {

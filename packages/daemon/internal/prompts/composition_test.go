@@ -233,11 +233,10 @@ func reviewMarker(review Review) string {
 }
 
 // A line of a part that ends with a Review's marker (reviewMarker) is in that Review's texts alone,
-// without its marker, and every other line is in each Review's: in the whole text Compose gives, in
-// the snapshot of the part a configured step reads (ComposeStepWithPrompt), in a sub-owner's text
-// and in the Working with Legion section a `mode: replace` launch keeps. The stand-ins mark one line
-// of the reviewer's own part and one of the merger's for each Review, in two sections; nothing of
-// Legion's words is read. A Review no marker can name is refused.
+// without its marker, and every other line is in each Review's: in the whole text Compose gives,
+// in a sub-owner's text and in the Working with Legion section a `mode: replace` launch keeps.
+// The stand-ins mark one reviewer line and one merger line for each Review in two sections.
+// A Review no marker can name is refused.
 func TestAReviewKeepsOnlyTheLinesMarkedForIt(t *testing.T) {
 	t.Parallel()
 	source := syntheticParts(t)
@@ -275,11 +274,10 @@ func TestAReviewKeepsOnlyTheLinesMarkedForIt(t *testing.T) {
 			legion, legionErr := composer.WorkingWithLegion(claim.RoleReviewer, false)
 			subOwner, subOwnerErr := composer.ComposeSubOwner(claim.RoleReviewer)
 			texts := map[string]string{
-				"the reviewer's text":            read(t, reviewer.RolePromptPaths, err),
-				"the merger's text":              read(t, merger.RolePromptPaths, mergerErr),
-				"the reviewer's Legion section":  read(t, legion.RolePromptPaths, legionErr),
-				"a reviewer sub-owner's text":    read(t, subOwner.RolePromptPaths, subOwnerErr),
-				"the reviewer's configured step": read(t, composer.ComposeStepWithPrompt(claim.RoleReviewer, composer.Part("pod.md")).RolePromptPaths[2:3], nil),
+				"the reviewer's text":           read(t, reviewer.RolePromptPaths, err),
+				"the merger's text":             read(t, merger.RolePromptPaths, mergerErr),
+				"the reviewer's Legion section": read(t, legion.RolePromptPaths, legionErr),
+				"a reviewer sub-owner's text":   read(t, subOwner.RolePromptPaths, subOwnerErr),
 			}
 			for name, text := range texts {
 				part := "reviewer.md"

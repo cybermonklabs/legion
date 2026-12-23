@@ -255,7 +255,8 @@ func OutOfWorkflowStartOf(ctx context.Context, records record.Store, tx pgx.Tx, 
 // workflow, as the project release stopped it, for the restart of issue's stopped task: role is
 // the role of the step whose process the task's stop stopped (StoppedStepRole), while that stop
 // holds the issue, whether its architect stopped the task (stop_task) or a boot did for a role the
-// deployment no longer defines (stopLostRoles). That role starts again only when its task does,
+// issue's plan defines on a model the deployment no longer lists (stopLostRoles). That role starts
+// again only when its task does,
 // by a start that sends it its work; every other start of it while the hold stands finishes at
 // the outbox without acting, so a start of the boot's would leave the claim stopped by the
 // release and every delivery for it waiting for a start that never runs. It is the one rule the

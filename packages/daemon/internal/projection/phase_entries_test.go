@@ -476,8 +476,8 @@ func storedRuns(t *testing.T, started ...startedRun) storedRunSet {
 }
 
 // stepType is the type of role's work as a plan step names it (record.PlanStep.Type): a role of
-// Legion's own its built-in type (record.BuiltinDeployment), and review for a role a deployment
-// defines, such as a checker.
+// Legion's own its built-in type (record.BuiltinDeployment), and review for a role outside
+// Legion's, which the issue's plan or its repository's .legion/roles defines, such as a checker.
 func stepType(role claim.Role) plan.Type {
 	if def, builtin := record.BuiltinDeployment.Roles[string(role)]; builtin {
 		return def.Type
