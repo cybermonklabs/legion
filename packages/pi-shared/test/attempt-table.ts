@@ -239,6 +239,7 @@ export const ATTEMPT_HANDOFF_MODES = [
   "bridge",
   "mod-prompt",
   "released",
+  "receipts",
   "not-applicable",
 ] as const;
 export type AttemptHandoffMode = (typeof ATTEMPT_HANDOFF_MODES)[number];
@@ -251,15 +252,16 @@ const HOST_HANDOFF_MODES = {
 } as const satisfies Record<AttemptHost, readonly [AttemptHandoffMode, ...AttemptHandoffMode[]]>;
 /** The handoff paths only named orders take (`labelledOrder`), which no cover enumerates: Claude
  *  Code's released bridge, which takes no receipts and writes each Send's row under an id of its
- *  own (`InboxRows` `message`), so only the row's words tie it to the Send. */
+ *  own (`InboxRows` `message`), so only the row's words tie it to the Send; and the bridge that
+ *  takes receipts, beside which the session keeps each reservation's receipt and no records. */
 const NAMED_HANDOFF_MODES = {
-  claude: ["released"],
+  claude: ["released", "receipts"],
   codex: [],
   pi: [],
 } as const satisfies Record<AttemptHost, readonly AttemptHandoffMode[]>;
-/** Claude Code's two panes, whose bridge holds a Send's line until Claude Code takes it. */
+/** Claude Code's panes, whose bridge holds a Send's line until Claude Code takes it. */
 function inPane(variant: OrderVariant): boolean {
-  return variant.mode === "bridge" || variant.mode === "released";
+  return variant.mode === "bridge" || variant.mode === "released" || variant.mode === "receipts";
 }
 /** The handoffs that tie a Send's row to it by its words alone: the mod's, and the released
  *  bridge's. */
@@ -2998,10 +3000,16 @@ function restartAttempt(attempt: AttemptModel, variant: OrderVariant, withinBoun
     !attempt.confirmed &&
     !attempt.refused &&
     attempt.stored === "none";
+  // A record a write that ended unanswered left handed stays so; beside the bridge that takes
+  // receipts, that bridge keeps the line queued, and its own Stop withdraws it.
   const handedUnanswered =
     variant.host === "claude" &&
     variant.kind === "plain" &&
-    attempt.ready &&
+    (attempt.ready ||
+      (variant.mode !== "receipts" &&
+        (attempt.restoredHanding === "restored" ||
+          attempt.restoredHanding === "covered" ||
+          attempt.restoredHanding === "unguarded"))) &&
     !attempt.hostHandoffComplete &&
     !attempt.written &&
     !attempt.withdrawn &&
