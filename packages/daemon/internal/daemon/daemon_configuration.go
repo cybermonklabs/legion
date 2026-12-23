@@ -495,10 +495,8 @@ type plan struct {
 	// pod start gate puts first among the starts no request raised (supervise.Deps.PhaseRole); nil
 	// without a workflow, where no role is the phase worker.
 	phaseRole func(ctx context.Context, issue string) (claim.Role, error)
-	// waitsOnChildren is the workflow's answer to whether an issue waits on its open children, in
-	// which wait the end of a process of a role other than its architect retires that role's claim
-	// unless it holds work the issue still holds (supervise.Deps.WaitsOnChildren); nil without a
-	// workflow, where no issue waits.
+	// waitsOnChildren is the workflow's answer to whether an issue waits on its open children
+	// (supervise.Deps.WaitsOnChildren); nil without a workflow, where no issue waits.
 	waitsOnChildren func(ctx context.Context, issue string) (bool, error)
 	// cacheRepositories is the repositories the runtime keeps a repository cache of: those of the
 	// project's live issue records and of the launches since their last read

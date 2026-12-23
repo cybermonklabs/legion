@@ -1500,7 +1500,7 @@ func fillTable(t *builder) {
 	// (judge, returnDroppedCompaction), in ready or idle, the state the compaction took it from
 	// (compacting.back).
 	t.row(onObservation, "judge the process; alive and ready or idle, send what is waiting; working after an unanswered ask or a turn the agent reported, ask whether the turn is over", observe,
-		[]ClaimState{StateLaunching, StateFailed, StateWorking, StateReady, StateIdle}, live...)
+		[]ClaimState{StateLaunching, StateFailed, StateRetired, StateWorking, StateReady, StateIdle}, live...)
 	t.ignore(onObservation, noProcess, processless...)
 
 	// The shim.
@@ -1515,7 +1515,7 @@ func fillTable(t *builder) {
 
 	// The probe judges what it finds (probe, judge), so a running verdict can give the claim back
 	// from a compaction a false death dropped, in ready or idle (returnDroppedCompaction).
-	t.row(onClosed, "the connection closed: probe the process", closed, []ClaimState{StateLaunching, StateFailed, StateReady, StateIdle}, live...)
+	t.row(onClosed, "the connection closed: probe the process", closed, []ClaimState{StateLaunching, StateFailed, StateRetired, StateReady, StateIdle}, live...)
 	t.ignore(onClosed, noProcess, processless...)
 
 	// The prompt's own outcome, from the send's goroutine.
@@ -1581,12 +1581,12 @@ func fillTable(t *builder) {
 
 	// Timers.
 	t.row(onBootTimer, "the boot interval: probe the unregistered process", bootInterval,
-		[]ClaimState{StateLaunching, StateFailed}, booting...)
+		[]ClaimState{StateLaunching, StateFailed, StateRetired}, booting...)
 	t.ignore(onBootTimer, "the agent registered, so its process is no longer probed each interval", StateRegistered, StateReady, StateWorking, StateIdle)
 	t.ignore(onBootTimer, "no boot is being watched", processless...)
 
 	t.row(onDeadline, "the registration deadline: the agent never registered, or never said it was ready", registrationDeadline,
-		[]ClaimState{StateLaunching, StateFailed, StateSuspended}, StateLaunching, StateShimConnected, StateRegistered)
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateRetired}, StateLaunching, StateShimConnected, StateRegistered)
 	t.ignore(onDeadline, "the agent is ready, so the boot watch is over", StateReady, StateWorking, StateIdle)
 	t.ignore(onDeadline, "no boot is being watched", processless...)
 
@@ -1605,7 +1605,7 @@ func fillTable(t *builder) {
 
 	// The probe judges what it finds (probe, judge), so a running verdict can give the claim back
 	// from a compaction a false death dropped, in ready or idle (returnDroppedCompaction).
-	t.row(onProbeTimer, "probe the uncertain process again", reprobe, []ClaimState{StateLaunching, StateFailed, StateReady, StateIdle}, live...)
+	t.row(onProbeTimer, "probe the uncertain process again", reprobe, []ClaimState{StateLaunching, StateFailed, StateRetired, StateReady, StateIdle}, live...)
 	t.ignore(onProbeTimer, noProcess, processless...)
 
 	t.row(onSuspendTimer, "the held suspension's deadline stops the turn, or its stop is tried again", suspendAtTimeout,
@@ -1687,9 +1687,11 @@ func fillTable(t *builder) {
 		StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected, StateSuspended, StateFailed, StateRetired)
 
 	// A restored claim whose stored record says its process's end is decided, at boot
-	// (RecordedDeath): the relaunch that end raised is raised again now, through the pacing.
+	// (RecordedDeath): the relaunch that end raised is raised again now, through the pacing, unless
+	// the claim's issue now waits on its open children and the claim is retired instead
+	// (retireWhileChildrenWait).
 	t.row(onRecordedDeath, "the record says the process's end is decided: raise again the relaunch the end raised", relaunchRecordedDeath,
-		[]ClaimState{StateLaunching, StateFailed}, live...)
+		[]ClaimState{StateLaunching, StateFailed, StateRetired}, live...)
 	t.ignore(onRecordedDeath, "no process is recorded, so no death of one is", processless...)
 
 	// The daemon's stall backstop over a claim whose agent stopped stepping mid-turn. It is a
