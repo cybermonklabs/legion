@@ -46,11 +46,13 @@ func (o Order) String() string {
 //     read answer always commits a version of its own, since it records its read point (ReadPoint);
 //     Equal says only that it moves the run nowhere.
 //   - Two completed observations that differ are Unresolved, unless one of them is a read answer:
-//     a read answer settles a completed state the record took at or before its boundary (its Seq
-//     at most the read's Boundary), an unresolved one among them, so it is Newer; a completed
-//     state taken after the boundary that differs from it leaves the run Unresolved; an ordinary
-//     observation that differs from a read answer the record holds is a stale one, Unresolved
-//     again; and of two read answers that differ, the later read is the newer.
+//     a read answer settles a completed state the record took at or before its boundary (its
+//     (Epoch, Seq) at most the read's (BoundaryEpoch, Boundary)), an unresolved one among them, so
+//     it is Newer; a completed state taken after the boundary that differs from it leaves the run
+//     Unresolved; an ordinary observation that differs from a read answer the record holds is a
+//     stale one, Unresolved again, unless its own position (its Epoch and Seq, where it has one) is
+//     at or before that read's boundary, an observation the read saw, so Older; and of two read
+//     answers that differ, the later read is the newer.
 //   - Two states before completion of the same status that differ (as only their start can): the
 //     later start is the newer of two observations, and a read answer of the same status moves
 //     nothing.
@@ -97,6 +99,8 @@ func CompareRun(held, incoming CheckRun) Order {
 		}
 	case incoming.Read != nil:
 		return settledByRead(held, *incoming.Read)
+	case held.Read != nil && incoming.Seq > 0 && atOrBefore(incoming.Epoch, incoming.Seq, *held.Read):
+		return Older
 	default:
 		return Unresolved
 	}
@@ -106,10 +110,17 @@ func CompareRun(held, incoming CheckRun) Order {
 // completed state: Newer where the record took held at or before the read's boundary, else
 // Unresolved, since held came after the read began.
 func settledByRead(held CheckRun, read ReadPoint) Order {
-	if held.Seq <= read.Boundary {
+	if atOrBefore(held.Epoch, held.Seq, read) {
 		return Newer
 	}
 	return Unresolved
+}
+
+// atOrBefore reports whether the position (epoch, seq) is at or before read's boundary. Positions
+// compare as (epoch, sequence) pairs, epoch first (CheckRun.Epoch), so a sequence of a stream
+// created again is after every sequence of the stream before it.
+func atOrBefore(epoch int64, seq uint64, read ReadPoint) bool {
+	return epoch < read.BoundaryEpoch || epoch == read.BoundaryEpoch && seq <= read.Boundary
 }
 
 // sameObservation reports whether a and b are one observation of a run: the same status,

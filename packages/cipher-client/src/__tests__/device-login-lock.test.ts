@@ -8,7 +8,7 @@
 // timer callback by hand, so no row is decided by a clock.
 
 import { expect, spyOn, test } from "bun:test";
-import { constants } from "node:fs";
+import { closeSync, constants, ftruncateSync, futimesSync, mkdirSync, openSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import { chmod, readdir, readFile, stat, utimes, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -877,11 +877,17 @@ test("a link to nothing at the lock's path is waited for while fresh, and taken 
 
 test("a lock over 64 KiB is taken over as stale without being read whole", async () => {
   const path = loginPath();
-  await writeDeviceLoginFile(path, "http://127.0.0.1:1");
+  // Only the lock is read. Build a sparse fixture without preparing a login or writing its contents.
+  mkdirSync(dirname(path), { mode: 0o700 });
   const lock = `${path}.lock`;
-  await writeFile(lock, "x".repeat(1024 * 1024));
-  const old = staleTime();
-  await utimes(lock, old, old);
+  const fd = openSync(lock, "wx", 0o600);
+  try {
+    ftruncateSync(fd, 64 * 1024 + 1);
+    const old = staleTime();
+    futimesSync(fd, old, old);
+  } finally {
+    closeSync(fd);
+  }
   // The longest read of the lock, by its path or moved aside.
   let longest = 0;
   const realOpen = fs.open;
@@ -900,12 +906,16 @@ test("a lock over 64 KiB is taken over as stale without being read whole", async
     return handle;
   }) as typeof fs.open);
   try {
-    await withDeviceLoginLock(path, async () => {});
+    await withDeviceLoginLock(path, async () => {}, {
+      sleep: async () => {
+        throw new Error("the stale lock was not taken over");
+      },
+    });
   } finally {
     opens.mockRestore();
   }
   // Its own lock is read as it lets go, so a read was seen; none was of the stale one.
   expect(longest).toBeGreaterThan(0);
   expect(longest).toBeLessThanOrEqual(64 * 1024);
-  expect(await readdir(dirname(path))).toEqual(["device-login.json"]);
+  expect(await readdir(dirname(path))).toEqual([]);
 });
