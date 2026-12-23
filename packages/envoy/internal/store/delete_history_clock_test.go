@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A reconciliation which waits for the key's newest entry owns its deadline on the registry's
-// timer clock, and passing that deadline ends the read.
 func TestDeleteReconciliationNewestReadWaitRunsOnTheRegistryClock(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -29,7 +27,6 @@ func TestDeleteReconciliationNewestReadWaitRunsOnTheRegistryClock(t *testing.T) 
 		fake := clocktest.New(registryClockStart)
 		reg.timers = fake
 		began := make(chan context.Context, 1)
-		// This read stub reads no stream. Keep the real client's refusal notifier outside the bubble.
 		kv := bus.NewKeyValue(deleteNewestDeadlineRead{KeyValue: base.Legacy(), began: began}, base.WatchHandle(), nil)
 		ctx, cancel := context.WithCancel(testwait.Context(t))
 		defer cancel()
@@ -40,8 +37,6 @@ func TestDeleteReconciliationNewestReadWaitRunsOnTheRegistryClock(t *testing.T) 
 		}()
 		read := testwait.Receive(t, "the delete reconciliation to begin its read of the key's newest entry", began)
 		fake.Advance(bus.RequestTimeout)
-		// The read's context derives from the clock's. Let cancellation propagate without
-		// advancing the bubble's machine clock to the deadline this test must reject.
 		synctest.Wait()
 		select {
 		case <-read.Done():
@@ -51,15 +46,11 @@ func TestDeleteReconciliationNewestReadWaitRunsOnTheRegistryClock(t *testing.T) 
 		default:
 			t.Error("the read still waits after the registry clock passed its production deadline")
 		}
-		// End the held read even on the broken implementation, before closing its client.
 		cancel()
 		testwait.Receive(t, "the delete reconciliation to return after its read ended", ended)
 	})
 }
 
-// The real bucket and cache remain in use; only this read of the key's newest entry stays
-// unanswered until its context ends (bus.LeaderReads, which bus.KeyValue.NewestFromLeader takes
-// from the handle's bucket).
 type deleteNewestDeadlineRead struct {
 	natsgo.KeyValue
 	began chan<- context.Context

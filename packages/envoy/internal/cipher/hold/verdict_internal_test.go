@@ -11,16 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 )
 
-// TestVerdictReadsEachCheckInTheOneOrder: every error the check answers reads as one Kind, and each
-// Kind is refused as a route refuses it. A held answer the broker could not keep, which matches
-// ErrHeld and ErrUncheckable at once in either order of the join, is HeldUnkept and a 503, never
-// Held and a 403; a passed deadline, which matches ErrUncheckable too, is DeadlinePassed; an error
-// matching no sentinel decides nothing. No refusal repeats the error behind it, which for a store
-// carries the database's user, name and address.
-//
-// The faults: decode testing errHeld before errUncheckable (the unkept hold reads Held and a 403),
-// or errUncheckable before errDeadlinePassed (the passed deadline reads Uncheckable); each fails a
-// row by name.
 func TestVerdictReadsEachCheckInTheOneOrder(t *testing.T) {
 	const ada = "ada@example.com"
 	stored := errors.New(`failed to connect to user=broker database=broker_db host=10.0.0.7: connection refused`)
@@ -67,7 +57,6 @@ func TestVerdictReadsEachCheckInTheOneOrder(t *testing.T) {
 	}
 }
 
-// TestDecideOfANilGateServes: a broker with no Dispatch to ask builds no gate, and holds nobody.
 func TestDecideOfANilGateServes(t *testing.T) {
 	var g *Gate
 	if v := g.Decide(context.Background(), "ada@example.com"); v.Kind != Served || v.Err != nil {

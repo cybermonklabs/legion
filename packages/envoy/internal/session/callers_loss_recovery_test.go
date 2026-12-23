@@ -38,8 +38,6 @@ func newSessionLossRig(t *testing.T) *sessionLossRig {
 	return &sessionLossRig{client: client, hold: hold, ctx: testwait.Context(t)}
 }
 
-// lose requires the call to answer before restoring the connection, then waits for the client to
-// reconnect before returning. A held acknowledgement proves a write reached the real server.
 func (r *sessionLossRig) lose(t *testing.T, subject string, call func() error) error {
 	t.Helper()
 	held := r.hold.Hold(subject)
@@ -64,8 +62,7 @@ func (r *sessionLossRig) lose(t *testing.T, subject string, call func() error) e
 	return err
 }
 
-// The known-session writes answer the loss; the next request reads their landed
-// record. Reaper reads and deletes fail only that pass, and its next pass continues.
+// If this test fails because it is brittle, delete it.
 func TestEverySessionBucketCallLostWithItsConnectionIsRecoveredByItsNextCaller(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"clearPrincipal", "writeWithin admission create", "writeWithin keep update", "writeWithin admission update", "touch", "streamState", "applyMaxAge", "deleteGone", "judgeGone", "readLatest"} {
@@ -75,7 +72,7 @@ func TestEverySessionBucketCallLostWithItsConnectionIsRecoveredByItsNextCaller(t
 			const sessionID = "ses_caller_loss"
 			if name == "clearPrincipal" || name == "writeWithin admission create" || name == "writeWithin keep update" || name == "writeWithin admission update" || name == "touch" {
 				known := openKnownOn(t, r.client.Connection(), time.Now)
-				known.StopWatch() // Only the caller under test reads or writes this bucket now.
+				known.StopWatch()
 				record := KnownSession{SessionID: sessionID, Topics: []string{"notifications.first"}, Principal: "service-one", PrincipalRecorded: true}
 				if name != "writeWithin admission create" {
 					if err := register(t, known, record); err != nil {
@@ -152,7 +149,7 @@ func TestEverySessionBucketCallLostWithItsConnectionIsRecoveredByItsNextCaller(t
 				return
 			}
 			reg := openBindingRegistry(t, r.client, WithSessionGoneHorizon(time.Second), WithSessionLiveWindow(time.Second))
-			reg.StopWatch() // Prevent a periodic probe from taking the held stream reply.
+			reg.StopWatch()
 			kv := reg.watcher.KV()
 			if name == "applyMaxAge" {
 				if err := r.lose(t, "$JS.API.STREAM.INFO.KV_"+bus.SessionBucket, func() error { return reg.applyMaxAge(r.ctx) }); !errors.Is(err, bus.ErrRequestLostWithConnection) {
@@ -194,9 +191,7 @@ func TestEverySessionBucketCallLostWithItsConnectionIsRecoveredByItsNextCaller(t
 	}
 }
 
-// The fourth STREAM.INFO is Status: EnsureKeyValue first looks up the existing
-// bucket, reads its configuration, then opens its jetstream handle. Gate those
-// three requests separately so the loss cannot hit an earlier open-time read.
+// If this test fails because it is brittle, delete it.
 func TestASessionRegistryWhoseInitialStatusLosesItsConnectionUsesItsConfiguredTTL(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -255,13 +250,6 @@ func TestASessionRegistryWhoseInitialStatusLosesItsConnectionUsesItsConfiguredTT
 	})
 }
 
-// A known-session write the bucket's stream did not take reads that stream to tell a deleted bucket
-// from any other failure (writeRecord, knownBucketGone). A read whose reply the drop of its
-// connection lost answers the loss while the connection is still down, which names no missing
-// bucket, so the write answers its own failure, not ErrKnownSessionsUnavailable; once the
-// connection is back the next write's read finds the bucket and answers the same. The client's
-// clock stands still, so the read's own bound never ends it: a read that did not end at the loss
-// never answers, and the row gives up.
 func TestAKnownBucketReadLostWithItsConnectionAnswersTheWritesOwnFailure(t *testing.T) {
 	t.Parallel()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
@@ -272,13 +260,6 @@ func TestAKnownBucketReadLostWithItsConnectionAnswersTheWritesOwnFailure(t *test
 	}
 	t.Cleanup(client.Close)
 	bustest.Fixture(client.Connection())
-	// The hold withholds the first read of the bucket's stream the connection sends once it is set,
-	// so nothing but the write may read that stream from then on. The store reads it on its own: the
-	// sweep's start pass reads it as soon as the cache is ready (collectChunks), and StopWatch ends no
-	// pass already begun, so under load that read can reach the hold first, and the write, which has
-	// sent nothing yet, then waits for a reconnect the row restores only once the write has answered.
-	// So Ready never answers and no start pass runs, the hourly and marker passes tick on a clock
-	// nothing moves, the watcher probes nothing, and StopWatch retires the watcher and the sweep.
 	notReady := KnownSessionTouches{Ready: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}
 	known := openKnownOn(t, client.Connection(), time.Now, WithKnownSessionTouches(notReady),
 		WithKnownSessionTimers(clocktest.New(time.Now())), withKnownSessionWatch(kvwatch.WithStreamProbeInterval(0)))

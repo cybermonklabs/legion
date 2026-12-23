@@ -91,26 +91,34 @@ go test -count=1 -run '^TestName$' ./internal/bus/
 gofmt -l .
 go vet ./...
 go run ./cmd/dispatch-modules lint
-dir=$(mktemp -d) && go build -o "$dir/code-rules" ./cmd/code-rules && GOCACHE=$dir/cache go vet -vettool="$dir/code-rules" ./...; rc=$?; rm -rf -- "$dir"; [ "$rc" -eq 0 ]
+bash scripts/code-rules-vet.sh
 ```
 
-`go run ./cmd/dispatch-modules lint` is the boundary lint ("Dispatch reaches Envoy through public packages"): `check`, then golangci-lint at the pinned release, which it builds from `tools/pinned/golangci-lint` unless `--golangci-lint <path>` names one, with a copy of `.golangci-boundaries.yml` whose module rules and baseline exclusions it fills from the module notes and `cmd/dispatch-modules/baseline.txt`.
-CI runs the same command, with `--exact` where `.github/scripts/dispatch-modules-mode.sh` chooses it, and then `prove`; pass `--exact` locally after a change that can change `write`'s outputs.
-The committed file holds nothing between those markers, so `golangci-lint run -c .golangci-boundaries.yml` alone loads no module rule.
+Bazel's `dispatchboundary` Go analyzer checks Dispatch's imports of Envoy internals and raw bus handles when it compiles each package.
+`go run ./cmd/dispatch-modules lint` checks the separate module-order rules.
+It fills a temporary configuration from the module notes and `cmd/dispatch-modules/baseline.txt`, then runs the pinned golangci-lint release.
+CI also runs `prove`; pass `--exact` locally after a change that can change `write`'s outputs.
 
 `internal/dispatch/api` alone takes close to `go test`'s ten-minute default deadline, so a
 run that includes it passes `-timeout 20m` (`docs/testing/gos-package-deadline.md` at the
 repository root).
 
-Plain `go vet ./...` runs none of the code rules under `internal/lint`, so the last line builds
-their vet tool `cmd/code-rules` and vets the module with it. That vet starts from an empty
-`GOCACHE`, because a vet result's cache key holds only the files the build compiles: with a warm
-cache, go vet reuses a package's result after a change to a file its build leaves out, which some
-analyzers also read (`pass.IgnoredFiles`). Bazel runs the same analyzers beside each non-race
-compile of a package in this module (`//bazel/go:nogo`). The package's result includes its
-declared files even if the build leaves them out. `//packages/envoy:code_rules_vet` fails on
-findings under the Linux tag sets, and `//packages/envoy:code_rules_vet_tag_sets` checks those
-sets against the source build constraints.
+Plain `go vet ./...` runs none of the code rules under `internal/lint`.
+`bash scripts/code-rules-vet.sh` uses the caller's Go caches: Go's vet key includes the analyzer binary's content, and the script adds the content of files the build leaves out because some analyzers read them too.
+The script needs `jq`, `shasum` and Python 3.
+It does not accept `-overlay` in `GOFLAGS` because the checkout can differ from the files that Go reads through an overlay.
+Bazel's Bun dependency install also keeps the caller's `BUN_INSTALL_CACHE_DIR` when set and uses its private cache when unset.
+Bazel runs the same analyzers beside each non-race compile of a package in this module (`//bazel/go:nogo`).
+The package's result includes its declared files even if the build leaves them out.
+`//packages/envoy:code_rules_vet` fails on findings under the Linux tag sets, and `//packages/envoy:code_rules_vet_tag_sets` checks those sets against the source build constraints.
+
+The sleep rule of the tests, `internal/lint/testsleep`, is no analyzer: it reads every test file of the repository, whatever Go module holds it, by its syntax.
+A Bazel package whose Go tests keep a real-clock sleep lists it in its own `go_sleeps.txt` beside its BUILD file, one line for each file and category, `<path> <count> <category> <reason>`, with the path relative to that directory.
+Each Bazel package that holds a Go file, in its own directory or in a subdirectory with no BUILD file, or a list, has a Bazel test `:go_sleep_test` that judges the package's files against its list, and `//packages/envoy/internal/lint/testsleep:testsleep_test` judges every list and `seed.txt` by their form and against those at the change's base.
+A sleep that stays is a line with its reason.
+A change that removes sleeps runs `sleeplist prune -root <checkout>`, which lowers or deletes the lines of the files that lost them, and deletes a list left with no line, and commits the lists it rewrote; no change adds a line or raises a count.
+Run the lists' test with `--repo_env=LEGION_BASE_SHA=<commit>` to compare the lists with that commit's; without a base it judges them against `seed.txt` alone.
+`sleeplist check -root <checkout> [-base <commit>]` makes the same judgments over a whole checkout outside Bazel, and `sleeplist census -root <checkout>` prints the census `seed.txt` is held to.
 
 `./...` here does not build `infra/`, a Go module of its own that imports packages of this
 one (`internal/bus` and `internal/contracts` among them): after a change to one of them,
@@ -121,19 +129,26 @@ Without them most of those tests skip, and `go test` still prints `ok`.
 `scripts/dev-postgres.sh` starts a pgvector Postgres that allows 10 prepared transactions (`-c max_prepared_transactions=10`), which the event horizon's tests need, and prints its URL; it refuses to reuse a `dispatch-pg` whose server allows fewer, with the commands that move its databases to a new container (`docs/site/src/content/docs/dispatch/server/local-postgres.md` at the repository root).
 `scripts/database-skips.sh` (`scripts/README.md`) reads one package's `go test -json` report and fails on any skip its table does not expect.
 
-Build tags hold the slow and live suites, which `go test ./...` does not build: among them `natslive` (a NATS image, so it needs Docker), `smoke` (the listener image), `multiprocess` (Dispatch and the broker), and Dispatch's `twobuild` and `memory` (`cmd/dispatch/README.md`, "Tests").
+Build tags select suites that `go test ./...` does not build, including `natslive`, `smoke`, `multiprocess`, and Dispatch's `twobuild` and `memory` suites (`cmd/dispatch/README.md`, "Tests").
+The `natsgrant` live suite uses an in-process broker.
+The legacy consumer-cap test uses the NATS 2.10.29 executable that Bazel supplies.
+For a direct `go test -tags natslive ./internal/bus/legacycap` run, set `TESTNATS_SERVER_2_10_29` to its absolute path.
+The startgate and listener image smoke tests still need Docker to run their release images.
 The Bazel targets in each package's `BUILD.bazel` show how CI runs each, in the test legs of `.github/workflows/ci.yaml` at the repository root.
+
+`bazel build //packages/envoy:smoke_image //packages/envoy:smoke_image_notices` builds the listener image and checks its notices without Docker.
+On a host with Docker, run `bazel test //packages/envoy/internal/smoke:smoke_test` to load that image and exercise it.
 
 `internal/dispatch/pmdoc` tests compare with the browser editor through bun scripts in `pmdoc/gen`: they need `bun` and a `bun install` at the repository root.
 Without `bun` they skip, except where `CI` is set, where they fail.
 
-Model replays run with the pinned Quint CLI and Rust evaluator. The daemon's replays also import
-`modelreplay`. Bazel replay targets put the CLI on `PATH`, set `QUINT_HOME`, and declare the pin
-rows as `QUINT_ROW` and `QUINT_EVALUATOR_ROW`.
+Model replays run with the pinned Quint CLI and Rust evaluator.
+The daemon's replays also import `modelreplay`.
+Bazel replay targets put the CLI on `PATH`, set `QUINT_HOME`, and declare the pin rows as `QUINT_ROW` and `QUINT_EVALUATOR_ROW`.
 
-For a direct run, use `bash .github/actions/install-model-tools/install.sh <tools dir>` from the
-repository root on a host the script supports. Add the printed CLI's directory to `PATH` and
-export `QUINT_HOME`. The replays fail if a required tool or pin is missing.
+For a direct run, use `bash .github/actions/install-model-tools/install.sh <tools dir>` from the repository root on a host the script supports.
+Add the printed CLI's directory to `PATH` and export `QUINT_HOME`.
+The replays fail if a required tool or pin is missing.
 
 `internal/dispatch/api`'s `TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce` runs a `pg_dump` and a `pg_restore` that can read the server's version, and fails without them; `requireR3RestoreTools` says where it looks for them.
 
@@ -201,8 +216,9 @@ The worker has no authentication of its own, so its deployment admits Dispatch's
 `maxQuestions`, `shaRule`, `deadlineMargin`, `gitWaitDelay`, `maxAnswerFiles`, `maxAnswerFileBytes`, `cacheSize`, `maintainEvery` and `keepFetchedRefs` are in `internal/dispatch/mergewindow/conflicts`.
 `run` in `cmd/merge-window/main.go` reads the settings `MERGE_WINDOW_LISTEN`, `MERGE_WINDOW_GIT_DIR`, `MERGE_WINDOW_ORIGIN` and `MERGE_WINDOW_PARALLEL` (the comparisons that run at once), and gives each its default.
 
-The release publishes it as `ghcr.io/cybermonklabs/legion/envoy-merge-window`, built from
-`docker/merge-window.Dockerfile`; CI builds that file too, in its image target `//packages/envoy:merge_window_image`, which runs when a change reaches a file the build reads.
+The release publishes it as `ghcr.io/cybermonklabs/legion/envoy-merge-window`, built from `docker/merge-window.Dockerfile`.
+To build the worker image without Docker, run `bazel build //packages/envoy:merge_window_image`.
+Bazel builds the executable and adds it to digest-pinned Debian with the checksum-pinned Git packages in `bazel/deb/packages.lock.json`.
 The `envoy-infra:gcp:Dispatch` input `mergeWindowImage` runs it beside Dispatch and sets the app's `DISPATCH_MERGE_WINDOW_WORKER_URL` (`infra/README.md`).
 The release's first push creates the GHCR package `envoy-merge-window` private, and the component's pods pull with no credential, so an organization owner sets that package public after that first push.
 
@@ -241,8 +257,14 @@ So no run's rows share a stamp with an earlier run's, whether the clock went bac
 | `EVENT_JOBS_CLICKHOUSE_URL` | ClickHouse's HTTP or HTTPS endpoint, by a name that resolves to every replica's address, such as the store's headless Service. |
 | `EVENT_JOBS_CLICKHOUSE_USER` | The job's scoped ClickHouse login. |
 | `EVENT_JOBS_CLICKHOUSE_PASSWORD` | That login's password. |
-| `GITHUB_TOKEN_FILE` or `GITHUB_TOKEN` | A read-only GitHub installation token with contents and pull request access to the listed repositories. `GITHUB_TOKEN_FILE` names a file that holds it, either the minter's one-line JSON object with a `token` field or the token alone; the job reads the file again before each repository's clone and at each GitHub request, a request sent again after a wait included, so a run that outlives one token uses the next one the minter writes. A file whose JSON object has no `token` fails that repository with an error naming the file. Where `GITHUB_TOKEN_FILE` is unset, the job uses `GITHUB_TOKEN`'s value for the whole run. The job logs neither the token nor the file's content. |
+| `GITHUB_TOKEN_FILE` or `GITHUB_TOKEN` | A read-only GitHub installation token with contents and pull request access to the listed repositories. |
 | `EVENT_JOBS_WORK_DIR` | Writable directory with space for the largest listed repository. |
+
+`GITHUB_TOKEN_FILE` names a file that holds either the minter's one-line JSON object with a `token` field or the token alone.
+The job reads the file again before each repository's clone and at each GitHub request, retries included, so a run that outlives one token uses the next one the minter writes.
+A file whose JSON object has no `token` fails that repository with an error naming the file.
+Where `GITHUB_TOKEN_FILE` is unset, the job uses `GITHUB_TOKEN`'s value for the whole run.
+The job logs neither the token nor the file's content.
 
 The token's GitHub rate limit is shared: every token minted from one GitHub App installation spends the installation's one hourly budget, which Dispatch and agents use too.
 The job leaves `EVENT_JOBS_GITHUB_RESERVE` calls of it (default 5000; 0 leaves none) to those other users.
@@ -263,21 +285,42 @@ It reads GitHub's list of pull requests: each one created on or after 2026-11-01
 For each pull request created before the store's oldest `pr` or `review` item of the repository, it also reads GitHub's reviews from before that item.
 Every later run reads nothing from GitHub.
 A backfill can need more GitHub reads than one hour's rate limit allows; it waits out the limit as code survival does.
-It reads the pull requests whose newest record says open, either the newest stored `pr` item or the pull request's newest `events.git_pr_runs` row, and those that a stored `pr` item closed after their newest `events.git_pr_runs` row.
+It reads the pull requests whose newest record says open, either the newest stored `pr` item or the pull request's newest `events.git_pr_runs` row, and those that a stored `pr` item closed after the state of their newest `events.git_pr_runs` row.
+An item replaces that row's state only when the listener sent it (`received_at`) after the row's `state_at`, the time of the state's source.
+Each run takes each pull request's newest item, whenever the store came to hold it, so a close sent before a run's start that the store held only after the run read the items is read by the next run.
+An item sent before the stamp of the backfill run that read a pull request from GitHub never replaces the state GitHub gave; the item's time is the listener's clock and the stamp the job's, so a skew between the two clocks moves that boundary by as much.
+A distinct item sent in the same millisecond as the state's source is taken as already read, and changes nothing until a newer item comes.
 Stored items come from `events.github_pull_items`.
 
 Each run writes these tables:
 
-| Table | Rows |
-| --- | --- |
-| `events.git_base_commits` | Each new first-parent commit of the default branch: each one after the last `ok` run's tip, or on the first run each one committed at or after `backfill_from`. A row holds the commit's committer time, the pull request its subject names as `(#N)` or `Merge pull request #N` (0 for none), and the files it changed. |
-| `events.git_merges` | Each merge commit on a pull request head's first-parent chain down to its merge base with the default branch. For a head that the default branch already holds, the merge base is taken with the first parent of the first-parent commit that landed it, so a pull request that landed by its own merge commit, or through another's, keeps its forward merges. A row holds the second parent, whether that parent is on the default branch (`git merge-base --is-ancestor`), and whether a merge of the two parents conflicts and in which files (`git merge-tree --write-tree --name-only`). |
-| `events.git_pr_runs` | Each pull request the run read, with its head and the state the run found: `open`, `closed` or `merged`. |
-| `events.git_conflicts` | Each open pull request's head against the default branch's tip. When the pull request did not conflict at its last row and conflicts now, `onset_sha` is the first default-branch commit since the last run's tip that conflicts with the head. The job checks the first-parent commits between the two tips in order, since a later commit can revert a conflict and another bring it back. |
-| `events.git_pair_conflicts` | For each tree root that `events.git_pull_roots` gives, each pair of the root's open pull requests in one repository. A root with more than 60 open pull requests in a repository gets one row with `pr_a = pr_b = 0`. A store without that view gets no rows, and the run still succeeds. |
-| `events.git_return_fixes` | For each changes-requested review by a login that `events.review_app_list` names `legion-reviewer`: the lines added or removed from the review's commit to the commit of that login's next approving or changes-requested review, else to the head. The job counts these lines with `git log --first-parent --no-merges -p -U0 -w`, in four classes: documents (`*.md`, `*.txt`, `*.rst`), comments (a line opening `//`, `/*`, `*`, `#`, `--`, `(*` or `"""`), tests (`tests/`, `test/`, `testdata/`, `_test.`, a file name starting `test_`, `.test.`, `.e2e.`), and production (the rest). |
-| `events.git_approvals` | Each approving review, with the reviewer's login: from GitHub's reviews in the backfill, then from the stored `review` items in state `approved`. When a stored item dismisses an approval, the job writes its row again with `dismissed = 1`. A later run rebuilds each reviewer's reviews from the stored items, these rows and the `events.git_return_fixes` rows, so a fix that the backfill ended at a later review keeps that end. |
-| `events.git_runs` | One row for each repository and run: the tip the run read, `ok`, the error of a repository that failed, and `backfill_from` (2026-11-01, or the creation time of the oldest pull request that `EVENT_JOBS_GIT_BACKFILL_PRS` names when that is earlier). |
+- `events.git_base_commits` records each new first-parent commit of the default branch: each one after the last `ok` run's tip, or on the first run each one committed at or after `backfill_from`.
+  A row holds the commit's committer time, the pull request its subject names as `(#N)` or `Merge pull request #N` (0 for none), and the files it changed.
+
+- `events.git_merges` records each merge commit on a pull request head's first-parent chain down to its merge base with the default branch.
+  For a head that the default branch already holds, the merge base is taken with the first parent of the first-parent commit that landed it, so a pull request that landed by its own merge commit, or through another's, keeps its forward merges.
+  A row holds the second parent, whether that parent is on the default branch (`git merge-base --is-ancestor`), and whether a merge of the two parents conflicts and in which files (`git merge-tree --write-tree --name-only`).
+
+- `events.git_pr_runs` records each pull request the run read, with its head, the state the run found (`open`, `closed` or `merged`), and `state_at`, the time of that state's source: the `received_at` of the item the state came from, the run's start for a state a backfill read from GitHub, or the `state_at` of the row before for a state the run kept from it.
+  A row of a job that wrote no `state_at` reads its `run_at` there, the column's default, so a close that such a run missed is read only when a newer item of the pull request comes.
+  The job refuses a store whose `events.git_pr_runs` has no `state_at`.
+
+- `events.git_conflicts` records each open pull request's head against the default branch's tip.
+  When the pull request did not conflict at its last row and conflicts now, `onset_sha` is the first default-branch commit since the last run's tip that conflicts with the head.
+  The job checks the first-parent commits between the two tips in order, since a later commit can revert a conflict and another bring it back.
+
+- `events.git_pair_conflicts` records, for each tree root that `events.git_pull_roots` gives, each pair of the root's open pull requests in one repository.
+  A root with more than 60 open pull requests in a repository gets one row with `pr_a = pr_b = 0`.
+  A store without that view gets no rows, and the run still succeeds.
+
+- `events.git_return_fixes` records, for each changes-requested review by a login that `events.review_app_list` names `legion-reviewer`, the lines added or removed from the review's commit to the commit of that login's next approving or changes-requested review, else to the head.
+  The job counts these lines with `git log --first-parent --no-merges -p -U0 -w`, in four classes: documents (`*.md`, `*.txt`, `*.rst`), comments (a line opening `//`, `/*`, `*`, `#`, `--`, `(*` or `"""`), tests (`tests/`, `test/`, `testdata/`, `_test.`, a file name starting `test_`, `.test.`, `.e2e.`), and production (the rest).
+
+- `events.git_approvals` records each approving review, with the reviewer's login: from GitHub's reviews in the backfill, then from the stored `review` items in state `approved`.
+  When a stored item dismisses an approval, the job writes its row again with `dismissed = 1`.
+  A later run rebuilds each reviewer's reviews from the stored items, these rows and the `events.git_return_fixes` rows, so a fix that the backfill ended at a later review keeps that end.
+
+- `events.git_runs` records one row for each repository and run: the tip the run read, `ok`, the error of a repository that failed, and `backfill_from` (2026-11-01, or the creation time of the oldest pull request that `EVENT_JOBS_GIT_BACKFILL_PRS` names when that is earlier).
 
 Each pull request's `events.git_pr_runs` row goes in after every other fact of the run, so a run that stops before it leaves the pull request on the next run's list.
 The merge rows go in first, with `insert_quorum` set to every replica that `system.replicas` names for `events.git_merges`, read at the start of the run.
@@ -288,11 +331,12 @@ A repository that fails on its own, at its fetch, a git command, or a read from 
 A reviewed commit the clone lacks is fetched; the job skips its fix only where the remote answers that it does not have the commit, and any other failed fetch fails the repository.
 The job checks the columns it uses at startup, and sends every statement to one replica, the first address the store's host resolves to.
 
-It reads the settings that code survival reads, with its own login, and one more. It reads the GitHub token again before each git fetch and at each GitHub request, as code survival does.
+It reads the settings that code survival reads, with its own login, and one more.
+It reads the GitHub token again before each git fetch and at each GitHub request, as code survival does.
 
 | Setting | Value |
 | --- | --- |
-| `EVENT_JOBS_GIT_BACKFILL_PRS` | Optional. More pull requests for a repository's first run to read, as `owner/name#number` entries separated by commas or white space. |
+| `EVENT_JOBS_GIT_BACKFILL_PRS` | Optional list of more pull requests for a repository's first run to read, as `owner/name#number` entries separated by commas or white space. |
 
 An isolated test can set `GITHUB_API_URL` and `GIT_FACTS_GIT_BASE` to its own endpoints instead of `https://api.github.com` and `https://github.com`.
 
@@ -327,16 +371,25 @@ Every listener that is not an edge listener holds a request made with a broker t
 A token sees no private project unless it names it, whatever its project scope.
 
 - **Roles**: `POST /v1/roles/set` and `GET /v1/roles/{role}` refuse a role that works for a private project the token does not name, in either form of its name, with `403 role_not_in_project`.
-  A read of any other role whose holder the rule hides (see **Reads**), live or lapsed, answers as the read of a role no claim holds, and a claim's `409` names no such holder and no revision of its claim; a lapsed holder whose session entry is gone is judged by its known-session record.
+  A read of any other role whose holder the rule hides (see **Reads**), live or lapsed, answers as the read of a role no claim holds, and a claim's `409` names no such holder and no revision of its claim;
+  a lapsed holder whose session entry is gone is judged by its known-session record.
   A claim's `503` for a takeover record that did not store names no such holder either, nor the record's failure.
-  A publish to the lane of a role whose holder the rule hides is still forwarded to that holder, and its answer names no holder, as the edge's answer names none it does not show; one handed to a stopped Legion agent names that agent as `recipient` only where the rule shows it.
+  A publish to the lane of a role whose holder the rule hides is still forwarded to that holder, and its answer names no holder, as the edge's answer names none it does not show;
+  one handed to a stopped Legion agent names that agent as `recipient` only where the rule shows it.
   While the rule may hide anything from the token, a read of a holder's session that did not answer is the `503` in the listener's own words, naming no holder, since that read is the one that would tell whether the token may see it.
   A role claim writes its credential only once it lands - a hard claim taken, a soft or conditional claim granted - and a refused claim (`409`) leaves the session's credential as it was.
-  A claim that lands with a broker token writes that token's projects and broker-token mark on the session's entry, and its projects on the session's known-session record, so a session that stops is judged by the broker token that last registered or claimed; a claim made with no broker token keeps the entry's own credential and the record's scope, so it neither widens a broker token's session to a service's nor drops the projects the edge shows the session by.
+  A claim that lands with a broker token writes that token's projects and broker-token mark on the session's entry, and its projects on the session's known-session record, so a session that stops is judged by the broker token that last registered or claimed;
+  a claim made with no broker token keeps the entry's own credential and the record's scope, so it neither widens a broker token's session to a service's nor drops the projects the edge shows the session by.
   Both writes are fenced to the registration the claim's refresh left - its admission token, which every registration mints afresh, and the registration time the refresh stamped - so a registration that replaced it since, a broker registration after a service claim or a narrower registration after a broad claim, keeps its own credential and scope, whatever millisecond it was stamped in.
   The known-session record's write reads the record from the bucket's leader first, then the session's live entry, then writes at the revision read, so a registration landing at any point between is caught by the live read or by the compare-and-swap, and judged again, never written over.
-  A heartbeat that takes the unchanged path, the one entry write of a heartbeat that changed nothing, writes its token's projects and broker-token mark with its own registration time as the credential's, so the session keeps its credential; a heartbeat whose token's projects or broker-token mark differ from the registration the listener kept, or whose known-session record does not hold the token's projects as its scope, takes the full path, which writes both again.
-  A clean stop reads the live entry at the bucket's leader and judges its conditions on that revision; only for a revision they admit does it copy that revision's credential - a claim's that landed on it included - and its admission token onto the known-session record, and then delete that same revision, fenced on it, so a registration or a claim's credential write landing between the copy and the delete makes the delete lose and the stop read, judge, copy and delete the newer revision. The copy reads the live entry again after it reads the record and writes only while the leader still holds that revision, whatever registration the record names; otherwise it writes nothing and the stop reads again, and a stop that then finds no live entry - a newer registration registered and stopped while it paused - has nothing left to stop. A stop its conditions keep never reads the record, a copy that fails answers the stop's retryable failure with nothing deleted, and a known-session record no reader can decode is left as it is. A claim whose record write comes after the delete writes only where the record names its own registration's token, so a stopped session keeps the scope of its last claim, and no stop or claim of an older registration writes over a newer registration's record.
+  A heartbeat that takes the unchanged path, the one entry write of a heartbeat that changed nothing, writes its token's projects and broker-token mark with its own registration time as the credential's, so the session keeps its credential;
+  a heartbeat whose token's projects or broker-token mark differ from the registration the listener kept, or whose known-session record does not hold the token's projects as its scope, takes the full path, which writes both again.
+  A clean stop reads the live entry at the bucket's leader and judges its conditions on that revision;
+  only for a revision they admit does it copy that revision's credential - a claim's that landed on it included - and its admission token onto the known-session record, and then delete that same revision, fenced on it, so a registration or a claim's credential write landing between the copy and the delete makes the delete lose and the stop read, judge, copy and delete the newer revision.
+  The copy reads the live entry again after it reads the record and writes only while the leader still holds that revision, whatever registration the record names;
+  otherwise it writes nothing and the stop reads again, and a stop that then finds no live entry - a newer registration registered and stopped while it paused - has nothing left to stop.
+  A stop its conditions keep never reads the record, a copy that fails answers the stop's retryable failure with nothing deleted, and a known-session record no reader can decode is left as it is.
+  A claim whose record write comes after the delete writes only where the record names its own registration's token, so a stopped session keeps the scope of its last claim, and no stop or claim of an older registration writes over a newer registration's record.
 
 - **Publishes**: `POST /v1/messages/publish` refuses a subject of such a project, a role lane in either form among them, with `403 topic_not_in_project`, and nothing is stored or delivered.
 
@@ -370,6 +423,8 @@ A token sees no private project unless it names it, whatever its project scope.
   The relay reads the session registry's replicated entry, which every registration and every role claim that lands writes, and which a registration refused for a private project's topic narrows, so the replica that relays a session's consumer holds it whichever replica took its registration; an entry that names projects is a broker token's whatever build wrote it.
   The relay and the send judge a session by the replica's session cache, which the bucket's watcher feeds: a credential another replica writes takes effect on this replica once its cache receives it, and a frame or send judged a moment before that is judged by the credential the cache held.
   A frame on the session's own agent subject is judged by what its envelope carries: a role forward or a role-marked send by the project its role's claim works for, a forwarded topic by that topic's project, and a Dispatch event by its event's project on any subject; a role message whose role another session now holds is moved to that holder first.
+  For `child.added`, `child.removed`, and `child.status` events, the listener also checks the project named by `child_key`.
+  The edge requires the token to list that project. The shared listener applies its private-project rule to it.
   A frame of a listener lane is judged by the subject it is stored on: a failed-delivery report is the project's of the subject it reports on.
   A Dispatch payload that is no event is a frame of no project only as Dispatch's announcement of its fleet's build: on `notifications.dispatch.server.started`, its topic that subject too, and its payload exactly `{commit, started_at}`, two strings; any other such payload is one no read can place.
   A frame the readers cannot place in a project - a repeated, case-variant or `"__proto__"` key, a topic or role mark no read can tell, a Dispatch payload that is no event and no announcement, a project and issue key that disagree, or an event naming neither that is no person's message in the session's own conversation - is acknowledged undelivered under `reason="ambiguous_key"`, `"prototype_key"`, `"frame_unread"` or `"dispatch_project_unread"` while some private project is one the token does not name, and delivered once none is.

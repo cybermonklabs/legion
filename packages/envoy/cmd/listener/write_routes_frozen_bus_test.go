@@ -26,8 +26,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// writeRouteRig is a listener's stores and /v1 routes on a bus reached through the relay
-// TestASendAndAPublishAnswerABusThatStoppedAnsweringInsideTheBudget freezes.
 type writeRouteRig struct {
 	relay     *listenerRelay
 	registry  *store.Registry
@@ -47,9 +45,6 @@ func newWriteRouteRig(t *testing.T, clk clock.Clock) *writeRouteRig {
 	t.Cleanup(client.Close)
 	stores := openStampRig(t, client)
 	mux := http.NewServeMux()
-	// The session consumers connect to the server directly, not through the relay: the freeze
-	// under test is the store's, and a registration reaches the store only once it has its
-	// consumer.
 	consumers := setupSessionConsumers(t, client)
 	consumers.clock = clk
 	registerV1Routes(mux, withRoleClaimDrain(t, &listenerDeps{
@@ -58,9 +53,6 @@ func newWriteRouteRig(t *testing.T, clk clock.Clock) *writeRouteRig {
 	return &writeRouteRig{relay: relay, registry: stores.registry, sessions: stores.sessions, consumers: consumers, mux: mux}
 }
 
-// observedSessionLeaderRead delegates to the real bucket through the frozen relay.
-// That read can make its own deadline when it receives no deadline from the route.
-// The 503 alone cannot distinguish those two DeadlineExceeded errors.
 type observedSessionLeaderRead struct {
 	nats.KeyValue
 	leader  bus.KeyValue
@@ -78,9 +70,6 @@ func (kv observedSessionLeaderRead) NewestFromLeader(ctx context.Context, key st
 	return kv.leader.NewestFromLeader(ctx, key)
 }
 
-// observeSessionLeaderRead returns the context of a leader read of key through sessions' bucket
-// handle as that read starts; a read that starts while an earlier one is still unread is not
-// reported. delivery is as swapSessionHandle takes it.
 func observeSessionLeaderRead(t *testing.T, delivery *sessionDelivery, sessions *session.SessionRegistry, key string) <-chan context.Context {
 	t.Helper()
 	started := make(chan context.Context, 1)
@@ -107,7 +96,6 @@ func (rig *writeRouteRig) answer(t *testing.T, method, path, body string) <-chan
 	return routeAnswer(t, rig.mux.ServeHTTP, httptest.NewRequest(method, path, strings.NewReader(body)))
 }
 
-// startBudgetAnswer records when the handler writes its response, not when the test reads it.
 func startBudgetAnswer(fake *clocktest.Fake, handler http.HandlerFunc, req *http.Request) <-chan *roleBudgetResponse {
 	answered := make(chan *roleBudgetResponse, 1)
 	go func() {
@@ -133,7 +121,6 @@ func wantAnswerAtBudget(t *testing.T, what string, deadline time.Time, answer *r
 	}
 }
 
-// Expire only after the relay has swallowed this request's bus call.
 func expireFrozenRoute(t *testing.T, fake *clocktest.Fake, relay *listenerRelay, route string, deadline time.Time) {
 	t.Helper()
 	fake.AwaitArmedAt(t, route+" budget", deadline)
@@ -141,14 +128,9 @@ func expireFrozenRoute(t *testing.T, fake *clocktest.Fake, relay *listenerRelay,
 	fake.Set(deadline)
 }
 
-// The caller has no deadline. Cancel it only after the fake has ended the route's
-// budget. Expiry reaches a correctly bounded store call first, so its error is
-// DeadlineExceeded. A call on the caller's context gets Canceled instead. Where
-// JetStream can return DeadlineExceeded itself, the row also checks the source.
 func answerFrozenRouteAtBudget(t *testing.T, fake *clocktest.Fake, relay *listenerRelay, handler http.HandlerFunc, req *http.Request, budget time.Duration, alsoArmed ...time.Time) string {
 	t.Helper()
 	route := req.Method + " " + req.URL.Path
-	// Keep the original 4 s ceiling without measuring any wall-clock time.
 	if limit := min(4*time.Second, contracts.ListenerCallTimeout); budget <= 0 || budget >= limit {
 		t.Fatalf("%s budget = %s, want a positive budget below %s", route, budget, limit)
 	}
@@ -170,8 +152,6 @@ func answerFrozenRouteAtBudget(t *testing.T, fake *clocktest.Fake, relay *listen
 	return refusal
 }
 
-// wantWriteBusUnanswered asserts the named 503 with Retry-After: 1. route names the request and
-// the outage it met.
 func wantWriteBusUnanswered(t *testing.T, route string, recorder *httptest.ResponseRecorder) string {
 	t.Helper()
 	if recorder.Code != http.StatusServiceUnavailable {
@@ -191,23 +171,6 @@ func wantWriteBusUnanswered(t *testing.T, route string, recorder *httptest.Respo
 	return refusal.Error
 }
 
-// Every /v1 route that writes - subscribe, unsubscribe, DELETE /v1/interests/<session_id>, POST
-// /v1/roles/set and DELETE /v1/sessions/<session_id> - does its store work within
-// sendRequestBudget of the request's own context. A read through nats.go's legacy KV handle takes
-// no context and waits out the JetStream MaxWait (10 s), as long as this listener's HTTP write
-// timeout, and the writes and deletes are sent under the request's context (bus.KeyValue's
-// CreateWithin, UpdateWithin, DeleteWithin and DeleteAtRead), so on a bus that went silent without
-// closing the connection each route must still answer the named 503 with Retry-After: 1 inside the
-// caller's 5 s attempt.
-//
-// The record each frozen request needs is not in the interest cache, so the read it makes first
-// goes to the bucket; for subscribe and unsubscribe a second request names a session whose record
-// is cached, so the plan or the unsubscribe's first read is answered from memory and the write's
-// own work is what meets the silent bus - the row read a registration's compare-and-swap is built
-// from and fenced on (store.Registry.UpsertPlanned), and the unsubscribe's write itself. POST
-// /v1/roles/set first reads the claimant's session from the bucket, and DELETE
-// /v1/sessions/<session_id> reads before it deletes. Each row controls for a bad request by
-// serving the same route before the freeze for a session of its own.
 func TestTheWriteRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *testing.T) {
 	t.Parallel()
 	const (
@@ -260,8 +223,6 @@ func TestTheWriteRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *testing.
 				if row.cached {
 					seed(target)
 				}
-				// Install the observer before the control, whose consumer delete reads the
-				// bucket in the background after the handler answers.
 				var leaderRead <-chan context.Context
 				if row.method == http.MethodDelete && row.path(target) == sessionPath(target) {
 					leaderRead = observeSessionLeaderRead(t, rig.consumers, rig.sessions, target)
@@ -272,10 +233,6 @@ func TestTheWriteRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *testing.
 				if _, cached := rig.registry.Cached(target); cached != row.cached {
 					t.Fatalf("%s's interest record cached = %t, want %t", target, cached, row.cached)
 				}
-				// The control DELETE of a session answers before its consumer delete runs
-				// (deleteAfterAnswer), and that delete's calls go through the relay with a bound
-				// on fake, so one still running at the freeze would stall until the rig's cleanup
-				// waits it out (awaitConsumerDeletesAtEnd). It ends here, on the bus that answers.
 				awaitConsumerDeletes(t, rig.consumers, "the relay freezes")
 
 				rig.relay.arm(target, 1)
@@ -292,18 +249,6 @@ func TestTheWriteRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *testing.
 	})
 }
 
-// POST /v1/roles/set's claim (store.Registry.SetRoleWithPrevious) and a soft claim's read of the
-// role's holder are role-bucket calls the claimant's registration write does not reach, so each
-// is frozen on its own here: the relay passes everything up to the first protocol line naming the
-// role bucket and swallows that line and every one after it. For the claim's read, a hard claim's
-// and a soft claim's alike, that is the read of the claim from the role bucket stream's leader
-// (store.Registry.RoleClaimFromLeader), published to $JS.API.STREAM.MSG.GET.KV_envoy_roles; for
-// the claim's write it is the hard claim's conditional publish of the claim to its own subject,
-// which nats.go sends after the read and the claimant's interest write have answered, so the write
-// itself is what meets the silent bus, and the rollback that follows a write that did not answer
-// must not take the request past its budget either. The negative control is a hard claim of
-// another role (role-store-control) by the same claimant on the same rig before the freeze: it is
-// served.
 func TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget(t *testing.T) {
 	t.Parallel()
 	const (
@@ -336,11 +281,6 @@ func TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget(t *testing.
 			fake := clocktest.New(time.Unix(0, 0))
 			var clk clock.Clock = fake
 			if freeze.callerEndsWrite {
-				// The store's claimCleanupContext detaches cancellation and uses a wall-clock
-				// timer at the caller's deadline (or claimCleanupWindow without a deadline).
-				// The 500 ms deadline is allowed because every placement gives the same named 503.
-				// The caller may expire before the write. Check the response first and log
-				// whether the relay swallowed the write without waiting for that event.
 				clk = clock.Real()
 			}
 			rig := newRig(t, clk)
@@ -348,7 +288,6 @@ func TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget(t *testing.
 			request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(freeze.body))
 			if !freeze.callerEndsWrite {
 				refusal := answerFrozenRouteAtBudget(t, fake, rig.relay, rig.mux.ServeHTTP, request, sendRequestBudget)
-				// A JetStream timeout lacks the store's diagnostic for abandoning the claim read.
 				want := "read role " + freeze.trigger + "'s claim: " + context.DeadlineExceeded.Error()
 				if !strings.HasSuffix(refusal, want) {
 					t.Fatalf("%s refusal = %q, want the claim read abandoned at the route's deadline (%s)", route, refusal, want)
@@ -384,13 +323,6 @@ func TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget(t *testing.
 	})
 }
 
-// store.Registry.SetRoleWithPrevious joins a claim that lost its conditional write
-// (nats.ErrKeyExists) with its holder read and its rollback (errors.Join). errors.Is finds a store
-// answer in any part of a join, so a lost claim joined with a call the bus did not answer was
-// answered as the store's own, a 500 with no Retry-After. A join is a store answer only when every
-// part of it is; anything else is the bus-unavailable 503 with Retry-After: 1. The controls: a join
-// of store answers, a store answer wrapped alone, and a store answer wrapped with its detail by one
-// fmt.Errorf (an unreadable record and its decode error) are each still the store's answer.
 func TestAJoinedStoreErrorIsTheStoresAnswerOnlyWhenEveryPartIs(t *testing.T) {
 	t.Parallel()
 	dropped := &net.OpError{Op: "read", Net: "tcp", Err: errors.New("connection reset by peer")}

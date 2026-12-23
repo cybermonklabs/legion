@@ -1,15 +1,3 @@
-// The roles a deregistration releases come from the session's interest record, read from the
-// bucket for that deregistration, and from the role claim view together, and each is released
-// only as its own claim record says (Registry.Remove, Registry.releaseAllRoleClaims). The view is
-// a copy of the bucket and can lose a claim, so a release that took its set from the view alone
-// would leave that claim standing for as long as its session goes on heartbeating; the record is
-// what names it. The release under a view that cannot be served keeps the scan of the role bucket
-// as its fallback, which is what finds a claim the record does not name.
-//
-// The cases about the release's direction of drift and about a claim read that fails are
-// subtests of TestEachActReadsTheRecordInBothDirections and TestTheActHoldsOnAFailedRead
-// (role_renewal_record_test.go), beside every other act's.
-
 package store
 
 import (
@@ -21,10 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// bucketClaims is every claim the role bucket holds, as role=holder and sorted, read from one
-// scan of it: what a case records of the claims before and after a deregistration. The scan goes
-// through the registry's role handle, so a case that counts that handle's calls reads its counts
-// before it calls this.
 func bucketClaims(t *testing.T, reg *Registry) []string {
 	t.Helper()
 	scanned, err := reg.roleClaimsUntil(context.Background())
@@ -38,9 +22,6 @@ func bucketClaims(t *testing.T, reg *Registry) []string {
 	return claims
 }
 
-// assertInterestRecordEmptied fails the test unless the interest bucket itself holds sessionID's
-// record with no topics, which a deregistration leaves. The bucket is read and not the registry,
-// whose interest cache a case may have stopped (stopInterestCache).
 func assertInterestRecordEmptied(t *testing.T, rig *repairRig, sessionID string) {
 	t.Helper()
 	entry, err := rig.interests.Get(sessionID)
@@ -52,12 +33,6 @@ func assertInterestRecordEmptied(t *testing.T, rig *repairRig, sessionID string)
 	}
 }
 
-// c-release-set. A session holds two claims and the copy has lost one of them; the session's
-// interest record names both, since each grant wrote its role's lane topic there. The
-// deregistration frees both, and it pays one claim read per role and no scan of the role bucket:
-// the record names the claim the copy lost.
-// A release whose set came from the copy alone would leave the lost claim
-// standing, and one that scanned the bucket in place of the per-role reads would show the scan.
 func TestAReleaseSetFreesAClaimTheCopyLostWithOneReadPerRole(t *testing.T) {
 	t.Parallel()
 	const (
@@ -101,12 +76,6 @@ func TestAReleaseSetFreesAClaimTheCopyLostWithOneReadPerRole(t *testing.T) {
 	assertInterestRecordEmptied(t, rig, holder)
 }
 
-// c-release-under-a-refusing-view. A session holds two claims and its interest record names the
-// lane topic of one of them; the session deregisters with no topics. While the role claim view
-// cannot be served it names no roles at all, so the record's role is released from the record and
-// the other only by the scan of the role bucket this change keeps for that state: the bucket holds
-// neither afterwards. The same drive with a view that can be served frees both as well, from the
-// record and the view and with no scan, so the first case cannot pass for a reason of its own.
 func TestAReleaseUnderARefusingViewFreesEveryClaim(t *testing.T) {
 	t.Parallel()
 	const (
@@ -115,9 +84,6 @@ func TestAReleaseUnderARefusingViewFreesEveryClaim(t *testing.T) {
 		unrecorded = "refusing-view-unrecorded"
 		ownTopic   = "notifications.team.refusing-view"
 	)
-	// deregister gives holder both claims on reg, takes the lane topic of unrecorded back off its
-	// interest record, deregisters it with every role bucket call counted, and returns the scans
-	// the deregistration made. It records the bucket's claims before and after.
 	deregister := func(t *testing.T, reg *Registry) int {
 		t.Helper()
 		ctx := context.Background()

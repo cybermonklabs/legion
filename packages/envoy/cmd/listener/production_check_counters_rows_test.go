@@ -27,8 +27,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// growCounterRecords grows both records by the union of several registrations, not by sending
-// a request larger than the route accepts. The wildcard keeps the consumer's filter small.
 func growCounterRecords(t *testing.T, r *termWeightRig, id string) []string {
 	t.Helper()
 	topics := kvchunktest.Topics("merged_counter", 300)
@@ -217,16 +215,11 @@ func runRecordCounterRows(t *testing.T) {
 		{name: "rollback empties claimant row", term: "role_claim"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			r := newCounterTermRig(t, false)
 			const id, role = "ses_counter", "legion-counter-controller"
 			topics := growCounterRecords(t, r, id)
 			if strings.HasPrefix(row.name, "edge prune") {
-				// A fresh repository answer names none of acme/left. All of these interests
-				// leave in the empty-row case, including the wildcard that kept its filter small.
-				// The wildcard is the repository's, notifications.github.acme.left.>, and each
-				// literal topic is under a kind, pr, as every subject of GitHub's lane is: the
-				// consumer follows the wildcard as the filters of each kind but ci, and the
-				// kind's filter covers the literals, so the filter stays small.
 				github := make([]string, len(topics))
 				for index, topic := range topics {
 					under := "notifications.github.acme.left.pr"
@@ -424,8 +417,6 @@ func runAbsentRecordCounterRows(t *testing.T) {
 							t.Fatal(err)
 						}
 						cacheDropped()
-						// A purge is itself a marker. Delete the subject's messages at the stream
-						// so the leader genuinely finds no message for this key.
 						if err := r.client.JS().PurgeStream("KV_"+bus.InterestBucket, &nats.StreamPurgeRequest{Subject: "$KV." + bus.InterestBucket + "." + id}); err != nil {
 							t.Fatal(err)
 						}
@@ -688,7 +679,6 @@ func runCounterZeroRow(t *testing.T) {
 				}
 				_, gone := r.harness.sessions.Windows()
 				r.stamp.Advance(gone + time.Millisecond)
-				// The setup heartbeat has its own term, outside this measurement.
 				w = startCounterWindow(t, r)
 				r.harness.sessions.ReapSessions(testwait.Context(t), session.SessionReaper{Known: r.known, KnownWrites: r.counters.KnownSessionReapWrites})
 			case "consumer repair":
@@ -740,14 +730,6 @@ func counterAdminDelete(t *testing.T, r *termWeightRig, id string) {
 	}
 }
 
-// TestAnUnchangedRegistrationWhoseEntryWriteIsSentAgainCountsOnce holds registrations_total to
-// registrations, not sends: it counts each registration by the path that it took, once for each
-// occurrence. An unchanged registration whose entry write draws "no response from stream" and is
-// sent again by the bus, which sends a write again while no stream took it, is one registration.
-// So registrations_total{path="unchanged"} moves by 1 while the session bucket's seam sees the
-// entry sent twice, once failed without storing and once stored, and no other counter of the
-// production check moves. Without the dropped first send the same registration is the
-// "unchanged" row of runRegistrationCounterRows.
 func TestAnUnchangedRegistrationWhoseEntryWriteIsSentAgainCountsOnce(t *testing.T) {
 	t.Parallel()
 	r := newCounterTermRig(t, true)
@@ -773,9 +755,6 @@ func TestAnUnchangedRegistrationWhoseEntryWriteIsSentAgainCountsOnce(t *testing.
 	w.require(t, map[string]int64{`Registrations{path="unchanged"}`: 1})
 }
 
-// A principal clear is counted full when it begins (KnownSessions.AdmitRegistration). When the
-// known-session bucket is deleted under that clear, the registration goes on without the bucket,
-// and the full path must not count the same registration a second time.
 func TestARegistrationWhosePrincipalClearLosesItsBucketCountsOnce(t *testing.T) {
 	t.Parallel()
 	r := newCounterTermRig(t, true)

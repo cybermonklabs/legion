@@ -19,24 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A message from a registered session names the machine and directory of the registration this
-// listener holds for it now, whether or not the stamp's read of its interest record answers
-// (senderStamp).
-//
-// Where that read answers, the record's machine and directory are the stamp's. Each registration
-// moves the record to the listener and directory it came from (internal/store's mergeForUpsert),
-// so a session that registered through listener A and then through listener B is stamped with B:
-// that control shows the rig moves a registration and the stamp reads it. A second control holds
-// a record and an entry that disagree, and the record's values are the stamp's, so a stamp that
-// preferred the entry over a record it could read would fail here.
-//
-// Where the read finds no record, answers a record this build cannot decode, or meets a bus that
-// does not answer it, the stamp takes the two fields from the session's entry instead: the same
-// call reads that entry for the title, and every registration rewrites it. The stamp still names
-// the session and its title, and on a bus that does not answer it still returns within the one
-// read window the route allots it (senderStampReadTimeout). The bus is frozen by the relay, which
-// discards every byte the client writes once armed and keeps the connection open, so it is the
-// last row.
 func TestSenderStampNamesTheCurrentRegistration(t *testing.T) {
 	t.Parallel()
 	const (
@@ -53,19 +35,13 @@ func TestSenderStampNamesTheCurrentRegistration(t *testing.T) {
 		t.Fatalf("connect the listener's bus through the relay: %v", err)
 	}
 	t.Cleanup(client.Close)
-	// The test's own server: its stores create the copied buckets they find missing, as a
-	// fixture's do, since no listener creates one.
 	bustest.Fixture(client.Conn)
-	// Each stamp below reads the role claim view (senderStamp), so the listener's own startup gate
-	// is taken before the freeze (openStampRig).
 	rig := openStampRig(t, client)
 	registry := rig.registry
 
 	first := session.SessionEntry{SelfSubscribed: true, MachineID: "listener-a", Dir: "/work/a", Title: title}
 	current := session.SessionEntry{SelfSubscribed: true, MachineID: "listener-b", Dir: "/work/b", Title: title}
 	register := rig.register
-	// recordThrough writes sessionID's interest record through each registration in turn and
-	// waits until the interest cache holds the last, so the stamp reads it from the cache.
 	recordThrough := func(t *testing.T, sessionID string, registrations ...session.SessionEntry) {
 		t.Helper()
 		for _, through := range registrations {
@@ -134,14 +110,6 @@ func TestSenderStampNamesTheCurrentRegistration(t *testing.T) {
 	})
 }
 
-// The stamp reads the sender's interest record before its session entry, because the two reads
-// share one window (senderStampReadTimeout) and the record decides the machine and directory
-// wherever its read answers: a session-entry read that went to the bucket first could spend that
-// window and leave an interest read that would have answered nothing to start with (senderStamp).
-// Neither cache holds the sender here. Its interest record is in the bucket, so that read answers;
-// every read of the session bucket stalls, as a session bucket whose direct get has stopped
-// answering does. The stamp must name the record's machine and directory, and it returns only once
-// the stalled entry read has spent the window, which shows the entry read went to the bucket.
 func TestTheSenderStampReadsTheInterestRecordBeforeTheSessionEntry(t *testing.T) {
 	t.Parallel()
 	const (
@@ -186,16 +154,6 @@ func TestTheSenderStampReadsTheInterestRecordBeforeTheSessionEntry(t *testing.T)
 	}
 }
 
-// A stamp whose read-through did not answer within its bound still goes out with what it knows
-// (senderStamp), and says nothing of why its machine, directory or title is missing: the
-// registry's logger says so at WARN, naming the session, the bound and the read's error. A read
-// that answered writes no line: a cache hit makes no read, a sender neither bucket holds a row of
-// is answered nats.ErrKeyNotFound, and a record this build cannot decode is an answer about the
-// record, which the registry logs on its own line (interestReadAnswered). The rows whose read must
-// not answer end the window before the stamp starts, which bus.BoundedOn answers as a read the
-// window ended without starting it; the last row's session bucket fails the read instead, the bus
-// failing it rather than the window ending. The first row ends the window too, with both caches
-// holding the sender, so an ended window alone is shown to write no line.
 func TestASenderStampLogsAtWarnTheReadThroughThatDidNotAnswer(t *testing.T) {
 	t.Parallel()
 	const (
@@ -217,8 +175,6 @@ func TestASenderStampLogsAtWarnTheReadThroughThatDidNotAnswer(t *testing.T) {
 		t.Helper()
 		rig.register(t, sessionID, entry)
 	}
-	// record writes sessionID's interest record and waits until the interest cache holds it, so
-	// the stamp reads no bucket for its machine and directory.
 	record := func(t *testing.T, sessionID string) {
 		t.Helper()
 		if _, err := registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "interest-machine", Dir: "/work/interest"}, []string{contracts.LegacyAgentSubject(sessionID)}); err != nil {
@@ -241,7 +197,6 @@ func TestASenderStampLogsAtWarnTheReadThroughThatDidNotAnswer(t *testing.T) {
 			t.Fatalf("the session cache answers %s with %v, want %v: its stamp would read no bucket for the title", sessionID, err, nats.ErrKeyNotFound)
 		}
 	}
-	// End the caller's read window on a fake before asking the stamp to read through.
 	fake := clocktest.New(time.Unix(0, 0))
 	ended, cancel := fake.WithTimeout(testwait.Context(t), 0)
 	defer cancel()
@@ -332,17 +287,12 @@ func TestASenderStampLogsAtWarnTheReadThroughThatDidNotAnswer(t *testing.T) {
 	})
 }
 
-// stampRig is a listener's interest and session registries over one connection, for a test of the
-// stamp a send carries (senderStamp), with the interest bucket a row writes past the registry.
 type stampRig struct {
 	registry  *store.Registry
 	sessions  *session.SessionRegistry
 	interests nats.KeyValue
 }
 
-// openStampRig opens both registries over client, the interest registry with options, and waits
-// for each as the listener's own start does (waitForRegistry, waitForSessions): a stamp reads the
-// role claim view, which refuses until it is complete.
 func openStampRig(t *testing.T, client *bus.Client, options ...store.OpenOption) stampRig {
 	t.Helper()
 	registry, sessions := openRouteTestRegistries(t, client, append([]store.OpenOption{store.WithReplicas(1)}, options...))
@@ -367,7 +317,6 @@ func (r stampRig) stampOnStillClock(t *testing.T, sender string) *contracts.Enve
 		r.startStamp(t, clocktest.New(time.Unix(0, 0)), sender))
 }
 
-// observedStalledSessionRead marks entry into Get before waiting for test cleanup.
 type observedStalledSessionRead struct {
 	stalledReadKV
 	started chan<- string
@@ -381,10 +330,6 @@ func (kv observedStalledSessionRead) Get(key string) (nats.KeyValueEntry, error)
 	return kv.stalledReadKV.Get(key)
 }
 
-// stallObservedSessionRead replaces only the legacy Get on a session registry whose watcher
-// has ended, and stalls every read through it (stalledReadKV.stalls). The deadline that the
-// listener passes to its read-through must end that read. delivery is as swapSessionHandle takes
-// it.
 func stallObservedSessionRead(t *testing.T, delivery *sessionDelivery, sessions *session.SessionRegistry) <-chan string {
 	t.Helper()
 	started := make(chan string, 1)
@@ -397,8 +342,6 @@ func stallObservedSessionRead(t *testing.T, delivery *sessionDelivery, sessions 
 	return started
 }
 
-// register writes sessionID's entry and requires this listener's session cache to hold it, so a
-// stamp of it reads no bucket for its title or its fallback.
 func (r stampRig) register(t *testing.T, sessionID string, entry session.SessionEntry) {
 	t.Helper()
 	if err := r.sessions.Put(sessionID, entry); err != nil {
@@ -409,8 +352,6 @@ func (r stampRig) register(t *testing.T, sessionID string, entry session.Session
 	}
 }
 
-// undecodable writes sessionID an interest record this build cannot decode, and requires the
-// interest read of it to answer store.ErrMalformedInterest.
 func (r stampRig) undecodable(t *testing.T, sessionID string) {
 	t.Helper()
 	if _, err := r.interests.Put(sessionID, []byte("not a json interest record")); err != nil {

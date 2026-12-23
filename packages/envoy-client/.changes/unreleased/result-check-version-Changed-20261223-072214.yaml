@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The `dispatch result` guide explains when a versioned `--check` is refused, and how an unversioned reference still names the current check.
+time: 2026-12-23T07:22:14Z
+custom:
+  Issue: result-check-version
