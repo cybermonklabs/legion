@@ -21,4 +21,3 @@ import Engine.Proofs.R9A.StartStampOrigin
 import Engine.Proofs.R9A.StopCausality
 import Engine.Proofs.R9A.WorkerClaimFrame
 import Engine.Proofs.R9A.StartProgressWitness
-import Engine.Proofs.R9AReady.Service
