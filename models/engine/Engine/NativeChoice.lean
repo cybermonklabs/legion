@@ -44,8 +44,22 @@ def openOwed (f : TimedFleet.State) (key : EscalationKey) (owed since limit : Na
 def observesFleet : TimedFleet.Event → Bool
   | .connected _ | .refusalDecided _ => true
   | .base (.engine (.engine .reboot)) => false
-  | .base (.engine _) | .base (.admission _) | .base (.work _) | .base (.terminal (.submit _)) => true
+  | .base (.engine _) | .base (.admission _) | .base (.work _) | .base (.terminal _) => true
   | _ => false
+
+/-- A committed terminal transition supplies the authoritative next row for
+each affected issue. A candidate removed by that row change keeps its source
+timestamp in the supersession record. -/
+theorem State.captureInvalidatedCandidate (s : State) (before after : TimedFleet.State)
+    (key : EscalationKey) (since : Nat) (owed : s.candidate key since)
+    (invalidated : ¬ idleScope after key) :
+    ¬ (s.capture before after).candidate key since ∧ (s.capture before after).superseded key since := by
+  refine ⟨?_, Or.inr ⟨owed, invalidated⟩⟩
+  rintro (⟨_, idle⟩ | ⟨readyAfter, _, _, _⟩)
+  · exact invalidated idle
+  · exact invalidated readyAfter.1
+
+#print axioms State.captureInvalidatedCandidate
 
 theorem State.captureKeepsUnique {s : State} {before after : TimedFleet.State} (key : EscalationKey)
     (prior : ∀ a b, s.candidate key a → s.candidate key b → a = b) :
