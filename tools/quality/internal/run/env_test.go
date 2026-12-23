@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -435,18 +434,22 @@ func TestBaseBlobReadCancellationNamesTheReportCause(t *testing.T) {
 		t.Fatal(err)
 	}
 	bin := t.TempDir()
-	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	reading := filepath.Join(t.TempDir(), "reading")
+	if output, err := exec.Command("mkfifo", reading).CombinedOutput(); err != nil {
+		t.Fatalf("create Git readiness pipe: %v: %s", err, output)
+	}
+	ready, err := os.OpenFile(reading, os.O_RDWR, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer listener.Close()
-	exe, err := os.Executable()
-	if err != nil {
+	defer ready.Close()
+	if err := ready.SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	script := `#!/bin/sh
 if [ "$3" = cat-file ] && [ "$4" = --batch ]; then
-	exec "$QUALITY_TEST_BLOB_HELPER" '-test.run=^TestBlockedBlobReader$'
+	printf x > "$QUALITY_TEST_BLOB_READING"
+	exec sleep 60
 fi
 exec "$QUALITY_TEST_REAL_GIT" "$@"
 `
@@ -472,8 +475,10 @@ exec "$QUALITY_TEST_REAL_GIT" "$@"
 			t.Error("the base blob read did not finish cancellation")
 		}
 	})
-	if err := listener.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
-		t.Fatal(err)
+	// The wrapper acknowledges the actual cat-file request before waiting for cancellation.
+	var signal [1]byte
+	if _, err := io.ReadFull(ready, signal[:]); err != nil || signal[0] != 'x' {
+		t.Fatalf("the base blob read did not acknowledge readiness: %v", err)
 	}
 	conn, err := listener.Accept()
 	if err != nil {
