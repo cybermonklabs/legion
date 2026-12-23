@@ -192,8 +192,11 @@ export async function hostKillsWaitingHook(options: {
   const login = join(options.scratch, "legion", "device-login.json")
   const { broker, refreshToken, env } = await loginRefreshedOnSecondSend(login, 12_000)
   const recorder = await brokerRequestRecorder()
+  const waitForReader = join(import.meta.dir, "await-detached-reader.ts")
+  let stopHook: (() => void) | undefined
   try {
-    const run = Bun.spawn([process.execPath, "--preload", recorder.preload, ...options.args], {
+    const args = ["--preload", waitForReader, "--preload", recorder.preload, ...options.args]
+    const run = Bun.spawn([process.execPath, ...args], {
       env: {
         PATH: process.env["PATH"] ?? "",
         ...NO_TRANSPILER_CACHE,
@@ -208,6 +211,7 @@ export async function hostKillsWaitingHook(options: {
       stderr: "ignore",
       detached: true,
     })
+    stopHook = () => run.kill("SIGKILL")
     const lock = join(state, "sessions", options.session, READER_LOCK)
     const reader = await until(`the reader's lock while ${options.name} still waits`, () => {
       if (procStat(run.pid)?.running !== true) {
@@ -215,11 +219,12 @@ export async function hostKillsWaitingHook(options: {
       }
       return existsSync(lock) && Number(readFileSync(lock, "utf8"))
     })
-    expect(processTree(run.pid), `${options.name}'s process tree`).not.toContain(reader)
+    const tree = processTree(run.pid)
+    expect(tree, `${options.name}'s process tree`).not.toContain(reader)
     if (options.kill === "group") {
       process.kill(-run.pid, "SIGKILL")
     } else {
-      for (const pid of processTree(run.pid)) {
+      for (const pid of tree) {
         try {
           process.kill(pid, "SIGTERM")
         } catch {
@@ -228,6 +233,9 @@ export async function hostKillsWaitingHook(options: {
       }
     }
     await settled(`${options.name}'s end`, run.exited)
+    expect(run.signalCode, `${options.name}'s end signal`).toBe(
+      options.kill === "group" ? "SIGKILL" : "SIGTERM",
+    )
     expect(await recorder.requests(), `broker requests of ${options.name}'s own process`).toEqual(
       [],
     )
@@ -238,6 +246,7 @@ export async function hostKillsWaitingHook(options: {
     await readerDone(state, options.session)
     expect(await keptLogin(login, broker, refreshToken)).toEqual(KEPT_ON_SECOND_SEND)
   } finally {
+    stopHook?.()
     broker.stop()
     await recorder.remove()
   }
