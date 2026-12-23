@@ -234,7 +234,9 @@ theorem staleBlockerViewReserves :
     ∃ t : RuleRunner.State,
       RuleRunner.Step { admission := .usesStaleBlockerVerdict } stale .daemon
         (.fleet (.base (.admission (.reserve 3)))) t ∧
-      (fleet t).occupied = [reservation] ∧ (fleet t).grants 3 = some reservation := by
+      (fleet t).occupied = [reservation] ∧ (fleet t).grants 3 = some reservation ∧
+      (world t).dispatch.issues 0 = some todo ∧ (fleet t).grantReplies 3 = none ∧
+      t.modeIssue = none ∧ t.gap = none ∧ t.native.pendingInput = none := by
   obtain ⟨_, t, moved, held, registered⟩ := typedBlockerAdmissionOutcomes
   let rules : Rules := { admission := .usesStaleBlockerVerdict }
   let event : TimedFleet.Event := .base (.admission (.reserve 3))
@@ -242,8 +244,9 @@ theorem staleBlockerViewReserves :
     stale with
     fleet := t
     native := stale.native.captureFleet stale.fleet event t }
+  have issueFrame := TimedFleet.writesOnlyOwnedFacts moved (.core .issue) (by decide)
+  have replyFrame := TimedFleet.writesOnlyOwnedFacts moved .grantReplies (by decide)
   have drain : rules.permitsDrainFleet stale event t := by
-    have issueFrame := TimedFleet.writesOnlyOwnedFacts moved (.core .issue) (by decide)
     refine ⟨fun i x found => ⟨x, (congrFun issueFrame i).trans found, rfl, rfl⟩, ?_, ?_⟩
     · rintro i ⟨kind, id⟩ effect authored
       cases kind <;> try cases authored
@@ -268,7 +271,8 @@ theorem staleBlockerViewReserves :
   have step : RuleRunner.Step rules stale .daemon (.fleet event) recorded :=
     .fleet _ (.native moved) (by intro _ attached; cases attached) rfl trivial (Or.inl rfl)
       ⟨trivial, trivial⟩ drain
-  exact ⟨recorded, step, held, registered⟩
+  exact ⟨recorded, step, held, registered, (congrFun issueFrame 0).trans rfl,
+    (congrFun replyFrame 3).trans rfl, rfl, rfl, rfl⟩
 
 #print axioms staleBlockerViewReserves
 
@@ -301,7 +305,9 @@ theorem stopWaitingPreservesReservation (rules : Rules) (s : RuleRunner.State)
     (unbuffered : s.native.pendingInput = none) :
     ∃ t, RuleRunner.Step rules s .dispatch (.fleet (stopLabel i)) t ∧
       (world t).dispatch.issues i = some (row.withStop (row.key i) actor) ∧
-      (fleet t).occupied = (fleet s).occupied ∧ (fleet t).grants = (fleet s).grants := by
+      (fleet t).occupied = (fleet s).occupied ∧ (fleet t).grants = (fleet s).grants ∧
+      (fleet t).grantReplies = (fleet s).grantReplies ∧
+      t.modeIssue = none ∧ t.gap = none ∧ t.native.pendingInput = none := by
   let w := (world s).stopFamily (row.key i) row actor
   let f : TimedFleet.State := {
     s.fleet with fleet := { (fleet s) with engine := { (fleet s).engine with world := w } } }
@@ -330,7 +336,8 @@ theorem stopWaitingPreservesReservation (rules : Rules) (s : RuleRunner.State)
       · rintro j ⟨kind, rid⟩ consumed
         cases kind <;> cases consumed
   refine ⟨t, .fleet s (.native dispatch) modes ungapped trivial
-    (Or.inr (by simp [stopLabel, TimedFleet.ParentCapacityControls.removedRule])) native drain, ?_, rfl, rfl⟩
+    (Or.inr (by simp [stopLabel, TimedFleet.ParentCapacityControls.removedRule])) native drain,
+    ?_, rfl, rfl, rfl, unattached, ungapped, unbuffered⟩
   change w.dispatch.issues i = _
   simp [w, World.stopFamily, Issue.key, put]
 
@@ -351,7 +358,8 @@ theorem answerStoppedReservation (rules : Rules) (s : RuleRunner.State)
     ∃ t reason, RuleRunner.Step rules s .dispatch (.fleet (refusalEdge res.id)) t ∧
       (fleet t).grantReplies res.id = some (.refused reason) ∧
       (world t).dispatch.issues = (world s).dispatch.issues ∧
-      (fleet t).occupied = (fleet s).occupied := by
+      (fleet t).occupied = (fleet s).occupied ∧ (fleet t).grants = (fleet s).grants ∧
+      t.modeIssue = none ∧ t.gap = none ∧ t.native.pendingInput = none := by
   obtain ⟨reason, reply⟩ := stoppedGrantRefused (s := (fleet s).admission) (res := res) found stopped
   let next : Admission.State := { (fleet s).admission with
     world := world s
@@ -385,7 +393,8 @@ theorem answerStoppedReservation (rules : Rules) (s : RuleRunner.State)
           simp [NativeDrain.captureCommit, refusalEdge, f, next, put] at committed
         · simp [NativeDrain.captureCommit, refusalEdge, Ne.symm same] at committed
   refine ⟨t, reason, .fleet s (.native actual) ?_ ungapped trivial
-    (Or.inr (by simp [refusalEdge, TimedFleet.ParentCapacityControls.removedRule])) native drain, ?_, rfl, rfl⟩
+    (Or.inr (by simp [refusalEdge, TimedFleet.ParentCapacityControls.removedRule])) native drain,
+    ?_, rfl, rfl, rfl, unattached, ungapped, unbuffered⟩
   · intro _ attached
     rw [unattached] at attached
     cases attached
@@ -440,6 +449,41 @@ theorem releaseRefusedReservation (rules : Rules) (s : RuleRunner.State)
     simpa using impossible
 
 #print axioms releaseRefusedReservation
+
+/-- Both branches can stop at the same authorized Dispatch command. Only
+the branch that reserved under stale eligibility must settle a grant reply. -/
+theorem blockerArmsReachSettlement :
+    ∃ good bad reason,
+      RuleRunner.Path Original currentGood good ∧
+      RuleRunner.Path { admission := .usesStaleBlockerVerdict } stale bad ∧
+      (fleet good).grants 3 = none ∧ (fleet good).grantReplies 3 = none ∧
+      (fleet bad).grants 3 = some reservation ∧
+      (fleet bad).grantReplies 3 = some (.refused reason) ∧
+      reservation ∉ (fleet bad).occupied := by
+  let mutant : Rules := { admission := .usesStaleBlockerVerdict }
+  obtain ⟨good, stopGood, _, _, goodGrants, goodReplies, _, _, _⟩ :=
+    stopWaitingPreservesReservation Original currentGood 0 todo (.person 0) rfl rfl rfl rfl rfl rfl
+  obtain ⟨held, reserve, occupied, grant, found, noAnswer, mode, gap, buffer⟩ := staleBlockerViewReserves
+  obtain ⟨parked, stopBad, stopped, stillHeld, sameGrant, sameReply, attached, tracked, pending⟩ :=
+    stopWaitingPreservesReservation mutant held 0 todo (.person 0) found rfl rfl mode gap buffer
+  have stamp : (world parked).dispatch.issues reservation.key.issue =
+      some (todo.withStop (todo.key 0) (.person 0)) := stopped
+  have sent : (fleet parked).grants reservation.id = some reservation := (congrFun sameGrant 3).trans grant
+  have missing : (fleet parked).grantReplies reservation.id = none := (congrFun sameReply 3).trans noAnswer
+  obtain ⟨answered, reason, reply, refused, _, holds, grantUnchanged, attached', tracked', pending'⟩ :=
+    answerStoppedReservation mutant parked reservation _ stamp rfl sent rfl missing attached tracked pending
+  have listed : reservation ∈ (fleet answered).occupied := by
+    rw [holds, stillHeld, occupied]
+    exact List.mem_cons_self ..
+  obtain ⟨bad, release, absent, retained, receipt⟩ :=
+    releaseRefusedReservation mutant answered reservation reason listed refused attached' tracked' pending'
+  have records : (fleet answered).grants 3 = some reservation := (congrFun grantUnchanged 3).trans sent
+  exact ⟨good, bad, reason, .next .initial stopGood,
+    .next (.next (.next (.next .initial reserve) stopBad) reply) release,
+    (congrFun goodGrants 3).trans rfl, (congrFun goodReplies 3).trans rfl,
+    (congrFun retained 3).trans records, receipt, absent⟩
+
+#print axioms blockerArmsReachSettlement
 
 #print axioms typedBlockerAdmissionOutcomes
 #print axioms typedBlockerEditFork
