@@ -3,6 +3,7 @@ package duty
 import (
 	"context"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
@@ -91,6 +92,73 @@ type WokenLoop struct {
 // also reports it did not run, and the loop returns then rather than retrying.
 func RunWoken(ctx context.Context, loop WokenLoop) {
 	loop.run(ctx, Exclusive)
+}
+
+// MergeWakes is the one wake a WokenLoop reads, signalled by any of wakes: a loop woken by more
+// than one channel (docs.Service.RunTaskProgressReconciliation). It keeps the shape a pglisten.Hub
+// wake has: a buffer of one and a send that never blocks, so any number of changes collapse into
+// one signal and a change that arrives while a pass runs earns a pass after it. A nil wake is left out,
+// and only nil wakes answer nil, which is a loop that runs at start and at each due time alone.
+// The goroutines that forward the wakes end when ctx is done.
+func MergeWakes(ctx context.Context, wakes ...<-chan struct{}) <-chan struct{} {
+	live := make([]<-chan struct{}, 0, len(wakes))
+	for _, wake := range wakes {
+		if wake != nil {
+			live = append(live, wake)
+		}
+	}
+	switch len(live) {
+	case 0:
+		return nil
+	case 1:
+		return live[0]
+	}
+	merged := make(chan struct{}, 1)
+	for _, wake := range live {
+		go func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-wake:
+					select {
+					case merged <- struct{}{}:
+					default:
+					}
+				}
+			}
+		}()
+	}
+	return merged
+}
+
+// FlagOnWake is a wake signalled on each signal of wake, which sets every one of flags first, so
+// the pass the signal earns knows it came, whatever other wake it shares that pass with
+// (MergeWakes): the flags are stored before the signal is sent, so a pass that takes the signal
+// reads them set. It keeps a wake's shape: a buffer of one and a send that never blocks. A nil wake
+// answers nil. Its goroutine ends with ctx.
+func FlagOnWake(ctx context.Context, wake <-chan struct{}, flags ...*atomic.Bool) <-chan struct{} {
+	if wake == nil {
+		return nil
+	}
+	flagged := make(chan struct{}, 1)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-wake:
+				for _, flag := range flags {
+					flag.Store(true)
+				}
+				select {
+				case flagged <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}()
+	return flagged
 }
 
 func (l WokenLoop) run(ctx context.Context, exclusive ExclusiveFunc) {

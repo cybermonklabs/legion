@@ -199,6 +199,7 @@ go_test(
         "kv_delete_within_test.go",
         "kv_denied_test.go",
         "kv_key_test.go",
+        "kv_leader_read_bench_test.go",
         "kv_leader_read_test.go",
         "kv_legacy_no_stream_test.go",
         "kv_message_reads_test.go",

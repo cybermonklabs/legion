@@ -294,6 +294,31 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("first migrate: %v", err)
 	}
+	// The first migrate of an empty database, which starts from the baseline where the set holds one,
+	// records every version the set holds, the baseline's and those of the files it covers among
+	// them, and nothing the next run refuses.
+	assertRecordsEveryVersion(t, store)
+	read, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the read of the unapplied migrations: %v", err)
+	}
+	unapplied, err := UnappliedRequiredMigrations(ctx, read)
+	_ = read.Rollback(ctx)
+	if err != nil {
+		t.Fatalf("read the unapplied migrations: %v", err)
+	}
+	if len(unapplied) != 0 {
+		t.Errorf("after the first migrate the database owes the versions %v, want none", unapplied)
+	}
+	check, err := CheckVersions(ctx, store.Pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("check the recorded versions: %v", err)
+	}
+	if !check.OK() {
+		var report strings.Builder
+		check.Write(&report)
+		t.Errorf("after the first migrate the version check is not OK:\n%s", report.String())
+	}
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("second migrate: %v", err)
 	}
@@ -640,6 +665,19 @@ func TestTheFirstLockOfEveryMigrationTakesEachTableItLocksInAModeAnAutovacuumBlo
 	ctx := context.Background()
 	conn := connectForTest(t, ctx, openEmptyTestStore(t))
 	if err := pgmigratetest.CheckFirstLocksAgainstLocks(ctx, conn, migrationFiles, "migrations"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The first-lock check runs no baseline: it applies each file of a set on an empty database in
+// version order, and a baseline, which builds again what the files it covers built, runs only on a
+// version table that records nothing. Over failingBaselineSet, whose baseline fails where it runs,
+// the check passes.
+func TestTheFirstLockCheckRunsNoBaseline(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := connectForTest(t, ctx, openEmptyTestStore(t))
+	if err := pgmigratetest.CheckFirstLocksAgainstLocks(ctx, conn, failingBaselineSet(t), "migrations"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1779,6 +1817,52 @@ func TestMigrate0009DropsMalformedArtifactReferences(t *testing.T) {
 	}
 	if count != 1 {
 		t.Errorf("0009 migration record count = %d, want 1", count)
+	}
+}
+
+// The first deployment cannot know which saved file lists preceded a base move.
+func TestMigrateInvalidatesPreviouslySavedWindowFileLists(t *testing.T) {
+	t.Parallel()
+	const version = 20261222175400
+	ctx := t.Context()
+	store := openMigratedTestStore(t, version-1)
+	if _, err := store.Pool.Exec(ctx, `
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ('acme/widgets', 'main', 'replacement-tip', '{}', clock_timestamp());
+		insert into pull_request_window_files (repo, number, head_sha, base_ref, files, unread, read_at) values
+			('acme/widgets', 7, 'head-7', 'stack/base', array['README.md'], '', clock_timestamp()),
+			('acme/widgets', 8, 'head-8', 'stack/base', array['README.md'], '', clock_timestamp()),
+			('acme/widgets', 9, 'head-9', 'Stack/base', array['README.md'], '', clock_timestamp()),
+			('acme/other', 7, 'head-7', 'stack/base', array['README.md'], '', clock_timestamp()),
+			('acme/widgets', 10, 'head-10', 'main', array['README.md'], '', clock_timestamp() - interval '1 second');
+		insert into merge_window_events (repo, number, head, kind, source, source_id, event_at, recorded_at)
+		values ('acme/widgets', 0, 'replacement-tip', 'main_push', 'github', 'replacement-tip', clock_timestamp(), clock_timestamp())`); err != nil {
+		t.Fatalf("seed saved file lists: %v", err)
+	}
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate saved file lists: %v", err)
+	}
+	var marked, saved, current int
+	if err := store.Pool.QueryRow(ctx, `
+		select
+			(select count(*) from merge_window_base_force_pushes),
+			(select count(*) from pull_request_window_files),
+			(select count(*) from merge_window_current_file_lists)`).Scan(&marked, &saved, &current); err != nil {
+		t.Fatal(err)
+	}
+	if marked != 4 || saved != 5 || current != 0 {
+		t.Fatalf("after migrating a repository with a recorded default-branch push: %d marked bases, %d saved lists, %d current; want 4, 5, 0", marked, saved, current)
+	}
+	if _, err := store.Pool.Exec(ctx, `
+		update pull_request_window_files set read_at = clock_timestamp()
+		where repo = 'acme/widgets' and number = 7`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Pool.QueryRow(ctx, `select count(*) from merge_window_current_file_lists`).Scan(&current); err != nil {
+		t.Fatal(err)
+	}
+	if current != 1 {
+		t.Fatalf("after one fresh listing: %d current lists, want 1", current)
 	}
 }
 

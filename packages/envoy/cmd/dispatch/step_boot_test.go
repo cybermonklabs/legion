@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
@@ -484,7 +486,7 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 			}
 			seedReleaseFill(t, db, 1)
 			migrateSQL(t, db, `drop table release_pass_receipts;
-				delete from schema_migrations where version = 20261222161500;`)
+				delete from schema_migrations where version = 20261222175000;`)
 			p := stepProcess(t, db, env)
 			p.WaitForOutput(t, p.listeningLine())
 			requireReadyz(t, p.url(""), time.Second)
@@ -505,6 +507,45 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 			}
 		})
 	}
+	// A step-off server serves before it builds the optional indexes (store.MigrateDeferredIndexes),
+	// so its /readyz names an optional index's migration until that build records it.
+	t.Run("optional index pending", func(t *testing.T) {
+		ctx := testwait.Context(t)
+		db := storetest.Open(t)
+		env := stepEnvironment(t, db)
+		delete(env, "DISPATCH_MIGRATE_STEP")
+		migrateSQL(t, db, `drop index legion_current_tree_above;
+			delete from schema_migrations where version = 20261221211037;`)
+		// A concurrent index build waits for every older snapshot, so this one holds the build.
+		holder, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer holder.Close(context.Background())
+		snapshot, err := holder.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = snapshot.Rollback(context.Background()) }()
+		if _, err := snapshot.Exec(ctx, `select pg_current_snapshot()`); err != nil {
+			t.Fatal(err)
+		}
+		p := stepProcess(t, db, env)
+		p.WaitForOutput(t, p.listeningLine())
+		testwait.Eventually(t, "the optional index's build waiting for the older snapshot", func() bool {
+			return migrateRead[bool](t, db, `select exists (select from pg_stat_progress_create_index
+				where datname = current_database() and relid = 'legion_current'::regclass
+				and phase = 'waiting for old snapshots' and current_locker_pid = $1)`, holder.PgConn().PID())
+		})
+		pending := []string{"migration 20261221211037_legion_current_tree_above"}
+		testwait.Eventually(t, "/readyz to name the pending optional index", func() bool {
+			return readReadyz(t, p.url(""), 2*time.Second).matches(pending)
+		})
+		if err := snapshot.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		waitReadyz(t, p)
+	})
 }
 
 func TestTheDecisionsPassRecordsItsEndWhenNothingIsOwed(t *testing.T) {

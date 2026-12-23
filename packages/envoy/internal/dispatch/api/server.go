@@ -240,10 +240,10 @@ type Deps struct {
 	// the bound. A search at a cut keeps its own split whatever it is (searchBoundsAtACut).
 	SearchHedgeAfter time.Duration
 	// SearchItemsWorkerRuns says this server's process runs the search items worker (cmd/dispatch,
-	// RunSearchItemsWorker, every second), so a write reaches search_items within about a second of
-	// its commit. Where it is false, as for every server a test builds, a search of the present
-	// drains search_items_queue before it reads (drainSearchItemsBeforeSearch), so it reads every
-	// write committed before it.
+	// RunSearchItemsWorker, woken by each commit that queued a row), so a write reaches
+	// search_items within about a second of its commit. Where it is false, as for every server a
+	// test builds, a search of the present drains search_items_queue before it reads
+	// (drainSearchItemsBeforeSearch), so it reads every write committed before it.
 	SearchItemsWorkerRuns bool
 	// Files holds uploaded files' bytes outside Postgres (cmd/dispatch: DISPATCH_FILE_STORE_BUCKET);
 	// nil keeps them in each version's row, and a row that still holds bytes is served from the
@@ -3011,7 +3011,8 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 		s.writeAuthenticationError(w, r, err)
 		return model.Actor{}, false
 	}
-	if !actor.Credential.Holds(model.ScopePerson) {
+	person, holds := personLogin(actor)
+	if !holds {
 		refuseMissingScope(w, r, model.ScopePerson, fmt.Sprintf(
 			"this request's credential does not hold the %s scope, which this route requires", model.ScopePerson))
 		return model.Actor{}, false
@@ -3019,10 +3020,6 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 	// Past that check the credential is not nil: Credential.Holds answers false for nothing at
 	// all.
 	credential := actor.Credential
-	person := actor.ID
-	if actor.Owner != nil {
-		person = *actor.Owner
-	}
 	var act *model.ActorAct
 	if credential.TokenID != "" || credential.Session != "" {
 		sent := requestSessionSent(r)
@@ -3049,7 +3046,21 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 	}
 	// Proven: every credential that holds the person scope proves its person - the cookie its
 	// login, a personal or broker-issued token the owner it names.
-	return model.Actor{Kind: "user", ID: model.CanonicalLogin(person), Act: act, Proven: true}, true
+	return model.Actor{Kind: "user", ID: person, Act: act, Proven: true}, true
+}
+
+// personLogin is the person a credential acts for, as actingPerson records them: the cookie
+// caller's own login, else the owner the credential names, in canonical form
+// (model.CanonicalLogin); false for a credential that does not hold the person scope.
+func personLogin(actor model.Actor) (string, bool) {
+	if !actor.Credential.Holds(model.ScopePerson) {
+		return "", false
+	}
+	person := actor.ID
+	if actor.Owner != nil {
+		person = *actor.Owner
+	}
+	return model.CanonicalLogin(person), true
 }
 
 // actSessionFromBody records on actor's act the session the request body names, for the
