@@ -234,13 +234,16 @@ export function fieldFlag(tool: string, field: string): string {
 
 const surfaces = new Map<string, CommandSurface>();
 
+export function commandSpec(tool: string): DispatchToolSpec | undefined {
+  return tool === PROJECT_UPDATE_COMMAND
+    ? projectUpdateSpec
+    : dispatchToolSpecs.find((candidate) => candidate.name === tool);
+}
+
 function surfaceFor(tool: string): CommandSurface {
   const cached = surfaces.get(tool);
   if (cached !== undefined) return cached;
-  const spec: DispatchToolSpec | undefined =
-    tool === PROJECT_UPDATE_COMMAND
-      ? projectUpdateSpec
-      : dispatchToolSpecs.find((candidate) => candidate.name === tool);
+  const spec = commandSpec(tool);
   if (spec === undefined) throw new Error(`Unknown Dispatch tool: ${tool}`);
   const fields = fieldKinds(spec);
   const positional = POSITIONAL_SURFACES[tool];

@@ -1,6 +1,5 @@
-import { dispatchToolSpecs } from "@legion/contracts";
 import type { z } from "zod";
-import { commandFlags, commandLine, commandName, fieldFlag } from "./dispatch-command";
+import { commandFlags, commandLine, commandName, commandSpec, fieldFlag } from "./dispatch-command";
 
 export class ToolInputError extends Error {
   readonly tool: string;
@@ -12,18 +11,18 @@ export class ToolInputError extends Error {
     options?: { readonly aboutAFlag?: boolean }
   ) {
     const count = problems.length;
-    const cli = isDispatchTool(tool);
-    const help = cli
+    const spec = commandSpec(tool);
+    const help = spec !== undefined
       ? [
           ...(options?.aboutAFlag === false
             ? []
             : [`Allowed flags: ${commandFlags(tool).join(", ")}`]),
-          `Example: ${commandLine(tool, exampleFor(tool))}`,
+          `Example: ${commandLine(tool, { ...spec.example })}`,
         ]
       : [];
     super(
       [
-        `${cli ? `dispatch ${commandName(tool)}` : tool} was not called: ${count} problem${count === 1 ? "" : "s"}`,
+        `${spec === undefined ? tool : `dispatch ${commandName(tool)}`} was not called: ${count} problem${count === 1 ? "" : "s"}`,
         ...problems.map((problem) => `- ${problem}`),
         ...help.map((line) => `- ${line}`),
       ].join("\n")
@@ -32,15 +31,6 @@ export class ToolInputError extends Error {
     this.tool = tool;
     this.problems = problems;
   }
-}
-
-function isDispatchTool(tool: string): boolean {
-  return dispatchToolSpecs.some((spec) => spec.name === tool);
-}
-
-function exampleFor(tool: string): Record<string, unknown> {
-  const spec = dispatchToolSpecs.find((candidate) => candidate.name === tool);
-  return { ...spec?.example };
 }
 
 function unwrap(schema: z.ZodType | undefined): z.ZodType | undefined {
@@ -141,7 +131,7 @@ export function formatZodIssues(
   schema: z.ZodType,
   tool: string
 ): string[] {
-  const cliTool = isDispatchTool(tool) ? tool : undefined;
+  const cliTool = commandSpec(tool) === undefined ? undefined : tool;
   const allowed = Object.keys(shapeOf(schema) ?? {}).join(", ");
   return issues.flatMap((issue) => {
     const path = pathText(issue.path, cliTool);
