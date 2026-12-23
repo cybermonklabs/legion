@@ -22,7 +22,6 @@ func (e *ownWriteUnsettled) Error() string { return e.err.Error() }
 
 func (e *ownWriteUnsettled) Unwrap() error { return e.err }
 
-// sendOwnWrite keeps the write's row when Dispatch's answer does not settle whether it landed.
 func (s *server) sendOwnWrite(ctx context.Context, reading dispatch.Issue, write record.OwnWriteAsker) (dispatch.Issue, error) {
 	var written dispatch.Issue
 	err := intake.WriteOwnStatus(ctx, s.pool, s.records, intake.OwnWrite{Asker: write, RetakesSameWrite: true, DropFailed: s.ownWriteDropFailed,

@@ -1325,8 +1325,6 @@ func (r *doneByChecksRig) controllerRequest(issue string) int {
 	t := r.t
 	t.Helper()
 	session := r.controllerSession
-	// Enable the rule that records status_role on a proven controller's move. Publish the
-	// binding through Dispatch, as the daemon's broker-authenticated publication does.
 	r.dispatch.stop()
 	r.dispatch.env = append(r.dispatch.env, "DISPATCH_PARENT_STATUS_RULE_PROJECTS="+r.cfg.Project)
 	r.dispatch.start()

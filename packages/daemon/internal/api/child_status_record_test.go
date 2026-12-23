@@ -182,7 +182,6 @@ func TestOwningArchitectBacklogAndDispatchTodoRestartTheChild(t *testing.T) {
 	if waiting == nil || waiting.Phase != phase.Admitted || waiting.Status != "todo" || waiting.Generation != 2 || waiting.LastDispatchSeq != 6 {
 		t.Fatalf("the child's Dispatch event left %#v, want generation 2 waiting for admission at sequence 6", waiting)
 	}
-	// This fixture has no Dispatch rank reader to place the child in the admission line.
 	testrank.Drain(t, h.store.Pool(), handlers...)
 	restarted := recordedChild(t, h, statusChild)
 	if restarted == nil || restarted.Phase != phase.Planning || restarted.Status != "in_progress" || restarted.LastDispatchSeq != 6 || restarted.Generation != 2 {

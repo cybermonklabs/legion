@@ -21,9 +21,6 @@ func (e *Engine) CanAdoptQueuedRoot(ctx context.Context, tx pgx.Tx, issue record
 	return ran == "" && err == nil, err
 }
 
-// planAwaitsAdoption recognizes a root for which register_plan can save a plan at
-// generation zero. Admission joins it only after Dispatch shows todo. If it is parked
-// now, its next request must still lead to a first step that takes that plan.
 func (e *Engine) planAwaitsAdoption(ctx context.Context, tx pgx.Tx, issue record.Issue, tree string) (bool, error) {
 	if tree == "" || issue.Tree == tree {
 		return false, nil

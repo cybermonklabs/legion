@@ -55,8 +55,6 @@ func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
 	return change, nil
 }
 
-// Dispatch supplies the role on a status change it accepted from the registered controller.
-// A session ID or a project name alone cannot distinguish such a move from another session's.
 func statusRequester(event dispatchEvent, changed bool, role string) claim.Role {
 	if changed && role == string(claim.RoleController) && event.Actor.Kind == "session" &&
 		event.Actor.ID != "" && !event.daemonActor() {

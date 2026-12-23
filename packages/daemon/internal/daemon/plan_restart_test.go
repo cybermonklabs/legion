@@ -688,7 +688,6 @@ func (r *ownerStepsRig) continueRunningChildChange(child string, defect int64, t
 	testwait.Eventually(t, "the earlier status writes to finish", func() bool {
 		return outboxRowsOfKind(t, r.st.Pool(), child, record.OutboxKindDispatchStatus) == 0
 	})
-	// Hold status rows so an unwanted write-back cannot run and disappear before the check.
 	r.heldOutbox.hold(child, record.OutboxKindDispatchStatus)
 	move := func(status string, after int64) int64 {
 		t.Helper()
@@ -728,7 +727,6 @@ func (r *ownerStepsRig) continueRunningChildChange(child string, defect int64, t
 		t.Fatal(err)
 	}
 	r.restartWith(func() {
-		// Make the offline todo a new status change, not another write of the current status.
 		active := move("in_progress", live)
 		offline = move("todo", active)
 	})

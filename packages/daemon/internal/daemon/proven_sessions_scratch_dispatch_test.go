@@ -341,7 +341,6 @@ func TestAManagingArchitectsTodoWriteInDispatchAdmitsTheChild(t *testing.T) {
 	t.Parallel()
 	natsURL := testnats.URL(t)
 	dispatch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL})
-	// Only the Dispatch event, not a timed reconciliation, can admit the child.
 	freezeTicks := func(o *overrides) { o.controllerTicks = make(chan time.Time) }
 	p := newProvenSessionsRun(t, newLiveProofWith(t, natsURL, false, true), dispatch, true, freezeTicks, t.Logf)
 	if err := p.daemonPublication(); err != nil {
@@ -361,8 +360,6 @@ func TestAManagingArchitectsTodoWriteInDispatchAdmitsTheChild(t *testing.T) {
 	if err := p.takeArchitectTodo(child); err != nil {
 		t.Fatal(err)
 	}
-	// Dispatch publishes the event on the same broker the daemon consumes. The test
-	// does not inject an event, tick admission, or write the daemon's record.
 	p.waitPhaseOf(child, phase.Planning)
 	if got := p.issue(child); got.Phase != phase.Planning || got.Slot == nil {
 		t.Fatalf("the child after the real Dispatch event = %s, slot %+v; want planning with a slot", got.Phase, got.Slot)

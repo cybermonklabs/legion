@@ -225,8 +225,6 @@ func (r *ownerRig) check(key string) *record.ProductionCheck {
 	return check
 }
 
-// noticeOwner is the issue whose architect hears a notice of kind about key: the owner walk the
-// outbox runs when it sends the notice (record.OwningIssue), over the claims as the store holds them.
 func (r *ownerRig) noticeOwner(key string, kind record.NoticeKind) string {
 	r.t.Helper()
 	about := issue(r.t, r.pool, key)

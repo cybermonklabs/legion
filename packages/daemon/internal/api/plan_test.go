@@ -1061,8 +1061,6 @@ func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
 		t.Fatalf("the first owner's plan = %d %s, want 200", recorder.Code, recorder.Body)
 	}
 
-	// Leave the old Dispatch parent in the test board. The new tree already opened,
-	// so the earlier architect cannot register a plan in anticipation of adoption.
 	a.recordIssue(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Tree: key, Project: testDispatchProject, Title: key, Phase: phase.Admitted, Generation: 1,
 		Status: "todo", DispatchStatus: "todo", Rank: "B", HandedOver: true, LastDispatchSeq: 1})

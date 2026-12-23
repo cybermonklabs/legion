@@ -273,7 +273,6 @@ func newSignOffWriteBackHarness(t *testing.T, refuseRollback http.HandlerFunc, p
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records, Handlers: []intake.Handler{engine}, Dispatch: client,
 		Acceptance: engine, PrepareRepository: prepare, Log: log,
-		// The child must enter the workflow after Dispatch takes the sign-off, or there is no write to undo.
 		AfterSignOffStatusWrite: func(_ context.Context, parent string) {
 			recordtest.Seed(t, h.store.Pool(), record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 				Tree: parent, Project: testProject, Title: "LEGION-209", Parent: &parent, Generation: 1, Status: "in_progress"}, phase.Planning)

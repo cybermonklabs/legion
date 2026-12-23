@@ -1481,7 +1481,6 @@ func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.Dispatc
 	return w.prepareIssueOn(ctx, issue, recorded, refresh)
 }
 
-// prepareIssueOn prepares an event against the issue record that survived catch-up.
 func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.DispatchIssue, recorded *record.Issue, refresh bool) (intake.DispatchIssue, error) {
 	var err error
 	if recorded != nil {

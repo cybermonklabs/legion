@@ -117,8 +117,6 @@ func (a *adoptionHarness) planAt(key string, generation uint64) *record.StoredPl
 func TestAQueuedRootsPlanWaitsForItsDispatchParentChange(t *testing.T) {
 	const key, filler = "LEGION-214", "LEGION-160"
 	a := newAdoptionHarness(t, 1)
-	// Keep admission full while the plan is registered. Otherwise a pass could start the
-	// queued issue in its own tree before Dispatch's parent event arrives.
 	a.recordIssue(record.Issue{Key: filler, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: filler,
 		Project: testDispatchProject, Title: filler, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 		Rank: "0", HandedOver: true, LastDispatchSeq: 1})
@@ -128,7 +126,6 @@ func TestAQueuedRootsPlanWaitsForItsDispatchParentChange(t *testing.T) {
 		t.Fatalf("seed the slot of %s: %v", filler, err)
 	}
 	a.openTree(t, testDispatchProject, filler)
-	// The Dispatch read sees the parent change before the event reaches the daemon's record.
 	a.recordIssue(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key,
 		Project: testDispatchProject, Title: key, Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "B", HandedOver: true, LastDispatchSeq: 1})
 	a.shows(key, "todo", adoptionTree, 2, true)
@@ -190,7 +187,6 @@ func TestAQueuedRootCanRegisterItsPlanBeforeTodo(t *testing.T) {
 				t.Fatalf("before todo %s = %#v, want a parked root of its own in %s at generation 1", key, before, status)
 			}
 
-			// Returning the labelled root to todo re-admits it; adoption advances its generation again.
 			const adoptedGeneration = 3
 			a.applyTodo(key)
 			a.assertJoinedAndPlanning(key, adoptedGeneration)

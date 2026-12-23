@@ -33,7 +33,6 @@ func TestDispatchCanParkAChildWithoutADaemonSetback(t *testing.T) {
 			} else {
 				rig.seedChild(waitChild, phase.Implementing, before)
 			}
-			// The authenticated event already says Dispatch accepted the park.
 			rig.observe(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.updated",
 				Status: "backlog", Title: waitChild, Parent: waitRoot, Rank: "V",
 				ActorSession: "session-implementer", StatusChanged: true})
@@ -120,8 +119,6 @@ func TestTheControllerCanParkAndResumeAVerifyingChild(t *testing.T) {
 				t.Fatalf("testing writes after resuming verification = %d, want none", got)
 			}
 			rig.ranOut(waitChild, string(record.OutboxKindDispatchStatus))
-			// A full tick also judges check results. Run its repair alone so a valid done
-			// write from passing checks cannot satisfy or fail the repair assertion.
 			factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
 				return rig.engine.correctStatuses(ctx, tx, []record.Issue{resumed}, map[string]struct{}{waitRoot: {}}, "tick")
 			})
