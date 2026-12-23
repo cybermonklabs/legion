@@ -27,8 +27,8 @@ const relayNoticeDedupePrefix = "envoy." + relayTooLargeReason + "."
 // relayNoticeFieldRunes is the most runes a notice copies of each text of the message it cuts to
 // one line (noticeField): the 160 runes of a summary line (contracts.OneLineSummary). Those texts
 // are the event id, source, source session, summary and trace id, and the topic only where the
-// notice's own summary names it; noticeTexts.carried keeps the topic, the repo and the role mark
-// whole, or leaves each out or replaces it by a rule of its own.
+// notice's own summary names it; noticeTexts.carried keeps the topic, the repo, the role mark and
+// the holder epoch whole, or leaves each out or replaces it by a rule of its own.
 const relayNoticeFieldRunes = 160
 
 // githubOwnerRunes and githubNameRunes are the longest owner and repository name GitHub allows, the
@@ -52,14 +52,14 @@ var errRelayNoticeTooLarge = errors.New("the notice of a frame too large to publ
 // session reads the notice of a GitHub event by; an edge listener's relay socket does not take it
 // as the message's, and judges the message the stream holds (relaySocket.noticeVerdict).
 //
-// cut names each text of the message the notice does not carry as the message holds it - cut
-// short, left out, or a topic replaced by the subject the stream stored the message on - so a
-// reader can tell a value the message held whole from one the notice changed; it is absent when
-// the notice carries every text the message holds whole. A text is named where the notice carries
-// it: by its name in this payload for the six this payload carries (event_id, original_topic,
-// source, source_session, payload_summary, repo), and by its name in the notice's own envelope
-// (contracts.Envelope) for the role mark and the trace id, which the envelope carries (role,
-// trace_id). noticeTexts.cut is the one rule that names them.
+// cut names each text of the message, and its holder epoch, that the notice does not carry as the
+// message holds it - cut short, left out, or a topic replaced by the subject the stream stored the
+// message on - so a reader can tell a value the message held whole from one the notice changed; it
+// is absent when the notice carries every text the message holds whole. A text is named where the
+// notice carries it: by its name in this payload for the six this payload carries (event_id,
+// original_topic, source, source_session, payload_summary, repo), and by its name in the notice's
+// own envelope (contracts.Envelope) for the holder epoch, the role mark and the trace id, which the
+// envelope carries (holder_epoch, role, trace_id). noticeTexts.cut is the one rule that names them.
 type relayTooLargePayload struct {
 	Reason         string   `json:"reason"`
 	EventID        string   `json:"event_id,omitempty"`
@@ -150,12 +150,14 @@ type relayNoticeForm struct {
 //
 // A notice is the listener's own (source envoy), and it stands for the message where the session's
 // plugin reads a frame: the frame's headers are the message's own (publishFrame), its topic is the
-// message's, and so is its role mark, so the plugin shows it under the topic the message was sent
-// on. An edge socket does not judge it by these fields, which a bare notice does not keep: it judges
-// the message the stream holds, and passes the notice only as the one the relay sends of it
-// (relaySocket.noticeVerdict). Its event id and dedupe key are drawn from the stream and the
-// sequence, so every notice of one message is one event to the plugin's ledger, and a notice sent
-// again after a restart at the ack floor is answered done there without being shown twice.
+// message's, and so are its role mark and its holder epoch, so the plugin shows it under the topic
+// the message was sent on, and a role's holder reads it under the epoch of the claim the message
+// was forwarded under. An edge socket does not judge it by these fields, which a bare notice does
+// not keep: it judges the message the stream holds, and passes the notice only as the one the relay
+// sends of it (relaySocket.noticeVerdict). Its event id and dedupe key are drawn from the stream
+// and the sequence, so every notice of one message is one event to the plugin's ledger, and a
+// notice sent again after a restart at the ack floor is answered done there without being shown
+// twice.
 //
 // The full notice fits by construction. The stored message is read only here and can hold any
 // bytes a publisher gave it, so each text the notice copies is bounded (noticeTexts.carried), and
@@ -163,13 +165,14 @@ type relayNoticeForm struct {
 // byte of which JSON may escape to six (`<` is written \u003c): the envelope's topic carries it
 // escaped once and the payload's original_topic, a string inside the envelope, escaped again at
 // seven bytes a byte, so such a topic takes some 52 KB of the notice, and the texts cut to one line
-// some 10 KB more, under 64 KB in all. The bare notice leaves out every text of the message and
-// names the stored subject for its topic, for a frame whose room the full one is past. Both are
-// built from the same parts (notice), and each names in its cut every text it does not carry as
-// the message holds it (noticeTexts.cut).
+// some 10 KB more, under 64 KB in all. The bare notice leaves out every text of the message and its
+// holder epoch, and names the stored subject for its topic, for a frame whose room the full one is
+// past. Both are built from the same parts (notice), and each names in its cut every text it does
+// not carry as the message holds it, and the message's holder epoch where it carries none
+// (noticeTexts.cut).
 type tooLargeMessage struct {
 	msg bus.SessionMessage
-	// held is each text the message holds, decoded once (heldNoticeTexts).
+	// held is each text the message holds and its holder epoch, decoded once (heldNoticeTexts).
 	held noticeTexts
 	// seq is the message's stream sequence in decimal, and noticeID the id every notice of the
 	// message carries, drawn from the stream and that sequence (keyedEventID).
@@ -190,14 +193,14 @@ func newTooLargeMessage(msg bus.SessionMessage, streamID string, frameSize, maxP
 		frameSize: frameSize, maxPayload: maxPayload, issuedAt: issuedAt}
 }
 
-// fullNotice is the notice that carries each text of the message, each bounded
-// (noticeTexts.carried).
+// fullNotice is the notice that carries each text of the message, each bounded, and its holder
+// epoch (noticeTexts.carried).
 func (m tooLargeMessage) fullNotice() (relayNoticeForm, error) {
 	return m.notice(m.held.carried(m.msg.Subject))
 }
 
-// bareNotice is the notice that carries no text of the message: the topic the stored subject,
-// which the frame's own Envoy-Subject header already carries, and the numbers kept.
+// bareNotice is the notice that carries no text of the message and no holder epoch: the topic the
+// stored subject, which the frame's own Envoy-Subject header already carries, and the numbers kept.
 func (m tooLargeMessage) bareNotice() (relayNoticeForm, error) {
 	return m.notice(noticeTexts{originalTopic: m.msg.Subject})
 }
@@ -236,6 +239,7 @@ func (m tooLargeMessage) notice(carried noticeTexts) (relayNoticeForm, error) {
 		PayloadSummary: fmt.Sprintf("a message too large to deliver: %s on %s, %d bytes", named, noticeField(payload.OriginalTopic), payload.Size),
 		Payload:        string(encoded),
 		TraceID:        cmp.Or(carried.traceID, m.noticeID),
+		HolderEpoch:    carried.holderEpoch,
 		Role:           carried.role,
 	}
 	if err := notice.Validate(); err != nil {
@@ -268,25 +272,28 @@ func relayNoticeClaimed(data []byte) bool {
 	return err != nil || (named && strings.HasPrefix(key, relayNoticeDedupePrefix))
 }
 
-// noticeTexts is each text of a message a notice copies, under the name the notice's cut gives it:
-// the payload's own (relayTooLargePayload) for the six the payload carries, and the notice
-// envelope's own (contracts.Envelope) for the role mark and the trace id, which the envelope
-// carries. It is both what a message holds (heldNoticeTexts) and what a notice carries of it
-// (carried, and the bare notice's), so a notice's cut is the difference of the two (cut), one rule
-// for every text and the topic.
+// noticeTexts is each text of a message a notice copies, and its holder epoch, under the name the
+// notice's cut gives it: the payload's own (relayTooLargePayload) for the six the payload carries,
+// and the notice envelope's own (contracts.Envelope) for the holder epoch, the role mark and the
+// trace id, which the envelope carries. It is both what a message holds (heldNoticeTexts) and what
+// a notice carries of it (carried, and the bare notice's), so a notice's cut is the difference of
+// the two (cut), one rule for every text, the topic and the holder epoch.
 type noticeTexts struct {
 	eventID, originalTopic, source, sourceSession, payloadSummary, repo, role, traceID string
+	// holderEpoch is a role frame's holder_epoch, which the notice's envelope carries beside its
+	// role mark, and nil for none.
+	holderEpoch *int64
 	// repoUnread, on what a message holds, is a repository the event names in a way readers
 	// disagree on (eventRepository's errAmbiguousFrameKey and errPrototypeFrameKey): it holds a
 	// repo that no notice can carry, so cut names it. What a notice carries never sets it.
 	repoUnread bool
 }
 
-// heldNoticeTexts is each text of original, the message the stream stored as data on subject, as
-// the message holds it (noticeTexts). Its repo is the repository the GitHub event names
-// (eventRepository, which reads a CI delivery's by its subject), owner/name, and none for an event
-// that names none; an event that names one in a way readers disagree on holds one no notice
-// carries (repoUnread).
+// heldNoticeTexts is each text of original, the message the stream stored as data on subject, and
+// its holder epoch, as the message holds them (noticeTexts). Its repo is the repository the GitHub
+// event names (eventRepository, which reads a CI delivery's by its subject), owner/name, and none
+// for an event that names none; an event that names one in a way readers disagree on holds one no
+// notice carries (repoUnread).
 func heldNoticeTexts(original contracts.Envelope, subject string, data []byte) noticeTexts {
 	held := noticeTexts{
 		eventID:        original.EventID,
@@ -294,6 +301,7 @@ func heldNoticeTexts(original contracts.Envelope, subject string, data []byte) n
 		source:         original.Source,
 		sourceSession:  original.SourceSession,
 		payloadSummary: original.PayloadSummary,
+		holderEpoch:    original.HolderEpoch,
 		role:           original.Role,
 		traceID:        original.TraceID,
 	}
@@ -312,9 +320,11 @@ func heldNoticeTexts(original contracts.Envelope, subject string, data []byte) n
 // (noticeField); the topic whole up to what NATS takes as a subject (contracts.SubjectMaxBytes),
 // and one that is empty or past that, which no publish of the bus made, replaced by subject, the
 // one the stream stored the message on; a repo whole, or left out whole past GitHub's own limits
-// (noticeRepo), and so is one readers disagree on; and a role mark whole, or left out whole where
+// (noticeRepo), and so is one readers disagree on; a role mark whole, or left out whole where
 // the notice would change it, since a role mark cut short would name another role to the session
-// that reads it.
+// that reads it; and a holder epoch of 1 or more, and none for any other, since the notice's
+// envelope refuses an epoch below 1 (contracts.Envelope.Validate) and a notice it refuses would
+// restart the relay on the message.
 func (held noticeTexts) carried(subject string) noticeTexts {
 	topic := held.originalTopic
 	if strings.TrimSpace(topic) == "" || len(topic) > contracts.SubjectMaxBytes {
@@ -324,6 +334,10 @@ func (held noticeTexts) carried(subject string) noticeTexts {
 	if role != held.role {
 		role = ""
 	}
+	var epoch *int64
+	if held.holderEpoch != nil && *held.holderEpoch >= 1 {
+		epoch = held.holderEpoch
+	}
 	return noticeTexts{
 		eventID:        noticeField(held.eventID),
 		originalTopic:  topic,
@@ -331,16 +345,18 @@ func (held noticeTexts) carried(subject string) noticeTexts {
 		sourceSession:  noticeField(held.sourceSession),
 		payloadSummary: noticeField(held.payloadSummary),
 		repo:           noticeRepo(held.repo),
+		holderEpoch:    epoch,
 		role:           role,
 		traceID:        noticeField(held.traceID),
 	}
 }
 
 // cut is relayTooLargePayload's cut of a notice that carries carried of a message that holds held:
-// the name of each text the message holds that the notice does not carry as the message holds it
-// - cut short, left out, or a topic replaced by the stored subject - in the order the payload and
-// then the envelope carry them, and nil when the notice carries every text the message holds
-// whole. A text the message does not hold is no cut, whatever the notice carries in its place.
+// the name of each text the message holds, and of its holder epoch, that the notice does not carry
+// as the message holds it - cut short, left out, or a topic replaced by the stored subject - in the
+// order the payload and then the envelope carry them, and nil when the notice carries every text
+// the message holds whole. A text the message does not hold is no cut, whatever the notice carries
+// in its place.
 func (held noticeTexts) cut(carried noticeTexts) []string {
 	var cut []string
 	for _, text := range []struct {
@@ -353,6 +369,7 @@ func (held noticeTexts) cut(carried noticeTexts) []string {
 		{"source_session", held.sourceSession, carried.sourceSession, false},
 		{"payload_summary", held.payloadSummary, carried.payloadSummary, false},
 		{"repo", held.repo, carried.repo, held.repoUnread},
+		{"holder_epoch", epochText(held.holderEpoch), epochText(carried.holderEpoch), false},
 		{"role", held.role, carried.role, false},
 		{"trace_id", held.traceID, carried.traceID, false},
 	} {
@@ -361,6 +378,14 @@ func (held noticeTexts) cut(carried noticeTexts) []string {
 		}
 	}
 	return cut
+}
+
+// epochText is epoch in decimal, as noticeTexts.cut compares it with the texts, and "" for none.
+func epochText(epoch *int64) string {
+	if epoch == nil {
+		return ""
+	}
+	return strconv.FormatInt(*epoch, 10)
 }
 
 // noticeField is text as a notice carries it: its first non-empty line, cut to
