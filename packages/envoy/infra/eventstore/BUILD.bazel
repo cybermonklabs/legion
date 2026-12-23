@@ -36,7 +36,7 @@ go_test(
         "//packages/envoy/infra/core",
         "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testport/loopbackclaim",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testexec",
         "@com_github_stretchr_testify//require",

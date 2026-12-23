@@ -122,7 +122,7 @@ go_test(
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testport/testloopback",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/webhook",
         "//packages/envoy/natsgrant",

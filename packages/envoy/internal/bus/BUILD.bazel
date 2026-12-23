@@ -391,7 +391,7 @@ go_test(
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/shapetest",
         "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testport/testloopback",
         "//packages/envoy/internal/testsocks5",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",

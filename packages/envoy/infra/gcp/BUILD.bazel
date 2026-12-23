@@ -213,6 +213,7 @@ go_test(
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testport/testloopback",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/natsgrant",
         "//packages/envoy/testcheckout",

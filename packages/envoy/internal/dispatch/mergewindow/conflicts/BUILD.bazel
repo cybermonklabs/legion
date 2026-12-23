@@ -37,7 +37,7 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
         "//packages/envoy/internal/shellword",
-        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testport/testloopback",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testexec",
     ],
