@@ -382,6 +382,9 @@ func testingEvent(s State, at core.Time, e TestingEvent) (State, []Effect) {
 			}
 			continue
 		}
+		if slices.Contains(st.s.Told, Told{Kind: ToldTestingBound, Key: testingReportKey(st.s, t, row)}) {
+			continue
+		}
 		if st.decideTesting(ti, e.Cause) {
 			moved = true
 		}
