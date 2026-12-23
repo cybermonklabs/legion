@@ -86,7 +86,7 @@ case "$*" in
   [[ ! -v GOWORK && ! -v DISPATCH_OPENAPI_PREBUILT ]] ||
     { echo "stand-in bun: the archive inherits another tree's Go workspace or documents" >&2; exit 2; }
   ;;
-'run build:web')
+'--bun run build:web')
   mkdir -p web/dist/assets/sub
   printf '%s\n' '<!doctype html>' \
     '<script type="module" crossorigin src="/assets/index-fixture.js"></script>' \
