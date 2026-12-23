@@ -454,13 +454,12 @@ func dispatchEventProjects(event map[string]json.RawMessage) (owner, child strin
 		}
 		owner = issueProject
 	}
-	switch jsonText(event["type"]) {
-	case "child.added", "child.removed", "child.status":
+	if contracts.IsDispatchChildEvent(jsonText(event["type"])) {
 		fields, err := exactJSONObject(event["payload"])
 		if err != nil {
 			return "", "", true, err
 		}
-		childProject, ok := contracts.IssueProject(jsonText(fields["child_key"]))
+		childProject, ok := contracts.IssueProject(jsonText(fields[contracts.DispatchChildKeyField]))
 		if !ok || issueKey == "" {
 			return "", "", true, nil
 		}

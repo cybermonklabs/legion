@@ -338,6 +338,8 @@ func (options eventListOptions) excludeTypesCondition(arguments ...any) (string,
 	return fmt.Sprintf(" and not (e.type = any($%d))", len(arguments)), arguments
 }
 
+var childEventIssueKeyPattern = "^(" + strings.TrimSuffix(strings.TrimPrefix(contracts.ProjectKeyPattern, "^"), "$") + ")-[0-9]+$"
+
 // childEventVisibility holds parent-owned child events to the project of the child before a
 // page or count is formed. The child's key names its project even after it leaves that parent.
 func childEventVisibility(ctx context.Context, arguments []any) (string, []any) {
@@ -345,9 +347,9 @@ func childEventVisibility(ctx context.Context, arguments []any) (string, []any) 
 	if !held || viewerSeesEveryRow(viewer) {
 		return "", arguments
 	}
-	arguments = append(arguments, access.VisibilityArgument(viewer))
-	childProject := `substring(e.payload->>'child_key' from '^([^-]+)-[0-9]+$')`
-	return ` and (e.type not in ('child.added', 'child.removed', 'child.status') or ` +
+	arguments = append(arguments, contracts.DispatchChildEventTypes(), childEventIssueKeyPattern, access.VisibilityArgument(viewer))
+	childProject := `substring(e.payload->>'` + contracts.DispatchChildKeyField + `' from $` + strconv.Itoa(len(arguments)-1) + `::text)`
+	return ` and (not (e.type = any($` + strconv.Itoa(len(arguments)-2) + `::text[])) or ` +
 		access.ProjectClause(childProject, "$"+strconv.Itoa(len(arguments))) + `)`, arguments
 }
 

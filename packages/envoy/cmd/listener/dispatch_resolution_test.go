@@ -136,6 +136,9 @@ func TestAParentSubscriptionRespectsTheChildsProject(t *testing.T) {
 				if frame.item.EventID == marker.EventID {
 					break
 				}
+				if _, wasPublished := published[frame.item.EventID]; wasPublished {
+					t.Errorf("parent-only subscriber received child event %s: %s", frame.item.EventID, frame.item.Payload)
+				}
 				if strings.Contains(frame.item.Payload, child) || (row.status != "" && strings.Contains(frame.item.Payload, fmt.Sprintf("%q", row.status))) {
 					t.Errorf("parent-only subscriber received private child data: %s", frame.item.Payload)
 				}

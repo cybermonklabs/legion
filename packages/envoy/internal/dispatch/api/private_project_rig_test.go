@@ -61,21 +61,32 @@ func TestIssueActivityRespectsTheChildsProject(t *testing.T) {
 				t.Errorf("after closing the child's project, %s answered %d with ETag %q; want a fresh page",
 					path, conditional.Code, conditional.Header().Get("ETag"))
 			}
-			for _, response := range []*httptest.ResponseRecorder{conditional, rig.send(t, scopedToken, http.MethodGet, path, nil)} {
-				if !strings.Contains(response.Body.String(), `"issue.created"`) ||
+			v2 := strings.HasPrefix(path, "/api/v2/")
+			assertParentOnly := func(response *httptest.ResponseRecorder) {
+				t.Helper()
+				requireTaken(t, "read the parent's visible activity", response, http.StatusOK)
+				var items []model.Event
+				if v2 {
+					page := decodeBody[page[model.Event]](t, response)
+					items = page.Items
+					if page.Total != 1 {
+						t.Errorf("parent-only activity total = %d; want 1", page.Total)
+					}
+				} else {
+					items = decodeBody[[]model.Event](t, response)
+				}
+				if len(items) != 1 || items[0].Type != "issue.created" ||
 					strings.Contains(response.Body.String(), child) || strings.Contains(response.Body.String(), `"in_progress"`) {
-					t.Errorf("parent-only activity reader got %d %s; want the parent's creation and no private child data", response.Code, response.Body)
+					t.Errorf("parent-only activity reader got %s; want only the parent's creation", response.Body)
 				}
 			}
+			assertParentOnly(rig.send(t, scopedToken, http.MethodGet, path, nil))
+			assertParentOnly(conditional)
 			sort := "?order=desc"
-			if strings.HasPrefix(path, "/api/v2/") {
+			if v2 {
 				sort = "?sort=-seq"
 			}
-			newest := rig.send(t, scopedToken, http.MethodGet, path+sort+"&limit=1", nil)
-			if newest.Code != http.StatusOK || !strings.Contains(newest.Body.String(), `"issue.created"`) {
-				t.Errorf("newest visible event: got %d %s, want the parent's creation, not an empty page",
-					newest.Code, newest.Body)
-			}
+			assertParentOnly(rig.send(t, scopedToken, http.MethodGet, path+sort+"&limit=1", nil))
 		})
 	}
 	batch := "/api/v2/events/pages?issue=" + parent + "&events_limit=1"
