@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -28,10 +29,10 @@ const fixedNamingRetry = 2 * time.Second
 // logged, not the start's end, since every session-consumer call refuses until the bucket, its
 // sentinel and the cutover are there, and /healthz names what is missing meanwhile. An error ends
 // the start.
-func startConsumerNaming(host bool, consumers *bus.SessionConsumers, client *bus.Client, met *metrics.Registry, logger *logging.Logger, converted func(error)) error {
+func startConsumerNaming(cfg config.Service, consumers *bus.SessionConsumers, client *bus.Client, met *metrics.Registry, logger *logging.Logger, converted func(error)) error {
 	if !consumers.Fresh() {
 		gated := []gatedConnection{{name: "session consumers", connection: consumers}, {name: "durable", connection: client}}
-		return guardFixedNaming(context.Background(), host, gated, logger, fixedNamingRetry, converted)
+		return guardFixedNaming(context.Background(), cfg, gated, logger, fixedNamingRetry, converted)
 	}
 	names := met.NewCounter("envoy_session_consumer_names_total", "Session consumer selection steps in the fresh naming mode, by op (select, create, replace, delete, recover, missing_current, last_floor, cleanup) and outcome (ok, adopted, retired, refused, conflict, limit, error)")
 	consumers.ObserveNames(func(op consumernames.Operation, outcome consumernames.Outcome) {
@@ -71,11 +72,19 @@ type gatedConnection struct {
 // server log a permissions violation at every start and connect; natsgrant.Host is retiring (plan
 // E's t-e-59 deletes it), no production connection holds it, and the cutover's window has the
 // precondition that no host listener runs at or after it, so a host listener never meets a
-// converted bucket and its durable is never converted.
-func guardFixedNaming(ctx context.Context, host bool, connections []gatedConnection, logger *logging.Logger, interval time.Duration, converted func(error)) error {
-	if host {
+// converted bucket and its durable is never converted. A listener whose user holds no
+// session-consumer grant (ENVOY_NO_SESSION_CONSUMER_GRANT, the listener beside envoy-dispatch)
+// skips both too: its user holds no read of the bucket either, and the refusal each read would
+// meet answers no marker (awaitFixedNaming), so the read could change nothing it does.
+func guardFixedNaming(ctx context.Context, cfg config.Service, connections []gatedConnection, logger *logging.Logger, interval time.Duration, converted func(error)) error {
+	switch {
+	case cfg.HostListener:
 		logger.Info("a host's listener runs fixed consumer names for good and reads no cutover marker",
 			slog.String("role", bus.ListenerRoleHost), slog.String("bucket", consumernames.SessionBucket))
+		return nil
+	case cfg.NoSessionConsumerGrant:
+		logger.Info("a listener whose NATS user holds no session-consumer grant runs fixed consumer names and reads no cutover marker",
+			slog.String("setting", bus.NoSessionConsumerGrantEnvVar), slog.String("bucket", consumernames.SessionBucket))
 		return nil
 	}
 	for _, gated := range connections {

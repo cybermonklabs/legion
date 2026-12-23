@@ -59,6 +59,11 @@ type Service struct {
 	// cutover marker and owns no stream. The fresh naming mode and ENVOY_SESSION_MAX_AGE are
 	// refused beside it.
 	HostListener bool
+	// NoSessionConsumerGrant is ENVOY_NO_SESSION_CONSUMER_GRANT=true
+	// (bus.ParseNoSessionConsumerGrant): the listener's NATS user holds none of the session
+	// consumers' calls and no read of their selection bucket, as Dispatch's user does not, so the
+	// listener makes none of them and answers each caller as a refusal of the grant answers it.
+	NoSessionConsumerGrant bool
 	// EdgeProjects is ENVOY_EDGE_PROJECTS (parseEdgeProjects): the project keys an edge listener
 	// serves, sorted, each once. Non-empty is edge mode, in which the listener runs under the edge
 	// listener's NATS grant for these projects (natsgrant.Edge; cmd/listener's edge_nats.go) and
@@ -157,6 +162,10 @@ func Load(defaultPort int) (Service, error) {
 	if err != nil {
 		return Service{}, err
 	}
+	noSessionConsumerGrant, err := bus.ParseNoSessionConsumerGrant(os.Getenv(bus.NoSessionConsumerGrantEnvVar))
+	if err != nil {
+		return Service{}, err
+	}
 	if hostListener && consumerNames == consumernames.ModeFresh {
 		return Service{}, fmt.Errorf("%s=%s with %s=%s: a host's listener runs fixed names for good, since the NATS user its sessions share holds no selection bucket and no fresh name",
 			bus.ListenerRoleEnvVar, bus.ListenerRoleHost, consumernames.ModeEnvVar, consumernames.ModeFresh)
@@ -189,6 +198,7 @@ func Load(defaultPort int) (Service, error) {
 		ListenSocket:             listenSocket,
 		ConsumerNames:            consumerNames,
 		HostListener:             hostListener,
+		NoSessionConsumerGrant:   noSessionConsumerGrant,
 		EdgeProjects:             edgeProjects,
 	}, nil
 }

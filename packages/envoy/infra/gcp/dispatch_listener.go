@@ -32,7 +32,10 @@ import (
 // projected token's, which follows core's rendering, in the place the seed's always held.
 // The listener serves on every address of its pod, and its API refuses to start on a non-loopback
 // listen host without a bearer (packages/envoy/cmd/listener/apiauth.go), so the environment names
-// the bearer in Secret listenerSecret.
+// the bearer in Secret listenerSecret. The listener connects as Dispatch's NATS user
+// (natsgrant.Dispatch), which holds none of the session consumers' calls, and
+// bus.NoSessionConsumerGrantEnvVar says so, so it sends none: each would be refused and logged at
+// ERROR by the listener and the hub. A listener build that does not know the variable ignores it.
 func dispatchListenerEnv(s dispatchSettings, natsCredential corev1.EnvVarArgs, listenerSecret, url string) (corev1.EnvVarArray, error) {
 	if s.natsInCluster && bus.LocalNATSURL(url) {
 		return nil, core.InputErrorf("natsUrl", "natsUrl names a local NATS server; with natsInCluster the pods dial it directly, so the URL must name the hub's in-cluster Service")
@@ -58,6 +61,7 @@ func dispatchListenerEnv(s dispatchSettings, natsCredential corev1.EnvVarArgs, l
 	values := envVars(env)
 	values = append(values, natsCredential)
 	values = append(values, secretEnv("ENVOY_API_TOKEN", listenerSecret, "ENVOY_API_TOKEN"))
+	values = append(values, valueEnv(bus.NoSessionConsumerGrantEnvVar, "true"))
 	return values, nil
 }
 

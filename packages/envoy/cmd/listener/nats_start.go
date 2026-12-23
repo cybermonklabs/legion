@@ -151,9 +151,19 @@ func openListenerBus(cfg config.Service, edge *edgeGrant, instance string, start
 // client, stream, and, on an edge listener, its inbox prefix (edgeGrant.connectOptions), waiting out
 // a refusal of the credential under the start's bound (natsStart.options), which /healthz reports
 // while it lasts, and forgotten once its connect gets in, before the check of the server's version
-// that follows it.
+// that follows it. Where cfg says the listener's NATS user holds no session-consumer grant, the
+// delivery refuses every session-consumer call itself (sessionDelivery.noConsumerGrant).
 func startSessionDelivery(cfg config.Service, inactiveThreshold time.Duration, stream *bus.Client, logger *logging.Logger, edge *edgeGrant, start *natsStart) (*sessionDelivery, error) {
-	return connectSessionDelivery(cfg.NATSURLs, inactiveThreshold, stream, logger, append(edge.connectOptions(), start.options()...)...)
+	delivery, err := connectSessionDelivery(cfg.NATSURLs, inactiveThreshold, stream, logger, append(edge.connectOptions(), start.options()...)...)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.NoSessionConsumerGrant {
+		delivery.noConsumerGrant = true
+		logger.Info("the NATS user holds no session-consumer grant, so this listener makes no session-consumer call: every registration is refused no_grant, and it runs no takeover pass, holds no copy for a session's consumer and deletes no consumer of a session it reaps",
+			slog.String("setting", bus.NoSessionConsumerGrantEnvVar))
+	}
+	return delivery, nil
 }
 
 // healthz is next, answering /healthz, behind the start's own answer while it waits out a refusal

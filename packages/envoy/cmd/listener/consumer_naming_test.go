@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -91,10 +92,13 @@ func TestAFixedModeStartThatCannotReadTheMarkerWaits(t *testing.T) {
 
 // A host listener reads no selection marker: it connects as the NATS user its host's sessions
 // share (natsgrant.Host), which holds no read of the bucket, so a read would only have the server
-// log a permissions violation at every start and connect, and it runs fixed names for good.
-// Proved over a converted bucket and a user the server lets read it: the host role's guard lets
-// the start go on where a read would have refused it, and so returns before it shuts the marker
-// gate (GateOnMarker), which only a listener of no role gets. The control is the same guard for a
+// log a permissions violation at every start and connect, and it runs fixed names for good. Nor
+// does a listener whose configuration says its NATS user holds no session-consumer grant
+// (config.Service.NoSessionConsumerGrant), as the listener beside envoy-dispatch's says of
+// Dispatch's user (natsgrant.Dispatch), which holds no read of the bucket either.
+// Proved over a converted bucket and a user the server lets read it: each guard lets the start go
+// on where a read would have refused it, and so returns before it shuts the marker gate
+// (GateOnMarker), which only a listener of no role gets. The control is the same guard for a
 // listener of no role, which reads the marker and refuses.
 func TestAHostListenerReadsNoSelectionMarker(t *testing.T) {
 	t.Parallel()
@@ -113,10 +117,13 @@ func TestAHostListenerReadsNoSelectionMarker(t *testing.T) {
 	logger := logging.NewWithWriter("test", io.Discard)
 	converted := func(err error) { t.Errorf("the reconnect check stopped the listener: %v", err) }
 
-	if err := guardFixedNaming(ctx, false, []gatedConnection{sessionGated(consumers)}, logger, time.Second, converted); !errors.Is(err, bus.ErrConvertedStore) {
+	if err := guardFixedNaming(ctx, config.Service{}, []gatedConnection{sessionGated(consumers)}, logger, time.Second, converted); !errors.Is(err, bus.ErrConvertedStore) {
 		t.Fatalf("control: the guard of a listener of no role over a converted bucket = %v, want bus.ErrConvertedStore", err)
 	}
-	if err := guardFixedNaming(ctx, true, []gatedConnection{sessionGated(consumers)}, logger, time.Second, converted); err != nil {
+	if err := guardFixedNaming(ctx, config.Service{HostListener: true}, []gatedConnection{sessionGated(consumers)}, logger, time.Second, converted); err != nil {
 		t.Fatalf("the guard of a host listener = %v, want the start to go on with no marker read", err)
+	}
+	if err := guardFixedNaming(ctx, config.Service{NoSessionConsumerGrant: true}, []gatedConnection{sessionGated(consumers)}, logger, time.Second, converted); err != nil {
+		t.Fatalf("the guard of a listener whose user holds no session-consumer grant = %v, want the start to go on with no marker read", err)
 	}
 }

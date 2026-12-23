@@ -16,12 +16,14 @@ type clickHouseDurableCreator interface {
 // listener whose NATS user holds the session consumers' calls makes it: one that owns the stream
 // (edge nil), is no host's, and whose consumer-grant answer (holds, the session delivery's
 // holdsConsumerGrant) is yes. So the listener beside envoy-dispatch, whose user (natsgrant.Dispatch)
-// holds none of those calls, sends no request for the durable; its answer, false with no error,
-// comes from the probe that answer makes once per refusal episode anyway, and a host's listener
-// asks nothing. A grant read that got no answer returns its error: the durable is not created, and
-// the error is logged at WARN, since nothing asks again until the next start; it is never read as
-// a refusal. It reports whether it asked for the durable, and whether a listener that owns the
-// stream could not read its grant (unread); the create logs its own failure and ends no start.
+// holds none of those calls, sends no request for the durable: its answer is false with no error,
+// and no call, where its configuration says its user holds no session-consumer grant
+// (ENVOY_NO_SESSION_CONSUMER_GRANT), and else from the probe that answer makes once per refusal
+// episode anyway; a host's listener asks nothing. A grant read that got no answer returns its
+// error: the durable is not created, and the error is logged at WARN, since nothing asks again
+// until the next start; it is never read as a refusal. It reports whether it asked for the
+// durable, and whether a listener that owns the stream could not read its grant (unread); the
+// create logs its own failure and ends no start.
 func ensureClickHouseDurable(ctx context.Context, logger *slog.Logger, edge *edgeGrant, host bool, holds func(context.Context) (bool, error), client clickHouseDurableCreator) (asked, unread bool) {
 	if edge != nil || host {
 		return false, false

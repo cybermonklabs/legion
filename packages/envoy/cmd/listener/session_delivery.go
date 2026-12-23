@@ -351,6 +351,11 @@ type sessionDelivery struct {
 	// refusal episode (keepObserved). The next interval deletes each by that name with no list
 	// (failedDeletes, retryFailedDeletes, session_consumer_delete.go).
 	failed failedDeletes
+	// noConsumerGrant is the configuration's word that this listener's NATS user holds none of the
+	// session consumers' calls (config.Service.NoSessionConsumerGrant), set before the delivery is
+	// used. A refusal episode then stands for the process's life (refusingAt), so no caller sends a
+	// call the server would refuse, and each is answered as within any refusal episode.
+	noConsumerGrant bool
 	// grantMu guards the refusal episode below.
 	grantMu sync.Mutex
 	// noGrantUntil is when the registrations' calls may probe the grant again after a refusal for
@@ -1835,11 +1840,12 @@ func (m *sessionDelivery) grantRefused() bool {
 	return m.refusingAt(m.now())
 }
 
-// refusingAt reports whether a refusal episode runs at now: a refusal for want of a grant was met
-// less than noGrantBackoff before it (grantRefusal). It is the one test of the episode, which
-// grantRefused and grantKnown both read; the caller holds grantMu.
+// refusingAt reports whether a refusal episode runs at now: the configuration says the user holds
+// no grant (noConsumerGrant), or a refusal for want of a grant was met less than noGrantBackoff
+// before it (grantRefusal). It is the one test of the episode, which grantRefused and grantKnown
+// both read; the caller holds grantMu.
 func (m *sessionDelivery) refusingAt(now time.Time) bool {
-	return !m.noGrantUntil.IsZero() && now.Before(m.noGrantUntil)
+	return m.noConsumerGrant || (!m.noGrantUntil.IsZero() && now.Before(m.noGrantUntil))
 }
 
 // granted caches a successful consumer operation the server answered and ends a refusal episode,
@@ -1882,8 +1888,10 @@ func (m *sessionDelivery) grantKnown() (holds, known bool) {
 // host's hold none of (listenerDeliveryHandlerConfig.consumerGrant). It answers from grantKnown while an answer stands,
 // with no call: a registration of a listener that relays sessions keeps the yes fresh. Otherwise it
 // asks the server with one bounded consumer list (bus.SessionConsumers.ProbeConsumerCalls).
-// A refusal starts an episode as any consumer call's does, so Dispatch's listener is refused
-// that list once per episode, and an answer counts as a call that succeeded. A read that did not
+// A refusal starts an episode as any consumer call's does, so a listener whose user holds none of
+// the calls is refused that list once per episode, and an answer counts as a call that succeeded.
+// The listener beside envoy-dispatch, whose configuration says its user holds none
+// (noConsumerGrant), is answered no with no call at all. A read that did not
 // answer is no answer: its error is returned, which the takeover pass's caller logs, and a loss of
 // the connection among them is waited for with the role's guard let go and the records read again
 // (handOverTakenRole). Callers hold grantProbeMu from entry, so those that ask together take one

@@ -143,6 +143,40 @@ func TestLoadReadsTheListenerRole(t *testing.T) {
 	}
 }
 
+// ENVOY_NO_SESSION_CONSUMER_GRANT says the listener's NATS user holds no session-consumer grant:
+// true is that, unset and false are not, and any other value refuses the start, naming the
+// variable and the value, since a misspelt true would leave the listener sending refused calls.
+func TestLoadReadsTheNoSessionConsumerGrantSetting(t *testing.T) {
+	for _, test := range []struct {
+		value   string
+		set     bool
+		refused bool
+	}{
+		{value: ""},
+		{value: "false"},
+		{value: "true", set: true},
+		{value: "True", refused: true},
+		{value: "1", refused: true},
+		{value: " true", refused: true},
+	} {
+		t.Run(fmt.Sprintf("%q", test.value), func(t *testing.T) {
+			t.Setenv("ENVOY_MACHINE_ID", "test-machine")
+			t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
+			t.Setenv("ENVOY_NO_SESSION_CONSUMER_GRANT", test.value)
+			service, err := Load(9020)
+			if test.refused {
+				if err == nil || !strings.Contains(err.Error(), "ENVOY_NO_SESSION_CONSUMER_GRANT") || !strings.Contains(err.Error(), fmt.Sprintf("%q", test.value)) {
+					t.Fatalf("Load = %+v, %v; want a refusal naming ENVOY_NO_SESSION_CONSUMER_GRANT and %q", service, err, test.value)
+				}
+				return
+			}
+			if err != nil || service.NoSessionConsumerGrant != test.set {
+				t.Fatalf("Load = no session-consumer grant %v, %v; want %v", service.NoSessionConsumerGrant, err, test.set)
+			}
+		})
+	}
+}
+
 // listeningDescriptor opens a listening loopback socket and returns its descriptor number and
 // address, for ENVOY_LISTEN_FD to name in this process.
 func listeningDescriptor(t *testing.T) (string, *net.TCPAddr) {
