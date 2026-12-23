@@ -180,7 +180,8 @@ private theorem decisionFixtureFence (s : RuleRunner.State)
   have known : NativeDrain.Step s.native.drain s.fleet .dispatch (.fence 0 .a1)
       (fenced s).native.drain (fenced s).fleet := by
     simpa only [fenced, rowValue, epoch, Nat.zero_add] using native
-  have actual := RuleRunner.Step.drain s rfl known (by intro _ attached; rw [coherent] at attached; cases attached)
+  have actual := RuleRunner.Step.drain (rules := Original) s rfl known
+    (by intro _ attached; rw [coherent] at attached; cases attached)
     (Or.inr (Or.inr (by intro attached; rw [coherent] at attached; cases attached))) trivial
   simpa only [fenced, untracked, Option.map_none] using actual
 

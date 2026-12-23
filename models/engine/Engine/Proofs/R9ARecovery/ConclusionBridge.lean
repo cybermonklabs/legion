@@ -16,23 +16,29 @@ private theorem conclusionLabelImpliesExit {s : RuleRunner.State} {event issue g
   · exact Or.inr (Or.inr ⟨attached, Or.inl ⟨epoch, target, label⟩⟩)
   · exact Or.inr (Or.inr ⟨attached, Or.inr ⟨epoch, label⟩⟩)
 
+private theorem nativeExitHasDispatchOwner {s t : NativeDrain.State} {f g : TimedFleet.State} {p e issue}
+    (move : NativeDrain.Step s f p e t g)
+    (exit : (∃ epoch target, e = .finishSwitch issue epoch target) ∨ (∃ epoch, e = .abortSwitch issue epoch)) :
+    p = .dispatch := by
+  rcases exit with ⟨epoch, target, rfl⟩ | ⟨epoch, rfl⟩ <;> cases move <;> rfl
+
+private theorem attachedExitHasDispatchOwner {rules : Rules} {s t : RuleRunner.State} {p event}
+    (move : RuleRunner.Step rules s p (.mode event) t)
+    (exit : (∃ epoch target, event = .finishSwitch epoch target) ∨ (∃ epoch, event = .abortSwitch epoch)) :
+    p = .dispatch := by
+  rcases exit with ⟨epoch, target, rfl⟩ | ⟨epoch, rfl⟩ <;> cases move <;> cases ‹OpaqueModeDrain.Step _ _ _ _ _› <;> rfl
+
 private theorem drainExitOwned (r : Runner Original) (n issue : Nat)
     (exit : Outbox.DrainExitLabel (r.state n) (r.event n) issue) : r.owner n = .dispatch := by
   rcases exit with ⟨epoch, target, label⟩ | ⟨epoch, label⟩ | ⟨bound, ⟨epoch, target, label⟩ | ⟨epoch, label⟩⟩
   · have edge := (r.nativeStepAt n _ label (by intro _ impossible; cases impossible)).drainEffect
-    cases edge
-    rfl
+    exact nativeExitHasDispatchOwner edge (Or.inl ⟨epoch, target, rfl⟩)
   · have edge := (r.nativeStepAt n _ label (by intro _ impossible; cases impossible)).drainEffect
-    cases edge
-    rfl
+    exact nativeExitHasDispatchOwner edge (Or.inr ⟨epoch, rfl⟩)
   · have edge := r.nativeStepAt n _ label (by intro _ impossible; cases impossible)
-    cases edge
-    cases ‹OpaqueModeDrain.Step _ _ _ _ _›
-    rfl
+    exact attachedExitHasDispatchOwner edge (Or.inl ⟨epoch, target, rfl⟩)
   · have edge := r.nativeStepAt n _ label (by intro _ impossible; cases impossible)
-    cases edge
-    cases ‹OpaqueModeDrain.Step _ _ _ _ _›
-    rfl
+    exact attachedExitHasDispatchOwner edge (Or.inr ⟨epoch, rfl⟩)
 
 /-- A surviving fence does not drift to a later issue mode stamp before its
 first actual finish or abort. This applies to either control route. -/

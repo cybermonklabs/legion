@@ -17,7 +17,8 @@ private def WorkBirth (s t : World) : Prop :=
       ∃ id d, s.agents.decisions id = some d ∧ t.agents.decisions id = some d ∧
         d.key = ⟨issue, req.runEpoch⟩ ∧ d.request = req ∧
         s.canClaimWorker d ∧ t.dispatch.decided id = some d.work ∧
-        t.dispatch.work issue req = some d.work ∧ t.daemon.attempts d.work.worker = none
+        t.dispatch.work issue req = some d.work ∧ t.daemon.attempts d.work.worker = none ∧
+        s.dispatch.decided id = none ∧ ∃ owed, s.dispatch.obligations id = some owed ∧ owed.key = d.key
 
 private def AuthoredBirth (s t : World) : Prop :=
   ∀ id d, s.agents.decisions id = none → t.agents.decisions id = some d →
@@ -174,7 +175,7 @@ private theorem coreHistory {s t : World} {p e} (move : Move s p e t) : ActionHi
           exact anchored.trans requestKey.symm
         have available := authority.2.2.2.2.2.2
         refine ⟨x, current, requestKey, authority.2.2.2.2.1, id, d, decision, decision, scope, rfl,
-          available, by simp [put], ?_, available.2.1⟩
+          available, by simp [put], ?_, available.2.1, uncommitted, owed, obligation, answers⟩
         change (if owed.key.issue = owed.key.issue then record else s.dispatch.work owed.key.issue) d.request = _
         rw [ite_eq_left rfl]
         exact writtenWorkExists check
@@ -444,9 +445,29 @@ theorem workerIntentHasExactDecision (r : Runner Original) (input : InputTrace)
       t.dispatch.work issue req = some d.work ∧ t.daemon.attempts d.work.worker = none := by
   change (world (r.state n)).dispatch.work issue req = none ∧
     (world (r.state (n+1))).dispatch.work issue req ≠ none at intent
-  exact ((historyAt r n).2.2.2.2.1 issue req intent.1 intent.2).choose_spec.2.2.2
+  obtain ⟨_, _, _, _, id, d, signed, kept, scope, request, claim, committed, worker, vacant, _, _⟩ :=
+    (historyAt r n).2.2.2.2.1 issue req intent.1 intent.2
+  exact ⟨id, d, signed, kept, scope, request, claim, committed, worker, vacant⟩
 
 #print axioms workerIntentHasExactDecision
+
+/-- The accepted worker intent is the first commit of its exact authored
+decision and reads the very obligation that commit consumes. -/
+theorem workerIntentHasFreshDecisionCapture (r : Runner Original) (input : InputTrace)
+    (n issue : Nat) (req : V3.RequestKey)
+    (intent : (project r input).actionIntent n issue (.worker req)) :
+    let s := world (r.state n)
+    let t := world (r.state (n+1))
+    ∃ id d, s.agents.decisions id = some d ∧ t.agents.decisions id = some d ∧
+      d.key = ⟨issue, req.runEpoch⟩ ∧ d.request = req ∧
+      s.canClaimWorker d ∧ t.dispatch.decided id = some d.work ∧
+      t.dispatch.work issue req = some d.work ∧ t.daemon.attempts d.work.worker = none ∧
+      s.dispatch.decided id = none ∧ ∃ owed, s.dispatch.obligations id = some owed ∧ owed.key = d.key := by
+  change (world (r.state n)).dispatch.work issue req = none ∧
+    (world (r.state (n+1))).dispatch.work issue req ≠ none at intent
+  exact ((historyAt r n).2.2.2.2.1 issue req intent.1 intent.2).choose_spec.2.2.2
+
+#print axioms workerIntentHasFreshDecisionCapture
 
 /-- Before authoring, the exact obligation already belonged to this
 decision's run. A different action with the same report key cannot supply

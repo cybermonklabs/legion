@@ -89,6 +89,20 @@ private theorem legacyCutsResolveWhenDebtRetained (s : NativeDutyDrain.State) (f
   cases decided : (NativeDutyDrain.world f).dispatch.decided id <;>
     simp [captured, stored, source, scope, visible, named, active, decided]
 
+private theorem nativeFenceKeepsWorkSource {s t : NativeDrain.State} {f g : TimedFleet.State} {p issue target}
+    (step : NativeDrain.Step s f p (.fence issue target) t g) (id : Nat) :
+    (NativeDrain.world g).dispatch.obligations id = (NativeDrain.world f).dispatch.obligations id ∧
+    (NativeDrain.world g).daemon.nudged id = (NativeDrain.world f).daemon.nudged id := by
+  cases step
+  exact ⟨rfl, rfl⟩
+
+private theorem attachedFenceKeepsWorkSource {rules : Rules} {s t : RuleRunner.State} {p target}
+    (step : RuleRunner.Step rules s p (.mode (.fence target)) t) (id : Nat) :
+    (world t).dispatch.obligations id = (world s).dispatch.obligations id ∧
+    (world t).daemon.nudged id = (world s).daemon.nudged id := by
+  cases step
+  exact ⟨rfl, rfl⟩
+
 private theorem actualFenceKeepsWorkSource (r : Runner Original) (fence issue : Nat) (target : OpaqueModeDrain.Mode)
     (route : r.event fence = .drain (.fence issue target) ∨
       ((r.state fence).modeIssue = some issue ∧ r.event fence = .mode (.fence target))) (id : Nat) :
@@ -96,12 +110,9 @@ private theorem actualFenceKeepsWorkSource (r : Runner Original) (fence issue : 
     ((world (r.state (fence+1))).daemon.nudged id = (world (r.state fence)).daemon.nudged id) := by
   rcases route with native | ⟨_, attached⟩
   · have actual := r.nativeStepAt fence _ native (by intro _ impossible; cases impossible)
-    cases actual
-    cases ‹NativeDrain.Step _ _ _ (.fence _ _) _ _›
-    exact ⟨rfl, rfl⟩
+    exact nativeFenceKeepsWorkSource actual.drainEffect id
   · have actual := r.nativeStepAt fence _ attached (by intro _ impossible; cases impossible)
-    cases actual
-    exact ⟨rfl, rfl⟩
+    exact attachedFenceKeepsWorkSource actual id
 
 /-- During an admitted legacy drain, every captured native-origin nudge
 already has an exact typed resolution. A legacy debt not captured at this

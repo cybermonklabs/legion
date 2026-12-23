@@ -85,7 +85,7 @@ theorem noLateReplacementKeepsSourceRun (r : Runner Original) (source query : Na
       (Nat.le_trans later (Nat.le_max_left _ _)) initial with current | replaced
     · exact current
     · exact (notReplaced (max m query) (Nat.le_max_right _ _) replaced).elim
-  obtain ⟨x, known, xKey, _⟩ := initial
+  obtain ⟨x, known, xKey, xLive⟩ := initial
   obtain ⟨middle, seen, lower⟩ := R9A.issueRunEpochNeverDecreases r source key.issue x known m later
   obtain ⟨future, stored, upper⟩ := R9A.issueRunEpochNeverDecreases r m key.issue middle seen (max m query) (Nat.le_max_left _ _)
   obtain ⟨actual, present, scope, _⟩ := futureCurrent
@@ -100,8 +100,33 @@ theorem noLateReplacementKeepsSourceRun (r : Runner Original) (source query : Na
   have exactKey : middle.key key.issue = key := by
     cases key with
     | mk issue epoch => exact congrArg (EscalationKey.mk issue) exactEpoch
-  exact currentAtSameLaterKey r source m key later initial middle seen exactKey
+  exact currentAtSameLaterKey r source m key later ⟨x, known, xKey, xLive⟩ middle seen exactKey
 
 #print axioms noLateReplacementKeepsSourceRun
+
+/-- An active run at both ends of an interval remains current throughout
+it. No earlier replacement can be hidden by a later mode change. -/
+theorem sameRunRemainsCurrentBetween (r : Runner Original) (start finish : Nat) (key : EscalationKey)
+    (initial : (timed (r.state start)).current key) (final : (timed (r.state finish)).current key) :
+    ∀ m, start ≤ m → m ≤ finish → (timed (r.state m)).current key := by
+  intro m later earlier
+  obtain ⟨x, known, xKey, xLive⟩ := initial
+  obtain ⟨middle, seen, lower⟩ := R9A.issueRunEpochNeverDecreases r start key.issue x known m later
+  obtain ⟨last, stored, upper⟩ := R9A.issueRunEpochNeverDecreases r m key.issue middle seen finish earlier
+  obtain ⟨actual, present, scope, _⟩ := final
+  have same := Option.some.inj (stored.symm.trans present)
+  subst actual
+  have exactEpoch : middle.row.basis.epoch = key.epoch := by
+    have left := congrArg EscalationKey.epoch xKey
+    have right := congrArg EscalationKey.epoch scope
+    change key.epoch = x.row.basis.epoch at left
+    change key.epoch = last.row.basis.epoch at right
+    omega
+  have exactKey : middle.key key.issue = key := by
+    cases key with
+    | mk issue epoch => exact congrArg (EscalationKey.mk issue) exactEpoch
+  exact currentAtSameLaterKey r start m key later ⟨x, known, xKey, xLive⟩ middle seen exactKey
+
+#print axioms sameRunRemainsCurrentBetween
 
 end Engine.V7.Contracts.Proofs.R9ARecovery

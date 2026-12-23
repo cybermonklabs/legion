@@ -112,7 +112,7 @@ private theorem nativeKeepsExistingNudge {s t : RuleRunner.State} {p event}
         ).workerNudges (query, id) = _
       split
       · rfl
-      · exact seededDifferentKeepsNudge _ _ _ _ _ _ _ different
+      · exact seededDifferentKeepsNudge _ _ _ _ _ _ _ source different
 
 private theorem keepsExistingNudge {s t : RuleRunner.State} {p event}
     (move : RuleRunner.Step Original s p event t) (issue id : Nat)
@@ -160,7 +160,7 @@ theorem installedNudgeStaysBeforeExactExit (r : Runner Original) (start finish i
     | none =>
       have step := r.valid (start+k)
       rw [sender] at step
-      exact (keepsExistingNudge (by simpa [Runner.policy] using step.1) issue id (by simp [old.1])
+      exact (keepsExistingNudge (by simpa [Runner.policy, Nat.add_assoc] using step.1) issue id (by simp [old.1])
         (noExit (start+k) (by omega) (by omega))).trans old.2
 
 #print axioms installedNudgeStaysBeforeExactExit

@@ -95,6 +95,10 @@ private theorem fleetKeepsEnvelopes {s t : Fleet.State} {p e} (move : Fleet.Step
       split <;> exact fun _ _ saved => saved
     case worldEvent => exact coreKeepsEnvelopes (by assumption)
     all_goals exact (show False from by assumption).elim
+private theorem coreEnvelopesEqual {s t : World} {p e} (move : Move s p e t) :
+    t.dispatch.workRejections = s.dispatch.workRejections := by
+  cases move <;> rfl
+
 
 private theorem rejectionFromWorkStep {s t : WorkState} {p e} (move : WorkStep s p e t)
     (allowed : Fleet.allowWork e) (query : Nat) (envelope : WorkRejection)
@@ -106,8 +110,9 @@ private theorem rejectionFromWorkStep {s t : WorkState} {p e} (move : WorkStep s
   case engine => exact allowed.elim
   case external => exact allowed.elim
   case execute =>
-    -- A core work effect never writes an additional rejection envelope.
-    cases ‹Move _ _ _ _› <;> (rw [absent] at wrote; cases wrote)
+    change _ = _ at wrote
+    rw [coreEnvelopesEqual (by assumption), absent] at wrote
+    cases wrote
   case refuse =>
     expose_names
     cases duty with

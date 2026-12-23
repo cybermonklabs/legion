@@ -50,7 +50,7 @@ private theorem nativeFenceCoordinates {d next : NativeDrain.State} {f g : Timed
   have same : old = mode := OpaqueModeDrain.Phase.active.inj (active_1.symm.trans active)
   subst old
   have generation : x.modeEpoch = epoch := epoch_1.symm.trans stamp
-  simp [NativeDrain.State.ledger, NativeDrain.State.setControl, NativeDrain.State.freezeWorkers, put, generation]
+  simp [NativeDrain.State.ledger, NativeDrain.State.setControl, NativeDrain.State.freezeWorkers, put, generation, same]
 
 private theorem actualFenceAdvances (r : Runner Original) (n issue epoch : Nat) (old target : Mode) {limits : Limits}
     (configured : (r.state n).native.limits = some limits)
@@ -68,6 +68,19 @@ private theorem actualFenceAdvances (r : Runner Original) (n issue epoch : Nat) 
     rw [policy] at actual
     exact attachedFenceCoordinates actual configured bound before.1 before.2.1
 
+private theorem nativeFencePriorPhase {d next : NativeDrain.State} {f g : TimedFleet.State} {p issue target}
+    (move : NativeDrain.Step d f p (.fence issue target) next g) :
+    ∃ old, (d.ledger f issue).phase = .active old := by
+  cases move
+  exact ⟨_, by assumption⟩
+
+private theorem attachedFencePriorPhase {rules : Rules} {s t : RuleRunner.State} {p target}
+    (move : RuleRunner.Step rules s p (.mode (.fence target)) t) :
+    ∃ old, s.mode.phase = .active old := by
+  cases move
+  obtain ⟨old, prior, _⟩ := opaqueFenceAdvances (by assumption : OpaqueModeDrain.Step _ _ _ _ _)
+  exact ⟨old, prior⟩
+
 /-- A second fence cannot overtake a drain on the same issue. -/
 theorem selectedFenceRequiresActive (r : Runner Original) (n issue : Nat) (target : Mode) {limits : Limits}
     (configured : (r.state n).native.limits = some limits)
@@ -75,19 +88,26 @@ theorem selectedFenceRequiresActive (r : Runner Original) (n issue : Nat) (targe
       ((r.state n).modeIssue = some issue ∧ r.event n = .mode (.fence target))) :
     ∃ old, ((r.state n).native.drain.ledger (timed (r.state n)) issue).phase = .active old := by
   rcases label with native | ⟨bound, attached⟩
-  · have edge := (r.nativeStepAt n _ native (by intro _ impossible; cases impossible)).drainEffect
-    cases edge
-    exact ⟨_, by assumption⟩
+  · exact nativeFencePriorPhase (r.nativeStepAt n _ native (by intro _ impossible; cases impossible)).drainEffect
   · have edge := r.nativeStepAt n _ attached (by intro _ impossible; cases impossible)
     have agreement := (edge.attachedControlAgreesAtPhaseEdge configured bound rfl).1
-    have prior : ∃ old, (r.state n).mode.phase = .active old := by
-      cases edge
-      cases ‹OpaqueModeDrain.Step _ _ _ _ _›
-      exact ⟨_, by assumption⟩
-    obtain ⟨old, active⟩ := prior
+    obtain ⟨old, active⟩ := attachedFencePriorPhase edge
     exact ⟨old, agreement.trans active⟩
 
 #print axioms selectedFenceRequiresActive
+
+private theorem nativeExitPriorPhase {d next : NativeDrain.State} {f g : TimedFleet.State} {p event issue}
+    (move : NativeDrain.Step d f p event next g)
+    (exit : (∃ epoch target, event = .finishSwitch issue epoch target) ∨ (∃ epoch, event = .abortSwitch issue epoch)) :
+    ∃ old target, (d.ledger f issue).phase = .draining old target := by
+  rcases exit with ⟨epoch, target, rfl⟩ | ⟨epoch, rfl⟩ <;> cases move <;> exact ⟨_, _, by assumption⟩
+
+private theorem attachedExitPriorPhase {rules : Rules} {s t : RuleRunner.State} {p event}
+    (move : RuleRunner.Step rules s p (.mode event) t)
+    (exit : (∃ epoch target, event = .finishSwitch epoch target) ∨ (∃ epoch, event = .abortSwitch epoch)) :
+    ∃ old target, s.mode.phase = .draining old target := by
+  rcases exit with ⟨epoch, target, rfl⟩ | ⟨epoch, rfl⟩ <;> cases move <;>
+    cases ‹OpaqueModeDrain.Step _ _ _ _ _› <;> exact ⟨_, _, by assumption⟩
 
 private theorem exitRequiresDraining (r : Runner Original) (n issue generation : Nat) {limits : Limits}
     (configured : (r.state n).native.limits = some limits)
@@ -95,26 +115,16 @@ private theorem exitRequiresDraining (r : Runner Original) (n issue generation :
     ∃ old target, IssueDrainPhase (r.state n) issue old target := by
   rcases exit with ⟨epoch, target, label, _⟩ | ⟨epoch, label, _⟩ | ⟨bound, ⟨epoch, target, label, _⟩ | ⟨epoch, label, _⟩⟩
   · have edge := (r.nativeStepAt n _ label (by intro _ impossible; cases impossible)).drainEffect
-    cases edge
-    exact ⟨_, _, by assumption⟩
+    exact nativeExitPriorPhase edge (Or.inl ⟨epoch, target, rfl⟩)
   · have edge := (r.nativeStepAt n _ label (by intro _ impossible; cases impossible)).drainEffect
-    cases edge
-    exact ⟨_, _, by assumption⟩
+    exact nativeExitPriorPhase edge (Or.inr ⟨epoch, rfl⟩)
   · have edge := r.nativeStepAt n _ label (by intro _ impossible; cases impossible)
     have phase := (edge.attachedControlAgreesAtPhaseEdge configured bound rfl).1
-    have prior : ∃ a b, (r.state n).mode.phase = .draining a b := by
-      cases edge
-      cases ‹OpaqueModeDrain.Step _ _ _ _ _›
-      exact ⟨_, _, by assumption⟩
-    obtain ⟨a, b, draining⟩ := prior
+    obtain ⟨a, b, draining⟩ := attachedExitPriorPhase edge (Or.inl ⟨epoch, target, rfl⟩)
     exact ⟨a, b, phase.trans draining⟩
   · have edge := r.nativeStepAt n _ label (by intro _ impossible; cases impossible)
     have phase := (edge.attachedControlAgreesAtPhaseEdge configured bound rfl).1
-    have prior : ∃ a b, (r.state n).mode.phase = .draining a b := by
-      cases edge
-      cases ‹OpaqueModeDrain.Step _ _ _ _ _›
-      exact ⟨_, _, by assumption⟩
-    obtain ⟨a, b, draining⟩ := prior
+    obtain ⟨a, b, draining⟩ := attachedExitPriorPhase edge (Or.inr ⟨epoch, rfl⟩)
     exact ⟨a, b, phase.trans draining⟩
 
 theorem earliestAtMost (P : Nat → Prop) (lower upper : Nat)

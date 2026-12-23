@@ -24,6 +24,9 @@ import Engine.Proofs.R9ARecovery.AskOrigin
 import Engine.Proofs.R9ARecovery.AskRecovery
 import Engine.Proofs.R9ARecovery.DecisionRecovery
 import Engine.Proofs.R9ARecovery.LegacyCoverage
+import Engine.Proofs.R9ARecovery.WorkerCommit
+import Engine.Proofs.R9ARecovery.WorkerSettlement
+import Engine.Proofs.R9A.StartProgress
 import Engine.Proofs.R9ARecovery.DecisionAuthority
 import Engine.Proofs.R9ARecovery.ReleaseExit
 import Engine.Proofs.R9ARecovery.PreTicketOutcome
