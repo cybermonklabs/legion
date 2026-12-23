@@ -135,14 +135,14 @@ export function App() {
           </span>
           <nav
             aria-label="Activity views"
-            className="order-last -mx-4 flex w-[calc(100%+2rem)] gap-4 overflow-x-auto px-4 sm:order-none sm:mx-0 sm:w-auto sm:gap-5 sm:px-0"
+            className="order-last flex w-full flex-wrap justify-between gap-x-2 sm:order-none sm:w-auto sm:justify-start sm:gap-5"
           >
             {views.map((view) => (
               <a
                 key={view.id}
                 href={addressUrl({ ...address, view })}
                 aria-current={address.view?.id === view.id ? "page" : undefined}
-                className="flex min-h-10 shrink-0 items-center border-b-2 border-transparent text-sm font-medium text-text-muted hover:text-text aria-[current=page]:border-accent aria-[current=page]:text-text sm:min-h-14"
+                className="flex min-h-10 shrink-0 items-center border-b-2 border-transparent text-xs font-medium text-text-muted hover:text-text aria-[current=page]:border-accent aria-[current=page]:text-text sm:min-h-14 sm:text-sm"
                 onClick={(event) => {
                   if (
                     event.button === 0 &&

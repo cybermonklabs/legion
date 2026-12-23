@@ -79,6 +79,7 @@ SELECT repo, number, id, kind, label, verdict, revision, workflow, run_id, attem
     toUnixTimestamp64Milli(started_at) AS started_at_ms, toUnixTimestamp64Milli(ended_at) AS ended_at_ms, source
 FROM entries
 WHERE coalesce(ended_at, plotted_at) >= window_start AND plotted_at <= cutoff
-ORDER BY plotted_at, repo, number, kind, id
-LIMIT 5001
+ORDER BY if({limit:UInt32} = 1, -toUnixTimestamp64Milli(plotted_at), toUnixTimestamp64Milli(plotted_at)),
+    repo, number, kind, id
+LIMIT {limit:UInt32}
 SETTINGS max_memory_usage = 1500000000

@@ -1,4 +1,4 @@
-import { Badge } from "@legion/design/ui";
+import { Badge, Button } from "@legion/design/ui";
 import type { ColumnDef } from "@tanstack/react-table";
 import { ScatterChart } from "echarts/charts";
 import { GridComponent, TooltipComponent } from "echarts/components";
@@ -188,6 +188,18 @@ export function RoundsView(props: ViewProps) {
   const [choice, setChoice] = useState(
     () => new URLSearchParams(globalThis.location.search).get("pull") ?? ""
   );
+  const [allTime, setAllTime] = useState(
+    () => new URLSearchParams(globalThis.location.search).get("allTime") === "1"
+  );
+  function selectPull(pull: string, all: boolean) {
+    const url = new URL(globalThis.location.href);
+    url.searchParams.set("pull", pull);
+    if (all) url.searchParams.set("allTime", "1");
+    else url.searchParams.delete("allTime");
+    globalThis.history.replaceState(null, "", url);
+    setChoice(pull);
+    setAllTime(all);
+  }
   const query = useActivityView<RoundsResponse>(
     "rounds",
     props,
@@ -195,6 +207,7 @@ export function RoundsView(props: ViewProps) {
       from: window.from,
       to: window.to,
       pull: choice,
+      allTime: allTime ? "1" : "0",
     },
     true
   );
@@ -238,13 +251,7 @@ export function RoundsView(props: ViewProps) {
                       ? choice
                       : `${selected.pull.repo}/${selected.pull.number}`
                   }
-                  onChange={(event) => {
-                    const pull = event.currentTarget.value;
-                    const url = new URL(globalThis.location.href);
-                    url.searchParams.set("pull", pull);
-                    globalThis.history.replaceState(null, "", url);
-                    setChoice(pull);
-                  }}
+                  onChange={(event) => selectPull(event.currentTarget.value, false)}
                 >
                   {data.pulls.map((pull) => (
                     <option key={pullHref(pull)} value={`${pull.repo}/${pull.number}`}>
@@ -256,6 +263,16 @@ export function RoundsView(props: ViewProps) {
                   <a href={pullHref(selected.pull)} className={`${sourceLink} text-sm`}>
                     Open in GitHub
                   </a>
+                )}
+                {data.allTime && (
+                  <Button
+                    variant="ghost"
+                    onClick={() =>
+                      selectPull(`${selected.pull.repo}/${selected.pull.number}`, false)
+                    }
+                  >
+                    Back to selected window
+                  </Button>
                 )}
               </div>
               {query.isPlaceholderData ? (
@@ -288,11 +305,23 @@ export function RoundsView(props: ViewProps) {
                 </>
               ) : (
                 <div className="rounded-lg border border-border bg-surface p-4">
-                  <p className="font-medium">No recorded rounds in this window</p>
-                  <p className="mt-1 text-sm text-text-muted">
-                    No GitHub review or check records link to this pull request in the selected
-                    time.
+                  <p className="font-medium">
+                    {data.allTime
+                      ? "No recorded rounds for this pull request"
+                      : "No recorded rounds in this window"}
                   </p>
+                  {!data.allTime && (
+                    <div className="mt-2">
+                      <Button
+                        variant="secondary"
+                        onClick={() =>
+                          selectPull(`${selected.pull.repo}/${selected.pull.number}`, true)
+                        }
+                      >
+                        Show all time
+                      </Button>
+                    </div>
+                  )}
                 </div>
               )}
             </>
@@ -303,7 +332,14 @@ export function RoundsView(props: ViewProps) {
           )}
         </>
       ) : (
-        <ViewState error={query.error} />
+        <>
+          <ViewState error={query.error} />
+          {allTime && query.error && (
+            <Button variant="secondary" onClick={() => selectPull(choice, false)}>
+              Back to selected window
+            </Button>
+          )}
+        </>
       )}
     </section>
   );

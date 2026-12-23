@@ -15,6 +15,7 @@ export interface RoundsResponse {
   readAt: number;
   from: number;
   to: number;
+  allTime: boolean;
   pulls: PullRecord[];
   selected: PullRounds | null;
 }
@@ -42,25 +43,44 @@ export const roundsRoute: Route = {
     const scope = await tree(store, url.searchParams, request.signal);
     const keys = scope.nodes.map(({ key }) => key);
     const scopeKeys = new Set(keys);
+    const allTime = url.searchParams.get("allTime") === "1";
     const pulls = (await readPulls(store, keys, to, request.signal))
       .filter((p) => scopeKeys.has(p.current_issue))
       .sort(
         (a, b) =>
+          Number(a.draft) - Number(b.draft) ||
           Number(b.state === "open") - Number(a.state === "open") ||
           (b.recorded_at_ms ?? 0) - (a.recorded_at_ms ?? 0)
       );
     const requested = url.searchParams.get("pull");
-    const pull =
-      (requested && pulls.find((p) => `${p.repo}/${p.number}` === requested)) || pulls[0];
+    let pull = requested ? pulls.find((p) => `${p.repo}/${p.number}` === requested) : undefined;
+    if (!pull && pulls.length > 1) {
+      const [latest] = await store.query<Pick<RoundReceipt, "repo" | "number">>(
+        "rounds/latest",
+        roundsSql,
+        {
+          fromMs: 0,
+          toMs: to,
+          repos: pulls.map((p) => p.repo),
+          numbers: pulls.map((p) => p.number),
+          limit: 1,
+        },
+        { limit: 1, signal: request.signal }
+      );
+      if (latest)
+        pull = pulls.find((p) => p.repo === latest.repo && p.number === Number(latest.number));
+    }
+    pull ??= pulls[0];
     const events = pull
       ? await store.query<RoundReceipt>(
           "rounds/rounds",
           roundsSql,
           {
-            fromMs: from,
+            fromMs: allTime ? 0 : from,
             toMs: to,
             repos: [pull.repo],
             numbers: [pull.number],
+            limit: 5001,
           },
           { limit: 5001, signal: request.signal }
         )
@@ -68,7 +88,9 @@ export const roundsRoute: Route = {
     if (events.length > 5000)
       throw new RequestError(
         422,
-        "This pull request has more than 5,000 rounds. Choose a shorter window."
+        allTime
+          ? "This pull request has more than 5,000 rounds. Choose a shorter window."
+          : "This pull request has more than 5,000 rounds in this window. Choose a shorter window."
       );
     const rounds = events.map((event) => ({
       ...event,
@@ -79,8 +101,12 @@ export const roundsRoute: Route = {
     }));
     return Response.json({
       readAt: Date.now(),
-      from,
-      to,
+      allTime,
+      from: allTime ? (rounds[0]?.at ?? from) : from,
+      to:
+        allTime && rounds.length > 0
+          ? Math.max((rounds[0]?.at ?? from) + 60_000, rounds.at(-1)?.at ?? to)
+          : to,
       pulls,
       selected: pull ? { pull, rounds, gaps: comparableGaps(rounds) } : null,
     } satisfies RoundsResponse);

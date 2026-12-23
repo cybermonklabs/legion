@@ -49,6 +49,8 @@ Open the linked session or issue to inspect the original records.
   Without `since`, the server looks for the last check-in from the login configured by `ACTIVITY_CHECKPOINT_ACTOR`.
 - `GET /api/rounds` takes the scope, an optional `from` and `to`, and an optional `pull` in `owner/repository/number` form.
   It returns the pull requests linked to the scope and the selected pull request's timeline.
+  Without `pull`, it selects the credited pull request with the most recent recorded round.
+  Use `allTime=1` to read all recorded rounds for that pull request through `to`.
 - `GET /api/when-done` takes the scope.
   It returns open work and durations for comparable completed work, or explains why it has no range.
 
