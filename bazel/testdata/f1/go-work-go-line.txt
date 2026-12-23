@@ -235,7 +235,6 @@
 # expect: //packages/envoy/internal/ciphertoken:ciphertoken_test
 # expect: //packages/envoy/internal/cistore:cistore_alone_test
 # expect: //packages/envoy/internal/cistore:cistore_test
-# expect: //packages/envoy/internal/clock/clocktest:clocktest_test
 # expect: //packages/envoy/internal/clock:clock_test
 # expect: //packages/envoy/internal/cmdtest:cmdtest_test
 # expect: //packages/envoy/internal/config:config_test
@@ -999,7 +998,6 @@
 //packages/envoy/internal/cistore:cistore_alone_test
 //packages/envoy/internal/cistore:cistore_test
 //packages/envoy/internal/clock/clocktest:clocktest
-//packages/envoy/internal/clock/clocktest:clocktest_test
 //packages/envoy/internal/clock:clock
 //packages/envoy/internal/clock:clock_test
 //packages/envoy/internal/cmdtest:cmdtest
