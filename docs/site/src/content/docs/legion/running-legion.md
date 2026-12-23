@@ -200,7 +200,8 @@ removal reports, or leaves the merge to the pull request's `closed` event where 
 For an issue in `merging`, or held from it but not for its children, a push to its base and the
 daemon's start each ask for a single merge-state read, with no ladder or follow-up on `unknown`.
 Each of these reads addresses one issue's own pull request, not a listing of open pull requests.
-A cancelled run of a [watched workflow](#legionyaml) also triggers one read of the workflow's newest runs on its branch.
+A cancelled run of a [watched workflow](#legionyaml) triggers a read of the workflow's newest runs on its branch.
+The daemon reads them once more if the first read succeeds but finds no replacement.
 Each launch gets its role file, `.legion/roles/<role>.md`, at its repository's default-branch commit, and asks GitHub nothing for it when the daemon knows that commit and holds a copy read at it.
 The daemon learns that commit from the branch's pushes: a push that moves the branch on from the commit the daemon knows names the new commit, so the first launch of each role after it reads only the file at it, once, and the launches between pushes read nothing.
 A launch reads the branch's head first, and the file at it, until the daemon has heard a push to the branch since a launch first read it, after a push that does not follow the commit the daemon knows or that deleted the branch, and an hour after the daemon last learned the commit.
@@ -887,7 +888,7 @@ GitHub release; for a `sha-` or release-version worker-image tag,
 tags are `sha-<the commit's first 12 hex digits>` for every build that pushes and `<legion version>` for a
 release. The package also currently holds `sha256-<image digest hex>` OCI referrer indexes from
 earlier proof runs; they hold attestations, not worker images, so inspecting one does not print a
-worker-image digest. A merge group's build probes the image and pushes nothing. A tag does not say
+worker-image digest. A tag does not say
 which build published it, and a branch's dispatched build publishes a `sha-` tag too. Every build
 that pushes, except a release build on `main` that links a plugin version which did not reach npm,
 carries a GitHub artifact attestation, and
@@ -1207,10 +1208,13 @@ What each part is for:
   run that ends after a successful run of the workflow.
   The daemon keeps these alerts in memory, so after it starts again a workflow's next failed run
   opens a new alert.
-  A cancelled run is quiet when a newer run of the same workflow on the same branch, of an event
-  the entry names, started before it ended: that newer run's own end decides. The daemon reads the
-  workflow's newest runs from GitHub as the implement App, and a cancelled run whose read fails
-  alerts anyway, naming the read it did not make.
+  A cancelled run is quiet when a newer run of the same workflow on the same branch, of an event the entry names, started before it ended.
+  The daemon decides whether to alert on the newer run when that run ends.
+  The daemon reads the workflow's newest runs from GitHub as the implement App.
+  GitHub can list the newer run after it reports the cancellation.
+  If the first read succeeds but finds no replacement, the daemon waits eight seconds and reads the list once more.
+  Both reads and the wait share a 20-second limit.
+  If the daemon cannot finish checking for a replacement, it still alerts and includes the reason.
   An alert the topic refused is not lost: the intake takes the run again on its backoff, and once
   it gives the run up the controller is told, as for any message it gives up
   ([Replay or discard a message the intake gave up](#replay-or-discard-a-message-the-intake-gave-up)).
@@ -1571,15 +1575,12 @@ What each part is for:
   write holds the barrier exclusive under either value, so `tree` behaves as `serial`. Once it
   does, `serial` is the way back from `tree` without a rollback of the image: set it and restart
   the daemon.
-- **`worker_wakes_per_minute`** (8) and **`worker_wake_burst`** (1) pace the wakes the daemon
+- **`worker_wakes_per_minute`** (0) and **`worker_wake_burst`** (1) pace the wakes the daemon
   causes: the role processes it starts, and the tasks and notices it queues to wake a session that
-  already runs. Each wake has its session read its whole context again, which the provider charges
-  as uncached input: a mean of 576,083 tokens, a median of 493,636 and a ninetieth percentile of
-  1,327,888. Without the pacing, a restart or a plugin wave puts all of that on one minute, and an
-  Anthropic organization refuses the calls over its per-minute uncached-input cap. The rate is a
-  ceiling, not the rate a wave keeps: each wake waits its turn and then a random part of up to one
-  interval more, so a long wave sustains about two thirds of the rate, which is about 5 a minute at
-  the default of 8. Each paced wake waits in one of two queues. The first holds the wake of a role
+  already runs. Pacing is off unless you set a positive rate. The rate is per daemon and is a
+  ceiling, not the rate a wave keeps: each wake waits its turn, then waits a random part of an
+  interval. A long wave sustains about two thirds of the configured rate.
+  Each paced wake waits in one of two queues. The first holds the wake of a role
   that has an Envoy message waiting, which Envoy keeps for one hour, the relaunch of a role whose
   own process died, and the merger's start after an architect signs off an issue; the second holds
   every other paced wake, a later start of the merger in `merging` (a merge forward, a CI
@@ -1644,16 +1645,7 @@ What each part is for:
   It names `letOutAt` but no `joinedAt`, since its notice records no join.
   The line is a warning with `lateForMessage` for a message wake let out more than 45 minutes after the message that marked it.
 
-  The arithmetic behind the defaults: 8
-  a minute with a burst of 1 holds any
-  minute to 9 paced wakes, which at the mean is 5.2M tokens, split over the two Anthropic
-  organizations one gateway key reaches, against an acceptance bar of 8M an organization a minute.
-  They also leave room beside the pod-update round rate: one round opening a minute costs up to
-  about 3.4M, which with 5.2M of wakes and a median minute of about 0.55M is about 9.2M over two
-  organizations. The rate is per daemon, so divide it when your contexts grow, and when two
-  deployments run against one Anthropic organization. A rate of 0 turns the pacing off: nothing is
-  paced then and no bound of this kind holds, which is what the repository's live proofs under
-  `scripts/e2e` set. A rate below 0, a burst below 1 and a value that is not a whole number are
+  A rate below 0, a burst below 1 and a value that is not a whole number are
   each refused by name. What the pacing is holding right now is in the state's `wakesWaiting`
   ([Observe](#observe)).
 - **`worker_backends`** (optional) runs a role on Claude Code instead of Oh My Pi:

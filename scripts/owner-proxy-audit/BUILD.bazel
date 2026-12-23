@@ -34,6 +34,7 @@ bun_script_test(
     ],
     data = glob(["**"]) + ["//:biome_config"],
     directory = "",
+    tools = ["node"],
 )
 
 bun_script_test(
@@ -49,6 +50,7 @@ bun_script_test(
     ],
     data = _DATA + glob(["**/*.test.ts"]),
     directory = "",
+    tools = ["node"],
 )
 
 all_files()

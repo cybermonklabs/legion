@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test")
 
+# gazelle:build_tags cipher_test_time_unit
 # gazelle:build_tags multiprocess
 
 go_library(
@@ -21,6 +22,8 @@ go_library(
         "rdsauth.go",
         "result_entry.go",
         "revoke_dispatch_signins.go",
+        "stored_sessions.go",
+        "test_time_unit.go",
     ],
     importpath = "github.com/sjawhar/envoy/cmd/cipherd",
     visibility = ["//visibility:private"],
@@ -35,6 +38,7 @@ go_library(
         "//packages/envoy/internal/cipher/awssdk",
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/enroll",
+        "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/groups",
         "//packages/envoy/internal/cipher/hold",
         "//packages/envoy/internal/cipher/identity",
@@ -95,7 +99,6 @@ go_binary(
 # keep
 go_binary(
     name = "cipherd_test_time_unit",
-    srcs = ["test_time_unit.go"],
     embed = [":cipherd_lib"],
     gotags = ["cipher_test_time_unit"],
 )
@@ -242,6 +245,7 @@ go_test(
         "session_reread_test.go",
         "signin_off_test.go",
         "signin_status_test.go",
+        "stored_sessions_test.go",
         "successor_progress_test.go",
         "test_time_unit_refusal_test.go",
         "testmain_test.go",

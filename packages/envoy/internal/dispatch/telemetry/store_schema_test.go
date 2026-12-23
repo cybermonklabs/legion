@@ -28,8 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestGitHubCIReceiptsStayOutOfDeliveryAndCIFacts(t *testing.T) {
-	store := migratedStore(t)
+func githubCIReceiptsStayOutOfDeliveryAndCIFacts(t *testing.T, store *telemetrytest.Store) {
 	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
 		{Project: "PRIVATE", Visibility: model.ProjectPrivate, EventID: 2, Repositories: []string{"acme/private"}},
 		{Project: "PUBLIC", Visibility: model.ProjectPublic, EventID: 1, Repositories: []string{"acme/public"}},
@@ -559,6 +558,20 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	}
 }
 
+func TestStoreIngestionAndSchemaLogin(t *testing.T) {
+	store := migratedStore(t)
+	t.Run("TestTheSchemaLoginHoldsNoSettingsProfileGrant", func(t *testing.T) {
+		schemaLoginHoldsNoSettingsProfileGrant(t, store)
+	})
+	t.Run("TestADispatchRowOfNoProjectCarriesItsOwnerAndParties", func(t *testing.T) {
+		dispatchRowOwnerAndParties(t, store)
+	})
+	// The two ingestion cases use different subjects and row keys. Replace the GitHub view last.
+	t.Run("TestAGithubRateMessageTakenTwiceIsOneRowAndOneOnTheRetiredSubjectIsNone", func(t *testing.T) {
+		githubRateDuplicateAndRetiredSubject(t, store)
+	})
+}
+
 // The schema login holds no CREATE SETTINGS PROFILE, and the migrations apply as it
 // (migratedStore): Dispatch's read limits are the role legion_dispatch_reader's own settings,
 // which TestTheReaderRolesReadTheStoreUnderTheirLimits reads, and no settings profile holds them.
@@ -567,8 +580,7 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 // cannot drop; the login is refused a profile of its own. Control: the profile path restored, a
 // migration that makes the profile and a schema login that holds the grant, fails each check here,
 // and the migration alone, under the login's grants, fails to apply.
-func TestTheSchemaLoginHoldsNoSettingsProfileGrant(t *testing.T) {
-	store := migratedStore(t)
+func schemaLoginHoldsNoSettingsProfileGrant(t *testing.T, store *telemetrytest.Store) {
 	if grants := store.Query(t, telemetrytest.Admin, "SHOW GRANTS FOR "+telemetrytest.Schema.User); strings.Contains(grants, "SETTINGS PROFILE") {
 		t.Errorf("legion_schema holds %q, which names CREATE SETTINGS PROFILE: the migrations need no settings profile", grants)
 	}
@@ -612,7 +624,8 @@ const (
 // check's control; a view of the test's own whose parameter no sample stands for is the column
 // read's, which must report that view.
 func TestTheReferencePageListsEveryColumn(t *testing.T) {
-	store := migratedStore(t)
+	store := sharedStore.Start(t, telemetrytest.EnvOptions())
+	store.MigrateSchema(t)
 	columns, problems := storeColumns(t, store)
 	for _, problem := range problems {
 		t.Error(problem)
@@ -915,8 +928,8 @@ func TestTheViewsKeepAProjectOutUntilItsVisibilityIsKnown(t *testing.T) {
 	}
 }
 
-// busInRows are the messages of every case of testdata/one-record and one refused_message_end,
-// which no case publishes yet, as rows of events.bus_in in JSONEachRow, and how many there are.
+// busInRows returns the shared one-record cases and a refused delivery as
+// JSONEachRow for events.bus_in, plus their row count.
 func busInRows(t *testing.T) (string, int) {
 	t.Helper()
 	type row struct {
@@ -1170,8 +1183,7 @@ func recordUnder(t *testing.T, subject string, publish telemetrytest.Publish) te
 // no project here is one whose event names none under a subject that names one: the store reads a
 // row's project from its event. The rows of a project are the check's control: written by a person
 // or a session, they hold no owner, so the check tells a filled column from an empty one.
-func TestADispatchRowOfNoProjectCarriesItsOwnerAndParties(t *testing.T) {
-	store := migratedStore(t)
+func dispatchRowOwnerAndParties(t *testing.T, store *telemetrytest.Store) {
 	carol := "Carol@Example.com"
 	issue := map[string]any{"changed": []string{"status"}, "status": "in_progress"}
 	cases := []struct {

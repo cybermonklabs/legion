@@ -263,6 +263,7 @@ test("a failed queue's words typed later take nothing", async () => {
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a queue with no transcript says that no take can be recorded", async () => {
   const directory = scratch()
   const codex = await storingCodex(directory)

@@ -1,4 +1,3 @@
-// Package transport carries the worker stream's existing byte protocol over secure WebSockets.
 package transport
 
 import (
@@ -29,7 +28,6 @@ const (
 	pingInterval = 4 * time.Minute
 )
 
-// ValidateAddress accepts only the TLS endpoint; it cannot carry credentials or change the path.
 func ValidateAddress(value string) error {
 	u, err := url.Parse(value)
 	if err == nil && strings.HasPrefix(value, "wss://") && u.User == nil &&
@@ -41,7 +39,6 @@ func ValidateAddress(value string) error {
 	return errors.New("worker stream address must be wss://<host>:<port>" + Path + " without credentials, query or fragment")
 }
 
-// Dial opens a new connection to an address on the transport chosen at startup.
 type Dial func(context.Context, string) (net.Conn, error)
 
 func NewDial(network, caFile string) (Dial, error) {
@@ -58,7 +55,6 @@ func NewDial(network, caFile string) (Dial, error) {
 	}, nil
 }
 
-// wssDialer trusts the configured worker-stream authority, not the system trust store or a proxy.
 type wssDialer struct {
 	tls   *tls.Config
 	clock clock.Clock
@@ -120,8 +116,6 @@ func Upgrade(w http.ResponseWriter, r *http.Request, clk clock.Clock) (net.Conn,
 	return wrap(ws, h.raw, clk), nil
 }
 
-// Hijack keeps net/http's TLS connection and its buffered input. The wrapper keeps WebSocket
-// framing from overriding an earlier worker RPC deadline on the socket.
 type hijacker struct {
 	http.ResponseWriter
 	raw *writeBound
@@ -148,7 +142,6 @@ func (b *writeBound) setWriting(writing bool) {
 	defer b.mu.Unlock()
 	b.writing = writing
 	if writing && !b.rpc.IsZero() {
-		// A data write can wait behind an in-flight control frame in Gorilla.
 		_ = b.apply()
 	}
 }
@@ -202,7 +195,6 @@ func (c *conn) ping(clk clock.Clock) {
 		case <-c.done:
 			return
 		case <-t.C():
-			// Gorilla also uses this deadline to wait for a data write already in progress.
 			if err := c.ws.WriteControl(websocket.PingMessage, nil, time.Time{}); err != nil {
 				c.Close()
 				return
@@ -212,7 +204,6 @@ func (c *conn) ping(clk clock.Clock) {
 	}
 }
 
-// Gorilla's temporary network error wrapper drops the cause net.Conn promises for deadlines.
 func deadlineError(err error) error {
 	var timeout net.Error
 	if errors.As(err, &timeout) && timeout.Timeout() && !errors.Is(err, os.ErrDeadlineExceeded) {

@@ -1,4 +1,3 @@
-// Package runner executes the selected model checks in temporary trees.
 package runner
 
 import (
@@ -41,8 +40,8 @@ type Runner struct {
 	Stdout, Stderr io.Writer
 	Capture        checker.Run
 	Packages       selection.ListPackages
-	Tools          func(context.Context, string, bool, io.Writer) (map[string]string, error)
-	InstallLean    func(context.Context, checker.Env, string) error
+	Tools          func(bool) (map[string]string, error)
+	PrepareLean    func(context.Context, checker.Env, string) error
 	StartServer    StartServer
 }
 
@@ -56,8 +55,8 @@ func (r Runner) Run(ctx context.Context, models []selection.Model, options Optio
 	if r.Tools == nil {
 		r.Tools = modeltools.Tools
 	}
-	if r.InstallLean == nil {
-		r.InstallLean = r.installLean
+	if r.PrepareLean == nil {
+		r.PrepareLean = r.prepareLean
 	}
 	if options.Jobs <= 0 {
 		options.Jobs = DefaultJobs
@@ -79,7 +78,7 @@ func (r Runner) Run(ctx context.Context, models []selection.Model, options Optio
 			s.java = s.env["MODELS_JAVA"] == "1" && slices.ContainsFunc(models, func(m selection.Model) bool {
 				return m.NeedsJava(options.Depth)
 			})
-			settings, toolsErr = s.Tools(ctx, s.Root, s.java, s.Stderr)
+			settings, toolsErr = s.Tools(s.java)
 			if toolsErr == nil {
 				maps.Copy(s.env, settings)
 				s.env.PrependPath(filepath.Dir(s.env["QUINT"]))
@@ -438,65 +437,31 @@ func (s *session) recordMissing(model selection.Model, start int, fuzz, expired 
 
 func (s *session) prepareModelTools(ctx context.Context, m manifest.Model, checks modelChecks, quintErr error) (string, error) {
 	if m.Kind == "quint" {
-		return "ci-tools manifest", quintErr
+		return "Bazel model tools", quintErr
 	}
 	if !checks.lean {
 		return "", nil
 	}
 	s.leanEnv = maps.Clone(s.env)
-	return "lake", s.InstallLean(ctx, s.leanEnv, filepath.Join(s.Root, m.Dir))
+	return "lake", s.PrepareLean(ctx, s.leanEnv, filepath.Join(s.Root, m.Dir))
 }
 
-func (r Runner) installLean(ctx context.Context, env checker.Env, dir string) error {
-	if err := r.installLake(ctx, env); err != nil {
+func (r Runner) prepareLean(ctx context.Context, env checker.Env, dir string) error {
+	lake := env["MODELS_LAKE"]
+	if err := modeltools.Lake(lake); err != nil {
 		return err
 	}
+	env.PrependPath(filepath.Dir(lake))
 	start := time.Now()
-	out := r.Capture(ctx, checker.Command{Args: []string{"lake", "--version"}, Dir: dir, Env: env, Timeout: 30 * time.Minute})
+	out := r.Capture(ctx, checker.Command{Args: []string{lake, "--version"}, Dir: dir, Env: env, Timeout: 30 * time.Minute})
 	fmt.Fprint(r.Stderr, out.Text)
-	fmt.Fprintf(r.Stderr, "Lean toolchain setup (lake --version): %.3fs\n", time.Since(start).Seconds())
+	fmt.Fprintf(r.Stderr, "Lean toolchain check (lake --version): %.3fs\n", time.Since(start).Seconds())
 	if out.Problem != "" {
 		return fmt.Errorf("lake --version: %s", out.Problem)
 	}
 	if out.Code != 0 {
 		return fmt.Errorf("lake --version exited %d: %s", out.Code, manifest.OneLine(out.Text))
 	}
-	return nil
-}
-
-func (r Runner) installLake(ctx context.Context, env checker.Env) error {
-	if _, err := env.LookPath("lake"); err == nil {
-		return nil
-	}
-	home := env["ELAN_HOME"]
-	if home == "" {
-		dir, err := modeltools.ToolsDir(r.Root)
-		if err != nil {
-			return err
-		}
-		home = filepath.Join(dir, "elan")
-	}
-	home, err := filepath.Abs(home)
-	if err != nil {
-		return err
-	}
-	if real, err := filepath.EvalSymlinks(home); err == nil {
-		home = real
-	}
-	bin := filepath.Join(home, "bin")
-	lake := filepath.Join(bin, "lake")
-	if !manifest.RegularFile(lake) {
-		out := r.Capture(ctx, checker.Command{Args: []string{"bash", filepath.Join(r.Root, ".github/actions/install-elan/install.sh"), home}, Dir: r.Root, Env: env, Timeout: 30 * time.Minute})
-		fmt.Fprint(r.Stderr, out.Text)
-		if out.Problem != "" {
-			return fmt.Errorf("%s", out.Problem)
-		}
-		if out.Incomplete() || out.Code != 0 || !manifest.RegularFile(lake) {
-			return fmt.Errorf("installation of elan did not provide lake")
-		}
-	}
-	env["ELAN_HOME"] = home
-	env.PrependPath(bin)
 	return nil
 }
 

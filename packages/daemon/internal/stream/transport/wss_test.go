@@ -156,7 +156,6 @@ func TestWorkerStreamPingsSurviveAnIdleProxy(t *testing.T) {
 					}
 				}
 				clk.Advance(4 * time.Minute)
-				// A timer firing is not enough: wait for encrypted bytes to pass the proxy.
 				proxy.awaitTraffic(t, clk.Now())
 				clk.Advance(2 * time.Minute)
 				if err := echo(c); err != nil {
