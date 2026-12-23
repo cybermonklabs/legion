@@ -31,9 +31,10 @@
 #   - a release with no pmdoc: the document of a release with pmdoc and no manifest, stored as
 #     sent.
 #
-# It needs git, tar, go, curl, jq and psql on PATH, and runs in a clone of this repository that
-# holds <tag> (fetch the tags first). CAPTURE_DATABASE_URL names the empty database the server
-# migrates and writes; its host must be loopback or a unix socket, which dev sign-in requires.
+# It needs git, tar, go, curl, jq, psql and python3 on PATH, and runs in a clone of this
+# repository that holds <tag> (fetch the tags first). CAPTURE_DATABASE_URL names the empty
+# database the server migrates and writes; its host must be loopback or a unix socket, which dev
+# sign-in requires.
 # Create it first, for one capture, and drop it after: the script refuses a database that holds a
 # table. <out-dir> must be absent or empty. The archive, the build and the server's home are in a
 # work directory under ${TMPDIR:-/tmp}, removed on exit. GOCACHE, GOMODCACHE, GOFLAGS and GOMAXPROCS
@@ -72,7 +73,7 @@ note() {
 tag=$1
 out=$2
 
-for command in git tar go curl jq psql; do
+for command in git tar go curl jq psql python3; do
   command -v "$command" >/dev/null || fail "the command $command is necessary. Install it and run this script again."
 done
 database_url=${CAPTURE_DATABASE_URL:-}
@@ -80,6 +81,8 @@ database_url=${CAPTURE_DATABASE_URL:-}
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)
 readonly root
+# shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
+. "$root/packages/envoy/scripts/lib/pg-url.sh"
 sha=$(git -C "$root" rev-parse --verify --quiet "$tag^{commit}") ||
   fail "$tag is not a commit of this repository. Fetch the tags, then run this script again."
 
@@ -88,7 +91,7 @@ if [[ -e "$out" ]]; then
 fi
 mkdir -p -- "$out"
 
-tables=$(psql "$database_url" -X -q -A -t -v ON_ERROR_STOP=1 \
+tables=$(pg_url_run "$database_url" psql -X -q -A -t -v ON_ERROR_STOP=1 \
   -c "select count(*) from pg_catalog.pg_tables where schemaname not in ('pg_catalog', 'information_schema')") ||
   fail "could not read CAPTURE_DATABASE_URL's database."
 [[ "$tables" == 0 ]] || fail "CAPTURE_DATABASE_URL's database holds $tables tables; give an empty database."
@@ -336,7 +339,17 @@ for ((attempt = 1; attempt <= server_starts; attempt++)); do
     identity=(-b "$work/cookies" -H "Origin: $base")
   fi
   server_log=$work/server-$attempt.log
-  env -i PATH="$PATH" "${environment[@]}" "${port_environment[@]}" "$work/envoy-dispatch" >"$server_log" 2>&1 &
+  # python3 gives the server that environment and PATH alone, as card-questions.sh does: env -i
+  # would put DATABASE_URL, which can hold a password, on a command line any local user reads.
+  (
+    names=PATH
+    for assignment in "${environment[@]}" "${port_environment[@]}"; do
+      export "${assignment?}"
+      names+=" ${assignment%%=*}"
+    done
+    exec python3 -c 'import os, sys; os.execvpe(sys.argv[2], sys.argv[2:], {name: os.environ[name] for name in sys.argv[1].split()})' \
+      "$names" "$work/envoy-dispatch"
+  ) >"$server_log" 2>&1 &
   server_pid=$!
   healthy=
   exited=
@@ -419,7 +432,7 @@ note "wrote the spec of $issue, and document $artifact, replaced and named"
 
 # Stopped first, so no pass of the server writes a row after the read.
 stop_server
-psql "$database_url" -X -q -A -t -v ON_ERROR_STOP=1 \
+pg_url_run "$database_url" psql -X -q -A -t -v ON_ERROR_STOP=1 \
   -c "select to_jsonb(v) - 'search' from artifact_versions v order by number" >"$out/rows.jsonl" ||
   fail "could not read artifact_versions."
 rows=$(wc -l <"$out/rows.jsonl")

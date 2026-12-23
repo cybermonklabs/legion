@@ -97,6 +97,9 @@ echo "approve-check: work directory $WORK" >&2
 # The readers of dev-stack.sh's banner: rig_banner_complete, rig_banner_lines and rig_banner_read.
 # shellcheck source-path=SCRIPTDIR source=lib/rig-banner.sh
 . "$SCRIPT_DIR/lib/rig-banner.sh"
+# pg_url_run: each psql below gets the URL without its password, and the password in PGPASSWORD.
+# shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
+. "$SCRIPT_DIR/lib/pg-url.sh"
 
 # --- The two control builds, from this tree with one patch each, through go build's -overlay so
 # the tree is never written. ---
@@ -211,7 +214,7 @@ sign_in_box() {
   # The person's own sign-in to Dispatch, which a project's default assignee needs: the stack's
   # Dispatch serves no sign-in route under its https origin (dev sign-in takes a loopback origin
   # alone), so the row a browser sign-in writes is written here.
-  psql "$DISPATCH_DB_URL" -v ON_ERROR_STOP=1 -Atqc "insert into people (email) values ('$PERSON') on conflict do nothing" >/dev/null
+  pg_url_run "$DISPATCH_DB_URL" psql -v ON_ERROR_STOP=1 -Atqc "insert into people (email) values ('$PERSON') on conflict do nothing" >/dev/null
 }
 
 # run_on_box <file> <args>...: scripts/approve/<file> run with bun on the box, under BOX_ENV and the
@@ -237,8 +240,8 @@ session() { run_on_box session.ts "$@"; }
 # sign-in wrote under the box, and the session's stderr and stdout.
 session_scan_paths() { printf '%s\n' "$BOX" "$STACK_DIR/session.err" "$STACK_DIR/session.out"; }
 
-broker_sql() { psql "$BROKER_DB_URL" -v ON_ERROR_STOP=1 -Atqc "$1"; }
-dispatch_sql() { psql "$DISPATCH_DB_URL" -v ON_ERROR_STOP=1 -Atqc "$1"; }
+broker_sql() { pg_url_run "$BROKER_DB_URL" psql -v ON_ERROR_STOP=1 -Atqc "$1"; }
+dispatch_sql() { pg_url_run "$DISPATCH_DB_URL" psql -v ON_ERROR_STOP=1 -Atqc "$1"; }
 
 # body_count <member>: how many items the body of the session's answer on stdin holds: the body
 # itself where it is an array, else its <member> array.
@@ -340,7 +343,11 @@ fi
 # the scan compares with. (A diagnostic that presented arbitrary candidates once spent Dispatch's
 # broker-token rate limit for loopback, which the proxy shares; it now presents minted tokens
 # alone.)
-REVOKE_COMMAND="psql '$BROKER_DB_URL' -Atqc \"update launcher_credentials set revoked_at = now() where id = (select credential_id from approve_grants order by created_at desc limit 1)\""
+# The box's bash -c reads the broker's URL from a file only this user reads, never from the
+# command's text, which is the bash process's arguments, so no process's arguments hold its
+# password (lib/pg-url.sh).
+(umask 077 && printf '%s\n' "$BROKER_DB_URL" >"$STACK_DIR/revoke-url")
+REVOKE_COMMAND=". '$SCRIPT_DIR/lib/pg-url.sh' && pg_url_run \"\$(<'$STACK_DIR/revoke-url')\" psql -Atqc \"update launcher_credentials set revoked_at = now() where id = (select credential_id from approve_grants order by created_at desc limit 1)\""
 revoked="$(session approve-then-revoked)"
 if [[ "$(jq -r .first.status <<<"$revoked")" == 2?? ]] && [ "$(jq -r .second.status <<<"$revoked")" = 407 ]; then
   result "1a control: the grant revoked" PASS "the review $(jq -r .first.status <<<"$revoked"), then on the same placeholder after the sign-in's credential was revoked 407 $(jq -r .second.proxy_code <<<"$revoked")"
@@ -348,6 +355,7 @@ else
   result "1a control: the grant revoked" FAIL "$(jq -c 'del(.second.body)' <<<"$revoked")"
 fi
 REVOKE_COMMAND=""
+rm -f -- "$STACK_DIR/revoke-url"
 mapfile -t scan_paths < <(session_scan_paths)
 run_scan "${scan_paths[@]}"
 if [ "$(jq '(.hash_matches // []) + (.key_matches // []) | length' <<<"$scan")" != 0 ]; then
