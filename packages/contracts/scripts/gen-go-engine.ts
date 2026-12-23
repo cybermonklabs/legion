@@ -156,9 +156,8 @@ function goType(node: Node, path: string, resolveRef: ResolveRef): string {
   }
 }
 
-// The JSON validator owns scalar refinements (UUID patterns, lengths and numeric bounds).
 // The TypeScript projection owns field presence, literal values and discriminated object shapes.
-const payloadKeywords = new Set([
+const renderedPayloadKeywords = [
   "$ref",
   "type",
   "properties",
@@ -172,6 +171,11 @@ const payloadKeywords = new Set([
   "not",
   "if",
   "then",
+] as const;
+
+// The validator owns UUID patterns, lengths and numeric bounds. TypeScript marks all projected
+// fields readonly, regardless of the schema's readOnly annotation.
+const validatorPayloadKeywords = [
   "format",
   "readOnly",
   "pattern",
@@ -180,22 +184,42 @@ const payloadKeywords = new Set([
   "exclusiveMinimum",
   "minLength",
   "minItems",
-]);
+] as const;
 
-function renderArchitectEvents(defs: Definitions, resolveRef: ResolveRef): string {
+const architectDefinitionKeywords = [
+  "type",
+  "properties",
+  "required",
+  "additionalProperties",
+  // These rules can correlate payload fields with envelope fields like mode. The validator
+  // enforces them; ArchitectEngineEvent projects only the type and payload.
+  "allOf",
+  "if",
+  "then",
+  "else",
+  "oneOf",
+] as const;
+
+function checkKeywords(node: Node, path: string, allowed: readonly string[]): void {
+  for (const key of Object.keys(node)) {
+    if (!allowed.includes(key)) throw new Error(`${path}: unsupported keyword ${key}`);
+  }
+}
+
+const payloadKeywords = [...renderedPayloadKeywords, ...validatorPayloadKeywords];
+
+export function renderArchitectEvents(defs: Definitions): string {
   const aliases = new Map<string, string>();
 
   function typeOf(node: Node, path: string): string {
-    for (const key of Object.keys(node)) {
-      if (!payloadKeywords.has(key)) throw new Error(`${path}: unsupported keyword ${key}`);
-    }
+    checkKeywords(node, path, payloadKeywords);
     const parts: string[] = [];
     if (node.$ref) {
-      const name = resolveRef(node.$ref, path);
       const target = defs[node.$ref.slice("#/$defs/".length)];
       if (!node.$ref.startsWith("#/$defs/") || !target) {
         throw new Error(`${path}: architect payload reference must be local`);
       }
+      const name = goName(node.$ref.slice("#/$defs/".length));
       if (!aliases.has(name)) {
         aliases.set(name, "");
         aliases.set(name, typeOf(target, name));
@@ -275,6 +299,7 @@ function renderArchitectEvents(defs: Definitions, resolveRef: ResolveRef): strin
 
   const members = Object.entries(defs).flatMap(([key, shape]) => {
     if (!key.endsWith(".architect")) return [];
+    checkKeywords(shape, key, architectDefinitionKeywords);
     const type = shape.properties?.type?.const;
     const payload = shape.properties?.payload;
     if (typeof type !== "string" || !payload)
@@ -313,7 +338,7 @@ export async function engineGoOutputs() {
     ...outputs,
     {
       path: resolve(import.meta.dir, "../src/dispatch-engine-events.generated.ts"),
-      rendered: renderArchitectEvents(events, schemaRefResolver(file, schemas)),
+      rendered: renderArchitectEvents(events),
       language: "ts" as const,
     },
   ];

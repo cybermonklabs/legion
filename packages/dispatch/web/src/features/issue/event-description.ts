@@ -438,6 +438,7 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     case "step.recorded":
     case "plan.recorded":
       break;
+    // getIssueEvents also passes through types from a later Dispatch build at runtime.
     default:
       event satisfies ArchitectEngineEvent;
       break;

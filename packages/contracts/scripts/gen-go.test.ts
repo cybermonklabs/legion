@@ -3,6 +3,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from 
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
+import { renderArchitectEvents } from "./gen-go-engine";
 
 const output = resolve(import.meta.dir, "../../envoy/internal/contracts/generated.go");
 const envelopeOutput = resolve(import.meta.dir, "../../envoy/listenerwire/envelope_generated.go");
@@ -145,22 +146,28 @@ test("gen-go creates missing outputs from the web stage's copied inputs", async 
         await Bun.file(join(root, "packages", dir, "engine_events_generated.go")).exists()
       ).toBe(false);
     }
-    const schemaFile = join(packageDir, "schemas/engine-events.schema.json");
-    const schema = await Bun.file(schemaFile).json();
-    schema.$defs["work.report_recorded.architect"].properties.payload.contains = { type: "string" };
-    await Bun.write(schemaFile, JSON.stringify(schema));
-    const unsupported = Bun.spawnSync([process.execPath, "run", "gen:go"], {
-      cwd: packageDir,
-      env,
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    expect(unsupported.exitCode).not.toBe(0);
-    expect(unsupported.stderr.toString()).toContain("unsupported keyword contains");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 }, 120_000);
+
+test.each(["definition", "payload"] as const)(
+  "architect rendering rejects unsupported %s keywords",
+  (location) => {
+    const unsupported = { contains: { type: "string" } };
+    const shape = {
+      type: "object",
+      properties: {
+        type: { const: "work.report_recorded" },
+        payload: { type: "string", ...(location === "payload" ? unsupported : {}) },
+      },
+      ...(location === "definition" ? unsupported : {}),
+    };
+    expect(() => renderArchitectEvents({ "work.report_recorded.architect": shape })).toThrow(
+      "work.report_recorded.architect: unsupported keyword contains"
+    );
+  }
+);
 
 test.skipIf(skip)(
   "--check names every stale output and accepts the restored copies",

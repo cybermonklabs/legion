@@ -29,9 +29,10 @@ The payload parity test compares the full ask answer and check state payloads wi
 `AskAnsweredEventPayloadSchema` and `CheckStateChangedEventPayloadSchema`. If the test
 fails after a source schema changes, use its expected payload to update the JSON Schema.
 
-`bun run gen:go` writes the shared Go types to `packages/envoy/engineevent` and the
-TypeScript architect payload types to `src/dispatch-engine-events.generated.ts`. Both Go
-consumers round-trip the examples in `fixtures/engine-events/`.
+`bun run gen:go` writes one Go file per `schemas/engine-*.schema.json` to
+`packages/envoy/engineevent` and writes the TypeScript architect payload types to
+`src/dispatch-engine-events.generated.ts`. The `engineevent` package and the daemon's
+intake tests round-trip the examples in `fixtures/engine-events/`.
 
 `schemas/engine-requests.schema.json` defines the engine HTTP request bodies; its answer
 references the `request.answered` event payload. `schemas/engine-records.schema.json` defines
@@ -60,7 +61,6 @@ Change the source and regenerate; never edit these by hand.
   `listenerwire/native/subjects_generated.go`, `records_generated.go` and `frames_generated.go`
   (the words and bounds of `src/envoy-native-*.ts`, whose vectors are in `fixtures/envoy-native/`),
   and here `src/block-schema.generated.ts` and `src/envelope.generated.ts`.
-
 
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
   table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.

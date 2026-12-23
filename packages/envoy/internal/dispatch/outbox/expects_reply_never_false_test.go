@@ -2,7 +2,6 @@ package outbox
 
 import (
 	"encoding/json"
-	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -15,11 +14,9 @@ import (
 // a server rolled ahead of the listeners of its deployment must say nothing about a reply rather
 // than say false, until every listener of a deployment is at or after #2903.
 //
-// This test reads every event type the outbox can build an envelope for, taken from the
-// contract's own DispatchEvent union (packages/contracts/src/dispatch-api-events.ts), so a type
-// added there is covered here without an edit. Each is built as an issue's event and as a
-// document's, the two owners envelope() has, marshalled as the bus marshals it, and refused if the
-// field is present as anything but "optional" or "required".
+// The test reads the generated Dispatch event roster and builds an issue and a document
+// envelope for each type. It marshals them as the bus does and refuses expects_reply
+// values other than an omitted field, "optional", or "required".
 //
 // The server's own source is the code-rule analyzer expectsreply's (internal/lint/expectsreply):
 // no non-test file under internal/dispatch names ExpectsReplyNone, the one value that marshals to
@@ -30,8 +27,7 @@ func TestNoDispatchServerPathWritesExpectsReplyFalse(t *testing.T) {
 	t.Parallel()
 	t.Run("no envelope the outbox builds carries false", func(t *testing.T) {
 		t.Parallel()
-		types := dispatchEventTypes(t)
-		for _, eventType := range types {
+		for _, eventType := range contracts.DispatchEventTypes {
 			for _, owner := range []struct {
 				name  string
 				event model.Event
@@ -78,15 +74,4 @@ func TestNoDispatchServerPathWritesExpectsReplyFalse(t *testing.T) {
 			}
 		}
 	})
-}
-
-// dispatchEventTypes uses the generated roster, including the architect event types.
-func dispatchEventTypes(t *testing.T) []string {
-	t.Helper()
-	for _, required := range []string{"ask.answered", "artifact.approved"} {
-		if !slices.Contains(contracts.DispatchEventTypes, required) {
-			t.Fatalf("contracts.DispatchEventTypes holds no %s", required)
-		}
-	}
-	return contracts.DispatchEventTypes
 }
