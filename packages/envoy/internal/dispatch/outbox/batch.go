@@ -520,9 +520,11 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 			routed = *send.standIn
 		} else if contracts.IsDispatchEngineTopic(send.dest.subject) {
 			if payload, ok := send.event.event.Engine.(json.RawMessage); ok {
-				routed.Payload = string(payload)
-				routed.PayloadSummary = ""
-				routed.SourceSession = ""
+				routed = contracts.Envelope{
+					EventID: routed.EventID, Source: routed.Source, SourceEventID: routed.SourceEventID,
+					DedupeKey: routed.DedupeKey, IssuedAt: routed.IssuedAt, TraceID: routed.TraceID,
+					Payload: string(payload),
+				}
 			}
 		}
 		routed.Topic = send.dest.subject

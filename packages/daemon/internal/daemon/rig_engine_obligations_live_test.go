@@ -58,7 +58,7 @@ func testEngineAskObligations(t *testing.T) {
 			"actor": map[string]string{"kind": "session", "id": session},
 		}, architect, http.StatusCreated, &ask)
 		const constraint = `alter table work_obligations `
-		if _, err := pool.Exec(t.Context(), constraint+`add constraint rig_no_answer_obligation check (kind <> 'ask_answer')`); err != nil {
+		if _, err := pool.Exec(t.Context(), constraint+`add constraint rig_no_answer_obligation check (kind <> 'ask_answer') not valid`); err != nil {
 			t.Fatal(err)
 		}
 		answerPath := "/api/v2/asks/" + ask.ID + "/state"
