@@ -29,14 +29,12 @@ const (
 	staleInstruction = "End this turn without completing. The daemon has queued the task of the entry the phase is on to this claim, and it comes as your next prompt. That task is work of its own: do what it asks at the head it names and complete it with a report of its own, never this completion's report, commit or verdict"
 )
 
-// step is one event of a sequence and the whole state and effect list Step answers it with.
 type step struct {
 	event   Event
 	state   State
 	effects []Effect
 }
 
-// sequence is one table case: control names the fault planted in Step that the case fails on.
 type sequence struct {
 	name    string
 	control string
@@ -102,11 +100,6 @@ func TestStaleEntryOwesCheckedRunPhase(t *testing.T) {
 	}
 }
 
-// The composed step ignores a close or a moot of an episode it already closed, and refuses one of an
-// episode never opened, so every close and every moot this core emits must name an obligation it
-// opened: one of this run of events, or, for a task the start state already owes, the open that owed
-// it. This walks the effects of every case of every event-sequence table, as the core emits them,
-// rather than a list written beside them.
 func TestEveryCloseAndMootNamesAnEpisodeItOpened(t *testing.T) {
 	t.Parallel()
 	for _, c := range allSequences() {
@@ -146,7 +139,6 @@ func TestEveryCloseAndMootNamesAnEpisodeItOpened(t *testing.T) {
 	}
 }
 
-// allSequences is every case of every event-sequence table of the core.
 func allSequences() []sequence {
 	var all []sequence
 	for _, table := range [][]sequence{sequences(), heldSequences(), mergerSequences(), techreadSequences(), treeSequences(),
@@ -156,9 +148,6 @@ func allSequences() []sequence {
 	return all
 }
 
-// The composed step ends a withdrawn obligation by the reason its Moot names, and reads only the
-// shared leaf's seven withdrawals, so every moot this core emits, in every case of every table,
-// names one of them.
 func TestEveryMootIsWithdrawnByASharedWord(t *testing.T) {
 	t.Parallel()
 	shared := []core.Withdrawal{core.EntrySuperseded, core.TaskWithdrawn, core.NoLongerWanted, core.Backlog,
@@ -201,10 +190,6 @@ func TestEveryCloseHasAValidOutcomeForItsKind(t *testing.T) {
 	}
 }
 
-// The composed step holds every obligation this core opens until the core closes or withdraws it,
-// so the core opens only the two it ends: the step obligation of an owed task and the start
-// obligation of a busy agent's held start. No step stops a task, so the core opens no notice
-// obligation. This walks the effects of every case of every table, as the core emits them.
 func TestTheCoreOpensOnlyStepAndStartObligations(t *testing.T) {
 	t.Parallel()
 	seen := map[string]bool{}
@@ -231,7 +216,6 @@ func TestTheCoreOpensOnlyStepAndStartObligations(t *testing.T) {
 	}
 }
 
-// episodeOf names one obligation as the composed step's table keys it.
 func episodeOf(kind, subject string, episode int64) string {
 	return fmt.Sprintf("%s %s episode %d", kind, subject, episode)
 }
@@ -292,7 +276,6 @@ func testedRow(at core.Time) Row {
 		Record: "rec-test", Version: 1, Report: testBody, Session: "s-tester", Completed: at}
 }
 
-// atTesting is task a of LEG-7 at its testing step, the tester's first entry given.
 func atTesting() State {
 	return State{
 		Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner,
@@ -321,10 +304,8 @@ func testHandoff(verdict, summary, body string) Handoff {
 		Record: "rec-test"}
 }
 
-// reviewerSubject is the obligation subject of the reviewer's task of its first entry.
 const reviewerSubject = "LEG-7/a/4/reviewer/1"
 
-// afterTesterPass is atTesting once the tester's pass at 200 is taken and the reviewer's task owed.
 func afterTesterPass() State {
 	return with(atTesting(), func(s *State) {
 		s.Applied = []Applied{{Key: "tester-pass", Report: testBody}}
@@ -342,16 +323,11 @@ func oweReviewer() Effect {
 		Entry: 1, Report: testHandoff(VerdictPass, "tests pass", testBody)}}
 }
 
-// reviewerOwed is what the tester's pass emits from effect id: the reviewer's task owed, its
-// obligation opened, the architect told the tester's phase finished, and the tester's run of its
-// first entry ended passed.
 func reviewerOwed(id core.EffectID) []Effect {
 	return []Effect{numbered(oweReviewer(), id), openStep(id+1, reviewerSubject, int64(id)),
 		finished(id+2, "a", 3, Tester, Testing, "tests pass", VerdictPass), testerEnd(id+3, 1, ResultPassed, 0)}
 }
 
-// finished is the phase-finished notice to the owner of the step at place of task, run by role in
-// phase, which ended with summary and verdict.
 func finished(id core.EffectID, task string, place int64, role string, p Phase, summary, verdict string) Effect {
 	return Effect{ID: id, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticePhaseFinished, Task: task, Place: place,
 		Role: role, Phase: p, Summary: summary, Verdict: verdict}}
@@ -361,23 +337,17 @@ func stepEnd(id core.EffectID, rec StepRecord) Effect {
 	return Effect{ID: id, Kind: EffectEndStep, Step: rec}
 }
 
-// testerEnd is the end, with result, of task a's tester run of entry at head h2, its completion's
-// record rec-test, the work returning to returnedTo (0 for none).
 func testerEnd(id core.EffectID, entry int64, result string, returnedTo int64) Effect {
 	return stepEnd(id, StepRecord{Task: "a", Place: 3, Role: Tester, Claim: cTester, Entry: entry, Result: result,
 		ReturnedTo: returnedTo, Record: "rec-test", Commit: "h2"})
 }
 
-// busyReviewer is atTesting with task m's step, the reviewer's, under the reviewer's claim, so the
-// claim of task a's step 4 is busy; waits is m's step's wait.
 func busyReviewer(waits string) State {
 	return with(atTesting(), func(s *State) {
 		s.Tasks = append(s.Tasks, Task{ID: "m", At: 1, State: TaskRunning, Wait: waits, Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer}}})
 	})
 }
 
-// waitsForReviewer is start once the tester's pass at 200 moved task a to step 4, which waits for
-// its busy agent.
 func waitsForReviewer(start State) State {
 	return with(start, func(s *State) {
 		s.Applied = []Applied{{Key: "tester-pass", Report: testBody}}
@@ -398,7 +368,6 @@ func awaitReviewer() []Effect {
 		finished(3, "a", 3, Tester, Testing, "tests pass", VerdictPass), testerEnd(4, 1, ResultPassed, 0)}
 }
 
-// freedReviewer is the persisted wait after the other task has stopped occupying the agent.
 func freedReviewer() State {
 	return with(waitsForReviewer(busyReviewer("")), func(s *State) { s.Tasks[1].State = TaskDone })
 }
@@ -431,8 +400,6 @@ func olderLegacyReviewer() State {
 	})
 }
 
-// reviewerEnd is the end, with result, of task a's reviewer run of entry 1, its completion's record
-// rec-review, at the head its decision names (h2), the work returning to returnedTo (0 for none).
 func reviewerEnd(id core.EffectID, result string, returnedTo int64) Effect {
 	return stepEnd(id, StepRecord{Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer, Entry: 1, Result: result,
 		ReturnedTo: returnedTo, Record: "rec-review", Commit: "h2"})
@@ -465,7 +432,6 @@ func spent(s State, id core.EffectID, r Report) State {
 	})
 }
 
-// staleTester is task a at testing on the tester's second entry, its first still served.
 func staleTester() State {
 	return with(atTesting(), func(s *State) {
 		back := run(2, Implementer, cImplementer, 2)
@@ -475,7 +441,6 @@ func staleTester() State {
 	})
 }
 
-// atReviewing is task a at its reviewing step, the reviewer's row holding decision at head.
 func atReviewing(decision, head string) State {
 	return with(atTesting(), func(s *State) {
 		s.Tasks[0].At = 4
@@ -490,7 +455,6 @@ func reviewerReport() Report {
 		Commit: "h2", Summary: "reviewed", Body: reviewBody, Record: "rec-review", Version: 1, Session: "s-reviewer"}
 }
 
-// reviewedAt is the reviewer's completion reporting commit, which its decision's head may differ from.
 func reviewedAt(commit string) Report {
 	r := reviewerReport()
 	r.Key, r.Commit = "reviewer-"+commit, commit
@@ -507,7 +471,6 @@ func reviewHandoff() Handoff {
 		Record: "rec-review"}
 }
 
-// atImplementing is task a at its implementing step, the implementer's first entry given.
 func atImplementing(pr PullRequest) State {
 	return with(atTesting(), func(s *State) {
 		s.PullRequest = pr
@@ -527,8 +490,6 @@ func implementerRow(at core.Time) Row {
 		Record: "rec-impl", Version: 1, Report: implBody, Session: "s-impl", Completed: at}
 }
 
-// auditing is task b of LEG-7, whose first step runs as step by a role the deployment defines, with
-// no step of the type implementation before it.
 func auditing() State {
 	return with(atTesting(), func(s *State) {
 		s.Tasks = []Task{{ID: "b", At: 1, State: TaskRunning, Line: []LineStep{
@@ -545,7 +506,6 @@ func auditorReport(verdict string) Report {
 		Commit: "h2", Verdict: verdict, Summary: "audited"}
 }
 
-// atRetro is task a at its retro, the implementer's second entry given there.
 func atRetro() State {
 	return with(atReviewing(DecisionApproved, "h2"), func(s *State) {
 		s.Tasks[0].At = 5
@@ -559,8 +519,6 @@ func retroReport(rating int64, reason string) Report {
 		Commit: "h2", Summary: "retro", Rating: rating, Reason: reason}
 }
 
-// mergedAtRetro is atRetro with the task's pull request, acme/widgets#12, already merged as the
-// issue's own, as the loader gives it both to the state and to the task.
 func mergedAtRetro() State {
 	return with(atRetro(), func(s *State) {
 		s.PullRequest.State, s.PullRequest.Repo, s.PullRequest.Number = PullRequestMerged, "acme/widgets", 12
@@ -568,13 +526,10 @@ func mergedAtRetro() State {
 	})
 }
 
-// intoIssueBase marks s's pull request and its first task's as merged into another issue's branch.
 func intoIssueBase(s *State) {
 	s.PullRequest.MergedIntoIssueBase, s.Tasks[0].PullMergedIntoIssueBase = true, true
 }
 
-// retroOwesMerger is start once the rated retro's completion at 300 moved the task into merging and
-// owed the merger its task.
 func retroOwesMerger(start State) State {
 	return with(start, func(s *State) {
 		s.Applied = []Applied{{Key: "retro"}}
@@ -598,7 +553,6 @@ func retroOwesMergerEffects() []Effect {
 			Rating: 4, Reason: "fit"}}}
 }
 
-// verifying is task a merged, its issue waiting in verifying for the merger's completion.
 func verifying() State {
 	return with(atRetro(), func(s *State) {
 		s.Tasks[0].At = 6
@@ -614,9 +568,6 @@ func mergerReport() Report {
 }
 
 func sequences() []sequence {
-	// offLine is task a of LEG-7 at its implementing step under a plan whose later version took the
-	// tester's step 3 off the line, the tester's run of step 3 under the earlier version given and
-	// unreported; offLineFail is that run's fail, naming returnTo.
 	offLine := State{
 		Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner,
 		PullRequest: PullRequest{State: PullRequestOpen, Head: "h2"},
@@ -664,14 +615,10 @@ func sequences() []sequence {
 		s.Owed = []Owed{{Effect: 1, Claim: cImplementer, Task: "a", Place: 2, Role: Implementer, Entry: 2}}
 		s.LastEffect = 4
 	}
-	// leftOwed is atTesting with the implementer's task of its first entry still owed, its delivery
-	// never applied.
 	leftOwed := with(atTesting(), func(s *State) {
 		s.Owed = []Owed{{Effect: 1, Claim: cImplementer, Task: "a", Place: 2, Role: Implementer, Entry: 1}}
 		s.LastEffect = 1
 	})
-	// reviewingOwed is task a at reviewing after an approval of the head, the reviewer's task still
-	// owed: its delivery is applied after the reviewer's report.
 	reviewingOwed := with(atReviewing(DecisionApproved, "h2"), func(s *State) {
 		s.Owed = []Owed{{Effect: 1, Claim: cReviewer, Task: "a", Place: 4, Role: Reviewer, Entry: 1}}
 		s.LastEffect = 1
@@ -717,7 +664,6 @@ func sequences() []sequence {
 		s.Rows = nil
 	})
 	lastPass := testerReport(func(r *Report) { r.Key = "tester-last"; r.Task = "c" })
-	// toAccept is task d of LEG-7 at its testing step, its owner's acceptance after it.
 	toAccept := with(atTesting(), func(s *State) {
 		s.Tasks = []Task{{ID: "d", At: 1, State: TaskRunning, Line: []LineStep{
 			{Phase: Testing, Role: Tester, Claim: cTester},
@@ -727,8 +673,6 @@ func sequences() []sequence {
 		s.Rows = nil
 	})
 	acceptPass := testerReport(func(r *Report) { r.Key = "tester-accept"; r.Task = "d" })
-	// twoTasks is atTesting with task b done, the tester's run of entry 1 on b before its run of entry
-	// 2 on task a.
 	bTester := Run{Task: "b", Place: 3, Role: Tester, Claim: cTester, Entry: 1, Given: true}
 	twoTasks := with(atTesting(), func(s *State) {
 		s.Tasks = append(s.Tasks, Task{ID: "b", Line: line(), At: 6, State: TaskDone})
@@ -787,8 +731,6 @@ func sequences() []sequence {
 		},
 		{
 			name: "a report above the run of a task that waits for its agent is refused as of no current phase and owes nothing",
-			// A task that waits for its agent runs no step, so rule 8a refuses the report before rules 8b and 8c judge its
-			// entry; the wait's guard on rule 8c is the attestation-wait case's below.
 			control: "runsAt counts a task that waits for its agent, so rule 8a passes the report and rule 8c refuses it " +
 				"HANDOFF_STALE_ENTRY",
 			start: with(staleTester(), func(s *State) { s.Tasks[0].Wait = WaitAgent }),
@@ -1462,7 +1404,7 @@ func sequences() []sequence {
 					s.MovedAt = 200
 					s.LastEffect = 2
 				}), []Effect{{ID: 1, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeReviewStuck, Task: "a", Place: 4,
-					Why:     "the reviewer approved h1 on pull request o/r#7, which does not approve head h2: a push since may have changed code, so only an APPROVE of h2 or a REQUEST_CHANGES ends the round",
+					Why:     "the reviewer approved h1 on pull request o/r#7, which does not approve head h2",
 					Summary: byCompletion, Topic: "notifications.role." + cReviewer}}, roundAsked(2, "a", 4)}},
 			},
 		},
@@ -1524,8 +1466,6 @@ func sequences() []sequence {
 			},
 		},
 		{
-			// LEGION 2026-12-18 09:36Z (INFRA-3570): a completion with no pull request known yet is held as on
-			// main, and waits for a pull request at its own head.
 			name:    "the implementer's completion with no pull request recorded is held: recorded, and moves nothing",
 			control: "the implementer's completion moves on with no pull request recorded; or it is refused",
 			start:   atImplementing(PullRequest{}),
@@ -1538,8 +1478,6 @@ func sequences() []sequence {
 			},
 		},
 		{
-			// LEGION 2026-12-18 09:36Z (INFRA-3570): only a completion whose own pull request is closed without
-			// merging is refused, with its reason, and the issue stays in implementing.
 			name:    "the implementer's completion on a pull request closed without merging is refused and records nothing",
 			control: "the completion on a closed pull request is taken and held; or its refusal does not say the pull request closed without merging",
 			start:   atImplementing(PullRequest{State: PullRequestClosed, Repo: "acme/widgets", Number: 42}),
@@ -1798,8 +1736,6 @@ func keyed(r Report, key string) Report {
 	return r
 }
 
-// runsNone is the tester's report under key from LEG-7/tester-3, a claim that runs no step, naming
-// no task; own says whether that claim is the role's own.
 func runsNone(key string, own bool) Report {
 	r := testerPass()
 	r.Key, r.Claim, r.Task, r.OwnClaim = key, "LEG-7/tester-3", "", own
@@ -1811,7 +1747,6 @@ func withTask(r Report, task string) Report {
 	return r
 }
 
-// noPlan is s as an issue with no plan rows holds it: its one task, its runs and its rows of task "".
 func noPlan(s State) State {
 	return with(s, func(s *State) {
 		for i := range s.Tasks {

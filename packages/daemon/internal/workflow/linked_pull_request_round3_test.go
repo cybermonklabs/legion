@@ -11,18 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The production check of the merge whose close a linked pull request held starts its first look
-// once the issue closes (dispatch://INFRA-5910 D6: the check opens when the issue leaves the
-// workflow). LEGION-208, in merging, links acme/deploy#6990, open. Its own #42 merges: the link
-// holds the close, so the issue stays in merging, and no check opens, since no look runs while the
-// issue is in the workflow (record.WhyLookDoesNotHold) (the architect's decision of round 4). The
-// link is then removed, and the issue closes at that judge. The check of #42 stands open, and a
-// start of its look that the outbox would run must be queued by then.
-//
-// The fault it catches: a check opened at a merge whose close a link holds, whose one look start
-// is queued while the issue is still in the workflow, and a close whose openCheck finds the check
-// of that same merge and starts nothing (check.go, "not opened again"), under which the check's
-// first look runs only after its look's bound and its retry, hours after the close.
 func TestTheFirstLookOfACheckOpenedWhileALinkHoldsTheCloseRunsOnceTheIssueCloses(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -62,17 +50,6 @@ func TestTheFirstLookOfACheckOpenedWhileALinkHoldsTheCloseRunsOnceTheIssueCloses
 	}
 }
 
-// The merge of a linked pull request onto another issue's branch judges the close of the issue
-// that links it, as any merge of a linked pull request does (dispatch://INFRA-5910 D4: the merge
-// of a pull request is recorded, and the close happens once no pull request of the set holds it).
-// LEGION-208, in merging, links acme/deploy#6990, open onto legion/LEGION-300, the branch of
-// LEGION-300's open #300 there. Its own #42 merges: the link holds the close. Then #6990 merges
-// onto LEGION-300's branch: nothing of LEGION-208's set holds its close any longer, and it closes.
-//
-// The fault it catches: a merge handler that, for a merge into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase), tells the architect and returns before it judges the
-// close, under which LEGION-208 waits in merging until the next boot's sweep or the next change of
-// its links.
 func TestALinkedMergeOntoAnotherIssuesBranchJudgesTheClose(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

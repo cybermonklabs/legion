@@ -7,8 +7,6 @@ import (
 
 const secondaryLimitMessage = `"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."`
 
-// WriteSecondaryLimit answers with GitHub's secondary rate-limit 403. An empty retryAfter
-// omits the header, as GitHub sometimes does.
 func WriteSecondaryLimit(w http.ResponseWriter, retryAfter string) {
 	if retryAfter != "" {
 		w.Header().Set("Retry-After", retryAfter)

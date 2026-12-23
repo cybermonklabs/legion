@@ -13,20 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// recreateNoticeBound is the longest the watcher's own stream probe may wait before it finds, by
-// itself, that its bucket was deleted and created again: well inside the listener's 30 s
-// self-health tick, which is the only caller of Check today and so the only other thing that finds
-// it.
 const recreateNoticeBound = 20 * time.Second
 
-// A bucket deleted and created again under a live watcher is a new incarnation the copy no longer
-// follows. nats.go's ordered consumer does not end on it: it resets onto the new stream at the old
-// stream's last sequence + 1, so it skips the new bucket's first records, every one of them when
-// the old stream was the longer. The copy must stop following before it applies any record of the
-// new bucket, and the watcher must read the new bucket whole by itself, with no Check and no
-// Rewatch, so a list never answers from a copy that silently misses records its bucket holds.
-// Both shapes run: the old stream shorter than the new one (the reset consumer
-// delivers the new bucket's tail as if it were followed) and longer (it delivers nothing).
 func TestABucketRecreatedUnderALiveWatcherIsReadWholeWithoutCheck(t *testing.T) {
 	t.Parallel()
 	for _, shape := range []struct {
@@ -82,10 +70,6 @@ func TestABucketRecreatedUnderALiveWatcherIsReadWholeWithoutCheck(t *testing.T) 
 				}
 			}
 
-			// No Check and no Rewatch: the watcher alone must find the new incarnation and read it.
-			// The read's idle waits use their own hook. Of the waits armed by WithAfterFunc, the
-			// probe is the newest apart from a re-read and a discarded watcher's drain bound.
-			// This checks the delay the watcher asked for, whatever its default.
 			probe := timers.lastBut(t, rereadNow, bus.AbandonedWatcherDrain)
 			if probe.delay > recreateNoticeBound {
 				t.Fatalf("stream probe delay = %v, want at most %v", probe.delay, recreateNoticeBound)

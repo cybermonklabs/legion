@@ -15,50 +15,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// keyDescriptor is one row of the loader's key table: a top-level key of `legion.yaml`, what the
-// daemon does without it, whether it is required, one line saying what it does, and the reader
-// that reads its value. The table is the only way the loader dispatches a top-level key — readKeys
-// looks each key up in it and calls its Read, and a key the table does not list falls through to
-// the warned, migration and tossed classification — so a new key is a new row here, never a new
-// case. `legion config reference --json` prints the table, the documentation site's configuration
-// reference is generated from that output, and TestNoKeyBypassesTheKeyTable holds internal/config
-// to it: a key the loader dispatches with no row, and a row with no description, each fail the
-// build.
 type keyDescriptor struct {
-	// Name is the top-level key as it is written in legion.yaml.
-	Name string
-	// Default is what the daemon does when the key is absent, in an operator's words, with
-	// backticks around a literal value; empty where there is nothing in its place.
-	Default string
-	// RequiredBy is "yes", "no", or "when " followed by the condition that makes it required. The
-	// vocabulary is the Dispatch settings table's (packages/envoy/cmd/dispatch/settings.go), whose
-	// generator already holds it to ^(yes|no|when .+)$, and this table's generator does the same.
-	RequiredBy string
-	// Description is one line saying what the key does.
+	Name        string
+	Default     string
+	RequiredBy  string
 	Description string
-	// Read reads the key's value into the file being loaded, answering the refusal the key's own
-	// reader makes of a value it cannot take.
-	Read func(value *yaml.Node, key string, file *fileConfig) error
-	// Positive is the row of a positive-integer key: the number the key defaults to and the
-	// field it resolves into, nil for every other key. Such a row writes no Default and no Read
-	// of its own — the table below renders the number into Default and takes the reader from
-	// Positive — so the number, the field and the line an operator reads are one row.
-	Positive *positiveKey
+	Read        func(value *yaml.Node, key string, file *fileConfig) error
+	Positive    *positiveKey
 }
 
-// positiveKey is what a positive-integer key resolves to: Value is the number the daemon takes
-// where the file names none, and exactly one of Duration and Count is the Config field the key
-// fills — Duration for a key written in seconds, which is held to the timer bound as well, and
-// Count for one with no unit.
 type positiveKey struct {
 	Value    int
 	Duration func(*Config) *time.Duration
 	Count    func(*Config) *int
 }
 
-// read is such a key's reader: a positive integer and, for a duration, at most the timer bound
-// (config.ts readPositiveInteger, and loadConfigFromFile's lifecycle keys). It keeps what it read
-// in the file's own map, which resolve then reads back.
 func (p *positiveKey) read(value *yaml.Node, key string, file *fileConfig) error {
 	read, err := readInt(value, key)
 	if err != nil || read == nil {
@@ -78,8 +49,6 @@ func (p *positiveKey) read(value *yaml.Node, key string, file *fileConfig) error
 	return nil
 }
 
-// resolve writes key's value onto cfg: the number the file named, or this row's own default where
-// it named none. A duration's number is seconds.
 func (p *positiveKey) resolve(key string, file fileConfig, cfg *Config) {
 	if p.Duration == nil {
 		count, named := file.Counts[key]
@@ -96,8 +65,6 @@ func (p *positiveKey) resolve(key string, file fileConfig, cfg *Config) {
 	*p.Duration(cfg) = time.Duration(seconds) * time.Second
 }
 
-// reads is the Read of a key whose reader answers one value that the file keeps in one field: the
-// reader runs, and the field takes its answer, nothing being kept from a refusal.
 func reads[T any](read func(*yaml.Node, string) (T, error), keep func(*fileConfig, T)) func(*yaml.Node, string, *fileConfig) error {
 	return func(value *yaml.Node, key string, file *fileConfig) error {
 		got, err := read(value, key)
@@ -109,25 +76,8 @@ func reads[T any](read func(*yaml.Node, string) (T, error), keep func(*fileConfi
 	}
 }
 
-// roundCap reads one of the two pod-update round caps: a positive integer
-// with no upper bound, whose absent key is no limit rather than a number nobody chose.
 func roundCap(value *yaml.Node, key string) (*int, error) { return readPositiveInteger(value, key, 0) }
 
-// topLevelKeys is every top-level key of legion.yaml, grouped by what the keys settle, which is the
-// order `legion config reference --json` prints them in: the project and where the daemon keeps
-// its state and listens, how many issues run at once, the controller, the deployment's
-// instructions and its owners' plan guidance, the agents' Oh My Pi and its credentials, the
-// endpoints and token files, the projects, the repository renames, the repositories the push step
-// runs for, the hooks, the design gate and the GitHub Apps, the runtime block and the answer loop,
-// which reads the conversations where the runtime keeps them, the per-role overrides and the
-// capability decisions, the wake pacing and the quiet-worker timers, the workflow limits, and the
-// supervision budgets and timers. It is not the order of `deploy/kubernetes/daemon/legion.yaml.example`,
-// which names fewer keys in an order of its own.
-//
-// A row that names a Positive is finished here rather than written out: its Default is that row's
-// number as an operator reads it, and its Read is that row's own reader, so a positive-integer
-// key's number is written once and the line the configuration reference prints can never name
-// another.
 var topLevelKeys = func() []keyDescriptor {
 	table := []keyDescriptor{
 		{
@@ -294,8 +244,6 @@ var topLevelKeys = func() []keyDescriptor {
 			Name: "projects", Default: "none: a file that configures the workflow is refused without it", RequiredBy: "when any of `dispatch_url`, `dispatch_token_file` and `github_apps` is set or `dispatch_token_broker` is true, and when runtime is kubernetes: every pod works one issue of one of the projects it names",
 			Description: "Each Dispatch project the daemon runs, by project key, one of them the daemon's own `project`; it names no repository to work in, since the daemon takes each issue's repository from Dispatch, which resolves it from the issue, its ancestors or the project, and an issue may name any repository both role Apps are installed on. Its block carries what only that project does — its Slack channels, its watched workflows, its production check, its default steps, its memory group, its experiments and the repositories whose commits carry their issue key.",
 			Read: func(value *yaml.Node, key string, file *fileConfig) error {
-				// The projects' own warnings join whatever a warned key above them raised, in file
-				// order: one list carries both, so neither producer may write over the other.
 				projects, raised, err := readProjects(value, key)
 				if err != nil {
 					return err
@@ -362,18 +310,13 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readAnswers, func(f *fileConfig, v *answersFile) { f.Answers = v }),
 		},
 		{
-			Name: rolesKey, Default: "the deployment defines no role of its own", RequiredBy: "no",
-			Description: "The roles the deployment defines of its own, which the loader and `legion config check` judge and the state's settings show, which `worker_backends`, `worker_stall_backstop_hours` and `role_config_files` take, and which a step of a plan names as it names Legion's. Each key is a role's name, " + roleGrammarWords + ", and none of Legion's own names or the names an issue pod uses for itself (" + codeWords(legionNames) + "), nor the name Legion gives a second or later agent of another role, that role's name with a dash and a number from 2, the role cut so that the name holds at most 32 characters, such as `planner-2`, or `checker-2` where `checker` is a role of `roles`; each value the role's `type` and `prompt_file`, and its optional `model` and `github_app`.",
-			Read:        reads(readRoles, func(f *fileConfig, v []Role) { f.Roles = v }),
-		},
-		{
-			Name: roleTypesKey, Default: "a role's type is one of Legion's five: " + codeWords(builtinTypes), RequiredBy: "no",
-			Description: "The types of a step the deployment adds to Legion's five, which a role of `roles` may then have: each " + roleGrammarWords + ", none of the five and named once.",
+			Name: roleTypesKey, Default: "Legion's five types of a step: " + codeWords(builtinTypes), RequiredBy: "no",
+			Description: "The types of a step the deployment adds to Legion's five, which the state's settings show: each " + roleGrammarWords + ", none of the five and named once. A role an issue's plan defines, by its block or by a repository's role file, may have any type of that grammar.",
 			Read:        reads(readRoleTypes, func(f *fileConfig, v []plan.Type) { f.RoleTypes = v }),
 		},
 		{
 			Name: "worker_backends", Default: "every role runs on Oh My Pi", RequiredBy: "no",
-			Description: "The issue roles that run on Claude Code instead of Oh My Pi: each key a phase worker's role (`planner`, `implementer`, `tester`, `reviewer`, `merger`) or a role of `roles`, each value `omp` or `claude`; the architect and the controller always run on Oh My Pi.",
+			Description: "The issue roles that run on Claude Code instead of Oh My Pi: each key a phase worker's role (`planner`, `implementer`, `tester`, `reviewer`, `merger`), each value `omp` or `claude`; the architect and the controller always run on Oh My Pi, and so does every role an issue's plan defines.",
 			Read:        reads(readWorkerBackends, func(f *fileConfig, v map[claim.Role]runtime.Backend) { f.WorkerBackends = v }),
 		},
 		{
@@ -388,7 +331,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "models", Default: "no model is listed", RequiredBy: "no",
-			Description: "The models a role an owner's plan defines may name, in the order an operator reads them back: each one word, as the role's harness takes it, and each named once. The model each role of `roles` names is listed after them, so `legion config check`, the served settings and the owner read one list.",
+			Description: "The models a role an owner's plan defines may name, in the order an operator reads them back: each one word, as the role's harness takes it, and each named once; `legion config check`, the served settings and the owner read this one list.",
 			Read:        reads(readModels, func(f *fileConfig, v []string) { f.Models = v }),
 		},
 		{
@@ -538,7 +481,6 @@ var topLevelKeys = func() []keyDescriptor {
 	return table
 }()
 
-// topLevelByName is topLevelKeys by key name, which readKeys dispatches through.
 var topLevelByName = func() map[string]*keyDescriptor {
 	byName := make(map[string]*keyDescriptor, len(topLevelKeys))
 	for i := range topLevelKeys {
@@ -547,7 +489,6 @@ var topLevelByName = func() map[string]*keyDescriptor {
 	return byName
 }()
 
-// member is one nested key a mapping may carry, with the same four columns a top-level key has.
 type member struct {
 	Name        string
 	Default     string
@@ -555,16 +496,11 @@ type member struct {
 	Description string
 }
 
-// memberGroup is one mapping of nested keys: the dotted path an operator writes them under, with
-// `<KEY>` for a project key and `[]` for a sequence entry, and the keys the mapping may carry. A
-// group's path begins with the top-level key it belongs to, which is how `legion config reference
-// --json` prints each nested key under its own top-level key.
 type memberGroup struct {
 	Path    string
 	Members []member
 }
 
-// topLevel is the top-level key a group's path begins with.
 func (g memberGroup) topLevel() string {
 	if cut := strings.IndexAny(g.Path, ".["); cut >= 0 {
 		return g.Path[:cut]
@@ -572,16 +508,10 @@ func (g memberGroup) topLevel() string {
 	return g.Path
 }
 
-// podDefault is the Default text of a `resources.<POD>` key the daemon fills itself: its own limit
-// or request for an issue pod and for the controller's, given from defaultResources so the table
-// holds no copy of the default.
 func podDefault(side, issue, controller string) string {
 	return "the daemon's own " + side + " for that pod: `" + issue + "` for an issue pod, `" + controller + "` for the controller's"
 }
 
-// codeWords is words as a description lists them: each in backticks, comma-separated, in order.
-// The descriptions of `roles` and `role_types` list from the lists the readers read (legionNames,
-// builtinTypes), so the table holds no copy of them.
 func codeWords[W ~string](words []W) string {
 	quoted := make([]string, len(words))
 	for i, word := range words {
@@ -590,9 +520,6 @@ func codeWords[W ~string](words []W) string {
 	return strings.Join(quoted, ", ")
 }
 
-// nestedKeys is every mapping whose nested keys carry a description, by the path an operator
-// writes them under. describedMembers looks a group up by that path, so a reader that passes a
-// path this list does not hold is a bug TestNoKeyBypassesTheKeyTable catches, never a value.
 var nestedKeys = []memberGroup{
 	{Path: "gates", Members: []member{
 		{Name: "design", Default: "`[spec]`, the root issue's primary document, which the word `root-issues` also means", RequiredBy: "no",
@@ -620,21 +547,11 @@ var nestedKeys = []memberGroup{
 		{Name: "every", Default: "none: a hook that names no `every` is refused", RequiredBy: "yes",
 			Description: "How many of the moves it counts fire the hook: it fires when those counts, added up, are a whole multiple of this number."},
 		{Name: "roles", Default: "none: a hook that names no `roles` is refused", RequiredBy: "yes",
-			Description: "The roles its words are put in front of, at least one, each one of implementer, tester, reviewer, planner and merger or a role of `roles`; the architect is refused, since the daemon's own wake to an architect is a notice."},
+			Description: "The roles its words are put in front of, at least one, each one of implementer, tester, reviewer, planner and merger; the architect is refused, since the daemon's own wake to an architect is a notice."},
 		{Name: "prompt", Default: "the words come from `prompt_file`", RequiredBy: "when the hook names no `prompt_file`: a hook carries the words it puts in front of its roles",
 			Description: "The words themselves, written in the file."},
 		{Name: "prompt_file", Default: "the words come from `prompt`", RequiredBy: "when the hook names no `prompt`: a hook carries the words it puts in front of its roles",
 			Description: "A file the words are read from at boot, resolved against the directory of the file that set it, as `instructions` is; a missing, unreadable or empty one refuses the boot."},
-	}},
-	{Path: rolesKey + ".<NAME>", Members: []member{
-		{Name: "type", Default: "none: a role that names no type is refused", RequiredBy: "yes",
-			Description: "The type of the role's steps: one of Legion's five (" + codeWords(builtinTypes) + ") or a type `role_types` names."},
-		{Name: "prompt_file", Default: "none: a role that names no prompt file is refused", RequiredBy: "yes",
-			Description: "The file of the prompt the role's agent starts with, the deployment's own words for it, resolved against the directory of the file that set it, as a hook's `prompt_file` is; boot, `legion config check` and `legion probe-boot` read it as they read a hook's, and refuse one that is missing, unreadable or empty."},
-		{Name: "model", Default: "the model the role's agent's own settings choose", RequiredBy: "no",
-			Description: "The model the role's agent runs, a non-empty string that does not begin with `-` and holds no white space, no control character and no format character, since it is one argument of the agent's command line and is printed as written: a leading hyphen would make it an option, white space would split it, and a control or a format character would not print as written; `legion config check` and the state's settings show it as written where it holds no token's run, and the key `roles.<NAME>.model` in its place otherwise."},
-		{Name: "github_app", Default: "`review`", RequiredBy: "no",
-			Description: "The GitHub App the role works as, `implement` or `review`; a role of the type `review` may name `review` alone."},
 	}},
 	{Path: "capabilities", Members: []member{
 		{Name: "decided", Default: "every capability the deployment leaves open is reported open", RequiredBy: "no",
@@ -642,9 +559,9 @@ var nestedKeys = []memberGroup{
 	}},
 	{Path: "github_apps", Members: []member{
 		{Name: "implement", Default: "none: a file that names no implement App is refused", RequiredBy: "yes",
-			Description: "The App the implement role works as — the implementer, the merger, each role of `roles` whose `github_app` is `implement` and each role of an issue's plan of the type implementation — whose token clones every pod's workspace and pushes and lands the change; with two Apps, no review of Legion's reviewer comes from it."},
+			Description: "The App the implement role works as — the implementer, the merger and each role of an issue's plan of the type implementation — whose token clones every pod's workspace and pushes and lands the change; with two Apps, no review of Legion's reviewer comes from it."},
 		{Name: "review", Default: "none: a file that names no review App is refused, unless `one_app_for_both_roles` is true, which gives the review role the implement App", RequiredBy: "when `one_app_for_both_roles` is not true",
-			Description: "The App every other role works as — architect, planner, tester, reviewer, each role of `roles` whose `github_app` is `review` or unset and each role of an issue's plan of another type or of none — whose token writes the reviews and the check runs the implement App may not."},
+			Description: "The App every other role works as — architect, planner, tester, reviewer and each role of an issue's plan of another type or of none — whose token writes the reviews and the check runs the implement App may not."},
 		{Name: "one_app_for_both_roles", Default: "false: the review role works as the review App, and the boot refuses one App for both roles", RequiredBy: "no",
 			Description: "A project's switch to one App: set true, every role works as the implement App, so `review` may be left out and a `review` that names another `app_id`, credential or `installations` than `implement` is refused. With a key, each role's token holds its own role's permissions; an App on `token_command` gives every role what its command's profile releases, and the daemon does not narrow it to the role's set. The boot reads that App's login and installations once for both roles and takes its login as the reviewer's, and a review from another account decides a round only where GitHub gives that account the type `User`. GitHub refuses an App's approval of a pull request the App opened, so switch a project only once no repository and base branch it merges into requires an approval that the review App can give."},
 	}},
@@ -1144,7 +1061,6 @@ var nestedKeys = []memberGroup{
 	}},
 }
 
-// nestedByPath is nestedKeys by path, which describedMembers looks a group up in.
 var nestedByPath = func() map[string]*memberGroup {
 	byPath := make(map[string]*memberGroup, len(nestedKeys))
 	for i := range nestedKeys {
@@ -1153,10 +1069,6 @@ var nestedByPath = func() map[string]*memberGroup {
 	return byPath
 }()
 
-// ConfigKey is one top-level key as `legion config reference --json` prints it: the key table's
-// own four columns, and beneath them the nested keys that belong to this key, so a generator of
-// the documentation site renders one section per top-level key and one table of the nested keys
-// under it. Nested is never null.
 type ConfigKey struct {
 	Name        string            `json:"name"`
 	Default     string            `json:"default"`
@@ -1165,9 +1077,6 @@ type ConfigKey struct {
 	Nested      []ConfigNestedKey `json:"nested"`
 }
 
-// ConfigNestedKey is one nested key of that entry: Path is the mapping an operator writes it
-// under, with `<KEY>` for a project key and `[]` for a sequence entry, so Path and Name joined
-// with a dot are the key as it is written.
 type ConfigNestedKey struct {
 	Path        string `json:"path"`
 	Name        string `json:"name"`
@@ -1176,9 +1085,6 @@ type ConfigNestedKey struct {
 	Description string `json:"description"`
 }
 
-// ConfigReference is the key table as `legion config reference --json` prints it: every top-level
-// key in table order, each with its described nested keys in nestedKeys order. It reads no file
-// and no daemon.
 func ConfigReference() []ConfigKey {
 	entries := make([]ConfigKey, len(topLevelKeys))
 	for index, row := range topLevelKeys {

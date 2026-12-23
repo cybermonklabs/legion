@@ -22,6 +22,7 @@ func cliStore(client gcp.Store) gcp.Store {
 	return client
 }
 
+// If this test fails because it is brittle, delete it.
 func TestClientWordsAnswerTheClientsFailure(t *testing.T) {
 	ctx := context.Background()
 	fake := gcptest.NewFake(nil)
@@ -51,6 +52,7 @@ func TestClientWordsAnswerTheClientsFailure(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTheCLIsWordsChangeNoAnswerOfRead(t *testing.T) {
 	ctx := context.Background()
 	enabled := secretmanagerpb.SecretVersion_ENABLED
@@ -87,8 +89,6 @@ func TestTheCLIsWordsChangeNoAnswerOfRead(t *testing.T) {
 	if got := answer(broker.Read(ctx, fakePrefix+"deleted-key", secretstore.ReadOptions{})); got != "not found" {
 		t.Errorf("control: Read of a secret scheduled for deletion = %s, want not found", got)
 	}
-	// A read that asks for a secret scheduled for deletion (the CLI's retag; the broker never
-	// does) answers its value, with either wording, and leaves the broker's next read refusing it.
 	for _, store := range []gcp.Store{broker, worded} {
 		if got := answer(store.Read(ctx, fakePrefix+"deleted-key", secretstore.ReadOptions{IncludeDeleted: true})); got != "value v1" {
 			t.Errorf("Read with IncludeDeleted of a secret scheduled for deletion = %s, want its value", got)
