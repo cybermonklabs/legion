@@ -70,20 +70,14 @@ import (
 
 const apiTestParallelism = 8
 
-// TestMain sets the package's default -parallel (apiTestParallelism), points the default logger at
-// a file (sendDefaultLoggerToFile) and runs its tests through the Dispatch harness's Main, which
-// waits for their databases to drop and drops the templates the binary made for itself (Open's,
-// the server's, stays on the server), and inside it through testnats.Main, which removes the NATS
-// server the CI verification tests share; each merge-window harness's origin is a copy of the one
-// built for the binary (mergewindowtest.Run). The contract rows' broker databases are each a
-// test's own (brokerstoretest.URL), dropped in that test's cleanup, so no broker harness wraps the
-// run. Once the tests end it removes the counted test binary that the walks of the list of terms
-// share if they built it under go test (removeCountedWalkBuild). Under Bazel the tests run the
-// binary their target declares and leave it in place.
 func TestMain(m *testing.M) {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
+	}
+	flag.Parse()
+	if flag.Lookup("test.list").Value.String() != "" {
+		os.Exit(m.Run())
 	}
 	if err := sendDefaultLoggerToFile(); err != nil {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
