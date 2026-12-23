@@ -1207,8 +1207,9 @@ func liveIntakeWindow() TimeWindow {
 // an arbitrary envelope naming any repo/run_id/conclusion/timing, and this is the one place a
 // forged value could otherwise rewrite a real run's stored facts. A run row is written whatever
 // its current state (so an in-progress run appears before it concludes, per CONTRACT.md); jobs
-// are fetched and written only once GitHub reports the run concluded. It reports whether it stored
-// the run, with or without its jobs.
+// are fetched and written only once GitHub reports the run concluded, as a listing made after the
+// fetched attempt ended, whole or not (listedAfterEnd). It reports whether it stored the run, with
+// or without its jobs.
 func (in *Intake) handleWorkflowEnvelope(ctx context.Context, settings DeliverySettings, kind DeliveryRunKind, payload map[string]string) (wrote bool, err error) {
 	if payload["kind"] != "workflow" {
 		return false, nil
@@ -1235,14 +1236,14 @@ func (in *Intake) handleWorkflowEnvelope(ctx context.Context, settings DeliveryS
 	if fetched.CompletedAt == nil {
 		return true, nil
 	}
-	fetchedJobs, err := ListWorkflowRunJobs(ctx, in.clock, in.github, owner, repo, runID)
+	fetchedJobs, whole, err := ListWorkflowRunJobs(ctx, in.clock, in.github, owner, repo, runID)
 	if err != nil {
 		// The run row is already written; the reconcile's own run listing fetches this run's
 		// jobs too and will complete them.
 		return true, fmt.Errorf("fetch jobs of run %d: %w", runID, err)
 	}
 	jobs := RunJobs(repoFull, runID, fetchedJobs, settings.Production())
-	return true, UpsertRunJobs(ctx, in.pool, repoFull, runID, fetched.RunAttempt, jobs, JobsComplete(jobs))
+	return true, UpsertRunJobs(ctx, in.pool, repoFull, runID, fetched.RunAttempt, jobs, listedAfterEnd(fetched.RunAttempt, whole))
 }
 
 // maxCommitPages bounds fetchCommitMessages' pagination: 500 commits is already an enormous pull
