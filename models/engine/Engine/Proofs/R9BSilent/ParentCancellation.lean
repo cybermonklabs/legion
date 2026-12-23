@@ -67,7 +67,7 @@ theorem staleParentChoiceCancellationOffered (s : RuleRunner.State) (key : Paren
 parent/child obligation rather than for a different stale child. -/
 theorem staleParentChoiceSelectsCancellation (r : Runner Original) (dispatch : DispatchService r)
     (n : Nat) (key : ParentDutyKey)
-    (recurs : ∀ j ≥ n, ∃ m ≥ j, ∃ reason,
+    (recurs : ∀ j ≥ n, ∃ m ≥ j, ∃ reason : ParentCancellation,
       let s := r.state m
       ((fleet s).engine.owed key).isSome ∧ ¬ key.current (world s) ∧ reason.matches key (world s) ∧
       (fleet s).engine.parentEffects key = none ∧ (fleet s).engine.cancelledChoices key = none ∧
