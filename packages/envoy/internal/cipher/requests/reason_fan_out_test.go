@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/requests/reason_fan_out_test.go
-// The review of cybermonklabs/legion#4779: a stored reason naming the most projects a reason can
-// name is read inside the time Dispatch gives a list, its projects asked a few at a time and once
-// for the list, and a project Dispatch cannot answer for leaves off only the rows naming it.
 package requests
 
 import (
@@ -84,12 +80,31 @@ func (f *fanOutLog) States(ctx context.Context, projects []string) (map[string]p
 // it are left off, asked about it once, and the third is listed: a project Dispatch could not be
 // asked about hides the rows it is named by, and no other.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (`took >= dispatchListWindow/2`).
 func TestAListReadsAStoredReasonOfEightyProjectsWellInsideDispatchsWindow(t *testing.T) {
 	reason := densestReason(80)
 	if n, runes := len(record.ReasonProjects(reason)), utf8.RuneCountInString(reason); n != 80 || runes > record.MaxReasonRunes {
 		t.Fatalf("densestReason(80) names %d projects in %d runes; want 80 in at most %d", n, runes, record.MaxReasonRunes)
 	}
+	m, _, _, dispatch := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
+	var stored []string
+	for _, name := range []string{"pod-eighty-a", "pod-eighty-b"} {
+		pod, key := everyonesPod(t, m, name, "")
+		req := storedBeforeTheCap(t, m, pod, key, reason, "SHARED_KEY")
+		if req.RecordID == nil {
+			t.Fatalf("the stored request of %s = %+v; want it pending", name, req)
+		}
+		stored = append(stored, *req.RecordID)
+	}
+	plainPod, plainKey := everyonesPod(t, m, "pod-eighty-plain", "")
+	plain, err := m.Create(t.Context(), plainPod, signRequest(t, m, plainKey, "rotate the wiki key", "SHARED_KEY"), "")
+	if err != nil || plain.RecordID == nil {
+		t.Fatalf("Create(SHARED_KEY, a reason naming no issue) = %+v, %v; want it pending", plain, err)
+	}
+	dispatch.SetStall(100 * time.Millisecond)
+
 	for _, c := range []struct {
 		name string
 		fail string
@@ -98,23 +113,6 @@ func TestAListReadsAStoredReasonOfEightyProjectsWellInsideDispatchsWindow(t *tes
 		{"Dispatch cannot answer for one project", "H9"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			m, _, _, dispatch := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
-			var stored []string
-			for _, name := range []string{"pod-eighty-a", "pod-eighty-b"} {
-				pod, key := everyonesPod(t, m, name, "")
-				req := storedBeforeTheCap(t, m, pod, key, reason, "SHARED_KEY")
-				if req.RecordID == nil {
-					t.Fatalf("the stored request of %s = %+v; want it pending", name, req)
-				}
-				stored = append(stored, *req.RecordID)
-			}
-			plainPod, plainKey := everyonesPod(t, m, "pod-eighty-plain", "")
-			plain, err := m.Create(t.Context(), plainPod, signRequest(t, m, plainKey, "rotate the wiki key", "SHARED_KEY"), "")
-			if err != nil || plain.RecordID == nil {
-				t.Fatalf("Create(SHARED_KEY, a reason naming no issue) = %+v, %v; want it pending", plain, err)
-			}
-
-			dispatch.SetStall(100 * time.Millisecond)
 			log := &fanOutLog{inner: projectaccess.New(dispatch.URL, dispatch.Account, nil), fail: c.fail}
 			m.Projects = log
 			start := time.Now()

@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// artifactShown is Dispatch's answer of GET /api/v1/artifacts/{id} for a primary document of
-// issue whose approval is approval.
 func artifactShown(issue string, approval map[string]any) string {
 	raw, err := json.Marshal(map[string]any{"issue_key": issue, "primary": true, "slug": "spec", "approval": approval})
 	if err != nil {
@@ -19,8 +17,6 @@ func artifactShown(issue string, approval map[string]any) string {
 	return string(raw)
 }
 
-// reviewShown is the approval of an artifact read that shows the review in state of version, at
-// latest version latest, by by, of kind, carrying carries (nil for none), at seq.
 func reviewShown(state string, version, latest int, by map[string]any, kind any, carries any, seq int64, at time.Time) map[string]any {
 	shown := map[string]any{"state": state, "version": version, "latest_version": latest, "seq": seq, "at": at.Format(time.RFC3339Nano),
 		"kind": kind, "carries_version": carries}
@@ -30,36 +26,17 @@ func reviewShown(state string, version, latest int, by map[string]any, kind any,
 	return shown
 }
 
-// An approval ends or opens a step's wait on an ancestor's approval request only where it is a
-// person's or Dispatch's carry of one, through the bus. Each row is a
-// root of its own whose spec step waits, pending, on an open approval request of version 4 of its
-// own ancestor's primary document, an issue the daemon does not record. The seeds that the
-// registration and the boot queue read the request while it is open and finish; from then on the
-// fake holds every read of the ancestor's document, so a seed that a delivery queues stays in the
-// outbox until the row releases it. The ancestor's approval of version 4 by a session, by an App,
-// of kind `plan_review` and by nobody (`{}`), each stored, served and published, queues no seed,
-// leaves the step pending and logs the rule's line naming that review. A person's approval queues
-// exactly one seed, and the released read opens the step; a person's changes request of version 4,
-// and a session's, each queue one seed, and the released read ends the wait, since a changes
-// request keeps the effect it has now. Dispatch's carry of a person's approval of 4 onto version 5
-// (`carries_version` 4), its envelope alone published, queues one seed, and the released read
-// opens the step on version 4, with no registration.
 func TestAPendingBasisOpensOnlyOnAPersonsApprovalThroughTheBus(t *testing.T) {
 	t.Parallel()
 	r := newBusRig(t)
 	const basisVersion = 4
 	type row struct {
-		name string
-		// reviews is the events the fake stores of the ancestor's document, oldest first, of which
-		// the last is published; shown the read the fake serves once they are stored.
-		maker   map[string]any
-		kind    any
-		state   string
-		carries any
-		// refused names the kind of the rule's line, for a maker that is no person.
-		refused string
-		// opens and ends are what the released seed does; neither for a refused row, which queues
-		// none.
+		name        string
+		maker       map[string]any
+		kind        any
+		state       string
+		carries     any
+		refused     string
 		opens, ends bool
 	}
 	rows := []row{
@@ -101,8 +78,6 @@ func TestAPendingBasisOpensOnlyOnAPersonsApprovalThroughTheBus(t *testing.T) {
 	for i, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) {
 			root, ancestor, artifact := roots[i], ancestors[i], "spec-"+ancestors[i]
-			// A row ends with its held read released, so the seed a failing row queued runs and
-			// leaves the outbox's lane to the next row.
 			defer releases[i]()
 			typ, version := "artifact.approved", basisVersion
 			if tc.state == "changes_requested" {
@@ -113,8 +88,6 @@ func TestAPendingBasisOpensOnlyOnAPersonsApprovalThroughTheBus(t *testing.T) {
 				review = review.with(map[string]any{"reason": "name the rollback path"})
 			}
 			if tc.carries != nil {
-				// The person's approval of 4, then Dispatch's carry of it onto 5: only the carry's
-				// envelope is published.
 				r.store(review)
 				version = basisVersion + 1
 				review = r.event(ancestor, typ, 6, tc.maker, reviewPayload(artifact, version, tc.maker)).with(map[string]any{"carries_version": tc.carries,

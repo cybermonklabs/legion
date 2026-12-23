@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package outbox
 
 import (
@@ -160,6 +161,7 @@ type batchEvent struct {
 	resolveErr     error
 	resolveLost    bool
 	mentionPending bool
+	directRefusals map[string]struct{}
 	// incomplete is that the list ends at a recipient read that failed (unansweredRecipients): the
 	// sessions that read would add are unknown, so the event holds its owner's later events back
 	// from every session key its list neither names nor it already reached or had refused

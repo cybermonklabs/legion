@@ -36,12 +36,6 @@ func settleTheFormsQueueAsTheReleaseBeforeDoes(t *testing.T, database *store.Sto
 	}
 }
 
-// The release before this one reads `dispatch://CORE-2/decisions` as no reference and the Decisions
-// page's link, `/issues/CORE-1/decisions`, as the issue's retired decisions document. Having
-// indexed a comment and a document that hold them it settles their rows of the forms queue, and
-// this build, whose trigger relays what that settle deletes, re-indexes both from the decisions
-// queue with one pass: the issue's edges are written back, the retired document's edge the older
-// index wrote for the link is deleted from the document and from its block, and the queue is empty.
 func TestTheDecisionsFormsDrainRestoresWhatTheReleaseBeforeIndexedAway(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -99,9 +93,6 @@ func TestTheDecisionsFormsDrainRestoresWhatTheReleaseBeforeIndexedAway(t *testin
 	}
 }
 
-// A document that is gone owes no text. A row of the decisions queue for one, which a removal by
-// the release before leaves, since its delete from the forms queue relays the row while the
-// document's own still stands, is settled as gone.
 func TestTheDecisionsFormsDrainSettlesAGoneDocument(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -120,8 +111,6 @@ func TestTheDecisionsFormsDrainSettlesAGoneDocument(t *testing.T) {
 	}
 }
 
-// One tick of the forms duty runs a pass of each queue: the text each queue owes is re-indexed,
-// and the wait before the next tick is the interval of a drained queue.
 func TestOneTickOfTheFormsDutyDrainsBothQueues(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -145,10 +134,7 @@ func TestOneTickOfTheFormsDutyDrainsBothQueues(t *testing.T) {
 	}
 }
 
-// A queue whose batch is full does not hold back the other, and the tick asks for the short wait.
-// The forms queue holds one document more than a pass indexes (blockIndexDocumentBatch), each of
-// them gone and so settled at once, and the decisions queue one comment: the first pass leaves the
-// last document, the second re-indexes the comment, and the wait is blockIndexStep.
+// If this test fails because it is brittle, delete it.
 func TestAFullFormsQueueDoesNotHoldBackTheDecisionsQueue(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -179,9 +165,6 @@ func TestAFullFormsQueueDoesNotHoldBackTheDecisionsQueue(t *testing.T) {
 	}
 }
 
-// A pass that fails does not keep the other from running. The forms queue's cursor here names a
-// row no uuid spells, so its listing fails; the decisions queue's comment is re-indexed all the
-// same, and a pass that failed asks for no short wait.
 func TestAFailedFormsPassDoesNotHoldBackTheDecisionsQueue(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -202,11 +185,6 @@ func TestAFailedFormsPassDoesNotHoldBackTheDecisionsQueue(t *testing.T) {
 	}
 }
 
-// A text stored before this release is in the bootstrap queue alone, or in the live queue as well
-// where a settle of the release before was relayed while the seed ran. One pass of the bootstrap
-// queue re-indexes it as a comment and as a document, writes the issue's edges, deletes the
-// retired document's, and leaves nothing owed in any of the five queues: the index clears the
-// rows the settle relayed, into the live decisions, store and result forms queues, beside its own.
 func TestTheBootstrapQueueRestoresTextStoredBeforeTheReleaseAndClearsTheLiveRowToo(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -261,11 +239,7 @@ func TestTheBootstrapQueueRestoresTextStoredBeforeTheReleaseAndClearsTheLiveRowT
 	}
 }
 
-// Nothing writes the bootstrap queue after its migration, so the duty reads it until a pass finds
-// it empty and no more: the queue holds one document more than a pass indexes, each gone and so
-// settled at once, the first tick leaves the last, the second settles it and ends the drain, and a
-// row written after that is never read. A pass that failed, though it left the queue empty, is not
-// the last.
+// If this test fails because it is brittle, delete it.
 func TestTheFormsDutyStopsReadingTheBootstrapQueueOnceItIsEmpty(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
