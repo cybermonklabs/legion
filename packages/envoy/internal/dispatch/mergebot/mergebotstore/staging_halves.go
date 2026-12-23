@@ -3,6 +3,7 @@ package mergebotstore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -30,6 +31,31 @@ type pendingHalf struct {
 
 func (s *Store) NextHalf(ctx context.Context, repo string, inspect mergebot.StagingPullReader) (mergebot.Staging, []int, bool, error) {
 	return s.nextHalfPage(ctx, repo, inspect, mergebot.StagingTransitionsPerStep, false)
+}
+
+const stagingEvidenceNumbersQuery = `select distinct n from (
+ select (m->>'number')::int as n from merge_bot_stagings s
+ cross join lateral jsonb_array_elements(case when jsonb_typeof(s.members)='array' then s.members else '[]'::jsonb end) m
+ where s.repo=$1 and s.ended_at is null
+ union all
+ select x::int from merge_bot_stagings s
+ cross join lateral jsonb_array_elements(case when jsonb_typeof(s.halves)='array' then s.halves else '[]'::jsonb end) with ordinality h(members,ordinality)
+ cross join lateral jsonb_array_elements_text(h.members) x
+ where s.repo=$1 and s.ended_at is not null and s.verdict='splits'
+ and cardinality(s.consumed_halves)<case when jsonb_typeof(s.halves)='array' then jsonb_array_length(s.halves) else 0 end
+ and not h.ordinality::int=any(s.consumed_halves)
+) e order by n`
+
+// StagingEvidenceNumbers is the number of each member of every in-flight staging of repo and of
+// every pending (unconsumed) half of its splits, in order: the pull requests whose window evidence
+// a group keeps (mergebot.Input.EvidenceFor). A half is part of a staging that was in flight until
+// its split, so a half consumed with a group recorded before the split finds its evidence.
+func (s *Store) StagingEvidenceNumbers(ctx context.Context, repo string) ([]int, error) {
+	rows, err := s.pool.Query(ctx, stagingEvidenceNumbersQuery, repo)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[int])
 }
 
 func (s *Store) nextHalfPage(ctx context.Context, repo string, inspect mergebot.StagingPullReader, remaining int, wrapped bool) (mergebot.Staging, []int, bool, error) {
@@ -92,8 +118,7 @@ func (s *Store) nextHalfPage(ctx context.Context, repo string, inspect mergebot.
 				fact, readErr = s.RecordedStagingPull(ctx, repo, member.Number)
 			}
 			if readErr != nil {
-				facts = nil
-				break
+				continue
 			}
 			facts = append(facts, fact)
 		}
@@ -119,7 +144,7 @@ func (s *Store) nextHalfPage(ctx context.Context, repo string, inspect mergebot.
 				cursor = next
 				continue
 			}
-			changed, err := s.ConsumeStagingHalf(ctx, repo, p.id, p.numbers)
+			changed, err := s.ConsumeStagingHalf(ctx, repo, p.id, p.numbers, mergebot.OpenStagingDrops(selected.Drops, facts))
 			if err != nil {
 				return mergebot.Staging{}, nil, false, err
 			}
@@ -156,15 +181,45 @@ func (s *Store) nextHalfPage(ctx context.Context, repo string, inspect mergebot.
 }
 
 // ConsumeStagingHalf retires an impossible matching half even when no fallback
-// staging can start. The immutable half and unconsumed state are checked in SQL.
-func (s *Store) ConsumeStagingHalf(ctx context.Context, repo string, id uuid.UUID, half []int) (bool, error) {
-	tag, err := s.pool.Exec(ctx, `with chosen as (
+// staging can start. The immutable half and unconsumed state are checked in SQL. In the same
+// transaction it records drops, each a member the half's selection or a read of its head left
+// out, as departures of the split (insertHalfDropsTx).
+func (s *Store) ConsumeStagingHalf(ctx context.Context, repo string, id uuid.UUID, half []int, drops []mergebot.StagingDrop) (bool, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	tag, err := tx.Exec(ctx, `with chosen as (
  select h.ordinality::int as n from merge_bot_stagings parent
  cross join lateral jsonb_array_elements(case when jsonb_typeof(parent.halves)='array' then parent.halves else '[]'::jsonb end) with ordinality h(members,ordinality)
  where parent.repo=$1 and parent.id=$2 and parent.verdict='splits' and parent.ended_at is not null and h.members=$3::jsonb)
  update merge_bot_stagings s set consumed_halves=array_append(s.consumed_halves,chosen.n) from chosen
  where s.repo=$1 and s.id=$2 and s.verdict='splits' and not chosen.n=any(s.consumed_halves)`, repo, id, half)
-	return tag.RowsAffected() == 1, err
+	if err != nil || tag.RowsAffected() != 1 {
+		return false, err
+	}
+	if err := insertHalfDropsTx(ctx, tx, repo, id, half, drops); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func insertHalfDropsTx(ctx context.Context, tx pgx.Tx, repo string, split uuid.UUID, half []int, drops []mergebot.StagingDrop) error {
+	for _, d := range drops {
+		if !slices.Contains(half, d.Member.Number) {
+			return fmt.Errorf("drop of #%d is not of the half %v of split %s", d.Member.Number, half, split)
+		}
+		l := d.Left(repo, split)
+		if _, err := tx.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log) values($1,$2,$3,$4,$5,$6,$7,$8,$9)
+			on conflict do nothing`, l.Repo, l.Staging, l.Number, l.Head, l.IssueKey, l.Reason, l.Run, l.Test, l.Log); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // SettleStageEraHalves consumes, with the reason stage_era, every unconsumed half of each ended
@@ -181,7 +236,7 @@ func (s *Store) SettleStageEraHalves(ctx context.Context, repo string) error {
 	return err
 }
 
-func consumeStartedHalfTx(ctx context.Context, tx pgx.Tx, staging mergebot.Staging) (bool, error) {
+func consumeStartedHalfTx(ctx context.Context, tx pgx.Tx, staging mergebot.Staging, drops []mergebot.StagingDrop) (bool, error) {
 	var halves [][]int
 	var consumed []int
 	var members []memberRow
@@ -203,7 +258,10 @@ func consumeStartedHalfTx(ctx context.Context, tx pgx.Tx, staging mergebot.Stagi
 				return false, nil
 			}
 			tag, err := tx.Exec(ctx, `update merge_bot_stagings set consumed_halves=array_append(consumed_halves,$3) where repo=$1 and id=$2 and not $3=any(consumed_halves)`, staging.Repo, staging.HalfOf, i+1)
-			return tag.RowsAffected() == 1, err
+			if err != nil || tag.RowsAffected() != 1 {
+				return false, err
+			}
+			return true, insertHalfDropsTx(ctx, tx, staging.Repo, staging.HalfOf, half, drops)
 		}
 	}
 	return false, errors.New("staging members do not belong to a source half")

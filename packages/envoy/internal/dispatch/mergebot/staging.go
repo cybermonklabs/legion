@@ -136,11 +136,20 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		return false, err
 	}
 	inspect, fresh := b.stagingHalfPullReaders(repo, budget)
-	skipHalf := func(selected StagingSelection, split Staging, half []int) error {
+	openDrops := func(drops []StagingDrop) []StagingDrop {
+		facts := make([]StagingPullFact, 0, len(drops))
+		for _, d := range drops {
+			if fact, err := inspect(ctx, d.Member.Number); err == nil {
+				facts = append(facts, fact)
+			}
+		}
+		return OpenStagingDrops(drops, facts)
+	}
+	skipHalf := func(selected StagingSelection, split Staging, half []int, drops []StagingDrop) error {
 		if selected.CoolingDown {
 			return nil
 		}
-		_, err := b.Stagings.ConsumeStagingHalf(ctx, repo, split.ID, half)
+		_, err := b.Stagings.ConsumeStagingHalf(ctx, repo, split.ID, half, openDrops(drops))
 		return err
 	}
 	for range StagingTransitionsPerStep {
@@ -159,8 +168,9 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		if !selected.Matched {
 			return false, nil
 		}
+		drops := selected.Drops
 		if hasHalf && len(selected.Members) == 0 {
-			if err := skipHalf(selected, split, half); err != nil {
+			if err := skipHalf(selected, split, half, drops); err != nil {
 				return false, err
 			}
 			continue
@@ -173,6 +183,9 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 					current, err := fresh(ctx, m.Number)
 					if err != nil || !current.Known || current.State.Closed || current.State.Merged || current.State.Head != m.Head {
 						readFailed = true
+						if drop, ok := freshHeadDrop(m, current, err); ok {
+							drops = append(drops, drop)
+						}
 						continue
 					}
 				}
@@ -182,9 +195,10 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 			if err != nil {
 				return false, err
 			}
+			drops = append(drops, selected.Drops...)
 			if len(selected.Members) == 0 {
 				if !readFailed {
-					if err := skipHalf(selected, split, half); err != nil {
+					if err := skipHalf(selected, split, half, drops); err != nil {
 						return false, err
 					}
 					continue
@@ -216,13 +230,16 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 			return false, err
 		}
 		staging := Staging{Repo: repo, ID: id, Group: group.ID, BaseSHA: group.BaseSHA, Members: members, StartedMode: mode}
+		var halfDrops []StagingDrop
 		if hasHalf {
 			staging.HalfOf = split.ID
+			halfDrops = openDrops(drops)
 		}
-		return b.Stagings.StartStaging(ctx, staging)
+		return b.Stagings.StartStaging(ctx, staging, halfDrops)
 	}
 	return false, ErrStagingHalfSelectionBudget
 }
+
 func memberNumber(members []Member, number int) (Member, bool) {
 	for _, m := range members {
 		if m.Number == number {

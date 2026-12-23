@@ -152,6 +152,15 @@ type leftOutRow struct {
 	OwnReadiness string  `json:"own_readiness,omitempty"`
 }
 
+type verdictRow struct {
+	Number        int    `json:"number"`
+	Head          string `json:"head"`
+	Line          string `json:"line,omitempty"`
+	Fact          string `json:"fact,omitempty"`
+	Trunk         string `json:"trunk,omitempty"`
+	DefaultBranch string `json:"default_branch,omitempty"`
+}
+
 type queueGroupRow struct {
 	GroupSHA string          `json:"group_sha,omitempty"`
 	Entries  []queueEntryRow `json:"entries"`
@@ -226,11 +235,15 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 		leftOut[k] = leftOutRow{Number: l.Number, Head: l.Head, Rank: rankRowOf(l.Rank), Reason: string(l.Reason), Check: l.Check,
 			Behind: l.Behind, Fact: l.Fact, OwnReadiness: l.OwnReadiness}
 	}
+	verdicts := make([]verdictRow, len(g.Verdicts))
+	for k, v := range g.Verdicts {
+		verdicts[k] = verdictRow(v)
+	}
 	tag, err := tx.Exec(ctx, `
-		insert into merge_bot_groups (repo, id, pass_at, base_sha, members, size, left_out, mode, judgement, waits)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		insert into merge_bot_groups (repo, id, pass_at, base_sha, members, size, left_out, mode, judgement, waits, verdicts)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 		on conflict (repo, id) do nothing`,
-		g.Repo, g.ID, g.PassAt, g.BaseSHA, members, g.Size, leftOut, g.Mode, g.Judgement, string(g.Waits))
+		g.Repo, g.ID, g.PassAt, g.BaseSHA, members, g.Size, leftOut, g.Mode, g.Judgement, string(g.Waits), verdicts)
 	if err != nil {
 		return false, err
 	}
@@ -255,16 +268,17 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 	return tag.RowsAffected() == 1, nil
 }
 
-const groupColumns = `repo, id, pass_at, base_sha, members, size, left_out, mode, judgement, waits`
+const groupColumns = `repo, id, pass_at, base_sha, members, size, left_out, mode, judgement, waits, verdicts`
 
 func scanGroup(row pgx.CollectableRow) (mergebot.Group, error) {
 	var (
-		g       mergebot.Group
-		members []memberRow
-		leftOut []leftOutRow
-		waits   string
+		g        mergebot.Group
+		members  []memberRow
+		leftOut  []leftOutRow
+		waits    string
+		verdicts []verdictRow
 	)
-	if err := row.Scan(&g.Repo, &g.ID, &g.PassAt, &g.BaseSHA, &members, &g.Size, &leftOut, &g.Mode, &g.Judgement, &waits); err != nil {
+	if err := row.Scan(&g.Repo, &g.ID, &g.PassAt, &g.BaseSHA, &members, &g.Size, &leftOut, &g.Mode, &g.Judgement, &waits, &verdicts); err != nil {
 		return mergebot.Group{}, err
 	}
 	g.Waits = mergebot.LandingWait(waits)
@@ -274,6 +288,12 @@ func scanGroup(row pgx.CollectableRow) (mergebot.Group, error) {
 	for k, l := range leftOut {
 		g.LeftOut[k] = mergebot.LeftOut{Number: l.Number, Head: l.Head, Rank: l.Rank.rank(), Reason: mergebot.LeftOutReason(l.Reason), Check: l.Check,
 			Behind: l.Behind, Fact: l.Fact, OwnReadiness: l.OwnReadiness}
+	}
+	if len(verdicts) > 0 {
+		g.Verdicts = make([]mergebot.WindowVerdict, len(verdicts))
+		for k, v := range verdicts {
+			g.Verdicts[k] = mergebot.WindowVerdict(v)
+		}
 	}
 	return g, nil
 }

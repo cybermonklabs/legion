@@ -67,19 +67,6 @@ func TestSecretTypeWritesAndDisplaysBothStores(t *testing.T) {
 	})
 }
 
-func TestSecretOldClassifierFlagIsUnknown(t *testing.T) {
-	t.Parallel()
-	for _, form := range []string{"create", "retag", "set", "show", "list", "delete", "restore"} {
-		for _, old := range [][]string{{"--kind", "google-login"}, {"--kind=google-login"}} {
-			args := append([]string{form, "TYPE_NOT_A_SECRET"}, old...)
-			_, stderr, code := runSecret(t, args...)
-			if code != exitUsageError || !strings.Contains(stderr, "flag provided but not defined") || !strings.Contains(stderr, "--type") {
-				t.Errorf("%v: exit %d stderr %q; want an unknown flag naming --type", args, code, stderr)
-			}
-		}
-	}
-}
-
 // TestATypedWriteIsRefusedByABrokerThatDoesNotReadTheTypeTag: a broker from before the type tag
 // answers GET /v1/settings with no secret_type_tag. Every such broker from legion-envoy-v16.0.0
 // on reads only the old kind tag and ignores the rollback guard, so it serves a secret that

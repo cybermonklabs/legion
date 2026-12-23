@@ -225,7 +225,9 @@
 // it blocks no writer. A pending observation older than five seconds logs a warning naming the
 // oldest event writer, so a stall can be found. An observation that fails logs its error, and an
 // Await whose every observation has failed for ten seconds returns that error to its caller
-// rather than wait on.
+// rather than wait on. One whose statements have run ten seconds without an answer
+// (horizonObservationBound) is passed over: its callers start another beside it, with a warning
+// that names it, and send it no cancel, and what it observes when it ends is dropped.
 //
 // Each observation consumes one transaction id, which brings anti-wraparound vacuum sooner. Its
 // read of the event writers (oldestEventWriterSQL) first reads pg_stat_activity, one row per
@@ -240,8 +242,8 @@
 // when a caller asks it to (Safe, Await): the relay on each dispatch_events
 // notification and, while a gap is open, at once (GapUnproven) or every 10 to 250 ms (GapHeld);
 // a references read since a cursor, the suggestion outcome sweep and the keyword fill on their
-// own reads. It runs no timer of its own, so a process whose readers are idle observes nothing,
-// and concurrent callers share one observation.
+// own reads. No timer of its own starts one, so a process whose readers are idle observes
+// nothing, and concurrent callers share one observation.
 //
 // # Primary only
 //
@@ -258,8 +260,8 @@
 // read is of the present. A shadow is a WITH member of the same name that the store puts in
 // front of a statement under a cut (asof.Bind), which a schema-qualified name does not read. The
 // caller of a read at a cut waits for H under no cut (asof.WithoutCut): where H observes through
-// the shared request pool, that pool binds each statement under a cut and refuses the begin of
-// an observation.
+// the shared request pool, that pool refuses under a cut the connection an observation or a mark
+// waits for (store.Pool.Acquire).
 package events
 
 import (
@@ -292,9 +294,12 @@ const (
 	horizonDiagnosisTimeout = 2 * time.Second
 	horizonPersistEvery     = time.Second
 	horizonPersistTimeout   = 2 * time.Second
+	horizonObservationBound = 10 * time.Second
 	horizonLagEvery         = time.Second
 	// LagMeasurement is the message an observation logs with the horizon's lag. A dashboard reads
-	// its lag_ms field; rewording it is a contract change.
+	// its lag_ms field; rewording it is a contract change. A caller that passes over an observation
+	// (observe) logs it for that one too, with passed_over=true, so the gauge keeps reporting while
+	// observations stop answering.
 	LagMeasurement = "dispatch: event horizon lag behind the head"
 )
 
@@ -335,17 +340,37 @@ var StallHolderSQL = "with" + eventWritersFrom("pg_locks", "pg_snapshot_xmax(pg_
 	limit 1
 `
 
-// HorizonDB is what a Horizon needs from the store: the shared pool satisfies it.
-type HorizonDB interface {
+// HorizonConn is a connection a Horizon holds for one batch of an observation or a mark, as a
+// *pgxpool.Conn is: it releases the connection once the batch's results are closed.
+type HorizonConn interface {
+	SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults
+	Release()
+}
+
+// HorizonDB is what a Horizon needs from the store: the shared pool (store.Pool) and the horizon
+// pool (store.Pool.Horizon) satisfy it, with *pgxpool.Conn as C. An observation or a mark waits
+// for its connection (Acquire) on its caller's context, and sends its batch on that connection
+// on a context no caller's cancellation reaches (observe, Mark): a caller that leaves before the
+// connection is acquired has sent nothing and leaves no wait behind, and one that leaves after
+// cancels no statement.
+type HorizonDB[C HorizonConn] interface {
+	Acquire(ctx context.Context) (C, error)
 	SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
 // Horizon tracks the safe horizon of the event log (see the package documentation's "Safe
 // horizon" section): one per process, shared by every reader that pages the log by a global id
-// cursor. It is safe for concurrent use.
+// cursor. It is safe for concurrent use. Its observations and marks wait for a connection on
+// their caller's context and run their statements past any caller's cancellation (observe,
+// Mark), and its callers pass over an observation whose statements have run past
+// horizonObservationBound, which runs on beside the one they start and records nothing.
 type Horizon struct {
-	db HorizonDB
+	db interface {
+		SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults
+		QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	}
+	acquire func(ctx context.Context) (HorizonConn, error)
 
 	clock                    clock.Clock
 	stallAfter               time.Duration
@@ -353,6 +378,8 @@ type Horizon struct {
 	logger                   *slog.Logger
 	afterObservationParked   func()
 	afterObservationBoundary func()
+	afterObservationStarted  func()
+	beforeOwnRunAwaited      func()
 
 	mu              sync.Mutex
 	generation      uint64
@@ -367,6 +394,7 @@ type Horizon struct {
 	pending         []horizonObservation
 	warnedAt        time.Time
 	failWarnedAt    time.Time
+	passWarnedAt    time.Time
 	lagLoggedAt     time.Time
 	diagnosing      bool
 	name            string
@@ -389,9 +417,16 @@ type horizonObservation struct {
 // NewHorizon returns a Horizon observing the event log through db, with H at 0, on the wall clock.
 // Its lag line (LagMeasurement) names it "events"; Named changes that for a Horizon over another
 // log, so a reader tells the live-reader horizon from the block-index one.
-func NewHorizon(db HorizonDB) *Horizon {
+func NewHorizon[C HorizonConn](db HorizonDB[C]) *Horizon {
 	return &Horizon{
-		db:         db,
+		db: db,
+		acquire: func(ctx context.Context) (HorizonConn, error) {
+			conn, err := db.Acquire(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return conn, nil
+		},
 		clock:      clock.Real(),
 		stallAfter: horizonStallAfter,
 		warnEvery:  horizonWarnEvery,
@@ -466,7 +501,7 @@ func (h *Horizon) Persisted(ctx context.Context) (int64, error) {
 // Like Await, Safe never settles for an observation already in flight when it is called: that
 // one took its snapshot before the call and can miss an id committed just before it, and if its
 // A were at or below H it would leave no gap (Gap), so the reader would arm no re-read for that
-// id. Safe waits it out, then joins one in flight, takes one that ended after the call, or runs
+// id. Safe waits it out, then joins one in flight, takes one that ended after the call, or starts
 // one. Its own observation saw every id committed before the call, so each such id is at or below
 // H, or stands above it and keeps a gap open until H reaches it.
 //
@@ -474,11 +509,16 @@ func (h *Horizon) Persisted(ctx context.Context) (int64, error) {
 // the call discards an observation that started before it, and the H of 0 the Reset leaves has no
 // gap above it, so Safe returns no H from that observation: it takes another, numbered above the
 // one discarded, until it takes one that no Reset has discarded. An observation that failed
-// answers its error, whichever generation it started in.
+// answers its error, whichever generation it started in. Once ctx ends, Safe returns ctx's error
+// at once, and the observation it waited on runs on to its end for the other callers (observe).
 func (h *Horizon) Safe(ctx context.Context) (int64, error) {
+	return h.safeOf(ctx, &ownRuns{})
+}
+
+func (h *Horizon) safeOf(ctx context.Context, own *ownRuns) (int64, error) {
 	after := h.observationBoundary()
 	for {
-		number, generation, err := h.observe(ctx, after)
+		number, generation, err := h.observe(ctx, after, own)
 		if err != nil {
 			return 0, err
 		}
@@ -513,16 +553,40 @@ func (h *Horizon) Safe(ctx context.Context) (int64, error) {
 // them; it may be one another caller ran meanwhile. An observation error is retried after the
 // backoff, like a held observation, until observations have failed for horizonAwaitFailFor with
 // no success between, measured from the first failure since the last success, and is then
-// returned; if ctx ends first, the last one is reported with ctx's error. A failure the caller's
-// own ctx caused counts for neither.
+// returned; if ctx ends first, the last one is reported with ctx's error. No observation fails
+// because ctx ended: the error observe returns then is ctx's own, which counts for neither, and the
+// observation it waited on runs on to its end (observe).
 func (h *Horizon) Await(ctx context.Context) (int64, error) {
+	return h.awaitOf(ctx, &ownRuns{})
+}
+
+// AwaitWithin is Await that waits for H only until wait, a context of ctx that ends sooner, ends:
+// where wait ends first with ctx live, it answers H as Safe does, from an observation that starts
+// after that. Whichever observation it answers from, it returns only once the persist write of
+// each observation it started has ended, including one started before wait ended: that write is
+// the call's own, as Safe's and Await's are (observe), and it waits for it on ctx. Once ctx ends,
+// it answers ctx's error at once, whatever either wait found, so a caller that left reads its own
+// cancellation.
+func (h *Horizon) AwaitWithin(ctx, wait context.Context) (int64, error) {
+	own := &ownRuns{}
+	safe, err := h.awaitOf(wait, own)
+	if err != nil && ctx.Err() == nil {
+		safe, err = h.safeOf(ctx, own)
+	}
+	if ctx.Err() != nil {
+		return 0, fmt.Errorf("await event horizon: %w", ctx.Err())
+	}
+	return safe, err
+}
+
+func (h *Horizon) awaitOf(ctx context.Context, own *ownRuns) (int64, error) {
 	after := h.observationBoundary()
 	taken := after
 	var wait time.Duration
 	var failed error
 	var failingSince time.Time
 	for {
-		number, _, err := h.observe(ctx, taken)
+		number, _, err := h.observe(ctx, taken, own)
 		taken = max(taken, number)
 		again := false
 		if err == nil {
@@ -674,13 +738,42 @@ const markSQL = `
 // and so above Newest. That holds only while the log the mark saw stands: a reset restarts the ids
 // at 1, and a writer of the new log draws ids at or below Newest after the mark. NewestAt is what
 // tells the two logs apart (WriterFloor).
+//
+// It waits for its connection on ctx, so a caller that leaves first has sent nothing and leaves
+// no wait for a connection behind. Its batch then runs on a goroutine of its own, on ctx's values
+// without its cancellation or deadline, as an observation's does (observe), so no caller's
+// cancellation reaches markSQL: once ctx ends, Mark returns ctx's error at once, and the batch
+// runs on to its end, closes its results, releases its connection and drops its answer.
 func (h *Horizon) Mark(ctx context.Context) (Mark, error) {
+	conn, err := h.acquire(ctx)
+	if err != nil {
+		return Mark{}, fmt.Errorf("mark the event log: %w", err)
+	}
+	type answer struct {
+		mark Mark
+		err  error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		mark, err := h.mark(context.WithoutCancel(ctx), conn)
+		answered <- answer{mark, err}
+	}()
+	select {
+	case got := <-answered:
+		return got.mark, got.err
+	case <-ctx.Done():
+		return Mark{}, fmt.Errorf("mark the event log: %w", ctx.Err())
+	}
+}
+
+func (h *Horizon) mark(ctx context.Context, conn HorizonConn) (Mark, error) {
+	defer conn.Release()
 	batch := &pgx.Batch{}
 	batch.Queue(`begin`)
 	batch.Queue(`set local synchronous_commit = off`)
 	batch.Queue(markSQL)
 	batch.Queue(`commit`)
-	results := h.db.SendBatch(ctx, batch)
+	results := conn.SendBatch(ctx, batch)
 	var mark Mark
 	var newestAt *time.Time
 	var xidText string
@@ -822,14 +915,29 @@ func (h *Horizon) Reset() {
 }
 
 func (h *Horizon) run(ctx context.Context, flight *horizonFlight) {
-	observation, oldest, err := h.take(ctx)
+	var observation horizonObservation
+	var oldest uint64
+	conn, err := h.acquire(ctx)
+	abandoned := err != nil && ctx.Err() != nil
+	if err != nil {
+		err = fmt.Errorf("observe event horizon: %w", err)
+	} else {
+		h.mu.Lock()
+		flight.sentAt = h.clock.Now()
+		h.mu.Unlock()
+		bound := h.clock.AfterFunc(horizonObservationBound, func() { h.expire(flight) })
+		observation, oldest, err = h.take(context.WithoutCancel(ctx), conn)
+		bound.Stop()
+	}
 	h.mu.Lock()
-	h.inFlight = nil
-	flight.err = err
-	flight.abandoned = err != nil && ctx.Err() != nil
-	current := flight.generation == h.generation
-	if current && !flight.abandoned {
-		h.ended = flight
+	passedOver := h.inFlight != flight
+	if !passedOver {
+		h.inFlight = nil
+	}
+	flight.err, flight.abandoned, flight.passedOver = err, abandoned, passedOver
+	current := !passedOver && flight.generation == h.generation
+	if current && !abandoned {
+		h.ended, flight.stoodEnded = flight, true
 	}
 	var stalled *horizonObservation
 	var safe, toPersist int64
@@ -853,18 +961,18 @@ func (h *Horizon) run(ctx context.Context, flight *horizonFlight) {
 		}
 	}
 	warnFailure := false
-	if err != nil && ctx.Err() == nil {
+	if err != nil && !abandoned {
 		now := h.clock.Now()
 		if h.failWarnedAt.IsZero() || now.Sub(h.failWarnedAt) >= h.warnEvery {
 			h.failWarnedAt, warnFailure = now, true
 		}
 	}
 	h.mu.Unlock()
-	close(flight.done)
 	if warnFailure {
 		h.log().Warn("dispatch: event horizon observation failed; live event readers cannot advance until one succeeds",
 			"error", err)
 	}
+	close(flight.done)
 	if stalled != nil {
 		go h.warnStall(*stalled, observation.at.Sub(stalled.at), safe)
 	}
@@ -874,6 +982,7 @@ func (h *Horizon) run(ctx context.Context, flight *horizonFlight) {
 	if toPersist > 0 {
 		h.writePersisted(toPersist, toPersistAt, generation)
 	}
+	close(flight.finished)
 }
 
 func (h *Horizon) writePersisted(safe int64, safeAt time.Time, generation uint64) {
@@ -908,14 +1017,15 @@ func (h *Horizon) writePersisted(safe int64, safeAt time.Time, generation uint64
 	}
 }
 
-func (h *Horizon) take(ctx context.Context) (horizonObservation, uint64, error) {
+func (h *Horizon) take(ctx context.Context, conn HorizonConn) (horizonObservation, uint64, error) {
+	defer conn.Release()
 	batch := &pgx.Batch{}
 	batch.Queue(`begin`)
 	batch.Queue(`set local synchronous_commit = off`)
 	batch.Queue(markSQL)
 	batch.Queue(oldestEventWriterSQL, nil)
 	batch.Queue(`commit`)
-	results := h.db.SendBatch(ctx, batch)
+	results := conn.SendBatch(ctx, batch)
 	var newest int64
 	var newestAt *time.Time
 	var xidText string

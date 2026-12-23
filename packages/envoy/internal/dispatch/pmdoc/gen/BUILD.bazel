@@ -40,12 +40,6 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# keep
-exports_files(
-    ["tsconfig.json"],
-    visibility = ["//packages/dispatch:__pkg__"],
-)
-
 step_test(
     name = "differential",
     command = [

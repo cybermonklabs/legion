@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-load("//bazel/images:tags.bzl", "IMAGE_TAGS")  # keep
 
 go_library(
     name = "telemetry",
@@ -90,6 +89,12 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_timeline_figures_test": [
         "TestTheTimelinesFiguresByIssueType",
+    ],
+    "telemetry_containers_linear_views_test": [
+        "TestTheLinearViewsGiveTheQuadraticViewsRows",
+    ],
+    "telemetry_containers_linear_views_claims_test": [
+        "TestTheRefreshStoresIssuesOfTenThousandClaimChanges",
     ],
     "telemetry_containers_1_test": [
         "TestGithubUseViewsAnchorWindowOnVisibleHours",
@@ -200,10 +205,34 @@ CONTAINER_PARTS = {
 }
 
 # keep
-CONTAINER_PART_TIMEOUTS = {
-    "telemetry_containers_ci_wait_volume_test": "eternal",
-    "telemetry_containers_timeline_refresh_test": "long",
-    "telemetry_containers_timeline_volume_test": "eternal",
+_PART_BUDGETS = {
+    "telemetry_containers_50_test": ("medium", 150),
+    "telemetry_containers_ci_wait_volume_test": ("medium", 120),
+    "telemetry_containers_issue_prs_test": ("medium", 120),
+    "telemetry_containers_linear_views_claims_test": ("medium", 120),
+    "telemetry_containers_prerequisite_edges_test": ("medium", 120),
+    "telemetry_containers_project_deploys_test": ("medium", 120),
+    "telemetry_containers_timeline_volume_test": ("large", 840),
+}
+
+_MEDIUM_BUDGET = ("medium", 300)
+
+_TIMEOUT_FOR_SIZE = {
+    "medium": "moderate",
+    "large": "long",
+}
+
+# keep
+CONTAINER_PART_MEMORY = {
+    "telemetry_containers_linear_views_claims_test": 3000,
+}
+
+_CLICKHOUSE_SERVICE = {
+    "telemetry_containers_ci_wait_volume_test": "clickhouse_volume",
+    "telemetry_containers_deliveries_projection_test": "clickhouse_volume",
+    "telemetry_containers_linear_views_claims_test": "clickhouse_claims",
+    "telemetry_containers_review_rounds_read_test": "clickhouse_volume",
+    "telemetry_containers_timeline_volume_test": "clickhouse_volume",
 }
 
 # keep
@@ -242,6 +271,7 @@ go_test(
         "github_use_instant_test.go",
         "github_use_test.go",
         "issue_facts_body_test.go",
+        "linear_views_test.go",
         "no_loss_test.go",
         "prerequisite_edges_test.go",
         "project_deploys_test.go",
@@ -313,16 +343,14 @@ filegroup(
 [
     go_test_part(
         name = name,
-        timeout = CONTAINER_PART_TIMEOUTS.get(name),
+        size = budget[0],
+        timeout = _TIMEOUT_FOR_SIZE[budget[0]],
         of = "telemetry_test",
         args = [
             "-test.run",
             anchored(cases),
         ],
-        data = [
-            "REFERENCE.md",
-            "//packages/envoy/internal/eventstoreimage",
-        ] + (glob(["schema/*.up.sql"]) if name in [
+        data = ["REFERENCE.md"] + (glob(["schema/*.up.sql"]) if name in [
             "telemetry_containers_github_use_volume_test",
             "telemetry_containers_1_test",
             "telemetry_containers_3_test",
@@ -331,52 +359,37 @@ filegroup(
             "telemetry_containers_7_test",
             "telemetry_containers_9_test",
         ] else []),
-        env = {
-            "TELEMETRY_CLICKHOUSE_IMAGE": IMAGE_TAGS["//bazel/images:ci_clickhouse_server"],
-            "TELEMETRY_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
-            "TELEMETRY_READER_IMAGE": IMAGE_TAGS["//bazel/images:ci_redpanda_connect"],
-            "TELEMETRY_STORE_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/eventstoreimage)",
-        },
-        images = [
-            "//bazel/images:ci_clickhouse_server",
-            "//bazel/images:ci_nats_2_15_4_alpine",
-            "//bazel/images:ci_redpanda_connect",
+        deadline = budget[1],
+        services = [
+            _CLICKHOUSE_SERVICE.get(name, "clickhouse"),
+            "nats_event_store",
         ],
         tags = [
-            "requires-docker",
-            "resources:memory:1500",
+            "resources:memory:%d" % CONTAINER_PART_MEMORY.get(name, 1500),
         ],
     )
     for name, cases in CONTAINER_PARTS.items()
+    for budget in [_PART_BUDGETS.get(name, _MEDIUM_BUDGET)]
 ]
 
 # keep
 [
     go_test_part(
         name = name,
+        size = "large",
+        timeout = "long",
         of = "telemetry_test",
         args = [
             "-test.run",
             anchored(cases),
         ],
-        data = [
-            "REFERENCE.md",
-            "//packages/envoy/internal/eventstoreimage",
-        ],
-        deadline = 1800,
-        env = {
-            "TELEMETRY_CLICKHOUSE_IMAGE": IMAGE_TAGS["//bazel/images:ci_clickhouse_server"],
-            "TELEMETRY_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
-            "TELEMETRY_READER_IMAGE": IMAGE_TAGS["//bazel/images:ci_redpanda_connect"],
-            "TELEMETRY_STORE_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/eventstoreimage)",
-        },
-        images = [
-            "//bazel/images:ci_clickhouse_server",
-            "//bazel/images:ci_nats_2_15_4_alpine",
-            "//bazel/images:ci_redpanda_connect",
+        data = ["REFERENCE.md"],
+        deadline = 480 if name == "telemetry_containers_no_loss_controls_test" else 840,
+        services = [
+            "clickhouse_replicas",
+            "nats_event_store",
         ],
         tags = [
-            "requires-docker",
             "resources:memory:3000",
         ],
     )

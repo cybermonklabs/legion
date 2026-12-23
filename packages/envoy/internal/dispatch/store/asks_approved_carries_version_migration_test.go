@@ -284,13 +284,17 @@ func TestCarriesVersionMigrationMeasuresTheWholeAsksRelationAgainstItsBound(t *t
 	}
 }
 
-//nolint:paralleltest // it fills asks past 1 GiB and checkpoints after each batch, which the package's tests beside it would contend with.
-func TestCarriesVersionMigrationRefusesARealAsksTableAboveOneGiB(t *testing.T) {
+func BenchmarkCarriesVersionMigrationRefusesARealAsksTableAboveOneGiB(b *testing.B) {
 	server := os.Getenv(carriesVersionSizeURLEnv)
 	if server == "" {
-		t.Skip(carriesVersionSizeURLEnv + " is unset: it must name a Postgres server of this test's own, which it may fill past " +
-			"a gigabyte, checkpoint and drop a database on; CI never sets it")
+		b.Fatalf("%s must name a dedicated PostgreSQL server; the benchmark creates and drops a database larger than 1 GiB", carriesVersionSizeURLEnv)
 	}
+	for b.Loop() {
+		measureCarriesVersionBoundary(b, server)
+	}
+}
+
+func measureCarriesVersionBoundary(t testing.TB, server string) {
 	admin, err := url.Parse(server)
 	if err != nil {
 		t.Fatalf("%s does not parse", carriesVersionSizeURLEnv)
@@ -398,7 +402,7 @@ func TestCarriesVersionMigrationRefusesARealAsksTableAboveOneGiB(t *testing.T) {
 		sizes.total, sizes.heap, sizes.indexes, sizes.toast, asksBackfillLimit)
 }
 
-func seedCarriesVersionReviews(t *testing.T, database *Store) string {
+func seedCarriesVersionReviews(t testing.TB, database *Store) string {
 	t.Helper()
 	ctx := context.Background()
 	for _, statement := range []string{
@@ -437,7 +441,7 @@ func seedCarriesVersionReviews(t *testing.T, database *Store) string {
 	return artifactID
 }
 
-func insertCarriesVersionRequest(t *testing.T, database *Store, artifactID, question string, version int, at string) string {
+func insertCarriesVersionRequest(t testing.TB, database *Store, artifactID, question string, version int, at string) string {
 	t.Helper()
 	var id string
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -453,7 +457,7 @@ func insertCarriesVersionRequest(t *testing.T, database *Store, artifactID, ques
 	return id
 }
 
-func carriesVersionStored(t *testing.T, database *Store, id string) string {
+func carriesVersionStored(t testing.TB, database *Store, id string) string {
 	t.Helper()
 	var stored string
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -465,7 +469,7 @@ func carriesVersionStored(t *testing.T, database *Store, id string) string {
 	return stored
 }
 
-func storedApprovals(t *testing.T, database *Store) map[string]string {
+func storedApprovals(t testing.TB, database *Store) map[string]string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `select id::text, approval::text from asks where kind = 'approval'`)
 	if err != nil {
@@ -486,7 +490,7 @@ func storedApprovals(t *testing.T, database *Store) map[string]string {
 	return approvals
 }
 
-func requireCarriesVersionMigrationLeftNothing(t *testing.T, database *Store, before map[string]string) {
+func requireCarriesVersionMigrationLeftNothing(t testing.TB, database *Store, before map[string]string) {
 	t.Helper()
 	var triggers, functions, versions int
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -517,7 +521,7 @@ type asksSizes struct {
 	total, heap, indexes, toast, toastData int64
 }
 
-func readAsksSizes(t *testing.T, database *Store) asksSizes {
+func readAsksSizes(t testing.TB, database *Store) asksSizes {
 	t.Helper()
 	var sizes asksSizes
 	if err := database.Pool.QueryRow(context.Background(), `

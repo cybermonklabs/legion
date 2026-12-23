@@ -84,9 +84,16 @@ func (s *Store) DayStagings(ctx context.Context, repo string, day time.Time) ([]
 	from, to := dayBounds(day)
 	return s.stagingList(ctx, stagingHistorySelect+`where s.repo=$1 and s.started_at >= $2 and s.started_at < $3 order by s.started_at,s.id`, repo, from, to)
 }
-func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging) (bool, error) {
+
+// StartStaging starts staging. A half's start (HalfOf) consumes its half of the split and records
+// drops, each a member the half's selection or a read of its head left out, as departures of the
+// split, in the same transaction (consumeStartedHalfTx). Any other start takes no drops.
+func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drops []mergebot.StagingDrop) (bool, error) {
 	if staging.ID.Version() != 7 || len(staging.Members) == 0 {
 		return false, errors.New("staging needs a version-7 id and members")
+	}
+	if staging.HalfOf == uuid.Nil && len(drops) > 0 {
+		return false, errors.New("only a half's start records drops of its split")
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -129,7 +136,7 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging) (boo
 		return false, nil
 	}
 	if staging.HalfOf != uuid.Nil {
-		claimed, err := consumeStartedHalfTx(ctx, tx, staging)
+		claimed, err := consumeStartedHalfTx(ctx, tx, staging, drops)
 		if err != nil || !claimed {
 			return false, err
 		}

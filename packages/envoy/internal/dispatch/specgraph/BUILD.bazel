@@ -113,17 +113,3 @@ filegroup(
         "//packages/envoy/cmd/spec-check:__pkg__",
     ],
 )
-
-# keep
-filegroup(
-    name = "reads_dispatch",
-    srcs = glob([
-        "schema/**",
-        "testdata/**/*.yaml",
-        "testdata/nodes/**",
-    ]) + [
-        "testdata/fixtures.decoded.json",
-        "testdata/schema-cases.json",
-    ],
-    visibility = ["//packages/dispatch:__pkg__"],
-)

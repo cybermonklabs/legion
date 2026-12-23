@@ -109,7 +109,7 @@ func TestMergeBotTellsTheIssueAgainForANewGroup(t *testing.T) {
 	r.group.BaseSHA = "new-base"
 	r.recordGroup(t)
 	next := mergebot.Staging{Repo: stagingRepo, ID: uuid.Must(uuid.NewV7()), Group: r.group.ID, BaseSHA: r.group.BaseSHA, Members: r.group.Members}
-	if ok, err := r.s.StartStaging(t.Context(), next); err != nil || !ok {
+	if ok, err := r.s.StartStaging(t.Context(), next, nil); err != nil || !ok {
 		t.Fatalf("start next = %t %v", ok, err)
 	}
 	left := mergebot.StagingLeft{Repo: stagingRepo, Staging: next.ID, Number: 2, Head: r.group.Members[1].Head, IssueKey: "TEST-1", Reason: mergebot.LeftConflict, Test: "pkg/x.go"}

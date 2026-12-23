@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
 	"runtime/debug"
@@ -31,6 +32,11 @@ const (
 	countedShapeEnv = "PMDOC_COUNTED_SHAPE"
 	countedOpEnv    = "PMDOC_COUNTED_OP"
 	countedSizeEnv  = "PMDOC_COUNTED_SIZE"
+)
+
+const (
+	countedBinaryEnv  = "PMDOC_COUNTED_BINARY"
+	countedModulesEnv = "PMDOC_COUNTED_MODULES"
 )
 
 const countedMark = "pmdoc counted run: "
@@ -152,7 +158,7 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-func countedCommand(t *testing.T, what string, env []string, dir, binary string, args ...string) ([]byte, error) {
+func countedCommand(t *testing.T, what string, env []string, binary string, args ...string) ([]byte, error) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	scratch := t.TempDir()
@@ -167,7 +173,6 @@ func countedCommand(t *testing.T, what string, env []string, dir, binary string,
 	}
 	defer stderr.Close()
 	cmd := exec.CommandContext(ctx, binary, args...)
-	cmd.Dir = dir
 	if len(env) != 0 {
 		cmd.Env = append(cmd.Environ(), env...)
 	}
@@ -195,33 +200,27 @@ func countedCommand(t *testing.T, what string, env []string, dir, binary string,
 
 func buildCounted(t *testing.T) error {
 	t.Helper()
-	checkout, err := testcheckout.Find()
-	if err != nil {
+	if os.Getenv("TEST_SRCDIR") != "" {
+		binary, modules := os.Getenv(countedBinaryEnv), os.Getenv(countedModulesEnv)
+		if binary == "" || modules == "" {
+			return fmt.Errorf("the counted Bazel target must declare both %s and %s", countedBinaryEnv, countedModulesEnv)
+		}
+		listed, err := os.ReadFile(testcheckout.Runfile(modules))
+		if err != nil {
+			return fmt.Errorf("read the counted module map: %w", err)
+		}
+		countedBuild.binary = testcheckout.Runfile(binary)
+		_, countedBuild.modules, err = countedPackages(listed)
 		return err
 	}
-	listed, err := countedCommand(t, "list the packages to count", nil, checkout, "go", "list", "-race=false", "-deps",
+	listed, err := countedCommand(t, "list the packages to count", nil, "go", "list", "-race=false", "-deps",
 		"-f", "{{if not .Standard}}{{.ImportPath}} {{with .Module}}{{.Path}}{{end}}{{end}}", ".")
 	if err != nil {
 		return err
 	}
-	var packages []string
-	modules := make(map[string]string)
-	for _, line := range strings.Split(string(listed), "\n") {
-		if line == "" {
-			continue
-		}
-		pkg, module, ok := strings.Cut(line, " ")
-		if !ok || pkg == "" || module == "" || strings.ContainsAny(module, " \t") {
-			return fmt.Errorf("go list did not name a package and its module in %q", line)
-		}
-		packages = append(packages, pkg)
-		modules[pkg] = module
-	}
-	if len(packages) < 2 {
-		return fmt.Errorf("go list named %d packages to count, want pmdoc and its non-standard dependencies", len(packages))
-	}
-	if _, ok := modules["github.com/yuin/goldmark/extension"]; !ok {
-		return fmt.Errorf("go list did not name github.com/yuin/goldmark/extension among the counted packages")
+	packages, modules, err := countedPackages(listed)
+	if err != nil {
+		return err
 	}
 	dir, err := os.MkdirTemp("", "pmdoc-counted-")
 	if err != nil {
@@ -233,12 +232,35 @@ func buildCounted(t *testing.T) error {
 	}
 	countedBuild.dir = dir
 	countedBuild.binary = filepath.Join(dir, "pmdoc.test")
-	if _, err := countedCommand(t, "build the counted pmdoc test binary", nil, checkout, "go", "test", "-c", "-race=false",
+	if _, err := countedCommand(t, "build the counted pmdoc test binary", nil, "go", "test", "-c", "-race=false",
 		"-cover", "-covermode=count", "-coverpkg="+strings.Join(packages, ","), "-o", countedBuild.binary, "."); err != nil {
 		return err
 	}
 	countedBuild.modules = modules
 	return nil
+}
+
+func countedPackages(listed []byte) ([]string, map[string]string, error) {
+	var packages []string
+	modules := make(map[string]string)
+	for _, line := range strings.Split(string(listed), "\n") {
+		if line == "" {
+			continue
+		}
+		pkg, module, ok := strings.Cut(line, " ")
+		if !ok || pkg == "" || module == "" || strings.ContainsAny(module, " \t") {
+			return nil, nil, fmt.Errorf("go list did not name a package and its module in %q", line)
+		}
+		packages = append(packages, pkg)
+		modules[pkg] = module
+	}
+	if len(packages) < 2 {
+		return nil, nil, fmt.Errorf("go list named %d packages to count, want pmdoc and its non-standard dependencies", len(packages))
+	}
+	if _, ok := modules["github.com/yuin/goldmark/extension"]; !ok {
+		return nil, nil, fmt.Errorf("go list did not name github.com/yuin/goldmark/extension among the counted packages")
+	}
+	return packages, modules, nil
 }
 
 func readCountedProfile(profile, what string) (countedProfile, error) {
@@ -261,7 +283,7 @@ func runCountedChild(t *testing.T, binary, what, profile string, env ...string) 
 	if profile != "" {
 		args = append(args, "-test.coverprofile="+profile)
 	}
-	output, err := countedCommand(t, what, env, "", binary, args...)
+	output, err := countedCommand(t, what, env, binary, args...)
 	if err != nil {
 		return countedMeasurement{}, err
 	}
@@ -475,19 +497,18 @@ func measureCountedOperation(t *testing.T, measured countedMeasurement, run func
 	runtime.MemProfileRate = 1
 	runtime.GC()
 	runtime.GC()
-	bookkeepingBefore := runtimeBookkeepingBytes()
 	defer debug.SetGCPercent(debug.SetGCPercent(-1))
 	defer debug.SetMemoryLimit(debug.SetMemoryLimit(min(debug.SetMemoryLimit(-1), countedWindowMemoryLimit)))
 
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	start := readCountedStages()
-	result := run()
+	result := callCountedOperation(run)
 	end := readCountedStages()
 	runtime.ReadMemStats(&after)
 	runtime.GC()
 	runtime.GC()
-	bookkeeping := runtimeBookkeepingBytes() - bookkeepingBefore
+	bookkeeping := runtimeBookkeepingBytes()
 	allocated := after.TotalAlloc - before.TotalAlloc
 	if bookkeeping > allocated {
 		t.Fatalf("the runtime's bookkeeping took %d bytes of a window that allocated %d", bookkeeping, allocated)
@@ -497,6 +518,11 @@ func measureCountedOperation(t *testing.T, measured countedMeasurement, run func
 		Update: end.Update - start.Update, Scan: end.Scan - start.Scan}
 	measured.Outcome = result.outcome(t)
 	return measured
+}
+
+//go:noinline
+func callCountedOperation(run func() countedResult) countedResult {
+	return run()
 }
 
 var runtimeBookkeeping = []string{"runtime.buildTypeAssertCache", "runtime.buildInterfaceSwitchCache", "runtime.(*timers).addHeap"}
@@ -511,11 +537,21 @@ func runtimeBookkeepingBytes() uint64 {
 			break
 		}
 	}
+	operation := reflect.ValueOf(callCountedOperation).Pointer()
 	var total uint64
 	for _, record := range records {
-		for _, pc := range record.Stack() {
-			if f := runtime.FuncForPC(pc); f != nil && slices.Contains(runtimeBookkeeping, f.Name()) {
-				total += uint64(record.AllocBytes)
+		var bookkeeping bool
+		frames := runtime.CallersFrames(record.Stack())
+		for {
+			frame, more := frames.Next()
+			if frame.Entry == operation {
+				if bookkeeping {
+					total += uint64(record.AllocBytes)
+				}
+				break
+			}
+			bookkeeping = bookkeeping || slices.Contains(runtimeBookkeeping, frame.Function)
+			if !more {
 				break
 			}
 		}

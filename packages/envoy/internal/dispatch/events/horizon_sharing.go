@@ -1,13 +1,36 @@
 package events
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 type horizonFlight struct {
-	number     uint64
-	generation uint64
-	done       chan struct{}
-	err        error
-	abandoned  bool
+	number                            uint64
+	generation                        uint64
+	done                              chan struct{}
+	finished                          chan struct{}
+	overdue                           chan struct{}
+	err                               error
+	abandoned, passedOver, stoodEnded bool
+	sentAt                            time.Time
+}
+
+func (f *horizonFlight) isOverdue() bool {
+	select {
+	case <-f.overdue:
+		return true
+	default:
+		return false
+	}
+}
+
+func (h *Horizon) expire(flight *horizonFlight) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.inFlight == flight {
+		close(flight.overdue)
+	}
 }
 
 func (h *Horizon) observationBoundary() uint64 {
@@ -20,37 +43,121 @@ func (h *Horizon) observationBoundary() uint64 {
 	return after
 }
 
-func (h *Horizon) observe(ctx context.Context, after uint64) (uint64, uint64, error) {
+func (h *Horizon) observe(ctx context.Context, after uint64, own *ownRuns) (uint64, uint64, error) {
+	var number, generation uint64
+	var answered error
 	for {
 		h.mu.Lock()
 		if ended := h.ended; ended != nil && ended.number > after {
-			number, generation, err := ended.number, ended.generation, ended.err
+			number, generation, answered = ended.number, ended.generation, ended.err
 			h.mu.Unlock()
-			return number, generation, err
+			break
 		}
 		flight := h.inFlight
-		run := flight == nil
-		if run {
+		joined := flight != nil && !flight.isOverdue()
+		var passedOver uint64
+		var ranFor time.Duration
+		var passLag []any
+		if !joined {
+			if err := ctx.Err(); err != nil {
+				h.mu.Unlock()
+				return 0, 0, err
+			}
+			if flight != nil {
+				now := h.clock.Now()
+				if h.passWarnedAt.IsZero() || now.Sub(h.passWarnedAt) >= h.warnEvery {
+					h.passWarnedAt, passedOver, ranFor = now, flight.number, now.Sub(flight.sentAt)
+				}
+				start := flight.sentAt
+				if len(h.pending) > 0 && h.pending[0].at.Before(start) {
+					start = h.pending[0].at
+				}
+				passLag = []any{"lag_ms", now.Sub(start).Milliseconds(), "newest", h.newest, "horizon", h.name, "passed_over", true}
+				if !h.safeAt.IsZero() {
+					passLag = append(passLag, "lag_ids", h.newest-h.safe, "safe_horizon", h.safe)
+				}
+			}
 			h.started++
-			flight = &horizonFlight{number: h.started, generation: h.generation, done: make(chan struct{})}
+			flight = &horizonFlight{
+				number: h.started, generation: h.generation,
+				done: make(chan struct{}), finished: make(chan struct{}), overdue: make(chan struct{}),
+			}
 			h.inFlight = flight
+			own.started = append(own.started, flight)
 		}
 		h.mu.Unlock()
-		if run {
-			h.run(ctx, flight)
-		} else {
+		end := flight.done
+		if joined {
 			if h.afterObservationParked != nil {
 				h.afterObservationParked()
 			}
-			select {
-			case <-flight.done:
-			case <-ctx.Done():
-				return 0, 0, ctx.Err()
+		} else {
+			go h.run(ctx, flight)
+			if passedOver > 0 {
+				h.log().Warn("dispatch: an event horizon observation ran past its bound; live event readers stop waiting on it and observe again",
+					"observation", passedOver, "running_for", ranFor, "bound", horizonObservationBound)
 			}
+			if passLag != nil {
+				h.log().Info(LagMeasurement, passLag...)
+			}
+			if h.afterObservationStarted != nil {
+				h.afterObservationStarted()
+			}
+			end = flight.finished
 		}
-		if flight.number <= after || (flight.abandoned && ctx.Err() == nil) {
+		select {
+		case <-end:
+		case <-flight.overdue:
+			continue
+		case <-ctx.Done():
+			return 0, 0, ctx.Err()
+		}
+		if flight.abandoned || flight.passedOver || flight.number <= after {
 			continue
 		}
-		return flight.number, flight.generation, flight.err
+		number, generation, answered = flight.number, flight.generation, flight.err
+		break
 	}
+	if err := h.ownRunsEnded(ctx, own); err != nil {
+		return 0, 0, err
+	}
+	return number, generation, answered
+}
+
+type ownRuns struct {
+	started []*horizonFlight
+}
+
+func (h *Horizon) ownRunsEnded(ctx context.Context, own *ownRuns) error {
+	if len(own.started) == 0 {
+		return nil
+	}
+	var owed []*horizonFlight
+	h.mu.Lock()
+	for _, flight := range own.started {
+		if flight.stoodEnded {
+			owed = append(owed, flight)
+		}
+	}
+	h.mu.Unlock()
+	for _, flight := range owed {
+		select {
+		case <-flight.finished:
+			continue
+		default:
+		}
+		if h.beforeOwnRunAwaited != nil {
+			h.beforeOwnRunAwaited()
+		}
+		select {
+		case <-flight.finished:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	h.mu.Lock()
+	clear(own.started)
+	own.started = own.started[:0]
+	h.mu.Unlock()
+	return nil
 }

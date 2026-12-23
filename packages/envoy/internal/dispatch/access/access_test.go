@@ -178,6 +178,34 @@ func TestCredentialSeesAgreesWithTheSQLRule(t *testing.T) {
 	}
 }
 
+func TestConversationFilePostClause(t *testing.T) {
+	database := seedAccess(t)
+	for _, tc := range []struct {
+		name    string
+		project any
+		session any
+		want    bool
+	}{
+		{"visible project without a file", "PUB", nil, true},
+		{"hidden project even with a session", "PRIV", "unregistered", false},
+		{"conversation file without session ownership", nil, "unregistered", true},
+		{"neither a project nor a file", nil, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const viewer = `{"sees":["PUB"],"private":true}`
+			var got bool
+			query := `select ` + ConversationFilePostClause("project", "session", "$1") +
+				` from (values ($2::text, $3::text)) as owner(project, session)`
+			err := database.Pool.QueryRow(t.Context(), query, viewer, tc.project, tc.session).Scan(&got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Errorf("visible = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
 func TestEveryProjectClauseReadsPresentProjects(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)

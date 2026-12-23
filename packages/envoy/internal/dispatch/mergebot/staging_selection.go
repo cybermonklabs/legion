@@ -13,25 +13,30 @@ type StagingSelection struct {
 	Members     []Member
 	ReadHeads   []int
 	CoolingDown bool
+	Drops       []StagingDrop
 }
 
 // SelectStagingCandidates owns stored admission, exclusions, stack closure and
 // holds. Matched distinguishes obsolete heads from a matching but emptied half.
-// It does not mutate the candidates or the recorded group.
+// It does not mutate the candidates or the recorded group. Each candidate it leaves
+// out is a drop, with its cause (StagingSelection.Drops).
 func SelectStagingCandidates(candidates []Member, group Group, excluded map[int][]string, holds []StagingMemberHold) StagingSelection {
 	var out StagingSelection
 	for _, m := range candidates {
 		current, known := memberNumber(group.Members, m.Number)
 		if known {
 			if current.Head != m.Head {
+				out.Drops = append(out.Drops, StagingDrop{Member: m, Cause: movedCause(m.Head, current.Head)})
 				continue
 			}
 			m = current
 		} else if !slices.ContainsFunc(group.LeftOut, func(l LeftOut) bool { return l.Number == m.Number && l.Reason == LeftOutBeyondSize }) {
+			out.Drops = append(out.Drops, StagingDrop{Member: m, Cause: omittedCause(group, m)})
 			continue
 		}
 		out.Matched = true
 		if slices.Contains(excluded[m.Number], m.Head) {
+			out.Drops = append(out.Drops, StagingDrop{Member: m, Cause: string(LeftOutLeftStaging)})
 			continue
 		}
 		out.Members = append(out.Members, m)
@@ -42,11 +47,18 @@ func SelectStagingCandidates(candidates []Member, group Group, excluded map[int]
 	kept := out.Members[:0]
 	for _, m := range out.Members {
 		if m.Lower != 0 && !slices.ContainsFunc(kept, func(lower Member) bool { return lower.Number == m.Lower }) {
+			out.Drops = append(out.Drops, StagingDrop{Member: m, Cause: leftOutCause(LeftOut{Reason: LeftOutWaitsForLayer, Behind: m.Lower})})
 			continue
 		}
 		kept = append(kept, m)
 	}
-	out.Members = EligibleAfterStagingHolds(kept, group.BaseSHA, holds)
+	eligible, blocked := splitByStagingHolds(kept, group.BaseSHA, holds, true)
+	for _, m := range kept {
+		if h, held := blocked[m.Number]; held {
+			out.Drops = append(out.Drops, StagingDrop{Member: m, Cause: holdCause(h, group.BaseSHA)})
+		}
+	}
+	out.Members = eligible
 	if len(out.Members) == 0 && len(kept) > 0 {
 		out.CoolingDown = len(eligibleAfterStagingHolds(kept, group.BaseSHA, holds, false)) > 0
 	}
@@ -62,7 +74,8 @@ type StagingSelectionReader interface {
 }
 
 // ReadStagingSelection prepares keyed reads from current matching candidates.
-// The same pure selector runs before and after those reads in both consumers.
+// The same pure selector runs before and after those reads in both consumers; the answer's drops
+// are both runs'.
 func ReadStagingSelection(ctx context.Context, source StagingSelectionReader, repo string, candidates []Member, group Group) (StagingSelection, error) {
 	preview := SelectStagingCandidates(candidates, group, nil, nil)
 	if len(preview.Members) == 0 {
@@ -76,7 +89,9 @@ func ReadStagingSelection(ctx context.Context, source StagingSelectionReader, re
 	if err != nil {
 		return StagingSelection{}, err
 	}
-	return SelectStagingCandidates(preview.Members, group, excluded, holds), nil
+	out := SelectStagingCandidates(preview.Members, group, excluded, holds)
+	out.Drops = append(preview.Drops, out.Drops...)
+	return out, nil
 }
 
 func StagingHalfMembers(members []Member, numbers []int) []Member {

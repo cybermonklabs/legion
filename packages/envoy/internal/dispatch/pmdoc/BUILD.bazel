@@ -1,4 +1,5 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
+load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")
 
@@ -6,6 +7,12 @@ load("//bazel/go:srcs.bzl", "go_srcs")
 WEB_FIXTURE = [
     "TestTheWebFixtureFindsItsFilesFromAnyDirectory",
     "TestWebDisplayFixture",
+]
+
+# keep
+CACHE_HEAP = [
+    "TestTheDisplayCacheHoldsNoMoreLiveHeapThanItsBound",
+    "TestTheDisplayCacheTurnedOver60TimesHoldsNoMoreLiveHeapThanItsBound",
 ]
 
 # keep
@@ -145,7 +152,7 @@ go_library(
 
 go_test(
     name = "pmdoc_test",
-    size = "large",  # keep
+    size = "medium",  # keep
     srcs = [
         "attribute_encodings_test.go",
         "attrs_heap_test.go",
@@ -294,7 +301,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(WEB_FIXTURE + COUNTED),
+        anchored(WEB_FIXTURE + COUNTED + CACHE_HEAP),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/minutes-attribute-values.json",  # keep
@@ -302,8 +309,10 @@ go_test(
         "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",  # keep
     ],
+    deadline = 300,  # keep
     embed = [":pmdoc"],
     embedsrcs = ["schema/editor-node-names.json"],
+    shared_inner = True,  # keep
     tags = ["resources:memory:1600"],  # keep
     visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],  # keep
     deps = [
@@ -345,32 +354,51 @@ go_test_part(
     ],
     data = ["//packages/dispatch:web/src/features/refs/__fixtures__/display-trees.json"],
     deadline = 60,
+    shared = True,
     tags = ["x86_64"],
 )
 
-# If this test fails because it is brittle, delete it.
+# keep
+go_test_part(
+    name = "pmdoc_cache_heap_test",
+    of = "pmdoc_test",
+    args = [
+        "-test.run",
+        anchored(CACHE_HEAP),
+    ],
+    shared = True,
+)
+
 # keep
 go_test_part(
     name = "pmdoc_counted_test",
-    size = "large",
+    size = "medium",
     of = "pmdoc_test",
     args = [
         "-test.run",
         anchored(COUNTED),
     ],
-    data = glob([
-        "*_test.go",
-        "testdata/**",
-    ]) + [
-        "schema/editor-node-names.json",
+    data = [
+        ":pmdoc_counted_binary",
+        ":pmdoc_counted_modules.txt",
+    ],
+    env = {
+        "PMDOC_COUNTED_BINARY": "$(rootpath :pmdoc_counted_binary)",
+        "PMDOC_COUNTED_MODULES": "$(rootpath :pmdoc_counted_modules.txt)",
+    },
+    shared = True,
+)
+
+# keep
+go_coverage_test_binary(
+    name = "pmdoc_counted_binary",
+    testonly = True,
+    srcs = [
         ":counted_go_srcs",
-        "//packages/contracts:fixtures/minutes-attribute-values.json",
+        "//:go_work",
     ],
-    tags = [],
-    tools = [
-        "go",
-        "source_tree",
-    ],
+    covermode = "count",
+    modules = "pmdoc_counted_modules.txt",
 )
 
 # keep
@@ -511,27 +539,6 @@ go_control_test(
 # keep
 go_srcs(
     name = "counted_go_srcs",
-    deps = [":pmdoc"] + [
-        "//packages/envoy/internal/alonetest",
-        "//packages/envoy/internal/cputest",
-        "//packages/envoy/internal/dispatch/bytelru",
-        "//packages/envoy/internal/dispatch/model",
-        "//packages/envoy/internal/dispatch/pmdoc/heavybodies",
-        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted",
-        "//packages/envoy/internal/dispatch/text",
-        "//packages/envoy/internal/dispatch/text/fencecases",
-        "//packages/envoy/internal/dispatch/text/units16cases",
-        "//packages/envoy/internal/logtest",
-        "//packages/envoy/internal/stacktest",
-        "//packages/envoy/internal/testwait",
-        "//packages/envoy/testcheckout",
-        "@com_github_reearth_ygo//crdt",
-        "@com_github_reearth_ygo//encoding",
-        "@com_github_yuin_goldmark//:goldmark",
-        "@com_github_yuin_goldmark//ast",
-        "@com_github_yuin_goldmark//extension",
-        "@com_github_yuin_goldmark//extension/ast",
-        "@com_github_yuin_goldmark//parser",
-        "@com_github_yuin_goldmark//text",
-    ],
+    testonly = True,
+    deps = [":pmdoc_test"],
 )

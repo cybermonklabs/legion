@@ -376,6 +376,7 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 		return false
 	}
 	var excluded map[int][]string
+	var evidenceFor []int
 	mode := b.Modes.Of(repo)
 	if (mode == ModeStage || mode == ModeLand) && b.Stagings != nil {
 		candidates := make([]Member, len(seen.snapshot.PullRequests))
@@ -387,10 +388,15 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 			log.Error("dispatch: merge bot: read excluded heads", "error", err)
 			return false
 		}
+		evidenceFor, err = b.Stagings.StagingEvidenceNumbers(ctx, repo)
+		if err != nil {
+			log.Error("dispatch: merge bot: read the in-flight and pending staging members", "error", err)
+			return false
+		}
 	}
 	group := Build(Input{Repo: repo, ID: id, Now: seen.evaluation.PassAt, Mode: mode, Snapshot: seen.snapshot,
 		Evaluation: seen.evaluation, Results: b.issueResults(ctx, log, repo, seen), Size: b.GroupSizes[repo], Excluded: excluded,
-		StacksProven: b.Stacks[repo]})
+		StacksProven: b.Stacks[repo], EvidenceFor: evidenceFor})
 	inserted, err := b.Store.RecordGroup(ctx, group)
 	if err != nil {
 		log.Error("dispatch: merge bot: record the group", "group", group.ID, "error", err)
@@ -448,14 +454,17 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, s
 }
 
 // SameGroup compares group contents, not their record ids, judgement ids or
-// decision times. A rank does not matter beside the member's resulting place.
+// decision times. A rank does not matter beside the member's resulting place. A left-out row's
+// head and the window's verdicts (Verdicts) are the group's evidence, so a change of either is a
+// new group.
 func SameGroup(a, b Group) bool {
 	return a.Mode == b.Mode && a.BaseSHA == b.BaseSHA && a.Size == b.Size && a.Waits == b.Waits &&
 		slices.EqualFunc(a.Members, b.Members, func(x, y Member) bool { return x.Number == y.Number && x.Head == y.Head && x.Lower == y.Lower }) &&
 		slices.EqualFunc(a.LeftOut, b.LeftOut, func(x, y LeftOut) bool {
-			return x.Number == y.Number && x.Reason == y.Reason && x.Check == y.Check && x.Behind == y.Behind &&
+			return x.Number == y.Number && x.Head == y.Head && x.Reason == y.Reason && x.Check == y.Check && x.Behind == y.Behind &&
 				x.Fact == y.Fact && x.OwnReadiness == y.OwnReadiness
-		})
+		}) &&
+		slices.Equal(a.Verdicts, b.Verdicts)
 }
 
 type headKey struct {

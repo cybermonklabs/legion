@@ -198,7 +198,7 @@ func (r *verdictRig) requireFree(t *testing.T, step string, n int) {
 func (r *verdictRig) startStaging(t *testing.T, members ...mergebot.Member) uuid.UUID {
 	t.Helper()
 	id := uuid.Must(uuid.NewV7())
-	started, err := r.store.StartStaging(t.Context(), mergebot.Staging{Repo: mergewindowtest.Repo, ID: id, Group: uuid.Must(uuid.NewV7()), BaseSHA: r.base, Members: members, StartedMode: mergebot.ModeStage})
+	started, err := r.store.StartStaging(t.Context(), mergebot.Staging{Repo: mergewindowtest.Repo, ID: id, Group: uuid.Must(uuid.NewV7()), BaseSHA: r.base, Members: members, StartedMode: mergebot.ModeStage}, nil)
 	if err != nil || !started {
 		t.Fatalf("start a staging of %v: started %t, %v", members, started, err)
 	}

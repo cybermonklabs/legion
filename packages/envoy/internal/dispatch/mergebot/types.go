@@ -54,7 +54,9 @@ const (
 // LeftOut are the pull requests of the window's admission list
 // the group does not hold, each with why. Mode is the bot's mode when it recorded the group
 // (ModePrint). Waits is why the group, once its staging passes, would not land yet, empty where
-// nothing holds it back.
+// nothing holds it back. Verdicts is the window's evidence for each member of an in-flight
+// staging or a pending half that the group holds no row for (WindowVerdict, Input.EvidenceFor),
+// so a member of a split's half that the group omits can be told why (StagingDrop).
 type Group struct {
 	Repo      string
 	ID        uuid.UUID
@@ -66,7 +68,35 @@ type Group struct {
 	LeftOut   []LeftOut
 	Mode      string
 	Waits     LandingWait
+	Verdicts  []WindowVerdict
 }
+
+// WindowVerdict is the merge window's evidence for one pull request of its read at the head it
+// read. Where the window judged it, whatever the verdict and queued or not, Line is its rendered
+// verdict (mergewindow.PullRequestVerdict.Line), the line the window's check run at that head
+// shows, and Fact is empty. Where the window gave it no verdict, Fact is the snapshot fact that
+// kept it from judging it (WindowFactDraft; WindowFactOtherTrunk, with the trunk in Trunk and the
+// default branch in DefaultBranch; or WindowFactUnjudged), and Line is empty: the cause that names
+// it is written when a drop is (StagingDrop), so the evidence holds nothing that differs from one
+// pass to the next.
+type WindowVerdict struct {
+	Number        int
+	Head          string
+	Line          string
+	Fact          string
+	Trunk         string
+	DefaultBranch string
+}
+
+// The snapshot facts for which the merge window gives a pull request of its read no verdict.
+const (
+	// WindowFactDraft is a draft that is not in the merge queue.
+	WindowFactDraft = "draft"
+	// WindowFactOtherTrunk is a pull request whose trunk, read, is not the default branch.
+	WindowFactOtherTrunk = "other_trunk"
+	// WindowFactUnjudged is a pull request the window read and gave no verdict for another reason.
+	WindowFactUnjudged = "unjudged"
+)
 
 // LandingWait is why a land-mode group does not land once its staging passes, a code and never
 // free text.
@@ -273,7 +303,8 @@ const (
 	LeftStalled         = "stalled"
 	LeftStaleStack      = "stale_stack"
 	// LeftNotReady is a member that was not ready when the bot read it again: at its staging's
-	// end, when the window held it or its tree made it a draft again, or before its queue entry.
+	// end, when the window held it or its tree made it a draft again, before its queue entry, or
+	// when a half of its split was consumed without it (StagingDrop, a departure of the split).
 	// The departure's Test names the fact that held it. It holds no head out of a later group.
 	LeftNotReady = "not_ready"
 	// LeftFailedAlone is a member of a group of one member, or a layer of a group of one stack's
