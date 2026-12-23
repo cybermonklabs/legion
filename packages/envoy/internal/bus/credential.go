@@ -17,9 +17,6 @@ const (
 	ServiceGoogleAudienceEnvVar = natscred.ServiceGoogleAudienceEnvVar
 )
 
-// credential reads the shared environment rules and runs a service's keeper beside each
-// connection, the keeper waiting on keeperClock (WithKeeperClock; nil is the real clock). The
-// public parser itself never starts a keeper or connects.
 func credential(lookup func(string) (string, bool), keeperClock clock.Clock) (nats.Option, error) {
 	option, keeper, err := natscred.FromEnvironment(lookup, natscred.KeepingOn(keeperClock))
 	if err != nil || keeper == nil {
@@ -38,12 +35,6 @@ func ConnectsAsStaticUser(lookup func(string) (string, bool)) bool {
 	return (set(nkeySeedFileVariable) || set(NkeySeedEnvVar)) && !set(ServiceTokenFileEnvVar) && !set(ServiceGoogleAudienceEnvVar)
 }
 
-// keepAlongside runs keeper beside the connection the options it applies to make, from that
-// connection's first connect until it closes: the service's keeper reconnects it with a later
-// token before the user its current one was admitted as expires, and ends when the connection
-// closes, by any path (natscred.Keeper), the discard of a replacement that clears the
-// connection's ClosedCB among them (ensureConnWithContext). The ConnectedCB the options already
-// hold runs as before.
 func keepAlongside(keeper natscred.Keeper) nats.Option {
 	return func(o *nats.Options) error {
 		connected := o.ConnectedCB

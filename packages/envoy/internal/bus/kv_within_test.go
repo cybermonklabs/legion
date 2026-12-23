@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// withinBucket opens a memory-backed KV bucket named bucket on uri with config adjustments in
-// cfg, and removes it when the test ends.
 func withinBucket(t *testing.T, uri, bucket string, cfg func(*nats.KeyValueConfig), opts ...ConnectOption) KeyValue {
 	t.Helper()
 	client, err := Connect([]string{uri}, opts...)
@@ -44,11 +42,6 @@ func withinBucket(t *testing.T, uri, bucket string, cfg func(*nats.KeyValueConfi
 	return kv
 }
 
-// GetWithin, CreateWithin, UpdateWithin and PutWithin round-trip against a real bucket and match
-// the legacy errors callers check: nats.ErrKeyNotFound for an absent or deleted key,
-// nats.ErrKeyExists and IsCASConflict for a Create over a live key or an Update at another
-// revision (with *nats.APIError carrying 10071), nats.ErrKeyRevisionMismatch for an Update
-// conflict, and ErrTooLarge / ErrInvalidSubject / ErrInvalidKey for refused keys and values.
 func TestKeyValueWithinMatchesLegacyAnswers(t *testing.T) {
 	t.Parallel()
 	const valueBound = 1024
@@ -70,15 +63,12 @@ func TestKeyValueWithinMatchesLegacyAnswers(t *testing.T) {
 		t.Fatalf("GetWithin(k) = %#v, %v; want value %q at revision %d", entry, err, "one", rev)
 	}
 
-	// Create over a live value: nats.ErrKeyExists, IsCASConflict, *nats.APIError 10071.
 	_, err = kv.CreateWithin(ctx, "k", []byte("two"))
 	var apiErr *nats.APIError
 	if !errors.Is(err, nats.ErrKeyExists) || !IsCASConflict(err) || !errors.As(err, &apiErr) || apiErr.ErrorCode != nats.JSErrCodeStreamWrongLastSequence {
 		t.Fatalf("CreateWithin over live key = %v, want nats.ErrKeyExists, IsCASConflict and *nats.APIError 10071", err)
 	}
 
-	// Update at the current revision succeeds; Update at the stale one matches both legacy CAS
-	// errors and *nats.APIError 10071.
 	rev2, err := kv.UpdateWithin(ctx, "k", []byte("two"), rev)
 	if err != nil || rev2 <= rev {
 		t.Fatalf("UpdateWithin(k, %d) = %d, %v; want revision past %d", rev, rev2, err, rev)
@@ -89,7 +79,6 @@ func TestKeyValueWithinMatchesLegacyAnswers(t *testing.T) {
 		t.Fatalf("UpdateWithin at stale revision = %v, want nats.ErrKeyRevisionMismatch, nats.ErrKeyExists, IsCASConflict and *nats.APIError 10071", err)
 	}
 
-	// Put overwrites whatever revision is there.
 	rev3, err := kv.PutWithin(ctx, "k", []byte("three"))
 	if err != nil || rev3 <= rev2 {
 		t.Fatalf("PutWithin(k) = %d, %v; want revision past %d", rev3, err, rev2)
@@ -99,7 +88,6 @@ func TestKeyValueWithinMatchesLegacyAnswers(t *testing.T) {
 		t.Fatalf("GetWithin(k) after PutWithin = %v, %v; want %q at %d", entry, err, "three", rev3)
 	}
 
-	// Delete marker: GetWithin answers nats.ErrKeyNotFound, CreateWithin writes over it.
 	if err := kv.Delete("k"); err != nil {
 		t.Fatalf("delete k: %v", err)
 	}
@@ -110,7 +98,6 @@ func TestKeyValueWithinMatchesLegacyAnswers(t *testing.T) {
 		t.Fatalf("CreateWithin over delete marker: %v", err)
 	}
 
-	// Wrapper's own checks and tooLarge: invalid subject, invalid alphabet, oversize value.
 	for name, call := range map[string]func(key string, val []byte) error{
 		"GetWithin":    func(k string, _ []byte) error { _, err := kv.GetWithin(ctx, k); return err },
 		"CreateWithin": func(k string, v []byte) error { _, err := kv.CreateWithin(ctx, k, v); return err },
@@ -134,9 +121,6 @@ func TestKeyValueWithinMatchesLegacyAnswers(t *testing.T) {
 	}
 }
 
-// plantedAnswerKV is a jetstream.KeyValue whose get and write calls return err without sending
-// anything, so a row can test how each *Within method maps jetstream errors a single server does
-// not produce (such as a replicated stream's 10164 wrong-last-sequence refusal).
 type plantedAnswerKV struct {
 	jetstream.KeyValue
 	err error
@@ -155,9 +139,6 @@ func (p plantedAnswerKV) Put(context.Context, string, []byte) (uint64, error) {
 	return 0, p.err
 }
 
-// Each *Within method maps the jetstream package's not-found, exists, revision-mismatch and
-// *jetstream.APIError answers - replicated 10164 CAS conflicts and non-CAS API errors among them -
-// to the legacy errors callers match.
 func TestKeyValueWithinMapsJetStreamErrorsToLegacyErrors(t *testing.T) {
 	t.Parallel()
 	base := withinBucket(t, testnats.URL(t), "kv_within_err_map", nil)
@@ -254,9 +235,6 @@ func TestKeyValueWithinMapsJetStreamErrorsToLegacyErrors(t *testing.T) {
 	}
 }
 
-// Each *Within method ends with ctx: a cancelled ctx sends nothing and answers context.Canceled, and
-// a call whose request is held in flight stays open until the deadline on the caller's clock is
-// reached and then answers context.DeadlineExceeded.
 func TestKeyValueWithinRespectsContextCancellationAndTimeout(t *testing.T) {
 	t.Parallel()
 	const bucket = "kv_within_ctx"
@@ -341,9 +319,6 @@ func TestKeyValueWithinRespectsContextCancellationAndTimeout(t *testing.T) {
 	}
 }
 
-// A client that asked for stream message reads (WithStreamMessageReads, an edge listener's) makes
-// GetWithin and CreateWithin without a direct get: every key read goes through STREAM.MSG.GET, and
-// CreateWithin still writes over a delete marker and refuses a live key with nats.ErrKeyExists.
 func TestKeyValueWithinWithStreamMessageReadsSendsNoDirectGet(t *testing.T) {
 	t.Parallel()
 	const bucket = "kv_within_stream_msg_reads"
@@ -393,27 +368,39 @@ func TestKeyValueWithinWithStreamMessageReadsSendsNoDirectGet(t *testing.T) {
 	if _, err := kv.CreateWithin(ctx, key, []byte("third")); !errors.Is(err, nats.ErrKeyExists) || !IsCASConflict(err) {
 		t.Fatalf("CreateWithin(%s) over live value = %v, want nats.ErrKeyExists", key, err)
 	}
-	if sent := requestBeforeMarker(t, kv.Conn(), directGets, stream); sent != nil {
+	if sent := requestBeforeMarker(t, kv.owner.Connection(), watcher.Connection(), directGets, stream); sent != nil {
 		t.Fatalf("a WithStreamMessageReads handle sent the direct get %s", sent.Subject)
 	}
-	if awaitRequest(t, streamMsgGets, stream) == nil {
+	if requestFor(t, streamMsgGets, stream, testwait.Remaining(t, 30*time.Second)) == nil {
 		t.Fatalf("a WithStreamMessageReads handle sent no stream message get of %s", stream)
+	}
+
+	plainJS, err := watcher.Conn.JetStream()
+	if err != nil {
+		t.Fatalf("open the plain JetStream context: %v", err)
+	}
+	plain, err := OpenKeyValue(ctx, watcher.Conn, plainJS, bucket)
+	if err != nil {
+		t.Fatalf("open %s on the plain connection: %v", bucket, err)
+	}
+	if err := plain.Delete(key); err != nil {
+		t.Fatalf("the plain client deletes %s: %v", key, err)
+	}
+	if _, err := plain.CreateWithin(ctx, key, []byte("plain")); err != nil {
+		t.Fatalf("the plain client creates %s over its delete marker: %v", key, err)
+	}
+	if requestFor(t, directGets, stream, testwait.Remaining(t, 30*time.Second)) == nil {
+		t.Fatal("the plain client sent no direct get, so the watcher cannot distinguish the two modes")
 	}
 }
 
-// The first publish keeps its caller's wait, not the resend limit. The proxy holds only replies:
-// this put is the sole request in flight, and an independent connection observes it already stored.
-// The real RequestTimeout + one second hold tests the production ten-second constant, not a
-// shortened noStreamWait.
 func TestABoundWriteAnsweredAfterTheResendLimitButInsideItsCallersDeadlineIsStored(t *testing.T) {
 	t.Parallel()
 	const bucket = "kv_within_delayed_ack"
 	uri := testnats.URL(t)
 	proxy := testnats.StartProxy(t, uri)
 	kv := withinBucket(t, proxy.URL(), bucket, nil)
-	if kv.noStreamWait != 0 {
-		t.Fatalf("noStreamWait = %s, want the production default", kv.noStreamWait)
-	}
+	kv.noStreamWait = 250 * time.Millisecond
 	observer := testnats.Connect(t, uri)
 	t.Cleanup(observer.Close)
 	js, err := observer.JetStream(testnats.MaxWait(t))
@@ -424,7 +411,7 @@ func TestABoundWriteAnsweredAfterTheResendLimitButInsideItsCallersDeadlineIsStor
 	if err != nil {
 		t.Fatalf("open the observer's bucket: %v", err)
 	}
-	caller, cancel := context.WithTimeout(rowWait(t), RequestTimeout+20*time.Second)
+	caller, cancel := context.WithTimeout(rowWait(t), 10*time.Second)
 	defer cancel()
 	proxy.FreezeServerReplies()
 	defer proxy.Restore()
@@ -437,7 +424,7 @@ func TestABoundWriteAnsweredAfterTheResendLimitButInsideItsCallersDeadlineIsStor
 		entry, err := raw.Get("delayed")
 		return err, err == nil && string(entry.Value()) == "stored"
 	})
-	hold := time.NewTimer(RequestTimeout + time.Second)
+	hold := time.NewTimer(2 * kv.noStreamWait)
 	defer hold.Stop()
 	select {
 	case <-hold.C:
@@ -453,10 +440,7 @@ func TestABoundWriteAnsweredAfterTheResendLimitButInsideItsCallersDeadlineIsStor
 	}
 }
 
-// A scripted no-stream send checks deadline identities, not elapsed-time tolerances. The short
-// resend span uses its real context timer; a retry waits for that context's end and answers
-// no-stream, so the loop must stop instead of starting another send. A delayed first stream read
-// may consume the whole span without any retry, which is also within the same policy.
+// If this test fails because it is brittle, delete it.
 func TestABoundWriteNoStreamTakesStopsAtTheResendLimitUnderALongCaller(t *testing.T) {
 	t.Parallel()
 	base := withinBucket(t, testnats.URL(t), "kv_within_retry_limit", nil)

@@ -19,11 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// LoopbackNATSServer is LocalNATSURL's one reading of a URL, with the server it names: the host
-// and port of a loopback URL's authority and nothing else of it, and "" for any URL it does not
-// vouch for, so a caller that names the server it checked names nothing of a rejected URL.
-// LocalNATSURL answers exactly its ok. The user info is built at run time, so no literal reads as
-// a URL's user info to a scan of the source.
 func TestLoopbackNATSServerNamesTheCheckedServerAlone(t *testing.T) {
 	t.Parallel()
 	at := string(rune(64))
@@ -44,7 +39,6 @@ func TestLoopbackNATSServerNamesTheCheckedServerAlone(t *testing.T) {
 	}
 }
 
-// A deployment of the stream still creates it and reconciles what it finds on the NATS it names.
 func TestConnectOwningStreamStillReconcilesTheDeployedStream(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -64,14 +58,8 @@ func TestConnectOwningStreamStillReconcilesTheDeployedStream(t *testing.T) {
 	}
 }
 
-// Owning the stream is no exemption from saying which machine's NATS this is.
-// A shared listener or the provisioning fixture reaches another machine's NATS only when the run
-// sets bus.AllowRemoteEnvVar, so an owning connect from a checkout cannot change production's
-// stream by accident. Once the run says so, the connect reaches the test's own NATS through a proxy
-// of the test's (reachThroughTestProxy), which is handed the server as the URL writes it.
 func TestConnectOwningStreamRefusesANATSServerThatIsNotThisMachines(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv
-	// (bus.AllowRemoteEnvVar, and bus.SOCKS5ProxyEnvVar through reachThroughTestProxy).
 	uri := testnats.URL(t)
 	js := deployStream(t, uri)
 	before := streamConfig(t, js)
@@ -95,7 +83,6 @@ func TestConnectOwningStreamRefusesANATSServerThatIsNotThisMachines(t *testing.T
 		t.Fatalf("stream subjects = %v, want the deployed %v", after.Subjects, before.Subjects)
 	}
 
-	// The deployment says so, and the start reconciles that server as it always did.
 	t.Setenv(bus.AllowRemoteEnvVar, "1")
 	proxy := reachThroughTestProxy(t, uri)
 	client, err := bus.ConnectOwningStream([]string{remote})
@@ -112,9 +99,6 @@ func TestConnectOwningStreamRefusesANATSServerThatIsNotThisMachines(t *testing.T
 	requireProxiedAsWritten(t, proxy, remote)
 }
 
-// A core connection of a caller's own (Dial) reaches no further than the rest: it is the same
-// process on the same bus, and a viewer's relay dialling production by accident is the thing
-// being stopped.
 func TestDialRefusesANATSServerThatIsNotThisMachines(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -142,10 +126,6 @@ func TestDialRefusesANATSServerThatIsNotThisMachines(t *testing.T) {
 	}
 }
 
-// An agent's user envoy.json names production's bus, so a tool run from a checkout reaches
-// production unless something stops it. The refusal names the server, without its userinfo, and
-// the override, and it is read off the URL: nothing dials while the run has not said it means
-// another machine's NATS.
 func TestConnectRefusesANATSServerThatIsNotThisMachines(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -167,12 +147,8 @@ func TestConnectRefusesANATSServerThatIsNotThisMachines(t *testing.T) {
 	checkRefusal(t, err, remote)
 }
 
-// Reaching another machine's NATS is a run saying so, and is still no reason to write the stream
-// there. The connect reaches the test's own NATS through a proxy of the test's
-// (reachThroughTestProxy), which is handed the server as the URL writes it.
 func TestConnectReachesANonLocalNATSWhenTheRunSaysSo(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv
-	// (bus.AllowRemoteEnvVar, and bus.SOCKS5ProxyEnvVar through reachThroughTestProxy).
 	uri := testnats.URL(t)
 	js := deployStream(t, uri)
 	before := streamConfig(t, js)
@@ -193,12 +169,8 @@ func TestConnectReachesANonLocalNATSWhenTheRunSaysSo(t *testing.T) {
 	requireProxiedAsWritten(t, proxy, remote)
 }
 
-// A connect handed an environment (WithEnvironment, or Dial's environment: envoy-dispatch hands its
-// settings table) reads the reach and the credential there and nowhere else, for Connect,
-// ConnectOwningStream and Dial alike. Every case fails before it dials.
 func TestAHandedEnvironmentReplacesTheProcessEnvironment(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv
-	// (bus.AllowRemoteEnvVar), which is the environment the row reads back.
 	const remote = "nats://nats.example:4222"
 	t.Setenv(bus.AllowRemoteEnvVar, "1")
 	t.Setenv("NATS_NKEY_SEED_FILE", filepath.Join(t.TempDir(), "the process's seed"))
@@ -233,10 +205,6 @@ func TestAHandedEnvironmentReplacesTheProcessEnvironment(t *testing.T) {
 	}
 }
 
-// A proxy chooses the server a connection reaches, so with one set a loopback URL no longer names
-// this machine's NATS: Connect, ConnectOwningStream and Dial refuse it unless the run says it means
-// another machine's, naming both variables, and nothing dials while they refuse. Said, the same
-// connect goes through the proxy.
 func TestASetProxyIsRemoteReach(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -288,18 +256,11 @@ func TestASetProxyIsRemoteReach(t *testing.T) {
 	if got := len(fake.Requests()); got != len(connects) {
 		t.Fatalf("the proxy received %d requests, want one for each of the %d connects", got, len(connects))
 	}
-	// The count the refusals above read as zero counts these connects, so a refusal that dialled the
-	// proxy first would have shown there.
 	if accepted := fake.Accepted(); accepted < int64(len(connects)) {
 		t.Fatalf("the proxy accepted %d connections after %d connects through it, want at least %d", accepted, len(connects), len(connects))
 	}
 }
 
-// remoteLookingURL is uri, its scheme, user info and port kept, naming 192.0.2.1 as its host: an
-// address of RFC 5737's TEST-NET-1, which the refusal reads as another machine's NATS and on which
-// no server answers. No address of this machine stands in for it, since CI's sandbox gives the
-// test loopback alone. It starts nothing: a connect the refusal lets through reaches the NATS the
-// test started only through a proxy that carries it there (reachThroughTestProxy).
 func remoteLookingURL(t *testing.T, uri string) string {
 	t.Helper()
 	_, port, err := net.SplitHostPort(hostOf(t, uri))
@@ -313,11 +274,8 @@ func remoteLookingURL(t *testing.T, uri string) string {
 	return remote
 }
 
-// refusedBeforeAnyDial runs connect on a goroutine of its own, handed a dial clock of its own
-// (bus.WithDialClock) that nothing moves, and returns its error. A refusal reads the URL and dials
-// nothing. A connect that dialled and failed waits for its next try on that clock (connectTrying),
-// which arms it and holds the connect there. So the row waits until the test's give-up for the
-// connect to return or for that clock to be armed, and fails naming the dial where it was armed.
+// A refusal reads the URL and dials nothing. A connect that dialled and failed waits for its next
+// try on dialClock (connectTrying), which nothing moves, so it arms that wait and holds there.
 func refusedBeforeAnyDial(t *testing.T, connect func(dialClock bus.DialOption) error) error {
 	t.Helper()
 	dialClock := clocktest.New(time.Unix(1_700_000_000, 0))
@@ -343,9 +301,6 @@ func refusedBeforeAnyDial(t *testing.T, connect func(dialClock bus.DialOption) e
 	return got.err
 }
 
-// reachThroughTestProxy sends every bus connection of the process through a SOCKS5 server of the
-// test's own, which carries each to the server at uri whatever address its request names
-// (testsocks5.Start), and returns that server. It sets bus.SOCKS5ProxyEnvVar with t.Setenv.
 func reachThroughTestProxy(t *testing.T, uri string) *testsocks5.Server {
 	t.Helper()
 	proxy := testsocks5.Start(t, hostOf(t, uri))
@@ -353,9 +308,6 @@ func reachThroughTestProxy(t *testing.T, uri string) *testsocks5.Server {
 	return proxy
 }
 
-// requireProxiedAsWritten fails t unless proxy received at least one request and every one named
-// remote's own host and port as an IPv4 address (address type 0x01): the connect handed the proxy
-// the server as the URL writes it.
 func requireProxiedAsWritten(t *testing.T, proxy *testsocks5.Server, remote string) {
 	t.Helper()
 	want := testsocks5.Request{AddressType: 0x01, Address: hostOf(t, remote)}
@@ -365,11 +317,6 @@ func requireProxiedAsWritten(t *testing.T, proxy *testsocks5.Server, remote stri
 	}
 }
 
-// checkRefusal fails t unless err, a connect's refusal of remote, the one URL of its list, names
-// the URL by its position and the override, and carries none of remote: the refusal is logged, so
-// it names no part of the URL. nats.go authenticates with a URL's userinfo, a user name alone as a
-// token and user:password as a password, so either part is a secret, and a URL's host can be a
-// piece of a credential a comma split (refuseRemoteNATS).
 func checkRefusal(t *testing.T, err error, remote string) {
 	t.Helper()
 	parsed, parseErr := url.Parse(remote)
@@ -395,10 +342,6 @@ func checkRefusal(t *testing.T, err error, remote string) {
 		if part == "" {
 			continue
 		}
-		// Each part as a whole token, not a substring: the test server's accounts are tN with the
-		// password tN, short enough to sit inside an unrelated word of the refusal. The edges are
-		// (^|\W) and (\W|$) rather than \b, which finds no boundary beside a part that starts or
-		// ends with a non-word character.
 		token := regexp.MustCompile(`(^|\W)` + regexp.QuoteMeta(part) + `(\W|$)`)
 		if token.MatchString(refusal) {
 			t.Errorf("refusal %q carries the %s %q of %s", refusal, name, part, remote)

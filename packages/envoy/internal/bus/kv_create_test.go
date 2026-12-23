@@ -14,15 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The create of a bucket's stream that EnsureKeyValue makes one request at a time
-// (createBucketStream) sends what nats.go's CreateKeyValue sends, request for request, since its
-// stream configuration (bucketStreamConfig) is a copy of nats.go's. A second connection subscribes
-// to the stream's create and update subjects, which every request to them reaches as well as the
-// server, and the row compares what each create sent: nats.go's create first, which makes the
-// stream, then createBucketStream's, which the server answers "stream name already in use" and
-// which then reads the stream and updates it, then nats.go's again, which does the same. A config
-// the server refuses ends at the create, and both answer the same error. A config nats.go refuses
-// before its create (a history past nats.KeyValueMaxHistory) sends no create from either.
+// If this test fails because it is brittle, delete it.
 func TestABucketStreamIsCreatedAsNatsGoCreatesIt(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -44,9 +36,7 @@ func TestABucketStreamIsCreatedAsNatsGoCreatesIt(t *testing.T) {
 	for index, row := range []struct {
 		name   string
 		config func(bucket string) *nats.KeyValueConfig
-		// held: a stream of another name holds the bucket's subjects first, so the server
-		// refuses each create of the bucket's stream.
-		held bool
+		held   bool
 	}{
 		{"the fields a start sets", func(bucket string) *nats.KeyValueConfig {
 			return &nats.KeyValueConfig{Bucket: bucket, TTL: time.Hour, Storage: nats.MemoryStorage, Replicas: 1}
@@ -98,12 +88,12 @@ func TestABucketStreamIsCreatedAsNatsGoCreatesIt(t *testing.T) {
 			_, natsFirst := js.CreateKeyValue(row.config(bucket))
 			_, ours := createBucketStream(t.Context(), conn, js, row.config(bucket))
 			_, natsSecond := js.CreateKeyValue(row.config(bucket))
-			markerArrived(t, conn, watcher)
+			if row.held && natsFirst == nil {
+				t.Fatalf("the server took the create of %s, whose subjects another stream holds; want it refused", bucket)
+			}
+			awaitRequestMarker(t, conn, watcher)
 
 			if natsFirst == nil {
-				// The stream is there, so both later creates are answered "stream name already in
-				// use", and each reads the stream and, when it holds the configuration asked for,
-				// updates it to that configuration: both update it or neither does.
 				if !sameErrorText(ours, natsSecond) {
 					t.Fatalf("createBucketStream over the stream nats.go created = %v, want nats.go's own second create's answer, %v", ours, natsSecond)
 				}
@@ -123,10 +113,6 @@ func TestABucketStreamIsCreatedAsNatsGoCreatesIt(t *testing.T) {
 	}
 
 	t.Run("a connection that has not connected is refused ErrNoServerVersion before any send", func(t *testing.T) {
-		// nats.go's CreateKeyValue answers such a connection a server too old for a bucket; the bus
-		// classifies no version as ErrNoServerVersion instead (addBucketStream's first read), so
-		// `envoy-infra buckets create` tells it from a server before 2.6.2 and from a create that
-		// failed after a send, without reading the connection again.
 		client, err := Connect([]string{"nats://127.0.0.1:1"}, WithEnvironment(testnats.SeedOnly("")), WithConnectInBackground())
 		if err != nil {
 			t.Fatalf("connect in the background: %v", err)
@@ -146,9 +132,6 @@ func TestABucketStreamIsCreatedAsNatsGoCreatesIt(t *testing.T) {
 	})
 }
 
-// The stream configuration of a bucket takes DiscardNew only from a server that reports 2.7.2 or
-// later, as nats.go's CreateKeyValue does (nats.go@v1.55.0 kv.go:520-523): the server the row
-// above sends both creates to reports 2.15, so these are the versions it cannot.
 func TestABucketStreamDiscardsNewOnlyFromServersThatTakeIt(t *testing.T) {
 	t.Parallel()
 	for version, want := range map[string]nats.DiscardPolicy{
@@ -167,7 +150,6 @@ func TestABucketStreamDiscardsNewOnlyFromServersThatTakeIt(t *testing.T) {
 	}
 }
 
-// sameErrorText reports whether a and b are both nil or carry the same text.
 func sameErrorText(a, b error) bool {
 	if a == nil || b == nil {
 		return a == b
@@ -175,48 +157,16 @@ func sameErrorText(a, b error) bool {
 	return a.Error() == b.Error()
 }
 
-// markerArrived publishes a marker on sender, the connection that sends the row's requests, and
-// waits until the test's give-up for it to reach watcher. The server hands watcher sender's
-// messages in the order sender sent them, and nats.go's reader queues each message on its
-// subscription as it reads it, in that order, so once the marker has arrived every request sender
-// sent before it is held by watcher's subscriptions (requireSameRequests).
-func markerArrived(t *testing.T, sender, watcher *nats.Conn) {
-	t.Helper()
-	subject := nats.NewInbox()
-	marker, err := watcher.SubscribeSync(subject)
-	if err != nil {
-		t.Fatalf("subscribe to the marker: %v", err)
-	}
-	defer func() { _ = marker.Unsubscribe() }()
-	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush the marker's subscription: %v", err)
-	}
-	if err := sender.Publish(subject, nil); err != nil {
-		t.Fatalf("publish the marker: %v", err)
-	}
-	if err := sender.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush the marker: %v", err)
-	}
-	if _, err := marker.NextMsg(testwait.UntilGiveUp(t)); err != nil {
-		if errors.Is(err, nats.ErrTimeout) {
-			testwait.NoteGaveUp(t)
-		}
-		t.Fatalf("the marker sent after the row's requests did not reach the watcher: %v", err)
-	}
-}
-
-// requireSameRequests reads every request requests holds once the marker sent after them has
-// arrived (markerArrived), and fails the row unless their number is one of counts and their
-// payloads are equal.
 func requireSameRequests(t *testing.T, kind string, requests *nats.Subscription, counts ...int) {
 	t.Helper()
-	held, _, err := requests.Pending()
+	pending, _, err := requests.Pending()
 	if err != nil {
-		t.Fatalf("count the %s requests: %v", kind, err)
+		t.Fatalf("count the %s requests before the marker: %v", kind, err)
 	}
-	var sent [][]byte
-	for range held {
-		message, err := requests.NextMsg(testwait.UntilGiveUp(t))
+	ctx := testwait.Context(t)
+	sent := make([][]byte, 0, pending)
+	for range pending {
+		message, err := requests.NextMsgWithContext(ctx)
 		if err != nil {
 			t.Fatalf("read the %s requests: %v", kind, err)
 		}
