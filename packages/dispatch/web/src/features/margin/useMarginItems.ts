@@ -320,12 +320,14 @@ export function useMarginItems(
     held = NO_THREADS,
     issue,
     issueClosed,
+    scopeSpecAsks,
   }: {
     readonly documentShown?: boolean;
     readonly held?: ReadonlySet<string>;
     // kept for one release: compat-objects
     readonly issue?: DecisionDocuments;
     readonly issueClosed?: boolean;
+    readonly scopeSpecAsks?: boolean;
   } = {}
 ) {
   const queryClient = useQueryClient();
@@ -364,7 +366,13 @@ export function useMarginItems(
       return fetchPinnedEvents(api.getIssueEvents.bind(api), owner.key, pinnedIds);
     },
   });
-  const answeredAsks = useAnsweredAsks(owner, visibleArtifact?.id);
+  const showsDecisions =
+    owner?.kind === "issue" && visibleArtifact?.primary === true && documentShown;
+  const answeredAsks = useAnsweredAsks(
+    owner,
+    visibleArtifact?.id,
+    (scopeSpecAsks ?? showsDecisions) && tab === "comments"
+  );
   usePageReadsPending(owner !== undefined && answeredAsks.pending);
   const pinnedMarkers = useMemo(() => pinnedConversations(dismissed), [dismissed]);
   const pinnedMessageIds = useMemo(
@@ -485,10 +493,8 @@ export function useMarginItems(
     () => sortedThreads.filter((thread) => placement.get(thread.key) ?? thread.resolved),
     [placement, sortedThreads]
   );
-  const showsDecisions =
-    owner?.kind === "issue" && visibleArtifact?.primary === true && documentShown;
   const decisionsView = useQuery({
-    ...issueDecisionsQuery(issueKey ?? "", showsDecisions),
+    ...issueDecisionsQuery(issueKey ?? "", showsDecisions, "spec-marks"),
     ...freshness,
   });
   const specRefKey = visibleArtifact?.ref_key;

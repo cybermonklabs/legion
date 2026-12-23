@@ -348,6 +348,10 @@ export function marginClient(comments: readonly Comment[]): QueryClient {
   queryClient.setQueryData(["issue", issue.key], issue);
   queryClient.setQueryData(["inbox"], []);
   queryClient.setQueryData(["asks", issue.key], []);
+  queryClient.setQueryData(
+    ["asks", issue.key, "document", issue.primary_artifact_id, "include-open"],
+    []
+  );
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], comments);
   return queryClient;

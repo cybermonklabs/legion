@@ -25,7 +25,7 @@ import {
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { nextFrame as oneFrame } from "../../__tests__/frames";
 import { ApiError, api } from "../../api/client";
-import { whoAmIQuery } from "../../api/queries";
+import { issueDocumentAsksQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, Ask, Comment } from "../../api/types";
 import { DISCARD_DRAFT_LABEL } from "../conversation/composer-words";
 import { heldSends } from "../conversation/held-sends";
@@ -142,6 +142,7 @@ function landingClient(comments: Comment[], asks: Ask[] = []): QueryClient {
   queryClient.setQueryData(["issue", issue.key], issue);
   queryClient.setQueryData(["inbox"], asks);
   queryClient.setQueryData(["asks", issue.key], asks);
+  queryClient.setQueryData(issueDocumentAsksQuery(issue.key, specArtifact.id).queryKey, asks);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], comments);
   return queryClient;
@@ -1319,6 +1320,7 @@ async function closeFixture(
   client.setQueryData(["issue", "CORE-2"], { ...issue, key: "CORE-2" });
   client.setQueryData(["comments", "CORE-2"], []);
   client.setQueryData(["asks", "CORE-2"], []);
+  client.setQueryData(issueDocumentAsksQuery("CORE-2", specArtifact.id).queryKey, []);
   const controls: CloseControls = {};
   const user = userEvent.setup();
   const view = render(
@@ -1486,6 +1488,10 @@ for (const cause of ["comments read", "visible document", "block filter"] as con
       act(() => {
         if (cause === "comments read") fixture.client.setQueryData(["comments", issue.key], []);
         else if (cause === "visible document") {
+          fixture.client.setQueryData(
+            issueDocumentAsksQuery(issue.key, "replacement-spec").queryKey,
+            []
+          );
           fixture.client.setQueryData(["issue", issue.key], {
             ...issue,
             artifacts: [{ ...specArtifact, id: "replacement-spec" }],

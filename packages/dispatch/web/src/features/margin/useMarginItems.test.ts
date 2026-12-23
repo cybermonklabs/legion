@@ -1293,6 +1293,7 @@ function renderDecisionItems(document: Artifact, issue?: DecisionDocuments) {
   });
   queryClient.setQueryData(["comments", "CORE-1"], []);
   queryClient.setQueryData(["asks", "CORE-1"], []);
+  queryClient.setQueryData(["asks", "CORE-1", "document", document.id, "include-open"], []);
   queryClient.setQueryData(["user-state"], {});
   return render(
     createElement(
@@ -1329,7 +1330,7 @@ test("each decision is a margin item beside every spec block it links, in the sp
         ],
       })
     );
-    expect(getIssueDecisions).toHaveBeenCalledWith("CORE-1");
+    expect(getIssueDecisions).toHaveBeenCalledWith("CORE-1", "spec-marks");
   } finally {
     view.unmount();
     getIssueDecisions.mockRestore();

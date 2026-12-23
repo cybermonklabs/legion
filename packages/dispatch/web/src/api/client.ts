@@ -1518,9 +1518,19 @@ export class DispatchApiClient {
 
   async listIssueAsks(
     key: string,
-    state: "all" | "open" | "answered" = "all"
+    state: "all" | "open" | "answered" = "all",
+    document?: string,
+    withOpen = false
   ): Promise<IssueAskRow[]> {
-    const answer = await this.read("/api/v1/issues/{key}/asks", { key }, { state });
+    const answer = await this.read(
+      "/api/v1/issues/{key}/asks",
+      { key },
+      {
+        state,
+        document,
+        include_issue_open: withOpen ? "1" : undefined,
+      }
+    );
     return Array.isArray(answer) ? answer : (answer.threads ?? []);
   }
 
@@ -1913,8 +1923,8 @@ export class DispatchApiClient {
     return this.read("/api/v1/artifacts/{id}/blocks", { id });
   }
 
-  getIssueDecisions(key: string) {
-    return this.read("/api/v1/issues/{key}/decisions", { key });
+  getIssueDecisions(key: string, view?: "spec-marks") {
+    return this.read("/api/v1/issues/{key}/decisions", { key }, { view });
   }
 
   keepDecision(id: string, blockId: string, textSha256: string, bounds: WriteBounds) {

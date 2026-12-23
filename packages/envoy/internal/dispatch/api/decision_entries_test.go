@@ -222,6 +222,18 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 		t.Fatalf("notes.md's a1 states the copied_from %s, want one, to the answered ask %s: the copy this case reads", tuplesText(copied), answered)
 	}
 
+	onlyNotes := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks?document="+notes.id, nil, "alice")
+	if onlyNotes.Code != http.StatusOK {
+		t.Fatalf("read asks on the notes: %d %s", onlyNotes.Code, onlyNotes.Body)
+	}
+	var noteAsks []string
+	for _, row := range decodeBody[[]issueAskRow](t, onlyNotes) {
+		noteAsks = append(noteAsks, row.ID)
+	}
+	if !slices.Equal(noteAsks, []string{answered, openInNotes}) {
+		t.Errorf("notes asks %v, want the copied answered ask and the notes' own open ask", noteAsks)
+	}
+
 	entries := readEntries(t, handler, issue.Key)
 	byNode := entriesByNode(entries)
 	t.Logf("the Decisions read answers %d entries, keyed by node id: %v", len(entries), slices.Collect(func(yield func(string) bool) {
@@ -1240,6 +1252,34 @@ func (f *staleFixture) requireStale(what string, want bool) {
 	entry := requireEntry(f.t, readEntries(f.t, f.handler, f.issue.Key), "the agent's decision", refs.BlockNodeKind+":"+f.node)
 	if link := shapedLink(f.t, entry, f.spec.address("r1")); link.Stale != want {
 		f.t.Errorf("%s: the link of %s to %s reads stale %t, want %t: %s", what, f.node, f.spec.address("r1"), link.Stale, want, asJSON(f.t, link))
+	}
+}
+
+func TestSpecMarksReadSkipsDecisionsThatDoNotShapeSpec(t *testing.T) {
+	t.Parallel()
+	fixture := newStaleFixture(t, "Use REST.")
+	agentUploadAs(t, fixture.handler, fixture.issue.Key, "other.md",
+		":::decision{#other}\nAn unrelated decision.\n:::\n", nil)
+	fixture.reword("A changed requirement.")
+	fixture.say("Use gRPC.")
+	fixture.requireStale("control: the full read finds the stale mark", true)
+	path := "/api/v1/issues/" + fixture.issue.Key + "/decisions"
+	full := dispatchRequest(t, fixture.handler, http.MethodGet, path, nil, "alice")
+	if full.Code != http.StatusOK || len(decodeBody[issueDecisions](t, full).Entries) != 2 {
+		t.Fatalf("control: expected both decisions: %d %s", full.Code, full.Body)
+	}
+	narrow := dispatchRequest(t, fixture.handler, http.MethodGet, path+"?view=spec-marks", nil, "alice")
+	if narrow.Code != http.StatusOK {
+		t.Fatalf("read the Spec marks: %d %s", narrow.Code, narrow.Body)
+	}
+	view := decodeBody[issueDecisions](t, narrow)
+	if len(view.Entries) != 1 || len(view.Decisions) != 0 || len(view.OpenQuestions) != 0 ||
+		narrow.Body.Len() >= full.Body.Len() {
+		t.Fatalf("Spec needs only the decision that shaped it, not duplicate Decisions or questions; got %d entries, %d decisions, %d questions, %d bytes vs %d",
+			len(view.Entries), len(view.Decisions), len(view.OpenQuestions), narrow.Body.Len(), full.Body.Len())
+	}
+	if link := shapedLink(t, view.Entries[0], fixture.spec.address("r1")); !link.Stale {
+		t.Fatalf("Spec lost the stale indication: %+v", link)
 	}
 }
 

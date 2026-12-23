@@ -25,6 +25,7 @@ import { answerAskAnswers, answerCommentBodies } from "../../__tests__/send-answ
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { sentRequest, stopSend, stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
+import { issueDocumentAsksQuery } from "../../api/queries";
 import type { Ask, AskRead, Comment, IssueAskRow, IssueDetails } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
 import { SendMovedError } from "../conversation/send-request";
@@ -96,6 +97,11 @@ function askRow(ask: Ask): IssueAskRow {
     ...ask,
     last_reply: null,
   };
+}
+
+function seedMarginAsks(client: QueryClient, asks: Ask[]) {
+  client.setQueryData(["asks", issue.key], asks);
+  client.setQueryData(issueDocumentAsksQuery(issue.key, specArtifact.id).queryKey, asks);
 }
 
 const emptyAskThread = {
@@ -214,7 +220,7 @@ test("clicking a document mark opens its thread in the margin and stays on the d
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["asks", issue.key], []);
+  seedMarginAsks(queryClient, []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], [comment]);
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
@@ -279,7 +285,7 @@ test("the margin of a document opened at its current name, not its slug, lists t
     ...issue,
     artifacts: [...(issue.artifacts ?? []), notes],
   });
-  queryClient.setQueryData(["asks", issue.key], []);
+  seedMarginAsks(queryClient, []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], [comment, notesComment]);
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
@@ -313,7 +319,7 @@ test("focusItemForMark opens the matching thread in the compact sheet", async ()
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["asks", issue.key], []);
+  seedMarginAsks(queryClient, []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], [comment]);
   const restoreMatchMedia = stubViewport(PHONE_WIDTH);
@@ -355,7 +361,7 @@ test("Margin hides an open ask composer when its issue closes", async () => {
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["asks", issue.key], []);
+  seedMarginAsks(queryClient, []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
 
@@ -399,7 +405,7 @@ test("Margin keeps an open comment composer when its issue closes, and it sends"
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["asks", issue.key], []);
+  seedMarginAsks(queryClient, []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
   const createComment = spyOn(api, "createComment").mockResolvedValue(undefined as never);
@@ -549,7 +555,7 @@ test("Margin puts an unanchored open ask under Needs you and sends its answer", 
     state: "answered",
   };
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["asks", issue.key], [askRow(unanchoredAsk)]);
+  seedMarginAsks(queryClient, [askRow(unanchoredAsk)]);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
   const getAsk = answerAskThreads(unanchoredAsk);
@@ -614,7 +620,7 @@ test("Margin's Needs you card keeps Dispatch's form refusal of Approve through i
     question: "Approve spec.md (version 12)?",
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["asks", issue.key], [askRow(approval)]);
+  seedMarginAsks(queryClient, [askRow(approval)]);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
   const getAsk = answerAskThreads(approval);
@@ -680,7 +686,7 @@ test("Margin moves an answered anchored ask out of Needs you in place, without t
     state: "answered",
   };
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["asks", issue.key], [anchoredAsk]);
+  seedMarginAsks(queryClient, [anchoredAsk]);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
   const answerAsk = answerAskAnswers().mockResolvedValue(answeredAsk);
@@ -746,7 +752,7 @@ test("a reply typed into an answered ask's thread survives leaving the Comments 
     state: "answered",
   };
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["asks", issue.key], [anchoredAsk]);
+  seedMarginAsks(queryClient, [anchoredAsk]);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
   const answerAsk = answerAskAnswers().mockResolvedValue(answeredAsk);
@@ -810,7 +816,7 @@ test("Margin leaves an unanchored root out of document review", async () => {
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["asks", issue.key], []);
+  seedMarginAsks(queryClient, []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], [unanchoredRootComment]);
   const view = render(
@@ -922,7 +928,7 @@ test("a viewer who mounts after the answer sees the answered anchored ask", asyn
 
   try {
     const card = await screen.findByTestId(`ask-${answeredAsk.id}`);
-    expect(listIssueAsks).toHaveBeenCalledWith(issue.key, "all");
+    expect(listIssueAsks).toHaveBeenCalledWith(issue.key, "all", specArtifact.id, true);
     expect(card).toHaveTextContent("Answered by alice");
     await waitFor(() => expect(card).toHaveTextContent("Because it is precise."));
     expect(
@@ -964,7 +970,7 @@ test("a reply to an ask renders exactly once in the margin, not also as a standa
     ...commentDeliveryFields(),
   };
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["asks", issue.key], [anchoredAsk]);
+  seedMarginAsks(queryClient, [anchoredAsk]);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], [askReply]);
   const getAsk = spyOn(api, "getAsk").mockResolvedValue({
@@ -1009,7 +1015,7 @@ test("composeForMark opens the composer with the mark anchor and resolves when i
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["asks", issue.key], []);
+  seedMarginAsks(queryClient, []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
   const createComment = spyOn(api, "createComment").mockResolvedValue(undefined as never);
@@ -1055,7 +1061,7 @@ test("composeForMark rejects when the composer is dismissed unsaved", async () =
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["asks", issue.key], []);
+  seedMarginAsks(queryClient, []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
   const view = render(
@@ -1290,7 +1296,7 @@ function renderMarginWithBridge(
   queryClient = marginQueryClient()
 ) {
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["asks", issue.key], []);
+  seedMarginAsks(queryClient, []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
   const reads = [
@@ -2162,7 +2168,7 @@ async function orphanedAskHref(id: string): Promise<string> {
     id,
   };
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["asks", issue.key], [orphanedAsk]);
+  seedMarginAsks(queryClient, [orphanedAsk]);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
   const getAsk = answerAskThreads(orphanedAsk);
@@ -2277,7 +2283,7 @@ test("desktop margin resize handle supports keyboard adjustments and reset", asy
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["asks", issue.key], []);
+  seedMarginAsks(queryClient, []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
   const originalMatchMedia = window.matchMedia;
@@ -2349,7 +2355,7 @@ test("margin keeps an ask draft through parent, width, and viewport layout updat
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["asks", issue.key], []);
+  seedMarginAsks(queryClient, []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
   const originalMatchMedia = window.matchMedia;

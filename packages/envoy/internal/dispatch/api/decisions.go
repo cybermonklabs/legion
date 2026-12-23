@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -37,6 +39,15 @@ func (s *server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
+	view := r.URL.Query()["view"]
+	if len(view) > 1 || (len(view) == 1 && view[0] != "spec-marks") {
+		writeError(w, r, apicode.InvalidQuery, "view must be given once, as spec-marks")
+		return
+	}
+	if len(view) == 1 {
+		s.readSpecMarkDecisions(w, r, who, key)
+		return
+	}
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	answer := issueDecisions{OpenQuestions: []issueAskRow{}}
 	var err error
@@ -61,6 +72,45 @@ func (s *server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader.resolve()
+	WriteJSON(w, http.StatusOK, answer)
+}
+
+func (s *server) readSpecMarkDecisions(w http.ResponseWriter, r *http.Request, who model.Actor, key string) {
+	ctx := r.Context()
+	answer := issueDecisions{Entries: []decisionEntry{}, Decisions: []displaymodel.Decision{}, OpenQuestions: []issueAskRow{}}
+	var refKey string
+	err := s.deps.Store.Pool.QueryRow(ctx, `
+		select a.ref_key from artifacts a
+		where a.issue_key = $1 and a.kind = 'doc' and a.is_primary
+		  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
+	`, key).Scan(&refKey)
+	if errors.Is(err, pgx.ErrNoRows) {
+		WriteJSON(w, http.StatusOK, answer)
+		return
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
+	entries, _, err := s.decisionEntriesForSpec(ctx, who, key, reader, refKey)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	reader.resolve()
+	for _, entry := range entries {
+		if entry.Kind != "agent" && (entry.AnswerState == nil || *entry.AnswerState != "answered") {
+			continue
+		}
+		entry.Shaped = slices.DeleteFunc(entry.Shaped, func(link model.DecisionLink) bool {
+			doc, _, block := strings.Cut(link.To.ID, "#")
+			return !block || doc != refKey
+		})
+		if len(entry.Shaped) > 0 {
+			answer.Entries = append(answer.Entries, entry)
+		}
+	}
 	WriteJSON(w, http.StatusOK, answer)
 }
 

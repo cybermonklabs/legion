@@ -214,6 +214,10 @@ async function openMargin(
     client.setQueryData(["issue", issue.key], first);
     client.setQueryData(["issue", secondIssue.key], secondIssue);
     client.setQueryData(["asks", secondIssue.key], []);
+    client.setQueryData(
+      ["asks", secondIssue.key, "document", secondIssue.primary_artifact_id, "include-open"],
+      []
+    );
     client.setQueryData(["comments", secondIssue.key], []);
     return signedIn ? signedInAsReader(client) : client;
   };
