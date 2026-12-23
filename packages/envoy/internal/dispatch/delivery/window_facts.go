@@ -83,26 +83,28 @@ type PullRequestReview struct {
 // GitHub's review decision as the reconcile's last read answered it at the head row's head, ""
 // where no read at that head answered it.
 type WindowFacts struct {
-	HeadSHA               string
-	Draft                 *bool
-	Queued                bool
-	QueueHead             string
-	queueStay             bool // unread place at this head on the repository's queue, with no pending move
-	FailedChecks          []string
-	PassedChecks          []string
-	RunningChecks         []string
-	SuccessfulChecks      []string
-	StatusContexts        []string
-	CheckRuns             []mergewindow.CheckRun
-	ChecksHead            string
-	StackHead, StackBase  string
-	StackNumber           *int
-	StackBaseRef          *string
-	Unread                []string
-	UnreadCauses          map[string]string
-	Mergeable             string
-	MergeableReadAt       time.Time
-	ReviewDecision        string
+	HeadSHA              string
+	Draft                *bool
+	Queued               bool
+	QueueHead            string
+	queueStay            bool // unread place at this head on the repository's queue, with no pending move
+	FailedChecks         []string
+	PassedChecks         []string
+	RunningChecks        []string
+	SuccessfulChecks     []string
+	StatusContexts       []string
+	CheckRuns            []mergewindow.CheckRun
+	ChecksHead           string
+	StackHead, StackBase string
+	StackNumber          *int
+	StackBaseRef         *string
+	Unread               []string
+	UnreadCauses         map[string]string
+	Mergeable            string
+	MergeableReadAt      time.Time
+	ReviewDecision       string
+	// Labels is the label names the reconcile last read, nil where no read has.
+	Labels                []string
 	approvalCheck         *windowApprovalCheckRead
 	approvalCheckAnswered int64
 	checkRuns             []cistore.CheckRunRef
@@ -1067,7 +1069,8 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 			&f.queueStay,
 			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &causes, &p.cross, &p.closedRead, &f.Mergeable, &mergeableReadAt,
 			&checksHead, &settlement, &checksUnread, &p.linkedFrom, &p.claimIssue, &p.claimDeclared,
-			&checkHead, &checkName, &checkRun, &checkApp, &checkConclusion, &checkCompleted, &f.approvalCheckAnswered, &f.ReviewDecision); err != nil {
+			&checkHead, &checkName, &checkRun, &checkApp, &checkConclusion, &checkCompleted, &f.approvalCheckAnswered, &f.ReviewDecision,
+			&f.Labels); err != nil {
 			return p, err
 		}
 		if factsHead == nil {
@@ -1204,7 +1207,8 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 			f.approval_check_head, f.approval_check_name, f.approval_check_run_id, f.approval_check_app_id,
 			f.approval_check_conclusion, f.approval_check_completed_at,
 			coalesce(f.approval_check_answered, 0),
-			case when f.review_decision_head = h.head_sha then coalesce(f.review_decision, '') else '' end
+			case when f.review_decision_head = h.head_sha then coalesce(f.review_decision, '') else '' end,
+			f.labels
 		from pull_request_heads h
 		left join pull_request_window_facts f on f.repo = $1 and f.number = h.number
 		left join merge_window_repositories w on w.repo = f.repo

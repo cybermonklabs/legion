@@ -153,6 +153,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_MERGE_BOT_MODES":                   {"invalid-secret", nil},
 	"DISPATCH_MERGE_BOT_GROUP_SIZES":             {"invalid-secret", nil},
 	"DISPATCH_MERGE_BOT_STACKS":                  {"invalid-secret", nil},
+	"DISPATCH_MERGE_WINDOW_CI_GATE":              {"invalid-secret", nil},
 	"DISPATCH_BROKER_URL":                        {"invalid-secret", map[string]string{"DISPATCH_BROKER_PROXY_URL": "https://proxy.example", "DISPATCH_BROKER_CA_FILE": "unread-on-purpose"}},
 	"DISPATCH_BROKER_PROXY_URL":                  {"https://user:secret@proxy.example", map[string]string{"DISPATCH_BROKER_URL": "https://broker.example", "DISPATCH_BROKER_CA_FILE": "unread-on-purpose"}},
 	"DISPATCH_BROKER_CA_FILE":                    {"/nonexistent/invalid-secret.pem", map[string]string{"DISPATCH_BROKER_URL": "https://broker.example", "DISPATCH_BROKER_PROXY_URL": "https://proxy.example"}},

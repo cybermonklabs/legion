@@ -49,6 +49,16 @@ func brokerBoot(rig *accountsessiontest.Rig, mode string) bootConfig {
 	}
 }
 
+// brokerOf is the session at the broker boot names (openBroker), nil where it names none.
+func brokerOf(t *testing.T, boot bootConfig) *brokertokens.Client {
+	t.Helper()
+	broker, err := openBroker(boot, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("open the session at the broker: %v", err)
+	}
+	return broker
+}
+
 func brokerApp(t *testing.T) *auth.AppConfig {
 	t.Helper()
 	_, pem := githubtest.Key(t)
@@ -121,7 +131,7 @@ func TestMergeBotTokensComeFromTheBrokerProfiles(t *testing.T) {
 	rig := accountsessiontest.NewRig(t, brokertokens.Account)
 	github := newBrokerGitHub(rig)
 	boot := brokerBoot(rig, mergebot.ModeLand)
-	writer, err := openMergeBotWriter(t.Context(), boot, brokerApp(t), []string{brokerBotRepo}, slog.New(slog.DiscardHandler))
+	writer, err := openMergeBotWriter(t.Context(), boot, brokerApp(t), []string{brokerBotRepo}, brokerOf(t, boot), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("open the merge bot's writer: %v", err)
 	}
@@ -398,7 +408,7 @@ func TestMergeBotProbesEachRepositoryOnItsOwn(t *testing.T) {
 			boot := brokerBoot(rig, mergebot.ModeLand)
 			boot.MergeBotModes = mergebot.Modes{stageRepo: mergebot.ModeStage, landRepo: mergebot.ModeLand}
 			var logged logtest.Buffer
-			_, err := openMergeBotWriter(t.Context(), boot, brokerApp(t), []string{stageRepo, landRepo}, slog.New(slog.NewJSONHandler(&logged, nil)))
+			_, err := openMergeBotWriter(t.Context(), boot, brokerApp(t), []string{stageRepo, landRepo}, brokerOf(t, boot), slog.New(slog.NewJSONHandler(&logged, nil)))
 			switch {
 			case deniedOn == stageRepo && err != nil:
 				t.Fatalf("the land repository's start with %s denied on the stage repository alone answered %v; want it to start", brokertokens.GITHUB_MERGE_BOT_LAND, err)
@@ -479,7 +489,7 @@ func TestMergeBotWriteErrorsCarryNoGrantCredential(t *testing.T) {
 	boot := brokerBoot(rig, mergebot.ModeLand)
 	boot.GitHubAPIBase = "http://" + brokerGitHubHost
 	boot.MergeBotBroker.ProxyURL = server.URL
-	writer, err := openMergeBotWriter(t.Context(), boot, brokerApp(t), []string{brokerBotRepo}, slog.New(slog.DiscardHandler))
+	writer, err := openMergeBotWriter(t.Context(), boot, brokerApp(t), []string{brokerBotRepo}, brokerOf(t, boot), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("open the merge bot's writer: %v", err)
 	}
@@ -560,7 +570,8 @@ func TestMergeBotRefusesAModeWhoseProfilesAreMissing(t *testing.T) {
 				rig.GitHub(brokerGitHubHost)
 				rig.Refuse(refused, "requester-not-listed")
 				var logged logtest.Buffer
-				_, err := openMergeBotWriter(t.Context(), brokerBoot(rig, mode), brokerApp(t), []string{brokerBotRepo}, slog.New(slog.NewJSONHandler(&logged, nil)))
+				boot := brokerBoot(rig, mode)
+				_, err := openMergeBotWriter(t.Context(), boot, brokerApp(t), []string{brokerBotRepo}, brokerOf(t, boot), slog.New(slog.NewJSONHandler(&logged, nil)))
 				if slices.Contains(needed, refused) {
 					if err == nil || !strings.Contains(err.Error(), refused) || !strings.Contains(err.Error(), mode) {
 						t.Fatalf("the boot with %s refused answered %v; want a refusal naming %s and %s mode", refused, err, refused, mode)
@@ -585,14 +596,15 @@ func TestMergeBotRefusesAModeWhoseProfilesAreMissing(t *testing.T) {
 	}
 	t.Run("a writing mode with no broker", func(t *testing.T) {
 		boot := bootConfig{MergeBotModes: mergebot.Modes{brokerBotRepo: mergebot.ModeStage}}
-		if _, err := openMergeBotWriter(t.Context(), boot, brokerApp(t), []string{brokerBotRepo}, slog.New(slog.DiscardHandler)); err == nil || !strings.Contains(err.Error(), "DISPATCH_BROKER_URL") {
+		if _, err := openMergeBotWriter(t.Context(), boot, brokerApp(t), []string{brokerBotRepo}, brokerOf(t, boot), slog.New(slog.DiscardHandler)); err == nil || !strings.Contains(err.Error(), "DISPATCH_BROKER_URL") {
 			t.Fatalf("stage mode with no broker answered %v; want a refusal naming DISPATCH_BROKER_URL", err)
 		}
 	})
 	for _, mode := range []string{mergebot.ModeOff, mergebot.ModePrint} {
 		t.Run(mode+" asks nothing", func(t *testing.T) {
 			rig := accountsessiontest.NewRig(t, brokertokens.Account)
-			writer, err := openMergeBotWriter(t.Context(), brokerBoot(rig, mode), brokerApp(t), []string{brokerBotRepo}, slog.New(slog.DiscardHandler))
+			boot := brokerBoot(rig, mode)
+			writer, err := openMergeBotWriter(t.Context(), boot, brokerApp(t), []string{brokerBotRepo}, brokerOf(t, boot), slog.New(slog.DiscardHandler))
 			if err != nil || writer != (mergeBotWriter{}) || rig.Trades() != 0 {
 				t.Fatalf("%s mode opened %+v, %v after %d trades; want no writer and no trade", mode, writer, err, rig.Trades())
 			}

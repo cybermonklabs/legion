@@ -104,6 +104,10 @@ type bootConfig struct {
 	// (mergeBotBroker): the broker the merge bot's GitHub writes take their profiles from, zero for
 	// none.
 	MergeBotBroker brokertokens.Config
+	// MergeWindowCIGate is DISPATCH_MERGE_WINDOW_CI_GATE, the repositories whose pull requests the
+	// window labels merge-window:held while their verdict is held (mergewindow.ParseCIGate); none
+	// when unset.
+	MergeWindowCIGate []string
 	// MergeGroupCancels is DISPATCH_MERGE_GROUP_CANCELS, the repositories and workflow files the
 	// merge-group cancel acts on (mergeGroupCancels); empty turns the cancel off, and builds no
 	// cancel App client (mergeGroupCancelClient). It is apart from MergeWindowRepos.

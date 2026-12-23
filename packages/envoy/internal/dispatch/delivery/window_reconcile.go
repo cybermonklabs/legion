@@ -1046,9 +1046,11 @@ const windowReviewNodes = `pageInfo{hasNextPage endCursor} nodes{databaseId stat
 // windowPullSelection is what the list and the direct read ask of each pull request where no
 // approval check is configured (WindowReconcile.selection). GraphQL provides the stack
 // membership, so no per-pull-request REST read is needed, the mergeable answer, whether the
-// pull request's merge conflicts with its base, and GitHub's review decision, whether its base's
-// required reviews hold at its head (writePull).
-const windowPullSelection = `number state updatedAt headRefOid headRefName baseRefName isCrossRepository isDraft mergeable reviewDecision stack{number baseRefName} latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReviewNodes + `}`
+// pull request's merge conflicts with its base, GitHub's review decision, whether its base's
+// required reviews hold at its head (writePull), and its labels, which the CI gate compares with
+// each verdict (mergewindow.Evaluator.CIGate): a first page of them, the labels of a pull request
+// with more left as the last read that read them whole wrote them.
+const windowPullSelection = `number state updatedAt headRefOid headRefName baseRefName isCrossRepository isDraft mergeable reviewDecision stack{number baseRefName} labels(first:100){pageInfo{hasNextPage} nodes{name}} latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReviewNodes + `}`
 
 // windowApprovalCheckPage is the most check suites of the App, and the most runs of the check's
 // name in each suite, a read of the approval check takes: an answer with more pages of either is
@@ -1242,6 +1244,7 @@ type windowGitHubPull struct {
 	ApprovalCheckUnread bool                       `json:"-"`
 	Causes              map[string]string          `json:"-"`
 	Refused             string                     `json:"-"`
+	Labels              *windowLabels              `json:"labels"`
 }
 
 // approved is whether p holds an opinionated approval at any commit.
@@ -1921,10 +1924,11 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 			approval_check_asked_at = case when $21 and approval_check_asked_at < $22 then null else approval_check_asked_at end,
 			review_decision = case when $14 then $24 else review_decision end,
 			review_decision_head = case when $14 then $3 else review_decision_head end,
+			labels = coalesce($25::text[], labels),
 			`+unreadSet("$11", "$12", "$23")+`
 		from stamp where repo = $1 and number = $2`,
 		repo.full, p.Number, p.Head, p.Draft, p.UpdatedAt, keepStack, p.BaseRef, number, trunk, p.Cross, add, clear, refreshQueue, open,
-		answered, r.approvalCheck.Name, checkID, checkApp, checkConclusion, checkCompleted, checkRead, started, causes, decision); err != nil {
+		answered, r.approvalCheck.Name, checkID, checkApp, checkConclusion, checkCompleted, checkRead, started, causes, decision, p.Labels.names()); err != nil {
 		return false, err
 	}
 	if err := writeWindowMergeableRead(ctx, tx, repo.full, p.Number, p.Head, p.BaseRef, p.Mergeable, started); err != nil {
