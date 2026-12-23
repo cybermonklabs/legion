@@ -615,8 +615,7 @@ function liveChild(
  * from the frame where the frame holds it, else from the entry the result sent for it
  * (`started`), which keeps its title and last state once the frame has dropped it; a listed child
  * neither holds is counted as left out, with those the result itself left out. Undefined where
- * the view was sent neither a frame nor a result that names a child, whose rows are then the
- * tasks the call asked for.
+ * there is no child to draw and none left out, whose rows are then the tasks the call asked for.
  */
 function callChildren(
   toolCallId: string,
@@ -642,7 +641,7 @@ function callChildren(
       children.push(liveChild(child, undefined));
     }
   }
-  return { children, omitted };
+  return children.length === 0 && omitted === 0 ? undefined : { children, omitted };
 }
 
 /** Only a complete backtick fence is presentation on a Pi card. Its contents stay literal. */
@@ -745,19 +744,119 @@ function imagesPart(message: AgentStreamMessage): ThreadPart | undefined {
   };
 }
 
-/** A message's converted form (`toThreadMessages`), none where it draws no row, with what else
- *  the conversion read: its calls' results, whether its turn has ended where it has calls, and
- *  the `subagents` frame its calls' children were read from. */
-interface Converted {
+/** What converting a message reads besides the message itself (`convertMessage`): whether its
+ *  turn has ended, where it has calls, and each of its calls' result and the children drawn under
+ *  it, in the order of its calls. */
+interface ConversionInputs {
+  readonly children: readonly (CallChildren | undefined)[];
   readonly ended: boolean;
-  readonly message: StreamMessage | undefined;
   readonly results: readonly (AgentStreamToolResult | undefined)[];
+}
+
+/** A message's last conversion, none where it draws no row, with what it read and the
+ *  `subagents` frame its calls' children were read from. */
+interface Converted extends ConversionInputs {
+  readonly message: StreamMessage | undefined;
   readonly slot: readonly AgentStreamSubagent[] | undefined;
 }
 
 /** Each message's last conversion, by the frame's message object: a conversation change keeps
  *  the object of every message it does not change. */
 const CONVERTED = new WeakMap<AgentStreamMessage, Converted>();
+
+/** Whether two plain values hold the same data: one primitive, two dates of one time, or two
+ *  arrays or objects whose own entries are each the same. */
+export function sameValue(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true;
+  if (typeof left !== "object" || typeof right !== "object" || left === null || right === null) {
+    return false;
+  }
+  if (left instanceof Date || right instanceof Date) {
+    return left instanceof Date && right instanceof Date && left.getTime() === right.getTime();
+  }
+  if (Array.isArray(left) !== Array.isArray(right)) return false;
+  const keys = Object.keys(left);
+  return (
+    keys.length === Object.keys(right).length &&
+    keys.every(
+      (key) =>
+        Object.hasOwn(right, key) &&
+        sameValue((left as Record<string, unknown>)[key], (right as Record<string, unknown>)[key])
+    )
+  );
+}
+
+/** `message` as assistant-ui renders it (`toThreadMessages`), from it and `inputs` alone; none
+ *  where it draws no row. */
+function convertMessage(
+  message: AgentStreamMessage,
+  { children, ended, results }: ConversionInputs
+): StreamMessage | undefined {
+  const images = imagesPart(message);
+  // A settled reply with no part, picture or model would draw an empty row where the runtime's
+  // own terminal draws none: a publisher settles a reply that failed or stopped before it wrote
+  // anything that way, and its error, if it has one, follows as an event of its own.
+  if (
+    message.role === "assistant" &&
+    !message.streaming &&
+    message.parts.length === 0 &&
+    images === undefined &&
+    message.model === undefined
+  ) {
+    return undefined;
+  }
+  let call = 0;
+  return {
+    content: [
+      ...(eventParts(message) ??
+        message.parts.flatMap<ThreadPart>((part) => {
+          if (part.type === "text") {
+            return images !== undefined && part.text === PICTURE_PLACEHOLDER
+              ? []
+              : [{ text: part.text, type: "text" as const }];
+          }
+          if (message.role !== "assistant") return [];
+          if (part.type === "reasoning") return [{ text: part.text, type: "reasoning" as const }];
+          const at = call++;
+          return [
+            {
+              args: NO_ARGS,
+              argsText: part.argsText,
+              artifact: toolArtifact(
+                part,
+                results[at],
+                ended,
+                message.streaming === true,
+                children[at]
+              ),
+              toolCallId: part.toolCallId,
+              toolName: part.toolName,
+              type: "tool-call" as const,
+            },
+          ];
+        })),
+      ...(images === undefined ? [] : [images]),
+    ],
+    createdAt: new Date(message.at),
+    id: message.id,
+    role: message.role,
+    stream: { at: message.at, historyTie: readableHistoryTie(message), id: message.id },
+    // A status belongs to an assistant message alone: assistant-ui refuses one on a user
+    // message, and a whole page would fail to render rather than one turn.
+    ...(message.role === "assistant"
+      ? {
+          status: message.streaming
+            ? ({ type: "running" } as const)
+            : ({ reason: "stop", type: "complete" } as const),
+        }
+      : {}),
+    // The model that produced this assistant turn, read back by AgentThread's renderer;
+    // absent when the publishing host reported none.
+    ...(message.role === "assistant" && message.model !== undefined
+      ? { metadata: dispatchMetadata({ model: message.model }) }
+      : {}),
+  };
+}
 
 /**
  * The conversation as assistant-ui renders it: a tool call carries what its renderers read in its
@@ -772,7 +871,7 @@ const CONVERTED = new WeakMap<AgentStreamMessage, Converted>();
  * second guard, because a part type a future publisher adds would otherwise reach the library
  * through a frame this build did not know to refuse.
  *
- * A message the conversation keeps, whose calls' results, turn and subagents are as they were,
+ * A message the conversation keeps, whose calls' results, turn and children are as they were,
  * keeps its converted object, so assistant-ui keeps its message and does not draw its turn again.
  */
 export function toThreadMessages(
@@ -784,86 +883,26 @@ export function toThreadMessages(
   const later = laterTurns(state.messages);
   const slot = state.subagents?.subagents;
   return state.messages.flatMap<StreamMessage>((message, index) => {
-    const results = message.parts.flatMap((part) =>
-      part.type === "tool-call" ? [state.results[part.toolCallId]] : []
-    );
-    const ended = results.length > 0 && (noTurnRuns || later[index] === true);
+    const calls = message.parts.filter((part): part is ToolCallPart => part.type === "tool-call");
+    const results = calls.map((call) => state.results[call.toolCallId]);
+    const ended = calls.length > 0 && (noTurnRuns || later[index] === true);
     const kept = CONVERTED.get(message);
-    if (
+    const keeps =
       kept !== undefined &&
       kept.ended === ended &&
-      (results.length === 0 || kept.slot === slot) &&
       kept.results.length === results.length &&
-      kept.results.every((result, at) => result === results[at])
-    ) {
+      kept.results.every((result, at) => result === results[at]);
+    if (keeps && (calls.length === 0 || kept.slot === slot)) return kept.message ?? [];
+    // The `subagents` frame holds every call's children, so a frame about one call is a new frame
+    // for each: the message converts again only where its own calls' children changed.
+    const children = calls.map((call, at) => callChildren(call.toolCallId, results[at], slot));
+    if (keeps && sameValue(kept.children, children)) {
+      CONVERTED.set(message, { ...kept, slot });
       return kept.message ?? [];
     }
-    const images = imagesPart(message);
-    // A settled reply with no part, picture or model would draw an empty row where the runtime's
-    // own terminal draws none: a publisher settles a reply that failed or stopped before it wrote
-    // anything that way, and its error, if it has one, follows as an event of its own.
-    if (
-      message.role === "assistant" &&
-      !message.streaming &&
-      message.parts.length === 0 &&
-      images === undefined &&
-      message.model === undefined
-    ) {
-      CONVERTED.set(message, { ended, message: undefined, results, slot });
-      return [];
-    }
-    const converted: StreamMessage = {
-      content: [
-        ...(eventParts(message) ??
-          message.parts.flatMap<ThreadPart>((part) => {
-            if (part.type === "text") {
-              return images !== undefined && part.text === PICTURE_PLACEHOLDER
-                ? []
-                : [{ text: part.text, type: "text" as const }];
-            }
-            if (message.role !== "assistant") return [];
-            if (part.type === "reasoning") return [{ text: part.text, type: "reasoning" as const }];
-            const result = state.results[part.toolCallId];
-            return [
-              {
-                args: NO_ARGS,
-                argsText: part.argsText,
-                artifact: toolArtifact(
-                  part,
-                  result,
-                  ended,
-                  message.streaming === true,
-                  callChildren(part.toolCallId, result, slot)
-                ),
-                toolCallId: part.toolCallId,
-                toolName: part.toolName,
-                type: "tool-call" as const,
-              },
-            ];
-          })),
-        ...(images === undefined ? [] : [images]),
-      ],
-      createdAt: new Date(message.at),
-      id: message.id,
-      role: message.role,
-      stream: { at: message.at, historyTie: readableHistoryTie(message), id: message.id },
-      // A status belongs to an assistant message alone: assistant-ui refuses one on a user
-      // message, and a whole page would fail to render rather than one turn.
-      ...(message.role === "assistant"
-        ? {
-            status: message.streaming
-              ? ({ type: "running" } as const)
-              : ({ reason: "stop", type: "complete" } as const),
-          }
-        : {}),
-      // The model that produced this assistant turn, read back by AgentThread's renderer;
-      // absent when the publishing host reported none.
-      ...(message.role === "assistant" && message.model !== undefined
-        ? { metadata: dispatchMetadata({ model: message.model }) }
-        : {}),
-    };
-    CONVERTED.set(message, { ended, message: converted, results, slot });
-    return converted;
+    const converted = convertMessage(message, { children, ended, results });
+    CONVERTED.set(message, { children, ended, message: converted, results, slot });
+    return converted ?? [];
   });
 }
 

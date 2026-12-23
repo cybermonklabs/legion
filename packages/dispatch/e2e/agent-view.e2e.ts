@@ -1684,6 +1684,10 @@ test("on a phone the live view never scrolls the page, keeps its header and comp
     expect(await page.evaluate(() => window.scrollY)).toBe(0);
     await composerInput.blur();
     await page.setViewportSize({ height: 844, width: 390 });
+    // The view leaves the keyboard's layout only at the resize the page has yet to handle, which
+    // shows the composer's rows again under a shorter thread: a bottom read before it falls short
+    // of the thread's bottom once they are back.
+    await expectKeyboardDown(page);
 
     // iOS Safari opens it by shrinking only the visual viewport. A reader at the newest turn
     // raises the keyboard: the view lies over the visual viewport, its composer just above the
@@ -1699,12 +1703,12 @@ test("on a phone the live view never scrolls the page, keeps its header and comp
 
     // A reader scrolled back into the history keeps their place through a raise and a lower.
     await scrollThreadTo(page, 1_200);
-    const reading = (await liveViewLayout(page)).threadScrollTop;
-    expect(reading).toBe(1_200);
+    await expectSettledNear(frontLiveView(page).getByTestId("agent-thread"));
+    const reading = await topmostTurn(page);
     await raiseKeyboard(page, 500);
-    expect((await liveViewLayout(page)).threadScrollTop).toBe(reading);
+    await expectReaderAt(page, reading);
     await lowerKeyboard(page);
-    expect((await liveViewLayout(page)).threadScrollTop).toBe(reading);
+    await expectReaderAt(page, reading);
 
     // Safari also pans the visual viewport down the page to bring a low input into view: the cap
     // and the view follow the visual viewport in page coordinates, offsetTop included.
@@ -2446,6 +2450,8 @@ test("sending a message from the live view while scrolled back takes the reader 
     // The session never took this one: the reader keeps their line, and the refusal is on screen
     // for them to read where they are.
     await scrollThreadTo(page, 1_200);
+    await expectSettledNear(frontLiveView(page).getByTestId("agent-thread"));
+    const place = await topmostTurn(page);
     const refuse = await refusePosts(
       page,
       `**/api/v1/agents/${sender.session_id}/messages`,
@@ -2460,7 +2466,7 @@ test("sending a message from the live view while scrolled back takes the reader 
     const held = page.getByTestId("agent-send-held");
     await expect(held).toContainText("Your message");
     await expect(held.locator(".dispatch-markdown")).toHaveText("and this one is refused");
-    expect((await liveViewLayout(page)).threadScrollTop).toBe(1_200);
+    await expectReaderAt(page, place);
   } finally {
     await context.close();
   }

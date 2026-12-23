@@ -39,6 +39,7 @@ import {
   type CallChild,
   type StreamMessage,
   type StreamPosition,
+  sameValue,
   toThreadMessages,
 } from "./conversation";
 import { type DispatchMarks, dispatchMetadata, messageKey } from "./dispatch-marks";
@@ -484,6 +485,29 @@ function mergeTranscript({
   return { holders, observedTakes, sends, staleAt, timeline };
 }
 
+/** `rows`, each one equal by value to the row of its id in `drawn` given as that row: a rebuild of
+ *  the transcript writes a new object for every row Dispatch holds, and each new object draws its
+ *  turn again. */
+function keepDrawnRows(
+  drawn: readonly TranscriptMessage[] | undefined,
+  rows: readonly TranscriptMessage[]
+): readonly TranscriptMessage[] {
+  if (drawn === undefined) return rows;
+  let byId: Map<string, TranscriptMessage> | undefined;
+  let kept: TranscriptMessage[] | undefined;
+  for (const [index, row] of rows.entries()) {
+    let before: TranscriptMessage | undefined = drawn[index];
+    if (before?.id !== row.id) {
+      byId ??= new Map(drawn.map((each) => [each.id, each]));
+      before = byId.get(row.id);
+    }
+    if (before === undefined || before === row || !sameValue(before, row)) continue;
+    kept ??= [...rows];
+    kept[index] = before;
+  }
+  return kept ?? rows;
+}
+
 /** The store's converter, one function for the life of the page: assistant-ui drops every
  *  converted message and converts the whole transcript again whenever the store's
  *  `convertMessage` is a different function (`ExternalStoreThreadRuntimeCore`), and each new
@@ -693,17 +717,12 @@ export function AgentRuntimeThread({
     };
   }, [onWindowEnd, staleAt]);
   const initialReady = stored !== undefined && (replayCount > 0 || streamStatus === "unavailable");
-  const transcript = useMemo(
-    () =>
-      placeSendRows(
-        previous.current?.transcript ?? null,
-        merged.timeline,
-        merged.sends,
-        replayedIds,
-        initialReady
-      ),
-    [initialReady, merged, replayedIds]
-  );
+  const transcript = useMemo(() => {
+    const drawn = previous.current?.transcript ?? null;
+    const placed = placeSendRows(drawn, merged.timeline, merged.sends, replayedIds, initialReady);
+    const messages = keepDrawnRows(drawn?.messages, placed.messages);
+    return messages === placed.messages ? placed : { ...placed, messages };
+  }, [initialReady, merged, replayedIds]);
   useLayoutEffect(() => {
     previous.current = { rows, transcript };
     takes.remember(merged.observedTakes);
