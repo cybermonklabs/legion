@@ -608,6 +608,13 @@ def CurrentWait (s : RuleRunner.State) (key : EscalationKey) (askId : Nat) : Pro
     (world s).daemon.personWaits key.issue = some askId ∧
     (world s).agents.personWaitIntents key.issue = some askId ∧ (timed s).current key
 
+/-- The daemon's accepted registration still names the old ask if a newer
+intent has been declared but not accepted. -/
+def RegisteredWait (s : RuleRunner.State) (key : EscalationKey) (askId : Nat) : Prop :=
+  ∃ ask, (world s).dispatch.personAsks askId = some ask ∧ ask.key = key ∧
+    (world s).agents.personAskIntents askId = some ask ∧
+    (world s).daemon.personWaits key.issue = some askId ∧ (timed s).current key
+
 def DutyClock (s : RuleRunner.State) : DutyId → Option (Nat × Nat)
   | .work id => ((world s).dispatch.obligations id).map fun d => (d.since, d.deadline)
   | .parent id => ((fleet s).engine.owed id).map fun d => (d.owedSince, d.deadline)
@@ -801,17 +808,45 @@ def LegacyWakeHandoff {rules : Rules} (r : Runner rules) (n m : Nat) (key : Esca
     ∀ j, n ≤ j → j ≤ m → (r.state j).native.duties.sources owed = some (.answer ask, key) ∧
       (world (r.state j)).dispatch.obligations owed = some record
 
+/-- The numeric ask may be registered again. A wake belongs to this episode
+only if the same registration and reservation were kept up to its cut. -/
+def SameWakeRegistration {rules : Rules} (r : Runner rules) (n m : Nat) (key : EscalationKey)
+    (ask : Nat) (res : Admission.Reservation) : Prop :=
+  res.key = key ∧ ∀ j, n ≤ j → j ≤ m →
+    RegisteredWait (r.state j) key ask ∧ res ∈ (fleet (r.state j)).occupied
+
+def WakeRunnable {rules : Rules} (r : Runner rules) (n m : Nat) (key : EscalationKey) (ask : Nat) : Prop :=
+  n ≤ m ∧ (∃ res, SameWakeRegistration r n m key ask res) ∧
+  (world (r.state m)).dispatch.personAnswers ask = some () ∧
+  (fleet (r.state m)).hasAdmittedSlot key ∧ (r.state m).native.pendingInput = none ∧
+  ∀ j, n ≤ j → j ≤ m → ¬ LegacyWakeHandoff r n j key ask
+
+/-- The same unsettled, otherwise runnable wake must see its native owner
+and the connected replay view together. This promises neither selection
+nor clearing the registration. -/
+def JointWakeAvailability {rules : Rules} (r : Runner rules) (n : Nat) (key : EscalationKey)
+    (ask : Nat) : Prop :=
+  ∀ lower ≥ n, (∀ k ≥ lower, ∃ m ≥ k, WakeRunnable r n m key ask) →
+    ∀ k ≥ lower, ∃ m ≥ k, WakeRunnable r n m key ask ∧
+      RuleRunner.nativeDeciderOwns (r.state m).native.drain (timed (r.state m)) key ∧
+      (∀ cursor, (r.state m).gap = some cursor → cursor.connected = true)
+
+def WakeResponsibilityEnds {rules : Rules} (r : Runner rules) (n : Nat) (key : EscalationKey)
+    (ask : Nat) : Prop :=
+  ∃ m ≥ n, IssueReplaced r m key ∨ LegacyWakeHandoff r n m key ask
+
 /-- The native event clears the exact registered ask, and leaves the same
 admitted reservation in place. -/
 def ExactNativeWake {rules : Rules} (r : Runner rules) (n m : Nat) (key : EscalationKey)
     (ask : Nat) : Prop :=
   Seen r m (.base (.engine (.engine (.wakePersonWait key.issue)))) ∧
-  CurrentWait (r.state m) key ask ∧ (world (r.state m)).dispatch.personAnswers ask = some () ∧
-  (world (r.state m)).daemon.personWaits key.issue = some ask ∧
+  RegisteredWait (r.state m) key ask ∧ (world (r.state m)).dispatch.personAnswers ask = some () ∧
   (world (r.state (m + 1))).daemon.personWaits key.issue = none ∧
   (fleet (r.state (m + 1))).hasAdmittedSlot key ∧
-  ∃ res ∈ (fleet (r.state n)).occupied, res.key = key ∧
-    res ∈ (fleet (r.state m)).occupied ∧ res ∈ (fleet (r.state (m + 1))).occupied
+  (∃ res, SameWakeRegistration r n m key ask res ∧ res ∈ (fleet (r.state (m + 1))).occupied) ∧
+  ∃ owed record, record.key = key ∧ ∀ j, n ≤ j → j ≤ m + 1 →
+    (r.state j).native.duties.sources owed = some (.answer ask, key) ∧
+    (world (r.state j)).dispatch.obligations owed = some record
 
 /-- A permitted wait delegates the next outside act, not the duty or its
 clock. Each matching answer still owes an exact wake until a real handoff
@@ -822,7 +857,8 @@ def WaitDeliveryDebt {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
       DutyClock (r.state m) duty = DutyClock (r.state n) duty) ∧
   (∀ m ≥ n, ∀ ask, DutyOpen (r.state m) key duty → CurrentWait (r.state m) key ask →
       (world (r.state m)).dispatch.personAnswers ask = some () →
-      ∃ w ≥ m, IssueReplaced r w key ∨ LegacyWakeHandoff r m w key ask ∨ ExactNativeWake r m w key ask) ∧
+      WakeResponsibilityEnds r m key ask ∨
+      (JointWakeAvailability r m key ask → ∃ w ≥ m, ExactNativeWake r m w key ask)) ∧
   ∀ m ≥ n, ∀ attempt,
     (∀ k ≥ m, ∃ j ≥ k, DeliveryOpportunity r j key duty attempt) → DeliveryOutcome r b m key duty
 
@@ -1015,8 +1051,8 @@ def WakePendingStart {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
 def WakeProgress {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   ∀ n key ask, CurrentWait (r.state n) key ask →
     (world (r.state n)).dispatch.personAnswers ask = some () →
-    ∃ m ≥ n, IssueReplaced r m key ∨ LegacyWakeHandoff r n m key ask ∨
-      (ExactNativeWake r n m key ask ∧
+    WakeResponsibilityEnds r n key ask ∨
+    (JointWakeAvailability r n key ask → ∃ m ≥ n, ExactNativeWake r n m key ask ∧
         (ArchitectOwed (r.state (m + 1)) key ∨
           (∃ attempt id, (world (r.state (m + 1))).currentArchitect key attempt ∧
             DutyOpen (r.state (m + 1)) key id) ∨
@@ -1075,10 +1111,8 @@ def ExecutableDuty {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
     (world s).daemon.attempts id = some ⟨key, ticket.role, .pending⟩ ∧
     (SettlementDue r b n id ticket → ∃ m ≥ n, StartSettled r b m id ticket)) ∨
   (∃ ask, CurrentWait s key ask ∧ (world s).dispatch.personAnswers ask = some () ∧
-    ∃ m ≥ n, IssueReplaced r m key ∨
-      (Seen r m (.base (.engine (.engine (.wakePersonWait key.issue)))) ∧
-       (world (r.state m)).daemon.personWaits key.issue = some ask ∧
-       (world (r.state (m + 1))).daemon.personWaits key.issue = none)) ∨
+    (WakeResponsibilityEnds r n key ask ∨
+      (JointWakeAvailability r n key ask → ∃ m ≥ n, ExactNativeWake r n m key ask))) ∨
   (∃ id req, (fleet s).finalRequests id = some req ∧ req.key = key ∧ (fleet s).finalReplies id = none ∧
     ∃ m ≥ n, Seen r m (.base (.terminal (.answer id))) ∧
       (fleet (r.state m)).finalRequests id = some req ∧ (fleet (r.state m)).finalReplies id = none ∧
