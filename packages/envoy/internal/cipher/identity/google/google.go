@@ -1,8 +1,3 @@
-// Package google is the broker's Google identity provider: a machine's Google identity token,
-// traded at the RFC 8693 exchange for the claims its fleet's entry gives it and the launcher
-// credential it holds; a person's own Google identity token, traded with the machine's as the
-// actor token for the person's sign-in on that machine; and a machine's token presented as an API
-// or NATS caller.
 package google
 
 import (
@@ -204,8 +199,6 @@ func New(c Config) (*Provider, error) {
 				return nil, err
 			}
 		} else if entry.Session != "" && !exchange.ValidSession(entry.Session) {
-			// An entry naming neither a person nor a job list is a machine that is its service and
-			// nothing else, so its session is all there is to check.
 			return nil, fmt.Errorf("exchange: %s: %s", where, exchange.SessionRule)
 		}
 		if _, listed := p.machines[entry.Account]; listed {

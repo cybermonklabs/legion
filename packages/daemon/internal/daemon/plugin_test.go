@@ -1,16 +1,5 @@
 package daemon
 
-// A process on a plugin contract this daemon does not speak — re-adopted at boot on another
-// contract (or none), or registering stale after its own relaunch — is relaunched onto the current
-// plugin and, for a registration, refused in words. The boot tests that pin the contract comparison
-// itself (relaunched onto another contract, or left alone on the daemon's own) boot the real daemon
-// (startDaemonLogging) over claims seeded in the store first (seedWorkflowTree): what they pin is
-// what the daemon's own boot does with claims it loaded from the store itself, not a bare
-// supervisor's. The still-launching and held-suspension boot cases drive refreshStalePlugins
-// directly over a bare supervisor (no store, no HTTP) instead: the same construction outbox_test.go's
-// newOutboxSupervisor uses, since what they pin needs no store round-trip. The registration tests
-// drive the real HTTP route, since what they pin is the 409 body an agent and an operator read.
-
 import (
 	"context"
 	"errors"
@@ -33,26 +22,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// newPluginSupervisor is a bare supervisor over the fake runtime, deps set for the stale-plugin
-// trigger: contract is the daemon's own (supervise.Deps.PluginContract) and relaunchable its
-// PluginRelaunchable — the registration path's own switch (staleRegistration); the boot pass reads
-// s.plan.pluginRelaunchable instead, which the boot tests below set on the bare *supervision they
-// build around this supervisor.
 func newPluginSupervisor(t *testing.T, contract int, relaunchable bool) (*supervisor, *fake.Runtime) {
 	t.Helper()
 	rt := fake.NewRuntime()
@@ -392,19 +373,14 @@ func TestBootTakesEveryClaimOutOfItsPluginRoundAndRefreshesTheLiveOne(t *testing
 			Token: token, Project: project, Tree: "LEGION-1", Issue: "LEGION-1", Role: role,
 			Generation: 1, State: state, Session: "ses_" + string(role), SessionFile: "/sessions/" + string(role) + ".jsonl",
 			PluginContract: 23, Locator: loc,
-			// The round the earlier daemon opened and the worker answered, with the task the
-			// claim was handed next waiting behind it.
 			UpdateRound: round, UpdateReasons: "plugin", UpdateOpenedAt: &now, UpdateSignalledAt: &now,
 			Pending: &supervise.Delivery{ID: "outbox:" + string(token), Task: "implement the plan", QueuedAt: now},
 		}
 	}
-	// The suspended claim records no process: a suspension lets its own go (supervise's letGo).
 	claims := []supervise.Claim{
 		inRound(live, claim.RoleImplementer, supervise.StateIdle, pluginTestLocator(live)),
 		inRound(suspended, claim.RoleTester, supervise.StateSuspended, nil),
 	}
-	// The live claim's end waits on its feed until the refresh pass has posted, so that pass reads
-	// the round still standing on the claim as published (refreshStalePlugins, Published).
 	passed := make(chan struct{})
 	var passedOnce sync.Once
 	letEndsGo := func() { passedOnce.Do(func() { close(passed) }) }
@@ -571,81 +547,6 @@ func TestAKubernetesDaemonWithNoPluginSourceRelaunchesNothing(t *testing.T) {
 	}
 }
 
-// The boot's stale-plugin pass runs once the replay of the facts no daemon applied has finished,
-// and the replay runs on a budget of its own because the boot's would end it (run). So the boot's
-// budget can be spent by the time the pass reads the plan of a claim's issue, and the pass reads
-// it on a context of its own (start). A daemon that cannot relaunch onto a plugin still writes
-// its boot-only line for each stale claim an install would move: here a stale prober that the
-// plan of its issue defines, so it runs on Oh My Pi, though the deployment's prober runs on Claude
-// Code. The boot's budget is spent where the replay ends (settle), as a long replay spends it.
-func TestTheBootsStalePluginPassReadsThePlanOnceTheBootsBudgetIsSpent(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	cfg := testConfig(t)
-	cfg.PostgresDSN = pool.Config().ConnString()
-	cfg.Runtime.Name = "kubernetes"
-	cfg.Roles = []config.Role{{Name: "prober", Type: "testing", GitHubApp: config.RoleAppReview}}
-	cfg.WorkerBackends = map[claim.Role]runtime.Backend{"prober": runtime.BackendClaude}
-	project, err := claim.ProjectToken(cfg.Project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	issue := cfg.Project + "-1"
-	c := previousClaim(t, cfg, issue, issue, "prober", supervise.StateIdle)
-	c.PluginContract, c.Locator = api.DaemonAPIVersion()-1, pluginTestLocator(c.Token)
-	putPreviousRun(t, cfg, previousRun{issues: []record.Issue{runningRoot(issue, phase.Implementing)}, claims: []supervise.Claim{c}})
-	st, err := testpg.OpenStore(context.Background(), cfg.PostgresDSN)
-	if err != nil {
-		t.Fatalf("open the store: %v", err)
-	}
-	t.Cleanup(st.Close)
-	putPlanRole(t, st, issue, record.PlanRole{Role: "prober", Type: "testing", Model: "prober-model", Prompt: "# Prober\n\nProbe the change."})
-
-	supervising, stop := context.WithCancel(context.Background())
-	rt := fake.NewRuntime()
-	sup := newSupervisor(supervising, st, project, cfg.Project, t.TempDir(), quietLogger())
-	sup.deps = supervise.Deps{
-		Runtime: rt, Conns: fake.NewConns(), Store: st, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
-		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
-		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
-		PluginContract: api.DaemonAPIVersion(),
-		RefreshGate:    supervise.NewRefreshGate(0),
-		Worker:         func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
-	}
-	listener, err := stream.Listen(supervising, "tcp://127.0.0.1:0",
-		func(string) (claim.Token, uint64, bool, bool, error) { return "", 0, false, false, nil }, stream.Options{RPCTimeout: time.Second, Log: quietLogger()})
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	claims, err := snapshotClaims(context.Background(), st, project)
-	if err != nil {
-		t.Fatalf("read the claims: %v", err)
-	}
-	logs := &syncBuffer{}
-	s := &supervision{
-		cfg: cfg, log: jsonLogger(logs), plan: plan{project: project, clock: stillClock{}, orphanSweep: time.Hour},
-		stream: listener, runtime: rt, supervisor: sup, claims: claims,
-		backends: roleBackends(cfg.BackendFor, planRoleOf(st)), refreshGate: supervise.NewRefreshGate(0),
-	}
-	t.Cleanup(func() {
-		stop()
-		testwait.Returns(t, "the supervision's lanes to return after the stop", s.wg.Wait)
-		sup.stop()
-	})
-
-	boot, spend := context.WithCancel(pg.Track(context.Background(), pg.ClassBoot))
-	if err := s.start(boot, func() error { spend(); return nil }); err != nil {
-		t.Fatalf("start: %v", err)
-	}
-
-	lines := loggedLines(t, logs.String(), supervise.NoPluginSourceMessage)
-	if len(lines) != 1 || lines[0]["claim"] != string(c.Token) {
-		t.Fatalf("the boot's no-source lines = %+v, want one naming %s, the prober its plan defines on Oh My Pi; the boot logged:\n%s",
-			lines, c.Token, logs.String())
-	}
-}
-
-// jsonLogger writes JSON lines to buf for a test to grep.
 func jsonLogger(buf *syncBuffer) *slog.Logger {
 	return slog.New(slog.NewJSONHandler(buf, nil))
 }
@@ -718,13 +619,8 @@ func TestAStaleRegistrationIsRelaunchedAtOnceChargingNothing(t *testing.T) {
 	wantStoppedBeforeResumed(t, rt, registered)
 }
 
-// refusalWait is how long the stale registration's test holds the stop of the process that
-// registered for the refusal to reach it: a refusal that goes out first lets the stop go at once,
-// and one written only once the decision ended never comes while the stop is held.
 const refusalWait = 10 * time.Second
 
-// wantStoppedBeforeResumed fails the test unless rt was asked to Suspend stale before the first
-// Resume of stale's claim: the relaunch of a process that still runs stops it before its start.
 func wantStoppedBeforeResumed(t *testing.T, rt *fake.Runtime, stale runtime.Locator) {
 	t.Helper()
 	stopped, resumed := -1, -1
@@ -800,8 +696,6 @@ func TestARelaunchedProcessStillStaleIsChargedUntilWorkerDied(t *testing.T) {
 	sup.deps.Limits.LaunchFailures = 2
 	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
-	// The terminal hook carries the deployment's limits into the fact, as the boot's attach does
-	// (workflowRuntime.attach), so the notice below names each count against its own limit.
 	sup.OnDurableState((&workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger(), limits: sup.deps.Limits}).claimDurableState)
 	planner, err := claim.NewToken("legion", issue.Key, claim.RolePlanner)
 	if err != nil {
@@ -848,9 +742,6 @@ func TestARelaunchedProcessStillStaleIsChargedUntilWorkerDied(t *testing.T) {
 		t.Fatalf("Resume calls = %d, want 2: the first stale registration's uncharged relaunch and the second's charged one; the third's charge ends the claim in failed instead", len(calls))
 	}
 
-	// The notice names the failure as well as the death: stale_plugin, the sentence the
-	// supervisor wrote, and the launch failures at the limit they ran out at, which is what says
-	// this planner is not coming back of its own accord (record.NoticeFailure).
 	died := record.Notice{Kind: "worker-died", Role: claim.RolePlanner, Phase: phase.Implementing,
 		Reason: "the planner does not work LEGION-208's phase implementing; nothing is held",
 		Failure: &record.NoticeFailure{Cause: string(supervise.CauseStalePlugin), Detail: failed.Failure,

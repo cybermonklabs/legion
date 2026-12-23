@@ -1,27 +1,3 @@
-// Package hold is the broker's one check of whether Dispatch holds a person's credentials until
-// they sign in again: Gate.Decide, which each point that serves a person's credential asks, and
-// whose Verdict it switches on. It asks Dispatch's person route through
-// internal/cipher/projectaccess, whose client keeps every answer it fetches in person_standing
-// (internal/cipher/store, projectaccess.Client.Keep), so that while Dispatch cannot be asked the
-// gate answers from the last answer Dispatch gave (projectaccess.Client.KeptHold): a person last
-// answered held stays held, since only Dispatch ends a hold, and everyone else is served, with one
-// WARN line a minute per person and broker_hold_unchecked_total. A Dispatch older than the hold
-// answers with no held field (projectaccess.ErrNoHeldField); the gate answers each person from the
-// last answer the same way, with one WARN line a minute for every person at once and no count. The
-// answer is kept in the database rather than in this process, so a restart or a second broker
-// process answers alike, and each process keeps the latest answer by Dispatch's own clock (the
-// answer's as_of) whatever order the writes arrive in.
-//
-// An IAP deployment's Dispatch puts a deadline on every answer that a person is not held
-// (not_held_until). The gate serves such an answer, fresh, cached or kept, until its deadline and
-// not at it, by its own clock, and never Dispatch's unavailable answer, whose deadline is its own
-// as_of, whatever its clock says; the client keeps the deadline in person_standing with its
-// answer. Its broker sets BROKER_HOLD_REQUIRES_DEADLINE (Config.RequireDeadline), under which a
-// not-held answer naming no deadline is not served, and nor is a person of whom no answer is kept
-// while Dispatch cannot be asked.
-//
-// A caller asks before it opens a database transaction or takes a lock, as projectaccess
-// requires of every caller: Decide asks Dispatch, and its client writes person_standing.
 package hold
 
 import (
@@ -207,8 +183,6 @@ func (g *Gate) checkUntil(ctx context.Context, person string) (time.Time, error)
 		}
 	}
 	if bound <= 0 {
-		// No time to ask, but a young answer the client already holds is Dispatch's answer, served
-		// as one, with no WARN line and no count; only a person it holds none for is unasked.
 		answer, err := g.access.Person(projectaccess.CachedOnly(ctx), person)
 		switch {
 		case err == nil:
@@ -229,14 +203,8 @@ func (g *Gate) checkUntil(ctx context.Context, person string) (time.Time, error)
 		g.logRefusal(person, err)
 		return time.Time{}, fmt.Errorf("%w: %s: %w", errUncheckable, person, err)
 	case errors.Is(err, projectaccess.ErrNoHeldField):
-		// Dispatch answered, and its answer says nothing of a hold: the deployment's state, logged
-		// once a minute for everyone, and answered below as a failure to ask is.
 		g.logNoHeld(person, err)
 	}
-	// Every failure to ask is answered from the kept row. A hang is no special case: the client
-	// shares one call per person and answers a later check errStillAsking once that call has run
-	// projectaccess.failureTTL, so a check inside that window reads the kept row at once rather than
-	// waiting its own bound (projectaccess.personAnswer).
 	return g.unasked(ctx, person, err)
 }
 
@@ -298,7 +266,6 @@ func (g *Gate) unasked(ctx context.Context, person string, cause error) (time.Ti
 		}
 	}
 	if errors.Is(cause, projectaccess.ErrNoHeldField) {
-		// logNoHeld says this once a minute for every person at once.
 		return until, nil
 	}
 	lastAnswer := "none"

@@ -112,9 +112,7 @@ func TestARowOfATesterStepReachesItsAgent(t *testing.T) {
 		t.Fatalf("ready key a's agent: %v", err)
 	}
 
-	// Key a's agent's ask names its claim, the worker on the tester's step.
-	ask := mustOutboxRow(t, issue.Key, record.UpdateAsk{Role: claim.RoleTester, Claim: keyed, Round: "r1", Text: "Push your work."}, time.Now())
-	ask.ID = 60
+	ask := leasedOutboxRow(t, pool, records, mustOutboxRow(t, issue.Key, record.UpdateAsk{Role: claim.RoleTester, Claim: keyed, Round: "r1", Text: "Push your work."}, time.Now()))
 	if err := runner.execute(ctx, ask); err != nil {
 		t.Fatalf("the update ask: %v", err)
 	}
@@ -123,14 +121,12 @@ func TestARowOfATesterStepReachesItsAgent(t *testing.T) {
 		t.Fatalf("the update ask was published as %+v, want it on %s", published, topic)
 	}
 
-	// The tester's own claim of an earlier version of the plan records the round too, and its ask
-	// names no claim: it reaches that claim, not key a's agent, which the record gives the step.
 	if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: own, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 		Role: claim.RoleTester, State: supervise.StateQueued, UpdateRound: "r1"}, ""); err != nil {
 		t.Fatalf("create the earlier version's tester claim: %v", err)
 	}
-	before := record.OutboxRow{ID: 61, Issue: issue.Key, Kind: record.OutboxKindUpdateAsk, NextAt: time.Now(),
-		Payload: json.RawMessage(`{"role":"tester","round":"r1","text":"Push yours too."}`)}
+	before := leasedOutboxRow(t, pool, records, record.OutboxRow{Issue: issue.Key, Kind: record.OutboxKindUpdateAsk, NextAt: time.Now(),
+		Payload: json.RawMessage(`{"role":"tester","round":"r1","text":"Push yours too."}`)})
 	if err := runner.execute(ctx, before); err != nil {
 		t.Fatalf("the update ask of the tester's own claim: %v", err)
 	}
@@ -139,7 +135,6 @@ func TestARowOfATesterStepReachesItsAgent(t *testing.T) {
 		t.Fatalf("the update ask of the tester's own claim was published as %+v, want it on %s", published, ownTopic)
 	}
 
-	// The step's stop names key a's agent, the claim the record gives the tester's step.
 	stop := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "step_stop", Tree: issue.Tree, Role: claim.RoleTester, Claim: keyed,
 		Generation: 1}, time.Now())
 	stop.ID = 58
@@ -161,8 +156,7 @@ func TestASuspendOfALeftTreeStopsTheClaimItReaches(t *testing.T) {
 	t.Parallel()
 	const oldTree = "LEGION-207"
 	for _, tc := range []struct {
-		name string
-		// names is whether the suspend row names key a's claim.
+		name  string
 		names bool
 	}{
 		{name: "a row naming the claim", names: true},
@@ -289,8 +283,8 @@ func TestAHookPromptReachesTheClaimItNames(t *testing.T) {
 			}
 			publisher := &outboxPublisher{}
 			runner := &outbox{project: "legion", pool: pool, records: records, notices: publisher, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-			row := record.OutboxRow{ID: 61, Issue: issue, Kind: record.OutboxKindHookPrompt, NextAt: time.Now(), CreatedAt: time.Now(),
-				Payload: json.RawMessage(tc.payload)}
+			row := leasedOutboxRow(t, pool, records, record.OutboxRow{Issue: issue, Kind: record.OutboxKindHookPrompt, NextAt: time.Now(), CreatedAt: time.Now(),
+				Payload: json.RawMessage(tc.payload)})
 			if err := runner.execute(ctx, row); err != nil {
 				t.Fatalf("run the hook prompt: %v", err)
 			}
@@ -318,9 +312,8 @@ func TestAPhaseEndedMessageReachesTheClaimItNames(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		payload string
-		// step is the claim the tester's phases row names on its step when the row runs.
-		step claim.Token
-		want claim.Token
+		step    claim.Token
+		want    claim.Token
 	}{
 		{name: "a row naming the keyed agent", payload: `{"role":"tester","claim":"` + string(keyed) +
 			`","from":"testing","to":"awaiting_children","reason":"` + endedByTheWait.Reason + `"}`, step: later, want: keyed},
@@ -344,8 +337,8 @@ func TestAPhaseEndedMessageReachesTheClaimItNames(t *testing.T) {
 			}
 			publisher := &outboxPublisher{}
 			runner := &outbox{project: "legion", pool: pool, records: records, notices: publisher, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-			row := record.OutboxRow{ID: 61, Issue: issue, Kind: record.OutboxKindPhaseEnded, NextAt: time.Now(), CreatedAt: time.Now(),
-				Payload: json.RawMessage(tc.payload)}
+			row := leasedOutboxRow(t, pool, records, record.OutboxRow{Issue: issue, Kind: record.OutboxKindPhaseEnded, NextAt: time.Now(), CreatedAt: time.Now(),
+				Payload: json.RawMessage(tc.payload)})
 			if err := runner.execute(ctx, row); err != nil {
 				t.Fatalf("run the phase-ended message: %v", err)
 			}

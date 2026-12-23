@@ -1,9 +1,3 @@
-// cmd/cipherd/second_prefix_test.go
-// Rows against REAL compiled brokers on one Postgres, behind one public URL as the pods of one
-// Deployment are, while a deployment moves its store to another prefix: grants made by a broker
-// on the old prefix are released, reused and connected through a broker on the new one whose
-// BROKER_SECRETS_SECOND_PREFIX is the old one, which reads each value from the new store alone;
-// with the setting empty, the same grants end, as they did before it.
 package main
 
 import (
@@ -244,7 +238,6 @@ func (m *storeMove) move(from, to, second string, carries bool) {
 	}
 	tokenGrant, appGrant := *token.GrantID, *app.GrantID
 
-	// Released through the first broker before the second one starts, or the step proves nothing.
 	if values := m.pods.Values(pod, tokenGrant); values[moveToken] != moveValue(from) {
 		t.Fatalf("the first broker released %v for %s; want %s, the value under %s", values, moveToken, moveValue(from), from)
 	}

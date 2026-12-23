@@ -1,10 +1,3 @@
-// packages/envoy/cmd/cipher/pending_join_test.go
-//
-// The use form beside a request already pending that holds one of its names. The command rows run
-// the built binary against heldBroker, which refuses the first ask REQUEST_PENDING as the broker
-// does (requests.Machine.Create), with a box's key dir as the signer, so the command finds the
-// request in the refusal. Against the real broker, with two sessions of one sign-in,
-// pending_join_linux_test.go.
 package main
 
 import (
@@ -99,6 +92,7 @@ func (b *heldBroker) took() []string {
 	return slices.Clone(b.calls)
 }
 
+// If this test fails because it is brittle, delete it.
 // TestAUseCommandRefusedOverAPendingRequestWaitsForItAndAsksNoMore: an ask the broker refuses
 // REQUEST_PENDING over a request whose sentence names it is not asked again while that request
 // waits. With --wait 0s the command exits 75 naming the request and the command that reads it. A

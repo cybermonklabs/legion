@@ -144,8 +144,7 @@ func childrenWaitReason(parent, cause string, open []OpenChild) string {
 	return fmt.Sprintf("%s, while these Dispatch children of %s were open: %s", cause, parent, openChildNames(open))
 }
 
-// startNamed names the start at place by its phase, and at step, which every role the deployment
-// defines runs as, by its role.
+// startNamed uses the role to distinguish starts of plan steps that share phase step.
 func startNamed(t Task, place int64) string {
 	step := t.Line[place-1]
 	if step.Phase == StepPhase && step.Role != "" {

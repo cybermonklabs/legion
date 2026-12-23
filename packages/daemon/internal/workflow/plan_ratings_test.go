@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -18,9 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// todaysDefaultSteps is the five steps of today's default plan, typed here rather than read from
-// the production list: this file is the oracle of what that list is, so a change of the production
-// list fails here instead of following it.
 var todaysDefaultSteps = []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}
 
 // A run with no plan rows walks today's default steps as the task default's (todaysWalk), and its
@@ -47,7 +45,6 @@ func TestARunWithNoPlanRowsWalksTodaysDefaultSteps(t *testing.T) {
 	}
 }
 
-// planWrites is every plan record row issue's outbox holds, in the order they were written.
 func planWrites(t *testing.T, pool *pgxpool.Pool, issue string) []record.PlanRecord {
 	t.Helper()
 	var got []record.PlanRecord
@@ -61,21 +58,15 @@ func planWrites(t *testing.T, pool *pgxpool.Pool, issue string) []record.PlanRec
 	return got
 }
 
-// defaultPlanNamed is the default plan the test expects for the run named name ("<key>/<generation>")
-// at generation, whose one task needs none: the oracle of a plan record's id and body, computed
-// apart from PlanID, defaultRows and planNode, which write the plan node of a run whose owner gave
-// no plan.
 func defaultPlanNamed(name string, generation uint64) record.PlanRecord {
 	namespace := uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-plan-record"))
-	return record.PlanRecord{ID: uuid.NewSHA1(namespace, []byte(name)).String(), Generation: generation, Source: "default",
-		Tasks: []record.PlanRecordTask{{ID: "default", Steps: slices.Clone(todaysDefaultSteps), Needs: &[]string{}}}}
+	id := uuid.NewSHA1(namespace, []byte(name)).String()
+	return record.PlanRecord{ID: id, Generation: generation, Source: "default",
+		Tasks: []record.PlanRecordTask{{ID: "default", BlockID: "default:" + id, Steps: slices.Clone(todaysDefaultSteps), Needs: &[]string{}}}}
 }
 
-// retroPlace is the place of an issue's retro, which no list of steps holds.
 var retroPlace = record.StepPlace{Task: "default", Kind: "retro"}
 
-// retroEndsAndRatings is every end of the retro and every write carrying a rating that issue's
-// outbox holds, each in the order written.
 func retroEndsAndRatings(t *testing.T, pool *pgxpool.Pool, issue string) (ends, rated []record.StepRecord) {
 	t.Helper()
 	for _, write := range stepWrites(t, pool, issue) {
@@ -176,8 +167,7 @@ func TestAChildsPlanIsNamedByItsOwnKey(t *testing.T) {
 func TestTheRetrosRatingReachesItsRecord(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// rating is the completion's rating of the plan, nil for a retro that gives none.
+		name   string
 		rating *record.PlanRating
 	}{
 		{name: "a retro that rates the plan", rating: &record.PlanRating{Rating: 2, Reason: "The plan put the tests after the review."}},
@@ -285,13 +275,8 @@ func TestARetroRunningAtTheDeployRatesTheRecordItsEndMakes(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Retro)
-	// The retro's run started under the release before, which counted none of its starts: the
-	// issue stands at its retro on the default plan the upgrade gives it (seedAt), and the retro's
-	// place holds no run (startedUncounted).
 	seedAt(t, pool, root, phase.Retro)
 	startedUncounted(t, pool, root.Key, retroPlace)
-	// The release before raised the implementer's entry on its row, which this release neither
-	// writes (record.Store.PutPhase) nor reads for the retro's run, whose place holds none.
 	implementer := wakeTokenOf(t, root.Key, claim.RoleImplementer)
 	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: implementer})
 	place := retroPlace
@@ -326,7 +311,6 @@ func TestARetroRunningAtTheDeployRatesTheRecordItsEndMakes(t *testing.T) {
 	}
 }
 
-// deref is a pointer's value, or "<absent>" for nil, so a failure prints what a field says.
 func deref[T any](value *T) any {
 	if value == nil {
 		return "<absent>"

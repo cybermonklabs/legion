@@ -25,6 +25,7 @@ go_library(
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/websearch",
+        "//packages/daemon/internal/workerevent",
     ],
 )
 
@@ -41,7 +42,6 @@ go_test(
         "rig_test.go",
         "websearch_test.go",
     ],
-    deadline = 900,  # keep
     embed = [":answerloop"],
     # The pinned Oh My Pi its real-binary tests run (testbin.OMP): the path names the bytes, and
     # its release's only Linux build is linux-x64 (x86_64).
@@ -76,6 +76,7 @@ go_test(
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/websearch",
+        "//packages/daemon/internal/workerevent",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

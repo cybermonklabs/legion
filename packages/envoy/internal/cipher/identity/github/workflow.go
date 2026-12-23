@@ -132,14 +132,12 @@ func (p *Provider) resultRun(token map[string]any, repository, workflow, workflo
 	if !listed {
 		return exchange.Claims{}, p.noResultEntry(repository, workflow, workflowRef, jobRef, ref)
 	}
-	// Every entry under one job names one repository and one path, which resultJob spells first.
 	key := resultKey{entries[0].Repository, entries[0].Workflow}
 	if key.repository != repository {
 		return exchange.Claims{}, fmt.Errorf("%w: a run of %s on %s ran a job written in %s, the workflow of a result entry of %s, and a result entry takes the runs of its own repository alone", exchange.ErrNoEntry, repository, ref, jobRef, key.repository)
 	}
 	var matched []ResultEntry
 	for _, entry := range entries {
-		// New refused every pattern path.Match cannot read, so the error is never set.
 		if ok, _ := path.Match(entry.RefPattern, ref); ok {
 			matched = append(matched, entry)
 		}

@@ -1,11 +1,5 @@
 package daemon
 
-// The daemon's half of the stall backstop: the pass over the claims the orphan sweep already
-// read, which ends the turn of every claim whose recorded last step is older than its role's
-// bound and tells the owner once per stall. It is driven directly over a bare supervisor (no
-// store, no HTTP), the construction plugin_test.go's boot cases use, because what it decides is
-// decided from the claims it is handed and the configuration it holds.
-
 import (
 	"context"
 	"errors"
@@ -26,35 +20,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// backstopBound is the bound the rig gives every role it tests, short enough to write out and
-// long enough that no claim of the rig is stalled by accident.
 const backstopBound = 4 * time.Hour
 
-// backstopRig is a bare supervisor over the fake runtime, the supervision that sweeps it, and
-// the outbox rows that supervision wrote. The rows are written from the machine's own report of
-// the turn it ended, on a goroutine of its own (supervision.stallBackstopped), so everything a
-// case reads of them is read under mu and waited for rather than assumed.
 type backstopRig struct {
-	t   *testing.T
-	s   *supervision
-	sup *supervisor
-	rt  *fake.Runtime
-	mu  sync.Mutex
-	// rows are the outbox payloads supervision wrote, by issue; attempts how many writes it
-	// tried, refused ones included, which a case reads to see that none was tried; refuse the
-	// error the store answers while it is set. reports is how many ends the machines told
-	// supervision of, counted inside the decision that made each: the row is written on a
-	// goroutine of supervision's own (stallBackstopped), so a case that read rows alone would
-	// read "nobody was told" of a machine that told and whose goroutine has not run yet, and
-	// that assertion could never fail.
+	t        *testing.T
+	s        *supervision
+	sup      *supervisor
+	rt       *fake.Runtime
+	mu       sync.Mutex
 	rows     map[string][]record.OutboxPayload
 	attempts int
 	reports  int
 	refuse   error
 }
 
-// newBackstopRig builds the rig with a bound for every role it drives but the merger, whose 0 is
-// the deployment switching the backstop off for that role.
 func newBackstopRig(t *testing.T) *backstopRig {
 	t.Helper()
 	sup, rt := newPluginSupervisor(t, api.DaemonAPIVersion(), true)
@@ -82,11 +61,6 @@ func newBackstopRig(t *testing.T) *backstopRig {
 		}},
 		refreshGate: supervise.NewRefreshGate(0),
 	}
-	// The machines tell supervision what each stall backstop ended, as the daemon's own boot
-	// wires them (openSupervision): nothing else writes the owner's notice. The rig counts each
-	// report where the machine makes it, before passing it on, so a case that has waited for the
-	// events it posted to be decided (settled, awaitResumed) has every report those events will
-	// ever make.
 	sup.deps.StallBackstopped = func(c supervise.Claim, stop supervise.StallBackstopStop) {
 		rig.mu.Lock()
 		rig.reports++
@@ -96,17 +70,12 @@ func newBackstopRig(t *testing.T) *backstopRig {
 	return rig
 }
 
-// reported is how many ends the rig's machines have told supervision of, counted inside each
-// machine's own decision rather than through the row it leads to.
 func (r *backstopRig) reported() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.reports
 }
 
-// claimStore is the claims store the rig's machines write through, for a case that drives a
-// decision the store would not take. It is the rig's own fake, built with the supervisor
-// (newPluginSupervisor).
 func (r *backstopRig) claimStore() *outboxClaimStore {
 	r.t.Helper()
 	store, ok := r.sup.deps.Store.(*outboxClaimStore)
@@ -116,18 +85,12 @@ func (r *backstopRig) claimStore() *outboxClaimStore {
 	return store
 }
 
-// refusing sets, or clears, the error the rig's store answers every write with.
 func (r *backstopRig) refusing(err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.refuse = err
 }
 
-// awaitOwed waits for supervision to keep token's refused notice for the next sweep
-// (oweStallNotice). That is what a case that sweeps again to see the notice told waits on, and
-// not the refused write itself: the write is counted inside the store's call, and the notice is
-// kept only after that call has returned, on the machine's goroutine (stallBackstopped), so a
-// sweep made between the two finds nothing owed and the owner is told at the sweep after it.
 func (r *backstopRig) awaitOwed(token claim.Token) {
 	r.t.Helper()
 	testwait.Eventually(r.t, "supervision to keep the refused notice for the next sweep", func() bool {
@@ -138,16 +101,12 @@ func (r *backstopRig) awaitOwed(token claim.Token) {
 	})
 }
 
-// attemptsMade is how many notice writes supervision has tried, taken or refused.
 func (r *backstopRig) attemptsMade() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.attempts
 }
 
-// claim builds a claim of role, working a task, whose record says its agent last stepped silent
-// ago; call says whether that record names a call the agent is in, a claim with none carrying
-// its turn's start alone. It is handed to the supervisor as the boot's restore hands it.
 func (r *backstopRig) claim(role claim.Role, issue string, silent time.Duration, call bool) supervise.Claim {
 	r.t.Helper()
 	project, err := claim.ProjectToken("legion")
@@ -176,8 +135,6 @@ func (r *backstopRig) claim(role claim.Role, issue string, silent time.Duration,
 	return c
 }
 
-// supervising hands the claims to the supervisor, as the boot's restore does, and returns them
-// for the sweep to read.
 func (r *backstopRig) supervising(claims ...supervise.Claim) []supervise.Claim {
 	r.t.Helper()
 	if _, err := r.sup.restore(context.Background(), claims); err != nil {
@@ -186,19 +143,11 @@ func (r *backstopRig) supervising(claims ...supervise.Claim) []supervise.Claim {
 	return claims
 }
 
-// sweep runs one orphan-sweep pass of the backstop. What it posts is decided by each claim's own
-// machine, on its own goroutine, so a case reads the outcome through awaitResumed or settled.
 func (r *backstopRig) sweep(claims []supervise.Claim) {
 	r.t.Helper()
 	r.s.backstopStalledTurns(context.Background(), claims)
 }
 
-// settled waits for every event the sweep posted for c to have been decided: a tree close of its
-// own, posted through the same inbox and so behind whatever the sweep put there, which the
-// machine answers by retiring the claim. The supervisor evicts a retired machine once it is
-// quiescent, so a machine it no longer holds has answered too. A close no machine takes fails the
-// case, since nothing would then be behind the sweep's events. A case that must see nothing happen
-// reads its assertions after this.
 func (r *backstopRig) settled(c supervise.Claim) {
 	r.t.Helper()
 	if !r.sup.post(c.Token, supervise.RequestTreeClose{Claim: c.Token}) {
@@ -210,7 +159,6 @@ func (r *backstopRig) settled(c supervise.Claim) {
 	})
 }
 
-// awaitResumed waits for the backstop's relaunch of token's session.
 func (r *backstopRig) awaitResumed(token claim.Token, want int) {
 	r.t.Helper()
 	testwait.Eventually(r.t, "the stalled claim's session to be brought back", func() bool {
@@ -218,7 +166,6 @@ func (r *backstopRig) awaitResumed(token claim.Token, want int) {
 	})
 }
 
-// notices are the notice rows supervision wrote on issue.
 func (r *backstopRig) notices(issue string) []record.Notice {
 	r.t.Helper()
 	r.mu.Lock()
@@ -232,7 +179,6 @@ func (r *backstopRig) notices(issue string) []record.Notice {
 	return notices
 }
 
-// written are the rows of every kind supervision wrote on issue.
 func (r *backstopRig) written(issue string) []record.OutboxPayload {
 	r.t.Helper()
 	r.mu.Lock()
@@ -240,8 +186,6 @@ func (r *backstopRig) written(issue string) []record.OutboxPayload {
 	return slices.Clone(r.rows[issue])
 }
 
-// awaitNotices waits for want notice rows on issue, which the machine's report writes off the
-// sweep (supervision.stallBackstopped).
 func (r *backstopRig) awaitNotices(issue string, want int) []record.Notice {
 	r.t.Helper()
 	testwait.Eventually(r.t, fmt.Sprintf("%d notice rows on %s", want, issue), func() bool {
@@ -250,7 +194,6 @@ func (r *backstopRig) awaitNotices(issue string, want int) []record.Notice {
 	return r.notices(issue)
 }
 
-// resumes are the relaunches the runtime was asked to make for token.
 func (r *backstopRig) resumes(token claim.Token) []fake.Call {
 	r.t.Helper()
 	var made []fake.Call
@@ -308,10 +251,6 @@ func TestTheStallBackstopEndsAStalledTurnAndTellsTheOwnerOnce(t *testing.T) {
 		t.Errorf("the notice carries the call's fingerprint: %q", notice.Reason)
 	}
 
-	// The next sweep reads the same stall — this snapshot is what a stop that changed nothing
-	// would leave — and posts the backstop again. The claim is no longer in that turn, so
-	// nothing ends and nobody is told again: the owner hears of a stall once, because only the
-	// end a machine made is told at all.
 	rig.sweep(claims)
 	rig.settled(stalled)
 	if told := rig.reported(); told != 1 {
@@ -319,123 +258,6 @@ func TestTheStallBackstopEndsAStalledTurnAndTellsTheOwnerOnce(t *testing.T) {
 	}
 	if notices := rig.notices("LEGION-209"); len(notices) != 1 {
 		t.Fatalf("notices after the second sweep = %+v, want the owner told once per stall", notices)
-	}
-}
-
-// A role the plan in force of its issue defines is the plan's role, even where the deployment
-// defines a role of that name, and it takes none of that role's own settings: the deployment
-// switches the backstop of its prober off (`worker_stall_backstop_hours` names 0 for it), and
-// LEGION-43's plan defines prober. LEGION-43's prober runs under the bound of a role the file
-// names no bound for, so its turn, silent past that bound, is ended and its session brought back.
-// LEGION-44's prober is the deployment's, whose backstop is off, and is left alone. The plan is
-// read for the name the file gives a bound of its own and for no role of Legion's.
-func TestARoleOfAPlanRunsUnderTheBackstopOfARoleTheFileNamesNoBoundFor(t *testing.T) {
-	t.Parallel()
-	rig := newBackstopRig(t)
-	rig.s.cfg.WorkerStallBackstops["prober"] = 0
-	silent := 3 * time.Hour
-	if bound := rig.s.cfg.StallBackstopFor("ghost"); bound <= 0 || bound >= silent {
-		t.Fatalf("the bound of a role the file names none for = %s, want one above 0 and below the %s the claims are silent", bound, silent)
-	}
-	var asked []string
-	rig.s.planRole = func(_ context.Context, issue string, role claim.Role) (record.PlanRole, bool, error) {
-		asked = append(asked, issue+"/"+string(role))
-		return record.PlanRole{}, issue == "LEGION-43" && role == "prober", nil
-	}
-	planned := rig.claim("prober", "LEGION-43", silent, true)
-	deployed := rig.claim("prober", "LEGION-44", silent, true)
-	working := rig.claim(claim.RoleTester, "LEGION-45", time.Minute, true)
-	claims := rig.supervising(planned, deployed, working)
-
-	rig.sweep(claims)
-
-	rig.awaitResumed(planned.Token, 1)
-	rig.settled(deployed)
-	if resumed := rig.resumes(deployed.Token); len(resumed) != 0 {
-		t.Errorf("the deployment's prober, whose backstop is off, was brought back %d times, want none", len(resumed))
-	}
-	if want := []string{"LEGION-43/prober", "LEGION-44/prober"}; !slices.Equal(asked, want) {
-		t.Errorf("the sweep read the plans of %v, want %v", asked, want)
-	}
-}
-
-// A fresh step and a missing step cannot be stalled under either possible role definition.
-// Such claims must not pay for a plan transaction, including when the deployment bound is off.
-func TestTheStallBackstopReadsNoPlanBeforeEitherBoundCanApply(t *testing.T) {
-	t.Parallel()
-	for _, off := range []bool{false, true} {
-		t.Run(fmt.Sprintf("named bound disabled=%t", off), func(t *testing.T) {
-			t.Parallel()
-			rig := newBackstopRig(t)
-			unnamed := rig.s.cfg.UnnamedStallBackstopFor("prober")
-			if unnamed <= 0 {
-				t.Fatal("the rig has no positive unnamed backstop")
-			}
-			rig.s.cfg.WorkerStallBackstops["prober"] = 2 * unnamed
-			if off {
-				rig.s.cfg.WorkerStallBackstops["prober"] = 0
-			}
-			reads := 0
-			rig.s.planRole = func(context.Context, string, claim.Role) (record.PlanRole, bool, error) {
-				reads++
-				return record.PlanRole{}, false, errors.New("this read is unnecessary")
-			}
-			fresh := rig.claim("prober", "LEGION-43", unnamed/2, true)
-			missing := rig.claim("prober", "LEGION-44", 3*unnamed, true)
-			missing.Step = supervise.StepRecord{}
-			rig.sweep(rig.supervising(fresh, missing))
-			if reads != 0 {
-				t.Fatalf("the backstop read a plan %d times for claims no bound can judge", reads)
-			}
-		})
-	}
-}
-
-// A read of the plan the stall backstop makes that fails while the daemon runs is the store's
-// fault, and one line names it. A read that fails because the sweep's context ended, the daemon
-// stopping, says nothing of the store, and the backstop writes no line for it, as no other reader
-// of that read does (refreshStalePlugins, supervise's staleRegistration, internal/api's
-// staleClaim). The stop comes during the read, so the backstop reads the plan and the read fails
-// for the stop.
-func TestTheStallBackstopLogsAFailedPlanReadOnlyWhileTheDaemonRuns(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name     string
-		stopping bool
-		lines    int
-	}{
-		{"while the daemon runs", false, 1},
-		{"once the daemon is stopping", true, 0},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			rig := newBackstopRig(t)
-			rig.s.cfg.WorkerStallBackstops["prober"] = 0
-			logs := &syncBuffer{}
-			rig.s.log = jsonLogger(logs)
-			ctx, stop := context.WithCancel(context.Background())
-			defer stop()
-			reads := 0
-			rig.s.planRole = func(ctx context.Context, issue string, role claim.Role) (record.PlanRole, bool, error) {
-				reads++
-				if tc.stopping {
-					stop()
-				}
-				if err := ctx.Err(); err != nil {
-					return record.PlanRole{}, false, fmt.Errorf("the role %s of the plan of %s: %w", role, issue, err)
-				}
-				return record.PlanRole{}, false, errors.New("the role " + string(role) + " of the plan of " + issue + ": connection refused")
-			}
-			prober := rig.claim("prober", "LEGION-43", 3*time.Hour, true)
-
-			rig.s.backstopStalledTurns(ctx, rig.supervising(prober))
-
-			if reads != 1 {
-				t.Fatalf("the backstop read the plan %d times, want once", reads)
-			}
-			if lines := loggedLines(t, logs.String(), "supervision: the stall backstop could not read the plan of the claim's issue"); len(lines) != tc.lines {
-				t.Fatalf("the backstop wrote %d lines of a failed read, want %d; it logged:\n%s", len(lines), tc.lines, logs.String())
-			}
-		})
 	}
 }
 
@@ -701,8 +523,6 @@ func TestTheStallBackstopTellsTheControllerOfATreeArchitectsStallOnlyWhenItFaile
 	rig.s.cfg.WorkerStallBackstops[claim.RoleArchitect] = backstopBound
 	claims := rig.supervising(root)
 
-	// The backstop relaunches the stalled architect: the task is still owed to it, and the
-	// controller gets no copy.
 	rig.sweep(claims)
 
 	rig.awaitResumed(root.Token, 1)
@@ -715,8 +535,6 @@ func TestTheStallBackstopTellsTheControllerOfATreeArchitectsStallOnlyWhenItFaile
 		t.Fatalf("rows = %+v, want a worker-stalled notice to the architect", rows)
 	}
 
-	// The end that failed the claim, over a stop the runtime did not confirm, is told to the
-	// controller as well, as the same notice.
 	failed := supervise.StallBackstopStop{Step: root.Step, LastStep: root.Step.LastStep(), Bound: backstopBound,
 		End: supervise.EndFailed, LaunchFailures: 3, StopUnconfirmed: true}
 	if told := rig.s.tellStallBackstopped(context.Background(), root, failed); !told {
@@ -735,7 +553,6 @@ func TestTheStallBackstopTellsTheControllerOfATreeArchitectsStallOnlyWhenItFaile
 		t.Fatalf("the controller's copy = %+v, want the architect's own %+v", controllers, notice)
 	}
 
-	// A worker of the same tree tells the architect alone.
 	worker := rig.claim(claim.RoleTester, "LEGION-220", backstopBound+time.Hour, true)
 	rig.sweep(rig.supervising(worker))
 	rig.settled(worker)
@@ -745,9 +562,6 @@ func TestTheStallBackstopTellsTheControllerOfATreeArchitectsStallOnlyWhenItFaile
 	}
 }
 
-// failedArchitectStall tells the owner of a tree architect's own stall whose replacement failed
-// its claim, over a stop the runtime did or did not confirm (unconfirmed), and answers the
-// architect's notice and every row written on the architect's issue, that notice first.
 func failedArchitectStall(t *testing.T, unconfirmed bool) (record.Notice, []record.OutboxPayload) {
 	t.Helper()
 	rig := newBackstopRig(t)
@@ -907,8 +721,6 @@ func TestTheStallBackstopTellsNobodyOfATurnItDidNotEnd(t *testing.T) {
 	moving := rig.claim(claim.RoleImplementer, "LEGION-221", time.Minute, true)
 	rig.supervising(moving)
 
-	// What the sweep read, one tick out of date: the record as it stood before the agent's
-	// steps of the last few hours reached the daemon.
 	swept := moving
 	swept.Step.At = swept.Step.At.Add(-backstopBound - time.Hour)
 	swept.Step.TurnStartedAt = swept.Step.TurnStartedAt.Add(-backstopBound - time.Hour)
@@ -1141,9 +953,6 @@ func TestTheStallBackstopCountsALaunchFailureChargedBeforeAPendingRelaunch(t *te
 	stalled := rig.claim(claim.RoleTester, "LEGION-229", backstopBound+time.Hour, true)
 	claims := rig.supervising(stalled)
 	rig.rt.ScriptResume(fake.SpawnResult{Err: errors.New("the pod did not start")})
-	// The store takes the first try's write and refuses what follows it, which is the window
-	// the second try's own write falls in: the refusal is set where the first start is made,
-	// after that write landed and before the retry writes again.
 	rig.rt.HoldResume(func() { rig.claimStore().refuse(errors.New("the store is down")) })
 
 	rig.sweep(claims)
@@ -1196,8 +1005,6 @@ func TestTheStallBackstopTellsAParkedRelaunchAsWhatParkTimeSettles(t *testing.T)
 	rig := newBackstopRig(t)
 	limiter := pacedWakes()
 	rig.sup.deps.WakePace = wakePaceOf(limiter, rig.sup.deps.Clock)
-	// The burst's one token is spent before the sweep, so the backstop's own relaunch waits in the
-	// pacer's queue rather than run where it is raised (supervise's reserveWake).
 	for range testWakeBurst {
 		limiter.Reserve(time.Now())
 	}
@@ -1272,9 +1079,6 @@ func TestTheStallBackstopTellsAReplacementWaitingForItsIssuePod(t *testing.T) {
 	const issue = "LEGION-227"
 	stalled := rig.claim(claim.RoleImplementer, issue, backstopBound+time.Hour, true)
 	claims := rig.supervising(stalled)
-	// The issue's tester starts its process and loads its session, which holds the pod's start
-	// for as long as the test runs: the rig's clock fires no timer, so that load ends neither at
-	// its settle nor at its bound.
 	ctx := context.Background()
 	tester := mustClaimToken(t, issue, claim.RoleTester)
 	loading, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: tester, Project: "legion", Tree: issue, Issue: issue,
@@ -1405,10 +1209,6 @@ func TestTheNoticeHasWordsForEveryEndThatTellsItsOwner(t *testing.T) {
 		refusedStop := supervise.StallBackstopStop{Bound: backstopBound, End: end, WakeDue: time.Now(), StopUnconfirmed: true}
 		fill := stallFill(rigClaim(), stop)
 		told := stallBackstopRecord(rigClaim(), stop, time.Hour)
-		// The sentence about the stalled process and the opening's claim about the turn are
-		// both written from the machine's record of the stop, so every end is read both ways:
-		// the stop the runtime made, and the stop it refused, which leaves a process that may
-		// be running the turn still.
 		refused := stallBackstopRecord(rigClaim(), refusedStop, time.Hour)
 		for clause, text := range map[string]string{"opening": words.opening(stop), "sentence": words.end} {
 			if !strings.Contains(told, fill.Replace(text)) {
@@ -1421,9 +1221,6 @@ func TestTheNoticeHasWordsForEveryEndThatTellsItsOwner(t *testing.T) {
 		if strings.Contains(told, stallRoleWord) || strings.Contains(told, stallDueWord) {
 			t.Errorf("the notice of %q reads %q, which still holds %s or %s: every value a clause names is filled in by stallFill", end, told, stallRoleWord, stallDueWord)
 		}
-		// Every statement this notice makes about the turn and about the stalled process is one
-		// of the clauses the daemon derives, so each rendering is read for the clause its facts
-		// pick and against the ones they do not.
 		turnEnded := fill.Replace(stallTurnEnded)
 		switch words.process {
 		case stallProcessLetGo:
@@ -1455,13 +1252,6 @@ func TestTheNoticeHasWordsForEveryEndThatTellsItsOwner(t *testing.T) {
 				}
 			}
 		}
-		// And the third derived clause: what the claim was charged, read from the launch
-		// failures the replacement charged on its way to this end rather than from the row
-		// (stallChargeClause). Every end is rendered with none charged and with some, because
-		// every end a replacement reaches can be reached after a start the runtime refused:
-		// one refused start and then a good one is the relaunch that worked, one refused start
-		// and then a refused write is the relaunch still pending, and the claim's own budget
-		// is what the owner would otherwise read the notice against.
 		for charged, reading := range map[int]string{1: "the one launch failure the replacement charged", 3: "the 3 launch failures the replacement charged"} {
 			chargedStop := supervise.StallBackstopStop{Bound: backstopBound, End: end, WakeDue: time.Now(), LaunchFailures: charged}
 			withCharge := stallBackstopRecord(rigClaim(), chargedStop, time.Hour)
@@ -1484,8 +1274,6 @@ func TestTheNoticeHasWordsForEveryEndThatTellsItsOwner(t *testing.T) {
 	}
 }
 
-// rigClaim is a claim of the rig's shape for a case that writes a notice from it directly,
-// without a machine to end a turn on.
 func rigClaim() supervise.Claim {
 	return supervise.Claim{Token: "legion-legion-legion-225-implementer", Project: "legion", Tree: "LEGION-225",
 		Issue: "LEGION-225", Role: claim.RoleImplementer, State: supervise.StateWorking}

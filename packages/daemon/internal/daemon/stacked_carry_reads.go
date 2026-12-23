@@ -14,25 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// stackedCarryRead runs a stacked carry read (record.StackedCarryRead): the merge of an issue's
-// task that merges into its default branch queued it for a done issue whose production check
-// waits on a branch of another task of that issue (workflow's readStackedCarry). Where the issue
-// and its wait still stand as queued, its fact opens that check or tells the architect the merge
-// is not shown to hold the change (intake.StackedCarryReadDone, workflow's stackedCarryRead).
-//
-// Each attempt first reads the row's issue, and finishes the row without reading GitHub where the
-// record holds no such issue or one whose stacked waits can open no check
-// (workflow.StackedWaitsCanOpen), as after a leave at a status other than done: the fact would
-// decide nothing. Otherwise it asks GitHub, in the issue's repository with the implement App
-// (branchClient), for the compare of the waiting merge's commit with the head of the pull request
-// that merged into the default branch, the ancestry read the join makes of its inputs
-// (taskBranch): ahead or identical where that head holds the commit. A read that fails, or answers
-// a status GitHub does not define, is read again after the runtime's wait, or after GitHub's
-// Retry-After when that is longer (readAgainAfter), up to mergeStateLadderReads attempts in all;
-// the last attempt's failure reaches the workflow in the fact (Unread). The fact is applied under
-// an event id that names the row, so a row run again after its finish was lost applies it once.
-// The wait is the runtime's, which attach gives the outbox: an
-// outbox a test builds by hand has none, and the row fails with an error that names it.
 func (r *outbox) stackedCarryRead(ctx context.Context, row record.OutboxRow, payload record.StackedCarryRead) error {
 	if r.mergeStateWait == nil {
 		return errors.New("stacked carry read executor has no wait between reads of GitHub")
@@ -78,9 +59,6 @@ func (r *outbox) stackedCarryRead(ctx context.Context, row record.OutboxRow, pay
 	return nil
 }
 
-// compareStackedCarry is GitHub's compare of payload's waiting merge commit with the head of the
-// pull request that may carry it, bounded by branchRowTimeout, since the row's context has no deadline: one of
-// the four statuses GitHub defines, or an error.
 func (r *outbox) compareStackedCarry(ctx context.Context, issue record.Issue, payload record.StackedCarryRead) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
 	defer cancel()

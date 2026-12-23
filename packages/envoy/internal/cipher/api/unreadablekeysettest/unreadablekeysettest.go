@@ -1,14 +1,3 @@
-// Package unreadablekeysettest reads the secrets broker's own answers to a token check that
-// reached no verdict because the key set of the token's issuer could not be read: one answer of
-// each shape a client reads, captured from the broker's real HTTP server into
-// internal/cipher/api/testdata/unreadable-key-set-answers.json by internal/cipher/api's
-// TestTheUnreadableKeySetAnswersAreTheFixture, which fails in every other run where the server
-// answers otherwise. A client's test replays the answer of its shape (Answer.Write) rather than a
-// body written by hand, so it reads what the broker sends. It is an ordinary package rather than a
-// _test.go file so the broker's test and every client's read one copy; Go cannot share test-only
-// code across packages. It imports the standard library and testcheckout alone, and testcheckout
-// imports the standard library alone, so a test of any package, one inside a package the broker's
-// own code imports included, imports it without a cycle.
 package unreadablekeysettest
 
 import (

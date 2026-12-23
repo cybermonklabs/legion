@@ -226,6 +226,7 @@ func manifestCases(t *testing.T) map[string]manifestCase {
 		"root-enrolled":          {spec: rootSpec(t), agentSecrets: rootEnrolled()},
 		"root-microvm":           {spec: rootSpec(t), sandbox: SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM()}},
 		"root-microvm-kept":      {spec: rootSpec(t), sandbox: SandboxConfig{Type: SandboxMicroVM, MicroVM: keptMicroVM()}},
+		"root-microvm-virtual":   {spec: rootSpec(t), sandbox: virtualSandbox(testVirtual())},
 		"root-exchange-identity": {spec: rootSpec(t), agentSecrets: exchangeEnrolled()},
 	}
 }
@@ -301,14 +302,7 @@ func TestOperatorRouteGolden(t *testing.T) {
 
 func checkGolden(t *testing.T, name string, manifest any) {
 	t.Helper()
-	var buffer bytes.Buffer
-	encoder := json.NewEncoder(&buffer)
-	encoder.SetEscapeHTML(false)
-	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(manifest); err != nil {
-		t.Fatal(err)
-	}
-	encoded := buffer.Bytes()
+	encoded := goldenEncoding(t, manifest)
 	path := filepath.Join("testdata", "golden", name+".json")
 	if *updateGolden {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -326,6 +320,19 @@ func checkGolden(t *testing.T, name string, manifest any) {
 	if !bytes.Equal(encoded, want) {
 		t.Fatalf("%s is stale\n got: %s\nwant: %s", path, encoded, want)
 	}
+}
+
+// goldenEncoding is manifest as a golden file holds it.
+func goldenEncoding(t *testing.T, manifest any) []byte {
+	t.Helper()
+	var buffer bytes.Buffer
+	encoder := json.NewEncoder(&buffer)
+	encoder.SetEscapeHTML(false)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(manifest); err != nil {
+		t.Fatal(err)
+	}
+	return buffer.Bytes()
 }
 
 // GKE ignores Karpenter's annotation, so a pod on Autopilot without the Cluster Autoscaler's can be
@@ -2132,7 +2139,7 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 	opts.TestPostgres = true
 	// The settings overlays are a composed name a role is told only where something names one.
 	opts.Pod.Env = map[string]string{"PI_CONFIG_FILES": "/etc/legion-operator/overlay.yml"}
-	opts.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM()}
+	opts.Sandbox = virtualSandbox(testVirtual())
 	for name, agentSecrets := range map[string]*AgentSecrets{
 		"the exchange identity on":  exchangeEnrolled(),
 		"the exchange identity off": rootEnrolled(),

@@ -47,6 +47,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -156,21 +157,21 @@ func (staticTokens) Token(_ context.Context, repo ghrepo.Repository) (string, er
 // staticCredentialExpiry is the lease expiry every rendered test credential carries.
 var staticCredentialExpiry = time.Date(2026, 10, 8, 13, 0, 0, 0, time.UTC)
 
-// appOf is the App a role of Legion's acts as (appauth.AppRoleFor, under a deployment that
-// defines no role of its own); a role it does not define fails the test.
+// appOf is the App a role of Legion's acts as (appauth.AppRoleFor, on an issue whose plan defines
+// no role); a role it does not define fails the test.
 func appOf(t testing.TB, role claim.Role) appauth.AppRole {
 	t.Helper()
-	app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
+	app, err := appauth.AppRoleFor(role, appauth.Planned{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return app
 }
 
-// legionApp is appOf for a helper with no test to fail: it panics on a role the deployment does
-// not define, which only a test of a role Legion does not have reaches.
+// legionApp is appOf for a helper with no test to fail: it panics on a role that is none of
+// Legion's, which only a test of a role Legion does not have reaches.
 func legionApp(role claim.Role) appauth.AppRole {
-	app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
+	app, err := appauth.AppRoleFor(role, appauth.Planned{})
 	if err != nil {
 		panic(err)
 	}
@@ -185,7 +186,7 @@ func staticCredentialToken(role claim.Role) string {
 
 // staticOwnerToken is the lease staticCredential renders for role on an owner other than the
 // issue's: that owner's own installation lease, which a role's bundle holds at the role's own
-// permissions and no narrower (appauth.GitHubCredential, INFRA-2543).
+// permissions and no narrower (appauth.GitHubCredential).
 func staticOwnerToken(role claim.Role, owner string) string {
 	return "ghs_" + string(legionApp(role)) + "_lease_" + owner
 }
@@ -196,7 +197,7 @@ func staticOwnerToken(role claim.Role, owner string) string {
 // owner (appauth.AppRoleFor), and acme holding acme's own, rendered as gh's files with a fixed
 // expiry; repo's owner is the default.
 func staticCredential(_ context.Context, _ string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-	app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
+	app, err := appauth.AppRoleFor(role, appauth.Planned{})
 	if err != nil {
 		return ghconfig.Bundle{}, err
 	}
@@ -685,10 +686,9 @@ func testSpec(t *testing.T, token claim.Token, role claim.Role, issue string) ru
 }
 
 // builtinCommits is the answer of whether role commits in its phase that supervise's
-// Machine.spawnSpec writes into the spec of a launch of role on a deployment that defines no role
-// of its own and an issue whose plan defines none: that of Legion's built-in roles
-// (plan.Deployment.CommitsInPhase). A test of a role the deployment or the plan defines sets the
-// answer of that definition instead.
+// Machine.spawnSpec writes into the spec of a launch of role on an issue whose plan defines no
+// role: that of Legion's built-in roles (plan.Deployment.CommitsInPhase). A test of a role the plan
+// defines sets the answer of that definition instead.
 func builtinCommits(role claim.Role) runtime.PhaseCommits {
 	return runtime.PhaseCommits{Known: true, Commits: plan.Deployment{Roles: plan.BuiltinRoles()}.CommitsInPhase(role, nil)}
 }
@@ -953,7 +953,7 @@ func withResumesBySession() rigOption { return func(g *rig, _ *Options) { g.resu
 
 // withWorkspaceRead has every fake launcher's hello say it reads the issue workspace, and answer
 // each workspace-work request with answer, as a launcher of this release answers the daemon's read
-// of a pod no role process reads through (R6 of #5285).
+// of a pod no role process reads through.
 func withWorkspaceRead(answer shimwire.WorkspaceWorkResult) rigOption {
 	return withWorkspaceReadOf(func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult { return answer })
 }
@@ -1282,7 +1282,7 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 	g.countWatches(&g.dyn.Fake, &g.kube.Fake)
 	opened := g.openedWatches()
 	if g.prober {
-		p, err := newProber(ctx, g.clients, opts)
+		p, err := newProber(ctx, g.clients, opts, clock.Real())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1303,7 +1303,7 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 	}
 	g.awaitWatches(opened)
 	if !g.noController {
-		go g.control()
+		go g.control(g.trackerChanges())
 	}
 	return g
 }
@@ -1580,11 +1580,12 @@ func (g *rig) clearActions() {
 // garbage collector would. Its own requests go through the tracker directly, so they never appear
 // among the runtime's. Each pass reads hold once, before it lists the Sandboxes, and decides on
 // that reading (setHold).
-func (g *rig) control() {
+func (g *rig) control(changed <-chan struct{}) {
 	tick := time.NewTicker(5 * time.Millisecond)
 	defer tick.Stop()
 	terminating := map[types.UID]time.Time{}
 	services := map[string]types.UID{}
+	settled, settledHold := false, false
 	for {
 		select {
 		case <-g.ctx.Done():
@@ -1592,21 +1593,63 @@ func (g *rig) control() {
 		case <-tick.C:
 		}
 		pass := g.started.Add(1)
-		g.reconcile(g.hold.Load(), terminating, services)
+		hold := g.hold.Load()
+		select {
+		case <-changed:
+			settled = false
+		default:
+		}
+		if !settled || hold != settledHold || len(terminating) > 0 {
+			settled, settledHold = g.reconcile(hold, terminating, services), hold
+		}
 		g.passed.Store(pass)
 	}
 }
 
+func (g *rig) trackerChanges() <-chan struct{} {
+	g.t.Helper()
+	changed := make(chan struct{}, 1)
+	for _, watched := range []struct {
+		tracker k8stesting.ObjectTracker
+		gvr     schema.GroupVersionResource
+	}{{g.dyn.Tracker(), sandboxGVR}, {g.kube.Tracker(), podsGVR}, {g.kube.Tracker(), servicesGVR}} {
+		w, err := watched.tracker.Watch(watched.gvr, testNamespace)
+		if err != nil {
+			g.t.Fatal(err)
+		}
+		go func() {
+			defer w.Stop()
+			for {
+				select {
+				case <-g.ctx.Done():
+					return
+				case _, ok := <-w.ResultChan():
+					if !ok {
+						return
+					}
+					select {
+					case changed <- struct{}{}:
+					default:
+					}
+				}
+			}
+		}()
+	}
+	return changed
+}
+
 // reconcile is one pass of the controller stand-in (control), creating no pod when hold is set.
-func (g *rig) reconcile(hold bool, terminating map[types.UID]time.Time, services map[string]types.UID) {
+func (g *rig) reconcile(hold bool, terminating map[types.UID]time.Time, services map[string]types.UID) bool {
 	list, err := g.dyn.Tracker().List(sandboxGVR, sandboxGVR.GroupVersion().WithKind("Sandbox"), testNamespace)
 	if err != nil {
-		return
+		return false
 	}
 	items, _ := list.(*unstructured.UnstructuredList)
 	if items == nil {
-		return
+		return false
 	}
+	settled := true
+	seen := map[types.UID]bool{}
 	live := map[types.UID]bool{}
 	for i := range items.Items {
 		s, err := decodeSandbox(&items.Items[i])
@@ -1622,6 +1665,9 @@ func (g *rig) reconcile(hold bool, terminating map[types.UID]time.Time, services
 			}
 		}
 		pod := g.pod(s.Name)
+		if pod != nil {
+			seen[pod.UID] = true
+		}
 		owned := ownedBy(pod, s.UID)
 		switch {
 		case owned && pod.DeletionTimestamp != nil:
@@ -1634,7 +1680,7 @@ func (g *rig) reconcile(hold bool, terminating map[types.UID]time.Time, services
 			// such a pod is on its way out - then waited for a pod this controller was never
 			// going to create. That is what red this package's pod-drift row about 4 times in
 			// 100 under load, at every bound it was given, with the controller reading
-			// `generation 3, Running, pod uid-pod-13 terminating` for ever (INFRA-985).
+			// `generation 3, Running, pod uid-pod-13 terminating` for ever.
 			if started, ok := terminating[pod.UID]; ok && time.Since(started) >= time.Duration(g.suspendDelay.Load()) {
 				_ = g.kube.Tracker().Delete(podsGVR, testNamespace, pod.Name)
 			}
@@ -1644,15 +1690,20 @@ func (g *rig) reconcile(hold bool, terminating map[types.UID]time.Time, services
 				g.update(pod, func(p *corev1.Pod) { now := metav1.Now(); p.DeletionTimestamp = &now })
 			}
 		case s.mode() == modeSuspended && pod == nil:
-			g.reportSuspended(s, items.GetResourceVersion())
+			settled = g.reportSuspended(s, items.GetResourceVersion()) && settled
 		case s.mode() == modeRunning && pod == nil && !hold && g.stillMode(s, modeRunning):
 			if g.beforePodCreate != nil {
 				g.beforePodCreate(s)
 				if g.ctx.Err() != nil {
-					return
+					return false
 				}
 			}
 			g.createPod(s)
+		}
+	}
+	for uid := range terminating {
+		if !seen[uid] {
+			delete(terminating, uid)
 		}
 	}
 	for name, uid := range services {
@@ -1661,6 +1712,7 @@ func (g *rig) reconcile(hold bool, terminating map[types.UID]time.Time, services
 			delete(services, name)
 		}
 	}
+	return settled
 }
 
 // stillMode rereads the Sandbox before the controller changes a pod. The mode can change again
@@ -1675,12 +1727,12 @@ func (g *rig) stillMode(s *sandbox, mode string) bool {
 // to avoid overwriting a simultaneous spec patch, and trackerEdits to avoid overwriting a test's
 // own edit of the tracker. A reactor can hold the client's lock while it waits for a pod action;
 // leave the status write for the next pass rather than blocking the controller.
-func (g *rig) reportSuspended(s *sandbox, listVersion string) {
+func (g *rig) reportSuspended(s *sandbox, listVersion string) bool {
 	if c := s.condition(conditionSuspended); c != nil && c.Status == metav1.ConditionTrue {
-		return
+		return true
 	}
 	if !g.dyn.TryLock() {
-		return
+		return false
 	}
 	defer g.dyn.Unlock()
 	g.trackerEdits.Lock()
@@ -1688,21 +1740,21 @@ func (g *rig) reportSuspended(s *sandbox, listVersion string) {
 	tracker := g.dyn.Tracker()
 	object, err := tracker.Get(sandboxGVR, testNamespace, s.Name)
 	if err != nil {
-		return
+		return true
 	}
 	u := object.(*unstructured.Unstructured)
 	if u.GetUID() != s.UID || u.GetGeneration() != s.Generation || u.GetDeletionTimestamp() != nil {
-		return
+		return true
 	}
 	mode, _, _ := unstructured.NestedString(u.Object, "spec", "operatingMode")
 	if mode != modeSuspended {
-		return
+		return true
 	}
 	var status sandboxStatus
 	if fields, ok := u.Object["status"].(map[string]any); ok {
 		if err := k8sruntime.DefaultUnstructuredConverter.FromUnstructured(fields, &status); err != nil {
 			g.t.Errorf("read Sandbox %s status: %v", s.Name, err)
-			return
+			return true
 		}
 	}
 	if !meta.SetStatusCondition(&status.Conditions, metav1.Condition{
@@ -1710,12 +1762,12 @@ func (g *rig) reportSuspended(s *sandbox, listVersion string) {
 		LastTransitionTime: metav1.NewTime(*g.now.Load()), Reason: "PodTerminated",
 		Message: "Pod has been terminated. Sandbox is suspended",
 	}) {
-		return
+		return true
 	}
 	fields, err := k8sruntime.DefaultUnstructuredConverter.ToUnstructured(&status)
 	if err != nil {
 		g.t.Errorf("encode Sandbox %s status: %v", s.Name, err)
-		return
+		return true
 	}
 	u.Object["status"] = fields
 	// The tracker versions lists but not objects. Give the status event a different version
@@ -1724,6 +1776,7 @@ func (g *rig) reportSuspended(s *sandbox, listVersion string) {
 	if err := tracker.Update(sandboxGVR, u, testNamespace); err != nil && !apierrors.IsNotFound(err) {
 		g.t.Errorf("report Sandbox %s suspended: %v", s.Name, err)
 	}
+	return true
 }
 
 // setHold has the controller stand-in create no pod while on is set, and returns once a pass of

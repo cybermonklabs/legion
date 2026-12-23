@@ -1,9 +1,3 @@
-// Package claimseed holds the claims of a table of production's shape that the tests of
-// internal/store and internal/daemon seed, as SQL: visible claims of the shape of INFRA's
-// legion_infra.claims (Visible), the rounds of dead rows its claim writes leave (Round), and a
-// bulk of retired claims, each on a done issue of another project (Retired), whose count makes the
-// heap as large as a test needs. It imports no package of the module: internal/store's own tests
-// import it, and internal/store cannot be its import.
 package claimseed
 
 import (
@@ -58,57 +52,6 @@ select distinct issue, tree, 'INFRA', 'issue', 'implementing', 1, 'in_progress',
 analyze claims;
 analyze issues`
 
-const (
-	// Rounds is the rounds the dead rows are written in (Round).
-	Rounds = 20
-	// Copies is the dead copies each live claim gets, each off its page: with the old version
-	// each claim's own write leaves, claims_live holds fifteen entries for each live claim, about
-	// as many as INFRA's held.
-	Copies = 13
-	// DeadBulk is the dead rows of issue 0 of project infra, which no read names, that make the heap 34
-	// times the pages pg_class counts, as a heap that grew past its last analyze is.
-	DeadBulk = 1630000
-)
-
-// Round is round r (0 to Rounds-1) of the dead rows: copy r+1 of each live claim where r is below
-// Copies, and every Rounds-th of bulk dead rows from r+1, in one insert whose rows are ordered by a
-// digest of their tokens, so the copies stand apart among the bulk; then a write of each claim
-// whose token falls in round r's bucket, which moves its live version off its page. So the live
-// versions spread over the heap, which a vacuum then cannot truncate. DeleteDead then deletes the
-// copies and the bulk.
-func Round(r, bulk int) string {
-	var parts []string
-	if r < Copies {
-		parts = append(parts, fmt.Sprintf(`select format('%%s~%%s', token, %d), project, tree, issue, role, session, state, failure, suspended_by
-		from claims where not retired and token not like '%%~%%' and issue <> 'INFRA-0'`, r+1))
-	}
-	if bulk > 0 {
-		parts = append(parts, fmt.Sprintf(`select 'legion-infra-infra-0-bulk-' || n, 'infra', 'INFRA-0', 'INFRA-0', 'planner', '', 'retired', repeat(md5(n::text), 56), ''
-		from generate_series(%d, %d, %d) as n`, r+1, bulk, Rounds))
-	}
-	insert := ""
-	if len(parts) > 0 {
-		insert = `insert into claims (` + ClaimColumns + `)
-select token, project, tree, issue, role, 1, session, '', state, failure, 0, 0, 0, 0, suspended_by from (
-	` + strings.Join(parts, "\n\tunion all\n\t") + `
-) as dead (token, project, tree, issue, role, session, state, failure, suspended_by) order by md5(token);
-`
-	}
-	return insert + fmt.Sprintf(`update claims set generation = generation + 1
-	where token not like '%%~%%' and issue <> 'INFRA-0' and abs(hashtext(token)) %% %d = %d`, Rounds, r)
-}
-
-// DeleteDead deletes the dead rows' copies and bulk (Round).
-const DeleteDead = `delete from claims where token like '%~%' or issue = 'INFRA-0'`
-
-// Retired writes count done issues of project BULK, BULK-1 to BULK-<count>, each its own tree, and
-// on each one visible retired claim: those on BULK-1 to BULK-<own> of project, a project token
-// (claim.ProjectToken), the rest of project bulk. Each failure is padded as Visible pads them, so a
-// page holds about six claims. A read of the live claims, of one tree's claims or of one project's
-// issues reads none of them, while a concurrent build of an index of claims scans every page of
-// the heap, so count sets how long each scan of such a build lasts. Some statements of the daemon's
-// boot read the whole table, record.Postgres.RecentClaimIssues among them, which matches issues by
-// a prefix no index serves, so count adds to the boot's reads too.
 func Retired(count, own int, project string) string {
 	if project == "" || strings.Trim(project, "abcdefghijklmnopqrstuvwxyz0123456789") != "" {
 		panic(fmt.Sprintf("claimseed: %q is not a project token", project))

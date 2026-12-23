@@ -259,8 +259,7 @@ const (
 // release to do with it. It reads the project's live claims through claims_live, planned as
 // LiveClaims plans (storetext.LiveRead): under PostgreSQL's own random_page_cost, on a table whose
 // pg_class still counts the pages it had before autovacuum fell behind while its heap grew a
-// hundred times over, the planner read every page of claims each minute instead
-// (TestIdlePodsAndStepAgentClaimsOnATableOfProductionsShape).
+// hundred times over, the planner read every page of claims each minute instead.
 func (s *Store) IdlePods(ctx context.Context, project string) ([]string, error) {
 	what := "list the pods of " + project
 	var issues []string
@@ -822,7 +821,7 @@ func (s *Store) PodKeepOf(ctx context.Context, project, issue string) (pods.Step
 			return err
 		}
 		keep.Phase, keep.HeldFrom = phase.Phase(issuePhase), phase.Phase(heldFrom)
-		keep.Running, keep.Planned, err = pods.DecodeRunning(ctx, running)
+		keep.Running, keep.Planned, err = pods.DecodeRunning(running)
 		return err
 	})
 	if err != nil {
@@ -1321,7 +1320,7 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	}
 	view.Found = true
 	view.Phase, view.Root.Phase, view.HeldFrom = phase.Phase(issuePhase), phase.Phase(rootPhase), phase.Phase(heldFrom)
-	if view.Running, view.Planned, err = pods.DecodeRunning(ctx, running); err != nil {
+	if view.Running, view.Planned, err = pods.DecodeRunning(running); err != nil {
 		return pods.IdleView{}, fmt.Errorf("read %s for its idle view: %w", issue, err)
 	}
 	view.Generation, view.Root.Generation = uint64(issueGeneration), uint64(rootGeneration)

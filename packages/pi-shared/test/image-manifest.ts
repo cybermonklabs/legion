@@ -2,18 +2,6 @@ import { mock } from "bun:test";
 import * as fs from "node:fs";
 import * as fsPromises from "node:fs/promises";
 
-/**
- * Runs `body` while a read of `imageManifest` through `node:fs` `readFileSync` or
- * `node:fs/promises` `readFile` answers `manifest` as JSON. Every other path reads the real file.
- * The two modules are restored when `body` ends, also when it throws.
- *
- * `read_build` must answer the build of the module the process loaded, and never the copy on the
- * image (`/opt/legion/<plugin>/package.json`), which a relaunch does not update. A host reads its
- * build once, when it loads, and the suite's own static import of that host loaded before this
- * mock. So `body` must import the host again, inside `body`, with a query on the specifier: Bun
- * then evaluates the module again under the mock. A read at load and a read inside `readBuild`
- * both meet the mock.
- */
 export async function withImageManifest(
   imageManifest: string,
   manifest: Readonly<Record<string, unknown>>,

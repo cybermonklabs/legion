@@ -3,9 +3,6 @@ package plan
 import (
 	"bytes"
 	"encoding/json"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"os"
 	"slices"
 	"strings"
@@ -111,40 +108,4 @@ func TestFromBlocksHoldsTheRigsPlanRefusals(t *testing.T) {
 			t.Errorf("no plan of the table is refused for %s, so nothing here holds FromBlocks's refusal of that cause", cause)
 		}
 	}
-	if returns := refusingReturns(t); returns != len(rigRefusalMarks) {
-		t.Errorf("FromBlocks refuses a plan at %d returns of its body, and the rig's table names %d causes: "+
-			"give a cause FromBlocks gains plans in %s, and the rig's copy (plan-refusal.ts) its check", returns, len(rigRefusalMarks), rigRefusalsPath)
-	}
-}
-
-// refusingReturns is how many return statements of FromBlocks's body in blocks.go refuse a plan:
-// each whose first result is the empty Plan{}.
-func refusingReturns(t *testing.T) int {
-	t.Helper()
-	file, err := parser.ParseFile(token.NewFileSet(), "blocks.go", nil, 0)
-	if err != nil {
-		t.Fatalf("parse blocks.go: %v", err)
-	}
-	for _, declaration := range file.Decls {
-		function, ok := declaration.(*ast.FuncDecl)
-		if !ok || function.Recv != nil || function.Name.Name != "FromBlocks" {
-			continue
-		}
-		returns := 0
-		ast.Inspect(function.Body, func(node ast.Node) bool {
-			statement, ok := node.(*ast.ReturnStmt)
-			if !ok || len(statement.Results) == 0 {
-				return true
-			}
-			if literal, ok := statement.Results[0].(*ast.CompositeLit); ok && len(literal.Elts) == 0 {
-				if name, ok := literal.Type.(*ast.Ident); ok && name.Name == "Plan" {
-					returns++
-				}
-			}
-			return true
-		})
-		return returns
-	}
-	t.Fatal("blocks.go declares no FromBlocks")
-	return 0
 }

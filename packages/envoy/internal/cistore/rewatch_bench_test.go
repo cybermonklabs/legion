@@ -18,22 +18,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// rewatchBenchChecks is how many checks each benchmark record carries, which makes it about
-// 2.4 KB, a production CI record's size.
 const rewatchBenchChecks = 8
 
-// benchWarmUp is one "cistore cache warm-up" line: the entries the scan delivered, each of which
-// the store's applyWatched decoded, and how the scan ended.
 type benchWarmUp struct {
 	Entries int64  `json:"entries"`
 	Outcome string `json:"outcome"`
 }
 
-// warmUpWriter is the io.Writer under the store's logger. slog's JSON handler writes one record per
-// Write, so it decodes each warm-up record and hands it to warmUps, and drops every other line. The
-// watcher logs that line once per generation, when the current watcher's scan reaches its nil
-// marker and only for the generation still current (kvwatch.Watcher.consume), so the line after a
-// Rewatch is the new generation's.
 type warmUpWriter struct{ warmUps chan<- benchWarmUp }
 
 func (w warmUpWriter) Write(p []byte) (int, error) {
@@ -48,9 +39,6 @@ func (w warmUpWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// awaitBenchWarmUp returns the next warm-up line, failing b when none comes before the shared wait
-// gives up (testwait.Receive) or the scan timed out. A rewatch that resumes from the last revision
-// it applied logs "resumed", a full read "completed"; either reached its nil marker.
 func awaitBenchWarmUp(b *testing.B, warmUps <-chan benchWarmUp) benchWarmUp {
 	b.Helper()
 	line := testwait.Receive(b, "the store's next cistore cache warm-up line", warmUps)
@@ -60,8 +48,6 @@ func awaitBenchWarmUp(b *testing.B, warmUps <-chan benchWarmUp) benchWarmUp {
 	return line
 }
 
-// benchProcessCPU is the CPU time this process has used, user and system. The test NATS server
-// runs in this process, so it counts the server's side of a replay as well as the store's.
 func benchProcessCPU(b *testing.B) time.Duration {
 	b.Helper()
 	var usage syscall.Rusage
@@ -71,9 +57,6 @@ func benchProcessCPU(b *testing.B) time.Duration {
 	return time.Duration(usage.Utime.Nano() + usage.Stime.Nano())
 }
 
-// benchRecord is the i-th benchmark commit's record as this listener writes it (encodeRecord):
-// a pull request's head with rewatchBenchChecks completed checks and one suite, stored under the
-// key its identity builds, so the store's apply decodes and caches it.
 func benchRecord(b *testing.B, i int) (string, []byte) {
 	b.Helper()
 	st := State{
@@ -105,10 +88,6 @@ func benchRecord(b *testing.B, i int) (string, []byte) {
 	return Key(st.Owner, st.Repo, st.Number, st.SHA), value
 }
 
-// fillCIBucket stores keys records in the CI bucket with asynchronous publishes, so setup does not
-// wait out one round trip per key, and fails b unless the bucket then holds them all. It waits for
-// the publishes' acknowledgements through the shared wait, and reads the bucket's status through
-// its jetstream handle, whose call takes the shared wait's deadline as its context.
 func fillCIBucket(b *testing.B, conn *natsgo.Conn, kv bus.KeyValue, keys int) {
 	b.Helper()
 	if keys == 0 {
@@ -143,12 +122,6 @@ func fillCIBucket(b *testing.B, conn *natsgo.Conn, kv bus.KeyValue, keys int) {
 	}
 }
 
-// stallWait is how long an asynchronous publish of fillCIBucket waits for room among its 1,024
-// pending publishes: until end, the moment the shared wait gives up (testwait.GiveUpAt), where
-// nats.go gives up after 200 ms of its own (ErrTooManyStalledMsgs), which a loaded machine reaches.
-// nats.go refuses a context for an asynchronous publish (ErrContextAndTimeout), so this span is
-// the one form the shared wait's end reaches the call in. Under -timeout 0 there is no end
-// (bounded false), and the span is the longest a time.Duration holds.
 func stallWait(end time.Time, bounded bool) natsgo.PubOpt {
 	if !bounded {
 		return natsgo.StallWait(time.Duration(math.MaxInt64))
@@ -156,11 +129,6 @@ func stallWait(end time.Time, bounded bool) natsgo.PubOpt {
 	return natsgo.StallWait(max(time.Until(end), time.Nanosecond))
 }
 
-// BenchmarkRewatch times one Rewatch of the CI store on its own live connection, from the call
-// until the new generation's scan has delivered every record through the store's own apply (which
-// decodes each one) and reached its nil marker, over a bucket of 0, 1,000 and 25,000 records of
-// about 2.4 KB. It reports the entries the new generation delivered per op (entries/op) and the
-// process's CPU per op (cpu-ms/op), which includes the in-process NATS server's.
 func BenchmarkRewatch(b *testing.B) {
 	for _, keys := range []int{0, 1000, 25000} {
 		b.Run(fmt.Sprintf("keys=%d", keys), func(b *testing.B) {
@@ -173,13 +141,10 @@ func benchmarkStoreRewatch(b *testing.B, keys int) {
 	_, uri := testnats.Start(b)
 	conn := bustest.Connect(b, uri)
 	b.Cleanup(conn.Close)
-	// The legacy JetStream context EnsureKeyValue takes waits on the test binary's deadline
-	// (testnats.MaxWait), not on nats.go's default, and the ensure itself on the call context.
 	js, err := conn.JetStream(testnats.MaxWait(b))
 	if err != nil {
 		b.Fatalf("jetstream: %v", err)
 	}
-	// The bucket as Open makes it, so Open finds it already filled.
 	kv, err := bus.EnsureKeyValue(testnats.Context(b), conn, js, &natsgo.KeyValueConfig{
 		Bucket:   bus.CIStateBucket,
 		Replicas: 1,
@@ -202,7 +167,6 @@ func benchmarkStoreRewatch(b *testing.B, keys int) {
 	if err := s.WaitForCacheReady(testwait.Context(b)); err != nil {
 		b.Fatalf("cache not ready: %v", err)
 	}
-	// The first generation logs its warm-up before it releases readiness.
 	if line := awaitBenchWarmUp(b, warmUps); line.Entries != int64(keys) {
 		b.Fatalf("first warm-up delivered %d entries, want %d", line.Entries, keys)
 	}
@@ -220,9 +184,6 @@ func benchmarkStoreRewatch(b *testing.B, keys int) {
 		if err := s.Rewatch(context.Background(), conn); err != nil {
 			b.Fatalf("Rewatch: %v", err)
 		}
-		// Readiness stays released after the first generation, so the new generation's own
-		// warm-up line is what says its scan reached the nil marker. Nothing writes during the
-		// loop, so a full read delivers every key and a resume none.
 		line := awaitBenchWarmUp(b, warmUps)
 		want := int64(keys)
 		if line.Outcome == "resumed" {
