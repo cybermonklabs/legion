@@ -172,8 +172,7 @@ func TestStreamPresenceFollowsEachRead(t *testing.T) {
 				return tc.found, tc.err
 			}
 			clk := clocktest.New(time.Now())
-			presence := newStreamPresence(tc.initial)
-			presence.operatorMade = tc.operatorMade
+			presence := newStreamPresence(tc.initial, bus.MissingStore(bus.Stream, tc.operatorMade, false, natsgo.ErrStreamNotFound))
 			log := &logtest.Recorder{}
 			presence.followRead(t.Context(), publisher.ConnectionChanged(), publisher, clk, slog.New(log))
 			if got := presence.state(); got != tc.want {
@@ -200,7 +199,7 @@ func TestStreamPresenceFollowsEachRead(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			newStreamPresence(streamUnknown).follow(ctx, publisher, clk, slog.New(&logtest.Recorder{}))
+			newStreamPresence(streamUnknown, nil).follow(ctx, publisher, clk, slog.New(&logtest.Recorder{}))
 		}()
 		wantReadAt := func(at time.Time) {
 			t.Helper()

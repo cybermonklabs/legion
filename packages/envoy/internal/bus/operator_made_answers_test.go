@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -103,6 +104,63 @@ func TestAnOperatorMadeOpenTakesOnlyNotFoundAsMissing(t *testing.T) {
 				t.Errorf("after the answer %v KV_%s reads %v, want it never made", row.answer, bucket, err)
 			}
 		})
+	}
+}
+
+func TestAnOperatorMadeHandleOpenNamesAMissingBucketsMaker(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	admin := testnats.Connect(t, uri)
+	t.Cleanup(admin.Close)
+	js, err := admin.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := Connect([]string{uri}, WithEnvironment(operatorMadeEnvironment))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	for _, bucket := range []string{"envoy_handle_gap", SessionBucket} {
+		for _, ensure := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/ensure=%t", bucket, ensure), func(t *testing.T) {
+				if _, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage}); err != nil {
+					t.Fatal(err)
+				}
+				writes := testnats.WatchStreamWrites(t, uri)
+				deleted := make(chan error, 1)
+				remove := func() { deleted <- js.DeleteKeyValue(bucket) }
+				var openErr error
+				if ensure {
+					_, openErr = EnsureKeyValue(testwait.Context(t), client.Conn,
+						armedStreamInfo{JetStreamContext: client.JS(), arm: remove},
+						&nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+				} else {
+					_, openErr = OpenKeyValue(testwait.Context(t), client.Conn,
+						armedLookup{JetStreamContext: client.JS(), arm: remove}, bucket)
+				}
+				if err := testwait.Receive(t, "the bucket to disappear between its two lookups", deleted); err != nil {
+					t.Fatal(err)
+				}
+				if !errors.Is(openErr, jetstream.ErrBucketNotFound) {
+					t.Fatalf("typed lookup's cause = %v, want bucket not found", openErr)
+				}
+				if bucket == SessionBucket {
+					if !errors.Is(openErr, ErrBucketMissing) || !strings.Contains(openErr.Error(), "envoy-infra buckets create") {
+						t.Fatalf("copied bucket's second lookup = %v, want its operator repair", openErr)
+					}
+				} else {
+					var missing *StoreNotMadeError
+					if !errors.As(openErr, &missing) || missing.Stream != "KV_"+bucket || missing.ProcessMakesIt != ensure || missing.Repair() != RepairSessionListener {
+						t.Fatalf("second lookup = %v, want maker-naming missing-store error with creates=%t", openErr, ensure)
+					}
+				}
+				got := writes.Take(t)
+				if len(got) != 1 || got[0] != "$JS.API.STREAM.DELETE.KV_"+bucket {
+					t.Fatalf("stream writes = %v, want only the fixture's deletion", got)
+				}
+			})
+		}
 	}
 }
 

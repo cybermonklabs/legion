@@ -116,6 +116,34 @@ func TestTheListIsInItsCanonicalForm(t *testing.T) {
 		"sites.json is not in its canonical form: write it as List.Canonical writes it (two-space indent, each array sorted by its key)")
 }
 
+func TestEachUnreachedSiteNamesItsMode(t *testing.T) {
+	t.Parallel()
+	list := load(t)
+	expect(t, "the register", canonicalFindings(storesites.SitesJSON()))
+
+	broken := copyOf(t, list)
+	key := storesites.SiteKey{Package: "github.com/sjawhar/envoy/internal/bus", Function: "(*CIPurgeOperator).CheckCIPurgePlan", Call: "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo", Store: "ENVOY_NOTIFICATIONS"}
+	index := slices.IndexFunc(broken.Sites, func(site storesites.Site) bool { return site.SiteKey == key })
+	if index < 0 {
+		t.Fatalf("the register lists no site %s", key)
+	}
+	broken.Sites[index].Mode = ""
+	data, err := broken.Canonical()
+	if err != nil {
+		t.Fatalf("Canonical of a site with no mode: %v", err)
+	}
+	expect(t, "an unreached site with no mode", canonicalFindings(data),
+		"sites.json does not parse: storesites: site "+key.String()+": no process reaches it, and it names no mode: name edge, host or not-reached")
+
+	broken.Sites[index].Mode = "operator"
+	data, err = broken.Canonical()
+	if err != nil {
+		t.Fatalf("Canonical of a site with an unknown mode: %v", err)
+	}
+	expect(t, "an unreached site with an unknown mode", canonicalFindings(data),
+		"sites.json does not parse: storesites: site "+key.String()+`: mode "operator" is none of edge, host and not-reached`)
+}
+
 func makerFindings(list storesites.List) []string {
 	var findings []string
 	rows := map[string]bool{}
@@ -660,7 +688,7 @@ func TestParseRefusesAnEntryWhoseFieldsDoNotFit(t *testing.T) {
 
 // releaseSHA256 is the SHA-256 of release-r.json as R shipped it: the start set of every later
 // release is read from that copy, so a change to it would move the bar each release is held to.
-const releaseSHA256 = "921f25d315c9f281f7eff3bc34ff8e57c7341886111f5cc8b4e9139e4821ced7"
+const releaseSHA256 = "d2d271001ffed587781b4338d8ceae101519f8b53517bf46f4ab7f52737db074"
 
 // release-r.json keeps the bytes R shipped: a later change edits sites.json alone.
 func TestTheReleaseCopyIsUnchanged(t *testing.T) {

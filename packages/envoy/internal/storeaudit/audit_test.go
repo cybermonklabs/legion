@@ -1,6 +1,7 @@
 package storeaudit_test
 
 import (
+	"fmt"
 	"maps"
 	"os"
 	"regexp"
@@ -18,6 +19,16 @@ import (
 
 func TestMain(m *testing.M) {
 	os.Exit(cmdtest.Run(func() int { return storetest.Run(func() int { return testwait.Run(m) }) }))
+}
+
+func servingExits(starts []startReport) []string {
+	var problems []string
+	for i, start := range starts {
+		if start.ReadinessRead && start.ServedAfter != "" && start.Exited {
+			problems = append(problems, fmt.Sprintf("start %d served after %s and exited with code %d before the target stopped it", i+1, start.ServedAfter, start.ExitCode))
+		}
+	}
+	return problems
 }
 
 // register is the register the audit holds the processes to.
@@ -89,18 +100,26 @@ func (c *cluster) withGrant(t *testing.T, list storesites.List, acc *runAccount,
 	return r, fill
 }
 
-// judgeRun fails t on what fails every run. The storeaudit pass records sites, so on it judgeRun
-// judges only those: a store request a server showed that no record holds, a record from a path
-// the register lists no site of, and, for a process with no serving point, a site reached that the
-// register does not mark reached at start by it, since each of such a process's sites counts as
-// reached at start (judgeNoWrites judges the pass's writes). On the untagged pass it judges the
-// rest: a connection the account read refuses, a readiness read after a serving point that did not
-// pass as production's probe passes it, and a store requested that the register names for no site
-// the process reaches under the run's settings.
+// judgeRun fails t on what fails every run. On both passes it fails a start whose readiness the run
+// read and that exited before the target stopped it, and each request a server observation shows
+// that the rig cannot classify or tie to a connection. The storeaudit pass records sites, so on it
+// judgeRun judges only those: a store request a server showed that no confirmed record of the same
+// connection answers for, a record from a path the register lists no site of, and, for a process
+// with no serving point, a site reached that the register does not mark reached at start by it,
+// since each of such a process's sites counts as reached at start (judgeNoWrites judges the pass's
+// writes). On the untagged pass it judges the rest: a connection the account read refuses, a
+// readiness read after a serving point that did not pass as production's probe passes it, and a
+// store requested that the register names for no site the process reaches under the run's settings.
 func judgeRun(t *testing.T, res *result) {
 	t.Helper()
 	list := register(t)
 	run := storesites.Settings(res.Settings)
+	for _, problem := range servingExits(res.Starts) {
+		t.Errorf("%s %s on %s: %s", res.Process, res.Build, res.Account, problem)
+	}
+	for _, problem := range res.ObservationProblems {
+		t.Errorf("%s %s on %s: %s", res.Process, res.Build, res.Account, problem)
+	}
 	if res.Build == storeaudit {
 		for _, request := range res.Unrecorded {
 			t.Errorf("%s %s on %s: %s", res.Process, res.Build, res.Account, request)
@@ -167,11 +186,12 @@ func opensOf(list storesites.List, p string, run storesites.Settings) []storesit
 // process's, and a process's own-hub runs and its runs of a store missing alone are split over parts
 // (ownHubParts, missingAloneParts). rules_go's test main gives shard k of the target's 42 the tests
 // whose place in the binary's list, file by file in name order and each file in source order, is k
-// modulo 42 (testsInShard): this file's 23 tests, then launch_added_test.go's 7, ownhub_test.go's 13
-// and stores_missing_test.go's 7, 50 in all. So the first eight below, each a short test, share
-// their shards with the last eight of the list, and every other test has a shard of its own. Each
-// shard's measured time stays under 450 s; a test added, moved or removed moves every later test to
-// another shard, and the shard count follows the test count less eight.
+// modulo 42: this file's 23 tests, then launch_added_test.go's 7, ownhub_test.go's 13,
+// stores_missing_test.go's 7 and verdicts_test.go's 1, 51 in all. So the first eight below, each a
+// short test, share their shards with the eight tests before verdicts_test.go's, the ninth shares
+// its shard with verdicts_test.go's, which starts no hub, and every other test has a shard of its own.
+// Each shard's measured time stays under 450 s; a test added, moved or removed moves every later
+// test to another shard, and verdicts_test.go comes last in name order so that its test moves none.
 
 // TestNoProcessMaySubscribeOnTheTargetsInboxes holds targetInbox to the release, without a hub: the
 // grant it renders for each process the variable switches allows no subscription that a reply

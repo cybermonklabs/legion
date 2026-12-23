@@ -65,8 +65,10 @@ type run struct {
 	hold time.Duration
 	// until, where set, ends each start's wait for the serving point and its window once it answers
 	// true of the process's output; the start then runs on for untilHold and ends.
-	until     func(out string) bool
-	untilHold time.Duration
+	until       func(out string) bool
+	untilHold   time.Duration
+	retryStore  string
+	retryEvents []string
 	// drives, where set, names the events of the register the run drives (drive): each other is left
 	// undriven. Unset, it drives each one.
 	drives func(event string) bool
@@ -147,10 +149,15 @@ type result struct {
 	Took      string `json:"took"`
 	reached   map[storesites.SiteKey]bool
 	requested map[storeVerb]bool
-	// sent counts each store request the request subscriber saw and each the servers' violation
-	// lines show the grant refused: every request of the run's process, each once.
-	sent map[storeVerb]int
-	// records are the storeaudit pass's records, nil in the untagged pass.
+	// sent is each $JS.API.STREAM. request the members' client-ingress trace shows from a connection
+	// of the run's account other than the rig's: every request of the run's process, each once,
+	// refused ones too, since a server traces a publish before it checks the grant.
+	sent []streamObservation
+	// ObservationProblems are the observations the rig could not classify or tie to a connection.
+	ObservationProblems []string `json:"observation_problems,omitempty"`
+	// RecorderLimit names the one case the recorder may confirm a request the server never saw.
+	RecorderLimit string `json:"recorder_accepted_limit,omitempty"`
+	// records are the storeaudit pass's confirmed records, nil in the untagged pass.
 	records []siteRecord
 	outbox  []watchedEvent
 	// waitedEach are each start's lines that name a store, and remade the stores the first start's
@@ -163,9 +170,12 @@ type result struct {
 type startReport struct {
 	ServedAfter string `json:"served_after,omitempty"`
 	// NamedAfter is how long after the start the run's until answered true, where it has one.
-	NamedAfter string `json:"named_after,omitempty"`
-	Exited     bool   `json:"exited_before_stop"`
-	ExitCode   int    `json:"exit_code"`
+	NamedAfter    string          `json:"named_after,omitempty"`
+	ReadinessRead bool            `json:"readiness_read"`
+	NamingHold    string          `json:"naming_hold,omitempty"`
+	Retries       []retryProgress `json:"retries_after_naming,omitempty"`
+	Exited        bool            `json:"exited_before_stop"`
+	ExitCode      int             `json:"exit_code"`
 }
 
 // storeVerb is one store request: its store ("" for the names and the list) and its verb.
@@ -202,6 +212,9 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 	res := &result{Process: r.process.Name, Build: r.build, Command: r.process.Command, Settings: r.settings, Hub: r.hub,
 		Account: acc.name, Grant: grant, Writes: map[string][]string{}, Fill: fill, Notes: r.notes}
 	ran := time.Now()
+	if r.build == storeaudit {
+		res.RecorderLimit = "A cancellation or close between RequestSent and nats.go's pre-publish check can leave one unsent candidate covering one request of the same run and subject. Write judgments use the untagged server evidence."
+	}
 	defer func() {
 		res.Took = time.Since(ran).Round(time.Second).String()
 		line, err := json.Marshal(res)
@@ -229,6 +242,11 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 		conn.github = githubStandIn(t)
 	}
 	l := newLaunch(t, r.process, r.settings, r.build, conn)
+	var retries *retryObserver
+	if len(r.retryEvents) > 0 {
+		retries = newRetryObserver(t, conn.database, r.retryStore, r.retryEvents)
+		defer retries.close()
+	}
 	began := time.Now()
 	c.startCallout(t, acc, tokens, r.grants, []string{id.entry()})
 	stores := storeNames(list)
@@ -239,6 +257,13 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 	var startedAt []time.Time
 	for i := range starts {
 		name := fmt.Sprintf("%s %s %s start %d", r.process.Name, r.build, acc.name, i+1)
+		recordPath := filepath.Join(dir, fmt.Sprintf("sites-%d.jsonl", i+1))
+		if r.build == storeaudit {
+			l.env["ENVOY_STOREAUDIT_SITES"] = recordPath
+		}
+		if retries != nil {
+			retries.beginStart(t)
+		}
 		s := l.start(t, name)
 		report := startReport{}
 		var until func() bool
@@ -256,9 +281,10 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 		var failures <-chan []string
 		if !served.IsZero() && !r.unread {
 			failures = l.readiness(t, s, stop)
+			report.ReadinessRead = r.process.Readiness != nil
 		}
 		if i == 0 && !served.IsZero() {
-			driven, remade := c.drive(t, list, acc, r, l, s)
+			driven, remade := c.drive(t, list, acc, r, l, s, retries)
 			res.Events, res.remade = append(res.Events, driven...), remade
 		}
 		if r.process.ServingPoint == "" {
@@ -284,22 +310,51 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 				check = time.NewTicker(100 * time.Millisecond)
 				checks = check.C
 			}
+			exited := s.Exited
+			var namedAt time.Time
+			var proof []retryProgress
+			var holdEnded bool
+			pollRetries := func() bool {
+				if retries == nil || namedAt.IsZero() {
+					return retries == nil
+				}
+				proof = retries.read(t, proof)
+				return len(proof) > 0 && !slices.ContainsFunc(proof, func(p retryProgress) bool { return !p.complete() })
+			}
 		window:
 			for {
 				select {
 				case <-wait.C:
+					holdEnded = true
+					if retries != nil && !namedAt.IsZero() {
+						pollRetries()
+					}
 					break window
-				case <-s.Exited:
-					break window
+				case <-exited:
+					if failures == nil && retries == nil {
+						break window
+					}
+					exited = nil
 				case <-samples.C:
-					if r.sample != nil {
+					if r.sample != nil && !s.exited() {
 						r.sample(t)
+					}
+					if retries != nil && !namedAt.IsZero() && pollRetries() && time.Since(namedAt) >= r.untilHold {
+						break window
 					}
 				case <-checks:
 					if !until() {
 						continue
 					}
 					report.NamedAfter = time.Since(s.began).Round(time.Millisecond).String()
+					namedAt = time.Now()
+					if retries != nil {
+						proof = retries.baseline(t, s.Output.String())
+						namedAt, _ = time.Parse(time.RFC3339Nano, proof[0].NamedAt)
+						check.Stop()
+						checks = nil
+						continue
+					}
 					if r.untilHold <= 0 {
 						break window
 					}
@@ -313,6 +368,22 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 			if check != nil {
 				check.Stop()
 			}
+			if retries != nil {
+				if namedAt.IsZero() {
+					proof = retries.read(t, []retryProgress{{EventID: retries.eventID}})
+					report.Retries = proof
+					t.Errorf("%s start %d never named %s before its observation deadline: initial/final event attempts %+v", r.process.Name, i+1, r.retryStore, proof)
+				} else {
+					pollRetries()
+					report.Retries = proof
+					if len(proof) == 0 || slices.ContainsFunc(proof, func(p retryProgress) bool { return !p.complete() }) {
+						t.Errorf("%s start %d ended its observation window before two retries of %s: initial/final event attempts %+v (deadline reached %t)", r.process.Name, i+1, r.retryStore, proof, holdEnded)
+					}
+				}
+			}
+			if !namedAt.IsZero() {
+				report.NamingHold = time.Since(namedAt).Round(time.Millisecond).String()
+			}
 		}
 		if r.during != nil {
 			r.during(t, i, s)
@@ -321,10 +392,14 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 		if failures != nil {
 			res.Readiness = append(res.Readiness, <-failures...)
 		}
-		report.Exited = s.exited()
-		s.stop(t)
+		report.Exited = s.stop(t)
 		if state := s.Cmd.ProcessState; state != nil {
 			report.ExitCode = state.ExitCode()
+		}
+		if r.build == storeaudit {
+			records, problems := resolveRecords(readRecords(t, recordPath))
+			res.records = append(res.records, records...)
+			res.Unrecorded = append(res.Unrecorded, problems...)
 		}
 		res.Starts = append(res.Starts, report)
 		startedAt = append(startedAt, s.began)
@@ -339,8 +414,16 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 	}
 	time.Sleep(2 * time.Second)
 	c.readAccount(t, res, acc, id, began, startedAt)
-	res.requested, res.sent = map[storeVerb]bool{}, map[storeVerb]int{}
+	res.requested = map[storeVerb]bool{}
 	c.readWrites(t, res, listening, marks, acc)
+	var traceProblems []string
+	res.sent, traceProblems = c.streamIngress(t, marks, acc)
+	res.ObservationProblems = append(res.ObservationProblems, traceProblems...)
+	for _, observation := range res.sent {
+		if request, ok := streamRequest(observation.subject); ok {
+			res.requested[request] = true
+		}
+	}
 	for request := range res.requested {
 		res.Requested = append(res.Requested, request.String())
 	}
@@ -350,10 +433,8 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 		res.Outbox = append(res.Outbox, fmt.Sprintf("%s at %s", e.subject, e.at.Format(time.RFC3339Nano)))
 	}
 	if r.build == storeaudit {
-		records := readRecords(t, conn.sitesFile)
-		res.records = records
-		res.Unrecorded = unrecorded(res.sent, records)
-		res.reached, res.Unlisted = attribute(t, list, r.process, records)
+		res.Unrecorded = append(res.Unrecorded, unrecorded(res.sent, res.records, c.memberPorts(t))...)
+		res.reached, res.Unlisted = attribute(t, list, r.process, res.records)
 		for key := range res.reached {
 			res.Sites = append(res.Sites, key.String())
 		}
@@ -427,11 +508,12 @@ func (c *cluster) readAccount(t *testing.T, res *result, acc *runAccount, id ide
 	}
 }
 
-// readWrites reads the run's three sources: its account's audit events and stream requests, as
-// the admin's subscriptions took them, and the members' permissions violation lines of its
-// account since marks. Each records the store requests it shows, and each write. Each leaves out
-// the target's own requests: an audit event or a violation line by the admin's user, and a request
-// whose reply has targetInbox.
+// readWrites reads the run's three write sources: its account's audit events and stream requests,
+// as the admin's subscriptions took them, and the members' permissions violation lines of its
+// account since marks. Each records the store requests it shows and each write, and names a
+// $JS.API.STREAM. subject it cannot read. Each leaves out the target's own requests: an audit event
+// or a violation line by the admin's user, and a request whose reply has targetInbox. None credits a
+// record: the client-ingress trace (streamIngress) gives the requests the records answer for.
 func (c *cluster) readWrites(t *testing.T, res *result, l *listening, marks []int, acc *runAccount) {
 	t.Helper()
 	for _, msg := range l.events.all() {
@@ -451,7 +533,7 @@ func (c *cluster) readWrites(t *testing.T, res *result, l *listening, marks []in
 		if event.Client.User == acc.public {
 			continue
 		}
-		if request, ok := streamRequest(event.Subject); ok {
+		if request, ok := res.observeSubject(event.Subject, sourceAuditEvents); ok {
 			res.requested[request] = true
 			if request.verb.Write() {
 				res.Writes[sourceAuditEvents] = append(res.Writes[sourceAuditEvents], fmt.Sprintf("%s by %q on %s", request, event.Client.Name, event.Server))
@@ -462,9 +544,8 @@ func (c *cluster) readWrites(t *testing.T, res *result, l *listening, marks []in
 		if strings.HasPrefix(msg.Reply, targetInbox+".") {
 			continue
 		}
-		if request, ok := streamRequest(msg.Subject); ok {
+		if request, ok := res.observeSubject(msg.Subject, sourceSubscriber); ok {
 			res.requested[request] = true
-			res.sent[request]++
 			if request.verb.Write() {
 				res.Writes[sourceSubscriber] = append(res.Writes[sourceSubscriber], request.String())
 			}
@@ -477,16 +558,26 @@ func (c *cluster) readWrites(t *testing.T, res *result, l *listening, marks []in
 		}
 		subject, err := strconv.Unquote(strings.TrimSpace(quoted))
 		if err != nil {
+			if strings.Contains(line, "$JS.API.STREAM.") {
+				res.ObservationProblems = append(res.ObservationProblems, "unparseable STREAM publish violation: "+line)
+			}
 			continue
 		}
-		if request, ok := streamRequest(subject); ok {
+		if request, ok := res.observeSubject(subject, sourceViolations); ok {
 			res.requested[request] = true
-			res.sent[request]++
 			if request.verb.Write() {
 				res.Writes[sourceViolations] = append(res.Writes[sourceViolations], line)
 			}
 		}
 	}
+}
+
+func (res *result) observeSubject(subject, source string) (storeVerb, bool) {
+	request, ok := streamRequest(subject)
+	if !ok && strings.HasPrefix(subject, "$JS.API.STREAM.") {
+		res.ObservationProblems = append(res.ObservationProblems, fmt.Sprintf("unclassifiable STREAM observation %q from %s", subject, source))
+	}
+	return request, ok
 }
 
 // streamRequest is the store request of a $JS.API.STREAM. subject.
@@ -495,12 +586,22 @@ func streamRequest(subject string) (storeVerb, bool) {
 	if !ok {
 		return storeVerb{}, false
 	}
-	verb, store, _ := strings.Cut(rest, ".")
-	if verb == "MSG" || verb == "LEADER" || verb == "PEER" {
-		second, stream, _ := strings.Cut(store, ".")
-		verb, store = verb+"."+second, stream
+	verb, store, hasStore := strings.Cut(rest, ".")
+	if verb == "MSG" {
+		second, stream, separated := strings.Cut(store, ".")
+		verb, store, hasStore = verb+"."+second, stream, separated
 	}
-	return storeVerb{store: store, verb: storesites.Verb(verb)}, true
+	v := storesites.Verb(verb)
+	if !slices.Contains(storesites.Verbs, v) {
+		return storeVerb{}, false
+	}
+	if v == storesites.VerbNames || v == storesites.VerbList {
+		return storeVerb{verb: v}, !hasStore
+	}
+	if !hasStore || store == "" || strings.ContainsAny(store, ".*> \t\r\n") {
+		return storeVerb{}, false
+	}
+	return storeVerb{store: store, verb: v}, true
 }
 
 // storeNames are the names a process's output can give the register's stores (namesOf).
@@ -530,7 +631,7 @@ func namingLines(out string, stores []string) []string {
 // first start serves, and answers each it drove, and each store an event deleted and made again,
 // which the process may then name as missing in that start: a failure names an event the rig has
 // no driver for.
-func (c *cluster) drive(t *testing.T, list storesites.List, acc *runAccount, r run, l *launch, s *started) (driven, remade []string) {
+func (c *cluster) drive(t *testing.T, list storesites.List, acc *runAccount, r run, l *launch, s *started, retries *retryObserver) (driven, remade []string) {
 	t.Helper()
 	for _, event := range list.Events {
 		if event.Process != r.process.Name || (r.drives != nil && !r.drives(event.Name)) {
@@ -542,7 +643,7 @@ func (c *cluster) drive(t *testing.T, list storesites.List, acc *runAccount, r r
 			time.Sleep(10 * time.Second)
 			driven = append(driven, fmt.Sprintf("reconnect: %d connections dropped", n))
 		case "role-routed-outbox":
-			driven = append(driven, "role-routed-outbox: "+c.claimRole(t, acc)+", "+roleRoutedComment(t, s))
+			driven = append(driven, "role-routed-outbox: "+c.claimRole(t, acc)+", "+roleRoutedComment(t, s, retries))
 		case "ci-verification-read":
 			driven = append(driven, "ci-verification-read: "+ciVerificationRead(t, s))
 		case "ci-state-recreated":
@@ -577,7 +678,7 @@ func (c *cluster) claimRole(t *testing.T, acc *runAccount) string {
 // roleRoutedComment posts, through Dispatch's API as a person, an issue's comment that mentions a
 // role, which Dispatch's outbox routes by the role's claim (outbox.resolveRole): its first read of
 // the role and session buckets.
-func roleRoutedComment(t *testing.T, s *started) string {
+func roleRoutedComment(t *testing.T, s *started, retries *retryObserver) string {
 	t.Helper()
 	key, out := newIssue(t, s, "AUDIT", `"title":"Role mention","spec":"A role is mentioned."`)
 	if key == "" {
@@ -588,7 +689,11 @@ func roleRoutedComment(t *testing.T, s *started) string {
 	if status != http.StatusCreated && status != http.StatusOK {
 		t.Errorf("post the role-routed comment: %d %s", status, body)
 	}
-	time.Sleep(5 * time.Second)
+	if retries != nil {
+		retries.track(t, key)
+	} else {
+		time.Sleep(5 * time.Second)
+	}
 	return strings.Join(out, ", ")
 }
 

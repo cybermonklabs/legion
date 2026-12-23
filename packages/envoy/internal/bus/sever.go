@@ -20,6 +20,7 @@ type severableDialer struct {
 
 	mu        sync.Mutex
 	open      []weak.Pointer[severableConn]
+	newest    *severableConn
 	severed   bool
 	marks     uint64
 	unwritten int
@@ -57,6 +58,7 @@ func (d *severableDialer) Dial(network, address string) (net.Conn, error) {
 		}
 	}
 	d.open = append(live, weak.Make(kept))
+	d.newest = kept
 	return kept, nil
 }
 
@@ -131,6 +133,7 @@ type severableConn struct {
 	mu          sync.Mutex
 	writeFailed bool
 	marked      bool
+	closed      bool
 }
 
 func (c *severableConn) Write(b []byte) (int, error) {
@@ -151,6 +154,7 @@ func (c *severableConn) setMarked(marked bool) {
 
 func (c *severableConn) Close() error {
 	c.mu.Lock()
+	c.closed = true
 	resetting := c.writeFailed || c.marked
 	c.mu.Unlock()
 	if resetting {

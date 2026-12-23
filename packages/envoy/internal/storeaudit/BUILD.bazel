@@ -69,9 +69,12 @@ go_test(
         "launch_added_test.go",
         "launch_test.go",
         "ownhub_test.go",
+        "retries_test.go",
         "run_test.go",
         "sites_test.go",
         "stores_missing_test.go",
+        "trace_test.go",
+        "verdicts_test.go",
     ],
     data = [
         "//bazel/tools:nats_server_2_15_4",
@@ -86,8 +89,8 @@ go_test(
     env = {"ENVOY_TEST_BINARIES": json.encode(_BINARIES)},  # keep
     # Dispatch's runs take databases of the Postgres server the target's services start.
     services = ["postgres"],  # keep
-    # 42 shards, each one top-level test, or one of the first eight short tests with one of the last
-    # eight (audit_test.go's order deals them), each measured under 450 s.
+    # 42 shards, each one top-level test, or one of the first nine with one of the last nine
+    # (audit_test.go's order deals them), each measured under 450 s.
     shards = 42,  # keep
     # Each shard's builds Job peaked at 8.20 to 9.32 GiB (the test container, its Bazel build and the
     # test together), and a tenth over that passes CI's local memory (.bazelrc, build:ci
@@ -108,6 +111,7 @@ go_test(
         "//packages/envoy/internal/topology",
         "//packages/envoy/natsgrant",
         "//packages/envoy/topology",
+        "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_server_v2//server",
     ],

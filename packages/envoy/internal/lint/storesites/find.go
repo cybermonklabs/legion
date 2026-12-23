@@ -50,12 +50,13 @@ type funcFact struct {
 func (*funcFact) AFact() {}
 
 type found struct {
-	function string
-	call     string
-	store    string
-	folded   bool
-	verbs    []register.Verb
-	pos      token.Pos
+	function     string
+	call         string
+	store        string
+	folded       bool
+	verbs        []register.Verb
+	unclassified string
+	pos          token.Pos
 }
 
 // summary is what one function of the pass's package holds.
@@ -265,16 +266,18 @@ func (s *scope) read(body ast.Node, function string) ([]found, []Entry) {
 func (s *scope) found(function, callee string, pos token.Pos, requests []request, entries *[]Entry) []found {
 	stores := map[string][]register.Verb{}
 	var unfolded []register.Verb
+	var sites []found
 	for _, req := range requests {
 		for _, store := range s.classify(req, entries) {
-			if store.folded {
+			if store.unclassified != "" {
+				sites = append(sites, found{function: function, call: callee, unclassified: store.unclassified, pos: pos})
+			} else if store.folded {
 				stores[store.name] = mergeVerbs(stores[store.name], req.verbsOf(store))
 			} else {
 				unfolded = mergeVerbs(unfolded, req.verbsOf(store))
 			}
 		}
 	}
-	var sites []found
 	for name, verbs := range stores {
 		sites = append(sites, found{function: function, call: callee, store: name, folded: true, verbs: verbs, pos: pos})
 	}
@@ -326,9 +329,10 @@ func (s *scope) valueRequests(id *ast.Ident, selector *ast.SelectorExpr) (string
 
 // classified is a store a request names, and the verb it sends where its subject named it.
 type classified struct {
-	name   string
-	folded bool
-	verb   register.Verb
+	name         string
+	folded       bool
+	verb         register.Verb
+	unclassified string
 }
 
 func (r request) verbsOf(store classified) []register.Verb {
@@ -353,7 +357,9 @@ func (s *scope) classify(req request, entries *[]Entry) []classified {
 		}
 		if !req.t.unknowable() && len(rest) > 0 {
 			*entries = append(*entries, Entry{Subject: true, Template: req.t})
+			return nil
 		}
+		return []classified{{unclassified: templateKey(req.t)}}
 	case strings.HasPrefix(streamAPI, text) && len(rest) > 0 && (rest[0].Kind == param || rest[0].Kind == spread) && !req.t.unknowable():
 		*entries = append(*entries, Entry{Subject: true, Template: req.t})
 	}

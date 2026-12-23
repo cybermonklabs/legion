@@ -808,7 +808,8 @@
       "verbs": [
         "INFO"
       ],
-      "reached": []
+      "reached": [],
+      "mode": "not-reached"
     },
     {
       "package": "github.com/sjawhar/envoy/internal/bus",
@@ -819,7 +820,8 @@
       "verbs": [
         "PURGE"
       ],
-      "reached": []
+      "reached": [],
+      "mode": "not-reached"
     },
     {
       "package": "github.com/sjawhar/envoy/internal/bus",
@@ -830,7 +832,8 @@
       "verbs": [
         "MSG.GET"
       ],
-      "reached": []
+      "reached": [],
+      "mode": "not-reached"
     },
     {
       "package": "github.com/sjawhar/envoy/internal/bus",
@@ -841,7 +844,8 @@
       "verbs": [
         "INFO"
       ],
-      "reached": []
+      "reached": [],
+      "mode": "not-reached"
     },
     {
       "package": "github.com/sjawhar/envoy/internal/bus",
@@ -5627,7 +5631,8 @@
       "verbs": [
         "INFO"
       ],
-      "reached": []
+      "reached": [],
+      "mode": "not-reached"
     },
     {
       "package": "github.com/sjawhar/envoy/internal/store",

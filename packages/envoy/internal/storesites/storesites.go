@@ -355,8 +355,8 @@ func Load() (List, error) {
 
 // Parse reads a register. It refuses a field it does not know and an entry whose fields do not
 // fit: a reach with When or By that neither opens nor probes, or an open or a probe without
-// them; a reach with Probe that does not probe, or a probe without it; and a verb, a use, a mode
-// or a kind it does not know.
+// them; a reach with Probe that does not probe, or a probe without it; an unreached site with no
+// mode; and a verb, a use, a mode or a kind it does not know.
 func Parse(data []byte) (List, error) {
 	var list List
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -396,6 +396,9 @@ func (l List) check() error {
 		}
 		if !slices.Contains([]string{"", ModeEdge, ModeHost, ModeNotReached}, site.Mode) {
 			errs = append(errs, fmt.Errorf("site %s: mode %q is none of edge, host and not-reached", site.SiteKey, site.Mode))
+		}
+		if len(site.Reached) == 0 && site.Mode == "" {
+			errs = append(errs, fmt.Errorf("site %s: no process reaches it, and it names no mode: name edge, host or not-reached", site.SiteKey))
 		}
 		for _, reach := range site.Reached {
 			if err := reach.check(); err != nil {

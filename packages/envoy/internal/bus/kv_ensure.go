@@ -140,7 +140,7 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 	if err != nil {
 		return KeyValue{}, err
 	}
-	handle, err := wrapKeyValue(ctx, conn, kv, created, startSendsAgain)
+	handle, err := wrapKeyValue(ctx, conn, kv, created, startSendsAgain, mode)
 	if err == nil && created && (config.Replicas > 1 || createdElsewhere) {
 		err = awaitStreamLeader(ctx, logger, js, afterCreate, stream)
 	}

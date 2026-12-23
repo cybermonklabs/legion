@@ -331,13 +331,16 @@ func (s *started) exited() bool {
 	}
 }
 
-// stop sends the process SIGTERM, as a deploy stops it, and waits for it to exit.
-func (s *started) stop(t *testing.T) {
+// stop sends the process SIGTERM, as a deploy stops it, unless it has exited, waits for it to exit,
+// and says whether it had exited before the stop.
+func (s *started) stop(t *testing.T) bool {
 	t.Helper()
-	if !s.exited() {
+	exited := s.exited()
+	if !exited {
 		s.Terminate(t)
 	}
 	s.WaitExit(t, "SIGTERM at the end of its run")
+	return exited
 }
 
 // probe is one HTTP read of a started process's own port.

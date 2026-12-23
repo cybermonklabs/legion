@@ -8,7 +8,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
@@ -63,12 +62,12 @@ type streamPresenceReader interface {
 }
 
 type streamPresence struct {
-	current      atomic.Uint32
-	operatorMade bool
+	current atomic.Uint32
+	missing error
 }
 
-func newStreamPresence(state streamState) *streamPresence {
-	p := &streamPresence{}
+func newStreamPresence(state streamState, missing error) *streamPresence {
+	p := &streamPresence{missing: missing}
 	p.current.Store(uint32(state))
 	return p
 }
@@ -142,7 +141,7 @@ func (p *streamPresence) followRead(ctx context.Context, changed <-chan struct{}
 	switch {
 	case next == streamMissing:
 		// Dispatch's client (bus.Connect) owns no stream, so Dispatch never makes it.
-		log.Error("dispatch: the NATS stream is missing; each event still owed a publish waits in the outbox until the stream is made again", "stream", notificationStreamName, "error", bus.MissingStore(bus.Stream, p.operatorMade, false, natsgo.ErrStreamNotFound))
+		log.Error("dispatch: the NATS stream is missing; each event still owed a publish waits in the outbox until the stream is made again", "stream", notificationStreamName, "error", p.missing)
 	case next == streamPresent && previous == streamMissing:
 		log.Info("dispatch: the NATS stream is back", "stream", notificationStreamName)
 	case next == streamUnknown:

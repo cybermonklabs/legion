@@ -5,6 +5,8 @@ import (
 	"context"
 	"log/slog"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -49,8 +51,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 			state.exitBoot()
 		}
 		closeNATS = func() { closeNATSOnExit(clk, "publisher", natsClient.Close) }
-		presence = newStreamPresence(streamState)
-		presence.operatorMade = natsClient.StreamsOperatorMade()
+		presence = newStreamPresence(streamState, bus.MissingStore(bus.Stream, natsClient.StreamsOperatorMade(), false, natsgo.ErrStreamNotFound))
 		go presence.follow(state.ctx, natsClient, clk, logger)
 	}
 

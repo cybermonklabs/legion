@@ -1,14 +1,18 @@
 //go:build !storeaudit
 
-// Package siterecord holds the hook points of the store audit's site recorder: internal/bus calls
-// JetStream and JetStreamNew around each JetStream handle it makes, Raw at each raw stream request
-// it sends, and Spawn and Adopt around each goroutine of its own that sends a request for its
-// caller. In a build without the storeaudit tag, production's, each hook does nothing and hands its
-// handle back as it was given. The storeaudit build (siterecord_storeaudit.go) records the callers
-// of each stream request, so the audit (internal/storeaudit) tells which site sent it.
+// Package siterecord holds the hook points of the store audit's site recorder: internal/bus adds
+// LegacyTrace and TypedTrace to each JetStream handle it makes, wraps each handle in JetStream or
+// JetStreamNew, calls Raw at each raw stream request it sends and Denied at each publish refusal,
+// and calls Spawn and Adopt around each goroutine of its own that sends a request for its caller.
+// In a build without the storeaudit tag, production's, each hook does nothing, gives no option and
+// hands its handle back as it was given. The storeaudit build (siterecord_storeaudit.go) records
+// each stream request with its callers and confirms that it reached the server, so the audit
+// (internal/storeaudit) tells which site sent it.
 package siterecord
 
 import (
+	"context"
+
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 )
@@ -16,11 +20,28 @@ import (
 // Token carries a goroutine's callers to a goroutine it starts (Spawn, Adopt).
 type Token struct{}
 
-func JetStream(js nats.JetStreamContext) nats.JetStreamContext { return js }
+// Request is a raw stream request the recorder follows (Raw).
+type Request struct{}
+
+func JetStream(js nats.JetStreamContext, _ *nats.Conn) nats.JetStreamContext { return js }
 
 func JetStreamNew(js jetstream.JetStream) jetstream.JetStream { return js }
 
-func Raw(string) {}
+func LegacyTrace(*nats.Conn) []nats.JSOpt { return nil }
+
+func TypedTrace(*nats.Conn) []jetstream.JetStreamOpt { return nil }
+
+func Denied(*nats.Conn) {}
+
+func Raw(context.Context, *nats.Conn, string) Request { return Request{} }
+
+func (Request) Published() {}
+
+func (Request) Answered() {}
+
+func (Request) Returned(error) {}
+
+func (Request) Dropped() {}
 
 func Spawn() Token { return Token{} }
 

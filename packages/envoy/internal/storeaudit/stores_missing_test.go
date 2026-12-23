@@ -100,10 +100,14 @@ func eachNeededStoreMissingAloneIsNamed(t *testing.T, name string, k int) {
 					r.grant = grantRelease + ", alone: a run of a store missing alone takes no reduced-grant run"
 					r.until, r.untilHold = named, hold
 					r.unread = true
+					r.retryStore, r.retryEvents = store, repeatedEventsReaching(list, name, settings, store)
 					r.drives = func(event string) bool { return events[event] }
 					r.notes = []string{
 						fmt.Sprintf("each start runs on %s after the line that names %s: %s", hold, store, why),
 						"no readiness read: a run on a hub that lacks a store the process needs judges none",
+					}
+					if len(r.retryEvents) > 0 {
+						r.notes[0] = fmt.Sprintf("each start runs on after the line that names %s until %s; elapsed hold and attempts are in each start's report, within the unchanged %s window", store, why, r.window(t))
 					}
 					res := c.execute(t, list, acc, r, fill)
 					judgeRun(t, res)
@@ -154,12 +158,15 @@ var loopRetry = map[string]time.Duration{
 // holdAfterNaming is how long a start of p under run on a hub that lacks store runs on after it names
 // the store: two retry intervals of the store, the longest period after which an open of it that p
 // reaches comes again, so that a create on a later try shows; and the line that says why. An open
-// that only an event reaches, which the run drives once, comes no more, and nor does the open of a
-// start that ends.
+// that an event reaches comes again only where p retries the event (eventRetries), on a backoff the
+// event's attempts persist rather than on a period, so the run holds until the database shows two
+// retries of that event naming the store (retryObserver). An event that p does not retry comes no
+// more once the run drives it, and nor does the open of a start that ends.
 func holdAfterNaming(t *testing.T, list storesites.List, p storesites.Process, run storesites.Settings, store string) (time.Duration, string) {
 	t.Helper()
 	var interval time.Duration
 	periods := map[string]time.Duration{}
+	var repeated []string
 	for _, site := range list.Sites {
 		if site.Store != store {
 			continue
@@ -169,7 +176,9 @@ func holdAfterNaming(t *testing.T, list storesites.List, p storesites.Process, r
 				continue
 			}
 			var period time.Duration
-			switch task, loop := strings.CutPrefix(reach.By, storesites.ByLoop); {
+			task, loop := strings.CutPrefix(reach.By, storesites.ByLoop)
+			event, eventReach := strings.CutPrefix(reach.By, storesites.ByEvent)
+			switch {
 			case reach.By == storesites.ByStart && p.Command[0] == "envoy-listener":
 				period = startRetry
 			case loop:
@@ -177,6 +186,15 @@ func holdAfterNaming(t *testing.T, list storesites.List, p storesites.Process, r
 				if period, known = loopRetry[task]; !known {
 					t.Fatalf("the register names the periodic task %s of %s, which opens %s, and the rig knows no period of it", task, p.Name, store)
 				}
+			case eventReach:
+				retries, known := eventRetries[event]
+				if !known {
+					t.Fatalf("the rig knows no retry behavior of event %s of %s", event, p.Name)
+				}
+				if retries && !slices.Contains(repeated, event) {
+					repeated = append(repeated, event)
+				}
+				continue
 			default:
 				continue
 			}
@@ -184,8 +202,15 @@ func holdAfterNaming(t *testing.T, list storesites.List, p storesites.Process, r
 			interval = max(interval, period)
 		}
 	}
+	if len(repeated) > 0 {
+		var why []string
+		for _, event := range repeated {
+			why = append(why, retryDescription(event))
+		}
+		return 2 * interval, strings.Join(why, "; ")
+	}
 	if interval == 0 {
-		return 0, "no open of it comes again: the run drives each event once, and a start of " + p.Name + " that lacks a store it opens ends"
+		return 0, "no open of it comes again: the driven events do not retry, and a start of " + p.Name + " that lacks a store it opens ends"
 	}
 	var by []string
 	for _, reach := range slices.Sorted(maps.Keys(periods)) {

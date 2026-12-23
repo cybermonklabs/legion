@@ -104,8 +104,12 @@ func requestStreamCreate(conn *nats.Conn, wait time.Duration, cfg *nats.StreamCo
 		return streamCreateUnconfirmed, err
 	}
 	subject := jsAPI("STREAM.CREATE", cfg.Name)
-	siterecord.Raw(subject)
+	recorded := siterecord.Raw(ctx, conn, subject)
 	msg, err := conn.RequestWithContext(ctx, subject, payload)
+	if err == nil {
+		recorded.Answered()
+	}
+	recorderReturned(recorded, err)
 	if err != nil {
 		return streamCreateUnconfirmed, err
 	}

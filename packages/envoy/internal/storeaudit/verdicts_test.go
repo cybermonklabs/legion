@@ -1,0 +1,232 @@
+package storeaudit_test
+
+import (
+	"encoding/json"
+	"go/ast"
+	"go/token"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/storesites"
+)
+
+// TestTheAuditRequiresObservedRequestsAndCompleteRuns holds the audit's judgments to their inputs,
+// without a hub: a server-observed request needs a confirmed record of its own connection and
+// subject, a trace line the rig cannot read or tie to a connection fails, a serving start that exits
+// before the target stops it fails, a missing-store hold needs two persisted retries after the
+// naming line, and an aliased call keeps its site. Each row fails where its judgment is removed.
+func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
+	t.Run("confirmed exact socket requests", func(t *testing.T) {
+		candidate := siteRecord{ID: 1, Event: "candidate", Package: "github.com/nats-io/nats.go", Type: "JetStream", Method: "Subscribe", Subject: "$JS.API.STREAM.NAMES", Verb: "NAMES", LocalAddr: "127.0.0.1:40001", RemoteAddr: "127.0.0.1:4222"}
+		observed := streamObservation{member: "n1", client: "127.0.0.1:40001", subject: "$JS.API.STREAM.NAMES", source: "n1:100"}
+		confirmed := siteRecord{ID: 1, Event: "confirmed"}
+		for _, row := range []struct {
+			name         string
+			events       []siteRecord
+			observed     []streamObservation
+			wantProblems int
+		}{
+			{"unhooked NAMES beside a bound durable", nil, []streamObservation{observed}, 1},
+			{"sent candidate without completion", []siteRecord{candidate}, []streamObservation{observed}, 1},
+			{"dropped candidate", []siteRecord{candidate, {ID: 1, Event: "dropped"}}, []streamObservation{observed}, 1},
+			{"confirmed request", []siteRecord{candidate, confirmed}, []streamObservation{observed}, 0},
+			{"two real requests need two candidates", []siteRecord{candidate, confirmed}, []streamObservation{observed, {member: "n1", client: observed.client, subject: observed.subject, source: "n1:200"}}, 1},
+			{"another socket cannot substitute", []siteRecord{candidate, confirmed}, []streamObservation{{member: "n1", client: "127.0.0.1:40002", subject: observed.subject, source: "n1:100"}}, 1},
+			{"another member cannot substitute", []siteRecord{candidate, confirmed}, []streamObservation{{member: "n2", client: observed.client, subject: observed.subject, source: "n2:100"}}, 1},
+			{"another exact subject cannot substitute", []siteRecord{candidate, confirmed}, []streamObservation{{member: "n1", client: observed.client, subject: "$JS.API.STREAM.INFO.KV_envoy_sessions", source: "n1:100"}}, 1},
+			{"duplicate candidate id invalidates credit", []siteRecord{candidate, candidate, confirmed}, []streamObservation{observed}, 2},
+			{"duplicate confirmation invalidates credit", []siteRecord{candidate, confirmed, confirmed}, []streamObservation{observed}, 2},
+			{"duplicate observation fails without spending twice", []siteRecord{candidate, confirmed}, []streamObservation{observed, observed}, 1},
+			{"unknown stream observation fails", nil, []streamObservation{{member: "n1", client: observed.client, subject: "$JS.API.STREAM.SNAPSHOT.KV_envoy_sessions", source: "n1:100"}}, 1},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				records, problems := resolveRecords(row.events)
+				problems = append(problems, unrecorded(row.observed, records, map[string]string{"4222": "n1", "4223": "n2"})...)
+				if len(problems) != row.wantProblems {
+					t.Fatalf("problems = %v, want %d", problems, row.wantProblems)
+				}
+			})
+		}
+		t.Run("repeated confirmed requests stay repeated", func(t *testing.T) {
+			second := candidate
+			second.ID = 2
+			records, problems := resolveRecords([]siteRecord{candidate, confirmed, second, {ID: 2, Event: "confirmed"}})
+			other := observed
+			other.source = "n1:200"
+			problems = append(problems, unrecorded([]streamObservation{observed, other}, records, map[string]string{"4222": "n1"})...)
+			if len(problems) != 0 {
+				t.Fatal(problems)
+			}
+		})
+		t.Run("confirmation preserves causal frames", func(t *testing.T) {
+			var event siteRecord
+			if err := json.Unmarshal([]byte(`{"id":9,"event":"candidate","subject":"$JS.API.STREAM.INFO.S","store":"S","frames":[{"function":"caller","file":"caller.go","line":7}]}`), &event); err != nil {
+				t.Fatal(err)
+			}
+			records, problems := resolveRecords([]siteRecord{event, {ID: 9, Event: "confirmed"}})
+			if len(problems) != 0 || len(records) != 1 || len(records[0].Frames) != 1 || records[0].Frames[0].Function != "caller" {
+				t.Fatalf("records = %+v, problems = %v", records, problems)
+			}
+		})
+	})
+	t.Run("client ingress trace", func(t *testing.T) {
+		for _, row := range []struct {
+			name, line, subject string
+			want                bool
+			bad                 bool
+		}{
+			{"PUB", `[1] 2026/12/23 01:00:00.000001 [TRC] 127.0.0.1:40001 - cid:9 - "v:go:dispatch" - "RUN01/dispatch/machine" - <<- [PUB $JS.API.STREAM.NAMES _INBOX.x 2]`, "$JS.API.STREAM.NAMES", true, false},
+			{"HPUB IPv6", `[TRC] [::1]:40001 - cid:9 - <<- [HPUB $JS.API.STREAM.INFO.S _INBOX.x 12 14]`, "$JS.API.STREAM.INFO.S", true, false},
+			{"route forward", `[TRC] 127.0.0.1:40001 - rid:9 - <<- [PUB $JS.API.STREAM.NAMES _INBOX.x 2]`, "", false, false},
+			{"route HMSG", `[TRC] 127.0.0.1:40001 - rid:9 - <<- [HMSG RUN01 $JS.API.STREAM.NAMES 2 4]`, "", false, false},
+			{"system connection", `[TRC] SYSTEM - <<- [PUB $JS.API.STREAM.NAMES _INBOX.x 2]`, "", false, false},
+			{"outgoing", `[TRC] 127.0.0.1:40001 - cid:9 - ->> [MSG $JS.API.STREAM.NAMES 1 2]`, "", false, false},
+			{"payload is not ingress", `[TRC] 127.0.0.1:40001 - cid:9 - <<- MSG_PAYLOAD: ["$JS.API.STREAM.NAMES"]`, "", false, false},
+			{"bad PUB arity", `[TRC] 127.0.0.1:40001 - cid:9 - <<- [PUB $JS.API.STREAM.NAMES]`, "", false, true},
+			{"bad byte count", `[TRC] 127.0.0.1:40001 - cid:9 - <<- [PUB $JS.API.STREAM.NAMES _INBOX.x nope]`, "", false, true},
+			{"unparseable endpoint", `[TRC] localhost:40001 - cid:9 - <<- [PUB $JS.API.STREAM.NAMES _INBOX.x 2]`, "", false, true},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				got, ok, err := parseIngress("n1", 17, row.line)
+				if ok != row.want || (err != nil) != row.bad || got.subject != row.subject {
+					t.Fatalf("observation = %+v, %t, %v", got, ok, err)
+				}
+				if ok && got.source != "n1:17" {
+					t.Fatalf("source = %q", got.source)
+				}
+			})
+		}
+		for _, subject := range []string{"$JS.API.STREAM.", "$JS.API.STREAM.INFO", "$JS.API.STREAM.MSG.GET", "$JS.API.STREAM.NAMES.extra", "$JS.API.STREAM.SNAPSHOT.S"} {
+			if _, ok := streamRequest(subject); ok {
+				t.Errorf("classified malformed or unknown subject %q", subject)
+			}
+		}
+		acc := &runAccount{name: "RUN01", public: "ADMIN"}
+		for _, conn := range []connection{{Account: "RUN01", User: "ADMIN"}, {Account: "$SYS", User: "system"}, {Account: "HUB", User: "hub"}, {Account: "RUN01", Name: adminName(acc)}} {
+			if !rigConnection(conn, acc) {
+				t.Errorf("rig connection counted as process: %+v", conn)
+			}
+		}
+		if rigConnection(connection{Account: "RUN01", User: "dispatch/machine", Name: "dispatch"}, acc) {
+			t.Fatal("the process's own connection was excluded")
+		}
+		var evidence result
+		evidence.observeSubject("$JS.API.STREAM.SNAPSHOT.S", sourceSubscriber)
+		if len(evidence.ObservationProblems) != 1 {
+			t.Fatal("unknown raw evidence disappeared")
+		}
+	})
+	t.Run("serving process lifetime", func(t *testing.T) {
+		for _, row := range []struct {
+			name   string
+			starts []startReport
+			want   int
+		}{
+			{"zero exit after serving", []startReport{{ServedAfter: "1s", ReadinessRead: true, Exited: true, ExitCode: 0}}, 1},
+			{"nonzero exit after serving", []startReport{{ServedAfter: "1s", ReadinessRead: true, Exited: true, ExitCode: 7}}, 1},
+			{"target stops serving process", []startReport{{ServedAfter: "1s", ReadinessRead: true, ExitCode: 0}}, 0},
+			{"empty hub refuses start", []startReport{{Exited: true, ExitCode: 1}}, 0},
+			{"reach back ends naturally", []startReport{{Exited: true, ExitCode: 0}}, 0},
+			{"restart exits too", []startReport{{ServedAfter: "1s", ReadinessRead: true}, {ServedAfter: "1s", ReadinessRead: true, Exited: true}}, 1},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				if got := servingExits(row.starts); len(got) != row.want {
+					t.Fatalf("judgment = %v, want %d failures", got, row.want)
+				}
+			})
+		}
+	})
+	t.Run("persisted retry evidence", func(t *testing.T) {
+		proof := retryProgress{EventID: 42, Initial: 4, Final: 4}
+		if proof.complete() {
+			t.Fatal("the naming attempt counted as a retry")
+		}
+		proof.Final = 5
+		if proof.complete() {
+			t.Fatal("one subsequent attempt counted as two retries")
+		}
+		proof.Final, proof.Failures = 6, 1
+		if proof.complete() {
+			t.Fatal("another failure counted as a missing-store retry")
+		}
+		proof.Failures = 2
+		if !proof.complete() {
+			t.Fatal("two subsequent attempts were not enough")
+		}
+		named := time.Date(2026, 12, 23, 17, 21, 23, 379000000, time.UTC)
+		for _, row := range []struct {
+			name                   string
+			initial, first, second int
+		}{
+			{"first start", 1, 2, 3},
+			{"persisted restart", 4, 5, 6},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				p := retryProgress{EventID: 42}
+				p.observe(row.initial, "KV_envoy_sessions"+notMadeByTheVariable, named, "KV_envoy_sessions", named)
+				p.observe(row.first, "KV_other"+notMadeByTheVariable, named.Add(time.Second), "KV_envoy_sessions", named)
+				p.observe(row.first, "KV_envoy_sessions"+notMadeByTheVariable, named.Add(-time.Millisecond), "KV_envoy_sessions", named)
+				if p.complete() || p.Failures != 0 || p.Initial != row.initial {
+					t.Fatalf("unrelated or pre-naming attempts counted: %+v", p)
+				}
+				p.observe(row.first, "KV_envoy_sessions"+notMadeByTheVariable, named.Add(time.Second), "KV_envoy_sessions", named)
+				p.observe(row.second, "KV_envoy_sessions"+notMadeByTheVariable, named.Add(3*time.Second), "KV_envoy_sessions", named)
+				p.Final = row.second
+				if !p.complete() || !slices.Equal(p.Ordinals, []int{row.first, row.second}) {
+					t.Fatalf("two retries missing: %+v", p)
+				}
+			})
+		}
+		proof = retryProgress{Initial: 0, Final: 2}
+		if proof.complete() {
+			t.Fatal("an unknown event counted as retry evidence")
+		}
+		list := register(t)
+		p := processNamed(t, list, storesites.Dispatch)
+		settings := productionRun(p, appliedHub, untagged, true).settings
+		for _, line := range []string{
+			`time=2026-12-23T17:21:23.379Z level=ERROR error="KV_envoy_sessions is missing, and ENVOY_STREAMS_OPERATOR_MADE=1 makes no store: repair"`,
+			`{"time":"2026-12-23T17:21:23.379Z","error":"KV_envoy_sessions is missing, and ENVOY_STREAMS_OPERATOR_MADE=1 makes no store: repair"}`,
+		} {
+			at, err := namingMoment(line, "KV_envoy_sessions")
+			if err != nil || at.Format(time.RFC3339Nano) != "2026-12-23T17:21:23.379Z" {
+				t.Fatalf("naming moment = %s (%v)", at, err)
+			}
+		}
+		if _, err := namingMoment("KV_envoy_sessions is missing, and ENVOY_STREAMS_OPERATOR_MADE=1 makes no store: repair", "KV_envoy_sessions"); err == nil {
+			t.Fatal("an undated naming line supplied retry timing")
+		}
+		if got := repeatedEventsReaching(list, p.Name, settings, "KV_envoy_sessions"); !slices.Equal(got, []string{"role-routed-outbox"}) {
+			t.Fatalf("repeated events = %v", got)
+		}
+	})
+	t.Run("listed aliases keep attribution", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.Mkdir(filepath.Join(root, "fixture"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(root, "fixture", "alias.go")
+		if err := os.WriteFile(path, []byte("package fixture\nfunc read(js any) {\n lookup := js.StreamInfo\n lookup(\"S\")\n lookup(\"S\")\n}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		old := moduleRoot
+		moduleRoot = root
+		defer func() { moduleRoot = old }()
+		sources := syntax{fset: token.NewFileSet(), files: map[string]*ast.File{}}
+		for i, line := range []int{4, 5} {
+			ordinals, _ := sources.callsAt(modulePath+"/fixture", path, line)
+			if ordinal, ok := ordinals["StreamInfo"]; !ok || ordinal != i {
+				t.Errorf("alias at line %d = %v, want StreamInfo ordinal %d", line, ordinals, i)
+			}
+			record := siteRecord{Subject: "$JS.API.STREAM.INFO.S", Store: "S", Frames: []recordFrame{{Function: modulePath + "/fixture.read", File: path, Line: line}}}
+			key := storesites.SiteKey{Package: modulePath + "/fixture", Function: "read", Call: "(github.com/nats-io/nats.go.JetStreamContext).StreamInfo", Store: "S", Ordinal: i}
+			reached, unlisted := attribute(t, storesites.List{Sites: []storesites.Site{{SiteKey: key}}}, storesites.Process{Command: []string{"envoy-listener"}}, []siteRecord{record})
+			if !reached[key] || len(unlisted) != 0 {
+				t.Fatalf("alias record reached %v, unlisted %v", reached, unlisted)
+			}
+		}
+	})
+}

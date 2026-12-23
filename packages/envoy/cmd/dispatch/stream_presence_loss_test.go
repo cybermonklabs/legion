@@ -51,7 +51,7 @@ func TestAStreamReadLostWithItsConnectionLeavesPresenceUnknownAndIsReadAgain(t *
 	}
 
 	hold.Restore()
-	presence := newStreamPresence(state)
+	presence := newStreamPresence(state, nil)
 	followCtx, stop := context.WithCancel(testwait.Context(t))
 	followed := make(chan struct{})
 	go func() {
