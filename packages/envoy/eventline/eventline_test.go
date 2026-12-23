@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -585,6 +586,47 @@ func TestALineTheQueueHasNoBytesForIsLostAsAGap(t *testing.T) {
 	}
 }
 
+// A queued line holds only the strings the queue counts against its bytes: while the output takes
+// nothing, lines whose session is trimmed out of a megabyte of spaces, each a substring of a
+// megabyte of its own that the queue does not count, grow the heap by a few lines' worth while
+// they wait, not by the megabytes they were cut from. Once the output takes them again each names
+// its trimmed session.
+//
+//nolint:paralleltest // eventline.InstallForTest replaces the process's Log, and the test reads the heap, which tests beside it would grow.
+func TestAQueuedLineHoldsOnlyTheStringsTheQueueCounts(t *testing.T) {
+	const megabyte, written = 1 << 20, 16
+	output := &heldOutput{}
+	log, restore := eventline.InstallForTest(eventline.Listener, "replica-a", output, eventline.MarkEvery(time.Hour))
+	t.Cleanup(restore)
+	log.Flush()
+	waiting, release := output.hold()
+	t.Cleanup(release)
+	eventline.NewSessionStart("ses_written").Write()
+	within(t, "the Log's writer wrote to the output", waiting)
+	heap := func() int64 {
+		runtime.GC()
+		var stats runtime.MemStats
+		runtime.ReadMemStats(&stats)
+		return int64(stats.HeapAlloc)
+	}
+	before := heap()
+	for i := range written {
+		eventline.NewSessionStart(strings.TrimSpace(fmt.Sprintf("ses_%02d", i) + strings.Repeat(" ", megabyte))).Write()
+	}
+	if grown := heap() - before; grown > megabyte {
+		t.Fatalf("while %d lines wait in the queue the heap grew %d bytes, want a few lines' worth, under %d", written, grown, megabyte)
+	}
+	release()
+	log.Flush()
+	want := []string{"envoy.mark 1", "ses_written 2"}
+	for i := range written {
+		want = append(want, fmt.Sprintf("ses_%02d %d", i, i+3))
+	}
+	if got := sessionsAndLines(decodeLines(t, output.String())); !slices.Equal(got, want) {
+		t.Fatalf("the output took %q; want %q", got, want)
+	}
+}
+
 // A stop writes what was queued before it: it waits for an output that takes lines again, and it
 // waits no longer than 5 seconds for one that takes nothing. A line written after it is still
 // written, in its turn, since a program can write one between its stop and its exit.
@@ -646,7 +688,8 @@ func TestAStopWritesWhatWasQueuedWithinItsBound(t *testing.T) {
 // A stop by a deadline waits for the queued lines until that deadline at the latest, however long
 // the output takes nothing, and not at all once it has passed; called again, it waits again by its
 // own deadline. A mark that waits on the program's count of roles held does not hold it past its
-// deadline either. With no Log installed it waits for nothing.
+// deadline either, the first mark, which the registration of that count writes, among them. With
+// no Log installed it waits for nothing.
 //
 //nolint:paralleltest // eventline.InstallForTest replaces the process's Log.
 func TestAStopByADeadlineWaitsNoLaterThanIt(t *testing.T) {
@@ -690,6 +733,26 @@ func TestAStopByADeadlineWaitsNoLaterThanIt(t *testing.T) {
 			}
 			close(answer)
 		})
+	})
+	t.Run("the first mark waiting on the roles held", func(t *testing.T) {
+		// Outside a synctest bubble: a stop held on a lock the first mark holds waits on a mutex,
+		// which a bubble does not count as durably blocked, so there it would hang, not fail.
+		_, restore := eventline.InstallForTest(eventline.Listener, "replica-a", io.Discard, eventline.MarkEvery(time.Hour), eventline.AwaitRolesHeld())
+		t.Cleanup(restore)
+		counting, answer := make(chan struct{}), make(chan struct{})
+		t.Cleanup(func() { close(answer) })
+		go eventline.RegisterRolesHeld(func() int {
+			close(counting)
+			<-answer
+			return 1
+		})
+		within(t, "the first mark asked for the roles held", counting)
+		stopped := make(chan struct{})
+		go func() {
+			defer close(stopped)
+			eventline.StopBy(time.Now().Add(100 * time.Millisecond))
+		}()
+		within(t, "a stop by 100ms from now returned while the first mark waited on the roles held", stopped)
 	})
 	t.Run("no Log", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {

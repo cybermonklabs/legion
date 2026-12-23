@@ -22,6 +22,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -37,17 +38,24 @@ const (
 	Daemon         Program = "daemon"
 )
 
-// Option sets how a Log marks.
+// Option sets how a Log marks and how many entries its queue holds.
 type Option func(*options)
 
 type options struct {
 	markEvery      time.Duration
 	awaitRolesHeld bool
+	queueLength    int
 }
 
 // MarkEvery sets the interval between a Log's marks, defaultMarkEvery where no option sets it.
 func MarkEvery(interval time.Duration) Option {
 	return func(o *options) { o.markEvery = interval }
+}
+
+// QueueLength sets how many entries a Log's queue holds, queueLength where no option sets it: a
+// test build's, so that a few lines fill the queue.
+func QueueLength(entries int) Option {
+	return func(o *options) { o.queueLength = entries }
 }
 
 // defaultMarkEvery is the interval between a Log's marks where no option sets one.
@@ -161,7 +169,7 @@ func InstallForTest(program Program, replica string, w io.Writer, opts ...Option
 }
 
 func newLog(program Program, replica string, w io.Writer, opts []Option) *Log {
-	o := options{markEvery: defaultMarkEvery}
+	o := options{markEvery: defaultMarkEvery, queueLength: queueLength}
 	for _, opt := range opts {
 		opt(&o)
 	}
@@ -174,7 +182,7 @@ func newLog(program Program, replica string, w io.Writer, opts []Option) *Log {
 		lifetimeStart:  time.Now().UTC().Truncate(time.Second),
 		markEvery:      o.markEvery,
 		awaitRolesHeld: o.awaitRolesHeld,
-		queue:          make(chan queued, queueLength),
+		queue:          make(chan queued, o.queueLength),
 		ended:          make(chan struct{}),
 		written:        make(chan struct{}),
 		quit:           make(chan struct{}),
@@ -217,7 +225,9 @@ func Stop() {
 // Hand queues r for the process's Log's writer, which writes it through h in its turn among the
 // lines, so a record that must not wait for standard error either takes the lines' path: the
 // listener's census records. A record the queue has no room for is lost, which a record of a
-// sequence of its own shows as a gap there. Before Start, h writes r at once.
+// sequence of its own shows as a gap there. Before Start, h writes r at once. The queue charges r
+// by the length of its strings (entryBytes), so the caller copies each string of r that is cut
+// from a larger allocation, as the census records do, or the queue keeps more than it charges.
 func Hand(h slog.Handler, r slog.Record) {
 	l := installed.Load()
 	if l == nil {
@@ -287,18 +297,23 @@ func RegisterRolesHeld(count RolesHeld) {
 // count holds where count is not nil.
 func (l *Log) startMarking(count RolesHeld) {
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	if l.marking {
+		l.mu.Unlock()
 		panic("eventline: RegisterRolesHeld called a second time")
 	}
 	l.marking = true
 	if l.stopped {
+		l.mu.Unlock()
 		return
 	}
 	l.rolesHeld = count
+	// The first mark is the loop's, so a stop waits for it by its deadline as for any other, and
+	// it is written with mu released: it waits on the program's roles held, and endMarks takes mu
+	// before it waits by its deadline.
+	l.loop.Add(1)
+	l.mu.Unlock()
 	ticker := time.NewTicker(l.markEvery)
 	l.mark()
-	l.loop.Add(1)
 	go func() {
 		defer l.loop.Done()
 		defer ticker.Stop()
@@ -411,10 +426,18 @@ func (l *Log) write(event string, attrs ...slog.Attr) {
 	l.enqueueLocked(queued{handler: l.handler, record: lineRecord(event, l.issued, attrs)})
 }
 
+// lineRecord copies each string value of attrs into the record, since a value can be a substring
+// of a larger allocation, such as a request body, which the queued record would keep alive while
+// the queue charges it only the value's length (entryBytes).
 func lineRecord(event string, line uint64, attrs []slog.Attr) slog.Record {
 	record := slog.NewRecord(time.Now(), slog.LevelInfo, event, 0)
 	record.AddAttrs(slog.String("event", event), slog.Uint64("line", line))
-	record.AddAttrs(attrs...)
+	for _, a := range attrs {
+		if a.Value.Kind() == slog.KindString {
+			a.Value = slog.StringValue(strings.Clone(a.Value.String()))
+		}
+		record.AddAttrs(a)
+	}
 	return record
 }
 
@@ -434,34 +457,17 @@ func (l *Log) enqueueLocked(entry queued) {
 }
 
 // entryBytes is what the queue counts of a record against queueBytes: its message and its
-// attributes' keys and text, the strings a writer of a line or a record can make large. Of a value
-// of any other kind it counts only a string slice, the form of the census records'
-// refusal_fields.
+// attributes' keys and string values, the strings a writer of a line or a record can make large.
+// Every other value of a line is a number or a bool, which holds no memory apart from the record.
 func entryBytes(r slog.Record) int64 {
 	n := int64(len(r.Message))
 	r.Attrs(func(a slog.Attr) bool {
-		n += attrBytes(a)
+		n += int64(len(a.Key))
+		if a.Value.Kind() == slog.KindString {
+			n += int64(len(a.Value.String()))
+		}
 		return true
 	})
-	return n
-}
-
-func attrBytes(a slog.Attr) int64 {
-	n := int64(len(a.Key))
-	switch a.Value.Kind() {
-	case slog.KindString:
-		n += int64(len(a.Value.String()))
-	case slog.KindGroup:
-		for _, member := range a.Value.Group() {
-			n += attrBytes(member)
-		}
-	case slog.KindAny:
-		if texts, ok := a.Value.Any().([]string); ok {
-			for _, text := range texts {
-				n += int64(len(text))
-			}
-		}
-	}
 	return n
 }
 
