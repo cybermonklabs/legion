@@ -383,6 +383,24 @@ theorem transmissionKeepsControl (s : RuleRunner.State) (key : EscalationKey) (i
 #print axioms transmissionLeavesOtherDrain
 #print axioms transmissionKeepsControl
 
+theorem expiredDrainUnchanged (s : RuleRunner.State) (id : Nat) (ticket : StartClock) :
+    (timedOut s id ticket).native.drain = s.native.drain := by
+  let t := timeoutFleet s id ticket
+  have noQueue (i : IssueId) (a : NativeDrain.Addr) :
+      NativeDrain.captureQueue s.native.drain s.fleet t (.timeout id) i a = none := by
+    obtain ⟨kind, _⟩ := a
+    cases kind <;> rfl
+  have noCommit (i : IssueId) (a : NativeDrain.Addr) :
+      NativeDrain.captureCommit s.fleet t (.timeout id) i a = false := by
+    obtain ⟨kind, _⟩ := a
+    cases kind <;> rfl
+  change (if s.native.limits.isSome then s.native.drain.afterFleet s.fleet (.timeout id) t else s.native.drain) = _
+  split
+  · simp [NativeDrain.State.afterFleet, noQueue, noCommit]
+  · rfl
+
+#print axioms expiredDrainUnchanged
+
 #print axioms allocated
 #print axioms retry
 

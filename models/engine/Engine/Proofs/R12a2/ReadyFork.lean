@@ -217,7 +217,7 @@ private theorem timeoutStopSubmit (merge : OpaqueMerge.State) (bad : Bool) :
   · cases bad <;> rfl
   · rfl
   · cases bad <;> rfl
-  · cases bad <;> exact ⟨by intro impossible; cases impossible, rfl, rfl, rfl, rfl⟩
+  · cases bad <;> exact ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩
   · cases bad <;> rfl
 
 private theorem timeoutStopCommit (merge : OpaqueMerge.State) (bad : Bool) :
@@ -233,7 +233,7 @@ private theorem timeoutStopCommit (merge : OpaqueMerge.State) (bad : Bool) :
   · cases bad <;> rfl
   · cases bad <;> rfl
   · cases bad <;> rfl
-  · cases bad <;> exact ⟨by intro impossible; cases impossible, rfl, rfl, rfl, rfl⟩
+  · cases bad <;> exact ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩
   · cases bad <;> rfl
   · cases bad <;> rfl
 
@@ -395,7 +395,14 @@ private theorem readyControlStep (merge : OpaqueMerge.State) (bad : Bool) (n : N
   · exact (GrantMailbox.settleConfiguredGrant merge (readyPolicy bad)).2.2
   · cases bad
     · exact readyComposed (grantLaunchStep merge 5 (by decide)) trivial
-    · exact readyComposed (keepReadyOrdinary (grantLaunchStep merge 5 (by decide)) (fun _ h => h)) trivial
+    · apply readyComposed (keepReadyOrdinary (grantLaunchStep merge 5 (by decide)) ?_) trivial
+      intro f native
+      refine ⟨trivial, trivial, ?_⟩
+      intro a found
+      obtain ⟨authority, epoch⟩ := native.2.2 a found
+      rcases authority with current | wrong
+      · exact ⟨.inl current, epoch⟩
+      · cases wrong.1
   · exact readyComposed (configuredReadyIngress merge (readyPolicy bad)) trivial
   · cases bad
     · exact ⟨connected merge, rfl, .inr (.inr ⟨.ready 3, rfl,
@@ -665,7 +672,7 @@ private theorem readyFits (merge : OpaqueMerge.State) (bad : Bool) :
     FitsInputs (readyControlRun merge bad) readyInput := by
   unfold FitsInputs NativeInputsFit
   refine ⟨⟨?_, ?_⟩, ?_, ?_, ?_, ?_,
-    ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
+    ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
     FairContinuation.sampleScriptDelivers (fun _ _ _ _ => rfl), FairContinuation.sampleScriptListed,
     FairContinuation.sampleScriptOrdered, readyLimits merge bad⟩
   · intro n entry; ready_outside n, bad

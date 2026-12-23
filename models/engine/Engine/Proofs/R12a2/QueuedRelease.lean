@@ -3867,4 +3867,477 @@ theorem configuredOriginalTimeoutCycle (merge : OpaqueMerge.State) :
 
 #print axioms configuredOriginalTimeoutCycle
 
+
+private structure RetrySeries (s : RuleRunner.State) (ep id : Nat) : Prop where
+  pulse : ActiveRetry s ep id
+  startLimit : s.fleet.startLimit = 1
+  issue : (world s).dispatch.issues 0 = some issue
+  slots : (fleet s).occupied = [CloseCleanup.reservation]
+  grant : (fleet s).grantReplies 3 = some (.committed ⟨0, 2⟩)
+  held : (world s).daemon.slots = [0]
+  noPersonWait : (world s).daemon.personWaits 0 = none
+  noWork : ∀ i request, (world s).dispatch.work i request = none
+  noFence : s.native.drain.control 0 = none
+  history : ∀ j a, (world s).daemon.attempts j = some a →
+    j ≤ id ∧ a.key = key ∧ a.role = .architect ∧ (j ≠ id → a.phase = .ended)
+  fresh : ∀ j > id, s.fleet.starts j = none ∧ s.fleet.results j = none ∧
+    (s.native.drain.rows 0).effects (.start, j) = none ∧
+    (s.native.drain.rows 0).effects (.executionGrant, j) = none ∧
+    (s.native.drain.rows 0).receipts (.start, j) = none ∧
+    (s.native.drain.rows 0).dispositions (.start, j) = none
+
+private theorem pulseGapDrain {s : RuleRunner.State} {ep id} (frame : ActiveRetry s ep id) :
+    (pulseGap s ep id).native.drain = s.native.drain := by
+  calc
+    _ = (lastPulseSample s id).native.drain := gapKeepsDrain _ _ frame.active
+    _ = (failedPulse s id).native.drain := passiveDrain (.inl rfl)
+    _ = (elapsed s).native.drain := ReleaseRetry.expiredDrainUnchanged _ _ _
+    _ = _ := passiveDrain (.inl rfl)
+
+private theorem pulseGapAttempts (s : RuleRunner.State) (ep id : Nat) :
+    (world (pulseGap s ep id)).daemon.attempts =
+      put (world s).daemon.attempts id (some ⟨key, .architect, .ended⟩) :=
+  ReleaseRetry.expiredAttemptFrame (elapsed s) id (pulseTicket s)
+
+private theorem pulseGapHistory {s : RuleRunner.State} {ep id} (series : RetrySeries s ep id) {j a}
+    (found : (world (pulseGap s ep id)).daemon.attempts j = some a) :
+    j ≤ id ∧ a.key = key ∧ a.role = .architect ∧ a.phase = .ended := by
+  rw [pulseGapAttempts] at found
+  by_cases atExpired : j = id
+  · subst j
+    have fixed : (⟨key, .architect, .ended⟩ : Attempt) = a :=
+      Option.some.inj (by simpa [put] using found)
+    subst a
+    exact ⟨Nat.le_refl _, rfl, rfl, rfl⟩
+  · have before : (world s).daemon.attempts j = some a := by simpa [put, atExpired] using found
+    obtain ⟨bound, field, role, ended⟩ := series.history j a before
+    exact ⟨bound, field, role, ended atExpired⟩
+
+private theorem pulseGapNative {s : RuleRunner.State} {ep id : Nat} (frame : ActiveRetry s ep id) :
+    let t := pulseGap s ep id
+    t.native.limits = some {} ∧ t.native.pendingInput = none ∧ t.native.pendingRelease = some (ep + 1, actor) := by
+  let p := lastPulseSample s id
+  obtain ⟨active, _, configured, _, _, quiet, _⟩ := pulseAfterFailureFields frame
+  change (gapAfter p ep).native.limits = some {} ∧ (gapAfter p ep).native.pendingInput = none ∧
+    (gapAfter p ep).native.pendingRelease = some (ep + 1, actor)
+  simp [gapAfter, ended, queueNext, capture, NativeState.captureFleet, NativeState.afterFleet,
+    NativeState.recordReleaseEnd, setRelease, active, configured, quiet]
+
+private theorem pulseGapFresh {s : RuleRunner.State} {ep id j : Nat} (series : RetrySeries s ep id)
+    (later : id < j) :
+    let t := pulseGap s ep id
+    t.fleet.starts j = none ∧ t.fleet.results j = none ∧
+    (t.native.drain.rows 0).effects (.start, j) = none ∧
+    (t.native.drain.rows 0).effects (.executionGrant, j) = none ∧
+    (t.native.drain.rows 0).receipts (.start, j) = none ∧
+    (t.native.drain.rows 0).dispositions (.start, j) = none := by
+  obtain ⟨ticket, result, empty⟩ := series.fresh j later
+  have atOther : j ≠ id := by omega
+  refine ⟨ticket, ?_, ?_⟩
+  · change put s.fleet.results id (some (.timedOut (s.fleet.now + 1))) j = none
+    simp [put, atOther, result]
+  · rw [pulseGapDrain series.pulse]
+    exact empty
+
+private theorem pulseFreshRetry {s : RuleRunner.State} {ep id : Nat} (series : RetrySeries s ep id) :
+    let t := pulseGap s ep id
+    ReleaseRetry.RetryCut t key (id + 1) issue ∧
+    (∀ j ticket, ¬ t.fleet.pending j ticket) ∧
+    (∀ k, (fleet t).admission.wanted k → k = key) := by
+  let t := pulseGap s ep id
+  obtain ⟨configured, quiet, _⟩ := pulseGapNative series.pulse
+  obtain ⟨ticket, result, empty, _⟩ := pulseGapFresh series (Nat.lt_succ_self id)
+  have slots : (fleet t).occupied = [CloseCleanup.reservation] := series.slots
+  refine ⟨{
+    configured := configured
+    quiet := quiet
+    ungapped := series.pulse.ungapped
+    unattached := series.pulse.detached
+    queuePermit := trivial
+    openRelease := ⟨ep, rfl⟩
+    slot := ⟨CloseCleanup.reservation, by rw [slots]; exact List.mem_cons_self .., rfl, .inr ⟨_, series.grant⟩⟩
+    listedSlot := ?_
+    issue := series.issue
+    current := rfl
+    active := .inl rfl
+    unborn := ?_
+    noPriorTicket := ticket
+    unanswered := result
+    noPriorEffect := empty
+    modeGuard := Rules.permitsEpochZero _ _ _ rfl
+    openMode := ?_
+    notWorking := ?_
+    notWaiting := ?_
+    due := (pulseTimeoutAndBackoff series.pulse).2.2.2 }, ?_, ?_⟩
+  · change 0 ∈ (world s).daemon.slots
+    rw [series.held]
+    exact List.mem_cons_self ..
+  · cases written : (world t).daemon.attempts (id + 1) with
+    | none => rfl
+    | some a =>
+      have bound := (pulseGapHistory series written).1
+      omega
+  · unfold NativeDrain.Ledger.activeAt NativeDrain.State.ledger
+    rw [pulseGapDrain series.pulse, series.noFence]
+    have same : (NativeDrain.world t.fleet).dispatch.issues 0 = some issue := series.issue
+    rw [same]
+    exact ⟨by intro impossible; cases impossible, rfl, rfl, rfl, rfl⟩
+  · rintro ⟨j, a, found, _, _, live⟩
+    have ended := (pulseGapHistory series found).2.2.2
+    rcases live with running | pending
+    · cases ended.symm.trans running
+    · cases ended.symm.trans pending
+  · rintro ⟨_, _, found, _⟩
+    exact vacantAt series.noPersonWait found
+  · intro j timer pending
+    have ended := (pulseGapHistory series pending.2.2).2.2.2
+    cases ended
+  · intro k wanted
+    obtain ⟨_, r, present, same, _⟩ := wanted
+    change r ∈ (fleet t).occupied at present
+    rw [slots] at present
+    obtain rfl := List.mem_singleton.mp present
+    exact same.symm
+
+private def pulseAllocated (s : RuleRunner.State) (ep id : Nat) : RuleRunner.State :=
+  ReleaseRetry.allocated (pulseGap s ep id) key (id + 1)
+
+private def pulseSent (s : RuleRunner.State) (ep id : Nat) : RuleRunner.State :=
+  ReleaseRetry.transmitted (pulseAllocated s ep id) key (id + 1)
+
+private def originalCycleNext (s : RuleRunner.State) (ep id : Nat) : RuleRunner.State :=
+  originalBeginsQueued (pulseSent s ep id) (ep + 1)
+
+private theorem pulseSentQueue {s : RuleRunner.State} {ep id : Nat} (series : RetrySeries s ep id) :
+    (pulseSent s ep id).native.pendingRelease = some (ep + 1, actor) :=
+  ReleaseRetry.transmittedKeepsQueued (last := ep) rfl (pulseGapNative series.pulse).2.2
+
+private theorem pulseContinues {s : RuleRunner.State} {ep id : Nat} (series : RetrySeries s ep id) :
+    let g := pulseGap s ep id
+    let a := pulseAllocated s ep id
+    let t := pulseSent s ep id
+    RuleRunner.Step Original g .daemon (.fleet (.start key (id + 1))) a ∧
+    RuleRunner.Step Original a .daemon (.fleet (.send (id + 1))) t ∧
+    RuleRunner.Step Original t .daemon (.fleet (.beginRelease (ep + 1))) (originalCycleNext s ep id) := by
+  obtain ⟨cut, settled, one⟩ := pulseFreshRetry series
+  obtain ⟨_, _, _, arrival, receipt, final⟩ := pulseGapFresh series (Nat.lt_succ_self id)
+  have moves := ReleaseRetry.retryThenSend cut rfl rfl rfl rfl arrival receipt final
+  have noWork : ∀ i request, (world (pulseGap s ep id)).dispatch.work i request = none := series.noWork
+  exact ⟨moves.1, moves.2,
+    readyToQueuedRelease cut.configured cut.unattached cut.ungapped cut.quiet rfl
+      (pulseSentQueue series) (Nat.lt_succ_self _) (ReleaseRetry.canReenterAfterSend settled one noWork)⟩
+
+private theorem pulseSeriesNext {s : RuleRunner.State} {ep id : Nat} (series : RetrySeries s ep id) :
+    RetrySeries (originalCycleNext s ep id) (ep + 1) (id + 1) := by
+  let t := originalCycleNext s ep id
+  let g := pulseGap s ep id
+  let sent := pulseSent s ep id
+  have cut := (pulseFreshRetry series).1
+  have transmitted := ReleaseRetry.transmittedPending (key := key) cut.unanswered
+  have inFlight : t.fleet.pending (id + 1) (pulseTicket t) := by
+    have limit : g.fleet.startLimit = 1 := series.startLimit
+    change sent.fleet.pending (id + 1) ⟨key, .architect, g.fleet.now + 1⟩
+    simpa only [ReleaseRetry.startTicket, limit] using transmitted.1
+  have queueClear : t.native.pendingRelease = none := by
+    change (sent.native.pendingRelease.bind _) = none
+    have queued : sent.native.pendingRelease = some (ep + 1, actor) := pulseSentQueue series
+    rw [queued]
+    rfl
+  have finalFrame : t.native.drain = sent.native.drain :=
+    passiveDrain (.inr (.inl ⟨ep + 1, rfl⟩))
+  refine {
+    pulse := ⟨rfl, rfl, cut.configured, cut.unattached, cut.ungapped, cut.quiet, queueClear, inFlight,
+      transmitted.2, series.pulse.cap⟩
+    startLimit := series.startLimit
+    issue := series.issue
+    slots := series.slots
+    grant := series.grant
+    held := series.held
+    noPersonWait := series.noPersonWait
+    noWork := series.noWork
+    noFence := ?_
+    history := ?_
+    fresh := ?_ }
+  · change t.native.drain.control 0 = none
+    rw [finalFrame]
+    change (ReleaseRetry.transmitted (ReleaseRetry.allocated g key (id + 1)) key (id + 1)).native.drain.control 0 = none
+    rw [ReleaseRetry.transmissionKeepsControl, pulseGapDrain series.pulse]
+    exact series.noFence
+  · intro j a found
+    change put (world g).daemon.attempts (id + 1) (some pending) j = some a at found
+    by_cases fresh : j = id + 1
+    · subst j
+      have same : pending = a := Option.some.inj (by simpa [put] using found)
+      subst a
+      exact ⟨Nat.le_refl _, rfl, rfl, fun no => (no rfl).elim⟩
+    · have old : (world g).daemon.attempts j = some a := by simpa [put, fresh] using found
+      obtain ⟨earlier, owner, role, ended⟩ := pulseGapHistory series old
+      exact ⟨by omega, owner, role, fun _ => ended⟩
+  · intro j later
+    have other : j ≠ id + 1 := by omega
+    obtain ⟨noTicket, noResult, noStart, noGrant, noReceipt, noDisposition⟩ := pulseGapFresh series (j := j) (by omega)
+    obtain ⟨intent, receipt, disposition⟩ :=
+      ReleaseRetry.transmissionLeavesOtherDrain (s := g) (key := key) other 0 .start
+    have grant := (ReleaseRetry.transmissionLeavesOtherDrain (s := g) (key := key) other 0 .executionGrant).1
+    refine ⟨?_, noResult, ?_, ?_, ?_, ?_⟩
+    · change put g.fleet.starts (id + 1) (some (ReleaseRetry.startTicket g key)) j = none
+      simp [put, other, noTicket]
+    · rw [finalFrame]; exact intent.trans noStart
+    · rw [finalFrame]; exact grant.trans noGrant
+    · rw [finalFrame]; exact receipt.trans noReceipt
+    · rw [finalFrame]; exact disposition.trans noDisposition
+
+private theorem readChoiceKeepsOtherAddresses (merge : OpaqueMerge.State) {j : SessionId} (other : j ≠ 3) :
+    let d := (readReleaseChoice merge 0).native.drain.rows 0
+    d.effects (.start, j) = none ∧ d.effects (.executionGrant, j) = none ∧
+      d.receipts (.start, j) = none ∧ d.dispositions (.start, j) = none := by
+  simp [readReleaseChoice, openReleaseChoice, connectedAtPause, connected, readyAtPause, bufferReady,
+    drainedPause, sent, sendTicket, reopened, finishing, queued, paused, starting, capture, grantLaunchState,
+    NativeState.captureFleet, NativeState.afterFleet, NativeDrain.State.afterFleet, NativeDrain.captureQueue,
+    NativeDrain.captureCommit, NativeState.recordReleaseEnd, other, Ne.symm other]
+
+private theorem firstRetrySeries (merge : OpaqueMerge.State) :
+    RetrySeries (originalReleasePrefixState merge 29) 3 4 := by
+  let t := originalReleasePrefixState merge 29
+  let gap := firstRetryGap merge 0
+  let old := choiceReplacementCut merge 0
+  let emitted := firstRetrySent merge 0
+  have first := firstOriginalRetryCut merge 0
+  have snapshot := steppedReleaseData (readReleaseChoice merge 0) 1
+  obtain ⟨active, _, _, _, _, _, _, drain⟩ := choiceReplacementFacts merge 0
+  have gapDrain : gap.native.drain = (readReleaseChoice merge 0).native.drain :=
+    (gapKeepsDrain (elapsed old) 2 active).trans ((passiveDrain (.inl rfl)).trans drain)
+  have beginDrain : t.native.drain = emitted.native.drain := passiveDrain (.inr (.inl ⟨3, rfl⟩))
+  have attempts : (world t).daemon.attempts = put
+      (put (put (put (fun _ => none) 3 (some pending)) 3 (some CloseCleanup.architect))
+        3 (some ⟨key, .architect, .ended⟩)) 4 (some pending) := by
+    exact rfl
+  refine {
+    pulse := firstActiveRetry merge
+    startLimit := rfl
+    issue := first.1.issue
+    slots := congrArg (fun f => f.fleet.occupied) snapshot
+    grant := congrArg (fun f => f.fleet.grantReplies 3) snapshot
+    held := congrArg (fun f => f.fleet.engine.world.daemon.slots) snapshot
+    noPersonWait := congrArg (fun f => f.fleet.engine.world.daemon.personWaits 0) snapshot
+    noWork := first.2.2.2
+    noFence := ?_
+    history := ?_
+    fresh := ?_ }
+  · change t.native.drain.control 0 = none
+    rw [beginDrain]
+    change (ReleaseRetry.transmitted (ReleaseRetry.allocated gap key 4) key 4).native.drain.control 0 = none
+    rw [ReleaseRetry.transmissionKeepsControl, gapDrain]
+    rfl
+  · intro j a stored
+    rw [attempts] at stored
+    by_cases latest : j = 4
+    · subst j
+      have same : pending = a := Option.some.inj stored
+      subst a
+      exact ⟨Nat.le_refl _, rfl, rfl, fun h => (h rfl).elim⟩
+    · by_cases prior : j = 3
+      · subst j
+        have same : (⟨key, .architect, .ended⟩ : Attempt) = a := Option.some.inj stored
+        subst a
+        exact ⟨by decide, rfl, rfl, fun _ => rfl⟩
+      · simp [put, latest, prior] at stored
+  · intro j later
+    have firstId : j ≠ 3 := by omega
+    have retryId : j ≠ 4 := by omega
+    obtain ⟨noIntent, noGrant, noReceipt, noDisposition⟩ := readChoiceKeepsOtherAddresses merge firstId
+    obtain ⟨intent, receipt, disposition⟩ :=
+      ReleaseRetry.transmissionLeavesOtherDrain (s := gap) (key := key) retryId 0 .start
+    have grant := (ReleaseRetry.transmissionLeavesOtherDrain (s := gap) (key := key) retryId 0 .executionGrant).1
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+    · change put (put (fun _ : SessionId => none) 3 (some ticket))
+        4 (some (ReleaseRetry.startTicket gap key)) j = none
+      simp [put, firstId, retryId]
+    · change put (fun _ : SessionId => none) 3 (some (.running 0)) j = none
+      simp [put, firstId]
+    · rw [beginDrain, intent, gapDrain]; exact noIntent
+    · rw [beginDrain, grant, gapDrain]; exact noGrant
+    · rw [beginDrain, receipt, gapDrain]; exact noReceipt
+    · rw [beginDrain, disposition, gapDrain]; exact noDisposition
+
+private def originalRounds (merge : OpaqueMerge.State) : Nat → RuleRunner.State
+  | 0 => originalReleasePrefixState merge 29
+  | n + 1 => originalCycleNext (originalRounds merge n) (3 + n) (4 + n)
+
+private theorem originalRoundSeries (merge : OpaqueMerge.State) (n : Nat) :
+    RetrySeries (originalRounds merge n) (3 + n) (4 + n) := by
+  induction n with
+  | zero => exact firstRetrySeries merge
+  | succ _ ih => exact pulseSeriesNext ih
+
+private def originalRoundState (merge : OpaqueMerge.State) (q phase : Nat) : RuleRunner.State :=
+  let s := originalRounds merge q
+  let p := lastPulseSample s (4 + q)
+  match phase with
+  | 0 => s
+  | 1 => elapsed s
+  | 2 => failedPulse s (4 + q)
+  | 11 => queueNext p (3 + q)
+  | 12 => ended p (3 + q)
+  | 13 => pulseGap s (3 + q) (4 + q)
+  | 14 => pulseAllocated s (3 + q) (4 + q)
+  | 15 => pulseSent s (3 + q) (4 + q)
+  | _ => p
+
+private def originalRoundEvent (q phase : Nat) : RuleRunner.Event :=
+  match phase with
+  | 0 | 2 => .fleet .tick
+  | 1 => .fleet (.timeout (4 + q))
+  | 10 => .queueRelease (3 + q + 1) actor
+  | 11 => .releaseEndInput (3 + q)
+  | 12 => .fleet (.finishRelease (3 + q))
+  | 13 => .fleet (.start key (4 + q + 1))
+  | 14 => .fleet (.send (4 + q + 1))
+  | 15 => .fleet (.beginRelease (3 + q + 1))
+  | _ => .fleet releaseSample
+
+private theorem originalCycleEdges (merge : OpaqueMerge.State) (q j : Nat) (bounded : j < 16) :
+    ComposedStep Original (originalRoundState merge q j) settledGrantMail .daemon (originalRoundEvent q j) none
+      (originalRoundState merge (if j + 1 = 16 then q + 1 else q) ((j + 1) % 16)) settledGrantMail := by
+  have series := originalRoundSeries merge q
+  have ⟨tick, timeout, backoff, _⟩ := pulseTimeoutAndBackoff series.pulse
+  have ⟨queue, marked, finish⟩ := pulseEnds series.pulse
+  have ⟨retry, send, pause⟩ := pulseContinues series
+  have cut := (pulseFreshRetry series).1
+  have frame := pulseAfterFailureFields series.pulse
+  have sample := releaseSampleStep (rules := Original) rfl frame.2.2.2.2.1 frame.2.2.2.1 frame.2.2.2.2.2.1
+  rcases j with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | j
+  · exact localEdge tick series.pulse.quiet
+  · exact localEdge timeout series.pulse.quiet
+  · exact localEdge backoff series.pulse.quiet
+  · exact localEdge sample frame.2.2.2.2.2.1
+  · exact localEdge sample frame.2.2.2.2.2.1
+  · exact localEdge sample frame.2.2.2.2.2.1
+  · exact localEdge sample frame.2.2.2.2.2.1
+  · exact localEdge sample frame.2.2.2.2.2.1
+  · exact localEdge sample frame.2.2.2.2.2.1
+  · exact localEdge sample frame.2.2.2.2.2.1
+  · exact localEdge queue frame.2.2.2.2.2.1
+  · exact localEdge marked frame.2.2.2.2.2.1
+  ·
+    have quiet : (ended (lastPulseSample (originalRounds merge q) (4 + q)) (3 + q)).native.pendingInput = none := by
+      simp [ended, queueNext, NativeState.recordReleaseEnd, frame.1, frame.2.2.2.2.2.1]
+    exact localEdge finish quiet
+  · exact localEdge retry cut.quiet
+  · exact localEdge send cut.quiet
+  · exact localEdge pause cut.quiet
+  · omega
+
+private def originalReleaseTail (merge : OpaqueMerge.State) : Runner Original where
+  state n := originalRoundState merge (n / 16) (n % 16)
+  event n := originalRoundEvent (n / 16) (n % 16)
+  owner _ := .daemon
+  sender _ := settledGrantMail
+  senderEvent _ := none
+  valid n := by
+    have bound := Nat.mod_lt n (by decide : 0 < 16)
+    have div : (n + 1) / 16 = if n % 16 + 1 = 16 then n / 16 + 1 else n / 16 := by
+      split <;> omega
+    have modEq : (n + 1) % 16 = (n % 16 + 1) % 16 := by omega
+    simpa only [Nat.not_lt_zero, ite_false, div, modEq] using originalCycleEdges merge (n / 16) (n % 16) bound
+
+#print axioms originalReleaseTail
+
+private theorem originalPrefixCarry (merge : OpaqueMerge.State) : (originalReleasePrefix merge).ReleaseCarry := by
+  intro n before ep active missing
+  have atFirstOrSecond : n = 9 ∨ n = 10 ∨ n = 11 ∨ (14 ≤ n ∧ n ≤ 25) := by
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ |
+      _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
+    all_goals first | omega | cases active
+  rcases atFirstOrSecond with rfl | rfl | rfl | atSecond
+  · have fixed : ep = 1 := (Fleet.Release.active.inj active).symm
+    subst ep
+    exact .inl ⟨10, by decide, by decide, rfl, rfl⟩
+  · have fixed : ep = 1 := (Fleet.Release.active.inj active).symm
+    subst ep
+    exact .inl ⟨10, by decide, by decide, rfl, rfl⟩
+  · have fixed : ep = 1 := (Fleet.Release.active.inj active).symm
+    subst ep
+    cases missing
+  · have current : (fleet ((originalReleasePrefix merge).state n)).release = .active 2 := by
+      rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ |
+        _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
+      all_goals first | rfl | omega
+    have fixed : ep = 2 := (Fleet.Release.active.inj (current.symm.trans active)).symm
+    subst ep
+    by_cases endedNow : n = 25
+    · subst n
+      cases missing
+    · exact .inl ⟨24, by omega, by decide, rfl, rfl⟩
+
+private def originalRepeatedRun (merge : OpaqueMerge.State) : Runner Original :=
+  (originalReleasePrefix merge).join (originalReleaseTail merge) rfl rfl rfl
+
+private noncomputable def mutantRepeatedRun (merge : OpaqueMerge.State) : Runner skipsDrain :=
+  (repeatBootPrefix merge).join (paddedRepeatedRun merge) rfl rfl rfl
+
+private theorem mutantRepeatedTemporal (merge : OpaqueMerge.State) : Temporal (mutantRepeatedRun merge) :=
+  (repeatBootPrefix merge).temporalJoin (paddedRepeatedRun merge) rfl rfl rfl
+    (repeatBootCarry merge) (paddedRepeatedTemporal merge)
+
+private theorem originalRoundClock (merge : OpaqueMerge.State) (n : Nat) :
+    (originalRounds merge n).fleet.now = (originalRounds merge 0).fleet.now + 2 * n := by
+  induction n with
+  | zero => rfl
+  | succ n ih =>
+    change (originalRounds merge n).fleet.now + 1 + 1 = (originalRounds merge 0).fleet.now + 2 * (n + 1)
+    rw [ih]
+    omega
+
+private theorem originalRoundClockRuns (merge : OpaqueMerge.State) : ClockRuns (originalReleaseTail merge) := by
+  intro n deadline
+  let q := max n deadline
+  have bound : n ≤ q ∧ deadline ≤ q := ⟨Nat.le_max_left .., Nat.le_max_right ..⟩
+  refine ⟨16 * q, by omega, ?_⟩
+  change deadline ≤ (originalRoundState merge (16 * q / 16) (16 * q % 16)).fleet.now
+  have div : 16 * q / 16 = q := by omega
+  have modEq : 16 * q % 16 = 0 := by omega
+  rw [div, modEq]
+  change deadline ≤ (originalRounds merge q).fleet.now
+  rw [originalRoundClock]
+  omega
+
+private theorem originalRoundOperator (merge : OpaqueMerge.State) : ReleaseOperatorService (originalReleaseTail merge) := by
+  intro n episode active unended
+  let q := n / 16
+  let j := n % 16
+  change (fleet (originalRoundState merge q j)).release = .active episode at active
+  have series := originalRoundSeries merge q
+  have later := pulseAfterFailureFields series.pulse
+  have inRound : j ≤ 12 := by
+    by_cases earlier : j ≤ 12
+    · exact earlier
+    have last : j = 13 ∨ j = 14 ∨ j = 15 := by dsimp [j] at *; omega
+    rcases last with k | k | k <;> rw [k] at active <;> cases active
+  have exactEpisode : episode = 3 + q := by
+    rcases j with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | k
+    all_goals first | omega | exact Fleet.Release.active.inj (active.symm.trans series.pulse.active)
+  subst episode
+  have notMarked : j ≤ 11 := by
+    by_cases atEnd : j = 12
+    · change (originalRoundState merge q j).native.releaseEnds (3 + q) = none at unended
+      rw [atEnd] at unended
+      have done : (originalRoundState merge q 12).native.releaseEnds (3 + q) = some () := by
+        simp [originalRoundState, ended, queueNext, NativeState.recordReleaseEnd, later.1, put]
+      rw [done] at unended
+      cases unended
+    · omega
+  have div : (16 * q + 11) / 16 = q := by omega
+  have modEq : (16 * q + 11) % 16 = 11 := by omega
+  refine ⟨16 * q + 11, by dsimp [q, j] at *; omega, ?_, ?_⟩
+  · change (fleet (originalRoundState merge ((16 * q + 11) / 16) ((16 * q + 11) % 16))).release = _
+    rw [div, modEq]
+    exact later.1
+  · change originalRoundEvent ((16 * q + 11) / 16) ((16 * q + 11) % 16) = _
+    rw [div, modEq] <;> rfl
+
+#print axioms originalPrefixCarry
+#print axioms mutantRepeatedTemporal
+#print axioms originalRoundOperator
+
 end Engine.V7.Contracts.Proofs.R12a2
