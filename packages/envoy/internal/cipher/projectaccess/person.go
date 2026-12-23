@@ -191,6 +191,30 @@ type personFlightBudget struct {
 	age   time.Duration
 }
 
+// PendingPersonAsk says the reader stopped waiting before the shared question's
+// original deadline. The question may still supply a timely held answer.
+type PendingPersonAsk struct {
+	Until time.Time
+	cause error
+}
+
+func (p *PendingPersonAsk) Error() string { return p.cause.Error() }
+func (p *PendingPersonAsk) Unwrap() error { return p.cause }
+
+func (b *personFlightBudget) deadline(age time.Duration) time.Time {
+	if b == nil || age >= b.age {
+		return time.Time{}
+	}
+	return b.clock.Now().Add(b.age - age)
+}
+
+func pendingPersonAsk(until time.Time, err error) error {
+	if until.IsZero() {
+		return err
+	}
+	return &PendingPersonAsk{Until: until, cause: err}
+}
+
 // PersonWaitingForAsk can join the person's current question until it reaches
 // maxAge or ctx ends, whichever is earlier. It starts no second question and
 // leaves the ordinary failure window in place for other readers.
@@ -245,8 +269,12 @@ func (c *Client) personAnswer(ctx context.Context, person string, keep func(cach
 		return cached, nil
 	}
 	if cachedOnly(ctx) {
+		var until time.Time
+		if flight := c.flights[person]; flight != nil && budget != nil {
+			until = budget.deadline(c.now().Sub(flight.startedAt))
+		}
 		c.mu.Unlock()
-		return cachedPerson{}, fmt.Errorf("%w: %s", ErrNotCached, person)
+		return cachedPerson{}, pendingPersonAsk(until, fmt.Errorf("%w: %s", ErrNotCached, person))
 	}
 	ttl := c.failureTTL()
 	if failed, ok := c.failures[person]; ok && c.now().Sub(failed.at) < ttl {
@@ -258,6 +286,7 @@ func (c *Client) personAnswer(ctx context.Context, person string, keep func(cach
 	if !joined {
 		flight = &personFlight{done: make(chan struct{}), startedAt: c.now()}
 		c.flights[person] = flight
+		until = budget.deadline(0)
 		go c.askPerson(context.WithoutCancel(ctx), person, flight)
 	} else {
 		limit := ttl
@@ -273,16 +302,14 @@ func (c *Client) personAnswer(ctx context.Context, person string, keep func(cach
 			c.mu.Unlock()
 			return cachedPerson{}, fmt.Errorf("%w: dispatch has been asked about %s for over %s with no answer", errStillAsking, person, limit)
 		}
-		if budget != nil {
-			until = budget.clock.Now().Add(limit - age)
-		}
+		until = budget.deadline(age)
 	}
 	hook := c.joined
 	c.mu.Unlock()
 	if joined && hook != nil {
 		hook()
 	}
-	if !until.IsZero() {
+	if joined && !until.IsZero() {
 		var cancel context.CancelFunc
 		ctx, cancel = budget.clock.WithDeadline(ctx, until)
 		defer cancel()
@@ -302,7 +329,11 @@ func (c *Client) personAnswer(ctx context.Context, person string, keep func(cach
 		if observed.pendingHoldSave {
 			return observed, nil
 		}
-		return cachedPerson{}, fmt.Errorf("projectaccess: ask dispatch about %s: %w", person, ctx.Err())
+		err := fmt.Errorf("projectaccess: ask dispatch about %s: %w", person, ctx.Err())
+		if !until.IsZero() && until.After(budget.clock.Now()) {
+			err = pendingPersonAsk(until, err)
+		}
+		return cachedPerson{}, err
 	}
 }
 

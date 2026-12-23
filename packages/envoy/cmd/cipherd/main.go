@@ -1660,7 +1660,7 @@ func logIntrospectors(cfg config.Config) {
 // listed caller its entry does not name. A token bound to none is read as before.
 func natsIntrospect(provider *oauth.Provider) func(context.Context, string) (oauthwire.Introspection, error) {
 	return func(ctx context.Context, token string) (oauthwire.Introspection, error) {
-		return provider.IntrospectAs(ctx, token, config.NATSAuthReader())
+		return provider.IntrospectForNATS(ctx, token, config.NATSAuthReader())
 	}
 }
 

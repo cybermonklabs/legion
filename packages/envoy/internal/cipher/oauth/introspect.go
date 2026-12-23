@@ -84,7 +84,17 @@ import (
 // token is bound to and its session, never the token. A token bound to none is live to every
 // reader.
 func (p *Provider) IntrospectAs(ctx context.Context, token string, reader identity.Account) (oauthwire.Introspection, error) {
-	answer, err := p.introspect(ctx, token, reader)
+	return p.introspectAs(ctx, token, reader, false)
+}
+
+// IntrospectForNATS reads a token for the auth callout. A session admitted on a
+// saved answer while a timely hold check is pending receives a short-lived user.
+func (p *Provider) IntrospectForNATS(ctx context.Context, token string, reader identity.Account) (oauthwire.Introspection, error) {
+	return p.introspectAs(ctx, token, reader, true)
+}
+
+func (p *Provider) introspectAs(ctx context.Context, token string, reader identity.Account, limitPendingHold bool) (oauthwire.Introspection, error) {
+	answer, err := p.introspect(ctx, token, reader, limitPendingHold)
 	if err != nil || !answer.Active {
 		return answer, err
 	}
@@ -118,7 +128,7 @@ func validFor(answer oauthwire.Introspection, now time.Time) int64 {
 
 // introspect is IntrospectAs's answer before its ValidFor: every check of the token, of its
 // binding to reader and of its person's hold.
-func (p *Provider) introspect(ctx context.Context, token string, reader identity.Account) (oauthwire.Introspection, error) {
+func (p *Provider) introspect(ctx context.Context, token string, reader identity.Account, limitPendingHold bool) (oauthwire.Introspection, error) {
 	if p.strategy.Enigma.Validate(ctx, token) != nil {
 		return oauthwire.Introspection{}, nil
 	}
@@ -202,7 +212,7 @@ func (p *Provider) introspect(ctx context.Context, token string, reader identity
 			// login's own token, which no exchange decided, carries neither claim.
 			return oauthwire.Introspection{}, nil
 		}
-		return p.withHold(ctx, answer, session)
+		return p.withHold(ctx, answer, session, limitPendingHold)
 	}
 	// The stored claim is the list's space-joined spelling (ClaimProjects), which the store
 	// hands back as the string it wrote; one that is not a string or does not parse is a row this
@@ -218,14 +228,14 @@ func (p *Provider) introspect(ctx context.Context, token string, reader identity
 		return oauthwire.Introspection{}, fmt.Errorf("%w: %s stores projects that do not parse: %w", ErrStoredClaimMalformed, malformedClaimOwner(session, answer.Session), err)
 	}
 	answer.Projects = projects
-	return p.withHold(ctx, answer, session)
+	return p.withHold(ctx, answer, session, limitPendingHold)
 }
 
 // withHold is answer with the hold gate's Verdict on the person it names mapped onto it
 // (HoldAnswer): its person or, for a machine login's own token, which names none, the login's
 // operator (session's extraOperator), or, for a machine's token traded under a person's session
 // name by the enrolled-key rule, which names none either, that person (ClaimHeldFor).
-func (p *Provider) withHold(ctx context.Context, answer oauthwire.Introspection, session *oauthstore.ExchangeSession) (oauthwire.Introspection, error) {
+func (p *Provider) withHold(ctx context.Context, answer oauthwire.Introspection, session *oauthstore.ExchangeSession, limitPendingHold bool) (oauthwire.Introspection, error) {
 	person := answer.Person
 	if person == "" {
 		person, _ = session.Extra[extraOperator].(string)
@@ -238,7 +248,11 @@ func (p *Provider) withHold(ctx context.Context, answer oauthwire.Introspection,
 	}
 	// A resource server can cache this answer. Let the in-flight question
 	// finish within its original ask budget before using the older saved answer.
-	return HoldAnswer(answer, p.exchange.Hold.DecideWaitingForAsk(ctx, person))
+	v := p.exchange.Hold.DecideWaitingForAsk(ctx, person)
+	if limitPendingHold {
+		return NATSHoldAnswer(answer, v)
+	}
+	return HoldAnswer(answer, v)
 }
 
 // HoldAnswer is answer with v, the hold gate's verdict on the person it names, mapped onto it as
@@ -263,6 +277,24 @@ func HoldAnswer(answer oauthwire.Introspection, v hold.Verdict) (oauthwire.Intro
 		answer.NotHeldUntil = oauthwire.NotHeldUntilPassed
 	default:
 		return oauthwire.Introspection{}, &HoldUncheckableError{Verdict: v}
+	}
+	return answer, nil
+}
+
+// NATSHoldAnswer also expires a provisional session at the pending question's
+// deadline, rounded up to the next whole second for the user JWT. An earlier
+// standing deadline still applies. The server will decide the reconnect anew.
+func NATSHoldAnswer(answer oauthwire.Introspection, v hold.Verdict) (oauthwire.Introspection, error) {
+	answer, err := HoldAnswer(answer, v)
+	if err != nil || v.Kind != hold.Served || v.PendingUntil.IsZero() {
+		return answer, err
+	}
+	expiry := v.PendingUntil.Truncate(time.Second)
+	if expiry.Before(v.PendingUntil) {
+		expiry = expiry.Add(time.Second)
+	}
+	if answer.NotHeldUntil == 0 || expiry.Unix() < answer.NotHeldUntil {
+		answer.NotHeldUntil = expiry.Unix()
 	}
 	return answer, nil
 }
