@@ -100,6 +100,9 @@ func TestALateFailureOfMergedWorkStandsWithoutMovingSteps(t *testing.T) {
 func TestALateReviewNamingMergedWorkKeepsItsAttestationWait(t *testing.T) {
 	t.Parallel()
 	start := lateReportState(false, true)
+	changeTask(t, &start, "c", func(c *Task) {
+		c.Line = []LineStep{c.Line[0], {Phase: Testing, Role: Tester, Claim: "test-c"}, c.Line[1]}
+	})
 	report := msReviewerReport("c", "c1", "rec-late")
 	report.FailedTasks = []string{"a"}
 	got, effects := Step(start, NewReport(200, report))
@@ -114,7 +117,14 @@ func TestALateReviewNamingMergedWorkKeepsItsAttestationWait(t *testing.T) {
 		t.Errorf("the late review replaced evidence: got %+v, want %+v", got.Evidence, start.Evidence)
 	}
 	settled, effects := Step(got, NewSettle(300))
-	if next := taskIn(t, settled, "c"); next.Pass != 0 || next.JoinAttempt != 1 || slices.Contains(effectKinds(effects), EffectJoin) {
-		t.Errorf("the next settle sent c back for its late failure: task %+v, effects %v", next, effectKinds(effects))
+	next := taskIn(t, settled, "c")
+	if next.At != c.At || next.Wait != c.Wait || next.Pass != c.Pass || next.JoinAttempt != c.JoinAttempt {
+		t.Errorf("the next settle moved c after its late failure: before %+v, after %+v, effects %v", c, next, effectKinds(effects))
+	}
+	for _, e := range effects {
+		switch e.Kind {
+		case EffectJoin, EffectOweTask, EffectEndStep:
+			t.Errorf("the next settle started or ended work after the late failure: %+v", e)
+		}
 	}
 }

@@ -1444,10 +1444,9 @@ func (st *stepping) settlePass() {
 			st.rejoinAttester(ti, false)
 			continue
 		}
-		// A task on main or a recorded failure of work on main does not wait for review approval.
-		// Otherwise an approval stands at its head and across merges of main (carriedTo); a person's
-		// approval still needs a report, which a rejoin may have cleared.
-		if step.Phase == Reviewing && !onMain(t) && !merged &&
+		// A current failure of merged work can waive review approval. A late failure
+		// must not start the next step. A person's approval still needs a report.
+		if step.Phase == Reviewing && !onMain(t) && !(merged && failedThisReview(st.s, t, row)) &&
 			!(row.Decision.State == DecisionApproved && carriedTo(t, row.Decision.Head) &&
 				(!row.Decision.Person || row.Commit != "" || row.Record != "")) {
 			continue
@@ -1465,6 +1464,15 @@ func (st *stepping) settlePass() {
 		st.moveOn(ti, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
 			Verdict: row.Verdict, Summary: row.Summary, Body: row.Report, Record: row.Record}, ended, worked)
 	}
+}
+
+// failedThisReview distinguishes current failure evidence from a late report that did not attest.
+func failedThisReview(s State, t Task, row Row) bool {
+	// A late input review is only possible on a task that does not implement.
+	return implements(t) || row.Record != "" && slices.ContainsFunc(s.Evidence, func(a Attestation) bool {
+		return a.Attester == t.ID && a.Position == t.At && a.Entry == row.MainFailureEntry &&
+			a.Attempt == row.MainFailureAttempt && a.Verdict == VerdictFail && a.Report == row.Record
+	})
 }
 
 // approvedOnReport says whether row holds an approval that stands on a report: the reviewer's own,

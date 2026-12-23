@@ -65,7 +65,7 @@ func siblingTestersClose(s State, at core.Time) State {
 // completeButFence is every part of t's completion but the attestation-head fence (the copy's
 // AttestHeadScope.CompleteButFence), so a case whose close turns on the fence alone shows it does.
 func completeButFence(s State, t Task) bool {
-	return inputsDone(s.Tasks, t) && joinedCurrent(s.Tasks, t) && taskAttested(s, t.ID) && attesterCovered(s, t) &&
+	return inputsDone(s.Tasks, t) && joinedCurrent(s.Tasks, t) && taskAttested(s, t.ID) && attesterCovered(s, t, t.ID) &&
 		passedHeadCurrent(s, t)
 }
 
