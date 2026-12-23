@@ -2683,8 +2683,6 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 		t.Run(kind.word, func(t *testing.T) {
 			t.Parallel()
 			fixture := newSearchResultsFixture(t)
-			// The reference's temporary changes are rolled back. The live reads
-			// can all use the same settled search items instead of draining again.
 			drainSearchItems(t, ctx, fixture.database)
 			vectors, err := fixture.embedder.Embed(ctx, []string{kind.word}, embed.InputQuery)
 			if err != nil {
@@ -2924,8 +2922,6 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	}
 	pages := []struct{ limit, offset int }{{searchDefaultLimit, 0}, {2, 1}}
 
-	// Both phases only read the fixture. Keep one transaction for adjacent reads
-	// with the same settings, but finish it before the sweep changes the fixture.
 	var reading pgx.Tx
 	var applied []string
 	endReads := func() {
