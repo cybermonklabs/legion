@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 const (
@@ -147,11 +148,13 @@ func RecordMergedHeadCI(ctx context.Context, pool *store.Pool, repo string, numb
 	return nil
 }
 
-// lockMergedHeadCI takes the lock that serializes the writes of the kept CI runs of repo at sha,
-// waiting past the role's default statement_timeout (store.ExecLockWait): another write of the
-// same head holds it through its whole transaction.
+// lockMergedHeadCI takes the lock that serializes the writes of the kept CI runs of repo at sha
+// (advisorystore.CIMergedHead). Its wait lifts the role's default statement_timeout, as every
+// registry take that waits does (advisorystore's lockwait.go): another write of the same head
+// holds it through its whole transaction.
 func lockMergedHeadCI(ctx context.Context, tx pgx.Tx, repo, sha string) error {
-	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('ci-merged-head:' || lower($1) || ':' || $2))`, repo, sha)
+	_, err := advisorystore.LockCIMergedHead(repo, sha).Exec(ctx, tx)
+	return err
 }
 
 // MergedHeadCI is the runs ci_merged_head_runs keeps of repo at sha, read under any spelling of

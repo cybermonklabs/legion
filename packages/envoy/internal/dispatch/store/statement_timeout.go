@@ -8,6 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // RoleStatementTimeout is the default statement_timeout that migration
@@ -61,10 +63,11 @@ func QueueBoundedRead(b *pgx.Batch, d time.Duration) {
 	b.Queue(StatementTimeoutConfig(d))
 }
 
-// defaultStatementTimeout is a setting of the session's own, a placeholder no server parameter
-// holds, in which each connection Dispatch opens on its database keeps the statement_timeout its
-// session started with (recordDefaultStatementTimeout), for LiftDefaultStatementTimeout to read.
-const defaultStatementTimeout = "dispatch.default_statement_timeout"
+// defaultStatementTimeout is the setting of the session's own in which each connection Dispatch
+// opens on its database keeps the statement_timeout its session started with
+// (recordDefaultStatementTimeout), for LiftDefaultStatementTimeout to read. It is
+// advisorystore.DefaultStatementTimeout, beside the lift that reads it.
+const defaultStatementTimeout = advisorystore.DefaultStatementTimeout
 
 // RecordDefaultStatementTimeoutQuery keeps the statement_timeout in force in
 // defaultStatementTimeout, session-level (set_config(…, false)), as current_setting shows it. A
@@ -90,39 +93,19 @@ func recordDefaultStatementTimeout(ctx context.Context, conn *pgconn.PgConn) err
 	return nil
 }
 
-// LiftDefaultStatementTimeout is the set_config, transaction-local, that a lock wait sends before
-// its lock (QueueLiftDefaultStatementTimeout): where the statement_timeout in force is the
-// session's default - on every session of the server's role, the role's (RoleStatementTimeout) -
-// it lifts it, for a lock whose holder can rightly hold it longer than that default, where a cut
-// wait fails what waited; where the transaction set a bound of its own, it sets that bound again,
-// so the wait runs under it. It reads which in the same statement: the bound in force is the
-// session's default where it equals the default the connection recorded as it opened
-// (defaultStatementTimeout), both as current_setting shows them, so a transaction that set its
-// bound to the session's default reads as one that set none. Where the connection holds no
-// recorded default - a `discard all` or `reset all` cleared it, and it reads empty, or nothing
-// recorded it, and it reads NULL - it reads pg_settings for that statement alone, and compares the
-// setting with its reset_val, both in the catalog's milliseconds. Postgres plans that read as an
-// InitPlan, which runs only when the fallback reads it, so a lock wait on a connection that
-// recorded its default reads no pg_settings.
-const LiftDefaultStatementTimeout = `select set_config('statement_timeout', ` +
-	`case when coalesce(current_setting('` + defaultStatementTimeout + `', true), '') <> '' ` +
-	`then case when current_setting('statement_timeout') = current_setting('` + defaultStatementTimeout + `', true) ` +
-	`then '0' else current_setting('statement_timeout') end ` +
-	`else (select case when setting = reset_val then '0' else setting end ` +
-	`from pg_catalog.pg_settings where name = 'statement_timeout') end, true)`
-
-// statementTimeoutBefore is a setting of the transaction's own, a placeholder no server parameter
-// holds, in which SaveStatementTimeout keeps the statement_timeout in force before the statement
-// a bound of its own is set for, and from which RestoreStatementTimeout sets it again.
-const statementTimeoutBefore = "dispatch.statement_timeout_before"
-
+// LiftDefaultStatementTimeout, SaveStatementTimeout and RestoreStatementTimeout are the statements
+// a lock wait sends around its lock: the save of the statement_timeout in force, the lift of the
+// session's default for the lock alone, which keeps a bound the transaction set of its own, and,
+// after the lock, the restore of the bound saved. They are the advisory lock registry's, which
+// sends them around each of its takes that waits and defines them with the whole rule
+// (advisorystore's lockwait.go): one spelling, which the waits for a row's or a table's lock here
+// queue too, through the registry's QueueLift (QueueLiftDefaultStatementTimeout, ExecLockWait,
+// WriteBatch.QueueLockWait), and which a bounded statement's save and restore share
+// (QueueStatementTimeout).
 const (
-	// SaveStatementTimeout keeps the statement_timeout in force in statementTimeoutBefore,
-	// transaction-local, for RestoreStatementTimeout (QueueStatementTimeout).
-	SaveStatementTimeout = `select set_config('` + statementTimeoutBefore + `', current_setting('statement_timeout'), true)`
-	// RestoreStatementTimeout sets the statement_timeout SaveStatementTimeout kept,
-	// transaction-local.
-	RestoreStatementTimeout = `select set_config('statement_timeout', current_setting('` + statementTimeoutBefore + `'), true)`
+	LiftDefaultStatementTimeout = advisorystore.LiftDefaultStatementTimeout
+	SaveStatementTimeout        = advisorystore.SaveStatementTimeout
+	RestoreStatementTimeout     = advisorystore.RestoreStatementTimeout
 )
 
 // QueueStatementTimeout queues on b the statements that hold the statement b queues next to a
@@ -142,11 +125,13 @@ func QueueStatementTimeout(b *pgx.Batch, d time.Duration) (restore func()) {
 	return queueAround(func(sql string) { b.Queue(sql) }, StatementTimeoutConfig(d))
 }
 
-// QueueLiftDefaultStatementTimeout is QueueStatementTimeout for a lock wait: for the statement b
-// queues next alone, it lifts the statement_timeout where that is the session's default and keeps
-// a bound the transaction set of its own (LiftDefaultStatementTimeout).
+// QueueLiftDefaultStatementTimeout is QueueStatementTimeout for a lock wait: for the statements b
+// queues next, up to the restore, it lifts the statement_timeout where that is the session's
+// default and keeps a bound the transaction set of its own (LiftDefaultStatementTimeout), and has
+// each of them that the connection b is sent on has not prepared prepared under that lift before b
+// runs (advisorystore.QueueLift).
 func QueueLiftDefaultStatementTimeout(b *pgx.Batch) (restore func()) {
-	return queueAround(func(sql string) { b.Queue(sql) }, LiftDefaultStatementTimeout)
+	return advisorystore.QueueLift(b, func(sql string) { b.Queue(sql) })
 }
 
 // LockWaiter is what ExecLockWait runs on: a transaction, a savepoint of one, or a connection.
@@ -158,23 +143,25 @@ type LockWaiter interface {
 // session's default statement_timeout lifted for that statement alone
 // (QueueLiftDefaultStatementTimeout): it sends four statements in one round trip, the save of the
 // statement_timeout in force (SaveStatementTimeout), the lift (LiftDefaultStatementTimeout), sql,
-// and the restore of the saved bound (RestoreStatementTimeout). The lock's holder may rightly
-// hold it past the role's default (RoleStatementTimeout) - a block-index pass over a large
-// document holds its owner's lock for tens of seconds - and a wait that default cut would fail a
-// write that succeeds once the holder lets go. The holder's
-// own statements keep their bounds. A transaction that set a bound of its own keeps it for the
-// wait, which that bound ends with SQLSTATE 57014 as it ends any of the transaction's statements.
-// The wait still ends with ctx, whose end cancels the statement, and under any lock_timeout in
-// force. The statements after it in q's transaction run under the statement_timeout in force
-// before it.
+// and the restore of the saved bound (RestoreStatementTimeout); a connection that has not prepared
+// them first prepares them under the lift, in round trips of their own (advisorystore.QueueLift).
+// The lock's holder may rightly hold it past the role's default (RoleStatementTimeout) - a
+// block-index pass over a large document holds its owner's lock for tens of seconds - and a wait
+// that default cut would fail a write that succeeds once the holder lets go. The holder's own
+// statements keep their bounds. A transaction that set a bound of its own keeps it for the wait,
+// which that bound ends with SQLSTATE 57014 as it ends any of the transaction's statements. The
+// wait still ends with ctx, whose end cancels the statement, and under any lock_timeout in force.
+// The statements after it in q's transaction run under the statement_timeout in force before it.
+// The server's code waits through it for a row's or a table's lock: an advisory lock is a take of
+// the registry's, which waits so itself (advisorystore's lockwait.go).
 func ExecLockWait(ctx context.Context, q LockWaiter, sql string, args ...any) error {
 	_, err := ExecLockWaitTag(ctx, q, sql, args...)
 	return err
 }
 
 // ExecLockWaitTag is ExecLockWait answering the lock's command tag, for a caller that reads how
-// many rows the lock took (RowsAffected): the save, the lift, the lock and the restore in one round
-// trip, as ExecLockWait sends them.
+// many rows the lock took (RowsAffected), sending the save, the lift, the lock and the restore as
+// ExecLockWait sends them.
 func ExecLockWaitTag(ctx context.Context, q LockWaiter, sql string, args ...any) (pgconn.CommandTag, error) {
 	batch := &pgx.Batch{}
 	restore := QueueLiftDefaultStatementTimeout(batch)
@@ -190,20 +177,6 @@ func ExecLockWaitTag(ctx context.Context, q LockWaiter, sql string, args ...any)
 	return tag, nil
 }
 
-// QueueLockWait queues on b, as QueueExec does, sql with args, a statement whose only work is to
-// take a lock, with the session's default statement_timeout lifted for that statement alone
-// (ExecLockWait): the statements b queues after it run under the bound in force before it. what
-// names the statement in its failure, which an empty what leaves as Postgres answered it.
-func QueueLockWait(b *pgx.Batch, what, sql string, args ...any) {
-	restore := QueueLiftDefaultStatementTimeout(b)
-	if what == "" {
-		b.Queue(sql, args...)
-	} else {
-		QueueExec(b, what, sql, args...)
-	}
-	restore()
-}
-
 // QueueStatementTimeout is QueueStatementTimeout for a write phase's batch: the statement the
 // write phase queues next runs under a statement_timeout of d, and the restore gives the
 // statements after it the one in force before.
@@ -214,12 +187,13 @@ func (b *WriteBatch) QueueStatementTimeout(d time.Duration) (restore func()) {
 
 // QueueLockWait queues on b, as Queue does, sql with args, a statement whose only work is to take
 // a lock, with the session's default statement_timeout lifted for that statement alone
-// (ExecLockWait): the statements b queues after it run under the bound in force before it. what
-// names the statement in its failure, which an empty what leaves as Postgres answered it. It
-// answers the lock's Queued.
+// (ExecLockWait), and prepared under that lift where the connection has not prepared it
+// (advisorystore.QueueLift): the statements b queues after it run under the bound in force before
+// it. what names the statement in its failure, which an empty what leaves as Postgres answered it.
+// It answers the lock's Queued.
 func (b *WriteBatch) QueueLockWait(what, sql string, args ...any) Queued {
 	queue := func(sql string) { b.Queue("lift a lock wait's default statement_timeout", sql) }
-	restore := queueAround(queue, LiftDefaultStatementTimeout)
+	restore := advisorystore.QueueLift(&b.batch, queue)
 	lock := b.Queue(what, sql, args...)
 	restore()
 	return lock
@@ -233,9 +207,9 @@ func queueAround(queue func(sql string), set string) (restore func()) {
 	return func() { queue(RestoreStatementTimeout) }
 }
 
-// readBeforeBound reads, from results, the answers of the two statements queueAround queues ahead
-// of the statement it holds to a bound, the save and the setting, for a caller that reads a
-// batch's answers in order.
+// readBeforeBound reads, from results, the answers of the two statements queued ahead of the
+// statement they hold to a bound, the save and the setting (queueAround, advisorystore.QueueLift),
+// for a caller that reads a batch's answers in order.
 func readBeforeBound(results pgx.BatchResults) error {
 	for range 2 {
 		if _, err := results.Exec(); err != nil {

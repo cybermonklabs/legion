@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -22,11 +23,11 @@ import (
 // boot loop (runUnleasedFill) names the fill, its progress table and its sentinel from them too
 // (Name, Table, Gone), so the fills cannot come to differ in anything but what those fields name.
 //
-// It takes no lease: each batch is a short transaction on the shared pool that takes
-// lockPriorityMembersQuery, the advisory transaction lock the projections' triggers take, exclusive,
-// and then locks the progress row for update, so two processes booting together serialize batch by
-// batch, share the remaining cursor range without repeating work, and stop as soon as done reads
-// true.
+// It takes no lease: each batch is a short transaction on the shared pool that takes the
+// priority_members lock (advisorystore.LockPriorityMembers), the advisory transaction lock the
+// projections' triggers take, exclusive, and then locks the progress row for update, so two
+// processes booting together serialize batch by batch, share the remaining cursor range without
+// repeating work, and stop as soon as done reads true.
 type CursorFill struct {
 	// name is what every line and error calls the fill, before the word "fill": the projection's
 	// table, or "priority_members fields" for the fill of the fields priority_members stores; table
@@ -61,14 +62,6 @@ const cursorFillProgressEvery = 30 * time.Second
 // row's migration has ended before running its first batch.
 const cursorFillXidPoll = 50 * time.Millisecond
 
-// lockPriorityMembersQuery takes, exclusive, the one transaction-scoped advisory lock shared by the
-// triggers of priority_members and issue_resolved and by every boot fill's batches, so a batch runs
-// after every writer that held the lock before it and beside none. The lock comment in
-// migrations/20261206010101_priority_members_fields_trigger.up.sql says which writer takes it in
-// which mode. Migration 20261203101732's priority_members_lock spells the key, which both
-// recompute functions take through the same function.
-const lockPriorityMembersQuery = `select public.priority_members_lock()`
-
 // fillNextKeysQuery reads the next keyset page of issues above the cursor.
 const fillNextKeysQuery = `
 	select key
@@ -87,8 +80,8 @@ func (f *CursorFill) Table() string { return f.table }
 // read: the row absent from its table, or the table absent from the database.
 func (f *CursorFill) Gone() error { return f.gone }
 
-// cursorQuery locks the progress row for the length of one batch transaction, after
-// lockPriorityMembersQuery.
+// cursorQuery locks the progress row for the length of one batch transaction, after the
+// priority_members lock.
 func (f *CursorFill) cursorQuery() string {
 	return `select cursor, done from ` + f.table + ` for update`
 }
@@ -234,13 +227,19 @@ func (f *CursorFill) batch(ctx context.Context, s *Store) (int64, bool, error) {
 	return int64(len(keys)), finished, nil
 }
 
-// lockPriorityMembers takes the priority_members lock (lockPriorityMembersQuery) in tx, a wait
-// that lifts only the session's default statement_timeout and keeps any bound the transaction set
-// of its own (ExecLockWait): the triggers' recompute of priority_members and issue_resolved, at the
-// commit of a writer of a source row, and another fill batch hold it through their whole
-// transaction.
+// lockPriorityMembers takes, exclusive, the one transaction-scoped advisory lock shared by the
+// triggers of priority_members and issue_resolved and by every boot fill's batches
+// (advisorystore.PriorityMembers), so a batch runs after every writer that held the lock before it
+// and beside none. The lock comment in
+// migrations/20261206010101_priority_members_fields_trigger.up.sql says which writer takes it in
+// which mode. Migration 20261203101732's priority_members_lock spells the key, which both
+// recompute functions take through the same function. The wait lifts only the session's default
+// statement_timeout and keeps any bound the transaction set of its own, as every registry take
+// that waits does (advisorystore's lockwait.go): the triggers' recompute of priority_members and
+// issue_resolved, at the commit of a writer of a source row, and another fill batch hold it
+// through their whole transaction.
 func lockPriorityMembers(ctx context.Context, tx pgx.Tx) error {
-	if err := ExecLockWait(ctx, tx, lockPriorityMembersQuery); err != nil {
+	if _, err := advisorystore.LockPriorityMembers().Exec(ctx, tx); err != nil {
 		return fmt.Errorf("take the priority_members lock: %w", err)
 	}
 	return nil

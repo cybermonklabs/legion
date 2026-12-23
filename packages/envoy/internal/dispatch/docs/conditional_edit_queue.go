@@ -9,16 +9,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 const maxQueuedConditionalEdits = 32
 
-const conditionalEditQueueLockNamespace int32 = 0x51554555
-
 const conditionalEditReleaseTimeout = 5 * time.Second
 
 const (
-	conditionalEditQueueLock   = `select pg_advisory_xact_lock($1, hashtext($2))`
 	conditionalEditQueueOthers = `
 		with gone as (
 			delete from doc_conditional_edit_queue
@@ -155,10 +153,10 @@ func (s *Service) admitConditionalEdit(ctx context.Context, artifactID string, g
 // lockConditionalEditQueue takes artifactID's conditional edit queue lock for the rest of tx, the
 // lock every process's admissions of the document take in turn (admitConditionalEdit). The wait
 // lifts the session's default statement_timeout while keeping any bound the transaction set of its
-// own, and tx's later statements run under the bound in force before (store.ExecLockWait): the
-// admission ahead holds the lock to its commit.
+// own, and tx's later statements run under the bound in force before, as every registry take that
+// waits does (advisorystore's lockwait.go): the admission ahead holds the lock to its commit.
 func lockConditionalEditQueue(ctx context.Context, tx pgx.Tx, artifactID string) error {
-	if err := store.ExecLockWait(ctx, tx, conditionalEditQueueLock, conditionalEditQueueLockNamespace, artifactID); err != nil {
+	if _, err := advisorystore.LockConditionalEditQueue(artifactID).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock the document's conditional edit queue: %w", err)
 	}
 	return nil

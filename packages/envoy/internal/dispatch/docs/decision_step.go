@@ -9,7 +9,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/clock"
@@ -19,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -197,10 +197,21 @@ func (s *DecisionStep) log() *slog.Logger {
 }
 
 // kept for one release: decisions-step
-const decisionStepLock int64 = 0x4444454349534E53
+const decisionStepLock = advisorystore.DecisionStepKey
 
 // kept for one release: decisions-step
-const decisionRestoreLock int64 = 0x44524553544F5245
+const decisionRestoreLock = advisorystore.DecisionRestoreKey
+
+// kept for one release: decisions-step
+func stepTake(key int64, mode advisorystore.Mode) advisorystore.Take {
+	switch key {
+	case decisionStepLock:
+		return advisorystore.LockDecisionStep(mode)
+	case decisionRestoreLock:
+		return advisorystore.LockDecisionRestore(mode)
+	}
+	panic(fmt.Sprintf("dispatch: the decisions step takes no session lock %#x", key))
+}
 
 // kept for one release: decisions-step
 type stepConn struct {
@@ -221,18 +232,13 @@ func (s *DecisionStep) acquireStepConn(ctx context.Context) (*stepConn, error) {
 func (c *stepConn) lock(ctx context.Context, key int64, wait bool) (bool, error) {
 	c.held = key
 	if wait {
-		// One pipeline on a connection outside a transaction: Postgres runs the lift and the lock
-		// in one implicit transaction, so the transaction-local lift ends with the wait.
-		batch := &pgx.Batch{}
-		batch.Queue(store.LiftDefaultStatementTimeout)
-		batch.Queue(`select pg_advisory_lock($1)`, key)
-		if err := c.conn.SendBatch(ctx, batch).Close(); err != nil {
+		if _, err := stepTake(key, advisorystore.Exclusive).Exec(ctx, c.conn); err != nil {
 			return false, err
 		}
 		return true, nil
 	}
-	var locked bool
-	if err := c.conn.QueryRow(ctx, `select pg_try_advisory_lock($1)`, key).Scan(&locked); err != nil {
+	locked, err := stepTake(key, advisorystore.Tried).Try(ctx, c.conn)
+	if err != nil {
 		return false, err
 	}
 	if !locked {
@@ -247,7 +253,7 @@ func (c *stepConn) release(logger *slog.Logger) {
 		c.conn.Release()
 		return
 	}
-	err := duty.FreeSessionLock(c.conn, `select pg_advisory_unlock($1)`, c.held)
+	err := duty.FreeSessionLock(c.conn, stepTake(c.held, advisorystore.Exclusive).Unlock())
 	switch {
 	case err == nil:
 	case errors.Is(err, duty.ErrSessionClosed):
@@ -368,7 +374,7 @@ func (s *DecisionStep) Tick(ctx context.Context) error {
 
 // kept for one release: decisions-step
 func (c *stepConn) takeRestoreLock(ctx context.Context, wait bool) (bool, error) {
-	if _, err := c.conn.Exec(ctx, `select pg_advisory_unlock($1)`, decisionStepLock); err != nil {
+	if _, err := advisorystore.LockDecisionStep(advisorystore.Exclusive).Unlock().Try(ctx, c.conn); err != nil {
 		return false, fmt.Errorf("release the decision step's lock: %w", err)
 	}
 	c.held = 0

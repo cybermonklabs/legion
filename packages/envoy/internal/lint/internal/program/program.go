@@ -18,11 +18,11 @@
 // each package carries its whole closure forward. A summary keeps a function only where it holds
 // an effect a rule reads, calls a function a summary keeps, calls an interface method or a
 // function value, or serves a route, so it grows with what the rules read rather than with the
-// package; it keeps besides the checks a rule names (api's blockBoundError, itemblocks.Check), so
-// a rule can tell one gone, and the declared function whose body holds a literal it keeps, which
-// names the literal. A file whose name ends _test.go adds nothing to a
-// summary, since the rules about the program judge non-test files alone, and a package of another
-// module has none.
+// package; it keeps besides the checks a rule names (api's blockBoundError, itemblocks.Check) and
+// the copy lock's take (advisorystore.LockProjectCopies), so a rule can tell one gone, and the
+// declared function whose body holds a literal it keeps, which names the literal. A file whose
+// name ends _test.go adds nothing to a summary, since the rules about the program judge non-test
+// files alone, and a package of another module has none.
 //
 // The rules are judged in each root pass (IsRoot): the pass of a main package, and each pass
 // whose files hold a _test.go file, which is how go vet runs a test package's diagnostics. A
@@ -139,21 +139,20 @@ func (s *Summary) String() string {
 
 // Package is the summary of one package of the module, read from its non-test files.
 type Package struct {
-	Path       string
-	Name       string
-	Files      []string
-	Refs       []Ref
-	Strings    []string
-	Imports    []Import
-	Declared   int
-	Clause     Pos
-	CopyLock   string
-	CopyLockAt Pos
-	Bodies     []string
-	Functions  []Function
-	Types      []Type
-	Interfaces []Interface
-	Stores     []Store
+	Path               string
+	Name               string
+	Files              []string
+	Refs               []Ref
+	Strings            []string
+	Imports            []Import
+	Declared           int
+	Clause             Pos
+	RegistryStatements []RegistryStatement
+	Bodies             []string
+	Functions          []Function
+	Types              []Type
+	Interfaces         []Interface
+	Stores             []Store
 }
 
 // Pos is a place in one of the package's files, Files[File], its line and its column as
@@ -185,6 +184,7 @@ type Function struct {
 	Statements     []Statement
 	Pools          []Pool
 	Interfaces     []InterfaceStatement
+	Embeds         []InterfaceStatement
 	Assigned       []int
 	Uses           []ParameterUse
 	Carries        []int
@@ -266,33 +266,43 @@ const (
 )
 
 // Arg is one argument of a call, and its text as package sqltext folds it, lower-cased with its
-// whitespace collapsed; Known is false for an argument the fold cannot read. Param is the calling
-// function's parameter the argument is, one the function never assigns, and -1 for any other.
+// whitespace collapsed; Known is false for an argument the fold cannot read, and Registry marks
+// the statement a registry take holds, as SQL.Registry does. Param is the calling function's
+// parameter the argument is, one the function never assigns, and -1 for any other.
 type Arg struct {
-	Index int
-	Text  string
-	Known bool
-	Param int
+	Index    int
+	Text     string
+	Known    bool
+	Registry bool
+	Param    int
 }
 
 // StatementKind marks what a statement does.
 type StatementKind uint8
 
 const (
-	// AdvisoryLock is a statement that takes an advisory lock (pg_advisory…), which the copy
-	// lock is one of: a rule tells it by Package.CopyLock of docs.
-	AdvisoryLock StatementKind = 1 << iota
+	// CopyLock is the copy lock's take: the body of advisorystore.LockProjectCopies
+	// (CopyLockTake), which every take of a project's copy lock calls.
+	CopyLock StatementKind = 1 << iota
 	// PendingRow is an insert into, an update of or a delete from doc_settlements_pending.
 	PendingRow
 	// EventInsert is an insert into events.
 	EventInsert
 )
 
-// Statement is one statement of a function, as package sqltext folds it.
+// Statement is one statement of a function, as package sqltext folds it, or the copy lock's take.
 type Statement struct {
 	At    Pos
 	Kinds StatementKind
+}
+
+// RegistryStatement is one statement of a row of the advisory lock registry: its text as package
+// sqltext folds it, lower-cased with its whitespace collapsed, and Known false where the fold
+// cannot read it.
+type RegistryStatement struct {
+	At    Pos
 	Text  string
+	Known bool
 }
 
 // Pool is one call of a statement method on a pool or a connection.
@@ -305,12 +315,15 @@ type Pool struct {
 }
 
 // SQL is the statement a call runs: one of its function's parameters that the function never
-// assigns (Param, counted from 0, of a declared function), or its text as package sqltext folds
-// it, lower-cased with its whitespace collapsed; Known is false where the fold cannot read it.
+// assigns (Param, counted from 0, of a declared function), the statement a registry take holds
+// (Registry: the field sql of advisorystore's Statement, which is one of the registry's rows'
+// statements or one Embed gave the take), or its text as package sqltext folds it, lower-cased
+// with its whitespace collapsed; Known is false where the fold cannot read it.
 type SQL struct {
-	Param int
-	Text  string
-	Known bool
+	Param    int
+	Text     string
+	Known    bool
+	Registry bool
 }
 
 // Selector is a place and a name read there.

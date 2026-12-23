@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -128,6 +129,11 @@ func TestARoomCloseCompactionLeavesABusyDocumentForALaterCompaction(t *testing.T
 	requireCompactedFrom(t, service.store, artifactID, before, foldPoint, cursor)
 }
 
+var documentRoomLockWait = func() string {
+	statement, _ := advisorystore.LockDocumentRoom("", advisorystore.Exclusive, advisorystore.Session).SQL()
+	return "%" + statement + "%"
+}()
+
 // A failed room's eviction waits for the document's lock and compacts under the tail rule before
 // the room recovers: the rows older than the tail fold, the young row stays as written, and the
 // recovered room reads the document as it was.
@@ -144,7 +150,7 @@ func TestAFailedRoomsEvictionCompactionWaitsForTheLockAndFoldsOnlyOldRows(t *tes
 	unlock := holdDocumentLock(t, service.store, artifactID)
 	service.failRoom(artifactID, errors.New("test: fail the room"))
 	waitFor(t, 10*time.Second, "the failed room's compaction to wait for the document's lock", func() bool {
-		return lockWaits(t, ctx, service.store, "select pg_advisory_lock(%") > 0
+		return lockWaits(t, ctx, service.store, documentRoomLockWait) > 0
 	})
 	requireRowsAsStored(t, service.store, artifactID, before)
 	unlock()

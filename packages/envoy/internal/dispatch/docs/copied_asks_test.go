@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -1277,7 +1278,10 @@ func sharesOneAsk(t *testing.T, service *Service, copies []string, opener string
 	return true
 }
 
-const copyLockWait = "%" + projectCopiesLock + "%"
+var copyLockWait = func() string {
+	statement, _ := advisorystore.LockProjectCopies("").SQL()
+	return "%" + statement + "%"
+}()
 
 func settlementBarrier(t *testing.T, service *Service, n int) func(string) {
 	t.Helper()

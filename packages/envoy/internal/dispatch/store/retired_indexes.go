@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -94,7 +95,7 @@ func IndexRetired(qualifiedName string) bool {
 // hashtext key reaches, for the reason processes.registryLock gives. A second process that finds it
 // held drops nothing (ErrIndexRetirementHeld), so two processes of a roll never drop one index at
 // once.
-const IndexRetirementLockKey int64 = 0x5245544952454958
+const IndexRetirementLockKey = advisorystore.IndexRetirementKey
 
 // indexRetirementKeyName is how an error names IndexRetirementLockKey.
 const indexRetirementKeyName = "the index retirement's advisory lock"
@@ -156,12 +157,13 @@ func (s *Store) RetireIndexes(ctx context.Context) (dropped []string, err error)
 	if err != nil || !owed {
 		return nil, err
 	}
-	pooled, err := s.acquireIndexBuildSession(ctx, IndexRetirementLockKey, ErrIndexRetirementHeld)
+	retirement := indexBuildKey{advisorystore.LockIndexRetirement(), IndexRetirementLockKey, indexRetirementKeyName}
+	pooled, err := s.acquireIndexBuildSession(ctx, retirement, ErrIndexRetirementHeld)
 	if err != nil {
 		return nil, err
 	}
 	defer func() {
-		err = s.finishIndexBuildSession(ctx, pooled, IndexRetirementLockKey, indexRetirementKeyName, err)
+		err = s.finishIndexBuildSession(ctx, pooled, retirement, err)
 	}()
 	conn := pooled.Conn()
 	locking := s.locking

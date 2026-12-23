@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // A pull request's head is what a recorded check result is measured against: a `before_merge`
@@ -598,7 +599,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		}
 	}
 	// The last statement before the commit: the delivery row's change trigger takes the change
-	// log's lock, which a writer takes only in its last statement (lockChangesStatement).
+	// log's lock, which a writer takes only in its last statement (advisorystore.DeliveryChangeLog).
 	if applied && head.AttributionComplete {
 		if _, err := tx.Exec(ctx, followHeadIssue, head.Repo, head.Number, head.IssueKey); err != nil {
 			return headWritten{}, markHeadNotStored(err)
@@ -609,7 +610,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 }
 
 // storedHeadSpelling is the repository the write of repo's pull request number lands on, inside
-// the write's transaction and under its lock (refs.PullRequestHeadLock, which is keyed by the
+// the write's transaction and under its lock (advisorystore.PullRequestLinkRead, which is keyed by the
 // repository in lower case): the first row stored for the pull request under repo in any letter
 // case, so a write never makes a second row that differs from a stored one in case alone, and else
 // repo. The write then lands on the pull request's stored facts, and its own rules decide which
@@ -864,7 +865,7 @@ type creditBefore struct {
 // with the source of the newest of those moves that names the issue it holds; nobody, with the
 // source "none", where no delivery row is stored. A record a release before this one credited
 // holds an issue no move named, and answers that issue with the source "none".
-// The caller holds the pull request's advisory lock (refs.PullRequestHeadLock), which that walk
+// The caller holds the pull request's advisory lock (advisorystore.PullRequestLinkRead), which that walk
 // takes before it moves a pull request, so the issue does not move under this read.
 func attributionBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int) (creditBefore, error) {
 	var headed bool
@@ -1083,7 +1084,7 @@ const insertHeadForAttribution = `
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) on conflict (repo, number) do nothing`
 
 // LockPullRequestHead takes, in tx, the lock every write of repo#number's head row takes
-// (refs.PullRequestHeadLock), held to tx's end: a writer outside this package that must not write
+// (advisorystore.PullRequestLinkRead), held to tx's end: a writer outside this package that must not write
 // while the pull request's head moves takes it before it reads the row, and a head write waits for
 // it, so either that writer's read and write come before the move or the move comes before its
 // read.
@@ -1094,12 +1095,15 @@ func LockPullRequestHead(ctx context.Context, tx pgx.Tx, repo string, number int
 	return nil
 }
 
-// lockHeadLinkReadOf takes, for the rest of tx, the head lock of repo's pull request number
-// (refs.PullRequestHeadLock). Another head write of that pull request, or the window's park of
-// its owed link read (parkLinkReads), holds it to its commit. The wait lifts the session's default
-// statement_timeout while keeping any bound the transaction set of its own (store.ExecLockWait).
+// lockHeadLinkReadOf takes, for the rest of tx, the link read's lock of repo's pull request number
+// (advisorystore.PullRequestLinkRead). The head write and the park use the same lock even when no
+// head or owed row exists; read in a statement after taking it. Another head write of that pull
+// request, or the window's park of its owed link read (parkLinkReads), holds it to its commit.
+// The wait lifts the session's default statement_timeout while keeping any bound the transaction
+// set of its own, as every registry take that waits does (advisorystore's lockwait.go).
 func lockHeadLinkReadOf(ctx context.Context, tx pgx.Tx, repo string, number int) error {
-	return store.ExecLockWait(ctx, tx, refs.PullRequestHeadLock, repo, number)
+	_, err := advisorystore.LockPullRequestLinkRead(repo, number).Exec(ctx, tx)
+	return err
 }
 
 // A head in either state lets the window settle an owed read.
@@ -1192,7 +1196,7 @@ func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead) 
 
 // rekeyAndDropHead deletes the row (dropped, number) in tx, once its lifetime bounds and its former
 // heads have moved onto the surviving row (survivingRepo, number), the exact key the write landed
-// on (check_states_rekey_former_heads), under the surviving row's lock (refs.PullRequestHeadLock),
+// on (check_states_rekey_former_heads), under the surviving row's lock (advisorystore.PullRequestLinkRead),
 // which every write of that row takes before it reads the bounds a former head is kept by.
 //
 // Where the dropped row credits another issue than the surviving row, it appends, through broker,

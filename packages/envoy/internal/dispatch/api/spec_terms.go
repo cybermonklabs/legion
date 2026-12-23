@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -53,10 +53,11 @@ func (j *specFormJudge) approvedUnder(ctx context.Context, root string) (approve
 // takes this lock before it reads the list: of two approvals under one root at one time, the
 // second reads the list once the first committed, with the first one's terms in it, and a second
 // definition in it is refused. It is the single-key form, keyed as the board rank lock is
-// (boardrank.Lock), and waits as it does, lifting the session's default statement_timeout while
-// keeping any bound the transaction set of its own (store.ExecLockWait).
+// (advisorystore.LockIssueRank), and waits as every registry take that waits does, lifting the
+// session's default statement_timeout while keeping any bound the transaction set of its own
+// (advisorystore's lockwait.go).
 func lockSpecTerms(ctx context.Context, q queryer, root string) error {
-	if err := store.ExecLockWait(ctx, q, `select pg_advisory_xact_lock(hashtext('spec-terms:' || $1))`, root); err != nil {
+	if err := advisorystore.LockSpecTerms(root).Scan(ctx, q, nil); err != nil {
 		return fmt.Errorf("lock the list of terms of %s: %w", root, err)
 	}
 	return nil
