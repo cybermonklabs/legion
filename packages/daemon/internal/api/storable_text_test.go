@@ -197,6 +197,7 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 		"POST /legion/v1/project/resume":                         reads("grantId"),
 		"POST /legion/v1/project/p0-bound":                       reads("reason"),
 		"POST /legion/v1/project/p0-bound/clear":                 reads("reason"),
+		"POST " + ProjectFlowHoldsRoute:                          reads("reason"),
 		"POST /legion/v1/gates/register":                         reads("artifactId"),
 		"POST /legion/v1/plans/register":                         reads("artifactId"),
 		"POST /legion/v1/tasks/stop":                             reads("task"),
@@ -233,6 +234,7 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 		"GET /legion/v1/operator/project/release":                noBody,
 		"POST /legion/v1/operator/project/p0-bound":              reads("reason"),
 		"POST /legion/v1/operator/project/p0-bound/clear":        reads("reason"),
+		"POST " + OperatorFlowHoldsRoute:                         reads("reason"),
 
 		// The confirmation of the release of an issue pod that no path can read, and the reads of an
 		// issue's records, which take their issue in the query.

@@ -329,6 +329,7 @@ go_test(
         "fact_apply_test.go",
         "failure_hold_test.go",
         "failurerecord_test.go",
+        "flow_holds_test.go",
         "flow_state_test.go",
         "fresh_session_step_test.go",
         "freshsession_test.go",
