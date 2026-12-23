@@ -61,9 +61,12 @@
   Include `{"type":"issue.status_changed","id":"CHILD_KEY"}` in your wait's `ends_on`.
   After `declare_wait` succeeds, read the child's `status` once more with the same command.
   Compare it to the status you read before declaring the wait.
-  If it changed, use the new status to decide what can run. Do not wait for another event.
+  If it changed, use the new status to decide what can run now. If nothing can run, end the turn.
   If it did not change, end the turn. Do not poll.
+  The status read does not end the registered wait. Legion can still wake you for a matching event or deadline.
+  To replace an open wait, declare a new one with a fresh `wait_id` and `ends_on`.
   On wake, read the child's status with the same command. Read your own work record with `dispatch work read --issue KEY`.
+  Do not repeat a decision or request that the work record already shows.
   Request work only after the child result required in your task's `needs` holds.
 - When no step can run, call `declare_wait` once with all events that can unblock work, including the ask and child predicates above when both apply.
   Include `{"type":"work.obligation_opened"}` when a new obligation can make work ready. Use a fresh `wait_id` from `uuidgen`. Name what you are waiting on in `waiting_on`. Use the earliest next check time in RFC 3339 for `wake_at`.
