@@ -53,8 +53,12 @@ func (o *Outbox) startControllerWakes(ctx context.Context) (*controllerWakes, fu
 			if err := watcher.WatchControllerClaims(ctx, wakes.offer); err != nil && ctx.Err() == nil {
 				o.deps.log().Debug("dispatch outbox: controller claim watch ended; timed retries remain active", "error", err)
 			}
-			if o.clock.Sleep(ctx, retry.BaseDelay) != nil {
+			timer := o.clock.NewTimer(retry.BaseDelay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
 				return
+			case <-timer.C():
 			}
 		}
 	}()
