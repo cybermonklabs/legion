@@ -2,6 +2,8 @@ package workflow
 
 import (
 	"context"
+	"encoding/json"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// awaitingRoot is askRoot waiting on question ask-q, from the hand-back at since.
 func awaitingRoot(since int64) record.Issue {
 	root := askRoot()
 	root.Phase = phase.AwaitingPerson
@@ -25,7 +26,6 @@ func awaitingRoot(since int64) record.Issue {
 	return root
 }
 
-// seedQuestion records the mirror row of a tree question of LEGION-208 at seq, with the person.
 func seedQuestion(t *testing.T, pool *pgxpool.Pool, ask string, seq int64) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -34,7 +34,6 @@ func seedQuestion(t *testing.T, pool *pgxpool.Pool, ask string, seq int64) {
 	})
 }
 
-// declaredSeq is what LEGION-208's record holds as its architect's newest hand-back.
 func declaredSeq(t *testing.T, pool *pgxpool.Pool) int64 {
 	t.Helper()
 	return recordedRoot(t, pool).DeclaredSeq
@@ -90,7 +89,6 @@ func TestALateHandBackAtOrBelowTheHandoutDeclaresNothing(t *testing.T) {
 	t.Parallel()
 	pool, apply := askRig(t)
 	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().StartHandout(context.Background(), tx, "LEGION-208") })
-	// The root's record holds sequence 1, so the handout stands there.
 	apply("old", intake.DispatchAskOpened{Key: "LEGION-208", Ask: "ask-old", Kind: record.AskQuestion, AuthorSession: askArchitect.ID, Mark: askSeq(1)})
 	if got := declaredSeq(t, pool); got != 0 {
 		t.Fatalf("declared_seq = %d, want nothing declared at or below the handout", got)
@@ -263,6 +261,74 @@ func TestACloseOfTheAwaitedQuestionAnswersTheWaitWithItsCloser(t *testing.T) {
 	}
 }
 
+// A person's act through their token answers the root's wait as their act at a browser does: their
+// resolve and retract of the awaited question, their answer, their decline and their approval of
+// the spec. Dispatch records each as the person with the agent's session in its act and the
+// credential's proof (actingPerson). The asking architect's retract of its own question and a
+// person's pod's close of it stay sessions' closes, which answer nothing and move the wait to the
+// question still with the person. Each event is read as the daemon reads Dispatch's
+// (intake.DecodeDispatchEvent).
+func TestAPersonsActThroughTheirTokenAnswersTheWait(t *testing.T) {
+	t.Parallel()
+	person := map[string]any{"kind": "user", "id": "alice", "proven": true,
+		"act": map[string]any{"session": "ses-alice-agent", "session_proven": true, "scopes": []string{"person"}}}
+	architect := map[string]any{"kind": "session", "id": askArchitect.ID}
+	pod := map[string]any{"kind": "session", "id": "session-alice-pod"}
+	question := func(state string, fields map[string]any) map[string]any {
+		payload := map[string]any{"id": "ask-q", "kind": record.AskQuestion, "state": state}
+		maps.Copy(payload, fields)
+		return payload
+	}
+	resolution := func(kind string, actor map[string]any) map[string]any {
+		return map[string]any{"resolution": map[string]any{"kind": kind, "reason": "Settled in the call.", "actor": actor, "at": "2026-12-22T00:00:00Z"}}
+	}
+	for _, tc := range []struct {
+		name, eventType string
+		actor, payload  map[string]any
+		answer          record.Answer
+	}{
+		{"a person's resolve through their token", "ask.resolved", person, question("resolved", resolution("resolved", person)), record.AnsweredByAsk},
+		{"a person's retract through their token", "ask.resolved", person, question("resolved", resolution("retracted", person)), record.AnsweredByAsk},
+		{"a person's answer through their token", "ask.answered", person,
+			question("answered", map[string]any{"answer": map[string]any{"user": "alice", "selected": []string{"Yes"}, "act": person["act"]}}), record.AnsweredByAsk},
+		{"a person's decline through their token", "ask.resolved", person,
+			question("resolved", map[string]any{"resolution": map[string]any{"kind": intake.ResolutionDeclined, "reason": "", "dispatch_words": "declined",
+				"actor": person, "at": "2026-12-22T00:00:00Z"}}), record.AnsweredByDecline},
+		{"a person's approval of the spec through their token", "artifact.approved", person,
+			map[string]any{"artifact_id": "artifact-208", "version": 2, "kind": "person", "actor": person}, record.AnsweredByApproval},
+		{"the asking architect's retract of its own question", "ask.resolved", architect, question("resolved", resolution("retracted", architect)), ""},
+		{"a person's pod's resolve of the question", "ask.resolved", pod, question("resolved", resolution("resolved", pod)), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool, apply := askRig(t)
+			seedAt(t, pool, awaitingRoot(3), phase.AwaitingPerson)
+			seedQuestion(t, pool, "ask-q", 4)
+			seedQuestion(t, pool, "ask-second", 5)
+			seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2})
+			raw, err := json.Marshal(map[string]any{"id": 80, "issue_key": "LEGION-208", "seq": 8, "type": tc.eventType, "notify": true,
+				"created_at": "2026-12-22T00:00:00Z", "actor": tc.actor, "payload": tc.payload})
+			if err != nil {
+				t.Fatal(err)
+			}
+			fact, unread, err := intake.DecodeDispatchEvent("LEGION", "LEGION-208", raw)
+			if err != nil || fact == nil || len(unread) != 0 {
+				t.Fatalf("the %s decodes to %#v, unread %q, %v; want a fact", tc.eventType, fact, unread, err)
+			}
+			apply("act", fact)
+			awaiting := recordedRoot(t, pool).Awaiting
+			if tc.answer == "" {
+				if awaiting == nil || awaiting.AnsweredAt != nil || awaiting.Ask != "ask-second" {
+					t.Fatalf("awaiting = %+v, want the wait moved to ask-second and unanswered", awaiting)
+				}
+				return
+			}
+			if awaiting == nil || awaiting.AnsweredAt == nil || awaiting.AnsweredBy != tc.answer {
+				t.Fatalf("awaiting = %+v, want it answered by %s", awaiting, tc.answer)
+			}
+		})
+	}
+}
+
 // A person's review of the root's spec answers a root waiting on its architect's question: they
 // have decided what the work depends on, and the resume task says how the spec stands. A review
 // Dispatch recorded before the wait began answers nothing. The answer records the version the
@@ -288,7 +354,6 @@ func TestAPersonsReviewOfTheSpecAnswersAQuestionWait(t *testing.T) {
 			review := intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: tc.kind, Version: 2,
 				Reason: "say more", Mark: tc.mark}
 			if tc.kind == intake.DispatchArtifactApproved {
-				// Only a person's approval answers.
 				review.Actor = askPerson
 			}
 			apply("review", review)
@@ -517,9 +582,6 @@ func TestAChangesRequestARootNeverResumedForIsNotRecordedAsTold(t *testing.T) {
 	}
 }
 
-// gateWaitRoot is askRoot waiting on version 2 of its spec document artifact-208, from the
-// hand-back at since, with its gate closed there and the approval request ask-approval with the
-// person.
 func gateWaitRoot(t *testing.T, pool *pgxpool.Pool, since int64) {
 	t.Helper()
 	root := askRoot()
@@ -742,8 +804,6 @@ func TestAGateWaitIsDecidedOnceTheGateIsSwitchedOff(t *testing.T) {
 	}
 }
 
-// reconcileGateOff runs one ReconcileAwaiting pass over LEGION-208 with gates.design: off, and
-// returns whether it reported a change.
 func reconcileGateOff(t *testing.T, pool *pgxpool.Pool) bool {
 	t.Helper()
 	engine := testEngine(config.DesignGateOff, nil)

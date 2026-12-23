@@ -40,8 +40,6 @@ func TestAReopenedIssuesApprovalRequestStillWaitsOnThePersonOnceItsDocumentsSett
 	}, "alice"); closed.Code != http.StatusOK {
 		t.Fatalf("close: status=%d body=%s", closed.Code, closed.Body.String())
 	}
-	// The settlement the close's write leaves owed, on the closed issue, as the resumption, the
-	// room's next load or its timer runs it.
 	if err := f.documents.SettleIssueDocuments(ctx, f.issue); err != nil {
 		t.Fatalf("settle the closed issue's documents: %v", err)
 	}
@@ -53,7 +51,6 @@ func TestAReopenedIssuesApprovalRequestStillWaitsOnThePersonOnceItsDocumentsSett
 	}, "alice"); reopened.Code != http.StatusOK {
 		t.Fatalf("reopen: status=%d body=%s", reopened.Code, reopened.Body.String())
 	}
-	// The settlement the reopen's write leaves owed.
 	if err := f.documents.SettleIssueDocuments(ctx, f.issue); err != nil {
 		t.Fatalf("settle the reopened issue's documents: %v", err)
 	}
@@ -71,23 +68,15 @@ func TestAReopenedIssuesApprovalRequestStillWaitsOnThePersonOnceItsDocumentsSett
 	}
 }
 
-// closedEditFixture is an issue whose spec holds the one paragraph "Context", with alice's
-// browser connected to the spec before the issue closes.
 type closedEditFixture struct {
 	handler   http.Handler
 	database  *store.Store
 	documents *docs.Service
 	spec      string
 	peer      *syncedPeer
-	// clocks holds the fake clock the document service's timers run on (newClosedSettlementHandler's),
-	// which settleClosedEdit and reopenAndSettle move through each settlement they wait for; it is
-	// empty for a service on the real clock, whose settle delay runs the settlement by itself
-	// (spec_form_reopen_test.go's).
-	clocks []*clocktest.Fake
+	clocks    []*clocktest.Fake
 }
 
-// replaceFirstParagraph is a browser edit that replaces the text of the document's first
-// paragraph, which must be the one text run from, with to.
 func replaceFirstParagraph(from, to string) func(*pmdoc.Node) error {
 	return func(tree *pmdoc.Node) error {
 		if len(tree.Children) == 0 || len(tree.Children[0].Children) != 1 || tree.Children[0].Children[0].Text != from {
@@ -98,10 +87,6 @@ func replaceFirstParagraph(from, to string) func(*pmdoc.Node) error {
 	}
 }
 
-// settleClosedEdit has alice's browser make edit in the spec of a closed issue, waits until the
-// store holds it, which leaves the spec owed, and runs the resumption, which arms the spec's
-// settlement on the closed issue. It waits until the spec owes nothing, moving f's clocks through
-// that settlement (awaitOwingNothingOn), and answers the spec's latest version then.
 func settleClosedEdit(t *testing.T, f closedEditFixture, edit func(*pmdoc.Node) error) int {
 	t.Helper()
 	stored := storedUpdateCount(t, f.database, f.spec)
@@ -115,10 +100,6 @@ func settleClosedEdit(t *testing.T, f closedEditFixture, edit func(*pmdoc.Node) 
 	return readApproval(t, f.handler, f.spec).Approval.LatestVersion
 }
 
-// reopenAndSettle reopens issue through PATCH /api/v1/issues/{key} as alice and runs the
-// resumption, which arms the settlement of whatever the reopen left owed, as the room's next load
-// or its timer would, and waits until the spec owes nothing, moving f's clocks through that
-// settlement (awaitOwingNothingOn).
 func reopenAndSettle(t *testing.T, f closedEditFixture, issue string) {
 	t.Helper()
 	if reopened := dispatchRequest(t, f.handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]string{"status": "todo"}, "alice"); reopened.Code != http.StatusOK {
@@ -130,7 +111,6 @@ func reopenAndSettle(t *testing.T, f closedEditFixture, issue string) {
 	awaitOwingNothingOn(t, f.database, f.spec, f.clocks...)
 }
 
-// describeApproval is a document's approval as approvalRead holds it, for a failure message.
 func describeApproval(read approvalRead) string {
 	approval := read.Approval
 	if approval == nil {
@@ -269,10 +249,6 @@ func TestAReopenCarriesAnApprovalToTheApprovedTextAClosedSettlementWroteBack(t *
 	}
 }
 
-// loggedEvent is one event of an issue as the event log stores it: its type, its actor, whether
-// it notifies, the id its payload names (an ask event's ask), whether its payload marks it quiet
-// (model.AskEditEventPayload.Quiet), and the editor an ask.edited payload names
-// (model.AskEditEventPayload.EditedBy), zero for any other event.
 type loggedEvent struct {
 	kind     string
 	actor    model.Actor
@@ -282,8 +258,6 @@ type loggedEvent struct {
 	editedBy model.Actor
 }
 
-// issueEventsAfter is every event of issue whose sequence is above seq (latestIssueSeq), oldest
-// first.
 func issueEventsAfter(t *testing.T, database *store.Store, issue string, seq int) []loggedEvent {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -317,7 +291,6 @@ func issueEventsAfter(t *testing.T, database *store.Store, issue string, seq int
 	return logged
 }
 
-// eventKinds is the type of each of logged, in order.
 func eventKinds(logged []loggedEvent) []string {
 	kinds := make([]string, len(logged))
 	for index, event := range logged {
@@ -460,12 +433,10 @@ func TestAReopenKeepsTheRequestWithThePersonWhenItsVersionDiffersOnlyInTheAskAtt
 func TestOnlyASettlementsVersionKeepsAnApprovalRequestWithThePerson(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name string
-		spec string
-		// write writes the case's version of the text the request names.
+		name      string
+		spec      string
 		write     func(t *testing.T, c reopenCarryCase)
 		keepsTurn bool
-		// twoBuilds registers a process of each of two builds before the spec is written.
 		twoBuilds bool
 	}{
 		{
@@ -485,8 +456,6 @@ func TestOnlyASettlementsVersionKeepsAnApprovalRequestWithThePerson(t *testing.T
 				if text == "" {
 					t.Fatal("the spec's latest version reads no text to upload again")
 				}
-				// The upload replaces the spec the issue already holds, so it names the token of the
-				// version it replaces, as every replacement of this server must.
 				if uploaded := sessionRequest(t, c.handler, http.MethodPost, "/api/v1/issues/"+c.issue+"/artifacts", map[string]any{
 					"actor": sessionActor(), "name": "spec.md", "content": text,
 					"precondition": uploadBase(t, c.handler, c.spec),
@@ -654,7 +623,6 @@ func TestAReopenWritesNoSecondReviewForAnApprovalAlreadyCarriedToTheLatestVersio
 	}
 }
 
-// artifactReviewCount is how many reviews of document artifact_reviews holds.
 func artifactReviewCount(t *testing.T, database *store.Store, document string) int {
 	t.Helper()
 	var count int
@@ -664,9 +632,6 @@ func artifactReviewCount(t *testing.T, database *store.Store, document string) i
 	return count
 }
 
-// reopenDecisionSpec is the spec of
-// TestAnApprovalGivenBetweenTheReopenAndItsSettlementStaysApproved: a decision the close withdraws
-// and the reopen restores.
 const reopenDecisionSpec = "Context\n\n" +
 	":::ask{#reopen-decision urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
 
@@ -729,9 +694,6 @@ func TestAnApprovalGivenBetweenTheReopenAndItsSettlementStaysApproved(t *testing
 	requireCarriedTo(t, handler, spec, closed, reopened, "after the reopen's settlement")
 }
 
-// closeReopenSpec is the spec of TestOnOneBuildACloseAndAReopenEachWriteOneVersionAndOnlyTheReopensCarries:
-// a decision a person answers before the close, and one the close withdraws and the reopen
-// restores.
 const closeReopenSpec = "Context\n\n" +
 	":::ask{#answered-decision urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n\n" +
 	":::ask{#withdrawn-decision urgency=\"med\" multiple=\"false\"}\nShip the rest?\n\n- Yes: Now.\n- No: Later.\n:::\n"
@@ -764,8 +726,6 @@ func TestOnOneBuildACloseAndAReopenEachWriteOneVersionAndOnlyTheReopensCarries(t
 	answerDecisionBlock(t, handler, requireBlockAsk(t, handler, issue.Key, spec, "answered-decision"), "alice", []string{"Yes"}, "Now it is.", nil)
 	settle("the answered spec")
 	const answeredOpener = `#answered-decision urgency="med" multiple="false" state="answered" answered_by="alice" answered_at="`
-	// withdrawn is the withdrawn decision's opener in a version while its ask is in state: an open
-	// ask's opener holds no state (docs.keptAskState).
 	withdrawn := func(state string) string {
 		if state == "open" {
 			return `#withdrawn-decision urgency="med" multiple="false"}`
@@ -811,8 +771,6 @@ func TestOnOneBuildACloseAndAReopenEachWriteOneVersionAndOnlyTheReopensCarries(t
 	}
 }
 
-// reopenCarryCase is one issue of TestOnlyASettlementsVersionKeepsAnApprovalRequestWithThePerson,
-// served with a settle delay past the run (pastTheRun), so the test runs each settlement itself.
 type reopenCarryCase struct {
 	handler   http.Handler
 	database  *store.Store
@@ -821,8 +779,6 @@ type reopenCarryCase struct {
 	spec      string
 }
 
-// settle runs the settlement each document of the case's issue owes (SettleIssueDocuments), what
-// naming it, and waits until the spec owes none.
 func (c reopenCarryCase) settle(t *testing.T, what string) {
 	t.Helper()
 	if err := c.documents.SettleIssueDocuments(context.Background(), c.issue); err != nil {
@@ -831,9 +787,6 @@ func (c reopenCarryCase) settle(t *testing.T, what string) {
 	awaitSettled(t, c.database, c.spec)
 }
 
-// respellDecisionSpec is reopenDecisionSpec with a loose list after its paragraph, which
-// respellVersion stores in a spelling of the same tree that no renderer version writes, stamped
-// as another renderer version stored it.
 const respellDecisionSpec = "Context\n\n- first\n\n- second\n\n- third\n\n" +
 	":::ask{#reopen-decision urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
 

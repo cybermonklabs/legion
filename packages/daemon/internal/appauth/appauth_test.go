@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func testAppKey(t *testing.T) (*rsa.PrivateKey, string) {
@@ -212,104 +213,10 @@ func TestAppRoleForEveryRole(t *testing.T) {
 		{claim.RoleSubOwner, Review},
 	} {
 		t.Run(string(tc.role), func(t *testing.T) {
-			if got, err := AppRoleFor(tc.role, nil, Planned{}); err != nil || got != tc.want {
-				t.Errorf("AppRoleFor(%q, nil, Planned{}) = %q, %v; want %q", tc.role, got, err, tc.want)
+			if got, err := AppRoleFor(tc.role, Planned{}); err != nil || got != tc.want {
+				t.Errorf("AppRoleFor(%q, Planned{}) = %q, %v; want %q", tc.role, got, err, tc.want)
 			}
 		})
-	}
-}
-
-// A role the deployment defines acts as the App its github_app setting names, while each of
-// Legion's own roles keeps its App whatever the deployment's map says, and a role neither Legion,
-// the deployment nor the issue's plan defines gets no App at all: it is an error naming the role, never a panic
-// and never a default App.
-func TestADeploymentRolesAppIsItsSetting(t *testing.T) {
-	deployed := DeploymentApps{"checker": Implement, "critic": Review}
-	for _, tc := range []struct {
-		role claim.Role
-		want AppRole
-	}{
-		{"checker", Implement},
-		{"critic", Review},
-		{claim.RoleArchitect, Review},
-		{claim.RolePlanner, Review},
-		{claim.RoleImplementer, Implement},
-		{claim.RoleTester, Review},
-		{claim.RoleReviewer, Review},
-		{claim.RoleMerger, Implement},
-		{claim.RoleController, Review},
-	} {
-		if got, err := AppRoleFor(tc.role, deployed, Planned{}); err != nil || got != tc.want {
-			t.Errorf("AppRoleFor(%q) under %v = %q, %v; want %q", tc.role, deployed, got, err, tc.want)
-		}
-	}
-	if got, err := AppRoleFor(claim.RoleImplementer, DeploymentApps{claim.RoleImplementer: Review}, Planned{}); err != nil || got != Implement {
-		t.Errorf("AppRoleFor(implementer) under a map naming it review = %q, %v; want %q: the deployment never overrides a role of Legion's", got, err, Implement)
-	}
-	got, err := AppRoleFor("ghost", deployed, Planned{})
-	if !errors.Is(err, ErrRoleNotDefined) || got != "" {
-		t.Fatalf("AppRoleFor(ghost) = %q, %v; want no App and an error that is ErrRoleNotDefined", got, err)
-	}
-	if want := "the role ghost is none of Legion's, and neither the deployment nor the issue's plan defines it"; err.Error() != want {
-		t.Errorf("AppRoleFor(ghost)'s error reads %q, want %q", err, want)
-	}
-}
-
-// A role the deployment defines gets its gh files minted as the App its github_app setting names,
-// as each of Legion's roles gets its own App's: the checker, set to implement, holds the
-// implement App's write token and the reviewer the review App's. A role nothing defines is
-// refused before any lease is minted.
-func TestADeploymentRolesBundleIsMintedAsItsApp(t *testing.T) {
-	served := servesOneOf("sjawhar/legion")
-	repo := ghrepo.MustParse("sjawhar/legion")
-	deployed := DeploymentApps{"checker": Implement}
-	credential := GitHubCredential(sourceOf(ownerTokens{}, installedEverywhere("sjawhar/legion")), served, ghrepo.Renames{}, nil, nil, RoleApps{Deployed: deployed}, quietBundleLog())
-	for role, app := range map[claim.Role]string{"checker": "implement", claim.RoleReviewer: "review"} {
-		bundle, err := credential(context.Background(), "", role, repo)
-		if err != nil {
-			t.Fatalf("the bundle of %s: %v", role, err)
-		}
-		if token := bundleTokens(t, bundle)["sjawhar"]; !strings.HasPrefix(token, app+"-token-for-") {
-			t.Errorf("%s's hosts file holds %q, want the %s App's write token, %q…", role, token, app, app+"-token-for-")
-		}
-		if rendered := bundle.Dirs["sjawhar"]; rendered.App != app {
-			t.Errorf("%s's gh files are rendered for the %q App, want %q", role, rendered.App, app)
-		}
-	}
-	var minted []string
-	counted := GitHubCredential(sourceOf(countingTokens{ownerTokens: ownerTokens{}, minted: &minted}, installedEverywhere("sjawhar/legion")), served,
-		ghrepo.Renames{}, nil, nil, RoleApps{Deployed: deployed},
-		quietBundleLog())
-
-	if _, err := counted(context.Background(), "", "ghost", repo); !errors.Is(err, ErrRoleNotDefined) || len(minted) != 0 {
-		t.Errorf("the bundle of ghost = %v, minting %v; want an error that is ErrRoleNotDefined and no mint", err, minted)
-	}
-}
-
-// A walk's memo from GitHubBundles keys a role of the deployment by the App its credential mints it
-// as, since the one source builds both over one reader of a role's App: the checker, set to
-// implement, is minted as the implement App and the implementer takes the checker's build, and the
-// critic, set to review, takes the reviewer's. One lease is minted per App.
-func TestAWalksMemoKeysADeploymentRoleByTheAppItsCredentialMintsItAs(t *testing.T) {
-	var minted []string
-	repo := ghrepo.MustParse("sjawhar/legion")
-	walk := GitHubBundles(sourceOf(countingTokens{ownerTokens: ownerTokens{}, minted: &minted}, installedEverywhere("sjawhar/legion")),
-		servesOneOf("sjawhar/legion"), ghrepo.Renames{}, nil, nil, RoleApps{Deployed: DeploymentApps{"checker": Implement, "critic": Review}},
-		quietBundleLog())()
-	for _, tc := range []struct {
-		role claim.Role
-		app  string
-	}{{"checker", "implement"}, {claim.RoleImplementer, "implement"}, {claim.RoleReviewer, "review"}, {"critic", "review"}} {
-		bundle, err := walk.Bundle(context.Background(), "", tc.role, repo)
-		if err != nil {
-			t.Fatalf("the %s's bundle: %v", tc.role, err)
-		}
-		if rendered := bundle.Dirs["sjawhar"]; rendered.App != tc.app {
-			t.Errorf("the %s's gh files are rendered for the %q App, want %q", tc.role, rendered.App, tc.app)
-		}
-	}
-	if !slices.Equal(minted, []string{"sjawhar", "sjawhar"}) {
-		t.Errorf("the walk minted %q, want sjawhar's lease once for each App: the checker's build, which the implementer shares, and the reviewer's, which the critic shares", minted)
 	}
 }
 
@@ -321,7 +228,7 @@ func TestAWalksMemoRefusesARoleNothingDefinesBeforeItsCredentialIsAsked(t *testi
 		asked = append(asked, role)
 		return ghconfig.Bundle{}, errors.New("the credential was asked")
 	}
-	_, err := BundlesOver(credential, RoleApps{Deployed: DeploymentApps{"checker": Implement}})().Bundle(context.Background(), "", "ghost", ghrepo.MustParse("sjawhar/legion"))
+	_, err := BundlesOf(credential)().Bundle(context.Background(), "", "ghost", ghrepo.MustParse("sjawhar/legion"))
 	if !errors.Is(err, ErrRoleNotDefined) || len(asked) != 0 {
 		t.Errorf("the ghost's bundle = %v, asking the credential for %q; want an error that is ErrRoleNotDefined and no ask", err, asked)
 	}
@@ -367,9 +274,8 @@ func TestARoleOfAPlansBundleIsMintedAsTheAppOfItsType(t *testing.T) {
 // acts as on the repository, a role of a plan among them. Two issues can define one name with two
 // types, so coder of LEGION-43 (implementation) and coder of LEGION-45 (review) on one repository
 // are two bundles of two Apps, and every later role of either App on that repository - a role of
-// Legion's, the deployment's checker, which acts as one App on every issue whose plan does not
-// define its name, and the checker LEGION-46's plan defines of the type review, which wins over the
-// deployment's for that issue - is served the bundle of its App.
+// Legion's, and the checker LEGION-46's plan defines of the type review - is served the bundle of
+// its App.
 func TestAWalksBundlesAreSharedByAppAcrossIssuesAndRoles(t *testing.T) {
 	repo := ghrepo.MustParse("sjawhar/legion")
 	plans := func(ctx context.Context, issue string, role claim.Role) (Planned, error) {
@@ -378,7 +284,7 @@ func TestAWalksBundlesAreSharedByAppAcrossIssuesAndRoles(t *testing.T) {
 		}
 		return planOf43(ctx, issue, role)
 	}
-	apps := RoleApps{Deployed: DeploymentApps{"checker": Implement}, Plan: plans}
+	apps := RoleApps{Plan: plans}
 	var built []string
 	mint := mintAs(sourceOf(ownerTokens{}, installedEverywhere("sjawhar/legion")), servesOneOf("sjawhar/legion"), ghrepo.Renames{}, nil, nil, quietBundleLog())
 	bundles := memosOver(beforeEachBuild(mint, func(issue string, role claim.Role) {
@@ -394,8 +300,6 @@ func TestAWalksBundlesAreSharedByAppAcrossIssuesAndRoles(t *testing.T) {
 		{"LEGION-43", "coder", "implement"},
 		{"LEGION-43", claim.RoleTester, "review"},
 		{"LEGION-45", claim.RoleTester, "review"},
-		{"LEGION-43", "checker", "implement"},
-		{"LEGION-45", "checker", "implement"},
 		{"LEGION-46", "checker", "review"},
 	} {
 		bundle, err := bundles.Bundle(context.Background(), ask.issue, ask.role, repo)
@@ -1319,9 +1223,10 @@ func TestTokensDeduplicatesConcurrentRequests(t *testing.T) {
 			results <- lease
 		}()
 	}
-	<-exchangeStarted
+	testwait.Receive(t, "the token exchange to start", exchangeStarted)
 	close(releaseExchange)
-	first, second := <-results, <-results
+	first := testwait.Receive(t, "the first lease", results)
+	second := testwait.Receive(t, "the second lease", results)
 	select {
 	case err := <-errs:
 		t.Fatalf("Token: %v", err)
@@ -1429,8 +1334,8 @@ func TestGitHubsTroubleIsTransientAndItsAnswersAreNot(t *testing.T) {
 	}
 }
 
-// Every GitHub call appauth makes keeps GitHub's answer where only the daemon's start reads it
-// (dispatch://INFRA-2597/spec R4): each answer other than 2xx carries an *AnswerError holding the
+// Every GitHub call appauth makes keeps GitHub's answer where only the daemon's start reads it:
+// each answer other than 2xx carries an *AnswerError holding the
 // request's method and path, GitHub's status, body and rate-limit headers, inside the
 // TransientError where one is made, and the error's message is the one it was before. The start
 // reads it on its own calls, the App logins read and the key proof (internal/daemon's bootLimit);
@@ -1819,25 +1724,6 @@ func shortfallLogged(records []loggedRecord, line string, app AppRole, owner, pe
 		}
 	}
 	return count
-}
-
-func TestNoRoleSetWritesAChecksOrAStatus(t *testing.T) {
-	for _, role := range []AppRole{Implement, Review} {
-		permissions, ok := writePermissions[role]
-		if !ok {
-			t.Fatalf("no write set for %s", role)
-		}
-		for _, name := range []string{"checks", "statuses"} {
-			if got := permissions[name]; got != "read" {
-				t.Errorf("%s %s = %q, want read", role, name, got)
-			}
-		}
-	}
-	for _, name := range []string{"checks", "statuses"} {
-		if got := readPermissions[name]; got != "read" {
-			t.Errorf("read lease %s = %q, want read", name, got)
-		}
-	}
 }
 
 // GitHub mints what a request names and says in its answer what it minted, so the answer is where
@@ -2462,8 +2348,7 @@ func TestAnAnswerOfThreeThousandRepositoriesIsReadAndOnePastTheBoundIsRefused(t 
 // reads of one App's identity do: every gh bundle opens with this read, and the bundles of a
 // project's pods are built side by side, so an overlapping pair asking GitHub the same question
 // twice costs a page walk under a fresh JWT for nothing. It is no cache: a read made once the
-// first has ended reads GitHub again, which is what a bundle's directories must rest on
-// (INFRA-2543 R2).
+// first has ended reads GitHub again, which is what a bundle's directories must rest on.
 func TestOverlappingInstallationReadsOfOneAppShareOneRead(t *testing.T) {
 	_, privatePEM := testAppKey(t)
 	now := time.Date(2026, 11, 12, 12, 0, 0, 0, time.UTC)
@@ -2485,6 +2370,8 @@ func TestOverlappingInstallationReadsOfOneAppShareOneRead(t *testing.T) {
 		Implement: config.GitHubApp{AppID: "12345", PrivateKey: privatePEM},
 		Review:    config.GitHubApp{AppID: "67890", PrivateKey: privatePEM},
 	}, Options{BaseURL: server.URL, HTTPClient: server.Client(), Now: func() time.Time { return now }})
+	joined := make(chan struct{})
+	tokens.joinedInstallations = func(AppRole) { close(joined) }
 
 	answers := make(chan []string, 2)
 	read := func() {
@@ -2495,15 +2382,15 @@ func TestOverlappingInstallationReadsOfOneAppShareOneRead(t *testing.T) {
 		answers <- owners
 	}
 	go read()
-	<-reading
+	testwait.Receive(t, "the first installation read to reach GitHub", reading)
 	// The second caller joins while the first is still inside GitHub's answer. Were it not
-	// sharing that read, its own request would reach the handler here and count a second read,
-	// since the first is held until release is closed.
+	// sharing that read, it would join nothing, and its own request would reach the handler and
+	// count a second read, since the first is held until release is closed.
 	go read()
-	time.Sleep(50 * time.Millisecond)
+	testwait.Receive(t, "the second caller to join the read in flight", joined)
 	close(release)
 	for range 2 {
-		if owners := <-answers; !slices.Equal(owners, []string{"acme"}) {
+		if owners := testwait.Receive(t, "an overlapping read's owners", answers); !slices.Equal(owners, []string{"acme"}) {
 			t.Fatalf("the owners read = %v, want acme", owners)
 		}
 	}
@@ -2559,6 +2446,8 @@ func TestTheSharedInstallationReadOutlivesItsFirstCallersCancellation(t *testing
 		Implement: config.GitHubApp{AppID: "12345", PrivateKey: privatePEM},
 	}, Options{BaseURL: server.URL, HTTPClient: server.Client(), Now: func() time.Time { return now }})
 	defer tokens.Close()
+	joined := make(chan struct{})
+	tokens.joinedInstallations = func(AppRole) { close(joined) }
 
 	first, cancelFirst := context.WithCancel(context.Background())
 	defer cancelFirst()
@@ -2582,7 +2471,7 @@ func TestTheSharedInstallationReadOutlivesItsFirstCallersCancellation(t *testing
 		second <- answer{owners, err}
 	}()
 	// The second caller joins the read the first started while GitHub holds its answer.
-	time.Sleep(50 * time.Millisecond)
+	testwait.Receive(t, "the second caller to join the read in flight", joined)
 
 	cancelFirst()
 	select {

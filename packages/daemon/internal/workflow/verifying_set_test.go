@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// heldInVerifying fails the test unless key, after after, waits in verifying with no done written
-// (closedDone), holds no slot, and its stored wait and close-wait.md name acme/deploy#6990, held
-// as hold, as the one pull request that holds its close, rather than saying that nothing holds it.
 func heldInVerifying(t *testing.T, pool *pgxpool.Pool, key string, hold record.PullRequestHold, after string) {
 	t.Helper()
 	closedDone(t, pool, key, after)
@@ -74,8 +71,6 @@ func TestAPullRequestLinkedInVerifyingHoldsTheClose(t *testing.T) {
 			release: func(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result, key string) {
 				mustSpend(t, "the read of "+linkedPR+", merged at 10:00", apply("read-6990", mergedDeployRead(key, ten, ten.Add(30*time.Minute))))
 				closedDone(t, pool, key, "the merge of "+linkedPR)
-				// readTheChecks names its fact by the issue alone, and the fact of the passing read
-				// above holds that name, so the read after this entry is applied under its own.
 				wait, err := storedWaitOf(storedIssue(t, pool, key))
 				if err != nil {
 					t.Fatal(err)
@@ -160,9 +155,8 @@ func TestAMergeOfTheSetInVerifyingIsTheMergeItsChecksRead(t *testing.T) {
 		t.Fatalf("after the merge of %s at 10:00 the merge snapshot of %s = %+v, want %s at merge-6990: GitHub made it after #42's", linkedPR, root.Key, got, linkedPR)
 	}
 	closedDone(t, pool, root.Key, "the merge of "+linkedPR)
-	if told := noticesOf(t, pool, root.Key, "close-waits"); len(told) != 2 ||
-		!strings.HasPrefix(told[1].Reason, "Pull request "+linkedPR+" of "+root.Key+" merged. "+root.Key+" now waits in verifying for the checks of its goal") {
-		t.Fatalf("after the merge of %s the close-waits notices of %s are %+v, want a second one that names the merge as %s", linkedPR, root.Key, told, linkedPR)
+	if told := noticesOf(t, pool, root.Key, "close-waits"); len(told) != 0 {
+		t.Fatalf("after the merge of %s the close-waits notices of %s are %+v, want none", linkedPR, root.Key, told)
 	}
 
 	mustSpend(t, "a read of the checks begun at #42's merge", apply("read-at-42", intake.CloseChecksRead{Issue: root.Key, Generation: root.Generation,
@@ -177,16 +171,9 @@ func TestAMergeOfTheSetInVerifyingIsTheMergeItsChecksRead(t *testing.T) {
 		record.Merge{Repo: "sjawhar/legion", Number: 42, SHA: "merge-42"}, record.Merge{Repo: deployLink.Repo, Number: deployLink.Number, SHA: "merge-6990"})
 }
 
-// The close-waits notice of an entry into verifying names, as owner/name#number, the merge whose
-// checks the close reads, the issue's merge snapshot (dispatch://INFRA-5910 D6), and, where another
-// pull request's merge made the move, names that one apart as the merge that made it. LEGION-208,
-// in merging, links acme/deploy#6990, whose read finds it merged at 10:00; its own #42 then merges,
-// with GitHub's merge time 09:00, and moves it into verifying at #6990's merge, made last.
-//
-// The fault it catches: a notice that names the merge as `#42` alone, the number of the merge that
-// made the move, under which the architect reads the wait as on the issue's own merge while its
-// checks are read at acme/deploy#6990's.
-func TestTheCloseWaitsNoticeNamesTheMergeItsChecksRead(t *testing.T) {
+// A linked pull request that merged later sets the basis of the close even when the older
+// task merge is what moved the issue into verifying.
+func TestTheCloseUsesTheNewestMergeWhenAnOlderMergeMovesItIntoVerifying(t *testing.T) {
 	t.Parallel()
 	nine := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
 	ten := nine.Add(time.Hour)
@@ -207,24 +194,11 @@ func TestTheCloseWaitsNoticeNamesTheMergeItsChecksRead(t *testing.T) {
 	if got := storedIssue(t, pool, root.Key).Merge; got.Repo != deployLink.Repo || got.Number != deployLink.Number {
 		t.Fatalf("premise: after the merge of #42 the merge snapshot of %s = %+v, want %s, made last", root.Key, got, linkedPR)
 	}
-	want := "Pull request sjawhar/legion#42 of " + root.Key + " merged. " + root.Key + " now waits in verifying for the checks of its goal at the merge of " +
-		linkedPR + ", the newest merge of its pull requests by GitHub's merge time, with the status testing."
-	if told := noticesOf(t, pool, root.Key, "close-waits"); len(told) != 1 || !strings.HasPrefix(told[0].Reason, want) {
-		t.Fatalf("the close-waits notices of %s are %+v, want one that opens %q", root.Key, told, want)
+	if told := noticesOf(t, pool, root.Key, "close-waits"); len(told) != 0 {
+		t.Fatalf("the close-waits notices of %s are %+v, want none", root.Key, told)
 	}
 }
 
-// relinkedEarlierRunMerge runs a member of r's tree into a next change whose own pull
-// request merged in the run before: it starts its run with its own #43 open and links it, a person
-// sets it done, GitHub then merges #43 into main, and a person sets it back to todo. Its work
-// merged, so the todo starts one next change of it rather than a new run (nextChangeOf43),
-// whose clear deletes the merged row
-// (record.Store.ClearChangeGeneration), and the read of the link the clear queued records nothing
-// of it; the change starts its first phase, which begins its run. A person then removes the link
-// of #43 and adds it again, whose read records nothing of #43 either, since GitHub merged it
-// before the change's run began (decision
-// dispatch://INFRA-5910/comment/4247e846-a1ee-4a26-98d5-7ea34578bc64). It answers when GitHub made
-// that merge, before that run began. The rig's clock stands at 4:30 past retroOpened.
 func relinkedEarlierRunMerge(t *testing.T, r *retroRig) time.Time {
 	t.Helper()
 	const child = "LEGION-209"
@@ -263,14 +237,6 @@ func relinkedEarlierRunMerge(t *testing.T, r *retroRig) time.Time {
 	return merge
 }
 
-// nextChangeOf43 fails the test unless the child, closed with its own sjawhar/legion#43 merged and
-// then set back to todo by a person, stands on the next change that todo started, as
-// StartNextChange writes it: generation 4, admitted with the status todo, its one change open, and
-// following #43's merge at merge-43 (record.Issue.NextChangeFollows). A request for new work on a
-// closed issue whose work merged starts one next change of that issue and never a new run of the
-// whole tree. The merge event gave #43's base, so the merge history
-// holds the base and the final head a change's branch starts from, and the request waits for no
-// merge read (RouteRequest).
 func nextChangeOf43(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	const child = "LEGION-209"
@@ -282,10 +248,6 @@ func nextChangeOf43(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// earlierRunToldNothing fails the test if LEGION-209's architect was told, by after, of #43's merge
-// as one of an earlier run (`pr-merged`, naming sjawhar/legion#43, that it merged before the run
-// began): no fact of a run records a merge GitHub made before it began, neither a read of a link
-// (earlierRunCause) nor a merge event delivered late (earlierRunChange), so none tells of one.
 func earlierRunToldNothing(t *testing.T, pool *pgxpool.Pool, after string) {
 	t.Helper()
 	for _, notice := range noticesOf(t, pool, "LEGION-209", "pr-merged") {
@@ -295,11 +257,6 @@ func earlierRunToldNothing(t *testing.T, pool *pgxpool.Pool, after string) {
 	}
 }
 
-// lateMergeRecordedNothing fails the test unless what, the merge event of LEGION-209's own #43 just
-// applied, recorded nothing of #43, whose merge a leave places at merge, before the run began: the
-// record holds no row of #43 and marks no link, LEGION-209 stands where it stood (standing), and
-// its architect is told nothing of #43. It then opens LEGION-209's own #44 on legion/LEGION-209,
-// twenty minutes past the rig's clock, which the run goes on with.
 func lateMergeRecordedNothing(t *testing.T, r *retroRig, what string, standing phase.Phase, merge time.Time) {
 	t.Helper()
 	const child = "LEGION-209"
@@ -367,13 +324,9 @@ func TestAnOwnMergeOfAnEarlierRunMovesNothingIntoVerifying(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-209"
 	for _, tc := range []struct {
-		name string
-		// drive starts LEGION-209's next run with #43 of the run before as the row answers, and
-		// answers when GitHub merged #43, as a leave times that merge.
+		name  string
 		drive func(t *testing.T, r *retroRig) time.Time
-		// end, where set, follows drive in place of the run's way into merging that moves nothing
-		// into verifying, merge being what drive answered.
-		end func(t *testing.T, r *retroRig, merge time.Time)
+		end   func(t *testing.T, r *retroRig, merge time.Time)
 	}{
 		{name: "a link removed and added again", drive: func(t *testing.T, r *retroRig) time.Time {
 			merge := relinkedEarlierRunMerge(t, r)
@@ -573,10 +526,6 @@ func TestAnOwnMergeRecordedBeforeTheRunStartsIsTheRunsMerge(t *testing.T) {
 	}
 }
 
-// releaseBeforeMergeInVerifying seeds LEGION-209 of r's tree with the record a release before this
-// one leaves of an own merge GitHub made before the start that release wrote of the run: its run
-// starts at 09:00, and its record then holds its own #43 merged at 08:00. The run reaches merging,
-// and the entry into merging moves LEGION-209 into verifying on #43's merge, as on main.
 func releaseBeforeMergeInVerifying(t *testing.T, r *retroRig) {
 	t.Helper()
 	const child = "LEGION-209"
@@ -597,8 +546,6 @@ func releaseBeforeMergeInVerifying(t *testing.T, r *retroRig) {
 	}
 }
 
-// checkOf43 fails the test unless LEGION-209's production check, after after, is the check of its
-// own sjawhar/legion#43 at merge-43.
 func checkOf43(t *testing.T, r *retroRig, after string) {
 	t.Helper()
 	if check := productionCheck(t, r.pool, "LEGION-209"); check == nil || check.Repo != "sjawhar/legion" || check.Number != 43 || check.MergeSHA != "merge-43" {
@@ -749,7 +696,7 @@ func TestAMergeAReleaseBeforeRecordedBeforeTheRunsStartMovesTheIssueAsOnMain(t *
 // again is read with nothing recorded of #43, which GitHub merged before the change's run began
 // (relinkedEarlierRunMerge). The root's architect then
 // writes done on the child: the done is set back, the child stays out of done, the root's
-// architect is told so (architectsDoneSetBack), and the set-back opens no check of #43.
+// architect is told so (setBackAndJudge), and the set-back opens no check of #43.
 //
 // The faults it catches: a read that records the child's merge of the run before; a door that lets
 // the owning architect's done stand on a next change (closesByChecks without record.OnNextChange),

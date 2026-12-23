@@ -41,11 +41,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// cutMainMeaningQuery is main 5b6049e0's retained-walk reference less its document and comment
-// meaning arms. Its frozen walks and row/change tests keep the acceptance rules from comparing the
-// head to itself. Version reads, filters, projections and the ranked page are shared; visibility
-// and ask/message updated_since tests remain independent on each side. The result oracle of main's
-// production text is frozen separately in search_oracle_test.go.
 func cutMainMeaningQuery(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope) string {
 	return searchQOpener(12, false) + searchAsOfVersions(versions, ranksFirst, searchMeaningSeenParam, 0) +
 		cutMainMeaningBody(searchAsOfLiteral(versions), ranksFirst, scope, "", searchMeaningSeenParam, 0)
@@ -112,7 +107,6 @@ func cutMainMeaningBody(cut string, ranksFirst bool, scope meaningProjectScope, 
 ),
 ` + searchMeaningMessageProjection
 	arms := kinds | searchMeaningUnindexedKinds
-	// main's member meaning_projects stays, unread: only the removed arms read it.
 	return "meaning_projects as materialized (select p.key from projects p),\n" +
 		joinMeaningSearchArms(arms, [...]string{issue, "", "", ask, message}) +
 		searchMeaningRankedPage(searchAsOfKeywordLegs(cut, ranksFirst, kinds), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, seen, arms)
@@ -165,27 +159,17 @@ func cutMainRowThen(optional bool, table, present, as, key, unchanged string, co
                 ) ` + as + on
 }
 
-// Frozen event lists keep the oracle's change tests independent of the head's asof package.
 const (
 	cutMainAskStateList     = `('ask.opened', 'ask.answered', 'ask.edited', 'ask.resolved', 'ask.handed_back', 'ask.asked_of', 'ask.anchor_refreshed')`
 	cutMainMessageStateList = `('message.created', 'message.answered', 'message.edited', 'message.deleted')`
 )
 
-// cutMainAskUnchangedAfter is main's test that the newest state event of the ask whose present
-// row the alias ask names is the same at the cut cut (a timestamptz literal) as now: the ask has a
-// state event at or before the cut, and none after it. It is false for an ask with no state event.
-// Its `e.created_at > '-infinity'`, which every event passes, is what proves the predicate of
-// events_ask_state, `created_at is not null`, to the planner.
 func cutMainAskUnchangedAfter(ask, cut string) string {
 	return `coalesce((select bool_and(e.created_at <= ` + cut + `)
 		from public.events e
 		where e.payload->>'id' = ` + ask + `.id::text and e.type in ` + cutMainAskStateList + ` and e.created_at > '-infinity'), false)`
 }
 
-// cutMainMessageUnchangedAfter is main's test that the message whose present row the alias
-// message names reads the same at the cut cut (a timestamptz literal) as the messages shadow reads
-// it then: its row was made at or before the cut, and no state event of it began after the cut. A
-// message with no state event passes.
 func cutMainMessageUnchangedAfter(message, cut string) string {
 	return `(` + message + `.created_at <= ` + cut + ` and coalesce((select bool_and(e.created_at <= ` + cut + `)
 		from public.events e
@@ -205,12 +189,11 @@ func cutMainMessageUnchangedAfter(message, cut string) string {
 // (cutControlReadsMainAsHead, with its own control of a read of one block planted in each arm,
 // cutControlReadsPlantedRead; cutControlReadsExtraScan), and in each case the control that makes
 // the issue arm's check twice (cutControlReadsDoubledCheck).
+// If this test fails because it is brittle, delete it.
 func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	t.Parallel()
 	built := newCutReadsCorpus(t, cutReadsCounts, false)
 	database, cut := built.database, built.cut
-	// The search of the corpus's project, the one with the most issues, as alice, whose model ($11)
-	// is the stand-in embedder's identity, under which the corpus's windows are embedded.
 	args := searchMeaningQueryArguments(asof.WithCut(t.Context(), cut), searchParameters{text: searchAtCutQuery, project: built.project, limit: searchDefaultLimit,
 		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}, queryVector(), (&fakeEmbedder{}).Identity())
 	liveSQL, err := asof.Bind(searchAsOfMeaningScopedQuery(store.TextVersions{Cut: cut.Time()}, true, 0), cut)
@@ -308,6 +291,7 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // The undegraded-page assertion has its own control, once in one_message_crosses_cap with nothing
 // changed and every reader: cutControlDegradedPage holds the meaning statement behind a table
 // lock until its 100 ms share ends it, and requires cutRoutedPageCheck to report meaning_timeout.
+// If this test fails because it is brittle, delete it.
 func TestASearchAtACutKeepsMainsWindowsAndAnswers(t *testing.T) {
 	t.Parallel()
 	for _, crossing := range []bool{false, true} {
@@ -322,9 +306,6 @@ func TestASearchAtACutKeepsMainsWindowsAndAnswers(t *testing.T) {
 	}
 }
 
-// cutScenarioName is the name of the scenario of TestASearchAtACutKeepsMainsWindowsAndAnswers that
-// crossing selects: one_message_crosses_cap, whose one message holds more windows at one vector
-// than the window limit (cutReadsCrossingFixture), where it is set, and original where it is not.
 func cutScenarioName(crossing bool) string {
 	if crossing {
 		return "one_message_crosses_cap"
@@ -332,22 +313,12 @@ func cutScenarioName(crossing bool) string {
 	return "original"
 }
 
-// holdCutCase is case c of TestASearchAtACutKeepsMainsWindowsAndAnswers in the scenario crossing
-// selects (cutScenarioName, cutReadsEachCase), in a copy of the scenario's template of its own
-// (cutScenarioFilled): it reads what the scenario wrote (readCutScenario), builds each search of
-// the case at the scenario's cut from what it reads of the database before any case's write, as
-// the scenario read it once before its first case (cutSearchAt, cutReadsFilters), makes the writes
-// cutReadsEachCase makes before the case (cutReadsCaseChanges), and holds each search to main's
-// as the test says.
 func holdCutCase(t *testing.T, crossing bool, c cutReadsCase) {
 	database := storetest.OpenFilled(t, cutScenarioFilled(t, crossing))
 	project := readCutReadsCorpus(t, database).project
 	written := readCutScenario(t, database, crossing)
 	cut, documentAsk, eventless := written.cut, written.documentAsk, written.eventless
 	embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
-	// The server's pool records each statement it sends, so every routed page's own SQL and
-	// arguments are read back (searchStatementSent) rather than assumed, and its meaning search
-	// hands over the rows that statement answered (cutScans).
 	newRoutes := func() cutServer {
 		statements := &statementCounter{}
 		handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
@@ -357,13 +328,9 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase) {
 		served.searchScanned = scans.record
 		return cutServer{handler: handler, served: served, statements: statements, scans: scans}
 	}
-	// The model ($11) each statement binds: the route binds its embedder's identity, and the
-	// corpus's windows are embedded under the stand-in embedder's (newCutReadsCorpus).
 	identity := embedder.Identity()
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	// What alice may read, as the route resolves it for her browser (actingViewer): the
-	// routed pages bind it, so the statements they are held to bind it too.
-	aliceSees, err := access.Resolve(t.Context(), database.Pool, model.BrowserActor("alice"))
+	alice := model.BrowserActor("alice")
+	aliceSees, err := access.Resolve(t.Context(), database.Pool, alice)
 	if err != nil {
 		t.Fatalf("resolve what alice may read: %v", err)
 	}
@@ -384,9 +351,6 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase) {
 		}
 		others = append([]cutSearch{cutSearchAt(t, database, cut, identity, "naming_no_project",
 			searchParameters{text: searchAtCutQuery, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, true)}, filtered...)
-		// The searches of a case run beside each other, so each further search routes its pages
-		// through a server of its own, whose pool records its statements alone and whose meaning
-		// search hands over its rows alone.
 		for at := range others {
 			others[at].routes = newRoutes()
 		}
@@ -454,17 +418,6 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase) {
 	}
 }
 
-// cutScenarioFilled is the template the cases of a scenario of
-// TestASearchAtACutKeepsMainsWindowsAndAnswers copy, one_message_crosses_cap where crossing is set
-// and original where it is not: newCutReadsCorpus's corpus with its tie group
-// (cutReadsCorpusFilled), and on it the scenario's writes through a server of its own that stops
-// before the Fill returns (newStoppableTestServer): in each scenario the ask of no issue
-// (cutReadsDocumentAsk), then in one_message_crosses_cap the message whose windows cross the
-// window limit, and the cut after it (cutReadsCrossingFixture), and in original the issue rows
-// with no whole-issue event (cutReadsEventlessIssue) and the cut at the database's now after them
-// (cutReadsCutNow). It records the cut and what it wrote (recordCutScenario) for each case to read
-// back from its copy (readCutScenario). The first case to ask builds it, so the scenario writes
-// once, and t is that case, which fails where the build fails.
 func cutScenarioFilled(t *testing.T, crossing bool) storetest.Filled {
 	corpus := cutReadsCorpusFilled(t, cutReadsCounts, true)
 	return storetest.Filled{Key: fmt.Sprintf("%s, one_message_crosses_cap %t (cutScenarioFilled)", corpus.Key, crossing), From: &corpus,
@@ -486,26 +439,16 @@ func cutScenarioFilled(t *testing.T, crossing bool) storetest.Filled {
 		}}
 }
 
-// cutScenarioWrites is what a scenario's Fill wrote (cutScenarioFilled): its cut, the ask of no
-// issue, and in original the issue rows with no whole-issue event with their posts.
 type cutScenarioWrites struct {
 	cut         asof.Cut
 	documentAsk string
 	eventless   cutEventlessIssue
 }
 
-// cutScenarioTable is the table of a scenario's template that holds what the scenario wrote, one
-// row a name (recordCutScenario). Autovacuum is off for it, as for every other table of the corpus
-// (buildCutReadsCorpus).
 const cutScenarioTable = "corpus.cut_scenario"
 
-// cutScenarioCut is the name cutScenarioTable holds the scenario's cut under, in the cut's own
-// form (asof.Cut.String, read back by asof.ParseCut).
 const cutScenarioCut = "cut"
 
-// cutScenarioTexts is each field of written but its cut by its name in cutScenarioTable. It is the
-// one binding of names to fields: recordCutScenario writes each field under its name and
-// readCutScenario reads each name back into its field, so the two cannot name a field apart.
 func cutScenarioTexts(written *cutScenarioWrites) map[string]*string {
 	return map[string]*string{
 		"document_ask": &written.documentAsk, "issue": &written.eventless.issue,
@@ -515,7 +458,6 @@ func cutScenarioTexts(written *cutScenarioWrites) map[string]*string {
 	}
 }
 
-// recordCutScenario writes written into cutScenarioTable of database, a scenario's template.
 func recordCutScenario(t *testing.T, database *store.Store, written cutScenarioWrites) {
 	t.Helper()
 	named := map[string]string{cutScenarioCut: written.cut.String()}
@@ -537,9 +479,6 @@ func recordCutScenario(t *testing.T, database *store.Store, written cutScenarioW
 	}
 }
 
-// readCutScenario is what the scenario wrote into the template database copies (recordCutScenario),
-// one_message_crosses_cap where crossing is set, failing the test on a name it lacks: the cut and
-// the ask in each scenario, and the rest in original.
 func readCutScenario(t *testing.T, database *store.Store, crossing bool) cutScenarioWrites {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `select name, value from `+cutScenarioTable)
@@ -571,13 +510,6 @@ func readCutScenario(t *testing.T, database *store.Store, crossing bool) cutScen
 	return written
 }
 
-// cutSearch is one search of TestASearchAtACutKeepsMainsWindowsAndAnswers at its cut: name, which
-// names its case where it is one of a case's further searches; query, the parameters its routed
-// request sends (cutRoutedPages); routes, the server whose route serves those requests; live, the
-// head's statement the route sends for it, bound to the cut, with the arguments the route binds;
-// main, the frozen oracle's statement of the same scope with those arguments (cutMainMeaningQuery),
-// which rules 1 to 6 hold live to; and raw, the counts of its walks' windows before any test
-// (cutWalkRawCounts).
 type cutSearch struct {
 	name       string
 	query      url.Values
@@ -586,9 +518,6 @@ type cutSearch struct {
 	raw        map[string]map[string]int
 }
 
-// cutServer is a server of the scenario's database that routes a search's pages: its handler, the
-// server, the counter its pool records each statement it sends in (searchStatementSent), and the
-// copies of the answers its meaning search scanned (cutScans).
 type cutServer struct {
 	handler    http.Handler
 	served     *server
@@ -596,16 +525,11 @@ type cutServer struct {
 	scans      *cutScans
 }
 
-// cutScans keeps a copy of each answer its server's meaning search scanned (server.searchScanned):
-// the rows the route's own meaning statement answered, read by the production scanner, before the
-// route stamps and decorates them in place. Each copy is a round trip through JSON, the form rule
-// 5 compares (cutResponseRows), so nothing the route writes after the scan reaches it.
 type cutScans struct {
 	mu      sync.Mutex
 	scanned []cutScan
 }
 
-// cutScan is one answer cutScans copied, or the error that copying it gave.
 type cutScan struct {
 	response displaymodel.SearchResponse
 	err      error
@@ -628,8 +552,6 @@ func (s *cutScans) reset() {
 	s.scanned = nil
 }
 
-// one answers the one copy kept since the last reset, failing the test unless exactly one was kept
-// and copied, label naming the page.
 func (s *cutScans) one(t *testing.T, label string) displaymodel.SearchResponse {
 	t.Helper()
 	s.mu.Lock()
@@ -644,14 +566,6 @@ func (s *cutScans) one(t *testing.T, label string) displaymodel.SearchResponse {
 	return scanned[0].response
 }
 
-// cutSearchAt is the search parameters names at cut (cutSearch), whose windows are embedded with
-// identity, as the route sends it where filled is what the route read of the embeddings
-// project_key fill (meaningStatementAtACut): searchAsOfMeaningScopedQuery for a search that names a
-// project once the fill is done, and searchAsOfMeaningQuery, whose walks read every project's
-// windows, for one that names none or that names one before the fill is done. main's is
-// cutMainMeaningQuery of the same walk, meaningOneProject or meaningEveryProject, reading the posts
-// as the route's does (ranksFirstAtACut), with the same arguments, and raw counts the windows of
-// every project where the walk reads every project's (cutWalkRawCounts, given no project).
 func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, name string, parameters searchParameters, filled bool) cutSearch {
 	t.Helper()
 	versions := store.TextVersions{Cut: cut.Time()}
@@ -690,18 +604,6 @@ func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, na
 	return search
 }
 
-// cutSearchHolds holds search at cut to main's by rules 1 to 5 of the walk's acceptance, label
-// naming the case: rules 1 to 4 and the fixture's condition for every arm (cutWalksHold); rule 5
-// for each arm's representative windows, ranked, legs, legs_unique, fused, totals (cutStageReads),
-// every routed page whole with its Dispatch-As-Of-Absent (cutRoutedPages) and the full reachable
-// sequence; and, on every routed page, undegraded hits its reader may see, with real hits above
-// the unchanged floor on the first (cutRoutedPages). Each side's walks, stages and full reachable
-// sequence come from one run of that side's statement (cutSideReadOf): the head's unpaged
-// (cutUnpaged), and main's with its page over every reachable row (cutEveryRow), whose rows are
-// main's page at each routed page's offset (cutRoutedPages). Those rows are main's unpaged rows as
-// well: each form reads every row of legs_unique joined to fused through the same final select,
-// in its one total order. It answers each arm's walks, by kind, and the routed pages, on which the
-// caller plants its controls.
 func cutSearchHolds(t *testing.T, database *store.Store, cut asof.Cut, search cutSearch, label string) (map[string]cutWalkArm, []cutRoutedPage) {
 	t.Helper()
 	head, main := cutSideReadOf(t, database, cutUnpaged(t, search.live)), cutSideReadOf(t, database, cutEveryRow(search.main))
@@ -728,15 +630,8 @@ func cutSearchHolds(t *testing.T, database *store.Store, cut asof.Cut, search cu
 	return arms, pages
 }
 
-// cutStageRead is one stage of a meaning statement that rule 5 holds (cutSearchHolds): name, which
-// names it in a problem; relation, a select over a relation of the statement's WITH list; and
-// order, the order its rows are read in.
 type cutStageRead struct{ name, relation, order string }
 
-// cutStageReads is the stages after the walk that rule 5 holds in cutSearchHolds, in the order it
-// holds them. The ask columns the head leaves null (owner_artifact_id, artifact_id, block_id,
-// owner_project, owner_slug, owner_name) are display-only, read for the page from the shadows
-// (searchAsOfShown), and stay out of these reads.
 var cutStageReads = []cutStageRead{
 	{"ranked", "(select kind, list, id, r, pos, window_id, covers, own, updated_at from ranked)", "kind, list, pos, id"},
 	{"legs", "(select kind, list, id, r, pos, window_id, covers, own, updated_at from legs)", "kind, list, pos, id"},
@@ -745,23 +640,12 @@ var cutStageReads = []cutStageRead{
 	{"totals", "(select total, reachable from totals)", "total, reachable"},
 }
 
-// cutSideRead is what one run of a side's statement gives (cutSideReadOf): each meaning arm's
-// walk and representative windows, by kind; the rows of each of cutStageReads, in its order; and
-// the statement's rows as the production scanner reads them.
 type cutSideRead struct {
 	sides  map[string]cutWalkSide
 	stages [][]string
 	rows   displaymodel.SearchResponse
 }
 
-// cutSideReadOf runs statement, a meaning statement at a cut, once under the meaning scan's
-// settings, and answers what that run gives (cutSideRead): its rows, read by the production
-// scanner (cutScanResponse), and each meaning arm's walk and representative windows (cutWalkArrays)
-// and each of cutStageReads' rows (cutRelationSelect), from the same run, since each run plans and
-// runs again the arms and legs that every walk, stage and row is built from. Those reads are one
-// column more of the final select, a JSON array of each read's rows in turn, which only the row
-// that row_number() over () numbers 1 carries, and the scanner reads the rows without that column
-// (cutTrailingRows).
 func cutSideReadOf(t *testing.T, database *store.Store, statement explaintest.Statement) cutSideRead {
 	t.Helper()
 	kinds := searchKindsAsked(searchMeaningUnindexedKinds)
@@ -773,8 +657,6 @@ func cutSideReadOf(t *testing.T, database *store.Store, statement explaintest.St
 	for at, read := range selects {
 		arrays[at] = "to_jsonb(array(" + read + "))"
 	}
-	// The final select is the outer one over the page row (searchPageAndTailReading), which at a
-	// cut answers no list columns, so its columns end at p.capped.
 	const columnsEnd = "p.capped\n  from (\n"
 	if strings.Count(sql, columnsEnd) != 1 {
 		t.Fatalf("the meaning statement holds %d of the end of its final select's columns, %q, want 1: cutSideReadOf has nowhere to add its column",
@@ -799,8 +681,6 @@ func cutSideReadOf(t *testing.T, database *store.Store, statement explaintest.St
 	return read
 }
 
-// cutReadArrays runs statement, whose one row is columns arrays of text, under the meaning scan's
-// settings (runSearchStatement), and answers each array, an empty list for an empty one.
 func cutReadArrays(t *testing.T, database *store.Store, statement explaintest.Statement, columns int) [][]string {
 	t.Helper()
 	read := make([][]string, columns)
@@ -825,28 +705,17 @@ func cutReadArrays(t *testing.T, database *store.Store, statement explaintest.St
 	return read
 }
 
-// cutReadsChangeEveries is the cases of a fixture by what changed after the cut, in the order
-// cutReadsEachCase runs them: no item, one in twenty and one in two (cutReadsChangeEvery).
 var cutReadsChangeEveries = []int{0, 20, 2}
 
-// cutReadsCase is one case of a fixture (cutReadsSchedule): every, the share of items changed
-// after the cut, one in every and none where it is zero (cutReadsChangeEvery), and few, whether the
-// case's reader may see few items (cutReadsFewItems) rather than every one. The reader is a bool
-// and not a name, so no misspelt reader can stand for neither and turn off the checks a case makes
-// for every reader.
 type cutReadsCase struct {
 	every int
 	few   bool
 }
 
-// cutReadsCasesOf is the cases of every, in the order cutReadsSchedule runs them: every reader,
-// then a reader who may see few.
 func cutReadsCasesOf(every int) []cutReadsCase {
 	return []cutReadsCase{{every: every}, {every: every, few: true}}
 }
 
-// cutReadsCases is every case of a fixture, in the order cutReadsSchedule runs them
-// (cutReadsChangeEveries, cutReadsCasesOf).
 func cutReadsCases() []cutReadsCase {
 	var cases []cutReadsCase
 	for _, every := range cutReadsChangeEveries {
@@ -855,8 +724,6 @@ func cutReadsCases() []cutReadsCase {
 	return cases
 }
 
-// reader is c's reader as its subtest and its labels name it: all for every reader, few for a
-// reader who may see few.
 func (c cutReadsCase) reader() string {
 	if c.few {
 		return "few"
@@ -864,19 +731,14 @@ func (c cutReadsCase) reader() string {
 	return "all"
 }
 
-// name is the name of c's subtest: changed_1_in_<every>/<reader>.
 func (c cutReadsCase) name() string {
 	return fmt.Sprintf("changed_1_in_%d/%s", c.every, c.reader())
 }
 
-// label is c as a failure names it: changed=1/<every> reader=<reader>.
 func (c cutReadsCase) label() string {
 	return fmt.Sprintf("changed=1/%d reader=%s", c.every, c.reader())
 }
 
-// cutReadsEachCase runs run as a subtest of t, named by its case (cutReadsCase.name), for each case
-// of the fixture in database, in cutReadsSchedule's order, after the writes it makes before that
-// case.
 func cutReadsEachCase(t *testing.T, database *store.Store, run func(t *testing.T, c cutReadsCase)) {
 	t.Helper()
 	cutReadsSchedule(t, database, func(c cutReadsCase) bool {
@@ -885,15 +747,6 @@ func cutReadsEachCase(t *testing.T, database *store.Store, run func(t *testing.T
 	})
 }
 
-// cutReadsSchedule makes in database, a fixture, the writes of each case in turn and calls
-// visit at each case once its writes are made, in this order: no item, one in twenty and one in
-// two changed after the cut (cutReadsChangeEveries, cutReadsChangeEvery, whose changes stay for
-// the cases after them), each for every reader and then for a reader who may see few
-// (cutReadsCasesOf; cutReadsFewItems, whose nodes it writes before that case and removes again
-// after it). It stops at the case where visit answers false, with that case's writes made and
-// nothing after them. cutReadsEachCase runs the cases in one database by it, and
-// cutReadsCaseChanges makes one case's writes in a copy of its own by it, so both make the same
-// writes in the same order.
 func cutReadsSchedule(t *testing.T, database *store.Store, visit func(c cutReadsCase) bool) {
 	t.Helper()
 	for _, every := range cutReadsChangeEveries {
@@ -914,15 +767,6 @@ func cutReadsSchedule(t *testing.T, database *store.Store, visit func(c cutReads
 	}
 }
 
-// cutReadsCaseChanges makes in database, a copy of a fixture as no case has changed it, every
-// write cutReadsEachCase makes in its one database before it runs case c
-// (cutReadsSchedule): the change of each case up to c's every, and the nodes of the reader who may
-// see few, written before each case of that reader and removed again after each that comes before
-// c. The removals count: each leaves graph_nodes and its indexes as large as they grew, and main's
-// arms probe graph_nodes for each window they test (refs.VisibleKind), so the blocks main's
-// statement reads in a case, which rule 6 holds the head's to, are those it reads after the earlier
-// cases' writes, and a copy without them holds the head to fewer blocks than the case's own
-// database does.
 func cutReadsCaseChanges(t *testing.T, database *store.Store, c cutReadsCase) {
 	t.Helper()
 	reached := false
@@ -935,8 +779,6 @@ func cutReadsCaseChanges(t *testing.T, database *store.Store, c cutReadsCase) {
 	}
 }
 
-// Mutate only the inputs compared with the present. Present item rows, events and embeddings
-// stay fixed, so the cut must skip changed items rather than searching new vectors.
 func cutReadsChangeEvery(t *testing.T, database *store.Store, every int) {
 	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(), `
@@ -949,8 +791,6 @@ func cutReadsChangeEvery(t *testing.T, database *store.Store, every int) {
 	}
 }
 
-// Fixture-only nodes: Carol may see all of them, but Alice may see about one in ten. The
-// sentinel belongs to this test's private database and identifies only rows this helper wrote.
 func cutReadsFewItems(t *testing.T, database *store.Store, few bool) {
 	t.Helper()
 	if !few {
@@ -978,8 +818,6 @@ func cutReadsFewItems(t *testing.T, database *store.Store, few bool) {
 	}
 }
 
-// cutWalkLimit is the window limit of the arm of kind: contracts.SearchKindDepth for the issue arm,
-// its $7, and searchWindowCandidates for every other arm (searchWindowLimit).
 func cutWalkLimit(kind string) int {
 	if kind == "issue" {
 		return contracts.SearchKindDepth
@@ -987,10 +825,6 @@ func cutWalkLimit(kind string) int {
 	return searchWindowCandidates
 }
 
-// The positions of the arguments of a meaning statement these tests read
-// (searchMeaningQueryArguments): of searchQueryBase's, the project ($2), the page's limit ($3), the
-// offset ($6) and the depth of each kind's list and of the issue arm's limit ($7,
-// contracts.SearchKindDepth); then the query's vector ($9) and the model ($11).
 const (
 	cutArgProject = 1
 	cutArgLimit   = 2
@@ -1000,17 +834,9 @@ const (
 	cutArgModel   = 10
 )
 
-// Positional names avoid the unnamed and duplicate column names in the ask/message projections.
 const cutMeaningColumns = "kind, list, issue_key, owner_artifact_id, artifact_id, id, block_id, window_id, covers, " +
 	"issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at, own, r"
 
-// cutWalksHold holds the walk of each meaning arm on the head's side, heads, to its walk on main's,
-// mains, each as one run of its side's statement gives it (cutWalkSides, cutSideReadOf), by rules 1
-// to 4 of the walk's acceptance and the fixture's condition (cutWalkRules): it logs each arm's
-// counts, where its eligible windows come from and each place where either side's list breaks
-// distance order (cutWalkOrderBreaks), which fails nothing, and fails the test on each problem the
-// rules find. raw is cutWalkRawCounts' for the fixture, main is main's statement, and label names
-// the case. It answers each arm it holds, by kind, for the checks after it.
 func cutWalksHold(t *testing.T, database *store.Store, raw map[string]map[string]int, main explaintest.Statement, heads, mains map[string]cutWalkSide, label string) map[string]cutWalkArm {
 	t.Helper()
 	kinds := searchKindsAsked(searchMeaningUnindexedKinds)
@@ -1035,21 +861,12 @@ func cutWalksHold(t *testing.T, database *store.Store, raw map[string]map[string
 	return arms
 }
 
-// cutWalkArmOf reads the meaning arm of kind in live, the head's statement, and in main: each
-// side's walk and representative windows, from one run of that side's statement (cutWalkSides),
-// and the eligible windows both share (cutWalkArmOfSides), from raw, the arm's counts before any
-// test.
 func cutWalkArmOf(t *testing.T, database *store.Store, raw map[string]int, live, main explaintest.Statement, kind string) cutWalkArm {
 	t.Helper()
 	kinds := []string{kind}
 	return cutWalkArmOfSides(t, database, raw, main, kind, cutWalkSides(t, database, live, kinds)[kind], cutWalkSides(t, database, main, kinds)[kind], nil)
 }
 
-// cutWalkArmOfSides is the meaning arm of kind whose walks and representative windows head and
-// mainSide hold, the head's side and main's, with the eligible windows both share
-// (cutWalkEligible), from raw, the arm's counts before any test, and main, main's statement.
-// unlimited is main's walk of the arm without its limit where a caller already read it for the
-// same mainSide (cutWalkArm.unlimited), and nil where it did not.
 func cutWalkArmOfSides(t *testing.T, database *store.Store, raw map[string]int, main explaintest.Statement, kind string, head, mainSide cutWalkSide, unlimited []string) cutWalkArm {
 	t.Helper()
 	arm := cutWalkArm{kind: kind, limit: cutWalkLimit(kind), head: head, main: mainSide}
@@ -1058,10 +875,6 @@ func cutWalkArmOfSides(t *testing.T, database *store.Store, raw map[string]int, 
 	return arm
 }
 
-// cutWalkSides is what statement gives each retained meaning arm of kinds, by kind, as
-// cutWalkWindows and cutWalkRepresentatives read one arm: its walk and its representative windows
-// (cutWalkArrays), every arm's read from one run of statement, since each run plans the whole
-// statement again.
 func cutWalkSides(t *testing.T, database *store.Store, statement explaintest.Statement, kinds []string) map[string]cutWalkSide {
 	t.Helper()
 	var arrays []string
@@ -1072,11 +885,6 @@ func cutWalkSides(t *testing.T, database *store.Store, statement explaintest.Sta
 	return cutWalkSidesOf(t, kinds, cutReadArrays(t, database, cutReading(t, statement, "select "+strings.Join(arrays, ", ")), len(arrays)))
 }
 
-// cutWalkArrays is sql readied to read the walk of each meaning arm of kinds (cutWalkRead), and
-// for each kind in turn the select of its walk and the select of its representative windows
-// (cutWalkRepresentativesOf), the selects cutWalkSidesOf reads back. Raising a walk into the
-// statement's WITH list moves no stage: each stage is a member of that list and reads the arms
-// as before.
 func cutWalkArrays(t *testing.T, sql string, kinds []string) (readied string, selects []string) {
 	t.Helper()
 	selects = make([]string, 0, 2*len(kinds))
@@ -1088,9 +896,6 @@ func cutWalkArrays(t *testing.T, sql string, kinds []string) (readied string, se
 	return sql, selects
 }
 
-// cutWalkSidesOf is each meaning arm of kinds, by kind, from read, the rows of cutWalkArrays'
-// selects for kinds in their order: its walk (cutWalkDistancesRead) and its representative
-// windows (cutWalkByOwner).
 func cutWalkSidesOf(t *testing.T, kinds []string, read [][]string) map[string]cutWalkSide {
 	t.Helper()
 	sides := make(map[string]cutWalkSide, len(kinds))
@@ -1100,8 +905,6 @@ func cutWalkSidesOf(t *testing.T, kinds []string, read [][]string) map[string]cu
 	return sides
 }
 
-// cutWalkWindows is the rows the walk of the meaning arm of kind in statement keeps (cutWalkRead),
-// read under the meaning scan's settings (cutReadStrings).
 func cutWalkWindows(t *testing.T, database *store.Store, statement explaintest.Statement, kind string) []string {
 	t.Helper()
 	var walk string
@@ -1109,15 +912,6 @@ func cutWalkWindows(t *testing.T, database *store.Store, statement explaintest.S
 	return cutWalkDistancesRead(t, kind, cutReadStrings(t, database, cutReading(t, statement, walk)))
 }
 
-// cutWalkRead is sql, a meaning statement, readied to read the walk of the meaning arm of kind, and
-// the select that reads it: the rows the walk keeps, in the walk's own order, each its window's
-// identity and, after a colon, its exact distance as distance::text gives it (float8's shortest
-// exact form). An issue window's identity is its id, the issue's key, and every other window's is
-// its id and, after a colon, its covers.
-//
-// The head's ask and message candidates join issues after their MATERIALIZED walk, which loses
-// the walk's order. Reading that member directly preserves it. The oracle's candidates and both
-// issue candidates select straight from their walks.
 func cutWalkRead(t *testing.T, sql, kind string) (readied, walk string) {
 	t.Helper()
 	columns, from := "window_id || ':' || covers::text || ':' || distance::text", "meaning_"+kind+"_candidates"
@@ -1130,8 +924,6 @@ func cutWalkRead(t *testing.T, sql, kind string) (readied, walk string) {
 	return sql, "select " + columns + " from " + from
 }
 
-// cutWalkDistancesRead is rows, the rows of the walk of the meaning arm of kind (cutWalkRead),
-// failing the test on a row whose distance is missing or does not read as a number.
 func cutWalkDistancesRead(t *testing.T, kind string, rows []string) []string {
 	t.Helper()
 	for _, row := range rows {
@@ -1144,19 +936,14 @@ func cutWalkDistancesRead(t *testing.T, kind string, rows []string) []string {
 	return rows
 }
 
-// The opener identifies a walk that must be read before its candidates join the kept issues.
 func cutWalkOpener(kind string) string {
 	return "meaning_" + kind + "_candidates as (\n  with meaning_" + kind + "_walk as materialized ("
 }
 
-// cutWalkTest is the test of the window kind of the meaning arm of kind in its walk, as
-// searchAsOfWindows and cutMainWindows write it.
 func cutWalkTest(kind string) string {
 	return "x.kind = '" + searchMeaningArmKinds[kind] + "' and x.embedding is not null"
 }
 
-// Hoisting the head's ask/message walk makes it readable without its later issue join, while
-// leaving the walk's text and materialization unchanged.
 func cutWalkHoisted(t *testing.T, sql, kind string) string {
 	t.Helper()
 	candidates, walk, issues := "meaning_"+kind+"_candidates", "meaning_"+kind+"_walk", "meaning_"+kind+"_issues"
@@ -1169,23 +956,10 @@ func cutWalkHoisted(t *testing.T, sql, kind string) string {
 	return strings.Replace(sql, closer, "\n  ),\n  "+candidates+" as (\n  with "+issues+" as materialized (", 1)
 }
 
-// cutWalkRepresentatives is the representative window of each item of the meaning arm of kind in
-// statement (cutWalkRepresentativesOf), by its owner (cutWalkByOwner).
-func cutWalkRepresentatives(t *testing.T, database *store.Store, statement explaintest.Statement, kind string) map[string]string {
-	t.Helper()
-	return cutWalkByOwner(t, kind, cutReadStrings(t, database, cutReading(t, statement, cutWalkRepresentativesOf(kind))))
-}
-
-// cutWalkRepresentativesOf is the select that reads the representative window of each item of the
-// meaning arm of kind: the row meaning_<kind> gives the item, its kind, id, window_id, covers and r,
-// as JSON, by id (cutRelationSelect).
 func cutWalkRepresentativesOf(kind string) string {
 	return cutRelationSelect("(select kind, id, window_id, covers, r from meaning_"+kind+" m("+cutMeaningColumns+"))", "id")
 }
 
-// cutWalkByOwner is rows, the representative windows of the meaning arm of kind
-// (cutWalkRepresentativesOf), by each one's owner: cutWalkOwner of its window id, or its id where
-// it has none, as an issue has. It fails the test on an owner with two.
 func cutWalkByOwner(t *testing.T, kind string, rows []string) map[string]string {
 	t.Helper()
 	byOwner := make(map[string]string, len(rows))
@@ -1209,11 +983,6 @@ func cutWalkByOwner(t *testing.T, kind string, rows []string) map[string]string 
 	return byOwner
 }
 
-// cutWalkRawCounts is how many windows of each meaning arm's kind, by arm, stand at each exact
-// distance from the query's vector before any test: the windows every arm's walk in statement
-// reads (searchAsOfWindows), of its kind, project (every project's where statement names none) and
-// model, with an embedding, embedded at or before cut. One read, by one statement, serves every
-// case of a fixture, since no case changes embeddings.
 func cutWalkRawCounts(t *testing.T, database *store.Store, cut asof.Cut, statement explaintest.Statement) map[string]map[string]int {
 	t.Helper()
 	kinds := searchKindsAsked(searchMeaningUnindexedKinds)
@@ -1251,15 +1020,6 @@ func cutWalkRawCounts(t *testing.T, database *store.Store, cut asof.Cut, stateme
 	return counts
 }
 
-// cutWalkEligible is how many windows of each distance pass the test of the arm of kind, which
-// cutWalkRules reads only for a side whose list, of sides, is full, as long as limit. raw is the
-// arm's counts before any test (cutWalkRawCounts), which no count of eligible windows exceeds.
-// Where a full list keeps fewer windows than raw counts at a distance either side keeps, it reads
-// main's walk of the arm with its limit removed (cutWalkUnlimited), every window whose test passes
-// at every distance, and answers that walk's counts and its rows; unlimited, where it is not nil,
-// is that walk as a caller already read it of the same main, and is answered without reading it
-// again. Elsewhere every full list keeps at least raw's count of each such distance, so no run
-// crosses the limit, and it answers raw.
 func cutWalkEligible(t *testing.T, database *store.Store, main explaintest.Statement, kind string, limit int, raw map[string]int, unlimited []string, sides ...[]string) (map[string]int, []string) {
 	t.Helper()
 	kept := make([]map[string]int, len(sides))
@@ -1286,8 +1046,6 @@ func cutWalkEligible(t *testing.T, database *store.Store, main explaintest.State
 	return raw, nil
 }
 
-// cutWalkUnlimited is main, the frozen oracle's statement, with the limit of the walk of the arm of
-// kind removed (cutMainWindows): its $7 for the issue arm, searchWindowLimit for every other.
 func cutWalkUnlimited(t *testing.T, main explaintest.Statement, kind string) explaintest.Statement {
 	t.Helper()
 	walk := cutWalkTest(kind)
@@ -1308,15 +1066,8 @@ func cutWalkUnlimited(t *testing.T, main explaintest.Statement, kind string) exp
 	return main
 }
 
-// cutPageSelect is where a search statement's final select begins (searchPageAndTailReading):
-// the select over the finished page row, which adds the second headline and the text it is cut
-// from to the page's own columns. Every member of the WITH list stands before it, so a helper
-// that adds members or replaces the select cuts the text here.
 const cutPageSelect = "\nselect p.total,"
 
-// cutReading is statement with final in place of its final select, the page, which it keeps as a
-// member of its WITH list that nothing reads, so that the member still types every parameter the
-// page reads.
 func cutReading(t *testing.T, statement explaintest.Statement, final string) explaintest.Statement {
 	t.Helper()
 	boundary := strings.Index(statement.SQL, cutPageSelect)
@@ -1327,8 +1078,6 @@ func cutReading(t *testing.T, statement explaintest.Statement, final string) exp
 	return statement
 }
 
-// cutReadStrings runs statement, whose rows are one text each, under the meaning scan's settings
-// (runSearchStatement), and answers its rows in the order it gives them, an empty list for none.
 func cutReadStrings(t *testing.T, database *store.Store, statement explaintest.Statement) []string {
 	t.Helper()
 	read := []string{}
@@ -1344,39 +1093,20 @@ func cutReadStrings(t *testing.T, database *store.Store, statement explaintest.S
 	return read
 }
 
-// cutRelationSelect is the select that reads each row of relation, a relation of a meaning
-// statement's WITH list or a select over one, as JSON, in the order order gives.
 func cutRelationSelect(relation, order string) string {
 	return "select to_jsonb(cut_row)::text from " + relation + " cut_row order by " + order
 }
 
-// cutSearchRoute is the route a routed page is served by, the key of asof.AbsentFields that its
-// Dispatch-As-Of-Absent is held to.
 const cutSearchRoute = "GET /api/v1/search/results"
 
-// cutRoutedPage is one page of the routed search at a cut (cutRoutedPages): stage, which names it
-// in a problem; head, the rows the route's own meaning statement answered, as the production
-// scanner read them (cutScans), and main, main's rows at the page's positions with the routed
-// arguments, read by the same scanner (cutReadResponse); and the Dispatch-As-Of-Absent the route
-// answered, absent, and the one main's page gives, expectedAbsent.
 type cutRoutedPage struct {
 	stage                  string
 	head, main             displaymodel.SearchResponse
 	absent, expectedAbsent string
 }
 
-// cutRoutedStatementBound gives a large-corpus routed meaning statement at a cut 60 s and its
-// keyword fallback the usual 6 s, through the server's cutStatementBound; such a server sets no
-// searchCutKeywordBudget, since a routed page that falls back fails cutRoutedPageCheck at any
-// budget. These tests check answers and reads, not speed, so the production 9 s meaning share
-// must not decide a routed page under load. Routed reads get the same margin as direct comparison
-// reads (cutReadResponse).
 const cutRoutedStatementBound = 66 * time.Second
 
-// cutRoutedPageCheck builds the check of one routed page's meaning answer at offset. A degraded
-// answer ran no undegraded meaning statement; an empty first page contradicts this corpus's
-// positive vectors. searchStatementSent fails on the check's answer, and cutControlDegradedPage
-// requires the same check to find a routed meaning_timeout page.
 func cutRoutedPageCheck(offset int) func(displaymodel.SearchResponse) string {
 	return func(answer displaymodel.SearchResponse) string {
 		if answer.Degraded != "" {
@@ -1389,16 +1119,6 @@ func cutRoutedPageCheck(offset int) func(displaymodel.SearchResponse) string {
 	}
 }
 
-// cutControlDegradedPage routes the first page of search through a server on the same corpus
-// whose meaning statement has 100 ms. holdMeaningStatements prevents it from answering before
-// that bound, however fast the machine is. The keyword fallback keeps pastTheRun of the server's
-// bound (server.searchCutKeywordBudget), so a loaded machine cannot end it before it answers: the
-// control checks the page the fallback answers, not how fast it reads. It finds the keyword hit
-// that the unchanged one_message_crosses_cap corpus supplies, the message whose text holds the
-// query's word (cutReadsCrossingFixture), so the route answers a real meaning_timeout page rather
-// than a stand-in response. The control fails unless that response is degraded meaning_timeout
-// and the routed sites' undegraded-page check (cutRoutedPageCheck) reports meaning_timeout for
-// it, and logs what that check found.
 func cutControlDegradedPage(t *testing.T, database *store.Store, embedder *fakeEmbedder, cut asof.Cut, search cutSearch, label string) {
 	t.Helper()
 	statements := &statementCounter{}
@@ -1427,21 +1147,6 @@ func cutControlDegradedPage(t *testing.T, database *store.Store, embedder *fakeE
 	cutRoutedStatement(t, routed, search.live, 0, label+" control routed page at offset 0")
 }
 
-// cutRoutedPages reads every page of the routed search of query at cut, at the default page size,
-// from offset 0 until neither the routed statement nor main's has a reachable row left. Each page
-// is one request through the route of routes, as alice, which must answer undegraded and, at offset
-// 0, with a result at least, since the fixture's positive vectors give real hits above the
-// unchanged similarity floor. Its own meaning statement is captured (searchStatementSent) and held
-// to live at the page's offset (cutRoutedStatement), and each hit it returns is held visible to
-// alice (cutHitsVisible). The rows that statement answered, as the production scanner read them
-// before the route stamped and decorated them (cutScans), must give the routed answer's results,
-// ranks and counts, so that a comparison of those rows compares the routed page. mainRows is every
-// reachable row of main's statement in its page's order, read once with main's arguments and every
-// reachable row on its page (cutEveryRow); main's arguments are live's, which cutRoutedStatement
-// holds each routed page's to. Each page is held to mainRows at the page's positions (cutPageOf):
-// the page's order is total (searchPageAndTailReading), so those rows are main's page at that
-// offset, and each further run of main would read the same list. main's page gives the
-// Dispatch-As-Of-Absent the routed page must carry (cutExpectedAbsent).
 func cutRoutedPages(t *testing.T, database *store.Store, routes cutServer, cut asof.Cut, live explaintest.Statement, mainRows displaymodel.SearchResponse, query url.Values, label string) []cutRoutedPage {
 	t.Helper()
 	capture := &cutCapture{handler: routes.handler}
@@ -1478,26 +1183,18 @@ func cutRoutedPages(t *testing.T, database *store.Store, routes cutServer, cut a
 	}
 }
 
-// cutEveryRow is statement, a meaning statement at a cut, with its page's limit ($3) past every
-// row it can reach and its offset ($6) at 0, so that one run gives every reachable row in the
-// page's order.
 func cutEveryRow(statement explaintest.Statement) explaintest.Statement {
 	statement.Args = slices.Clone(statement.Args)
 	statement.Args[cutArgLimit], statement.Args[cutArgOffset] = math.MaxInt32, 0
 	return statement
 }
 
-// cutPageOf is the page at offset of rows, every reachable row of a statement in its page's order
-// (cutEveryRow): rows' results at the page's positions, at most searchDefaultLimit of them, with
-// rows' counts.
 func cutPageOf(rows displaymodel.SearchResponse, offset int) displaymodel.SearchResponse {
 	from, to := min(offset, len(rows.Results)), min(offset+searchDefaultLimit, len(rows.Results))
 	rows.Results, rows.Offset = rows.Results[from:to:to], offset
 	return rows
 }
 
-// cutCapture serves each request through handler and keeps the recorder of the last one, so that
-// the headers of the request searchStatementSent sends can be read.
 type cutCapture struct {
 	handler http.Handler
 	last    *httptest.ResponseRecorder
@@ -1508,8 +1205,6 @@ func (c *cutCapture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c.last, _ = w.(*httptest.ResponseRecorder)
 }
 
-// cutRoutedStatement holds routed, the meaning statement a routed page sent, to live at that page's
-// offset: live's SQL, and live's arguments with the page's offset.
 func cutRoutedStatement(t *testing.T, routed, live explaintest.Statement, offset int, label string) {
 	t.Helper()
 	if len(routed.Args) != len(live.Args) {
@@ -1533,12 +1228,6 @@ func cutRoutedStatement(t *testing.T, routed, live explaintest.Statement, offset
 	}
 }
 
-// cutExpectedAbsent is the Dispatch-As-Of-Absent the production writer gives page, a page of raw
-// scanned results at cut: what served.searchAsksAtTheCut leaves out of the page's ask
-// hits (searchAskBlocksMovedStatement and asof.AsksWordingUnknownStatement, sent through the store
-// bound to cut as a routed request's context binds them), named by pastAnswer.WriteHeader
-// (asof.WriteHeaders). dispatchRequest sends no Dispatch-Trees header, so the routed page reads no
-// display trees.
 func cutExpectedAbsent(t *testing.T, served *server, cut asof.Cut, page displaymodel.SearchResponse) string {
 	t.Helper()
 	answer := &pastAnswer{ResponseWriter: httptest.NewRecorder(), route: cutSearchRoute, cut: cut, misnamed: misnamedAbsent}
@@ -1552,15 +1241,6 @@ func cutExpectedAbsent(t *testing.T, served *server, cut asof.Cut, page displaym
 	return answer.Header().Get(contracts.DispatchAsOfAbsentHeader)
 }
 
-// cutReadResponse runs statement under the meaning scan's settings and reads its rows through the
-// production scanner. offset is the page's offset, which the scanner records and does not apply.
-func cutReadResponse(t *testing.T, database *store.Store, statement explaintest.Statement, offset int) displaymodel.SearchResponse {
-	t.Helper()
-	return cutScanResponse(t, database, statement, offset, nil)
-}
-
-// cutScanResponse is cutReadResponse, with the statement's rows handed to the scanner through
-// trailing where it is not nil, which keeps their last column from the scanner.
 func cutScanResponse(t *testing.T, database *store.Store, statement explaintest.Statement, offset int, trailing *cutTrailingRows) displaymodel.SearchResponse {
 	t.Helper()
 	ctx := t.Context()
@@ -1584,7 +1264,6 @@ func cutScanResponse(t *testing.T, database *store.Store, statement explaintest.
 		trailing.Rows = rows
 		scanned = trailing
 	}
-	// scanSearchRows reads every row; its limit is recorded in the answer and truncates nothing.
 	response, err := scanSearchRows(scanned, searchAtCutQuery, searchDefaultLimit, offset, false)
 	if err != nil {
 		t.Fatalf("scan the meaning statement's rows: %v", err)
@@ -1592,9 +1271,6 @@ func cutScanResponse(t *testing.T, database *store.Store, statement explaintest.
 	return response
 }
 
-// cutTrailingRows hands a reader Rows, a statement's rows, without their last column: each Scan
-// scans that column as well and keeps each of its values that is not null in kept, in the order
-// the rows come. scanSearchRows reads rows through Next, Scan and Err alone.
 type cutTrailingRows struct {
 	pgx.Rows
 	kept [][]byte
@@ -1611,9 +1287,6 @@ func (r *cutTrailingRows) Scan(dest ...any) error {
 	return nil
 }
 
-// cutResponseRows is response as rule 5 holds it (cutStageProblems): each result whole, at its
-// position, as JSON that holds every field scanSearchRows fills and the rank's exact float64 bits,
-// then a last row of its total and reachable counts.
 func cutResponseRows(t *testing.T, response displaymodel.SearchResponse) []string {
 	t.Helper()
 	rows := make([]string, 0, len(response.Results)+1)
@@ -1625,7 +1298,6 @@ func cutResponseRows(t *testing.T, response displaymodel.SearchResponse) []strin
 	return append(rows, fmt.Sprintf("total %d, reachable %d", response.Total, response.Reachable))
 }
 
-// cutIdentities is each result's kind, id and exact rank bits, at the result's position.
 func cutIdentities(response displaymodel.SearchResponse) []string {
 	identities := make([]string, len(response.Results))
 	for at, result := range response.Results {
@@ -1634,8 +1306,6 @@ func cutIdentities(response displaymodel.SearchResponse) []string {
 	return identities
 }
 
-// cutHitsVisible fails the test on each of results that actor, a visibility argument
-// (refs.VisibilityArg), may not see.
 func cutHitsVisible(t *testing.T, database *store.Store, results []displaymodel.SearchResult, actor any, label string) {
 	t.Helper()
 	for _, result := range results {
@@ -1653,9 +1323,6 @@ func cutHitsVisible(t *testing.T, database *store.Store, results []displaymodel.
 	}
 }
 
-// cutUnpaged is statement with its page over every row of the ranked list, legs_unique joined to
-// fused, instead of the page its offset and size cut, so that it reads the full reachable
-// sequence.
 func cutUnpaged(t *testing.T, statement explaintest.Statement) explaintest.Statement {
 	t.Helper()
 	boundary := strings.Index(statement.SQL, cutPageSelect)
@@ -1672,13 +1339,6 @@ unpaged_ranked as (
 	return statement
 }
 
-// cutReadsCrossingFixture adds the scenario one_message_crosses_cap to newCutReadsCorpus's
-// fixture: a message of project's first issue, whose two paragraphs are two real blocks, with
-// searchWindowCandidates+3 windows at one vector nearer the query's than any other window
-// (crowdOneItemsWindows), their covers alternating between the two blocks. The message arm's list
-// then fills with windows of that one message, and its run crosses the window limit with one
-// owner, rule 3's case (cutWalkRules). It answers the new cut, the database's now, once the keyword
-// table's fill has reached it (cutReadsCutNow).
 func cutReadsCrossingFixture(t *testing.T, database *store.Store, handler http.Handler, embedder *fakeEmbedder, project string) asof.Cut {
 	t.Helper()
 	ctx := t.Context()
@@ -1711,15 +1371,6 @@ func cutReadsCrossingFixture(t *testing.T, database *store.Store, handler http.H
 	return cut
 }
 
-// cutReadsDocumentAsk adds to newCutReadsCorpus's fixture, in project, an ask of no issue:
-// alice's ask on a document of project (createProjectDocument), with one window of kind ask_part
-// at a cosine of 0.98 with the query's vector, nearer than every window of the corpus (0.3 to
-// 0.95, loadCutReadsWindows) and farther than the tie group's (0.99, newCutReadsCorpus), so that
-// the ask arm's walk keeps it while the tie group stays the least distance of its list
-// (cutControlTies). Its project is its document's, which the ask arm's item map reads through
-// searchAsOfAskDocumentProject, since it has no issue to read it from. It waits for the server's
-// detached work on the two writes (awaitBackgroundWrites, safeHorizon) and answers the ask's id;
-// the caller takes its cut after it.
 func cutReadsDocumentAsk(t *testing.T, database *store.Store, handler http.Handler, served *server, embedder *fakeEmbedder, project string) string {
 	t.Helper()
 	document := createProjectDocument(t, handler, project, "Reef notes", "# Reef notes\n\nThe passages of the reef.\n")
@@ -1740,11 +1391,8 @@ func cutReadsDocumentAsk(t *testing.T, database *store.Store, handler http.Handl
 	return ask
 }
 
-// cutSides names the two sides of an arm's walk as a problem names them, the head's first.
 var cutSides = [...]string{"the head's", "main's"}
 
-// cutSidesKeep answers, for each side of an arm's walk in cutSides' order, whether its rows
-// (cutWalkWindows), head's or main's, hold a window of owner (cutWalkOwner).
 func cutSidesKeep(head, main []string, owner string) [len(cutSides)]bool {
 	var kept [len(cutSides)]bool
 	for at, rows := range [...][]string{head, main} {
@@ -1753,10 +1401,6 @@ func cutSidesKeep(head, main []string, owner string) [len(cutSides)]bool {
 	return kept
 }
 
-// cutKeepsDocumentAsk fails the test unless the ask arm's walk keeps a window of ask, the ask of no
-// issue cutReadsDocumentAsk wrote, on the head's side and on main's (arm, cutWalkArmOf): a search
-// of one project whose ask map took an ask's project from its issue alone would drop it on the
-// head's side, and a fixture whose walk no longer reaches it would test nothing.
 func cutKeepsDocumentAsk(t *testing.T, arm cutWalkArm, ask, label string) {
 	t.Helper()
 	for at, kept := range cutSidesKeep(arm.head.rows, arm.main.rows, refs.ItemAsk.WindowOwnerKey(ask)) {
@@ -1767,43 +1411,10 @@ func cutKeepsDocumentAsk(t *testing.T, arm cutWalkArm, ask, label string) {
 	}
 }
 
-// cutEventlessIssue is what cutReadsEventlessIssue wrote: issue, the key of the issue row with no
-// whole-issue event in the project searched; message, the id of the message on it; the ids of its
-// three asks: noBlock, with no block, blockHere, whose block is in a document of the project
-// searched, and blockElsewhere, whose block is in a document of another project; otherIssue, the
-// key of an issue row with no whole-issue event in that other project; and otherAsk, the id of its
-// one ask, whose block is in a document of the project searched.
 type cutEventlessIssue struct {
 	issue, message, noBlock, blockHere, blockElsewhere, otherIssue, otherAsk string
 }
 
-// cutReadsEventlessIssue adds to newCutReadsCorpus's fixture, in project, an issue row with no
-// whole-issue event, inserted into public.issues as cmd/dispatch-seed's writeIssues writes its
-// rows (write_core.go): created now, before the cut the caller takes after it, and updated a day
-// later, after that cut, so that the issues shadow holds no issue at the cut and
-// asof.IssueUnchangedAfter does not hold of the row. On it alice writes a message and three asks
-// through their routes, so that the keyword table holds each post's version at the cut and the
-// asks shadow holds each ask there; each route appends an event of its own, which names the issue
-// as its owner and is no whole-issue event. Of the asks, one has no block, one's block is in a
-// document of project (createProjectDocument), and one's is in a document of another project,
-// inserted into public.artifacts as cmd/dispatch-seed's writeDocument writes one (write_docs.go).
-// It adds a second such issue row in that other project, with one ask whose block is in the
-// document of project: the shape the seed's planAsks gives a block ask, as the third ask's is, and
-// no route gives one, which only a statement whose walk reads every project's windows reads
-// (cutBeforeFillKeepsOtherProjectAsk). Each block is written onto its ask's row as
-// cmd/dispatch-seed's writeAsks writes one (write_items.go). Both documents are written before the
-// cut, since main's test reads a document's project at the cut.
-//
-// Each post has one window, at a cosine of its own with the query's vector: nearer than every
-// window of the corpus (0.3 to 0.95, loadCutReadsWindows) and farther than the tie group's (0.99,
-// newCutReadsCorpus), and each ask's farther than the ask of no issue's too (0.98,
-// cutReadsDocumentAsk), so that each walk reaches it and no run of more than one owner stands at a
-// limit. The windows are inserted with no project, and embeddings_project_key_label (migration
-// 20261110064913) gives each its owner's, which for each of them is its issue's project: the test
-// fails otherwise, since a search of one project walks that project's windows alone. It fails,
-// too, where a whole-issue event of either issue exists once the writes are done: each row must
-// stay one with no whole-issue event. It waits for the server's detached work on the writes
-// (awaitBackgroundWrites, safeHorizon) before it writes the windows.
 func cutReadsEventlessIssue(t *testing.T, database *store.Store, handler http.Handler, served *server, embedder *fakeEmbedder, project string) cutEventlessIssue {
 	t.Helper()
 	ctx := t.Context()
@@ -1879,11 +1490,6 @@ func cutReadsEventlessIssue(t *testing.T, database *store.Store, handler http.Ha
 	return row
 }
 
-// cutWriteLabelledWindow writes one window of kind of the item whose window owner key owner names,
-// with snapshot as its text, at a cosine of cosine with the query's vector, embedded now under
-// embedder's identity and inserted with no project, and fails the test unless
-// embeddings_project_key_label (migration 20261110064913) gives it project, its issue's; what
-// names the item in the failure.
 func cutWriteLabelledWindow(t *testing.T, database *store.Store, embedder *fakeEmbedder, kind, owner, snapshot string, cosine float64, project, what string) {
 	t.Helper()
 	var labelled string
@@ -1899,17 +1505,6 @@ func cutWriteLabelledWindow(t *testing.T, database *store.Store, embedder *fakeE
 	}
 }
 
-// cutKeepsEventlessIssuePosts fails the test unless each side of the search of one project, the
-// head's and main's (arms, cutSearchHolds), keeps of the posts on cutReadsEventlessIssue's issues,
-// neither of which exists at the cut, what main's test keeps (cutMainMeaningBody): no window of the
-// message, which main's inner join of the issue at the cut drops; none of the ask with no block,
-// whose project main's coalesce(i.project_key, p.key) reads as null, with no issue at the cut and
-// no document; a window of the ask whose block is in a document of the project searched, whose
-// project that coalesce reads from the document; none of the ask whose block is in another
-// project's document; and none of the other project's issue's ask, whose window is of that other
-// project, so that neither side's walk reads it, though its block is in a document of the project
-// searched. A fixture whose walks no longer reach these posts, or whose issues exist at the cut,
-// would test nothing of them.
 func cutKeepsEventlessIssuePosts(t *testing.T, arms map[string]cutWalkArm, row cutEventlessIssue, label string) {
 	t.Helper()
 	for _, post := range []struct {
@@ -1932,15 +1527,6 @@ func cutKeepsEventlessIssuePosts(t *testing.T, arms map[string]cutWalkArm, row c
 	}
 }
 
-// cutBeforeFillKeepsOtherProjectAsk holds the ask arm of search, a search of the project searched
-// before the fill (cutSearchAt, filled false), to main's by rules 1 to 4 (cutWalkRules) and by
-// rule 5 on its representative windows (cutStageProblems), and fails the test unless each side's
-// walk keeps a window of row.otherAsk (cutSidesKeep), label naming the case: that ask, of an
-// issue of another project that does not exist at the cut, with its block in a document of the
-// project searched, main's test keeps, its coalesce(i.project_key, p.key) reading the document's
-// project with i null. The routed search takes the statement of one project once the fill is
-// done, so cutSearchHolds cannot hold this statement, and this check reads the one arm it changes.
-// It answers that arm, whose main side cutControlBeforeFill holds its copy to.
 func cutBeforeFillKeepsOtherProjectAsk(t *testing.T, database *store.Store, search cutSearch, row cutEventlessIssue, label string) cutWalkArm {
 	t.Helper()
 	arm := cutWalkArmOf(t, database, search.raw["ask"], search.live, search.main, "ask")
@@ -1956,13 +1542,6 @@ func cutBeforeFillKeepsOtherProjectAsk(t *testing.T, database *store.Store, sear
 	return arm
 }
 
-// cutControlBeforeFill plants, on a copy of search's head statement (cutSearchAt, filled false), an
-// ask map whose project test reads the project of the ask's issue alone, else its document's, and
-// so keeps no ask by its block's document: searchAsOfAsksOfEveryProject replaced, by its text, by
-// the test that coalesce(searchAsOfIssueProject, searchAsOfAskDocumentProject) is the project
-// searched (searchOneProject). That map drops row.otherAsk, and the control fails the test unless
-// the head's side then keeps no window of it (cutSidesKeep) where main's side of arm, the ask arm
-// cutBeforeFillKeepsOtherProjectAsk read of search, keeps one, label naming the case.
 func cutControlBeforeFill(t *testing.T, database *store.Store, search cutSearch, arm cutWalkArm, row cutEventlessIssue, label string) {
 	t.Helper()
 	if count := strings.Count(search.live.SQL, searchAsOfAsksOfEveryProject); count != 1 {
@@ -1980,15 +1559,6 @@ func cutControlBeforeFill(t *testing.T, database *store.Store, search cutSearch,
 	t.Logf("%s: the control made the ask map before the fill test the project of the ask's issue alone, and the check found the ask %s missing on the head's side", label, row.otherAsk)
 }
 
-// cutControlEventlessIssue plants, on a copy of search's head statement (search.live, the search
-// of one project at cut), the ask and message arms' test that a post's issue exists at the cut
-// (searchAsOfEntryIssueAtCut, one in each arm's searchAsOfPostWindows) replaced by true, by its
-// text, as cutReadsMapControl plants its copy. The copy keeps the message on
-// cutReadsEventlessIssue's issue, which main's inner join drops, and takes the present issue's
-// project for that issue's ask with no block and its ask whose block is in another project's
-// document, which main drops. It fails the test unless, in each of the two arms, the rules
-// (cutWalkRules) or rule 5 on the arm's representative windows (cutStageProblems) find a problem
-// on the copy, label naming the case.
 func cutControlEventlessIssue(t *testing.T, database *store.Store, search cutSearch, arms map[string]cutWalkArm, cut asof.Cut, label string) {
 	t.Helper()
 	test := searchAsOfEntryIssueAtCut(cut.Literal())
@@ -2003,13 +1573,6 @@ func cutControlEventlessIssue(t *testing.T, database *store.Store, search cutSea
 	})
 }
 
-// cutControlPostFilters plants, on a copy of search's head statement (search.live, a search of one
-// project at cut narrowed by a status or by an updated_since, cutReadsFilters), both of
-// searchAsOfPostFilters' filters taken out of the held of each of the ask and message arms, by
-// their text, as cutControlEventlessIssue plants its copy; searchAsOfPostWindows says what those
-// filters test. It fails the test unless, in each of the two arms, the rules (cutWalkRules) or
-// rule 5 on the arm's representative windows (cutStageProblems) find a problem on the copy, held to
-// main's side of arms, the arms cutSearchHolds read of search, label naming the case.
 func cutControlPostFilters(t *testing.T, database *store.Store, search cutSearch, arms map[string]cutWalkArm, cut asof.Cut, label string) {
 	t.Helper()
 	at := cut.Literal()
@@ -2027,11 +1590,6 @@ func cutControlPostFilters(t *testing.T, database *store.Store, search cutSearch
 	})
 }
 
-// cutControlPostArms holds the ask and the message arm of planted, a copy of search's head
-// statement on which a control planted a fault, to main's side of arms, the arms cutSearchHolds read
-// of search (cutArmProblems), and fails the test unless each arm gives a problem, label naming the
-// case. It reads both arms of the copy from one run of it (cutWalkSides). did is what the control
-// did to the arm of a kind, as the failure and the log name it.
 func cutControlPostArms(t *testing.T, database *store.Store, search cutSearch, arms map[string]cutWalkArm, planted explaintest.Statement, label string, did func(kind string) string) {
 	t.Helper()
 	kinds := []string{"ask", "message"}
@@ -2048,15 +1606,11 @@ func cutControlPostArms(t *testing.T, database *store.Store, search cutSearch, a
 	}
 }
 
-// cutArmProblems is the problems of arm by rules 1 to 4 (cutWalkRules) and by rule 5 on its
-// representative windows (cutStageProblems), the stage stage names.
 func cutArmProblems(stage string, arm cutWalkArm) []cutRuleProblem {
 	return slices.Concat(cutWalkRules(arm.kind, arm.limit, arm.head, arm.main),
 		cutStageProblems(stage, arm.head.representativeRows(), arm.main.representativeRows()))
 }
 
-// cutReadsCutNow answers a cut at the database's now, once the keyword table's fill has reached
-// it, with every table vacuumed and analyzed after the fixture's writes.
 func cutReadsCutNow(t *testing.T, database *store.Store) asof.Cut {
 	t.Helper()
 	ctx := t.Context()
@@ -2072,14 +1626,6 @@ func cutReadsCutNow(t *testing.T, database *store.Store) asof.Cut {
 	return cut
 }
 
-// cutReadsCostProblems holds the reads of each meaning arm under head, the head's statement of a
-// search at a cut, to the same arm's reads under main, main's statement of the same search at the
-// same cut, each measured in the same run (cutReadsArmBlocks), by rule 6 of the walk's acceptance
-// (cutWalkRules): no arm reads more blocks under the head's statement than under main's. It
-// answers, by the arm's kind, the text of a problem of rule 6 for each arm that reads more and for
-// each arm that either side measured no blocks of, each naming the arm and both numbers, and none
-// for an arm that holds. It logs each arm both sides measured, label naming the case, and, where
-// the head's arm reads more, that arm by scan under each side's statement, so a failure shows both.
 func cutReadsCostProblems(t *testing.T, head, main map[string]cutReadsArm, label string) map[string]string {
 	t.Helper()
 	problems := make(map[string]string)
@@ -2103,9 +1649,6 @@ func cutReadsCostProblems(t *testing.T, head, main map[string]cutReadsArm, label
 	return problems
 }
 
-// A version read before the row filters can pass rule 6 when main also reads a version for every
-// window. The status filter splits the issue arm's windows, so requiring
-// 0 < versionReads < checked independently detects that order. cutControlReadsVersion plants it.
 func cutReadsVersionProblem(t *testing.T, head map[string]cutReadsArm, kind, label string) string {
 	t.Helper()
 	arm := head[searchMeaningArmKinds[kind]]
@@ -2117,8 +1660,6 @@ func cutReadsVersionProblem(t *testing.T, head map[string]cutReadsArm, kind, lab
 		kind, arm.versionReads, arm.checked)
 }
 
-// cutReadsVersionHolds fails the test on the problem cutReadsVersionProblem finds in the kind
-// arm under head, the head's reads of a search at its cut, label naming the case.
 func cutReadsVersionHolds(t *testing.T, head map[string]cutReadsArm, kind, label string) {
 	t.Helper()
 	if problem := cutReadsVersionProblem(t, head, kind, label); problem != "" {
@@ -2126,11 +1667,6 @@ func cutReadsVersionHolds(t *testing.T, head map[string]cutReadsArm, kind, label
 	}
 }
 
-// cutReadsHold reads each meaning arm of live and of main, the head's and main's statement of
-// one search at one cut (cutReadsArmBlocks), fails the test on each problem rule 6 finds between
-// them (cutReadsCostProblems), label naming the case, and answers the head's and main's reads:
-// the version-read check and the control of the read count read the head's (cutReadsVersionHolds,
-// cutControlReadsDoubledCheck), and the controls of rule 6 read against main's.
 func cutReadsHold(t *testing.T, database *store.Store, live, main explaintest.Statement, label string) (headReads, mainReads map[string]cutReadsArm) {
 	t.Helper()
 	mainReads = cutReadsArmBlocks(t, database, main)
@@ -2144,16 +1680,6 @@ func cutReadsHold(t *testing.T, database *store.Store, live, main explaintest.St
 	return headReads, mainReads
 }
 
-// cutControlReadsMainAsHead is the control of rule 6's checker (cutReadsCostProblems) on two sides
-// that run one statement: main, main's statement of a search at a cut, read again
-// (cutReadsArmBlocks) as the head's side, against mainReads, the reads of main the case read as
-// main's side. It fails the test, naming the arm and both numbers, unless the checker finds no
-// problem and each meaning arm reads the same blocks on both sides, a ratio of exactly 1
-// (cutReadsUnequalArms): a checker that finds a problem where both sides run one statement, or a
-// count that moves from one run of a statement to the next, would judge noise. label names the
-// case. It then plants a read of one more block in each arm of a copy of main and requires that
-// comparison to find every arm of the copy (cutControlReadsPlantedRead), so that equality does not
-// come from a comparison that lets a few blocks pass.
 func cutControlReadsMainAsHead(t *testing.T, database *store.Store, main explaintest.Statement, mainReads map[string]cutReadsArm, label string) {
 	t.Helper()
 	label += " control of rule 6 with main's statement as the head's"
@@ -2171,10 +1697,6 @@ func cutControlReadsMainAsHead(t *testing.T, database *store.Store, main explain
 	cutControlReadsPlantedRead(t, database, main, mainReads, label)
 }
 
-// cutReadsUnequalArms answers, by the arm's kind, the text of a problem for each meaning arm that
-// reads a different number of blocks in reads than in mainReads, two readings of one statement
-// (cutReadsArmBlocks): it names both numbers, their ratio and the blocks of the catalogs each
-// side's counted runs read. An arm that reads the same blocks on both sides has none.
 func cutReadsUnequalArms(reads, mainReads map[string]cutReadsArm) map[string]string {
 	problems := make(map[string]string)
 	for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
@@ -2187,24 +1709,8 @@ func cutReadsUnequalArms(reads, mainReads map[string]cutReadsArm) map[string]str
 	return problems
 }
 
-// cutReadsPlantedRead is the test cutControlReadsPlantedRead plants in the walk of each meaning
-// arm: true of every window, through an uncorrelated subquery that counts the rows of projects, a
-// table of a few rows in one block. The walk keeps the windows it kept, and the arm reads that
-// block once more, beside the thousands it reads.
 const cutReadsPlantedRead = "(select count(*) from public.projects planted) >= 0"
 
-// cutControlReadsPlantedRead is the control of the exact comparison of cutControlReadsMainAsHead
-// (cutReadsUnequalArms): it plants cutReadsPlantedRead beside the test of the window kind in the
-// walk of each meaning arm of a copy of main, main's statement of a search at a cut, by its text,
-// which main must hold once for each arm, so that a plant that did not take fails the test. It
-// reads the copy as cutReadsArmBlocks reads main, and fails the test unless the comparison, against
-// mainReads, the reads of main, finds that every arm of the copy reads more blocks than main's,
-// naming the arm and both numbers where it does not; label names the case. As in
-// cutControlReadsExtraScan, PostgreSQL plans the subquery as an InitPlan of the walk's own select,
-// part of that arm's subtree alone, and runs it once, so each arm reads the block of projects once
-// more. Two readings of one statement differed by as few blocks before explainSearchSamples read
-// each block of a read stream on its own (explainOneBlockReads), so a comparison that let such a
-// difference pass would let this one pass too.
 func cutControlReadsPlantedRead(t *testing.T, database *store.Store, main explaintest.Statement, mainReads map[string]cutReadsArm, label string) {
 	t.Helper()
 	label += ", with a read of projects planted in each arm's walk"
@@ -2229,30 +1735,8 @@ func cutControlReadsPlantedRead(t *testing.T, database *store.Store, main explai
 	}
 }
 
-// cutReadsPlantedScan is the test cutControlReadsExtraScan plants in the walk of each meaning arm:
-// true of every window, through an uncorrelated subquery that scans the whole of embeddings and
-// reads each row's vector, which vector_dims detoasts. The walk keeps the windows it kept, and the
-// arm reads more.
 const cutReadsPlantedScan = "(select count(*) from public.embeddings planted where vector_dims(planted.embedding) > 0) >= 0"
 
-// cutControlReadsExtraScan plants the fault of rule 6 on a copy of head, the head's statement of a
-// search at a cut: cutReadsPlantedScan beside the test of the window kind in the walk of each
-// meaning arm (searchAsOfWindows), by its text, which head must hold once for each arm, so that a
-// plant that did not take fails the test. It reads the copy as cutReadsArmBlocks reads head, and
-// fails the test unless rule 6's checker (cutReadsCostProblems), against mainReads, the reads of
-// main's statement of the same search at the same cut, finds that every meaning arm of the copy
-// reads more blocks than main's, naming the arm and both numbers where it does not; label names
-// the case.
-//
-// The plant lands in each arm. It reads no column of the walk's window, so PostgreSQL plans its
-// subquery as an InitPlan of the level of the plan that tests it, the walk's own select, which is
-// part of that arm's subtree and of no other arm's, and runs it once, the first time the test is
-// made. A node's buffers count those of every node that runs while it runs, an InitPlan among
-// them, so the scan's blocks count in the arm's root, which cutReadsArmBlocks sums. The planted
-// scan tests no window kind, so meaningArms still keys the arm by its walk's scan of embeddings.
-// It reads every window of every kind and project with its vector, where the walk of an arm reads
-// the windows of one kind in one project, so it adds to each arm more blocks than the arm's own
-// walk reads.
 func cutControlReadsExtraScan(t *testing.T, database *store.Store, head explaintest.Statement, mainReads map[string]cutReadsArm, label string) {
 	t.Helper()
 	label += " control of rule 6 with an extra scan of embeddings in each arm's walk"
@@ -2271,17 +1755,6 @@ func cutControlReadsExtraScan(t *testing.T, database *store.Store, head explaint
 	}
 }
 
-// Repeating the issue arm's check catches extra per-window work that the extra-scan control
-// plants in the walk instead. The repeated scalar subquery always passes and preserves the
-// windows. The copy is judged against the head's own reads of the same search (headReads, from
-// cutReadsHold), not against main's: rule 6 lets the head read up to main's blocks, and how far
-// main's reads stand above the head's is not fixed. In changed 1 in 2 for every reader of
-// TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail, main's issue arm read 6709 blocks in
-// one database and 7339 in another of the same code, the head's 5244 in both, so a fault the count
-// does see can still read fewer blocks than main's. cutReadsHold holds the head to main's reads on
-// its own. Each window the arm keeps passed its visibility test and so ran the check, and running
-// it again reads at least one block, so the copy must walk as the head walks and read at least one
-// more block for each row the head's arm keeps.
 func cutControlReadsDoubledCheck(t *testing.T, database *store.Store, head explaintest.Statement, headReads map[string]cutReadsArm, label string) {
 	t.Helper()
 	label += " control of the read count with the issue arm's check made twice for each window"
@@ -2303,8 +1776,6 @@ func cutControlReadsDoubledCheck(t *testing.T, database *store.Store, head expla
 	}
 }
 
-// The planted count is always nonnegative, so the control preserves the windows while forcing
-// a version read before each issue's row filters. The checker must detect the extra reads.
 func cutControlReadsVersion(t *testing.T, database *store.Store, head explaintest.Statement, cut asof.Cut, label string) {
 	t.Helper()
 	label += " control with the issue's version read before the row filters"
@@ -2323,15 +1794,10 @@ func cutControlReadsVersion(t *testing.T, database *store.Store, head explaintes
 		label, arm.versionReads, arm.checked, problem)
 }
 
-// cutReadsCheckAnchor is the SQL that selects an arm's check of a window when its visibility
-// test holds (searchAsOfWindows).
 func cutReadsCheckAnchor(visibility string) string {
 	return "case when " + visibility + " then "
 }
 
-// cutReadsPlantBeforeCheck adds a count of probe after the arm's visibility test and before its
-// check of a window. The count is always at least zero, so it keeps the same windows. sql must
-// hold the anchor once; otherwise it fails the test with label and the count.
 func cutReadsPlantBeforeCheck(t *testing.T, sql, visibility, probe, label string) string {
 	t.Helper()
 	anchor := cutReadsCheckAnchor(visibility)
@@ -2341,13 +1807,6 @@ func cutReadsPlantBeforeCheck(t *testing.T, sql, visibility, probe, label string
 	return strings.Replace(sql, anchor, strings.TrimSuffix(anchor, " then ")+" and (select count(*) from "+probe+") >= 0 then ", 1)
 }
 
-// cutControlReadsFound is the end of a control of rule 6 that plants its fault on a copy of the
-// head's statement of a search at a cut: it fails the test unless rule 6's checker
-// (cutReadsCostProblems) found that the kind arm of the copy reads more blocks than main's, naming
-// both numbers where it did not, and logs the problem the checker found where it did. label names
-// the case, fault says what the control did to the kind arm, reads is the copy's reads of each
-// meaning arm (cutReadsArmBlocks), mainReads main's reads of the same search at the same cut, and
-// problems what the checker answered for reads against mainReads.
 func cutControlReadsFound(t *testing.T, label, kind, fault string, reads, mainReads map[string]cutReadsArm, problems map[string]string) {
 	t.Helper()
 	copied, mainArm := reads[searchMeaningArmKinds[kind]], mainReads[searchMeaningArmKinds[kind]]

@@ -8,13 +8,11 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// testUpdateRound is a pod round's identity, as the daemon's sweep writes it and as the round's
-// ask names it to the worker.
 const testUpdateRound = "pod:9d3f0c7a-2b41-4a39-9f6b-6c1d0a7e5b22"
 
-// readyForUpdate posts the worker's answer as its plugin does.
 func (h *harness) readyForUpdate(body claim.ReadyForUpdateRequest) *httptest.ResponseRecorder {
 	h.t.Helper()
 	return h.request(http.MethodPost, "/legion/v1/claims/ready-for-update", body, nil)
@@ -26,6 +24,7 @@ func (h *harness) readyForUpdate(body claim.ReadyForUpdateRequest) *httptest.Res
 // any claim is touched. The refusal is the one the machine makes (supervise.ErrForeignUpdateRound),
 // rendered by claimFailure as every claim refusal is.
 func TestReadyForUpdateTakesTheOpenRoundsAnswerAndRefusesAnother(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	session := "ses_implementer"
@@ -34,8 +33,6 @@ func TestReadyForUpdateTakesTheOpenRoundsAnswerAndRefusesAnother(t *testing.T) {
 	if !ok {
 		t.Fatal("no machine for the implementer")
 	}
-	// The agent says it is ready through its machine rather than the route, so that the secret
-	// its one registration issued is the secret the answer below carries.
 	if err := machine.Handle(h.ctx, supervise.RequestReady{
 		Claim: token, Generation: registration.Generation, Session: session,
 	}); err != nil {
@@ -93,6 +90,7 @@ func TestReadyForUpdateTakesTheOpenRoundsAnswerAndRefusesAnother(t *testing.T) {
 // for it — the answer is a request the claim's state did not allow, as every other refused
 // request of it is, and the next task the daemon sends is what the worker works.
 func TestReadyForUpdateForAPluginRoundThisBootEndedIsRefusedAndRecordsNothing(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	session := "ses_implementer"
@@ -106,7 +104,6 @@ func TestReadyForUpdateForAPluginRoundThisBootEndedIsRefusedAndRecordsNothing(t 
 	}); err != nil {
 		t.Fatalf("ready: %v", err)
 	}
-	// The round an earlier daemon opened over this claim, and the end this boot posts for it.
 	round := supervise.PluginRoundPrefix + strconv.Itoa(DaemonAPIVersion())
 	if err := machine.Handle(h.ctx, supervise.PodUpdateOpen{Claim: token, Round: round, Reasons: "plugin"}); err != nil {
 		t.Fatalf("open the plugin round: %v", err)
@@ -114,7 +111,7 @@ func TestReadyForUpdateForAPluginRoundThisBootEndedIsRefusedAndRecordsNothing(t 
 	if err := machine.Handle(h.ctx, supervise.PodUpdateEnded{Claim: token, Round: round}); err != nil {
 		t.Fatalf("end the plugin round: %v", err)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	if c := machine.Claim(); c.UpdateRound != "" {
 		t.Fatalf("the claim after the boot's end is in %q, want no round: the end takes it out of the round whole", c.UpdateRound)
 	}
@@ -130,7 +127,7 @@ func TestReadyForUpdateForAPluginRoundThisBootEndedIsRefusedAndRecordsNothing(t 
 			"It answers \""+round+"\", and this claim is in no update round. "+
 			"The daemon asks this claim for no answer now")
 
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	c := machine.Claim()
 	if c.UpdateRound != "" || c.UpdateSignalledAt != nil || c.UpdateHead != "" {
 		t.Errorf("the claim after the refused answer = %+v, want nothing of the round or the answer recorded", c)

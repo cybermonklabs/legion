@@ -6,25 +6,25 @@ export interface NatsWssRoute {
   readonly url: string;
   readonly ipUrl: string;
   readonly connections: number;
-  readonly serverNames: readonly string[];
   pointTo(url: string | undefined): void;
   dropConnections(): void;
   close(): Promise<void>;
 }
 
-/** Holds a TCP route as its NATS backend changes; the original TLS stream reaches NATS untouched. */
-export async function startNatsWssRoute(cert: string, key: string): Promise<NatsWssRoute> {
+export async function startNatsWssRoute(
+  cert: string,
+  key: string,
+  observe: { noBackend(): void; serverName(name: string): void }
+): Promise<NatsWssRoute> {
   let target: URL | undefined;
   const sockets = new Set<Socket>();
   let connections = 0;
-  const serverNames: string[] = [];
   const credentials = { cert: readFileSync(cert), key: readFileSync(key) };
   const context = createSecureContext(credentials);
-  // The inspector receives a copy of each ClientHello; it is not on the forwarded path.
   const inspector = createTlsServer({
     ...credentials,
     SNICallback(name, answer) {
-      serverNames.push(name);
+      observe.serverName(name);
       answer(null, context);
     },
   });
@@ -50,6 +50,7 @@ export async function startNatsWssRoute(cert: string, key: string): Promise<Nats
     connections += 1;
     if (target === undefined) {
       client.destroy();
+      observe.noBackend();
       return;
     }
     const backend = createConnection(Number(target.port), target.hostname);
@@ -97,7 +98,6 @@ export async function startNatsWssRoute(cert: string, key: string): Promise<Nats
       return connections;
     },
     ipUrl: `wss://${ip}:${address.port}`,
-    serverNames,
     pointTo(url) {
       target = url === undefined ? undefined : new URL(url);
     },

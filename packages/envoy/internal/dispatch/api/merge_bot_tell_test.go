@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -20,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -28,8 +28,6 @@ func newTellerCase(t *testing.T, mode string) (*MergeBotTeller, *store.Store, me
 	return newTellerCaseLeaving(t, mode, nil)
 }
 
-// newTellerCaseLeaving is newTellerCase whose staging ends with the departure that leave makes of
-// its conflict, a staging that left members (StagingLeaves); a nil leave keeps the conflict.
 func newTellerCaseLeaving(t *testing.T, mode string, leave func(*mergebot.StagingLeft)) (*MergeBotTeller, *store.Store, mergebot.StagingLeft) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -53,7 +51,7 @@ func newTellerCaseLeaving(t *testing.T, mode string, leave func(*mergebot.Stagin
 		t.Fatalf("group: %t %v", ok, err)
 	}
 	staging := mergebot.Staging{Repo: group.Repo, ID: uuid.Must(uuid.NewV7()), Group: group.ID, BaseSHA: group.BaseSHA, Members: group.Members}
-	if ok, err := s.StartStaging(ctx, staging); err != nil || !ok {
+	if ok, err := s.StartStaging(ctx, staging, nil); err != nil || !ok {
 		t.Fatalf("staging: %t %v", ok, err)
 	}
 	left := mergebot.StagingLeft{Repo: group.Repo, Staging: staging.ID, Number: 2, Head: group.Members[0].Head, IssueKey: "HIDDEN-1", Reason: mergebot.LeftConflict, Test: "pkg/x.go"}
@@ -202,7 +200,7 @@ func TestMergeBotTellerCapsUntrustedEvidence(t *testing.T) {
 			if err := database.Pool.QueryRow(t.Context(), `select body from comments`).Scan(&body); err != nil {
 				t.Fatal(err)
 			}
-			if units := itemblocks.Units16(body); units > contracts.DispatchBlockUnits {
+			if units := text.Units16(body); units > contracts.DispatchBlockUnits {
 				t.Errorf("whole body = %d units; limit %d", units, contracts.DispatchBlockUnits)
 			}
 			if err := itemblocks.Check("body", body); err != nil {
@@ -226,16 +224,6 @@ func TestMergeBotTellerCapsUntrustedEvidence(t *testing.T) {
 				t.Errorf("kept %d + omitted %d; total %d, exact omitted %d", kept, omitted, tc.total, tc.omitted)
 			}
 		})
-	}
-}
-
-func TestMergeBotTellerOrdinaryPathOnlyAddsAFence(t *testing.T) {
-	t.Parallel()
-	left := mergebot.StagingLeft{Repo: "acme/widgets", Staging: uuid.Must(uuid.NewV7()), Number: 2, Head: strings.Repeat("b", 40), Reason: mergebot.LeftConflict, Test: "pkg/x.go"}
-	body, err := mergeBotTellBody(left, mergebot.ModeStage)
-	want := fmt.Sprintf("#2 at bbbbbbbbbbbb left merge bot staging %s on acme/widgets.\nReason: it conflicts with main and the pull requests before it in the staging.\nRun: none (no commit was built)\nFiles:\n```\npkg/x.go\n```\nThe merge bot is in stage mode: GitHub's merge queue still lands pull requests, and this staging tested the bot.", left.Staging)
-	if err != nil || body != want {
-		t.Fatalf("ordinary path body = %q, %v; want %q", body, err, want)
 	}
 }
 

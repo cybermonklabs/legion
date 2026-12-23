@@ -27,9 +27,6 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// loggingGh is a stand-in real gh that writes one line to log for every process `legion gh` runs
-// of it, its arguments, and then answers as ghStandInPrefix does, and any other call with
-// "gh ran".
 func loggingGh(t *testing.T) (stub, log string) {
 	t.Helper()
 	help, err := filepath.Abs(ghHelpDir)
@@ -46,8 +43,6 @@ func loggingGh(t *testing.T) (stub, log string) {
 	return stub, log
 }
 
-// processes is every gh process the stand-in logged since the last call, in order, and empties
-// the log for the next.
 func processes(t *testing.T, log string) []string {
 	t.Helper()
 	logged := readRecord(t, log)
@@ -60,17 +55,11 @@ func processes(t *testing.T, log string) []string {
 	return strings.Split(strings.TrimSuffix(logged, "\n"), "\n")
 }
 
-// helpKeepEnv is the environment of a role whose gh keeps its help: a state directory, a gh
-// directory and a data directory of its own; and roleState, the role's own state volume, which
-// the keep's copies are in (newGhHelpKeep), a directory of the test's own too.
 func helpKeepEnv(t *testing.T) (env map[string]string, roleState string) {
 	t.Helper()
 	return map[string]string{"XDG_STATE_HOME": t.TempDir(), "GH_CONFIG_DIR": t.TempDir(), "XDG_DATA_HOME": t.TempDir()}, t.TempDir()
 }
 
-// readHelps reads gh's own help and gh api's through a keep made the way one `legion gh` call
-// makes it for the gh at the path gh, with roleState as the role's state volume and env as the
-// caller's environment, and answers what the two reads printed.
 func readHelps(t *testing.T, gh, roleState string, env map[string]string) []string {
 	t.Helper()
 	caller := os.Environ()
@@ -89,21 +78,9 @@ func readHelps(t *testing.T, gh, roleState string, env map[string]string) []stri
 	return helps
 }
 
-// ghTargetOfKept is ghroute.TargetOf of argv with gh's help as help answers it, resolved twice
-// more through a ghHelpKeep that help backs: first by a keep that keeps each help it reads, then
-// by a new keep of the same state, which reads from the kept copies and from help only for a path
-// whose help help refused, which is never kept. Each must give the target, the refusal text and
-// the files sent that help gives directly. This package's own resolver calls run through it (the
-// rename pair's routing rows, the guard rig's reads). internal/ghroute's tests resolve their rows
-// there, through no keep, under gh's saved help or an edited help of it (ghroutetest.EditedHelps);
-// the keep is held instead to answer every path of gh's saved help as that help does
-// (TestGhHelpKeepAnswersEveryPathAsGhsSavedHelp), and every path of each edited help as that help
-// does (TestGhHelpKeepAnswersEveryPathAsEachEditedHelp), and TargetOf reads gh's help only path by
-// path, through its help argument.
 func ghTargetOfKept(t *testing.T, argv []string, env map[string]string, help func([]string) (string, error), remotes func() ([]ghroute.Remote, error), dirFor func(owner, name string) (string, error)) (ghroute.Target, error) {
 	t.Helper()
 	want, wantErr := ghroute.TargetOf(argv, env, help, remotes, dirFor)
-	// The gh the keep is keyed on, which it never runs: help answers in its place.
 	gh := filepath.Join(t.TempDir(), "gh")
 	if err := execfile.Write(gh, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
 		t.Fatal(err)
@@ -134,7 +111,6 @@ func ghTargetOfKept(t *testing.T, argv []string, env map[string]string, help fun
 	return want, wantErr
 }
 
-// errorText is err's message, "" for none.
 func errorText(err error) string {
 	if err == nil {
 		return ""
@@ -142,6 +118,7 @@ func errorText(err error) string {
 	return err.Error()
 }
 
+// If this test fails because it is brittle, delete it.
 // The keep answers every path of gh's saved help as that help does, and so decides every call
 // ghroute.TargetOf resolves under that help as the help decides it, a call that reads the working
 // directory's git remotes included, with no list of calls to keep up to date: TargetOf reads gh's
@@ -225,10 +202,6 @@ func TestGhHelpKeepAnswersEveryPathAsEachEditedHelp(t *testing.T) {
 	}
 }
 
-// savedHelpPaths is every path TestGhHelpKeepAnswersEveryPathAsGhsSavedHelp reads in dir, a
-// directory of gh's saved help, as that test says, and how many of them, the first, are a file's.
-// It lists the checkout's copy of dir: under Bazel each file of the runfiles tree is a link, which
-// no saved help is.
 func savedHelpPaths(t *testing.T, dir string) (paths [][]string, files int) {
 	t.Helper()
 	entries, err := os.ReadDir(testcheckout.In(t, dir))
@@ -258,13 +231,6 @@ func savedHelpPaths(t *testing.T, dir string) (paths [][]string, files int) {
 	return paths, files
 }
 
-// readThroughBothKeeps reads every path of paths through two keeps of a state of its own, help
-// answering in gh's place, as TestGhHelpKeepAnswersEveryPathAsGhsSavedHelp says: a first keep,
-// which reads every path from gh and keeps each help gh printed, then a new keep of the same
-// state, which reads each kept path from its copy and a refused path from gh again. Each answer,
-// its text or its error's, must be help's; what names help in a failure. Each of the first files
-// paths is a file's, which help must answer, and help must refuse one path at least. It answers
-// how many paths help refused.
 func readThroughBothKeeps(t *testing.T, what string, paths [][]string, files int, help func([]string) (string, error)) (refused int) {
 	t.Helper()
 	for i, path := range paths {
@@ -278,7 +244,6 @@ func readThroughBothKeeps(t *testing.T, what string, paths [][]string, files int
 	if refused == 0 {
 		t.Errorf("%s answers every path read, want one gh refuses", what)
 	}
-	// The gh the keep is keyed on, which it never runs: help answers in its place.
 	gh := filepath.Join(t.TempDir(), "gh")
 	if err := execfile.Write(gh, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
 		t.Fatal(err)
@@ -331,10 +296,8 @@ func TestLegionGhReadsNoHelpForTheGuardsVisibilityReads(t *testing.T) {
 	lookup := strings.Join(leakguard.ParentLookupArgs(slug), " ")
 	read := map[string]string{leakguard.VisibilityReadVar: slug}
 	for _, tc := range []struct {
-		name string
-		args []string
-		// env is the call's variables beside the pane's, and stdout what it prints: the visibility
-		// the stand-in answers the reads with, or the line it answers any other call with.
+		name   string
+		args   []string
 		env    map[string]string
 		want   []string
 		stdout string
@@ -476,8 +439,7 @@ func TestGhHelpKeepIsInTheRoleVolume(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
 	for _, tc := range []struct {
-		name string
-		// stateHome is whether the call is given XDG_STATE_HOME.
+		name      string
 		stateHome bool
 	}{
 		{"with a state directory", true},
@@ -571,7 +533,6 @@ func TestGhHelpKeepIsInTheStateDirectoryWhereThereIsNoRoleVolume(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		// base makes the role volume's place.
 		base func(t *testing.T) string
 	}{
 		{"a missing path", func(t *testing.T) string { return filepath.Join(t.TempDir(), "missing") }},
@@ -699,9 +660,6 @@ func TestGhHelpKeepReadsAgainAfterItsInputsChange(t *testing.T) {
 				t.Fatal(err)
 			}
 			env, roleState := helpKeepEnv(t)
-			// The gh directory's config.yml and the extensions directory are set an hour back, so
-			// a change to either changes its time even where the file system's clock has not
-			// ticked since it was made.
 			past := time.Now().Add(-time.Hour)
 			config := filepath.Join(env["GH_CONFIG_DIR"], "config.yml")
 			if err := os.WriteFile(config, []byte("git_protocol: https\n"), 0o600); err != nil {
@@ -806,10 +764,8 @@ func TestGhHelpKeepKeepsNothingForAMultiplexer(t *testing.T) {
 func TestGhHelpKeepIgnoresACopyThatIsNotTheUsersAlone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// tamper changes the kept copy in dir, or the keep the next call reads it with.
+		name   string
 		tamper func(t *testing.T, dir string, keep *ghHelpKeep)
-		// rekept is whether the fresh read is kept again as a private file.
 		rekept bool
 	}{
 		{"a copy its group may write", func(t *testing.T, dir string, _ *ghHelpKeep) { chmodCopies(t, dir, 0o620) }, true},
@@ -900,7 +856,6 @@ func TestGhOpenPrivateRefusesALinkItsOpenFollowed(t *testing.T) {
 		return unix.Openat(parent, name, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	}
 	t.Cleanup(func() { ghOpenDir, ghOpenAt = openDir, openAt })
-	// private makes a directory of mode 0700 holding a copy of mode 0600, both this user's alone.
 	private := func(t *testing.T) string {
 		dir := filepath.Join(t.TempDir(), "help")
 		if err := os.Mkdir(dir, 0o700); err != nil {
@@ -913,7 +868,6 @@ func TestGhOpenPrivateRefusesALinkItsOpenFollowed(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name string
-		// keep is the directory ghOpenPrivate opens the copy named "copy" in.
 		keep func(t *testing.T) string
 		want bool
 	}{
@@ -980,7 +934,6 @@ func TestGhPrivateIsTheUsersAlone(t *testing.T) {
 	}
 }
 
-// copyNames is the name of every copy in the keep's directory dir.
 func copyNames(t *testing.T, dir string) []string {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
@@ -997,7 +950,6 @@ func copyNames(t *testing.T, dir string) []string {
 	return names
 }
 
-// chmodCopies gives every copy in dir the mode perm.
 func chmodCopies(t *testing.T, dir string, perm os.FileMode) {
 	t.Helper()
 	for _, name := range copyNames(t, dir) {
@@ -1007,7 +959,6 @@ func chmodCopies(t *testing.T, dir string, perm os.FileMode) {
 	}
 }
 
-// stat is os.Lstat of path, failing the test where it cannot be read.
 func stat(t *testing.T, path string) os.FileInfo {
 	t.Helper()
 	info, err := os.Lstat(path)
@@ -1017,7 +968,6 @@ func stat(t *testing.T, path string) os.FileInfo {
 	return info
 }
 
-// chtimes sets path's access and modification times to at.
 func chtimes(t *testing.T, path string, at time.Time) {
 	t.Helper()
 	if err := os.Chtimes(path, at, at); err != nil {

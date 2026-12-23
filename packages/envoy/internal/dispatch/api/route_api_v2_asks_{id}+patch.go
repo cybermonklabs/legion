@@ -9,6 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPatch, Pattern: "/asks/{id}", Auth: authAny, Versions: onlyV2,
+		Sight: sightPath,
 		Description: "Change an open ask: reword it, " +
 			"its author or a credential holding the person scope (another session's ask is 403 NOT_AUTHOR otherwise), a " +
 			"block ask's `:::ask` block rewritten with it; or hand it to another person asked_of, the email of somebody " +
@@ -27,7 +28,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Authorities: []authorityRule{askAskedOfAuthority},
 		Scope:       scopeProject, ProjectOf: projectPathAsk,
 		IDs: v2AskIDs(),
-		// A reword of a block ask rewrites its block (docs.SetAskBlockText).
 		Refusals: documentRefusals(
 			undeclaredKeyRefusal, askMissingRefusal, notAuthorRefusal, assigneeNotSignedInRefusal, valuePastBoundRefusal,
 			issueClosedRefusal, documentDeletedRefusal, askBlockMissingRefusal, documentPastSizeBoundRefusal, askInvalidRefusal,

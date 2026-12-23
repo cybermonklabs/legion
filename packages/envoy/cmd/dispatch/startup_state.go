@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"sync/atomic"
 	"time"
@@ -10,12 +11,12 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
-	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -26,9 +27,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
@@ -48,8 +49,25 @@ type startupState struct {
 	dataDir     string
 	appCfg      *auth.AppConfig
 
-	ctx    context.Context
-	cancel context.CancelFunc
+	// signals ends at SIGINT or SIGTERM. ctx, the boot's and the loops' context, ends with it and
+	// at every exit of the boot, so only signals says whether a signal stopped the process.
+	signals     context.Context
+	stopSignals context.CancelFunc
+	ctx         context.Context
+	cancel      context.CancelFunc
+
+	// In step-on mode (DISPATCH_MIGRATE_STEP=on) listenWhileStarting makes the listener, the
+	// server, its request observer and the readiness gate after the publisher's stream check, and
+	// serveErr is that server's. In step-off mode serve makes the listener, server and observer;
+	// state.gate and state.observer stay nil.
+	// registration is this process's row in the registry of live server processes once the
+	// registry admitted it: in registerBeforeLoops in step-on mode, in serve in step-off mode.
+	listener     net.Listener
+	server       *http.Server
+	serveErr     <-chan error
+	gate         *readinessGate
+	observer     *accesslog.Observer
+	registration *processes.Registration
 
 	natsClient     *bus.Client
 	presence       *streamPresence
@@ -62,7 +80,9 @@ type startupState struct {
 	mergeableReadSince time.Time
 	attributor         *delivery.Attributor
 	webDistDir         string
-	dashboardBuild     dashboard.Published
+	release            readiness.Build
+	dashboardEntry     string
+	releaseEnv         releasePassEnv
 	fileStore          files.Store
 	// searchIndexesInBackground is that openDatabase left the search indexes to the background
 	// task, which startStoreLoops starts (buildSearchIndexesAtBoot).
@@ -73,6 +93,7 @@ type startupState struct {
 	signingKey      auth.SigningKeys
 	sessions        *peoplestore.PgSessionStore
 	requestIdentity identity.Identity
+	identityCache   *identity.Cache
 	broker          *events.Broker
 	documentService *docs.Service
 	specForm        api.SpecForm
@@ -80,17 +101,19 @@ type startupState struct {
 	serviceTokens   *oidc.VerifierSet
 	embedder        embed.Embedder
 	gitHubCalls     *githubrate.Counter
-	answersLatency  *sessionanswers.Latency
-	built           routes.AppContextOptions
-	met             *metrics.Registry
+	// githubRatePublications counts the github_rate messages the process publishes
+	// (githubRatePass).
+	githubRatePublications *metrics.Counter
+	answersLatency         *sessionanswers.Latency
+	built                  routes.AppContextOptions
+	met                    *metrics.Registry
 
 	leaseCallers *store.LeaseCallers
 	leases       startupLeases
 	appCtx       *routes.AppContext
 
-	outboxPublisher   *outbox.Outbox
-	outboxStopped     chan struct{}
-	postSystemMessage atomic.Pointer[func(context.Context, model.Actor, model.SystemMessage) (string, error)]
+	outboxPublisher *outbox.Outbox
+	outboxStopped   chan struct{}
 
 	listenerHub *pglisten.Hub
 	wakes       startupWakes
@@ -111,7 +134,10 @@ type startupState struct {
 	waitCounts  func()
 	// waitCancel waits for the merge-group cancel's worker to stop (startGitHubLoops); only a
 	// cancelled ctx stops it.
-	waitCancel       func()
+	waitCancel func()
+	// stopGitHubRate stops the rate publisher and waits for its final flush, which ends by the
+	// serving exit deadline, before NATS closes.
+	stopGitHubRate   func()
 	exitAfterIntakes func()
 	announcer        *startup.Announcer
 	background       api.Background
@@ -145,9 +171,11 @@ type startupLeases struct {
 	searchItemsFill         duty.Leases
 	textTreeFill            duty.Leases
 	checkStates             duty.Leases
+	bootRepairs             duty.Leases
 	legionFacts             duty.Leases
 	intake                  delivery.IntakeLeases
 	legionIntake            delivery.DurableLeases
+	ciIntake                delivery.DurableLeases
 	textVersions            *pgxpool.Pool
 }
 
@@ -163,5 +191,9 @@ type startupWakes struct {
 	mergeGroupCancel                                  <-chan struct{}
 	deployFanOut                                      <-chan struct{}
 	textVersionsEvents, textVersionsReleased          <-chan struct{}
+	searchItemsEvents                                 <-chan struct{}
+	taskProgressOwed, taskProgressMembership          <-chan struct{}
+	announcerMembership, announcerAnnounced           <-chan struct{}
+	privateProjects                                   <-chan struct{}
 	keptCounts                                        <-chan struct{}
 }

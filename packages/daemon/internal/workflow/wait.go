@@ -17,11 +17,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// Every deployment uses these inclusive bounds, measured from the daemon's declaration stamp.
-const (
-	MinWaitAhead = time.Minute
-	MaxWaitAhead = 24 * time.Hour
-)
+// Every deployment takes a wake time at most this far after the daemon's declaration stamp, the
+// bound inclusive. A wake time under a minute ahead is taken, and so is one at or before the
+// declaration: its timer is due at the declaration, so its time comes at once (waitDeclared).
+const MaxWaitAhead = 24 * time.Hour
 
 // StandingWait reads the declaration of the claim's current stored run. Session replacement,
 // task holds and run ends take effect immediately, before a reconciler records their cause.
@@ -61,9 +60,7 @@ func (e *Engine) waitDeclared(ctx context.Context, tx pgx.Tx, fact intake.WaitDe
 	if strings.TrimSpace(fact.WaitingOn) == "" {
 		return refused("WAIT_TEXT_REQUIRED", "waitingOn must say what you wait for")
 	}
-	if ahead := fact.WakeAt.Sub(fact.At); ahead < MinWaitAhead {
-		return refused("WAIT_TOO_SOON", "wakeAt must be at least one minute after the declaration")
-	} else if ahead > MaxWaitAhead {
+	if fact.WakeAt.Sub(fact.At) > MaxWaitAhead {
 		return refused("WAIT_TOO_FAR", "wakeAt must be at most 24 hours after the declaration")
 	}
 	run, found, err := e.store.Run(ctx, tx, fact.Run)
@@ -100,7 +97,11 @@ func (e *Engine) waitDeclared(ctx context.Context, tx pgx.Tx, fact intake.WaitDe
 	if err := e.store.PutRunWait(ctx, tx, run.Ref, fact.Claim, wait); err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.enqueueAt(ctx, tx, issue.Key, record.WaitDue{ID: wait.ID}, wait.WakeAt); err != nil {
+	due := wait.WakeAt
+	if due.Before(fact.At) {
+		due = fact.At
+	}
+	if err := e.enqueueAt(ctx, tx, issue.Key, record.WaitDue{ID: wait.ID}, due); err != nil {
 		return intake.Result{}, err
 	}
 	run.Wait = &wait
@@ -110,11 +111,11 @@ func (e *Engine) waitDeclared(ctx context.Context, tx pgx.Tx, fact intake.WaitDe
 }
 
 func (e *Engine) waitNews(ctx context.Context, tx pgx.Tx, fact intake.WaitNews) (intake.Result, error) {
-	run, found, err := e.store.RunOfWait(ctx, tx, fact.Issue, fact.ID)
+	run, found, err := e.store.RunOfClaimWait(ctx, tx, fact.Issue, fact.Claim, fact.ID)
 	if err != nil || !found {
 		return intake.Result{}, err
 	}
-	if run.Claim != fact.Claim || run.Wait == nil || run.Wait.Session != fact.Session {
+	if run.Wait == nil || run.Wait.Session != fact.Session {
 		return intake.Result{}, nil
 	}
 	ended, err := endRunWait(ctx, tx, e.store, run, "news reached the session", "news:"+fact.ID, e.now())
@@ -166,13 +167,15 @@ func (e *Engine) waitDue(ctx context.Context, tx pgx.Tx, fact intake.WaitDue) (i
 	if err != nil {
 		return intake.Result{}, err
 	}
-	// The start names the run's branch only where it is a task's own: the issue's own branch is the
-	// one a start that names none works on, and a row naming it is refused (nameStartBranch names a
-	// start's branch by the same rule).
 	start := record.SuperviseRequest{Op: "start", Tree: issue.Tree,
 		Role: run.Role, Claim: named, Generation: issue.Generation, Task: text, WaitID: fact.ID}
 	if run.Branch != claim.IssueBranch(issue.Key) {
 		start.Branch = run.Branch
+	}
+	if retro, err := record.RetroOfNoPhase(ctx, e.store, tx, run); err != nil {
+		return intake.Result{}, err
+	} else if retro {
+		start.RetroRun = run.Ref.Generation()
 	}
 	return intake.Result{}, e.enqueue(ctx, tx, issue.Key, start)
 }
@@ -261,7 +264,6 @@ func (e *Engine) WaitTaskCurrent(ctx context.Context, tx pgx.Tx, c supervise.Cla
 	return cause == "" && err == nil, err
 }
 
-// endWaitForStart runs only when a start is actually queued, not while its row is composed.
 func endWaitForStart(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, start record.SuperviseRequest, at time.Time) error {
 	if start.Op != "start" || start.Task == "" || start.Role == claim.RoleArchitect || start.WaitID != "" {
 		return nil

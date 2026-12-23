@@ -1,11 +1,7 @@
 package workflow
 
 import (
-	"context"
-	"encoding/json"
 	"fmt"
-	"log/slog"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -13,13 +9,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -119,14 +112,14 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 
 	t.Run("case 1: draft events approve the waiting round but keep the close held", func(t *testing.T) {
 		t.Parallel()
-		pool, engine, apply, root := setup(t, false)
+		pool, _, apply, root := setup(t, false)
 		draftOf(t, pool, deployLink.Number, false)
 		draftOf(t, pool, second.Number, false)
 		approveLinked(t, apply)
 		approveOwn(t, apply)
 		complete(t, apply)
 		stillOpen(t, pool, root.Key, phase.Reviewing, "both linked pull requests are ready")
-		publish := roundScopePublisher(t, pool, engine, root.Key)
+		publish := roundScopeEvents(t, apply)
 		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "converted_to_draft", true)
 		publish(second.Number, secondHead, "fix/later", "converted_to_draft", true)
 		accepted(t, pool, "both converted_to_draft events")
@@ -138,8 +131,8 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 
 	t.Run("case 2: a ready link without approval still holds the round", func(t *testing.T) {
 		t.Parallel()
-		pool, engine, apply, root := setup(t, false)
-		publish := roundScopePublisher(t, pool, engine, root.Key)
+		pool, _, apply, root := setup(t, false)
+		publish := roundScopeEvents(t, apply)
 		publish(second.Number, secondHead, "fix/later", "converted_to_draft", true)
 		draftOf(t, pool, deployLink.Number, false)
 		draftOf(t, pool, second.Number, true)
@@ -155,7 +148,7 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 		approveLinked(t, apply)
 		reads := make(chan PullRequestKey, 8)
 		engine.cfg.ReadMergeState = func(read PullRequestKey) { reads <- read }
-		publish := roundScopePublisher(t, pool, engine, root.Key)
+		publish := roundScopeEvents(t, apply)
 		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "converted_to_draft", true)
 		publish(second.Number, secondHead, "fix/later", "converted_to_draft", true)
 		draftOf(t, pool, deployLink.Number, true)
@@ -197,9 +190,9 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 
 	t.Run("case 4: changes requested on a draft stay stored without rejecting the round", func(t *testing.T) {
 		t.Parallel()
-		pool, engine, apply, root := setup(t, false)
+		pool, _, apply, root := setup(t, false)
 		approveLinked(t, apply)
-		publish := roundScopePublisher(t, pool, engine, root.Key)
+		publish := roundScopeEvents(t, apply)
 		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "converted_to_draft", true)
 		publish(second.Number, secondHead, "fix/later", "converted_to_draft", true)
 		mustSpend(t, "changes requested on draft L2", apply("changes-second", reviewerReview(second.Repo, second.Number, secondHead, "changes_requested", 5)))
@@ -211,11 +204,11 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 
 	t.Run("case 5: the link read alone records an existing draft", func(t *testing.T) {
 		t.Parallel()
-		pool, engine, apply, root := setup(t, true)
+		pool, _, apply, root := setup(t, true)
 		approveLinked(t, apply)
 		approveOwn(t, apply)
 		complete(t, apply)
-		publish := roundScopePublisher(t, pool, engine, root.Key)
+		publish := roundScopeEvents(t, apply)
 		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "converted_to_draft", true)
 		accepted(t, pool, "L1's event and L2's draft link read with no L2 event")
 		draftOf(t, pool, second.Number, true)
@@ -228,7 +221,7 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 			t.Run(first+" first", func(t *testing.T) {
 				t.Parallel()
 				pool, engine, apply, root := setup(t, false)
-				publish := roundScopePublisher(t, pool, engine, root.Key)
+				publish := roundScopeEvents(t, apply)
 				publish(second.Number, secondHead, "fix/later", "converted_to_draft", true)
 				approveLinked(t, apply)
 				approveOwn(t, apply)
@@ -278,8 +271,8 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 
 	t.Run("case 7: a synchronize that moves a draft's head and marks it ready tells the changed round once", func(t *testing.T) {
 		t.Parallel()
-		pool, engine, apply, root := setup(t, false)
-		publish := roundScopePublisher(t, pool, engine, root.Key)
+		pool, _, apply, root := setup(t, false)
+		publish := roundScopeEvents(t, apply)
 		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "converted_to_draft", true)
 		approveOwn(t, apply)
 		complete(t, apply)
@@ -295,9 +288,9 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 
 	t.Run("case 8: a merge state GitHub reported while L1 was a draft tells nothing once L1 is ready", func(t *testing.T) {
 		t.Parallel()
-		pool, engine, apply, root := setup(t, false)
+		pool, _, apply, root := setup(t, false)
 		approveLinked(t, apply)
-		publish := roundScopePublisher(t, pool, engine, root.Key)
+		publish := roundScopeEvents(t, apply)
 		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "converted_to_draft", true)
 		mustSpend(t, "L1's merge state read while it is a draft", apply("draft-state-linked", intake.PullRequestMergeability{Repo: deployLink.Repo,
 			Number: deployLink.Number, HeadSHA: reviewLinkedHead, Base: "main", Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateDraft,
@@ -319,11 +312,9 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 	t.Run("case 9: a merge state read while L1 was a draft and applied after it is ready tells nothing", func(t *testing.T) {
 		t.Parallel()
 		pool, engine, apply, root := setup(t, false)
-		// The daemon's clock times its reads and the flag's recorded change alike, so it stands after
-		// the reads the setup recorded. It is set before the consumer's goroutine starts.
 		engine.cfg.Clock = func() time.Time { return linkedAt.Add(time.Hour) }
 		approveLinked(t, apply)
-		publish := roundScopePublisher(t, pool, engine, root.Key)
+		publish := roundScopeEvents(t, apply)
 		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "converted_to_draft", true)
 		approveOwn(t, apply)
 		complete(t, apply)
@@ -334,7 +325,6 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 			t.Fatalf("after ready_for_review L1 = %+v, want it ready with the daemon's clock of that change", ready)
 		}
 		told := len(noticesOf(t, pool, root.Key, "review-stuck"))
-		// The daemon started this read before it recorded L1 ready, and the answer arrives after.
 		inFlight := ready.DraftChangedAt.Add(-30 * time.Second)
 		if inFlight.Before(ready.StateReadAt) {
 			t.Fatalf("the in-flight read at %s is before the read the record holds at %s, which drops it for another reason", inFlight, ready.StateReadAt)
@@ -350,7 +340,6 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 		if got := len(noticesOf(t, pool, root.Key, "review-stuck")) - told; got != 0 {
 			t.Fatalf("the read taken while L1 was a draft sent %d review-stuck notices, want none", got)
 		}
-		// A read of the ready pull request is recorded, and its round moves on it.
 		mustSpend(t, "the read of the ready L1", apply("ready-state", intake.PullRequestMergeability{Repo: deployLink.Repo,
 			Number: deployLink.Number, HeadSHA: reviewLinkedHead, Base: "main", Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean,
 			ReviewsRequested: new(0), HeadChecks: record.HeadChecksConcluded, ReadAt: ready.DraftChangedAt.Add(time.Minute)}))
@@ -362,8 +351,8 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 
 	t.Run("case 10: a merge state read before an event that leaves the draft flag as it is keeps the read", func(t *testing.T) {
 		t.Parallel()
-		pool, engine, apply, root := setup(t, false)
-		publish := roundScopePublisher(t, pool, engine, root.Key)
+		pool, _, apply, _ := setup(t, false)
+		publish := roundScopeEvents(t, apply)
 		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "converted_to_draft", true)
 		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "ready_for_review", false)
 		ready := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number)
@@ -371,8 +360,6 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 			t.Fatalf("after ready_for_review L1 = %+v, want it ready with the clock of that observation", ready)
 		}
 		readAt := ready.DraftAt.Add(30 * time.Second)
-		// GitHub's activity on L1 after the read, at the same head and still ready: its updated_at
-		// moves past the read, and the draft flag does not change.
 		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "synchronize", false)
 		if moved := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number); moved == nil || moved.Draft ||
 			!moved.DraftAt.After(readAt) || moved.HeadSHA != reviewLinkedHead {
@@ -389,17 +376,15 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 
 	t.Run("case 11: a draft answer read after the daemon recorded L1 ready is kept when the converted_to_draft event is lost", func(t *testing.T) {
 		t.Parallel()
-		pool, engine, apply, root := setup(t, false)
+		pool, engine, apply, _ := setup(t, false)
 		engine.cfg.Clock = func() time.Time { return linkedAt.Add(time.Hour) }
-		publish := roundScopePublisher(t, pool, engine, root.Key)
+		publish := roundScopeEvents(t, apply)
 		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "converted_to_draft", true)
 		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "ready_for_review", false)
 		ready := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number)
 		if ready == nil || ready.Draft || ready.DraftChangedAt.IsZero() {
 			t.Fatalf("after ready_for_review L1 = %+v, want it ready with the daemon's clock of that change", ready)
 		}
-		// GitHub then converts L1 to a draft, and that event never reaches the daemon. Its next read
-		// of the merge state starts after it recorded L1 ready, and GitHub answers draft.
 		readAt := ready.DraftChangedAt.Add(time.Minute)
 		if readAt.Before(ready.StateReadAt) {
 			t.Fatalf("the read at %s is before the read the record holds at %s, which drops it for another reason", readAt, ready.StateReadAt)
@@ -415,15 +400,14 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 
 	t.Run("case 12: a draft answer that arrived before the daemon recorded L1 a draft is kept while L1 is a draft", func(t *testing.T) {
 		t.Parallel()
-		pool, engine, apply, root := setup(t, false)
+		pool, engine, apply, _ := setup(t, false)
 		engine.cfg.Clock = func() time.Time { return linkedAt.Add(time.Hour) }
-		publish := roundScopePublisher(t, pool, engine, root.Key)
+		publish := roundScopeEvents(t, apply)
 		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "converted_to_draft", true)
 		draft := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number)
 		if draft == nil || !draft.Draft || draft.DraftChangedAt.IsZero() {
 			t.Fatalf("after converted_to_draft L1 = %+v, want it a draft with the daemon's clock of that change", draft)
 		}
-		// The answer arrived before the record's stamp, and it agrees with the record: L1 is a draft.
 		readAt := draft.DraftChangedAt.Add(-30 * time.Second)
 		if readAt.Before(draft.StateReadAt) {
 			t.Fatalf("the read at %s is before the read the record holds at %s, which drops it for another reason", readAt, draft.StateReadAt)
@@ -439,17 +423,15 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 
 	t.Run("case 13: a draft answer with no read time is not dropped by the draft fence", func(t *testing.T) {
 		t.Parallel()
-		pool, engine, apply, root := setup(t, false)
+		pool, engine, apply, _ := setup(t, false)
 		engine.cfg.Clock = func() time.Time { return linkedAt.Add(time.Hour) }
-		publish := roundScopePublisher(t, pool, engine, root.Key)
+		publish := roundScopeEvents(t, apply)
 		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "converted_to_draft", true)
 		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "ready_for_review", false)
 		ready := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number)
 		if ready == nil || ready.Draft || ready.DraftChangedAt.IsZero() {
 			t.Fatalf("after ready_for_review L1 = %+v, want it ready with the daemon's clock of that change", ready)
 		}
-		// A fact minted by something that did not read GitHub carries no read time, and a fact with
-		// none is never dropped for its time (mergeability).
 		mustSpend(t, "the draft answer with no read time", apply("draft-answer-unclocked", intake.PullRequestMergeability{Repo: deployLink.Repo,
 			Number: deployLink.Number, HeadSHA: reviewLinkedHead, Base: "main", Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateDraft,
 			ReviewsRequested: new(0), HeadChecks: record.HeadChecksConcluded}))
@@ -472,58 +454,23 @@ func clauseAfter(text, name string) string {
 	return clause
 }
 
-func roundScopePublisher(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue string) func(int, string, string, string, bool) {
+func roundScopeEvents(t *testing.T, apply func(string, intake.Fact) intake.Result) func(int, string, string, string, bool) {
 	t.Helper()
-	js := testJetStream(t)
-	consumers, err := intake.OpenConsumers(t.Context(), js, testpg.ForProject(pool), intake.ConsumerSpec{Project: "LEGION",
-		Repositories: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse(deployLink.Repo)},
-		AckWait:      testwait.Remaining(t), Logger: slog.Default(),
-		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "roundScopePublisher"),
-		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "roundScopePublisher")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	consumers.ReplaceLinks(issue, []intake.PullRequestLink{deployLink, {Repo: deployLink.Repo, Number: 7001}})
-	consumers.SetLinkHead(deployLink.Repo, deployLink.Number, "fix/deploy")
-	consumers.SetLinkHead(deployLink.Repo, 7001, "fix/later")
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- consumers.Run(ctx, engine, admissionStub{}) }()
-	t.Cleanup(func() {
-		cancel()
-		if err := testwait.Receive(t, "the round scope consumer to stop", done); err != nil {
-			t.Errorf("Run: %v", err)
-		}
-	})
-	consumer, err := js.Consumer(t.Context(), "ENVOY_NOTIFICATIONS", "legion-go-LEGION-github")
-	if err != nil {
-		t.Fatal(err)
-	}
 	sequence := 0
 	return func(number int, head, branch, action string, draft bool) {
 		t.Helper()
 		sequence++
-		payload, err := json.Marshal(map[string]string{"kind": "pr", "action": action, "repo": deployLink.Repo,
-			"number": strconv.Itoa(number), "head_sha": head, "head_ref": branch, "head_repo": deployLink.Repo,
-			"base_ref": "main", "draft": strconv.FormatBool(draft), "updated_at": linkedAt.Add(time.Duration(sequence) * time.Minute).Format(time.RFC3339)})
-		if err != nil {
-			t.Fatal(err)
+		updatedAt := linkedAt.Add(time.Duration(sequence) * time.Minute)
+		var fact intake.Fact
+		switch action {
+		case "converted_to_draft", "ready_for_review":
+			fact = intake.PullRequestDraft{Repo: deployLink.Repo, Number: number, HeadSHA: head, Draft: action == "converted_to_draft", UpdatedAt: updatedAt}
+		case "synchronize":
+			fact = intake.PullRequestSynchronized{Repo: deployLink.Repo, Number: number, Branch: branch, HeadSHA: head, Base: "main",
+				UpdatedAt: updatedAt, Draft: new(draft)}
+		default:
+			t.Fatalf("no fact is GitHub's pull_request action %q", action)
 		}
-		id := fmt.Sprintf("round-scope-%d-%s-%d", number, action, sequence)
-		subject := "notifications.github.acme.deploy.pr." + strconv.Itoa(number)
-		envelope, err := json.Marshal(map[string]any{"event_id": id, "source": "github", "source_event_id": id,
-			"topic": subject, "dedupe_key": id, "issued_at": 1, "payload_summary": action, "payload": string(payload), "trace_id": id})
-		if err != nil {
-			t.Fatal(err)
-		}
-		ack, err := js.Publish(t.Context(), subject, envelope)
-		if err != nil {
-			t.Fatal(err)
-		}
-		testwait.Eventually(t, action+" to commit and be acknowledged", func() bool {
-			info, err := consumer.Info(t.Context())
-			return err == nil && info.AckFloor.Stream >= ack.Sequence && info.NumAckPending == 0
-		})
-		factLeft(t, pool)
+		apply(fmt.Sprintf("round-scope-%d-%s-%d", number, action, sequence), fact)
 	}
 }

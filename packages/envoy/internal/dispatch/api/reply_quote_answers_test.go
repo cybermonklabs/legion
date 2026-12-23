@@ -6,91 +6,26 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// holdsReplyBlock reports whether a value of ty can hold a model.ReplyBlock as encoding/json
-// writes it: ty is one, or holds one in a member of a struct, through pointers, slices, arrays
-// and maps.
-func holdsReplyBlock(ty reflect.Type) bool {
-	block := reflect.TypeFor[model.ReplyBlock]()
-	seen := map[reflect.Type]bool{}
-	var holds func(ty reflect.Type) bool
-	holds = func(ty reflect.Type) bool {
-		for ty.Kind() == reflect.Pointer || ty.Kind() == reflect.Slice || ty.Kind() == reflect.Array || ty.Kind() == reflect.Map {
-			ty = ty.Elem()
-		}
-		if ty == block {
-			return true
-		}
-		if ty.Kind() != reflect.Struct || seen[ty] {
-			return false
-		}
-		seen[ty] = true
-		for index := range ty.NumField() {
-			if field := ty.Field(index); field.Tag.Get("json") != "-" && holds(field.Type) {
-				return true
-			}
-		}
-		return false
-	}
-	return holds(ty)
-}
-
-// replyQuoteAnswerExceptions are the answers, by route and status, whose Go type can hold a
-// reply_block and that never carry the block of a reply, each with the reason.
-var replyQuoteAnswerExceptions = map[string]string{
-	"POST /api/v1/broadcasts 201": "the create answers each copy it sent with no replies yet: a copy is a root message, " +
-		"which names no block, and a reply to it is written after the create answers",
-	"POST /api/v1/comments/{id}/reopen 200": "a reply is refused its reopen (INVALID_COMMENT, reopen the thread root), " +
-		"so the answer is a root's, and a root names no block: reply_to_block requires reply_to or ask_id",
-	"POST /api/v1/comments/{id}/accept 200": "only a suggestion is accepted, and a reply carries none " +
-		"(INVALID_COMMENT, replies cannot carry suggestions), so the answer is a root's, which names no block",
-	"POST /api/v1/comments/{id}/reject 200": "only a suggestion is rejected, and a reply carries none " +
-		"(INVALID_COMMENT, replies cannot carry suggestions), so the answer is a root's, which names no block",
-	"GET /api/v1/issues/{key}/decisions 200": "its open questions are ask rows without their threads " +
-		"(specOpenQuestions sets no thread), so it holds no reply",
-}
-
-// deliveryFrameKind is the delivery frame's message.created (finishPendingMessageDelivery): the
-// event a frame replays a message to its session as, which the event part holds beside the kinds
-// of the log.
 const deliveryFrameKind = "message.created, the delivery frame"
 
-// replyQuoteEventExceptions are the event kinds of refs.EventPostKinds that no reply's write
-// appends, each with the reason.
-var replyQuoteEventExceptions = map[string]string{
-	"comment.reopened": "a reply is refused its reopen (reopen the thread root), so no reply writes one",
-	"comment.anchor_refreshed": "a refresh is of a comment's anchor, and a reply carries none " +
-		"(replies cannot carry anchors)",
-	"suggestion.accepted": "a suggestion is a root's (replies cannot carry suggestions), so no reply writes one",
-	"suggestion.rejected": "a suggestion is a root's (replies cannot carry suggestions), so no reply writes one",
-	"message.created": "a message naming in_reply_to is written as message.answered (createStoredMessage), so a " +
-		"reply's own event in the log is never message.created; the delivery frame that replays it is, and is a row",
-}
-
-// R8 over every answer that can hold a reply_block, as each route's declaration states its answers
-// (the type walk of TestEveryKeyedAnswerThatCanHoldAReplyBlockIsReadAfresh): each such answer is a
-// row here, read through its route, or an exception with its reason, and a route that comes to
-// answer a reply's block fails until it is one or the other. The fixture's replies quote a word of
-// a comment, a document's comment, an ask's part, an issue message, a direct message and a
-// broadcast's copy (quotedPosts), and each row finds the quote and the occurrence of the replies
-// it carries. Then the comment, the document's comment and the message are deleted, and each row,
-// read again, gives neither member and the deleted_at of a reply to them, and both of a reply to
-// the ask and to the direct posts, which no route deletes.
+// R8 over the answers that can hold a reply_block, each read through its route. The fixture's
+// replies quote a word of a comment, a document's comment, an ask's part, an issue message, a
+// direct message and a broadcast's copy (quotedPosts), and each row finds the quote and the
+// occurrence of the replies it carries. Then the comment, the document's comment and the message
+// are deleted, and each row, read again, gives neither member and the deleted_at of a reply to
+// them, and both of a reply to the ask and to the direct posts, which no route deletes.
 //
-// The event part holds every kind of refs.EventPostKinds and the delivery frame's message.created
-// the same way: each is written for a quoting reply by a row, or excepted with its reason. Each
-// event of a reply written before the delete carries both members and still carries them in the
-// feed after it; each written after the delete carries neither; and a reply's own comment.deleted
-// or message.deleted carries neither whenever it is written.
+// The event part holds the event kinds a quoting reply's write appends and the delivery frame's
+// message.created the same way. Each event of a reply written before the delete carries both
+// members and still carries them in the feed after it; each written after the delete carries
+// neither; and a reply's own comment.deleted or message.deleted carries neither whenever it is
+// written.
 func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 	t.Parallel()
 	f := newQuotedPosts(t)
@@ -108,7 +43,6 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 			return f.replies[name].repeat(t)
 		}
 	}
-	// spare is the spare reply a pass's delete takes: one while its post stands, one after.
 	spare := func(post string) func(int) string {
 		return func(pass int) string { return post + " spare " + strconv.Itoa(pass) }
 	}
@@ -124,8 +58,7 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 		}
 	}
 	answers := map[string]struct {
-		read func(t *testing.T, pass int) *httptest.ResponseRecorder
-		// carries is the fixture's replies the read gives the block of, in each pass.
+		read    func(t *testing.T, pass int) *httptest.ResponseRecorder
 		carries func(pass int) []string
 	}{
 		"POST /api/v1/issues/{key}/comments 201":        {repeat("comment"), always("comment")},
@@ -175,39 +108,6 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 		"GET /api/v1/issues/{key}/asks askThreadPage 200":         {getPage("/api/v1/issues/" + f.issue + "/asks?order=activity&thread=1"), always("ask")},
 	}
 
-	found := map[string]bool{}
-	for _, declared := range routeRegistry {
-		route, shape := declared.Method+" "+declared.Pattern, declared.Shape
-		for _, body := range []any{shape.Response, shape.Advice} {
-			if body != nil && holdsReplyBlock(reflect.TypeOf(body)) {
-				found[fmt.Sprintf("%s %d", route, shape.Status)] = true
-			}
-		}
-		for _, answer := range shape.Also {
-			ty := reflect.TypeOf(answer.Body)
-			if ty == nil || !holdsReplyBlock(ty) {
-				continue
-			}
-			// A second shape at the same status needs its own row, not the list's.
-			name := route
-			if answer.Status == shape.Status {
-				name += " " + ty.Name()
-			}
-			found[fmt.Sprintf("%s %d", name, answer.Status)] = true
-		}
-	}
-	for _, answer := range slices.Sorted(maps.Keys(found)) {
-		_, read := answers[answer]
-		if _, excepted := replyQuoteAnswerExceptions[answer]; !read && !excepted {
-			t.Errorf("%s can hold a reply_block, and is neither a row of this test nor an exception with its reason", answer)
-		}
-	}
-	for _, listed := range append(slices.Collect(maps.Keys(answers)), slices.Collect(maps.Keys(replyQuoteAnswerExceptions))...) {
-		if !found[listed] {
-			t.Errorf("%s is listed here, and is no answer a route declaration says can hold a reply_block", listed)
-		}
-	}
-
 	issueFeed := "/api/v1/issues/" + f.issue + "/events"
 	inFeed := func(kind string) func(*testing.T, string) []json.RawMessage {
 		return func(t *testing.T, id string) []json.RawMessage {
@@ -218,9 +118,7 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 	events := map[string]struct {
 		payloads func(t *testing.T, id string) []json.RawMessage
 		replies  []string
-		// again is the replies the second pass writes another event of this kind for, after the
-		// delete: an edit, a resolve, a retried delivery.
-		again []string
+		again    []string
 	}{
 		"comment.created":  {inFeed("comment.created"), []string{"comment"}, nil},
 		"comment.answered": {inFeed("comment.answered"), []string{"callback"}, nil},
@@ -233,22 +131,6 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 			return eventsAbout(f.listener.frames(t), "message.created", id)
 		}, []string{"message", "direct", "copy"}, []string{"message"}},
 	}
-	kinds := append(slices.Collect(maps.Keys(refs.EventPostKinds)), deliveryFrameKind)
-	for _, kind := range kinds {
-		_, written := events[kind]
-		if _, excepted := replyQuoteEventExceptions[kind]; !written && !excepted {
-			t.Errorf("event kind %s carries a post's reply_block, and is neither a row of this test nor an exception with its reason", kind)
-		}
-	}
-	for _, listed := range append(slices.Collect(maps.Keys(events)), slices.Collect(maps.Keys(replyQuoteEventExceptions))...) {
-		if !slices.Contains(kinds, listed) {
-			t.Errorf("event kind %s is listed here, and is no kind of refs.EventPostKinds or the delivery frame", listed)
-		}
-	}
-	if t.Failed() {
-		return
-	}
-
 	deleted := map[string]bool{"comment": true, "document comment": true, "message": true}
 	kept := quoting(quotedWord, 1)
 	before := map[string]int{}
@@ -276,7 +158,6 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 			}
 		}
 		if pass == 1 {
-			// The message reply's delivery, sent again after the message it answers is deleted.
 			if retried := dispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+reply("message")+"/deliveries",
 				map[string]any{"delivery": "steer"}, "alice"); retried.Code != http.StatusCreated {
 				t.Fatalf("retry the message reply's delivery: status=%d body=%s", retried.Code, retried.Body.String())

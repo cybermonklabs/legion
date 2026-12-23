@@ -20,12 +20,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// grantedConnection connects to uri as the nkey user whose seed is seed, with options, and
-// returns the connection with the asynchronous errors the server sends it, a refused publish's
-// among them. It connects through testnats.AwaitConnectSeed, which makes the connect again when a
-// try times out, until the test binary's deadline less testwait's margin, so a handshake a loaded
-// machine answers late costs the row time and not its connection; a refusal of the connect fails
-// the row, which needs the connection.
 func grantedConnection(t *testing.T, uri, seed string, options ...natsgo.Option) (*natsgo.Conn, <-chan error) {
 	t.Helper()
 	errs := make(chan error, 16)
@@ -40,9 +34,6 @@ func grantedConnection(t *testing.T, uri, seed string, options ...natsgo.Option)
 	return conn, errs
 }
 
-// refusedNaming waits for the server's permissions violation naming what, a fragment of its text
-// such as `Publish to "x"`, among errs, passing over every other error, and fails the test at
-// testwait's bound (testwait.Receive) when none comes.
 func refusedNaming(t *testing.T, errs <-chan error, what string) {
 	t.Helper()
 	for {
@@ -53,13 +44,6 @@ func refusedNaming(t *testing.T, errs <-chan error, what string) {
 	}
 }
 
-// refusedRequest runs request on a goroutine of its own with a context under testnats.Context's,
-// waits for the server's permissions violation naming what among errs (refusedNaming), then cancels
-// the context and returns request's error. request makes a request the server refuses as a publish,
-// and a refused publish gets no reply, so the violation, not a timeout of the request's own, is the
-// event that ends it. A request the server accepted is sent no violation, however late its answer,
-// so the wait for one fails and the request never reads as refused. request runs off the test
-// goroutine, so it calls no method of t.
 func refusedRequest(t *testing.T, errs <-chan error, what string, request func(ctx context.Context) error) error {
 	t.Helper()
 	ctx, cancel := context.WithCancel(testnats.Context(t))
@@ -71,8 +55,6 @@ func refusedRequest(t *testing.T, errs <-chan error, what string, request func(c
 	return testwait.Receive(t, "the refused request to return once its context was cancelled", returned)
 }
 
-// present reports whether the stream name exists on admin, read within ctx, failing the test on any
-// read error but a not-found, so a stream nothing could read never reads as gone.
 func present(t *testing.T, ctx context.Context, admin natsgo.JetStreamContext, name string) bool {
 	t.Helper()
 	_, err := admin.StreamInfo(name, natsgo.Context(ctx))
@@ -80,8 +62,6 @@ func present(t *testing.T, ctx context.Context, admin natsgo.JetStreamContext, n
 	return err == nil
 }
 
-// nextMsg waits for sub's next message until the test binary's deadline less testwait's margin
-// (testwait.Context), and fails the test naming what, the message it waited for, when none comes.
 func nextMsg(t *testing.T, sub *natsgo.Subscription, what string) *natsgo.Msg {
 	t.Helper()
 	msg, err := sub.NextMsgWithContext(testwait.Context(t))
@@ -191,8 +171,6 @@ func TestTheEdgeGrantsConsumerCallsReachPastItsPublishList(t *testing.T) {
 		require.NoError(t, edgeConn.FlushWithContext(ctx))
 		refusedNaming(t, edgeErrs, `Subscription to "`+wide+`"`)
 		refusedNaming(t, edgeErrs, `Subscription to "`+twoTokens+`"`)
-		// Control: a subscription to one session's relay subject is admitted and receives a frame
-		// published there.
 		relay, err := edgeConn.SubscribeSync(oneToken)
 		require.NoError(t, err)
 		require.NoError(t, edgeConn.FlushWithContext(ctx))
@@ -302,24 +280,15 @@ func TestTheEdgeCannotPublishADispatchEvent(t *testing.T) {
 	if next.Subject != marker {
 		t.Fatalf("the edge's publish reached the subscriber before its marker: %s %q", next.Subject, next.Data)
 	}
-	// nats-server writes the violation's log line as it refuses the publish, before it reads the
-	// marker, but the line reaches the docker daemon the log is read from through the container's
-	// output, which the marker's delivery does not wait for, so the read waits for the line.
 	testwait.Until(t, "the server's log line of a publish violation naming "+subject, func() (string, bool) {
 		logs, err := server.Logs(context.Background())
 		require.NoError(t, err)
-		defer logs.Close()
 		logged, err := io.ReadAll(logs)
-		require.NoError(t, err)
+		require.NoError(t, errors.Join(err, logs.Close()))
 		return string(logged), strings.Contains(string(logged), `Publish Violation`) && strings.Contains(string(logged), `Subject "`+subject+`"`)
 	})
 }
 
-// edgeOwnLanes is one subject of each lane natsgrant.Edge("m", ["PRIV"]) publishes among the
-// notification topics: the agent subjects, project PRIV's role subjects and its Legion report
-// subject, the relay subjects, the relay receipts - another machine's here, which the listener
-// serving a relay socket answers on -, the resume lane, and the exception lanes of the agent
-// subjects and of PRIV's role subjects.
 var edgeOwnLanes = []string{
 	"notifications.agent.x",
 	"notifications.role.PRIV.x",
@@ -331,10 +300,6 @@ var edgeOwnLanes = []string{
 	"notifications.envoy.exceptions.notifications.role.PRIV.x",
 }
 
-// edgeRefusedLanes are notification topics the edge's grant does not publish: the kept role lane
-// and its drain cursors, a role of another project, a role in the form that names no project, the
-// Legion wake topic, the Legion report subject of a project it does not serve, a Slack topic, and
-// the exception lane of a GitHub topic.
 var edgeRefusedLanes = []string{
 	"notifications.envoy.kept.role.x",
 	"notifications.envoy.kept.cursor.x",
@@ -346,12 +311,6 @@ var edgeRefusedLanes = []string{
 	"notifications.envoy.exceptions.notifications.github.acme.pub.pr.1.opened",
 }
 
-// publishOutcome publishes once on each of subjects, in order, as the nkey user whose seed is
-// seed, and then once on a sentinel, and returns the subjects reader received before the sentinel
-// and the subjects the server refused naming them. A connection's messages reach a subscriber in
-// the order they were published, so a publish the reader has not received by the time the
-// sentinel arrives was not accepted; each such subject must then be named by a permissions
-// violation, and one that is neither received nor refused fails the test naming it.
 func publishOutcome(t *testing.T, uri, seed string, reader *natsgo.Subscription, subjects []string) (accepted, refused []string) {
 	t.Helper()
 	const sentinel = "notifications.agent.sentinel"

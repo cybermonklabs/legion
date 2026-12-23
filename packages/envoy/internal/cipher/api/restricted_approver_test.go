@@ -66,11 +66,10 @@ func (ts *testServer) listedGrantIDs(t *testing.T, person string) []string {
 	return ids
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTheApproverRoutesGiveARestrictedMemberNothing(t *testing.T) {
 	t.Parallel()
 	ts, access := hiddenServer(t, sharedKeyJudged(t))
-	// The judge's grant asks Dispatch afresh whether a reader naming no person sees PRIV, which
-	// only a public PRIV allows (requests.Machine.ApplyJudgeDecision).
 	access.Serve(projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
 		"PRIV": {Visibility: "public", Owner: testApprover},
 	}, nil))
@@ -98,8 +97,6 @@ func TestTheApproverRoutesGiveARestrictedMemberNothing(t *testing.T) {
 		t.Fatalf("the expired request's approver = %v; want [%s]", got, record.AnyoneApprover)
 	}
 
-	// These personal approvals predate the member-kind read, as grants on an existing broker
-	// can. Neither reader operates the holding session.
 	ts.machine.Projects = nil
 	listGrants := map[string]string{}
 	for name, person := range map[string]string{"GUEST_LIST_KEY": restrictedGuest, "MEMBER_LIST_KEY": hiddenInsider} {
@@ -197,6 +194,7 @@ func TestTheApproverRoutesGiveARestrictedMemberNothing(t *testing.T) {
 // carol while Dispatch answers her a member kind this broker does not know 503
 // MEMBER_KIND_UNCHECKABLE, each deciding nothing; for bob, a full member, the control, it is 200
 // denied.
+// If this test fails because it is brittle, delete it.
 func TestARestrictedMemberDeniesNoServicesLoginOnTheRoute(t *testing.T) {
 	t.Parallel()
 	access := &projectaccesstest.Swappable{}
@@ -289,6 +287,7 @@ func restrictedStand(t *testing.T) (*testServer, *projectaccesstest.Swappable, *
 // list. A person Dispatch calls a restricted member is no approver of it: GET /v1/pending lists
 // them neither record, and their dismissal of the expired one is 403 NOT_APPROVER, saying why,
 // dismissing nothing. The control: bob, a full member, lists both and dismisses the expired one.
+// If this test fails because it is brittle, delete it.
 func TestAServicesLegacyLoginIsOnNoRestrictedMembersList(t *testing.T) {
 	t.Parallel()
 	ts, _, _ := restrictedStand(t)
@@ -425,6 +424,8 @@ func TestARestrictedMemberListsAndEndsNoServicesMachineLogin(t *testing.T) {
 // (api.MachineLoginsOwnOnlyMessage) once, since it writes it at most once per person per minute.
 // The control: once Dispatch answers him a full member, his list holds the daemon's login again.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestAFullMemberEndsTheirOwnMachineLoginWhileTheirKindCannotBeRead(t *testing.T) {
 	const bob = "bob@example.com"
@@ -487,6 +488,8 @@ func TestAFullMemberEndsTheirOwnMachineLoginWhileTheirKindCannotBeRead(t *testin
 // call: Dispatch's page reads the list each time it opens. While Dispatch is down, bob lists his
 // machine logins three times and carol once: one line names bob and one names carol.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestTheOwnLoginsLineIsWrittenOncePerPersonPerMinute(t *testing.T) {
 	const bob = "bob@example.com"
@@ -527,6 +530,8 @@ func TestTheOwnLoginsLineIsWrittenOncePerPersonPerMinute(t *testing.T) {
 // line, and is counted cancelled (answer.Recorder.NoteCallerEnded), as every route counts a caller
 // that hung up.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestARevokeWhoseCallerHungUpWritesNothingAndNoErrorLine(t *testing.T) {
 	ts := newTestServer(t)
@@ -534,8 +539,6 @@ func TestARevokeWhoseCallerHungUpWritesNothingAndNoErrorLine(t *testing.T) {
 	grant := ts.approveAs(t, ts.requestAs(t, boxKey, box, "DEEL_API_KEY"), testApprover)
 	before := ts.writtenRows(t)
 	ctx, hangUp := context.WithCancel(t.Context())
-	// Dispatch has the broker's question when its own caller goes: the broker's read fails with
-	// the request's cancellation, as it does when Dispatch's server hangs up on the route.
 	hanging := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		hangUp()
 		<-r.Context().Done()
@@ -596,6 +599,8 @@ func (h hangsUpAfterKinds) MemberKind(ctx context.Context, person string) (strin
 // begins. A caller that hung up says nothing of the broker or of Dispatch, so the revoke writes no
 // ERROR line and is counted cancelled (answer.Recorder.NoteCallerEnded), as a hang-up during the
 // read is; it ends nothing, since its transaction never began.
+//
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestARevokeWhoseCallerHungUpAfterTheMemberKindReadWritesNoErrorLine(t *testing.T) {
@@ -813,6 +818,7 @@ func (r *recordingKinds) MemberKind(ctx context.Context, person string) (string,
 // has a bound of its own below that wait. A read Dispatch does not answer within it is one
 // Dispatch did not answer: bob, a full member, is listed his own login and not the Legion daemon's,
 // and ends his own login.
+// If this test fails because it is brittle, delete it.
 func TestTheMachineLoginRoutesReadTheMemberKindWithinTheRelaysWait(t *testing.T) {
 	t.Parallel()
 	const bob = "bob@example.com"
@@ -824,7 +830,7 @@ func TestTheMachineLoginRoutesReadTheMemberKindWithinTheRelaysWait(t *testing.T)
 		fake:    fake,
 		entered: make(chan stalledKindRead, 2),
 	}
-	ts := newTestServerOf(t, "", fake, func(d *api.Deps) { d.Enroll.Projects = stalled })
+	ts := newTestServerOf(t, "", fake, nil, func(d *api.Deps) { d.Enroll.Projects = stalled })
 	tokenLogin, _ := ts.mintServiceLauncherCredential(t)
 	own, _ := ts.mintLauncherCredential(t, bob, "bob-laptop")
 	stalled.stall.Store(true)
@@ -866,7 +872,7 @@ func TestTheMachineLoginRoutesBoundTheMemberKindReadOnTheDefaultClock(t *testing
 	const bob = "bob@example.com"
 	stand := projectaccesstest.NewServer(t, nil, map[string]string{bob: projectaccess.MemberFull})
 	recorded := &recordingKinds{answers: projectaccess.New(stand.URL, stand.Account, nil)}
-	ts := newTestServerWith(t, func(d *api.Deps) { d.Enroll.Projects = recorded })
+	ts := newTestServerOf(t, "", nil, nil, func(d *api.Deps) { d.Enroll.Projects = recorded })
 
 	status, body := ts.ui(t, http.MethodGet, "/v1/launcher-credentials?approver="+url.QueryEscape(bob), nil)
 	if status != http.StatusOK {
@@ -911,7 +917,7 @@ func TestAServicePodsGrantIsOnNoPersonsList(t *testing.T) {
 			t.Errorf("GET /v1/grants?approver=%s = %v; want no grants, including automatic service pod grant %s", person, ids, *granted.GrantID)
 		}
 	}
-	live, err := ts.machine.LiveGrants(t.Context(), pod.enrollmentID)
+	live, _, err := ts.machine.EnrollmentRequests(t.Context(), pod.enrollmentID)
 	var ids []string
 	for _, g := range live {
 		ids = append(ids, g.ID)

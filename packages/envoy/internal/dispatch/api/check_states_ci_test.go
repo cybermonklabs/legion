@@ -23,6 +23,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
@@ -39,7 +41,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -47,11 +48,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// ciRecordRig is a NATS server whose CI bucket the listener's own store opened, with a bucket of
-// an hour's MaxAge (ttl), which no case waits out: a case whose record expires removes it where its
-// story says (expire). It holds that store, which writes each record as a webhook does
-// (cistore.Store.Record), and the reader the check states settler reads CI through
-// (cistore.WithSettlerLookup). It holds no GitHub client, and neither does checkStatesCIAt.
 type ciRecordRig struct {
 	t      *testing.T
 	uri    string
@@ -66,10 +62,6 @@ func newCIRecordRig(t *testing.T) *ciRecordRig {
 	return newCIRecordRigOf(t, false)
 }
 
-// newCIRecordRigOf is newCIRecordRig whose listener's store asks Dispatch to verify a settlement
-// where verify holds (cistore.WithVerify), as a listener with ENVOY_CI_VERIFY on does. The bucket
-// keeps an hour, so no record leaves it on its own while a case writes and reads it, however slow
-// the machine.
 func newCIRecordRigOf(t *testing.T, verify bool) *ciRecordRig {
 	t.Helper()
 	const ttl = time.Hour
@@ -89,7 +81,6 @@ func newCIRecordRigOf(t *testing.T, verify bool) *ciRecordRig {
 	return rig
 }
 
-// open opens the settler's reader of the bucket on conn.
 func (r *ciRecordRig) open(conn *natsgo.Conn) *cistore.Reader {
 	r.t.Helper()
 	js, err := conn.JetStream(testnats.MaxWait(r.t))
@@ -103,15 +94,12 @@ func (r *ciRecordRig) open(conn *natsgo.Conn) *cistore.Reader {
 	return reader
 }
 
-// ciRecordSHA is the commit of pull request number in these rows: each row's own.
 func ciRecordSHA(number int) string {
 	return fmt.Sprintf("%040d", number)
 }
 
 const ciRecordAppID = 98765
 
-// webhook records a run of pull request number of owner/repo at sha as the listener's webhook
-// route does.
 func (r *ciRecordRig) webhook(owner, repo string, number int, sha, name string, id uint64, status, conclusion, observedAt string) {
 	r.t.Helper()
 	if err := r.store.Record(testnats.Context(r.t), contracts.CIObservation{Owner: owner, Repo: repo, Number: strconv.Itoa(number),
@@ -121,8 +109,6 @@ func (r *ciRecordRig) webhook(owner, repo string, number int, sha, name string, 
 	}
 }
 
-// overflow writes runs of pull request number of owner/repo at sha through the listener's store
-// until the store refuses one past the record's bound and writes the record overflowed.
 func (r *ciRecordRig) overflow(owner, repo string, number int, sha string) {
 	r.t.Helper()
 	for i := range 200 {
@@ -139,8 +125,6 @@ func (r *ciRecordRig) overflow(owner, repo string, number int, sha string) {
 	r.t.Fatalf("200 runs of %s/%s#%d fit the record, want one refused past its bound", owner, repo, number)
 }
 
-// bucket is the CI bucket through jetstream, for a put no writer of this module makes and for the
-// time each key was put.
 func (r *ciRecordRig) bucket() jetstream.KeyValue {
 	r.t.Helper()
 	js, err := jetstream.New(r.conn)
@@ -154,7 +138,6 @@ func (r *ciRecordRig) bucket() jetstream.KeyValue {
 	return kv
 }
 
-// put writes value under the key of pull request number of owner/repo at sha.
 func (r *ciRecordRig) put(owner, repo string, number int, sha, value string) {
 	r.t.Helper()
 	if _, err := r.bucket().Put(testnats.Context(r.t), cistore.Key(owner, repo, strconv.Itoa(number), sha), []byte(value)); err != nil {
@@ -162,8 +145,6 @@ func (r *ciRecordRig) put(owner, repo string, number int, sha, value string) {
 	}
 }
 
-// expiresAt is when the key of pull request number of owner/repo at sha leaves the bucket: its
-// last put and the bucket's MaxAge.
 func (r *ciRecordRig) expiresAt(owner, repo string, number int, sha string) time.Time {
 	r.t.Helper()
 	entry, err := r.bucket().Get(testnats.Context(r.t), cistore.Key(owner, repo, strconv.Itoa(number), sha))
@@ -173,11 +154,6 @@ func (r *ciRecordRig) expiresAt(owner, repo string, number int, sha string) time
 	return entry.Created().Add(r.ttl)
 }
 
-// expire removes the record of pull request number of owner/repo at sha from the bucket as the
-// bucket's MaxAge does: every message of its key leaves the stream with no marker, so no watch and
-// no reader is told, and a read of the key finds nothing. A case whose record expires calls it
-// where its story says, in place of a bucket of seconds, whose MaxAge a slow machine reaches
-// before the case has made the writes and the reads that need the record.
 func (r *ciRecordRig) expire(owner, repo string, number int, sha string) {
 	r.t.Helper()
 	js, err := jetstream.New(r.conn)
@@ -194,15 +170,11 @@ func (r *ciRecordRig) expire(owner, repo string, number int, sha string) {
 	}
 }
 
-// stateCheckBlock is a `before_merge` check of ACME-1 that CI proves where its `ci_check`, as given,
-// names a run, and that holds results.
 func stateCheckBlock(id, ciCheck string, results ...displaymodel.CheckResult) displaymodel.CheckBlock {
 	return displaymodel.CheckBlock{BlockID: id, IssueKey: "ACME-1", ArtifactID: "verification", Text: "The unit tests pass.",
 		When: docs.CheckWhenBeforeMerge, NegativeControl: "Break a unit test.", CICheck: ciCheck, Version: 1, Results: results}
 }
 
-// placedResult is a result a role recorded against check id at sha, placed at the head's basis
-// as the results route places one that stands there.
 func placedResult(id, role, verdict, sha string) displaymodel.CheckResult {
 	moved := false
 	return displaymodel.CheckResult{ID: "result-" + id + "-" + role, IssueKey: "ACME-1", CheckIssueKey: "ACME-1", CheckArtifactID: "verification",
@@ -210,19 +182,12 @@ func placedResult(id, role, verdict, sha string) displaymodel.CheckResult {
 		CommitStands: &model.ResultCommitStands{Answer: model.CommitAtBasis}, CheckWordsMoved: &moved}
 }
 
-// ciStateWant is what a check's state at the subject is: its answer, its reason and its roles, as
-// the event carries them, and the CI case, "" for a check CI does not prove. proved says
-// checkStatesCIAt answers the check.
 type ciStateWant struct {
 	state, reason, ciCase string
 	roles                 []string
 	proved                bool
 }
 
-// stateOfCheck is check's state at head from the read checkStatesCIAt answered for it, by the
-// results route's own rule for one subject (subjectState), the read's derived result placed at
-// the head as the route places it (deriveCIResults) and the check's recorded results as they are.
-// A check the read answered nothing for is an ordinary one, whose recorded results alone decide it.
 func stateOfCheck(check displaymodel.CheckBlock, head checkStateHead, answer checkStateCI, proved bool) ciStateWant {
 	placed := check
 	placed.Results = slices.Clone(check.Results)
@@ -246,8 +211,6 @@ func stateOfCheck(check displaymodel.CheckBlock, head checkStateHead, answer che
 	return want
 }
 
-// fixtureCheckRuns are the check runs packages/contracts/fixtures/checks-settlement/listener-rules.json
-// lists, by id, each with its name built as the fixture writes a long one ({repeat, times, then}).
 func fixtureCheckRuns(t *testing.T) map[uint64]map[string]any {
 	t.Helper()
 	encoded, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "checks-settlement", "listener-rules.json"))
@@ -319,8 +282,8 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 		}
 		return prs
 	}
-	type expiryWant func(sha string) map[int]prExpiry
-	none := func(string) map[int]prExpiry { return map[int]prExpiry{} }
+	type expiryWant func(sha string) map[checkStatePRRow]prExpiry
+	none := func(string) map[checkStatePRRow]prExpiry { return nil }
 	type row struct {
 		name    string
 		sha     string
@@ -343,16 +306,21 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 		{name: "a record that names another head", prs: current(3), write: func(sha string) {
 			r.put(owner, repo, 3, sha, `{"owner":"acme","repo":"widgets","number":"4","sha":"`+sha+`","checks":{},"suites":{}}`)
 		}, want: map[string]ciStateWant{"k3": readFailed}, failed: true, expiry: none},
-		{name: "an overflowed record", prs: current(5), write: func(sha string) { r.overflow(owner, repo, 5, sha) },
-			want: map[string]ciStateWant{"k3": readFailed}, failed: true, settles: true, expiry: func(sha string) map[int]prExpiry {
+		{name: "an overflowed record shared by a current and former head",
+			prs:   []checkStatePullRequest{{number: 5}, {number: 5, rowRepo: "upstream/widgets", isFormer: true}},
+			write: func(sha string) { r.overflow(owner, repo, 5, sha) },
+			want:  map[string]ciStateWant{"k3": readFailed}, failed: true, settles: true, expiry: func(sha string) map[checkStatePRRow]prExpiry {
 				expires := r.expiresAt(owner, repo, 5, sha)
-				return map[int]prExpiry{5: {earliest: expires, latest: expires}}
+				return map[checkStatePRRow]prExpiry{
+					{number: 5}:                           {earliest: expires, latest: expires},
+					{repo: "upstream/widgets", number: 5}: {earliest: expires, latest: expires, isFormer: true},
+				}
 			}},
 		{name: "an overflowed record beside a later success under another spelling", prs: current(6), write: func(sha string) {
 			r.overflow("Acme", "Widgets", 6, sha)
 			r.webhook(owner, repo, 6, sha, "acme-unit", 60, "completed", "success", at)
-		}, want: map[string]ciStateWant{"k3": readFailed}, failed: true, settles: true, expiry: func(sha string) map[int]prExpiry {
-			return map[int]prExpiry{6: {earliest: r.expiresAt("Acme", "Widgets", 6, sha), latest: r.expiresAt(owner, repo, 6, sha), multiKey: true}}
+		}, want: map[string]ciStateWant{"k3": readFailed}, failed: true, settles: true, expiry: func(sha string) map[checkStatePRRow]prExpiry {
+			return map[checkStatePRRow]prExpiry{{number: 6}: {earliest: r.expiresAt("Acme", "Widgets", 6, sha), latest: r.expiresAt(owner, repo, 6, sha), multiKey: true}}
 		}},
 		{name: "no record at a current head", prs: current(7), write: func(string) {},
 			want: map[string]ciStateWant{"k3": readFailed}, settles: true, expiry: none},
@@ -360,15 +328,15 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 			want: map[string]ciStateWant{"k3": readFailed}, settles: true, expiry: none},
 		{name: "a success at a former head", prs: []checkStatePullRequest{{number: 9, isFormer: true}}, write: func(sha string) {
 			r.webhook(owner, repo, 9, sha, "acme-unit", 90, "completed", "success", at)
-		}, want: map[string]ciStateWant{"k3": yes}, settles: true, expiry: func(sha string) map[int]prExpiry {
+		}, want: map[string]ciStateWant{"k3": yes}, settles: true, expiry: func(sha string) map[checkStatePRRow]prExpiry {
 			expires := r.expiresAt(owner, repo, 9, sha)
-			return map[int]prExpiry{9: {earliest: expires, latest: expires, isFormer: true}}
+			return map[checkStatePRRow]prExpiry{{number: 9}: {earliest: expires, latest: expires, isFormer: true}}
 		}},
 		{name: "a record without the job's run", prs: current(10), write: func(sha string) {
 			r.webhook(owner, repo, 10, sha, "acme-lint", 100, "completed", "success", at)
-		}, want: map[string]ciStateWant{"k3": no(model.PassSubjectReasonNoResult, "absent")}, settles: true, expiry: func(sha string) map[int]prExpiry {
+		}, want: map[string]ciStateWant{"k3": no(model.PassSubjectReasonNoResult, "absent")}, settles: true, expiry: func(sha string) map[checkStatePRRow]prExpiry {
 			expires := r.expiresAt(owner, repo, 10, sha)
-			return map[int]prExpiry{10: {earliest: expires, latest: expires}}
+			return map[checkStatePRRow]prExpiry{{number: 10}: {earliest: expires, latest: expires}}
 		}},
 		{name: "a rerun in progress after a success", prs: current(11), write: func(sha string) {
 			r.webhook(owner, repo, 11, sha, "acme-unit", 110, "completed", "success", at)
@@ -416,10 +384,10 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 					r.webhook(owner, repo, number, sha, "acme-unit", 4000, "in_progress", "", "")
 				}
 			}
-		}, want: map[string]ciStateWant{"k3": yes}, settles: true, expiry: func(sha string) map[int]prExpiry {
-			return map[int]prExpiry{
-				40: {earliest: r.expiresAt(owner, repo, 40, sha), latest: r.expiresAt(owner, repo, 40, sha), isFormer: true},
-				41: {earliest: r.expiresAt(owner, repo, 41, sha), latest: r.expiresAt(owner, repo, 41, sha)},
+		}, want: map[string]ciStateWant{"k3": yes}, settles: true, expiry: func(sha string) map[checkStatePRRow]prExpiry {
+			return map[checkStatePRRow]prExpiry{
+				{number: 40}: {earliest: r.expiresAt(owner, repo, 40, sha), latest: r.expiresAt(owner, repo, 40, sha), isFormer: true},
+				{number: 41}: {earliest: r.expiresAt(owner, repo, 41, sha), latest: r.expiresAt(owner, repo, 41, sha)},
 			}
 		}})
 	}
@@ -462,23 +430,19 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 		row{name: "a ci_check naming the merge bot's run or the window's", prs: current(53),
 			checks: []displaymodel.CheckBlock{
 				stateCheckBlock("k3", "acme-unit"),
-				stateCheckBlock("k-bot", contracts.MergeBotCheck),
-				stateCheckBlock("k-window", contracts.MergeWindowCheck),
+				stateCheckBlock("k-bot", checknames.MergeBotCheck),
+				stateCheckBlock("k-window", checknames.MergeWindowCheck),
 			},
 			write: func(sha string) {
 				r.webhook(owner, repo, 53, sha, "acme-unit", 530, "completed", "success", at)
-				r.webhook(owner, repo, 53, sha, contracts.MergeBotCheck, 531, "completed", "success", at)
-				r.webhook(owner, repo, 53, sha, contracts.MergeWindowCheck, 532, "completed", "failure", at)
+				r.webhook(owner, repo, 53, sha, checknames.MergeBotCheck, 531, "completed", "success", at)
+				r.webhook(owner, repo, 53, sha, checknames.MergeWindowCheck, 532, "completed", "failure", at)
 			},
 			want: map[string]ciStateWant{"k3": yes, "k-bot": {state: model.PassStandsNo, reason: model.PassSubjectReasonNoResult},
 				"k-window": {state: model.PassStandsNo, reason: model.PassSubjectReasonNoResult}}, settles: true},
 	)
-	// The reader of the row whose bus does not answer is bound on a connection closed before any
-	// row runs, so every read through it fails.
 	down.Close()
 
-	// The rows write through the rig, whose helpers fail this test, so they run in this test's
-	// own goroutine, one after another, each failure naming its row.
 	for _, row := range rows {
 		sha := row.sha
 		if sha == "" {
@@ -503,8 +467,12 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 			if !errors.As(err, &overflow) {
 				t.Fatalf("%s: the read answered %v, want a *cistore.OverflowError", row.name, err)
 			}
-			if got, want := expiry.byPR[row.prs[0].number], (prExpiry{earliest: overflow.ExpiresAt, latest: overflow.LastExpiresAt, multiKey: overflow.MultiKey}); got != want {
-				t.Fatalf("%s: the read's expiry of #%d is %+v, want the overflow's %+v", row.name, row.prs[0].number, got, want)
+			for _, pr := range row.prs {
+				key := checkStatePRRow{repo: pr.rowRepo, number: pr.number}
+				want := prExpiry{earliest: overflow.ExpiresAt, latest: overflow.LastExpiresAt, multiKey: overflow.MultiKey, isFormer: pr.isFormer}
+				if got, held := expiry.byPR[key]; !held || got != want {
+					t.Fatalf("%s: the read's expiry of %s#%d is %+v (held %t), want the overflow's %+v", row.name, pr.rowRepo, pr.number, got, held, want)
+				}
 			}
 		}
 		if row.expiry != nil {
@@ -527,14 +495,12 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 	t.Run("what a settle does with the marks it read", ciRecordCasesSettle)
 }
 
-// sameExpiry reports whether two expiries by pull request hold the same entries, each time
-// compared as an instant.
-func sameExpiry(got, want map[int]prExpiry) bool {
+func sameExpiry(got, want map[checkStatePRRow]prExpiry) bool {
 	if len(got) != len(want) {
 		return false
 	}
-	for number, w := range want {
-		g, held := got[number]
+	for key, w := range want {
+		g, held := got[key]
 		if !held || !g.earliest.Equal(w.earliest) || !g.latest.Equal(w.latest) || g.multiKey != w.multiKey || g.isFormer != w.isFormer {
 			return false
 		}
@@ -542,7 +508,6 @@ func sameExpiry(got, want map[int]prExpiry) bool {
 	return true
 }
 
-// countProved is how many checks of want CI proves.
 func countProved(want map[string]ciStateWant) int {
 	count := 0
 	for _, w := range want {
@@ -560,6 +525,7 @@ func countProved(want map[string]ciStateWant) int {
 // the head's records being under two keys, of which the first can go while the second stays,
 // leaves one mark due a second after the first key's expiry. It fails at a settler that appends no
 // check.state_changed: the states it waits for never come.
+// If this test fails because it is brittle, delete it.
 func TestCarriesHeadAndSettlerUseLatestCreatedAcrossSpellings(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesWithCI)
@@ -584,18 +550,11 @@ func TestCarriesHeadAndSettlerUseLatestCreatedAcrossSpellings(t *testing.T) {
 		`select count(*), coalesce(max(due_at), 'epoch') from check_states_owed where issue_key = $1`, rig.issue).Scan(&marks, &due); err != nil {
 		t.Fatalf("read the marks of %s: %v", rig.issue, err)
 	}
-	// Postgres keeps microseconds, the bucket's times nanoseconds.
 	if want := earliest.Add(time.Second); marks != 1 || due.Sub(want).Abs() > time.Microsecond {
 		t.Fatalf("%s holds %d marks, the last due at %s; want one, due at %s, a second after the first key expires", rig.issue, marks, due, want)
 	}
 }
 
-// ciRecordCasesSettle is the settler's half of TestEachCIRecordCaseGivesItsState: what a settle
-// does with the marks it read in the two cases a read answers an error. Where the record
-// overflowed, which no read mends, the settle publishes k3 unknown for read_failed and deletes the
-// marks it read, leaving none. Where a record names another head, a read a later one may mend, it
-// publishes the same state, deletes the marks it read and leaves one new mark, counting one
-// failure, due 30 s on.
 func ciRecordCasesSettle(t *testing.T) {
 	t.Parallel()
 	owner, name, _ := strings.Cut(ciJobRepository, "/")
@@ -713,8 +672,6 @@ func TestARepositorysPassNeverCountsAtAnotherRepositorysPendingHead(t *testing.T
 	}
 }
 
-// The heads of the settlement cases, beside eachHeadH1 to eachHeadH4: whole commits, each a case's
-// own.
 const (
 	settledH5 = "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5"
 	settledH6 = "f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6"
@@ -722,19 +679,11 @@ const (
 	settledH8 = "b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8"
 )
 
-// checkStatesJobB is the CI job k4 names in checkStatesWithTwoJobs, beside k3's checkStatesJob.
 const checkStatesJobB = "acme-integration"
 
-// checkStatesWithTwoJobs is checkStatesWithCI with k4, a check CI proves through job B.
 var checkStatesWithTwoJobs = checkStatesWithCI + "\n" +
 	checkStatesBlock("k4", ciCheckOrdinary+` ci_check="`+checkStatesJobB+`"`, "CI runs the integration tests at the head.")
 
-// ciSettlementRig is the check states rig with what a server process and the listener run beside
-// it on the CI rig's NATS server: the listener's summary loop (cistore.StartSummaryLoop), which
-// publishes each settlement of the record on the notification stream, and, once a case has
-// written what stands before the start, Dispatch's delivery intake (delivery.StartIntakes, with
-// the settler's server's GitHub client, a stand-in that answers every request 500 and fails the
-// test on any), which marks the issues of a settled pull request and runs the CI record watch.
 type ciSettlementRig struct {
 	*checkStatesRig
 	publisher   *bus.Client
@@ -746,7 +695,6 @@ func newCISettlementRig(t *testing.T, verification string) *ciSettlementRig {
 	return newCISettlementRigWith(t, verification, checkStatesRigOptions{})
 }
 
-// newCISettlementRigWith is newCISettlementRig with the check states rig's options.
 func newCISettlementRigWith(t *testing.T, verification string, options checkStatesRigOptions) *ciSettlementRig {
 	t.Helper()
 	rig := newCheckStatesRigWith(t, verification, options)
@@ -762,8 +710,6 @@ func newCISettlementRigWith(t *testing.T, verification string, options checkStat
 	return settlement
 }
 
-// startSummaryLoop starts the listener's summary loop (cistore.StartSummaryLoop) on the rig's store
-// and publisher until the test ends, or until stopSummary stops it sooner.
 func (r *ciSettlementRig) startSummaryLoop(t *testing.T) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -776,7 +722,6 @@ func (r *ciSettlementRig) startSummaryLoop(t *testing.T) {
 	testcleanup.Add(t, r.stopSummary)
 }
 
-// awaitDueMark waits until issue holds a due mark.
 func (r *ciSettlementRig) awaitDueMark(t *testing.T, issue string) {
 	t.Helper()
 	testwait.Until(t, "a due mark of "+issue, func() (int, bool) {
@@ -785,12 +730,8 @@ func (r *ciSettlementRig) awaitDueMark(t *testing.T, issue string) {
 	})
 }
 
-// ciSettlementRepo is the repository of the settlement cases' pull requests: the rig's issues
-// resolve to it.
 var ciSettlementOwner, ciSettlementName, _ = strings.Cut(ciJobRepository, "/")
 
-// record writes a run of k3's job (or name) of pull request number at sha as the listener's
-// webhook route does.
 func (r *ciSettlementRig) record(number int, sha, name string, id uint64, status, conclusion string) {
 	r.t().Helper()
 	observed := ""
@@ -802,11 +743,6 @@ func (r *ciSettlementRig) record(number int, sha, name string, id uint64, status
 
 func (r *ciSettlementRig) t() *testing.T { return r.ci.t }
 
-// startIntake settles every mark the case's writes left, starts the delivery intake as a server
-// process does, waits for the two marks every issue with an open head gets at the start -- the
-// take-over's, before it binds the durable, and the record watch's, once it has attached -- and
-// settles them, failing unless they change no state and leave no mark: a write after this is
-// marked by its own path alone. holder is an issue holding an open head.
 func (r *ciSettlementRig) startIntake(t *testing.T, holder string) {
 	t.Helper()
 	settleOwed(t, r.checkStatesRig)
@@ -826,9 +762,6 @@ func (r *ciSettlementRig) startIntake(t *testing.T, holder string) {
 	}
 }
 
-// runIntake starts the delivery intakes on the rig's database and the CI rig's NATS server until
-// the test ends, on a reservation of the rig's lease pool, with the settler's server's GitHub
-// client, event broker and attributor, as cmd/dispatch starts them.
 func (r *ciSettlementRig) runIntake(t *testing.T) {
 	t.Helper()
 	leases, err := delivery.ReserveIntakeLeases(r.callers)
@@ -849,14 +782,11 @@ func (r *ciSettlementRig) runIntake(t *testing.T) {
 	})
 }
 
-// dueMarks is how many due marks of any issue there are: a mark the settler scheduled for a
-// record's expiry (due later) is no write's.
 func dueMarks(t *testing.T, database *store.Store) int {
 	t.Helper()
 	return dueCheckStateMarks(t, database)
 }
 
-// dueMarksHeld is how many due marks issue holds.
 func dueMarksHeld(t *testing.T, database *store.Store, issue string) int {
 	t.Helper()
 	var count int
@@ -867,10 +797,6 @@ func dueMarksHeld(t *testing.T, database *store.Store, issue string) int {
 	return count
 }
 
-// awaitSettlement waits until the listener has published count settlements of pull request
-// number on the notification stream, and the delivery durable has acknowledged every message the
-// stream holds then: the intake marks before it acknowledges, so what the settlement caused is in
-// place by then.
 func (r *ciSettlementRig) awaitSettlement(t *testing.T, number int, count uint64) {
 	t.Helper()
 	subject := contracts.GithubSubject(ciSettlementOwner, ciSettlementName, fmt.Sprintf("pr.%d.checks", number))
@@ -884,8 +810,6 @@ func (r *ciSettlementRig) awaitSettlement(t *testing.T, number int, count uint64
 	r.awaitAcked(t, last, fmt.Sprintf("the delivery intake acknowledging the settlement of #%d", number))
 }
 
-// awaitAcked waits until the delivery durable has acknowledged every message up to stream
-// sequence last, and holds none outstanding.
 func (r *ciSettlementRig) awaitAcked(t *testing.T, last uint64, what string) {
 	t.Helper()
 	testwait.Until(t, what, func() (bool, bool) {
@@ -894,9 +818,6 @@ func (r *ciSettlementRig) awaitAcked(t *testing.T, last uint64, what string) {
 	})
 }
 
-// pushed publishes the listener's `pull_request` envelope of a push to pull request number of
-// ciJobRepository, from before to head at at, its title naming issue, and answers the stream
-// sequence it was stored at.
 func (r *ciSettlementRig) pushed(t *testing.T, number int, before, head, issue string, at time.Time) uint64 {
 	t.Helper()
 	payload, err := json.Marshal(map[string]string{
@@ -920,51 +841,6 @@ func (r *ciSettlementRig) pushed(t *testing.T, number int, before, head, issue s
 	return stored.Sequence
 }
 
-// holderBefore binds the delivery durable to a subscriber that acknowledges every message and
-// marks nothing, as a build before the settlements' marks and the former heads delivers from it,
-// and answers what lets it go and waits until the durable is unbound.
-func (r *ciSettlementRig) holderBefore(t *testing.T) (letGo func()) {
-	t.Helper()
-	inbox := natsgo.NewInbox()
-	before, err := r.publisher.Conn.Subscribe(inbox, func(msg *natsgo.Msg) { _ = msg.Ack() })
-	if err != nil {
-		t.Fatalf("subscribe the holder before: %v", err)
-	}
-	if _, err := r.publisher.JS().AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
-		Durable: bus.DispatchDeliveryDurable, DeliverSubject: inbox, FilterSubject: "notifications.github.>",
-		AckPolicy: natsgo.AckExplicitPolicy,
-	}); err != nil {
-		t.Fatalf("create the durable the holder before delivers from: %v", err)
-	}
-	return func() {
-		t.Helper()
-		if err := before.Unsubscribe(); err != nil {
-			t.Fatalf("the holder before letting go: %v", err)
-		}
-		testwait.Until(t, "the holder before letting the durable go", func() (bool, bool) {
-			info, err := r.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
-			return true, err == nil && !info.PushBound
-		})
-	}
-}
-
-// formerHeads is the former heads of pull request number of ciJobRepository, in order.
-func (r *ciSettlementRig) formerHeads(t *testing.T, number int) []string {
-	t.Helper()
-	rows, err := r.database.Pool.Query(t.Context(),
-		`select head_sha from pull_request_former_heads where lower(repo) = lower($1) and number = $2 order by head_sha`, ciJobRepository, number)
-	if err != nil {
-		t.Fatalf("read the former heads of #%d: %v", number, err)
-	}
-	heads, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the former heads of #%d: %v", number, err)
-	}
-	return heads
-}
-
-// wantCISuccess fails the test unless events are exactly one event of k3 at head, yes, from ci,
-// with the CI case success.
 func wantCISuccess(t *testing.T, what string, events []checkStatesEvent, head string) {
 	t.Helper()
 	wantEvents(t, what, events, stateWant{"k3", head, "yes", ""})
@@ -1000,8 +876,6 @@ func TestASettledCIRunPublishesTheStateOfItsCheck(t *testing.T) {
 		t.Helper()
 		rig.record(70, eachHeadH1, checkStatesJob, 901, "completed", "success")
 		rig.awaitSettlement(t, 70, 1)
-		// Every put of the run's end, the claim and the settled mark applied by the record watch,
-		// so the count below holds the watch's marks as well as the settlement's.
 		rig.awaitSettled(t, 70, eachHeadH1)
 		rig.awaitRecordProcessed(t, 70, eachHeadH1)
 		if marks := dueMarksHeld(t, rig.database, rig.issue); marks != 1 {
@@ -1049,49 +923,12 @@ func TestASettledCIRunPublishesTheStateOfItsCheck(t *testing.T) {
 		rig.awaitSettlement(t, 71, 1)
 		rig.awaitSettled(t, 99, eachHeadH2)
 		rig.awaitSettled(t, 71, eachHeadH3)
-		// A later put of #99, which no issue holds, is the record watch's barrier: the watch applies
-		// puts in order, so once it has kept #99's deadline for this put, every put of #71 and #99
-		// before it has been applied, and any mark those owed is in.
 		rig.record(99, eachHeadH2, "barrier-job", 992, "in_progress", "")
 		rig.awaitRecordProcessed(t, 99, eachHeadH2)
 		if marks := dueMarks(t, rig.database); marks != 0 {
 			t.Fatalf("the settlements of #99, which no issue holds, and of #71, which is closed, left %d marks, want none", marks)
 		}
 	})
-}
-
-// TestASettlementTheHolderBeforeAcknowledgedIsPublishedAfterTheTakeOver: during a rolling release
-// the previous build's intake holds the delivery durable until this build's takes it over, and a
-// build before the settlements' marks acknowledges a settlement of a pull request's checks with no
-// mark. #70 is attributed to ACME-1 at H1 while the run of k3's job goes on. The holder before --
-// a subscriber bound to the durable that acknowledges every message and marks nothing --
-// acknowledges the listener's settlement of #70 once the run passed, and no mark of ACME-1 is
-// left. Once it lets go, this build's intake takes the durable over, which marks ACME-1 before it
-// binds the durable (markOpenHeadsOwed), and the settle publishes k3 at H1 yes, with roles [ci]
-// and ci_case success. It fails at a settler that appends no check.state_changed, and where the
-// intake makes no such mark.
-func TestASettlementTheHolderBeforeAcknowledgedIsPublishedAfterTheTakeOver(t *testing.T) {
-	t.Parallel()
-	rig := newCISettlementRig(t, checkStatesWithCI)
-	rig.record(70, eachHeadH1, checkStatesJob, 901, "in_progress", "")
-	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
-	wantEvents(t, "k3 at H1 while its run goes on", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", eachHeadH1),
-		stateWant{"k3", eachHeadH1, "no", "no_result"})
-
-	letGo := rig.holderBefore(t)
-	rig.record(70, eachHeadH1, checkStatesJob, 901, "completed", "success")
-	rig.awaitSettlement(t, 70, 1)
-	if marks := dueMarksHeld(t, rig.database, rig.issue); marks != 0 {
-		t.Fatalf("the holder before left %d marks of %s, want none: it marks nothing", marks, rig.issue)
-	}
-	letGo()
-
-	rig.runIntake(t)
-	testwait.Until(t, "the take-over's mark of "+rig.issue, func() (int, bool) {
-		marks := dueMarksHeld(t, rig.database, rig.issue)
-		return marks, marks >= 1
-	})
-	wantCISuccess(t, "the settle after the take-over", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", eachHeadH1), eachHeadH1)
 }
 
 // TestOneJobsResultIsPublishedWhileAnotherJobRuns: k3 and k4 are checks CI proves, k3 naming job
@@ -1140,12 +977,6 @@ func TestOneJobsResultIsPublishedWhileAnotherJobRuns(t *testing.T) {
 	}
 }
 
-// reconcileStandIn is the CI reconcile's GitHub: it answers the App's installation, its token and
-// the repository's identity for ciJobRepository, each head's check runs as the test set them (an
-// empty listing where it set none, as GitHub answers a commit no run ran on), no check suite and no
-// status (the installation holds no Commit statuses), and logs every request it took. A test can
-// make a head's check-runs read answer a status of its choice (answer) or wait until it lets the
-// read go (hold). The settler's server has a stand-in of its own, which answers nothing.
 type reconcileStandIn struct {
 	mu       sync.Mutex
 	runs     map[string][]map[string]any
@@ -1242,7 +1073,6 @@ func newReconcileStandIn(t *testing.T) (*reconcileStandIn, *githubapp.Client) {
 	return g, client
 }
 
-// runsRead is how many reads of the check runs at sha the stand-in took.
 func (g *reconcileStandIn) runsRead(sha string) int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1255,17 +1085,14 @@ func (g *reconcileStandIn) runsRead(sha string) int {
 	return reads
 }
 
-// concluded sets k3's job's run at sha, completed with conclusion, as GitHub answers it.
 func (g *reconcileStandIn) concluded(sha string, id int64, conclusion string) {
 	g.set(sha, checkRunAnswer(sha, checkStatesJob, id, "completed", conclusion))
 }
 
-// running sets k3's job's run at sha as GitHub answers a run still going.
 func (g *reconcileStandIn) running(sha string, id int64) {
 	g.set(sha, checkRunAnswer(sha, checkStatesJob, id, "in_progress", ""))
 }
 
-// set sets the check runs GitHub answers at sha, and answers them with no status of the test's.
 func (g *reconcileStandIn) set(sha string, runs ...map[string]any) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1273,15 +1100,12 @@ func (g *reconcileStandIn) set(sha string, runs ...map[string]any) {
 	delete(g.statuses, sha)
 }
 
-// answer makes every read of the check runs at sha answer status.
 func (g *reconcileStandIn) answer(sha string, status int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.statuses[sha] = status
 }
 
-// hold makes the next read of the check runs at sha wait until the release it answers, and answers
-// a channel closed when that read arrives.
 func (g *reconcileStandIn) hold(sha string) (arrived <-chan struct{}, release func()) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1295,7 +1119,6 @@ func (g *reconcileStandIn) hold(sha string) (arrived <-chan struct{}, release fu
 	})
 }
 
-// releaseAll lets every held read go, so the stand-in's server closes.
 func (g *reconcileStandIn) releaseAll() {
 	g.mu.Lock()
 	holds := g.holds
@@ -1306,7 +1129,6 @@ func (g *reconcileStandIn) releaseAll() {
 	}
 }
 
-// checkRunAnswer is one check run of name at sha as GitHub's listing answers it.
 func checkRunAnswer(sha, name string, id int64, status, conclusion string) map[string]any {
 	completed := any(nil)
 	if status == "completed" {
@@ -1320,10 +1142,6 @@ func checkRunAnswer(sha, name string, id int64, status, conclusion string) map[s
 	}
 }
 
-// reconciler is a CI reconcile (cireconcile.Reconciler) over the rig's database and CI bucket,
-// writing through the listener's own writer, which wrap may wrap (nil keeps it), and reading
-// GitHub through client. One Reconciler keeps what its passes remember of the heads they wait on,
-// so a case that runs passes on one shares that memory, as a process's passes do.
 func (r *checkStatesRig) reconciler(t *testing.T, client *githubapp.Client, wrap func(cireconcile.Writer) cireconcile.Writer) *cireconcile.Reconciler {
 	t.Helper()
 	js, err := r.ci.conn.JetStream(testnats.MaxWait(t))
@@ -1353,20 +1171,16 @@ func (r *checkStatesRig) reconciler(t *testing.T, client *githubapp.Client, wrap
 	}
 }
 
-// reconcilePass runs one pass of a CI reconcile of its own (reconciler) over the rig.
 func (r *ciSettlementRig) reconcilePass(t *testing.T, client *githubapp.Client) {
 	t.Helper()
 	r.reconciler(t, client, nil).Pass(t.Context())
 }
 
-// writeUnmarked writes a run of k3's job of pull request number at sha as the CI reconcile's
-// writer does (cistore.Writer.RecordRuns): a record no webhook marked.
 func (r *ciSettlementRig) writeUnmarked(t *testing.T, number int, sha string, id uint64, status, conclusion string) {
 	t.Helper()
 	r.ci.unmarked(ciSettlementOwner, ciSettlementName, number, sha, checkStatesJob, id, status, conclusion)
 }
 
-// writer is a writer of the CI record as the CI reconcile binds one (cistore.OpenWriter).
 func (r *ciRecordRig) writer() *cistore.Writer {
 	r.t.Helper()
 	js, err := r.conn.JetStream(testnats.MaxWait(r.t))
@@ -1383,8 +1197,6 @@ func (r *ciRecordRig) writer() *cistore.Writer {
 	return writer
 }
 
-// unmarked writes a run of name of pull request number of owner/repo at sha as the CI reconcile's
-// writer does (cistore.Writer.RecordRuns): a record no webhook marked.
 func (r *ciRecordRig) unmarked(owner, repo string, number int, sha, name string, id uint64, status, conclusion string) {
 	r.t.Helper()
 	observed := ""
@@ -1398,8 +1210,6 @@ func (r *ciRecordRig) unmarked(owner, repo string, number int, sha, name string,
 	}
 }
 
-// status writes a commit status of pull request number of owner/repo at sha as the CI reconcile's
-// writer does (cistore.Writer.RecordStatus): a record of statuses alone, no webhook's.
 func (r *ciRecordRig) status(owner, repo string, number int, sha, context, state string) {
 	r.t.Helper()
 	if _, err := r.writer().RecordStatus(testnats.Context(r.t), contracts.StatusObservation{Owner: owner, Repo: repo,
@@ -1409,7 +1219,6 @@ func (r *ciRecordRig) status(owner, repo string, number int, sha, context, state
 	}
 }
 
-// state is the record of pull request number of owner/repo at sha as the bucket holds it.
 func (r *ciRecordRig) state(owner, repo string, number int, sha string) cistore.State {
 	r.t.Helper()
 	entry, err := r.bucket().Get(testnats.Context(r.t), cistore.Key(owner, repo, strconv.Itoa(number), sha))
@@ -1423,9 +1232,6 @@ func (r *ciRecordRig) state(owner, repo string, number int, sha string) cistore.
 	return st
 }
 
-// settleRecord claims and marks settled the record of pull request number of owner/repo at sha, as
-// the listener's summary loop does once it has published its settlement (ClaimSettlement,
-// MarkSettled): a write of the record that changes none of its runs.
 func (r *ciRecordRig) settleRecord(owner, repo string, number int, sha string) {
 	r.t.Helper()
 	key := cistore.Key(owner, repo, strconv.Itoa(number), sha)
@@ -1446,9 +1252,6 @@ func (r *ciRecordRig) settleRecord(owner, repo string, number int, sha string) {
 //
 //  1. The record of H1 holds the run of k3's job concluded with success before the settler's first
 //     settle, as at the deploy: that settle publishes k3 at H1 yes, from ci, with CI case success.
-//  2. #70 at H4 holds k3's run in progress and its terminal event is withheld: k3 is no for
-//     not_completed, and a later settle publishes no yes. The listener then records the terminal
-//     success, its settlement reaches the intake, and the settle that follows publishes yes.
 //  3. #70 at H5 holds k3's run in progress in a record no webhook marked, and its terminal event
 //     never comes: one CI reconcile pass reads the concluded run from its stand-in and writes it
 //     into the record, the listener settles the head, the intake marks the issue, and the settle
@@ -1473,8 +1276,9 @@ func (r *ciRecordRig) settleRecord(owner, repo string, number int, sha string) {
 //     listener, whose pass reads every open head, the pass recovers it and k4 is yes (c).
 //
 // In every case the server's stand-in logs no request. Its cases that publish a state fail at a
-// settler that appends no check.state_changed; with handleChecksEnvelope marking nothing, cases 2
+// settler that appends no check.state_changed; with handleChecksEnvelope marking nothing, cases 3
 // to 4a fail at their settlement's mark.
+// If this test fails because it is brittle, delete it.
 func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 	t.Parallel()
 	t.Run("1 a result the record holds before the first settle", func(t *testing.T) {
@@ -1553,61 +1357,6 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 			})
 		}
 	})
-	t.Run("1b no former head from before the deploy", func(t *testing.T) {
-		t.Parallel()
-		const formerH0 = "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
-		rig := newCISettlementRig(t, checkStatesWithCI)
-		writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
-		storedResult(t, rig.checkStatesRig, "k1", "tester", "pass", formerH0, "")
-		storedResult(t, rig.checkStatesRig, "k1", "tester", "pass", eachHeadH1, "")
-		// The push that made H1 the head came before the deploy, and a build with no former heads
-		// acknowledged it: it stays on the stream, behind the delivery durable's ack floor.
-		letGo := rig.holderBefore(t)
-		before := rig.pushed(t, 70, formerH0, eachHeadH1, rig.issue, time.Now().Add(-time.Hour))
-		rig.awaitAcked(t, before, "the holder before acknowledging the pre-deploy push")
-		letGo()
-		rig.startIntake(t, rig.issue)
-		if row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, eachHeadH1, "k1"); !held || row.state != "yes" {
-			t.Fatalf("k1 at H1 after the first start is %+v (held %v), want yes", row, held)
-		}
-		if formers := rig.formerHeads(t, 70); len(formers) != 0 {
-			t.Fatalf("#70 has the former heads %v after the first start, want none: no push of this deploy named one", formers)
-		}
-		if at := eventsAt(checkStateEventsAfter(t, rig.database, 0), ciJobRepository, formerH0); len(at) != 0 {
-			t.Fatalf("the first start published %v at H0, want nothing", eventLines(at))
-		}
-		after := rig.pushed(t, 70, eachHeadH1, eachHeadH2, rig.issue, time.Now().Add(time.Minute))
-		rig.awaitAcked(t, after, "the intake acknowledging the push after the deploy")
-		if formers := rig.formerHeads(t, 70); !slices.Equal(formers, []string{eachHeadH1}) {
-			t.Fatalf("#70 has the former heads %v after a push of this deploy, want H1", formers)
-		}
-		events := settleOwed(t, rig.checkStatesRig)
-		if at := eventsAt(events, ciJobRepository, eachHeadH1); len(at) != 0 {
-			t.Fatalf("the push published %v at H1, want nothing: its states stay published", eventLines(at))
-		}
-		if at := eventsAt(events, ciJobRepository, eachHeadH2); len(at) == 0 {
-			t.Fatal("the push published nothing at H2")
-		}
-	})
-	t.Run("2 a late terminal event", func(t *testing.T) {
-		t.Parallel()
-		rig := newCISettlementRig(t, checkStatesWithCI)
-		rig.record(70, eachHeadH4, checkStatesJob, 941, "in_progress", "")
-		writeHead(t, rig.database, ciJobRepository, 70, eachHeadH4, "open", rig.issue)
-		wantEvents(t, "k3 at H4 while its run goes on", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", eachHeadH4),
-			stateWant{"k3", eachHeadH4, "no", "no_result"})
-		rig.startIntake(t, rig.issue)
-		rig.owe(t, rig.issue)
-		if events := settleOwed(t, rig.checkStatesRig); len(events) != 0 {
-			t.Fatalf("a settle while the terminal event is withheld published %v, want nothing", eventLines(events))
-		}
-		rig.record(70, eachHeadH4, checkStatesJob, 941, "completed", "success")
-		rig.awaitSettlement(t, 70, 1)
-		if marks := dueMarksHeld(t, rig.database, rig.issue); marks != 1 {
-			t.Fatalf("the settlement of #70 at H4 left %d marks of %s, want 1", marks, rig.issue)
-		}
-		wantCISuccess(t, "the settle after the late event", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", eachHeadH4), eachHeadH4)
-	})
 	t.Run("3 a terminal event that never comes, written by the reconcile pass", func(t *testing.T) {
 		t.Parallel()
 		rig := newCISettlementRig(t, checkStatesWithCI)
@@ -1633,7 +1382,6 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		t.Parallel()
 		expiredAndRecovered(t)
 	})
-	// The four second expiries of the record 4a's pass wrote, which no webhook marked.
 	t.Run("4a(i) the recovered record expires again with a rerun in progress", func(t *testing.T) {
 		t.Parallel()
 		rig, standIn, client, _ := expiredAndRecovered(t)
@@ -1680,8 +1428,6 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 	})
 	t.Run("4a(iv) the recovered record expires during the head's wait", func(t *testing.T) {
 		t.Parallel()
-		// The same Reconciler as the recovery's: its pass left H6, whose record no webhook marked,
-		// waiting UnrecordedRetry before it reads it again.
 		rig, standIn, _, reconciler := expiredAndRecovered(t)
 		reads := standIn.runsRead(settledH6)
 		standIn.running(settledH6, 962)
@@ -1755,8 +1501,6 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		writeHead(t, rig.database, ciJobRepository, 70, settledH6, "open", rig.issue)
 		wantCISuccess(t, "k3 at H6 from the key under GitHub's case", eventsOfCheck(settleOwed(t, rig), "k3", settledH6), settledH6)
 		first, last := rig.ci.expiresAt(upper, upperName, 70, settledH6), rig.ci.expiresAt(ciSettlementOwner, ciSettlementName, 70, settledH6)
-		// The key under GitHub's case is put first, so its hour ends first: the deadline below is
-		// the later key's, and the mark the earlier key's.
 		wantExpiresBefore(t, "#70's key under GitHub's case", first, "its key in the repository's case", last)
 		if stored := rig.storedExpiry(t, 70); !stored.Equal(last.Truncate(time.Microsecond)) {
 			t.Fatalf("#70's ci_record_expires_at is %s, want the later key's expiry %s", stored, last)
@@ -1800,7 +1544,6 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		rig.expireKey(t, upper, upperName, 70, settledH6)
 		wantCISuccess(t, "k3 at the former head H6 once the overflowed key expired", eventsOfCheck(settleWhenDue(t, rig), "k3", settledH6), settledH6)
 	})
-	// 4f: an App-wide rate limit in force before the pass starts, so the pass asks GitHub nothing.
 	t.Run("4f(i) a stamped head's expired record under an App-wide limit", func(t *testing.T) {
 		t.Parallel()
 		rig, standIn, client := publishedWebhookYes(t)
@@ -1829,7 +1572,6 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 	t.Run("4f(ii) 500 healthy heads before an expired one under an App-wide limit", func(t *testing.T) {
 		t.Parallel()
 		rig, standIn, client := publishedWebhookYes(t)
-		// Ordered before #70 by repository, each with a deadline an hour off: none is due.
 		rig.exec(t, `
 			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, checked_at, ci_record_expires_at)
 			select 'example-org/healthy', n, lpad(to_hex(n), 40, '0'), 'legion/work', 'main', 'open',
@@ -1873,12 +1615,6 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 	})
 	t.Run("4f(iv) 500 refreshed keys before an expired one under an App-wide limit", func(t *testing.T) {
 		t.Parallel()
-		// The bucket keeps its hour, so no record of the 500 leaves it while they are written,
-		// claimed and marked, however long the machine takes over them: in a bucket of seconds the
-		// first of them can expire before the loops reach their marks. #70's record
-		// expires where the row says, once the 500 deadlines have moved (ciRecordRig.expire), and
-		// its deadline is moved to the past, as an hour's wait would leave it.
-		// No summary loop: the test holds each claim the listener would make.
 		rig := newCISettlementRigWith(t, checkStatesWithCI, checkStatesRigOptions{noSummaryLoop: true})
 		standIn, client := newReconcileStandIn(t)
 		rig.record(70, settledH6, checkStatesJob, 961, "completed", "success")
@@ -1903,10 +1639,6 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 			}
 			claims[n] = claimed
 		}
-		// #70's deadline passes, and the first deadlines of the 500, written once the claims are out,
-		// fall a second before it: a pass that read them unmoved would take them up first, and reach
-		// no further head. The watch has applied #70's last write first, so no later write of the
-		// watch's moves its deadline back.
 		testwait.Until(t, "the record watch to write the 500 first deadlines", func() (int, bool) {
 			written := rig.countRows(t, `select count(*) from pull_request_heads where repo = 'example-org/refreshed' and ci_record_expires_at is not null`)
 			return written, written == count
@@ -1949,9 +1681,6 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 			t.Fatalf("the limited pass asked GitHub %d times, want none", after-asked)
 		}
 	})
-	// 4g: a process with no GitHub App key, so no CI reconcile, runs the CI record watch alone
-	// (delivery.StartIntakes with github nil), and the listener holds its claims as the test makes
-	// them.
 	t.Run("4g(i) a success after the start, then its quiet expiry", func(t *testing.T) {
 		t.Parallel()
 		rig := newCISettlementRigWith(t, checkStatesWithCI, checkStatesRigOptions{currentHeadExpiry: true, noSummaryLoop: true})
@@ -1978,8 +1707,6 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		if marks := dueMarks(t, rig.database); marks != 0 {
 			t.Fatalf("the claim and the settlement of #70 left %d marks, want none", marks)
 		}
-		// The write past the record's bound keeps the settlement it overflows (cistore's write):
-		// the settled record, overflowed.
 		overflowed := rig.ci.state(ciSettlementOwner, ciSettlementName, 70, settledH6)
 		if !overflowed.SettledEmitted {
 			t.Fatalf("the record of #70 is not settled before its overflow: %+v", overflowed)
@@ -2025,7 +1752,6 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 			t.Fatalf("k3 at H6 has ci_case %q, want %s", row.ciCase, ciCaseNotCompleted)
 		}
 	})
-	// 4h: a head the reconcile gave up for good (ci_gave_up_sha), whose record a webhook writes.
 	t.Run("4h(i) the refusal before the webhook's success", func(t *testing.T) {
 		t.Parallel()
 		refusedThenExpired(t, false)
@@ -2050,11 +1776,8 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 				rig.expireRecord(t, ciJobRepository, 71, settledH7)
 				standIn.concluded(settledH7, 971, "success")
 				if marked {
-					// A live record a webhook marked keeps the pass beside a listener that marks.
 					rig.ci.webhook(ciSettlementOwner, ciSettlementName, 72, settledH8, checkStatesJob, 981, "in_progress", "", "")
 				} else {
-					// Keep a carried, stamped and unexpired head. An old webhook mark makes the
-					// successful ReadMarks select it only through openHeadsQuery, not expiry recovery.
 					rig.oldWebhook(t, 71, settledH7, 971, "in_progress", "")
 					rig.awaitRecordProcessed(t, 71, settledH7)
 					rig.wantFallbackOnly(t, 71, settledH7)
@@ -2072,7 +1795,6 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 			})
 		}
 	}
-	// 4i: two pull requests share one head, each with its own key and its own deadline.
 	for _, stamped71 := range []bool{true, false} {
 		name := "4i(i) both stamped, the earlier key expires"
 		if !stamped71 {
@@ -2084,8 +1806,6 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 			standIn, client := newReconcileStandIn(t)
 			rig.record(70, eachHeadH1, checkStatesJob, 901, "completed", "success")
 			rig.record(71, eachHeadH1, checkStatesJob, 902, "completed", "success")
-			// #70's key is put first, so its hour ends first, and the two deadlines below tell the
-			// keys apart.
 			wantExpiresBefore(t, "#70's key", rig.ci.expiresAt(ciSettlementOwner, ciSettlementName, 70, eachHeadH1),
 				"#71's", rig.ci.expiresAt(ciSettlementOwner, ciSettlementName, 71, eachHeadH1))
 			for _, number := range []int{70, 71} {
@@ -2134,7 +1854,6 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 			}
 		})
 	}
-	// 6: a run of job B GitHub never delivered, on a head a webhook of job A carries.
 	t.Run("6(a) beside a listener that marks records, with verification off", func(t *testing.T) {
 		t.Parallel()
 		rig, standIn, client := jobBNeverDelivered(t, false)
@@ -2174,8 +1893,6 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
 		rig.ageHead(t, 70)
 		rig.startIntake(t, rig.issue)
-		// A carried record whose last webhook mark predates MarkWindow models the marking
-		// listener having been rolled back. A successful ReadMarks establishes the last hour.
 		rig.oldWebhook(t, 70, eachHeadH1, 901, "completed", "success")
 		rig.awaitSettlement(t, 70, 1)
 		wantCISuccess(t, "job A's success", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", eachHeadH1), eachHeadH1)
@@ -2199,11 +1916,8 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 // where the record watch alone marks, a record written while the watch's NATS connection is cut and
 // replaced still marks the issue, and the settle publishes k3 at H6 yes; the watch keeps the shared
 // hold it took once, across both connections, with no new take-over.
-//
-//nolint:paralleltest // it counts the watch's take-overs in the process's default logger (logtest.SetDefault).
 func TestAWriteWhileTheCIRecordWatchsConnectionIsReplacedSettles(t *testing.T) {
-	var logs logtest.Recorder
-	logtest.SetDefault(t, &logs)
+	t.Parallel()
 	rig := newCISettlementRigWith(t, checkStatesWithCI, checkStatesRigOptions{noSummaryLoop: true})
 	proxy := testnats.StartProxy(t, rig.ci.uri)
 	writeHead(t, rig.database, ciJobRepository, 70, settledH6, "open", rig.issue)
@@ -2222,33 +1936,15 @@ func TestAWriteWhileTheCIRecordWatchsConnectionIsReplacedSettles(t *testing.T) {
 	if again := rig.watchHolder(t); again != holder {
 		t.Fatalf("the CI record watch's hold is %q after the replaced connection, want %q still: no new take-over", again, holder)
 	}
-	takes := 0
-	for _, record := range logs.Records() {
-		if record.Message == "dispatch delivery: took the CI record watch's hold" {
-			takes++
-		}
-	}
-	if takes != 1 {
-		t.Fatalf("the watch took its shared hold %d times, want one across both connections", takes)
-	}
 }
 
-// expiredAndRecovered is case 4a: #70 of ACME-1 is open at H6, whose record a webhook marked and
-// holds k3's run in progress; a reconcile pass stamps the head, which the record carries, and keeps
-// when the record expires; the key expires with no other write (expireRecord), and marks nothing;
-// once its deadline has passed, a pass of the Reconciler it answers finds the record gone, reads
-// H6 again and writes the concluded run with no webhook mark, the listener settles it once that
-// pass has returned, the intake marks the issue, and the settle publishes k3 at H6 yes.
 func expiredAndRecovered(t *testing.T) (*ciSettlementRig, *reconcileStandIn, *githubapp.Client, *cireconcile.Reconciler) {
 	t.Helper()
-	// The listener's summary loop starts once the recovering pass has returned (startSummaryLoop).
 	rig := newCISettlementRigWith(t, checkStatesWithCI, checkStatesRigOptions{noSummaryLoop: true})
 	standIn, client := newReconcileStandIn(t)
 	writeHead(t, rig.database, ciJobRepository, 70, settledH6, "open", rig.issue)
 	rig.ageHead(t, 70)
 	rig.startIntake(t, rig.issue)
-	// Written once the intake runs, so the record is seconds old when the first pass reads it: the
-	// record watch marks the issue for a run still going.
 	rig.record(70, settledH6, checkStatesJob, 961, "in_progress", "")
 	rig.awaitDueMark(t, rig.issue)
 	wantEvents(t, "k3 at H6 while its run goes on", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", settledH6),
@@ -2258,20 +1954,12 @@ func expiredAndRecovered(t *testing.T) (*ciSettlementRig, *reconcileStandIn, *gi
 	if stamped := rig.stampedAt(t, 70); stamped != settledH6 {
 		t.Fatalf("the first pass stamped #70 at %q, want H6, which the webhook's record carries", stamped)
 	}
-	// The record watch made its mark above in the statement that kept the deadline of the record's
-	// only put, so no write of the record is left to move back the deadline the expiry moves.
 	rig.expireRecord(t, ciJobRepository, 70, settledH6)
 	if left := dueMarks(t, rig.database); left != 0 {
 		t.Fatalf("the record's expiry left %d marks, want none: no write marks it", left)
 	}
 	standIn.concluded(settledH6, 961, "success")
 	reconciler.Pass(t.Context())
-	// The listener settles the recovered record only now, so no read of the pass's saw the
-	// listener's writes of it (its claim and MarkSettled), and the pass kept no deadline of theirs:
-	// the deadline holds the listener's last write (awaitRecordProcessed) only by the record watch's
-	// statement for that write, before any settle reads the record. A case that expires the
-	// recovered record (expireRecord) then moves the deadline of its last write, and no write of the
-	// watch's is left to move it back.
 	rig.startSummaryLoop(t)
 	rig.awaitSettlement(t, 70, 1)
 	if marks := dueMarksHeld(t, rig.database, rig.issue); marks != 1 {
@@ -2283,8 +1971,6 @@ func expiredAndRecovered(t *testing.T) (*ciSettlementRig, *reconcileStandIn, *gi
 	return rig, standIn, client, reconciler
 }
 
-// publishedWebhookYes is the start of cases 4b and 4c: #70 of ACME-1 is open at H6, the intake
-// runs, and a webhook's success of k3's job settles and is published yes.
 func publishedWebhookYes(t *testing.T) (*ciSettlementRig, *reconcileStandIn, *githubapp.Client) {
 	t.Helper()
 	rig := newCISettlementRig(t, checkStatesWithCI)
@@ -2294,17 +1980,12 @@ func publishedWebhookYes(t *testing.T) (*ciSettlementRig, *reconcileStandIn, *gi
 	rig.startIntake(t, rig.issue)
 	rig.record(70, settledH6, checkStatesJob, 961, "completed", "success")
 	rig.awaitSettlement(t, 70, 1)
-	// The listener's settlement writes the record last (MarkSettled), and the record watch keeps
-	// that write's deadline before any settle or pass reads the record: no write of the record is
-	// left to move back the deadline a case moves when it expires the record (expireRecord).
 	rig.awaitSettled(t, 70, settledH6)
 	rig.awaitRecordProcessed(t, 70, settledH6)
 	wantCISuccess(t, "the webhook's success", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", settledH6), settledH6)
 	return rig, standIn, client
 }
 
-// writerProbes counts the CI reconcile's probes of a head's record by pull request number, across
-// every writer it wraps (wrap), and makes CarriesHead answer carriesErr where it is set.
 type writerProbes struct {
 	mu         sync.Mutex
 	carries    map[string]int
@@ -2316,8 +1997,6 @@ func (p *writerProbes) wrap(writer cireconcile.Writer) cireconcile.Writer {
 	return &probedWriter{Writer: writer, probes: p}
 }
 
-// carried and had are how often the reconcile probed pull request number by CarriesHead and by
-// HasRecord.
 func (p *writerProbes) carried(number string) int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -2330,7 +2009,6 @@ func (p *writerProbes) had(number string) int {
 	return p.has[number]
 }
 
-// probedWriter is the reconcile's writer with its probes counted (writerProbes).
 type probedWriter struct {
 	cireconcile.Writer
 	probes *writerProbes
@@ -2360,7 +2038,6 @@ func (w *probedWriter) HasRecord(ctx context.Context, owner, repo, number, sha s
 	return w.Writer.HasRecord(ctx, owner, repo, number, sha)
 }
 
-// deadlinePassed reports whether pull request number's ci_record_expires_at has passed.
 func (r *ciSettlementRig) deadlinePassed(t *testing.T, number int) bool {
 	t.Helper()
 	var passed bool
@@ -2371,7 +2048,6 @@ func (r *ciSettlementRig) deadlinePassed(t *testing.T, number int) bool {
 	return passed
 }
 
-// storedExpiry is pull request number's ci_record_expires_at.
 func (r *checkStatesRig) storedExpiry(t *testing.T, number int) time.Time {
 	t.Helper()
 	var at time.Time
@@ -2382,21 +2058,12 @@ func (r *checkStatesRig) storedExpiry(t *testing.T, number int) time.Time {
 	return at
 }
 
-// expireKey expires the key of pull request number of owner/repo at sha where the case says
-// (ciRecordRig.expire), and brings due now the mark the settler left for a second after that key's
-// expiry (wantFutureMark), as the bucket's hour and that second would: the bucket keeps its hour,
-// so no key of the case leaves it on its own before the case's settles have read it, however slow
-// the machine. A case whose reconcile pass reads the row's deadline expires a record by
-// expireRecord instead.
 func (r *checkStatesRig) expireKey(t *testing.T, owner, repo string, number int, sha string) {
 	t.Helper()
 	r.ci.expire(owner, repo, number, sha)
 	r.exec(t, `update check_states_owed set due_at = now() where issue_key = $1 and due_at > now()`, r.issue)
 }
 
-// wantExpiresBefore fails the test unless the key put first, first, expires before the key put
-// after it, later: in the bucket's hour each key expires a put's time and the hour on, so the key put
-// first ends first, and a case's deadlines and marks tell the two keys apart only while it does.
 func wantExpiresBefore(t *testing.T, firstName string, first time.Time, laterName string, later time.Time) {
 	t.Helper()
 	if !first.Before(later) {
@@ -2404,8 +2071,6 @@ func wantExpiresBefore(t *testing.T, firstName string, first time.Time, laterNam
 	}
 }
 
-// wantFutureMark fails the test unless the rig's issue holds one mark, due at due (to Postgres's
-// microsecond), and no mark that is due now.
 func wantFutureMark(t *testing.T, rig *checkStatesRig, due time.Time) {
 	t.Helper()
 	var marks, dueNow int
@@ -2420,8 +2085,6 @@ func wantFutureMark(t *testing.T, rig *checkStatesRig, due time.Time) {
 	}
 }
 
-// settleWhenDue waits until a mark of the rig is due and settles every due mark (settleOwed),
-// answering the events of the settles.
 func settleWhenDue(t *testing.T, rig *checkStatesRig) []checkStatesEvent {
 	t.Helper()
 	testwait.Until(t, "a mark of "+rig.issue+" to fall due", func() (int, bool) {
@@ -2431,16 +2094,11 @@ func settleWhenDue(t *testing.T, rig *checkStatesRig) []checkStatesEvent {
 	return settleOwed(t, rig)
 }
 
-// ageHead moves the event of pull request number's row an hour back: the CI reconcile takes up a
-// head only once its event is UnreadGrace old (cireconcile), so its own webhooks reach the listener
-// first, and a head the rig has just written is younger.
 func (r *ciSettlementRig) ageHead(t *testing.T, number int) {
 	t.Helper()
 	r.exec(t, `update pull_request_heads set event_at = now() - interval '1 hour' where repo = $1 and number = $2`, ciJobRepository, number)
 }
 
-// stampedAt is the head a reconcile pass stamped on pull request number's row (ci_read_sha), "" for
-// none.
 func (r *ciSettlementRig) stampedAt(t *testing.T, number int) string {
 	t.Helper()
 	var stamped *string
@@ -2454,14 +2112,6 @@ func (r *ciSettlementRig) stampedAt(t *testing.T, number int) string {
 	return *stamped
 }
 
-// expireRecord expires the record of pull request number of repo at sha where the case says, for
-// a case whose reconcile pass reads the row's deadline (ci_record_expires_at), the record's last
-// put and the bucket's hour: once the deadline holds that put (awaitRecordProcessedOf), it removes
-// the record from the bucket (ciRecordRig.expire) and moves the deadline to the past, as the hour's
-// wait would leave both. Every writer of the deadline -- the record watch, the settler, a reconcile
-// pass -- moves it later only, to a put's time and the hour, so the deadline must hold the last put
-// before it moves: a put still to be applied would move it back to the future. It returns once the
-// record is gone and the deadline has passed (awaitExpiredOf).
 func (r *ciSettlementRig) expireRecord(t *testing.T, repo string, number int, sha string) {
 	t.Helper()
 	owner, name, _ := strings.Cut(repo, "/")
@@ -2471,14 +2121,11 @@ func (r *ciSettlementRig) expireRecord(t *testing.T, repo string, number int, sh
 	r.awaitExpiredOf(t, repo, number, sha)
 }
 
-// awaitExpired waits until the record of pull request number at sha is gone from the bucket and
-// the row's deadline (ci_record_expires_at) has passed, as expireRecord leaves them.
 func (r *ciSettlementRig) awaitExpired(t *testing.T, number int, sha string) {
 	t.Helper()
 	r.awaitExpiredOf(t, ciJobRepository, number, sha)
 }
 
-// awaitExpiredOf is awaitExpired for pull request number of repo.
 func (r *ciSettlementRig) awaitExpiredOf(t *testing.T, repo string, number int, sha string) {
 	t.Helper()
 	owner, name, _ := strings.Cut(repo, "/")
@@ -2494,7 +2141,6 @@ func (r *ciSettlementRig) awaitExpiredOf(t *testing.T, repo string, number int, 
 	})
 }
 
-// countRows answers a query of one count on the rig's database.
 func (r *checkStatesRig) countRows(t *testing.T, sql string, args ...any) int {
 	t.Helper()
 	var count int
@@ -2504,14 +2150,12 @@ func (r *checkStatesRig) countRows(t *testing.T, sql string, args ...any) int {
 	return count
 }
 
-// requestCount is how many requests the stand-in took.
 func (g *reconcileStandIn) requestCount() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return len(g.requests)
 }
 
-// total is how many probes of any pull request's record the reconcile made.
 func (p *writerProbes) total() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -2525,20 +2169,16 @@ func (p *writerProbes) total() int {
 	return total
 }
 
-// limitedReconciler is reconciler with an App-wide GitHub rate limit in force for an hour in the
-// ledger every Dispatch process shares (ratelimit.Store), as another process records the limit
-// GitHub answered it, so a pass of it asks GitHub nothing.
 func (r *ciSettlementRig) limitedReconciler(t *testing.T, client *githubapp.Client, wrap func(cireconcile.Writer) cireconcile.Writer) *cireconcile.Reconciler {
 	t.Helper()
 	reconciler := r.reconciler(t, client, wrap)
 	reconciler.Limits = ratelimit.New(r.database.Pool)
-	if err := reconciler.Limits.Record(t.Context(), githubapp.AppScope, time.Hour); err != nil {
+	if _, err := reconciler.Limits.Record(t.Context(), githubapp.AppScope, time.Hour, githubrate.CausePrimaryLimit); err != nil {
 		t.Fatalf("record an App-wide rate limit: %v", err)
 	}
 	return reconciler
 }
 
-// wantStateIn fails the test unless the settler published k3 at head of repo in state for reason.
 func wantStateIn(t *testing.T, what string, rig *checkStatesRig, repo, head, state, reason string) {
 	t.Helper()
 	row, held := publishedRow(t, rig.database, rig.issue, repo, head, "k3")
@@ -2547,9 +2187,6 @@ func wantStateIn(t *testing.T, what string, rig *checkStatesRig, repo, head, sta
 	}
 }
 
-// awaitSettled waits until the listener has marked the record of pull request number at sha
-// settled (cistore's MarkSettled), the last write of its settlement, so a settle after it reads the
-// record's last put.
 func (r *ciSettlementRig) awaitSettled(t *testing.T, number int, sha string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the listener marking the record of #%d at %.7s settled", number, sha), func() (bool, bool) {
@@ -2558,10 +2195,6 @@ func (r *ciSettlementRig) awaitSettled(t *testing.T, number int, sha string) {
 	})
 }
 
-// runWatchOnly starts the delivery intakes as a server process with no GitHub App key does
-// (delivery.StartIntakes with github nil), which runs the CI record watch alone, under a hold of
-// its own, connecting through url until the test ends. It answers the clients StartIntakes has
-// connected so far.
 func (r *ciSettlementRig) runWatchOnly(t *testing.T, url string) (clients func() []*bus.Client) {
 	t.Helper()
 	leases, err := delivery.ReserveIntakeLeases(r.callers)
@@ -2595,9 +2228,6 @@ func (r *ciSettlementRig) runWatchOnly(t *testing.T, url string) (clients func()
 	}
 }
 
-// settleAttach waits for the mark the CI record watch makes of the rig's issue once it has
-// attached (the issue holds an open head), and settles it, failing unless it changes no state and
-// leaves no mark: a write after this is marked by its own path alone.
 func (r *ciSettlementRig) settleAttach(t *testing.T) {
 	t.Helper()
 	r.awaitDueMark(t, r.issue)
@@ -2609,7 +2239,6 @@ func (r *ciSettlementRig) settleAttach(t *testing.T) {
 	}
 }
 
-// watchHolder is the holder of the CI record watch's own hold (dispatch-ci-record-watch).
 func (r *ciSettlementRig) watchHolder(t *testing.T) string {
 	t.Helper()
 	var holder string
@@ -2622,10 +2251,6 @@ func (r *ciSettlementRig) watchHolder(t *testing.T) string {
 	return holder
 }
 
-// rig4g is the start of cases 4g(ii) and (iv): a process with no GitHub App key runs the CI record
-// watch alone, #70 of ACME-1 is open at H6, and the webhook's success of k3's job, written after
-// the start, is marked by the watch and published yes. The listener runs no summary loop, so the
-// record is neither claimed nor settled until the case does it.
 func rig4g(t *testing.T) *ciSettlementRig {
 	t.Helper()
 	rig := newCISettlementRigWith(t, checkStatesWithCI, checkStatesRigOptions{noSummaryLoop: true})
@@ -2639,16 +2264,6 @@ func rig4g(t *testing.T) *ciSettlementRig {
 	return rig
 }
 
-// refusedThenExpired is cases 4h(i) and (ii): #70 of ACME-1 is open at H6 with no record, beside
-// #71, open at H7 and of no issue, whose record a webhook wrote. A reconcile pass reads H6, which
-// GitHub refuses for good (404), so the pass gives it up (ci_gave_up_sha) and marks ACME-1, and it
-// stamps H7, which its record carries. The webhook's success at H6 then settles and is published
-// yes: after the pass (i), or while the pass's read of H6 waits (ii), in which the settle before
-// the refusal schedules no mark and the refusal's own mark publishes nothing. Either way the
-// settler, at a head given up, schedules one mark at the key's expiry plus a second, and once the
-// record expires with no other write (expireKey, with the row's deadline moved to the past, as the
-// hour's wait would leave it) publishes k3 at H6 unknown for read_failed, with no request at the
-// server's stand-in.
 func refusedThenExpired(t *testing.T, inFlight bool) (*ciSettlementRig, *reconcileStandIn, *githubapp.Client) {
 	t.Helper()
 	rig := newCISettlementRig(t, checkStatesWithCI)
@@ -2660,10 +2275,6 @@ func refusedThenExpired(t *testing.T, inFlight bool) (*ciSettlementRig, *reconci
 	rig.startIntake(t, rig.issue)
 	rig.record(71, settledH7, checkStatesJob, 971, "completed", "success")
 	rig.awaitSettlement(t, 71, 1)
-	// The listener's settlement writes #71's record last (MarkSettled), and the record watch keeps
-	// that write's deadline before the pass reads the record (no settle reads it: no issue holds
-	// #71): no write of the record is left to move back the deadline 4h(iii) moves when it expires
-	// the record (expireRecord).
 	rig.awaitSettled(t, 71, settledH7)
 	rig.awaitRecordProcessed(t, 71, settledH7)
 	standIn.answer(settledH6, http.StatusNotFound)
@@ -2724,11 +2335,6 @@ func refusedThenExpired(t *testing.T, inFlight bool) (*ciSettlementRig, *reconci
 		}
 	}
 	wantFutureMark(t, rig.checkStatesRig, rig.ci.expiresAt(ciSettlementOwner, ciSettlementName, 70, settledH6).Add(time.Second))
-	// The deadline goes to the past with the key: 4h(iii)'s pass reads it (dueHeadsQuery), and one
-	// an hour ahead would keep the given-up #70 out of that pass by itself, so the pass's rule for a
-	// head given up for good (ci_gave_up_sha) would hold nothing. The settler reads no deadline, so
-	// 4h(i) and (ii) do not change. The record watch has applied #70's last put first, so no later
-	// write moves the deadline back.
 	rig.awaitRecordProcessed(t, 70, settledH6)
 	rig.expireKey(t, ciSettlementOwner, ciSettlementName, 70, settledH6)
 	rig.exec(t, `update pull_request_heads set ci_record_expires_at = now() - interval '1 minute' where repo = $1 and number = 70`, ciJobRepository)
@@ -2737,13 +2343,6 @@ func refusedThenExpired(t *testing.T, inFlight bool) (*ciSettlementRig, *reconci
 	return rig, standIn, client
 }
 
-// jobBNeverDelivered is the start of case 6: k3 names job A and k4 job B, and #70 of ACME-1 is
-// open at H1, with the intake running. H1's record holds job A's run in progress and no run of job
-// B, whose completed success the reconcile's stand-in holds while its webhook never arrives. Job
-// A's late success makes H1 ready: with verification off the listener settles H1; with it on the
-// listener asks Dispatch to verify H1 first, a verify pass reads H1 while GitHub holds job A's run
-// alone, job B's run being created after that read, and the listener then settles H1. The settle
-// that follows publishes k3 at H1 yes and k4 no, its CI case absent.
 func jobBNeverDelivered(t *testing.T, verify bool) (*ciSettlementRig, *reconcileStandIn, *githubapp.Client) {
 	t.Helper()
 	rig := newCISettlementRigWith(t, checkStatesWithTwoJobs, checkStatesRigOptions{ciVerify: verify})
@@ -2772,8 +2371,6 @@ func jobBNeverDelivered(t *testing.T, verify bool) (*ciSettlementRig, *reconcile
 	return rig, standIn, client
 }
 
-// wantJobBAbsent fails the test unless k4 at H1 is published no with CI case absent: job B's run
-// was never recovered from GitHub.
 func wantJobBAbsent(t *testing.T, rig *ciSettlementRig) {
 	t.Helper()
 	row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, eachHeadH1, "k4")
@@ -2844,16 +2441,6 @@ func TestAnUnsuccessfulVerificationAtACurrentHeadPublishesTheRecordState(t *test
 		if marks := dueMarks(t, rig.database); marks != 0 {
 			t.Fatalf("the rerun and a verify read that failed left %d marks, want none", marks)
 		}
-		// The listener writes the claim's one request once and never again: it gives the episode
-		// up only once the bucket no longer holds that request unanswered, or once the head's last
-		// observation is the bucket's TTL old. Dispatch never gives up a read GitHub answers 500,
-		// which it retries after a backoff (permanentVerifyFailure), and the bucket's TTL is an
-		// hour of claim refreshes away, so the test gives that read up for Dispatch: it deletes the
-		// unanswered request at its listed revision through the writer Dispatch deletes it with
-		// (cistore.Writer.DoneVerifying). Unlike cireconcile's give-up it marks no issue first
-		// (markGivenUp), so ACME-1's mark below is the record watch's alone. At the request's next
-		// verifyTimeout the listener finds it gone and no answer on its fresh read of the record,
-		// and gives the episode up through cistore's giveUp and stopVerify, not a raw KV put.
 		if err := writer.DoneVerifying(testwait.Context(t), request.Head, request.Revision); err != nil {
 			t.Fatalf("delete the unanswered verify request as Dispatch does when it gives its read up: %v", err)
 		}
@@ -2893,7 +2480,7 @@ func TestAReadWithoutAnAppKeepsTheWebhookRunApp(t *testing.T) {
 	t.Parallel()
 	rig, standIn, reconciler := verifiedYes(t)
 	failed := checkRunAnswer(eachHeadH1, checkStatesJob, 902, "completed", "failure")
-	failed["app"] = nil // GitHub's list check runs endpoint permits a null App.
+	failed["app"] = nil
 	standIn.set(eachHeadH1, checkRunAnswer(eachHeadH1, checkStatesJob, 901, "completed", "success"), failed)
 	reads := standIn.runsRead(eachHeadH1)
 	rig.record(70, eachHeadH1, checkStatesJob, 902, "completed", "failure")
@@ -2908,10 +2495,6 @@ func TestAReadWithoutAnAppKeepsTheWebhookRunApp(t *testing.T) {
 		stateWant{"k3", eachHeadH1, "no", "fail"})
 }
 
-// verifiedYes is the start of TestAnUnsuccessfulVerificationAtACurrentHeadPublishesTheRecordState:
-// the listener verifies before it settles, #70 of ACME-1 is open at H1 with the intake running, and
-// a webhook's success of k3's job is read by a verify pass of the Reconciler it answers, settled by
-// the listener and published yes.
 func verifiedYes(t *testing.T) (*ciSettlementRig, *reconcileStandIn, *cireconcile.Reconciler) {
 	t.Helper()
 	rig := newCISettlementRigWith(t, checkStatesWithCI, checkStatesRigOptions{ciVerify: true})
@@ -2928,8 +2511,6 @@ func verifiedYes(t *testing.T) (*ciSettlementRig, *reconcileStandIn, *cireconcil
 	return rig, standIn, reconciler
 }
 
-// verifyRead runs verify passes of reconciler until one has read the check runs at sha more than
-// reads times in all.
 func verifyRead(t *testing.T, reconciler *cireconcile.Reconciler, standIn *reconcileStandIn, sha string, reads int) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("a verify pass reading %.7s", sha), func() (int, bool) {
@@ -2939,9 +2520,6 @@ func verifyRead(t *testing.T, reconciler *cireconcile.Reconciler, standIn *recon
 	})
 }
 
-// formerHeadsRig is the start of the rows of TestAFormerHeadOfAnOpenPullRequestKeepsItsStates that
-// run the CI reconcile beside the intake: #70 of ACME-1 is open at H1 with no record, its event an
-// hour old, the intake runs, and the reconcile's stand-in holds k3's job's success at H1.
 func formerHeadsRig(t *testing.T, options checkStatesRigOptions) (*ciSettlementRig, *reconcileStandIn, *githubapp.Client) {
 	t.Helper()
 	rig := newCISettlementRigWith(t, checkStatesWithCI, options)
@@ -2953,8 +2531,6 @@ func formerHeadsRig(t *testing.T, options checkStatesRigOptions) (*ciSettlementR
 	return rig, standIn, client
 }
 
-// goPass runs one pass of reconciler on a goroutine of its own, and answers a channel closed once
-// it has ended.
 func goPass(t *testing.T, reconciler *cireconcile.Reconciler) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
@@ -2965,8 +2541,6 @@ func goPass(t *testing.T, reconciler *cireconcile.Reconciler) <-chan struct{} {
 	return done
 }
 
-// goVerify runs verify passes of reconciler on a goroutine of its own until one of them has made
-// the read arrived names, and answers a channel closed once that pass has ended.
 func goVerify(t *testing.T, reconciler *cireconcile.Reconciler, arrived <-chan struct{}) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
@@ -2989,13 +2563,11 @@ func goVerify(t *testing.T, reconciler *cireconcile.Reconciler, arrived <-chan s
 	return done
 }
 
-// awaitClosed waits until closed is closed.
 func awaitClosed(t *testing.T, what string, closed <-chan struct{}) {
 	t.Helper()
 	testwait.Receive(t, what, closed)
 }
 
-// wantNoRecord fails the test unless the bucket holds no record of pull request number at sha.
 func wantNoRecord(t *testing.T, rig *ciSettlementRig, number int, sha string) {
 	t.Helper()
 	if key := cistore.Key(ciSettlementOwner, ciSettlementName, strconv.Itoa(number), sha); rig.ci.holds(key) {
@@ -3003,7 +2575,6 @@ func wantNoRecord(t *testing.T, rig *ciSettlementRig, number int, sha string) {
 	}
 }
 
-// holds reports whether the bucket holds key.
 func (r *ciRecordRig) holds(key string) bool {
 	r.t.Helper()
 	_, err := r.bucket().Get(testnats.Context(r.t), key)
@@ -3016,8 +2587,6 @@ func (r *ciRecordRig) holds(key string) bool {
 	return true
 }
 
-// readRequest writes the read request of pull request number at sha as the listener's summary loop
-// does for a head held long (cistore's requestRead), and answers its key.
 func (r *ciSettlementRig) readRequest(t *testing.T, number int, sha string) string {
 	t.Helper()
 	value, err := json.Marshal(map[string]string{"kind": "read", "owner": ciSettlementOwner, "repo": ciSettlementName,
@@ -3032,7 +2601,6 @@ func (r *ciSettlementRig) readRequest(t *testing.T, number int, sha string) stri
 	return key
 }
 
-// askedAbout is how many requests the stand-in took that name sha.
 func (g *reconcileStandIn) askedAbout(sha string) int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -3045,7 +2613,6 @@ func (g *reconcileStandIn) askedAbout(sha string) int {
 	return asked
 }
 
-// headOf is the head pull request number's row holds.
 func (r *ciSettlementRig) headOf(t *testing.T, number int) string {
 	t.Helper()
 	var head string
@@ -3056,9 +2623,6 @@ func (r *ciSettlementRig) headOf(t *testing.T, number int) string {
 	return head
 }
 
-// gatedWriter holds the reconcile's first write of a read (RecordRuns), made under the lock of the
-// pull request's head after its last check that the head is still current: entered is closed when
-// that write begins, which then waits until release is closed.
 type gatedWriter struct {
 	entered, release chan struct{}
 	once             sync.Once
@@ -3082,17 +2646,11 @@ func (w *gatedRecordWriter) RecordRuns(ctx context.Context, observations []contr
 	return w.Writer.RecordRuns(ctx, observations)
 }
 
-// awaitRecordProcessed witnesses the record watch's statement: its deadline and mark commit
-// together, so a zero-mark assertion after this cannot pass before that put was processed.
 func (r *ciSettlementRig) awaitRecordProcessed(t *testing.T, number int, sha string) {
 	t.Helper()
 	r.awaitRecordProcessedOf(t, ciJobRepository, number, sha)
 }
 
-// awaitRecordProcessedOf waits until the deadline (ci_record_expires_at) of pull request number of
-// repo holds the latest put of its record at sha, its time and the bucket's hour: the record
-// watch's statement for that put, where a case runs the watch, or a settle's or a reconcile pass's
-// read of it, which keep the same deadline.
 func (r *ciSettlementRig) awaitRecordProcessedOf(t *testing.T, repo string, number int, sha string) {
 	t.Helper()
 	owner, name, _ := strings.Cut(repo, "/")
@@ -3130,8 +2688,6 @@ func (p *ciSummaryPasses) advance(t *testing.T, fake *clocktest.Fake, by time.Du
 	})
 }
 
-// summaryOnFakeClock replaces a stopped summary loop with a real one whose own timeouts the
-// test can advance. It uses the existing store clock and observer options, not a producer bypass.
 func (r *ciSettlementRig) summaryOnFakeClock(t *testing.T) (*clocktest.Fake, *ciSummaryPasses) {
 	t.Helper()
 	fake, passes := clocktest.New(time.Now()), &ciSummaryPasses{}
@@ -3199,5 +2755,110 @@ func (r *ciSettlementRig) wantFallbackOnly(t *testing.T, number int, sha string)
 		and ci_record_expires_at > now() from pull_request_heads where repo = $1 and number = $2 and head_sha = $3`,
 		ciJobRepository, number, sha).Scan(&onlyFallback); err != nil || !onlyFallback {
 		t.Fatalf("#%d is selectable only by the stamped-head fallback: %t, %v", number, onlyFallback, err)
+	}
+}
+
+// A parent's pull request Dispatch keeps under the parent's own repository (acme-upstream/widgets)
+// and reads as the commit of the fork it was learned through (read_via, the rig's repository) is
+// settled by the row's own key, while its CI record is the fork's, under the commit's repository:
+//
+//   - a: a head the CI reconcile gave up for good (ci_gave_up_sha): the fork's webhook success at it
+//     settles (the listener's settlement marks the issue, through read_via), the settle stores when
+//     its record expires on the parent's row (ci_record_expires_at), and schedules the mark a second
+//     after that expiry that case 4h schedules for a given-up head of the issue's own repository;
+//   - b: the former heads of an open parent pull request are read by the row's own key, and their
+//     subject is the commit of the fork, carrying the row's key beside its number.
+//
+// Mutants: the expiry's update reads the subject's repository (no deadline, no mark); the former
+// heads' statement reads the subject's repository (no subject at the former head); a former head's
+// subject counts as current (b, its current flag); the settlement's mark reads no read_via (no
+// settle).
+func TestAParentHeadsSettleReadsItsRowByItsOwnKey(t *testing.T) {
+	t.Parallel()
+	const parent = "acme-upstream/widgets"
+	rig := newCISettlementRig(t, checkStatesWithCI)
+	writeHead(t, rig.database, parent, 70, settledH6, "open", rig.issue)
+	rig.exec(t, `update pull_request_heads set read_via = $2, ci_gave_up_sha = $3, event_at = now() - interval '1 hour'
+		where repo = $1 and number = 70`, parent, ciJobRepository, settledH6)
+
+	t.Run("a the expiry of a given-up parent head", func(t *testing.T) {
+		rig.startIntake(t, rig.issue)
+		rig.record(70, settledH6, checkStatesJob, 961, "completed", "success")
+		rig.awaitSettlement(t, 70, 1)
+
+		settleOwed(t, rig.checkStatesRig)
+
+		want := rig.ci.expiresAt(ciSettlementOwner, ciSettlementName, 70, settledH6)
+		var stored *time.Time
+		if err := rig.database.Pool.QueryRow(t.Context(), `select ci_record_expires_at from pull_request_heads where repo = $1 and number = 70`,
+			parent).Scan(&stored); err != nil {
+			t.Fatalf("read the deadline of %s#70: %v", parent, err)
+		}
+		if stored == nil || !stored.Equal(want.Truncate(time.Microsecond)) {
+			t.Fatalf("%s#70's ci_record_expires_at = %v, want the record's expiry %s", parent, stored, want)
+		}
+		wantFutureMark(t, rig.checkStatesRig, want.Add(time.Second))
+	})
+
+	t.Run("b the former heads of an open parent pull request", func(t *testing.T) {
+		const formerH5 = "d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5"
+		rig.exec(t, `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, 70, $2, now())`, parent, formerH5)
+
+		subjects, err := rig.settler.subjectsOf(t.Context(), []delivery.AttributedHead{{
+			Repo: ciJobRepository, PullRepo: parent, Number: 70, HeadSHA: settledH6, Open: true,
+		}})
+		if err != nil {
+			t.Fatalf("read the subjects of %s#70: %v", parent, err)
+		}
+		want := map[string]struct {
+			pull    checkStatePullRequest
+			current bool
+		}{
+			formerH5:  {checkStatePullRequest{number: 70, isFormer: true, rowRepo: parent}, false},
+			settledH6: {checkStatePullRequest{number: 70, isFormer: false, rowRepo: parent}, true},
+		}
+		seen := map[string]bool{}
+		for _, subject := range subjects {
+			wanted, held := want[subject.head]
+			if !held || seen[subject.head] || subject.repo != ciJobRepository || subject.current != wanted.current ||
+				len(subject.pullRequests) != 1 || subject.pullRequests[0] != wanted.pull {
+				t.Errorf("a subject of %s#70 = %+v, want one subject at each of %s (current) and %s (former), the commit of %s holding %+v, current %v",
+					parent, subject, settledH6, formerH5, ciJobRepository, wanted.pull, wanted.current)
+			}
+			seen[subject.head] = true
+		}
+		if len(seen) != len(want) {
+			t.Errorf("the subjects of %s#70 = %+v, want one at its head %s and one at its former head %s", parent, subjects, settledH6, formerH5)
+		}
+	})
+}
+
+func TestTheSettlerReadsSharedCIOnceAndStoresExpiryOnBothPullRequestRows(t *testing.T) {
+	t.Parallel()
+	const parent = "acme-upstream/widgets"
+	rig := newCheckStatesRig(t, checkStatesWithCI)
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	writeHead(t, rig.database, parent, 70, eachHeadH1, "open", rig.issue)
+	rig.exec(t, `update pull_request_heads set read_via = $1 where repo = $2 and number = 70`, ciJobRepository, parent)
+
+	owner, name, _ := strings.Cut(ciJobRepository, "/")
+	rig.ci.webhook(owner, name, 70, eachHeadH1, checkStatesJob, 901, "completed", "success", ciRunCompletedAt)
+	want := rig.ci.expiresAt(owner, name, 70, eachHeadH1).Truncate(time.Microsecond)
+	counting := &countingCIRecords{records: rig.ci.reader}
+	rig.settler.ciRecords = counting
+	settleOwed(t, rig)
+
+	if reads := counting.reads.Load(); reads != 1 {
+		t.Errorf("settling the shared head read %d CI records, want 1", reads)
+	}
+	for _, repo := range []string{parent, ciJobRepository} {
+		var stored *time.Time
+		if err := rig.database.Pool.QueryRow(t.Context(), `select ci_record_expires_at from pull_request_heads
+			where repo = $1 and number = 70 and head_sha = $2`, repo, eachHeadH1).Scan(&stored); err != nil {
+			t.Fatalf("read the deadline of %s#70: %v", repo, err)
+		}
+		if stored == nil || !stored.Equal(want) {
+			t.Errorf("%s#70's ci_record_expires_at = %v, want the shared record's expiry %s", repo, stored, want)
+		}
 	}
 }

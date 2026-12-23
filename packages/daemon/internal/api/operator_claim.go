@@ -1,9 +1,5 @@
 package api
 
-// The claim as the operator routes answer it: OperatorClaim and the views it is built from, and
-// the builders every operator route about a claim shares (operatorView, operatorAnswer). The
-// routes themselves are operator.go's.
-
 import (
 	"context"
 	"encoding/json"
@@ -30,111 +26,40 @@ import (
 // writes them rather than on every claim: ForgottenSession, ForgottenSessionFile and
 // PhaseNotRestarted.
 type OperatorClaim struct {
-	Token                claim.Token `json:"token"`
-	Tree                 string      `json:"tree"`
-	Issue                string      `json:"issue"`
-	Role                 claim.Role  `json:"role"`
-	Generation           uint64      `json:"generation"`
-	State                string      `json:"state"`
-	Session              string      `json:"session"`
-	SessionFile          string      `json:"sessionFile"`
-	ForgottenSession     string      `json:"forgottenSession,omitempty"`
-	ForgottenSessionFile string      `json:"forgottenSessionFile,omitempty"`
-	// PhaseNotRestarted is what the request did to the claim that the claim itself does not
-	// record, which only the retry sets (retryClaim). Both of its forms name a start that waits
-	// for its issue's admission slot (slotWait). The retry with `--fresh-session` also names
-	// what FreshSessionResponse.PhaseNotRestarted names (freshSession): the claim came back
-	// owing no task and the workflow refused that phase's restart, a start refused after the
-	// claim's session was left behind (refusedAfterTheForget), or this request stopped the claim
-	// and the machine refused the forget or the start that would have brought it back
-	// (notStartedAgain). It is absent everywhere else, a refused retry included, since that
-	// answer is the refusal itself and nothing of the claim changed.
-	PhaseNotRestarted string `json:"phaseNotRestarted,omitempty"`
-	// Locator is the claim's process, the runtime's nested shape; none while nothing runs.
-	Locator         *runtime.Locator `json:"locator,omitempty"`
-	Budgets         BudgetsView      `json:"budgets"`
-	UncertainStreak int              `json:"uncertainStreak"`
-	// Pending is the task the claim holds, until the turn it started ends.
-	Pending *DeliveryView `json:"pending,omitempty"`
-	// SuspendedBy is who suspended the agent while its claim is suspended: operator, controller,
-	// daemon, exit, released (its idle pod was released), or unknown (a suspension recorded before
-	// migration 0038), supervise.SuspendSource's values; absent otherwise. These routes are the one
-	// surface that serves it: a session parses every body it reads with the schema of its own
-	// contract, so a key an older contract does not know refuses the whole body at a plugin whose
-	// answer side predates the reader that drops an unknown key, and is dropped at every plugin
-	// after it (api.StrandedClaim).
-	SuspendedBy string `json:"suspendedBy,omitempty"`
-	// SuspensionHeld is a suspension the machine holds for the agent's turn (supervise's
-	// holdSuspension); absent when none is.
-	SuspensionHeld bool `json:"suspensionHeld,omitempty"`
-	// SuspensionHeldBy is who asked for the suspension the machine holds, absent when none is
-	// held, and Compacting is whether the claim is working because its session is being
-	// compacted rather than because a turn is. ProcessGone is whether the runtime's last report
-	// of the process this claim still records found it gone, absent for a claim whose last
-	// report found it running and for one that records no process. The three are memory only,
-	// as SuspensionHeld is: the store writes none of them, so the state route, which reads
-	// claims from the store, would serve a constant for each, and these routes, which read the
-	// live machine, are the one surface that carries them (internal/api's recordfields.go).
-	SuspensionHeldBy string `json:"suspensionHeldBy,omitempty"`
-	Compacting       bool   `json:"compacting,omitempty"`
-	ProcessGone      bool   `json:"processGone,omitempty"`
-	// PluginContract is the contract the claim's current registration declared, 0 when none
-	// recorded, always emitted.
-	PluginContract int `json:"pluginContract"`
-	// UpdateRound is the update round the claim is in, absent when none is open: the pod's drift
-	// round (`pod:<pod uid>`), shared by every claim of that pod, which is the one round this
-	// daemon opens. This claim's own plugin round (`plugin:<daemon contract>`) is an earlier
-	// daemon's, which a boot ends (internal/daemon's endPluginRounds). Once its worker has answered, the process is waiting to
-	// be replaced and the daemon holds the claim's next task. UpdateHead is the commit the worker
-	// reported as its issue branch's head at origin when it answered, absent until it answers and
-	// for a worker that reported none; it is the worker's word, which nothing verifies.
-	UpdateRound string `json:"updateRound,omitempty"`
-	UpdateHead  string `json:"updateHead,omitempty"`
-	// LastTurnStart and LastTurnEnd are when the claim's agent last began a turn and last ended
-	// one, each absent until that happens, and both absent for a claim that last ran before this
-	// release recorded them. An operator reads them to tell a worker still making progress from
-	// one wedged in a turn or idle since long before now.
-	LastTurnStart *time.Time `json:"lastTurnStart,omitempty"`
-	LastTurnEnd   *time.Time `json:"lastTurnEnd,omitempty"`
-	// LastDeathCause is why the claim's process was last found gone, LastStartFailure why its last
-	// start did not produce a running agent, and LastReady when its agent last said it could be
-	// prompted. Each is absent until it happens, and the two causes are kept apart because they
-	// answer different questions: a claim that cannot start and a claim that keeps dying are
-	// different faults. LastDeathAt and LastStartFailureAt are when the daemon recorded the cause
-	// beside each, set and cleared only with it, as supervise.Claim.LastDeathAt states. LastDeathAt
-	// dates the death: a LastDeathAt before LastReady is a death the running agent survived. The
-	// claim drops its start failure, with its time, when its agent says it is ready
-	// (supervise.Claim.LastStartFailure says which older claims can still hold one from before).
-	LastDeathCause     string     `json:"lastDeathCause,omitempty"`
-	LastDeathAt        *time.Time `json:"lastDeathAt,omitempty"`
-	LastStartFailure   string     `json:"lastStartFailure,omitempty"`
-	LastStartFailureAt *time.Time `json:"lastStartFailureAt,omitempty"`
-	LastReady          *time.Time `json:"lastReady,omitempty"`
-	// Step is what the daemon last saw this claim's agent do (supervise.StepRecord, api.StepView),
-	// absent for a claim whose agent has neither begun a turn nor made a call the daemon saw.
-	// These routes are the only surface a controller's record reaches: internal/projection puts
-	// the controller's claim on no issue, so no claim view of the state carries it, and `legion
-	// claims list` is where an operator reads what a stuck controller is doing.
-	Step *StepView `json:"step,omitempty"`
-	// Failure is why the claim failed: the one word the site that failed it chose, the sentence
-	// that site wrote beside it, the moment and the four counts it failed with
-	// (ClaimFailureView, FailureViewOf). It is absent for a claim the daemon holds no cause and
-	// sentence for — one that never failed, and one that has been given another run since, which
-	// is what clears the record (supervise's retry and launchNow) — and stands on a claim an
-	// operator retired after it failed, which is what lets the seat reading it say why that
-	// worker is gone.
-	Failure *ClaimFailureView `json:"failure,omitempty"`
-	// LeakCheckCause is the sentence the claim's latest launch try was refused with because the
-	// shared public leak check could not be installed in the role's pod
-	// (supervise.Claim.LeakCheckCause, ClaimView.LeakCheckCause), absent when that try started
-	// its process or failed for another reason. The controller's claim is on no claim view of the
-	// state, so these routes are where its cause is read.
-	LeakCheckCause string `json:"leakCheckCause,omitempty"`
-	// LaunchProfile is the role profile the claim's latest launch ran, `legacy` or `rebuilt`
-	// (supervise.Claim.LaunchProfile, ClaimView.LaunchProfile), absent where the claim_launches
-	// row of that launch names none or the claim has none. The controller's claim is on no claim
-	// view of the state, so these routes are where its launch's profile is read.
-	LaunchProfile string `json:"launchProfile,omitempty"`
+	Token                claim.Token       `json:"token"`
+	Tree                 string            `json:"tree"`
+	Issue                string            `json:"issue"`
+	Role                 claim.Role        `json:"role"`
+	Generation           uint64            `json:"generation"`
+	State                string            `json:"state"`
+	Session              string            `json:"session"`
+	SessionFile          string            `json:"sessionFile"`
+	ForgottenSession     string            `json:"forgottenSession,omitempty"`
+	ForgottenSessionFile string            `json:"forgottenSessionFile,omitempty"`
+	PhaseNotRestarted    string            `json:"phaseNotRestarted,omitempty"`
+	Locator              *runtime.Locator  `json:"locator,omitempty"`
+	Budgets              BudgetsView       `json:"budgets"`
+	UncertainStreak      int               `json:"uncertainStreak"`
+	Pending              *DeliveryView     `json:"pending,omitempty"`
+	SuspendedBy          string            `json:"suspendedBy,omitempty"`
+	SuspensionHeld       bool              `json:"suspensionHeld,omitempty"`
+	SuspensionHeldBy     string            `json:"suspensionHeldBy,omitempty"`
+	Compacting           bool              `json:"compacting,omitempty"`
+	ProcessGone          bool              `json:"processGone,omitempty"`
+	PluginContract       int               `json:"pluginContract"`
+	UpdateRound          string            `json:"updateRound,omitempty"`
+	UpdateHead           string            `json:"updateHead,omitempty"`
+	LastTurnStart        *time.Time        `json:"lastTurnStart,omitempty"`
+	LastTurnEnd          *time.Time        `json:"lastTurnEnd,omitempty"`
+	LastDeathCause       string            `json:"lastDeathCause,omitempty"`
+	LastDeathAt          *time.Time        `json:"lastDeathAt,omitempty"`
+	LastStartFailure     string            `json:"lastStartFailure,omitempty"`
+	LastStartFailureAt   *time.Time        `json:"lastStartFailureAt,omitempty"`
+	LastReady            *time.Time        `json:"lastReady,omitempty"`
+	Step                 *StepView         `json:"step,omitempty"`
+	Failure              *ClaimFailureView `json:"failure,omitempty"`
+	LeakCheckCause       string            `json:"leakCheckCause,omitempty"`
+	LaunchProfile        string            `json:"launchProfile,omitempty"`
 }
 
 // BudgetsView is the claim's retry counters (`supervise.Budgets`).
@@ -163,55 +88,24 @@ func BudgetsViewOf(b supervise.Budgets) BudgetsView {
 // turn a send started; each absent until it happens. SendFailures, LastSendFailureAt and
 // LastSendError stand beside them as the record of the sends that did not get that far.
 type DeliveryView struct {
-	ID string `json:"id"`
-	// Task is the task's text, with every occurrence of a look's id withheld (withheldTask): the
-	// look id is secret, and only the look's own task, in the session of the checking role, gives
-	// it (R3 of dispatch://INFRA-3518). The controller under `controller: operator` reaches these
-	// routes, so no field of the view serves the id either.
-	Task string `json:"task"`
-	// Phase is the issue phase the task was queued for, and empty for a task of no phase — an
-	// operator's own, an architect's. With the issue's generation, and at step the role of the
-	// task's current place, it is what says whether a pending task is still the work to
-	// do, so an operator reading a claim can see it rather than infer it from the task's prose.
-	Phase       phase.Phase `json:"phase,omitempty"`
-	QueuedAt    time.Time   `json:"queuedAt"`
-	DeliveredAt *time.Time  `json:"deliveredAt,omitempty"`
-	ConfirmedAt *time.Time  `json:"confirmedAt,omitempty"`
-	// Interrupted is a task a process died in a turn of: it is sent behind the sentence saying so
-	// (`supervise.Delivery.Interrupted`). Absent for every other task.
-	Interrupted bool `json:"interrupted,omitempty"`
-	// SendFailures, LastSendFailureAt and LastSendError are how many sends of this task came
-	// back from their own send goroutine without reaching a turn, when the last of them failed
-	// and the error it failed with (`supervise.Delivery.SendFailures` and its two companions).
-	// They are a diagnosis record rather than a budget: the budget is the claim's
-	// `promptFailures` and `promptRetires`, which only a charged failure spends, while these
-	// count every send that failed there, charged or not — a send lost to the transport is
-	// charged nothing and retried for ever, and that is the stall this exists to name. A prompt
-	// the agent acknowledged and then refused is charged and read in the budget instead. A send
-	// that reaches a turn clears all three, so a pending task no send has failed for carries
-	// none of them on the wire.
-	SendFailures      int        `json:"sendFailures,omitempty"`
-	LastSendFailureAt *time.Time `json:"lastSendFailureAt,omitempty"`
-	LastSendError     string     `json:"lastSendError,omitempty"`
+	ID                string      `json:"id"`
+	Task              string      `json:"task"`
+	Phase             phase.Phase `json:"phase,omitempty"`
+	QueuedAt          time.Time   `json:"queuedAt"`
+	DeliveredAt       *time.Time  `json:"deliveredAt,omitempty"`
+	ConfirmedAt       *time.Time  `json:"confirmedAt,omitempty"`
+	Interrupted       bool        `json:"interrupted,omitempty"`
+	SendFailures      int         `json:"sendFailures,omitempty"`
+	LastSendFailureAt *time.Time  `json:"lastSendFailureAt,omitempty"`
+	LastSendError     string      `json:"lastSendError,omitempty"`
 }
 
 // OperatorClaims is the list route's answer, in token order, with what the daemon's last
 // pod-update sweep decided beside the claims.
 type OperatorClaims struct {
-	Claims []OperatorClaim `json:"claims"`
-	// PodUpdateRounds is the sweep's own last word, which no claim row carries: a claim shows the
-	// round it is in, and nothing on it says why the drifted issue beside it was given none. It
-	// is a pointer so that a reader can tell an answer that carries no record at all — a daemon
-	// of a release before this field — from one whose first sweep has not run, which carries the
-	// zero record and says so in `swept` (cmd/legion's podUpdateRoundsLine). The list route
-	// fills it on every answer, so only a daemon too old to know the field serves one without it.
+	Claims          []OperatorClaim  `json:"claims"`
 	PodUpdateRounds *PodUpdateRounds `json:"pod_update_rounds"`
-	// Next is the token of the last claim of a page after which more claims follow: the `after`
-	// of the next page's request. A page after which none follows, and every answer that is no
-	// page (a request for every claim, one token or one issue), carries none, so a reader pages
-	// until an answer has no next — and a daemon before pages, which answers every claim with no
-	// next, ends a new reader's paging at its first answer.
-	Next string `json:"next,omitempty"`
+	Next            string           `json:"next,omitempty"`
 }
 
 // MarshalJSON keeps `claims` an array on the wire, empty rather than `null`, and
@@ -243,17 +137,10 @@ func (c OperatorClaims) MarshalJSON() ([]byte, error) {
 // states nothing. Each limit is nil for a key legion.yaml does not set, which is no limit rather
 // than a limit of none. Every list is in issue-key order.
 type PodUpdateRounds struct {
-	Swept bool `json:"swept"`
-	// MaxOpenRounds and RoundsPerMinute are `pod_update_max_open_rounds` and
-	// `pod_update_rounds_per_minute` as the configuration holds them.
-	MaxOpenRounds   *int `json:"max_open_rounds"`
-	RoundsPerMinute *int `json:"rounds_per_minute"`
-	// InRound is every issue that held one of the project's open-round slots at that sweep, the
-	// issues the sweep opened a round for among them.
-	InRound []string `json:"in_round"`
-	// WaitingOnMaxOpenRounds and WaitingOnRoundsPerMinute are the drifted issues each limit held
-	// back at that sweep. An issue both limits held back is under the limit on open rounds alone:
-	// that is the one which will still hold it back at the next sweep.
+	Swept                    bool     `json:"swept"`
+	MaxOpenRounds            *int     `json:"max_open_rounds"`
+	RoundsPerMinute          *int     `json:"rounds_per_minute"`
+	InRound                  []string `json:"in_round"`
 	WaitingOnMaxOpenRounds   []string `json:"waiting_on_max_open_rounds"`
 	WaitingOnRoundsPerMinute []string `json:"waiting_on_rounds_per_minute"`
 }
@@ -272,12 +159,6 @@ func (r PodUpdateRounds) MarshalJSON() ([]byte, error) {
 	return json.Marshal(out)
 }
 
-// operatorView is one claim as every operator route answers it: the claim as the machine or the
-// store holds it, and the step record the store holds. The record is passed on its own because a
-// machine's Claim.Step is the copy it was built with and nothing writes it again (supervise's
-// putStep, store.PutClaimStep): taking it off c would let an answer carry that boot-time copy by
-// forgetting to replace it, so the caller has to say which record it serves (operatorAnswer,
-// list).
 func operatorView(c supervise.Claim, step supervise.StepRecord) OperatorClaim {
 	view := OperatorClaim{
 		Token:              c.Token,
@@ -321,18 +202,8 @@ func operatorView(c supervise.Claim, step supervise.StepRecord) OperatorClaim {
 	return view
 }
 
-// lookIDWithheld is what the operator claim view writes in a pending task's text in place of the
-// look id the task gives (withheldTask).
 const lookIDWithheld = "<look id withheld>"
 
-// withheldTask is the text of d as the operator claim view writes it: every occurrence of the look
-// id its delivery holds (supervise.Delivery.LookID) replaced by lookIDWithheld, and the id that
-// each look-id line of the text gives too (withheldLookIDLines). The second covers a look's task
-// whose delivery holds no look id, or another look's, while its text gives the look's id: a
-// delivery the release before wrote after a rollback (docs/rollbacks/20261127171352_production_check_look_id.md, "Rolling back the
-// release whose look report gives its look id"). A task that names no look has no such line and
-// stays as it is. The rest of the text stays, so an operator still reads which check, which look
-// and which wake the task is of.
 func withheldTask(d supervise.Delivery) string {
 	task := d.Task
 	if d.LookID != "" {
@@ -341,9 +212,6 @@ func withheldTask(d supervise.Delivery) string {
 	return withheldLookIDLines(task)
 }
 
-// withheldLookIDLines is task with the text between intake.LookIDLineOpen and
-// intake.LookIDLineClose of each look-id line (intake.LookIDLine) replaced by lookIDWithheld. A
-// line whose close is missing, and everything after it, stays.
 func withheldLookIDLines(task string) string {
 	if !strings.Contains(task, intake.LookIDLineOpen) {
 		return task
@@ -368,29 +236,6 @@ func withheldLookIDLines(task string) string {
 	return withheld.String()
 }
 
-// operatorAnswer is the answer every operator route about one claim writes: the claim its caller
-// read, with the step record read from the store. The caller passes the claim because the routes
-// do not read one alike — claimRequest reads the machine's published view, which never waits on a
-// launch that holds that machine, where every other route reads Machine.Claim and so waits out
-// the decision it has just made. The record is the fact and the machine's copy is a
-// snapshot of it: the daemon writes every step through a narrow call of its own and never reads
-// one back into the machine's claim (supervise's putStep, store.PutClaimStep), so a machine's
-// copy is the record as it stood when that machine was built — at this daemon's boot, for every
-// claim it re-adopted. These routes are the one surface a controller's record reaches and the
-// ones an operator runs on a worker that has stopped moving, so what they show has to be the
-// record the stall backstop reads rather than that snapshot, which is a call hours old, or none
-// at all, for every claim this daemon took up at boot.
-//
-// A read the store refuses answers the record absent — the `-` the listing already shows for a
-// claim in no open call — and logs the failure at Warn naming the claim and the error.
-//
-// Not a 500: the action the request reports has already landed, its decision made and its claim
-// written, so failing the request over a read beside it would read as a stop, a resume or a retry
-// that did not happen. Not the machine's own copy either: that copy is the boot-time snapshot
-// these routes exist to stop serving, and printing a call hours old as the call a worker is in
-// now is worse than printing none, because an operator reading it would take a worker that has
-// stopped moving for one still at work. An absent record says what the daemon knows: it could
-// not read what that claim's agent last did.
 func (s *server) operatorAnswer(ctx context.Context, c supervise.Claim) OperatorClaim {
 	step, err := s.supervisor.Step(ctx, c.Token)
 	if err != nil {
@@ -401,7 +246,6 @@ func (s *server) operatorAnswer(ctx context.Context, c supervise.Claim) Operator
 	return operatorView(c, step)
 }
 
-// instant is a time that may not have happened yet: the zero time is absent on the wire.
 func instant(t time.Time) *time.Time {
 	if t.IsZero() {
 		return nil

@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// openRunsOf is the place of each open run of key, as the store holds them (step_starts).
 func openRunsOf(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select kind || ':' || place from step_starts where issue = $1 and run = 'open' order by kind, place`, key)
@@ -33,8 +32,6 @@ func openRunsOf(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	return places
 }
 
-// obligationsOf is the kind of each obligation the workflow core holds open for task of key
-// (core_live_obligations), sorted.
 func obligationsOf(t *testing.T, pool *pgxpool.Pool, key, task string) []string {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select kind from core_live_obligations where core = $1 and issue = $2 and subject like $3 order by kind`,
@@ -49,14 +46,6 @@ func obligationsOf(t *testing.T, pool *pgxpool.Pool, key, task string) []string 
 	return kinds
 }
 
-// deliveredToCore stands for the outbox delivering each queued start of key that carries the
-// workflow core's owed effect (record.SuperviseRequest.OwedEffect): it tells the core the task
-// reached its claim, as the daemon's owedTaskDelivered does, which closes the start's obligation.
-// A fixture that then moves the issue on by hand (standsIn, seedAt), past the report that would
-// close that obligation in production, leaves the core no owe of a start no claim is still owed.
-// The rows stay queued, so a later start of their task is written over them. The runner waits in
-// the pool's fact gate and takes the project barrier (store.TransactScoped), so it runs on the
-// daemon's hand-out of pool (corePool), as every fact of this package's tests does.
 func deliveredToCore(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	runner := workflowcore.Runner(corePool(pool), workflowcore.New(adapterStore(engine), engine)).WithClock(engine)
@@ -72,8 +61,6 @@ func deliveredToCore(t *testing.T, pool *pgxpool.Pool, engine *Engine, key strin
 	}
 }
 
-// recordedSettles is a door to the workflow core that settles nothing and keeps each issue the
-// engine's settle of a fact hands it; every other event goes through door.
 type recordedSettles struct {
 	CoreEvents
 	settled []string
@@ -189,17 +176,13 @@ func TestAHeldRetroIsReleasedByTheFirstSettleAfterItsTreeRuns(t *testing.T) {
 	}
 }
 
-// busyAtWaitedStart is the engine as the workflow core's adapter reaches it (workflowcore.Engine),
-// but for the first start of a step that waited for its agent (StartWaitedStep): before it, busy
-// runs, as a start of another task of the same agent can between the core's agent_available and
-// the start it owes.
 type busyAtWaitedStart struct {
 	*Engine
 	busy func(ctx context.Context, tx pgx.Tx) error
 }
 
 func (b *busyAtWaitedStart) StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, role claim.Role,
-	owed record.ObligationRef, obligationGeneration uint64,
+	owed record.ObligationRef, obligationGeneration uint64, fresh bool,
 ) error {
 	if busy := b.busy; busy != nil {
 		b.busy = nil
@@ -207,10 +190,9 @@ func (b *busyAtWaitedStart) StartWaitedStep(ctx context.Context, tx pgx.Tx, issu
 			return err
 		}
 	}
-	return b.Engine.StartWaitedStep(ctx, tx, issue, id, role, owed, obligationGeneration)
+	return b.Engine.StartWaitedStep(ctx, tx, issue, id, role, owed, obligationGeneration, fresh)
 }
 
-// startsOfTaskStep is the starts of role in key's outbox of task's step.
 func startsOfTaskStep(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, task string) []record.SuperviseRequest {
 	t.Helper()
 	var of []record.SuperviseRequest
@@ -317,8 +299,6 @@ func TestAStartHandedBeforeTheCoresOwedStartWaitsBehindItAndStartsOnce(t *testin
 	}
 }
 
-// stepRecordsOf is each step record row of key's outbox, in queue order: "end <step>" for the end
-// of a run (its payload names a result), else "start <step>".
 func stepRecordsOf(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	t.Helper()
 	var records []string

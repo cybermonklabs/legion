@@ -17,19 +17,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The texts of task a in the tests of this file: the one its first step is told (seedTasks), and
-// the one a later version gives it.
 const (
 	aWas = "Do a."
 	aNow = "Do a. Write its manual too."
 )
 
-// twoRunning starts the plan of root, standing at admitted with its admission slot, of three
-// tasks, each step its own agent's: a, `implementer reviewer`, and b, `planner implementer:b`,
-// need nothing, and c, `tester`, needs both, so c is the task that merges. The first step starts a
-// at its implementer's step and b at its planner's, each told its own text, "Do a." and "Do b.",
-// and c waits. Each step keeps a phases row of its own, so a's implementer and b's planner each
-// have the row their start raised (heldTaskOf reads it on its task's scope).
 func twoRunning(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue) {
 	t.Helper()
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
@@ -44,8 +36,6 @@ func twoRunning(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Is
 	assertTask(t, tasks, "c", record.TaskWaiting, record.TaskPlace{})
 }
 
-// twoTasks is a version of the plan twoRunning writes: a with aText, b with bText and bSteps (its
-// steps as words), and c with cText.
 func twoTasks(t *testing.T, root record.Issue, version int, aText, bText string, bSteps []string, cText string) intake.PlanGiven {
 	t.Helper()
 	steps, err := plan.ParseSteps(strings.Join(bSteps, " "))
@@ -58,19 +48,14 @@ func twoTasks(t *testing.T, root record.Issue, version int, aText, bText string,
 		plan.Task{ID: "c", Text: cText, Needs: []string{"a", "b"}, Steps: []plan.Step{{Role: "tester"}}})
 }
 
-// bSteps are b's steps as twoRunning writes them.
 var bSteps = []string{"planner", "implementer:b"}
 
-// retextA applies version of the plan twoRunning writes that changes only a's text, to aNow, while
-// a and b run, and fails unless Legion takes it.
 func retextA(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue, version int) {
 	t.Helper()
 	mustTake(t, "the version that changes a's text alone", applyFacts(t, pool, engine)("version-a-text",
 		twoTasks(t, root, version, aNow, "Do b.", bSteps, "Do c.")))
 }
 
-// holdsText fails unless task holds want as the text of its task's block, a line of its own inside
-// the owner's fence, and holds no line other.
 func holdsText(t *testing.T, who, task, want, other string) {
 	t.Helper()
 	if !strings.Contains(task, "\n"+want+"\n") || strings.Contains(task, "\n"+other+"\n") {
@@ -78,14 +63,6 @@ func holdsText(t *testing.T, who, task, want, other string) {
 	}
 }
 
-// heldTaskOf is the task role's agent was given at the start of its step of task, of key's plan,
-// and holds until its send: the stored start task (record.RunEntry.Task) of the run of role's
-// step where task stands, read on task's own scope (onTask, Engine.entryRunOn). Each step a role
-// runs keeps a run of its own, and the task that stands where the issue stands, whose scope
-// Engine.phaseRow reads, need not be task: while a and b run (twoRunning), the issue stands in b's
-// planning, so the implementer's run read there is the run of b's second step, which no start has
-// raised. A send passes the held task through the send-time read of a held task (SentTask) as
-// every held task does.
 func heldTaskOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, role claim.Role) string {
 	t.Helper()
 	var run record.Run
@@ -100,10 +77,6 @@ func heldTaskOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task stri
 	return run.Entry.Task
 }
 
-// sentAt is held, the task role's agent was given at its step's start, as its send gives it on the
-// plan in force of key now (SentTask), for the plan task that start named: the plan task of the
-// role's newest queued start whose task is held (record.SuperviseRequest.PlanTask), which the
-// daemon carries onto the claim's pending task (supervise.Delivery.PlanTask) for its send.
 func sentAt(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role, held string) string {
 	t.Helper()
 	task, queued := "", false
@@ -183,7 +156,6 @@ func TestALaterVersionChangesTheTextOfOneOfTwoRunningTasks(t *testing.T) {
 	holdsText(t, "implementer of b", lastStart(t, pool, root.Key, claim.RoleImplementer), "Do b.", aNow)
 }
 
-// tasksIn is each task of stored by its id.
 func tasksIn(stored *record.StoredPlan) map[string]record.PlanTask {
 	tasks := make(map[string]record.PlanTask, len(stored.Tasks))
 	for _, task := range stored.Tasks {
@@ -192,10 +164,8 @@ func tasksIn(stored *record.StoredPlan) map[string]record.PlanTask {
 	return tasks
 }
 
-// The new text of one of two running tasks reaches the retry of that task's failed claim: while a
-// and b run (twoRunning), a version changes only a's text; the claim of a's implementer then fails,
-// which holds a at its step and leaves b running, and the operator's retry of that claim releases a
-// and starts its implementer again, told the new text and not the old.
+// Retrying a stored hold uses the current task text, not the text the worker began with.
+// The fixture holds task a while task b remains running.
 //
 // The fault it catches is a later start that reads the text of the version its task started with
 // (its control: the version keeping the stored text of a running task whose text alone it changes,
@@ -208,7 +178,7 @@ func TestTheNewTextOfOneOfTwoTasksReachesTheRetryOfItsFailedClaim(t *testing.T) 
 	twoRunning(t, pool, engine, root)
 	retextA(t, pool, engine, root, 2)
 	apply := applyFacts(t, pool, engine)
-	mustTake(t, "the failure of a's implementer", apply("implementer-failed", failedClaimOf(t, root.Key, claim.RoleImplementer, "implementer")))
+	heldByFailure(t, pool, engine, root.Key, claim.RoleImplementer, failedClaimOf(t, root.Key, claim.RoleImplementer, "implementer").Claim)
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertHeld(t, tasks, "a", stepPlace(1), "")
 	assertRuns(t, tasks, "b", stepPlace(1))

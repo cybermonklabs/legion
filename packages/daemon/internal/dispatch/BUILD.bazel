@@ -6,6 +6,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "dispatch",
     srcs = [
+        "blocker_evidence.go",
         "client.go",
         "forward_merges.go",
         "keyed.go",
@@ -25,6 +26,11 @@ go_library(
     ],
 )
 
+exports_files(
+    ["composed_previous_reader_test.go.in"],
+    visibility = ["//scripts:__pkg__"],
+)
+
 go_test(
     name = "dispatch_test",
     srcs = [
@@ -36,7 +42,6 @@ go_test(
         "client_results_test.go",
         "client_step_test.go",
         "client_test.go",
-        "composed_previous_reader_test.go",
         "credential_tail_test.go",
         "forward_merges_test.go",
         "hash_gate_test.go",
@@ -69,10 +74,12 @@ go_test(
         "x86_64",
     ],  # keep
     deps = [
+        "//packages/daemon/internal/dispatch/dispatchtest",
         "//packages/daemon/internal/plan",
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/testgolden",
         "//packages/daemon/internal/testport",
+        "//packages/daemon/internal/testwait",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/ciphertest",

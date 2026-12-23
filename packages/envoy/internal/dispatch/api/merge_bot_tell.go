@@ -7,14 +7,13 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf16"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // MergeBotTeller leaves one system comment per pull request, staging and head.
@@ -65,7 +64,6 @@ func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (b
 		return false, err
 	}
 	var commentID string
-	// The queued event is populated only after the comment batch has run.
 	if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
 		payload, ok := created.Payload.(model.CommentEventPayload)
 		if !ok {
@@ -147,17 +145,15 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	if left.Reason == mergebot.LeftStaleStack {
 		return body + suffix, nil
 	}
-	room := contracts.DispatchBlockUnits - itemblocks.Units16(body) - itemblocks.Units16(suffix)
+	room := contracts.DispatchBlockUnits - text.Units16(body) - text.Units16(suffix)
 	logLine := ""
 	if left.Reason == mergebot.LeftOwnFailure && left.Log != "" {
-		// The failed build's log line is one item, whole on its line, though its text may hold ", ".
 		logLine = "\nLog line:\n" + mergeBotTellEvidence([]string{left.Log}, room/2)
-		room -= itemblocks.Units16(logLine)
+		room -= text.Units16(logLine)
 	}
 	return body + mergeBotTellEvidence(strings.Split(evidence, ", "), room) + logLine + suffix, nil
 }
 
-// mergeBotTellRunLine names the staging run a departure came from, or that none was selected.
 func mergeBotTellRunLine(left mergebot.StagingLeft) string {
 	if left.Run > 0 {
 		return fmt.Sprintf("Run: https://github.com/%s/actions/runs/%d\n", left.Repo, left.Run)
@@ -165,7 +161,6 @@ func mergeBotTellRunLine(left mergebot.StagingLeft) string {
 	return "Run: none (no staging run was selected)\n"
 }
 
-// mergeBotTellRetryLine says when the bot may test the same heads again, if a cooldown is known.
 func mergeBotTellRetryLine(left mergebot.StagingLeft) string {
 	if left.RetryAfter.IsZero() {
 		return ""
@@ -173,9 +168,6 @@ func mergeBotTellRetryLine(left mergebot.StagingLeft) string {
 	return fmt.Sprintf("The merge bot may test these exact heads again at %s.\n", left.RetryAfter.UTC().Format(time.RFC3339))
 }
 
-// mergeBotTellEvidence fences the paths, labels, work names or log line the
-// staging recorded. Its fence is longer than every retained backtick run.
-// Keep only whole, single-line items, reserving room for the omission count.
 func mergeBotTellEvidence(items []string, limit int) string {
 	var content bytes.Buffer
 	units, width, kept, omitted := 0, 3, 0, 0
@@ -200,7 +192,7 @@ func mergeBotTellEvidence(items []string, limit int) string {
 			if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
 				continue
 			}
-			itemUnits += utf16.RuneLen(r)
+			itemUnits += text.RuneUnits16(r)
 			if r == '`' {
 				run++
 				itemWidth = max(itemWidth, run+1)

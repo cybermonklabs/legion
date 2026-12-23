@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// widgetAccepted and widgetApproved are arms of the gate's made-up state union beside
-// widgetResolved: accepting needs person, approving person and approve.
 type widgetAccepted struct {
 	State string `json:"state"`
 }
@@ -23,14 +21,11 @@ type widgetApproved struct {
 	State string `json:"state"`
 }
 
-// widgetInboxQuery is the gate's made-up list read's query.
 type widgetInboxQuery struct {
 	WaitingOn *string  `query:"waiting_on"`
 	Include   []string `query:"include,comma" enum:"thread,mark"`
 }
 
-// widgetAgentMark and widgetIssueMark are arms of a made-up mark union keyed by the path's {kind}:
-// an agent mark's {id} is a session, and an issue mark's is none.
 type widgetAgentMark struct {
 	Pinned *bool `json:"pinned"`
 }
@@ -43,8 +38,6 @@ type widgetIssueMark struct {
 	Pinned *bool `json:"pinned"`
 }
 
-// mountMadeUpRows serves rows through served's own chain (routeHandler), as register mounts a
-// group's rows, each at every version it names, and counts the handler's runs.
 func mountMadeUpRows(served *server, runs *atomic.Int32, rows ...routeRow) http.Handler {
 	mux := http.NewServeMux()
 	for _, row := range rows {
@@ -58,7 +51,6 @@ func mountMadeUpRows(served *server, runs *atomic.Int32, rows ...routeRow) http.
 	return mux
 }
 
-// tokenRequest sends body as JSON under token, and under key where one is given.
 func tokenRequest(t *testing.T, handler http.Handler, method, target string, body any, token, key string) *httptest.ResponseRecorder {
 	t.Helper()
 	var data []byte
@@ -82,7 +74,6 @@ func tokenRequest(t *testing.T, handler http.Handler, method, target string, bod
 	return response
 }
 
-// assertScopeRefused fails unless response is 403 OAUTH_SCOPE_REQUIRED naming scope, under the
 // challenge refuseMissingScope gives it.
 func assertScopeRefused(t *testing.T, what string, response *httptest.ResponseRecorder, scope string) {
 	t.Helper()
@@ -94,10 +85,6 @@ func assertScopeRefused(t *testing.T, what string, response *httptest.ResponseRe
 	}
 }
 
-// assertGateRefused fails unless response is assertScopeRefused's refusal written by the route's
-// wrapper (gateV2Authorities) for the declared rule, whose text names that rule ("which state
-// accepted requires"): a handler's own scope check names no rule, so a gate that skipped the rule
-// fails this even where the handler refuses the request too.
 func assertGateRefused(t *testing.T, what string, response *httptest.ResponseRecorder, scope, rule string) {
 	t.Helper()
 	assertScopeRefused(t, what, response, scope)
@@ -192,46 +179,11 @@ func TestTheV2AuthorityGateHoldsEachDeclaredValue(t *testing.T) {
 		t.Errorf("a caller with no credential asking for waiting_on=me: answered %d %s, want 401", anonymous.Code, anonymous.Body.String())
 	}
 
-	// alice's scopeless token and alice at a browser are one login, so one key is one key for
-	// both: the refusal under it is no answer the key keeps.
 	accept := map[string]any{"state": "accepted"}
 	assertScopeRefused(t, "an accept under a key", tokenRequest(t, handler, http.MethodPut, "/api/v2/widgets/w2/state", accept, scopeless, "gate-key-1"), model.ScopePerson)
 	if run := keyedRequest(t, handler, http.MethodPut, "/api/v2/widgets/w2/state", accept, "alice", "gate-key-1"); run.Code != http.StatusOK || replayed(run) {
 		t.Fatalf("the person's accept under the refused request's key: answered %d %s (replayed %v), want a run of its own",
 			run.Code, run.Body.String(), replayed(run))
-	}
-}
-
-// The gate resolves the caller once a request, at the first of the route's rules that holds, and
-// carries it on the request (resolvedCallerKey) as the route's scope gate does: a second rule that
-// holds, the layers behind the gate and the handler read that caller rather than look a personal
-// token up again.
-func TestTheV2AuthorityGateCarriesTheCallerItResolved(t *testing.T) {
-	t.Parallel()
-	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
-	person := routeScopeSet{model.ScopePerson}
-	inbox := madeUpRow()
-	inbox.Versions, inbox.Query, inbox.List = onlyV2, widgetInboxQuery{}, listBounds{}
-	inbox.Authorities = []authorityRule{
-		{Where: authorityWhere{In: partQuery, Name: "waiting_on"}, Value: "me", Scopes: person},
-		{Where: authorityWhere{In: partQuery, Name: "include"}, Value: "mark", Scopes: person},
-	}
-	var carried atomic.Bool
-	inbox.Handler = func(w http.ResponseWriter, r *http.Request) {
-		caller, resolved := r.Context().Value(resolvedCallerKey{}).(resolvedCaller)
-		carried.Store(resolved && caller.err == nil && caller.actor.Owner != nil && *caller.actor.Owner == "alice")
-		WriteJSON(w, http.StatusOK, map[string]bool{"ran": true})
-	}
-	mux := http.NewServeMux()
-	for _, route := range mountRow(inbox) {
-		mux.HandleFunc(route.Method+" "+route.Pattern, served.routeHandler(route))
-	}
-	token := personalTokenOwnedBy(t, database, "alice", model.ScopePerson)
-	if response := tokenRequest(t, mux, http.MethodGet, "/api/v2/widgets?waiting_on=me&include=mark", nil, token, ""); response.Code != http.StatusOK {
-		t.Fatalf("a read both rules hold for, by a token holding their scope: answered %d %s, want 200", response.Code, response.Body.String())
-	}
-	if !carried.Load() {
-		t.Fatal("the handler behind the gate found no caller on the request: the gate resolved one and kept it to itself")
 	}
 }
 

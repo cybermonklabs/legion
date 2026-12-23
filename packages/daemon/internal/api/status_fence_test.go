@@ -25,33 +25,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// fencedIssue is the issue the controller's fenced writes name: a child of statusRoot the record
-// does not hold yet, which Dispatch shows todo at sequence 10.
 const fencedIssue = "LEGION-213"
 
-// fencedRow is one Dispatch the controller's set_status writes through: the fake, or the real
-// client (dispatch.HTTPClient) against wireDispatch, which is what shows the sequence on the wire.
 type fencedRow struct {
-	name string
-	// serve builds the harness over its Dispatch, holding fencedIssue todo at sequence 10.
+	name  string
 	serve func(t *testing.T) fencedDispatch
 }
 
-// fencedDispatch is a harness and the Dispatch it writes through, as the rows read it after the call.
 type fencedDispatch struct {
-	h *harness
-	// move is a person's move of the issue to status, made between the controller's reading at
-	// sequence 10 and the write: the fake's lands as the write begins (statusRecorder.before), the
-	// wire's as the PATCH arrives, before Dispatch's fence reads it (wireDispatch.before): both
-	// after the route's own read of the issue, and before the write, which carries the reading the
-	// controller made before it.
-	move func(key, status string)
-	// shows is the issue as Dispatch shows it now.
-	shows func(key string) dispatch.Issue
-	// sent is the expected_sequence each status write carried on the wire, -1 for one that carried
-	// none; nil for the fake, which has no wire.
-	sent func() []int64
-	// writes is every status write the fake took; nil for the wire, whose writes sent reads.
+	h      *harness
+	move   func(key, status string)
+	shows  func(key string) dispatch.Issue
+	sent   func() []int64
 	writes func() []statusWrite
 }
 
@@ -83,6 +68,7 @@ var fencedRows = []fencedRow{
 // outbox take nothing. The wire row goes through the real client, so the sequence is the member
 // Dispatch reads, expected_sequence.
 func TestAControllerStatusWriteOverAPersonsNewerMoveIsRefusedIssueChanged(t *testing.T) {
+	t.Parallel()
 	for _, row := range fencedRows {
 		t.Run(row.name, func(t *testing.T) {
 			d := row.serve(t)
@@ -120,6 +106,7 @@ func TestAControllerStatusWriteOverAPersonsNewerMoveIsRefusedIssueChanged(t *tes
 // The same write with no move between the reading and the write lands at the reading's sequence,
 // and the record takes it in the request, at the sequence of the write's own event.
 func TestAControllerStatusWriteWithNoMoveBetweenLands(t *testing.T) {
+	t.Parallel()
 	for _, row := range fencedRows {
 		t.Run(row.name, func(t *testing.T) {
 			d := row.serve(t)
@@ -156,11 +143,11 @@ func TestAControllerStatusWriteWithNoMoveBetweenLands(t *testing.T) {
 // and nothing is written: Dispatch shows the issue as before the call, and the record and the
 // outbox take nothing of it.
 func TestASetStatusAtASequenceNotTheIssuesLastSeqIsRefusedIssueChanged(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name     string
 		sequence int64
-		// says is the whole text of the refusal.
-		says string
+		says     string
 	}{
 		{"a sequence below the issue's last_seq", 7,
 			"The status write of LEGION-213 at sequence 7 did not land: 7 is not LEGION-213's last_seq in Dispatch, " +
@@ -202,6 +189,7 @@ func TestASetStatusAtASequenceNotTheIssuesLastSeqIsRefusedIssueChanged(t *testin
 // read or written. Go's int64 cannot tell an absent member from 0, and Dispatch takes a write with
 // no expected_sequence as unfenced, so neither may reach the write.
 func TestASetStatusWithNoSequenceWritesNothing(t *testing.T) {
+	t.Parallel()
 	for _, grant := range controllerGrantMints {
 		for _, sequence := range []struct {
 			name  string
@@ -232,7 +220,7 @@ func TestASetStatusWithNoSequenceWritesNothing(t *testing.T) {
 // writer is called directly for it and for rerun_child; release_children reaches the writer with
 // the reading its own Dispatch read answered, which here carries no sequence.
 func TestAStatusWriteWithNoSequenceIsRefusedUnfenced(t *testing.T) {
-	// unfenced holds the answer, Dispatch and the log to a write the writer refused unfenced.
+	t.Parallel()
 	unfenced := func(t *testing.T, h *harness, statuses *statusRecorder, answer *httptest.ResponseRecorder, want statusCall, shown dispatch.Issue) {
 		t.Helper()
 		refused(t, answer, http.StatusInternalServerError, "STATUS_WRITE_UNFENCED")
@@ -289,8 +277,6 @@ func TestAStatusWriteWithNoSequenceIsRefusedUnfenced(t *testing.T) {
 	})
 }
 
-// The first and second children of the release rows, under statusRoot: Dispatch shows the first at
-// sequence 6 and the second at 8.
 const (
 	firstReleased  = "LEGION-301"
 	secondReleased = "LEGION-302"
@@ -304,8 +290,7 @@ const (
 // todo, and an adoption. The record takes nothing from the refused write. The same wave with no
 // move writes both children at their own readings.
 func TestReleaseChildrenOverAMoveAfterItsReadIsRefusedIssueChanged(t *testing.T) {
-	// refusedSecond releases the wave of the two children, whose second a person moves to icebox
-	// as its write begins, and holds the release to the refusal of that write, answering its text.
+	t.Parallel()
 	refusedSecond := func(t *testing.T, h *harness, statuses *statusRecorder, architect liveClaim) string {
 		t.Helper()
 		statuses.before = map[string]func(){secondReleased: func() { statuses.moved(secondReleased, "icebox") }}
@@ -395,6 +380,7 @@ func TestReleaseChildrenOverAMoveAfterItsReadIsRefusedIssueChanged(t *testing.T)
 // daemon fences its earlier writer without changing its row or asker. The same-wave retry guidance
 // and the accounting of earlier writes are shared with Dispatch's sequence refusal.
 func TestReleaseChildrenDisclosesAnEarlierWriteWhenAHeldChildRefusesTheWave(t *testing.T) {
+	t.Parallel()
 	h, statuses := releaseHarness(t, true)
 	statuses.issues[firstReleased] = childOfStatusRoot(firstReleased, "backlog", 6)
 	statuses.issues[secondReleased] = childOfStatusRoot(secondReleased, "backlog", 8)
@@ -446,10 +432,6 @@ func TestReleaseChildrenDisclosesAnEarlierWriteWhenAHeldChildRefusesTheWave(t *t
 	}
 }
 
-// queuedRoot has key queue in admission as a root of its own, as a labelled issue does before a
-// person makes it a child of a live tree: the harness's live tree and another tree's issue at work
-// hold both of admission's slots, so key waits in the line, never started, which is what the
-// release adopts (adoptReleasedChildren, as newAdoptionHarness sets it up).
 func queuedRoot(t *testing.T, h *harness, handlers []intake.Handler, key string) {
 	t.Helper()
 	h.recordIssue(record.Issue{Key: adoptionFiller, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: adoptionFiller, Project: testDispatchProject,
@@ -470,9 +452,6 @@ func queuedRoot(t *testing.T, h *harness, handlers []intake.Handler, key string)
 	}
 }
 
-// rerunHarness is statusHarness with statusChild out of the workflow by its owning architect's
-// backlog, which the record took: phase done, Dispatch status backlog, at sequence 5. It answers
-// the tree's architect and the child's record as it stands before the rerun.
 func rerunHarness(t *testing.T) (*harness, *statusRecorder, liveClaim, record.Issue) {
 	t.Helper()
 	h, handlers, statuses := statusHarness(t)
@@ -487,6 +466,7 @@ func rerunHarness(t *testing.T) (*harness, *statusRecorder, liveClaim, record.Is
 // answer sends the architect to the child in Dispatch (dispatch read), and not to read_record,
 // which withholds the record's Dispatch status.
 func TestRerunChildOverAMoveTheRecordHasNotTakenIsRefusedIssueChanged(t *testing.T) {
+	t.Parallel()
 	h, statuses, architect, before := rerunHarness(t)
 	statuses.moved(statusChild, "icebox")
 
@@ -513,6 +493,7 @@ func TestRerunChildOverAMoveTheRecordHasNotTakenIsRefusedIssueChanged(t *testing
 // lands after that reading is kept: Dispatch refuses the write, the route answers 409 ISSUE_CHANGED
 // naming the child, and the record takes nothing from the refused write.
 func TestRerunChildOverAMoveAfterItsReadIsRefusedIssueChanged(t *testing.T) {
+	t.Parallel()
 	h, statuses, architect, before := rerunHarness(t)
 	statuses.before = map[string]func(){statusChild: func() { statuses.moved(statusChild, "icebox") }}
 
@@ -537,6 +518,7 @@ func TestRerunChildOverAMoveAfterItsReadIsRefusedIssueChanged(t *testing.T) {
 // sequence and starts the child's next run. A fence on the record's sequence would refuse it with
 // no retry that clears it.
 func TestRerunChildAfterACommentOnTheChildLands(t *testing.T) {
+	t.Parallel()
 	h, statuses, architect, _ := rerunHarness(t)
 	statuses.eventWithoutStatus(statusChild)
 	statuses.eventWithoutStatus(statusChild)
@@ -557,15 +539,6 @@ func TestRerunChildAfterACommentOnTheChildLands(t *testing.T) {
 	}
 }
 
-// wireDispatch is Dispatch's issue routes over HTTP, for the real client (dispatch.HTTPClient), which
-// a fake's SetStatusAt cannot show: GET /api/v2/issues/<KEY>?exclude=artifacts, the issue row read,
-// answers the issue it holds, and PATCH /api/v1/issues/<KEY> answers 409 ISSUE_CHANGED where the
-// body's expected_sequence is absent or is not the issue's last_seq, and otherwise the issue as the
-// write left it, its sequence moved on by the write's one event. Every PATCH answer names the
-// request's Idempotency-Key back, as Dispatch's keyed layer does. It keeps the expected_sequence each
-// PATCH carried, -1 for one that carried none, and runs before's move of an issue as a PATCH of it
-// arrives, before its fence. It holds its state under its own lock, since its handler runs on the
-// server's goroutines.
 type wireDispatch struct {
 	server *httptest.Server
 	mu     sync.Mutex
@@ -639,7 +612,6 @@ func (d *wireDispatch) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// wireIssue is issue as Dispatch's issue routes serve it (internal/dispatch's issueResponse).
 func wireIssue(issue dispatch.Issue) map[string]any {
 	project, _, _ := strings.Cut(issue.Key, "-")
 	return map[string]any{"key": issue.Key, "project": project, "title": issue.Title, "status": issue.Status, "parent": issue.Parent,
@@ -652,13 +624,10 @@ func wireAnswer(w http.ResponseWriter, status int, body any) {
 	_ = json.NewEncoder(w).Encode(body)
 }
 
-// client is the daemon's Dispatch client against this Dispatch.
 func (d *wireDispatch) client() *dispatch.HTTPClient {
-	return dispatch.New(d.server.URL, nil)
+	return dispatch.New(d.server.URL, DaemonAPIVersion(), nil)
 }
 
-// movedAtWrite is a person's move of key to status that lands as the next PATCH of key arrives,
-// before Dispatch's fence reads the issue: a move after the route's read and before its write.
 func (d *wireDispatch) movedAtWrite(key, status string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -668,15 +637,12 @@ func (d *wireDispatch) movedAtWrite(key, status string) {
 	d.before[key] = status
 }
 
-// shows is key as this Dispatch holds it now.
 func (d *wireDispatch) shows(key string) dispatch.Issue {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.issues[key]
 }
 
-// sentSequences is the expected_sequence of each PATCH this Dispatch took, in order, as the body
-// carried it: -1 for a body that carried none.
 func (d *wireDispatch) sentSequences() []int64 {
 	d.mu.Lock()
 	defer d.mu.Unlock()

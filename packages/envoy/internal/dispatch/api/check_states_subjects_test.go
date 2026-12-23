@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// storeHead stores one pull request's head row with plain SQL, its event and read times at, as a
-// writer's row holds them; an empty issue is a pull request no issue is attributed.
 func storeHead(t *testing.T, database *store.Store, repo string, number int, sha, state, issue string, at time.Time) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `

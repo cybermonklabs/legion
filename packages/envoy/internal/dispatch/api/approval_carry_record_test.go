@@ -13,21 +13,10 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// Dispatch records its own carry of an approval as a carry: the review a carry writes in a
-// person's name at a later version holds carries_version, the version the person approved,
-// however many carries stand between, and every other review holds the key at null, whatever its
-// reason says. Each read of a review serves the key, null included, so a reader tells a Dispatch
-// that records the carry from one released before it: the v1 and v2 reviews reads,
-// GET /api/v1/me/reviews, the approval of the document read, and the payload of the
-// artifact.approved or artifact.changes_requested the review appended, beside the review's kind.
-// These tests read each answer as the JSON Dispatch wrote, member by member, so a key that is
-// missing fails where a decoded null would pass.
-
-// carriesVersionOf is the carries_version member of object as the JSON text Dispatch wrote it,
-// "null" for a review that is no carry; it fails t when object holds no such key.
 func carriesVersionOf(t *testing.T, where string, object map[string]json.RawMessage) string {
 	t.Helper()
 	raw, present := object["carries_version"]
@@ -38,9 +27,6 @@ func carriesVersionOf(t *testing.T, where string, object map[string]json.RawMess
 	return string(raw)
 }
 
-// reviewOfVersion is the one review of version that the reviews route answers, each member as the
-// JSON Dispatch wrote it: route is GET /api/v1/artifacts/{id}/reviews, a list, or
-// GET /api/v2/artifacts/{id}/reviews, a page of one.
 func reviewOfVersion(t *testing.T, handler http.Handler, route string, version int) map[string]json.RawMessage {
 	t.Helper()
 	listed := dispatchRequest(t, handler, http.MethodGet, route, nil, "alice")
@@ -67,8 +53,6 @@ func reviewOfVersion(t *testing.T, handler http.Handler, route string, version i
 	return found[0]
 }
 
-// approvalMembers is the approval of the document read at target, each member as the JSON
-// Dispatch wrote it.
 func approvalMembers(t *testing.T, handler http.Handler, target string) map[string]json.RawMessage {
 	t.Helper()
 	read := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
@@ -84,8 +68,6 @@ func approvalMembers(t *testing.T, handler http.Handler, target string) map[stri
 	return approval
 }
 
-// reviewEventPayload is the payload of the one eventType event of the issue that names the
-// document at version, each member as the JSON Dispatch wrote it.
 func reviewEventPayload(t *testing.T, handler http.Handler, issueKey, artifactID, eventType string, version int) map[string]json.RawMessage {
 	t.Helper()
 	var found []map[string]json.RawMessage
@@ -104,10 +86,6 @@ func reviewEventPayload(t *testing.T, handler http.Handler, issueKey, artifactID
 	return found[0]
 }
 
-// requireRecordedCarry fails t unless the review of version of the document, its latest review,
-// holds carries_version carries, the JSON text ("null", or the version it carries): on the v1 and
-// the v2 reviews reads, on the approval of GET /api/v1/artifacts/{id}, and in the payload of its
-// eventType event on the issue, which names its kind too.
 func requireRecordedCarry(t *testing.T, handler http.Handler, issueKey, artifactID string, version int, eventType, kind, carries string) {
 	t.Helper()
 	for _, route := range []string{"/api/v1/artifacts/" + artifactID + "/reviews", "/api/v2/artifacts/" + artifactID + "/reviews"} {
@@ -143,6 +121,7 @@ func requireRecordedCarry(t *testing.T, handler http.Handler, issueKey, artifact
 // field; (6) her request for changes is no carry, on the artifact.changes_requested payload too;
 // (7) a plan review's approval is no carry; and (8) the approval read at a cut taken after (2)
 // names the carry.
+// If this test fails because it is brittle, delete it.
 func TestACarriedApprovalIsRecordedAsACarry(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := settlingCarryDocuments(t, 20*time.Millisecond)
@@ -178,8 +157,6 @@ func TestACarriedApprovalIsRecordedAsACarry(t *testing.T) {
 	reviewDocument(t, handler, spec, "alice", "changes_requested", "Name the rollback path.")
 	requireRecordedCarry(t, handler, issue.Key, spec, 8, "artifact.changes_requested", "person", "null")
 
-	// Every review of the spec is alice's and answers no ask, so each is a row of her
-	// /me/reviews; the plan review recorded later is not hers.
 	listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/me/reviews", nil, "alice")
 	if listed.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/me/reviews: status=%d body=%s", listed.Code, listed.Body.String())
@@ -222,9 +199,6 @@ func TestACarriedApprovalIsRecordedAsACarry(t *testing.T) {
 	}
 }
 
-// carriedPath is what one carry path left: the document on its issue, the version the carry wrote
-// and the version of the approval it carried, the reason the carry recorded, and the version the
-// carried review records, the one the person approved.
 type carriedPath struct {
 	handler              http.Handler
 	issueKey, artifactID string
@@ -289,10 +263,6 @@ func TestACarriedApprovalIsRecordedAsACarryOnEachCarryPath(t *testing.T) {
 			return carriedPath{handler: handler, issueKey: document.issueKey, artifactID: document.artifactID, version: 3, from: 1, reason: restoreSentence(1), carries: 1}
 		}},
 		{name: "the follow of a closed issue's versions (followVersion)", carry: func(t *testing.T) carriedPath {
-			// As in TestAReopenCarriesAnApprovalToTheApprovedTextAClosedSettlementWroteBack: a
-			// browser edit on the open issue stales alice's approval, one inside the close margin
-			// writes the approved text back in a settlement that carries nothing, and the reopen
-			// carries her approval to that version.
 			handler, database, documentService, settles := newClosedSettlementHandler(t)
 			issue := createInteractionIssue(t, handler, "TEST", "Carried by a reopen's follow", "Context\n")
 			f := closedEditFixture{handler: handler, database: database, documents: documentService, spec: issue.PrimaryArtifactID, clocks: []*clocktest.Fake{settles}}
@@ -459,8 +429,6 @@ func TestAnOlderBuildsApprovalRequestTakesTheVersionItsApprovalCarries(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Copy the real approval's encoding, then remove the one member the older build
-	// does not know, rather than spelling another approval shape in the test.
 	olderApproval := func(t *testing.T) map[string]any {
 		t.Helper()
 		var approval map[string]any
@@ -472,15 +440,12 @@ func TestAnOlderBuildsApprovalRequestTakesTheVersionItsApprovalCarries(t *testin
 	}
 	insert := func(t *testing.T, id string, approval []byte) {
 		t.Helper()
-		// The insert in openApprovalAsk, including its node columns. These older
-		// writes have no node; the compatibility projection accepts that.
 		if _, err := database.Pool.Exec(ctx, `
 			insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency, anchor, kind, approval, created_at, node_kind, node_address)
 			values ($1, $2, $3, $4, $5, $6, false, 'high', null, 'approval', $7, $8, $9, $10)
 		`, id, template.IssueKey, template.ArtifactID, author, template.Question, options, approval, template.CreatedAt, nil, nil); err != nil {
 			t.Fatalf("the older build's insert: %v", err)
 		}
-		// Ask reads require the opening event's identity even for an older row.
 		appendAskEventAsAnEarlierRelease(t, database, issue.Key, "ask.opened", map[string]any{"id": id})
 	}
 	for _, tc := range []struct {
@@ -520,10 +485,9 @@ func TestAnOlderBuildsApprovalRequestTakesTheVersionItsApprovalCarries(t *testin
 					t.Fatal(err)
 				}
 				insert(t, id, initial)
-				// The hand-back update in handBackApprovalAsk, word for word.
 				if _, err := database.Pool.Exec(ctx, `
 					update asks a
-					set approval = $2, handed_back_reply_id = (select lr.id from (`+newestReply+`) lr)
+					set approval = $2, handed_back_reply_id = (select lr.id from (`+inboxsql.NewestReply+`) lr)
 					where a.id = $1
 				`, id, encoded); err != nil {
 					t.Fatalf("the older build's hand-back update: %v", err)

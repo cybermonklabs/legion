@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -12,24 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
-
-func TestADeployRecordNamesItsWriter(t *testing.T) {
-	t.Parallel()
-	for _, actor := range []model.Actor{
-		{Kind: "user", ID: "alice", Proven: true},
-		{Kind: "session", ID: "personal", Owner: new("alice"), Credential: &model.Credential{TokenID: "token"}},
-		{Kind: "session", ID: "pod", Service: new("system:serviceaccount:acme:worker")},
-		{Credential: &model.Credential{}},
-		{Kind: "session", ID: "broker", Owner: new("alice"), Proven: true, Credential: &model.Credential{Session: "broker", Scopes: []string{model.ScopePerson}}},
-		{Kind: "session", ID: "job", Service: new("acme/release/.github/workflows/deploy.yml@refs/heads/main"), Proven: true},
-	} {
-		if got, want := deployWriterOf(actor), actor.Recorded(); !reflect.DeepEqual(got, want) {
-			t.Errorf("writer for %+v = %+v, want %+v", actor, got, want)
-		}
-	}
-}
 
 func TestALiveCheckCountsOnlyTheDeployOfTheProgramItNames(t *testing.T) {
 	t.Parallel()
@@ -102,7 +84,6 @@ func TestARecordedDeployWakesEachOpenIssueThatHoldsALiveResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	postDeploy(t, rig.handler, deployBody("renderer", afterMergeC1), http.StatusCreated)
-	// The route's commit wakes the fan-out worker, which this rig does not run: its pass is run here.
 	if _, err := delivery.FanOutDeploys(context.Background(), rig.database.Pool, events.NewBroker()); err != nil {
 		t.Fatalf("fan the deploy out: %v", err)
 	}

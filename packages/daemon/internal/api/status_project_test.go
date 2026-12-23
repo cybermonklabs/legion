@@ -15,12 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// foreignProject is the Dispatch project of the issues these tests name that are not the daemon's:
-// the daemon's is testDispatchProject.
 const foreignProject = "OTHER"
 
-// wantBothProjects holds a refusal's text to naming the issue's project and the daemon's, each as
-// the refusal names it, "Dispatch project <project>", not by the issue key that holds the first.
 func wantBothProjects(t *testing.T, text string) {
 	t.Helper()
 	if !strings.Contains(text, "Dispatch project "+foreignProject) || !strings.Contains(text, "Dispatch project "+testDispatchProject) {
@@ -28,8 +24,6 @@ func wantBothProjects(t *testing.T, text string) {
 	}
 }
 
-// controllerGrantMints are the two controller grants a set_status is made with: one a controller
-// session minted, and one the operator's bearer minted.
 var controllerGrantMints = []struct {
 	name string
 	mint func(t *testing.T, h *harness) string
@@ -45,6 +39,7 @@ var controllerGrantMints = []struct {
 // reaches Dispatch, by the rule the Dispatch consumer reads an event's key with (intake's
 // projectIssueKey).
 func TestSetStatusOnAnotherProjectsIssueIsRefusedBeforeAnyDispatchWrite(t *testing.T) {
+	t.Parallel()
 	const foreign = foreignProject + "-12"
 	for _, grant := range controllerGrantMints {
 		t.Run(grant.name, func(t *testing.T) {
@@ -90,6 +85,7 @@ func TestSetStatusOnAnotherProjectsIssueIsRefusedBeforeAnyDispatchWrite(t *testi
 // foreign child stands in the wave and whether Dispatch shows it backlog or already todo, which a
 // release records in the tree (enterTodoChild).
 func TestReleaseChildrenRefusesAChildOfAnotherProjectBeforeAnyWrite(t *testing.T) {
+	t.Parallel()
 	const own, foreign = "LEGION-301", foreignProject + "-31"
 	for _, foreignStatus := range []string{"backlog", "todo"} {
 		for _, wave := range [][]string{{own, foreign}, {foreign, own}} {
@@ -124,6 +120,7 @@ func TestReleaseChildrenRefusesAChildOfAnotherProjectBeforeAnyWrite(t *testing.T
 // recorded in the tree from Dispatch's todo, and the rerun neither reads it from Dispatch nor
 // writes it, and leaves its record as it was.
 func TestRerunChildRefusesAChildOfAnotherProject(t *testing.T) {
+	t.Parallel()
 	const foreign = foreignProject + "-40"
 	h, _, statuses := statusHarness(t)
 	root := statusRoot
@@ -154,6 +151,7 @@ func TestRerunChildRefusesAChildOfAnotherProject(t *testing.T) {
 // takes the write in the same request: the running child is parked at the write's own sequence
 // before the route answers.
 func TestSetStatusOnTheGrantsOwnProjectWritesDispatchAndTheRecord(t *testing.T) {
+	t.Parallel()
 	h, _, statuses := statusHarness(t)
 	recorder := h.request(http.MethodPost, "/legion/v1/issues/status", map[string]any{
 		"grantId": h.controllerSession(), "issue": statusChild, "status": "backlog", "expectedSequence": 4,
@@ -169,6 +167,48 @@ func TestSetStatusOnTheGrantsOwnProjectWritesDispatchAndTheRecord(t *testing.T) 
 	}
 }
 
+// A controller's park is accepted without closing a verification wait.
+func TestTheControllersParkOfAMergedChildKeepsItsVerificationWait(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{"backlog", "icebox"} {
+		for _, grant := range controllerGrantMints {
+			t.Run(status+" by "+grant.name, func(t *testing.T) {
+				h, _, statuses := statusHarness(t)
+				root := statusRoot
+				h.recordIssue(record.Issue{Key: statusChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: statusRoot, Parent: &root,
+					Project: testDispatchProject, Title: "the child", Phase: phase.Verifying, Generation: 1, Status: "testing", DispatchStatus: "testing",
+					Rank: "B", LastDispatchSeq: 4})
+				statuses.issues[statusChild] = dispatch.Issue{Key: statusChild, ResolvedRepo: "acme/widgets", Title: "the child", Status: "testing", Parent: &root, Rank: "B", LastSeq: 4}
+				recorder := h.request(http.MethodPost, "/legion/v1/issues/status", map[string]any{
+					"grantId": grant.mint(t, h), "issue": statusChild, "status": status, "expectedSequence": 4,
+				}, nil)
+				if recorder.Code != http.StatusOK {
+					t.Fatalf("set_status = %d %s, want 200", recorder.Code, recorder.Body)
+				}
+				var setBacks int
+				if err := h.store.Pool().QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = 'dispatch_status'
+					and payload->>'kind' = $2 and payload->>'status' = 'testing'`, statusChild, string(record.ReassertStatusRow)).Scan(&setBacks); err != nil {
+					t.Fatalf("count the set-backs of %s: %v", statusChild, err)
+				}
+				got := recordedChild(t, h, statusChild)
+				if got == nil {
+					t.Fatalf("%s is not recorded after set_status", statusChild)
+				}
+				if grant.name == "the operator's grant" {
+					if got.Phase != phase.Done || got.Status != status || setBacks != 0 {
+						t.Fatalf("the child after the operator's %s = phase %s, status %s, %d set-backs; want it parked as a person's move", status, got.Phase, got.Status, setBacks)
+					}
+					return
+				}
+				if got.Phase != phase.Verifying || got.Status != status || got.ClosedOnChecksAt != nil || setBacks != 0 {
+					t.Fatalf("the child after the controller's %s = phase %s, status %s, %d set-backs; want its verification parked, not closed",
+						status, got.Phase, got.Status, setBacks)
+				}
+			})
+		}
+	}
+}
+
 // set_status answers its refusals in one order: a blank field, a missing or non-positive
 // expectedSequence among them (400 MISSING_FIELD), then the grant's refusals, then a grant that is
 // no controller's (CONTROLLER_REQUIRED), then an issue of another project
@@ -176,16 +216,13 @@ func TestSetStatusOnTheGrantsOwnProjectWritesDispatchAndTheRecord(t *testing.T) 
 // the refusal it drives, so a check of the status made earlier answers instead. No row writes
 // Dispatch.
 func TestSetStatusAnswersItsRefusalsInOrder(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 	h, _, statuses := newArchitectHarness(t, credential.New(func() time.Time { return now }), nil)
 	const foreign = foreignProject + "-12"
 	statuses.issues[foreign] = dispatch.Issue{Key: foreign, Status: "backlog", LastSeq: 7}
 	seedTree(t, h, statusRoot, statusChild)
 
-	// The controller session registers, its grant is revoked by a newer mint of the controller
-	// capability, and it registers again under that one. A mint revokes every controller grant
-	// minted before it, the operator's too, so the operator's grant that expires is minted after
-	// the last mint, and the controller's current grant after the clock moved past that one's end.
 	revoked := h.controllerSessionGrantID(h.registeredController(h.mintedSecret(), controllerSession).Secret)
 	current := h.registeredController(h.mintedSecret(), controllerSession)
 	expired := controllerGrant(t, h).GrantID

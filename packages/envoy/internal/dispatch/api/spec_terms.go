@@ -14,21 +14,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// The list of terms of The Spec (R50): what the approved covered documents under a root define,
-// every definition of each term in join order (approvedSpecTexts), the definition of each term that
-// a judgment compares the definitions of its documents with (governingUnder), and the lock
-// that a person's approval and a move into a root take before they change the list. The judgment
-// that reads it is in spec_form.go, and the parent history that orders an arrival is in
-// spec_parent_history.go.
-
-// approvedUnder is what the approved covered documents under root hold (approvedSpecTexts). A
-// judgment that locks takes the lock of root's list first (lockSpecTerms).
 func (j *specFormJudge) approvedUnder(ctx context.Context, root string) (approvedSpec, error) {
 	if approved, read := j.approved[root]; read {
 		return approved, nil
@@ -46,12 +38,6 @@ func (j *specFormJudge) approvedUnder(ctx context.Context, root string) (approve
 	return approved, nil
 }
 
-// lockSpecTerms takes the lock of the list of terms of root until the transaction of q ends. A
-// person's approval of a covered document decides against the list and then changes it, so it
-// takes this lock before it reads the list: of two approvals under one root at one time, the
-// second reads the list once the first committed, with the first one's terms in it, and a second
-// definition in it is refused. It is the single-key form, keyed as the board rank lock is
-// (boardrank.Lock).
 func lockSpecTerms(ctx context.Context, q queryer, root string) error {
 	if err := q.QueryRow(ctx, `select pg_advisory_xact_lock(hashtext('spec-terms:' || $1))`, root).Scan(nil); err != nil {
 		return fmt.Errorf("lock the list of terms of %s: %w", root, err)
@@ -59,17 +45,8 @@ func lockSpecTerms(ctx context.Context, q queryer, root string) error {
 	return nil
 }
 
-// approvedSpec is what the approved covered documents under a root hold that a judgment reads: the
-// names of the components and interfaces they define, which are nouns of the system, every
-// definition of each term, in join order, whose first definitions are the root's list of terms,
-// and each approved version that Dispatch cannot read, which gives nothing to compare. Each keeps
-// the document that holds it, because a comparison reads the versions that a judgment names in
-// place of their approved ones (governingUnder). An answer reads the approved versions alone
-// (read).
 type approvedSpec struct {
-	names []approvedName
-	// definitions is the approved definitions of each term, in join order (orderDefinitions),
-	// the terms sorted by the term of their first definition, which governs.
+	names       []approvedName
 	definitions [][]approvedTerm
 	unread      []specFormUnread
 }
@@ -81,7 +58,6 @@ type approvedTerm struct {
 	specFormTerm
 }
 
-// systemNames is the names of the system that the documents skip does not name define.
 func (a approvedSpec) systemNames(skip map[string]bool) []string {
 	var names []string
 	for _, name := range a.names {
@@ -92,12 +68,6 @@ func (a approvedSpec) systemNames(skip map[string]bool) []string {
 	return names
 }
 
-// refusingDefinitions is the gate's view of unread, which no answer gives: each latest approved
-// version that Dispatch cannot read of a document that skip does not name. No rule can compare a
-// definition with its terms, so each one refuses every definition of the judgment
-// (specform.UnreadListFinding). The version that a judgment names of a document stands in for its
-// approved one, so skip leaves that document out, and an older approved version (orders) only
-// orders the list, so it refuses nothing.
 func (a approvedSpec) refusingDefinitions(skip map[string]bool) []specFormUnread {
 	var refusing []specFormUnread
 	for _, each := range a.unread {
@@ -108,11 +78,6 @@ func (a approvedSpec) refusingDefinitions(skip map[string]bool) []specFormUnread
 	return refusing
 }
 
-// read is the root's list of terms as every answer gives it: the definition of each term that
-// governs, with the whole record of the approved versions that Dispatch could not read as it made
-// the list (specFormList). It leaves out no document that a judgment names, since the list lacks
-// the terms of such a version whoever reads it. Each answer shares the record, clipped, so an
-// append to one answer's record writes nothing into another's.
 func (a approvedSpec) read() specFormList {
 	read := specFormList{Terms: make([]specFormTerm, len(a.definitions)), Unread: slices.Clip(a.unread)}
 	for index, definitions := range a.definitions {
@@ -121,16 +86,10 @@ func (a approvedSpec) read() specFormList {
 	return read
 }
 
-// listedWhere is where a term of the list stands: "<document> version <n> of <issue key>".
 func listedWhere(document string, version int, issue string) string {
 	return fmt.Sprintf("%s version %d of %s", document, version, issue)
 }
 
-// approvedSpecTextsQuery is approvedSpecTexts' one statement: each covered document of the issues
-// $1 holds, and the terms.md ($3) of issue $2, with its latest approval's version and that
-// version's number, text (versions.TextOf, the empty text for a file version) and declared schema
-// version (versions.SchemaVersionOf, 0 for none), the number null where the document has no such
-// version.
 var approvedSpecTextsQuery = `
 		select covered.id::text, covered.name, covered.issue_key, covered.slug, covered.created_at,
 			approved.version, approved.number, approved.markdown, approved.declared
@@ -148,47 +107,12 @@ var approvedSpecTextsQuery = `
 		) approved
 		where covered.kind = 'doc'
 		  and not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = covered.id and deletion.deleted_at is not null) and (
-			(covered.issue_key = any($1::text[]) and (covered.is_primary or ` + documentRolePredicate("covered", model.ArtifactRoleVerification) + `))
+			(covered.issue_key = any($1::text[]) and (covered.is_primary or ` + inboxsql.DocumentRolePredicate("covered", model.ArtifactRoleVerification) + `))
 			or (covered.issue_key = $2 and covered.slug = $3)
 		)
 		order by covered.issue_key, covered.id
 	`
 
-// approvedSpecTexts reads the latest approved version of each covered document under root: the
-// root's terms.md, and the spec and the Verification document of each issue whose nearest named
-// root is root (refs.IssueDescendants, less each named root below root and its own subtree). One
-// statement reads every such document with the markdown of that version, in the order of
-// docs.LatestApprovedReview, so the statements of a judgment do not grow with the documents under
-// its root; a document that no person approved has no row. Only a person approves a covered
-// document: a plan review approves a plan document alone (createArtifactPlanReview), whose role
-// its slug gives (documentRole). So an agent's version adds nothing to the list until the person
-// approves it.
-//
-// The list holds one definition of each term (R50), by specform.TermKey. A term that one document
-// alone defines, or that the root's terms.md defines, has that definition. Of the definitions of a
-// term in several other documents, the list holds the one that joined it first, and it keeps
-// every other in join order (orderDefinitions): a judgment that names the document of the first
-// and drops the term there compares with the next one (governingUnder). Each definition has its
-// own date (definitionJoins): the later of the move that last brought its issue under the root
-// and the first approval of the earliest approved version of its document from which each later
-// approved version holds the term. So a term that a later version added joins at the approval of
-// that version, and a definition that a later version changed keeps its date. The move is read
-// from the events (readParentHistory, parentHistory.arrival), which every build of Dispatch writes
-// for every move, so the build that handled a move changes no order, and a rollback changes none.
-// So a definition that the list holds is never displaced by an arrival, and a change of a listed
-// definition waits for the person's approval. Two definitions that joined at one move come in the
-// order of their approvals, then in the order in which Dispatch created their documents. A
-// reparent into the root, or an approval from before the setting named the root, can put a second
-// definition under the root, and the read of its document names the definition that the list
-// holds as a finding. When the document that the list keeps a term from leaves the root, the list
-// holds the definition that joined next: the person approved each, and a move changes the tree and
-// no text. The setting decides which issues are roots at every event: an issue named today is a
-// root for the moves before it was named too. It reads the issues under root as everyReader: the
-// judgment is the same for each person whose request or approval it judges, and its findings are
-// kept as the reason of a request that others read, so an issue reserved for its author, and what
-// is below it, gives no text to it. A document an earlier build's delete marked defines nothing
-// while it stays marked: of the documents read, only the root's terms.md can carry such a mark,
-// since no build deletes a spec or a Verification document (artifactRowIsUntouched refuses both).
 func (f SpecForm) approvedSpecTexts(ctx context.Context, q queryer, root string) (approvedSpec, error) {
 	issues, err := refs.IssueDescendants(ctx, q, everyReader, root)
 	if err != nil {
@@ -224,7 +148,7 @@ func (f SpecForm) approvedSpecTexts(ctx context.Context, q queryer, root string)
 		return approvedSpec{}, fmt.Errorf("read the approved documents under %s: %w", root, err)
 	}
 	var (
-		approved  = approvedSpec{unread: []specFormUnread{}} // an answer with no unread version answers [], not null
+		approved  = approvedSpec{unread: []specFormUnread{}}
 		documents []approvedSpecDocument
 	)
 	for _, each := range approvedVersions {
@@ -258,15 +182,11 @@ func (f SpecForm) approvedSpecTexts(ctx context.Context, q queryer, root string)
 	return approved, nil
 }
 
-// definer is one definition of a term among the documents that approvedSpecTexts read: the index
-// of its document, and its term line.
 type definer struct {
 	document int
 	term     specform.Term
 }
 
-// definersOf is the definitions of each key (specform.TermKey) that documents hold, one of each
-// document, its first term line of the key, and each key in the order it was read.
 func definersOf(documents []approvedSpecDocument) (map[string][]definer, []string) {
 	definers := map[string][]definer{}
 	var keys []string
@@ -275,7 +195,7 @@ func definersOf(documents []approvedSpecDocument) (map[string][]definer, []strin
 			key := specform.TermKey(term.Name)
 			held := definers[key]
 			if len(held) > 0 && held[len(held)-1].document == index {
-				continue // a second term line of the key in one document: the first one counts
+				continue
 			}
 			if len(held) == 0 {
 				keys = append(keys, key)
@@ -286,10 +206,6 @@ func definersOf(documents []approvedSpecDocument) (map[string][]definer, []strin
 	return definers, keys
 }
 
-// contestedOf is, for each document by its index, the keys of its definitions whose join order
-// definitionJoins reads: those of a key that two documents other than the root's terms.md define.
-// The root's terms.md comes first at any date, but a judgment that names it at a version that
-// drops the term compares with the next definition, so the order of the others counts too.
 func contestedOf(documents []approvedSpecDocument, definers map[string][]definer, keys []string) map[int][]string {
 	contested := map[int][]string{}
 	for _, key := range keys {
@@ -303,10 +219,6 @@ func contestedOf(documents []approvedSpecDocument, definers map[string][]definer
 	return contested
 }
 
-// orderDefinitions is the definitions of each key in join order (R50), the keys sorted by the term
-// of their first definition: the root's terms.md first, then by the date each joined the list
-// (joinOrder.joined), then by the first approval of its version, then in the order in which
-// Dispatch created their documents.
 func orderDefinitions(documents []approvedSpecDocument, definers map[string][]definer, keys []string, joins map[definitionOf]joinOrder) [][]approvedTerm {
 	ordered := make([][]approvedTerm, 0, len(keys))
 	for _, key := range keys {
@@ -338,11 +250,6 @@ func orderDefinitions(documents []approvedSpecDocument, definers map[string][]de
 	return ordered
 }
 
-// unreadApproved is version of document, an approved version that the parser refuses (err, a
-// specform.UnreadableError): it gives nothing to compare, so a judgment goes on without its texts,
-// logs it once, and names it to the writer (specFormUnread). older says that it is an older
-// approved version, which only orders the definitions of document; a judgment of a document that
-// holds a definition refuses the latest one (specform.UnreadListFinding).
 func unreadApproved(document approvedSpecDocument, version int, err error, older bool) specFormUnread {
 	slog.Warn("dispatch: the form of The Spec compares no text with an approved version that it cannot read",
 		"artifact", document.id, "document", document.name, "issue", document.issue, "version", version, "older", older, "error", docs.LoggedError(err))
@@ -360,9 +267,6 @@ func unreadApproved(document approvedSpecDocument, version int, err error, older
 	}
 }
 
-// approvedSpecDocument is a covered document with an approved version, as the list reads it: its
-// id, its name, its issue, its slug and when Dispatch created it, its latest approved version, the
-// term lines of that version, and whether it is the root's terms.md.
 type approvedSpecDocument struct {
 	id, name, issue, slug string
 	createdAt             time.Time
@@ -371,10 +275,6 @@ type approvedSpecDocument struct {
 	termsMd               bool
 }
 
-// moment is a place in the order of Dispatch's writes: the id of an event (events.id), which
-// orders the writes that the lock of a root's list serialises (lockSpecTerms), or, for an
-// approval written before reviews kept their event (migration 0120), no event and its time. Such
-// an approval comes before every write that has an event.
 type moment struct {
 	event int64
 	at    time.Time
@@ -384,15 +284,11 @@ func (m moment) compare(other moment) int {
 	return cmp.Or(cmp.Compare(m.event, other.event), m.at.Compare(other.at))
 }
 
-// joinOrder is when one definition joined the list of a root: the first approval of the earliest
-// approved version of its document from which each later approved version holds its term, and
-// the move that last brought its issue under the root, if a move did.
 type joinOrder struct {
 	approved moment
 	arrived  *moment
 }
 
-// joined is the later of the approval and the arrival.
 func (o joinOrder) joined() moment {
 	if o.arrived != nil && o.arrived.compare(o.approved) > 0 {
 		return *o.arrived
@@ -400,21 +296,11 @@ func (o joinOrder) joined() moment {
 	return o.approved
 }
 
-// definitionOf names one definition of the list: the index of its document among the documents
-// approvedSpecTexts read, and the key of its term.
 type definitionOf struct {
 	document int
 	key      string
 }
 
-// definitionJoinsQuery reads each approval of each document that $1 names, newest first in the
-// order the approvals' events committed (docs.ReviewOrder): its version, its event (events.id, 0
-// for an approval from before reviews kept their event, migration 0120) and its time. The newest
-// approval of each version other than the one $2 names for its document also carries that
-// version's text (versions.TextOf, the empty text for a file version), so one query reads every
-// older approved version, and every approval the schema version its version declares
-// (versions.SchemaVersionOf, 0 for none). The approvals are read from artifact_reviews alone,
-// under that name, since docs.ReviewOrder names its columns so.
 var definitionJoinsQuery = `
 	with approved as (
 		select artifact_id, version, event_seq, created_at,
@@ -434,17 +320,6 @@ var definitionJoinsQuery = `
 	order by ap.artifact_id, ap.newest
 `
 
-// definitionJoins is when each definition that contested names joined the list of root: for each
-// document, by its index among documents, the keys of its terms whose join order counts
-// (contestedOf). It reads the approvals of those documents and their older approved versions
-// in one query (definitionJoinsQuery), and the moves of their issues (readParentHistory), and
-// nothing when contested is empty. A definition joins at the first approval of the earliest
-// approved version from which each later approved version holds its term, or at the arrival of its
-// issue under root (parentHistory.arrival), when that came later. An older approved version that
-// the parser refuses, or that declares a schema version this build does not read
-// (specform.ExtractStoredDocument), holds no term, so a definition joins at a version that
-// Dispatch can read, and the version is named in unread as one that only orders the list
-// (specFormUnread.orders).
 func definitionJoins(ctx context.Context, q queryer, root string, roots []string, documents []approvedSpecDocument, contested map[int][]string) (map[definitionOf]joinOrder, []specFormUnread, error) {
 	joins := map[definitionOf]joinOrder{}
 	if len(contested) == 0 {
@@ -457,7 +332,7 @@ func definitionJoins(ctx context.Context, q queryer, root string, roots []string
 		unread  []specFormUnread
 	)
 	byID := make(map[string]approvedSpecDocument, len(contested))
-	queued := make(map[string]bool, len(contested)) // each issue of moved once
+	queued := make(map[string]bool, len(contested))
 	for index := range contested {
 		document := documents[index]
 		ids = append(ids, document.id)
@@ -473,7 +348,7 @@ func definitionJoins(ctx context.Context, q queryer, root string, roots []string
 		at      moment
 	}
 	approvals := map[string][]approval{}
-	held := map[string]map[int]map[string]bool{} // the keys of each approved version of each document
+	held := map[string]map[int]map[string]bool{}
 	rows, err := q.Query(ctx, definitionJoinsQuery, ids, numbers)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the approved versions of %d covered documents: %w", len(ids), err)
@@ -527,7 +402,7 @@ func definitionJoins(ctx context.Context, q queryer, root string, roots []string
 		if event, ok := history.arrival(document.issue, root, roots); ok {
 			arrived = &moment{event: event}
 		}
-		list := approvals[document.id] // newest first
+		list := approvals[document.id]
 		for _, key := range keys {
 			order := joinOrder{arrived: arrived}
 			for at := 0; at < len(list) && holds(list[at].version, key); at++ {
@@ -539,7 +414,6 @@ func definitionJoins(ctx context.Context, q queryer, root string, roots []string
 	return joins, unread, nil
 }
 
-// termKeys is the set of the keys (specform.TermKey) of terms.
 func termKeys(terms []specform.Term) map[string]bool {
 	keys := make(map[string]bool, len(terms))
 	for _, term := range terms {
@@ -548,22 +422,11 @@ func termKeys(terms []specform.Term) map[string]bool {
 	return keys
 }
 
-// governingUnder is the definition of each term under root that a judgment compares the call's
-// definitions of the term with (R50), each with its document: of the term's approved definitions
-// in join order (approvedSpec.definitions), the first whose document the call does not name, or
-// names at a version that still defines the term, and then that version's definition; and of a
-// term that no such definition holds, the first definition of a document of the call, in the
-// order of the call, since each of them joins at the approval. So a request that names the
-// document of the listed definition and drops the term there is judged against the definition
-// that joins next, and a document of the call that adds the term again is refused, naming it.
-// Only approved definitions count, so the root's terms.md, which comes first in join order once
-// approved (orderDefinitions), is refused too when the call adds there a term that another
-// approved document defines. It is made once for the call, after every document of it was read.
 func (j *specFormJudge) governingUnder(root string, approved approvedSpec) []requestTerm {
 	if governing, made := j.governing[root]; made {
 		return governing
 	}
-	named := map[string][]requestTerm{} // the definitions of the call of each key, in its order
+	named := map[string][]requestTerm{}
 	var keys []string
 	for _, term := range j.defined[root] {
 		key := specform.TermKey(term.Name)
@@ -592,15 +455,12 @@ func (j *specFormJudge) governingUnder(root string, approved approvedSpec) []req
 	return governing
 }
 
-// firstGoverning is the first of definitions, one term's approved definitions in join order, whose
-// document the call does not name (skip), or names at a version that still defines the term
-// (named, the call's definitions of the term), and then the definition of that version.
-// It answers false when the call names each of them at a version that holds the term no longer.
 func firstGoverning(definitions []approvedTerm, named []requestTerm, skip map[string]bool) (requestTerm, bool) {
 	for _, definition := range definitions {
 		if !skip[definition.artifactID] {
 			return requestTerm{artifactID: definition.artifactID, Term: specform.Term{
 				Name: definition.Term, Definition: definition.Definition, Where: listedWhere(definition.Document, definition.Version, definition.Issue),
+				Issue: definition.Issue,
 			}}, true
 		}
 		if at := slices.IndexFunc(named, func(term requestTerm) bool { return term.artifactID == definition.artifactID }); at >= 0 {
@@ -610,12 +470,6 @@ func firstGoverning(definitions []approvedTerm, named []requestTerm, skip map[st
 	return requestTerm{}, false
 }
 
-// lockSpecTermsOfMove takes the lock of the list of terms of the root that a reparent from the
-// parent before to the parent after brings the moved issue under, in tx, which holds the move,
-// when the move changes the nearest named root above it (lockSpecTerms). It takes the lock before
-// the move appends its event, so the event's id orders the arrival among the approvals that the
-// list reads (approvedSpecTexts). A move inside one root, or out of every root, takes none. It
-// writes nothing: the list reads each arrival from the move's event, which every build writes.
 func (f SpecForm) lockSpecTermsOfMove(ctx context.Context, tx pgx.Tx, before, after *string) error {
 	if len(f.roots) == 0 {
 		return nil
@@ -631,9 +485,6 @@ func (f SpecForm) lockSpecTermsOfMove(ctx context.Context, tx pgx.Tx, before, af
 	return lockSpecTerms(ctx, tx, joined)
 }
 
-// nearestSpecRoot is the nearest named root at or above parent: parent itself, or the nearest named
-// one of its ancestors, "" for none or for no parent. So it is the root of an issue under parent,
-// which a move reads (lockSpecTermsOfMove), and the root of parent itself (specScopeOf).
 func (f SpecForm) nearestSpecRoot(ctx context.Context, q queryer, parent *string) (string, error) {
 	if parent == nil {
 		return "", nil

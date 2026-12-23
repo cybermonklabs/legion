@@ -47,10 +47,6 @@ func TestABodyNumberAboveTheColumnsRangeIsRefusedNotAFault(t *testing.T) {
 		t.Errorf("last_read_seq 2147483647 (the control): status=%d body=%s, want 200", response.Code, response.Body.String())
 	}
 
-	// The same two body numbers under /api/v2, each refused with the code its row declares for a
-	// value its field refuses: a result's count by POST /api/v2/issues/{key}/results (400
-	// RESULT_INPUT), and the read position by the issue mark's write, PATCH
-	// /api/v2/me/marks/issue/{key} (400 INVALID_STATE). The controls are taken as under /api/v1.
 	for _, count := range []string{"failed", "skipped", "excluded"} {
 		fields := map[string]any{count: 2147483648}
 		if count != "failed" {

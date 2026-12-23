@@ -13,17 +13,13 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 const workingCopyIssue = "DEMO-1"
 
-// issueCopy provisions DEMO-1's workspace on v, as an issue pod's workspace-init does, and gives
-// the volume's environment what a role of the issue holds instead: LEGION_WORKSPACE naming that
-// workspace, and no provisioning credential. The clone's origin becomes the volume's remote, which
-// the role's own git fetches from, and a git first on the role's PATH allows the file transport by
-// which that remote is reached (allowFileTransport).
 func (v *issueVolume) issueCopy(t *testing.T) string {
 	t.Helper()
 	v.provisionEnv()
@@ -36,9 +32,6 @@ func (v *issueVolume) issueCopy(t *testing.T) string {
 	return ws
 }
 
-// allowFileTransport puts a git first on the role's PATH that allows the file transport too, by
-// which the volume's remote is reached: a task copy's fetch runs under provisioning's runner, which
-// allows git the https transport alone (GIT_ALLOW_PROTOCOL), the one a pod's origin is reached by.
 func (v *issueVolume) allowFileTransport(t *testing.T) {
 	t.Helper()
 	roleBin := t.TempDir()
@@ -49,38 +42,27 @@ func (v *issueVolume) allowFileTransport(t *testing.T) {
 	v.env["PATH"] = roleBin + string(filepath.ListSeparator) + v.env["PATH"]
 }
 
-// remoteCommit is the commit ref names in the volume's remote.
 func (v *issueVolume) remoteCommit(t *testing.T, ref string) string {
 	t.Helper()
 	return v.git(t, "--git-dir="+v.env["WINIT_REMOTE"], "rev-parse", ref)
 }
 
-// commitAt is the commit rev names in the working copy dir, read without a snapshot, so the read
-// changes nothing it reads.
 func (v *issueVolume) commitAt(t *testing.T, dir, rev string) string {
 	t.Helper()
 	return v.jj(t, "log", "-r", rev, "--no-graph", "-T", "commit_id", "--ignore-working-copy", "-R", dir)
 }
 
-// lastOperation is the newest operation of the repository whose working copy dir is: a command
-// that changed nothing jj records leaves it as it was.
 func (v *issueVolume) lastOperation(t *testing.T, dir string) string {
 	t.Helper()
 	return v.jj(t, "op", "log", "--no-graph", "--limit", "1", "-T", "id", "--ignore-working-copy", "-R", dir)
 }
 
-// workingCopy runs `legion working-copy args…` inside this test process with the volume's
-// environment, as a role of the issue runs it.
 func (v *issueVolume) workingCopy(args ...string) (code int, stdout, stderr string) {
 	var out, errs bytes.Buffer
 	code = runIn(context.Background(), append([]string{"legion", "working-copy"}, args...), &out, &errs, v.process())
 	return code, out.String(), errs.String()
 }
 
-// taskVolume is a volume whose remote holds DEMO-1's task branch legion/DEMO-1.a, a commit adding
-// task.txt over main, and DEMO-1's provisioned workspace, which a role of the issue runs in. It
-// answers the volume, the issue's workspace, the task's branch, the directory of the task's
-// working copy beside the workspace and the branch's head on origin.
 func taskVolume(t *testing.T) (v *issueVolume, ws, branch, task, head string) {
 	t.Helper()
 	v = newIssueVolume(t).withRemote(t, "main")
@@ -246,9 +228,6 @@ func TestWorkingCopyInAPodStartsTheTaskCopysCodegraphBuild(t *testing.T) {
 	}
 }
 
-// awaitCodegraphBuild waits for the round-th detached CodeGraph build of the working copy dir to
-// end: its line in the log the build keeps in the role's TMPDIR, and its lease released, after
-// which the build writes nothing more in the working copy.
 func (v *issueVolume) awaitCodegraphBuild(t *testing.T, dir string, round int) {
 	t.Helper()
 	log := filepath.Join(v.tmp, "codegraph-warm-"+filepath.Base(dir)+".log")
@@ -277,10 +256,6 @@ func TestWorkingCopyOfTheIssuesOwnBranchIsTheIssuesWorkspace(t *testing.T) {
 	}
 }
 
-// mergedIssue is DEMO-1's workspace, provisioned at the pull request head that adds change.txt,
-// and the remote after that pull request was squash-merged into main and the branch was made again
-// at main for the issue's next change: the workspace's bookmark on origin moved by the merge. It
-// answers the volume, the workspace and the pull request's head.
 func mergedIssue(t *testing.T) (v *issueVolume, ws, head string) {
 	t.Helper()
 	v = newIssueVolume(t).withRemote(t, "main")
@@ -405,9 +380,8 @@ func TestWorkingCopyStartsOnceTheRefusalsBookmarkSavesTheWork(t *testing.T) {
 	if !found || !closed || !strings.Contains(remedy, "'<name>'") {
 		t.Fatalf("the refusal %q names no `jj bookmark create '<name>' …` to save the work", stderr)
 	}
-	save := exec.Command("sh", "-c", "jj bookmark create "+strings.Replace(remedy, "'<name>'", name, 1))
-	save.Dir, save.Env = ws, v.process().environ
-	if out, err := save.CombinedOutput(); err != nil {
+	save := fixturegit.Runner{TB: t, Env: v.process().environ}
+	if out, err := save.Try(ws, "sh", "-c", "jj bookmark create "+strings.Replace(remedy, "'<name>'", name, 1)); err != nil {
 		t.Fatalf("the refusal's command `jj bookmark create %s` with the name %s = %v (%s), want the work saved", remedy, name, err, out)
 	}
 
@@ -419,8 +393,6 @@ func TestWorkingCopyStartsOnceTheRefusalsBookmarkSavesTheWork(t *testing.T) {
 		if saved := v.commitAt(t, ws, name); saved != work {
 			t.Fatalf("after the %s start bookmark %s stands on %s, want the work %s", round, name, saved, work)
 		}
-		// root: names the file from the workspace's root: the helper runs in the volume's root,
-		// outside the workspace, where a bare left.txt names no path of the repository.
 		if body := v.runner(t).Out(v.root, v.realJJ, "file", "show", "-r", name, `root:"left.txt"`, "--ignore-working-copy", "-R", ws); body != written {
 			t.Fatalf("after the %s start left.txt at bookmark %s reads %q, want %q as it was written", round, name, body, written)
 		}

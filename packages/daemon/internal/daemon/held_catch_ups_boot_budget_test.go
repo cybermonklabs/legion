@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -96,13 +97,14 @@ func TestABootWhoseOrphanSweepSpendsItsBudgetStillRestoresItsHeldCatchUps(t *tes
 	o := fakeRuntime(rt, &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.holdOutbox = func(row record.OutboxRow) bool { return row.Kind == record.OutboxKindNotice }
+	o.bootTimeout = 6 * time.Second
 	startDaemonLogging(t, cfg, o, quietLogger())
 
 	select {
 	case ended := <-rt.ended:
 		// The call is given its whole bound, less the moment between the bound's start and the
 		// call, and never more, and its context cut it no earlier than the deadline it was given.
-		bound := bootOrphanReconcileBound()
+		bound := o.bootTimeout
 		given := ended.deadline.Sub(ended.began)
 		if !errors.Is(ended.err, context.DeadlineExceeded) || given > bound || given < bound-3*time.Second ||
 			ended.returned.Before(ended.deadline) {
@@ -119,6 +121,47 @@ func TestABootWhoseOrphanSweepSpendsItsBudgetStillRestoresItsHeldCatchUps(t *tes
 	if record.CatchUpIsHeld(nextAt) {
 		t.Fatalf("the catch-up's row %d is still held at %s after the boot; want it restored, which with the pacing off makes it due", id, nextAt)
 	}
+}
+
+func TestProjectReleaseWaitsForTheInitialRepositoryCachePass(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		entered, finish, stopped := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		mark := &projectRelease{}
+		rt := &cacheSweepingRuntime{Runtime: fake.NewRuntime(), pass: func(ctx context.Context) error {
+			close(entered)
+			select {
+			case <-finish:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}}
+		s := &supervision{runtime: rt, plan: plan{orphanSweep: time.Hour, release: mark}, log: quietLogger()}
+		go func() {
+			defer close(stopped)
+			s.reconcileOrphans(ctx)
+		}()
+		<-entered
+		if !mark.mark() {
+			t.Fatal("the first release could not set its mark")
+		}
+		ready := make(chan error, 1)
+		go func() { ready <- mark.awaitSweep(ctx) }()
+		synctest.Wait()
+		select {
+		case err := <-ready:
+			t.Fatalf("release passed the sweep turn while the initial repository cache pass was in flight: %v", err)
+		default:
+		}
+		close(finish)
+		if err := <-ready; err != nil {
+			t.Fatalf("release could not take the sweep turn after the initial cache pass ended: %v", err)
+		}
+		cancel()
+		<-stopped
+	})
 }
 
 type cacheSweepingRuntime struct {

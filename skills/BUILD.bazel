@@ -9,5 +9,13 @@ all_files()
 filegroup(
     name = "skill_files",
     srcs = glob(["*/SKILL.md"]),
-    visibility = ["//docs/site:__pkg__"],
+    visibility = [
+        "//docs/site:__pkg__",
+        "//packages/pi-envoy:__pkg__",
+    ],
+)
+
+exports_files(
+    ["dispatch-first/SKILL.md"],
+    visibility = ["//packages/envoy-client:__pkg__"],
 )

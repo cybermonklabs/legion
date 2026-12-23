@@ -18,10 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// subTreeTarget is LEGION-211 of the tree LEGION-208, beneath LEGION-209, whose architect is a
-// sub-architect of the tree, with LEGION-210, a sibling of LEGION-209 whose architect is another
-// sub-architect. LEGION-211 walks the plan `implementer acceptance:owner` at generation 3, with its
-// open pull request #44, and stands at at: implementing, accepting, or held from implementing.
 func subTreeTarget(t *testing.T, pool *pgxpool.Pool, engine *Engine, at phase.Phase) record.Issue {
 	t.Helper()
 	stepRoot(t, pool, phase.Implementing)
@@ -38,8 +34,6 @@ func subTreeTarget(t *testing.T, pool *pgxpool.Pool, engine *Engine, at phase.Ph
 	return issueOf(t, pool, engine, target.Key)
 }
 
-// walkTargetTo takes key, admitted, through its first step to at: implementing, accepting, or held
-// from implementing.
 func walkTargetTo(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, at phase.Phase) {
 	t.Helper()
 	firstStep(t, pool, engine, key)
@@ -54,12 +48,10 @@ func walkTargetTo(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, 
 	}
 }
 
-// subArchitect is the claim of the architect of key, a sub-architect of LEGION-208's tree.
 func subArchitect(t *testing.T, key string) claim.Token {
 	return claim.Token(treeRoleToken(t, key, claim.RoleArchitect))
 }
 
-// openStepOf is the run of the step key stands in, as a route reads it (record.Store.OpenStep).
 func openStepOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) record.StepEntry {
 	t.Helper()
 	var entry record.StepEntry
@@ -75,8 +67,6 @@ func openStepOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) re
 	return entry
 }
 
-// personsTodoOnChild is a person's todo on key, a child of parent, in Dispatch: it re-enters a
-// recorded child at its next generation (ReenterChild).
 func personsTodoOnChild(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, parent string) {
 	t.Helper()
 	todo := intake.DispatchIssue{Key: key, ResolvedRepo: "sjawhar/legion", Seq: 5, Type: "issue.updated", Status: "todo",
@@ -86,17 +76,10 @@ func personsTodoOnChild(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, p
 	}
 }
 
-// architectsRequest is one of sign_off, request_backward_move and retry_or_escalate as its route
-// builds its fact from its read (api's signOff, phaseBackward and phaseRetry): the issue, the
-// claim of the architect, the generation and, for a request about accepting, the run of accepting.
 type architectsRequest struct {
-	name string
-	at   phase.Phase
-	fact func(by claim.Token, read record.Issue, entry record.StepEntry) intake.Fact
-	// moved says whether the request moved the issue from where it stood, on w, the walk of its run
-	// after the request: the sign-off to the phase the pass of the last step enters (Walk.afterSteps:
-	// merging, with the retro beside it, or the retro of a run with no plan rows), the move back to
-	// implementing, the retry out of its hold.
+	name  string
+	at    phase.Phase
+	fact  func(by claim.Token, read record.Issue, entry record.StepEntry) intake.Fact
 	moved func(after record.Issue, w Walk) bool
 }
 
@@ -113,9 +96,6 @@ var architectsRequests = []architectsRequest{
 	}, func(issue record.Issue, _ Walk) bool { return issue.Phase == phase.Implementing }},
 }
 
-// requestWindow is what commits between an architect's route's read and its fact (between; nil
-// for the control), and the refusal the fact then answers (want), from the record read before the
-// fact, the record after it and the run of a step that stands after it.
 type requestWindow struct {
 	name    string
 	between func(t *testing.T, pool *pgxpool.Pool, engine *Engine)
@@ -146,7 +126,7 @@ func TestAnArchitectsRequestIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 				personsTodoOnChild(t, pool, engine, "LEGION-211", "LEGION-209")
 				walkTargetTo(t, pool, engine, "LEGION-211", request.at)
 			}, func(_, now record.Issue, _ record.StepEntry, fact intake.Fact) *intake.Refusal {
-				return fact.(intake.ArchitectRequest).StaleGeneration(now.Generation)
+				return staleGenerationOf(fact, now.Generation)
 			}},
 		}
 		if request.at == phase.Accepting {
@@ -154,7 +134,7 @@ func TestAnArchitectsRequestIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 				move(t, pool, engine, "LEGION-211", TriggerBackward, stepPlace(1), record.PhaseRow{})
 				move(t, pool, engine, "LEGION-211", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 			}, func(_, _ record.Issue, nowEntry record.StepEntry, fact intake.Fact) *intake.Refusal {
-				return fact.(intake.EnteredRequest).StaleEntry(nowEntry)
+				return staleEntryOf(fact, nowEntry)
 			}})
 		}
 		if request.name == "sign_off" {
@@ -198,6 +178,32 @@ func TestAnArchitectsRequestIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 	}
 }
 
+func staleGenerationOf(fact intake.Fact, now uint64) *intake.Refusal {
+	move, ok := fact.(intake.BackwardMove)
+	if !ok {
+		return fact.(intake.ArchitectRequest).StaleGeneration(now)
+	}
+	return &intake.Refusal{Status: 409, Code: "BACKWARD_STALE_GENERATION", Message: fmt.Sprintf(
+		"the backward move was asked for generation %d of %s, and %s is on generation %d now. Read the issue again before you move it back. This move changed nothing.",
+		move.Generation, move.Issue, move.Issue, now)}
+}
+
+func staleEntryOf(fact intake.Fact, now record.StepEntry) *intake.Refusal {
+	move, ok := fact.(intake.BackwardMove)
+	if !ok {
+		return fact.(intake.EnteredRequest).StaleEntry(now)
+	}
+	describe := func(e record.StepEntry) string {
+		if e == (record.StepEntry{}) {
+			return "no run of a step"
+		}
+		return fmt.Sprintf("run %d of the %s at place %d of task %s", e.Starts, e.Place.Kind, e.Place.Place, e.Place.Task)
+	}
+	return &intake.Refusal{Status: 409, Code: "BACKWARD_STALE_ENTRY", Message: fmt.Sprintf(
+		"the backward move was asked of %s of %s, and %s stands at %s now. Read the run that stands before you move it back. This move changed nothing.",
+		describe(move.Entry), move.Issue, move.Issue, describe(now))}
+}
+
 // The same requests on an issue held for its plan (record.HoldPlanSinks), whose answer names the
 // plan's tasks and their needs: the record judges each request before the hold does (Engine.apply:
 // requestRefusal, then sinksHeldCall), and so does the sign_off route's judgement before it writes
@@ -207,9 +213,13 @@ func TestAnArchitectsRequestIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 // a fact of the generation before the one the issue stands at answers the request's own
 // STALE_GENERATION, each unspent with nothing changed and none of the hold's words; the control,
 // the owning architect's request of the generation the issue stands at, with the open run its
-// route read (record.Store.OpenStep), answers 409 PLAN_SINKS_HELD. Each route's fact is built as
-// the route builds it (api's signOff, phaseBackward, phaseRetry and stopTask). close_root, whose
-// route sends it for a tree's root alone, is TestACloseOfAHeldRootIsJudgedOnTheRecordBeforeTheHold.
+// route read (record.Store.OpenStep), answers 409 PLAN_SINKS_HELD. The move back is the one
+// exception to the stale row: its request names no generation for the record to judge, since the
+// workflow core fences it, and the core steps nothing of a held issue, so a held issue answers its
+// stale fact 409 PLAN_SINKS_HELD before any stale fence, as the control does.
+// Each route's fact is built as the route builds it (api's signOff, phaseBackward, phaseRetry and
+// stopTask). close_root, whose route sends it for a tree's root alone, is
+// TestACloseOfAHeldRootIsJudgedOnTheRecordBeforeTheHold.
 func TestAnArchitectsRequestOnAHeldPlanIsJudgedOnTheRecordBeforeTheHold(t *testing.T) {
 	t.Parallel()
 	requests := []struct {
@@ -231,9 +241,7 @@ func TestAnArchitectsRequestOnAHeldPlanIsJudgedOnTheRecordBeforeTheHold(t *testi
 		}},
 	}
 	windows := []struct {
-		name string
-		// between is what commits between the route's read and the fact; stale says the route read
-		// the generation before the one the issue stands at.
+		name    string
 		between func(t *testing.T, pool *pgxpool.Pool, engine *Engine)
 		stale   bool
 		want    func(name string, read record.Issue, fact intake.Fact) *intake.Refusal
@@ -245,6 +253,9 @@ func TestAnArchitectsRequestOnAHeldPlanIsJudgedOnTheRecordBeforeTheHold(t *testi
 			return intake.IssueOutsideTree(read.Key, subArchitect(t, "LEGION-209"), name)
 		}},
 		{name: "the route read the generation before the one the issue stands at", stale: true, want: func(_ string, read record.Issue, fact intake.Fact) *intake.Refusal {
+			if _, ok := fact.(intake.BackwardMove); ok {
+				return nil
+			}
 			return fact.(intake.ArchitectRequest).StaleGeneration(read.Generation)
 		}},
 	}
@@ -340,11 +351,6 @@ func TestACloseOfAHeldRootIsJudgedOnTheRecordBeforeTheHold(t *testing.T) {
 	}
 }
 
-// seedSecondSink writes task z beside task a of key's plan at generation, with one implementer step
-// and, as a has, an empty stored needs array, so the plan is two tasks with no needs
-// (record.NeedsUnrecorded). No writer of this release stores such a plan, since intake holds a plan
-// of two or more tasks to one task that no task needs, so the rows are written directly. The seed
-// fails unless it writes exactly one task.
 func seedSecondSink(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -363,9 +369,6 @@ func seedSecondSink(t *testing.T, pool *pgxpool.Pool, key string, generation uin
 	})
 }
 
-// judgedReadOnly runs judge, a route's judgement before it writes, in a read-only transaction of
-// one snapshot with a commit scope, as the route does (api's readAndJudge, refusedBeforeRead):
-// the hold's refusal logs its line on that scope's commit.
 func judgedReadOnly(t *testing.T, pool *pgxpool.Pool, judge func(ctx context.Context, tx pgx.Tx) (*intake.Refusal, error)) *intake.Refusal {
 	t.Helper()
 	var refusal *intake.Refusal
@@ -379,9 +382,6 @@ func judgedReadOnly(t *testing.T, pool *pgxpool.Pool, judge func(ctx context.Con
 	return refusal
 }
 
-// refusedAsTheRecordSays fails t unless refusal, what answered, is want, unspent, and names nothing
-// of the held plan, or, where want is nil, 409 PLAN_SINKS_HELD, unspent, with the words that name
-// the version that ends the hold.
 func refusedAsTheRecordSays(t *testing.T, what string, refusal *intake.Refusal, unspent bool, want *intake.Refusal) {
 	t.Helper()
 	if want == nil {
@@ -398,10 +398,6 @@ func refusedAsTheRecordSays(t *testing.T, what string, refusal *intake.Refusal, 
 	}
 }
 
-// heldRecordAt is what a refused request must leave as it found on an issue held for its plan's
-// tasks that no task needs: the issue, the stored plan's version and tasks, and the number of
-// outbox rows. It reads the rows alone, since the scope readers standingOf uses (roleRowOf,
-// taskOf) refuse a plan that has no one task that merges.
 type heldRecordAt struct {
 	issue   record.Issue
 	version record.PlanVersion

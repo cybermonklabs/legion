@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,11 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // parseIssuePriority decodes the tri-state `priority` field of an issue write. Absent →
@@ -100,6 +101,7 @@ type outageCreate struct {
 // createIssueFrom is the create both versions of POST issues make of the body each has read, with
 // outage nil, and the create of the dedicated outage route (outageJoin), with its hook.
 func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input createIssueInput, outage *outageCreate) {
+	r = s.withDocumentWriter(r)
 	// The caller's credential rides with the actor the create records, which carries none
 	// (model.Actor.Recorded), for the p0 check below. The one project the credential names rides
 	// with the writer too (callerProject), for the project checks, as the PATCH reads it.
@@ -109,14 +111,13 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	input.Project = strings.TrimSpace(input.Project)
-	if outage == nil {
-		if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, input.Project); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	if outage != nil && !s.callerIsProjectDaemon(r, input.Project) {
+	if outage != nil && !caller.provesProjectDaemon(input.Project) {
 		writeError(w, r, apicode.RoleHolderForbidden, "only the proven project daemon can create an outage")
+		return
+	}
+	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, input.Project,
+		outage != nil, outage != nil && s.outageIssueGranted(input.Project)); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	actor := caller.actor
@@ -173,10 +174,18 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// here by its class (scopeProjectInBody). It runs once the body's project is read, and so
 	// before the external ref is resolved to an issue already imported. Nothing is written before
 	// this point. A credential that names one project cannot create in a private project it does
-	// not name, whose visibility one statement reads here (projectVisibility). Such a caller gets
-	// here the 404 NOT_FOUND of a project that does not exist (pgx.ErrNoRows) for that project and
-	// for a project that no row holds. The checks before this one read no project, so the two get
-	// one answer whatever else the body holds, and the caller cannot tell them apart. It is refused
+	// not name, whose visibility one statement reads here (projectVisibility), and a restricted
+	// member's cannot create in any project it does not name (access.Credential.Restricted, from
+	// the request's one read of what its caller sees). On the create routes the sight gate refuses
+	// every restricted member before the handler runs (sightOpenOnly), so that hold decides once
+	// restricted members may create. A Legion outage's join creates through here too, on a route
+	// whose path names the project (scopeProject), where the project check took the write by the
+	// token's list (R-35): the viewer this reads is the one the gate made for the request
+	// (viewerFrom), which on that write sees the project the token lists as well, and is the
+	// person's own viewer on the create routes. Such a caller gets here the
+	// 404 NOT_FOUND of a project that does not exist (pgx.ErrNoRows) for that project and for a
+	// project that no row holds. The checks before this one read no project, so the two get one
+	// answer whatever else the body holds, and the caller cannot tell them apart. It is refused
 	// here, so it is never answered with that project's issue, which
 	// respondWithExistingExternalIssue would also record a related-check outcome on. A key that is
 	// empty or not a project key is left to its 400 below. callerProject is empty for a credential
@@ -184,13 +193,28 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// and writeBlockedBy below read it again, because neither a blocked_by target's project nor
 	// the parent's is part of this address.
 	callerProject := caller.callerProject
-	if callerProject != "" && projectKeyPattern.MatchString(input.Project) {
-		private, found, err := projectVisibility(r.Context(), s.deps.Store.Pool, input.Project)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+	if projectKeyPattern.MatchString(input.Project) {
+		viewer, carried := viewerFrom(r.Context())
+		if !carried {
+			var err error
+			if viewer, err = s.callerViewer(r); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
 		}
-		if !found || !access.CredentialCovers(access.Credential{Listed: []string{callerProject}}, input.Project, private) {
+		if callerProject != "" {
+			private, found, err := projectVisibility(r.Context(), s.deps.Store.Pool, input.Project)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			credential := access.Credential{Listed: []string{callerProject}, Restricted: viewer.Restricted}
+			if !found || !access.CredentialCovers(credential, input.Project, private) {
+				s.writeHandlerError(w, r, pgx.ErrNoRows)
+				return
+			}
+		}
+		if !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, input.Project) {
 			s.writeHandlerError(w, r, pgx.ErrNoRows)
 			return
 		}
@@ -201,7 +225,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// parent or a target that no issue holds, or of a private project that the credential does
 	// not name, gets here the 400 of a parent or a target that does not exist. The lock step and
 	// the reads under the locks ask again, the final check.
-	if callerProject != "" && (parentKey != "" || len(blockers) > 0) {
+	if (callerProject != "" || viewerHidesRows(r.Context())) && (parentKey != "" || len(blockers) > 0) {
 		if _, err := foreignDependencyTargets(r.Context(), s.deps.Store.Pool, input.Project, callerProject, waits, parentKey); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -218,17 +242,12 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 				return
 			}
 			if existingProject != input.Project {
-				writeError(
-					w,
-					r, apicode.ExternalProjectMismatch,
-					fmt.Sprintf(
-						"%s is already linked to %s of project %s, so it cannot be imported into project %s",
-						input.External,
-						existingKey,
-						existingProject,
-						input.Project,
-					),
-				)
+				linked := fmt.Sprintf("%s of project %s", existingKey, existingProject)
+				if viewer, held := viewerFrom(r.Context()); held && !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, existingProject) {
+					linked = "an issue of another project"
+				}
+				writeError(w, r, apicode.ExternalProjectMismatch, fmt.Sprintf(
+					"%s is already linked to %s, so it cannot be imported into project %s", input.External, linked, input.Project))
 				return
 			}
 			s.respondWithExistingExternalIssue(w, r, existingKey, input.Project, actor)
@@ -251,7 +270,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	// Before the duplicate check, which reads the new title against every title in the project.
-	if length := itemblocks.Units16(input.Title); length > contracts.IssueTitleMax {
+	if length := text.Units16(input.Title); length > contracts.IssueTitleMax {
 		capExceeded(w, r, "title", length, contracts.IssueTitleMax)
 		return
 	}
@@ -784,7 +803,7 @@ func readCreateParent(ctx context.Context, tx pgx.Tx, caller, parent string) (st
 	if err != nil {
 		return "", nil, err
 	}
-	if caller != "" && !access.CredentialCovers(access.Credential{Listed: []string{caller}}, project, private) {
+	if caller != "" && !access.CredentialCovers(listedCredential(ctx, caller), project, private) {
 		return "", nil, parentNotFound(parent)
 	}
 	return project, assignee, nil

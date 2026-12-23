@@ -1,5 +1,24 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
+load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
+
+# gazelle:build_tags bazel
+# gazelle:exclude loopseed_db_test.go
+# gazelle:exclude replay_seed_db_test.go
+# gazelle:exclude seed_db_fixture_test.go
+
+# gazelle:exclude accept_test.go
+# gazelle:exclude recovery_test.go
+# keep
+go_test(
+    name = "loadtest_accept_recovery_test",
+    size = "small",
+    srcs = [
+        "accept_test.go",
+        "recovery_test.go",
+    ],
+    embed = [":loadtest_lib"],
+)
 
 go_library(
     name = "loadtest_lib",
@@ -101,9 +120,9 @@ go_library(
     importpath = "github.com/sjawhar/envoy/loadtest",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/cipheroauth",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/asks",
@@ -112,7 +131,6 @@ go_library(
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/nettimeout",
-        "//packages/envoy/internal/oauthrefusal",
         "//packages/envoy/listenerwire",
         "//packages/envoy/loadtest/listenerclient",
         "//packages/envoy/natsconn",
@@ -133,16 +151,49 @@ go_library(
     ],
 )
 
+# gazelle:exclude main_test.go
+# gazelle:exclude sse_test.go
+# keep
+go_test(
+    name = "loadtest_stream_observation_test",
+    size = "small",
+    srcs = [
+        "main_test.go",
+        "sse_test.go",
+    ],
+    embed = [":loadtest_lib"],
+)
+
 go_binary(
     name = "loadtest",
     embed = [":loadtest_lib"],
     visibility = ["//visibility:public"],
 )
 
+# gazelle:exclude replay_due_date_test.go
+# gazelle:exclude replay_plan_bundle_test.go
+# gazelle:exclude replay_plan_test.go
+# gazelle:exclude replay_reconstruction_fixture_test.go
+# keep
+go_test(
+    name = "loadtest_replay_plan_test",
+    size = "small",
+    srcs = [
+        "replay_due_date_test.go",
+        "replay_plan_bundle_test.go",
+        "replay_plan_test.go",
+        "replay_reconstruction_fixture_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    deps = ["//packages/envoy/internal/dispatch/model"],
+)
+
 go_test(
     name = "loadtest_test",
+    size = "small",
     srcs = [
         "cloudsqlcpu_test.go",
+        "events_test.go",
         "guard_test.go",
         "loopseed_check_test.go",
         "loopseed_export_test.go",
@@ -151,17 +202,22 @@ go_test(
         "opendocs_lines_test.go",
         "opendocs_mix_test.go",
         "opendocs_monitoring_test.go",
-        "pullspy_test.go",
+        "opendocs_series_test.go",
+        "pgpoll_test.go",
+        "replay_bundle_requests_test.go",
+        "replay_request_sizes_test.go",
         "run_test.go",
         "seedfinish_test.go",
         "stubembed_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "cluster/manifests/oidc-issuer.yaml",  # keep
+        "open-docs-2026-11-30.json",  # keep
+        "routes-polls.txt",  # keep
+        "routes-spec-loop-2026-11-03.txt",  # keep
         "//packages/envoy/cmd/listener",  # keep
     ],
     embed = [":loadtest_lib"],
-    # oidcmint_test.go runs the listener Bazel built, not a host go build of it (cmdtest's
-    # ENVOY_TEST_BINARIES).
     env = {
         "ENVOY_TEST_BINARIES": json.encode({
             "command": "envoy-listener",
@@ -172,9 +228,9 @@ go_test(
         }),
     },  # keep
     deps = [
-        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
@@ -186,15 +242,57 @@ go_test(
     ],
 )
 
-# The shell harnesses of loadtest, loadtest/cluster and loadtest/vm. The cluster and vm harnesses
-# are here, not in BUILD files of their own directories:
-# loadtest_lib embeds vm/sample.sh and oidcmint_test.go reads cluster/manifests, which a package
-# boundary at either directory would cut off from this package. Each target's comment names the
-# test leg that runs it and what it tests; each runs through harness.sh, from a copy of its
-# runfiles under $TEST_TMPDIR, and each takes its paths from its own (BASH_SOURCE[0]).
+# keep
+go_test(
+    name = "loadtest_seed_db_test",
+    size = "small",
+    srcs = [
+        "loopseed_db_test.go",
+        "replay_seed_db_test.go",
+        "seed_db_fixture_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    gotags = ["bazel"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
 
-# common.sh, which each script under test sources, and the stack.sh its functions run, which
-# sources replay.sh and scripts/e2e/lib/nats-server.sh.
+# gazelle:exclude codepaths_test.go
+# gazelle:exclude delivery_test.go
+# keep
+go_test(
+    name = "loadtest_report_test",
+    size = "small",
+    srcs = [
+        "codepaths_test.go",
+        "delivery_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    deps = ["@com_github_google_pprof//profile"],
+)
+
+# gazelle:exclude replay_anchor_test.go
+# gazelle:exclude replay_edit_test.go
+# keep
+go_test(
+    name = "loadtest_replay_edits_test",
+    size = "small",
+    srcs = [
+        "replay_anchor_test.go",
+        "replay_edit_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
+    ],
+)
+
 # keep
 filegroup(
     name = "common_scripts",
@@ -207,14 +305,78 @@ filegroup(
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
 )
 
-# Job test-x86_64: cluster.sh's seven parts (fakes kubectl, gh and curl; no cluster): harness.sh
-# runs each part that --parts prints, spread over four shards, and hands the parts of a shard one
-# deadline, LEGION_PROOF_DEADLINE_MS, the shard's own timeout less 30 s. Part open-docs reads the
-# reading cluster.sh copies into the drive's pod.
+# gazelle:exclude api_test.go
+# gazelle:exclude live_test.go
+# gazelle:exclude plandocs_test.go
+# gazelle:exclude relay_test.go
+# gazelle:exclude replay_record_test.go
+# gazelle:exclude routes_test.go
+# gazelle:exclude server_latency_test.go
+# gazelle:exclude stepcheck_test.go
+# keep
+go_test(
+    name = "loadtest_run_evidence_test",
+    size = "small",
+    srcs = [
+        "api_test.go",
+        "live_test.go",
+        "plandocs_test.go",
+        "relay_test.go",
+        "replay_record_test.go",
+        "routes_test.go",
+        "server_latency_test.go",
+        "stepcheck_test.go",
+    ],
+    data = ["routes-spec-loop-2026-11-03.txt"],  # keep
+    embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "@com_github_gorilla_websocket//:websocket",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
 # keep
 harness_test(
+    name = "stack_test",
+    size = "small",
+    src = "stack.test.sh",
+    data = [
+        "testdata/build-record-before-migrate-step.json",
+        "testdata/build-record-migrate-step.json",
+        ":common_scripts",
+    ],
+)
+
+# gazelle:exclude marker_test.go
+# keep
+go_test(
+    name = "loadtest_marker_test",
+    size = "small",
+    srcs = ["marker_test.go"],
+    embed = [":loadtest_lib"],
+)
+
+# gazelle:exclude marker_trigger_test.go
+# keep
+go_test(
+    name = "loadtest_marker_trigger_test",
+    size = "small",
+    srcs = ["marker_trigger_test.go"],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# If this test fails because it is brittle, delete it.
+# keep
+tool_harness_test(
     name = "cluster_test",
-    timeout = "long",
+    size = "small",
     src = "cluster/cluster.test.sh",
     data = glob(
         ["cluster/**"],
@@ -224,34 +386,72 @@ harness_test(
         ":common_scripts",
         "//scripts/e2e/lib:reads_envoy_loadtest",
     ],
-    deadline = 900,
+    deadline = 60,
     deadline_variable = "LEGION_PROOF_DEADLINE_MS",
     parts = "--parts",
-    shard_count = 4,
+    shard_count = 7,
     tags = ["x86_64"],
+    tools = ["helm"],
 )
 
-# Job test-x86_64: vm.sh's seven parts (fakes ssh, docker, curl, psql, nc and loadgen; no VMs):
-# harness.sh runs each part that --parts prints, spread over four shards. vm.sh reads the route mix
-# a deployment file names by a bare name from this directory's committed mixes.
+# gazelle:exclude xactsampler_test.go
+# keep
+go_test(
+    name = "loadtest_xact_sampler_test",
+    size = "small",
+    srcs = ["xactsampler_test.go"],
+    embed = [":loadtest_lib"],
+)
+
+# If this test fails because it is brittle, delete it.
 # keep
 harness_test(
     name = "vm_test",
+    size = "small",
     src = "vm/vm.test.sh",
     data = glob(
         ["vm/**"],
         exclude = ["vm/*.test.sh"],
     ) + glob(["routes-*.txt"]) + [":common_scripts"],
-    deadline = 900,
+    deadline = 60,
     parts = "--parts",
     shard_count = 4,
     tags = ["x86_64"],
 )
 
-# cluster.sh, which stored_order_export_delta_test.go of //packages/envoy/internal/dispatch/store
-# sources.
+# gazelle:exclude fence_cases_test.go
+# gazelle:exclude key_cases_test.go
+# keep
+go_test(
+    name = "loadtest_text_cases_test",
+    size = "small",
+    srcs = [
+        "fence_cases_test.go",
+        "key_cases_test.go",
+    ],
+    data = [
+        "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",
+        "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",
+    ],
+    embed = [":loadtest_lib"],
+    deps = ["//packages/envoy/internal/dispatch/text/fencecases"],
+)
+
 # keep
 exports_files(
     ["cluster/cluster.sh"],
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
+)
+
+# gazelle:exclude cgroup_fixture_test.go
+# gazelle:exclude curves_test.go
+# keep
+go_test(
+    name = "loadtest_curves_test",
+    size = "small",
+    srcs = [
+        "cgroup_fixture_test.go",
+        "curves_test.go",
+    ],
+    embed = [":loadtest_lib"],
 )

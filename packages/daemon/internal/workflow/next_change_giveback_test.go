@@ -47,7 +47,6 @@ func TestADefectAVersionGivesBackJoinsTheOpenChange(t *testing.T) {
 		return err
 	})
 
-	// defect is the reported defect's row, failing the test unless the store holds it once.
 	defect := func(when string) defectSeen {
 		t.Helper()
 		for _, row := range rig.defectRows(waitRoot) {
@@ -85,10 +84,8 @@ func TestADefectAVersionGivesBackJoinsTheOpenChange(t *testing.T) {
 			waitRoot, got.Generation, got.NextChange, got.NextChanges, changeGeneration)
 	}
 
-	// The change opened a pull request of its own, so c's ready implementation moves to its
-	// tester's step, and the tester's pass moves c to its merge.
-	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: 44, Branch: claim.IssueBranch(waitRoot),
-		Base: "main", HeadSHA: headTwo, Failing: []string{}})
+	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: 44,
+		Branch: tasksOf(t, rig.pool, rig.engine, waitRoot)["c"].BranchOf(waitRoot), Base: "main", HeadSHA: headTwo, Failing: []string{}})
 	taskMoves(t, rig.pool, rig.engine, waitRoot, "c", TriggerImplementationReady, "")
 	taskMoves(t, rig.pool, rig.engine, waitRoot, "c", TriggerTesterPassed, "")
 	rig.stands(waitRoot, phase.Merging, "retro")

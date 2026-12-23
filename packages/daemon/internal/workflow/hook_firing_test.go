@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// hookPrompts is every role message a hook firing wrote, oldest first, decoded as the outbox
-// runner decodes one before it publishes it (record.HookPrompt).
 func hookPrompts(t *testing.T, pool *pgxpool.Pool) []record.HookPrompt {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), "select payload from outbox where kind = 'hook_prompt' order by id")
@@ -44,8 +42,6 @@ func hookPrompts(t *testing.T, pool *pgxpool.Pool) []record.HookPrompt {
 	return prompts
 }
 
-// firingMessages is every message a firing posted on the issue, oldest first: the one line a
-// reader of a fleet greps the firings out by (fireHook).
 func firingMessages(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()
 	posted := []string{}
@@ -57,8 +53,6 @@ func firingMessages(t *testing.T, pool *pgxpool.Pool) []string {
 	return posted
 }
 
-// promptRoles is the roles the firing's role messages are addressed to, in the order they were
-// written.
 func promptRoles(prompts []record.HookPrompt) []string {
 	roles := make([]string, 0, len(prompts))
 	for _, prompt := range prompts {
@@ -67,9 +61,6 @@ func promptRoles(prompts []record.HookPrompt) []string {
 	return roles
 }
 
-// firingPrompt is the words of one hook of these proofs, written out so that a message can be
-// read against the hook that fired it rather than against the words Legion ships
-// (config.DefaultWorkBackPrompt).
 const (
 	readTheThreads = "Read the review threads of this pull request again, and say what the round keeps missing."
 	saySoFar       = "Say what you have done so far and what is in your way."
@@ -85,8 +76,6 @@ const (
 // that names the task (taskLabel).
 func TestAFiringReachesEachRoleItNames(t *testing.T) {
 	t.Parallel()
-	// The hook of the first two cases: one role named twice, which reaches that role once, and
-	// an every of 1, so the first move back of the issue fires it.
 	oneFiring := Hook{Name: "work-back", On: HookEventWorkBack, Every: 1,
 		Roles:  []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleImplementer},
 		Prompt: saySoFar}
@@ -118,8 +107,6 @@ func TestAFiringReachesEachRoleItNames(t *testing.T) {
 	t.Run("an issue with no pull request recorded", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := workBackEngine(oneFiring)
-		// No pull request is recorded: a hook can fire on a move made before the implementer has
-		// opened one.
 		standsIn(t, pool, phase.Implementing, "in_progress")
 		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer)})
 
@@ -141,8 +128,6 @@ func TestAFiringReachesEachRoleItNames(t *testing.T) {
 
 	t.Run("each hook that fires writes its own message, not Legion's shipped words", func(t *testing.T) {
 		pool := migratedPool(t)
-		// Two hooks fire on the one move, each with words of its own, so a message is read
-		// against the hook that wrote it and not against the words Legion ships.
 		engine := workBackEngine(
 			Hook{Name: "work-back", On: HookEventWorkBack, Every: 1, Roles: []claim.Role{claim.RoleImplementer}, Prompt: saySoFar},
 			Hook{Name: "review-loop", On: HookEventWorkBack, Every: 1, Roles: []claim.Role{claim.RoleReviewer}, Prompt: readTheThreads})
@@ -240,12 +225,8 @@ func TestAWorkBackHookReachesTheNumberedImplementerBeforeItsNextRunStarts(t *tes
 	}
 }
 
-// A hook names roles of the deployment, and a role the plan in force of the issue defines is the
-// plan's role, even where the deployment defines a role of that name: it takes none of that role's
-// own settings, a hook's prompt among them. LEGION-208's plan defines prober, and the hook names
-// the implementer and prober, so the firing at the failed test reaches the implementer alone and
-// says so. A hook that names prober alone reaches nobody on that issue, and a firing that reaches
-// nobody writes nothing (fireHook).
+// Only Legion's roles receive configured hooks. A hook naming just a plan-defined role
+// must neither start that worker nor post a message.
 func TestAFiringPassesOverARoleThePlanOfTheIssueDefines(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

@@ -4,7 +4,10 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"reflect"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -104,17 +107,156 @@ func TestAMergerWhoseUnreadMergeTaskWasDroppedBeforeItCompletedIsRefusedForHoldi
 	}
 }
 
-// mergerHoldingItsUnreadMergeTask is statusHarness with its merger holding the merging task of
-// generation 1 unread (unreadMergeTaskHeld).
+// A merger whose claim has served no run reports the merge of its pull request from its unread
+// merging task while the issue is in verifying. GitHub confirms the pull request merged at the
+// reported head and merge commit (Options.ConfirmReportedMerge), and the completion is recorded
+// with its receipt of generation 1. The claim's next send then drops that task, so the claim holds
+// no task and serves no run. A report that names another repository, another pull request or
+// another merge commit repeats no report the record holds, whatever the receipt says of the
+// commit: it is refused, GitHub is not asked, and nothing is recorded. The same report sent again,
+// while the issue stays in verifying on the generation that merged, is answered as received, as the
+// route answers every merge report it already took (200): GitHub is not asked again, and nothing
+// more is recorded.
+func TestAMergersMergeReportSentAgainAfterItsUnreadMergeTaskWasDroppedIsAnsweredAsReceived(t *testing.T) {
+	t.Parallel()
+	h, _, merger, asked := mergerReportingItsMerge(t)
+	report := mergeReport(t, merger, "acme/widgets", 42, theMergeCommit)
+	completion(t, h.complete(report))
+	if stored := readIssue(t, h, statusRoot); stored == nil || stored.MergerCompletionOwed {
+		t.Fatalf("the record of %s after the merge report = %+v, want it to owe no merger completion", statusRoot, stored)
+	}
+	if found := mergerReceipt(t, h, merger); found != 1 {
+		t.Fatalf("the merger's completion receipt after its merge report is of generation %d, want 1", found)
+	}
+	dropTheMergeTaskAtTheNextSend(t, h, merger)
+	before := mergerRetryStateOf(t, h, merger)
+
+	for _, changed := range []MergedPullRequestReport{
+		{Repo: "acme/gadgets", Number: 42, MergeCommit: theMergeCommit},
+		{Repo: "acme/widgets", Number: 43, MergeCommit: theMergeCommit},
+		{Repo: "acme/widgets", Number: 42, MergeCommit: strings.Repeat("d", 40)},
+	} {
+		answer := h.complete(mergeReport(t, merger, changed.Repo, changed.Number, changed.MergeCommit))
+		if answer.Code != http.StatusConflict {
+			t.Fatalf("the merge report of %+v after the drop = %d %s, want 409: it repeats no report the record holds", changed, answer.Code, answer.Body)
+		}
+		mergeReportLeftTheRecord(t, h, merger, before, asked, 1)
+	}
+
+	report.GrantID = merger.grant(t)
+	if answer := h.complete(report); answer.Code != http.StatusOK {
+		t.Fatalf("the same merge report sent again after the drop = %d %s, want 200: the merger's receipt of generation 1 says it was received", answer.Code, answer.Body)
+	}
+	mergeReportLeftTheRecord(t, h, merger, before, asked, 1)
+}
+
+// A merger whose unread merging task its claim's next send dropped before it reported the merge
+// holds no task and has no receipt. Its merge report, though it names the merge the record holds,
+// is refused: GitHub is not asked, nothing is recorded, and the issue still owes the merger's
+// completion.
+func TestAMergersMergeReportAfterItsUnreadMergeTaskWasDroppedBeforeItReportedIsRefused(t *testing.T) {
+	t.Parallel()
+	h, _, merger, asked := mergerReportingItsMerge(t)
+	dropTheMergeTaskAtTheNextSend(t, h, merger)
+	before := mergerRetryStateOf(t, h, merger)
+	if !before.issue.MergerCompletionOwed {
+		t.Fatalf("the record of %s before the merge report = %+v, want it to owe the merger's completion", statusRoot, before.issue)
+	}
+
+	if answer := h.complete(mergeReport(t, merger, "acme/widgets", 42, theMergeCommit)); answer.Code != http.StatusConflict {
+		t.Fatalf("the merge report with no receipt after the drop = %d %s, want 409: the claim serves no run", answer.Code, answer.Body)
+	}
+	mergeReportLeftTheRecord(t, h, merger, before, asked, 0)
+}
+
+// The same merger's merge report is taken and the claim's next send drops its merging task. The
+// issue's next change then starts (workflow.Engine.StartNextChange), which raises the issue to
+// generation 2. The same report sent again is of a generation the issue has left: it is refused,
+// GitHub is not asked again, nothing is recorded, and the receipt stays of generation 1.
+func TestAMergersMergeReportSentAgainAfterTheNextChangeStartedIsRefused(t *testing.T) {
+	t.Parallel()
+	h, handlers, merger, asked := mergerReportingItsMerge(t)
+	report := mergeReport(t, merger, "acme/widgets", 42, theMergeCommit)
+	completion(t, h.complete(report))
+	dropTheMergeTaskAtTheNextSend(t, h, merger)
+	startTheNextChange(t, h, handlers)
+	if stored := readIssue(t, h, statusRoot); stored == nil || stored.Generation != 2 || stored.NextChange != 2 {
+		t.Fatalf("the record of %s after its next change's start = %+v, want the change open as generation 2", statusRoot, stored)
+	}
+	keys := apiMergerCompletions(t, h)
+
+	report.GrantID = merger.grant(t)
+	if answer := h.complete(report); answer.Code != http.StatusConflict {
+		t.Fatalf("the merge report of generation 1 sent again on generation 2 = %d %s, want 409", answer.Code, answer.Body)
+	}
+	if stored := readIssue(t, h, statusRoot); stored == nil || stored.Generation != 2 || stored.MergerCompletionOwed {
+		t.Fatalf("the record of %s after the refusal = %+v, want it still on generation 2, owing no merger completion", statusRoot, stored)
+	}
+	if after := apiMergerCompletions(t, h); !slices.Equal(after, keys) {
+		t.Fatalf("the merger's processed API completions after the refusal = %v, want %v", after, keys)
+	}
+	if found := mergerReceipt(t, h, merger); found != 1 {
+		t.Fatalf("the merger's completion receipt after the refusal is of generation %d, want 1", found)
+	}
+	if got := asked.Load(); got != 1 {
+		t.Fatalf("GitHub was asked to confirm %d merge reports, want the first one alone", got)
+	}
+}
+
+func TestAMergersMergeReportOfAnAlreadyClosedIssueReadsNothingFromGitHub(t *testing.T) {
+	t.Parallel()
+	h, _, merger, asked := mergerReportingItsMerge(t)
+	tag, err := h.store.Pool().Exec(t.Context(), `update issues set phase = 'done', status = 'done' where key = $1`, statusRoot)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("put the already-merged issue in done: %d rows, %v", tag.RowsAffected(), err)
+	}
+	before := mergerRetryStateOf(t, h, merger)
+	if before.issue.Phase != phase.Done {
+		t.Fatalf("the issue stands in %s, want done", before.issue.Phase)
+	}
+	answer := h.complete(mergeReport(t, merger, "acme/widgets", 42, theMergeCommit))
+	if answer.Code != http.StatusConflict || !strings.Contains(answer.Body.String(), "CHECK_LOOK_NOT_SERVED") {
+		t.Fatalf("the late report answered %d %s, want 409 CHECK_LOOK_NOT_SERVED", answer.Code, answer.Body)
+	}
+	mergeReportLeftTheRecord(t, h, merger, before, asked, 0)
+}
+
 func mergerHoldingItsUnreadMergeTask(t *testing.T) (*harness, []intake.Handler, liveClaim) {
 	t.Helper()
 	h, handlers, _ := statusHarness(t)
 	return h, handlers, unreadMergeTaskHeld(t, h, handlers, 1)
 }
 
-// mergerRetryState is what a retry of the merger's completion must leave as it found it: the
-// issue's record, the merger's phases row, the issue's outbox rows by kind, the merger's processed
-// API completions and its receipt's generation.
+var theMergeCommit = strings.Repeat("c", 40)
+
+func mergerReportingItsMerge(t *testing.T) (*harness, []intake.Handler, liveClaim, *atomic.Int32) {
+	t.Helper()
+	asked := new(atomic.Int32)
+	h, handlers, _ := statusHarness(t, func(opts *Options) {
+		opts.ConfirmReportedMerge = func(_ context.Context, pr record.PullRequest, head, mergeCommit string) (bool, error) {
+			asked.Add(1)
+			return strings.EqualFold(pr.Repo, "acme/widgets") && pr.Number == 42 && head == defectHead && mergeCommit == theMergeCommit, nil
+		}
+	})
+	return h, handlers, unreadMergeTaskHeld(t, h, handlers, 1), asked
+}
+
+func mergeReport(t *testing.T, merger liveClaim, repo string, number int, mergeCommit string) HandoffCompleteRequest {
+	t.Helper()
+	return HandoffCompleteRequest{GrantID: merger.grant(t), Summary: "merged", Commit: defectHead,
+		MergedPullRequest: &MergedPullRequestReport{Repo: repo, Number: number, MergeCommit: mergeCommit}}
+}
+
+func mergeReportLeftTheRecord(t *testing.T, h *harness, merger liveClaim, before mergerRetryState, asked *atomic.Int32, wantAsked int32) {
+	t.Helper()
+	if after := mergerRetryStateOf(t, h, merger); !reflect.DeepEqual(after, before) {
+		t.Fatalf("the record after the merge report = %+v, want it as the report found it, %+v", after, before)
+	}
+	if got := asked.Load(); got != wantAsked {
+		t.Fatalf("GitHub was asked to confirm %d merge reports, want %d: only a report from the merger's current merge run is put to GitHub", got, wantAsked)
+	}
+}
+
 type mergerRetryState struct {
 	issue       record.Issue
 	row         record.PhaseRow
@@ -133,8 +275,6 @@ func mergerRetryStateOf(t *testing.T, h *harness, merger liveClaim) mergerRetryS
 		completions: apiMergerCompletions(t, h), receipt: mergerReceipt(t, h, merger)}
 }
 
-// apiMergerCompletions is each merger's completion of statusRoot the route's fact intake marked
-// processed under source api.
 func apiMergerCompletions(t *testing.T, h *harness) []string {
 	t.Helper()
 	var keys []string
@@ -152,8 +292,6 @@ func apiMergerCompletions(t *testing.T, h *harness) []string {
 	return keys
 }
 
-// mergerReceipt is the generation of the receipt of the merger's completion at defectHead
-// (record.ReadMergerCompletion), 0 for none.
 func mergerReceipt(t *testing.T, h *harness, merger liveClaim) uint64 {
 	t.Helper()
 	var generation uint64
@@ -167,9 +305,6 @@ func mergerReceipt(t *testing.T, h *harness, merger liveClaim) uint64 {
 	return generation
 }
 
-// unreadMergeTaskHeld stands statusRoot at its merge with the merger's claim holding its merging
-// task unread (unreadMergeTaskHeldAtTheMerge), then in verifying through that merge
-// (mergeThePullRequest), on the status harness h and its handlers, and returns the merger's claim.
 func unreadMergeTaskHeld(t *testing.T, h *harness, handlers []intake.Handler, generation uint64) liveClaim {
 	t.Helper()
 	merger := unreadMergeTaskHeldAtTheMerge(t, h, generation)
@@ -177,12 +312,6 @@ func unreadMergeTaskHeld(t *testing.T, h *harness, handlers []intake.Handler, ge
 	return merger
 }
 
-// unreadMergeTaskHeldAtTheMerge stands statusRoot at its merge (standAtTheMerge) on the status
-// harness h, and returns the merger's claim, which has served no run and holds the merging task of
-// generation and of entry 1, the entry the merger's run stands on, undelivered and unconfirmed
-// (holdingTask). The supervisor drops a task whose step no longer stands, as the daemon wires it
-// (wireStepStands), from before the claim is made, so the claim's machine carries that rule. The claim
-// has no connection yet, so the task waits unsent and is not put to the rule.
 func unreadMergeTaskHeldAtTheMerge(t *testing.T, h *harness, generation uint64) liveClaim {
 	t.Helper()
 	wireStepStands(h)
@@ -193,12 +322,6 @@ func unreadMergeTaskHeldAtTheMerge(t *testing.T, h *harness, generation uint64) 
 	return merger
 }
 
-// dropTheMergeTaskAtTheNextSend gives the merger's claim a connection and runs a start against it
-// that carries no task of its own (supervise.Machine.StartedBy), which sends the task the claim
-// holds. The issue has left merging, so that send drops the merging task rather than send it
-// (supervise's dropPhaseLeft). It fails the test unless the claim then holds no task and serves no
-// run, not even the run of generation 1's merging that a held merging task backs
-// (supervise.Claim.ServingAt), and the connection was sent nothing.
 func dropTheMergeTaskAtTheNextSend(t *testing.T, h *harness, merger liveClaim) {
 	t.Helper()
 	conn := connected(h, merger.token)
@@ -225,10 +348,6 @@ func dropTheMergeTaskAtTheNextSend(t *testing.T, h *harness, merger liveClaim) {
 	}
 }
 
-// startTheNextChange starts statusRoot's next change in place with the harness's own engine, in a
-// transaction of its own over the issue as the record holds it: the one transition that takes an
-// issue whose work merged to its next generation and clears the generation it leaves
-// (workflow.Engine.StartNextChange). It carries no reason, which the transition does not require.
 func startTheNextChange(t *testing.T, h *harness, handlers []intake.Handler) {
 	t.Helper()
 	var engine *workflow.Engine

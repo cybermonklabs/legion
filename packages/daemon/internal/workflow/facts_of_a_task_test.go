@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// taskKept is what a fact addressed to another task must leave of a task: its state, its place,
-// its counts (record.ReturnCounts) and the entry of its exact task/place's stored run
-// (record.Store.LatestRun, record.RunEntry.Entry).
 type taskKept struct {
 	state  record.TaskState
 	place  record.TaskPlace
@@ -25,8 +22,6 @@ type taskKept struct {
 	entry  int64
 }
 
-// keptOf is what task of the seeded issue's plan holds now, including the entry of its own stored
-// run at its current place.
 func keptOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, task string) taskKept {
 	t.Helper()
 	row, ok := tasksOf(t, pool, engine, "LEGION-208")[task]
@@ -42,19 +37,11 @@ func keptOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, task string) taskK
 	return taskKept{state: row.State, place: row.Place, counts: row.Counts, entry: run.Entry.Entry}
 }
 
-// roleAtPlace is the role of task's step at its place: the role its step names, without the step's
-// agent key.
 func roleAtPlace(task planTask) claim.Role {
 	role, _, _ := strings.Cut(task.steps[task.place.Position-1], ":")
 	return claim.Role(role)
 }
 
-// factOfB is one row of TestEveryFactOfATaskMovesOnlyThatTask: a kind of fact Engine.apply takes
-// that names a task through a claim, a pull request or the owner. Tasks a and b run, each on its own
-// branch with its own pull request (a's #44 at head-a on legion/LEGION-208.a, b's #45 at head-b on
-// legion/LEGION-208.b), and c, which needs both, waits. The issue stands at at, the phase its tasks
-// put it in. prepare, where given, moves the record further before the fact; fact is addressed to
-// b; and b stands after it in state at place.
 type factOfB struct {
 	name    string
 	at      phase.Phase
@@ -128,14 +115,11 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 			prepare: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 				taskMoves(t, pool, engine, "LEGION-208", "b", TriggerImplementationReady, "")
 			},
-			// b's reviewer step runs on the claim of its agent, reviewer-2 (record.StepRunClaim),
-			// and only the failure of the claim that runs the step holds it (Engine.claimFailed's
-			// checkWorker), so the failure names that claim.
 			fact: func(t *testing.T, _ *pgxpool.Pool, _ *Engine) intake.Fact {
 				failed := failedClaim("LEGION-208", claim.RoleReviewer)
 				failed.Claim = agentClaim(t, "LEGION-208", "reviewer-2")
 				return failed
-			}, state: record.TaskHeld, place: stepPlace(2)},
+			}, state: record.TaskRunning, place: stepPlace(2)},
 		{name: "the operator's restart of a claim", at: phase.Implementing, a: aTesting, b: bImplementing,
 			prepare: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 				taskMoves(t, pool, engine, "LEGION-208", "b", TriggerImplementationReady, "")
@@ -143,12 +127,10 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 			fact: func(*testing.T, *pgxpool.Pool, *Engine) intake.Fact {
 				return intake.RestartPhase{Issue: "LEGION-208", Role: claim.RoleReviewer}
 			}, state: record.TaskRunning, place: stepPlace(2)},
-		// Both tasks implement, so the issue's first matching task in task-id order is a.
 		{name: "the end of a join", at: phase.Implementing, a: aImplementing, b: bImplementing,
 			prepare: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 				const key = "LEGION-208"
 				seedSlot(t, pool, record.Slot{Issue: key, Index: 0})
-				// Mark the wait before an issueOf read boots the fixture and opens b's run.
 				joinWaits(t, pool, key, 1, "b")
 				assertWaits(t, tasksOf(t, pool, engine, key), "b", stepPlace(1), record.StepWaitJoin)
 				assertNothingStarted(t, pool, key, "b", stepPlace(1))
@@ -237,7 +219,6 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 			apply := applyFacts
 			_, isJoin := fact.(intake.TaskJoined)
 			if isJoin {
-				// A join fact must end its own wait, without the fixture completing it.
 				apply = applyFactsRaw
 			}
 			if result := apply(t, pool, engine)("fact-of-b", fact); result.Refusal != nil || result.Unspent {

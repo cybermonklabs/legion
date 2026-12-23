@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+// If this test fails because it is brittle, delete it.
 // Every refusal the shipped command makes before it dials or spawns (worker-shim.ts:630-676,
 // 590-620), each naming the flag or path at fault: the daemon's pane has nothing to show but
 // this line, and a shim that dialled first would register a pane that can never start OMP.
@@ -55,8 +56,6 @@ func TestWorkerShimRefusesBeforeDialOrSpawn(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("LEGION_SHIM_TEST_SHADOWED", "")
-	// This test may itself run inside a pod that names a workspace; the refusal is about a shim
-	// told to warm one it was never told of.
 	t.Setenv("LEGION_WORKSPACE", "")
 
 	marker := filepath.Join(dir, "spawned")
@@ -79,8 +78,6 @@ func TestWorkerShimRefusesBeforeDialOrSpawn(t *testing.T) {
 		{"--warm-codegraph without LEGION_WORKSPACE", append([]string{"--connect", connect, "--boot-token-file", token, "--warm-codegraph"}, omp...), 1, []string{"--warm-codegraph", "LEGION_WORKSPACE"}},
 		{"a --stop-grace that is not positive", append([]string{"--connect", connect, "--boot-token-file", token, "--stop-grace", "0s"}, omp...), 1, []string{"--stop-grace 0s is not a positive duration"}},
 		{"--socket mode, which is not ported", append([]string{"--socket", socket}, omp...), 2, []string{"-socket"}},
-		// A word before -- is no flag of the shim's and no part of the agent's command: Go's flag
-		// package passed it on as the command's first word, and here it is a usage error.
 		{"a word before --", append([]string{"--connect", connect, "--boot-token-file", token, "stray"}, omp...), 2,
 			[]string{`legion worker-shim: unexpected argument "stray" before --`, "Run 'legion worker-shim --help' for usage."}},
 		{"a word and no --", []string{"--connect", connect, "--boot-token-file", token, "stray"}, 2,
@@ -147,7 +144,6 @@ func TestWorkerShimBridgesTheChildAndExitsWithItsStatus(t *testing.T) {
 	if code != 7 {
 		t.Fatalf("exit %d, want the child's 7; stderr: %s; stdout: %s", code, stderr.String(), stdout.String())
 	}
-	// The daemon side's report is waited for with testwait.Receive.
 	if err := testwait.Receive(t, "the daemon side of the shim's handshake", daemon); err != nil {
 		t.Fatalf("the daemon side: %v", err)
 	}
@@ -172,8 +168,6 @@ func TestWorkerShimSetsPathAndDirectoryBeforeTheAgent(t *testing.T) {
 	if err := os.Mkdir(workspace, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// The shim changes this process's PATH and directory, so both are restored when the test
-	// ends: t.Setenv and t.Chdir undo their own, whatever the shim set afterwards.
 	t.Setenv("PATH", os.Getenv("PATH"))
 	t.Chdir(dir)
 	socket := testtmp.Socket(t, "s")
@@ -212,7 +206,6 @@ func TestWorkerShimSetsPathAndDirectoryBeforeTheAgent(t *testing.T) {
 		t.Errorf("the shim's own PATH = %q, want %q: it sets it for itself and for every child", got, path)
 	}
 
-	// Neither flag reaches a dial or a spawn when the shim cannot use it.
 	for _, tc := range []struct {
 		name, flag, value, says string
 	}{
@@ -232,8 +225,6 @@ func TestWorkerShimSetsPathAndDirectoryBeforeTheAgent(t *testing.T) {
 	}
 }
 
-// acceptShimHello answers one shim's handshake on ln: it reads the hello, holds it to token and
-// acknowledges it, as the daemon's worker stream does.
 func acceptShimHello(ln net.Listener, token string) error {
 	conn, err := ln.Accept()
 	if err != nil {
@@ -290,7 +281,7 @@ func TestWorkerShimWarmsTheWorkspacesCodegraphIndexOnceTheAgentStarts(t *testing
 	if code != 7 {
 		t.Fatalf("exit %d, want the child's 7; stderr: %s; stdout: %s", code, stderr.String(), stdout.String())
 	}
-	if err := <-daemon; err != nil {
+	if err := testwait.Receive(t, "the daemon side to end", daemon); err != nil {
 		t.Fatalf("the daemon side: %v", err)
 	}
 	if calls := logLines(t, codegraphLog); !slices.Equal(calls, []string{"status --json", "init"}) {
@@ -351,9 +342,6 @@ esac
 
 	var stdout, stderr bytes.Buffer
 	started := time.Now()
-	// The shim's return is waited for with testwait.Receive: the wait for the warm-up must be
-	// bounded, so a shim that waited on it for ever fails here by name before the test binary's
-	// deadline, and a shim a loaded machine makes slow passes.
 	returned := make(chan int, 1)
 	go func() {
 		returned <- run(context.Background(), []string{"legion", "worker-shim",
@@ -368,7 +356,7 @@ esac
 	if _, err := os.Stat(lease); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the shim returned %s after the agent exited with the warm-up's lease still at %s (stat: %v): a relaunch within the minute will skip its warm-up; stderr: %s", elapsed, lease, err, stderr.String())
 	}
-	if err := <-daemon; err != nil {
+	if err := testwait.Receive(t, "the daemon side to end", daemon); err != nil {
 		t.Fatalf("the daemon side: %v", err)
 	}
 }
@@ -456,9 +444,6 @@ esac
 		agent, build = readPID(agentPID), readPID(building)
 		return agent > 0 && build > 0
 	})
-	// The shim dies outright, and with it, as role-init's kill of the role's namespace ends them,
-	// its agent and its build. Each signal goes to one pid alone, never to a group: the first shim
-	// shares this test binary's own group.
 	for _, pid := range []int{first.Process.Pid, agent, build} {
 		if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
 			t.Fatal(err)
@@ -524,8 +509,6 @@ func TestWorkerShimStartsAPodsAgentOnTheBaselineAndAPanesAsBefore(t *testing.T) 
 	t.Setenv("PI_CONFIG_FILES", "/etc/operator.yml")
 	t.Setenv("OMP_PROFILE", "legion")
 	marker := filepath.Join(dir, "spawned")
-	// told is every scratch directory the role was told of, as the child reads it: the shim's own
-	// list, so a variable the runtime starts naming is one this test holds the shim to making.
 	told := ""
 	for _, name := range podsafety.ScratchVariables {
 		told += ` "$` + name + `"`
@@ -571,22 +554,15 @@ func TestWorkerShimStartsAPodsAgentOnTheBaselineAndAPanesAsBefore(t *testing.T) 
 	for name, tc := range map[string]struct {
 		podSafety          bool
 		overlays, sessions string
-		// makes is the profile directory the shim makes under the state home, "" for none, and
-		// scratches whether it makes the directories the role is told to scratch in: a pod gets
-		// both, a pane neither.
-		makes     string
-		scratches bool
+		makes              string
+		scratches          bool
 	}{
 		"a pod":  {true, "/etc/operator.yml", "file", "omp/profiles/legion", true},
 		"a pane": {false, "/etc/operator.yml", "unset", "", false},
 	} {
-		// Under dir rather than t.TempDir: this row points TMPDIR at a directory nothing has made,
-		// and t.TempDir makes the next row's under it.
 		home := filepath.Join(dir, strings.ReplaceAll(name, " ", "-"))
 		stateHome := filepath.Join(home, "tester")
 		t.Setenv("XDG_STATE_HOME", stateHome)
-		// The scratch the runtime hands a role, named after the variable that tells it,
-		// under a root nothing has made: every assertion below is about the shim making them.
 		scratch := filepath.Join(home, "scratch")
 		for _, variable := range podsafety.ScratchVariables {
 			t.Setenv(variable, filepath.Join(scratch, variable))
@@ -603,15 +579,12 @@ func TestWorkerShimStartsAPodsAgentOnTheBaselineAndAPanesAsBefore(t *testing.T) 
 		if code := run(context.Background(), shim(tc.podSafety, tc.overlays, tc.sessions, made, tmp), &stdout, &stderr); code != 7 {
 			t.Fatalf("%s: exit %d, want 7: the agent starts with PI_CONFIG_FILES %q, OMP_SESSION_STORAGE %q, %q made under the state home and %q on the scratch; stderr: %s", name, code, tc.overlays, tc.sessions, made, tmp, stderr.String())
 		}
-		if err := <-daemon; err != nil {
+		if err := testwait.Receive(t, "the daemon side to end", daemon); err != nil {
 			t.Fatalf("%s: the daemon side: %v", name, err)
 		}
 	}
 }
 
-// acknowledgeHello is a daemon that accepts one shim, acks its hello and then holds the stream
-// open until the shim closes it: a stream the daemon drops is one the shim dials again, which
-// would outlive the agent's exit. Its result is the daemon side's error, once.
 func acknowledgeHello(ln net.Listener) chan error {
 	daemon := make(chan error, 1)
 	go func() {
@@ -672,21 +645,6 @@ func TestWorkerShimStopsOnSIGHUP(t *testing.T) {
 			record, running := filepath.Join(dir, "agent"), filepath.Join(dir, "running")
 			daemon := acknowledgeHello(ln)
 
-			// The stand-in Oh My Pi: it says it is running once its trap is set — a stop that
-			// landed before that line would kill it under the default disposition, with nothing
-			// recorded — and ends 7 on the shim's SIGTERM, which is then the shim's own status.
-			//
-			// It waits in a loop of short foreground sleeps, and never in a loop of `sleep &
-			// wait $!`: a shell runs no trap while a foreground command of its own is still
-			// going, so this trap is acted on within one 50 ms tick of the shim's signal, and
-			// nothing is in flight when it runs. A `wait $!` would return on that signal and the
-			// loop would fork its next sleep before the shell ran the pending trap, and the
-			// trap's exit would leave that sleep behind holding the shim's output pipes with no
-			// signal of its own, the shim signalling the process it wrapped and not a group
-			// (measured on this machine: 3 of 60 stops of that shape left one behind, and 0 of
-			// 60 of the loop below). The loop gives up after a minute, so a run whose stop never
-			// arrives leaves nothing behind for long, and ends 9, which the exit status below
-			// reads as the failure it is.
 			agent := `trap 'printf "the agent caught SIGTERM\n" >>"$1"; exit 7' TERM
 : >"$2"
 ticks=0
@@ -699,27 +657,20 @@ exit 9
 			command.Env = append(os.Environ(), testMainEnv+"=1")
 			var printed bytes.Buffer
 			command.Stdout, command.Stderr = &printed, &printed
-			// A shim that ran no stop leaves the agent holding these pipes until it gives up on its
-			// own, a minute on, and Wait reads them to their end. The delay that cuts that read
-			// short is testwait.Remaining's: a short one would cut short a read of the shim's last
-			// lines that a loaded machine made slow, and fail the row where the stop ran.
 			command.WaitDelay = testwait.Remaining(t)
 			if err := command.Start(); err != nil {
 				t.Fatalf("start the shim: %v", err)
 			}
-			// The signal is sent once the agent is up: before that there is no child to stop,
-			// and the shim's answer to a signal is a different one (it exits 143 itself).
 			testwait.Eventually(t, "the stand-in Oh My Pi to be running", func() bool {
 				_, err := os.Stat(running)
 				return err == nil
 			})
-			// The signal goes to this one pid, never to the group: the shim shares this test
-			// binary's own group, and a group signal would end the test run with it.
 			if err := command.Process.Signal(tc.signal); err != nil {
 				t.Fatal(err)
 			}
 
-			waited := command.Wait()
+			var waited error
+			testwait.Returns(t, "the shim to end on its "+tc.signal.String(), func() { waited = command.Wait() })
 			if code := command.ProcessState.ExitCode(); code != 7 {
 				t.Fatalf("the shim under %s = %v, exit %d, want the agent's own 7: it ran no stop; it printed:\n%s", tc.signal, waited, code, printed.String())
 			}
@@ -761,12 +712,10 @@ func TestWorkerShimWritesNoURLCredentials(t *testing.T) {
 		`"error":"` + fetchFailed + `: connection refused"}`
 	const connect = "tcp://legion-reader@127.0.0.1:1/?token=planted-query-token-2"
 	for _, tc := range []struct {
-		name string
-		args []string
-		// daemon is whether the shim reaches a daemon that acks it, and so starts the agent.
-		daemon bool
-		code   int
-		// shown is the URL as the line must show it, on stdout or on stderr; planted is the token.
+		name           string
+		args           []string
+		daemon         bool
+		code           int
 		shown, planted string
 	}{
 		{
@@ -790,7 +739,7 @@ func TestWorkerShimWritesNoURLCredentials(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			code := run(context.Background(), append([]string{"legion", "worker-shim"}, tc.args...), &stdout, &stderr)
 			if daemon != nil {
-				if err := <-daemon; err != nil {
+				if err := testwait.Receive(t, "the daemon side to end", daemon); err != nil {
 					t.Fatalf("the daemon side: %v", err)
 				}
 			}
@@ -814,8 +763,6 @@ func TestWorkerShimWritesNoURLCredentials(t *testing.T) {
 //
 //nolint:paralleltest // it runs `legion worker-shim` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 func TestWorkerShimWritesNoPartOfAUserinfoCutBeforeItsAt(t *testing.T) {
-	// Built as the other tests of this package build one, so the pre-push leak check reads no
-	// credential in the source. The line's first 80 bytes end inside the password, before the "@".
 	const user, pass = "legion-reader", "demopass-not-a-secret-48c1-48c1-48c1-48c1-48c1-48c1"
 	early := strings.Replace("moved to https://d.example/launch", "://", "://"+user+":"+pass+"@", 1)
 	dir := t.TempDir()
@@ -852,7 +799,7 @@ func TestWorkerShimWritesNoPartOfAUserinfoCutBeforeItsAt(t *testing.T) {
 	}()
 	var stdout, stderr bytes.Buffer
 	code := run(context.Background(), []string{"legion", "worker-shim", "--connect", "unix://" + socket, "--boot-token-file", token, "--", "true"}, &stdout, &stderr)
-	if err := <-daemon; err != nil {
+	if err := testwait.Receive(t, "the daemon side to end", daemon); err != nil {
 		t.Fatalf("the daemon side: %v", err)
 	}
 	printed := stdout.String() + stderr.String()

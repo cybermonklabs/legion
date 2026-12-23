@@ -18,10 +18,9 @@ import (
 // composed, a line break after the line included, and a second send of what the first sent changes
 // nothing. A task that opens with the line but holds no line break is sent as it was kept.
 //
-// A task an earlier release composed holds the line after its continue line and a space, and
-// nothing but the directory marks where such a line ends. A send writes it again whole where the
-// directories hold no full stop followed by a space, and sends it as it was kept where the
-// directory the send would write holds one.
+// A task an earlier release composed holds the line after its continue line and a space, and only
+// the directory's own end, the one `/<issue key>.` on the line, marks where such a line ends. A
+// send writes it again whole, a directory that holds a full stop followed by a space included.
 func TestASendWritesTheWorkingCopyLineUpToItsLineBreak(t *testing.T) {
 	t.Parallel()
 	const (
@@ -30,8 +29,7 @@ func TestASendWritesTheWorkingCopyLineUpToItsLineBreak(t *testing.T) {
 		fullStopRoot = "/srv/legion v2. state/"
 		continueRoot = "/srv/x. Continue root. Issue: LEGION-208. Phase: reviewing. y/"
 		resume       = " Resume the existing phase work."
-		// thisRelease is what follows the working copy line in a task this release composed.
-		thisRelease = "\nContinue root. Issue: LEGION-208. Phase: reviewing."
+		thisRelease  = "\nContinue root. Issue: LEGION-208. Phase: reviewing."
 	)
 	type dir = WorkspaceDir
 	under := func(root string) dir {
@@ -39,13 +37,9 @@ func TestASendWritesTheWorkingCopyLineUpToItsLineBreak(t *testing.T) {
 			return root + repo.String() + "/" + key
 		}
 	}
-	// endsWithAFullStop places a workspace in a directory that holds full stops, none followed by a
-	// space, and ends with one, so the line's own full stop follows it right before the line break.
 	endsWithAFullStop := func(key string, repo ghrepo.Repository) string {
 		return "/srv/legion.v2/" + repo.String() + "/" + key + "."
 	}
-	// line is the working copy line of key naming the directory where gives on repo, and naming the
-	// branch alone where where is nil.
 	line := func(where dir, repo ghrepo.Repository) string {
 		if where == nil {
 			return "Working copy: branch legion/" + key + "."
@@ -62,17 +56,13 @@ func TestASendWritesTheWorkingCopyLineUpToItsLineBreak(t *testing.T) {
 		return at
 	}
 	for _, tc := range []struct {
-		name string
-		kept string
-		// composedLine is the daemon's working copy line the kept task holds, at is where it stands,
-		// and follows is what the kept task holds right after it.
+		name         string
+		kept         string
 		composedLine string
 		at           int
 		follows      string
-		// send is the directory the engine names at each send (Config.WorkspaceDir).
-		send dir
-		// asKept is whether every send leaves the task as it was kept.
-		asKept bool
+		send         dir
+		asKept       bool
 	}{
 		{name: "a directory that holds a full stop, a space and the words of a continue line",
 			kept:         task(composed, standing(under(continueRoot), &record.PullRequest{Number: 42}), record.PhaseRow{}, ""),
@@ -94,7 +84,7 @@ func TestASendWritesTheWorkingCopyLineUpToItsLineBreak(t *testing.T) {
 			composedLine: line(under(plainRoot), left), follows: " Continue root.", send: under(plainRoot), asKept: true},
 		{name: "a task an earlier release composed, whose new directory holds a full stop and a space",
 			kept:         earlierOpening + line(under(plainRoot), left) + resume,
-			composedLine: line(under(plainRoot), left), at: len(earlierOpening), follows: resume, send: under(fullStopRoot), asKept: true},
+			composedLine: line(under(plainRoot), left), at: len(earlierOpening), follows: resume, send: under(fullStopRoot)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if !strings.HasPrefix(tc.kept[tc.at:], tc.composedLine+tc.follows) {
@@ -102,8 +92,6 @@ func TestASendWritesTheWorkingCopyLineUpToItsLineBreak(t *testing.T) {
 			}
 			engine := stepEngine(nil)
 			engine.cfg.WorkspaceDir = tc.send
-			// want is the task a send to a process of repo sends: as it was kept, or with the line of
-			// the send's runtime for repo in the composed line's place and every other byte as kept.
 			want := func(repo ghrepo.Repository) string {
 				if tc.asKept {
 					return tc.kept

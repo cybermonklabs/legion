@@ -1,17 +1,26 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")  # keep
-load("//bazel/images:tags.bzl", "IMAGE_TAGS")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
+load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load("//packages/envoy/scripts:defs.bzl", "dispatch_build_test", "dispatch_next_release_build", "dispatch_tree_build")  # keep
 load(":checkout_builds.bzl", "dispatch_checkout_builds")  # keep
+load(":planted_migration_builds.bzl", "dispatch_planted_migration_builds")  # keep
 
 # gazelle:build_tags basebuild
+# gazelle:build_tags bazel
 # gazelle:build_tags e2e
 # gazelle:build_tags memory
 # gazelle:build_tags multiprocess
 # gazelle:build_tags taskprogressroll
 # gazelle:build_tags twobuild
+
+# keep
+OPENAPI_DOCUMENT = ["TestOpenAPIDocumentLive"]
+
+# No target holds the failover drill, which runs with go test in a build Job
+# (bazel/test-inventory.sh says why).
+# gazelle:exclude proof_failover_test.go
 
 # The rows whose bound is on time, and the HNSW freeze rows, which need the PostgreSQL server's
 # transaction-ID counter and snapshot horizon to themselves: dispatch_alone_test runs them with
@@ -51,15 +60,14 @@ CHECKOUT_BUILDS = [
 # alone (not parallel). dispatch_merge_bot_runtime_test runs them all.
 # keep
 MERGE_BOT_RUNTIME = [
+    "TestMergeBotOneJobLandRead",
     "TestMergeBotResultsReadsRuntime",
     "TestMergeBotStagingRuntime",
     "TestMergeBotStagingRuntimeRecoveryOnTheNextPoll",
+    "TestMergeGroupCIAndDispatchResultsAreIndependent",
 ]
 
-# The boot refusal rows, each on a server built without pg_textsearch preloaded or loadable, which
-# no CI configuration starts: dispatch_test skips them and dispatch_textsearch_refusals_test,
-# tagged manual, runs them by hand with the rows' variables (pg_textsearch_boot_test.go says how
-# each server is made), so no CI run reports their skips as a pass.
+# The boot refusal rows run separately with two PostgreSQL extension configurations.
 # keep
 TEXTSEARCH_REFUSALS = ["TestABootOnAServerThatCannotLoadPgTextsearchSaysWhatItNeeds"]
 
@@ -71,33 +79,31 @@ TEXTSEARCH_REFUSALS = ["TestABootOnAServerThatCannotLoadPgTextsearchSaysWhatItNe
 MEASUREMENTS = ["TestTheServerFillsTheCoverageCountsAtScale"]
 
 # The event store's tests in this package (event_store_boot_test.go, event_store_repositories_test.go):
-# Dispatch, or its Postgres, on the store's ClickHouse, NATS server and reader, each in a container
-# of the test's own. They need Docker, so event_store_containers_test runs them.
+# Dispatch, or its Postgres, on the event store. These tests run in event_store_containers_test.
 # keep
 EVENT_STORE = [
-    "TestDispatchAppliesTheEventStoreAtBoot",
-    "TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository",
+    "TestDispatchEventStore",
 ]
 
 # The stamped builds of envoy-dispatch that the tests of dispatch_test and of the targets that take
 # its environment ask cmdtest for (cmdtest.BuildStamped): by each go_binary's name, the command name
 # the tests ask with and the commit they stamp, natsDownCommit (nats_unreachable_test.go,
 # native_receipts_test.go), groupCancelCommit (merge_group_cancel_harness_test.go), fleetBuildC1
-# and fleetBuildC2 (multiprocess_test.go), and factsReleaseC1 and factsReleaseC2
-# (legion_facts_build_multiprocess_test.go).
+# and fleetBuildC2 (multiprocess_test.go), factsReleaseC1 and factsReleaseC2
+# (legion_facts_build_multiprocess_test.go), and the non-commit stamp decisions-build-b
+# (step_boot_test.go).
 # keep
 _STAMPED = {
     "dispatch_test_c1": ("envoy-dispatch-c1", "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"),
     "dispatch_test_c2": ("envoy-dispatch-c2", "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"),
+    "dispatch_test_decisions_b": ("envoy-dispatch-decisions-b", "decisions-build-b"),
     "dispatch_test_facts_c1": ("envoy-dispatch-facts-c1", "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"),
     "dispatch_test_facts_c2": ("envoy-dispatch-facts-c2", "f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2"),
     "dispatch_test_merge_group_cancel": ("envoy-dispatch-merge-group-cancel", "6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c"),
     "dispatch_test_nats_down": ("envoy-dispatch-nats-down", "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"),
 }
 
-# The build tag of every server build the tests start, the tag serverTag (main_test.go) gives
-# cmdtest: the go_binary rules of those builds below build with it, and _TEST_BINARIES declares them
-# under its flag, so both name one tag.
+# The build tag serverTag (main_test.go) gives cmdtest.
 # keep
 _SERVER_TAG = "testhooks"
 
@@ -170,12 +176,15 @@ go_library(
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
+        "//packages/envoy/envoybus",
         "//packages/envoy/fileerr",
         "//packages/envoy/githubrate",
+        "//packages/envoy/githubrateevents",
         "//packages/envoy/going",
         "//packages/envoy/internal/buildversion",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/netaddr",
+        "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/cistore",
@@ -204,6 +213,7 @@ go_library(
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubreads",
+        "//packages/envoy/internal/dispatch/goingrun",
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/hnswfreeze",
@@ -226,7 +236,9 @@ go_library(
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/prclose",
+        "//packages/envoy/internal/dispatch/privateprojects",
         "//packages/envoy/internal/dispatch/processes",
+        "//packages/envoy/internal/dispatch/readiness",
         "//packages/envoy/internal/dispatch/redeliver",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/reviewer",
@@ -252,9 +264,11 @@ go_library(
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/weborigin",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/listenfd",
         "//packages/envoy/natsconn",
         "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
         "//packages/envoy/natsurl",
         "//packages/envoy/oplimit",
         "//packages/envoy/pgdsn",
@@ -274,11 +288,10 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
-# The builds of the server that tests start: dispatch_test_plain, unstamped, for the tests of this
+# The go_binary builds below: dispatch_test_plain, unstamped, for the tests of this
 # module and of the daemon, the browser and stack bundles (//packages/envoy) and pi-legion's rows,
-# and the stamped dispatch_test_* below. Each is built with testhooks, the build that holds the test
-# hooks and the DISPATCH_TEST_* settings those tests set; :dispatch, the production build, has no
-# tag.
+# and the stamped dispatch_test_* below. Each is built with testhooks; :dispatch, the production
+# build, has no tag.
 # keep
 go_binary(
     name = "dispatch_test_plain",
@@ -292,6 +305,7 @@ go_binary(
         "//packages/daemon/internal/testbuild:__pkg__",
         "//packages/envoy:__pkg__",
         "//packages/pi-legion:__pkg__",
+        "//scripts:__pkg__",
     ],
 )
 
@@ -311,6 +325,15 @@ go_binary(
     gotags = [_SERVER_TAG],
     race = "off",
     x_defs = {"main.buildCommit": _STAMPED["dispatch_test_c2"][1]},
+)
+
+# keep
+go_binary(
+    name = "dispatch_test_decisions_b",
+    embed = [":dispatch_lib"],
+    gotags = [_SERVER_TAG],
+    race = "off",
+    x_defs = {"main.buildCommit": _STAMPED["dispatch_test_decisions_b"][1]},
 )
 
 # keep
@@ -376,11 +399,11 @@ dispatch_checkout_builds(
     schema = "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
 )
 
-# dispatch_test's data, which event_store_containers_test takes too, beside the store image
-# helper: a part given data takes none of its base's (go_test_part).
+# The data shared by dispatch_test and event_store_containers_test.
 _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
     ":dispatch_test_c1",
     ":dispatch_test_c2",
+    ":dispatch_test_decisions_b",
     ":dispatch_test_facts_c1",
     ":dispatch_test_facts_c2",
     ":dispatch_test_merge_group_cancel",
@@ -392,6 +415,8 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
     "//:.github/workflows/ci.yaml",
     "//packages/envoy/cmd/github-native-cost",
     "//packages/envoy/githubrate:all_files",
+    # TestTheRecordNamesItsChosenModel reads the committed measurement as data.
+    "//packages/envoy/going:decision_models.json",
     "//packages/envoy/infra/gcp:dispatch.go",
     "//packages/envoy/infra/gcp:testdata/dispatch-pod.golden",
     # merge_bot_runtime_control_anchors_test.go reads merge_bot_tell.go of
@@ -427,7 +452,7 @@ go_test(
     # tagged run's --test_filter still selects its tag's rows.
     args = [
         "-test.skip",
-        anchored(ALONE + CHECKOUT_BUILDS + MERGE_BOT_RUNTIME + TEXTSEARCH_REFUSALS + MEASUREMENTS + EVENT_STORE),
+        anchored(ALONE + CHECKOUT_BUILDS + MERGE_BOT_RUNTIME + TEXTSEARCH_REFUSALS + MEASUREMENTS + EVENT_STORE + OPENAPI_DOCUMENT),
     ],  # keep
     data = _DISPATCH_TEST_DATA,  # keep
     deadline = 3600,  # keep
@@ -444,14 +469,24 @@ go_test(
     # the browser suite's signed-IAP server.
     visibility = ["//packages/envoy:__pkg__"],  # keep
     deps = [
+        "//packages/envoy/agentloop",
+        "//packages/envoy/checknames",
+        "//packages/envoy/ciphertest",
+        "//packages/envoy/contractshape",
         "//packages/envoy/githubrate",
+        "//packages/envoy/githubrateevents",
         "//packages/envoy/going",
+        "//packages/envoy/going/agentwire",
         "//packages/envoy/hosttool",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cipher/ciphertest",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipher/proxyrules/proxyrulestest",
+        "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/cipherclient/accountsessiontest",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
@@ -463,6 +498,7 @@ go_test(
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/apicode",  # keep
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/asks",
@@ -472,6 +508,7 @@ go_test(
         "//packages/envoy/internal/dispatch/brokertokens",
         "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/config",
+        "//packages/envoy/internal/dispatch/dashboard",
         "//packages/envoy/internal/dispatch/decisionread",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/deliveryrank",
@@ -486,6 +523,7 @@ go_test(
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/files",
         "//packages/envoy/internal/dispatch/files/filestest",
+        "//packages/envoy/internal/dispatch/githubapi",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubreads",
@@ -494,12 +532,14 @@ go_test(
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
         "//packages/envoy/internal/dispatch/hnswfreeze/freezetest",
         "//packages/envoy/internal/dispatch/horizontest",
+        "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/legion/legiontest",
         "//packages/envoy/internal/dispatch/legionfacts",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore",
+        "//packages/envoy/internal/dispatch/mergebot/runner",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/mergewindow/cancel",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
@@ -518,6 +558,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/prclose",
         "//packages/envoy/internal/dispatch/processes",
+        "//packages/envoy/internal/dispatch/readiness",
         "//packages/envoy/internal/dispatch/redeliver",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/retry",
@@ -536,6 +577,8 @@ go_test(
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
         "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/dispatch/workflowstore",
+        "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/githubappjwt",
@@ -562,6 +605,7 @@ go_test(
         "//packages/envoy/internal/testsocks5",
         "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
@@ -569,6 +613,7 @@ go_test(
         "//packages/envoy/poolguard",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
+        "//packages/envoy/testnatscallout",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/testpool",
         "@com_github_google_uuid//:uuid",
@@ -584,6 +629,107 @@ go_test(
         "@com_github_reearth_ygo//sync",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "issue_create_inner",
+    of = "dispatch_test",
+    args = [],
+    data = [],
+    deadline = 0,
+    env = {},
+    gotags = [
+        "e2e",
+        "testhooks",
+    ],
+    services = [],
+    tags = [
+        "ci-inner",
+        "manual",
+    ],
+)
+
+# The driver receives each service and binary independently. The receiver
+# starts no browser and never touches the dashboard or the released CLI.
+# Each test below carries issue_create_inner's args and data, which go_test_part
+# gives the inner, and issue-create.sh passes the args on to it
+# (bazel/test-inventory.sh).
+# keep
+_ISSUE_CREATE_DATA = [
+    "issue-create.sh",
+    ":dispatch_test_plain",
+    ":issue_create_inner",
+    ":test_files",
+    "//:bazel_pins",
+    "//packages/envoy/cmd/cipherd",
+    "//packages/envoy/scripts:issue_create_producer",
+    "//packages/envoy-client:dispatch_cli",
+    "//packages/envoy-client:srcs",
+    "//scripts/e2e/lib:go-tests-passed.sh",
+    "//scripts/e2e/lib:print-log.sh",
+]
+
+# keep
+_ISSUE_CREATE_ENV = {
+    "ISSUE_CREATE_BASE_BIN": "$(rlocationpath //packages/envoy/scripts:issue_create_producer)/envoy-dispatch",
+    "ISSUE_CREATE_BROKER_BIN": "$(rlocationpath //packages/envoy/cmd/cipherd)",
+    "ISSUE_CREATE_DISPATCH_BIN": "$(rlocationpath :dispatch_test_plain)",
+    "ISSUE_CREATE_DRIVER": "$(rlocationpath :issue_create_inner)",
+}
+
+# keep
+with_tools_test(
+    name = "issue_create_receiver_test",
+    size = "large",
+    args = [
+        "packages/envoy/cmd/dispatch/issue-create.sh",
+        "TestIssueCreateReceiverLive",
+        "-test.paniconexit0",
+    ],
+    data = _ISSUE_CREATE_DATA + ["//scripts:e2e/issue-create-receiver.ts"],
+    deadline = 720,
+    env = _ISSUE_CREATE_ENV,
+    services = ["postgres"],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "bun",
+        "bun_checkout",
+        "source_tree",
+    ],
+)
+
+# keep
+with_tools_test(
+    name = "issue_create_clients_test",
+    size = "large",
+    args = [
+        "packages/envoy/cmd/dispatch/issue-create.sh",
+        "TestIssueCreateClientsLive",
+        "-test.paniconexit0",
+    ],
+    data = _ISSUE_CREATE_DATA + [
+        "//packages/dispatch:package.json",
+        "//packages/dispatch:web_dist",
+        "//scripts:e2e/issue-create-clients.ts",
+        "@issue_create_cli//:bin/dispatch",
+        "@issue_create_cli//:dist/dispatch.js",
+    ],
+    deadline = 720,
+    env = dict(
+        _ISSUE_CREATE_ENV,
+        ISSUE_CREATE_OLD_CLI = "$(rlocationpath @issue_create_cli//:bin/dispatch)",
+        ISSUE_CREATE_WEB_DIST = "$(rlocationpath //packages/dispatch:web_dist)",
+    ),
+    services = ["postgres"],
+    tags = ["x86_64"],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "bun",
+        "bun_checkout",
+        "playwright_chromium",
+        "source_tree",
     ],
 )
 
@@ -624,9 +770,29 @@ go_test_part(
 # keep
 go_tagged_test(
     name = "dispatch_multiprocess_test",
+    size = "medium",
+    timeout = "moderate",
     of = "dispatch_test",
-    deadline = 1200,
+    deadline = 300,
+    shard_count = 8,
     tag = "multiprocess",
+)
+
+# keep
+go_test_part(
+    name = "dispatch_openapi_document_test",
+    size = "medium",
+    of = "dispatch_test",
+    args = [
+        "-test.run",
+        anchored(OPENAPI_DOCUMENT),
+    ],
+    data = [
+        ":dispatch_test_plain",
+        "//packages/contracts:files_schemas_dispatch_openapiany_all",
+    ],
+    deadline = 280,
+    env = {"ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY])},
 )
 
 # ALONE, with nothing else running beside its bounds (exclusive-if-local). It takes dispatch_test's
@@ -648,23 +814,29 @@ go_test_part(
     tools = ["source_tree_git"],
 )
 
-# TEXTSEARCH_REFUSALS, by hand only: tagged manual, so no CI selection names it.
+# Both refusal cases use the pinned PostgreSQL distribution.
 # keep
 go_test_part(
     name = "dispatch_textsearch_refusals_test",
+    size = "small",
     of = "dispatch_test",
     args = [
         "-test.run",
         anchored(TEXTSEARCH_REFUSALS),
     ],
-    env_inherit = [
-        "DISPATCH_TEST_NO_TEXTSEARCH_DATABASE_URL",
-        "DISPATCH_TEST_TEXTSEARCH_NOT_PRELOADED_DATABASE_URL",
+    data = [
+        ":dispatch_test_plain",
+        "//bazel/postgres",
+        "//bazel/postgres:bin_postgres",
     ],
-    tags = [
-        "ci-excluded",
-        "manual",
-    ],
+    deadline = 60,
+    env = {
+        "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+        "DISPATCH_TEST_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
+        "ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY]),
+    },
+    gotags = ["bazel"],
+    services = ["postgres"],
 )
 
 # MEASUREMENTS, by hand only: tagged manual and ci-excluded, so no CI selection names it.
@@ -750,7 +922,7 @@ go_test_part(
         "//packages/envoy/cmd/merge-bot-check",
         "//packages/envoy/cmd/merge-bot-check:testdata/staging/synthetic-pass.json",
         "//packages/envoy/cmd/merge-window",
-        "//packages/envoy/internal/dispatch/mergebot:testdata/main-record.json",
+        "//packages/envoy/internal/dispatch/mergebot/runner:testdata/native/50944622511/ci.yaml",
     ],
     deadline = 600,
     env = {
@@ -770,38 +942,27 @@ go_test_part(
     ],
 )
 
-# EVENT_STORE, which starts the event store's ClickHouse, NATS server and reader and the Postgres
-# Dispatch boots on, from the images of .github/ci-images.yaml loaded under the tags
-# bazel/images/tags.bzl gives them, through telemetrytest's image helper
-# (internal/eventstoreimage, which TELEMETRY_STORE_IMAGE_HELPER names; telemetrytest.EnvOptions,
-# DispatchDatabaseURL): so it takes no service of dispatch_test's, and dispatch_test's declared
-# binaries and data, with the helper.
+# EVENT_STORE runs the event store and Dispatch's Postgres in the sandbox.
 # keep
 go_test_part(
     name = "event_store_containers_test",
+    size = "medium",
+    timeout = "moderate",
     of = "dispatch_test",
     args = [
         "-test.run",
         anchored(EVENT_STORE),
     ],
-    data = _DISPATCH_TEST_DATA + ["//packages/envoy/internal/eventstoreimage"],
-    deadline = 1800,
+    data = _DISPATCH_TEST_DATA,
+    deadline = 180,
     env = {
         "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
-        "LEGION_TEST_PG_IMAGE": IMAGE_TAGS["//bazel/images:ci_pgvector_textsearch"],
-        "TELEMETRY_CLICKHOUSE_IMAGE": IMAGE_TAGS["//bazel/images:ci_clickhouse_server"],
-        "TELEMETRY_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
-        "TELEMETRY_READER_IMAGE": IMAGE_TAGS["//bazel/images:ci_redpanda_connect"],
-        "TELEMETRY_STORE_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/eventstoreimage)",
     },
-    images = [
-        "//bazel/images:ci_clickhouse_server",
-        "//bazel/images:ci_nats_2_15_4_alpine",
-        "//bazel/images:ci_pgvector_textsearch",
-        "//bazel/images:ci_redpanda_connect",
+    services = [
+        "clickhouse",
+        "nats_event_store",
+        "postgres",
     ],
-    services = [],
-    tags = ["requires-docker"],
 )
 
 # The runner resolves the checkout from the declared pin, and refuses missing or copied pins; a
@@ -822,10 +983,11 @@ harness_test(
 # as a Bazel output and read nothing else of the machine: the pinned releases
 # (//packages/envoy/scripts:dispatch_*_release), this tree's own build (dispatch_current_build),
 # this tree's servers, CLI bundle and broker (_CURRENT), release N+1 for the next-release rows
-# (dispatch_next_release_builds), a Postgres server of their own and the pinned Bun. No row builds
-# anything. So they run in the sandbox, and Bazel reuses a result whose inputs did not change. The
-# newest-release scenario builds from git history with the host go in the checkout (testcheckout),
-# reads the job's Postgres at DISPATCH_TEST_DATABASE_URL, and stays external. It reads
+# (dispatch_next_release_builds), this tree with each migration a lane row plants
+# (dispatch_planted_migration_builds), a Postgres server of their own and the pinned Bun. No row
+# builds anything. So they run in the sandbox, and Bazel reuses a result whose inputs did not change.
+# The newest-release scenario builds from git history with the host go in the checkout
+# (testcheckout), reads the job's Postgres at DISPATCH_TEST_DATABASE_URL, and stays external. It reads
 # _TWO_BUILD_DATA beyond its inner's data. Its current-build receipts (twobuild_consumption_test.go)
 # record the commit the checkout stood on when it built envoy-dispatch and dispatch.js: GITHUB_SHA
 # puts the commit CI checked out into the test spawn's environment, which Bazel's execution log
@@ -920,8 +1082,9 @@ dispatch_tree_build(
 # This tree's current side as the cacheable scenarios declare it (twoBuildCurrentSource): its
 # commit, its envoy-dispatch builds through cmdtest (ENVOY_TEST_BINARIES: the unstamped
 # same-source control, the stamped server, and the delivery-rank cutover row's stamped build), its
-# CLI bundle, its envoy-broker, and release N+1 of each set of migrations a next-release row edits
-# (nextRelease, twobuild_migrations_test.go).
+# CLI bundle, its envoy-broker, release N+1 of each set of migrations a next-release row edits
+# (nextRelease, twobuild_migrations_test.go), and this tree with each migration a lane row plants
+# (candidateWithLaneMigration, twobuild_step_test.go).
 _CURRENT_ENV = {
     "DISPATCH_CURRENT_COMMIT": _CURRENT_COMMIT,
     "ENVOY_TEST_BINARIES": json.encode([
@@ -971,6 +1134,7 @@ _CURRENT_DECLARE = {
     "DISPATCH_CURRENT_BROKER": "//packages/envoy/cmd/cipherd:cipherd",
     "DISPATCH_CURRENT_CLI": ("//packages/envoy-client:dispatch_cli_bundle", "dispatch.js"),
     "DISPATCH_NEXT_RELEASE_BUILDS": ":dispatch_next_release_builds",
+    "DISPATCH_PLANTED_MIGRATION_BUILDS": ":dispatch_planted_migration_builds",
 }
 
 # Release N+1 of each set of migrations a next-release row edits: this tree with those shipped
@@ -988,6 +1152,20 @@ dispatch_next_release_build(
     stamp = _CURRENT_COMMIT,
 )
 
+# This tree with each migration a lane row plants added to the store's, a version after every
+# release so no earlier build has run it, built offline from this command's sources
+# (planted_migration_builds.bzl), unstamped and with testhooks as the row's go build -overlay
+# is. The rows run these; none builds.
+dispatch_planted_migration_builds(
+    name = "dispatch_planted_migration_builds",
+    migrations = "packages/envoy/internal/dispatch/store/migrations",
+    plants = {
+        "20991231235959_twobuild_blocked.up.sql": "alter table projects add column twobuild_pending int;",
+        "20991231235959_twobuild_unreadable.up.sql": "alter table projects rename column name to lane_project_name;",
+    },
+    sources = ":dispatch_go_sources",
+)
+
 # keep
 go_source_tree(
     name = "dispatch_go_sources",
@@ -1000,8 +1178,10 @@ go_source_tree(
 # The previous release: every test the twobuild tag adds, this tree beside the release
 # PREVIOUS_RELEASE_COMMIT pins, with the protocol-0 first-rollout build for the owner lock refusal
 # rows (twobuild_owner_lock_test.go), the keyed-write rollback build (RETRY_ROLLBACK_COMMIT) for
-# TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback and the rank-first build
-# (RANK_FIRST_COMMIT) for the rows of twobuild_ranks_across_projects_test.go.
+# TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback, the rank-first build
+# (RANK_FIRST_COMMIT) for the rows of twobuild_ranks_across_projects_test.go and the rollback floor
+# (ROLLBACK_FLOOR_COMMIT) for the step rows that run a release older than the migrate step
+# (twobuild_migrate_step_test.go, and forEachEarlierBuild's rows in twobuild_step_test.go).
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_previous_test",
@@ -1011,6 +1191,7 @@ dispatch_build_test(
         "DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release",
         "DISPATCH_RANK_FIRST_BUILD": "//packages/envoy/scripts:dispatch_rank_first_release",
         "DISPATCH_RETRY_ROLLBACK_BUILD": "//packages/envoy/scripts:dispatch_retry_rollback_release",
+        "DISPATCH_ROLLBACK_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_rollback_floor_release",
     },
     data = _CURRENT_DATA,
     deadline = 1800,
@@ -1029,11 +1210,14 @@ dispatch_build_test(
 # legion-envoy-v* release in main's history (or the commit a release dispatch names), which the pin
 # of dispatch_twobuild_previous_test can trail until the release-pin pull request merges.
 # It builds that release from git history, so it is external, and a merge group leaves it out
-# (merge-group-excluded): the scheduled run and the release route run it, uncached. Its current side
-# is the checkout's, as every release comparison's was: the host go builds the server, and
-# build-dispatch-cli.sh bundles the CLI from envoy-client's sources, so its receipts keep their
-# native form (builder, commit and tree status of the checkout). Its builds held 5,018 MB at once
-# (run 50592398535's test-x86_64 (14), 07:03:07Z), so it reserves 5,600 MB and two CPUs.
+# (merge-group-excluded): the scheduled run and the release route run it, uncached. Its rows open
+# their databases on the server the target starts (services), as dispatch_twobuild_previous_test's
+# do, not on the job's: pg_server.sh starts that server with the settings that log a crash's call
+# chain, which the job's PostgreSQL lacks. Its current side is the checkout's, as every release
+# comparison's was: the host go builds the server, and build-dispatch-cli.sh bundles the CLI from
+# envoy-client's sources, so its receipts keep their native form (builder, commit and tree status of
+# the checkout). Its builds held 5,018 MB at once (run 50592398535's test-x86_64 (14), 07:03:07Z),
+# so it reserves 5,600 MB and two CPUs.
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_newest_release_test",
@@ -1043,12 +1227,14 @@ dispatch_build_test(
         "DISPATCH_PREVIOUS_BUILD": "previous",
         "DISPATCH_RANK_FIRST_BUILD": "//packages/envoy/scripts:dispatch_rank_first_release",
         "DISPATCH_RETRY_ROLLBACK_BUILD": "//packages/envoy/scripts:dispatch_retry_rollback_release",
+        "DISPATCH_ROLLBACK_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_rollback_floor_release",
     },
     data = _TWO_BUILD_DATA,
     deadline = 1800,
     env = {"DISPATCH_TEST_LAZY_TEMPLATES": "1"},
     env_inherit = ["GITHUB_SHA"],
     inner = ":dispatch_twobuild_inner",
+    services = ["postgres"],
     tag = "twobuild",
     tags = [
         "cpu:2",
@@ -1115,8 +1301,8 @@ dispatch_build_test(
 # The same-build pairing: the twobuild tests again, with this tree's own build as the previous
 # build, so an assertion that holds only across a version boundary fails in the change that breaks
 # it rather than once a release carries that change. The owner lock refusal rows skip here, since
-# DISPATCH_FIRST_ROLLOUT_BUILD is unset, and so do the rank-first rows, since
-# DISPATCH_RANK_FIRST_BUILD is unset.
+# DISPATCH_FIRST_ROLLOUT_BUILD is unset, the rank-first rows, since DISPATCH_RANK_FIRST_BUILD is
+# unset, and the rollback-floor step rows, since DISPATCH_ROLLBACK_FLOOR_BUILD is unset.
 # Its builds held 3,362 MB at once (run 50592398535's test-x86_64 (13), 06:57:24Z),
 # so it reserves 3,700 MB and two CPUs.
 # keep
@@ -1165,17 +1351,6 @@ exports_files(
 
 # Files the tests of other packages read, each named in the data of that test.
 # keep
-exports_files(
-    [
-        "README.md",
-    ],
-    visibility = [
-        "//packages/envoy/cmd/dispatch-readme-guard:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
 filegroup(
     name = "files_all_any_go_but_all_any_test_go_all_testdata_all",
     srcs = glob(
@@ -1187,6 +1362,21 @@ filegroup(
     ),
     visibility = [
         "//packages/envoy/internal/textcheck:__pkg__",
+    ],
+)
+
+# Files the component's setting inventory parses, excluding tests.
+# keep
+filegroup(
+    name = "files_settings_any_go_but_all_any_test_go",
+    srcs = glob(
+        ["settings_*.go"],
+        exclude = [
+            "**/*_test.go",
+        ],
+    ),
+    visibility = [
+        "//packages/envoy/infra/gcp:__pkg__",
     ],
 )
 

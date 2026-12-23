@@ -13,23 +13,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// gate_results_claims_test.go holds the gate to the merge bot's issue claims: which open pull
-// requests of the judged repository its branch placement takes for an issue (gateOpenHeads,
-// delivery.MergeBotClaimedHeads), on the gate's rig (newGateRig).
-
-// gatePulls is GitHub's answer to the REST read of each pull request of acme/widgets it holds, by
-// number, for a test that stores a pull request as the merge bot's read of GitHub stores it
-// (gateRig.readClaim), and to the read of the pull requests of each commit it carries.
 type gatePulls struct {
 	mu      sync.Mutex
 	pulls   map[int]map[string]any
 	carried map[string][]int
 }
 
-// set makes GitHub answer pull request number open on branch at commit, from a branch of
-// headRepo, titled title, with body, updated at updated.
 func (p *gatePulls) set(number int, title, branch, commit, headRepo, body string, updated time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -45,7 +37,6 @@ func (p *gatePulls) set(number int, title, branch, commit, headRepo, body string
 	}
 }
 
-// carry makes GitHub name pull request number, as set holds it, for commit from now on.
 func (p *gatePulls) carry(commit string, number int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -55,9 +46,6 @@ func (p *gatePulls) carry(commit string, number int) {
 	p.carried[commit] = append(p.carried[commit], number)
 }
 
-// routes are the stand-in's answers to the pull request read, its commit list, which holds no
-// commit, and the pull requests of a commit (carry), none for a commit it does not carry; a pull
-// request p does not hold is not found.
 func (p *gatePulls) routes() []gitHubRoute {
 	return []gitHubRoute{
 		{pattern: "GET /repos/acme/widgets/pulls/{number}", handler: func(w http.ResponseWriter, r *http.Request) {
@@ -89,9 +77,6 @@ func (p *gatePulls) routes() []gitHubRoute {
 	}
 }
 
-// readClaim stores pull request number of the rig's repository as the merge bot's read of GitHub
-// stores it, the claim of its body with it (delivery.Attributor.WithMergeBotClaims), from GitHub's
-// answer in the rig's gatePulls.
 func (r gateRig) readClaim(t *testing.T, number int) {
 	t.Helper()
 	a := delivery.NewAttributor().WithMergeBotClaims([]string{r.repo})
@@ -117,6 +102,8 @@ func TestTheGateAtAHeadPlacesBranchesOnlyOnClaimedPullRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.pass(t, "w1", newHeadCommit)
+	acceptancePlan(t, r, []string{"implementer"}, 1)
+	recordGateDaemonRun(t, r, 71, 2, workflowstore.RoleAcceptance, workflowstore.ResultPassed, newHeadCommit, at(15))
 	if results, readiness := r.readinessAt(t, newHeadCommit, 71); !readiness.Ready || len(results.Failing) != 0 {
 		t.Fatalf("the gate let #70's mention hold #71's whole-issue check: results=%+v readiness=%+v", results, readiness)
 	}
@@ -246,8 +233,6 @@ func TestALearnedPartIsTheIssuesAndHoldsNoOtherPullRequest(t *testing.T) {
 	requireGateFailures(t, r, newHeadCommit, 71, nil)
 }
 
-// gateHeadIssue is the issue the open head row of pull request number of the rig's repository
-// names, "" where no open row names one.
 func gateHeadIssue(t *testing.T, r gateRig, number int) string {
 	t.Helper()
 	var issue string
@@ -305,19 +290,20 @@ func TestTheGateKeepsAForkOffTheTargetsBranches(t *testing.T) {
 			}
 			requireGateFailures(t, r, headCommit, 70, []string{own})
 			r.pass(t, own, headCommit)
+			recordAssigneeGateAcceptanceOf(t, r, 70, headCommit)
 			if results, ready := r.readinessAt(t, headCommit, 70); !ready.Ready || len(results.Failing) != 0 {
 				t.Fatalf("#70's own gate from %s did not take its claim: results=%+v readiness=%+v", tc.headRepo, results, ready)
 			}
 			requireGateFailures(t, r, newHeadCommit, 71, nil)
 			if tc.linked {
-				// A merged pull request comes from the broader heads read, not the
-				// gate's open-claim list. It still fails only its own check.
 				r.head(t, 70, partBranch, headCommit, &merged)
 				requireGateFailures(t, r, headCommit, 70, []string{"w1"})
 			}
 			if tc.linked || tc.branch {
 				return
 			}
+			acceptancePlan(t, r, []string{"implementer"}, 1)
+			recordGateDaemonRun(t, r, 71, 2, workflowstore.RoleAcceptance, workflowstore.ResultPassed, newHeadCommit, at(15))
 			if _, err := pool.Exec(ctx, `update pull_request_heads set event_at = clock_timestamp() where repo = $1 and number = 70`, r.repo); err != nil {
 				t.Fatal(err)
 			}

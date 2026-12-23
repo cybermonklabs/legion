@@ -210,9 +210,6 @@ func TestTheVersionInForceGivenAgainIsTakenWhateverNamesItsRowsHold(t *testing.T
 	}
 }
 
-// numberedImplementerAtTesting follows a legal one-task revision: key a reserves implementer,
-// the owner stops the task, and version 2 gives its unkeyed implementation step implementer-2.
-// That claim completes normally, leaving its stored run ended while the tester works.
 func numberedImplementerAtTesting(t *testing.T, pool *pgxpool.Pool, engine *Engine) (record.Issue, record.Run, record.Run) {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Admitted)

@@ -1,5 +1,5 @@
 // grant_readers_test.go holds the two checks of the statements that read grants for one
-// enrollment, one request or a person's grants among the broker's live grants (liveGrantsQuery,
+// enrollment, one request or a person's grants among the broker's live grants (enrollmentRequestsQuery,
 // getRequestQuery, grantsForApproverQuery, proxyGrantsOfEnrollmentQuery, withholdReadQuery,
 // withholdWriteQuery and enrollmentHoldsForItsSession): that each answers the same rows in the
 // same order as its frozen reference statement on every state a broker writer produces, and that
@@ -27,20 +27,20 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The statements below are frozen as literals with their expiry tests,
-// grantAndEnrollmentLive("g", "e"), credentialColumnsOf("enr") and holdsForItsSession written
-// out, so a later edit of a helper cannot move the oracle. They select the issuer and login
-// service columns the code reads (e.issuer and e's service, and enr's through
-// credentialColumnsOf), so their rows compare with the code's.
-
-// mainLiveGrantsQuery is LiveGrants' statement: the grant and its enrollment both live, and the
-// grant's expiry judged again at the time it reads the row.
-const mainLiveGrantsQuery = `select g.id, g.request_id, g.approver, g.expires_at from grants g
+// mainEnrollmentRequestsQuery preserves main's grant expiry test. The pending arm captures the
+// listing contract: this enrollment's unexpired, pending requests only.
+const mainEnrollmentRequestsQuery = `select g.id, g.request_id, g.approver, g.expires_at, coalesce(nullif(e.session_id, ''), nullif(r.session_id, '')), r.reason, g.created_at from grants g
 		join enrollments e on e.id=g.enrollment_id
+		join requests r on r.id=g.request_id
 		where g.enrollment_id=$1 and g.revoked_at is null and (g.expires_at is null or g.expires_at > now())
 		and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)
 		and (g.expires_at is null or g.expires_at > clock_timestamp())
-		order by g.expires_at nulls last, g.created_at`
+		union all
+		select null, r.id, null, null, coalesce(nullif(e.session_id, ''), nullif(r.session_id, '')), r.reason, r.created_at
+		from requests r join enrollments e on e.id=r.enrollment_id
+		where r.enrollment_id=$1 and r.state='pending' and r.pending_expires_at > clock_timestamp()
+		and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)
+		order by expires_at nulls last, created_at, request_id`
 
 // mainProxyGrantsOfEnrollmentQuery is ProxyGrantsOfEnrollment's statement on main, with e.issuer
 // among its columns, and p.name and p.slot after g.id in its order by, as the statement orders
@@ -285,6 +285,7 @@ func placeEveryNamedGrant(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 // to failing when the new statement is deliberately wrong. An enrollment reader's control drops
 // its expiry test written literally as grants_enrollment_live_expiry keys it, so a statement that
 // does not write that text fails here as well as in the plan test.
+// If this test fails because it is brittle, delete it.
 func TestGrantReadersAnswerAsMainDoes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -434,19 +435,14 @@ func TestGrantReadersAnswerAsMainDoes(t *testing.T) {
 		{"a person nothing names", []any{"carol@example.com", []string{}}},
 	}
 
-	// expiry is the expiry test as grants_enrollment_live_expiry (migration 0056) keys it, written out
-	// rather than read from grantUnexpiredIndexed, so the controls below find it only in a statement
-	// that writes the index's own text.
 	const expiry = " and coalesce(g.expires_at, 'infinity'::timestamptz) > now()"
-	// Compare the original Get columns against main's frozen statement, not against a projection
-	// derived from its column names. Check the new metadata against seeded values separately.
 	const originalGetColumns = `select id, state, enrollment_id, lifetime_seconds, decided_at, decided_by, detail, record_id, approver, grant_id, judge_deciding from (`
 	const originalGetAliases = `) as r(id, state, enrollment_id, lifetime_seconds, decided_at, decided_by, detail, record_id, approver, grant_id, judge_deciding)`
 	readers := []struct {
 		grantReader
 		calls []grantReaderCall
 	}{
-		{grantReader{"LiveGrants", mainLiveGrantsQuery, liveGrantsQuery, false,
+		{grantReader{"EnrollmentRequests", mainEnrollmentRequestsQuery, enrollmentRequestsQuery, false,
 			grantReaderControl{"without_expiry_adds_expired_grants",
 				expiry + " and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at) and (g.expires_at is null or g.expires_at > clock_timestamp())",
 				" and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)"}}, liveCalls},
@@ -535,6 +531,7 @@ func withholdFrom(t *testing.T, ctx context.Context, pool *pgxpool.Pool, enrollm
 // the transaction the plan is measured in and rolled back with it. A last control rebuilds
 // grants_live_expiry on grantUnexpiredIndexed's expression and holds some plan of the enrollment
 // readers to failing its bound under it, so the bounds catch the broker-wide index keyed that way.
+// If this test fails because it is brittle, delete it.
 func TestGrantReadersReadOnlyTheGrantsTheyAnswerFor(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -557,9 +554,6 @@ func TestGrantReadersReadOnlyTheGrantsTheyAnswerFor(t *testing.T) {
 	initReuseSeedSequence(t, ctx, pool)
 	origin := time.Now().UTC().Add(-24 * time.Hour)
 
-	// The broker's other enrollments, half of them seeded before the caller's rows and half after,
-	// so grants is not physically sorted by enrollment_id (reuse_lookup_test.go's plan fixture says
-	// why that matters to the generic plan).
 	piled := make([]string, piledEnrollments)
 	for i := range piled {
 		piled[i], _ = newEnrollment(t, st, "session", fmt.Sprintf("plan-piled-%d-%s", i, t.Name()), new(otherPerson), nil)
@@ -582,8 +576,6 @@ func TestGrantReadersReadOnlyTheGrantsTheyAnswerFor(t *testing.T) {
 			})
 		}
 	}
-	// The caller's expired and revoked grants hold the names its live grants hold, as a session's
-	// grants of the same secret pile up one after another.
 	callerGroup := func(copies int, states, kinds []string, names string) reuseSeedGroup {
 		return reuseSeedGroup{copies: copies, states: states, lifetimes: []string{"900"}, nameSets: []string{names}, grantKinds: kinds}
 	}
@@ -594,9 +586,6 @@ func TestGrantReadersReadOnlyTheGrantsTheyAnswerFor(t *testing.T) {
 	seedReuseGroup(t, ctx, pool, caller, origin, callerGroup(liveSessionGrant, []string{"granted"}, []string{"live_session"}, "LIVE_A,LIVE_B"))
 	seedReuseGroup(t, ctx, pool, caller, origin, callerGroup(500, []string{"denied", "pending"}, []string{""}, "OTHER_A,OTHER_B"))
 	seedPiled(piled[piledEnrollments/2:])
-	// Every grant of the caller holds its placeholders, expired and revoked ones too, as they do
-	// until the request sweeper deletes them, so no plan reads fewer of the caller's grants by
-	// starting from airlock_placeholders; and so do the other enrollments' grants.
 	placeEveryNamedGrant(t, ctx, pool, caller, "")
 	for _, enr := range piled {
 		placeEveryNamedGrant(t, ctx, pool, enr, "")
@@ -613,11 +602,14 @@ func TestGrantReadersReadOnlyTheGrantsTheyAnswerFor(t *testing.T) {
 		(select id::text from requests where enrollment_id = $1 and state = 'pending' limit 1)`, caller).Scan(&brokerLive, &liveRequest, &pendingRequest); err != nil {
 		t.Fatalf("read the fixture's live grants: %v", err)
 	}
+	if _, err := pool.Exec(ctx, `update requests set pending_expires_at = clock_timestamp() + interval '1 hour' where id=$1`, pendingRequest); err != nil {
+		t.Fatalf("give the listing's pending control a live deadline: %v", err)
+	}
 	if want := liveTotal + piledEnrollments*piledLive; brokerLive != want {
 		t.Fatalf("the broker holds %d live grants, want %d", brokerLive, want)
 	}
-	if got, err := (&Machine{Store: st}).LiveGrants(ctx, caller); err != nil || len(got) != liveTotal {
-		t.Fatalf("LiveGrants(caller) = %d grants, %v; want %d", len(got), err, liveTotal)
+	if got, pending, err := (&Machine{Store: st}).EnrollmentRequests(ctx, caller); err != nil || len(got) != liveTotal || len(pending) != 1 || pending[0].RequestID != pendingRequest {
+		t.Fatalf("EnrollmentRequests(caller) = %d grants, pending %+v, %v; want %d grants and pending %s", len(got), pending, err, liveTotal, pendingRequest)
 	}
 	conn, err := pool.Acquire(ctx)
 	if err != nil {
@@ -626,12 +618,6 @@ func TestGrantReadersReadOnlyTheGrantsTheyAnswerFor(t *testing.T) {
 	defer conn.Release()
 	quote := func(s string) string { return "'" + s + "'" }
 
-	// planCase is one statement measured over one argument set: its reference's frozen text and
-	// the text the code runs, the parameter types and literals of its generic plan, the values of
-	// its custom plans, the rows each relation's scans may read, the statements the reference's
-	// plans run under first (mainSchema), which take away the index the statement's text reads
-	// where that text is the reference's own, and whether the read is keyed by the enrollment, so
-	// no plan of it may read through grants_live_expiry.
 	type planCase struct {
 		name, main, statement string
 		params, literals      []string
@@ -643,7 +629,7 @@ func TestGrantReadersReadOnlyTheGrantsTheyAnswerFor(t *testing.T) {
 	enrollmentLive := map[string]float64{"grants": liveTotal}
 	withoutGrantsRequest := []string{"drop index grants_request"}
 	cases := []planCase{
-		{"LiveGrants", mainLiveGrantsQuery, liveGrantsQuery,
+		{"EnrollmentRequests", mainEnrollmentRequestsQuery, enrollmentRequestsQuery,
 			[]string{"uuid"}, []string{quote(caller)}, []any{caller}, enrollmentLive, nil, true},
 		{"ProxyGrantsOfEnrollment", mainProxyGrantsOfEnrollmentQuery, proxyGrantsOfEnrollmentQuery,
 			[]string{"uuid", "text", "text[]"}, []string{quote(caller), "''", "'{LIVE_A}'"}, []any{caller, "", []string{"LIVE_A"}}, enrollmentLive, nil, true},
@@ -668,8 +654,6 @@ func TestGrantReadersReadOnlyTheGrantsTheyAnswerFor(t *testing.T) {
 			[]string{"uuid"}, []string{quote(caller)}, []any{caller}, enrollmentLive, nil, true},
 	}
 
-	// requireNotBrokerWide fails t where plan, of a read keyed by the enrollment, reads through
-	// grants_live_expiry.
 	requireNotBrokerWide := func(t *testing.T, subject string, plan json.RawMessage) {
 		t.Helper()
 		for _, node := range explaintest.Nodes(t, plan) {
@@ -706,12 +690,6 @@ func TestGrantReadersReadOnlyTheGrantsTheyAnswerFor(t *testing.T) {
 		})
 	}
 
-	// Control: grants_live_expiry keyed on grantUnexpiredIndexed's expression, the text the
-	// enrollment readers write, is an index they can read every live grant of the broker through.
-	// Built in this test's own database over the same fixture, whose expiry follows insert order, it
-	// makes some plan of an enrollment reader read more than the caller's live grants, so the bounds
-	// above fail if the broker-wide index is ever keyed that way. It runs after every case above,
-	// since it replaces the index they read.
 	t.Run("control_broker_index_keyed_on_the_enrollment_expression", func(t *testing.T) {
 		for _, ddl := range []string{
 			"drop index grants_live_expiry",

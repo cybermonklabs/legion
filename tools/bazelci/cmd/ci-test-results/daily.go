@@ -23,33 +23,17 @@ import (
 )
 
 const (
-	// dailyPrefix names the artifact each attempt of .github/workflows/ci-test-daily.yaml
-	// publishes: its collection under collection/ and its outputs under reading/.
-	dailyPrefix = "ci-test-daily-"
-	// earlierName is a reading's first attempt's artifact: only a first attempt collects.
-	earlierName   = dailyPrefix + "1"
-	collectionDir = "collection"
-	reportPrefix  = "ci-results-"
-	// reportAttempts is the last run attempt whose ci-results-<attempt> report discovery lists by
-	// name. It rests on an operating contract: GitHub's Actions limits page says "A workflow run can
-	// be re-run a maximum of 50 times", so a run has at most 51 attempts. GitHub Support can raise
-	// that limit, so a discovered run of a later attempt leaves its day incomplete (admitRun).
+	dailyPrefix    = "ci-test-daily-"
+	earlierName    = dailyPrefix + "1"
+	collectionDir  = "collection"
+	reportPrefix   = "ci-results-"
 	reportAttempts = 51
-	// legsPerJob is how many legs of each test job discovery lists by name: ci.yaml runs at most
-	// 12, 15 and 7 (.github/ci-notes/ci-job-targets.md, "The job layout").
-	legsPerJob = 16
-	// memberLimit bounds one member read from a downloaded archive.
-	memberLimit = 2 << 30
+	legsPerJob     = 16
+	memberLimit    = 2 << 30
 )
 
-// producerStart is the start of the first UTC day from which every run of ci.yaml on main
-// publishes its ci-results reports. An interval that ends by then is recorded as before the
-// producer and no source of it is read. The zero time says no producer has merged: every interval
-// is before it. The pull request that adds the producer sets it.
 var producerStart time.Time
 
-// legNames are the leg artifacts by which discovery finds the runs that published results: every
-// leg of each of ci.yaml's three test jobs, so a re-run of any leg is found.
 var legNames = func() []string {
 	var names []string
 	for _, job := range []string{"test-arm64", "test-x86_64", "test-browser"} {
@@ -60,9 +44,6 @@ var legNames = func() []string {
 	return names
 }()
 
-// inPopulation says the reading reads the run's results: a pull-request run, a merge group, the
-// schedule, the merge bot's staging push, and a dispatch of main, of a merge bot's staging or
-// merge-group ref, or of the train.
 func inPopulation(r gh.Run) bool {
 	switch r.Event {
 	case "pull_request", "merge_group", "schedule":
@@ -76,19 +57,14 @@ func inPopulation(r gh.Run) bool {
 	return false
 }
 
-// fork says the artifact's run came from another repository than the one it ran in.
 func fork(a gh.Artifact) bool { return a.WorkflowRun.HeadRepositoryID != a.WorkflowRun.RepositoryID }
 
-// runInventory is a run as GitHub's API names it now: every artifact it holds and the jobs of every
-// attempt, each list held to GitHub's count.
 type runInventory struct {
 	run       *gh.Run
 	artifacts []gh.Artifact
 	jobs      []gh.Job
 }
 
-// legJob is the job that uploaded the leg artifact: the job of its name (bazel-bep-<job>-<leg> is
-// uploaded by "<job> (<leg>)") whose time on its runner holds the artifact's publication.
 func (inv runInventory) legJob(a gh.Artifact) (gh.Job, bool) {
 	name := jobName(strings.TrimPrefix(a.Name, legPrefix))
 	for _, j := range inv.jobs {
@@ -99,8 +75,6 @@ func (inv runInventory) legJob(a gh.Artifact) (gh.Job, bool) {
 	return gh.Job{}, false
 }
 
-// collector reads intervals of ci.yaml's results through the REST API. A diagnosis reads named
-// runs whatever their event, and all their legs. producer is producerStart, which a test sets.
 type collector struct {
 	client      *gh.Client
 	repository  string
@@ -114,12 +88,6 @@ func newCollector(client *gh.Client, repository, scratch string) *collector {
 	return &collector{client: client, repository: repository, scratch: scratch, producer: producerStart, inventories: map[int64]runInventory{}}
 }
 
-// collect writes into out the collection of the reading whose cutoff is until, and returns its
-// record. With runs, it reads those runs alone into one interval, a diagnosis. It reads the
-// sources of each of its own intervals, then settles each run they admitted, so a run's owed legs
-// (settleRun) can be held by a report any interval of the collection read. It writes what it read
-// whatever stopped it, so a reading cut at its deadline publishes its progress and names what it
-// left unread.
 func (co *collector) collect(ctx context.Context, rec collectionRecord, runs []int64, out string) (collectionRecord, error) {
 	until := rec.Until
 	rec.Schema, rec.Repository, rec.Since, rec.Diagnostic = intervalSchema, co.repository, until.Add(-24*time.Hour), len(runs) > 0
@@ -155,8 +123,6 @@ func (co *collector) collect(ctx context.Context, rec collectionRecord, runs []i
 			}
 			iv := newInterval(co.repository, from, to)
 			if ok && held.Catalog != nil {
-				// Resume: keep what the earlier reading read, and retry what it left unread and could
-				// read later.
 				iv = held
 				iv.Record.Unread = slices.DeleteFunc(slices.Clone(iv.Record.Unread), func(u unreadSource) bool { return !u.Final && u.Source != "" })
 			}
@@ -168,8 +134,6 @@ func (co *collector) collect(ctx context.Context, rec collectionRecord, runs []i
 			return slices.ContainsFunc(iv.Record.Held, func(h heldSource) bool { return h.Job == job && iv.readHeld(h) })
 		})
 	}
-	// pending is why a run's owed legs cannot be settled yet: a day whose discovery is unfinished
-	// may hold a report of it, and a report of it some day left unread may hold one of its legs.
 	pending := func(run int64) string {
 		for _, iv := range intervals {
 			if iv.Catalog != nil && !iv.Catalog.Discovery {
@@ -213,8 +177,6 @@ func (co *collector) collect(ctx context.Context, rec collectionRecord, runs []i
 	return rec, writeCollection(out, &rec, intervals)
 }
 
-// earlierInterval is the interval ending to from the newest earlier reading on main that holds it
-// complete, else from the newest that holds it at all.
 func (co *collector) earlierInterval(ctx context.Context, earlier []gh.Artifact, cache map[int64]map[string]loadedInterval, to time.Time) (loadedInterval, bool) {
 	var partial *loadedInterval
 	for _, a := range earlier {
@@ -243,8 +205,6 @@ func (co *collector) earlierInterval(ctx context.Context, earlier []gh.Artifact,
 	return loadedInterval{}, false
 }
 
-// readDaily reads the whole intervals an earlier reading's artifact holds under collection/; one it
-// cannot read, or that is no whole reading of its catalog, it holds none of.
 func (co *collector) readDaily(ctx context.Context, a gh.Artifact) map[string]loadedInterval {
 	held := map[string]loadedInterval{}
 	dir, err := os.MkdirTemp(co.scratch, "daily-")
@@ -290,8 +250,6 @@ func (co *collector) readDaily(ctx context.Context, a gh.Artifact) map[string]lo
 	return held
 }
 
-// withArchive downloads the artifact into the scratch directory, hands its archive to read, and
-// deletes the download.
 func (co *collector) withArchive(ctx context.Context, a gh.Artifact, read func(*zip.Reader) error) error {
 	f, err := os.CreateTemp(co.scratch, "artifact-*.zip")
 	if err != nil {
@@ -323,8 +281,6 @@ func readMember(f *zip.File) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(r, memberLimit))
 }
 
-// extract writes each regular file of the archive under dir as data, refusing a member whose path
-// leaves dir.
 func extract(z *zip.Reader, dir string) error {
 	for _, f := range z.File {
 		if strings.HasSuffix(f.Name, "/") {
@@ -351,11 +307,6 @@ func extract(z *zip.Reader, dir string) error {
 	return nil
 }
 
-// discover catalogs the interval's sources as the name listings find them: each ci-results report
-// and leg artifact of this repository's runs published in the interval, and each run one of them
-// names. A listing that fails stops discovery, which the next reading of the interval finishes; the
-// sources found stay in the catalog and are read. Listings that saw more disorder than
-// github.ListingDisorderLimit leave discovery unfinished too.
 func (co *collector) discover(ctx context.Context, iv *loadedInterval) {
 	from, to := iv.Record.From, iv.Record.Until
 	names := slices.Clone(legNames)
@@ -385,7 +336,6 @@ func (co *collector) discover(ctx context.Context, iv *loadedInterval) {
 	iv.Catalog.Discovery = true
 }
 
-// catalogArtifact catalogs a report or leg artifact, and the run it names.
 func (iv *loadedInterval) catalogArtifact(a gh.Artifact) {
 	run := a.WorkflowRun.ID
 	iv.Catalog.add(catalogSource{ID: sourceID(kindRun, run), Kind: kindRun, Run: run})
@@ -396,7 +346,6 @@ func (iv *loadedInterval) catalogArtifact(a gh.Artifact) {
 	}
 }
 
-// unread names the catalog source unread.
 func (iv *loadedInterval) unread(s catalogSource, final bool, reason string) {
 	u := unreadSource{Source: s.ID, Run: s.Run, Attempt: s.Attempt, Final: final, Reason: reason}
 	if s.Artifact != nil {
@@ -405,15 +354,8 @@ func (iv *loadedInterval) unread(s catalogSource, final bool, reason string) {
 	iv.Record.Unread = append(iv.Record.Unread, u)
 }
 
-// ordinaryStep is the step of a test leg that runs its tests: ci.yaml's &ordinary, which
-// .github/scripts/ci-leg.test.sh also reads by its name.
 const ordinaryStep = "Run this leg's ordinary bazel test"
 
-// owesLeg says the job is a leg of one of ci.yaml's test jobs, of the legs discovery finds, that
-// owes a leg artifact: its ordinary step ran, so the leg wrote its evidence, which its upload step
-// keeps. A leg owes none when GitHub lists that step as skipped or cancelled, or when the job
-// started no step. A job that ran steps but lists no step of that name owes its leg, so a reader
-// that does not know a job's steps fails closed.
 func owesLeg(j gh.Job) bool {
 	if !slices.ContainsFunc(legNames, func(n string) bool { return jobName(strings.TrimPrefix(n, legPrefix)) == j.Name }) {
 		return false
@@ -426,11 +368,6 @@ func owesLeg(j gh.Job) bool {
 	})
 }
 
-// process reads each catalog source the interval has not read, resolved or named unread: first
-// each run's inventory (admitRun), which says whether the reading reads its results; then each
-// report; then each leg that no report the interval read holds with its id and digest. It returns
-// the runs it admitted, which settle resolves once every interval's sources are read. Once ctx
-// ends it reads nothing more and names each source left unread.
 func (co *collector) process(ctx context.Context, iv *loadedInterval) []catalogSource {
 	handled := iv.processed()
 	skip := map[int64]string{}
@@ -484,7 +421,6 @@ func (co *collector) process(ctx context.Context, iv *loadedInterval) []catalogS
 	return admitted
 }
 
-// stopped names the source unread when ctx has ended.
 func (iv *loadedInterval) stopped(ctx context.Context, s catalogSource) bool {
 	if err := ctx.Err(); err != nil {
 		iv.unread(s, false, fmt.Sprintf("the reading stopped before it read this source: %v", err))
@@ -493,10 +429,6 @@ func (iv *loadedInterval) stopped(ctx context.Context, s catalogSource) bool {
 	return false
 }
 
-// settle resolves each run the interval admitted with the legs it owes (settleRun), after every
-// interval of the collection read its sources, so held, a report read in any of them, can hold
-// one. A run that pending gives a reason for (an unfinished discovery, or a report of it left
-// unread that a later reading can read) is left unread itself: the next reading settles it.
 func (co *collector) settle(ctx context.Context, iv *loadedInterval, admitted []catalogSource, held func(job int64) bool, pending func(run int64) string) {
 	for _, s := range admitted {
 		if iv.stopped(ctx, s) {
@@ -510,8 +442,6 @@ func (co *collector) settle(ctx context.Context, iv *loadedInterval, admitted []
 	}
 }
 
-// inventory is the run as GitHub's API names it now, its every artifact and the jobs of its every
-// attempt, read once a reading.
 func (co *collector) inventory(ctx context.Context, id int64) (runInventory, error) {
 	if inv, ok := co.inventories[id]; ok {
 		return inv, nil
@@ -533,17 +463,11 @@ func (co *collector) inventory(ctx context.Context, id int64) (runInventory, err
 	return inv, nil
 }
 
-// reportAttempt is the attempt a ci-results-<attempt> artifact's name gives.
 func reportAttempt(name string) (int, bool) {
 	attempt, err := strconv.Atoi(strings.TrimPrefix(name, reportPrefix))
 	return attempt, strings.HasPrefix(name, reportPrefix) && err == nil && attempt > 0
 }
 
-// admitRun reads the run's inventory and says whether the interval reads its sources. A run whose
-// inventory cannot be read, one still running, and one of an attempt above reportAttempts (whose
-// later reports discovery cannot list) are unread, with their sources. One outside the reading's
-// population is excluded: none of its sources is read. skip takes the run of each source not read
-// and why; an excluded run's has no reason. A diagnosis catalogs each report and leg of the run.
 func (co *collector) admitRun(ctx context.Context, iv *loadedInterval, s catalogSource, skip map[int64]string) bool {
 	unread := func(final bool, reason string) bool {
 		iv.unread(s, final, reason)
@@ -559,8 +483,6 @@ func (co *collector) admitRun(ctx context.Context, iv *loadedInterval, s catalog
 	case run.Status != "completed":
 		return unread(false, fmt.Sprintf("the run is %s", run.Status))
 	case !co.diagnostic && (run.Fork() || !inPopulation(*run)):
-		// The outcome names no branch: a branch can carry private identifiers, and an excluded run
-		// has no row whose witness needs its ref.
 		outcome := "not of the reading's population: a " + run.Event + " run"
 		if run.Fork() {
 			outcome = "not of the reading's population: a fork's " + run.Event + " run"
@@ -580,10 +502,6 @@ func (co *collector) admitRun(ctx context.Context, iv *loadedInterval, s catalog
 	return true
 }
 
-// settleRun resolves an admitted run with the legs its jobs owe: each leg job of any attempt that
-// owes a leg (owesLeg) must have uploaded an artifact the run still lists, or one a report read in
-// the collection holds. Any other is unread for good: a later attempt's artifact of its name
-// replaced its own, or its upload failed, and no report holds its results.
 func (co *collector) settleRun(iv *loadedInterval, s catalogSource, held func(job int64) bool) {
 	inv := co.inventories[s.Run]
 	uploaded := map[int64]bool{}
@@ -609,20 +527,12 @@ func (co *collector) settleRun(iv *loadedInterval, s catalogSource, held func(jo
 		Outcome: fmt.Sprintf("%d leg job(s) of its %d attempt(s) owe a leg; %d of them no listed artifact and no report read holds", owed, inv.run.RunAttempt, missing)})
 }
 
-// reportPart is one report.json and rows.jsonl of a ci-results archive: at its root, or in the
-// directory of each ci-rows-<job>-<leg> artifact that ci-ok's merge step put in it.
 type reportPart struct {
 	report *resultReport
 	rows   []sourceRow
 	hasRow bool
 }
 
-// readReport reads one ci-results report into the interval: each source a part declares that is
-// the run's artifact of that id and digest, uploaded by the API's job of that id, name and attempt
-// (reconcile), is held, and the report's rows that the reading keeps are stamped with the report
-// and take their leg's and job's identities from the API. A report that cannot be read whole, or
-// that the API contradicts, is set aside and holds nothing, so its legs are read from their
-// originals. One that cannot be downloaded now is unread.
 func (co *collector) readReport(ctx context.Context, iv *loadedInterval, s catalogSource) {
 	a := s.Artifact.artifact()
 	setAside := func(reason string) {
@@ -693,8 +603,6 @@ func (co *collector) readReport(ctx context.Context, iv *loadedInterval, s catal
 	for _, dir := range slices.Sorted(maps.Keys(parts)) {
 		p := parts[dir]
 		for _, u := range p.report.Unread {
-			// A leg the part could not read is no leg it holds: its interval reads it from its
-			// original. An invocation it read and could not decode is evidence the reading lacks.
 			if !u.Final && u.Artifact.ID != 0 {
 				continue
 			}
@@ -709,21 +617,11 @@ func (co *collector) readReport(ctx context.Context, iv *loadedInterval, s catal
 	}
 }
 
-// reconciled is what a report's sources are in GitHub's API: each declared leg's identity and its
-// job's, by artifact id.
 type reconciled struct {
 	artifacts map[int64]artifactIdentity
 	jobs      map[int64]jobIdentity
 }
 
-// reconcile holds each part of the report to GitHub's API. Its run is the API's run of the
-// artifact (repository, head, ref, event, workflow), and its attempt no later than the one the
-// artifact's name gives, nor than the run's last. Each source it declares names the job token its
-// artifact's name gives; its job is the API's job of that id, of that token's name and of the
-// part's attempt; and its artifact is the run's artifact of that id, name and digest, published
-// while that job ran, or, one the run no longer lists, one a later attempt replaced, published
-// while that job ran and before the report. Each row is of a declared source, as the source
-// declares it, and of one of its invocations.
 func reconcile(parts map[string]*reportPart, a gh.Artifact, attempt int, inv runInventory) (reconciled, error) {
 	run := inv.run
 	head := ""
@@ -743,7 +641,6 @@ func reconcile(parts map[string]*reportPart, a gh.Artifact, attempt int, inv run
 		if a.WorkflowRun.ID != run.ID || r.Run.ID != run.ID || r.Run.Repository != run.Repository.FullName || r.Run.HeadRepository != head ||
 			r.Run.HeadSHA != run.HeadSHA || r.Run.HeadBranch != run.HeadBranch || r.Run.Event != run.Event || r.Run.Workflow != run.Path ||
 			r.Run.Workflow != workflowCI || r.Run.Attempt < 1 || r.Run.Attempt > attempt || attempt > run.RunAttempt {
-			// The reason names no branch: interval.json and the reading's manifest keep it.
 			return reconciled{}, fmt.Errorf("%sthe report names run %d attempt %d (%s at %s of %s, %s), and GitHub's API names run %d to attempt %d (%s at %s of %s, %s) for %s",
 				dir, r.Run.ID, r.Run.Attempt, r.Run.Event, r.Run.HeadSHA, r.Run.HeadRepository, r.Run.Workflow,
 				run.ID, run.RunAttempt, run.Event, run.HeadSHA, head, run.Path, a.Name)
@@ -786,16 +683,10 @@ func reconcile(parts map[string]*reportPart, a gh.Artifact, attempt int, inv run
 	return held, nil
 }
 
-// ranIn says t is in the job's time on its runner.
 func ranIn(t time.Time, j gh.Job) bool {
 	return !t.Before(j.StartedAt) && (j.CompletedAt.IsZero() || !t.After(j.CompletedAt))
 }
 
-// reconcileArtifact is the API's identity of a source a report declares: the run's artifact of
-// that id, with the same name and digest, published while its job ran. One the run no longer lists
-// keeps the report's identity only where a later attempt replaced it (an artifact of its name
-// published after the report) and the report says it was published while its job ran and before
-// the report.
 func reconcileArtifact(recorded artifactIdentity, reportCreated time.Time, j gh.Job, inv runInventory) (artifactIdentity, error) {
 	if i := slices.IndexFunc(inv.artifacts, func(o gh.Artifact) bool { return o.ID == recorded.ID }); i >= 0 {
 		api := inv.artifacts[i]
@@ -812,9 +703,6 @@ func reconcileArtifact(recorded artifactIdentity, reportCreated time.Time, j gh.
 	return artifactIdentity{}, fmt.Errorf("the report's source %s (%d) is not an artifact of its run, nor one a later attempt replaced", recorded.Name, recorded.ID)
 }
 
-// readLeg reads one leg artifact from its original into the interval, as the run's report job
-// would have, for the job and attempt that uploaded it: its rows, and every invocation it could not
-// read, which leaves the interval incomplete.
 func (co *collector) readLeg(ctx context.Context, iv *loadedInterval, s catalogSource) {
 	inv, err := co.inventory(ctx, s.Run)
 	if err != nil {
@@ -867,9 +755,6 @@ func (co *collector) readLeg(ctx context.Context, iv *loadedInterval, s catalogS
 	}
 }
 
-// kept says the reading keeps the row: every executed row, and every row a remote or disk cache
-// served that holds its logged spawn's key, of any event: a served row binds a key to main where
-// its run's head is a commit of main, and analyze never takes one as a witness.
 func kept(r sourceRow) bool {
 	switch r.Source {
 	case results.SourceExecuted:
@@ -880,12 +765,6 @@ func kept(r sourceRow) bool {
 	return false
 }
 
-// collectCommand is `collect [--since <UTC>] [--until <UTC>] [--run <id>]... [--deadline
-// <duration>] [--replay <dir>] --out <dir>`. It reads with GITHUB_TOKEN the repository
-// GITHUB_REPOSITORY names, or, with --replay, only the recorded answers of dir. --until is a
-// day's start in UTC, no later than now, today's by default, and --since the day before it. A
-// re-run attempt (GITHUB_RUN_ATTEMPT above 1) collects nothing. It exits 1 when the collection is
-// incomplete, after writing it.
 func collectCommand(ctx context.Context, args []string) (int, error) {
 	flags := flag.NewFlagSet("collect", flag.ContinueOnError)
 	sinceFlag := flags.String("since", "", "the new interval's start, 24 hours before --until (RFC 3339)")
@@ -984,15 +863,11 @@ func (r *runIDs) Set(value string) error {
 	return nil
 }
 
-// publishedReport is a report directory and the time it is taken to have been published.
 type publishedReport struct {
 	dir       string
 	published time.Time
 }
 
-// assemble makes a collection offline from report directories, each in the interval of the seven
-// ending at until that its publication time falls in, as a report artifact numbered by its place:
-// every interval discovered whole, and each its own.
 func assemble(until time.Time, repository string, commits []string, reports []publishedReport, out string) error {
 	rec := collectionRecord{Schema: intervalSchema, Repository: repository, Since: until.Add(-24 * time.Hour), Until: until, Commits: commits,
 		Own: []string{}, Readings: []gh.RateReading{}, Problems: []string{}}
@@ -1036,8 +911,6 @@ func assemble(until time.Time, repository string, commits []string, reports []pu
 	return writeCollection(out, &rec, intervals)
 }
 
-// assembleCommand is `assemble --until <UTC> --commit <sha>... --report <dir>=<published RFC 3339>...
-// --out <dir>`: a collection of reports, read offline.
 func assembleCommand(args []string) (int, error) {
 	flags := flag.NewFlagSet("assemble", flag.ContinueOnError)
 	untilFlag := flags.String("until", "", "the cutoff (RFC 3339)")

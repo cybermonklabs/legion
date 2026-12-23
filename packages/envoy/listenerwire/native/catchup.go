@@ -8,37 +8,6 @@ import (
 	"strings"
 )
 
-// The wire forms of two catch-up reads, the pieces of catch-up's tail check that this package
-// declares, and the frame-acceptance check of a frame's mailbox: the twins of packages/contracts'
-// src/envoy-native-catchup.ts, and fixtures/envoy-native/inherited-read.json and
-// fixtures/envoy-native/role-catchup.json hold both languages to the same bytes.
-//
-// The inherited read is how a successor N reads the direct mail of the predecessors its session's
-// succession links name. Each heartbeat tail check and each inherited-read request carries a
-// progress report in its ProgressReportField: for each predecessor, its session id and the last
-// sequence of its copies the library handled since its last report, for at most the predecessors
-// of the answer before it (ProgressReportWithin). The tail check's answer says in its
-// PredecessorMailField whether any predecessor holds a copy that can reach N, and the library then
-// sends an inherited read. That read sends the predecessors' copies in catch-up frames of its
-// request, each naming the predecessor's context mailbox in Nats-Subject (Frame.MailboxSession and
-// MailboxContext), and its answer lists the predecessors it covered, each with the last sequence it
-// sent, and names the predecessor to go on from where the next entry would pass the stored-read
-// page budget (InheritedReadPageTake), so a chain of any length is listed in pages. The tail check's
-// request and answer are the catch-up service's own types, which carry the first two pieces;
-// nothing here declares them.
-//
-// The ordered role catch-up is the read with which a role holder fills the gap before a role copy
-// whose predecessor is above its position: a request on RoleCatchupSubject, catch-up frames of that
-// request in one chain, which BuildServiceFrame makes, and an answer that names its last frame's
-// sequence and carries gap evidence, each gap as a gap with its gap digest.
-//
-// The requests and answers are JSON in the rules of the context records: one object with no white
-// space and its fields in the order each encoder writes them, v (CatchupFormVersion) first; a
-// request id as 32 lowercase hexadecimal characters, 128 random bits; and each sequence a whole
-// number in decimal from 0 to JSONSequenceMax. Each decoder refuses text checkJSONText refuses, a v
-// other than CatchupFormVersion, a missing or unknown field and a value of another form, and each
-// encoder refuses what its decoder refuses.
-
 // PredecessorSeq is a predecessor and a last sequence of its copies, the entry of a progress report
 // and of an inherited read's answer. In a progress report LastSeq is the last sequence of the
 // predecessor's copies that the library handled since its last report, at least 1; in an answer,
@@ -92,22 +61,26 @@ type FrameAcceptanceContext struct {
 
 // RoleCatchupRequest is an ordered role catch-up request: its id, the role's project (a project
 // key, or the project-less token for a role of no project) and the role, each in a field of its
-// own, which name the role mailbox the read returns, and the requested position, above which the
-// read returns that mailbox's copies.
+// own, which name the role mailbox the read returns, the requested position, above which the read
+// returns that mailbox's copies, and the page's bounds, both required: MaxFrames, the most frames,
+// from 1 to StoredReadPageMaxItems, the operation-scoped stored read's page, and MaxBytes, the most
+// bytes, from RoleServiceFrameMaxBytes, which admits one frame, to JSONSequenceMax.
 type RoleCatchupRequest struct {
-	Request  string
-	Project  string
-	Role     string
-	Position uint64
+	Request   string
+	Project   string
+	Role      string
+	Position  uint64
+	MaxFrames int
+	MaxBytes  int64
 }
 
 // RoleCatchupAnswer is an ordered role catch-up's answer: the identity of the mailbox stream the
-// service read, which each gap digest hashes; LastSeq, the sequence of the read's last frame, or
-// the requested position where it sent none; and the read's gap evidence, at or below the
-// requested position included. Each gap is one of roleGapKinds with its gap digest and no field a
-// reader could take for a handled message: a scalar gap names its covered sequence, and a retention
-// descriptor's gap its interval (From, Through] and its range digest. An encoder writes no digest;
-// the decoder computes each.
+// service read, which each gap digest hashes; LastSeq, the sequence of the read's last frame, the
+// last of the page the request's bounds allow, or the requested position where it sent none; and
+// the read's gap evidence, at or below LastSeq, at or below the requested position included. Each
+// gap is one of roleGapKinds with its gap digest and no field a reader could take for a handled
+// message: a scalar gap names its covered sequence, and a retention descriptor's gap its interval
+// (From, Through] and its range digest. An encoder writes no digest; the decoder computes each.
 type RoleCatchupAnswer struct {
 	Request         string
 	MailboxStreamID string
@@ -115,8 +88,6 @@ type RoleCatchupAnswer struct {
 	Gaps            []FrameGap
 }
 
-// readPredecessorSeqs reads raw as a list of entries {session, last_seq}, each last_seq at least
-// least, no predecessor named twice, into r's first refusal.
 func readPredecessorSeqs(r *recordReader, what string, raw json.RawMessage, least uint64) []PredecessorSeq {
 	if r.failed() != nil {
 		return nil
@@ -166,7 +137,6 @@ func appendPredecessorSeqs(out []byte, entries []PredecessorSeq) ([]byte, error)
 	return append(out, ']'), nil
 }
 
-// appendOptionalSession appends session as a JSON string, or null where it is empty.
 func appendOptionalSession(out []byte, session string) []byte {
 	if session == "" {
 		return append(out, "null"...)
@@ -174,7 +144,6 @@ func appendOptionalSession(out []byte, session string) []byte {
 	return appendJSONString(out, session)
 }
 
-// optionalSession reads a field that is null, read as empty, or a session id of the native path.
 func (r *recordReader) optionalSession(key string) string {
 	if r.failed() != nil || isJSONNull(r.fields[key]) {
 		return ""
@@ -252,7 +221,6 @@ func EncodePredecessorMail(held PredecessorMail) []byte {
 	return strconv.AppendBool(nil, bool(held))
 }
 
-// appendFormHead appends a request's or an answer's opening: v and its request id.
 func appendFormHead(request string) []byte {
 	out := append([]byte(`{"v":`), strconv.Itoa(CatchupFormVersion)...)
 	out = append(out, `,"request":`...)
@@ -335,9 +303,6 @@ func EncodeInheritedReadAnswer(a InheritedReadAnswer) ([]byte, error) {
 	return out, nil
 }
 
-// inheritedReadPageRequest stands for the request id of the answer InheritedReadPageTake measures:
-// every request id is randomIDHexLength lowercase hexadecimal characters, which JSON writes as they
-// are, so any one gives an answer its size. The TypeScript twin measures with the same id.
 var inheritedReadPageRequest = strings.Repeat("0", randomIDHexLength)
 
 // InheritedReadPageTake is the number of predecessor entries one answer takes, in chain order: the
@@ -437,12 +402,24 @@ func AcceptFrameMailbox(f Frame, c FrameAcceptanceContext) bool {
 		slices.Contains(p.Covered, f.MailboxSession)
 }
 
+func (r *recordReader) integerWithin(key string, least, max uint64) uint64 {
+	if r.failed() != nil {
+		return 0
+	}
+	value, ok := wholeNumber(r.fields[key], max)
+	if !ok || value < least {
+		r.fail("%s is not a whole number from %d to %d", key, least, max)
+	}
+	return value
+}
+
 // DecodeRoleCatchupRequest reads an ordered role catch-up request. It refuses a project that is
-// neither a project key nor the project-less token, and a role that is not one subject token, as
-// RoleMailboxSubject does.
+// neither a project key nor the project-less token, a role that is not one subject token, as
+// RoleMailboxSubject does, and a request that lacks either page bound or holds one outside its
+// range.
 func DecodeRoleCatchupRequest(raw []byte) (RoleCatchupRequest, error) {
 	r := readRecord("role catch-up request", raw, 0)
-	r.keys([]string{"v", "request", "project", "role", "position"})
+	r.keys([]string{"v", "request", "project", "role", "position", "max_frames", "max_bytes"})
 	r.version(CatchupFormVersion)
 	var request RoleCatchupRequest
 	request.Request = r.matching("request", isRandomID, "32 lowercase hexadecimal characters")
@@ -454,15 +431,17 @@ func DecodeRoleCatchupRequest(raw []byte) (RoleCatchupRequest, error) {
 		}
 	}
 	request.Position = r.integer("position", JSONSequenceMax)
+	request.MaxFrames = int(r.integerWithin("max_frames", 1, StoredReadPageMaxItems))
+	request.MaxBytes = int64(r.integerWithin("max_bytes", RoleServiceFrameMaxBytes, JSONSequenceMax))
 	if err := r.failed(); err != nil {
 		return RoleCatchupRequest{}, err
 	}
 	return request, nil
 }
 
-// EncodeRoleCatchupRequest writes r, fields in this order: v, request, project, role and position,
-// refusing what DecodeRoleCatchupRequest refuses. It goes on RoleCatchupSubject of the context that
-// sends it.
+// EncodeRoleCatchupRequest writes r, fields in this order: v, request, project, role, position,
+// max_frames and max_bytes, refusing what DecodeRoleCatchupRequest refuses. It goes on
+// RoleCatchupSubject of the context that sends it.
 func EncodeRoleCatchupRequest(r RoleCatchupRequest) ([]byte, error) {
 	out := append(appendFormHead(r.Request), `,"project":`...)
 	out = appendJSONString(out, r.Project)
@@ -473,6 +452,10 @@ func EncodeRoleCatchupRequest(r RoleCatchupRequest) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	out = append(out, `,"max_frames":`...)
+	out = strconv.AppendInt(out, int64(r.MaxFrames), 10)
+	out = append(out, `,"max_bytes":`...)
+	out = strconv.AppendInt(out, r.MaxBytes, 10)
 	out = append(out, '}')
 	if _, err := DecodeRoleCatchupRequest(out); err != nil {
 		return nil, err
@@ -480,17 +463,16 @@ func EncodeRoleCatchupRequest(r RoleCatchupRequest) ([]byte, error) {
 	return out, nil
 }
 
-// roleGap reads one gap of a role catch-up answer: a scalar gap {kind, covered_seq} of a covered
-// sequence of at least 1, or a retention descriptor's gap {kind, from, through}, its kind retention
-// and 0 <= from < through, each with its digest over the role mailbox subject and the stream
-// identity.
-func (r *recordReader) roleGap(subject, streamID string) FrameGap {
+func (r *recordReader) roleGap(subject, streamID string, lastSeq uint64) FrameGap {
 	kind := r.word("kind", roleGapKinds)
 	if !r.has("from") && !r.has("through") {
 		r.keys([]string{"kind", "covered_seq"})
 		covered := r.integer("covered_seq", JSONSequenceMax)
 		if r.failed() == nil && covered == 0 {
 			r.fail("covered_seq is not a whole number from 1 to %d", uint64(JSONSequenceMax))
+		}
+		if r.failed() == nil && covered > lastSeq {
+			r.fail("covered_seq %d is above last_seq %d", covered, lastSeq)
 		}
 		if r.failed() != nil {
 			return FrameGap{}
@@ -513,6 +495,9 @@ func (r *recordReader) roleGap(subject, streamID string) FrameGap {
 	case from >= through:
 		r.fail("the interval (%d, %d] is empty", from, through)
 		return FrameGap{}
+	case through > lastSeq:
+		r.fail("through %d is above last_seq %d", through, lastSeq)
+		return FrameGap{}
 	}
 	digest, err := GapRangeDigest(subject, streamID, from, through)
 	if err != nil {
@@ -522,10 +507,11 @@ func (r *recordReader) roleGap(subject, streamID string) FrameGap {
 }
 
 // DecodeRoleCatchupAnswer reads an ordered role catch-up's answer to req, the pending request it
-// answers. It refuses an answer naming another request id, a last_seq below the requested position
-// and a gap that is not one of roleGap's forms. Each gap decodes as a gap of its kind: a gap at or
-// below the requested position is gap evidence like any other, and a retention descriptor's gap is
-// the range form with the range digest GapRangeDigest computes, never a scalar gap.
+// answers. It refuses an answer naming another request id, a last_seq below the requested
+// position, a gap above last_seq and a gap that is not one of roleGap's forms. Each gap decodes as
+// a gap of its kind: a gap at or below the requested position is gap evidence like any other, and
+// a retention descriptor's gap is the range form with the range digest GapRangeDigest computes,
+// never a scalar gap.
 func DecodeRoleCatchupAnswer(raw []byte, req RoleCatchupRequest) (RoleCatchupAnswer, error) {
 	subject, err := RoleMailboxSubject(req.Project, req.Role)
 	if err != nil {
@@ -546,7 +532,7 @@ func DecodeRoleCatchupAnswer(raw []byte, req RoleCatchupRequest) (RoleCatchupAns
 	if r.failed() == nil {
 		answer.Gaps = make([]FrameGap, 0, len(values))
 		for i, value := range values {
-			gap := r.object("gap "+strconv.Itoa(i), value).roleGap(subject, answer.MailboxStreamID)
+			gap := r.object("gap "+strconv.Itoa(i), value).roleGap(subject, answer.MailboxStreamID, answer.LastSeq)
 			if r.failed() != nil {
 				break
 			}

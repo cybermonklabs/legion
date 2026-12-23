@@ -22,13 +22,11 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// causeRow is the planting row of one cause: its name and what it runs.
 type causeRow struct {
 	name  string
 	plant func(t *testing.T)
 }
 
-// causeRows is the planting row of each member of registrationCauses.
 var causeRows = map[registrationCause]causeRow{
 	causeFieldChanged:              {"FieldChanged", plantFieldChanged},
 	causePrincipalChanged:          {"PrincipalChanged", plantPrincipalChanged},
@@ -53,7 +51,6 @@ var causeRows = map[registrationCause]causeRow{
 	causeLeftOutTopic:              {"LeftOutTopic", plantLeftOutTopic},
 }
 
-// The lines a planting waits for, or reads to know its plant took, each written with the session's id.
 const (
 	causeRelayPausedNoConsumer = "session relay paused: the session has no consumer; its next registration creates one"
 	causeFilterUnjudged        = "session consumer filter written and left unjudged"
@@ -62,8 +59,6 @@ const (
 	causeRepairReadFailed      = "listener could not read the record of a session whose consumer it is repairing"
 )
 
-// causeControllerRole is the Legion controller role the rows that move a controller lane claim; its
-// notice lane is causeControllerLane.
 const causeControllerRole = "legion-causes-controller"
 
 var causeControllerLane = func() string {
@@ -74,10 +69,6 @@ var causeControllerLane = func() string {
 	return lane
 }()
 
-// A field of class "full-path cause" changed, each alone, and plugin and plugin_version changed
-// while delivery.consumer is false: a change to a version that still reads an unasked relay frame
-// is answered 200, and a change to a plugin that reads none is refused 409, as the full path
-// answers it, after which nothing is kept.
 func plantFieldChanged(t *testing.T) {
 	c := newCauseCase(t, causeRigConfig{})
 	s := newCauseSession(t, "fields", "notifications.team.causes")
@@ -104,8 +95,6 @@ func plantFieldChanged(t *testing.T) {
 	}
 	slices.Sort(fields)
 	slices.Sort(whileConsumer)
-	// delivery.consumer goes last: it leaves the session on the consumer a plugin that reads an
-	// unasked relay frame is given, which the plugin rows after it need.
 	if slices.Contains(fields, "delivery.consumer") {
 		fields = append(slices.DeleteFunc(fields, func(field string) bool { return field == "delivery.consumer" }), "delivery.consumer")
 	}
@@ -116,14 +105,12 @@ func plantFieldChanged(t *testing.T) {
 			continue
 		}
 		if field == "delivery.consumer" {
-			// A client that asks for no consumer sends no epoch either, so the relay restarts.
 			s.body = s.body.with("delivery", map[string]any{"consumer": value})
 		} else {
 			s.body = s.body.with(field, value)
 		}
 		c.register(t, s, "a registration whose "+field+" changed", wantFullPath)
 		if field == "delivery.epoch" || field == "delivery.consumer" {
-			// A new epoch restarts the session's relay, whose restart reads the consumer.
 			c.wire.awaitPull(t, s.consumer, c.lastFrom)
 		}
 		c.register(t, s, "the heartbeat after "+field+" changed", wantUnchangedPath)
@@ -160,7 +147,6 @@ func plantFieldChanged(t *testing.T) {
 	c.fullThenUnchanged(t, s, "the refusal of a plugin_version below the unasked-relay minimum")
 }
 
-// The principal changed, and then the token's projects with the principal kept.
 func plantPrincipalChanged(t *testing.T) {
 	c := newCauseCase(t, causeRigConfig{})
 	s := newCauseSession(t, "principal", "notifications.team.causes")
@@ -182,8 +168,6 @@ func plantPrincipalChanged(t *testing.T) {
 	c.fullThenUnchanged(t, s, "a change of the token's projects")
 }
 
-// requireCausePrincipalCleared fails the row unless the known-session record of s names no
-// principal recorded, as another principal's admission leaves it.
 func requireCausePrincipalCleared(t *testing.T, known *session.KnownSessions, s *causeSession) {
 	t.Helper()
 	record, found, err := known.Read(testwait.Context(t), s.id)
@@ -192,9 +176,6 @@ func requireCausePrincipalCleared(t *testing.T, known *session.KnownSessions, s 
 	}
 }
 
-// Another principal's admission clears the principal from the session's known-session record: on
-// the answering listener's known store, and on a second listener, whose registration as that
-// principal it refuses after the admission.
 func plantAdmissionMoved(t *testing.T) {
 	c := newCauseCase(t, causeRigConfig{})
 	s := newCauseSession(t, "admission", "notifications.team.causes")
@@ -217,8 +198,6 @@ func plantAdmissionMoved(t *testing.T) {
 	c.fullThenUnchanged(t, s, "another principal's admission on a second listener")
 }
 
-// Nothing kept: a registration the listener refuses, after which the kept body runs the full path,
-// and a restart of the listener, whose next task holds the binding with nothing kept.
 func plantNothingKept(t *testing.T) {
 	c := newCauseCase(t, causeRigConfig{})
 	s := newCauseSession(t, "nothing", "notifications.team.causes")
@@ -239,8 +218,6 @@ func plantNothingKept(t *testing.T) {
 	c.fullThenUnchanged(t, s, "a restart of the listener")
 }
 
-// The entry written by another writer: an edge renewal through the answering listener's registry,
-// and a repository gap mark a second listener sets.
 func plantEntryWrittenByAnother(t *testing.T) {
 	c := newCauseCase(t, causeRigConfig{})
 	s := newCauseSession(t, "entry", "notifications.team.causes")
@@ -259,7 +236,6 @@ func plantEntryWrittenByAnother(t *testing.T) {
 	c.fullThenUnchanged(t, s, "a repository gap mark a second listener set on the entry")
 }
 
-// The interest row moved: an unsubscribe on the answering listener, and one on a second listener.
 func plantInterestRowMoved(t *testing.T) {
 	const second = "notifications.team.causes-second"
 	c := newCauseCase(t, causeRigConfig{})
@@ -279,9 +255,6 @@ func plantInterestRowMoved(t *testing.T) {
 	c.fullThenUnchanged(t, s, "an unsubscribe on a second listener")
 }
 
-// The known record not stored: a full registration whose record write the bucket refused while the
-// record that stands names the registration's principal (200, nothing kept), and a record an
-// earlier build wrote on a second listener's connection with no principal recorded.
 func plantKnownRecordNotStored(t *testing.T) {
 	refusal := &causeWriteFault{}
 	c := newCauseCase(t, causeRigConfig{knownOptions: []session.KnownSessionsOption{session.WithKnownSessionBucketWrap(refusal.wrap)}})
@@ -319,14 +292,11 @@ func plantKnownRecordNotStored(t *testing.T) {
 	c.fullThenUnchanged(t, s, "a known-session record an earlier build left with no principal recorded")
 }
 
-// causeClaim claims role for s on rig.
 func causeClaim(t *testing.T, rig *causeRig, s *causeSession, role string) {
 	t.Helper()
 	rig.postOK(t, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, s.id, role))
 }
 
-// requireCauseLaneDropped fails the row unless answer names the controller lane as a private
-// subject s may not register: the plan it was answered from left the lane out.
 func requireCauseLaneDropped(t *testing.T, answer subscribeAnswer, s *causeSession) {
 	t.Helper()
 	if !slices.ContainsFunc(answer.Warnings, func(warning string) bool {
@@ -336,10 +306,6 @@ func requireCauseLaneDropped(t *testing.T, answer subscribeAnswer, s *causeSessi
 	}
 }
 
-// The plan from the cache differs: the session follows its project's controller lane while it
-// holds the controller role, and the role claim reaper's delete of the claim, made here as a
-// delete of the claim's key, on the answering listener's connection and on a second listener's,
-// leaves the lane out of the plan.
 func plantPlanDiffers(t *testing.T) {
 	c := newCauseCase(t, causeRigConfig{})
 	s := newCauseSession(t, "plan", "notifications.team.causes", causeControllerLane)
@@ -370,7 +336,6 @@ func plantPlanDiffers(t *testing.T) {
 	c.register(t, s, "the heartbeat after the full registration that followed the freed claim", wantUnchangedPath)
 }
 
-// A return from unresponsive: the session's last registration ages past the live window.
 func plantReturnFromUnresponsive(t *testing.T) {
 	c := newCauseCase(t, causeRigConfig{})
 	s := newCauseSession(t, "unresponsive", "notifications.team.causes")
@@ -383,10 +348,6 @@ func plantReturnFromUnresponsive(t *testing.T) {
 	c.fullThenUnchanged(t, s, "the session's return from unresponsive")
 }
 
-// The delivery grant refused: another session's consumer call is refused for want of the grant,
-// which starts the listener's no-grant backoff, so the session's next heartbeat is refused
-// no_grant by the full path; a refusal keeps nothing, so once the backoff has passed with the grant
-// restored a second full registration comes before the unchanged one.
 func plantGrantRefused(t *testing.T) {
 	grant := clocktest.New(time.Now())
 	c := newCauseCase(t, causeRigConfig{grantNow: grant.Now})
@@ -416,8 +377,6 @@ func plantGrantRefused(t *testing.T) {
 	c.fullThenUnchanged(t, s, "the grant restored once its refusal's backoff passed")
 }
 
-// requireCauseUncapturedWarning fails the row unless answer warns, or does not warn, that no
-// stream subject captures topic.
 func requireCauseUncapturedWarning(t *testing.T, answer subscribeAnswer, s *causeSession, topic string, warned bool) {
 	t.Helper()
 	if got := slices.Contains(answer.Warnings, listenerwire.UncapturedTopicWarning(topic, s.id)); got != warned {
@@ -425,13 +384,6 @@ func requireCauseUncapturedWarning(t *testing.T, answer subscribeAnswer, s *caus
 	}
 }
 
-// The warnings no longer match the held subjects, either way, on a listener whose client reads the
-// deployed subjects again every 100 ms, with a subject this build does not compile
-// (rollNewerSubject): a session registered while no subject captures rollTopic is warned, and a
-// newer build's start then adds the subject; a session registered while the subject captures it
-// is not warned, and an operator then retires the subject. A third session, following a role
-// lane, a role lane's exception lane and a topic outside notifications., stays on the unchanged
-// path across both changes.
 func plantWarningsDiffer(t *testing.T) {
 	url := testnats.URL(t)
 	if bus.StreamCaptures(rollTopic) {
@@ -467,9 +419,6 @@ func plantWarningsDiffer(t *testing.T) {
 	c.register(t, control, "the heartbeat after the subject was retired", wantUnchangedPath)
 }
 
-// A former holder's consumer filter left unnarrowed by a takeover: another session claims the
-// controller role the session holds, on a second listener and then on the answering one, and the
-// claimant listener's narrowing of the session's consumer ends with its fence read failing.
 func plantFormerHolderUnnarrowed(t *testing.T) {
 	interests := &causeReadFault{}
 	c := newCauseCase(t, causeRigConfig{storeOptions: []store.OpenOption{store.WithBucketWrap(interests.wrap)}})
@@ -496,8 +445,6 @@ func plantFormerHolderUnnarrowed(t *testing.T) {
 		causeClaim(t, rig, claimant, causeControllerRole)
 		rig.hooks.afterFilterUpdate.set(nil)
 		requireCauseLogged(t, rig, s, causeFormerUnnarrowed, unnarrowed)
-		// A narrowing left undone on a second listener reaches A through B's rewrite of the
-		// entry too, made off this goroutine; the answering listener holds no rewrites.
 		rig.deps.consumers.rewrites.await(testwait.Context(t))
 		c.wire.syncConsumer(t, rig.deps.consumers.consumers)
 		c.awaitCachedRow(t, s, "the takeover", func(topics []string) bool { return !slices.Contains(topics, roleTopic) })
@@ -510,9 +457,6 @@ func plantFormerHolderUnnarrowed(t *testing.T) {
 	takeOver(c.a, interests, "on this listener")
 }
 
-// A left-out topic in the stored row: an earlier build's write of the row with a topic outside
-// notifications., which the session's consumer filter leaves out, on the answering listener's
-// connection and on a second listener's.
 func plantLeftOutTopic(t *testing.T) {
 	const leftOut = "causes.left-out"
 	c := newCauseCase(t, causeRigConfig{})

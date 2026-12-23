@@ -1,13 +1,5 @@
 package workflow
 
-// A merge forward is asked, held, asked again, named and dropped on the pull request of the task
-// it acts for, never on the pull request of the task that merges: the move of a task's step reads
-// the task of the step that enters (mergeForwardOnEntry), and a move into implementing drops
-// that task's ask alone; the hold of a worker sent its work again, the ask again at a launch and
-// the clause of a failed claim's notice read the task whose running step the role's agent holds
-// (holdSentWorker, askAgain, owedAskClause); and a leave of the issue drops the ask of each task's
-// pull request (clearMergeForward).
-
 import (
 	"context"
 	"encoding/json"
@@ -25,28 +17,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The heads of ownTaskIssue's two pull requests: a's #42 and b's #45, each confirmed conflicting
-// with main.
 const (
 	ownTaskHeadA = "head-a"
 	ownTaskHeadB = "head-b"
 )
 
-// ownTaskAskedAt is when the asks ownTaskIssue seeds were made.
 var ownTaskAskedAt = time.Date(2026, 11, 17, 0, 30, 0, 0, time.UTC)
 
-// ownTaskIssue seeds LEGION-208 standing in at, implementing or testing, at generation 1, whose plan
-// holds task b, `implementer tester`, running at the step of at, and task a, `implementer tester`,
-// which needs b and waits, so a is the task that merges and b is not. Each step is its own agent's:
-// b's implementer-2 and tester-2, a's implementer and tester. a took the issue's own branch, whose pull
-// request is #42 at ownTaskHeadA, and b legion/LEGION-208.b, whose pull request is #45 at
-// ownTaskHeadB: each is open, its head confirmed conflicting with main, and its record holds ask, made
-// of its own head. The phases row of each step of b up to at names b's agent of it, and each such
-// step ran under that agent's claim, its start raising the role's entry 1 on its run (b's
-// entries), the step at at open and the earlier one ended; each pull request is recorded before
-// those runs start, so each run names its task's own pull request, b's ended implementer run too,
-// which the readers of a run's pull request read (askAgain). It answers the engine the test drives,
-// returnEngine; each agent is named on its plan step (seedTasks).
 func ownTaskIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask record.MergeForward) *Engine {
 	t.Helper()
 	root := stepRoot(t, pool, at)
@@ -66,8 +43,6 @@ func ownTaskIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask record.M
 		}
 		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "b"), stepPlace(step), record.TaskRunning)
 	})
-	// Each pull request is recorded before the runs of its task start, so each run names its task's
-	// own pull request from its start (insertRun), the ended one of b's implementer too.
 	for _, row := range []struct {
 		number       int
 		branch, head string
@@ -87,21 +62,16 @@ func ownTaskIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask record.M
 	return returnEngine()
 }
 
-// ownTaskAsk is the implementer's ask of the merge forward of a head, made in at for a check the
-// base requires that is not green, not landed: ownTaskIssue sets its head on each pull request.
 func ownTaskAsk(at phase.Phase) record.MergeForward {
 	return record.MergeForward{Base: "main", Role: claim.RoleImplementer, Phase: at, Own: at == phase.Implementing, Why: record.ConflictCheckNotGreen, AskedAt: ownTaskAskedAt}
 }
 
-// ownTaskMessage is the merge-forward message of step to role about b's #45 at ownTaskHeadB, naming
-// testing, on the claim of agent, b's agent of role.
 func ownTaskMessage(t *testing.T, role claim.Role, agent claim.Agent, step record.MergeForwardStep) record.MergeForwardMessage {
 	t.Helper()
 	return record.MergeForwardMessage{Role: role, Claim: agentClaim(t, "LEGION-208", agent), Step: step, Head: ownTaskHeadB, Base: "main",
 		Phase: phase.Testing, PullRequest: 45, Why: record.ConflictCheckNotGreen}
 }
 
-// ownTaskPullRequest is the pull request of task of LEGION-208 as the record holds it.
 func ownTaskPullRequest(t *testing.T, pool *pgxpool.Pool, task string) record.PullRequest {
 	t.Helper()
 	var pr *record.PullRequest
@@ -116,8 +86,6 @@ func ownTaskPullRequest(t *testing.T, pool *pgxpool.Pool, task string) record.Pu
 	return *pr
 }
 
-// assertMergingTaskAsSeeded fails unless the record's ask on a's #42 stands as ownTaskIssue seeded
-// it: ask, made of ownTaskHeadA.
 func assertMergingTaskAsSeeded(t *testing.T, pool *pgxpool.Pool, ask record.MergeForward) {
 	t.Helper()
 	ask.Head = ownTaskHeadA
@@ -255,15 +223,13 @@ func TestAConflictOfATaskThatDoesNotMergeIsAskedForItsOwnPullRequest(t *testing.
 // agent is test-c, and b's #45 holds the implementer's ask of b's head, made in testing, which holds
 // the tester (ownTaskIssue). b's tester row names test-c, as b's entry wrote it, and a later run of
 // a's tester step holds the role's highest entry, 2 (record.RoleEntryRun): a's tester is the role's
-// own agent, so its entry names no claim. The failure of test-c holds b, and the owner's retry
-// starts test-c again, at the entry b's row names, which leaves a's row the role's row now, and
-// holds it for the merge: one hold, to test-c, naming #45.
+// own agent, so its entry names no claim. The fixture holds b for test-c's failed claim
+// (heldByFailure). The owner's retry starts test-c at the entry b's row names, leaving a's row
+// as the role's row. The merge hold goes to test-c once and names #45.
 //
-// The fault it catches is the worker selected for the issue's role instead of the task's. The
-// first control is holdOf calling RoleWorker over the same runs instead of
-// mergeForwardAskedWorker(s, worker, runs): a's tester claim receives b's hold instead of test-c.
-// The second is claimWorksOn reading the role's worker over the issue's open runs instead of e.taskWorkerOf:
-// test-c's failure is then not recognized as b's worker's, so b is not held.
+// The fault it catches is the worker selected for the issue's role instead of the task's (its
+// control: holdOf calling RoleWorker over the same runs instead of mergeForwardAskedWorker(s,
+// worker, runs): a's tester claim receives b's hold instead of test-c).
 func TestTheHoldOfATaskThatDoesNotMergeReachesTheAgentOfItsOwnStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -273,7 +239,7 @@ func TestTheHoldOfATaskThatDoesNotMergeReachesTheAgentOfItsOwnStep(t *testing.T)
 		agentClaim(t, "LEGION-208", "test-c"), record.RunEntry{Entry: 1}, stepClock, true)
 	apply := applyFacts(t, pool, engine)
 
-	mustTake(t, "the failure of b's tester", apply("tester-failed", failedClaimOf(t, "LEGION-208", claim.RoleTester, "test-c")))
+	heldByFailure(t, pool, engine, "LEGION-208", claim.RoleTester, failedClaimOf(t, "LEGION-208", claim.RoleTester, "test-c").Claim)
 	assertHeld(t, tasksOf(t, pool, engine, "LEGION-208"), "b", stepPlace(2), "")
 	mustTake(t, "the owner's retry of b", apply("retry-b", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision}))
 

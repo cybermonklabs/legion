@@ -17,9 +17,6 @@ import (
 
 var ghAliasPlaceholder = regexp.MustCompile(`\$\d`)
 
-// expandGhPrivateNamesAlias returns a candidate for routing. The caller may use
-// changed argv only if the routed command is a protected private-name write.
-// Other aliases stay refused; no alias is executed to discover what it does.
 func expandGhPrivateNamesAlias(args []string, configDir string, help func([]string) (string, error)) ([]string, error) {
 	if len(args) == 0 || configDir == "" {
 		return args, nil
@@ -47,8 +44,6 @@ func expandGhPrivateNamesAlias(args []string, configDir string, help func([]stri
 		if err == nil && len(words) != 0 {
 			key := strings.Join(words, " ")
 			if _, exists := aliases[key]; exists {
-				// Different keys can name the same command. Do not guess which
-				// expansion gh registered.
 				value = ""
 			}
 			aliases[key] = value
@@ -77,8 +72,6 @@ func expandGhPrivateNamesAlias(args []string, configDir string, help func([]stri
 	}
 }
 
-// gh 2.98.0 replaces $1, $2, etc. in order before shlex splits the expansion.
-// Once the expansion contains no dollar sign, the remaining argv stays literal.
 func expandGhAliasValue(value string, args []string) ([]string, error) {
 	var tail []string
 	for i, arg := range args {

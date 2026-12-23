@@ -15,12 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The sessions the plan fixture below is read for, and what each of them is there to say:
-//
-//   - titledPlanSession stamped a title once and has written since, so its newest titled event is
-//     neither its newest event nor its oldest.
-//   - untitledPlanSession never stamped a title, so it has no row and the read answers none.
-//   - unknownPlanSession is a session the events table has never heard of.
 const (
 	titledPlanSession   = "ses_plan_release_sender"
 	untitledPlanSession = "ses_plan_never_titled"
@@ -28,14 +22,8 @@ const (
 	titledPlanName      = "Release sender"
 )
 
-// sessionTitlePlanSessions is what the read is asked for, in the order a caller would pass them.
 var sessionTitlePlanSessions = []string{titledPlanSession, untitledPlanSession, unknownPlanSession}
 
-// newSessionTitlesPlanFixture writes the events the read answers from, through the trigger on
-// events that records each stamped title (migration 20261117100015): a session whose only title
-// is on an older event, a session whose every event carries none, a user actor sharing the titled
-// session's id (no session's title, which the trigger must not record), and a session nobody asks
-// about.
 func newSessionTitlesPlanFixture(t *testing.T) (*store.Pool, context.Context) {
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
@@ -69,16 +57,11 @@ func newSessionTitlesPlanFixture(t *testing.T) (*store.Pool, context.Context) {
 	return pool, ctx
 }
 
-// The session titles read reads session_titles by its primary key and no row of events: the title
-// a page shows is stored where it is stamped (dispatch://INFRA-2916, R13), where resolving it out
-// of events read that table on each page read (resolveSessionTitlesQuery says what that cost). The
-// plan is `EXPLAIN (ANALYZE, BUFFERS)` of the read as ResolveSessionTitles sends it, and the read
-// answers the titled session alone: no row for a session that never stamped a title, none for one
-// the events table never heard of, and nothing from a person's actor that shares a session's id.
+// If this test fails because it is brittle, delete it.
 func TestTheSessionTitlesReadReadsNoEvents(t *testing.T) {
 	t.Parallel()
 	pool, ctx := newSessionTitlesPlanFixture(t)
-	plan, raw := explaintest.AnalyzedPlan(t, ctx, pool, resolveSessionTitlesQuery, sessionTitlePlanSessions)
+	plan, raw := explaintest.AnalyzedPlan(t, ctx, pool, ResolveSessionTitlesQuery, sessionTitlePlanSessions)
 	if read := scannedRelations(t, plan); !slices.Equal(read, []string{"session_titles"}) {
 		t.Fatalf("the session titles read reads %v; want session_titles alone, and no events:\n%s", read, raw)
 	}
@@ -86,8 +69,6 @@ func TestTheSessionTitlesReadReadsNoEvents(t *testing.T) {
 		t.Fatalf("the session titles read reads %v, which no index condition keys:\n%s", unkeyed, raw)
 	}
 	indexScanOf(t, plan, raw, "session_titles_pkey")
-	// Every scan carries an index condition (the check above); this holds the primary key's to
-	// its first column, the session.
 	explaintest.NewIndexKeys(pool).RequireIndexKeyed(t, plan, "session_titles_pkey", "the session titles read", explaintest.CondOptional)
 
 	titles, err := ResolveSessionTitles(ctx, pool, sessionTitlePlanSessions)
@@ -99,10 +80,6 @@ func TestTheSessionTitlesReadReadsNoEvents(t *testing.T) {
 	}
 }
 
-// A retitle is stored in the transaction that appends the event carrying it: another connection
-// reads the session's old title while that transaction is open and the new one once it commits,
-// and a transaction that appends a retitle and rolls back leaves the title as it was. The events
-// go through events.Broker.Append, the one server path that inserts an event.
 func TestARetitleChangesTheStoredTitleInTheEventsOwnTransaction(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

@@ -316,11 +316,6 @@ func TestTheStateEventNamesTheCheckTheHeadItsPullRequestTheStateAndTheReason(t *
 	parseWithContractsSchema(t, events[0].Raw)
 }
 
-// parseWithContractsSchema parses each payload, as the event log stores it, with
-// @legion/contracts' CheckStateChangedEventPayloadSchema, through bun, and fails the test where
-// the schema refuses one. bun is required, with packages/contracts' dependencies installed: under
-// Bazel the test's tools give both (bun, and the install bun_checkout publishes), and a plain `go
-// test` needs bun on PATH and `bun install` run at the repository's root.
 func parseWithContractsSchema(t *testing.T, payloads ...[]byte) {
 	t.Helper()
 	bun, err := exec.LookPath("bun")
@@ -341,8 +336,6 @@ func parseWithContractsSchema(t *testing.T, payloads ...[]byte) {
 	if err := os.WriteFile(file, encoded, 0o600); err != nil {
 		t.Fatalf("write the payloads: %v", err)
 	}
-	// packages/contracts in this package's tree (testcheckout): under Bazel the declared files the
-	// target copies into a tree of real files, with the install bun_checkout publishes there.
 	contracts := testcheckout.In(t, filepath.Join("..", "..", "..", "..", "contracts"))
 	cmd := exec.CommandContext(t.Context(), bun, "-e", `import { CheckStateChangedEventPayloadSchema } from "./src/index.ts";
 const payloads = JSON.parse(await Bun.file(process.env.CHECK_STATE_PAYLOADS).text());
@@ -430,9 +423,6 @@ func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 		pushHead(t, rig.database, ciJobRepository, 70, eachHeadH1, eachHeadH2, rig.issue, formerSecond(10))
 		wantEventSet(t, "a push that moves #70 to H2", settleOwed(t, rig),
 			stateWant{"k1", eachHeadH2, "no", "no_result"}, stateWant{"k2", eachHeadH2, "no", "no_result"})
-		// H1 is a former head of #70, which is still open, and its tester may have tested H1 while
-		// #70 moved on: the settler keeps H1's states, and publishes nothing new there, since no
-		// state of H1 changed (TestAFormerHeadOfAnOpenPullRequestKeepsItsStates).
 		if _, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, eachHeadH1, "k1"); !held {
 			t.Fatal("the state of k1 at H1, a former head of #70, which is still open, is no longer published")
 		}
@@ -530,7 +520,7 @@ func TestOneEventForEachChangeOfAStateAndNoneWhenAResultChangesNoState(t *testin
 	writes := []struct {
 		check, role, verdict, what string
 		want                       []stateWant
-		roles                      []string // the roles of the event want names
+		roles                      []string
 	}{
 		{"k1", "implementer", "pass", "the implementer's pass of k1", []stateWant{{"k1", eachHeadH1, "yes", ""}}, []string{"implementer"}},
 		{"k1", "implementer", "pass", "the implementer's second pass of k1", nil, nil},
@@ -541,8 +531,6 @@ func TestOneEventForEachChangeOfAStateAndNoneWhenAResultChangesNoState(t *testin
 	var counts []int
 	published := make([][]checkStatesEvent, len(writes))
 	results := make([]string, len(writes))
-	// After the implementer's second pass: the stored state of k1 at H1, and the one Dispatch
-	// computes there.
 	var stays publishedState
 	var staysHeld bool
 	var computed checkStateAt
@@ -602,8 +590,6 @@ func TestTheSerialCountsEachStateEventOfTheIssue(t *testing.T) {
 	}
 }
 
-// wantContiguousSerials fails the test unless events, an issue's state events, are at least least
-// and carry the serials 1 to their count in the order of the issue's log.
 func wantContiguousSerials(t *testing.T, events []checkStatesEvent, least int) {
 	t.Helper()
 	slices.SortFunc(events, func(a, b checkStatesEvent) int { return int(a.Seq - b.Seq) })
@@ -629,6 +615,7 @@ func wantContiguousSerials(t *testing.T, events []checkStatesEvent, least int) {
 // issue's serials run on from 1 across the events of both forms with no gap: the bare issue's set
 // form carries 1, and the issue's four events, H1's two states and its two set forms, carry 1 to 4.
 // It fails at a settler that appends no check.state_changed.
+// If this test fails because it is brittle, delete it.
 func TestTheSetFormNamesAHeadsChecksAndKeepsTheSerialsContiguous(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
@@ -850,8 +837,6 @@ func TestABacklogWaitsWhileAProcessOfAnotherBuildLives(t *testing.T) {
 	wantQuiet(t, "the pass once every process serves this build", published, true, true)
 }
 
-// wantQuiet fails the test unless each of got is quiet as want says, in order: in its payload, and
-// on the wire (wireQuiet).
 func wantQuiet(t *testing.T, what string, got []checkStatesEvent, want ...bool) {
 	t.Helper()
 	if len(got) != len(want) {
@@ -864,9 +849,6 @@ func wantQuiet(t *testing.T, what string, got []checkStatesEvent, want ...bool) 
 	}
 }
 
-// wireQuiet is events.Quiet of event as the outbox reads it, from the payload the log stored:
-// whether the outbox puts it on the wire quiet, so that no session that follows the issue's topic
-// is shown it as a card.
 func wireQuiet(t *testing.T, event checkStatesEvent) bool {
 	t.Helper()
 	var stored map[string]any
@@ -876,8 +858,6 @@ func wireQuiet(t *testing.T, event checkStatesEvent) bool {
 	return events.Quiet(model.Event{Type: model.CheckStateChangedEventType, Actor: event.Actor, Payload: stored})
 }
 
-// shownToFollowers is the events of got that the outbox puts on the wire not quiet (wireQuiet):
-// those a session that follows the issue's topic is shown as cards.
 func shownToFollowers(t *testing.T, got []checkStatesEvent) []checkStatesEvent {
 	t.Helper()
 	var shown []checkStatesEvent
@@ -889,8 +869,6 @@ func shownToFollowers(t *testing.T, got []checkStatesEvent) []checkStatesEvent {
 	return shown
 }
 
-// wantStoredSeqs fails the test unless the rows of the rig's issue at head name exactly the event
-// seqs of want (storedSeqs).
 func wantStoredSeqs(t *testing.T, what string, rig *checkStatesRig, head string, want map[string]int64) {
 	t.Helper()
 	if got := storedSeqs(t, rig, head); !maps.Equal(got, want) {
@@ -898,8 +876,6 @@ func wantStoredSeqs(t *testing.T, what string, rig *checkStatesRig, head string,
 	}
 }
 
-// storedSeqs is the event_seq of each row of check_states of the rig's issue at head of
-// ciJobRepository, by check, and of its row of check_state_sets there, under "".
 func storedSeqs(t *testing.T, rig *checkStatesRig, head string) map[string]int64 {
 	t.Helper()
 	rows, err := rig.database.Pool.Query(t.Context(), `

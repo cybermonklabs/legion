@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // The paths release.yaml's LEGION_VERSION_ARGS lists are what the legion binary is built from,
@@ -51,15 +52,10 @@ func TestTheReleaseListNamesWhatLegionIsBuiltFrom(t *testing.T) {
 	}
 }
 
-// pathReads reports whether the listed path, a pathspec release-bump.sh hands to `git log --`,
-// reads file, a path from the repository's root: the same path, or a directory ("/" at its end)
-// that holds it.
 func pathReads(path, file string) bool {
 	return path == file || strings.HasSuffix(path, "/") && strings.HasPrefix(file, path)
 }
 
-// legionReleaseTargets is the GOOS/GOARCH pairs the release builds legion for, read from path,
-// .github/go-release-targets.json's legion list, as release-build-legion.sh reads it.
 func legionReleaseTargets(t *testing.T, path string) []string {
 	t.Helper()
 	raw, err := os.ReadFile(path)
@@ -81,8 +77,6 @@ func legionReleaseTargets(t *testing.T, path string) []string {
 	return targets.Legion
 }
 
-// legionReleasePaths is the paths LEGION_VERSION_ARGS lists after its "--", read from
-// release.yaml's text: the folded value's lines, each indented under the key.
 func legionReleasePaths(t *testing.T, workflow string) []string {
 	t.Helper()
 	const key = "  LEGION_VERSION_ARGS: >-"
@@ -104,9 +98,6 @@ func legionReleasePaths(t *testing.T, workflow string) []string {
 	return words[dash+1:]
 }
 
-// legionReleaseEnvoyPackages is the envoy package directories among paths, as
-// packages/envoy/<path>, the trailing "/" of each directory dropped. The module's go.mod and
-// go.sum, which the list names too, are no package.
 func legionReleaseEnvoyPackages(t *testing.T, paths []string) []string {
 	t.Helper()
 	var packages []string
@@ -121,13 +112,6 @@ func legionReleaseEnvoyPackages(t *testing.T, paths []string) []string {
 	return packages
 }
 
-// legionBuildInputs is what `go list -deps` finds this package (the legion binary) built from for
-// any of targets, each with the targets that read it: every package of the envoy module it links,
-// as packages/envoy/<path>, and the module files, from the repository's root at root: the go.mod
-// of each first-party module it links (a module of the workspace, or one a replace takes from a
-// directory) and the workspace's go.work. Each go command runs with CGO_ENABLED=0, the target's
-// GOOS and GOARCH and no GOWORK of the caller's, as the release builds, with the go command of the
-// toolchain that built this test, or the one on PATH.
 func legionBuildInputs(t *testing.T, root string, targets []string) (packages, moduleFiles map[string][]string) {
 	t.Helper()
 	gocmd := filepath.Join(runtime.GOROOT(), "bin", "go")
@@ -145,8 +129,6 @@ func legionBuildInputs(t *testing.T, root string, targets []string) (packages, m
 		return filepath.ToSlash(rel)
 	}
 	packages, moduleFiles = map[string][]string{}, map[string][]string{}
-	// The go command runs in the checkout's cmd/legion, where go test runs this test: under Bazel
-	// the working directory is the runfiles tree, which holds no module (testcheckout).
 	dir := testcheckout.Dir(t)
 	const format = `{{.ImportPath}}{{with .Module}}{{if .Main}} {{.GoMod}}{{else}}{{with .Replace}}{{if not .Version}} {{.GoMod}}{{end}}{{end}}{{end}}{{end}}`
 	for _, target := range targets {
@@ -154,7 +136,7 @@ func legionBuildInputs(t *testing.T, root string, targets []string) (packages, m
 		list := exec.Command(gocmd, "list", "-deps", "-f", format, ".")
 		list.Dir = dir
 		list.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch, "GOWORK=")
-		out, err := list.Output()
+		out, err := testgo.Output(list)
 		if err != nil {
 			t.Fatalf("go list -deps ./cmd/legion for %s: %v", target, err)
 		}
@@ -182,7 +164,7 @@ func legionBuildInputs(t *testing.T, root string, targets []string) (packages, m
 	env := exec.Command(gocmd, "env", "GOWORK")
 	env.Dir = dir
 	env.Env = append(os.Environ(), "GOWORK=")
-	out, err := env.Output()
+	out, err := testgo.Output(env)
 	if err != nil {
 		t.Fatalf("go env GOWORK: %v", err)
 	}
@@ -192,8 +174,6 @@ func legionBuildInputs(t *testing.T, root string, targets []string) (packages, m
 	return packages, moduleFiles
 }
 
-// realPath is path made absolute with every symbolic link resolved, so two paths to one file
-// compare equal whichever way each was reached.
 func realPath(t *testing.T, path string) string {
 	t.Helper()
 	abs, err := filepath.Abs(path)
