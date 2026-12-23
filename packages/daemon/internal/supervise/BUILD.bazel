@@ -102,6 +102,7 @@ go_test(
         "design_news_test.go",
         "displaced_test.go",
         "endedwork_test.go",
+        "engine_specs_test.go",
         "eviction_test.go",
         "failurecause_test.go",
         "false_death_phase_completion_test.go",

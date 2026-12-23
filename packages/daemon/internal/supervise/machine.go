@@ -1508,6 +1508,11 @@ type Specs interface {
 	SpawnSpec(ctx context.Context, c Claim) (runtime.SpawnSpec, error)
 }
 
+// EngineSpecs builds the runtime launch for a reserved engine session.
+type EngineSpecs interface {
+	EngineSpawnSpec(ctx context.Context, claim Claim, start runtime.SessionStart) (runtime.SpawnSpec, error)
+}
+
 // Clock is time as a machine sees it.
 type Clock interface {
 	Now() time.Time
@@ -1598,7 +1603,9 @@ type Deps struct {
 	Limits   Limits
 	Timeouts Timeouts
 
-	RecordEngineEnd func(context.Context, Claim, string, string) error
+	PrepareEngineLaunch func(context.Context, Claim) (runtime.SessionStart, error)
+	EngineSpecs         EngineSpecs
+	RecordEngineEnd     func(context.Context, Claim, string, string) error
 
 	// ControllerSessionMaxAge is `controller_session_max_age_hours`: the age, read from its id (a
 	// UUIDv7), past which the project controller's recorded session is forgotten by a relaunch the
@@ -6393,7 +6400,24 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 	if byAgent {
 		building.AgentResumeGeneration = m.claim.Generation
 	}
-	spec, err := m.deps.Specs.SpawnSpec(ctx, building)
+	var start runtime.SessionStart
+	var err error
+	if m.deps.PrepareEngineLaunch != nil {
+		start, err = m.deps.PrepareEngineLaunch(ctx, building)
+		if err != nil {
+			return runtime.SpawnSpec{}, fmt.Errorf("prepare the launch of %s: %w", m.claim.Token, err)
+		}
+	}
+	var spec runtime.SpawnSpec
+	if start.Mode == "a2" {
+		if m.deps.EngineSpecs == nil {
+			return runtime.SpawnSpec{}, errors.New("the runtime has no A2 launch builder")
+		}
+		spec, err = m.deps.EngineSpecs.EngineSpawnSpec(ctx, building, start)
+		spec.Session = start
+	} else {
+		spec, err = m.deps.Specs.SpawnSpec(ctx, building)
+	}
 	if err != nil {
 		return runtime.SpawnSpec{}, fmt.Errorf("build the launch of %s: %w", m.claim.Token, err)
 	}
@@ -6403,6 +6427,9 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 	spec.ResumeSession, spec.ResumeByAgent = "", false
 	spec.InPlaceOfResume = m.lostCause == SessionLossResumeDirectoryUnknown
 	m.tryOn(spec.RoleProfile(), runtime.Of(spec.Backend))
+	if start.Mode == "a2" {
+		return spec, nil
+	}
 	// The head this launch's process will work at, which a build at a later generation replaces.
 	// It reaches the store with the write that records the process the launch started (launchNow);
 	// a try that never starts leaves the head of a generation no process runs at, which no send
