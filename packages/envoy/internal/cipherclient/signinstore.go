@@ -1,25 +1,3 @@
-// packages/envoy/internal/cipherclient/signinstore.go
-//
-// Where a person's sign-in on a machine lives, and which person a session acts for.
-//
-// `agent-secrets login` makes a box key, runs Google's device grant for the person at the
-// keyboard, and keeps the two together in one record: the key the broker binds the sign-in to,
-// and the refresh token that mints the person's next identity token. The record is one file per
-// person, mode 0600 in a 0700 directory, so that person's own user alone reads it — it holds a
-// key and a Google refresh token, which is everything needed to act as them at this broker until
-// they revoke it.
-//
-// One record per person, so a second person on the box signs in beside the first rather than
-// over them. Which of them a session acts for is settled by Choose: PersonVar names one; with
-// the variable unset and exactly one sign-in on the box, that one; with the variable unset and
-// more than one, every form that needs a session identity is refused and told their names, so a
-// command never silently reads one colleague's secrets under another's name.
-//
-// Each file is named for the SHA-256 of the lowercased address rather than the address itself,
-// so signing in again as the same person replaces that person's record and two addresses never
-// land on one file; the address itself is in the record, which is what every refusal and every
-// listing reads.
-
 package cipherclient
 
 import (
@@ -61,28 +39,15 @@ const SignInStoreName = "the sign-in store (" + SignInDirVar + ", or $XDG_STATE_
 
 // SignInRecord is one person's sign-in on this machine as it is kept on disk.
 type SignInRecord struct {
-	// Person is the address the sign-in proves (the identity token's `email` claim), and the
-	// name a session is told to act as.
-	Person string `json:"person"`
-	// Issuer and ClientID are the provider and the device-flow client the sign-in was made
-	// with, so a renewal of the person's identity token goes back to the same place.
-	Issuer   string `json:"issuer"`
-	ClientID string `json:"client_id"`
-	// RefreshToken mints the person's next identity token with no step by them.
-	RefreshToken string `json:"refresh_token"`
-	// BoxKey is the box key this machine made at sign-in, PKCS#8 PEM: the key the broker bound
-	// the sign-in to, which every later trade proves and every proof of this person's session
-	// on this machine is signed with.
-	BoxKey string `json:"box_key"`
-	// Thumbprint is that key's JWK thumbprint, which the broker records for the sign-in.
-	Thumbprint string `json:"thumbprint"`
-	// EnrollmentID is the enrollment this person's session on this machine registered under the
-	// access token the sign-in trades for, empty until one is made.
-	EnrollmentID string `json:"enrollment_id,omitempty"`
-	// SignedInAt is when the device grant completed.
-	SignedInAt time.Time `json:"signed_in_at"`
+	Person       string    `json:"person"`
+	Issuer       string    `json:"issuer"`
+	ClientID     string    `json:"client_id"`
+	RefreshToken string    `json:"refresh_token"`
+	BoxKey       string    `json:"box_key"`
+	Thumbprint   string    `json:"thumbprint"`
+	EnrollmentID string    `json:"enrollment_id,omitempty"`
+	SignedInAt   time.Time `json:"signed_in_at"`
 
-	// path is the file this record was read from; not part of the record.
 	path string
 }
 
@@ -105,7 +70,6 @@ func (r SignInRecord) Key() (*ecdsa.PrivateKey, error) {
 
 // SignInStore is the directory a machine keeps its sign-ins in, one file per person.
 type SignInStore struct {
-	// Dir is that directory, made 0700 by the first Write.
 	Dir string
 }
 
@@ -215,7 +179,6 @@ func (s SignInStore) Choose(person string) (SignInRecord, error) {
 	}
 }
 
-// namesOf lists the people signed in here, for a refusal to name them.
 func namesOf(records []SignInRecord) string {
 	names := make([]string, len(records))
 	for i, record := range records {
@@ -224,15 +187,12 @@ func namesOf(records []SignInRecord) string {
 	return strings.Join(names, ", ")
 }
 
-// writeFileAtomic writes data to path by renaming a finished temporary file into place, so no
-// reader ever sees path half-written: a sign-in record is read back by the next command while
-// this one is still running. The file it writes is 0600.
 func writeFileAtomic(path string, data []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp.Name()) // a no-op once the rename has taken it
+	defer os.Remove(tmp.Name())
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
 		return err

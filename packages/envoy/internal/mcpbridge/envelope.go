@@ -36,13 +36,11 @@ func BuildEnvelope(cfg *ServerConfig, notifyURI string, contents []resourceConte
 }
 
 func buildSummary(cfg *ServerConfig, uri string, contents []resourceContent) string {
-	// Use text from the first content item if available.
 	for _, c := range contents {
 		if c.Text != "" {
 			return truncateSummary(c.Text, 200)
 		}
 	}
-	// Fallback: generic description.
 	return fmt.Sprintf("%s event from %s", cfg.Source, uri)
 }
 

@@ -28,17 +28,10 @@ type Rename struct{ Former, Current string }
 // Renames holds the configured pairs. The zero value holds none and answers nothing for every
 // subject, so a deployment that configures no rename publishes exactly what it always published.
 type Renames struct {
-	// pairs are the configured pairs, in configured order.
-	pairs []Rename
-	// former is each pair's former subject prefix and the pair itself, keyed by the lowercased
-	// subject prefix of its current repository: one lookup per publish answers both what to
-	// rewrite the subject to and which pair to name in a log line, and nil in the zero value so a
-	// deployment that configures no rename pays a nil map read.
+	pairs  []Rename
 	former map[string]renamed
 }
 
-// renamed is what one configured pair answers for a subject of its current repository: the subject
-// prefix to put in that subject's place, and the pair as the value spelled it, for a log line.
 type renamed struct {
 	formerPrefix string
 	pair         Rename
@@ -63,14 +56,13 @@ func Parse(value string) (Renames, error) {
 		return Renames{}, nil
 	}
 
-	// entry is one accepted entry, kept to refuse a later one that names a repository it names.
 	type entry struct {
 		index        int
 		text         string
 		pair         Rename
-		formerPrefix string // the former repository's subject prefix, as configured
-		former       string // formerPrefix, lowercased: the key a comparison reads
-		current      string // the current repository's subject prefix, lowercased
+		formerPrefix string
+		former       string
+		current      string
 	}
 
 	var accepted []entry
@@ -132,19 +124,7 @@ func Parse(value string) (Renames, error) {
 	return renames, nil
 }
 
-// rewrite is subject under the former name of the pair whose current name it names, that pair, and
-// whether a pair names the repository at all. The subject is rewritten only when its first four
-// dot-separated tokens are `notifications`, `github` and that pair's current owner and name, and
-// at least one token follows: the four alone name a repository rather than an event, and nothing
-// publishes on them. Everything after the fourth token is carried over byte for byte, so the copy
-// is the same event, addressed to the repository as it was named.
-//
-// The rewrite is answered whatever its length: its one caller, the publisher, declines one past
-// contracts.SubjectMaxBytes and logs that one line. One walk of the subject and one map read
-// answer all three, which is what every GitHub publish pays.
 func (r Renames) rewrite(subject string) (former string, pair Rename, named bool) {
-	// Every GitHub publish asks this, and a deployment that configures no rename asks it of the
-	// zero value: the nil map answers before anything is measured or lowercased.
 	if r.former == nil {
 		return "", Rename{}, false
 	}
@@ -152,9 +132,6 @@ func (r Renames) rewrite(subject string) (former string, pair Rename, named bool
 	if end < 0 {
 		return "", Rename{}, false
 	}
-	// A published subject is already lowercase wherever GitHub's own names are, and ToLower
-	// answers an all-lowercase ASCII string unchanged, so a subject no pair names allocates
-	// nothing on its way to the miss.
 	renamed, found := r.former[strings.ToLower(subject[:end])]
 	if !found {
 		return "", Rename{}, false
@@ -184,18 +161,12 @@ func (r Renames) Pairs() []Rename { return slices.Clone(r.pairs) }
 func (r Renames) String() string {
 	spelled := make([]string, 0, len(r.pairs))
 	for _, pair := range r.pairs {
-		// Parse accepted the pair, so both of its sides are an `<owner>/<name>` and this holds.
 		prefix, _ := repositoryPrefix(pair.Former)
 		spelled = append(spelled, pair.Former+"="+pair.Current+" copies to "+prefix)
 	}
 	return strings.Join(spelled, ", ")
 }
 
-// repositoryPrefix is the subject prefix every envelope of the repository name names is published
-// on, and whether name is an `<owner>/<name>` at all: an owner and a name, both non-empty, parted
-// by one /. The owner and the name are each sanitized exactly as a published subject writes them,
-// because a name holding a dot (`acme/site.io`) is written `acme.site_io` and a comparison against
-// the configured spelling would never match a subject.
 func repositoryPrefix(name string) (string, bool) {
 	owner, repository, found := strings.Cut(name, "/")
 	if !found || owner == "" || repository == "" || strings.Contains(repository, "/") {
@@ -204,10 +175,6 @@ func repositoryPrefix(name string) (string, bool) {
 	return contracts.GithubRepositoryPrefix(owner, repository), true
 }
 
-// repositoryPrefixEnd is the index in subject of the dot that closes
-// `notifications.github.<owner>.<name>`, or -1 when subject is no GitHub repository subject with a
-// token after the name. A sanitized owner and name hold no dot, so the fourth dot ends the prefix
-// whatever the event carries after it.
 func repositoryPrefixEnd(subject string) int {
 	if !strings.HasPrefix(subject, contracts.GithubTopicPrefix) {
 		return -1

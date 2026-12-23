@@ -76,30 +76,14 @@ type Publisher interface {
 	MaxPayload(ctx context.Context) (int64, bool)
 }
 
-// deliveryFailed answers a delivery whose envelope the listener did not publish, and logs
-// `<action> refused`, `<action> in process` or `<action> failed` (failureOutcome), naming the
-// delivery as on (failedOn). A Slack delivery logs it on every attempt; a GitHub delivery logs it
-// once (failedDeliveries).
 func deliveryFailed(w http.ResponseWriter, action string, err error, on failedOn) {
 	result, status, answer := failureOutcome(err)
 	log.Print(failureLine(action, result, err, on))
 	http.Error(w, answer, status)
 }
 
-// failedOn names the delivery a failure line is about: the sender's id of it (GitHub's
-// X-GitHub-Delivery, Slack's event_id), its event, and the topic whose publish failed, empty where
-// the failure is no publish of one topic (a CI record, a delivery refused before its envelope was
-// built).
 type failedOn struct{ delivery, event, topic string }
 
-// failureLine is the line a failed delivery logs, `<action> <result>: <error>` and then on's
-// fields, `delivery="<id>" event="<event>"` and `topic=<topic>` where on names one. The event is
-// quoted, as the identity line quotes it: a sender sets X-GitHub-Event, which no signature covers,
-// so a quoted value cannot add a field of its own to the line. Its `refused` and `failed` results
-// are what the listener's `webhook-refused` and `publish-failure` alarms count, which read the
-// line's first words, so on's fields come after the error, never before.
-// A GitHub delivery that fails again logs this same line behind its own `redelivery <delivery>: `
-// prefix (*failedDeliveries.logFailure), which no alarm counts, so both lines are written here.
 func failureLine(action, result string, err error, on failedOn) string {
 	line := fmt.Sprintf("%s %s: %v delivery=%q event=%q", action, result, err, on.delivery, on.event)
 	if on.topic != "" {
@@ -108,20 +92,6 @@ func failureLine(action, result string, err error, on failedOn) string {
 	return line
 }
 
-// failureOutcome is how a delivery whose envelope, or CI observation, the listener did not publish
-// is logged and answered. A refusal (bus.ErrRefused: too large to publish whole, or a subject NATS
-// does not accept) is refused the same way on every redelivery while the server's limits stand,
-// so it is a 422 `refused`, and its answer is the error, which says why; Dispatch's redelivery
-// sweep asks for it again like any failed delivery. Any other failure may pass on a redelivery,
-// so it is a 503 `failed`. A stream at its byte limit (bus.ErrStreamFull) is such a failure: it
-// takes the redelivery once age has made room, and until then that is a 503 as well. The
-// listener's `webhook-refused` and `publish-failure` alarms count these lines.
-//
-// A publish a clustered stream refused because an earlier publish under the same message id, an
-// earlier delivery of the same event, is still in process (bus.ErrDuplicateInProcess) is no
-// failure: that publish stores the one copy. It is logged `in process`, which neither alarm
-// counts, and answered as a failure is, 503, since this request did not see the copy stored; a
-// redelivery, where its sender makes one, is answered 200 with that copy as a duplicate.
 func failureOutcome(err error) (result string, status int, answer string) {
 	switch {
 	case errors.Is(err, bus.ErrRefused):

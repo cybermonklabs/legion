@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipherclient/githubactions.go
-
 package cipherclient
 
 import (
@@ -18,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/redirects"
 )
 
-// githubActionsTimeout bounds one request for a run's OIDC token.
 const githubActionsTimeout = 20 * time.Second
 
 // GitHubActionsIdentity is the identity of a GitHub Actions run: the OIDC token GitHub mints for
@@ -33,16 +30,10 @@ const githubActionsTimeout = 20 * time.Second
 // never sent to a request URL that is not https, except on this machine's loopback, since the
 // request token would cross the network in the clear.
 type GitHubActionsIdentity struct {
-	// RequestURL is where the job asks for its token: ACTIONS_ID_TOKEN_REQUEST_URL.
-	RequestURL string
-	// RequestToken is the bearer the job asks with: ACTIONS_ID_TOKEN_REQUEST_TOKEN.
+	RequestURL   string
 	RequestToken string
-	// Audience is the `aud` GitHub mints the token for: the broker's exchange audience, which
-	// MachineAudienceVar names.
-	Audience string
-	// HTTP is the client the request goes through, with redirects refused on a copy of it; nil
-	// is http.DefaultClient.
-	HTTP *http.Client
+	Audience     string
+	HTTP         *http.Client
 }
 
 // Describe names the identity and the variables it is read from: the audience as audienceText
@@ -103,8 +94,6 @@ func (g *GitHubActionsIdentity) Token(ctx context.Context) (string, string, erro
 	return answer.Value, oauthwire.SubjectTokenTypeGitHub, nil
 }
 
-// loopbackHost reports whether host, with no brackets, is "localhost" in any case or a loopback IP
-// literal; nothing is resolved.
 func loopbackHost(host string) bool {
 	if strings.EqualFold(host, "localhost") {
 		return true

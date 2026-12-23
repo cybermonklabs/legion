@@ -23,13 +23,8 @@ func Process() time.Duration {
 	return filetimeSpan(kernel) + filetimeSpan(user)
 }
 
-// getThreadTimes is kernel32's GetThreadTimes, which golang.org/x/sys/windows does not wrap.
 var getThreadTimes = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetThreadTimes")
 
-// thread is the CPU time, user and kernel, of the OS thread the calling goroutine runs on
-// (GetThreadTimes on the current thread, Windows' clock_gettime(CLOCK_THREAD_CPUTIME_ID)); a
-// caller that reads it twice and subtracts holds the goroutine on that thread between the
-// readings (OnThread).
 func thread() time.Duration {
 	var creation, exit, kernel, user windows.Filetime
 	ok, _, err := getThreadTimes.Call(uintptr(windows.CurrentThread()),
@@ -41,8 +36,6 @@ func thread() time.Duration {
 	return filetimeSpan(kernel) + filetimeSpan(user)
 }
 
-// filetimeSpan is a FILETIME that holds a span, not a moment, as a Duration: a count of 100 ns
-// intervals. Filetime.Nanoseconds would take 1601's epoch off it, which a span has none of.
 func filetimeSpan(span windows.Filetime) time.Duration {
 	return time.Duration(int64(span.HighDateTime)<<32|int64(span.LowDateTime)) * 100
 }

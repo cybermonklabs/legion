@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipherclient/source.go
-
 package cipherclient
 
 import (
@@ -23,12 +21,7 @@ import (
 // Each implementation is one identity this process can prove. Each is a Source so one client
 // serves them all and a caller names which it has in one line.
 type Source interface {
-	// Token is a subject token to present and the subject_token_type it is presented under, or
-	// an error that never reached the broker: an identity this machine could not read is never
-	// an empty token for the broker to refuse.
 	Token(ctx context.Context) (token string, tokenType string, err error)
-	// Describe names the identity in a refusal, without naming the token: the file read, the
-	// metadata server asked, or the pool traded at.
 	Describe() string
 }
 
@@ -38,9 +31,7 @@ type Source interface {
 //
 // Refusals name the setting, never the file path, where someone could paste the token itself.
 type ProjectedToken struct {
-	// Path is the file the token is read from.
-	Path string
-	// Setting names the file in errors. Empty means MachineTokenFileVar.
+	Path    string
 	Setting string
 }
 
@@ -72,11 +63,7 @@ func (p *ProjectedToken) Describe() string {
 // Compute Engine metadata server mints for Audience, asked for with format=full and fetched
 // through no proxy (internal/googleidentity, the one reader of that server in this repository).
 type MetadataIdentity struct {
-	// Audience is what the minted token's `aud` carries, which the broker checks against
-	// BROKER_GOOGLE_OIDC_AUDIENCE.
-	Audience string
-	// FromBroker is set where the audience is the Google exchange audience the broker answered
-	// (DetectMachineIdentity), not one MachineAudienceVar names.
+	Audience   string
 	FromBroker bool
 }
 
@@ -115,10 +102,6 @@ func (m *MetadataIdentity) Describe() string {
 	return described
 }
 
-// audienceText names the audience MachineAudienceVar sets: as written when it is a plain http(s)
-// URL (internal/redact's allow-list), and by the variable alone otherwise, since the audience is a
-// configured value a person can paste a credential into, and an identity's Describe is in every
-// trade's log line and error.
 func audienceText(audience string) string {
 	if redact.Clean(audience) {
 		return audience + " (" + MachineAudienceVar + ")"

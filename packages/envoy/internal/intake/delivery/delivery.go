@@ -102,8 +102,6 @@ func (d Delivery) validTargetAppID(id string) bool {
 const statusPrefix = "stat"
 
 func appStatusToken(senderID, appID string) string {
-	// Each decimal byte length and colon mark the exact end of the next field,
-	// even for sender IDs containing punctuation or invalid UTF-8.
 	h := sha256.New()
 	var length [21]byte
 	for _, field := range [...]string{senderID, appID} {
@@ -124,7 +122,6 @@ func (identity Identity) Route() Route { return identity.route }
 // Token is the receipt's fixed-width token, shared by every attempt.
 func (identity Identity) Token() string { return identity.token }
 
-// tokenLength is the width in ASCII bytes of every receipt-token variant.
 const tokenLength = 32
 
 // ValidToken checks only the route-aware token grammar, not its relation to content.
@@ -180,31 +177,18 @@ const LargestMessage = topology.IntakeLargestMessage
 
 // Delivery is one stored delivery.
 type Delivery struct {
-	// Route is the route it came in on.
-	Route Route
-	// Attempt is the id the receiver made for the request that stored it.
-	Attempt string
-	// Hook is the hook label the receiver gave it (HookLabel): the bare X-GitHub-Hook-ID of a
-	// signed GitHub request, with no target type; empty for a Slack event.
-	Hook string
-	// TargetType is X-GitHub-Hook-Installation-Target-Type, unchanged; empty for Slack.
-	TargetType string
-	// TargetAppID is the unchanged canonical GitHub App ID of an integration status only.
+	Route       Route
+	Attempt     string
+	Hook        string
+	TargetType  string
 	TargetAppID string
-	// Event is GitHub's X-GitHub-Event, or Slack's event type.
-	Event string
-	// SenderID is X-GitHub-Delivery or exact-case event_id, empty for Slack's body-token variant.
-	SenderID string
-	// Received is when the receiver read the request's first byte.
-	Received time.Time
-	// Digest is the body's sha256, in hex.
-	Digest string
-	// Size is the body's length in bytes.
-	Size int64
-	// Object names the body's object of envoy_intake_bodies; empty where the body is inline.
-	Object string
-	// Body is the body, inline or read back from its object.
-	Body []byte
+	Event       string
+	SenderID    string
+	Received    time.Time
+	Digest      string
+	Size        int64
+	Object      string
+	Body        []byte
 }
 
 // ObjectName is the name of the object one attempt of the receiver puts a large body under: its
@@ -215,9 +199,6 @@ func ObjectName(identity Identity, attempt string) string {
 	return string(identity.route) + "." + identity.token + "." + identity.digest + "." + attempt
 }
 
-// The headers of a stored delivery beside its message id (nats.MsgIdHdr). Its route, its receipt
-// token and its attempt are its subject's, and its sender's id is its content's. The hook and the
-// event are absent where the delivery has none, and the object where its body is inline.
 const (
 	hookHeader        = "Envoy-Intake-Hook"
 	targetTypeHeader  = "X-GitHub-Hook-Installation-Target-Type"
@@ -296,8 +277,6 @@ func (d *Delivery) message(prepare bool) (*nats.Msg, error) {
 	return &nats.Msg{Subject: Subject(identity, d.Attempt), Header: header, Data: data}, nil
 }
 
-// headerBlock is the length of header's block as nats.go v1.55.0 writes it (Msg.headerSize): its
-// version line, each header's name, value and framing, and the blank line that ends it.
 func headerBlock(header nats.Header) int {
 	n := len("NATS/1.0\r\n") + len("\r\n")
 	for name, values := range header {
@@ -308,7 +287,6 @@ func headerBlock(header nats.Header) int {
 	return n
 }
 
-// check answers d's identity, or why no message holds d and gives it back whole.
 func (d *Delivery) check(prepare bool) (Identity, error) {
 	identity, err := d.Identity()
 	if err != nil {
@@ -357,8 +335,6 @@ func (d *Delivery) check(prepare bool) (Identity, error) {
 	return Identity{}, fmt.Errorf("a body of %d bytes is the object %q of its attempt, not %q", d.Size, want, d.Object)
 }
 
-// subjectToken reports whether s is one subject token: not empty, and of printable ASCII but for
-// the separator and the wildcards.
 func subjectToken(s string) bool {
 	if s == "" {
 		return false
@@ -371,10 +347,8 @@ func subjectToken(s string) bool {
 	return true
 }
 
-// isDigest reports whether s is a sha256 in lowercase hex.
 func isDigest(s string) bool { return len(s) == 2*sha256.Size && lowerHex(s) }
 
-// lowerHex reports whether s is of lowercase hex digits alone.
 func lowerHex(s string) bool {
 	for i := 0; i < len(s); i++ {
 		if c := s[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
@@ -427,7 +401,6 @@ func Read(ctx context.Context, msg *nats.Msg, bodies nats.ObjectStore) (Delivery
 	return d, nil
 }
 
-// parse validates the receipt identity, headers and framing without reading an object body.
 func parse(msg *nats.Msg) (Delivery, Identity, []byte, error) {
 	block := headerBlock(msg.Header)
 	switch {
@@ -490,7 +463,6 @@ func parse(msg *nats.Msg) (Delivery, Identity, []byte, error) {
 	return d, identity, rest, nil
 }
 
-// parseSubject is the route, the receipt token and the attempt of a delivery's subject.
 func parseSubject(s string) (route Route, token, attempt string, err error) {
 	rest, ok := strings.CutPrefix(s, bus.IntakeDeliverySubjects+".")
 	if !ok {
@@ -510,11 +482,8 @@ func parseSubject(s string) (route Route, token, attempt string, err error) {
 	return Route(routeToken), token, attempt, nil
 }
 
-// parseContent is the sender's id a delivery's content holds after its length and a colon, and
-// the content past it.
 func parseContent(data []byte) (senderID string, rest []byte, ok bool) {
 	colon := bytes.IndexByte(data, ':')
-	// A length of more digits than an int's could not be the length of data's tail.
 	if colon <= 0 || colon > 9 {
 		return "", nil, false
 	}
@@ -532,9 +501,6 @@ func parseContent(data []byte) (senderID string, rest []byte, ok bool) {
 	return string(tail[:n]), tail[n:], true
 }
 
-// readObject reads the body of size bytes and sha256 digest that the object name of bodies holds,
-// whole: nats.go checks the bytes it reads against the object's own digest at the read's end, and
-// the object's digest and size are read against the delivery's before.
 func readObject(ctx context.Context, bodies nats.ObjectStore, name string, size int64, digest []byte) ([]byte, error) {
 	if bodies == nil {
 		return nil, fmt.Errorf("intake delivery: no body store to read the object %s from", name)

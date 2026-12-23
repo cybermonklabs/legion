@@ -1,9 +1,5 @@
 //go:build unix
 
-// A reservation's socket is a descriptor, an int, which is a unix socket's type; on Windows a
-// socket is a syscall.Handle and this file does not compile, so it builds on unix alone. Every
-// caller of Reserve runs its tests on Linux (testnats's Gate and HubProcess, envoy-infra's reservePorts).
-
 package testport
 
 import (
@@ -35,8 +31,6 @@ func Reserve(addr syscall.Sockaddr, setup ...func(fd int) error) (int, int, erro
 	if _, ok := addr.(*syscall.SockaddrInet6); ok {
 		family = syscall.AF_INET6
 	}
-	// Under ForkLock, so no child started between the two calls inherits the descriptor; Go's own
-	// net package does the same on a platform without SOCK_CLOEXEC.
 	syscall.ForkLock.RLock()
 	sock, err := syscall.Socket(family, syscall.SOCK_STREAM, syscall.IPPROTO_TCP)
 	if err == nil {
@@ -54,7 +48,6 @@ func Reserve(addr syscall.Sockaddr, setup ...func(fd int) error) (int, int, erro
 	return sock, port, nil
 }
 
-// bindReservation sets sock up as Reserve describes, binds it to addr and returns its port.
 func bindReservation(sock int, addr syscall.Sockaddr, setup []func(fd int) error) (int, error) {
 	for _, option := range setup {
 		if err := option(sock); err != nil {

@@ -18,11 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestMain removes the NATS server the package's tests share (testnats.Main).
 func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
 
-// knownBucket opens the known-session store over a bucket made with config, and the census's
-// store over that store's handle and census view.
 func knownBucket(t *testing.T, config natsgo.KeyValueConfig) (*knownBucketStore, *session.KnownSessions) {
 	t.Helper()
 	client := bustest.HeldClient(t, testnats.URL(t))
@@ -46,7 +43,6 @@ func knownBucket(t *testing.T, config natsgo.KeyValueConfig) (*knownBucketStore,
 	return &knownBucketStore{bucket: known.Bucket, rows: known.EachCensusRow}, known
 }
 
-// caughtUp waits until the known-session watcher has applied what the bucket holds now.
 func caughtUp(t *testing.T, known *session.KnownSessions) {
 	t.Helper()
 	if observed, err := known.Observe(testwait.Context(t), time.Minute); err != nil || !observed.CaughtUp {
@@ -54,9 +50,6 @@ func caughtUp(t *testing.T, known *session.KnownSessions) {
 	}
 }
 
-// Per-key compare-and-set cannot fence a late write of a deposed owner to a key the new owner
-// has not written; the condition on the clock subject's last sequence does. The state is read
-// back through the known-session watcher's census view.
 func TestAStaleOwnersStateWritesAreRefusedOnTheClockSubject(t *testing.T) {
 	t.Parallel()
 	store, known := knownBucket(t, natsgo.KeyValueConfig{History: 1, TTL: 30 * 24 * time.Hour})
@@ -107,8 +100,6 @@ func TestAStaleOwnersStateWritesAreRefusedOnTheClockSubject(t *testing.T) {
 	}
 }
 
-// A state write the bucket refuses at its byte bound is a refusal the producer counts and pauses
-// on, never a loss of the clock lease.
 func TestAStateWriteRefusedAtTheBucketBoundIsNoOwnershipLoss(t *testing.T) {
 	t.Parallel()
 	store, _ := knownBucket(t, natsgo.KeyValueConfig{History: 1, MaxBytes: 2048})

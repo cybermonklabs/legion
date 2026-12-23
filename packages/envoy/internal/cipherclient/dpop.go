@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipherclient/dpop.go
-
 package cipherclient
 
 import (
@@ -14,13 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dpopproof"
 )
 
-// dpopTransport signs an RFC 9449 DPoP proof of its key for every request it carries.
 type dpopTransport struct {
 	key  *ecdsa.PrivateKey
 	base http.RoundTripper
 
 	mu    sync.Mutex
-	nonce string // the most recent DPoP-Nonce the server sent, carried in every later proof
+	nonce string
 }
 
 // NewDPoPTransport is a RoundTripper that sends each request through base with a DPoP header: a
@@ -71,13 +68,10 @@ func (d *dpopTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return d.send(retry)
 }
 
-// send signs r and sends it, remembering any nonce the answer carries.
 func (d *dpopTransport) send(r *http.Request) (*http.Response, error) {
 	d.mu.Lock()
 	nonce := d.nonce
 	d.mu.Unlock()
-	// htu is the target URI: no query and no fragment (RFC 9449 Section 4.2), and no user info,
-	// which an http(s) target URI never carries (RFC 9110 Section 4.2.4).
 	htu := *r.URL
 	htu.User, htu.RawQuery, htu.Fragment = nil, "", ""
 	compact, err := d.proof(r.Method, htu.String(), nonce, accessTokenHash(r.Header))
@@ -86,13 +80,6 @@ func (d *dpopTransport) send(r *http.Request) (*http.Response, error) {
 	}
 	signed := r.Clone(r.Context())
 	signed.Header.Set("DPoP", compact)
-	// When a reused connection loses the answer to a request with a body that names an
-	// idempotency key, net/http resends it through GetBody with the proof the server already
-	// spent: such a request with a body goes with no GetBody, and its caller retries under the
-	// key with a fresh proof. net/http still resends a keyed request with no body, and any GET
-	// or HEAD, whatever GetBody holds; no caller sends a keyed write with no body today. net/http
-	// resends any other request with a body only when the server never received it, so its proof
-	// is unspent. r keeps its GetBody either way, for the nonce retry.
 	_, keyed := signed.Header["Idempotency-Key"]
 	_, xKeyed := signed.Header["X-Idempotency-Key"]
 	if keyed || xKeyed {
@@ -110,16 +97,10 @@ func (d *dpopTransport) send(r *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
-// proof is one DPoP proof for method on htu, carrying nonce and ath when they are not empty. Every
-// proof this package makes goes through dpopproof.Sign, an HTTP request's (dpopTransport) and a
-// NATS connection's (ConnectionProof).
 func (d *dpopTransport) proof(method, htu, nonce, ath string) (string, error) {
 	return dpopproof.Sign(d.key, strings.ToUpper(method), htu, nonce, ath)
 }
 
-// accessTokenHash is the ath claim for a request presenting an access token under the DPoP scheme,
-// the base64url-encoded SHA-256 of that token (RFC 9449 Section 4.3 step 12), and is empty for a
-// request presenting none.
 func accessTokenHash(h http.Header) string {
 	scheme, token, found := strings.Cut(h.Get("Authorization"), " ")
 	if !found || !strings.EqualFold(scheme, "DPoP") || token == "" {

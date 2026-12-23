@@ -13,21 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A read of Buckets whose request the drop of its connection cut off in flight is read again on
-// the connection that comes back, inside the read's own bound (within, bus.Reconnected), and
-// answers the claim the bucket holds: the loss says nothing of the claim, so answering it would
-// leave Dispatch's outbox holding the event unresolved until its next batch (roles.ResolveHolder).
-//
-// The client reaches the hub through a relay that drops the first direct get of the role's claim
-// after it is armed, so that read is in flight with no answer coming; the row reads the relay's
-// count of that send, then cuts every link the relay holds. The client redials at once
-// (WithPromptReconnect), the relay passes the second get, and the read answers the claim. The
-// read's bound is production's readTimeout on the Buckets' fake clock, which the row never moves,
-// so no bound of the read's own ends it before the reconnect on a loaded machine: every wait is
-// the test's own deadline (testwait).
-//
-// The control is a read before the relay is armed, which answers the claim. The negative control
-// is within as it was, which answered the loss: the row fails at its check of the read's answer.
 func TestABucketsReadLostWithItsConnectionInFlightIsReadAgainOnTheNewConnection(t *testing.T) {
 	const (
 		role   = "reviewer"
@@ -55,7 +40,6 @@ func TestABucketsReadLostWithItsConnectionInFlightIsReadAgainOnTheNewConnection(
 	buckets := NewBuckets(client, Windows{})
 	buckets.clock = clocktest.New(time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC))
 	ctx := testwait.Context(t)
-	// The control, which also opens the role bucket's handle, so the read below sends its get alone.
 	if claim, err := buckets.RoleClaim(ctx, role); err != nil || claim.HolderSessionID != holder {
 		t.Fatalf("control: before the relay was armed the claim read %+v, %v; want %s's", claim, err, holder)
 	}
@@ -76,8 +60,6 @@ func TestABucketsReadLostWithItsConnectionInFlightIsReadAgainOnTheNewConnection(
 	})
 	conn := client.Connection()
 	relay.Drop()
-	// nats.go's own status: client.Connected's flag moves only on the connection's callbacks, after
-	// nats.go's report of the drop, so it can still read the connection up from before it.
 	testwait.Until(t, "the client to reconnect once the relay cut its link (the last read is whether it was connected again on a later connection)", func() (bool, bool) {
 		now := client.Connection()
 		again := (now != conn || conn.Stats().Reconnects > 0) && now.IsConnected()

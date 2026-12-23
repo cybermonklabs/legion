@@ -12,10 +12,6 @@ import (
 // body stored whole within this of the limit would reach no session.
 const GithubBodyHeadroom = 8 << 10
 
-// githubBodyEvents are the events whose envelopes carry GitHub's body (GithubEnvelopes): every
-// event GitHub's lane publishes but the CI kinds, whose bodies the CI copies carry
-// (GithubCICopy), and the envelopes the listener derives from them (a finished Actions job, a
-// workflow run and its default-branch copy).
 var githubBodyEvents = []string{
 	"pull_request", "pull_request_review", "pull_request_review_comment", "issue_comment", "issues",
 	"sub_issues", "push", "merge_group",
@@ -23,16 +19,10 @@ var githubBodyEvents = []string{
 	GitHubAuthorityKindInstallationRepositories, GitHubAuthorityKindAuthorization,
 }
 
-// githubBodyEvent reports whether an envelope of event carries GitHub's body.
 func githubBodyEvent(event string) bool {
 	return slices.Contains(githubBodyEvents, event)
 }
 
-// githubBodyOtherRepository is why a delivery's envelopes carry its marker although the body fits:
-// the body holds an object of a repository other than the delivery's own (a cross-repository
-// sub-issue, an issue transferred out). A reader held to the delivery's repository, such as an edge
-// listener's session (cmd/listener relayVerdict, by the payload's repo), must not get it. "" when
-// the body names only its own repository.
 func githubBodyOtherRepository(event string, body map[string]any) string {
 	var others []string
 	switch event {
@@ -72,14 +62,8 @@ func GithubBodyMarker(item Envelope, input GithubEnvelopeInput, bodyBytes int, r
 	return item
 }
 
-// githubZeroSHA is the commit GitHub names as a push's after where the push deleted its ref.
 const githubZeroSHA = "0000000000000000000000000000000000000000"
 
-// githubBodyObject is the object a delivery of event names, as a marker names it: a pull
-// request's, a review's, a comment's or an issue's id with its pull request's or issue's number,
-// and the head commit the object was made at; a push's ref, its head (none for a deleted ref),
-// before, pusher, sender and head commit's subject, cut as the payload cuts it; a merge group's
-// head ref and head; and an authority event's repository, else its installation, else its sender.
 func githubBodyObject(event string, body map[string]any) EnvelopeGithubBodyOmitted {
 	switch event {
 	case "pull_request":

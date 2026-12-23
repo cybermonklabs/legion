@@ -24,16 +24,9 @@ import (
 // (Field ""), or a key of one's configuration that the hub holds at another value than its row
 // declares or, for a key no row declares, than nats-server gives a create that omits it.
 type Difference struct {
-	// Stream is the stream's name: a stream's own, or KV_<bucket> for a bucket.
-	Stream string
-	// Consumer is the consumer's name, "" for the stream itself.
-	Consumer string
-	// Field is the key by its name in the JetStream API (max_bytes; metadata.<key> for a
-	// metadata key, the name raw as the hub holds it, which String shows through showField), ""
-	// for a stream or a consumer the hub lacks.
-	Field string
-	// Declared and Deployed are the row's value, or the server's default, and the hub's, as a
-	// person reads them.
+	Stream             string
+	Consumer           string
+	Field              string
 	Declared, Deployed string
 }
 
@@ -45,7 +38,6 @@ func (d Difference) String() string {
 	return fmt.Sprintf("%s: %s is %s, declared %s", named(d.Stream, d.Consumer), showField(d.Field), d.Deployed, d.Declared)
 }
 
-// named names a stream, or a consumer on it, as a line names it.
 func named(stream, consumer string) string {
 	if consumer == "" {
 		return "stream " + stream
@@ -53,10 +45,6 @@ func named(stream, consumer string) string {
 	return "consumer " + consumer + " on stream " + stream
 }
 
-// showField is field as a line shows it. A metadata key's name, which the hub may hold with any
-// byte, follows "metadata." quoted (strconv.QuoteToASCII) where it holds a byte outside printable
-// ASCII, a space, a quote or a backslash, so that no byte of it reaches the line unescaped and no
-// name can make the line two; every other field, and every other name, shows as it is.
 func showField(field string) string {
 	name, ok := strings.CutPrefix(field, metadataPrefix)
 	if !ok {
@@ -75,9 +63,7 @@ func showField(field string) string {
 // Such a consumer is one the table marks topology.Consumer.FreshlyNamed, and Dispatch is the
 // creator of every one the table declares.
 type Owed struct {
-	// Stream is the stream's name.
-	Stream string
-	// Consumer is the consumer's declared name.
+	Stream   string
 	Consumer string
 }
 
@@ -153,9 +139,6 @@ func Check(ctx context.Context, conn Requester, stores []topology.Store, names C
 	return differences, owed, nil
 }
 
-// comparison is how a stream's or a consumer's configuration on the hub, held, compares with its
-// row: held decoded as nats.go's legacy type C (deployed), the declared fields that differ
-// (streamFields, consumerFields), and every other key that differs (keyDifferences).
 type comparison[C any] struct {
 	held     rawConfig
 	deployed C
@@ -163,8 +146,6 @@ type comparison[C any] struct {
 	keys     []keyDifference
 }
 
-// differences are the comparison's differences, the declared fields first, of the stream, or of
-// its consumer, it compares.
 func (c comparison[C]) differences(stream, consumer string) []Difference {
 	var differences []Difference
 	for _, field := range c.fields {
@@ -176,8 +157,6 @@ func (c comparison[C]) differences(stream, consumer string) []Difference {
 	return differences
 }
 
-// compareStream compares held, the raw configuration of store's stream on the hub, with store's
-// row.
 func compareStream(store topology.Store, held rawConfig) (comparison[nats.StreamConfig], error) {
 	declared := store.Config()
 	deployed, err := legacyConfig[nats.StreamConfig](held)
@@ -191,8 +170,6 @@ func compareStream(store topology.Store, held rawConfig) (comparison[nats.Stream
 	return comparison[nats.StreamConfig]{held: held, deployed: deployed, fields: streamFields(declared, deployed), keys: keys}, nil
 }
 
-// compareConsumer compares held, the raw configuration of consumer on the hub, with its row, on a
-// stream of streamReplicas copies.
 func compareConsumer(consumer topology.Consumer, held rawConfig, streamReplicas int) (comparison[nats.ConsumerConfig], error) {
 	deployed, err := legacyConfig[nats.ConsumerConfig](held)
 	if err != nil {
@@ -205,34 +182,23 @@ func compareConsumer(consumer topology.Consumer, held rawConfig, streamReplicas 
 	return comparison[nats.ConsumerConfig]{held: held, deployed: deployed, fields: consumerFields(consumer.Config, deployed, streamReplicas), keys: keys}, nil
 }
 
-// field is one field of a stream's or a consumer's configuration C whose deployed value differs
-// from its row's, with what Apply does about it.
 type field[C any] struct {
 	name               string
 	declared, deployed string
-	// refused is why Apply leaves the field as the hub holds it, "" for a field Apply sets.
-	refused string
-	// set writes the declared value into the configuration Apply's update sends.
-	set func(*C)
+	refused            string
+	set                func(*C)
 }
 
-// difference is f as a difference of the stream, or of its consumer, that it is a field of.
 func (f field[C]) difference(stream, consumer string) Difference {
 	return Difference{Stream: stream, Consumer: consumer, Field: f.name, Declared: f.declared, Deployed: f.deployed}
 }
 
-// fields are the fields of one configuration that differ, in the order they are compared.
 type fields[C any] []field[C]
 
-// add adds the field name, whose declared and deployed values differ, which Apply refuses to change
-// for the reason refused, or sets with set where refused is "".
 func (f *fields[C]) add(name string, declared, deployed any, refused string, set func(*C)) {
 	*f = append(*f, field[C]{name: name, declared: show(declared), deployed: show(deployed), refused: refused, set: set})
 }
 
-// limit adds the limit name where its declared and deployed values differ (sameLimit): Apply raises
-// a deployed value below the declared one with set, and refuses to lower one above it, for the
-// reason lowered.
 func limit[C any, N number](f *fields[C], name string, declared, deployed N, lowered string, set func(*C)) {
 	if sameLimit(declared, deployed) {
 		return
@@ -244,22 +210,16 @@ func limit[C any, N number](f *fields[C], name string, declared, deployed N, low
 	f.add(name, declared, deployed, refused, set)
 }
 
-// number is a limit's type.
 type number interface{ ~int | ~int32 | ~int64 }
 
-// sameLimit reports whether declared and deployed are the same limit, where every value of 0 or
-// less is no limit, as NATS reads it.
 func sameLimit[N number](declared, deployed N) bool {
 	return declared == deployed || (declared <= 0 && deployed <= 0)
 }
 
-// lowers reports whether setting a limit to declared would lower deployed, where no limit (0 or
-// less) is the highest.
 func lowers[N number](declared, deployed N) bool {
 	return declared > 0 && (deployed <= 0 || deployed > declared)
 }
 
-// The reasons Apply gives for a difference it leaves as the hub holds it.
 const (
 	loweredBytes           = "Apply never lowers a byte limit: the server deletes the stored messages past a lower one"
 	loweredMessages        = "Apply never lowers a message limit: the server deletes the stored messages past a lower one"
@@ -277,15 +237,6 @@ const (
 	loweredAckPending      = "Apply never lowers a consumer's limit of deliveries not yet acknowledged: the consumer would deliver fewer messages at once"
 )
 
-// streamFields are the declared fields in which deployed, a stream's configuration on the hub,
-// differs from declared, its row's, in this order: subjects (as a set),
-// retention, storage, replicas, discard, age, byte limit, message limit, per-subject message limit,
-// message size, duplicate window, roll-ups, deny delete, deny purge, direct gets, mirror direct
-// gets, each metadata key the row declares, and any source, mirror, republish or subject transform,
-// which no row declares. Every other key, and every metadata key the row does not declare, is the
-// rule table's (streamRules, keyDifferences). declared is first given the server's defaults
-// (withServerDefaults), so that a field a row leaves at Go's zero value equals the value the
-// server stores for it.
 func streamFields(declared, deployed nats.StreamConfig) fields[nats.StreamConfig] {
 	declared = withServerDefaults(declared)
 	var f fields[nats.StreamConfig]
@@ -343,13 +294,6 @@ func streamFields(declared, deployed nats.StreamConfig) fields[nats.StreamConfig
 	return f
 }
 
-// withServerDefaults is config with each field the server fills in on a create, where config
-// leaves it at Go's zero value, at the value it fills in, as nats-server v2.15.1's
-// checkStreamCfgLocked does (server/stream.go:1915): one replica; -1, no limit, for the message,
-// per-subject, byte and message-size limits (:1959-1991); and, for a stream that mirrors and
-// sources nothing, a duplicate window of 2 minutes, or the age where that is shorter
-// (:2005-2021). The zero values of storage (file), retention (limits) and discard (old) are the
-// server's defaults already.
 func withServerDefaults(config nats.StreamConfig) nats.StreamConfig {
 	if config.Replicas == 0 {
 		config.Replicas = 1
@@ -375,7 +319,6 @@ func withServerDefaults(config nats.StreamConfig) nats.StreamConfig {
 	return config
 }
 
-// refusedIf is reason when refuse holds, and "" otherwise.
 func refusedIf(refuse bool, reason string) string {
 	if refuse {
 		return reason
@@ -383,12 +326,10 @@ func refusedIf(refuse bool, reason string) string {
 	return ""
 }
 
-// sameSubjects reports whether a and b hold the same subjects, in any order.
 func sameSubjects(a, b []string) bool {
 	return slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
 }
 
-// sourceNames are the names of sources, in their order.
 func sourceNames(sources []*nats.StreamSource) []string {
 	names := make([]string, 0, len(sources))
 	for _, source := range sources {
@@ -399,10 +340,6 @@ func sourceNames(sources []*nats.StreamSource) []string {
 	return names
 }
 
-// metadataFields adds to f, in key order, each metadata key that declared holds and deployed holds
-// at another value or lacks, absent metadata included, as the field metadata.<key>. Apply sets the
-// key in the metadata that metadataOf points to in the configuration it updates, and keeps the
-// metadata's other keys.
 func metadataFields[C any](f *fields[C], declared, deployed map[string]string, metadataOf func(*C) *map[string]string) {
 	for _, key := range slices.Sorted(maps.Keys(declared)) {
 		value, held := declared[key], deployed[key]
@@ -420,14 +357,6 @@ func metadataFields[C any](f *fields[C], declared, deployed map[string]string, m
 	}
 }
 
-// consumerFields are the declared fields in which deployed, a consumer's configuration on the hub,
-// differs from declared, its row's, in this order: durable name,
-// deliver subject (a pull consumer has none), ack policy, filter subjects, ack wait, limit of
-// deliveries not yet acknowledged, redelivery limit, replicas, storage and each metadata key the
-// row declares. Every other key, and every metadata key the row does not declare, is the rule
-// table's (consumerRules, keyDifferences). declared is first given the server's defaults
-// (withConsumerDefaults), and a replica count of 0 on either side is the stream's, streamReplicas,
-// which such a consumer follows.
 func consumerFields(declared, deployed nats.ConsumerConfig, streamReplicas int) fields[nats.ConsumerConfig] {
 	declared = withConsumerDefaults(declared)
 	var f fields[nats.ConsumerConfig]
@@ -460,21 +389,10 @@ func consumerFields(declared, deployed nats.ConsumerConfig, streamReplicas int) 
 	return f
 }
 
-// jsAckWaitDefault is nats-server's ack wait for a consumer of explicit or all acknowledgement that
-// sets none (JsAckWaitDefault, server/consumer.go).
 const jsAckWaitDefault = 30 * time.Second
 
-// jsMaxAckPendingDefault is nats-server's limit of deliveries not yet acknowledged for a consumer
-// of explicit or all acknowledgement that sets none, where no JetStream limit is lower
-// (JsDefaultMaxAckPending, server/consumer.go:697-706).
 const jsMaxAckPendingDefault = 1000
 
-// withConsumerDefaults is config with each declared field the server fills in on a create, where
-// config leaves it at Go's zero value, at the value it fills in, as nats-server v2.15.1's
-// setConsumerConfigDefaults does (server/consumer.go:611): -1, no limit, for the redelivery limit,
-// and the default ack wait and limit of deliveries not yet acknowledged for explicit or all
-// acknowledgement. The server's MaxWaiting, which it fills in too, is a key no row declares, whose
-// default consumerRules holds.
 func withConsumerDefaults(config nats.ConsumerConfig) nats.ConsumerConfig {
 	if config.MaxDeliver <= 0 {
 		config.MaxDeliver = -1
@@ -490,7 +408,6 @@ func withConsumerDefaults(config nats.ConsumerConfig) nats.ConsumerConfig {
 	return config
 }
 
-// filters are config's filter subjects: FilterSubjects, or FilterSubject alone.
 func filters(config nats.ConsumerConfig) []string {
 	if len(config.FilterSubjects) > 0 {
 		return config.FilterSubjects
@@ -501,8 +418,6 @@ func filters(config nats.ConsumerConfig) []string {
 	return []string{config.FilterSubject}
 }
 
-// replicasOf is config's replica count, or streamReplicas for a consumer that sets none and follows
-// its stream's.
 func replicasOf(config nats.ConsumerConfig, streamReplicas int) int {
 	if config.Replicas == 0 {
 		return streamReplicas
@@ -510,9 +425,6 @@ func replicasOf(config nats.ConsumerConfig, streamReplicas int) int {
 	return config.Replicas
 }
 
-// show is value as a line shows it: a string quoted, so that an empty one shows, a list of strings
-// with each element quoted, so that no byte of one reaches the line unescaped, and every other
-// value as fmt prints it.
 func show(value any) string {
 	switch value := value.(type) {
 	case string:
@@ -523,8 +435,6 @@ func show(value any) string {
 	return fmt.Sprint(value)
 }
 
-// none is the declared value of a setting no row declares: a source, a mirror, a republish or a
-// subject transform.
 type none struct{}
 
 func (none) String() string { return "none" }
@@ -547,21 +457,13 @@ const (
 
 // Rule is the rule of one JSON key of a configuration.
 type Rule struct {
-	Kind RuleKind
-	// Default is, for RuleServerDefault, the JSON value nats-server v2.15.1 gives a create of the
-	// row's configuration that omits the key, or nil where the server omits the key itself.
+	Kind    RuleKind
 	Default json.RawMessage
-	// refused is why Apply leaves held, the hub's value of a RuleServerDefault key, rather than set
-	// the key back to Default: nats-server refuses that change in place. It is "" where Apply sets
-	// the key back, and nil for a key Apply always sets back.
 	refused func(held json.RawMessage) string
 }
 
-// declaredKey is the rule of a key a row declares.
 var declaredKey = Rule{Kind: RuleDeclared}
 
-// serverDefault is the rule of a key no row declares whose default is the JSON value, or absent
-// where value is "".
 func serverDefault(value string) Rule {
 	rule := Rule{Kind: RuleServerDefault}
 	if value != "" {
@@ -570,8 +472,6 @@ func serverDefault(value string) Rule {
 	return rule
 }
 
-// refusedOff is rule for a flag nats-server v2.15.1 turns on in place but never off: Apply refuses
-// a hub that holds it true, quoting the server's refusal.
 func (rule Rule) refusedOff(refusal string) Rule {
 	rule.refused = func(held json.RawMessage) string {
 		var on bool
@@ -583,33 +483,20 @@ func (rule Rule) refusedOff(refusal string) Rule {
 	return rule
 }
 
-// refusedAlways is rule for a key nats-server v2.15.1 changes on no update: Apply refuses every
-// difference, quoting the server's refusal.
 func (rule Rule) refusedAlways(refusal string) Rule {
 	rule.refused = func(json.RawMessage) string { return serverRefuses(refusal) }
 	return rule
 }
 
-// serverRefuses is the reason Apply gives for a change nats-server refuses in place, with the
-// server's refusal quoted.
 func serverRefuses(refusal string) string {
 	return "nats-server makes no such change in place: " + strconv.Quote(refusal)
 }
 
-// The reasons Apply gives for a key no row declares that it leaves as the hub holds it.
 const (
 	noRule        = "no rule"
 	refusedNoRule = "Check holds no rule for this key, so Apply leaves it as the hub holds it"
 )
 
-// streamRules is the rule of each JSON key of a stream's configuration as nats-server v2.15.1
-// returns it (server.StreamConfig, server/stream.go:52-130). A default is the value
-// checkStreamCfgLocked (server/stream.go:1915) gives a create that omits the key: no consumer
-// limit, -1 (:1992-1997), and otherwise the zero value, which the server reports where the key's
-// field is not omitempty. A refusal quotes configUpdateCheckLocked (server/stream.go:2554), which
-// refuses to unseal a stream (:2579-2581), to turn per-message TTLs (:2607-2609) or message
-// schedules (:2617-2619) off, and to change the message counter (:2612-2614) or the persist mode
-// (:2621-2623). A stream's other keys an update sets back in place.
 var streamRules = map[string]Rule{
 	"name":                      declaredKey,
 	"description":               serverDefault(""),
@@ -651,16 +538,6 @@ var streamRules = map[string]Rule{
 	"metadata":                  declaredKey,
 }
 
-// consumerRules is the rule of each JSON key of a consumer's configuration as nats-server v2.15.1
-// returns it (server.ConsumerConfig, server/consumer.go:89-142). A default is the value
-// setConsumerConfigDefaults (server/consumer.go:611) gives a create of the declared pull durable of
-// explicit acknowledgement that omits the key: a pull consumer waits for 512 requests at most
-// (:670-672, JSWaitQueueDefaultMax); and otherwise the zero value, which the server reports where
-// the key's field is not omitempty. A refusal quotes checkNewConsumerConfig
-// (server/consumer.go:2537), which refuses a change of the deliver policy (:2542-2544), direct
-// (:2550-2552) or sourcing (:2553-2555), the start sequence (:2556-2558) or time (:2559-2567), the
-// replay policy (:2571-2573), heartbeats (:2574-2576), flow control (:2577-2579) or the waiting
-// requests (:2594-2596). A consumer's other keys an update sets back in place.
 var consumerRules = map[string]Rule{
 	"durable_name":       declaredKey,
 	"name":               declaredKey,
@@ -706,32 +583,19 @@ func StreamRules() map[string]Rule { return maps.Clone(streamRules) }
 // (consumerRules).
 func ConsumerRules() map[string]Rule { return maps.Clone(consumerRules) }
 
-// keyDifference is one key of a configuration on the hub that differs from its rule, other than a
-// declared field, with what Apply does about it.
 type keyDifference struct {
-	// key is the JSON key, or metadata.<key> for a metadata key.
 	key                string
 	declared, deployed string
-	// refused is why Apply leaves the key as the hub holds it, "" for a key Apply sets back.
-	refused string
-	// value is the JSON Apply sets the key to, nil where Apply removes the key.
-	value json.RawMessage
+	refused            string
+	value              json.RawMessage
 }
 
-// difference is k as a difference of the stream, or of its consumer, that it is a key of.
 func (k keyDifference) difference(stream, consumer string) Difference {
 	return Difference{Stream: stream, Consumer: consumer, Field: k.key, Declared: k.declared, Deployed: k.deployed}
 }
 
-// metadataPrefix is the prefix of a metadata key's name in a difference.
 const metadataPrefix = "metadata."
 
-// keyDifferences are the keys in which held, a configuration as nats-server returns it, differs
-// from rules, ordered by key: each key whose rule is RuleServerDefault and that held holds at
-// another value than the default (sameJSON), absence counting as a value; each key held holds that
-// rules has no rule for; and each key of held's metadata that declaredMetadata does not hold and
-// that is not the server's own (bus.OwnMetadata), whose default is absence. A RuleDeclared key
-// other than the metadata is streamFields' or consumerFields' to compare.
 func keyDifferences(rules map[string]Rule, held rawConfig, declaredMetadata map[string]string) ([]keyDifference, error) {
 	keys := slices.Collect(maps.Keys(held))
 	for key, rule := range rules {
@@ -768,8 +632,6 @@ func keyDifferences(rules map[string]Rule, held rawConfig, declaredMetadata map[
 	return differences, nil
 }
 
-// sameJSON reports whether a and b, two JSON values or nil for an absent one, are the same value:
-// numbers compared as numbers, objects and arrays element by element.
 func sameJSON(a, b json.RawMessage) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
@@ -782,7 +644,6 @@ func sameJSON(a, b json.RawMessage) bool {
 	return sameValue(va, vb)
 }
 
-// decodeJSON is value decoded with each number kept as its text.
 func decodeJSON(value json.RawMessage) (any, error) {
 	decoder := json.NewDecoder(bytes.NewReader(value))
 	decoder.UseNumber()
@@ -791,7 +652,6 @@ func decodeJSON(value json.RawMessage) (any, error) {
 	return decoded, err
 }
 
-// sameValue reports whether a and b, two decoded JSON values (decodeJSON), are the same value.
 func sameValue(a, b any) bool {
 	switch a := a.(type) {
 	case json.Number:
@@ -822,10 +682,6 @@ func sameValue(a, b any) bool {
 	}
 }
 
-// showJSON is value, a JSON value, as a line shows it: compact, with each character escaped that
-// JSON requires or that strconv.IsPrint refuses (escapeUnprintable), and no other, or "absent" for
-// nil. A value it cannot decode or encode again shows as it is held, with the same escapes of
-// escapeUnprintable, so no path prints a refused rune raw.
 func showJSON(value json.RawMessage) string {
 	if value == nil {
 		return "absent"
@@ -843,13 +699,6 @@ func showJSON(value json.RawMessage) string {
 	return escapeUnprintable(strings.TrimSuffix(shown.String(), "\n"))
 }
 
-// escapeUnprintable is shown, a compact JSON encoding or a value as the hub holds it, with each
-// rune strconv.IsPrint refuses written as JSON's \u escape of it, or of its UTF-16 surrogate pair
-// for a rune above U+FFFF. encoding/json escapes the bytes below 0x20, U+2028, U+2029 and invalid
-// UTF-8, but writes DEL, the C1 controls and the bidi controls as they are, and a value the hub
-// holds may hold any of them. A compact encoding holds such a rune only inside a string, where the
-// escape stands for the same rune, so the result is the same JSON value; one of printable runes
-// alone is shown as it is.
 func escapeUnprintable(shown string) string {
 	first := strings.IndexFunc(shown, func(r rune) bool { return !strconv.IsPrint(r) })
 	if first < 0 {
@@ -870,8 +719,6 @@ func escapeUnprintable(shown string) string {
 	return string(escaped)
 }
 
-// appendEscape is b with JSON's escape of unit, a UTF-16 code unit, appended: \u and four
-// lowercase hex digits, as encoding/json writes one.
 func appendEscape(b []byte, unit rune) []byte {
 	const hex = "0123456789abcdef"
 	return append(b, '\\', 'u', hex[unit>>12&0xF], hex[unit>>8&0xF], hex[unit>>4&0xF], hex[unit&0xF])

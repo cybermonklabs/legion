@@ -48,15 +48,6 @@ func (s *natsStore) Publish(ctx context.Context, msg *nats.Msg) (bool, error) {
 	return ack.Duplicate, nil
 }
 
-// storeError marks the store's own answers (Store): a refusal for want of room as ErrStoreFull,
-// and as ErrRefused every other error after which nothing of the write can be stored. Those are
-// the server's refusals, a JetStream API error or, for a publish, no stream answering it at all
-// (nats.ErrNoStreamResponse: js.PublishMsg's no-responders answer on every attempt), and the
-// refusals nats.go v1.55.0 makes before it writes anything (refusedBeforeSending). Every other
-// error is left unmarked, since the server may have stored the write: a timeout, a context's end,
-// nats.ErrDisconnected when a reconnect fails a waiting request, nats.ErrConnectionClosed (nats.go
-// returns it both before sending and to a request waiting on its reply), nats.ErrInvalidJSAck and
-// a write error.
 func storeError(err error) error {
 	var refusal *nats.APIError
 	switch {
@@ -68,13 +59,10 @@ func storeError(err error) error {
 	return err
 }
 
-// refusedBeforeSending reports whether err is one of the refusals nats.go v1.55.0 makes before it
-// writes a message to the connection (Conn.publish, RequestMsgWithContext), or bodies.Put's
-// refusal of a name: none can leave anything stored.
 func refusedBeforeSending(err error) bool {
 	for _, before := range []error{
-		nats.ErrMaxPayload,           // the message is above the server's max_payload
-		nats.ErrReconnectBufExceeded, // reconnecting, with no room to buffer it
+		nats.ErrMaxPayload,
+		nats.ErrReconnectBufExceeded,
 		nats.ErrConnectionDraining,
 		nats.ErrBadSubject,
 		nats.ErrHeadersNotSupported,

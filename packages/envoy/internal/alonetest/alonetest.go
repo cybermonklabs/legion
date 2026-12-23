@@ -14,7 +14,6 @@ import (
 	"testing"
 )
 
-// measuredPrefix begins each line Measured logs, which Run counts.
 const measuredPrefix = "measured alone: "
 
 // Child reports whether this process is the run that env marks: the run of one test alone that
