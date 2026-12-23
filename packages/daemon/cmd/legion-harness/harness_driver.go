@@ -352,7 +352,7 @@ func lostExecutor(dir string, err error) error {
 	return fmt.Errorf("the executor lost its record directory %s: %w; start it again", dir, err)
 }
 
-// newHarnessRunCommand is `legion harness run`: the gateway, a driver and an executor in this
+// newHarnessRunCommand is `legion-harness run`: the gateway, a driver and an executor in this
 // process, serving ACP on --stdio or --listen. It brings the log's schema forward itself, as a
 // one-process harness has no operator step; on exit its driver releases every lease it holds.
 func newHarnessRunCommand(stdout, stderr io.Writer) *cobra.Command {
@@ -372,7 +372,7 @@ func newHarnessRunCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd.RunE = cli.Runs(func(ctx context.Context, _ []string) int {
 		logger := slog.New(slog.NewTextHandler(stderr, nil))
 		if err := runHarness(ctx, hf, df, ef, cmd.InOrStdin(), stdout, logger); err != nil && ctx.Err() == nil {
-			fmt.Fprintf(stderr, "legion harness run: %v\n", err)
+			fmt.Fprintf(stderr, "legion-harness run: %v\n", err)
 			return 1
 		}
 		return 0
@@ -391,7 +391,7 @@ func releaseIdleHeap(ctx context.Context, logger *slog.Logger) (activity func(in
 	var mu sync.Mutex
 	var active int
 	var idleSince time.Time
-	logger.Info("legion harness: idle", "idle_since_us", time.Now().UnixMicro())
+	logger.Info("legion-harness: idle", "idle_since_us", time.Now().UnixMicro())
 	go func() {
 		defer close(done)
 		timer := time.NewTimer(quiet)
@@ -418,7 +418,7 @@ func releaseIdleHeap(ctx context.Context, logger *slog.Logger) (activity func(in
 				debug.FreeOSMemory()
 				lastRelease, lastIdle = time.Now(), idleSince
 				mu.Unlock()
-				logger.Info("legion harness: idle", "idle_since_us", lastIdle.UnixMicro())
+				logger.Info("legion-harness: idle", "idle_since_us", lastIdle.UnixMicro())
 			}
 		}
 	}()
@@ -520,7 +520,7 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 	return driverErr
 }
 
-// newHarnessDriverCommand is `legion harness driver`: a driver alone, which drives every session
+// newHarnessDriverCommand is `legion-harness driver`: a driver alone, which drives every session
 // whose lease it takes and reaches each session's executor through the log's registry.
 func newHarnessDriverCommand(_, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
@@ -537,7 +537,7 @@ func newHarnessDriverCommand(_, stderr io.Writer) *cobra.Command {
 	cmd.RunE = cli.Runs(func(ctx context.Context, _ []string) int {
 		logger := slog.New(slog.NewTextHandler(stderr, nil))
 		if err := runHarnessDriver(ctx, dsnFile, df, toolUser, logger); err != nil && ctx.Err() == nil {
-			fmt.Fprintf(stderr, "legion harness driver: %v\n", err)
+			fmt.Fprintf(stderr, "legion-harness driver: %v\n", err)
 			return 1
 		}
 		return 0
@@ -577,7 +577,7 @@ func runHarnessDriver(ctx context.Context, dsnFile string, df driverFlags, toolU
 	return d.Run(ctx)
 }
 
-// newHarnessExecutorCommand is `legion harness executor`: an executor alone, serving the
+// newHarnessExecutorCommand is `legion-harness executor`: an executor alone, serving the
 // executor protocol over HTTP on a loopback address to drivers that send its token, and
 // registered in the log so drivers find it by its id.
 func newHarnessExecutorCommand(_, stderr io.Writer) *cobra.Command {
@@ -598,7 +598,7 @@ func newHarnessExecutorCommand(_, stderr io.Writer) *cobra.Command {
 	cmd.RunE = cli.Runs(func(ctx context.Context, _ []string) int {
 		logger := slog.New(slog.NewTextHandler(stderr, nil))
 		if err := runHarnessExecutor(ctx, dsnFile, id, listen, tokenFile, url, ef, logger); err != nil && ctx.Err() == nil {
-			fmt.Fprintf(stderr, "legion harness executor: %v\n", err)
+			fmt.Fprintf(stderr, "legion-harness executor: %v\n", err)
 			return 1
 		}
 		return 0
@@ -671,7 +671,7 @@ func runHarnessExecutor(ctx context.Context, dsnFile, id, listen, tokenFile, url
 		_ = ln.Close()
 		return fmt.Errorf("register executor %s: %w", id, err)
 	}
-	logger.Info("legion harness executor: serving", "id", id, "url", url, "incarnation", incarnation)
+	logger.Info("legion-harness executor: serving", "id", id, "url", url, "incarnation", incarnation)
 	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
@@ -693,7 +693,7 @@ func runHarnessExecutor(ctx context.Context, dsnFile, id, listen, tokenFile, url
 	return nil
 }
 
-// newHarnessMigrateCommand is `legion harness migrate`: the operator's step that brings the log's
+// newHarnessMigrateCommand is `legion-harness migrate`: the operator's step that brings the log's
 // schema forward, with a login that owns it. Every other harness command but `run` refuses an
 // older schema.
 func newHarnessMigrateCommand(stdout, stderr io.Writer) *cobra.Command {
@@ -707,18 +707,18 @@ func newHarnessMigrateCommand(stdout, stderr io.Writer) *cobra.Command {
 	registerHarnessConfig(cmd, nil, nil)
 	cmd.RunE = cli.Runs(func(ctx context.Context, _ []string) int {
 		if dsnFile == "" {
-			fmt.Fprintln(stderr, "legion harness migrate: --postgres-dsn-file names no file")
+			fmt.Fprintln(stderr, "legion-harness migrate: --postgres-dsn-file names no file")
 			return 1
 		}
 		log, err := dialHarnessLog(ctx, harnessFlags{dsnFile: dsnFile}, sessionlog.Config{})
 		if err != nil {
-			fmt.Fprintf(stderr, "legion harness migrate: %v\n", err)
+			fmt.Fprintf(stderr, "legion-harness migrate: %v\n", err)
 			return 1
 		}
 		defer log.Close()
 		n, err := log.Migrate(ctx)
 		if err != nil {
-			fmt.Fprintf(stderr, "legion harness migrate: %v\n", err)
+			fmt.Fprintf(stderr, "legion-harness migrate: %v\n", err)
 			return 1
 		}
 		fmt.Fprintf(stdout, "applied %d migrations\n", n)

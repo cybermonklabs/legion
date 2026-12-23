@@ -9,7 +9,7 @@ diff --git a/packages/daemon/cmd/legion-harness/harness_driver.go b/packages/dae
  	"os/user"
  	"path/filepath"
  	"regexp"
-@@ -445,7 +446,25 @@
+@@ -508,7 +509,25 @@
  	driverCtx, stopDriver := context.WithCancel(ctx)
  	driven := make(chan error, 1)
  	go func() { driven <- d.Run(driverCtx) }()
@@ -17,7 +17,7 @@ diff --git a/packages/daemon/cmd/legion-harness/harness_driver.go b/packages/dae
 +	served := func() error {
 +		binary, err := os.Executable()
 +		if err != nil { return err }
-+		args := []string{"harness", "gateway", "--postgres-dsn-file", hf.dsnFile,
++		args := []string{"gateway", "--postgres-dsn-file", hf.dsnFile,
 +			"--agent", hf.agent, "--executor-id", hf.executorID,
 +			"--agents-dir", df.agentsDir, "--models-file", df.modelsFile}
 +		for _, dir := range df.skillDirs { args = append(args, "--skills-dir", dir) }

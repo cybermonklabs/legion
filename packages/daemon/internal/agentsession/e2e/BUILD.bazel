@@ -78,14 +78,12 @@ TOOLUSER_TESTS = [
 E2E_ENV = {
     "LEGION_HARNESS_E2E_HARNESS": "$(rlocationpath //packages/daemon/cmd/legion-harness)",
     "LEGION_HARNESS_E2E_HISTORYFIXTURE": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/historyfixture)",
-    "LEGION_HARNESS_E2E_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
     "LEGION_HARNESS_E2E_MOCKMODEL": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/mockmodel)",
     "LEGION_HARNESS_E2E_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)",
 }
 
 # keep
 E2E_DATA = glob(["testdata/**"]) + [
-    "//packages/daemon/cmd/legion",
     "//packages/daemon/cmd/legion-harness",
     "//packages/daemon/cmd/legion-toolwrap",
     "//packages/daemon/internal/agentsession/e2e/historyfixture",
@@ -142,12 +140,10 @@ go_test(
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/agentsession/toolwrap",
-        "//packages/daemon/internal/leakguard/leakguardtest",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/legionacp",
-        "//packages/envoy/programfile",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",

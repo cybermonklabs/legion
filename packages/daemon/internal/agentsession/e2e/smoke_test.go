@@ -52,7 +52,7 @@ func TestASignalDuringListenerStartupExitsCleanly(t *testing.T) {
 				if p.err != nil {
 					t.Fatalf("%s exited with %v on SIGTERM during listener startup:\n%s", p.role, p.err, tail(p.log))
 				}
-				if output := tail(p.log); strings.Contains(output, "legion harness "+command+":") {
+				if output := tail(p.log); strings.Contains(output, "legion-harness "+command+":") {
 					t.Fatalf("%s printed a command error on SIGTERM:\n%s", p.role, output)
 				}
 			})
@@ -100,7 +100,7 @@ func holdListenerStartup(t *testing.T, dsn string, nth int32) (string, <-chan st
 				if _, err := io.ReadFull(conn, startup[4:]); err != nil {
 					return
 				}
-				if bytes.Contains(startup, []byte("\x00application_name\x00legion harness listen\x00")) && seen.Add(1) == nth {
+				if bytes.Contains(startup, []byte("\x00application_name\x00legion-harness listen\x00")) && seen.Add(1) == nth {
 					close(blocked)
 					_, _ = io.Copy(io.Discard, conn)
 					return

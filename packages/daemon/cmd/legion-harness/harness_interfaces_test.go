@@ -41,11 +41,11 @@ func TestNoTodoTool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tree := range []string{treeOf(newHarnessRoot(io.Discard, io.Discard).Commands()[0]), string(golden)} {
+	for _, tree := range []string{treeOf(newHarnessRoot(io.Discard, io.Discard)), string(golden)} {
 		found := false
 		for line := range strings.SplitSeq(tree, "\n") {
 			path, _, _ := strings.Cut(line, "\t")
-			if sub, ok := strings.CutPrefix(path, "legion harness "); ok {
+			if sub, ok := strings.CutPrefix(path, "legion-harness "); ok {
 				found = true
 				if isTodo(sub) {
 					t.Errorf("the harness exposes a to-do command: %s", path)
@@ -92,16 +92,16 @@ func TestNoTodoTool(t *testing.T) {
 		}
 	}
 	token := writeFile(t, "token", tokenText+"\n")
-	args := []string{"harness", "client", "--connect", ln.Addr().String(), "--token-file", token, "--legion"}
+	args := []string{"client", "--connect", ln.Addr().String(), "--token-file", token, "--legion"}
 	const newSession = `session/new {"cwd":"/w","mcpServers":[]}`
-	if code, _, stderr := legionRun(t, append(args, newSession, `_dev.theorem.legion/state {"sessionId":"$1.sessionId"}`)...); code != 0 {
+	if code, _, stderr := harnessRun(t, append(args, newSession, `_dev.theorem.legion/state {"sessionId":"$1.sessionId"}`)...); code != 0 {
 		t.Fatalf("the gateway did not serve its ACP and Legion positive controls (exit %d): %s", code, stderr)
 	}
 	// ACP does not have a discovery method for arbitrary RPC names.
 	for _, prefix := range []string{"session/", "_dev.theorem.legion/"} {
 		for _, name := range []string{"todo", "todos", "todo/list", "todo/write", "todo_list", "todo_write", "todoList", "todoWrite"} {
 			method := prefix + name
-			_, stdout, stderr := legionRun(t, append(args, method+` {}`)...)
+			_, stdout, stderr := harnessRun(t, append(args, method+` {}`)...)
 			got := clientMessages(t, stdout)
 			if len(got) == 0 {
 				t.Fatalf("the gateway did not answer %s: %s", method, stderr)

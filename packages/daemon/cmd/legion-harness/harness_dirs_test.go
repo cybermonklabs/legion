@@ -213,7 +213,7 @@ func (r *harnessDirsRig) start(t *testing.T, work, command, listener string, ext
 		t.Fatal(err)
 	}
 	defer file.Close()
-	args := []string{"harness", command, listener, addr, "--postgres-dsn-file", r.dsnFile, "--toolwrap", r.toolwrap}
+	args := []string{command, listener, addr, "--postgres-dsn-file", r.dsnFile, "--toolwrap", r.toolwrap}
 	cmd := exec.Command(harnessExecutable(t), append(args, extra...)...)
 	cmd.Dir = work
 	cmd.Env = append(os.Environ(), testMainEnv+"=1", "XDG_CACHE_HOME="+r.cache)
@@ -266,7 +266,7 @@ func (r *harnessDirsRig) requireWorkspace(t *testing.T, p *harnessDirsProcess, w
 	if err != nil {
 		t.Fatal(err)
 	}
-	code, out, stderr := legionRun(t, "harness", "client", "--connect", p.addr, "--token-file", r.tokenFile,
+	code, out, stderr := harnessRun(t, "client", "--connect", p.addr, "--token-file", r.tokenFile,
 		`session/new {"cwd":`+string(cwd)+`,"mcpServers":[]}`)
 	if code != 0 {
 		t.Fatalf("session/new: exit %d\n%s\n%s", code, stderr, out)

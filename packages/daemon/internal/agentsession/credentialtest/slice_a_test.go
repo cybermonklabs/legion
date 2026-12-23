@@ -32,7 +32,6 @@ func TestCredentialFilesUnreadableOnOneHost(t *testing.T) {
 func runHarness(t *testing.T, files []File, env ...string) {
 	t.Helper()
 	for _, binary := range []struct{ env, path string }{
-		{"LEGION_HARNESS_E2E_LEGION", "/legion"},
 		{"LEGION_HARNESS_E2E_HARNESS", "/legion-harness"},
 		{"LEGION_HARNESS_E2E_TOOLWRAP", "/legion-toolwrap"},
 		{"LEGION_HARNESS_E2E_MOCKMODEL", "/mockmodel"},

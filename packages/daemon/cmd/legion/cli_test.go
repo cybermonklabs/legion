@@ -74,22 +74,6 @@ var legionFixture = sync.OnceValues(func() (string, error) {
 	return path, nil
 })
 
-// Stage the sibling once per test process, only when conformance needs it.
-var legionHarnessFixture = sync.OnceValues(func() (string, error) {
-	legion, err := legionFixture()
-	if err != nil {
-		return "", err
-	}
-	harness, err := fixturePath("LEGION_TEST_FIXTURE_HARNESS")
-	if err != nil {
-		return "", err
-	}
-	if err := copyFixtureExecutable(harness, filepath.Join(filepath.Dir(legion), harnessBinary)); err != nil {
-		return "", err
-	}
-	return legion, nil
-})
-
 func copyFixtureExecutable(from, to string) error {
 	src, err := os.Open(from)
 	if err != nil {
@@ -125,7 +109,6 @@ var legionCommands = [][]string{
 	{"review-read"}, {"review-read", "file"}, {"review-read", "diff"}, {"review-read", "ls"},
 	{"merge-history-report"}, {"reopened-report"},
 	{"tree-waits"},
-	{"harness"}, {"harness", "run"}, {"harness", "gateway"}, {"harness", "driver"}, {"harness", "executor"}, {"harness", "migrate"}, {"harness", "client"},
 	{"working-copy"},
 }
 
@@ -142,10 +125,7 @@ var legionHidden = [][]string{
 // If this test fails because it is brittle, delete it.
 func TestLegionConformance(t *testing.T) {
 	t.Parallel()
-	legion, err := legionHarnessFixture()
-	if err != nil {
-		t.Fatal(err)
-	}
+	legion := buildLegion(t)
 	recorder := clitest.NewRecorder(t)
 	env := []string{"LEGION_DAEMON_URL=" + recorder.URL()}
 	clitest.Conformance(t, legion, clitest.Case{
@@ -153,33 +133,6 @@ func TestLegionConformance(t *testing.T) {
 		Hidden:   legionHidden,
 		Env:      env,
 		Server:   recorder,
-	})
-	t.Run("harness-help", func(t *testing.T) {
-		want := []string{"client", "driver", "executor", "gateway", "migrate", "run"}
-		for _, completion := range []string{"__complete", "__completeNoDesc"} {
-			cmd := exec.CommandContext(testwait.Context(t), legion, completion, "help", "harness", "")
-			cmd.Env = env
-			out, err := cmd.Output()
-			if err != nil {
-				t.Fatalf("legion %s help harness: %v, stdout %q", completion, err, out)
-			}
-			var names []string
-			for line := range strings.Lines(string(out)) {
-				name, _, _ := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
-				if !strings.HasPrefix(name, ":") {
-					names = append(names, name)
-				}
-			}
-			if !slices.Equal(names, want) {
-				t.Errorf("legion %s help harness lists %q, want %q", completion, names, want)
-			}
-		}
-		cmd := exec.CommandContext(testwait.Context(t), legion, "help", "harness", "--bogus")
-		cmd.Env = env
-		out, err := cmd.CombinedOutput()
-		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 2 || !strings.Contains(string(out), "legion help: unknown flag: --bogus") {
-			t.Errorf("legion help harness --bogus: %v, output %q; want exit 2 with an unknown flag error", err, out)
-		}
 	})
 	t.Run("hidden", func(t *testing.T) {
 		var groups [][]string
@@ -232,6 +185,7 @@ func TestCobraBuiltinsRefuseAWordTheyDoNotKnow(t *testing.T) {
 		{[]string{"completion", "powershell", "extra"}, 2, `legion completion powershell: unexpected argument "extra"`},
 		{[]string{"help", "nope"}, 2, `legion help: unknown help topic "nope"`},
 		{[]string{"help", "claims", "frob"}, 2, `legion help: unknown help topic "claims frob"`},
+		{[]string{"help", "harness"}, 2, `legion help: unknown help topic "harness"`},
 		{[]string{"help"}, 0, ""},
 		{[]string{"help", "claims", "spawn"}, 0, ""},
 		{[]string{"help", "launcher", "role-init"}, 0, ""},

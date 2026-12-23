@@ -2,7 +2,7 @@
 # gazelle:exclude prepush_fixture.go
 # gazelle:exclude legion_dependencies_test.go
 
-load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 load(":cli-test-env.bzl", "LEGION_TEST_ENV")  # keep
 
 go_library(
@@ -154,13 +154,9 @@ go_test(
         exclude = ["legion_dependencies_test.go"],
     ),  # keep
     args = [
-        "-test.skip",
-        anchored(["TestHarnessExecsItsSibling"]),
         "-test.parallel=4",
     ],  # keep
     data = glob(["testdata/**"]) + [
-        "//packages/daemon/cmd/legion-harness",  # keep
-        "//packages/daemon/cmd/legion-toolwrap",  # keep
         ":git_closer_fixture",  # keep
         ":git_descriptor_fixture",  # keep
         ":git_host_fixture",  # keep
@@ -280,22 +276,6 @@ go_test(
         "@org_golang_x_net//http2/hpack",
         "@org_golang_x_sys//unix",
     ],
-)
-
-# keep
-go_test_part(
-    name = "legion_harness_exec_test",
-    size = "small",
-    timeout = "short",
-    of = "legion_test",
-    args = [
-        "-test.run",
-        anchored(["TestHarnessExecsItsSibling"]),
-    ],
-    deadline = 55,
-    services = [],
-    shared = True,
-    tags = [],
 )
 
 # Each part inspects one release platform without linking the Legion test binary.

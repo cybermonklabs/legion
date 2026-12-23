@@ -1,8 +1,7 @@
 kind: Fixed
 body: >-
-  Legion commands no longer load the harness's model clients on startup. Use `legion harness`
-  as before; the worker image and release archive install `legion-harness` and its tool supervisor
-  beside `legion`.
+  Run `legion-harness` directly. Legion commands do not load the harness's model clients.
+  The worker image and release archive install `legion-harness` and `legion-toolwrap` beside `legion`.
 time: 2026-12-23T09:37:06Z
 custom:
     Issue: INFRA-9156

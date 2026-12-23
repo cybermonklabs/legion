@@ -21,11 +21,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/cli"
 )
 
-// harnessCommands are the constructors of `legion harness`'s commands, in the order they were
+// harnessCommands are the constructors of `legion-harness`'s commands, in the order they were
 // registered.
 var harnessCommands []func(stdout, stderr io.Writer) *cobra.Command
 
-// registerHarnessCommand adds a command under `legion harness`. A file of this package that
+// registerHarnessCommand adds a command under `legion-harness`. A file of this package that
 // declares one calls it from its own init function, so adding a command edits no other file.
 // stderr is the URL rule's writer (redact.Writer), as every command's own is.
 func registerHarnessCommand(newCommand func(stdout, stderr io.Writer) *cobra.Command) {
@@ -36,13 +36,22 @@ func init() {
 	registerHarnessCommand(newHarnessGatewayCommand)
 }
 
-// newHarnessCommand is `legion harness`, the agent harness: sessions that are ordered event logs
+// newHarnessRoot is `legion-harness`, the agent harness: sessions that are ordered event logs
 // in a Postgres database of their own, served to clients over ACP.
-func newHarnessCommand(stdout, stderr io.Writer) *cobra.Command {
-	cmd := cli.Group(&cobra.Command{Use: "harness", Short: "run the agent harness: sessions kept as event logs in Postgres, served over ACP"})
+func newHarnessRoot(stdout, stderr io.Writer) *cobra.Command {
+	cmd := cli.Group(&cobra.Command{
+		Use:           "legion-harness",
+		Short:         "run the agent harness: sessions kept as event logs in Postgres, served over ACP",
+		SilenceErrors: true,
+		SilenceUsage:  true,
+	})
 	for _, newCommand := range harnessCommands {
 		cmd.AddCommand(newCommand(stdout, stderr))
 	}
+	cmd.CompletionOptions.DisableDefaultCmd = true
+	cmd.SetOut(stdout)
+	cmd.SetErr(stderr)
+	cmd.SetHelpCommand(cli.NewHelpCommand())
 	return cmd
 }
 
@@ -158,7 +167,7 @@ func (f harnessFlags) readCallers() ([]access.Caller, error) {
 	return callers, nil
 }
 
-// newHarnessGatewayCommand is `legion harness gateway`: the ACP gateway alone, for a deployment
+// newHarnessGatewayCommand is `legion-harness gateway`: the ACP gateway alone, for a deployment
 // whose drivers and executors run in other processes.
 func newHarnessGatewayCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
@@ -174,7 +183,7 @@ func newHarnessGatewayCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd.RunE = cli.Runs(func(ctx context.Context, _ []string) int {
 		logger := slog.New(slog.NewTextHandler(stderr, nil))
 		if err := runHarnessGateway(ctx, flags, routes, cmd.InOrStdin(), stdout, logger); err != nil && ctx.Err() == nil {
-			fmt.Fprintf(stderr, "legion harness gateway: %v\n", err)
+			fmt.Fprintf(stderr, "legion-harness gateway: %v\n", err)
 			return 1
 		}
 		return 0
@@ -220,8 +229,8 @@ func runHarnessGateway(ctx context.Context, flags harnessFlags, routes routeFlag
 }
 
 // openHarnessLog opens the log in the database the DSN file names, with cfg, and refuses a
-// schema older than this binary's: bringing it forward is the operator's step, `legion harness
-// migrate`, since a serving role need not own the schema.
+// schema older than this binary's: bringing it forward is the operator's step,
+// `legion-harness migrate`, since a serving role need not own the schema.
 func openHarnessLog(ctx context.Context, flags harnessFlags, cfg sessionlog.Config) (*sessionlog.PG, error) {
 	log, err := dialHarnessLog(ctx, flags, cfg)
 	if err != nil {
@@ -230,7 +239,7 @@ func openHarnessLog(ctx context.Context, flags harnessFlags, cfg sessionlog.Conf
 	if err := log.CheckSchema(ctx); err != nil {
 		log.Close()
 		if errors.Is(err, sessionlog.ErrSchemaOld) {
-			return nil, fmt.Errorf("%w; run `legion harness migrate --postgres-dsn-file %s` first", err, flags.dsnFile)
+			return nil, fmt.Errorf("%w; run `legion-harness migrate --postgres-dsn-file %s` first", err, flags.dsnFile)
 		}
 		return nil, fmt.Errorf("read the log's schema version: %w", err)
 	}
@@ -270,7 +279,7 @@ func listenGateway(ctx context.Context, g *gateway.Gateway, endpoint gatewayEndp
 		return fmt.Errorf("listen: %w", err)
 	}
 	defer ln.Close()
-	logger.Info("legion harness: serving ACP", "address", ln.Addr().String())
+	logger.Info("legion-harness: serving ACP", "address", ln.Addr().String())
 	return g.Serve(ctx, ln, endpoint.callers)
 }
 

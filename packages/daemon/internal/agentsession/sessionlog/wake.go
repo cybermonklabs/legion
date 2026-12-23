@@ -16,7 +16,7 @@ import (
 const (
 	// listenApplication is the application_name of a Wake or Follow connection, by which an
 	// operator, or a test that cuts it, finds it in pg_stat_activity.
-	listenApplication = "legion harness listen"
+	listenApplication = "legion-harness listen"
 	// listenBuffer is how many values Wake or Follow holds for a reader that is busy.
 	listenBuffer = 256
 	// redialFirst and redialMax bound the wait between two dials of a connection that dropped:
