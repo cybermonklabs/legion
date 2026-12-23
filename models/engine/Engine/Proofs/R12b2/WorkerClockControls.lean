@@ -79,6 +79,52 @@ theorem bootedBudgetFork (merge : OpaqueMerge.State) :
   cases step
   exact (by assumption : False)
 
+private def ordinaryEnd : TimedFleet.Event := .base (.engine (.engine (.attemptEnded 7)))
+
+private def naturallyEnded (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := dueSample merge
+  let f := NativeTiming.mapDaemon s.fleet fun d => {
+    d with attempts := put d.attempts 7 (some ⟨key, .worker, .ended⟩) }
+  { s with fleet := f, native := s.native.captureFleet s.fleet ordinaryEnd f }
+
+/-- The budget guard must arbitrate with ordinary runtime termination. From
+empty boot the worker is live at the budget, but the unclassified end can
+consume that state, leaving exhaustion disabled and the issue unchanged. -/
+theorem naturalEndCanConsumeSpentWorker (merge : OpaqueMerge.State) :
+    ∃ before after : RuleRunner.State,
+      RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) before ∧
+      (world before).daemon.attempts 7 = some ⟨key, .worker, .running⟩ ∧
+      ({} : NativeTiming.Limits).workerBudget key.issue ≤ before.native.spent 7 ∧
+      RuleRunner.Step Original before .daemon (.fleet ordinaryEnd) after ∧
+      (world after).daemon.attempts 7 = some ⟨key, .worker, .ended⟩ ∧
+      after.native.workers.exhausted 7 = none ∧
+      (world after).dispatch.issues key.issue = (world before).dispatch.issues key.issue ∧
+      ∀ p next, ¬ RuleRunner.Step Original after p (.workerClock (.exhaust 7)) next := by
+  let s := dueSample merge
+  let t := (naturallyEnded merge).fleet
+  let attempt : Attempt := ⟨key, .worker, .running⟩
+  have endMove : TimedFleet.Step s.fleet .daemon ordinaryEnd t :=
+    .base s.fleet .daemon (.engine (.engine (.attemptEnded 7))) _
+      (.engine s.fleet.fleet .daemon (.engine (.attemptEnded 7)) _
+        (.engine _ _ _ _ (.endAttempt _ 7 attempt rfl (by decide)) rfl) trivial trivial)
+      trivial ⟨attempt, rfl, rfl⟩
+  have drain : Original.permitsDrainFleet s ordinaryEnd t := by
+    refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ no; cases kind <;> cases no
+    · rintro _ ⟨kind, _⟩ no; cases kind <;> cases no
+  have step : RuleRunner.Step Original s .daemon (.fleet ordinaryEnd) (naturallyEnded merge) :=
+    .fleet s (.native endMove) (by intro i h; cases h) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ drain
+  obtain ⟨boot, _, _, _, _⟩ := WorkerLaunch.runningWorkerFromBoot merge
+  refine ⟨s, naturallyEnded merge, .next boot (clockStep Original rfl rfl rfl rfl), rfl, Nat.le_refl 1,
+    step, rfl, rfl, rfl, ?_⟩
+  intro p next move
+  cases move
+  cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _›
+  have impossible : some ⟨key, .worker, .ended⟩ = (some ⟨_, .worker, .running⟩ : Option Attempt) := by assumption
+  cases impossible
+
+#print axioms naturalEndCanConsumeSpentWorker
+
 #print axioms bootedHeartbeatFork
 #print axioms bootedBudgetFork
 
