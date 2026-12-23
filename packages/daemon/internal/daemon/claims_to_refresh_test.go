@@ -480,9 +480,9 @@ func TestTheStateCountsWhatADegradedDaemonCannotRefresh(t *testing.T) {
 	if count != 1 {
 		t.Fatalf("%s = %d on a daemon that can relaunch onto no plugin, want 1: the claim in a turn begun before the boot", api.ClaimsToRefreshField, count)
 	}
-	for token, want := range map[claim.Token]supervise.ClaimState{working: supervise.StateWorking, idle: supervise.StateIdle} {
-		if c := d.claim(token); c.Generation != 1 || c.State != string(want) {
-			t.Fatalf("the stale claim = %+v, want untouched: the count is of claims the lane has left, not of relaunches made", c)
+	for token, inTurn := range map[claim.Token]bool{working: true, idle: false} {
+		if c := d.claim(token); c.Generation != 1 || c.State != string(api.ClaimRunning) || c.InTurn != inTurn {
+			t.Fatalf("the stale claim = %+v, want untouched (running, in a turn %t): the count is of claims the lane has left, not of relaunches made", c, inTurn)
 		}
 	}
 }

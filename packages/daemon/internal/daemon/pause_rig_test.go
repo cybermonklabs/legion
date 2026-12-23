@@ -199,10 +199,11 @@ func (r *pauseRuntime) launchesOf(token claim.Token) []waveLaunch {
 // boots with the rate and the burst such a file loads to. Ten claims a stopped daemon left
 // mid-launch all launch at the boot, while the test clock stands at the boot's moment: each writes
 // a wake line that says it was not paced, waited nothing and names rate 0, and no launch waits for
-// a turn. The pause answers 200 and stops ten idle roles, and a wake of each is held as its start
-// row. The resume answers 200 and releases every row the store read held, and each held start
-// launches its role at once, unpaced, with the clock still at the boot's moment. A pacing of any
-// rate would let out its burst and hold every other launch until the clock moved.
+// a turn. The pause answers 200 and stops ten idle roles, and a message to each only marks its
+// claim: the pause holds no start of them (workflow's listenerWake, markMessage). The resume
+// answers 200, releases every row the store read held, and starts each stopped role itself
+// (workflow's projectResumed), at once and unpaced, with the clock still at the boot's moment. A
+// pacing of any rate would let out its burst and hold every other launch until the clock moved.
 func TestADaemonWithNoPacingSettingLetsEveryWakeOutAndHoldsAPause(t *testing.T) {
 	t.Parallel()
 	const roles = 10
@@ -273,6 +274,16 @@ func TestADaemonWithNoPacingSettingLetsEveryWakeOutAndHoldsAPause(t *testing.T) 
 		r.applyFact("listener", fmt.Sprintf("wake-%d", i), intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token),
 			At: r.clock.Now(), Report: fmt.Sprintf("report-%d", i)})
 	}
+	for _, token := range idle {
+		testwait.Eventually(t, fmt.Sprintf("%s's message to mark its claim", token), func() bool {
+			var marked bool
+			if err := r.pool.QueryRow(r.ctx, `select message_mark_at is not null from claims where token = $1`,
+				string(token)).Scan(&marked); err != nil {
+				t.Fatalf("read %s's message mark: %v", token, err)
+			}
+			return marked
+		})
+	}
 	var held []record.PauseHeldRow
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -282,8 +293,8 @@ func TestADaemonWithNoPacingSettingLetsEveryWakeOutAndHoldsAPause(t *testing.T) 
 		t.Fatalf("read the rows the pause holds: %v", err)
 	}
 	for _, token := range idle {
-		if !slices.ContainsFunc(held, func(row record.PauseHeldRow) bool { return row.Claim == token }) {
-			t.Fatalf("the pause holds %+v, want a row of %s's held wake", held, token)
+		if slices.ContainsFunc(held, func(row record.PauseHeldRow) bool { return row.Claim == token }) {
+			t.Fatalf("the pause holds %+v, want no start of %s, whose message only marks its claim", held, token)
 		}
 	}
 
@@ -295,7 +306,7 @@ func TestADaemonWithNoPacingSettingLetsEveryWakeOutAndHoldsAPause(t *testing.T) 
 		unpacedLaunch(token, 0, mark)
 	}
 	if launched := r.rt.launches()[before:]; len(launched) != len(idle) {
-		t.Fatalf("%d launches after the resume (%+v), want one for each of the %d held wakes", len(launched), launched, len(idle))
+		t.Fatalf("%d launches after the resume (%+v), want one for each of the %d stopped roles", len(launched), launched, len(idle))
 	}
 	if strings.Contains(r.logs.String(), `"msg":"supervise: this launch waits for its turn in the wake pacing`) {
 		t.Fatal("a launch waited for its turn in the wake pacing, want none: this daemon paces nothing")

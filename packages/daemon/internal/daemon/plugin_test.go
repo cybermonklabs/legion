@@ -228,8 +228,8 @@ func TestABootWithNoControllerOfItsOwnRelaunchesNoIdleSession(t *testing.T) {
 	if resumes := rt.CallsOf("Resume"); len(resumes) != 0 {
 		t.Fatalf("the boot resumed %v, want nothing", resumes)
 	}
-	if c := d.claim(seed.idle); c.State != string(supervise.StateIdle) || c.Generation != 1 {
-		t.Fatalf("the idle session is %s at generation %d, want it left idle at 1", c.State, c.Generation)
+	if c := d.claim(seed.idle); c.State != string(api.ClaimRunning) || c.InTurn || c.Generation != 1 {
+		t.Fatalf("the idle session is %s (in a turn %t) at generation %d, want it left running out of a turn at 1", c.State, c.InTurn, c.Generation)
 	}
 }
 
@@ -255,7 +255,8 @@ func TestAMessageTurnOnAnIdleStaleSessionAcrossASweepEndsWithNoRelaunch(t *testi
 	sh := staleShim(t, record, seed.idleBootToken, false)
 	sh.send(shimwire.AgentStart{})
 	testwait.Eventually(t, "the message turn to put the idle session to work", func() bool {
-		return d.claim(seed.idle).State == string(supervise.StateWorking)
+		c := d.claim(seed.idle)
+		return c.State == string(api.ClaimRunning) && c.InTurn
 	})
 	swept := len(rt.CallsOf("ReconcileOrphans"))
 	testwait.Eventually(t, "a whole sweep while the message turn runs", func() bool {
@@ -265,10 +266,10 @@ func TestAMessageTurnOnAnIdleStaleSessionAcrossASweepEndsWithNoRelaunch(t *testi
 	sh.send(shimwire.AgentEnd{})
 
 	testwait.Eventually(t, "the message turn's end", func() bool {
-		return d.claim(seed.idle).State != string(supervise.StateWorking)
+		return !d.claim(seed.idle).InTurn
 	})
-	if c := d.claim(seed.idle); c.State != string(supervise.StateIdle) || c.Generation != 1 {
-		t.Fatalf("after its message turn the session is %s at generation %d, want it idle at 1", c.State, c.Generation)
+	if c := d.claim(seed.idle); c.State != string(api.ClaimRunning) || c.InTurn || c.Generation != 1 {
+		t.Fatalf("after its message turn the session is %s (in a turn %t) at generation %d, want it running out of a turn at 1", c.State, c.InTurn, c.Generation)
 	}
 	for _, msg := range []string{staleRelaunchMessage, staleHoldMessage} {
 		if lines := loggedOf(t, logs, msg, seed.idle); len(lines) != 0 {
