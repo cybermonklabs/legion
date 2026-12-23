@@ -36,7 +36,7 @@ var _ = declareRoute(routeDecl{
 		"Without ?at=, a before_merge check with branches compares only with matching heads. A branch name matches in every repository of the issue; `<owner>/<repo>:<branch>` matches only in that repository. Repository names ignore case. Branch names match exactly. " +
 		"If branch filtering leaves no heads, compared_nothing and pass_stands.reason are no_pull_request_on_branches. Repository scope is applied first: an empty ci_repo scope keeps no_pull_request_or_branch, repository_unreadable or read_failed instead. " +
 		"A before_merge check without branches compares only with the heads of pull requests on a branch that no check of the Verification document names, in any when, a branch counting as named only in the naming check's ci_repo repository where that check carries one; one that carries ci_repo uses that repository's heads alone. Where the issue has heads in its scope but none such, compared_nothing and pass_stands.reason are no_pull_request_on_branches. A check whose ci_repo is not a repository compares with nothing. This read answers a check that names no branch as it does any other. " +
-		"An after_merge check uses only attributed or linked merges into the repository's default branch. " +
+		"An after_merge check uses only merges that bring the issue's work to the repository's default branch. " +
 		"A default_branch check compares with the default branch alone. " +
 		"Other compared_nothing reasons are no_pull_request_or_branch (no repository or no pull request), repository_unreadable (the App cannot read the repository), read_failed and not_merged. " +
 		"Each check carries pass_stands {answer, roles, no_role, reason, subjects}. The answer is yes, no or unknown. " +
@@ -119,8 +119,8 @@ var _ = declareRoute(routeDecl{
 		"The repository name accepts letters, digits, " +
 		"periods, hyphens and underscores, but cannot be . or ... Links in the issue's own repository do not " +
 		"add a basis. Attribution alone selects pull requests in that repository.\n\n" +
-		"An after_merge check compares with the newest attributed or linked pull request that merged " +
-		"into each repository's default branch. Merges into other branches do not qualify. " +
+		"An after_merge check compares with the newest pull request that merged the issue's work into " +
+		"each repository's default branch, either directly or by landing an integration branch. " +
 		"Until there is an eligible merge the check compares with nothing (not_merged), unless a failed " +
 		"read leaves it unknown. If only linked work merged, Dispatch names the issue's own default branch " +
 		"without a merge when it knows the branch. No result in the issue's own repository counts there. If Dispatch cannot tell " +
@@ -140,8 +140,10 @@ var _ = declareRoute(routeDecl{
 		"GitHub can return 404 if asked to compare a commit that the requested repository does not hold.\n\n" +
 		"compared_nothing gives the reason a check has no bases. no_pull_request_or_branch means there is no " +
 		"basis to compare. repository_unreadable means the App cannot read the repository and Dispatch has no " +
-		"usable branch basis. read_failed means a Dispatch read failed. not_merged means an after_merge check " +
-		"has no attributed or linked merge into a default branch.\n\n" +
+		"usable branch basis. read_failed means a Dispatch read failed. With merged work but no cached " +
+		"default branch name, Dispatch must learn the branch from GitHub before it can select an after_merge " +
+		"basis. Without a GitHub reader this stays repository_unreadable or read_failed. not_merged means " +
+		"the issue's work has not merged into a default branch.\n\n" +
 		"For a branch basis, the commit must be on the branch and meet its merge requirement. A commit holds " +
 		"a merge if that merge is an ancestor or the same commit. Equality needs no GitHub read. Branch " +
 		"membership alone does not place a result if a required merge is unknown or absent.\n\n" +

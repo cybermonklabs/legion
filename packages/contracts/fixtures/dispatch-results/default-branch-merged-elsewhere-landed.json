@@ -3,8 +3,13 @@
     {
       "artifact_id": "00000000-0000-4000-8000-000000000001",
       "block_id": "k5",
-      "compared_nothing": "not_merged",
-      "compared_with": [],
+      "compared_with": [
+        {
+          "branch": "main",
+          "kind": "branch",
+          "merge_commit": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+        }
+      ],
       "issue_key": "ACME-1",
       "negative_control": "",
       "pass_stands": {

@@ -208,6 +208,7 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 		body         string
 		recordedRepo string
 		servingRepo  string
+		recordedBase string
 		fallback     bool
 		firstEmpty   bool
 		firstOther   bool
@@ -230,6 +231,8 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 			recordedRepo: "archive/infra", servingRepo: "current/infra", counts: true},
 		{name: "first matching basis is empty", firstEmpty: true},
 		{name: "only the first matching basis is compared", body: `{"status":"behind"}`, firstOther: true},
+		{name: "default-branch landing contains the recorded side merge", recordedBase: "slice/one", body: `{"status":"ahead"}`, counts: true},
+		{name: "default-branch merge does not contain the recorded side merge", recordedBase: "slice/one", body: `{"status":"diverged"}`},
 		{name: "exact merge needs no GitHub client", exact: true, noTokens: true, counts: true},
 		{name: "missing tokens fails ordinarily", noTokens: true, fails: true},
 	} {
@@ -238,6 +241,9 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 				MergedAt: since.Add(time.Duration(index+1) * time.Minute)}
 			if tc.recordedRepo != "" {
 				merge.Repo = tc.recordedRepo
+			}
+			if tc.recordedBase != "" {
+				merge.Base = tc.recordedBase
 			}
 			if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
 				_, err := records.PutMergeSnapshot(ctx, tx, "LEGION-208", merge)

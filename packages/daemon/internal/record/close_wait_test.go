@@ -587,9 +587,8 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 		//
 		// C01: the basis names the newest merge, and the read holds no proof. The check counts.
 		{name: "C01_exact_merge_without_proof", facts: passing(oneCheck(cwAfterMerge("c-after", cwPass)))},
-		// C02: the basis of c-after names the repository and the merge commit in capitals, and it
-		// counts. The basis of c-branch names the base branch Main, which is not main, so no basis of
-		// that check is on the merge's base branch.
+		// C02: c-after matches the repository and merge despite capitalization. The branch in
+		// c-branch differs; it cannot count without a proof for the fallback basis.
 		{name: "C02_repository_and_sha_case_preserved",
 			facts: passing(CheckReadAnswer{Results: cwResults(
 				cwCheck("c-after", dispatch.CheckAfterMerge, cwFail, cwLinkedBranch(strings.ToUpper(cwRepo), "main", strings.ToUpper(cwMergeSHA))),
@@ -931,16 +930,19 @@ func TestCloseCheckOfReadsOnlyDispatchsState(t *testing.T) {
 		name    string
 		fixture string
 		// atHead is the fixture of the read at the merge's final head, "" for none.
-		atHead string
-		merge  Merge
-		want   CloseWait
+		atHead   string
+		merge    Merge
+		ancestry []MergeAncestry
+		want     CloseWait
 	}{
 		{name: "an issue whose only merge is linked: its after_merge check passes and its default_branch check has no result",
 			fixture: "code-linked-merge-only", merge: Merge{Number: 9, SHA: linkedMerge, Base: "main", Repo: "acme/tools"},
 			want: CloseWait{Checks: []CheckWait{noResult("k5")}}},
 		{name: "an issue merged into a branch that landed on the default branch",
 			fixture: "default-branch-merged-elsewhere-landed", merge: Merge{Number: 7, SHA: elsewhere, Base: "legion/ACME-0", Repo: cwRepo},
-			want: CloseWait{Unread: true}},
+			ancestry: []MergeAncestry{{Repo: cwRepo, Base: "legion/ACME-0", RecordedMerge: elsewhere,
+				BasisMerge: "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"}},
+			want: CloseWait{Checks: []CheckWait{noResult("k5")}}},
 		{name: "an issue merged into a branch that has not landed on the default branch",
 			fixture: "default-branch-merged-elsewhere-not-landed", merge: Merge{Number: 7, SHA: elsewhere, Base: "legion/ACME-0", Repo: cwRepo},
 			want: CloseWait{Unread: true, Checks: []CheckWait{noResult("k6")}}},
@@ -961,7 +963,7 @@ func TestCloseCheckOfReadsOnlyDispatchsState(t *testing.T) {
 			fixture: "before-merge-part-merged-first", merge: Merge{Number: 2, Head: issueHead, SHA: cwMergeSHA, Base: "main", Repo: "example-org/example-repo"}},
 	} {
 		t.Run("the close reads: "+tc.name, func(t *testing.T) {
-			var answer CheckReadAnswer
+			answer := CheckReadAnswer{MergeAncestry: tc.ancestry}
 			answer.Results, _ = resultsOf(t, tc.fixture)
 			if tc.atHead != "" {
 				atHead, _ := resultsOf(t, tc.atHead)
@@ -976,6 +978,42 @@ func TestCloseCheckOfReadsOnlyDispatchsState(t *testing.T) {
 				Read: &CheckRead{Issue: "ACME-1", ReadAt: at, Answer: encoded, RecordedAt: at}}
 			if got := CloseWaitOf(facts); !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("CloseWaitOf(%s) =\n%+v\nwant\n%+v", tc.fixture, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCloseWaitsForAncestryOfAnAfterMergeLanding(t *testing.T) {
+	t.Parallel()
+	merge := cwMerge()
+	merge.Base = "slice/one"
+	proof := MergeAncestry{Repo: cwRepo, Base: merge.Base, RecordedMerge: merge.SHA, BasisMerge: cwLaterSHA}
+	for _, tc := range []struct {
+		name  string
+		bases []dispatch.CheckBasis
+		proof []MergeAncestry
+		done  bool
+	}{
+		{name: "the branch has not landed"},
+		{name: "the landing is not proved", bases: []dispatch.CheckBasis{cwBranch("main", cwLaterSHA)}},
+		{name: "a different repository cannot close the issue",
+			bases: []dispatch.CheckBasis{cwLinkedBranch(cwLinkedRepo, "main", cwLaterSHA)}, proof: []MergeAncestry{proof}},
+		{name: "the landing contains the recorded merge", bases: []dispatch.CheckBasis{cwBranch("main", cwLaterSHA)},
+			proof: []MergeAncestry{proof}, done: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			answer, err := json.Marshal(CheckReadAnswer{
+				Results:       cwResults(cwCheck("c-after", dispatch.CheckAfterMerge, cwPass, tc.bases...)),
+				MergeAncestry: tc.proof,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			at := cwEntered.Add(time.Minute)
+			facts := CloseFacts{Repo: cwRepo, Merge: merge, Entered: cwEntered,
+				Read: &CheckRead{Issue: "ACME-1", ReadAt: at, Answer: answer, RecordedAt: at}}
+			if got := CloseWaitOf(facts); got.Done() != tc.done || got.Unread == tc.done {
+				t.Fatalf("CloseWaitOf = %+v, want done=%t", got, tc.done)
 			}
 		})
 	}

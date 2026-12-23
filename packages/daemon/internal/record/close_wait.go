@@ -525,9 +525,9 @@ func DecodeCheckAnswer(raw json.RawMessage) (CheckReadAnswer, bool) {
 // checkAtNewestMerge is check as the close reads it, and whether the read holds the issue's newest
 // merge for it, by the check's class:
 //
-//   - An after_merge check: its first matching branch basis names the recorded merge, or
-//     daemon-collected ancestry binds that merge to the selected containing basis. A basis
-//     with no merge_commit is not fresh.
+//   - An after_merge check: the recorded base names the recorded merge, or daemon-collected
+//     ancestry binds that merge to the selected basis. A basis on another branch may be the
+//     default-branch landing. A basis with no merge_commit is not fresh.
 //   - A default_branch check, which Dispatch compares with the default branch of each repository
 //     alone: where that entry of the merge's repository is the merge's base branch, the same test.
 //     Where it is another branch, the issue merged into an integration branch, and the entry names
@@ -555,20 +555,27 @@ func (f CloseFacts) checkAtNewestMerge(check dispatch.CheckBlock, answer CheckRe
 	return CheckWait{}, false
 }
 
-// mergeBranchBasis selects a branch of the check's actual repository and merge.
-// A basis with no repository belongs to the issue's own repository.
+// A basis with no repository belongs to the issue's own. A caller that prefers the recorded
+// base can still use the repository's default branch if the work merged into another branch.
 func (f CloseFacts) mergeBranchBasis(check dispatch.CheckBlock, onBase bool) (dispatch.CheckBasis, bool) {
 	merge, known := f.CheckMerge(check)
 	if !known || merge.Repo == "" || merge.Base == "" || merge.SHA == "" {
 		return dispatch.CheckBasis{}, false
 	}
+	var fallback dispatch.CheckBasis
 	for _, basis := range check.ComparedWith {
-		if basis.Kind != dispatch.CheckBasisBranch || !f.Renames.Same(f.basisRepository(basis), merge.Repo) || onBase && basis.Branch != merge.Base {
+		if basis.Kind != dispatch.CheckBasisBranch || basis.Branch == "" ||
+			!f.Renames.Same(f.basisRepository(basis), merge.Repo) {
 			continue
 		}
-		return basis, true
+		if !onBase || basis.Branch == merge.Base {
+			return basis, true
+		}
+		if fallback.Branch == "" {
+			fallback = basis
+		}
 	}
-	return dispatch.CheckBasis{}, false
+	return fallback, fallback.Branch != ""
 }
 
 // AfterMergeBasis selects an after_merge basis with the same policy as the close and checks
@@ -582,7 +589,7 @@ func (f CloseFacts) AfterMergeBasis(check dispatch.CheckBlock, ancestry []MergeA
 		return basis, false
 	}
 	merge, _ := f.CheckMerge(check)
-	if sameCommit(basis.MergeCommit, merge.SHA) {
+	if basis.Branch == merge.Base && sameCommit(basis.MergeCommit, merge.SHA) {
 		return basis, true
 	}
 	for _, proof := range ancestry {

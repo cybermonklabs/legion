@@ -255,30 +255,70 @@ func (c *comparisonReader) selectAfterMerge(ctx context.Context, issueKey, repo 
 	if branch == noDefaultBranchNamed {
 		return afterMergeSelection{merge: mergeAnswer{state: mergeUnknown}, unread: branchReadReason(read)}
 	}
-	var first [1]delivery.MergedPullRequest
-	eligible := first[:0]
-	for _, pull := range set.pulls {
-		// An unknown newer base may be the default branch. Do not guess that it was
-		// elsewhere and let an older merge count.
-		if strings.EqualFold(pull.Repo, repo) && (pull.BaseRef == branch || pull.BaseRef == noMergedBranch) {
-			eligible = append(eligible, pull)
-		}
-	}
-	if len(eligible) == 0 {
-		return afterMergeSelection{branch: branch, merge: absent}
-	}
-	return afterMergeSelection{branch: branch, merge: c.afterMergeOnDefault(ctx, eligible)}
+	return afterMergeSelection{branch: branch, merge: c.newestAfterMerge(ctx, repo, branch, set.pulls)}
 }
 
-func (c *comparisonReader) afterMergeOnDefault(ctx context.Context, pulls []delivery.MergedPullRequest) mergeAnswer {
-	if !c.inMergeOrder(ctx, pulls) {
-		return mergeAnswer{state: mergeUnknown}
+func (c *comparisonReader) newestAfterMerge(ctx context.Context, repo, branch string, pulls []delivery.MergedPullRequest) mergeAnswer {
+	unknown := mergeAnswer{state: mergeUnknown}
+	var first [1]delivery.MergedPullRequest
+	candidates := first[:0]
+	var otherBases map[string][]delivery.MergedPullRequest
+	var bases []string
+	for _, pull := range pulls {
+		if !strings.EqualFold(pull.Repo, repo) {
+			continue
+		}
+		if pull.BaseRef == noMergedBranch {
+			learned := c.server.refreshMerge(ctx, c.fills, pull.Repo, pull.Number)
+			if !learned.found || learned.pull.BaseRef == noMergedBranch {
+				return unknown
+			}
+			pull = learned.pull
+		}
+		if pull.BaseRef == branch {
+			candidates = append(candidates, pull)
+			continue
+		}
+		if otherBases == nil {
+			otherBases = make(map[string][]delivery.MergedPullRequest)
+		}
+		if _, seen := otherBases[pull.BaseRef]; !seen {
+			bases = append(bases, pull.BaseRef)
+		}
+		otherBases[pull.BaseRef] = append(otherBases[pull.BaseRef], pull)
 	}
-	pull := pulls[0]
-	// A refresh that fills the base changes the head generation and reruns selection.
-	commit, learned := c.mergeCommitOf(ctx, pull)
-	if !learned || pull.BaseRef == noMergedBranch {
-		return mergeAnswer{state: mergeUnknown}
+	for _, base := range bases {
+		landings := c.landingsFrom(ctx, repo, base)
+		if !landings.read {
+			return unknown
+		}
+		// If the branch has not landed, its merge times cannot affect the selection.
+		if len(landings.pulls) == 0 {
+			continue
+		}
+		onBase := otherBases[base]
+		if !c.inMergeOrder(ctx, onBase) {
+			return unknown
+		}
+		landing, state := c.followMerge(ctx, repo, branch, onBase[0])
+		switch state {
+		case mergeHeld:
+			if !slices.ContainsFunc(candidates, func(pull delivery.MergedPullRequest) bool { return pull.Number == landing.Number }) {
+				candidates = append(candidates, landing)
+			}
+		case mergeUnknown:
+			return unknown
+		}
+	}
+	if len(candidates) == 0 {
+		return mergeAnswer{state: mergeAbsent}
+	}
+	if !c.inMergeOrder(ctx, candidates) {
+		return unknown
+	}
+	commit, learned := c.mergeCommitOf(ctx, candidates[0])
+	if !learned {
+		return unknown
 	}
 	return mergeAnswer{state: mergeHeld, commit: commit}
 }
@@ -311,20 +351,25 @@ func (c *comparisonReader) readMergeOn(ctx context.Context, issueKey, repo, bran
 	case len(set.pulls) == 0:
 		return mergeAnswer{state: mergeAbsent}
 	}
-	pull := set.pulls[0]
+	pull, state := c.followMerge(ctx, repo, branch, set.pulls[0])
+	return mergeAnswer{state: state, commit: pull.MergeCommitSHA}
+}
+
+func (c *comparisonReader) followMerge(ctx context.Context, repo, branch string, pull delivery.MergedPullRequest) (delivery.MergedPullRequest, mergeState) {
 	for landed := 0; ; landed++ {
 		merge, learned := c.mergeCommitOf(ctx, pull)
 		switch {
 		case !learned || pull.BaseRef == noMergedBranch:
-			return mergeAnswer{state: mergeUnknown}
+			return delivery.MergedPullRequest{}, mergeUnknown
 		case pull.BaseRef == branch:
-			return mergeAnswer{state: mergeHeld, commit: merge}
+			pull.MergeCommitSHA = merge
+			return pull, mergeHeld
 		case landed == mergeLandings:
-			return mergeAnswer{state: mergeAbsent}
+			return delivery.MergedPullRequest{}, mergeAbsent
 		}
 		var state mergeState
 		if pull, state = c.landingOf(ctx, repo, pull.BaseRef, merge); state != mergeHeld {
-			return mergeAnswer{state: state}
+			return delivery.MergedPullRequest{}, state
 		}
 	}
 }
@@ -335,12 +380,9 @@ func (c *comparisonReader) readMergeOn(ctx context.Context, issueKey, repo, bran
 // where the landings cannot be read or ordered, or where whether a newer one's final head holds
 // merge cannot be read, since that one may be the landing.
 func (c *comparisonReader) landingOf(ctx context.Context, repo, branch, merge string) (delivery.MergedPullRequest, mergeState) {
-	pulls, err := delivery.LandingOf(ctx, c.server.deps.Store.Pool, repo, branch, c.answers)
-	if err != nil {
-		slog.Warn("dispatch: read the landing of a branch", "repo", repo, "branch", branch, "error", err)
-		return delivery.MergedPullRequest{}, mergeUnknown
-	}
-	if !c.inMergeOrder(ctx, pulls) {
+	set := c.landingsFrom(ctx, repo, branch)
+	pulls := set.pulls
+	if !set.read || !c.inMergeOrder(ctx, pulls) {
 		return delivery.MergedPullRequest{}, mergeUnknown
 	}
 	for _, pull := range pulls {
@@ -352,6 +394,20 @@ func (c *comparisonReader) landingOf(ctx context.Context, repo, branch, merge st
 		}
 	}
 	return delivery.MergedPullRequest{}, mergeAbsent
+}
+
+func (c *comparisonReader) landingsFrom(ctx context.Context, repo, branch string) mergeSet {
+	key := [2]string{strings.ToLower(repo), branch}
+	if set, ok := c.landingSets[key]; ok {
+		return set
+	}
+	pulls, err := delivery.LandingOf(ctx, c.server.deps.Store.Pool, repo, branch, c.answers)
+	if err != nil {
+		slog.Warn("dispatch: read the landing of a branch", "repo", repo, "branch", branch, "error", err)
+	}
+	set := mergeSet{pulls: pulls, read: err == nil}
+	c.landingSets[key] = set
+	return set
 }
 
 // mergeCommitOf is pull's merge commit, and whether Dispatch holds one: a row that holds none is

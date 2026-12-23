@@ -70,24 +70,15 @@ func (s *server) resultsNow() time.Time {
 // check of its parent. A child carrying part of a parent's requirement proves it with a check of
 // its own whose `serves` names that requirement.
 //
-// An after_merge check needs the newest attributed or linked pull request that merged into
-// GitHub's default branch in each repository. A side-branch merge is not evidence of a merge
-// into the default branch, even when it is newer. A result must be on the default branch and
-// contain the selected merge. Where there is no eligible merge, the check reads not_merged.
+// An after_merge check needs the newest merge of the issue's work into GitHub's default
+// branch. An attributed or linked merge into a side branch counts only through a later
+// pull request landing it on the default branch. Where no merge reaches the default branch,
+// the check reads not_merged. A default_branch check may count commits before any work merged.
 //
-// A default_branch check can follow a side-branch merge to its landing on the default branch.
-// Where the issue has no merged pull request anywhere, every commit of the default branch counts.
-//
-// An issue whose work spans two repositories links the pull request it has in the second one,
-// and its merge there is the newest merged pull request its links name in that repository. Each
-// linked repository where the issue has such a merge adds its own branches to what the check
-// names (comparison.linked, each naming that repository, model.CheckBasis.Repo), whether or not a
-// result of that repository exists. A branch check's result whose row names a linked repository as
-// its commit's (displaymodel.CheckResult.CommitRepo, which the record route stores where
-// refuseUnknownCommit takes the commit to be that repository's; results_linked.go) is walked
-// against that repository's branches alone, and every other result against the issue's own
-// repository's alone: asked of the issue's own repository, GitHub answers 404 for a commit only
-// the linked one holds, and a merge commit of one repository asked of the other answers 404 too.
+// An issue whose work spans two repositories links the pull request it has in the second one.
+// Each linked repository with an applicable merge adds a basis (comparison.linked) whether or
+// not there is a result in that repository. A result uses only its own repository's basis:
+// GitHub answers 404 for a commit a different repository alone holds.
 // If only linked work merged, a result in the issue's own repository cannot supply a pass.
 // When the own default branch is unknown, those results stay unknown without hiding linked bases.
 //
@@ -151,6 +142,7 @@ type comparisonReader struct {
 	linkedMerges   map[string]linkedMergesAnswer
 	mergeSets      map[[2]string]mergeSet
 	afterMerges    map[[2]string]afterMergeSelection
+	landingSets    map[[2]string]mergeSet
 	merges         map[[3]string]mergeAnswer
 	holdAnswers    map[[3]string]delivery.HoldAnswer
 	readThroughs   map[[3]string]struct{}
@@ -369,6 +361,7 @@ func newComparisonReader(ctx context.Context, s *server, at string) *comparisonR
 		linkedMerges: map[string]linkedMergesAnswer{},
 		mergeSets:    map[[2]string]mergeSet{},
 		afterMerges:  map[[2]string]afterMergeSelection{},
+		landingSets:  map[[2]string]mergeSet{},
 		merges:       map[[3]string]mergeAnswer{},
 		holdAnswers:  map[[3]string]delivery.HoldAnswer{},
 		readThroughs: map[[3]string]struct{}{},
@@ -541,6 +534,7 @@ func (c *comparisonReader) clearHeadComparisons() {
 	clear(c.linkedMerges)
 	clear(c.mergeSets)
 	clear(c.afterMerges)
+	clear(c.landingSets)
 	clear(c.merges)
 	c.headGeneration = c.fills.generation
 }

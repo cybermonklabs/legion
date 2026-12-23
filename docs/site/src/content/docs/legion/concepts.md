@@ -1085,10 +1085,11 @@ A read that nothing will use is not made.
 When the issue leaves the workflow, the read that waits to run is dropped, unless an open production check of the issue will read it at its next look.
 A role's word that the issue is done closes nothing: the close reads the checks.
 
-An `after_merge` read counts when its first matching repository and base-branch basis names the recorded merge.
-It also counts at a later merge on that same repository and base when the daemon proves that the later merge contains the recorded one.
+An `after_merge` read counts when its matching branch basis in the same repository names the recorded merge.
+If the recorded merge went into a side branch, Legion uses the repository's default-branch basis instead.
+If the basis names a different branch or commit, Legion must prove that its merge contains the recorded merge.
 The proof binds both merge commits, the repository and the base branch to that read.
-A missing or failed proof leaves a different merge unread.
+A missing or failed proof leaves the check unread.
 Legion reads again within the hour.
 Dispatch's basis and computed result stay unchanged, so a counted fail still starts the next change.
 A `before_merge` check still needs its pass at the recorded primary pull request's final head.

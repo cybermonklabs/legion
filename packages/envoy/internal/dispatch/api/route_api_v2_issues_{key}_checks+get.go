@@ -24,9 +24,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"pull requests attributed to the issue, and those its external links name " +
 			"(https://github.com/<owner>/<repo>/pull/<n>) in a repository it does not resolve to, a linked one's head " +
 			"carrying that repository as repo (owner/name); for an after_merge check, " +
-			"the newest attributed or linked merge into each repository's default branch, with merge_commit " +
-			"where Dispatch can identify the merge; for a default_branch check the repository's default branch, " +
-			"including the merge that landed the work there where known. A linked repository basis carries repo. " +
+			"the newest merge that brought the issue's work into each repository's default branch, directly " +
+			"or through an integration branch, with merge_commit where Dispatch can identify it; for a " +
+			"default_branch check the default branch, including the merge that landed the work there where known. A linked repository basis carries repo. " +
 			"Repository applicability restricts every check class to that repository's actual heads or branches, " +
 			"including the merge required on a branch and the current deploy of a production or graph check. " +
 			"Names ignore case and strip one trailing .git. " +

@@ -422,12 +422,13 @@ stop working at once.
   where the check names branches or the issue has other pull requests (a check that names a
   repository in `ci_repo` gives this reason only where the issue has a pull request in that
   repository, and one of the others where it has none); Dispatch could not read the repository; a
-  read Dispatch made did not answer; or, for an after-merge check, Dispatch holds no attributed
-  or linked merge of the issue's work into a repository's default branch. After-merge checks use
-  the newest such merge in each repository. A newer merge into a side branch does not change the
-  comparison. Each result carries the whole commit, the reading its role recorded, whether
-  that commit is one of the compared commits, and whether the check's words moved after the result
-  was recorded. Adding, changing or removing only the check's `branches` does not move its words.
+  read Dispatch made did not answer; or, for an after-merge check, the issue's work has not
+  reached a repository's default branch through a merge. After-merge checks use the newest such
+  merge in each repository. A newer merge into a side branch does not change the comparison until
+  a pull request lands that work on the default branch. Each result carries the whole commit, the
+  reading its role recorded, whether that commit is one of the compared commits, and whether the
+  check's words moved after the result was recorded. Adding, changing or removing only the check's
+  `branches` does not move its words.
   A retracted result shows as retracted with its reason, and counts as no evidence.
 
   The results routes and the check-state settler compare the check's words in the same way. If

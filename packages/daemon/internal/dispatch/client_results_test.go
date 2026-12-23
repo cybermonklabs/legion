@@ -105,7 +105,7 @@ func TestIssueResultsReadsEachCheckState(t *testing.T) {
 				PassStands: PassStands{Answer: PassStandsNo, Reason: PassStandsReasonNoResult}},
 		}},
 		{fixture: "default-branch-merged-elsewhere-landed", checks: []CheckBlock{
-			{BlockID: "k5", When: CheckAfterMerge, ComparedWith: []CheckBasis{}, ComparedNothing: "not_merged",
+			{BlockID: "k5", When: CheckAfterMerge, ComparedWith: []CheckBasis{{Kind: CheckBasisBranch, Branch: "main", MergeCommit: m2}},
 				PassStands: PassStands{Answer: PassStandsNo, Reason: PassStandsReasonNoResult}},
 			{BlockID: "k6", When: CheckDefaultBranch, ComparedWith: []CheckBasis{{Kind: CheckBasisBranch, Branch: "main", MergeCommit: m2}},
 				PassStands: PassStands{Answer: PassStandsYes, Results: []string{first}, Commit: onMain}},

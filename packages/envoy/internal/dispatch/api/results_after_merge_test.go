@@ -172,6 +172,54 @@ func TestAnAfterMergePassStaysOnTheDefaultBranchAfterASideMerge(t *testing.T) {
 	})
 }
 
+func TestAnAfterMergePassBeforeALandingDoesNotStand(t *testing.T) {
+	t.Parallel()
+	const (
+		repo        = "acme/widgets"
+		integration = "legion/ACME-0"
+		side        = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+		sideHead    = "b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4"
+		landingHead = "f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5"
+		landing     = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+		onMain      = "b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3"
+	)
+	rig := newAfterMergeRig(t)
+	issue := rig.issue(t, "A direct merge followed by work that lands from an integration branch", afterMergeChecks)
+	rig.github.carry("main", afterMergeM, afterMergeC1, landing, onMain)
+	rig.github.hold(afterMergeM, afterMergeC1, landing, onMain)
+	rig.github.hold(side, landingHead, landing, onMain)
+	rig.github.hold(landing, onMain)
+	put := func(number int, head, headRef, baseRef, commit string, issueKey *string, mergedAt time.Time) {
+		t.Helper()
+		row := delivery.PullRequestHead{
+			Repo: repo, Number: number, HeadSHA: head, HeadRef: headRef, BaseRef: baseRef, State: "merged",
+			IssueKey: issueKey, MergedAt: &mergedAt, MergeCommitSHA: commit,
+		}
+		if issueKey != nil {
+			row.AttributionSource, row.AttributionComplete = "title", true
+		}
+		if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, nil, row); err != nil {
+			t.Fatalf("store the merge of #%d into %s: %v", number, baseRef, err)
+		}
+	}
+	put(69, afterMergeH1, "work/69", "main", afterMergeM, &issue, mergedHeadsAt)
+	put(70, sideHead, "work/70", integration, side, &issue, mergedHeadsAt.Add(time.Hour))
+	put(5, landingHead, integration, "main", landing, nil, mergedHeadsAt.Add(2*time.Hour))
+
+	early := rig.record(t, issue, "k5", "tester", "pass", afterMergeC1)
+	before := rig.read(t, issue)["k5"]
+	if stands := before.result(t, early).CommitStands; stands.Answer != "other_commit" {
+		t.Errorf("the pass before the landing stands %+v, want other_commit; compared with %+v", stands, before.ComparedWith)
+	}
+	wantBases(t, "the landing supersedes the earlier direct merge", before, branchBasis("main", landing))
+	wantStands(t, "the pass before the landing", before.PassStands, "no", "no_result", nil, "")
+
+	later := rig.record(t, issue, "k5", "tester", "pass", onMain)
+	after := rig.read(t, issue)["k5"]
+	wantBases(t, "the comparison stays at the landing", after, branchBasis("main", landing))
+	wantStands(t, "the pass at a commit containing the landing", after.PassStands, "yes", "", []string{later}, onMain)
+}
+
 func TestAnAfterMergeLinkedPassSurvivesAnUnreadableOwnDefaultBranch(t *testing.T) {
 	t.Parallel()
 	const own, linked = "acme/widgets", "acme/tools"
@@ -266,8 +314,7 @@ func TestAnAfterMergeResultCountsOnlyAtACommitThatHoldsTheMerge(t *testing.T) {
 	wantStands(t, "case 3, a pass at C1", k6.PassStands, "yes", "", []string{atC1}, afterMergeC1)
 }
 
-// A default_branch check may follow an integration branch into main; after_merge requires a
-// default-branch pull request of the issue itself.
+// Neither check may count the side branch itself; both can count its landing on main.
 func TestAnIntegrationBranchReachesTheDefaultBranchThroughItsLanding(t *testing.T) {
 	t.Parallel()
 	const (
@@ -300,17 +347,16 @@ func TestAnIntegrationBranchReachesTheDefaultBranchThroughItsLanding(t *testing.
 	}); err != nil {
 		t.Fatalf("store the merge of #5: %v", err)
 	}
-	pass := rig.record(t, issue, "k6", "tester", "pass", onMain)
-	after := rig.read(t, issue)
-	if check := after["k5"]; check.ComparedNothing != "not_merged" || len(check.ComparedWith) != 0 {
-		t.Fatalf("after_merge with an unattributed landing: compared_with=%+v, compared_nothing=%q", check.ComparedWith, check.ComparedNothing)
+	for _, id := range []string{"k5", "k6"} {
+		pass := rig.record(t, issue, id, "tester", "pass", onMain)
+		check := rig.read(t, issue)[id]
+		basis := branchBasis("main", m2)
+		wantBases(t, id+" after #5 merged", check, basis)
+		if stands := check.result(t, pass).CommitStands; stands.Answer != "at_basis" || stands.Basis == nil || *stands.Basis != basis {
+			t.Fatalf("%s: the pass stands %+v, want at_basis on main at M2", id, stands)
+		}
+		wantStands(t, id+" at a commit of main that holds M2", check.PassStands, "yes", "", []string{pass}, onMain)
 	}
-	k6 := after["k6"]
-	wantBases(t, "default_branch after #5 merged", k6, branchBasis("main", m2))
-	if stands := k6.result(t, pass).CommitStands; stands.Answer != "at_basis" || stands.Basis == nil || *stands.Basis != branchBasis("main", m2) {
-		t.Fatalf("the pass at a commit of main that holds M2 stands %+v, want at_basis on main at M2", stands)
-	}
-	wantStands(t, "a pass at a commit of main that holds M2", k6.PassStands, "yes", "", []string{pass}, onMain)
 }
 
 // TestAResultBeforeTheLinkedMergeDoesNotCount: an issue whose only merge is acme/tools#9, a pull
