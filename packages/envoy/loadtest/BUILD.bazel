@@ -279,6 +279,27 @@ filegroup(
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
 )
 
+# The command client, relay receipts, and latency reducer use synthetic run evidence.
+# gazelle:exclude api_test.go
+# gazelle:exclude relay_test.go
+# gazelle:exclude server_latency_test.go
+# keep
+go_test(
+    name = "loadtest_run_evidence_test",
+    size = "medium",
+    srcs = [
+        "api_test.go",
+        "relay_test.go",
+        "server_latency_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
 # Job test-x86_64: migration and build-record paths over fakes, without a stack.
 # keep
 harness_test(
