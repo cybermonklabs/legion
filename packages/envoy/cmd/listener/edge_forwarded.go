@@ -34,6 +34,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
+	"github.com/sjawhar/envoy/internal/cipher/netaddr/proxyrange"
 )
 
 // googleFrontEnds are the ranges Google's load balancer proxies connect to a zonal NEG's backends
@@ -50,7 +51,7 @@ var googleFrontEnds = []netip.Prefix{
 const trustedProxyRangesEnvVar = "ENVOY_TRUSTED_PROXY_RANGES"
 
 // parseTrustedProxyRanges reads ENVOY_TRUSTED_PROXY_RANGES as Dispatch reads
-// DISPATCH_TRUSTED_PROXY_RANGES: each comma-separated entry, trimmed, a range netaddr.TrustedRange
+// DISPATCH_TRUSTED_PROXY_RANGES: each comma-separated entry, trimmed, a range proxyrange.TrustedRange
 // takes: a CIDR, IPv4 or IPv6 but no IPv4-mapped IPv6 prefix, which no peer's address is ever
 // inside, written as the network it names (10.129.0.0/23, not 10.129.0.5/23, so the setting trusts
 // what it says), with a prefix longer than /0, since 0.0.0.0/0 or ::/0 would trust every peer's
@@ -68,15 +69,15 @@ func parseTrustedProxyRanges(value string) ([]netip.Prefix, error) {
 		if entry == "" {
 			return nil, fmt.Errorf("%s entry %d of %d is empty", trustedProxyRangesEnvVar, index+1, len(entries))
 		}
-		prefix, err := netaddr.TrustedRange(entry)
+		prefix, err := proxyrange.TrustedRange(entry)
 		switch {
-		case errors.Is(err, netaddr.ErrRangeNotCIDR):
+		case errors.Is(err, proxyrange.ErrRangeNotCIDR):
 			return nil, fmt.Errorf("%s entry %d of %d must be a CIDR such as 192.0.2.0/24 or 2001:db8::/64", trustedProxyRangesEnvVar, index+1, len(entries))
-		case errors.Is(err, netaddr.ErrRangeMapped):
+		case errors.Is(err, proxyrange.ErrRangeMapped):
 			return nil, fmt.Errorf("%s entry %d of %d is an IPv4-mapped IPv6 prefix, which no peer's address is ever inside, since the listener reads each peer's address as the IPv4 address it holds: write it as an IPv4 prefix", trustedProxyRangesEnvVar, index+1, len(entries))
-		case errors.Is(err, netaddr.ErrRangeNotNetwork):
+		case errors.Is(err, proxyrange.ErrRangeNotNetwork):
 			return nil, fmt.Errorf("%s entry %d of %d must be written as the network it names, %s", trustedProxyRangesEnvVar, index+1, len(entries), prefix.Masked())
-		case errors.Is(err, netaddr.ErrRangeEveryPeer):
+		case errors.Is(err, proxyrange.ErrRangeEveryPeer):
 			return nil, fmt.Errorf("%s entry %d of %d trusts every peer's X-Forwarded-For, so any caller would pick the address it is recorded and rate limited by: name the proxies' own ranges", trustedProxyRangesEnvVar, index+1, len(entries))
 		}
 		ranges[index] = prefix

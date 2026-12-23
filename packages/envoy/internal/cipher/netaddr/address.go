@@ -1,19 +1,5 @@
-// Package netaddr is the one reading of an IP address every address check of the broker makes:
-// the airlock proxy's rules of where it may dial, the cluster ranges, the bound-host check, the
-// dial the transport checks again, and the addresses config reads at boot; the IPv4 address an
-// IPv6 address carries (CarriedIPv4); and the broker's two rules of an address, the one place each
-// form of an address is decided: where the proxy may dial for a command (DialRefusal) and what the
-// private destination may be (DestinationRefusal). It is also the one reading of the client
-// address a load balancer forwards (ForwardedClient), which Dispatch and a listener behind a load
-// balancer key their buckets on, and of a range of proxies whose forwarded address a server trusts
-// (TrustedRange), which Dispatch's boot, its gcp:Dispatch component and the listener judge alike.
-//
-// It exists because netip keeps two things a socket does not need. An IPv4-mapped IPv6 address
-// (::ffff:34.118.224.1) is the IPv4 address it holds, and netip's predicates answer differently
-// for the two spellings. A zone (2001:db8:5::10%eth0) is kept on the address, and
-// netip.Prefix.Contains is false for any zoned address, while Linux connects to a zoned global
-// address as if it had no zone. A check that reads either answers about an address the socket
-// never goes to, so every check reads Canonical's answer, and the proxy dials that same address.
+// Package netaddr normalizes IP addresses, reads the client address forwarded by a load balancer,
+// and applies the broker's address policies for outbound dials and private destinations.
 package netaddr
 
 import (
@@ -162,37 +148,4 @@ func ForwardedClient(lines []string) (string, error) {
 		return netip.PrefixFrom(addr, 64).Masked().String(), nil
 	}
 	return addr.String(), nil
-}
-
-// The ways a CIDR is no range of trusted proxies (TrustedRange).
-var (
-	ErrRangeNotCIDR    = errors.New("not a CIDR")
-	ErrRangeMapped     = errors.New("an IPv4-mapped IPv6 prefix")
-	ErrRangeNotNetwork = errors.New("not written as the network it names")
-	ErrRangeEveryPeer  = errors.New("a range of length 0")
-)
-
-// TrustedRange reads text as a range of proxies whose X-Forwarded-For a server trusts, the form
-// Dispatch's DISPATCH_TRUSTED_PROXY_RANGES, its gcp:Dispatch component's trustedProxyRanges and the
-// listener's ENVOY_TRUSTED_PROXY_RANGES take for each entry: a CIDR netip.ParsePrefix reads (else
-// ErrRangeNotCIDR), IPv4 or IPv6 but no IPv4-mapped IPv6 prefix (ErrRangeMapped), which no peer's
-// address is ever inside, since a peer's address is read as Canonical reads it, the IPv4 address it
-// holds; written as the network it names (ErrRangeNotNetwork), so the setting trusts what it says;
-// and longer than /0 (ErrRangeEveryPeer), since 0.0.0.0/0 or ::/0 would trust every peer's
-// X-Forwarded-For and let any caller pick the address it is keyed by. The prefix is answered as read
-// with every refusal but ErrRangeNotCIDR, so a refusal can name its network. Each caller words its
-// own refusal, by errors.Is.
-func TrustedRange(text string) (netip.Prefix, error) {
-	prefix, err := netip.ParsePrefix(text)
-	switch {
-	case err != nil:
-		return netip.Prefix{}, ErrRangeNotCIDR
-	case prefix.Addr().Is4In6():
-		return prefix, ErrRangeMapped
-	case prefix != prefix.Masked():
-		return prefix, ErrRangeNotNetwork
-	case prefix.Bits() == 0:
-		return prefix, ErrRangeEveryPeer
-	}
-	return prefix, nil
 }

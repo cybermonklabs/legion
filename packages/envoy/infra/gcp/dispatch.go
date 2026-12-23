@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/internal/providers"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cipher/netaddr"
+	"github.com/sjawhar/envoy/internal/cipher/netaddr/proxyrange"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
@@ -1916,7 +1916,7 @@ func newDispatchFrameOrigins(entries []string, taken []dispatchAddress) ([]strin
 // refuseDispatchTrustedProxyRanges judges trustedProxyRanges, which every mode that runs the app
 // takes, whatever else is set, as Dispatch's own reading of DISPATCH_TRUSTED_PROXY_RANGES judges
 // each entry (parseTrustedProxyRanges in packages/envoy/cmd/dispatch/boot_config_features.go), by
-// the one check both read, netaddr.TrustedRange, so no pod is rendered with a list its boot
+// the one check both read, proxyrange.TrustedRange, so no pod is rendered with a list its boot
 // refuses: each entry must be a CIDR netip.ParsePrefix takes, but no IPv4-mapped IPv6 prefix, which
 // no peer's address is ever inside, since Dispatch reads each peer's address as the IPv4 address it
 // holds; written as the network it names, so the setting trusts what it says; with a prefix longer
@@ -1926,15 +1926,15 @@ func newDispatchFrameOrigins(entries []string, taken []dispatchAddress) ([]strin
 // already, so a refusal may quote one.
 func refuseDispatchTrustedProxyRanges(args *DispatchArgs) error {
 	for i, cidr := range args.TrustedProxyRanges {
-		prefix, err := netaddr.TrustedRange(cidr)
+		prefix, err := proxyrange.TrustedRange(cidr)
 		switch {
-		case errors.Is(err, netaddr.ErrRangeNotCIDR):
+		case errors.Is(err, proxyrange.ErrRangeNotCIDR):
 			return core.InputErrorf("trustedProxyRanges", "trustedProxyRanges[%d] %q must be a CIDR, such as 130.211.0.0/22", i, cidr)
-		case errors.Is(err, netaddr.ErrRangeMapped):
+		case errors.Is(err, proxyrange.ErrRangeMapped):
 			return core.InputErrorf("trustedProxyRanges", "trustedProxyRanges[%d] %q is an IPv4-mapped IPv6 prefix, which no peer's address is ever inside, since Dispatch reads each peer's address as the IPv4 address it holds: write it as an IPv4 prefix, such as 130.211.0.0/22", i, cidr)
-		case errors.Is(err, netaddr.ErrRangeNotNetwork):
+		case errors.Is(err, proxyrange.ErrRangeNotNetwork):
 			return core.InputErrorf("trustedProxyRanges", "trustedProxyRanges[%d] %q must be written as the network it names, %s", i, cidr, prefix.Masked())
-		case errors.Is(err, netaddr.ErrRangeEveryPeer):
+		case errors.Is(err, proxyrange.ErrRangeEveryPeer):
 			return core.InputErrorf("trustedProxyRanges", "trustedProxyRanges[%d] %q trusts every peer's X-Forwarded-For, so any caller would pick the address it is logged and rate limited by: name the proxies' own ranges, such as 130.211.0.0/22", i, cidr)
 		}
 	}
