@@ -324,14 +324,12 @@ const curlMargin = 500 * time.Millisecond
 // probeCurl is the curl probe: curl, a fixed path, asking https://<host>/ with no .curlrc and no
 // netrc (-q first, --no-netrc), no globbing of the host (--globoff, which an IPv6 address's
 // brackets would be), silent but for its errors, its body dropped, under the bound (--max-time),
-// and printing its four timings, stopped curlMargin after the bound where it runs on, and at once
-// where ctx ends first. It starts through start (Recorder.Start), whose done it calls once its
-// wait has read curl's exit. Its standard input is empty and its standard error dropped. It is
+// and printing its four timings, stopped when ctx ends. It starts through start
+// (Recorder.Start), whose done it calls once its wait has read curl's exit. Its
+// standard input is empty and its standard error dropped. It is
 // given no credential: its argv is the host's root and these options, and its environment
 // curlEnviron's.
 func probeCurl(ctx context.Context, start func(*exec.Cmd) (func(), error), curl, host string, bound time.Duration) curlPhases {
-	ctx, cancel := context.WithTimeout(ctx, bound+curlMargin)
-	defer cancel()
 	command := exec.CommandContext(ctx, curl, "-q", "--no-netrc", "--globoff", "-sS", "-o", os.DevNull,
 		"--max-time", strconv.FormatFloat(bound.Seconds(), 'f', -1, 64), "-w", curlWrites, "https://"+host+"/")
 	command.Env = curlEnviron(os.Environ())

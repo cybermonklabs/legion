@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 )
 
-// ciPurgeWait bounds each request a CIPurgeOperator sends.
 const ciPurgeWait = 10 * time.Second
 
 // CIPurgeOperator is the connection `envoy-dispatch ci-purge` makes as the deployment's operator,
@@ -25,11 +24,8 @@ const ciPurgeWait = 10 * time.Second
 // dispatch-ci's info, the stream's stored-message get and its purge, and released's holds neither
 // of the last two. Dispatch's own user holds no purge of the stream.
 type CIPurgeOperator struct {
-	conn *nats.Conn
-	js   nats.JetStreamContext
-	// refused ends, its cause the server's refusal, at the first permissions violation the server
-	// reports on conn: the server answers a request the grant refuses with that violation and no
-	// reply, so each request ends with it (request) rather than at ciPurgeWait.
+	conn    *nats.Conn
+	js      nats.JetStreamContext
 	refused context.Context
 	release context.CancelCauseFunc
 }
@@ -71,8 +67,6 @@ func (o *CIPurgeOperator) Close() {
 	o.release(nil)
 }
 
-// request is ctx bounded by ciPurgeWait and ended, with the server's refusal as its cause, at the
-// connection's first permissions violation.
 func (o *CIPurgeOperator) request(ctx context.Context) (context.Context, context.CancelFunc) {
 	bounded, cancelWait := context.WithTimeout(ctx, ciPurgeWait)
 	ended, end := context.WithCancelCause(bounded)
@@ -84,8 +78,6 @@ func (o *CIPurgeOperator) request(ctx context.Context) (context.Context, context
 	}
 }
 
-// failed is err, led by the server's refusal when the server has reported a permissions violation
-// on the connection.
 func (o *CIPurgeOperator) failed(err error) error {
 	if cause := context.Cause(o.refused); errors.Is(cause, nats.ErrPermissionViolation) {
 		return fmt.Errorf("%w: %w", cause, err)
@@ -105,7 +97,7 @@ type CIPurgeGap struct {
 // the server's time at that read; Gap is nil when no CI message above the floor lies below Cutoff.
 type CIPurgePlan struct {
 	Epoch           int64
-	Cutoff          uint64 // exclusive
+	Cutoff          uint64
 	At              time.Time
 	ConsumerCreated time.Time
 	Filters         []string
@@ -168,16 +160,12 @@ func (o *CIPurgeOperator) InspectCIPurge(ctx context.Context, cutoff uint64) (CI
 	return plan, nil
 }
 
-// ciPurgeStream is what InspectCIPurge reads of the stream: its epoch, last sequence and the
-// server's time.
 type ciPurgeStream struct {
 	Epoch   int64
 	LastSeq uint64
 	Now     time.Time
 }
 
-// streamInfo reads the stream's STREAM.INFO, whose `ts` is the server's time, so the gap's times
-// come from the clock the intake's gap watch reads, not this machine's.
 func (o *CIPurgeOperator) streamInfo(ctx context.Context) (ciPurgeStream, error) {
 	readCtx, cancel := o.request(ctx)
 	defer cancel()

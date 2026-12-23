@@ -189,7 +189,7 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Task != "" {
-		if err := m.Handle(judged, supervise.RequestDeliver{Claim: token, Task: req.Task}); err != nil {
+		if err := m.Handle(judged, supervise.RequestDeliver{Claim: token, Task: req.Task, Reason: operatorTaskReason}); err != nil {
 			s.operationFailure(w, r, supervise.SuspendedByOperator, "deliver", token, err)
 			return
 		}
@@ -439,6 +439,9 @@ func (s *server) logStartEnded(token claim.Token, request string, err error) {
 	s.log.Info("api: a start answered while it ran ended", "request", request, "claim", token)
 }
 
+// operatorTaskReason is why the daemon sends the operator's task (supervise.RequestDeliver.Reason).
+const operatorTaskReason = "operator task"
+
 // deliverEvent is the operator's task for a claim, which starts a turn the pause holds for every
 // claim but the controller's (refusedWhilePaused).
 func (s *server) deliverEvent(w http.ResponseWriter, r *http.Request, c supervise.Claim) (supervise.Event, bool) {
@@ -452,7 +455,7 @@ func (s *server) deliverEvent(w http.ResponseWriter, r *http.Request, c supervis
 	if s.refusedWhilePaused(w, r, "deliver", c) {
 		return nil, false
 	}
-	return supervise.RequestDeliver{Claim: c.Token, Task: req.Task}, true
+	return supervise.RequestDeliver{Claim: c.Token, Task: req.Task, Reason: operatorTaskReason}, true
 }
 
 func suspendEvent(_ http.ResponseWriter, _ *http.Request, c supervise.Claim) (supervise.Event, bool) {

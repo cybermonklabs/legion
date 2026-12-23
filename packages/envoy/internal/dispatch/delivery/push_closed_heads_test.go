@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The merges GitHub writes name the pull request they merge in one of two shapes, and only there:
-// a squash merge -- the merge queue's too, which is every first-parent commit of this repository's
-// main -- ends its subject with ` (#N)`, and a merge commit begins `Merge pull request #N from `. A
-// number a subject mentions anywhere else names no merge, and neither does a subject with none.
 func TestPushMergedNumberReadsTheSubjectsGitHubsMergesWrite(t *testing.T) {
 	t.Parallel()
 	for subject, want := range map[string]int64{
@@ -37,9 +33,6 @@ func TestPushMergedNumberReadsTheSubjectsGitHubsMergesWrite(t *testing.T) {
 	}
 }
 
-// pushHeads stores the open, merged and closed rows the push tests read, each stamped read an hour
-// ago: open #81 on base main with head topic, open #83 on base release, merged #82 and closed #84
-// both on base main, and open #85 with head other.
 func pushHeads(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	read := time.Now().Add(-time.Hour)
@@ -66,7 +59,6 @@ func pushHeads(t *testing.T, ctx context.Context, pool *store.Pool) {
 	}
 }
 
-// unreadHeadNumbers is the numbers of acme/widgets' rows left unread, in number order.
 func unreadHeadNumbers(t *testing.T, ctx context.Context, pool *store.Pool) []int {
 	t.Helper()
 	rows, err := pool.Query(ctx, `select number from pull_request_heads where repo = 'acme/widgets' and checked_at is null order by number`)
@@ -85,12 +77,6 @@ func unreadHeadNumbers(t *testing.T, ctx context.Context, pool *store.Pool) []in
 	return numbers
 }
 
-// A branch push that says an open pull request may have closed or merged without its `closed`
-// event reaching Dispatch leaves that row unread, for the reconcile's next pass to read once
-// (ListStalePullRequestHeads): a push to the row's base branch whose subject is a merge GitHub
-// wrote naming it, in either shape, and the deletion of the row's head branch. A push to another
-// branch, a subject that only mentions the number, a push that moves the head branch on, and a row
-// already merged or closed leave every row as it was. The repository is matched without case.
 func TestABranchPushThatSaysAPullRequestClosedLeavesItsOpenRowUnread(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -128,10 +114,6 @@ func TestABranchPushThatSaysAPullRequestClosedLeavesItsOpenRowUnread(t *testing.
 	}
 }
 
-// The push reaches the rows through the intake's own path for a push envelope, and a `closed`
-// event that arrives after it stamps the row with GitHub's state, so the reconcile reads nothing:
-// the repair costs a GitHub call only where the event never came. Without the event the row is in
-// the reconcile's next batch.
 func TestAPushEnvelopeLeavesAnOpenRowUnreadUntilItsClosedEventStampsIt(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
