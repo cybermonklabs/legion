@@ -162,9 +162,11 @@ case "${1:-}" in
     if [ "$failed" != 0 ]; then
       exit 1
     fi
-    find "$REPOSITORY_CACHE" -mindepth 3 -maxdepth 3 -type d | while IFS= read -r entry; do
-      [ "$entry/file" -nt "$work/stamp" ] || rm -rf -- "$entry"
-    done
+    if [ -d "$REPOSITORY_CACHE/content_addressable" ]; then
+      find "$REPOSITORY_CACHE/content_addressable" -mindepth 2 -maxdepth 2 -type d | while IFS= read -r entry; do
+        [ "$entry/file" -nt "$work/stamp" ] || rm -rf -- "$entry"
+      done
+    fi
     line="cache-fill: repository on $os/$arch: $(du -sh "$REPOSITORY_CACHE" | cut -f1) in $REPOSITORY_CACHE after keeping what this fill used"
     echo "$line"
     [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "$line" >> "$GITHUB_STEP_SUMMARY"
