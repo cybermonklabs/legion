@@ -20,6 +20,7 @@ import {
 } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { refusingOrigin } from "@legion/test-fixtures/refused-port";
 import { completeLines } from "@legion/test-fixtures/transcript-lines";
 import { until } from "@legion/test-fixtures/wait";
 import { connect, headers, StringCodec } from "nats";
@@ -191,6 +192,7 @@ async function startWorker(options: {
   readonly predecessor?: string;
   readonly resetBeforeWrite?: boolean;
   readonly conditional503?: boolean;
+  readonly firstRegistrationRefusedAt?: string;
 }): Promise<Worker> {
   const { binary, nats } = setup();
   const { root, home, workspace, sessions } = await ompRoot(
@@ -256,6 +258,7 @@ async function startWorker(options: {
   const turns: Turn[] = [];
   const bootOrder: string[] = [];
   let armedBeforeReady: boolean | undefined;
+  let registrationAttempts = 0;
   /** The claim boot's own record of its deferred step as it stands: only its finished lines, since
    * the pane may still be writing it, and none while the boot has written none. */
   const readClaimSteps = async (): Promise<z.infer<typeof ClaimStepSchema>[]> => {
@@ -284,6 +287,9 @@ async function startWorker(options: {
     }
     if (url.pathname.startsWith("/anthropic/")) return Response.json({ data: [] });
     if (url.pathname === "/legion/v1/claims/register") {
+      if (++registrationAttempts === 1 && options.firstRegistrationRefusedAt !== undefined) {
+        return Response.redirect(options.firstRegistrationRefusedAt, 307);
+      }
       return Response.json({
         ...registered,
         claimToken: CLAIM_TOKEN,
@@ -535,6 +541,26 @@ async function stepUntilRead(worker: Worker, text: string, steps: number): Promi
   }
   throw new Error(`${text} reached no model request within ${steps} steps of the task's run`);
 }
+
+test.skipIf(skip)(
+  "a worker starting during a daemon restart offers legion on its first turn",
+  async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    const worker = await startWorker({
+      boundMs: 120_000,
+      firstRegistrationRefusedAt: refusingOrigin(),
+    });
+    worker.deliver(TASK);
+    const turn = await worker.nextTurn(
+      "the worker's first model request after a refused connection"
+    );
+    const tools = z.array(z.object({ name: z.string() })).parse(turn.request.body.tools);
+    expect(tools.map((tool) => tool.name)).toContain("legion");
+    expect(worker.bootOrder()).toContain("ready");
+    turn.reply("The worker has Legion.");
+  },
+  COLD_PANE_GUARD_MS
+);
 
 // The first state the issue's third check names: the stand-in daemon answers `claims/ready` and
 // then sends the task, as the daemon does. The session's first turn is the task's, the task is

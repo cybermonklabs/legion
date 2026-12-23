@@ -181,7 +181,7 @@ export interface LegionDaemonClient {
   readonly daemonContract: (options?: {
     readonly signal?: AbortSignal;
   }) => Promise<number | undefined>;
-  readonly register: (input: RegisterInput) => Promise<LegionRegistration>;
+  readonly register: (input: RegisterInput, signal?: AbortSignal) => Promise<LegionRegistration>;
   /** The same route, for the operator-launched controller: `bootToken` is the capability `legion
    * controller start` fetched, and the answer is the controller's registration. */
   readonly registerController: (input: RegisterInput) => Promise<LegionControllerRegistration>;
@@ -1113,7 +1113,8 @@ export function createLegionDaemonClient(
     // its health body carries, so this parses no schema.
     daemonContract: async (reading) =>
       (await call("GET", "/healthz", undefined, reading?.signal)).daemonContract,
-    register: (input) => read("POST", "/legion/v1/claims/register", LegionRegisterResponse, input),
+    register: (input, signal) =>
+      read("POST", "/legion/v1/claims/register", LegionRegisterResponse, input, signal),
     registerController: (input) =>
       read("POST", "/legion/v1/claims/register", LegionControllerRegisterResponse, input),
     ready: (input, options) => acknowledge("/legion/v1/claims/ready", input, options?.signal),

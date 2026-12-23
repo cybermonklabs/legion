@@ -166,7 +166,7 @@ for (const status of [400, 403, 409]) {
   });
 }
 
-test("a 5xx at claims/register is logged and rejects without stopping; a request that never reached the daemon rejects unlogged", async () => {
+test("claims/register does not retry or stop the host when the daemon may have received the request", async () => {
   const failed = claimHost({
     register: () => Response.json({ error: "register failed" }, { status: 503 }),
   });
@@ -182,8 +182,23 @@ test("a 5xx at claims/register is logged and rejects without stopping; a request
     },
   });
   await expect(bootLegionClaim(unreachable.host)).rejects.toThrow("fetch failed");
-  expect(unreachable.steps).not.toContain("stop");
+  expect(unreachable.steps).toEqual([`claims/register ${JSON.stringify(registration)}`]);
   expect(unreachable.lines).toEqual([]);
+});
+
+test("stopping the host cancels a registration waiting for the daemon", async () => {
+  const stopped = new AbortController();
+  const refused = claimHost({
+    register: () => {
+      throw Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" });
+    },
+    overrides: { signal: stopped.signal, log: () => stopped.abort() },
+  });
+
+  const boot = await bootLegionClaim(refused.host);
+  await boot.claimed;
+  expect(refused.steps).toEqual([`claims/register ${JSON.stringify(registration)}`]);
+  expect(refused.capabilities).toEqual([]);
 });
 
 // The host stops while its boot's `claims/register` is on the wire, and the daemon refuses it (R24
