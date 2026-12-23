@@ -1,37 +1,14 @@
 package main
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"syscall"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testopen"
 )
-
-func pipeOpens(t *testing.T, path string) func() bool {
-	t.Helper()
-	fd, err := syscall.InotifyInit1(syscall.IN_NONBLOCK | syscall.IN_CLOEXEC)
-	if err != nil {
-		t.Fatalf("inotify: %v", err)
-	}
-	t.Cleanup(func() { syscall.Close(fd) })
-	if _, err := syscall.InotifyAddWatch(fd, path, syscall.IN_OPEN); err != nil {
-		t.Fatalf("watch %s: %v", path, err)
-	}
-	return func() bool {
-		buf := make([]byte, 4096)
-		n, err := syscall.Read(fd, buf)
-		if errors.Is(err, syscall.EAGAIN) {
-			return false
-		}
-		if err != nil {
-			t.Fatalf("read the inotify events: %v", err)
-		}
-		return n > 0
-	}
-}
 
 func TestProxyRootsTrustedDoesNotOpenANamedPipeItLooksAt(t *testing.T) {
 	t.Parallel()
@@ -42,7 +19,15 @@ func TestProxyRootsTrustedDoesNotOpenANamedPipeItLooksAt(t *testing.T) {
 	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
 		t.Fatalf("make the named pipe: %v", err)
 	}
-	opened := pipeOpens(t, pipe)
+	watch := testopen.Watch(t, pipe)
+	opened := func() bool {
+		t.Helper()
+		seen, err := watch.Opened()
+		if err != nil {
+			t.Fatalf("the watch of the pipe went blind: %v", err)
+		}
+		return seen
+	}
 	if proxyRootsTrusted(withSettings(settings, "CURL_CA_BUNDLE="+pipe), root, store) {
 		t.Errorf("CURL_CA_BUNDLE naming a named pipe: proxyRootsTrusted = true, want false")
 	}

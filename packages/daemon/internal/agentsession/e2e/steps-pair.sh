@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Compare two checkouts against the same test Postgres (LEGION_TEST_PG_DSN).
+# Measure the head checkout alone or compare two checkouts on the same test Postgres.
 # Each test creates its own database. Full logs are left under the printed directory.
 # Use a private server with PostgreSQL's durability defaults; the test launcher disables them.
 set -euo pipefail
 
 if [[ $# -lt 2 || $# -gt 3 ]]; then
-	printf 'usage: %s BASE_TREE HEAD_TREE [run|split]\n' "$0" >&2
+	printf 'usage: %s {BASE_TREE|--head-only} HEAD_TREE [run|split]\n' "$0" >&2
 	exit 2
 fi
 mode=${3-run}
@@ -27,15 +27,20 @@ if [[ -n $non_durable ]]; then
 fi
 printf 'Postgres durability: fsync=on, synchronous_commit=on, full_page_writes=on\n'
 
-base=$(cd -- "$1" && pwd -P)
+base=
+if [[ $1 != --head-only ]]; then
+	base=$(cd -- "$1" && pwd -P)
+fi
 head=$(cd -- "$2" && pwd -P)
 work=$(mktemp -d "${TMPDIR:-/tmp}/harness-steps-pair.XXXXXX")
 work=$(cd -- "$work" && pwd -P)
 scratch=$work/scratch
 # An interrupted parent must not remove its peers' files while they still use them.
 trap 'wait; rm -rf -- "$scratch"' EXIT
-printf 'Pair logs: %s\n' "$work"
-mkdir -p "$scratch/barrier"
+printf 'Step logs: %s\n' "$work"
+if [[ -n $base ]]; then
+	mkdir -p "$scratch/barrier"
+fi
 e2e=internal/agentsession/e2e
 
 build_side() (
@@ -69,15 +74,19 @@ snapshot() {
 
 run_side() (
 	local side=$1 other=$2 tree=$3 out=$work/$1 bin=$scratch/$1 status=0
-	trap ': >"$scratch/barrier/$side.done"' EXIT
 	cd -- "$tree/packages/daemon/$e2e"
 	export LEGION_HARNESS_E2E_HARNESS=$bin/legion-harness
 	export LEGION_HARNESS_E2E_TOOLWRAP=$bin/legion-toolwrap
 	export LEGION_HARNESS_E2E_MOCKMODEL=$bin/mockmodel
 	export LEGION_HARNESS_E2E_HISTORYFIXTURE=$bin/historyfixture
-	export LEGION_HARNESS_E2E_PAIR_DIR=$scratch/barrier
-	export LEGION_HARNESS_E2E_PAIR_SIDE=$side
-	export LEGION_HARNESS_E2E_PAIR_OTHER=$other
+	if [[ -n $other ]]; then
+		trap ': >"$scratch/barrier/$side.done"' EXIT
+		export LEGION_HARNESS_E2E_PAIR_DIR=$scratch/barrier
+		export LEGION_HARNESS_E2E_PAIR_SIDE=$side
+		export LEGION_HARNESS_E2E_PAIR_OTHER=$other
+	else
+		unset LEGION_HARNESS_E2E_PAIR_DIR LEGION_HARNESS_E2E_PAIR_SIDE LEGION_HARNESS_E2E_PAIR_OTHER
+	fi
 	snapshot >"$out/before.log"
 	local name="TestStepOverhead/$mode" filter="^TestStepOverhead$/^$mode\$"
 	if "$bin/e2e.test" -test.list '^TestStepOverheadLongRun$' | grep -Fxq TestStepOverheadLongRun; then
@@ -90,28 +99,36 @@ run_side() (
 		printf 'No completed %s reading\n' "$name" >>"$out/test.log"
 		status=1
 	fi
-	for workload in fresh read fixture deep; do
-		if ((status == 0)) && [[ ! -f "$scratch/barrier/$side.$workload" ]]; then
-			printf 'No paired reading reached the %s barrier\n' "$workload" >>"$out/test.log"
-			status=1
-		fi
-	done
+	if [[ -n $other ]]; then
+		for workload in fresh read fixture deep; do
+			if ((status == 0)) && [[ ! -f "$scratch/barrier/$side.$workload" ]]; then
+				printf 'No paired reading reached the %s barrier\n' "$workload" >>"$out/test.log"
+				status=1
+			fi
+		done
+	fi
 	snapshot >"$out/after.log"
 	return "$status"
 )
 
-build_side base "$base"
-build_side head "$head"
-
-run_side base head "$base" &
-base_pid=$!
-run_side head base "$head" &
-head_pid=$!
 status=0
-wait "$base_pid" || status=1
-wait "$head_pid" || status=1
+if [[ -n $base ]]; then
+	sides=(base head)
+	build_side base "$base"
+	build_side head "$head"
+	run_side base head "$base" &
+	base_pid=$!
+	run_side head base "$head" &
+	head_pid=$!
+	wait "$base_pid" || status=1
+	wait "$head_pid" || status=1
+else
+	sides=(head)
+	build_side head "$head"
+	run_side head "" "$head" || status=1
+fi
 
-for side in base head; do
+for side in "${sides[@]}"; do
 	printf '\n%s before:\n' "$side"
 	cat "$work/$side/before.log"
 	printf '\n%s test:\n' "$side"

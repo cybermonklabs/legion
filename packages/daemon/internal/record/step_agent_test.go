@@ -9,6 +9,7 @@ import (
 )
 
 func TestTheRecordNamesTheAgentOfARunThatIsNotEnded(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	const tester, architect = "legion-legion-legion-1-tester", "legion-legion-legion-2-architect"
 	testing3, accepting5 := StepPlace{Task: "default", Kind: "step", Place: 3}, StepPlace{Task: "default", Kind: "step", Place: 5}
@@ -51,6 +52,7 @@ func TestTheRecordNamesTheAgentOfARunThatIsNotEnded(t *testing.T) {
 }
 
 func TestRunsAStepIsServedByAnIndexOfTheRunsNotEnded(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) {
 		if _, err := tx.Exec(t.Context(), `set local enable_seqscan = off`); err != nil {

@@ -54,8 +54,8 @@ func TestATmuxPanesDispatchBearerIsNeverTheDaemonsTradedToken(t *testing.T) {
 		t.Fatalf("list the project's issues: %v", err)
 	}
 	requests := dispatchServer.received()
-	if len(requests) != 2 {
-		t.Errorf("Dispatch received %d requests, want the boot's whoami and the read", len(requests))
+	if len(requests) != 3 {
+		t.Errorf("Dispatch received %d requests, want the boot's whoami and project read, and the list", len(requests))
 	}
 	for _, request := range requests {
 		if request.header.Get("Authorization") != "DPoP "+daemonBrokerToken || request.header.Get("DPoP") == "" {

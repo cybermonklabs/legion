@@ -192,14 +192,14 @@ func TestWorstCaseCountsInductiveFaults(t *testing.T) {
 		t.Helper()
 		return WorstCase(f.load().Models()[0], "deep", []string{"exhaustive"}, 1)
 	}
-	// The combined hold run, the three searched faults' runs, the transpiles of the entry and of
-	// each fault's tree, and the inductive baseline.
-	if got, want := worst(), time.Minute+3*10*time.Minute+4*100*time.Second+1000*time.Second; got != want {
+	// The combined hold run, three searched faults with patches, the transpiles of all
+	// four trees, and the inductive baseline.
+	if got, want := worst(), time.Minute+3*(10*time.Minute+5*time.Second)+4*100*time.Second+1000*time.Second; got != want {
 		t.Fatalf("WorstCase = %v, want %v", got, want)
 	}
 	delete(scripted, "tests")
-	if got, want := worst(), time.Minute+4*10*time.Minute+5*100*time.Second+1000*time.Second; got != want {
-		t.Fatalf("WorstCase with the scripted fault searched = %v, want %v, one more fault run and transpile", got, want)
+	if got, want := worst(), time.Minute+4*(10*time.Minute+5*time.Second)+5*100*time.Second+1000*time.Second; got != want {
+		t.Fatalf("WorstCase with the scripted fault searched = %v, want %v, one more patch, fault run and transpile", got, want)
 	}
 }
 
