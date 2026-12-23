@@ -3704,8 +3704,8 @@ export function legionHandoffReportRules(
  * at most `DISPATCH_HANDOFF_BODY_MAX` bytes (`legionHandoffReportRules`, `HANDOFF_REPORT_INVALID`),
  * which the daemon writes as that record itself, under the claim's session, and hands the next
  * step. Every other completion, a check report and a retro's report carry none
- * (`HANDOFF_REPORT_UNEXPECTED`). A completion sent again at the same key with another report is
- * refused `HANDOFF_RETRY_CHANGED`, and one whose record Dispatch did not take
+ * (`HANDOFF_REPORT_UNEXPECTED`). A completion the workflow took, sent again at the same key with
+ * another report, is refused `HANDOFF_RETRY_CHANGED`, and one whose record Dispatch did not take
  * `DISPATCH_WRITE_FAILED`, which the same completion sent again cures. `commit` on such a
  * completion is the head the report names (`head`, the 40-character lower-case commit the work the
  * report covers was done against), which is what a completion of an earlier phase entry is taken
