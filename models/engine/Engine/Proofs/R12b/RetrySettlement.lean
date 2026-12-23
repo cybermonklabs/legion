@@ -571,23 +571,21 @@ private theorem atOwnClock (s : RuleRunner.State) : Settled.atClock s s.fleet.no
   cases ‹TimedFleet.State›
   rfl
 
+private theorem tailStartsAtCut {s first : RuleRunner.State} {offset : Nat} (zero : offset = 0)
+    (view : first = Settled.atClock s (s.fleet.now + offset)) : first = s := by
+  have time : s.fleet.now + offset = s.fleet.now :=
+    (congrArg (s.fleet.now + ·) zero).trans (Nat.add_zero _)
+  exact view.trans ((congrArg (Settled.atClock s) time).trans (atOwnClock s))
+
 set_option maxHeartbeats 650000 in
 private theorem pairedRetryTails (merge : OpaqueMerge.State) :
     Nonempty (TailArm merge false × TailArm merge true) := by
   obtain ⟨a, b, scheduleStates, _, start, aRuns, bRuns, aFair, bFair⟩ :=
     Policy.pairedFairRun (retryTailPolicy merge false) (retryTailPolicy merge true) rfl 0
-  have aStarts : a.state 0 = (fullPrefix merge false).state 31 := by
-    have cut := (aRuns.2 0).1
-    change a.state 0 = Settled.atClock (settled merge false)
-      ((settled merge false).fleet.now + scheduleStates 0) at cut
-    rw [start, Nat.add_zero, atOwnClock] at cut
-    exact cut
-  have bStarts : b.state 0 = (fullPrefix merge true).state 31 := by
-    have cut := (bRuns.2 0).1
-    change b.state 0 = Settled.atClock (settled merge true)
-      ((settled merge true).fleet.now + scheduleStates 0) at cut
-    rw [start, Nat.add_zero, atOwnClock] at cut
-    exact cut
+  have aStarts : a.state 0 = (fullPrefix merge false).state 31 :=
+    tailStartsAtCut (s := settled merge false) (offset := scheduleStates 0) start (aRuns.2 0).1
+  have bStarts : b.state 0 = (fullPrefix merge true).state 31 :=
+    tailStartsAtCut (s := settled merge true) (offset := scheduleStates 0) start (bRuns.2 0).1
   have aMail : a.sender 0 = (fullPrefix merge false).sender 31 := (aRuns.2 0).2.1
   have bMail : b.sender 0 = (fullPrefix merge true).sender 31 := (bRuns.2 0).2.1
   have aTicks (n : Nat) : a.owner n = .daemon ∧ a.event n = .fleet .tick ∧ a.senderEvent n = none :=
