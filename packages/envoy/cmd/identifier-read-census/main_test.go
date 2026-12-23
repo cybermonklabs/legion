@@ -1968,6 +1968,7 @@ type server struct {
 	wrapped func()
 	made    func()
 	pointed func()
+	asserts func()
 }
 
 func (s *server) setLater(f func()) { s.later = f }
@@ -2003,6 +2004,19 @@ func (s *server) wirePointed() {
 }
 
 func (s *server) firesPointed() { s.pointed() }
+
+func (s *server) setAsserts(x any) { s.asserts = func() { x.(func())() } }
+
+func (s *server) wireAsserts() { s.setAsserts(s.called) }
+
+func (s *server) firesAsserts() { s.asserts() }
+
+func (s *server) assertsHere(x any) {
+	run := func() { x.(func())() }
+	run()
+}
+
+func (s *server) wireAssertsHere() { s.assertsHere(s.called) }
 
 type runner func()
 
@@ -2114,9 +2128,10 @@ func (s *server) stores() { s.reads = &mux{} }
 // calls it, calls a field a parameter was stored in by code the route does not reach, by a call
 // of the function or a call through a value of its signature, itself or in a closure that calls
 // it, which the store or a call that returns it makes, calls a field a closure stores it into
-// through a pointer it captured, invokes a method of a function type whose receiver is it, or only
-// names it, so its reads are held on the route; an invoke enters each implementation, and a loop
-// of states each of which loads the next from a field enters each state (resolve's fixpoint). It
+// through a pointer it captured, runs a closure, stored or its own, that asserts an interface it
+// captured to a function, invokes a method of a function type whose receiver is it, or only names
+// it, so its reads are held on the route; an invoke enters each implementation, and a loop of
+// states each of which loads the next from a field enters each state (resolve's fixpoint). It
 // holds the mux field a route reads to readsField and servedMuxes: reading it, a test of it
 // included, serves the mux's routes, and storing into it does not. As the must-fail controls, a
 // route that does not read the field serves none, and a route that hands a function a parameter
@@ -2132,7 +2147,7 @@ func TestARouteEntersEveryHandlerItReachesAndReadsTheMuxItServes(t *testing.T) {
 			return fn.Name() == "called" && fn.Signature.Recv() != nil && strings.HasSuffix(fn.Signature.Recv().Type().String(), recv)
 		})
 	}
-	for _, name := range []string{"calls", "names", "runs", "thunk", "invokes", "anon", "generic", "ranges", "passes", "binds", "fires", "firesVia", "firesWrapped", "firesMade", "firesPointed", "runsRunner", "goes"} {
+	for _, name := range []string{"calls", "names", "runs", "thunk", "invokes", "anon", "generic", "ranges", "passes", "binds", "fires", "firesVia", "firesWrapped", "firesMade", "firesPointed", "firesAsserts", "assertsHere", "runsRunner", "goes"} {
 		if !slices.Contains(walk(name), methods["called"]) {
 			t.Errorf("a route that reaches another route's handler (%s) must enter it: %v", name, walk(name))
 		}
@@ -2415,11 +2430,11 @@ func read() {}
 // TestACallThroughAnAtomicPointerRunsWhatItsStoreGives holds the walk to a function a
 // sync/atomic Pointer holds: a call through what Load returns runs each function a Store on the
 // same field gives (heldMethod), a Store through a Pointer a caller passes among them, and a Load
-// through a pointer to the field a closure captured; and to a local variable a call stores through
-// its address: a call through it runs what the store gives (placed). As the must-fail controls, a
-// call through a pointer another call returns, one through a local variable no store writes whose
-// address a call takes, and one through an atomic Pointer a Store the census cannot place writes,
-// fail naming the call or the store.
+// through a pointer to the field a closure captured, or that a closure stored into a variable it
+// captured; and to a local variable a call stores through its address: a call through it runs what
+// the store gives (placed). As the must-fail controls, a call through a pointer another call
+// returns, one through a local variable no store writes whose address a call takes, and one through
+// an atomic Pointer a Store the census cannot place writes, fail naming the call or the store.
 func TestACallThroughAnAtomicPointerRunsWhatItsStoreGives(t *testing.T) {
 	const atomic = `// path sync/atomic
 package atomic
@@ -2436,7 +2451,7 @@ import "sync/atomic"
 
 type server struct {
 	hook, other, ptr atomic.Pointer[func()]
-	f                func()
+	f, g             func()
 }
 
 func (s *server) called() {}
@@ -2483,6 +2498,15 @@ func (s *server) wirePtr() {
 }
 
 func (s *server) firesPtr() { s.f() }
+
+func (s *server) wireLater() {
+	var p *atomic.Pointer[func()]
+	set := func() { p = &s.ptr }
+	set()
+	s.g = func() { (*p.Load())() }
+}
+
+func (s *server) firesLater() { s.g() }
 `
 	walk := func(name string, srcs ...string) ([]string, error) {
 		prog := ssaModule(t, srcs...)
@@ -2506,6 +2530,9 @@ func (s *server) firesPtr() { s.f() }
 	}
 	if got, err := walk("firesPtr", atomic, api); !slices.Contains(got, "(*"+modulePath+"/p.server).called") || err != nil {
 		t.Errorf("a call through what an atomic Pointer a closure captured a pointer to holds must run what the Store gives: %v %q", err, got)
+	}
+	if got, err := walk("firesLater", atomic, api); !slices.Contains(got, "(*"+modulePath+"/p.server).called") || err != nil {
+		t.Errorf("a call through what an atomic Pointer a closure stored a pointer to holds must run what the Store gives: %v %q", err, got)
 	}
 	unplaced := api + "\nfunc (s *server) hookAt() *atomic.Pointer[func()] { return &s.hook }\n\nfunc (s *server) setVia() { f := s.called; s.hookAt().Store(&f) }\n"
 	for name, c := range map[string]struct{ why, src string }{
@@ -2743,27 +2770,128 @@ package dial
 func Dial(opts ...func()) {}
 
 func Hook() func() { return nil }
+`, `// path example.com/boxes
+package boxes
+
+func Put(v any) {}
+
+func Last() func() { return nil }
+`, `// path example.com/boxlist
+package boxlist
+
+func Put(v any) {}
+
+func Last() func() { return nil }
+`, `// path example.com/chans
+package chans
+
+func Take(c chan func()) {}
+
+func Last() func() { return nil }
+`, `// path example.com/ptrs
+package ptrs
+
+func Keep[T any](v T) {}
+
+func Last() func() { return nil }
+`, `// path example.com/lits
+package lits
+
+func Keep[T any](v T) {}
+
+func Last() func() { return nil }
+`, `// path example.com/ifaces
+package ifaces
+
+func Take(v any) {}
+
+func Last() func() { return nil }
+`, `// path example.com/structs
+package structs
+
+func Take(v any) {}
+
+func Last() func() { return nil }
+`, `// path example.com/gather
+package gather
+
+func All(fs ...func()) {}
+
+func Keep[T any](v T) {}
+
+func Last() func() { return nil }
+`, `// path iter
+package iter
+
+type Seq[V any] func(yield func(V) bool)
+`, `// path slices
+package slices
+
+import "iter"
+
+func Values[Slice ~[]E, E any](s Slice) iter.Seq[E] { return nil }
+`, `// path example.com/writers
+package writers
+
+import "io"
+
+func Take(w io.Writer) {}
+
+func Last() func() { return nil }
+`, `// path example.com/anyptrs
+package anyptrs
+
+func Keep[T any](v T) {}
+
+func Last() func() { return nil }
+`, `// path example.com/converts
+package converts
+
+func Take(v any) {}
+
+func Last() func() { return nil }
+`, `// path callbacks
+package callbacks
+
+func Each(n int, f func(func())) {}
 `, `package p
 
 import (
+	"callbacks"
 	"context"
 	"io"
+	"slices"
 	"sync"
 
+	"example.com/boxes"
+	"example.com/boxlist"
 	"example.com/bus"
+	"example.com/chans"
 	"example.com/compose"
 	"example.com/dial"
+	"example.com/gather"
+	"example.com/ifaces"
+	"example.com/lits"
 	"example.com/options"
 	"example.com/other"
 	"example.com/plugins"
+	"example.com/ptrs"
 	"example.com/registry"
 	"example.com/sets"
+	"example.com/structs"
+	"example.com/writers"
+	"example.com/anyptrs"
+	"example.com/converts"
 )
 
 type server struct {
-	hook func()
-	m    sync.Map
-	list []func()
+	hook     func()
+	m        sync.Map
+	list     []func()
+	hookList []func()
+	byName   map[string]func()
+	ch       chan func()
+	stop     chan struct{}
 }
 
 func (s *server) called() {}
@@ -2835,11 +2963,13 @@ func (s *server) recalls() {
 
 func (s *server) recallsEach() { s.m.Range(func(_, v any) bool { v.(func())(); return true }) }
 
-type plugin struct{ s *server }
+type plugin struct{}
 
-func (k plugin) Run() { k.s.called() }
+func (plugin) Run() { pluginRan() }
 
-func (s *server) installs() { plugins.Use(plugin{s}) }
+func pluginRan() {}
+
+func (s *server) installs() { plugins.Use(plugin{}) }
 
 func (s *server) runsPlugin() { plugins.Current()() }
 
@@ -2862,23 +2992,131 @@ func dialOptions(f func()) []func() { return append([]func(){}, f) }
 func (s *server) dials() { dial.Dial(dialOptions(s.called)...) }
 
 func (s *server) fromDial() { dial.Hook()() }
+
+func (s *server) putsBoxed() { boxes.Put(s.called) }
+
+func (s *server) fromBoxes() { boxes.Last()() }
+
+func (s *server) putsList() { boxlist.Put([]func(){s.called}) }
+
+func (s *server) fromBoxList() { boxlist.Last()() }
+
+func (s *server) sendsOn(c chan func()) { c <- s.called }
+
+func (s *server) handsChan(c chan func()) { chans.Take(c) }
+
+func (s *server) fromChans() { chans.Last()() }
+
+func (s *server) keepsList() { ptrs.Keep(&s.list) }
+
+func (s *server) fromPtrs() { ptrs.Last()() }
+
+func (s *server) keepsLiteral() { lits.Keep(&job{run: s.called}) }
+
+func (s *server) fromLits() { lits.Last()() }
+
+func (s *server) use(v any) { ifaces.Take(v) }
+
+func (s *server) usesCalled() { s.use(s.called) }
+
+func (s *server) fromIfaces() { ifaces.Last()() }
+
+func (s *server) takesJob() { structs.Take(job{run: s.called}) }
+
+func (s *server) fromStructs() { structs.Last()() }
+
+func addHook(fs *[]func(), f func()) { *fs = append(*fs, f) }
+
+func (s *server) gathered() {}
+
+func (s *server) copied() {}
+
+func (s *server) fielded() {}
+
+func (s *server) gathers() {
+	var fs []func()
+	addHook(&fs, s.gathered)
+	gather.All(fs...)
+}
+
+func (s *server) copies() {
+	dst := make([]func(), 1)
+	copy(dst, []func(){s.copied})
+	gather.All(dst...)
+}
+
+func (s *server) gathersJobs() { gather.Keep([]job{{run: s.fielded}}) }
+
+func (s *server) fromGather() { gather.Last()() }
+
+func (s *server) fillsHooks() { s.hookList = append(s.hookList, s.called) }
+
+func (s *server) eachHook() {
+	for f := range slices.Values(s.hookList) {
+		f()
+	}
+}
+
+func (s *server) namesHook() { s.byName["k"] = s.called }
+
+func (s *server) eachNamed() {
+	for _, f := range s.byName {
+		f()
+	}
+}
+
+func (s *server) sendsCh() { s.ch <- s.called }
+
+func (s *server) receives() {
+	select {
+	case f := <-s.ch:
+		f()
+	case <-s.stop:
+	}
+}
+
+func (s *server) eachCallback() { callbacks.Each(1, func(g func()) { g() }) }
+
+func (s *server) handsWriter(w io.Writer) { writers.Take(w) }
+
+func (s *server) fromWriters() { writers.Last()() }
+
+func (s *server) keepsAny() {
+	var a any = s.called
+	anyptrs.Keep(&a)
+}
+
+func (s *server) fromAnyptrs() { anyptrs.Last()() }
+
+type anything interface{}
+
+func (s *server) usesNamed(v anything) { converts.Take(any(v)) }
+
+func (s *server) wiresNamed() { s.usesNamed(s.called) }
+
+func (s *server) fromConverts() { converts.Last()() }
 `}
 
 // TestAFunctionAnotherModuleGivesIsFollowedOrFailsByName holds resolve to what another module's
 // code gives a call: a function sync.OnceValue returns runs the function it was handed, a
 // context's Value is what context.WithValue stores under its key's type, a sync.Map's Load and the
 // function its Range is handed are what its Store gives, a context's cancel function runs the
-// context's own code, a function a third-party package returns runs its own code where the program
-// hands that package nothing and, where it does, each module function and each method of a module
-// type's value the program hands it, by a call, an invoke of its interface or a store into its
-// type, inside a variadic list, one a module function returns, or a struct among them, whatever
-// function the call itself hands it, an invoke of an interface another module declares runs each
-// module type's method that implements it, and in the whole program a field a call stores into
-// through a pointer parameter runs what the store gives. As the must-fail controls, an interface
-// another module's function gives, one an interface another module declares gives, a context's
-// Value where a context.WithValue's key has a type the census cannot read, a call through a field a
-// store the census cannot place may write, and a function a third-party package returns where the
-// program hands it a list the census cannot read, fail naming the call, the store or the list.
+// context's own code, a function a standard-library iterator yields is an element of the slice it
+// was handed, a function a range over a map or a select's receive gives is an element of the map or
+// the channel, a function a third-party package returns runs its own code where the program hands
+// that package nothing and, where it does, each function and each method of a module type's value
+// the program hands it, by a call or an invoke of its interface, a receiver among them, boxed in an
+// interface, inside a list, a list boxed in an interface, a channel, a pointer, a literal's
+// address, one a module function returns, or a struct, its fields boxed in an interface too, as an
+// interface parameter's argument, or written into a list by a helper, by copy or into a field of an
+// element, whatever function the call itself hands it, an invoke of an interface another module
+// declares runs each module type's method that implements it, and in the whole program a field a
+// call stores into through a pointer parameter runs what the store gives. As the must-fail
+// controls, an interface another module's function gives, one an interface another module
+// declares gives, also where the program hands it to a third-party package, a context's Value where
+// a context.WithValue's key has a type the census cannot read, a call through a field a store the
+// census cannot place may write, and a function's parameter the standard library passes from no
+// list it was handed, fail naming the call, the store or the parameter.
 func TestAFunctionAnotherModuleGivesIsFollowedOrFailsByName(t *testing.T) {
 	walk := func(name string, srcs ...string) ([]string, error) {
 		prog := ssaModule(t, srcs...)
@@ -2894,12 +3132,20 @@ func TestAFunctionAnotherModuleGivesIsFollowedOrFailsByName(t *testing.T) {
 	called := "(*" + modulePath + "/p.server).called"
 	for name, want := range map[string]string{
 		"once": modulePath + "/p.reached", "observes": called, "writes": called, "fires": called, "fromRegistry": called, "fromOptions": called,
-		"wraps": called, "recalls": called, "recallsEach": called, "runsPlugin": called, "fromBus": called, "fromCompose": called, "fromSets": called, "fromDial": called,
+		"wraps": called, "recalls": called, "recallsEach": called, "runsPlugin": modulePath + "/p.pluginRan", "fromBus": called, "fromCompose": called, "fromSets": called, "fromDial": called,
+		"fromBoxes": called, "fromBoxList": called, "fromChans": called, "fromPtrs": called, "fromLits": called, "fromIfaces": called, "fromStructs": called,
+		"eachHook": called, "eachNamed": called, "receives": called, "fromWriters": called, "fromAnyptrs": called, "fromConverts": called,
 		"cancels": "", "hooks": "",
 	} {
 		got, err := walk(name, otherModuleSrcs...)
 		if err != nil || want != "" && !slices.Contains(got, want) || want == "" && slices.Contains(got, called) {
 			t.Errorf("%s must run %q and resolve every call: %v %q", name, want, err, got)
+		}
+	}
+	got, err := walk("fromGather", otherModuleSrcs...)
+	for _, name := range []string{"gathered", "copied", "fielded"} {
+		if err != nil || !slices.Contains(got, "(*"+modulePath+"/p.server)."+name) {
+			t.Errorf("a list a helper, a copy or an element's field writes, handed to a third-party package, must run %s: %v %q", name, err, got)
 		}
 	}
 	changed := func(add string) []string {
@@ -2911,11 +3157,12 @@ func TestAFunctionAnotherModuleGivesIsFollowedOrFailsByName(t *testing.T) {
 		why  string
 		srcs []string
 	}{
-		"gets":        {"an interface a function of another module gives", otherModuleSrcs},
-		"getsVia":     {"an interface another module declares", otherModuleSrcs},
-		"fires":       {"which the census cannot place in a slot", changed("\nfunc (s *server) misplaced() { *s.at() = s.called }\n")},
-		"observes":    {"which the census cannot place in a slot", changed("\nvar anyKey any = observerKey{}\n\nfunc withAny(ctx context.Context, f func()) context.Context { return context.WithValue(ctx, anyKey, f) }\n")},
-		"fromCompose": {"whose functions the census cannot read", changed("\nfunc (s *server) composesListed() { compose.All(s.list...) }\n")},
+		"gets":         {"an interface a function of another module gives", otherModuleSrcs},
+		"getsVia":      {"an interface another module declares", otherModuleSrcs},
+		"fires":        {"which the census cannot place in a slot", changed("\nfunc (s *server) misplaced() { *s.at() = s.called }\n")},
+		"observes":     {"which the census cannot place in a slot", changed("\nvar anyKey any = observerKey{}\n\nfunc withAny(ctx context.Context, f func()) context.Context { return context.WithValue(ctx, anyKey, f) }\n")},
+		"fromBoxes":    {"an interface another module declares", changed("\nfunc (s *server) putsForeign(g other.Getter) { boxes.Put(g.Get()) }\n")},
+		"eachCallback": {"which the standard library passes", otherModuleSrcs},
 	} {
 		if _, err := walk(name, c.srcs...); err == nil || !strings.Contains(err.Error(), c.why) {
 			t.Errorf("%s must fail naming the call or the store: %v", name, err)
