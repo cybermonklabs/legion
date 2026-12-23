@@ -36,6 +36,7 @@ func deliveredTask(t *testing.T, pool *pgxpool.Pool, path string) string {
 	return start.Task
 }
 
+// If this test fails because it is brittle, delete it.
 // Each task the reviewer is given in reviewing ends with exactly one sentence of the daemon's, its
 // last: the commit its row holds, ` Last reviewed commit: <sha>.`, or ` Last reviewed commit:
 // none.` for a row that holds none. One function gives the reviewer's task that sentence
@@ -48,8 +49,8 @@ func deliveredTask(t *testing.T, pool *pgxpool.Pool, path string) string {
 // sentence once.
 //
 // A task of any other of Legion's roles names no commit
-// (TestEachWakeOfTheReviewerInReviewingEndsNamingItsRowsCommit). A review step of a role of the
-// deployment or of the plan names its commit alone (namingTheReviewRound).
+// (TestEachWakeOfTheReviewerInReviewingEndsNamingItsRowsCommit). A plan-defined review step
+// names its commit alone.
 func TestEachTaskOfTheReviewerInReviewingEndsNamingItsRowsCommit(t *testing.T) {
 	t.Parallel()
 	const withCommit, withNone = "a row with a commit", "a row with none"

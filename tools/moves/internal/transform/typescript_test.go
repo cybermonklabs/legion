@@ -5,7 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -17,33 +20,19 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 	"github.com/sjawhar/legion/tools/moves/internal/transform"
+	"github.com/sjawhar/legion/tools/moves/internal/tsbridge"
 )
 
-// The rows of the specifier pass: the specifiers it rewrites and how it resolves them. Each
-// row plants a tree, applies one file_rename to it with transform.Apply, and requires either the
-// whole moved tree, file by file (the files it names with their exact bytes, every other file
-// moved or left with its blob and mode unchanged), or the refusal and the two lines refuse.Print
-// writes for it.
-
-// tsRow is one row: the tree it plants, the map, and what the move must give.
 type tsRow struct {
-	name  string
-	files map[string]string // regular files (mode 100644): path to content
-	links map[string]string // symbolic links (mode 120000): path to link text
-	m     manifest.Manifest
-	// want holds each moved-tree path whose bytes change, with its exact bytes. Every other
-	// planted path must sit at its new place with its blob and mode unchanged.
-	want map[string]string
-	// again requires the map applied to the moved tree to give the same tree.
+	name    string
+	files   map[string]string
+	links   map[string]string
+	m       manifest.Manifest
+	want    map[string]string
 	again   bool
 	refusal *tsRefusal
 }
 
-// tsRefusal is the refusal a row requires. subject is the repository path the refusal names.
-// Each entry of names is a group of texts of which the printed reason names at least one through
-// refuse.Path: a moved target may be named at its old or at its new path. line is the line an
-// unscanned-module reason names. holds are texts the printed reason holds as they are, and lacks
-// texts it does not hold.
 type tsRefusal struct {
 	kind, subject string
 	names         [][]string
@@ -51,9 +40,6 @@ type tsRefusal struct {
 	holds, lacks  []string
 }
 
-// tsLab is the one scratch repository a test plants its rows' trees in: a row's tree is built
-// from blobs with no commit, so a row costs no repository of its own. Every row's Apply runs under
-// ctx, which shares one bridge to TypeScript for the whole test, stopped when it ends.
 type tsLab struct {
 	ctx   context.Context
 	r     *gitx.Repo
@@ -62,19 +48,20 @@ type tsLab struct {
 
 func newTSLab(t *testing.T) *tsLab {
 	t.Helper()
-	testrepo.RequireBun(t)
+	return newGitTSLab(t, testrepo.Bridge(t))
+}
+
+func newGitTSLab(t *testing.T, ctx context.Context) *tsLab {
+	t.Helper()
 	testrepo.Isolate(t)
 	r, _, _ := repo(t, nil)
 	empty, err := r.Line(context.Background(), "mktree")
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := testrepo.Bridge(t)
 	return &tsLab{ctx: ctx, r: r, empty: empty}
 }
 
-// plant writes the row's files and links into the store and returns their tree, with each
-// planted path's entry.
 func (l *tsLab) plant(t *testing.T, row tsRow) (string, map[string]gitx.Entry) {
 	t.Helper()
 	ctx := context.Background()
@@ -133,8 +120,6 @@ func (l *tsLab) run(t *testing.T, row tsRow) {
 	}
 }
 
-// tsMoved is where the map puts p: a source's own path goes to its destination, a path under a
-// source goes under the destination, and every other path stays.
 func tsMoved(m manifest.Manifest, p string) string {
 	for i, source := range m.Sources {
 		if p == source {
@@ -147,9 +132,6 @@ func tsMoved(m manifest.Manifest, p string) string {
 	return p
 }
 
-// tsRequireTree holds the moved tree got to the row: it holds exactly the planted paths at their
-// new places, each with its planted mode; each path of row.want holds exactly those bytes, and
-// every other path keeps its planted blob.
 func tsRequireTree(t *testing.T, r *gitx.Repo, got string, row tsRow, planted map[string]gitx.Entry) {
 	t.Helper()
 	ctx := context.Background()
@@ -204,11 +186,6 @@ func tsRequireTree(t *testing.T, r *gitx.Repo, got string, row tsRow, planted ma
 	}
 }
 
-// tsRequireRefusal holds err to the refusal want: a *refuse.Refusal of its kind whose subject is
-// the path through refuse.Path, which refuse.Print writes as exit 1 and two lines, the REFUSED
-// line whose reason names each group of want.names (and the map, for ambiguous-specifier, or the
-// line, where want names one), holds each of want.holds and none of want.lacks, and a Next line
-// that says something.
 func tsRequireRefusal(t *testing.T, err error, m manifest.Manifest, want tsRefusal) {
 	t.Helper()
 	subject := refuse.Path(want.subject)
@@ -257,10 +234,8 @@ func tsRequireRefusal(t *testing.T, err error, m manifest.Manifest, want tsRefus
 	}
 }
 
-// tsLines is a file of these lines, each ended by a line break.
 func tsLines(lines ...string) string { return strings.Join(lines, "\n") + "\n" }
 
-// tsModule is the content of a planted module or asset of no interest beyond its path.
 func tsModule(p string) string {
 	switch base := path.Base(p); {
 	case strings.HasSuffix(base, ".json"):
@@ -276,7 +251,6 @@ func tsModule(p string) string {
 	}
 }
 
-// tsModules is a tree of modules of no interest beyond their paths, plus extra.
 func tsModules(extra map[string]string, paths ...string) map[string]string {
 	files := map[string]string{}
 	for _, p := range paths {
@@ -288,8 +262,6 @@ func tsModules(extra map[string]string, paths ...string) map[string]string {
 	return files
 }
 
-// The move of web/src/features/shell to web/src/lib/shell, with reads web/src/**, the tree every
-// row of TestRenameTypeScript plants, and the trailing import every hazard row ends with.
 const (
 	tsRovingPath    = "web/src/features/shell/roving.ts"
 	tsRoving        = "export const roving = () => \"roving\";\nexport type Roving = ReturnType<typeof roving>;\n"
@@ -306,9 +278,6 @@ func tsShellMap() manifest.Manifest {
 	}
 }
 
-// tsImporter is a row of the shell move whose tree holds roving.ts and one more file at p that
-// does not move and holds before: the row requires after there, or its blob unchanged where after
-// is before.
 func tsImporter(name, p, before, after string) tsRow {
 	row := tsRow{name: name, m: tsShellMap(), files: map[string]string{tsRovingPath: tsRoving, p: before}}
 	if after != before {
@@ -333,8 +302,6 @@ func TestRenameTypeScript(t *testing.T) {
 	}
 }
 
-// One row per form, each an importer under web/src/features/inbox/ of the moved roving.ts,
-// rewritten in its own form.
 func tsForms() []tsRow {
 	return []tsRow{
 		tsImporter("forms/static_import", tsPane,
@@ -346,7 +313,6 @@ func tsForms() []tsRow {
 		tsImporter("forms/side_effect_import", tsPane,
 			tsLines(`import "../shell/roving";`),
 			tsLines(`import "../../lib/shell/roving";`)),
-		// The form `import … from "s"`, with the defer phase.
 		tsImporter("forms/import_defer", tsPane,
 			tsLines(`import defer * as ns from "../shell/roving";`),
 			tsLines(`import defer * as ns from "../../lib/shell/roving";`)),
@@ -401,8 +367,6 @@ func tsForms() []tsRow {
 	}
 }
 
-// s is a string in single or double quotes, or a template literal with no substitution; an
-// escaped literal is resolved by its value and written with no escape.
 func tsQuotes() []tsRow {
 	return []tsRow{
 		tsImporter("quotes/single", tsPane,
@@ -417,8 +381,6 @@ func tsQuotes() []tsRow {
 	}
 }
 
-// An importer of each suffix that reads selects beside .ts, which the forms rows read, is read
-// and rewritten; a .css and a .md file holding the same text are not read.
 func tsSuffixes() []tsRow {
 	var rows []tsRow
 	for _, suffix := range []string{".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"} {
@@ -430,13 +392,10 @@ func tsSuffixes() []tsRow {
 	)
 }
 
-// Which files the pass reads.
 func tsReads() []tsRow {
 	outsideReads := tsShellMap()
 	outsideReads.Reads = nil
 	return []tsRow{
-		// A file the move moves is read whatever reads says: reads is empty, and the moved x.ts's
-		// import of the unmoved peer.ts is written from its new directory.
 		{
 			name: "reads/moved_file_outside_reads", m: outsideReads,
 			files: map[string]string{
@@ -446,12 +405,9 @@ func tsReads() []tsRow {
 			},
 			want: map[string]string{"web/src/lib/shell/x.ts": tsLines(`import { peer } from "../../features/peer";`)},
 		},
-		// A file that reads does not select and that does not move is not read.
 		tsImporter("reads/outside_reads_untouched", "other/pane.ts",
 			tsLines(`import { roving } from "../web/src/features/shell/roving";`),
 			tsLines(`import { roving } from "../web/src/features/shell/roving";`)),
-		// A symbolic link is not read: link.ts moves with its mode and its text, a quote with no
-		// end that TypeScript's parser would refuse.
 		{
 			name: "reads/symlink_not_read", m: tsShellMap(),
 			files: map[string]string{tsRovingPath: tsRoving},
@@ -460,14 +416,12 @@ func tsReads() []tsRow {
 	}
 }
 
-// The file moves, its target moves, both move, or neither does.
 func tsMoves() []tsRow {
 	keyword := manifest.Manifest{
 		ID: "20261210120000-use", Kind: manifest.FileRename,
 		Sources: []string{"old/use.ts"}, Destinations: []string{"new/use.ts"},
 		Reads: []string{"old/**", "new/**"}, Writes: []string{"old", "new"},
 	}
-	// suffix is the move of the file from to to, which has another suffix.
 	suffix := func(from, to string) manifest.Manifest {
 		return manifest.Manifest{
 			ID: "20261210120000-suffix", Kind: manifest.FileRename,
@@ -476,7 +430,6 @@ func tsMoves() []tsRow {
 		}
 	}
 	return []tsRow{
-		// Resolved from the file's old path: the moved view.ts names list.ts, which stays.
 		{
 			name: "moves/importer_moves", m: tsShellMap(),
 			files: map[string]string{
@@ -489,9 +442,6 @@ func tsMoves() []tsRow {
 		tsImporter("moves/target_moves", "web/src/main.ts",
 			tsLines(`import { roving } from "./features/shell/roving";`, `console.log(roving());`),
 			tsLines(`import { roving } from "./lib/shell/roving";`, `console.log(roving());`)),
-		// A keyword after "." is a property name, so the slash after its call divides, and the
-		// require(".") between the two divisions is read: from new/, "." names new/index.ts, so
-		// the moved file must name old/index.ts as "../old", every other byte of the line kept.
 		{
 			name: "moves/keyword_property_require", m: keyword,
 			files: map[string]string{
@@ -501,7 +451,6 @@ func tsMoves() []tsRow {
 			},
 			want: map[string]string{"new/use.ts": tsLines(`const ratio = obj.if(n) / require("../old") / 2;`)},
 		},
-		// A specifier whose target and file both stay is not changed: the file keeps its blob.
 		{
 			name: "moves/unrelated_unchanged", m: tsShellMap(),
 			files: map[string]string{
@@ -510,7 +459,6 @@ func tsMoves() []tsRow {
 				"web/src/features/inbox/list.ts": tsLines(`import { item } from "./item";`),
 			},
 		},
-		// Two files that move together keep their specifier.
 		{
 			name: "moves/together", m: tsShellMap(),
 			files: map[string]string{
@@ -518,8 +466,6 @@ func tsMoves() []tsRow {
 				"web/src/features/shell/pane.ts": tsLines(`import { roving } from "./roving";`),
 			},
 		},
-		// The pass works path by path: one blob in two directories names a moved file in one and a
-		// file that stays in the other, and only the first is rewritten.
 		{
 			name: "moves/same_blob_two_directories", m: tsShellMap(),
 			files: map[string]string{
@@ -530,10 +476,6 @@ func tsMoves() []tsRow {
 			},
 			want: map[string]string{"web/src/features/inbox/a.ts": tsTrailingMoved},
 		},
-		// A move that changes the file's suffix reads the file as its old path parses it: <any> is
-		// a type assertion in a .ts file, where a .tsx file would read JSX, and <div>{…}</div> is
-		// JSX in a .js file, where a .ts file would read a type assertion and no import. Each
-		// specifier is rewritten from the new directory.
 		{
 			name: "moves/ts_to_tsx", m: suffix("src/a.ts", "lib/a.tsx"),
 			files: map[string]string{
@@ -553,7 +495,6 @@ func tsMoves() []tsRow {
 	}
 }
 
-// The rewrite keeps the specifier's form, and its new path starts with ./ or ../.
 func tsForm() []tsRow {
 	shellIndex := func(name, before, after string) tsRow {
 		return tsRow{
@@ -563,7 +504,6 @@ func tsForm() []tsRow {
 		}
 	}
 	return []tsRow{
-		// No ending where it had none, also for a .tsx target.
 		{
 			name: "form/no_ending", m: tsShellMap(),
 			files: map[string]string{
@@ -575,7 +515,6 @@ func tsForm() []tsRow {
 		tsImporter("form/js_for_ts", tsPane,
 			tsLines(`import { roving } from "../shell/roving.js";`),
 			tsLines(`import { roving } from "../../lib/shell/roving.js";`)),
-		// A directory named by its index.ts is written as the directory, without /index.
 		shellIndex("form/directory",
 			tsLines(`import { shell } from "../shell";`),
 			tsLines(`import { shell } from "../../lib/shell";`)),
@@ -594,7 +533,6 @@ func tsForm() []tsRow {
 		tsImporter("form/quote", tsPane,
 			tsLines(`const r = require('../shell/roving');`),
 			tsLines(`const r = require('../../lib/shell/roving');`)),
-		// An importer in the destination directory, which does not move, names roving.ts as ./roving.
 		tsImporter("form/own_directory", "web/src/lib/shell/pane.ts",
 			tsLines(`import { roving } from "../../features/shell/roving";`),
 			tsLines(`import { roving } from "./roving";`)),
@@ -604,9 +542,6 @@ func tsForm() []tsRow {
 	}
 }
 
-// Only the specifier rewrite changes a relative specifier, also in a file non_go_targets
-// selects; rewriteText still rewrites the rest of such a file. A tsconfig.json non_go_targets
-// rewrites gives the moved tree the pass resolves in its rewritten options.
 func tsNonGoTargets() []tsRow {
 	both := tsShellMap()
 	both.Reads = []string{"web/src/**", "scripts/**"}
@@ -621,8 +556,6 @@ func tsNonGoTargets() []tsRow {
 	symbols := both
 	symbols.Symbols = map[string]string{"@legion/shell-features": "@legion/shell-lib"}
 	return []tsRow{
-		// reads and non_go_targets both select x.ts: its specifier, which spells the source path,
-		// is rewritten once.
 		{
 			name: "non_go_targets/spelled_source_path", m: both,
 			files: map[string]string{
@@ -631,8 +564,6 @@ func tsNonGoTargets() []tsRow {
 			},
 			want: map[string]string{"scripts/e2e/x.ts": tsLines(`import { roving } from "../../web/src/lib/shell/roving";`)},
 		},
-		// Only non_go_targets selects x.ts: its comment is rewritten, and its relative specifier,
-		// which spells the source path, stays.
 		{
 			name: "non_go_targets/only", m: only,
 			files: map[string]string{
@@ -645,7 +576,6 @@ func tsNonGoTargets() []tsRow {
 				`// roving lives in web/src/lib/shell.`,
 				`import { roving } from "../../web/src/features/shell/roving";`)},
 		},
-		// A symbols key in a bare specifier is rewriteText's, and it is still rewritten.
 		{
 			name: "non_go_targets/bare_specifier_still_rewritten", m: symbols,
 			files: map[string]string{
@@ -654,9 +584,6 @@ func tsNonGoTargets() []tsRow {
 			},
 			want: map[string]string{"scripts/e2e/y.ts": tsLines(`import { shell } from "@legion/shell-lib";`)},
 		},
-		// The tsconfig.json's rootDirs names the moved directory beside web/gen/shell, where
-		// ./types finds types.ts. Read from the moved view.ts, ./types names it again only through
-		// the rewritten rootDirs, so the specifier stays.
 		{
 			name: "non_go_targets/tsconfig_resolves_the_moved_tree", m: config,
 			files: map[string]string{
@@ -669,7 +596,6 @@ func tsNonGoTargets() []tsRow {
 	}
 }
 
-// Imports of files that are no module.
 func tsAssets() []tsRow {
 	asset := func(name, file, before, after string) tsRow {
 		return tsRow{
@@ -699,9 +625,6 @@ func tsAssets() []tsRow {
 	}
 }
 
-// The map applied to its own result changes nothing, after a first application that rewrote
-// specifiers; with_non_go_targets also has rewriteText run on a moved file and on a file whose
-// specifier spells a source path.
 func tsSecondApply() []tsRow {
 	targets := tsShellMap()
 	targets.Reads = []string{"web/src/**", "scripts/**"}
@@ -743,10 +666,6 @@ func tsSecondApply() []tsRow {
 	}
 }
 
-// Fixtures from real files, each captured at 6fe28d84b with the command above it. Each range
-// starts and ends between statements.
-
-// git show 6fe28d84b:packages/dispatch/web/src/components/one-definition.test.ts | sed -n '47,66p'
 const tsOneDefinitionMarks = "/** The four marks no page under `features/` may carry, whatever it is. */\n" +
 	"const SHARED_MARKS: readonly Mark[] = [\n" +
 	"  {\n" +
@@ -768,7 +687,6 @@ const tsOneDefinitionMarks = "/** The four marks no page under `features/` may c
 	"  },\n" +
 	"];\n"
 
-// git show 6fe28d84b:packages/dispatch/web/src/__tests__/hold-lazy-loads.ts | sed -n '52,65p'
 const tsHoldLazyLoads = "/** A dynamic import of a string literal. A type's `typeof import(\"...\")` loads nothing. */\n" +
 	"const LAZY_IMPORT = /(?<!typeof\\s+)(?<![\\w$.])import\\(\\s*([\"'])([^\"']+)\\1\\s*\\)/g;\n" +
 	"\n" +
@@ -784,19 +702,16 @@ const tsHoldLazyLoads = "/** A dynamic import of a string literal. A type's `typ
 	"  \".tsx\",\n" +
 	"]);\n"
 
-// git show 6fe28d84b:packages/dispatch/web/src/features/credentials/CredentialRequestsSection.tsx | sed -n '197,199p'
 const tsCredentialRequests = `  if (status === "failed") {
     return <p className={dangerText}>Couldn't load credential requests.</p>;
   }
 `
 
-// git show 6fe28d84b:packages/dispatch/web/src/features/delivery/DrillDown.tsx | sed -n '140,143p'
 const tsDrillDown = "  if (detail.isPending) return <div className={`text-sm ${textMutedOnSurface}`}>Loading…</div>;\n" +
 	"  if (detail.isError) {\n" +
 	"    return <div className={`text-sm ${textMutedOnSurface}`}>The run's jobs could not be read.</div>;\n" +
 	"  }\n"
 
-// git show 6fe28d84b:packages/dispatch/web/src/components/MultiSelect.test.tsx | sed -n '2054,2061p'
 const tsMultiSelectArrows = `  parent.insertBefore = <T extends Node>(node: T, child: Node | null): T => {
     blurMoved(node);
     return insertBefore.call(parent, node, child) as T;
@@ -807,7 +722,6 @@ const tsMultiSelectArrows = `  parent.insertBefore = <T extends Node>(node: T, c
   };
 `
 
-// git show 6fe28d84b:packages/dispatch/web/src/features/refs/markdown-engine.ts | sed -n '24,26p;269,271p'
 const tsMarkdownEngine = `import { renderAskBlockShell, renderTypedBlock } from "../doc/typed-block-drawing";
 import type { ParsedBody, ParseRequest } from "./markdown-parse.worker";
 import { markdownWorkerThreshold } from "./markdown-worker-threshold";
@@ -816,7 +730,6 @@ function newParseWorker(): Worker {
 }
 `
 
-// git show 6fe28d84b:packages/proof-editor/src/block-schema.ts | sed -n '15,19p'
 const tsBlockSchema = `import { askReferenceProblem, otherIssueRefusal, parseBlockPointers } from './block-pointers.js';
 import { withBlockIdSpec } from './editor/schema/block-ids.js';
 import { withDomAttributes } from './editor/schema/dom-attributes.js';
@@ -824,50 +737,30 @@ import { maxDirectiveNesting } from './directive-container.js';
 import { markdownSource } from './typed-block-drawing.js';
 `
 
-// Text inside a comment, a string, a template, JSX text or a regular expression is no specifier,
-// and TypeScript's parser reads past each to the trailing import. Each hazard row plants its text
-// in web/src/features/inbox/<row><suffix>, followed by the trailing import, and requires every
-// relative specifier in it, in any of the forms tsForms covers, rewritten (the trailing import,
-// and the one inside JSX or a substitution where the row holds one) and every other byte
-// unchanged. The excerpts' own specifiers name no file of the tree and stay.
 func tsHazards() []tsRow {
 	hazard := func(name, suffix, before, after string) tsRow {
 		return tsImporter("hazards/"+name, "web/src/features/inbox/"+name+suffix, before+tsTrailing, after+tsTrailingMoved)
 	}
 	same := func(name, suffix, text string) tsRow { return hazard(name, suffix, text, text) }
-	// moved is a hazard whose text names the moved file, as every one of its specifiers is
-	// rewritten.
 	moved := func(name, suffix, text string) tsRow {
 		return hazard(name, suffix, text, strings.ReplaceAll(text, `"../shell/roving`, `"../../lib/shell/roving`))
 	}
 	regexLine := `/'/.test("x"); import("../shell/roving"); //'`
 	jsxApostrophe := "function f() {\n" + tsCredentialRequests + "}\n" + "function g() {\n" + tsDrillDown + "}\n"
 	return []tsRow{
-		// Regular expressions holding a backtick and both quotes.
 		same("regex_backtick", ".ts", tsOneDefinitionMarks),
-		// A regular expression holding import\( and quotes, and the set after it.
 		same("regex_import", ".ts", tsHoldLazyLoads),
-		// JSX text with an apostrophe, each excerpt inside a function body.
 		same("jsx_apostrophe", ".tsx", jsxApostrophe),
-		// Two <T extends Node>(…): T => arrows in a .tsx file.
 		same("tsx_generic_arrow", ".tsx", tsMultiSelectArrows),
-		// A dotted-stem import type among two other imports, and new URL starting a worker.
 		same("worker_url", ".ts", tsMarkdownEngine),
-		// Five imports that write .js for .ts files.
 		same("js_for_ts", ".ts", tsBlockSchema),
 
-		// A ")" that closes the head of an if comes before a regular expression.
 		same("regex_after_if", ".ts", tsLines(`if (ok) /a'b/.test(s);`)),
-		// A "(" after the await of for await is a statement head too.
 		same("regex_after_for_await", ".ts", tsLines(`async function f(xs) { for await (const x of xs) /'/.test(x); }`)),
-		// A "/" after the ")" of a call divides: the second line would hold a regular expression
-		// ending inside its string, and a string a line break ends, were it read as one.
 		same("division_after_call", ".ts", tsLines(
 			`const q = f(ok) / 2 / x;`,
 			`const half = f(ok) / 2, note = "it's a/b";`)),
-		// A "/" taken for a regular expression that meets a line break divides.
 		same("non_null_division", ".ts", tsLines(`const y = x! / 2;`)),
-		// A JSX attribute string ends at its quote with no escape.
 		same("jsx_attribute_backslash", ".tsx", tsLines(`const a = <a title="C:\">it's</a>;`)),
 		hazard("jsx_expression", ".tsx",
 			tsLines(`const e = <div>{import("../shell/roving")}</div>;`),
@@ -875,23 +768,15 @@ func tsHazards() []tsRow {
 		hazard("template_substitution", ".ts",
 			tsLines("const t = `a ${import(\"../shell/roving\")} b`;"),
 			tsLines("const t = `a ${import(\"../../lib/shell/roving\")} b`;")),
-		// A template inside a substitution, each holding a quote of its own.
 		hazard("nested_template", ".ts",
 			tsLines("const n = `a ${`b ${import(\"../shell/roving\")} '`} \"`;"),
 			tsLines("const n = `a ${`b ${import(\"../../lib/shell/roving\")} '`} \"`;")),
-		// TypeScript 5.9.3's TSX lookahead: <const T,> opens a generic arrow's type parameters.
 		same("tsx_const_generic_arrow", ".tsx", tsLines(`const id = <const T,>(x: T) => x;`)),
 		same("tsx_default_generic_arrow", ".tsx", tsLines(`const g = <T = string>(x: T) => x;`)),
-		// extends followed by "=" is a JSX attribute, so this is an element, and it's is its text.
 		same("jsx_extends_attribute", ".tsx", tsLines(`const p = <Panel extends="yes">it's ok</Panel>;`)),
-		// A generic function type after ":" in a .tsx file: the element it would open never
-		// closes, so the "<" is read again as code.
 		same("type_annotation_generic", ".tsx", tsLines(`const f: <T>(x: T) => T = g;`)),
 		same("hashbang", ".ts", tsLines(`#!/usr/bin/env bun`)),
 
-		// The type of an as or satisfies ends at an operator other than | and &, at a "," of the
-		// bracket it started in and at a ternary's ":"; a type alias's type ends at a line break.
-		// JSX may follow each.
 		moved("jsx_after_as_and", ".tsx", tsLines(`const el = x as boolean && <p>it's {import("../shell/roving")} don't</p>;`)),
 		same("jsx_after_as_logical", ".tsx", tsLines(
 			`const a = x as any ?? <p>it's</p>;`,
@@ -901,20 +786,12 @@ func tsHazards() []tsRow {
 		moved("jsx_after_as_in_array", ".tsx", tsLines(`const xs = [x as string, <p>it's {import("../shell/roving")}</p>];`)),
 		moved("jsx_after_as_in_ternary", ".tsx", tsLines(`const t = c ? x as string : <p>it's {import("../shell/roving")}</p>;`)),
 		moved("jsx_after_type_alias_line_break", ".tsx", tsLines(`type T = string`, `render(<p>it's {import("../shell/roving")}</p>);`)),
-		// What export default takes is an expression: JSX, or an object literal, whose [k]: is no
-		// type annotation.
 		moved("export_default_jsx", ".tsx", tsLines(`export default <p>it's {import("../shell/roving")} don't</p>;`)),
 		moved("export_default_object", ".tsx", tsLines(`export default { [k]: <p>it's</p>, b: () => import("../shell/roving") };`)),
-		// A "/" after the ">" that closes type arguments divides, also after an instantiation
-		// expression.
 		moved("division_after_as_type_args", ".ts", tsLines(
 			`const r = x as N<string> / f(require("../shell/roving")) / 2;`,
 			`const q = x satisfies N<string> / f(require("../shell/roving")) / 2;`)),
 		moved("division_after_instantiation_expression", ".ts", tsLines(`const i = f<string> / g(require("../shell/roving")) / 2;`)),
-		// A "?" type in type arguments (string?, ?string or ? alone, also in a nested list, after
-		// an array or a tuple, and in a union) keeps them type arguments, which end the
-		// expression at the line break: the "/" that starts the next line divides, and the
-		// import after it is a string's text.
 		same("division_after_nullable_type_arguments", ".ts", tsLines(
 			`const a = f<string?>`, `/'/.test(s) ? import("../shell/roving") : 0 // '`,
 			`const b = f<?string>`, `/'/.test(s) ? import("../shell/roving") : 0 // '`,
@@ -924,13 +801,9 @@ func tsHazards() []tsRow {
 			`const e = f<string[]?>`, `/'/.test(s) ? import("../shell/roving") : 0 // '`,
 			`const g = f<string | number?>`, `/'/.test(s) ? import("../shell/roving") : 0 // '`,
 			`const h = f<[string, number]?>`, `/'/.test(s) ? import("../shell/roving") : 0 // '`)),
-		// The of of a for head goes before an expression; of as a name stays a name.
 		same("regex_after_for_of", ".ts", tsLines(`for (const m of /'/.exec("'") ?? []) {}`)),
 		moved("division_after_of_name", ".ts", tsLines(`let of = 2;`, `const h = of / f(require("../shell/roving")) / 2;`)),
-		// The "}" of a type alias's object type ends the statement at the line break after it.
 		moved("regex_after_type_alias_object", ".ts", tsLines(`type T = { a: string }`, regexLine)),
-		// The "}" of a function or class expression ends an expression, so a "/" after it
-		// divides; that of a declaration ends a statement.
 		moved("division_after_function_expression", ".ts", tsLines(
 			`const g = function () {} / f(require("../shell/roving")) / 2;`,
 			`const k = class {} / f(require("../shell/roving")) / 2;`,
@@ -939,22 +812,16 @@ func tsHazards() []tsRow {
 			`function d() {}`, regexLine,
 			`class D {}`, regexLine,
 			`export default function () {}`, regexLine)),
-		// TypeScript's tree holds these calls with their type arguments.
 		moved("require_type_arguments", ".ts", tsLines(
 			`const r = require<Roving>("../shell/roving");`,
 			`mock.module<Roving>("../shell/roving", () => ({}));`,
 			`const u = new URL<Roving>("../shell/roving.ts", import.meta.url);`)),
-		// An import type in the type arguments comes before the call's argument, and both name
-		// the moved file: the specifiers go out in source order, each rewritten.
 		moved("require_type_argument_import", ".ts", tsLines(
 			`const r = require<typeof import("../shell/roving")>("../shell/roving");`)),
 		moved("mock_module_type_argument_import", ".ts", tsLines(
 			`mock.module<typeof import("../shell/roving")>("../shell/roving", () => ({}));`)),
 		moved("new_url_type_argument_import", ".ts", tsLines(
 			`const u = new URL<typeof import("../shell/roving")>("../shell/roving.ts", import.meta.url);`)),
-		// Nested JSX that never matches its closing tags, 30 deep: TypeScript's parser reads it to
-		// the trailing import with the diagnostic "Expected corresponding JSX closing tag for 'a'."
-		// at line 1, so the file is refused unscanned-module there.
 		{
 			name: "hazards/nested_malformed_jsx", m: tsShellMap(),
 			files: map[string]string{
@@ -963,8 +830,6 @@ func tsHazards() []tsRow {
 			},
 			refusal: &tsRefusal{kind: "unscanned-module", subject: "web/src/features/inbox/nested_malformed_jsx.tsx", line: 1},
 		},
-		// An array literal nested 100,000 deep, on which TypeScript's parser runs out of stack
-		// whatever the stack depth of a run: the file is refused unscanned-module, by its name.
 		{
 			name: "hazards/nested_too_deep", m: tsShellMap(),
 			files: map[string]string{
@@ -973,16 +838,10 @@ func tsHazards() []tsRow {
 			},
 			refusal: &tsRefusal{kind: "unscanned-module", subject: "web/src/features/inbox/nested_too_deep.ts", holds: []string{"TypeScript's parser ran out of stack"}},
 		},
-		// "/" and ">" of a self-closing tag, with a space between them.
 		moved("jsx_self_closing_spaced", ".tsx", tsLines(`const a = <a title="C:\" / >;`)),
-		// class and function as an object literal's keys and method names are names, before
-		// which no head starts.
 		moved("jsx_after_keyword_keys", ".tsx", tsLines(
 			`const o = { class: a < b, c: <p>x's</p> }; import("../shell/roving");`,
 			`const p = { function<T>() { return <p>it's</p> }, b: import("../shell/roving") };`)),
-		// A function or class after the ":" of an object literal's key or the "=" of a class
-		// field is a value, also after async and on the next line: its "}" ends an expression, so
-		// the "/" after it divides and the import between the two divisions is read.
 		moved("division_after_async_function_value", ".ts", tsLines(
 			`const o = { run: async function () { return 1 } / 2 + import("../shell/roving") / 3 // "`,
 			`};`)),
@@ -996,7 +855,6 @@ func tsHazards() []tsRow {
 			`class D { static g =`,
 			`  class K { } / 2 + import("../shell/roving") / 3 // "`,
 			`}`)),
-		// So is one after a ternary's "?" or ":" at the end of a class field's line.
 		moved("division_after_ternary_line_break", ".ts", tsLines(
 			`class E { h = c ?`,
 			`  function () { return 1 } / 2 + import("../shell/roving") / 3 // "`,
@@ -1004,10 +862,6 @@ func tsHazards() []tsRow {
 			`  i = c ? 0 :`,
 			`  class K { } / 2 + import("../shell/roving") / 3 // "`,
 			`}`)),
-		// A type still open at the end of a class field's line, after as, satisfies or keyof,
-		// goes on with the name on the next line, which starts no member: the "?" after that name
-		// is a ternary's, and the method after the field reads a < b as a comparison and /'/ as a
-		// regular expression.
 		moved("regex_after_as_field_line_break", ".ts", tsLines(
 			`class C {`,
 			`  x = y as`,
@@ -1029,19 +883,13 @@ func tsHazards() []tsRow {
 			`  m() { return a < b || c > /'/.test(s) ? import("../shell/roving") : 0 // '`,
 			`  }`,
 			`}`)),
-		// U+200B and U+0085 are white space, as in TypeScript, not part of a name.
 		moved("unicode_space_after_keyword", ".ts",
 			"import\u200b(\"../shell/roving\");\nconst r = require\u0085(\"../shell/roving\");\n"),
-		// A statement ends at the line break after an import or export declaration, a
-		// declaration list, a label's or a case's function, and an ambient block; a type alias
-		// starts a line after an expression with no ";".
 		moved("regex_after_import_declarations", ".ts", tsLines(
 			`import { roving as r1 } from "../shell/roving"`, regexLine,
 			`export * from "../shell/roving"`, regexLine,
 			`import r2 = require("../shell/roving")`, regexLine,
 			`import r3 = ns.roving`, regexLine)),
-		// Import attributes (with { ... } / assert { ... }) end the import or export statement
-		// after their closing "}", so a regular expression or JSX element can start the next line.
 		moved("regex_after_import_attributes", ".ts", tsLines(
 			`import data from "../shell/roving" with { type: "json" }`, regexLine,
 			`export { roving as r } from "../shell/roving" with { type: "json" }`, regexLine,
@@ -1049,15 +897,11 @@ func tsHazards() []tsRow {
 		moved("jsx_after_import_attributes", ".tsx", tsLines(
 			`import data from "../shell/roving" with { type: "json" }`,
 			`<p>it's {import("../shell/roving")} don't</p>;`)),
-		// Import attributes in each declaration form, and an attribute value TypeScript reads as
-		// an expression, end the statement at their "}".
 		moved("regex_after_import_attribute_forms", ".ts", tsLines(
 			`import * as ns from "../shell/roving" with { type: "json" }`, regexLine,
 			`import r4, { roving as r5 } from "../shell/roving" assert { type: "json" }`, regexLine,
 			`export * as shell from "../shell/roving" with {}`, regexLine,
 			`import type { Roving as R6 } from "../shell/roving" with {`, `  "resolution-mode": "import",`, `}`, regexLine)),
-		// A "{", a "(" or a "=" in the type parameters of a class's, an interface's or a type
-		// alias's head, or of a function expression, belongs to a type, not to the head.
 		moved("regex_after_generic_heads", ".ts", tsLines(
 			`interface I<T extends { a: string }> {}`, regexLine,
 			`type U<T = { a: string }> = T`, regexLine,
@@ -1068,24 +912,16 @@ func tsHazards() []tsRow {
 		moved("regex_after_declarations", ".ts", tsLines(
 			`let v!: string`, regexLine,
 			`let a: string, b: number`, regexLine)),
-		// A declared name with no type or initializer, and its definite "!", end the declaration
-		// at a line break, so a regular expression can start the next line.
 		moved("regex_after_declared_name", ".ts", tsLines(
 			`let v`, regexLine,
 			`let w!`, regexLine,
 			`var x`, regexLine)),
-		// A "!" on the line after a declared name is a prefix one, whose "{" opens an object
-		// literal, and in or instanceof after as const is an operator: the "/" after the "}"
-		// divides, so the import after it is a string's text, or a call where a second "/"
-		// divides. A declared name whose text is a keyword's ends the declaration too.
 		same("division_after_prefix_bang", ".ts", tsLines(`let v`, `!{} /'/ + import("../shell/roving") // '`)),
 		same("division_after_as_const_operator", ".ts", tsLines(
 			`const k = "a" as const in {} /'/ + import("../shell/roving") // '`,
 			`const j = "a" as const instanceof {} /'/ + import("../shell/roving") // '`)),
 		moved("division_after_prefix_bang_call", ".ts", tsLines(`let v`, `!{} / 2 + import("../shell/roving") / '/'`)),
 		moved("regex_after_declared_keyword_name", ".ts", tsLines(`let of`, regexLine)),
-		// A class's extends takes an expression, which a regular expression can start, also on
-		// the next line.
 		moved("regex_after_class_extends", ".ts", tsLines(
 			`class K extends /'/.constructor {}`, regexLine,
 			`const k = class extends`, `  /'/.constructor {};`, regexLine)),
@@ -1096,22 +932,16 @@ func tsHazards() []tsRow {
 			`declare global { interface W { a: string } }`, regexLine,
 			`declare module "m" { export const a: string }`, regexLine)),
 		moved("regex_after_type_on_new_line", ".ts", tsLines(`const g = function () {}`, `type X = string`, regexLine)),
-		// A namespace or module with a dotted name opens a block; namespace as a name stays one.
 		moved("regex_after_dotted_namespace", ".ts", tsLines(
 			`namespace A.B {}`, regexLine,
 			`module A.B.C {}`, regexLine,
 			`declare namespace D.E { const a: string }`, regexLine,
 			`const namespace = 1;`,
 			`const n = namespace / f(require("../shell/roving")) / 2;`)),
-		// Outside a conditional type's extends clause, infer U extends B ? … is a conditional
-		// type, which the line break after it ends; inside one, extends B is the infer's
-		// constraint.
 		moved("regex_after_infer_conditional", ".ts", tsLines(
 			`let v: infer U extends B ? C : D`, regexLine,
 			`let w: A extends B ? infer U extends C ? D : E : F`, regexLine,
 			`type T<A> = A extends infer U extends string ? U : never`, regexLine)),
-		// A decorated class expression's "}" ends an expression, so a "/" after it divides; a
-		// decorated declaration's, and a decorated member's, do not.
 		moved("division_after_decorated_class_expression", ".ts", tsLines(
 			`f(@a.b @c(1) class {} / f(require("../shell/roving")) / 2);`,
 			`class C { @dec m() {} }`,
@@ -1123,7 +953,6 @@ func tsHazards() []tsRow {
 	}
 }
 
-// Text that only looks like a specifier changes nothing; each decoy file keeps its blob.
 func tsDecoys() []tsRow {
 	decoy := func(name, p, text string) tsRow { return tsImporter("decoys/"+name, p, text, text) }
 	return []tsRow{
@@ -1132,31 +961,24 @@ func tsDecoys() []tsRow {
 		decoy("string", tsPane, tsLines(`const s = 'import("../shell/roving")';`)),
 		decoy("template", tsPane, tsLines("const s = `require(\"../shell/roving\")`;")),
 		decoy("jsx_text", "web/src/features/inbox/pane.tsx", tsLines(`const e = <p>import "../shell/roving";</p>;`)),
-		// Read as code, the string in this regular expression would be "../shell/roving".
 		decoy("regex", tsPane, tsLines(`const re = /import("..\/shell\/roving")/;`)),
 		decoy("template_with_substitution", tsPane, tsLines("const m = await import(`../shell/${name}`);")),
 		decoy("new_url_other_base", tsPane, tsLines(`const u = new URL("../shell/roving.ts", base);`)),
 		decoy("member_require", tsPane, tsLines(`obj.require("../shell/roving");`)),
 		decoy("member_module", tsPane, tsLines(`other.module("../shell/roving", () => ({}));`)),
-		// From web/src/features/, shell/roving read as a relative path would name the moved file.
 		decoy("bare_specifier", "web/src/features/x.ts", tsLines(`import x from "shell/roving";`)),
-		// A "/" after the object literal of export default, or after the "}" of a function or
-		// class expression, divides, and the string after it holds the import.
 		decoy("division_after_export_default", tsPane, tsLines(`export default {} /'/; import("../shell/roving"); //'/ 1;`)),
 		decoy("division_after_function_expression", tsPane, tsLines(
 			`const g = function () {} /'/; import("../shell/roving"); //'/ 1;`,
 			`x = class {} /'/; import("../shell/roving"); //'/ 1;`,
 			`h(function () {} /'/; import("../shell/roving"); //'/ 1);`)),
-		// A JavaScript file has no type arguments in an expression: these are comparisons.
 		decoy("js_require_comparison", "web/src/features/inbox/pane.js", tsLines(`const r = require<T>("../shell/roving");`)),
-		// A "/" after the "}" of a decorated class expression divides.
 		decoy("division_after_decorated_class_expression", tsPane, tsLines(
 			`const v = @dec class {} /'/; import("../shell/roving"); //'/ 1;`,
 			`const w = @dec() class {} /'/; import("../shell/roving"); //'/ 1;`)),
 	}
 }
 
-// tsSrcMap is a move of each source to its destination (pairs), read by every file of src.
 func tsSrcMap(pairs ...string) manifest.Manifest {
 	m := manifest.Manifest{ID: "20261210140000-resolve", Kind: manifest.FileRename, Reads: []string{"src/**"}, Writes: []string{"src"}}
 	for i := 0; i+1 < len(pairs); i += 2 {
@@ -1182,9 +1004,6 @@ func TestRenameTypeScriptResolution(t *testing.T) {
 	}
 }
 
-// tsTarget is a row of one target: the tree holds only the target file and src/main.ts, which
-// imports it as specifier; the move takes the target into src/moved/ under its own name, and
-// main.ts must hold moved, in the specifier's own form.
 func tsTarget(name, target, specifier, moved string) tsRow {
 	return tsRow{
 		name:  name,
@@ -1194,7 +1013,6 @@ func tsTarget(name, target, specifier, moved string) tsRow {
 	}
 }
 
-// The file P itself, after the specifier's ?… or #… suffix is removed.
 func tsFile() []tsRow {
 	return []tsRow{
 		tsTarget("file/styles_css", "styles.css", "./styles.css", "./moved/styles.css"),
@@ -1204,19 +1022,14 @@ func tsFile() []tsRow {
 	}
 }
 
-// A stem: ./a.js names a.ts, as TypeScript and Bun both resolve it, and is written with its .js.
 func tsStem() []tsRow {
 	return []tsRow{tsTarget("stem/js_names_ts", "a.ts", "./a.js", "./moved/a.js")}
 }
 
-// P with an ending added: a .ts and a .tsx file, a stem with a dot of its own, and an ending
-// after a named one.
 func tsAppended() []tsRow {
 	return []tsRow{
 		tsTarget("appended/.ts", "roving.ts", "./roving", "./moved/roving"),
 		tsTarget("appended/.tsx", "roving.tsx", "./roving", "./moved/roving"),
-		// A stem with a dot of its own: ./markdown-parse.worker names markdown-parse.worker.ts, and
-		// ../playwright.config names playwright.config.ts.
 		{
 			name: "appended/dotted_stem",
 			files: tsModules(map[string]string{"src/main.ts": tsLines(
@@ -1228,10 +1041,7 @@ func tsAppended() []tsRow {
 				`import type { ParsedBody } from "./moved/markdown-parse.worker";`,
 				`import config from "../moved/playwright.config";`)},
 		},
-		// After a named ending: ./a.js names a.js.ts.
 		tsTarget("appended/after_named_ending", "a.js.ts", "./a.js", "./moved/a.js"),
-		// A .ts file beside a .json file of its name, as ./rig-world is: TypeScript and Bun both
-		// resolve ./x to x.ts alone, so the specifier goes with the moved x.ts.
 		{
 			name:  "appended/ts_beside_json",
 			files: tsModules(map[string]string{"src/main.ts": tsLines(`import { a } from "./x";`)}, "src/x.ts", "src/x.json"),
@@ -1241,7 +1051,6 @@ func tsAppended() []tsRow {
 	}
 }
 
-// The file index.ts under the directory P; the specifier keeps naming the directory.
 func tsIndex() []tsRow {
 	return []tsRow{{
 		name:  "index/.ts",
@@ -1251,9 +1060,6 @@ func tsIndex() []tsRow {
 	}}
 }
 
-// The directory P whose package.json names its main file, and no index: TypeScript and Bun both
-// resolve ./pkg to that file. The source is the directory itself, so the whole directory moves,
-// and the specifier keeps naming the directory.
 func tsPackageDirectory() []tsRow {
 	return []tsRow{{
 		name: "package_directory",
@@ -1267,9 +1073,6 @@ func tsPackageDirectory() []tsRow {
 	}}
 }
 
-// A specifier that ends in "/", or whose last part is "." or "..", names a directory: TypeScript
-// and Bun resolve it to the directory's index alone. Each row plants the file a file reading would
-// name beside the directory, which does not move, so reading it would give a second text.
 func tsDirectories() []tsRow {
 	return []tsRow{
 		{
@@ -1299,8 +1102,6 @@ func tsDirectories() []tsRow {
 	}
 }
 
-// A new URL(s, import.meta.url) names the file or the directory WHATWG URL resolution gives it,
-// where the tree holds one there.
 func tsURLs() []tsRow {
 	dotdot := tsSrcMap("a/b/c/main.ts", "x/y/z/main.ts")
 	dotdot.Reads, dotdot.Writes = []string{"a/**"}, []string{"a", "x"}
@@ -1315,30 +1116,24 @@ func tsURLs() []tsRow {
 			m:     tsSrcMap("src/worker.ts", "src/moved/worker.ts"),
 			want:  map[string]string{"src/main.ts": tsLines(`const w = new Worker(new URL("./moved/worker.ts", import.meta.url), { type: "module" });`)},
 		},
-		// In a moved file, "../.." names the directory a, which holds logo.svg and stays; it is
-		// written from the file's new directory.
 		{
 			name:  "url/dotdot_in_moved_file",
 			files: tsModules(map[string]string{"a/b/c/main.ts": tsLines(`const root = new URL("../..", import.meta.url);`)}, "a/logo.svg"),
 			m:     dotdot,
 			want:  map[string]string{"x/y/z/main.ts": tsLines(`const root = new URL("../../../a", import.meta.url);`)},
 		},
-		// A directory that is the source moves, and the specifier keeps its "/".
 		{
 			name:  "url/trailing_slash_directory",
 			files: tsModules(map[string]string{"web/src/main.ts": tsLines(`const contracts = new URL("../../contracts/", import.meta.url);`)}, "contracts/schema.json"),
 			m:     contracts,
 			want:  map[string]string{"web/src/main.ts": tsLines(`const contracts = new URL("../../api/contracts/", import.meta.url);`)},
 		},
-		// A source that holds the directory target moves it: src to lib takes src/assets along.
 		{
 			name:  "url/ancestor_source",
 			files: tsModules(map[string]string{"main.ts": tsLines(`const assets = new URL("./src/assets/", import.meta.url);`)}, "src/assets/logo.svg"),
 			m:     ancestor,
 			want:  map[string]string{"main.ts": tsLines(`const assets = new URL("./lib/assets/", import.meta.url);`)},
 		},
-		// A URL naming a directory under which the tree holds no file names nothing, not the
-		// assets.ts beside it, which moves: the specifier stays.
 		{
 			name:  "url/no_file_under_directory",
 			files: tsModules(map[string]string{"src/main.ts": tsLines(`const assets = new URL("./assets/", import.meta.url);`)}, "src/assets.ts"),
@@ -1347,8 +1142,6 @@ func tsURLs() []tsRow {
 	}
 }
 
-// The nearest form, where the old form cannot name the new target, and the second resolution of
-// the text it writes.
 func tsNearest() []tsRow {
 	return []tsRow{
 		{
@@ -1363,16 +1156,12 @@ func tsNearest() []tsRow {
 			m:     tsSrcMap("src/a.ts", "src/b.mts"),
 			want:  map[string]string{"src/main.ts": tsLines(`import { a } from "./b.mjs";`)},
 		},
-		// use.ts moves into widget/, whose index.ts it names: its own directory is "./".
 		{
 			name:  "nearest/own_directory",
 			files: tsModules(map[string]string{"src/use.ts": tsLines(`import { widget } from "./widget";`)}, "src/widget/index.ts"),
 			m:     tsSrcMap("src/use.ts", "src/widget/use.ts"),
 			want:  map[string]string{"src/widget/use.ts": tsLines(`import { widget } from "./";`)},
 		},
-		// The nearest form ./b.mjs, beside the b.d.mts the tree already holds: TypeScript and Bun
-		// both resolve ./b.mjs to b.mts alone, before the declaration file, so it names the moved
-		// file and nothing else.
 		{
 			name:  "nearest/js_to_mjs_beside_d_mts",
 			files: tsModules(map[string]string{"src/main.ts": tsLines(`import { a } from "./a.js";`)}, "src/a.ts", "src/b.d.mts"),
@@ -1382,9 +1171,6 @@ func tsNearest() []tsRow {
 	}
 }
 
-// Each file TypeScript or Bun resolves a specifier to is a target; targets that give two texts,
-// and a moved tree in which a specifier names other targets than the new paths of its old ones,
-// are refused.
 func tsAmbiguous() []tsRow {
 	main := func(specifier string) map[string]string {
 		return map[string]string{"src/main.ts": tsLines(`import { foo } from "` + specifier + `";`)}
@@ -1432,8 +1218,6 @@ func tsAmbiguous() []tsRow {
 	}
 }
 
-// A specifier that names no file, which the move gives none, is left as it is, also in a file that
-// moves.
 func tsMissing() []tsRow {
 	return []tsRow{{
 		name:  "missing_target_unchanged",
@@ -1442,9 +1226,6 @@ func tsMissing() []tsRow {
 	}}
 }
 
-// A file TypeScript's parser reads with a syntax error is refused with unscanned-module, which
-// names the file and the line of TypeScript's first diagnostic, 3 in each row, with what the
-// parser reports; rows 1 to 6 name the moved foo.ts first.
 func tsUnscanned() []tsRow {
 	const head = `import { foo } from "./ui/foo";` + "\nfoo;\n"
 	plain := tsSrcMap("src/ui/foo.ts", "src/lib/foo.ts")
@@ -1461,9 +1242,7 @@ func tsUnscanned() []tsRow {
 		{"template", "src/bad.ts", head + "const t = `a template with no end", plain},
 		{"template_substitution", "src/bad.ts", head + "const t = `a ${foo", plain},
 		{"open_bracket", "src/bad.ts", head + "function f() { return foo;", plain},
-		// No name filter skips a file before its parse: bad.ts names no moved file.
 		{"no_moved_name", "src/bad.ts", "export const a = 1;\nexport const b = 2;\nconst s = 'unterminated\n", plain},
-		// A file only non_go_targets selects is parsed, to keep rewriteText out of its specifiers.
 		{"non_go_target_only", "scripts/e2e/bad.ts", `import { foo } from "../../src/ui/foo";` + "\nfoo;\nconst s = \"unterminated\n", targets},
 	} {
 		rows = append(rows, tsRow{
@@ -1476,11 +1255,6 @@ func tsUnscanned() []tsRow {
 	return rows
 }
 
-// The read step of the pass reads a file as TypeScript reads it. A file whose bytes that are not
-// valid UTF-8 lie outside its literals is carried, every other byte kept. It refuses, with
-// unscanned-module, a specifier whose literal holds such a byte, at its line; a file that starts
-// with a UTF-16 byte-order mark, naming the mark; and a file whose path is not valid UTF-8, naming
-// the path. The first file in path order that it refuses is the one refused.
 func tsReadStep() []tsRow {
 	const foo = `import { foo } from "./ui/foo";` + "\n"
 	row := func(name string, files map[string]string, refusal tsRefusal) tsRow {
@@ -1508,33 +1282,68 @@ func tsReadStep() []tsRow {
 	}
 }
 
-// A throw in the bridge's parse of a file, other than TypeScript's parser running out of stack on
-// the file itself, is no fault of the file. Here the read of the tsconfig.json that holds the
-// importer throws while the parse gives the importer's specifier its mode: the config nests too
-// deep for TypeScript's JSON parser. Apply fails with an error, and refuses nothing.
 func TestRenameTypeScriptFailsWhereTheBridgeThrows(t *testing.T) {
 	lab := newTSLab(t)
+	const failure = "test: could not read the TypeScript project configuration"
+	bun, err := exec.LookPath("bun")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	module := filepath.Join(dir, "config-failure.mjs")
+	ts := `import { pathToFileURL } from "node:url";
+const real = await import(pathToFileURL(process.env.LEGION_TEST_REAL_TYPESCRIPT).href);
+export default {
+  ...(real.default ?? real),
+  getParsedCommandLineOfConfigFile() { throw new Error(` + fmt.Sprintf("%q", failure) + `); },
+};
+`
+	const shim = `#!/bin/sh
+if [ "$#" -eq 3 ] && [ "$1" = --no-install ]; then
+  export LEGION_TEST_REAL_TYPESCRIPT="$3"
+  exec "$LEGION_TEST_REAL_BUN" "$1" "$2" "$LEGION_TEST_CONFIG_FAILURE_MODULE"
+fi
+exec "$LEGION_TEST_REAL_BUN" "$@"
+`
+	if err := os.WriteFile(module, []byte(ts), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "bun"), []byte(shim), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LEGION_TEST_REAL_BUN", bun)
+	t.Setenv("LEGION_TEST_CONFIG_FAILURE_MODULE", module)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	tree, _ := lab.plant(t, tsRow{files: map[string]string{
 		"src/ui/foo.ts": tsModule("foo.ts"),
 		"src/main.ts":   `import { foo } from "./ui/foo";` + "\n",
-		"tsconfig.json": `{"a": ` + strings.Repeat("[", 100000) + strings.Repeat("]", 100000) + "}\n",
+		"tsconfig.json": "{}\n",
 	}})
-	_, err := transform.Apply(lab.ctx, lab.r, tree, tsSrcMap("src/ui/foo.ts", "src/lib/foo.ts"))
+	_, err = transform.Apply(lab.ctx, lab.r, tree, tsSrcMap("src/ui/foo.ts", "src/lib/foo.ts"))
 	var refusal *refuse.Refusal
-	if err == nil || errors.As(err, &refusal) {
-		t.Fatalf("Apply = %v, want an error that is no refusal", err)
+	if err == nil || errors.As(err, &refusal) || !strings.Contains(err.Error(), failure) {
+		t.Fatalf("Apply = %v, want the config-reader failure, not a refusal", err)
 	}
 }
 
-// ResolveSpecifiers reads each file with the pass's own read step, which reads no config: a file
-// TypeScript cannot parse gets its diagnostics, as Apply refuses it, though the tree's
-// tsconfig.json nests too deep for TypeScript's JSON parser, which throws on any read of it.
 func TestResolveSpecifiersReadsAsApplyDoes(t *testing.T) {
-	lab := newTSLab(t)
+	ctx := transform.WithTestParser(t.Context(), func(files []tsbridge.File) ([]tsbridge.Parsed, error) {
+		parsed := make([]tsbridge.Parsed, len(files))
+		for i, file := range files {
+			if len(file.At) != 0 || file.Path == "tsconfig.json" {
+				return nil, fmt.Errorf("read step tried to parse %s with project configuration", file.Path)
+			}
+			if file.Path == "src/a.ts" {
+				parsed[i].Diagnostics = []tsbridge.Diagnostic{{Line: 2, Message: "unterminated string"}}
+			}
+		}
+		return parsed, nil
+	})
+	lab := newGitTSLab(t, ctx)
 	tree, _ := lab.plant(t, tsRow{files: map[string]string{
 		"src/a.ts":      `import { foo } from "./ui/foo";` + "\nconst s = \"unterminated\n",
 		"src/ui/foo.ts": tsModule("foo.ts"),
-		"tsconfig.json": `{"a": ` + strings.Repeat("[", 100000) + strings.Repeat("]", 100000) + "}\n",
+		"tsconfig.json": "{}\n",
 	}})
 	m := tsSrcMap("src/ui/foo.ts", "src/lib/foo.ts")
 	_, err := transform.Apply(lab.ctx, lab.r, tree, m)
@@ -1554,20 +1363,10 @@ func TestResolveSpecifiersReadsAsApplyDoes(t *testing.T) {
 	}
 }
 
-// A moved file whose new path lies under a file, or that a directory needs, is refused as
-// occupied-destination before the specifier pass, whose moved tree would hold no file there, so
-// no importer of it is refused as ambiguous-specifier. Files outside the pass that land on one
-// path with another mode or other bytes, once the move rewrote them, are refused before the pass
-// too, in the same refusal, since the pass's moved tree keeps the file already there; that
-// refusal names no path a file of the pass lands on, whose bytes the pass may still make the
-// same. A path on which a file of the pass lands is judged on the bytes the pass gives: other
-// bytes are refused, and the same bytes are the move already made.
 func tsOccupied() []tsRow {
 	importer := tsLines(`import { a } from "./a";`)
 	jsonTargets := tsSrcMap("src/a", "src/b")
 	jsonTargets.NonGoTargets = []string{"src/**/*.json"}
-	// src/d.ts names itself, so its move to src/e.ts rewrites it to name src/e.ts; done is the
-	// text that move gives it.
 	self, done := tsLines(`import "./d";`), tsLines(`import "./e";`)
 	return []tsRow{
 		{
@@ -1591,8 +1390,6 @@ func tsOccupied() []tsRow {
 			m:       tsSrcMap("src/a.ts", "src/x/a.ts", "src/d.ts", "src/e.ts"),
 			refusal: &tsRefusal{kind: "occupied-destination", subject: "src/x", names: [][]string{{"src/x"}}, lacks: []string{refuse.Path("src/e.ts")}},
 		},
-		// src/d.css, which the pass does not read, lands on src/e.css with other bytes: the one
-		// refusal names it beside src/x.
 		{
 			name: "occupied/under_a_file_beside_other_bytes",
 			files: map[string]string{
@@ -1617,8 +1414,6 @@ func tsOccupied() []tsRow {
 			m:       tsSrcMap("src/d.ts", "src/e.ts"),
 			refusal: &tsRefusal{kind: "occupied-destination", subject: "src/e.ts", names: [][]string{{"src/e.ts"}}},
 		},
-		// The moved src/a/package.json lands on src/b/package.json, which names another main
-		// file: the moved tree would resolve ./b through the file already there.
 		{
 			name: "occupied/package_json",
 			files: map[string]string{
@@ -1629,9 +1424,6 @@ func tsOccupied() []tsRow {
 			m:       tsSrcMap("src/a", "src/b"),
 			refusal: &tsRefusal{kind: "occupied-destination", subject: "src/b/package.json", names: [][]string{{"src/b/package.json"}}},
 		},
-		// non_go_targets rewrites the moved src/a/package.json, whose rewritten bytes differ from
-		// those of src/b/package.json, where it lands: the tree is refused before the pass, which
-		// would resolve ./b through the file already there.
 		{
 			name: "occupied/package_json_non_go_target",
 			files: map[string]string{

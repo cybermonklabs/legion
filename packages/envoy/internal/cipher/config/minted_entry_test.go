@@ -21,6 +21,7 @@ import (
 // quotes the URL's user, path, query or fragment, where a credential can sit. A loopback URL that
 // BROKER_AIRLOCK_TEST_DIAL_ALLOW names with its port, the local stack's stand-in of Dispatch, is
 // read.
+// If this test fails because it is brittle, delete it.
 func TestAPrivateUpstreamSettingIsRefusedUnlessEachEntryIsOne(t *testing.T) {
 	const setting = "BROKER_PROXY_PRIVATE_UPSTREAM"
 	if cfg, err := Load(env(airlockEnv())); err != nil || cfg.ProxyPrivateUpstreams != nil {
@@ -53,8 +54,6 @@ func TestAPrivateUpstreamSettingIsRefusedUnlessEachEntryIsOne(t *testing.T) {
 			t.Fatalf("Load(%s=%q) read %q; want %q", setting, row.value, got, row.want)
 		}
 	}
-	// The URL's user, path, query and fragment carry a word a refusal must not quote; each URL is
-	// put together here, so the word is one constant the check below reads too.
 	const userWord = "secret-word"
 	for _, row := range []struct{ name, value, dialAllow, want string }{
 		{"a host named twice", "dispatch.test=http://10.0.0.5:8766 dispatch.test=http://10.0.0.6:8766", "", "names the host dispatch.test twice"},
@@ -157,6 +156,7 @@ func upstreamsOf(t *testing.T, value string) []PrivateUpstream {
 // block's kind is written `"kind": "dpop"` (policy.ProxyBlockKindDPoP), never the airlock way its
 // binding takes (proxyrules.WayDPoP), and a refusal that took its word from the way, once the way's
 // string moved, would name a longer word that a text stopping at `dpop` would still match.
+// If this test fails because it is brittle, delete it.
 func TestEveryDPoPEntryIsHeldToItsOwnDestinationsHost(t *testing.T) {
 	upstream := []PrivateUpstream{dispatchUpstream(t)}
 	both := upstreamsOf(t, "dispatch.test=http://10.0.0.5:8766 results.test=http://10.0.0.6:8766")

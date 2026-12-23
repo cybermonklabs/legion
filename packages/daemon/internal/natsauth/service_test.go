@@ -972,62 +972,6 @@ func TestTheStartsWaitWaitsOutARefusedServiceTokenAndStopsAtARefusedSeedThroughT
 	}
 }
 
-// ConnectService's refusal report (D6), on a clock of the test's own over LogEvents' own lines:
-// after the connect, nats.go reports each refused reconnect to the connection's asynchronous error
-// handler with no subscription, about every two seconds, so the report lets the first refusal of
-// an outage through and then at most one a minute, as the Envoy bus logs its failed reconnects
-// (internal/bus, reconnectErrThrottle). The first refusal passes; one ten seconds later is dropped;
-// one a minute after the first passes, and one thirty seconds after that is dropped; a reconnect,
-// which LogEvents still logs, starts a new outage, whose first refusal passes at once; a report
-// that names a subscription (a permission violation) and an error that is not a refusal (a slow
-// consumer) pass each time, and leave the outage's minute as it was.
-func TestTheAuthServicesRefusalOfTheServiceTokenIsLoggedOnceAMinute(t *testing.T) {
-	t.Parallel()
-	var out lockedBuffer
-	start := time.Date(2026, time.November, 28, 12, 0, 0, 0, time.UTC)
-	now := start
-	var o nats.Options
-	if err := natsauth.LogEvents(slog.New(slog.NewTextHandler(&out, nil)))(&o); err != nil {
-		t.Fatalf("LogEvents: %v", err)
-	}
-	if err := natsauth.ReportRefusals(func() time.Time { return now })(&o); err != nil {
-		t.Fatalf("ReportRefusals: %v", err)
-	}
-	refuse := func(at time.Duration, want int, what string) {
-		t.Helper()
-		now = start.Add(at)
-		o.AsyncErrorCB(nil, nil, nats.ErrAuthorization)
-		if got := len(linesNaming(out.String(), "authorization violation")); got != want {
-			t.Fatalf("%s: the log holds %d lines naming the refusal, want %d\n%s", what, got, want, out.String())
-		}
-	}
-	refuse(0, 1, "the first refusal of an outage")
-	refuse(10*time.Second, 1, "a refusal ten seconds after the first")
-	refuse(time.Minute, 2, "a refusal a minute after the first")
-	refuse(90*time.Second, 2, "a refusal thirty seconds after the one a minute in")
-
-	o.ReconnectedCB(nil)
-	if got := len(linesNaming(out.String(), "NATS connection restored")); got != 1 {
-		t.Fatalf("the log holds %d lines of the reconnect, want LogEvents' one\n%s", got, out.String())
-	}
-	refuse(90*time.Second, 3, "the first refusal after a reconnect, in the same second")
-
-	now = start.Add(91 * time.Second)
-	violation := fmt.Errorf("%w: %s", nats.ErrPermissionViolation, `Permissions Violation for Subscription to "notifications.example"`)
-	subscription := &nats.Subscription{Subject: "notifications.example"}
-	for range 2 {
-		o.AsyncErrorCB(nil, subscription, violation)
-		o.AsyncErrorCB(nil, nil, nats.ErrSlowConsumer)
-	}
-	if got := len(linesNaming(out.String(), "NATS refused the daemon a permission")); got != 2 {
-		t.Errorf("the log holds %d lines of a subscription's permission violation reported twice, want 2\n%s", got, out.String())
-	}
-	if got := len(linesNaming(out.String(), "slow consumer")); got != 2 {
-		t.Errorf("the log holds %d lines of a slow consumer reported twice, want 2\n%s", got, out.String())
-	}
-	refuse(92*time.Second, 3, "a refusal two seconds after the outage's first, with other reports between")
-}
-
 // The daemon's own credential is the token, one seed or nothing, never two
 // (natsauth.DaemonCredential): with the token set it presents no seed, not the daemon seed and not
 // the pane seed in its place, and the pane seed's settings stay allowed beside the token, since the

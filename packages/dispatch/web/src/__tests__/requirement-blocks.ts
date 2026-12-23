@@ -4,7 +4,6 @@ import { act } from "@testing-library/react";
 import type { RequirementCoverage } from "../api/types";
 import type { FakeEditor } from "./document-runtime";
 
-/** The requirement block of a spec, as the editor's schema holds one. */
 export const requirementSchema = new Schema({
   nodes: {
     doc: { content: "block+" },
@@ -18,8 +17,6 @@ export const requirementSchema = new Schema({
   },
 });
 
-/** The coverage read's row for the requirement `blockId`, whose text is `words` and which lacks
- *  `gaps`. */
 export function coverageRow(
   blockId: string,
   words: string,
@@ -35,9 +32,6 @@ export function coverageRow(
   };
 }
 
-/** The editor `editor` draws the requirement `blockId` with `words` as ProseMirror does: its node
- *  view, the block's words in the view's content hole, and the block in the editor's root, last,
- *  or just before the block of `before`. */
 export async function drawRequirement(
   editor: FakeEditor,
   blockId: string,

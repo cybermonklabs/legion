@@ -109,7 +109,7 @@ func (r *projectReleaser) launcherRead(ctx context.Context, issue string) releas
 // the issue, whether its pull request merged, the stored heads of its merged pull requests,
 // and the session names of its claims. The shim excludes those heads and their ancestors
 // regardless of attribution. Session names are sorted and deduplicated. Every stored claim is
-// read (projectReleaseStore.IssueClaims), whatever its role or state: a deployment-defined role's
+// read (projectReleaseStore.IssueClaims), whatever its role or state: a plan-defined role's
 // claim, two keyed agents of one role and a retired claim's session each made commits of the issue
 // too. A name of kind `session` or `file-id` is a session id; a `file-name` is a file's base name,
 // never a trailer's value, so it is left out, and so is a name that claim.SessionIDRule refuses,
@@ -322,7 +322,7 @@ func (r *projectReleaser) ask(ctx context.Context, run *releaseRun, pod *release
 	for {
 		asked, err := r.askOnce(ctx, run, pod, hold)
 		if err == nil {
-			if asked && time.Until(run.bound) <= 0 {
+			if asked && !r.now().Before(run.bound) {
 				r.atBound(run, pod)
 				r.log.Error("project release: enqueue the ask to the pod's roles; it was written only at the bound, which left its roles no time to answer, so the release leaves the pod",
 					"release", run.id, "sandbox", pod.sandbox.Name, "bound", run.bound.Format(time.RFC3339))
@@ -333,7 +333,7 @@ func (r *projectReleaser) ask(ctx context.Context, run *releaseRun, pod *release
 		if ctx.Err() != nil {
 			return false, nil
 		}
-		left := time.Until(run.bound)
+		left := run.bound.Sub(r.now())
 		if left <= 0 {
 			r.log.Error("project release: enqueue the ask to the pod's roles; it could not be written by the bound, so no role of the pod is asked and the release leaves the pod",
 				"release", run.id, "sandbox", pod.sandbox.Name, "error", err)
@@ -427,7 +427,7 @@ func (r *projectReleaser) askOnce(ctx context.Context, run *releaseRun, pod *rel
 // roles by then and none answered, which leaves the pod (takePod), and nil otherwise. A wait that
 // ends before the bound, on answers or on the context's end, answers nil.
 func (r *projectReleaser) wait(ctx context.Context, run *releaseRun, pod *releasePod) error {
-	bound := time.NewTimer(time.Until(run.bound))
+	bound := r.boundTimer(run.bound)
 	defer bound.Stop()
 	reread := time.NewTicker(r.reread)
 	defer reread.Stop()
@@ -441,7 +441,7 @@ func (r *projectReleaser) wait(ctx context.Context, run *releaseRun, pod *releas
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-bound.C:
+		case <-bound.C():
 			kept := r.atBound(run, pod)
 			r.record(ctx, run)
 			if !kept {

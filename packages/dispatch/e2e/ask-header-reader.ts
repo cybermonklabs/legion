@@ -1,5 +1,5 @@
-// The one reader of an ask header's geometry, which every row of `ask-header-sweep.e2e.ts` and
-// `ask-header-at-width.e2e.ts` reads its headers through.
+// The one reader of an ask header's geometry, which every row of `ask-header-sweep.e2e.ts` reads
+// its headers through.
 // `readHeader` (`ask-header-geometry.ts`) reads, in the page and in one call for all of a row's
 // widths and every header the row reads at once, what each header draws at each; a sweep is that
 // reading at every width from `NARROWEST` up - or from the width its host draws it, where a row
@@ -142,7 +142,7 @@ export function firstLine(field: FieldReading): number {
   return Math.min(...field.lines);
 }
 
-export function lastLine(field: FieldReading): number {
+function lastLine(field: FieldReading): number {
   return Math.max(...field.lines);
 }
 
