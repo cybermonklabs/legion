@@ -49,7 +49,7 @@ bun_script_test(
 
 bun_script_test(
     name = "consumer_browser",
-    size = "small",
+    size = "medium",
     command = [
         "scripts/consumer-browser.sh",
         "$(rlocationpath @playwright_webkit_linux_amd64//:fonts.conf)",
