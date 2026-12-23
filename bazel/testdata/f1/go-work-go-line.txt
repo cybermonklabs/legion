@@ -154,8 +154,6 @@
 # expect: //packages/envoy/infra/host/heldportwrapper:heldportwrapper_test
 # expect: //packages/envoy/infra/host:host_test
 # expect: //packages/envoy/infra/internal/providers:providers_test
-# expect: //packages/envoy/infra/internal/pulumitest:pulumitest_test
-# expect: //packages/envoy/infra/internal/textcheck:textcheck_test
 # expect: //packages/envoy/infra/provider:provider_test
 # expect: //packages/envoy/infra/render:render_test
 # expect: //packages/envoy/infra/routes:routes_test
@@ -828,9 +826,6 @@
 //packages/envoy/infra/internal/providers:providers
 //packages/envoy/infra/internal/providers:providers_test
 //packages/envoy/infra/internal/pulumitest:pulumitest
-//packages/envoy/infra/internal/pulumitest:pulumitest_test
-//packages/envoy/infra/internal/textcheck:textcheck
-//packages/envoy/infra/internal/textcheck:textcheck_test
 //packages/envoy/infra/nats:nats
 //packages/envoy/infra/provider:provider
 //packages/envoy/infra/provider:provider_test

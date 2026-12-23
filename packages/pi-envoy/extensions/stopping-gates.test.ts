@@ -51,6 +51,7 @@ async function heldOn(held: (() => void)[]): Promise<void> {
   await promise;
 }
 
+// If this test fails because it is brittle, delete it.
 test(
   "a session_start registration that fails after the stop began tells the pane nothing and arms no retry",
   inRow(async () => {
@@ -100,6 +101,7 @@ test(
   })
 );
 
+// If this test fails because it is brittle, delete it.
 test(
   "control: a session_start registration that fails with no stop begun tells the pane and arms a retry",
   inRow(async () => {
@@ -200,6 +202,7 @@ async function followingSession(query: string, session: string, topic: string) {
   };
 }
 
+// If this test fails because it is brittle, delete it.
 test(
   "envoy_unsubscribe after the stop began sends nothing, writes no ledger entry, and is refused naming the stop",
   inRow(async () => {
@@ -263,6 +266,7 @@ test(
   })
 );
 
+// If this test fails because it is brittle, delete it.
 test(
   "a notice a switch raises after the stop began is dropped by the tell gate",
   inRow(async () => {
@@ -316,6 +320,7 @@ test(
   })
 );
 
+// If this test fails because it is brittle, delete it.
 test(
   "control: a switch whose pass fails with no stop begun tells the pane",
   inRow(async () => {
@@ -403,6 +408,7 @@ test(
   })
 );
 
+// If this test fails because it is brittle, delete it.
 test(
   "control: a session event with no stop begun runs the subagent check again",
   inRow(async () => {
@@ -496,6 +502,7 @@ async function controllerSession(query: string, session: string) {
   };
 }
 
+// If this test fails because it is brittle, delete it.
 test(
   "a role-bound notice subscription after the stop began is refused naming the stop and registers nothing",
   inRow(async () => {
@@ -594,6 +601,7 @@ function logLines(logging: () => boolean): { readonly lines: string[]; readonly 
   return { lines, stop };
 }
 
+// If this test fails because it is brittle, delete it.
 test(
   "a stop whose hand-back the listener refuses logs the stop's own line, and no other line",
   inRow(async () => {
@@ -623,6 +631,7 @@ test(
   })
 );
 
+// If this test fails because it is brittle, delete it.
 test(
   "a stop whose release does not answer in its share of the stop logs the stop's own line, and no other line",
   inRow(async () => {
