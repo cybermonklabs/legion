@@ -45,8 +45,17 @@ func TestA1BacklogReturnKeepsEachRunningCursorInTheNewEpoch(t *testing.T) {
 		apply(t, pool, admission, "epoch-"+status, intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets",
 			Seq: seq, Type: "issue.updated", Status: status, Title: root, Rank: "A", HandedOver: true}, admission.engine)
 	}
-	projection("backlog", 2, 2)
+	// The legacy issue consumer can see both status changes before the engine projection
+	// sees the stop. The todo delivery must not commit a new run under the old epoch.
 	move("backlog", 2)
+	todo := intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
+		Status: "todo", Title: root, Rank: "A", HandedOver: true}
+	if _, err := applyRankedFact(t, ctx, pool, "dispatch", "epoch-todo", todo, admission.engine, admission); err == nil {
+		t.Fatal("the early todo committed before the stopped epoch had arrived")
+	}
+	if got := issue(t, pool, root); got.Generation != 1 || got.Status != "backlog" {
+		t.Fatalf("the early todo changed the parked run: %+v", got)
+	}
 	projection("todo", 2, 3)
 	move("todo", 3)
 	got := issue(t, pool, root)

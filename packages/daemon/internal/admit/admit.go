@@ -1333,11 +1333,16 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	orphan := carry && !claim.IsTreeRoot(stored.Key, stored.Tree)
 	var returningEpoch bool
 	if stored.DispatchStatus == "backlog" && claim.IsTreeRoot(stored.Key, stored.Tree) {
-		if err := tx.QueryRow(ctx, `select exists (
-			select 1 from issues i join engine_issues e on e.issue_key = i.key
-			where i.key = $1 and e.mode = 'a1' and e.run_epoch > i.run_epoch
-		)`, stored.Key).Scan(&returningEpoch); err != nil {
+		err := tx.QueryRow(ctx, `select e.run_epoch > coalesce(i.run_epoch, 0)
+		    and e.status not in ('backlog', 'icebox', 'triage', 'done')
+			from issues i join engine_issues e on e.issue_key = i.key
+			where i.key = $1 and e.mode = 'a1'`, stored.Key).Scan(&returningEpoch)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("read the stopped A1 run of %s: %w", stored.Key, err)
+		}
+		if err == nil && !returningEpoch {
+			// Do not record the legacy todo delivery until the typed feed has read the new run.
+			return fmt.Errorf("the Dispatch run epoch of %s has not returned from backlog", stored.Key)
 		}
 	}
 	oldTree, oldGeneration := stored.Tree, stored.Generation
