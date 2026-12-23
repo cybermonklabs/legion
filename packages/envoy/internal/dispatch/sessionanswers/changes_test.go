@@ -861,6 +861,156 @@ func TestAnAfterReadReadsTheSessionsIntentsThroughTheirIndex(t *testing.T) {
 	}
 }
 
+func readsPublishedEventsThroughBoundedIndexes(t testing.TB, plan json.RawMessage, subject string, hasCursor bool, maxRows int) float64 {
+	t.Helper()
+	index, firstKey := "events_person_words_with_declines", "created_at"
+	if hasCursor {
+		index, firstKey = "events_person_words_published", "published_at"
+	}
+	reads := 0
+	for _, node := range explaintest.Nodes(t, plan) {
+		if node.Index != index || node.Loops == 0 {
+			continue
+		}
+		reads++
+		if !explaintest.CondNamesFirstKey(node.IndexCond, firstKey) || !strings.Contains(node.IndexCond, firstKey+" >=") {
+			t.Errorf("%s reads published events by %s on `%s`, want an index lower bound on %s:\n%s",
+				subject, node, node.IndexCond, firstKey, plan)
+		}
+		if hasCursor && (!strings.Contains(node.IndexCond, "> ROW(") || !strings.Contains(node.IndexCond, "event_id")) {
+			t.Errorf("%s reads published events by %s on `%s`, want the catch-up cursor's (published_at, event_id) lower bound in the index condition:\n%s",
+				subject, node, node.IndexCond, plan)
+		}
+		if node.Rows == 0 {
+			t.Errorf("%s reads no published candidates through %s, so its measured rows prove no bound:\n%s", subject, index, plan)
+		}
+	}
+	if reads == 0 {
+		t.Errorf("%s executes no published-event read through %s:\n%s", subject, index, plan)
+	}
+	var rowsRead float64
+	for _, read := range explaintest.ScanReads(t, plan) {
+		if read.Relation == "events" {
+			rowsRead += read.RowsRead
+		}
+	}
+	if rowsRead > float64(maxRows) {
+		t.Errorf("%s reads %.0f event rows, want at most %d rather than the published history:\n%s", subject, rowsRead, maxRows, plan)
+	}
+	return rowsRead
+}
+
+func TestAnAfterReadReadsPublishedEventsThroughBoundedIndexes(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	ctx := t.Context()
+	at := f.now.Add(30 * 24 * time.Hour)
+	f.exec(`
+		with noise as (
+			select case when n <= 512
+			       then $1::timestamptz - interval '48 hours' - make_interval(mins => n)
+			       else $1::timestamptz - make_interval(mins => n - 512) end as at
+			from generate_series(1, 520) n
+		)
+		insert into events (seq, type, actor, payload, notify, created_at, published_at)
+		select 0, 'comment.created', '{"kind":"user","id":"alice"}'::jsonb,
+		       jsonb_build_object('id', gen_random_uuid()::text), false, at, at
+		from noise
+	`, at)
+	f.exec(`
+		insert into events (seq, type, actor, payload, notify, created_at, published_at)
+		values (0, 'test.unnamed', '{"kind":"system","id":"test"}', '{}', false, $1, $1)
+	`, at)
+	f.send()
+	if _, err := f.database.Pool.Exec(ctx, `analyze events`); err != nil {
+		t.Fatalf("analyze events: %v", err)
+	}
+	connection, err := f.database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection for the generic plans: %v", err)
+	}
+	defer connection.Release()
+
+	withoutCursorBound := strings.Replace(positionQuery,
+		"(e.published_at, e.id) > (k.published_at, k.event_id)", "true", 1)
+	withoutWindowBounds := strings.Replace(positionQuery,
+		"and e.published_at >= f.event_from and e.created_at >= f.event_from", "", 1)
+	withoutUncursoredBound := strings.Replace(positionQuery,
+		"\n\t\t  and e.created_at >= f.event_from", "", 1)
+	for name, control := range map[string]string{
+		"the catch-up cursor":       withoutCursorBound,
+		"the cursored window floor": withoutWindowBounds,
+		"the uncursored floor":      withoutUncursoredBound,
+	} {
+		if control == positionQuery {
+			t.Fatalf("the control's text names no %s bound to remove", name)
+		}
+	}
+	newest := f.newest(t)
+	oldCursor, windowStart, listStart := f.now.Add(-365*24*time.Hour), at.Add(-7*24*time.Hour), at.Add(-15*time.Minute)
+	for number, test := range []struct {
+		name           string
+		cursor, since  time.Time
+		control        string
+		maxRows        int
+		minControlRows int
+	}{
+		{"a recent catch-up cursor", at.Add(-30 * time.Minute), windowStart, withoutCursorBound, 64, 512},
+		{"the supported window floor", oldCursor, windowStart, withoutWindowBounds, 2048, earlierNoiseEvents},
+		{"a later list start", oldCursor, listStart, withoutWindowBounds, 64, earlierNoiseEvents},
+		{"no cursor and the supported window floor", time.Time{}, windowStart, withoutUncursoredBound, 2048, 0},
+		{"no cursor and a later list start", time.Time{}, listStart, withoutUncursoredBound, 64, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			hasCursor := !test.cursor.IsZero()
+			f.exec(`delete from event_recipients_catch_up`)
+			if hasCursor {
+				f.exec(`insert into event_recipients_catch_up (published_at, event_id) values ($1, 0)`, test.cursor)
+			}
+			f.send()
+			if _, err := f.database.Pool.Exec(ctx, `analyze event_recipients_catch_up`); err != nil {
+				t.Fatalf("analyze event_recipients_catch_up: %v", err)
+			}
+			arguments := []any{newest, answersReader, test.since}
+			parameters, literals := benchtime.PreparedArguments(t, test.name, arguments...)
+			for textNumber, text := range []struct {
+				name, statement string
+				control         bool
+			}{
+				{"the position's read", positionQuery, false},
+				{"the position without its lower bound", test.control, true},
+			} {
+				for _, plan := range []struct {
+					name string
+					plan json.RawMessage
+				}{
+					{"the generic plan", explaintest.AnalyzedGenericPlan(t, ctx, connection,
+						fmt.Sprintf("after_read_published_%d_%d", number, textNumber), text.statement, parameters, literals,
+						"set local enable_seqscan = off")},
+					{"the plan for its values", explaintest.AnalyzedPlanUnder(t, ctx, f.database.Pool, text.statement,
+						[]string{"set local enable_seqscan = off", "set local plan_cache_mode = force_custom_plan"}, arguments...)},
+				} {
+					subject := fmt.Sprintf("%s under %s", text.name, plan.name)
+					if text.control {
+						var rowsRead float64
+						explaintest.RequireControlFails(t, subject, "the control",
+							"a historical published-event read from a read bounded by the catch-up cursor and supported window",
+							plan.plan, func(t testing.TB) {
+								rowsRead = readsPublishedEventsThroughBoundedIndexes(t, plan.plan, subject, hasCursor, test.maxRows)
+							})
+						if rowsRead < float64(test.minControlRows) {
+							t.Errorf("%s reads only %.0f event rows, want at least %d to expose the lost bound's scan:\n%s",
+								subject, rowsRead, test.minControlRows, plan.plan)
+						}
+						continue
+					}
+					readsPublishedEventsThroughBoundedIndexes(t, plan.plan, subject, hasCursor, test.maxRows)
+				}
+			}
+		})
+	}
+}
+
 // An after read runs its render and its reach under their generic plans from a connection's first
 // read, so the connection plans each once, which a read of a few touched items would otherwise pay
 // several times its run for on each of a connection's first five reads: two after reads that touch

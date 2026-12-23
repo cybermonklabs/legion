@@ -9,8 +9,6 @@ import (
 	"time"
 )
 
-// deletionRow is a row of event_recipients, by the event it belongs to, or, where kind is "", the
-// mark of that event in event_recipients_written.
 type deletionRow struct {
 	event, kind, addressee string
 }
@@ -22,11 +20,6 @@ func (r deletionRow) String() string {
 	return "(" + r.kind + ", " + r.addressee + ") of " + r.event
 }
 
-// The deletion pass deletes a row the answers view can never list, a role's or one of an event
-// that is no person's words, once its event is published and was created before the replay
-// window of the write's recipients answer, and the mark of each such event. It keeps the session
-// row of a person's words of that same event, each row and the mark of an event still unpublished,
-// and each row and the mark of an event created inside the window.
 func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

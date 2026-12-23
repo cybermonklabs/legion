@@ -7,7 +7,6 @@ import (
 	"time"
 )
 
-// unlistedRecipientsBatch is how many rows one statement of DeleteUnlistedRecipients deletes.
 const unlistedRecipientsBatch = 1000
 
 // newestEventBeforeSQL is the newest event created before $1, through events_created_at, at which

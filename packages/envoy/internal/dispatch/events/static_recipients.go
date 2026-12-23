@@ -10,8 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// staticRecipientRules are the model's rules as the write's statement reads them, in SQL, and the
-// address bound it holds its rows to, since package recipients imports no package of the server.
+// Package recipients imports no package of the server.
 var staticRecipientRules = recipients.Rules{
 	MentionSession:      model.MentionSessionSQL,
 	MentionAbandoned:    model.MentionAbandonedSQL,
@@ -21,14 +20,11 @@ var staticRecipientRules = recipients.Rules{
 	MaxAddressBytes:     model.MaxAddressBytes,
 }
 
-// queueStaticRecipients queues on batch the statement that writes event's static recipients into
-// event_recipients (recipients.Statement), in the event's own transaction. The statement finds the
-// event as store.LatestEventID, so it is queued right after the event's insert, before anything
-// else can append, and it reads the rows that decide the recipients as the transaction's earlier
-// statements left them. payload is the JSON the insert stores, of which the arms read only fields
-// that the insert stores as given. An event that admits no arm queues nothing. Where the
-// statement answers that the event's route names nobody, the broker warns with the event's id, its
-// issue and the route.
+// The statement finds the event as store.LatestEventID, so it is queued right after
+// the event's insert, before anything else can append, and it reads the rows that
+// decide the recipients as the transaction's earlier statements left them. payload
+// is the JSON the insert stores, of which the arms read only fields that the insert
+// stores as given.
 func (b *Broker) queueStaticRecipients(batch *store.WriteBatch, event model.Event, payload []byte) error {
 	decoded, err := recipients.DecodePayload(payload)
 	if err != nil {

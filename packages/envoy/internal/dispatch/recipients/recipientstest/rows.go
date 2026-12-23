@@ -1,8 +1,6 @@
 // Package recipientstest lists, for the tests of the write's static recipients, every pair of a
 // route and an event type whose recipients the outbox chose by a lookup or a rule, and every case
-// of the rules that keep or leave out a session. The API's inventory test drives each entry through
-// the route that writes its event, and the outbox's walking row holds every pair the lookup path
-// takes to an entry here. Only tests import it.
+// of the rules that keep or leave out a session.
 package recipientstest
 
 // Row is one entry. Route is the arm's number in the route table (recipients.Arm's Route: "1",

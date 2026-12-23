@@ -1,9 +1,5 @@
 //go:build twobuild
 
-// A row of the two-build suite (twobuild_harness_test.go holds its harness): what this build's
-// outbox and answers view do with the events the previous release writes, which carry no mark of
-// their static recipients.
-
 package main
 
 import (
@@ -22,40 +18,29 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The sessions of the row: the writer of the thread's root, the session that opens the ask and so
-// follows it, and the party the answer names.
 const (
 	staticWriter   = "twobuild-static-writer"
 	staticFollower = "twobuild-static-follower"
 	staticParty    = "twobuild-static-party"
 )
 
-// staticAnswersWait is how long the row waits, counted from the copies' arrival, for this build's
-// answers view to list each item. This build holds the outbox, so its record of each publish
-// (recordBatch) writes the rows of the previous release's unmarked event, and the view lists the
-// item once that record commits, just after the copies arrive; the catch-up tick, which writes the
-// rows of a publish no outbox of this build recorded, runs within recipientsCatchUpInterval of any
-// moment. staticAnswersReadMargin covers that commit and the reads of the view.
+// Copies can arrive before recordBatch commits their recipient rows. The wait
+// also allows one catch-up interval for publishes no outbox of this build recorded;
+// the margin covers the commit and answers-view reads.
 const (
 	staticAnswersReadMargin = 5 * time.Second
 	staticAnswersWait       = recipientsCatchUpInterval + staticAnswersReadMargin
 )
 
-// staticCopy is a copy of the event, by its id as the envelope's source_event_id carries it, on
-// the subject of session.
 type staticCopy struct {
 	event, session string
 }
 
-// staticRecipient is a static recipient of one of the row's events, and what a failure calls it.
 type staticRecipient struct {
 	what string
 	staticCopy
 }
 
-// sessionCopies counts each copy the notification stream holds on a session's subject, by event
-// and session, as an ordered consumer of every such subject reads them from the stream's first
-// message.
 type sessionCopies struct {
 	mu     sync.Mutex
 	counts map[staticCopy]int
@@ -81,7 +66,6 @@ func (c *sessionCopies) count(key staticCopy) int {
 	return c.counts[key]
 }
 
-// missing names each of recipients whose subject holds no copy of its event, "" where none.
 func (c *sessionCopies) missing(recipients []staticRecipient) string {
 	var lines []string
 	for _, recipient := range recipients {
@@ -92,7 +76,6 @@ func (c *sessionCopies) missing(recipients []staticRecipient) string {
 	return strings.Join(lines, "; ")
 }
 
-// postedID is the id of what a write of p answered 201 for.
 func postedID(t *testing.T, p *dispatchProcess, what, path string, body map[string]any, header http.Header) string {
 	t.Helper()
 	answer := p.send(t, http.MethodPost, path, jsonBody(t, body), header)
@@ -105,13 +88,10 @@ func postedID(t *testing.T, p *dispatchProcess, what, path string, body map[stri
 	return posted.ID
 }
 
-// staticItem is an item the answers view of session lists.
 type staticItem struct {
 	session, kind, id, what string
 }
 
-// missingItems names each of items that this build's answers view does not list for its session,
-// "" where it lists them all.
 func missingItems(p *dispatchProcess, items []staticItem) string {
 	var lines []string
 	for _, item := range items {
@@ -141,15 +121,8 @@ func missingItems(p *dispatchProcess, items []staticItem) string {
 	return strings.Join(lines, "; ")
 }
 
-// While this build holds the outbox, the previous release writes, through its own routes, a
-// person's reply in a thread whose root a session wrote, and a person's answer to an ask a session
-// opened, and so follows, that names another session as its party. The previous release marks
-// neither event, so this build's outbox reads their recipients as it reads every event an older
-// build wrote: each static recipient's subject holds exactly one copy of each event. The outbox's
-// record of each publish writes the event's rows, so this build's answers view lists each item for
-// its session within one tick of the catch-up pass and a read's margin of the copies' arrival.
-// Where a column default or a trigger marked the previous release's events, this build's outbox
-// would read no recipient for them, and the row names each event and recipient that got no copy.
+// A column default or trigger marking the previous release's events would leave
+// this build's outbox with no recipients for them.
 func TestTheStaticRecipientsOfWhatThePreviousReleaseWritesGetOneCopy(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)

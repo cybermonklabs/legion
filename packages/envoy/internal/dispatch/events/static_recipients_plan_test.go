@@ -15,16 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The spec the write's statement is read over: largeSpecVersions versions, each crediting three
-// of specCreditPool sessions and a person, as a spec that many sessions rewrote over a long life
-// is credited.
 const (
 	largeSpecVersions = 3000
 	specCreditPool    = 60
 )
 
-// seedLargeSpec writes the primary document of issue, one of seedEventOwners' issues, with
-// largeSpecVersions versions, and answers its id. A test seeds PP-2's beside PP-1's, so a read
+// A test seeds PP-2's beside PP-1's, so a read
 // that loses its index to a scan of artifact_versions whole reads twice the versions.
 func seedLargeSpec(t *testing.T, database *store.Store, issue string) string {
 	t.Helper()
@@ -64,10 +60,6 @@ func settleStatistics(t *testing.T, database *store.Store) {
 	}
 }
 
-// writeOfEvent is the statements Broker.QueueAppend sends for event, as it builds and binds them,
-// none of them run (explaintest.BatchedBy): the statements that put the event in place, and last
-// the write's statement of its static recipients (recipients.Statement), which reads the event
-// they appended as store.LatestEventID.
 func writeOfEvent(t *testing.T, event model.Event) (before []explaintest.Statement, statement explaintest.Statement) {
 	t.Helper()
 	broker := NewBroker()
@@ -83,8 +75,6 @@ func writeOfEvent(t *testing.T, event model.Event) (before []explaintest.Stateme
 	return sent[:last], sent[last]
 }
 
-// explainAfterTheEvent explains statement under mode (explaintest.ExplainBuffered) in one
-// transaction it rolls back, after setup and before, the statements that put the event in place.
 func explainAfterTheEvent(
 	t *testing.T, database *store.Store, setup func(pgx.Tx), before []explaintest.Statement, statement explaintest.Statement, mode string,
 ) json.RawMessage {
@@ -104,9 +94,6 @@ func explainAfterTheEvent(
 	return explaintest.ExplainBuffered(t, ctx, tx, statement, mode, "json")
 }
 
-// readsOf is every read of relation in plan, a Bitmap Index Scan of one of its indexes among them
-// (explaintest.ScanReads), each named with the times it ran and the rows it read, and the rows
-// they read together.
 func readsOf(t *testing.T, plan json.RawMessage, relation string) ([]string, float64) {
 	t.Helper()
 	var reads []string
@@ -120,16 +107,8 @@ func readsOf(t *testing.T, plan json.RawMessage, relation string) ([]string, flo
 	return reads, rows
 }
 
-// A person's comment on an issue that is routed, or that a session claims, reaches the route or
-// the claimant in place of the sessions the issue's spec credits (recipients.ReachesSpecCredits),
-// so the write's statement reads none of the spec's versions for it, as the outbox's lookup path
-// reads none (takesPrimaryAuthors). The statement is the one Broker.QueueAppend builds for a
-// person's comment.created on PP-1, whose spec holds largeSpecVersions versions, explained after
-// the event's insert under each plan-cache mode, since pgx prepares the statement and a connection
-// runs its generic plan from the sixth time on. Routed to a session, routed to a role, and claimed
-// by a session with no route, no read of artifact_versions in the plan reads a row, whether it ran
-// or not. With neither, the reads of artifact_versions read every version: the check sees the read
-// where it runs.
+// pgx prepares the statement and a connection
+// runs its generic plan from the sixth time on.
 func TestTheWritesStatementReadsNoSpecCreditForARoutedOrClaimedIssue(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

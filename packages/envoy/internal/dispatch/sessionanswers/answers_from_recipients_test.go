@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// answerItem is an item of a session's list, by its kind and its id.
 type answerItem struct {
 	kind, id string
 }
@@ -31,7 +30,6 @@ func itemSet(items ...answerItem) map[answerItem]bool {
 	return set
 }
 
-// listedItems is each item of items, by its kind and its id.
 func listedItems(items []model.SessionAnswer) map[answerItem]bool {
 	set := make(map[answerItem]bool, len(items))
 	for _, item := range items {
@@ -40,13 +38,10 @@ func listedItems(items []model.SessionAnswer) map[answerItem]bool {
 	return set
 }
 
-// sortedItems is items in the order of their text, so a failure names them in one order.
 func sortedItems(items map[answerItem]bool) []answerItem {
 	return slices.SortedFunc(maps.Keys(items), func(a, b answerItem) int { return strings.Compare(a.String(), b.String()) })
 }
 
-// requireListedItems fails t unless got lists exactly want, naming each item the read lost and
-// each it added.
 func requireListedItems(t *testing.T, read string, got, want map[answerItem]bool) {
 	t.Helper()
 	for _, item := range sortedItems(want) {
@@ -61,7 +56,6 @@ func requireListedItems(t *testing.T, read string, got, want map[answerItem]bool
 	}
 }
 
-// listItems is List's items for session since since, at the cut ctx holds where it holds one.
 func listItems(t *testing.T, ctx context.Context, f *answersFixture, session string, since time.Time) map[answerItem]bool {
 	t.Helper()
 	items, err := List(ctx, f.database.Pool, *model.ServerViewer, session, since, false)
@@ -71,12 +65,8 @@ func listItems(t *testing.T, ctx context.Context, f *answersFixture, session str
 	return listedItems(items)
 }
 
-// topic is the topic the outbox publishes an event of eventType of o to.
 func (o eventOwner) topic(eventType string) string { return o.topicStem + eventType }
 
-// recipientsEvent is an event the fixture writes with the outbox's columns its test names: its
-// publish (publishedAt, nil while it is unpublished), the topics it reached (destinations), and the
-// subjects NATS refused for good, each with its error (refused).
 type recipientsEvent struct {
 	owner        eventOwner
 	eventType    string
@@ -88,8 +78,6 @@ type recipientsEvent struct {
 	refused      map[string]string
 }
 
-// writeEvent writes e as the broker appends it, with the next sequence of its owner (0 for an event
-// with no owner), and with the outbox's columns e names.
 func (f *answersFixture) writeEvent(e recipientsEvent) {
 	seq := 0
 	if e.owner.key != "" {
@@ -112,17 +100,12 @@ func (f *answersFixture) writeEvent(e recipientsEvent) {
 		e.at, e.publishedAt, destinations, refused)
 }
 
-// mark writes the mark of the event of eventType whose payload names id, as the write of this
-// build marks each event it appends (event_recipients_written).
 func (f *answersFixture) mark(eventType, id string) {
 	f.exec(`
 		insert into event_recipients_written (event_id) select e.id from events e where e.type = $1 and e.payload->>'id' = $2
 	`, eventType, id)
 }
 
-// recipient writes a row of event_recipients for the event of eventType whose payload names id:
-// its addressee (kind, addressee), its reason and place, and whether the write wrote it at the
-// event's commit. Its person_words and event_at are the event's, as each writer computes them.
 func (f *answersFixture) recipient(eventType, id, kind, addressee, reason string, place int, atCommit bool) {
 	f.exec(`
 		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
@@ -131,9 +114,6 @@ func (f *answersFixture) recipient(eventType, id, kind, addressee, reason string
 	`, eventType, id, kind, addressee, reason, place, atCommit)
 }
 
-// intent writes the delivery intent of attempt 1 of the comment or message (postKind) id to target,
-// addressed to addressee for reason, with the key its send carries, in state, created at createdAt
-// and settled at settledAt where that is set.
 func (f *answersFixture) intent(postKind, id, target, addressee, reason, delivery, state string, createdAt time.Time, settledAt *time.Time) {
 	key := id + ":" + delivery
 	if postKind == "comment" {
@@ -148,9 +128,6 @@ func (f *answersFixture) intent(postKind, id, target, addressee, reason, deliver
 	`, postKind, id, target, addressee, reason, delivery, key, state, createdAt, settledAt)
 }
 
-// mentionedComment writes a person's comment on issue at time at that mentions target, with the
-// mention's row (comment_mentions), its comment.created as the outbox leaves it (publishedAt and
-// destinations) and the mark of that event.
 func (f *answersFixture) mentionedComment(issue, body, target string, at time.Time, publishedAt *time.Time, destinations ...string) *writtenComment {
 	comment := f.comment(fixtureComment{issue: issue, author: alice, body: body, at: at})
 	comment.Mentions = []model.Mention{{Target: target, Delivery: "steer"}}
@@ -163,12 +140,6 @@ func (f *answersFixture) mentionedComment(issue, body, target string, at time.Ti
 	return comment
 }
 
-// A session's list holds an item from the commit of the write that addressed it, before the outbox
-// publishes the event's hint or the relay sends anything: a person's comment on the issue routed
-// to the session, read from the row its write recorded with the mark; a mention of the session, a
-// comment whose delivery intent to session:<id> is still pending; and a person's direct message to
-// the session, whose intent is still pending too. None of the three events is published, and no
-// attempt is taken.
 func TestASessionItemIsReadableInItsAnswersBeforeItsHintIsPublished(t *testing.T) {
 	t.Parallel()
 	f := newCommandAnswersFixture(t)
@@ -201,10 +172,6 @@ func TestASessionItemIsReadableInItsAnswersBeforeItsHintIsPublished(t *testing.T
 		itemSet(answerItem{"comment", routed.ID}, answerItem{"comment", mention.ID}, answerItem{"message", direct.ID}))
 }
 
-// A role's row names no session, so it adds no item to any session's list: not to the holder's,
-// nor to that of a session whose id is the role's name, which a read that took the role's name for
-// a session's would list it in. A mention of the role whose intent is still pending is no session's
-// item either. The holder's taken attempt of a role mention stays an item of the holder's list.
 func TestARoleDeliveryAddsNoItemToAnySessionsAnswers(t *testing.T) {
 	t.Parallel()
 	f := newCommandAnswersFixture(t)
@@ -245,22 +212,11 @@ func TestARoleDeliveryAddsNoItemToAnySessionsAnswers(t *testing.T) {
 	requireListedItems(t, "the list of the session named "+role, listItems(t, t.Context(), f, role, since), itemSet())
 }
 
-// The sessions whose lists the backfill test reads: the reader, the other session, which asks the
-// asks and receives some items beside the reader, and the session whose id is the role's name.
 const (
 	backfillReader = "session-backfill-reader"
 	backfillOther  = "session-backfill-other"
 )
 
-// writeBaseShapes writes, for a read at the time read with the window of 72 hours before it, the
-// rows the base wrote for each shape of what the outbox recorded, with no row of event_recipients:
-// a person's comment, message, answer and decline whose published_destinations hold the reader's
-// and the other session's subjects in the legacy form; a copy the batch left out for a mention,
-// with no subject and a taken attempt, dated for a read at a cut by its comment.delivery receipt;
-// an intent: subject; a role's subject; a subject NATS refused, in refused_destinations alone; a
-// person's comment in the window's extra hour and one just before it; and an agent's comment and a
-// person's issue.updated, which are no person's words. It answers the items the base's read lists
-// for the reader and for the other session.
 func (f *answersFixture) writeBaseShapes(read time.Time) (reader, other map[answerItem]bool) {
 	rowless := f.rowless
 	f.rowless = true
@@ -318,8 +274,6 @@ func (f *answersFixture) writeBaseShapes(read time.Time) (reader, other map[answ
 	return reader, other
 }
 
-// oracleItems is each item that statement, a read of the base over published_destinations, lists
-// with args, at the cut ctx holds where it holds one.
 func oracleItems(t *testing.T, ctx context.Context, f *answersFixture, statement string, args ...any) map[answerItem]bool {
 	t.Helper()
 	rows, err := f.database.Pool.Query(ctx, statement, args...)
@@ -346,17 +300,6 @@ func oracleItems(t *testing.T, ctx context.Context, f *answersFixture, statement
 	return items
 }
 
-// The catch-up pass brings the answers read over the rows of event_recipients to the base's
-// lists over published_destinations, as the base wrote them, with no row of event_recipients: a
-// boot that runs it before it serves lists the same items before and after the switch. The oracle
-// is the base's read itself, mainQuery at the present and mainCutQuery at a cut, run over the
-// same database before the pass. After the pass, List lists each read's oracle items, for the
-// reader, for the other session and for the session whose id is the role's name, at the present
-// and at two cuts older than the window, whose windows hold none of the present's events. Beside
-// the shapes of writeBaseShapes: at the present, a person's comment that is still unpublished and
-// already reached the reader, and a person's comment whose published_destinations hold the reader's
-// subject in the project form, which the base's read does not list and List lists; at the first
-// cut, a person's comment in its window published after it, which neither lists at that cut.
 func TestTheAnswersReadIsTheSameBeforeAndAfterTheBackfill(t *testing.T) {
 	t.Parallel()
 	f := newCommandAnswersFixture(t)
@@ -368,9 +311,6 @@ func TestTheAnswersReadIsTheSameBeforeAndAfterTheBackfill(t *testing.T) {
 	f.issue("AN-3", 3, "Routed nowhere", nil, nil)
 	present, firstCut, secondCut := f.now, f.now.Add(-96*time.Hour), f.now.Add(-192*time.Hour)
 
-	// baseRead is one read the test holds List to: at the time at, a cut where cut is set; the items
-	// the fixture wrote for the reader and the other session that the base's read must list; and the
-	// items of the reader that List lists and the base's read does not.
 	type baseRead struct {
 		name          string
 		at            time.Time
@@ -449,16 +389,9 @@ func TestTheAnswersReadIsTheSameBeforeAndAfterTheBackfill(t *testing.T) {
 	}
 }
 
-// At a cut, the list holds an item of a row the write wrote at its event's commit where the events
-// shadow holds that event, whenever it was published; an item of a row written at the publish, by
-// the lookup path or the catch-up pass, only where its event was published by the cut; a mention
-// whose delivery intent was pending at the cut and failed after it; and no item of an event made
-// after the cut, though its row was written at its commit. At the present the same rows list every
-// item but the mention, whose intent ended failed.
 func TestAnIntentCountsAtACutWhereItsEventDoes(t *testing.T) {
 	t.Parallel()
 	f := newCommandAnswersFixture(t)
-	// The test writes each row of event_recipients it reads itself (recipient).
 	f.rowless = true
 	const session = "session-at-a-cut"
 	target := "session:" + session

@@ -16,14 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The thread a reply's write walks: a root on the spec and wideThreadReplies replies by
-// threadWriters sessions and a person. recipients.MaxDepth of the replies form a chain, each under
-// the one before, so its deepest comment is as deep as a walk reads; the rest are under the root
-// and the chain's comments. threadLeavers of the writers left the thread, and threadFollowers other
-// sessions follow it. Each leaver wrote once more after its leave, in a thread of its own, as a
-// session that leaves one thread goes on writing in others: a leave stands only where no comment
-// of its session in the thread is later than it, and a session that wrote nothing since the leave
-// needs no walk of the thread to tell.
+// A leave stands only where no comment of its session in the thread is later than
+// it. A session that wrote nothing since the leave needs no thread walk, so each
+// leaver also writes a later comment in another thread.
 const (
 	wideThreadReplies = 320
 	threadWriters     = 80
@@ -31,8 +26,6 @@ const (
 	threadFollowers   = 20
 )
 
-// seedWideThread writes a thread on issue whose root comments on spec, the issue's document, and
-// answers the id of the deepest comment of its chain.
 func seedWideThread(t *testing.T, database *store.Store, issue, spec string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -84,17 +77,14 @@ func seedWideThread(t *testing.T, database *store.Store, issue, spec string) str
 	return chain[len(chain)-1]
 }
 
-// The comments of other threads, on PP-2: crowdThreads roots of crowdReplies replies each, some
-// thirty times the wide thread's rows. Over the thread's rows alone the planner reads comments
-// whole in a few pages, so a read of comments that runs once for each leaver of the thread costs
-// little; over this many it costs what it costs over a table larger than one thread, and the
-// budget sees it.
+// Over the thread's rows alone the planner reads comments whole in a few pages,
+// so a read of comments that runs once for each leaver costs little. This crowd
+// makes that work visible to the budget.
 const (
 	crowdThreads = 1000
 	crowdReplies = 9
 )
 
-// seedCrowd writes the crowd of threads on issue.
 func seedCrowd(t *testing.T, database *store.Store, issue string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -112,10 +102,8 @@ func seedCrowd(t *testing.T, database *store.Store, issue string) {
 	}
 }
 
-// statementBuffers is the shared buffers, hit and read, that every node of plan, one plan of a
-// statement, ran on: its root's, which hold those of every node the root ran, and those of each
-// CTE that no node of the plan scans. Such a CTE is a data-modifying one, which Postgres runs to
-// its end after the root, so the root's buffers hold none of its work.
+// Postgres runs unscanned data-modifying CTEs to completion after the root,
+// so the root's buffers exclude their work.
 func statementBuffers(t *testing.T, plan json.RawMessage) float64 {
 	t.Helper()
 	nodes := explaintest.Nodes(t, plan)
@@ -134,8 +122,7 @@ func statementBuffers(t *testing.T, plan json.RawMessage) float64 {
 	return buffers
 }
 
-// tableRowsRead is the rows the nodes of plan that read relation's table read of it, each node's
-// RowsRead (explaintest.ScanReads), and not the entries a Bitmap Index Scan read of its index.
+// Bitmap Index Scan entries are not table rows.
 func tableRowsRead(t *testing.T, plan json.RawMessage, relation string) float64 {
 	t.Helper()
 	var rows float64
@@ -147,40 +134,22 @@ func tableRowsRead(t *testing.T, plan json.RawMessage, relation string) float64 
 	return rows
 }
 
-// The budget of the write's statement, per write and plan-cache mode: the shared buffers, hit and
-// read, its plan may run on (statementBuffers). Each is about twice what the statement runs on over
-// this seed, so a read that comes to run once for each row of another passes it, such as a walk of
-// the thread for each of its leavers, where a small change of plan does not.
+// Each budget is about twice what the statement runs on over this seed, so a read
+// that comes to run once for each row of another passes it, such as a walk of the
+// thread for each of its leavers, where a small change of plan does not.
 var writeBufferBudgets = map[string]map[string]float64{
 	replyWrite:    {"force_custom_plan": 9000, "force_generic_plan": 9200},
 	documentWrite: {"force_custom_plan": 1250, "force_generic_plan": 1250},
 }
 
-// The two writes the budget is held over.
 const (
 	replyWrite    = "a person's reply to the deepest comment of the thread"
 	documentWrite = "a person's comment that heads a thread on the spec"
 )
 
-// A person's comment on an issue with no route and no claimant runs the reads of the write's
-// statement that grow with the data: arm 3 reads every version of the issue's spec and each
-// version's credits, arm 4a walks the replied thread up and down to recipients.MaxDepth and reads
-// the credits of the thread's document, and arm 4b reads every version of the commented document.
-// One event takes arm 4a or arm 4b, by whether it replies, so the budget is held over two writes on
-// PP-1, whose spec holds largeSpecVersions versions: a reply to the deepest comment of a thread of
-// wideThreadReplies replies on the spec, and a comment on the spec that heads a thread. PP-2 holds
-// as large a spec, so a read of the spec's versions that loses its index reads twice the rows, and
-// the crowd of comments (seedCrowd). Each statement is the one Broker.QueueAppend builds, explained
-// after the event's insert under each plan-cache mode, as the planner plans it for this seed with
-// no setting of its own.
-//
-// The budget is the work the statement does, not the time it takes: the shared buffers its plan
-// ran on (writeBufferBudgets), every page it asked for, cached or not, which no load of the runner
-// moves, so the test runs beside the others in every run. A reading of the clock is the runner's
-// load as much as the statement's, which only benchtime's timing lane holds and CI never runs.
-// Each write also reads the spec's versions once for arm 3 and once for arm 4a or 4b, and no more:
-// a read of them that loses its index, or runs once for each row of another, reads more, and a
-// statement that reads none measured nothing.
+// Shared-buffer counts do not vary with runner load as elapsed time does.
+// Each write reads the spec for arm 3 and arm 4a or 4b; more reads expose lost
+// indexes or per-row rescans, while no reads would measure no spec-credit work.
 func TestTheWritesStatementStaysWithinItsBudgetOverALargeDocumentAndAWideThread(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

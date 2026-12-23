@@ -24,26 +24,14 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// catchUpOptions are the store's seams of the catch-up pass that a test sets: its batch size
-// (zero is the store's own), its margin (zero is catchUpMargin), and a call after each batch's
-// rows and cursor move and before its commit.
 type catchUpOptions struct {
 	Batch      int
 	Margin     time.Duration
 	AfterBatch func()
 }
 
-// catchUpMargin is the margin every pass here runs with, short so that a test waits little for
-// the database's clock to pass a publish by it (pastTheCatchUpMargin).
 const catchUpMargin = 100 * time.Millisecond
 
-// TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished: the catch-up pass writes a
-// `published` row for each session subject of a person's event that an outbox with no rows
-// published, or recorded before it published, wherever the pass's cursor and margin stood when
-// the publish happened, once, and never in place of a row the write recorded; its cursor passes
-// only what every pass has read; and a process's later pass, the one its tick runs, while a
-// transaction start it cannot read stops the cursor, reads only above its process's last read
-// until it can compute a bound again.
 func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 	t.Parallel()
 
@@ -531,7 +519,6 @@ type passResult struct {
 	err  error
 }
 
-// passOn runs one pass on db with opts and fails the test on its error.
 func passOn(t *testing.T, db *store.Store, opts catchUpOptions) store.CatchUp {
 	t.Helper()
 	pass, err := runPass(t.Context(), db, opts)
@@ -541,15 +528,12 @@ func passOn(t *testing.T, db *store.Store, opts catchUpOptions) store.CatchUp {
 	return pass
 }
 
-// runPass is passOn for a goroutine of its own, which answers the error.
 func runPass(ctx context.Context, db *store.Store, opts catchUpOptions) (store.CatchUp, error) {
 	db.RecipientsCatchUpBatch, db.RecipientsCatchUpMargin = opts.Batch, cmp.Or(opts.Margin, catchUpMargin)
 	db.RecipientsCatchUpAfterBatch = opts.AfterBatch
 	return db.CatchUpRecipients(ctx, model.PersonWordsEventTypesSQL)
 }
 
-// passUntil runs pass after pass on db until holds is true after one. Its one bound is the shared
-// wait's.
 func passUntil(t *testing.T, db *store.Store, what string, holds func() bool) {
 	t.Helper()
 	testwait.Until(t, what, func() (struct{}, bool) {
@@ -558,8 +542,6 @@ func passUntil(t *testing.T, db *store.Store, what string, holds func() bool) {
 	})
 }
 
-// catchUpDatabase is a database of the test's own holding the issue T-1, which every event of the
-// catch-up's tests is on.
 func catchUpDatabase(t *testing.T) *store.Store {
 	t.Helper()
 	database := store.OpenLatestMigratedTestStore(t)
@@ -567,8 +549,6 @@ func catchUpDatabase(t *testing.T) *store.Store {
 	return database
 }
 
-// aPersonsComment writes a person's comment.created on T-1 as a build before the static
-// recipients writes it: the event's row alone, at the issue's next seq, with no mark and no row.
 func aPersonsComment(t *testing.T, database *store.Store) model.Event {
 	t.Helper()
 	event := model.Event{IssueKey: new("T-1"), Type: "comment.created"}
@@ -588,14 +568,10 @@ func aPersonsComment(t *testing.T, database *store.Store) model.Event {
 	return event
 }
 
-// anIntentSubject is a destination of the form an outbox gives an intent's copy (outbox's
-// intentSubject), which names no session.
 func anIntentSubject() string {
 	return "intent:" + uuid.NewString()
 }
 
-// publishAsAnOlderOutbox publishes eventID to subjects as an outbox with no rows records it, in a
-// statement of its own, and answers its published_at.
 func publishAsAnOlderOutbox(t *testing.T, database *store.Store, eventID int64, subjects ...string) time.Time {
 	t.Helper()
 	var published time.Time
@@ -607,7 +583,6 @@ func publishAsAnOlderOutbox(t *testing.T, database *store.Store, eventID int64, 
 	return published
 }
 
-// publishIn publishes eventID to subjects in tx, as an older outbox's record does, at tx's start.
 func publishIn(t *testing.T, tx pgx.Tx, eventID int64, subjects ...string) {
 	t.Helper()
 	if _, err := tx.Exec(t.Context(), `
@@ -617,8 +592,6 @@ func publishIn(t *testing.T, tx pgx.Tx, eventID int64, subjects ...string) {
 	}
 }
 
-// recordSubjects records subjects as the ones eventID reached, the event still unpublished, as
-// an older outbox records the destinations of an event it backs off.
 func recordSubjects(t *testing.T, database *store.Store, eventID int64, subjects ...string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(), `
@@ -628,8 +601,6 @@ func recordSubjects(t *testing.T, database *store.Store, eventID int64, subjects
 	}
 }
 
-// beginOpenTransaction begins a transaction on database and answers it with its start, which is
-// the published_at of whatever it publishes; the test's end rolls it back where it is still open.
 func beginOpenTransaction(t *testing.T, database *store.Store) (pgx.Tx, time.Time) {
 	t.Helper()
 	tx, err := database.Pool.Begin(t.Context())
@@ -644,9 +615,6 @@ func beginOpenTransaction(t *testing.T, database *store.Store) (pgx.Tx, time.Tim
 	return tx, start
 }
 
-// pastTheCatchUpMargin waits until the database's clock is past at by 1.1 × catchUpMargin, so a
-// pass that starts then reads what was published at at, its margin before its start. Its one
-// bound is the shared wait's.
 func pastTheCatchUpMargin(t *testing.T, database *store.Store, at time.Time) {
 	t.Helper()
 	past := at.Add(catchUpMargin * 11 / 10)
@@ -659,7 +627,6 @@ func pastTheCatchUpMargin(t *testing.T, database *store.Store, at time.Time) {
 	})
 }
 
-// catchUpCursor is the catch-up's cursor, nil and nil where no pass has set one.
 func catchUpCursor(t *testing.T, database *store.Store) (*time.Time, *int64) {
 	t.Helper()
 	var at time.Time
@@ -674,8 +641,6 @@ func catchUpCursor(t *testing.T, database *store.Store) (*time.Time, *int64) {
 	return &at, &eventID
 }
 
-// requirePublishedRows fails unless eventID's rows are one published row for each of sessions, in
-// that place order, each of a person's words and none written at the commit.
 func requirePublishedRows(t *testing.T, database *store.Store, eventID int64, sessions ...string) {
 	t.Helper()
 	var got []string
@@ -697,10 +662,6 @@ func requireNoRows(t *testing.T, database *store.Store, eventID int64, when stri
 	}
 }
 
-// createCatchUpLoginRole creates a login role named for kind with a password of its own, as
-// textversions' reach tests create theirs, and drops it once the test ends, its privileges on this
-// database's tables revoked first. A database that refuses to create it fails the test, naming
-// what the test needs.
 func createCatchUpLoginRole(t *testing.T, database *store.Store, kind string) (string, string) {
 	t.Helper()
 	name := "recipients_catch_up_" + kind + "_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
@@ -722,8 +683,6 @@ func createCatchUpLoginRole(t *testing.T, database *store.Store, kind string) (s
 	return name, password
 }
 
-// catchUpStoreAs is a store on database's own database that connects as role, closed once the
-// test ends, before role is dropped.
 func catchUpStoreAs(t *testing.T, database *store.Store, role, password string) *store.Store {
 	t.Helper()
 	return storetest.Reopened(t, database, func(config *pgxpool.Config) {

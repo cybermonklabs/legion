@@ -233,17 +233,8 @@ func (startup *startupState) openDatabase() {
 		}
 	}
 
-	// event_recipients (migration 20261223090100) holds each event's static recipients, which this
-	// build's writes record at their commit and an agent's answers read lists from. This pass writes
-	// the rows of what a build before this one published, from published_destinations
-	// (store.CatchUpRecipients): the first boot over every published event, a later one from the
-	// pass's cursor, so a read at the present or at any cut lists the same items before and after
-	// the switch. Every process runs it before it serves, a step-on one as well as a step-off one:
-	// the build before keeps publishing until the roll ends, so no pass of `envoy-dispatch migrate`
-	// covers what it publishes before this process serves. It waits on no transaction: one whose
-	// start it cannot read leaves the cursor where it is, and the tick (runRecipientsCatchUp),
-	// started with the store's loops, reads again from there. On failure exit, so the build before
-	// keeps serving.
+	// A release pass cannot cover publications from an older process that still holds the outbox
+	// during rollout, so every serving process catches up before opening its readiness gate.
 	// Boot pass.
 	if pass, err := database.CatchUpRecipients(poolguard.WithTransactionTracking(ctx), model.PersonWordsEventTypesSQL); err != nil {
 		slog.Error("dispatch: catch up the recipients of the events an older build published", "error", err)
@@ -321,20 +312,10 @@ func ensureTextTreePartitionAtBoot(ctx context.Context, pool *store.Pool, versio
 	}
 }
 
-// recipientsCatchUpInterval is the period of the recipients' catch-up tick (runRecipientsCatchUp).
 const recipientsCatchUpInterval = 5 * time.Second
 
-// runRecipientsCatchUp runs a pass of the recipients' catch-up (store.CatchUpRecipients) on db
-// every recipientsCatchUpInterval until ctx ends, the first one interval after it starts, so the
-// boot's own pass (openDatabase) is the only one before the process serves. Each pass reads only
-// what was published above the cursor, or above the end of the process's previous read while no
-// cursor exists, and the unpublished events that already hold a session subject: so an event a
-// process of the build before this one publishes, while it holds the outbox, after a rollback and a
-// roll forward, or from a process the live list no longer shows, gets its rows by the first tick
-// that starts the store's catch-up margin (a second) or more after every transaction open at its
-// publish has ended. A pass logs one line where it wrote rows or a hidden transaction start kept
-// its cursor waiting, and one where it failed, after which the next tick tries again; the store
-// logs an event it skipped.
+// Older publishers can outlive a rollout or disappear from the live-process list, so catch-up
+// must continue for the process's whole life rather than stop when the fleet looks current.
 func runRecipientsCatchUp(ctx context.Context, db *store.Store) {
 	ticks := time.NewTicker(recipientsCatchUpInterval)
 	defer ticks.Stop()

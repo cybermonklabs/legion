@@ -7,11 +7,8 @@ import "strconv"
 // spinning the recursive query.
 const MaxDepth = 32
 
-// maxDepthSQL is MaxDepth as the walks' SQL bounds them.
 var maxDepthSQL = strconv.Itoa(MaxDepth)
 
-// How a session follows a thread: Recipients' third column names the first three, and the API
-// names HowSpec for a row of PrimaryDocumentAuthors that no row of Recipients names.
 const (
 	// HowExplicit is a session whose recorded follow of the thread names it
 	// (comment_thread_follows.follows, the PUT of /api/v1/comments/{id}/followers/{session_id}),
@@ -36,9 +33,7 @@ const (
 // order, and each version's authors in its list's order. An artifact that is not a document
 // credits no one. A version's authors are a JSON array, or JSON null where a writer encoded a nil
 // list, which every Go reader of the column decodes as no authors; the CTE reads null the same way
-// rather than failing on jsonb_array_elements' refusal of a scalar. Every read of a document's
-// credits reads it (Recipients, PrimaryDocumentAuthors and DocumentSessionAuthors), so a document
-// credits the same sessions for each.
+// rather than failing on jsonb_array_elements' refusal of a scalar.
 const DocumentCreditsSQL = `
 	select d.key, a.created_by as author, array[1, 0, 0]::bigint[] as rank
 	from documents d
@@ -207,18 +202,13 @@ func Leaves(comments string) string {
 
 // IssueSessionClaimantSQL is the id of the session that holds the claim of the issue aliased i,
 // or the empty string where none does: an issue nobody claims, or one a person claims, since a
-// person has no Envoy topic. The outbox's batch read takes each event's claimant from it
-// (readBatchSQL), the write reads its event's claimant through it (Statement), and the API reads
-// the claim of a comment's issue through it to list the thread's followers, so all three decide
-// ReachesSpecCredits over one reading of the claim.
+// person has no Envoy topic.
 const IssueSessionClaimantSQL = `coalesce(case when i.claimed_by ->> 'kind' = 'session' then i.claimed_by ->> 'id' end, '')`
 
 // ReachesSpecCredits reports whether a person's comment on an issue reaches the sessions the
 // issue's primary document credits (PrimaryDocumentAuthors), given the issue's route and its
 // session claimant (IssueSessionClaimantSQL): only where the issue has neither, since the holder
-// of either hears the comment in their place. The outbox asks it of each comment event
-// (takesPrimaryAuthors), and the API asks it of the comment whose thread's followers it lists; the
-// write's arm of those sessions asks it in SQL of the routing at the commit (Arms).
+// of either hears the comment in their place.
 func ReachesSpecCredits(route *string, claimant string) bool {
 	return claimant == "" && (route == nil || *route == "")
 }
@@ -228,9 +218,7 @@ func ReachesSpecCredits(route *string, claimant string) bool {
 // key and a session's id: the document's creator first, then each version's authors, each once.
 // People, and session credits with no id, are left out (SessionCreditSQL). The documents are the
 // issues' primary artifacts (artifacts.is_primary, one per issue at most), so an issue with no
-// primary document has no row. The outbox runs it for the issues of a batch whose comments
-// ReachesSpecCredits admits (loadPrimaryDocumentAuthors), and the API for the issue of a comment
-// whose thread's followers it lists (HowSpec).
+// primary document has no row.
 func PrimaryDocumentAuthors(issues string) string {
 	return `
 	with documents as (

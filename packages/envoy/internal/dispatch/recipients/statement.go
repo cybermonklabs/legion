@@ -22,10 +22,9 @@ import (
 //
 // The statement answers one row, the event's id, its issue and its route, where the event admits
 // the route arm and its route is set but names nobody, and no row otherwise. Such a route does not
-// parse, which only a row written before routes were checked holds, or names an addressee past the
-// bound, which the route's check at its write lets through; the row lets the caller name it. Every
-// event's statement has this one shape, since its insert is a data-modifying CTE, which runs
-// whether or not the outer select reads it.
+// parse, or names an addressee past the bound, which the route's check at its write lets through;
+// the row lets the caller name it. Every event's statement has this one shape, since its insert is
+// a data-modifying CTE, which runs whether or not the outer select reads it.
 func Statement(event Event, rules Rules, latestEventID string, bind func(value any) string) (sql string, ok bool) {
 	arms := Arms(event, rules, bind)
 	if len(arms) == 0 {

@@ -28,8 +28,6 @@ type CatchUp struct {
 }
 
 const (
-	// recipientsCatchUpBatch is how many published events a batch reads where the store names no
-	// size (Store.RecipientsCatchUpBatch).
 	recipientsCatchUpBatch = 500
 	// recipientsCatchUpMargin is how far before the database's time a pass stops reading where
 	// the store names no margin (Store.RecipientsCatchUpMargin): as textVersionsReachMargin, it
@@ -37,16 +35,11 @@ const (
 	recipientsCatchUpMargin = time.Second
 )
 
-// recipientsCatchUp is what a process's passes share: mu, which a pass holds for its whole run,
-// so a process runs one at a time, and readEnd, the end of the process's previous read, nil until
-// a pass first reaches the margin. A pass that computes no bound while no cursor exists reads only
-// above readEnd.
 type recipientsCatchUp struct {
 	mu      sync.Mutex
 	readEnd *time.Time
 }
 
-// catchUpKey is a published event's place in the pass's order: its published_at, then its id.
 type catchUpKey struct {
 	at time.Time
 	id int64
@@ -86,9 +79,6 @@ func (k catchUpKey) after(other catchUpKey) bool {
 // start the read saw stays above it. Last, one statement writes the rows of every unpublished
 // person's event of those types whose published_destinations hold a session subject, as an older
 // outbox records the destinations of an event it backs off, and moves no cursor.
-//
-// The pass with no previous read in its process, the boot's, logs each batch: its events, its
-// rows, its statements' times and whether a hidden start kept the cursor waiting.
 func (s *Store) CatchUpRecipients(ctx context.Context, personWordsTypesSQL string) (CatchUp, error) {
 	s.recipientsCatchUp.mu.Lock()
 	defer s.recipientsCatchUp.mu.Unlock()
@@ -138,9 +128,6 @@ func (s *Store) CatchUpRecipients(ctx context.Context, personWordsTypesSQL strin
 	return pass, err
 }
 
-// catchUpRead is what each batch of one pass reads by: the types, the batch size, Tm, the bound
-// H (zero where hidden says none was computed), the end of the process's previous read, and the
-// pass's position, the last event its batches read.
 type catchUpRead struct {
 	types    string
 	size     int
@@ -151,14 +138,11 @@ type catchUpRead struct {
 	position *catchUpKey
 }
 
-// catchUpBatchResult is what one batch read and wrote, and its statements' times.
 type catchUpBatchResult struct {
 	read, written       int64
 	readTook, writeTook time.Duration
 }
 
-// catchUpBatch is one batch of the pass (CatchUpRecipients), which moves read's position to the
-// last event it read.
 func (s *Store) catchUpBatch(ctx context.Context, read *catchUpRead) (catchUpBatchResult, error) {
 	var batch catchUpBatchResult
 	tx, err := s.Pool.Begin(ctx)
@@ -295,7 +279,6 @@ func (s *Store) catchUpUnpublished(ctx context.Context, types string) (int64, er
 	return written.insert(ctx, s.Pool)
 }
 
-// catchUpRows are the 'published' rows a statement of the pass inserts, as its columns.
 type catchUpRows struct {
 	eventIDs   []int64
 	addressees []string
@@ -303,8 +286,6 @@ type catchUpRows struct {
 	eventAts   []time.Time
 }
 
-// add adds a row for each session subject of destinations, each session once, in its subjects'
-// order.
 func (r *catchUpRows) add(eventID int64, createdAt time.Time, destinations []pgtype.Text) {
 	first := len(r.addressees)
 	for _, subject := range destinations {
@@ -324,9 +305,7 @@ func (r *catchUpRows) add(eventID int64, createdAt time.Time, destinations []pgt
 
 // insert writes the rows in (event_id, addressee_kind, addressee) order, the order of the
 // outbox's record of an event's rows (recordBatch), so two writers of one event's rows cannot
-// deadlock, and leaves a row that stands, and answers how many it wrote. It writes the reason and
-// the kind as SQL literals, which store's TestEveryEnumerationCheckMatchesItsGoSet holds to the
-// model's sets through the table's checks.
+// deadlock.
 func (r catchUpRows) insert(ctx context.Context, db interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }) (int64, error) {

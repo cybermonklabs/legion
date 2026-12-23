@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// staticIntent is one row of event_recipients, as the write records an addressee of its event.
 type staticIntent struct {
 	kind, addressee, reason string
 	place                   int64
@@ -23,14 +22,11 @@ type staticIntent struct {
 	eventAt                 time.Time
 }
 
-// staticIntentReader is a transaction or a pool, either of which reads an event's rows.
 type staticIntentReader interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// readStaticIntents answers the rows event_recipients holds for the event id, in place order, and
-// whether event_recipients_written marks it, as reader sees them.
 func readStaticIntents(t *testing.T, reader staticIntentReader, id int64, when string) ([]staticIntent, bool) {
 	t.Helper()
 	ctx := context.Background()
@@ -55,8 +51,6 @@ func readStaticIntents(t *testing.T, reader staticIntentReader, id int64, when s
 	return intents, marked
 }
 
-// requireStaticIntents fails t unless the event's rows are want, each column the same, and its mark
-// is there exactly where marked says.
 func requireStaticIntents(t *testing.T, when string, got []staticIntent, gotMarked bool, want []staticIntent, marked bool) {
 	t.Helper()
 	if !slices.EqualFunc(got, want, func(a, b staticIntent) bool {
@@ -70,11 +64,6 @@ func requireStaticIntents(t *testing.T, when string, got []staticIntent, gotMark
 	}
 }
 
-// The rows and the mark of an event are written by its append, in the append's own transaction:
-// they are there, inside that transaction, before it commits, and stay once it commits; an append
-// whose transaction rolls back leaves neither. The event is a person's comment.created on PP-1,
-// which routes to one session and has no claimant, no credit that is a session and no thread, so
-// its one row is that route's.
 func TestTheStaticIntentsCommitAndRollBackWithTheirEvent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -130,10 +119,6 @@ func TestTheStaticIntentsCommitAndRollBackWithTheirEvent(t *testing.T) {
 	requireStaticIntents(t, "after its rollback,", intents, marked, nil, false)
 }
 
-// A route that does not parse can only be a row written before routes were checked. The route
-// arm names nobody from it, and the write warns with the event's id, its issue and the route. A
-// person's comment on PP-1, whose route does not parse, warns; the same on PP-2, routed to a
-// session, does not.
 func TestAnEventOnAnIssueWhoseRouteDoesNotParseWarnsAtItsWrite(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

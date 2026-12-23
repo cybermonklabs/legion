@@ -14,12 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// recipientsCatchUpIssue is the issue of the catch-up template's events.
 const recipientsCatchUpIssue = "CU-1"
 
-// recipientsCatchUpBootTemplate holds a person's comment on CU-1 that a build before the static
-// recipients wrote and published, a minute before the template was made, to the issue's subject
-// and to session-boot's: no mark and no event_recipients row.
 var recipientsCatchUpBootTemplate = storetest.Filled{
 	Key: "Dispatch boot with an event an older build published",
 	Fill: func(ctx context.Context, database *store.Store) error {
@@ -42,12 +38,7 @@ const (
 	recipientsCatchUpTickLine = `msg="dispatch: a tick of the recipients' catch-up pass wrote rows or waits on a hidden start"`
 )
 
-// TestDispatchBootAndTickWriteTheRowsOfWhatAnOlderBuildPublished boots Dispatch on a database whose
-// one person's event an older build published to session-boot with no row, as the release that
-// adds event_recipients first boots: the boot's catch-up pass writes the event's published row,
-// and logs it, before the process listens. An event an older build publishes while the process
-// serves, inserted published so this process's outbox does not route it, gets its row from the
-// catch-up tick, which logs it.
+// The tick's event is inserted published so this process's outbox does not route it.
 func TestDispatchBootAndTickWriteTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -89,12 +80,8 @@ func TestDispatchBootAndTickWriteTheRowsOfWhatAnOlderBuildPublished(t *testing.T
 		ticked, process.loggedAt(t, recipientsCatchUpTickLine, "rows=1 ").Format("15:04:05.000"))
 }
 
-// TestAStepOnProcessCatchesUpTheRecipientsBeforeItsGateOpens runs envoy-dispatch migrate, as a
-// rollout with DISPATCH_MIGRATE_STEP=on does, over a database whose one person's event an older
-// build published to session-boot with no row, then starts a step-on process on it. That process's
-// boot pass writes the event's published row, and logs it, before its readiness gate opens: the
-// build before keeps publishing until the roll ends, so every process of this build catches up
-// before it serves, a step-on one as well as a step-off one.
+// Older builds keep publishing until the rollout ends, so step-on processes must
+// catch up before serving.
 func TestAStepOnProcessCatchesUpTheRecipientsBeforeItsGateOpens(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -122,9 +109,6 @@ func TestAStepOnProcessCatchesUpTheRecipientsBeforeItsGateOpens(t *testing.T) {
 	}
 }
 
-// insertOlderBuildsPublishedComment writes a person's comment.created on the catch-up issue as a
-// build before the static recipients writes and publishes it: no mark and no row, published at
-// the SQL time publishedAt to the issue's subject and to session's own, and answers its id.
 func insertOlderBuildsPublishedComment(ctx context.Context, database *store.Store, session, publishedAt string) (int64, error) {
 	var id int64
 	err := database.Pool.QueryRow(ctx, `
@@ -146,9 +130,6 @@ func insertOlderBuildsPublishedComment(ctx context.Context, database *store.Stor
 	return id, nil
 }
 
-// publishedRecipients is the addressee of each published row of eventID, none of it written at the
-// commit and each of a person's words, as the catch-up pass writes it; any other row of the event
-// fails the test.
 func publishedRecipients(t *testing.T, ctx context.Context, database *store.Store, eventID int64) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(ctx, `
