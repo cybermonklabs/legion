@@ -648,8 +648,9 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 		return err
 	}
 	if touched.repaired {
-		// The batch's stamp repaired the document it started from, which a whole read of it
-		// answers as outside the schema: its write is weighed against nothing, as above.
+		// The batch's stamp gave a typed block the id it lacked, so a whole read of the document
+		// it started from answers that document as outside the schema: its write is weighed
+		// against nothing, as above.
 		beforeMarkdown, beforeLayout = "", nil
 	}
 	unchanged := beforeMarkdown == markdown
@@ -3077,7 +3078,7 @@ func (s *Service) runEditBatch(ctx context.Context, artifactID string, txn *crdt
 	// Block addressing (delete/move by id, whole-text delete) needs every block identified; a
 	// browser-authored block the closer has not yet stamped gets its id here, and the same ids
 	// persist through the update below.
-	stamped, repaired, err := stampSparseAskBlockIDs(sparse)
+	stamped, repaired, outsideSchema, err := stampSparseAskBlockIDs(sparse)
 	if err != nil {
 		return none, none, anchorWatch{}, operationTouch{}, err
 	}
@@ -3108,7 +3109,7 @@ func (s *Service) runEditBatch(ctx context.Context, artifactID string, txn *crdt
 		return none, none, anchorWatch{}, operationTouch{}, err
 	}
 	verdict.UnguardedBlocks = unguarded
-	touched.repaired = repaired
+	touched.repaired = outsideSchema
 	*outcome = verdict
 	// The document the batch started from is the sparse one, whose stand-ins the blocks it read
 	// fill in place: the operation weighs the write against it and reads the ask blocks it added
@@ -3138,24 +3139,43 @@ func heldLayout(write *liveWrite) (*pmdoc.Layout, string) {
 // stampSparseAskBlockIDs stamps the sparse document's block ids before the batch reads them.
 // The census names every top-level block the stamp needs (BlockIDCensus.RepairBlocks);
 // those blocks are filled and stamped through pmdoc.EnsureBlockIDsSparse. It answers the ask
-// blocks renamed and whether any id changed, which invalidates the held rendering for splicing.
+// blocks renamed, whether any id changed, which invalidates the held rendering for splicing, and
+// whether the stamp gave a typed block the id it lacked (typedBlockWithoutID): the document
+// before the stamp was then outside the Proof schema, as a whole read of it answers.
 // registerStampedAskBlocks stages renamed ids and authors only for the transaction's own write;
 // a later batch refusal must leave no rename in the room.
-func stampSparseAskBlockIDs(sparse *sparseBatch) ([]stampedAsk, bool, error) {
+func stampSparseAskBlockIDs(sparse *sparseBatch) ([]stampedAsk, bool, bool, error) {
+	outsideSchema := false
 	for _, index := range sparse.census.RepairBlocks() {
 		if err := sparse.fill(index); err != nil {
-			return nil, false, err
+			return nil, false, false, err
 		}
+		outsideSchema = outsideSchema || typedBlockWithoutID(sparse.stand[index])
 	}
 	before := askBlockOrder(sparse.doc)
 	stamped, err := pmdoc.EnsureBlockIDsSparse(sparse.doc, sparse.census)
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	if len(before) == 0 {
-		return nil, stamped > 0, nil
+		return nil, stamped > 0, outsideSchema, nil
 	}
-	return stampedAskBlocks(before, askBlockOrder(sparse.doc)), stamped > 0, nil
+	return stampedAskBlocks(before, askBlockOrder(sparse.doc)), stamped > 0, outsideSchema, nil
+}
+
+// typedBlockWithoutID reports whether block, or a block inside it, is a typed block with no id.
+// The renderer writes a typed block's id on its directive line and refuses one that has none, so
+// a document holding one renders as outside the Proof schema. Every other block renders without
+// its id, so a missing id there leaves the document readable.
+func typedBlockWithoutID(block *pmdoc.Node) bool {
+	found := false
+	pmdoc.Walk(block, func(node *pmdoc.Node) bool {
+		if pmdoc.IsTypedBlock(node.Type) && node.ID() == "" {
+			found = true
+		}
+		return !found
+	})
+	return found
 }
 
 // finishBatch is the tail both edit routes run once their batch has applied (runEditBatch): the
