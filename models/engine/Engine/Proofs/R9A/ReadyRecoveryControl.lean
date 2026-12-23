@@ -36,7 +36,8 @@ private def buffered (merge : OpaqueMerge.State) : State :=
 private theorem crashAndIntake (merge : OpaqueMerge.State) :
     Step {} (sent merge) .dispatch (.drain (.crash 0)) (crashed merge) ∧
     Step {} (crashed merge) .daemon (.ingress (.ready 8)) (buffered merge) := by
-  exact ⟨.drain _ rfl (.crash _ _ 0 (show OpaqueModeDrain.Process.running ≠ .crashed by decide))
+  exact ⟨.drain (sent merge) rfl (.crash (sent merge).native.drain (sent merge).fleet 0
+    (show OpaqueModeDrain.Process.running ≠ .crashed by decide))
     (by simp [sent, State.keepsMode]) (Or.inr (Or.inr (by simp [sent]))), .ingress _ _⟩
 
 private def stored : SavedReady := ⟨ticket, frame, 4⟩
@@ -64,12 +65,13 @@ private theorem tick {rules : Rules} (s : State)
     let f := { s.fleet with now := s.fleet.now + 1 }
     Step rules s .daemon (.fleet .tick) { s with fleet := f, native := s.native.captureFleet s.fleet .tick f } := by
   intro f
-  apply Step.fleet s (.native (.tick s.fleet)) (by simp [State.keepsMode, unattached]) loose trivial (Or.inl rfl)
-  · unfold Rules.permitsNativeFleet
+  have native : rules.permitsNativeFleet s .tick f := by
+    unfold Rules.permitsNativeFleet
     split
     · trivial
     · exact ⟨normal, trivial⟩
-  · unfold Rules.permitsDrainFleet
+  have drain : rules.permitsDrainFleet s .tick f := by
+    unfold Rules.permitsDrainFleet
     split
     · trivial
     · refine ⟨fun i r found => ⟨r, found, rfl, rfl⟩, ?_, ?_⟩
@@ -77,6 +79,8 @@ private theorem tick {rules : Rules} (s : State)
         cases kind <;> cases impossible
       · rintro i ⟨kind, addr⟩ impossible
         cases kind <;> cases impossible
+  exact .fleet s (.native (.tick s.fleet)) (by simp [State.keepsMode, unattached]) loose trivial
+    (Or.inr (by simp [TimedFleet.ParentCapacityControls.removedRule])) native drain
 
 /-- The buffered frame is timely, exact and stamped in the current active mode.
 A transient crash is not permission to discard it. -/
@@ -134,15 +138,14 @@ private theorem bootedEffect (merge : OpaqueMerge.State) :
       · subst i
         subst id
         refine ⟨?_, ?_⟩
-        swap
+        · intro e found
+          have same : frame = e := Option.some.inj found
+          subst e
+          exact ⟨row, rfl, Or.inl ⟨show OpaqueModeDrain.Process.recovered ≠ .crashed by decide,
+            rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
         · intro missing
           change some frame = none at missing
           cases missing
-        intro e found
-        have same : frame = e := Option.some.inj found
-        subst e
-        exact ⟨row, rfl, Or.inl ⟨show OpaqueModeDrain.Process.recovered ≠ .crashed by decide,
-          rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
       all_goals
         simp [NativeDrain.captureCommit, NativeDrain.world, f, NativeTiming.acceptReady, ticket,
           s, booted, later, ticked, retained, buffered, crashed, sent, key, put, si, sid] at commits
