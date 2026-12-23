@@ -2,8 +2,6 @@ import { expect, test } from "bun:test";
 import { deadlineFor, markRow, runnerFrom, useRowGuard } from "./deadline";
 
 test("the declared guard wins over any command-line --timeout", () => {
-  // The preload's setDefaultTimeout wins over --timeout for Bun's own kill, so the deadline the
-  // waits end by follows the declared guard too, whatever the command line carries.
   expect(runnerFrom(["bun", "test", "--timeout", "5000", "./a.test.ts"], 300_000)).toEqual({
     inBunTest: true,
     guardMs: 300_000,

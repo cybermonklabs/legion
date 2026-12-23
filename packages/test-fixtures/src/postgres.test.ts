@@ -34,7 +34,6 @@ test("a creation and a drop that both fail name the owned database where Bun pri
     expect(cleanup).toBeInstanceOf(Error);
     const rollback = cleanup.cause as Error;
     expect(rollback).not.toBe(acquisition);
-    // Both the CREATE and the rollback's DROP failed to reach the server.
     for (const failure of [acquisition, rollback]) {
       expect(failure).toBeInstanceOf(Error);
       expect(failure).toMatchObject({ code: "ERR_POSTGRES_CONNECTION_REFUSED" });

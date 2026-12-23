@@ -12,7 +12,6 @@ describe("wordBuiltFixtureSecrets", () => {
     return root;
   };
 
-  // A check that read nothing has not passed: a root with no test source is an error, not [].
   test("refuses a root that holds no test source", () => {
     const root = makeDirectory();
     writeFileSync(
@@ -37,7 +36,6 @@ describe("wordBuiltFixtureSecrets", () => {
     ["a token file written with no mode", 'writeFileSync(tokenFile, "pane-listener-token");'],
     ["a plain bearer", 'bearerCredential("listener-token")'],
     ["a stand-in's registration secret", 'Response.json({ secret: "registration-secret" })'],
-    // Built from parts, so the push's credential check reads no key and value in this file.
     ["a stand-in broker's access token", `Response.json({ ${"access"}_token: "broker-answer" })`],
     ["a quoted token key", `const config = { "${"token"}": "profile-file-token" };`],
     ["a camel-case secret key", `Response.json({ client${"Secret"}: "device-client-secret" })`],
@@ -74,8 +72,6 @@ describe("wordBuiltFixtureSecrets", () => {
     expect(wordBuiltFixtureSecrets(root)).toEqual([]);
   });
 
-  // The forms the scanner's own comment says it cannot see. A row here that starts finding one
-  // means the code changed, and that comment is to change with it.
   test.each([
     ["a call whose literal is on a line of its own", 'bearerCredential(\n  "listener-token"\n)'],
     [
