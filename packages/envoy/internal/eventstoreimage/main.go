@@ -24,7 +24,7 @@
 // with CI's connection settings (postgresCommand).
 //
 // It is a test fixture: nothing deployed runs it. It sits outside internal/dispatch, whose
-// packages reach Envoy's internal ones only through its public ones (.golangci-boundaries.yml), so
+// packages use Envoy's public packages (the dispatchboundary analyzer), so
 // it starts testpg's Postgres rather than a copy of it.
 package main
 
