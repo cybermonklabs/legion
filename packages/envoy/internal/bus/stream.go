@@ -26,41 +26,141 @@ import (
 
 const Stream = "ENVOY_NOTIFICATIONS"
 
+// StreamIDMetadataKey is the stream configuration's metadata key holding the stream's identity:
+// set once, when the stream is created or when a start first finds it without one, and never
+// changed after. It lives in the configuration, so a backup and restore, a reconcile and a leader
+// election all keep it. The stream's Created time is no identity: a restore changes it, and after
+// a clustered restore the servers can report different Created times (per nats-server's clustered
+// restore code), so it can change again at a later leader election. Every relay frame carries the
+// key's value in its Envoy-Stream-Id header (RelayFrameHeader), so a session can tell a cursor
+// of its own apart from one belonging to a stream that was restored. It is the library's
+// key (consumernames.StreamIdentityMetadataKey), so a last floor every family records is read
+// against the one identity.
 const StreamIDMetadataKey = consumernames.StreamIdentityMetadataKey
 
+// The JetStream KV buckets Envoy's stores keep, each named for what it holds.
 const (
 	// InterestBucket holds each session's interests, the topics it subscribes to, keyed by session
 	// id (internal/store). A stopped row keeps its topics for the next registration, but
 	// names no listener and does not route delivery.
-	InterestBucket          = "envoy_interests"
-	RoleClaimBucket         = "envoy_roles"
-	SessionBucket           = "envoy_sessions"
-	KnownSessionBucket      = "envoy_known_sessions"
-	CIStateBucket           = cievidence.BucketName
-	MergeStateBucket        = "envoy_merge_state"
-	LegionAgentBucket       = "legion_agents"
-	DPoPProofBucket         = "envoy_dpop_proofs"
+	InterestBucket = "envoy_interests"
+	// RoleClaimBucket holds each role lane's claim, its holder session, keyed by role
+	// (internal/store).
+	RoleClaimBucket = "envoy_roles"
+	// SessionBucket holds each live session's registration, keyed by session id
+	// (internal/session).
+	SessionBucket = "envoy_sessions"
+	// KnownSessionBucket holds one record per session that registered in the last 30 days, keyed
+	// by session id (internal/session). A record says the session was known in the last 30 days,
+	// never that it is registered now: it outlives the session entry (SessionBucket), so a send
+	// to a stopped session is queued rather than refused and a publish counts that session as a
+	// recipient. A stopped interest row (InterestBucket) is kept for the same retention interval
+	// and names no listener. The code that needs a live session or a role holder therefore never
+	// reads the known-session record: role resolution (roleHolderSessions.Holder in
+	// cmd/listener/role_holder.go) and the reapers each ask the session store, whose records
+	// end when the session is gone.
+	KnownSessionBucket = "envoy_known_sessions"
+	// CIStateBucket holds the CI state of each commit of a pull request (internal/cistore). Its
+	// name is the CI evidence contract's (cievidence.BucketName), which Dispatch's senders of a
+	// read request open it by.
+	CIStateBucket = cievidence.BucketName
+	// Merge-state identities must outlive the expiring CI observations.
+	MergeStateBucket = "envoy_merge_state"
+	// LegionAgentBucket holds the Legion agent registry: each Legion session the daemon ran, under
+	// session.<id>, and the same entry under its issue (issue.<ISSUE>.<id>) and its role token
+	// (role.<role_token>.<id>), never deleted (internal/legionagents).
+	LegionAgentBucket = "legion_agents"
+	// DPoPProofBucket holds one record per RFC 9449 proof a listener has already spent, keyed by
+	// the proof's 'jti' and target URI, so a captured proof presented a second time inside its
+	// acceptance window is refused by whichever listener of a deployment receives it
+	// (cmd/listener/brokerauth.go). Its records are the only ones Envoy keeps on a bucket TTL
+	// alone: nothing but a create of the same key reads a record back, and a key that has outlived
+	// the window its proof could be presented in says nothing, so each key expires rather than being
+	// deleted, except the record an edge listener deletes to give a proof back after a 503 it
+	// answered before serving anything (proofSpend.release in cmd/listener).
+	DPoPProofBucket = "envoy_dpop_proofs"
+	// WebhookRedeliveryBucket holds the cursor and records of Dispatch's sweep of the GitHub App
+	// webhook's failed deliveries (internal/dispatch/redeliver).
 	WebhookRedeliveryBucket = "envoy_webhook_redelivery"
-	ListenerStateBucket     = topology.ListenerStateBucket
-	LastSeenBucket          = "envoy_last_seen"
-	ConsumerRepairsBucket   = "envoy_consumer_repairs"
-	PrivateProjectsBucket   = topology.PrivateProjectsBucket
+	// ListenerStateBucket is for a machine's delivery lease (ListenerLeaseKey), the clean-hand-back
+	// marks of its stopping pods (ListenerHandBackPrefix) and its delivery ledger
+	// (ListenerLedgerPrefix). No listener of this build opens it yet; the listener of
+	// dispatch://INFRA-557 and dispatch://INFRA-6344 will, so that every listener pod of a machine
+	// shares that state. Like LastSeenBucket it is in no ListenerBuckets list: its grant is
+	// narrower than KVWrite (natsgrant.ListenerState).
+	ListenerStateBucket = topology.ListenerStateBucket
+	// LastSeenBucket is for each session's last-seen record (LastSeenPrefix). No listener of this
+	// build opens it yet; the listener of dispatch://INFRA-557 and dispatch://INFRA-6344 will, so
+	// that every listener pod of the fleet gives one last_seen for a lapsed session. It is a bucket
+	// of its own because that listener gives the two buckets different ages: a last-seen record
+	// must outlive the session's last-seen window, 4 hours at that listener's default session
+	// settings, while the lease records expire much sooner. Like ListenerStateBucket it is in no
+	// ListenerBuckets list: its grant is narrower than KVWrite (natsgrant.LastSeen).
+	LastSeenBucket = "envoy_last_seen"
+	// ConsumerRepairsBucket is for the claims under which a listener repairs a session consumer
+	// past the stream's end in the fixed naming mode: one key per repair, under the session's id,
+	// so two listeners that each find the consumer past the end do not both delete it. It is
+	// created only, never updated, with a fixed age of one hour, one value per key and the
+	// notification stream's copies. No listener of this build opens it yet. Like ListenerStateBucket
+	// it is in no ListenerBuckets list: no listener copies, watches or keeps it, and its grant is
+	// narrower than KVWrite (natsgrant.ConsumerRepairs).
+	ConsumerRepairsBucket = "envoy_consumer_repairs"
+	// PrivateProjectsBucket holds one key for each private Dispatch project, the project's key,
+	// present exactly while Dispatch's database holds the project private and deleted once it is
+	// public or gone, beside the writer's completion marker (PrivateProjectsSyncedKey). Each
+	// project key's value is the bytes "private", which no reader reads: a listener reads the keys
+	// alone, to hold each session to the projects its token names. The topology provisioner creates
+	// the bucket and Dispatch alone writes its keys. It is not a copied bucket (CopiedBuckets) and
+	// no static listener grant reaches it (ListenerBuckets). The auth service grants its calls to
+	// Dispatch and the listeners. Before a listener first sees a synced listing, a missing or
+	// unsynced bucket is absent; thereafter either is a failed read.
+	PrivateProjectsBucket = topology.PrivateProjectsBucket
 )
 
+// ListenerBuckets reports the KV buckets envoy-listener opens, in the order its NATS grant lists
+// them: the interest and role-claim buckets (internal/store), the session registry and the
+// known-session store (internal/session), the Legion agent registry (internal/legionagents), the
+// CI state bucket, which only a listener with the GitHub webhook route opens (internal/cistore),
+// the merge-state bucket, which that listener opens too and Dispatch's merge-state reader writes
+// (internal/mergestate), and the spent-proof bucket, which every listener opens at its start so an
+// edge listener, whose grant creates no bucket, finds it (cmd/listener/brokerauth.go). The
+// listener's keeper raises each of them (WithKeptBuckets), and envoy-infra grants the listener and
+// the host each one's calls (packages/envoy/infra/core/permissions.go), so a bucket named here is
+// both kept and granted.
+// A bucket named here is granted to the host and Dispatch users too; the note on that file's
+// ListenerBuckets loop (listenerGrant) says where what that widens is written down.
+// Each call returns a fresh slice, so no caller changes another's list.
 func ListenerBuckets() []string {
 	return []string{InterestBucket, RoleClaimBucket, SessionBucket, KnownSessionBucket, LegionAgentBucket, CIStateBucket, MergeStateBucket, DPoPProofBucket}
 }
 
+// CopiedBuckets are the buckets a listener keeps a watcher-fed copy of (internal/kvwatch): the
+// interest and role-claim buckets (internal/store), the session registry and the known-session
+// store (internal/session), and the CI state bucket (internal/cistore). No program of a
+// deployment creates one (EnsureKeyValue, CreateCopiedBucketsOn): a write one of them acknowledged
+// is lost when it is deleted and created again, and its writer was told it landed, so the operator
+// alone creates them, with `envoy-infra buckets create`, while writers run, since that creates
+// only a bucket the server reports missing (CreateMissingCopiedBucket), which loses nothing to a
+// create. `recreate`, which would delete a bucket, refuses until a `recreate` that runs inside
+// the writer hold, `envoy-infra hold`, replaces the refusal. Each call returns a fresh slice.
 func CopiedBuckets() []string {
 	return []string{InterestBucket, RoleClaimBucket, SessionBucket, KnownSessionBucket, CIStateBucket}
 }
 
+// The ages the copied buckets are created with: the session registry's record lifetime, which
+// ENVOY_SESSION_MAX_AGE changes on a running bucket (session.BucketMaxAge: session.GoneHorizon, an
+// hour, plus an hour, written out here since this package cannot import that one); a known
+// session's 30-day record (session.KnownSessionRetention); and a pull request commit's CI record, a
+// week. The interest and role-claim buckets keep their records until they are deleted.
 const (
 	SessionBucketMaxAge      = 2 * time.Hour
 	KnownSessionBucketMaxAge = 30 * 24 * time.Hour
 	CIStateBucketMaxAge      = 7 * 24 * time.Hour
 )
 
+// CopiedBucketConfig is the configuration a copied bucket (CopiedBuckets) is created with, at
+// replicas copies: file storage, and the age above where it has one. It answers false for any
+// other bucket.
 func CopiedBucketConfig(bucket string, replicas int) (nats.KeyValueConfig, bool) {
 	config := nats.KeyValueConfig{Bucket: bucket, Replicas: replicas, Storage: nats.FileStorage}
 	switch bucket {
@@ -77,16 +177,42 @@ func CopiedBucketConfig(bucket string, replicas int) (nats.KeyValueConfig, bool)
 	return config, true
 }
 
+// LastSeenPrefix begins each session's last-seen record in LastSeenBucket. The listener's grant
+// (natsgrant.LastSeen) allows a read and a write of these keys for every session, whichever
+// machine registered it, because the listener of dispatch://INFRA-557 and dispatch://INFRA-6344
+// will read them across machines: a role claim (RoleClaimBucket, one bucket for the whole fleet)
+// names its holder session and no machine, so that listener will read a lapsed holder's record on
+// whichever machine the role is asked about, not only on the one the holder registered through.
+// A key scoped to the writing machine would leave such a read with no record to find.
 const LastSeenPrefix = "seen."
 
+// ListenerLeaseKey is the key for machine machineID's delivery lease in ListenerStateBucket. By a
+// key write, the listener's grant (natsgrant.ListenerState) allows a write of this key and of no
+// other machine's lease key. The machine's token in it is its durable's name in the bucket's
+// spelling (listenerStateToken).
 func ListenerLeaseKey(machineID string) string {
 	return "lease." + listenerStateToken(ListenerDurable(machineID))
 }
 
+// ListenerLedgerPrefix begins each key for the delivery ledger in ListenerStateBucket of the
+// listeners that bind durable (ListenerDurable), durable spelled as one token of the bucket's keys
+// (listenerStateToken). By a key write, the listener's grant (natsgrant.ListenerState) allows a
+// write of its own machine's ledger keys and of no other machine's.
 func ListenerLedgerPrefix(durable string) string {
 	return "delivery." + listenerStateToken(durable) + "."
 }
 
+// ListenerHandBackPrefix begins each clean-hand-back mark in ListenerStateBucket of the listeners
+// that bind durable (ListenerDurable): the key `handback.<durable>.<revision>` is for a mark that
+// vouches for the lease record released at that revision. No listener of this build writes or
+// reads one yet. In the listener of dispatch://INFRA-557 and dispatch://INFRA-6344, a pod that
+// stops gracefully will write that mark, and the pod that takes the record will read it before it
+// shortens its settle hold. By a key write, the listener's grant (natsgrant.ListenerState) allows
+// a write of its own machine's marks and of no other machine's, and the MaxAge that listener gives
+// the bucket removes a mark nobody reads. A mark is keyed by the revision it vouches for, not by
+// the machine alone, so a mark that names the revision a stopping pod released says nothing about
+// the record another pod wrote when it took the lease. durable is spelled in the key as
+// listenerStateToken spells it.
 func ListenerHandBackPrefix(durable string) string {
 	return "handback." + listenerStateToken(durable) + "."
 }
@@ -120,14 +246,42 @@ func listenerStateToken(durable string) string {
 	return b.String()
 }
 
+// NotificationTopicPrefix begins every notification topic: the subjects the stream carries, the
+// role lanes and the exception lanes.
 const NotificationTopicPrefix = "notifications."
 
+// ExceptionTopicPrefix begins a delivery's exception lane: a failed or refused delivery is reported
+// on ExceptionTopicPrefix followed by its original topic.
 const ExceptionTopicPrefix = NotificationTopicPrefix + "envoy.exceptions."
 
+// DispatchTopicPrefix begins Dispatch's lane: every topic Dispatch publishes an issue's, a
+// document's or a project's events on, the Legion records of a run of an issue, and its own
+// announcements. Only Dispatch's NATS user may publish directly under it, since the Legion daemon
+// trusts an event there as Dispatch's (packages/envoy/natsgrant, listenerGrant's publish deny,
+// which a hub's users and the auth service's answers both carry). A session on a host user it
+// shares with the host's listener can still have a message stored under it, by a stream update
+// that adds a subject transform, until the host's sessions connect through the auth service.
 const DispatchTopicPrefix = NotificationTopicPrefix + "dispatch."
 
+// LegionWakeTopic is the shared topic the listener reports a wake of a released Legion issue pod
+// on: a message published to a role topic with no live holder, a message sent to the agent
+// subject of a session that is gone, a message published on a topic a gone session follows, and
+// the listener's own `listener_ready`. A report of a known project goes on that project's wake
+// subject too, notifications.legion.<token>.wake (contracts.LegionWakeSubject). Each is a leaf
+// under notifications.legion.>, which the stream already carries, so it is retained with no stream
+// change and no new grant. Only the listener sees these, and it does not know which daemon owns a
+// session: every Legion daemon consumes the topic on a durable of its own and acts only on a
+// released claim of its own project. The listener's publish route refuses each wake subject to its
+// callers (IsLegionWakeSubject).
 const LegionWakeTopic = NotificationTopicPrefix + "legion.wake"
 
+// IsLegionWakeSubject reports whether topic is a wake subject: LegionWakeTopic, or a project's,
+// notifications.legion.<token>.wake for exactly one token, which is not empty, whatever the token,
+// a wildcard included: a message stored on notifications.legion.*.wake reaches each consumer that
+// filters that place with a wildcard, as a daemon reading every project's wakes would. A Legion
+// daemon acts on a report it reads on either, waking the pod it names, so the listener's publish
+// route refuses each to every caller. A topic with a token after the wake
+// (notifications.legion.wake.more) is another subject.
 func IsLegionWakeSubject(topic string) bool {
 	if topic == LegionWakeTopic {
 		return true
@@ -137,34 +291,77 @@ func IsLegionWakeSubject(topic string) bool {
 	return legion && wake && token != "" && !strings.Contains(token, ".")
 }
 
+// LegionReportSubject is where the listener stores its reports to a Legion daemon of project about
+// the daemon's own role messages, notifications.legion.<project>.reports: the receipt that a
+// holder's session took one, and the dead letter of a kept copy of one no session took. Only a
+// message whose keep asks for receipts is reported there (Keep.Receipts, which the publish route
+// sets for a daemon's publish under its own session, legion-daemon:<project>); every other
+// sender's dead letter stays on its agent subject. It is a leaf under notifications.legion.>,
+// which the stream already carries. A shared listener's grant publishes every project's report
+// subject, an edge listener's only the report subjects of the projects it serves (natsgrant.Edge),
+// and no session's grant any (natsgrant.Session), so a report there was stored by a listener user:
+// a shared listener's, an edge's of a project it serves, or a host user its sessions share, which
+// reaches every wake subject today too. The listener's publish route refuses it to every caller
+// (IsLegionReportSubject). The daemon's notice core reads it alone.
 func LegionReportSubject(project string) string {
 	return contracts.LegionNoticeTopicPrefix + project + ".reports"
 }
 
+// IsLegionReportSubject reports whether topic is a project's report subject,
+// notifications.legion.<token>.reports for exactly one token, which is not empty, whatever the
+// token, a wildcard included, as IsLegionWakeSubject reads the wake subjects: a Legion daemon acts
+// on a report it reads there, so the listener's publish route refuses each to every caller.
 func IsLegionReportSubject(topic string) bool {
 	rest, legion := strings.CutPrefix(topic, contracts.LegionNoticeTopicPrefix)
 	token, report := strings.CutSuffix(rest, ".reports")
 	return legion && report && token != "" && !strings.Contains(token, ".")
 }
 
+// DispatchDeliveryDurable is the stream's durable consumer Dispatch's delivery intake binds, over
+// every GitHub notification (internal/dispatch/delivery): the family table's
+// (consumernames.DispatchDeliveryDurable), one of the two keys of Dispatch's selection store.
 const DispatchDeliveryDurable = consumernames.DispatchDeliveryDurable
 
+// DispatchJobDurable is the stream's durable consumer Dispatch's job intake binds, over a deploy
+// run's job events (internal/dispatch/delivery): the family table's
+// (consumernames.DispatchJobDurable), the other key of Dispatch's selection store.
 const DispatchJobDurable = consumernames.DispatchJobDurable
 
+// DispatchLegionStateDurable is the stream's durable consumer Dispatch's Legion state intake binds,
+// over every Legion daemon's state lane, notifications.legion.*.state
+// (internal/dispatch/legion, intake.go).
 const DispatchLegionStateDurable = "legion-state-events"
 
+// DispatchMergeBotRunnerDurable is the merge bot's pull consumer of the runner's run events.
 const DispatchMergeBotRunnerDurable = "merge-bot-runner-events"
 
+// ClickHouseDurable is the stream's durable pull consumer the event store's reader, Redpanda
+// Connect, reads (natsgrant.ClickHouse), over the subjects whose owners publish their own facts
+// (ClickHouseDurableConfig). The reader binds only a durable that exists, and its grant creates
+// none, so the listener whose user holds the session consumers' calls creates it at its start when
+// it is absent (EnsureClickHouseDurable), and never updates it.
 const ClickHouseDurable = "clickhouse-notifications"
 
+// ListenerDurable is the durable consumer of the stream that the listener of machine machineID
+// binds: the family table's prefix (consumernames.ListenerDurablePrefix, listener-), the one the
+// session store's key rule takes a durable's key by, then machineID in the listener's spelling
+// (listenerName).
 func ListenerDurable(machineID string) string {
 	return listenerName(consumernames.ListenerDurablePrefix, machineID)
 }
 
+// ListenerQueue is the queue group the listener of machine machineID subscribes the role lanes in,
+// so NATS hands each role message to one of the machine's listeners while a rolling deploy runs two:
+// envoy-listener-<machineID> in the listener's spelling (listenerName).
 func ListenerQueue(machineID string) string {
 	return listenerName("envoy-listener-", machineID)
 }
 
+// ListenerSpelling is machineID in the listener's spelling (listenerName) with no prefix: the token
+// ListenerDurable and ListenerQueue carry after theirs. An edge listener's inbox prefix and its
+// receipt family carry it too (natsgrant.EdgeInboxPrefix, natsgrant.EdgeRelayReplyPrefix), so a
+// dotted id, such as a fully qualified host name, is one subject token there as well. An id that
+// holds none of the characters listenerName escapes stays as it is.
 func ListenerSpelling(machineID string) string {
 	return listenerName("", machineID)
 }
@@ -198,6 +395,14 @@ func listenerName(prefix, machineID string) string {
 	return b.String()
 }
 
+// CheckListenerMachineID refuses a machine id whose listener names (ListenerDurable,
+// ListenerQueue) can be the names of another id, or that NATS refuses, for a listener in the fixed
+// naming mode (consumernames.ModeFixed: ENVOY_CONSUMER_NAMES unset or fixed). An id that holds
+// machineIDEscape can spell the escape of a dot in another id, and then the two ids share one
+// durable and one queue group. An id whose durable, listener-<id>, is over NATS's 255-byte limit
+// for a consumer name names no durable: a plain id fits up to 246 bytes, each escape counting
+// three. CheckFreshListenerMachineID is the fresh naming mode's rule. The error does not name the
+// setting: the caller adds the name of the setting it read the id from.
 func CheckListenerMachineID(machineID string) error {
 	if err := checkMachineIDEscape(machineID); err != nil {
 		return err
@@ -208,6 +413,12 @@ func CheckListenerMachineID(machineID string) error {
 	return nil
 }
 
+// CheckFreshListenerMachineID is CheckListenerMachineID for a listener in the fresh naming mode
+// (consumernames.ModeFresh), whose durable is a fresh name (consumernames.FreshName): listener-<id>,
+// '~' and consumernames.FreshSuffixLength characters. It refuses an id that holds machineIDEscape
+// as CheckListenerMachineID does, and an id whose fresh durable is over NATS's 255-byte limit for
+// a consumer name, naming the mode: a plain id fits up to 223 bytes, each escape counting three.
+// The error does not name the setting either.
 func CheckFreshListenerMachineID(machineID string) error {
 	if err := checkMachineIDEscape(machineID); err != nil {
 		return err
@@ -219,6 +430,8 @@ func CheckFreshListenerMachineID(machineID string) error {
 	return nil
 }
 
+// CheckListenerMachineIDInMode is the rule for a listener's machine id in naming mode mode:
+// CheckFreshListenerMachineID's for consumernames.ModeFresh, CheckListenerMachineID's otherwise.
 func CheckListenerMachineIDInMode(machineID string, mode consumernames.Mode) error {
 	if mode == consumernames.ModeFresh {
 		return CheckFreshListenerMachineID(machineID)
@@ -233,44 +446,140 @@ func checkMachineIDEscape(machineID string) error {
 	return nil
 }
 
+// RoleLaneQueue is the queue group every listener subscribes the role lanes in, whatever its
+// machine, so NATS hands each role message to one listener and the holder's stream copy is
+// forwarded once. A listener whose NATS user may not subscribe in it (a hub whose grant predates
+// it) subscribes in its machine's group, ListenerQueue, instead (ConnectRoleLane).
 const RoleLaneQueue = "envoy-roles"
 
+// DeliverSubjectPrefix begins the relay subject a listener publishes a session's consumer
+// messages on, DeliverSubject. No stream subject captures it (StreamCaptures), so a relay frame
+// travels over core NATS and the stream stores nothing twice.
 const DeliverSubjectPrefix = NotificationTopicPrefix + "envoy.deliver."
 
+// DeliverSubject is the relay subject of session sessionID: the subject the listener that owns the
+// session publishes each message of its consumer (SessionConsumerName) on, and the session
+// subscribes to. Every message a session on NATS gets travels on it: no session takes a message
+// from a plain NATS subscription of its own (packages/envoy/ARCHITECTURE.md, "Principles").
 func DeliverSubject(sessionID string) string {
 	return DeliverSubjectPrefix + sessionID
 }
 
+// RelayReplyPrefix begins the receipt family of the edge listeners: an edge machine's relay frame
+// receipts are this prefix and its machine id in the listener's spelling (ListenerSpelling), then a
+// nuid, the session id and a token
+// (relayreply.<machine>.<nuid>.<session id>.<token>; natsgrant.EdgeRelayReplyPrefix).
+// Its grant subscribes only its own machine's and publishes every machine's, since the listener
+// serving a session's relay socket answers on the family of the machine holding the session's
+// consumer (natsgrant.Edge). The edge's session relay names its frames' receipts here, and the
+// relay socket publishes each receipt its client sends on the subject the frame named
+// (cmd/listener's startSessionRelays and relay_socket.go). No stream subject captures it
+// (StreamCaptures), so a receipt travels over core NATS, as the frame does, and the stream stores
+// none.
 const RelayReplyPrefix = NotificationTopicPrefix + "envoy.relayreply."
 
+// SessionReplySubject is the reply subject of one request made of session sessionID,
+// <inbox>.<session id>.<token>: inbox a reply inbox of the requester's own (nats.NewInbox), or an
+// edge listener's receipt family and a nuid (RelayReplyPrefix), then the session's id, then a
+// token of 128 random bits (crypto/rand.Text, 26 base32 characters).
+// Every request a session answers carries one - the relay's frames (cmd/listener's
+// sessionRelays), the listener's connection probe and Dispatch's agent stream replay
+// (internal/dispatch/agentstream). The id is there so that a grant can admit a session's own
+// replies alone (SessionReplies) and the relay can refuse a reply that names another session
+// than its frame's; the token is random so that no session can guess the subject of a request
+// made of another, since it is derived from nothing a session can see, and a session's grant
+// reads no other session's relay or control subject. A session's own grant, the one the NATS auth
+// service gives it (natsgrant.Session), publishes SessionReplies in place of every _INBOX.
+// subject, so a session on that grant can neither answer a request made of another session nor
+// guess the subject of one. The relay moves a frame only on a reply whose subject names the
+// session the frame was sent to (sessionRelays.onReply), and logs the first reply that names
+// another at WARN, then at most one a minute. A holder of the shared session user or of a host
+// user reads every session's relay subject and may publish to every _INBOX. subject, so none of
+// this holds against it: the relay reads the session a reply subject names, not who published the
+// reply. sessionID is one subject token, as every session with a consumer's is
+// (SessionConsumerName).
 func SessionReplySubject(inbox, sessionID string) string {
 	return inbox + "." + sessionID + "." + rand.Text()
 }
 
+// SessionReplies is the one publish entry under _INBOX. a grant of session sessionID needs: it
+// admits every reply subject SessionReplySubject makes for that session, and none it makes for
+// another, nor a requester's plain inbox (_INBOX.<id> or nats.go's _INBOX.<id>.<token>).
+//
+// sessionID must be one subject token: no dot, no wildcard (* or >) and no whitespace, the rule
+// SessionConsumerName holds a session's id to. SessionReplies does not check it, so its caller
+// must: an id of * admits every session's replies, and since the entry ends in >, the entry of an
+// id also admits the replies of every id that extends it by a dot (a's entry admits a.b's, and
+// a.b's admits a.b.c's), so no session id may hold a dot. An id such as a* is one plain token and
+// admits nothing extra. The one builder of a session grant checks it first: natsgrant.Session
+// calls natsgrant.SessionToken before it calls SessionReplies, and the NATS auth service refuses
+// such an id as bad_session_id (natscallout's decideSession).
 func SessionReplies(sessionID string) string {
 	return nats.InboxPrefix + "*." + sessionID + ".>"
 }
 
+// ConnectionProbeHeader is the one header the listener's connection probe carries on a session's
+// relay subject (DeliverSubject), with the value "1", and no body: a core request whose answer, or
+// a second of silence, says something still subscribes the subject, and whose no-responders says
+// nothing does (cmd/listener/connection_probe.go). It is not a relay frame header (Envoy-Subject
+// and the rest, RelayFrameHeader): the probe carries none of those, since a message on
+// the relay subject that carried them would be read as a frame and move the session's resume point
+// past the messages it stands for. Every subscriber of a relay subject that stands for a session -
+// the plugins, and each stand-in for one in the tests, the load test and the end-to-end scripts -
+// answers a message carrying this header done, when it carries a reply subject, before it decodes
+// anything, and takes nothing else from it: no frame, no envelope, no count. The plugins answer it
+// in their shared consumer delivery (packages/envoy-client/src/consumer-delivery.ts, by
+// RelayHeader.probe of packages/envoy-client/src/relay-frame.ts); one older than the header
+// answers the same bytes, which decode as no frame, done too. A subscriber that is no session and
+// holds the subject only through a wildcard - natstail on notifications.>, an end-to-end capture
+// of every notification - passes it over unanswered and takes nothing from it either: an answer
+// would speak for a session it is not.
 const ConnectionProbeHeader = "Envoy-Probe"
 
+// KeptTopicPrefix begins the listener's kept lane: the role messages it kept because it could not
+// deliver them and the drain cursors over them (cmd/listener/role_keep.go). The listener alone
+// publishes under it and reads it, no session may register a topic under it
+// (ReachesPrivateStreamSubject), and no consumer of the notification stream delivers one: the
+// stream carries the prefix (streamCarriedSubjects) where no consumer filter does
+// (StreamSubjects).
 const KeptTopicPrefix = NotificationTopicPrefix + "envoy.kept."
 
+// KeptRoleSubjectPrefix begins every role's default kept lane (KeptRoleSubject). The kept-role
+// sweep reads the role back from each default copy's subject after this prefix
+// (ParseKeptRoleSubject).
 const KeptRoleSubjectPrefix = KeptTopicPrefix + "role."
 
+// KeptRoleSubject is the default kept lane of role: the role messages the listener could not
+// deliver, each held until the role is claimed and then forwarded to the new holder.
+// The role name is written into the segment as contracts.RoleTopicPrefix writes it,
+// unsanitized, so a role's kept subject follows from its role topic.
 func KeptRoleSubject(role string) string {
 	return KeptRoleSubjectPrefix + role
 }
 
+// KeptRoleCursorSubject is the drain cursor of role's default kept lane: how far the listener
+// has read it, so a kept message already forwarded is not forwarded again.
+// The role name is written into the segment as contracts.RoleTopicPrefix writes it,
+// unsanitized, so a role's cursor subject follows from its role topic.
 func KeptRoleCursorSubject(role string) string {
 	return KeptTopicPrefix + "cursor." + role
 }
 
+// KeptRoleForPrefix begins the keep-time lanes and their cursors. The notification stream already
+// carries them through notifications.envoy.kept.> (listenerOwnStreamLanes), which no consumer
+// filter takes. An earlier listener walks only the default role lanes and ends none of these
+// copies.
 const KeptRoleForPrefix = KeptTopicPrefix + "for."
 
+// KeptRoleForSubject names the lane for role and its whole-minute keep time. Every copy on that
+// lane has the same keep time, so copies end in store order. The role keeps its spelling, as
+// KeptRoleSubject writes it.
 func KeptRoleForSubject(keepFor time.Duration, role string) string {
 	return keptRoleForSubject(keepFor, ".role.", role)
 }
 
+// KeptRoleForCursorSubject names the drain cursor for just the keep-time lane it reads, so
+// advancing this cursor does not pass over copies on the role's other lanes.
 func KeptRoleForCursorSubject(keepFor time.Duration, role string) string {
 	return keptRoleForSubject(keepFor, ".cursor.", role)
 }
@@ -281,10 +590,15 @@ func keptRoleForSubject(keepFor time.Duration, kind, role string) string {
 	return KeptRoleForPrefix + string(minutes) + kind + role
 }
 
+// KeptRoleForSubjects matches every keep-time copy lane for role, or for every role when role is
+// ">". It does not match cursors or copies on the default lane.
 func KeptRoleForSubjects(role string) string {
 	return KeptRoleForPrefix + "*.role." + role
 }
 
+// ParseKeptRoleSubject reads the role and keep time of a stored role copy. The default lane
+// reports a zero keep time. Cursors, expiry notices and subjects that name no role lane return
+// false.
 func ParseKeptRoleSubject(subject string) (role string, keepFor time.Duration, ok bool) {
 	role, ok = strings.CutPrefix(subject, KeptRoleSubjectPrefix)
 	if !ok {
@@ -327,6 +641,14 @@ var streamSubjects = []string{
 
 var listenerOwnStreamLanes = []string{KeptTopicPrefix + ">", SessionResumeSubjectPrefix + ">", TakeoverSubjectPrefix + ">"}
 
+// ListenerOwnLanes reports the lanes the stream carries for the listener itself
+// (listenerOwnStreamLanes), each as the prefix every topic of that lane begins with
+// (`notifications.envoy.kept.`) rather than the `>` pattern the stream carries it as. That is the
+// shape a caller names a lane in and builds a topic of one with: the publish route's refusal
+// names the lane it refused, and the row that tests that refusal is the lanes themselves
+// (cmd/listener), so a lane the stream gains is named and covered with nothing written out a
+// second time. A caller judging one topic asks ListenerOwnLaneOf instead, which reads the same
+// list.
 func ListenerOwnLanes() []string {
 	lanes := make([]string, len(listenerOwnStreamLanes))
 	for i, lane := range listenerOwnStreamLanes {
@@ -335,6 +657,12 @@ func ListenerOwnLanes() []string {
 	return lanes
 }
 
+// ListenerOwnLaneOf is the lane of the listener's own that topic lies under, spelled as
+// ListenerOwnLanes spells it, and "" for a topic under none. It is the one test a caller makes
+// of such a topic, and the name it puts in a refusal: the publish route refuses one, since a
+// session writing a drain cursor or a resume floor would take over a role's lane or move
+// another session's delivery (cmd/listener/api.go). So a lane added to listenerOwnStreamLanes
+// is covered wherever the question is asked, and no caller lists a lane of its own.
 func ListenerOwnLaneOf(topic string) string {
 	for _, lane := range listenerOwnStreamLanes {
 		if SubjectContains(lane, topic) {
@@ -362,10 +690,20 @@ var privateStreamSubjects = []string{
 	TakeoverSubjectPrefix + ">",
 }
 
+// PrivateStreamSubjects returns a copy of the stream's private subject patterns.
 func PrivateStreamSubjects() []string {
 	return slices.Clone(privateStreamSubjects)
 }
 
+// ControllerNoticeRole reports the Legion role token whose holder topic's notices are for, and
+// whether topic is a controller notice lane at all: project <p>'s lane is
+// contracts.LegionNoticeTopicPrefix + <p> + contracts.ControllerNoticeSuffix and its role token
+// is contracts.ControllerRoleToken(<p>), all three generated from legionControllerNoticeSubject
+// and controllerToken in packages/contracts (scripts/gen-go.ts), so a rename there reaches this
+// package rather than a hand copy of it. Both are read here from the one project token the lane
+// names, so no caller builds the pair a second time. Only a literal lane names a role: a wildcard
+// token, an empty project, a longer subject, and the issue notices of the same family
+// (notifications.legion.<p>.<issue key>) name none.
 func ControllerNoticeRole(topic string) (string, bool) {
 	project, found := strings.CutPrefix(topic, contracts.LegionNoticeTopicPrefix)
 	if !found {
@@ -378,6 +716,10 @@ func ControllerNoticeRole(topic string) (string, bool) {
 	return contracts.ControllerRoleToken(project), true
 }
 
+// ControllerNoticeLane is ControllerNoticeRole read backwards: the notice lane whose holder role
+// is, and whether role is a Legion project's controller role at all. The project is read out of
+// role by the shape contracts.ControllerRoleToken gives it, taken from that func itself, and the
+// lane built from it must name role again, so a role token of any other shape names no lane.
 func ControllerNoticeLane(role string) (string, bool) {
 	prefix, suffix, _ := strings.Cut(contracts.ControllerRoleToken("\x00"), "\x00")
 	project, found := strings.CutPrefix(role, prefix)
@@ -394,6 +736,11 @@ func ControllerNoticeLane(role string) (string, bool) {
 	return lane, true
 }
 
+// NamesControllerNoticeLane reports whether any of topics is a controller notice lane
+// (ControllerNoticeRole). It is the one question a caller asks before reading a controller role's
+// claim: that lane is the only private stream subject whose owner ReachesPrivateStreamSubject
+// reads the session's roles for, so a topic set naming none needs no claim read
+// (store.Registry's controllerLaneRoles).
 func NamesControllerNoticeLane(topics []string) bool {
 	return slices.ContainsFunc(topics, func(topic string) bool {
 		_, lane := ControllerNoticeRole(topic)
@@ -401,6 +748,7 @@ func NamesControllerNoticeLane(topics []string) bool {
 	})
 }
 
+// IsTaskSubagentAgentTopic includes malformed aliases so they cannot fall back to ordinary agent subjects.
 func IsTaskSubagentAgentTopic(topic string) bool {
 	rest, ok := strings.CutPrefix(topic, contracts.AgentTopicPrefix)
 	if !ok {
@@ -442,18 +790,35 @@ func ReachesPrivateStreamSubject(sessionID, topic string, roles []string) bool {
 	return (topic != own && twin != own) || strings.ContainsAny(sessionID, "*>")
 }
 
+// OverlapsPrivateStreamSubject reports whether topic overlaps a private stream subject
+// (privateStreamSubjects) under NATS wildcard rules, whoever's that subject is: the first question
+// ReachesPrivateStreamSubject asks, so a topic it answers false for reaches no session's private
+// subject, whatever session or roles a caller would weigh it for.
 func OverlapsPrivateStreamSubject(topic string) bool {
 	return slices.ContainsFunc(privateStreamSubjects, func(private string) bool { return subjectsOverlap(topic, private) })
 }
 
+// StreamSubjects reports the notification subjects the stream carries, excluding the role lanes
+// and the listener's own lanes, the kept one and the resume one: the list every consumer filter
+// built over the notification subjects uses. The stream's own list, which carries both of those
+// lanes too, is StreamCarriedSubjects.
 func StreamSubjects() []string {
 	return slices.Clone(streamSubjects)
 }
 
+// StreamCarriedSubjects reports every subject the stream itself carries (streamCarriedSubjects):
+// the notification subjects, the listener's own lanes and the lanes of a reader outside it. A
+// caller that builds or checks the stream takes it, where a consumer's filter takes StreamSubjects.
 func StreamCarriedSubjects() []string {
 	return slices.Clone(streamCarriedSubjects)
 }
 
+// StreamCaptures reports whether the stream retains a publish to topic: some subject this binary
+// compiles into the stream matches it. Every such subject is a literal prefix followed by `.>`
+// (TestEveryStreamSubjectIsALiteralPrefixAndWildcard), which matches a literal topic exactly when
+// the topic extends that prefix by at least one token, so no subject is split. A topic is read
+// literally: a `*` or `>` in it is a character of the topic, not a wildcard, which is what nats.go
+// publishes it as.
 func StreamCaptures(topic string) bool {
 	for _, subject := range streamCarriedSubjects {
 		prefix := strings.TrimSuffix(subject, ">")
@@ -562,6 +927,12 @@ var roleLaneSubjects = []string{
 	ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">",
 }
 
+// RoleLane reports whether topic is a role lane or the exception lane of one (roleLaneSubjects),
+// read literally as a published topic is, as subjectsCapture reads it: notifications.role.> is a
+// role lane and so is every topic under it. The publish path sends such a topic over core NATS
+// (publishPathOf), and a session's consumer filter leaves it out (cmd/listener's
+// sessionConsumerFilter), since the stream never stores it and a role message reaches its holder
+// as a forward on the holder's agent subject.
 func RoleLane(topic string) bool {
 	return subjectsCapture(roleLaneSubjects, topic)
 }
@@ -625,6 +996,13 @@ func subjectsOverlap(a, b string) bool {
 	return tokensOverlap(strings.Split(a, "."), strings.Split(b, "."))
 }
 
+// SubjectsOverlap reports whether some subject matches both patterns a and b (subjectsOverlap), for
+// a caller outside this package. No production code calls it: the listener weighs a session's
+// filters through SessionConsumerReduction, which records which topics fed each merge. Its callers
+// are the listener's reduction test, which checks that each of its rows overlaps as the case says
+// (cmd/listener's TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut), and the CI
+// load rig's keeper check (loadtest/cmd/ci-webhook-replay's keeper), which weighs each filter of
+// the stream's retention keeper against the CI copies' pattern.
 func SubjectsOverlap(a, b string) bool {
 	return subjectsOverlap(a, b)
 }
@@ -871,6 +1249,9 @@ func logLeftToTheRetentionDurable(logger *slog.Logger, info *nats.StreamInfo) {
 		slog.String("durable", RetentionDurable))
 }
 
+// MetadataGeneration is the generation metadata holds under key, as a stream or a durable consumer
+// carries it: 0 when it holds none, as one a build before generations last set does, or holds one
+// that is not a number.
 func MetadataGeneration(metadata map[string]string, key string) int {
 	generation, err := strconv.Atoi(metadata[key])
 	if err != nil {
@@ -879,6 +1260,9 @@ func MetadataGeneration(metadata map[string]string, key string) int {
 	return generation
 }
 
+// OwnMetadata is a copy of deployed without the keys nats-server sets itself (the `_nats.` prefix),
+// which the server sets again on every create and update, with room for extra more keys. The copy
+// is never nil, so a caller can add keys to it.
 func OwnMetadata(deployed map[string]string, extra int) map[string]string {
 	metadata := make(map[string]string, len(deployed)+extra)
 	for key, value := range deployed {
