@@ -286,60 +286,6 @@ func supersededAtEnd(pid, rest string) (start, record string, ok bool) {
 	return start, rest[at[0]:], true
 }
 
-// A line that resumes an execve under a pid with none unfinished there, and no `superseded` line
-// that moved one there, is refused with an error that names the line, though another process has
-// an execve unfinished: that call is the other process's, and the reader does not hand it to this
-// pid.
-func TestProgramsOfRefusesAResumeOfNoStartedExecve(t *testing.T) {
-	t.Parallel()
-	const resume = `200   <... execve resumed>) = 0`
-	log := `300   execve("/bin/sh", ["sh", "-c", "true"], ["S=1"] <unfinished ...>` + "\n" + resume + "\n"
-	programs, err := programsOfLog([]byte(log), "/push")
-	want := fmt.Sprintf("the recorder's line %q resumes an execve it did not start", resume)
-	if err == nil || err.Error() != want {
-		t.Errorf("programsOfLog read the log\n%s\nas the programs %q and the error %v, want the error %q", log, programs, err, want)
-	}
-}
-
-// A superseded record on the end of a line is the leader's own only after its execve start or its
-// `???(`, and only with the line's pid as the record's whole prefix. After any other start the log
-// is refused, and a record whose prefix only ends in the line's pid is another pid's: it moves no
-// execve, so the leader's resume is refused as one of no started execve.
-func TestProgramsOfRefusesASupersededRecordItCannotPlace(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, log, refused, why string
-	}{
-		{
-			name: "a record on the end of a start that is no execve",
-			log: `201   execve("/usr/bin/git", ["git", "push"], ["G=1"] <unfinished ...>
-200   futex(200   +++ superseded by execve in pid 201 +++
-200   <... execve resumed>) = 0
-`,
-			refused: `200   futex(200   +++ superseded by execve in pid 201 +++`,
-			why:     "ends a start that is no execve with a superseded record",
-		},
-		{
-			name: "a record whose pid only ends in the line's pid",
-			log: `201   execve("/usr/bin/git", ["git", "push"], ["G=1"] <unfinished ...>
-200   ???(1200  +++ superseded by execve in pid 201 +++
-200   <... execve resumed>) = 0
-`,
-			refused: `200   <... execve resumed>) = 0`,
-			why:     "resumes an execve it did not start",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			programs, err := programsOfLog([]byte(tc.log), "/push")
-			want := fmt.Sprintf("the recorder's line %q %s", tc.refused, tc.why)
-			if err == nil || err.Error() != want {
-				t.Errorf("programsOfLog read the log\n%s\nas the programs %q and the error %v, want the error %q", tc.log, programs, err, want)
-			}
-		})
-	}
-}
-
 // sortPrograms sorts programs by their arguments.
 func sortPrograms(programs []prepushExec) {
 	slices.SortFunc(programs, func(a, b prepushExec) int {

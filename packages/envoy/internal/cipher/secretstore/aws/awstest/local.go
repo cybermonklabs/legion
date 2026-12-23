@@ -1,6 +1,3 @@
-// Package awstest holds the AWS store's fake, Local, which stands in for the Secrets Manager and
-// KMS calls the AWS store and the agent-secrets CLI make, and the fixtures tests build with it.
-// Only tests import it.
 package awstest
 
 import (

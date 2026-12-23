@@ -283,20 +283,11 @@ func eachUpdateThrough(ctx context.Context, q store.Queryer, room string, versio
 	return nil
 }
 
-// LoadedDocument is a room's document as of one stored state: Doc decoded from it, nil for a
-// document with no stored update, and Stamp naming it.
 type LoadedDocument struct {
 	Doc   *crdt.Doc
 	Stamp DocumentStamp
 }
 
-// LoadDocument is the room's document at its head, decoded once, and the stamp of the state it was
-// decoded from, read as Load reads (loadStored): in one repeatable-read transaction on the rooms
-// pool, folded once that transaction has ended when the rows at or below the head total at most
-// foldBufferBytes and while it streams them inside it otherwise (foldRead), and noted once it has
-// read more than one row. Its document is the one Load's state decodes into (documentThrough), so
-// a read of it shows what a room load would. A history that does not decode is
-// ErrDocumentUnloadable.
 func (p *PgVersioned) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
 	var doc *crdt.Doc
 	stamp, err := p.loadStored(ctx, room, func(head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {

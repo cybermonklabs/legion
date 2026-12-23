@@ -17,12 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// snapshotReader is a full member who reads every public project and is listed on none: the
-// reader each test below takes a project from between the sight gate's read of what it sees and
-// the snapshot its route reads its rows in.
 const snapshotReader = "bob@example.com"
 
-// viewerReadKey marks, on a statement's context, a read of what a caller sees (isViewerResolve).
 type viewerReadKey struct{}
 
 // afterTheViewerRead runs act once, after the first viewer read after arming. With beforeSnapshot
@@ -60,11 +56,6 @@ func (h *afterTheViewerRead) fire() {
 	}
 }
 
-// requireTwoViewerReads fails t unless send's request reads what its caller sees exactly twice:
-// the sight gate's read, before the body, and the read of the snapshot the handler reads its rows
-// in (snapshotViewerOf). A third read, outside the snapshot, fails, and so does a snapshot that
-// reads none. It waits for the server's detached work before and after, so another request's read
-// is not counted.
 func requireTwoViewerReads(t *testing.T, served *server, hook *afterTheViewerRead, what string, send func() int) {
 	t.Helper()
 	awaitBackgroundWrites(t, served)
@@ -76,8 +67,6 @@ func requireTwoViewerReads(t *testing.T, served *server, hook *afterTheViewerRea
 	}
 }
 
-// takeProjectFromTheReader makes project private, with the test's person as its owner, so the
-// snapshot reader, listed on no project, no longer reads it.
 func takeProjectFromTheReader(t *testing.T, database *store.Store, broker *events.Broker, project string) {
 	t.Helper()
 	ctx := context.Background()
@@ -98,7 +87,6 @@ func takeProjectFromTheReader(t *testing.T, database *store.Store, broker *event
 	}
 }
 
-// seedSnapshotReader records the snapshot reader as a full member.
 func seedSnapshotReader(t *testing.T, database *store.Store) {
 	t.Helper()
 	seedExec(t, database, "the snapshot reader, a full member", `

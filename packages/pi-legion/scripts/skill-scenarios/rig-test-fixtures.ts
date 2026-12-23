@@ -3,11 +3,13 @@ import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { spawnWithin, type Wait } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import type { SyncSubprocess } from "bun";
 import { OWNER_CASES_FIXTURE } from "./owner-cases-fixture";
+import { RIG_STEP } from "./test-limit";
 
 export const SYSTEMCTL_USER_MANAGER =
   '#!/bin/sh\n[ "$#" = 2 ] && [ "$1" = --user ] && [ "$2" = show-environment ]\n';
@@ -109,4 +111,38 @@ export function useRigChildren(file: string): RigChildren {
     childSpawn: (wait, argv, env = {}) =>
       spawnWithin(wait, argv, { env: { ...childEnv, ...env }, cwd: childCwd }),
   };
+}
+
+export function useRigShell(file: string) {
+  const rig = useRigChildren(file);
+  const { childSpawn, work } = rig;
+  let dirs = 0;
+
+  function freshDir(name: string): string {
+    const dir = path.join(work, `${name}-${++dirs}`);
+    mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+
+  function bash(script: string, args: string[] = [], env: Record<string, string> = {}) {
+    const result = childSpawn(
+      { ...RIG_STEP, part: `rig.sh ${script.split("\n").at(-1)}` },
+      ["bash", "-c", script, "-", ...args],
+      env
+    );
+    return {
+      code: result.exitCode,
+      stdout: result.stdout.toString(),
+      stderr: result.stderr.toString(),
+    };
+  }
+
+  return { ...rig, bash, freshDir };
+}
+
+export function natsWithToken() {
+  const token = fixtureSecret("tok");
+  const url = new URL("nats://127.0.0.1:4222");
+  url.username = token;
+  return { token, url: url.href };
 }

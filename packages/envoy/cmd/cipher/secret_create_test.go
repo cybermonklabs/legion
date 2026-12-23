@@ -1,8 +1,3 @@
-// packages/envoy/cmd/cipher/secret_create_test.go
-//
-// The deadline on each store call `secret create` makes from CreateSecret until the value is stored
-// or the discard is done (secretstore.WriterOptions.CallDeadline), on every store: a call the store
-// never answers ends at the deadline, and the create then fails as it fails on any store error, never waiting on it.
 package main
 
 import (

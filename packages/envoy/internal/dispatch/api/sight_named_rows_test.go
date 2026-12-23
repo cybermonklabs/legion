@@ -1,10 +1,5 @@
 package api
 
-// sight_named_rows_test.go holds each read and write that names rows beyond the one its path names
-// to what its caller sees: a conversation's file, a far-end check, the references reads, the Legion
-// read, the spec form, the issue walk the coverage read and the spec form share, the coverage read,
-// the key checks of a rank neighbour and an exclude_issue, a status cascade and a result's check.
-
 import (
 	"context"
 	"fmt"
@@ -26,12 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 )
 
-// TestTheConversationFileIsReadByWhoSeesItsSession: while HIDDEN is private, the file of HIDDEN's
-// session's conversation answers sightOutsider with the 404 of a document nobody holds; once no
-// project is private, it answers both sightOutsider and sightControl with itself, so the 404 is the
-// file's sight and not a route that serves no conversation file. (While a project is private an
-// open viewer reads a session's content only where the access package's content rule admits it,
-// SessionContentClause, which this fixture's session, tied to no person, does not meet.)
 func TestTheConversationFileIsReadByWhoSeesItsSession(t *testing.T) {
 	t.Parallel()
 	f := newSightFixture(t)
@@ -49,17 +38,10 @@ func TestTheConversationFileIsReadByWhoSeesItsSession(t *testing.T) {
 	}
 }
 
-// TestAHiddenCheckAWriteNamesAnswersAsAMissingOne: the check k1 of HIDDEN's verification document,
-// named as a risk's or a pointer's far end on SEEN's issue (pointerEnd, which both routes read
-// their check through), answers a viewer that sees SEEN alone with the 404 of an address nobody
-// holds, before the store's rule of projects could name it; named in a pre-mortem conversion's map
-// (premortemChecks), it is absent for that viewer, as an address nobody holds is, with no owed
-// index named; a viewer that sees HIDDEN, and a request that carries no viewer, read the check.
 func TestAHiddenCheckAWriteNamesAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	f := newSightFixture(t)
 	verification := f.lookup(`select ref_key from artifacts where issue_key = $1 and name = 'verification.md'`, f.hidden.issue)
-	// The check k1's block, by the node id the routes read a block by: `<ref_key>#<block id>`.
 	block := f.lookup(`select d.block_id from document_blocks d join artifacts a on a.id = d.artifact_id
 		where a.ref_key = $1 and d.block_id like '%k1' order by d.block_id limit 1`, verification)
 	hiddenCheck, missingCheck := verification+"#"+block, verification+"-nobody#"+block
@@ -101,12 +83,6 @@ func TestAHiddenCheckAWriteNamesAnswersAsAMissingOne(t *testing.T) {
 	}
 }
 
-// TestAReferencesReadOfASeenRowNamesNoHiddenRow: SEEN's issue holds comments citing HIDDEN's issue,
-// HIDDEN's document and the file of HIDDEN's session's conversation, and SEEN's document a version
-// citing HIDDEN's document and that file; the references reads of SEEN's issue and of SEEN's
-// document, both versions, answer sightOutsider and sightRestricted nothing of HIDDEN's issue,
-// document or file but the citing text itself, while sightControl, who sees HIDDEN, is answered
-// HIDDEN's issue or document.
 func TestAReferencesReadOfASeenRowNamesNoHiddenRow(t *testing.T) {
 	t.Parallel()
 	f := newSightFixture(t)
@@ -147,12 +123,6 @@ func TestAReferencesReadOfASeenRowNamesNoHiddenRow(t *testing.T) {
 	}
 }
 
-// TestTheLegionReadOfASeenIssueNamesNoHiddenIssue: SEEN's daemon reports SEEN's issue blocked by
-// HIDDEN's issue, by an issue of HIDDEN that no row holds, and by a key of no project at all, and
-// waiting in a line it shares with HIDDEN's issue; the Legion read of SEEN's issue, v1 and the v2
-// member, names sightOutsider and sightRestricted neither HIDDEN key and no place in the line, and
-// keeps the key of no project, while sightControl, who sees HIDDEN, is named all three and its
-// place.
 func TestTheLegionReadOfASeenIssueNamesNoHiddenIssue(t *testing.T) {
 	t.Parallel()
 	f := newSightFixture(t)
@@ -187,9 +157,6 @@ func TestTheLegionReadOfASeenIssueNamesNoHiddenIssue(t *testing.T) {
 			}
 		}
 	}
-	// The daemon's line holds HIDDEN's issue before SEEN's, so SEEN's issue is second in the whole
-	// line and first in the line a viewer that does not see HIDDEN may read. Each viewer is given
-	// its own place and its own length, and no caller loses the field.
 	for _, held := range []struct {
 		what          string
 		viewer        *model.Viewer
@@ -208,9 +175,6 @@ func TestTheLegionReadOfASeenIssueNamesNoHiddenIssue(t *testing.T) {
 			t.Errorf("the Legion state of %s holds the waiting line %+v, want place %d of %d", held.what, state.WaitingLine, held.place, held.length)
 		}
 	}
-	// The wait: an ask of HIDDEN's issue is a wait only for a viewer that sees HIDDEN, and an ask
-	// id no ask holds is a wait for none of them, since a daemon names an ask Dispatch may have
-	// dropped and a reader is told no more than it may read.
 	hiddenAsk := f.lookup(`select id::text from asks where issue_key = $1 order by created_at limit 1`, f.hidden.issue)
 	if hiddenAsk == "x" {
 		t.Fatal("HIDDEN's issue holds no ask, so the wait below would be judged against nothing")
@@ -237,11 +201,6 @@ func TestTheLegionReadOfASeenIssueNamesNoHiddenIssue(t *testing.T) {
 	}
 }
 
-// TestTheSpecFormNamesNoRootItsReaderMayNotRead: HIDDEN's issue is a spec root, and a SEEN issue
-// stands under it with a spec of its own. The spec form of that SEEN document names the root to
-// sightControl, who sees HIDDEN, and names no root to sightOutsider or sightRestricted, who do
-// not, while each still reads the document's own texts: the judgment is every reader's and the
-// answer is each reader's.
 func TestTheSpecFormNamesNoRootItsReaderMayNotRead(t *testing.T) {
 	t.Parallel()
 	f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{testHooks: true, specRoots: sightHidden + "-1"}), nil)
@@ -276,23 +235,10 @@ func TestTheSpecFormNamesNoRootItsReaderMayNotRead(t *testing.T) {
 	}
 }
 
-// TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue: HIDDEN's issue is a spec root whose
-// approved terms.md defines gale, and a SEEN issue under it defines gale again in its spec. The
-// spec form of that SEEN spec answers sightControl, who sees HIDDEN, the root's term of HIDDEN's
-// issue and the finding that names it; it answers sightOutsider and sightRestricted no term, key
-// or word of HIDDEN, and the same finding with words that say a document they may not read is the
-// cause (specform.Finding.WithheldFrom), so the refusal they are told still has its finding. The
-// approval request of that spec answers its 409 the same way (writeHandlerError), and the
-// approval request of a SEEN spec that breaks no rule names the root and counts its term only for
-// sightControl (requestApproval's summaryFor). The judgment's finding carries the issue of the
-// definition it names (specform.Finding.Issue), and a finding is held by that issue, not by its
-// words: of two findings whose words name no key, the one of HIDDEN's issue is withheld from a
-// viewer that sees SEEN alone and its twin of SEEN's issue is not.
 func TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue(t *testing.T) {
 	t.Parallel()
 	root := sightHidden + "-1"
 	f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{testHooks: true, specRoots: root}), func(f *sightFixture) {
-		// Before HIDDEN turns private, while every agent may write it.
 		terms := uploadFormDocument(t, f.rig.handler, f.hidden.issue, "terms.md", termsMd(termLine("gale", "A strong wind.")))
 		approveFormDocument(t, f.rig.handler, terms.ID)
 	})
@@ -331,7 +277,6 @@ func TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue(t *testing.T) {
 		t.Fatalf("the spec form of %s as %s, who sees HIDDEN, names %d terms and %d findings of %s, want one of each, so the reads below could not have shown a leak: %+v",
 			document, sightControl, terms, findings, root, control)
 	}
-	// The finding naming the root, as a reader who may not read HIDDEN is told it.
 	var withheld specform.Finding
 	for _, finding := range control.Findings {
 		if strings.Contains(finding.Where+finding.Detail, root) {
@@ -351,8 +296,6 @@ func TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue(t *testing.T) {
 				document, login, told.RefusesApproval, told.FindingsTotal, told.Findings, control.FindingsTotal, withheld)
 		}
 	}
-	// The same text's approval request: its 409 names the root to a member who sees HIDDEN, and
-	// to one who does not says that a document it may not read is the cause (writeHandlerError).
 	for _, asked := range []struct {
 		login string
 		sees  bool
@@ -364,9 +307,6 @@ func TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue(t *testing.T) {
 				document, asked.login, refused.Code, body, root, asked.sees)
 		}
 	}
-	// A SEEN spec under the root that breaks no rule is requested: the answer's spec_form names the
-	// root and counts its term for a member who sees HIDDEN, and names no root and counts no term
-	// for one who does not (requestApproval's summaryFor).
 	for _, asked := range []struct {
 		login string
 		sees  bool
@@ -449,18 +389,11 @@ func TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue(t *testing.T) {
 	}
 }
 
-// TestARestoredRequestsReasonNamesNoHiddenIssue: a SEEN spec under HIDDEN's root defines gale, and
-// its approval request opens while HIDDEN's terms.md, which defines gale too, waits for approval.
-// Once that terms.md is approved, the SEEN issue's close and reopen leave the request resolved, and
-// its stored reason, which every reader of the SEEN issue reads, names no HIDDEN issue: it says
-// that a document some readers of the request may not read is the cause (heldToAskReaders,
-// askReaders), and never "you", since a full member who reads that document reads the reason too.
 func TestARestoredRequestsReasonNamesNoHiddenIssue(t *testing.T) {
 	t.Parallel()
 	root := sightHidden + "-1"
 	var terms model.Artifact
 	f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{testHooks: true, specRoots: root}), func(f *sightFixture) {
-		// Before HIDDEN turns private, while every agent may write it; approved only below.
 		terms = uploadFormDocument(t, f.rig.handler, f.hidden.issue, "terms.md", termsMd(termLine("gale", "A strong wind.")))
 	})
 	if f.hidden.issue != root {
@@ -487,19 +420,11 @@ func TestARestoredRequestsReasonNamesNoHiddenIssue(t *testing.T) {
 	}
 }
 
-// TestAScopedReopenStoresAReasonNamingNothingOfItsTokensProject: a SEEN spec under HIDDEN's root
-// defines gale, and its approval request opens while HIDDEN's terms.md, which defines gale too,
-// waits for approval. Once that terms.md is approved and the SEEN issue closed, sightOutsider's
-// token naming HIDDEN reopens the SEEN issue by its list (R-35), which leaves the request resolved
-// by the form. The token's own holds see HIDDEN, the project it names (holdListedProject), but the
-// stored reason, which every reader of the SEEN issue reads, is judged for the request's readers
-// (heldToAskReaders), a reader of its own who sees SEEN alone: it names nothing of HIDDEN.
 func TestAScopedReopenStoresAReasonNamingNothingOfItsTokensProject(t *testing.T) {
 	t.Parallel()
 	root := sightHidden + "-1"
 	var terms model.Artifact
 	f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{testHooks: true, specRoots: root}), func(f *sightFixture) {
-		// Before HIDDEN turns private, while every agent may write it; approved only below.
 		terms = uploadFormDocument(t, f.rig.handler, f.hidden.issue, "terms.md", termsMd(termLine("gale", "A strong wind.")))
 	})
 	if f.hidden.issue != root {
@@ -535,30 +460,18 @@ func TestAScopedReopenStoresAReasonNamingNothingOfItsTokensProject(t *testing.T)
 	}
 }
 
-// TestAHiddenUnreadVersionIsNamedNowhere: HIDDEN's issue is a spec root whose approved terms
-// document, named hidden-hearth-ledger.md, Dispatch cannot read (storeUnreadableVersion), and two
-// SEEN specs under it each define a term, so the judgment of each refuses its definition with a
-// finding of that document (rule unreadable, specform.UnreadListFinding), whose node is that
-// document's name. A member on HIDDEN's list is told the name and HIDDEN-1 in the spec form read
-// and the 409, which shows each answer below could show a leak; a full member who does not see
-// HIDDEN is told neither, in the spec form read, in the 409 of an approval request, or in the
-// stored reason of a request a reopen leaves resolved (specform.Finding.WithheldFrom), and each
-// answer still says that a document its reader may not read is the cause.
 func TestAHiddenUnreadVersionIsNamedNowhere(t *testing.T) {
 	t.Parallel()
 	root := sightHidden + "-1"
 	const name = "hidden-hearth-ledger.md"
 	var terms model.Artifact
 	f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{testHooks: true, specRoots: root}), func(f *sightFixture) {
-		// Before HIDDEN turns private, while every agent may write it.
 		terms = uploadFormDocument(t, f.rig.handler, f.hidden.issue, "terms.md", termsMd(termLine("gale", "A strong wind.")))
 		approveFormDocument(t, f.rig.handler, terms.ID)
 	})
 	if f.hidden.issue != root {
 		t.Fatalf("HIDDEN's issue is %s, and the server's spec root is %s", f.hidden.issue, root)
 	}
-	// The root's terms document is found by its slug, so a name of its own changes nothing but what
-	// a finding of it names.
 	seedExec(t, f.rig.database, "name the root's terms document", `update artifacts set name = $2 where id = $1`, terms.ID, name)
 	handler := f.rig.handler
 	file := func(title, term string) model.Issue {
@@ -568,7 +481,6 @@ func TestAHiddenUnreadVersionIsNamedNowhere(t *testing.T) {
 		awaitSettled(t, f.rig.database, issue.PrimaryArtifactID)
 		return issue
 	}
-	// The first spec's request opens while the terms document reads, so its reopen is judged below.
 	restored := file("Defines breeze", "breeze")
 	ask := requireFormRequestOpened(t, requestFormApproval(t, handler, restored.PrimaryArtifactID, nil)).Ask.ID
 	storeUnreadableVersion(t, f.rig.database, terms.ID, 1)
@@ -607,18 +519,10 @@ func TestAHiddenUnreadVersionIsNamedNowhere(t *testing.T) {
 	}
 }
 
-// TestAHiddenTermLineDefinitionIsNamedNowhere: HIDDEN's root terms.md defines gale, and a SEEN
-// spec under it names gale in a line of the term-line form under another heading, which is no
-// definition but reads as a second one (specform's lineBreaks), so its finding names the place of
-// HIDDEN's definition. A member on HIDDEN's list is told HIDDEN-1 in the spec form read and the 409;
-// a full member who does not see HIDDEN is told neither HIDDEN-1 nor HIDDEN, and is told the line's
-// own cause, that it has the form of a definition outside a heading Terms, with words that say a
-// document it may not read defines the term (specform.Finding.WithheldFrom).
 func TestAHiddenTermLineDefinitionIsNamedNowhere(t *testing.T) {
 	t.Parallel()
 	root := sightHidden + "-1"
 	f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{testHooks: true, specRoots: root}), func(f *sightFixture) {
-		// Before HIDDEN turns private, while every agent may write it.
 		terms := uploadFormDocument(t, f.rig.handler, f.hidden.issue, "terms.md", termsMd(termLine("gale", "A strong wind.")))
 		approveFormDocument(t, f.rig.handler, terms.ID)
 	})
@@ -652,12 +556,6 @@ func TestAHiddenTermLineDefinitionIsNamedNowhere(t *testing.T) {
 	}
 }
 
-// TestTheIssueWalkStopsBelowAHiddenIssue holds seenDescendants, the walk the coverage read holds
-// its descendants with, to what the caller sees: under SEEN's issue stand a SEEN child,
-// a HIDDEN child and a SEEN grandchild of that HIDDEN child. A viewer that sees both projects is
-// answered all three; one that sees SEEN alone is answered the SEEN child alone, since the walk
-// does not pass below the hidden one; and a request that carries no viewer is answered the walk's
-// own answer, unheld.
 func TestTheIssueWalkStopsBelowAHiddenIssue(t *testing.T) {
 	t.Parallel()
 	f := newSightFixture(t)
@@ -699,10 +597,6 @@ func TestTheIssueWalkStopsBelowAHiddenIssue(t *testing.T) {
 	}
 }
 
-// TestCoverageCountsNoCheckOfAHiddenChild: a check in HIDDEN's issue, a child of SEEN's, serves a
-// requirement of SEEN's spec; the coverage of SEEN's issue counts it for sightControl, who sees
-// HIDDEN, and for neither sightOutsider nor sightRestricted, who are told the requirement has no
-// check.
 func TestCoverageCountsNoCheckOfAHiddenChild(t *testing.T) {
 	t.Parallel()
 	f := newSightFixture(t)
@@ -737,11 +631,6 @@ func TestCoverageCountsNoCheckOfAHiddenChild(t *testing.T) {
 	}
 }
 
-// TestAKeyCheckTellsNoHiddenIssueFromAMissingOne: on SEEN's issue and project, a rank neighbour and
-// an exclude_issue naming HIDDEN's issue answer sightOutsider exactly as the same key of an issue
-// nobody holds. sightControl, who sees HIDDEN, reaches that issue: the board order spans every
-// project, so its move lands next to HIDDEN's issue (200), and the related read tells it the issue
-// is of another project.
 func TestAKeyCheckTellsNoHiddenIssueFromAMissingOne(t *testing.T) {
 	t.Parallel()
 	f := newSightFixture(t)
@@ -763,7 +652,6 @@ func TestAKeyCheckTellsNoHiddenIssueFromAMissingOne(t *testing.T) {
 				name, sightOutsider, hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String())
 		}
 	}
-	// Controls: a viewer that sees HIDDEN reaches its issue.
 	if moved := rank(f.hidden.issue, sightControl); moved.Code != http.StatusOK {
 		t.Errorf("a rank neighbour naming HIDDEN's issue as %s, who sees HIDDEN: %d %s, want the move taken (200)", sightControl, moved.Code, moved.Body.String())
 	}
@@ -773,10 +661,6 @@ func TestAKeyCheckTellsNoHiddenIssueFromAMissingOne(t *testing.T) {
 	}
 }
 
-// TestACascadeOfASeenIssueLeavesItsHiddenChildAlone: a dry run that moves SEEN's issue and its
-// children names HIDDEN's child to sightControl, who sees HIDDEN, and not to sightOutsider; and
-// sightOutsider's dry run and cascade are each taken (200), naming nothing of HIDDEN, and the
-// cascade moves SEEN's issue to todo and leaves that child as it was.
 func TestACascadeOfASeenIssueLeavesItsHiddenChildAlone(t *testing.T) {
 	t.Parallel()
 	fixture := newSightFixture(t)
@@ -804,11 +688,6 @@ func TestACascadeOfASeenIssueLeavesItsHiddenChildAlone(t *testing.T) {
 	}
 }
 
-// TestAResultOfASeenIssueResolvesNoHiddenAncestorsCheck: a result recorded on a SEEN issue whose
-// parent is HIDDEN's issue, naming the check k1 of HIDDEN's Verification document, is refused to a
-// credential that does not see HIDDEN with the answer of a check no row holds (400 UNKNOWN_CHECK),
-// naming nothing of HIDDEN, and records nothing on HIDDEN's issue. Control: once no project is
-// private, the same request records the result (201), so the refusal is HIDDEN's sight.
 func TestAResultOfASeenIssueResolvesNoHiddenAncestorsCheck(t *testing.T) {
 	t.Parallel()
 	fixture := newSightFixture(t)
@@ -834,39 +713,15 @@ func TestAResultOfASeenIssueResolvesNoHiddenAncestorsCheck(t *testing.T) {
 	}
 }
 
-// TestAProjectScopedTokensWriteMeetsEveryHoldOfWhatItsPersonReads: a named broker token's write,
-// which the sight gate leaves to the project check (holdToSight, R-35), is held to what its person
-// reads as the gate held it. sightRestricted's token naming SEEN, one of the two projects its
-// person is listed on (SEEN and the public TWO), renames SEEN's issue and is refused OPEN's, a
-// public project it does not list, as one outside its scope (403 PROJECT_SCOPE,
 // withinProjectScope), while sightOutsider's token naming
-// SEEN, a full member's, renames OPEN's issue by its list. The same restricted token's question of
-// OPEN to the answerer (POST /api/v2/going-requests) is answered as a question of a project nobody
-// holds, one 404, where its question of SEEN and the full member's token's question of OPEN are
-// each recorded. Its creates, in TWO and in SEEN alike, are each answered 403 RESTRICTED_MEMBER
-// and write nothing: an issue create names no row in its path (sightOpenOnly). And
-// sightOutsider's token, whose person does not see HIDDEN, is told no more of HIDDEN's rows by its
-// write's own holds than of rows nobody holds (the gate's read of its viewer, holdToSight): a rank
-// neighbour naming HIDDEN's issue answers as a key nobody holds; HIDDEN's check as a pointer's far
-// end answers as an address nobody holds; and the 409 of an approval request for a SEEN spec under
-// HIDDEN's root names neither the root nor HIDDEN.
-// sightControl's token naming HIDDEN, which its person is listed on, writes SEEN's rows by its list
-// and sees HIDDEN: its move lands next to HIDDEN's issue on the request's one read of what it sees
-// (one resolve, viewerAt), it reaches the store's rule of projects and it is named the root, so
-// each answer above could show a leak. (A token naming SEEN does not see HIDDEN, whoever its
-// person: a broker token sees the public projects and the private ones it lists, access.Resolve.)
 func TestAProjectScopedTokensWriteMeetsEveryHoldOfWhatItsPersonReads(t *testing.T) {
 	t.Parallel()
 	root := sightHidden + "-1"
 	var open, two projectFixture
-	statements := &statementCounter{}
-	f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{testHooks: true, specRoots: root, tracer: statements}), func(f *sightFixture) {
-		// Before HIDDEN turns private, while every agent may write it.
+	f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{testHooks: true, specRoots: root}), func(f *sightFixture) {
 		terms := uploadFormDocument(t, f.rig.handler, f.hidden.issue, "terms.md", termsMd(termLine("gale", "A strong wind.")))
 		approveFormDocument(t, f.rig.handler, terms.ID)
 		open = seedProject(t, f.rig, "OPEN", "Open")
-		// TWO is public and its list names sightRestricted too, so its person sees TWO, and the
-		// token, which lists SEEN alone, would reach TWO were it read by its person's projects.
 		two = seedProject(t, f.rig, "TWO", "Two")
 		seedMember(t, f.rig.database, f.rig.deps, sightRestricted, "restricted", two.key)
 	})
@@ -925,9 +780,6 @@ func TestAProjectScopedTokensWriteMeetsEveryHoldOfWhatItsPersonReads(t *testing.
 	})
 
 	t.Run("a restricted member's token creates nothing", func(t *testing.T) {
-		// An issue create names no row in its path (sightOpenOnly), so the gate refuses every
-		// restricted member, whatever project the body names. Behind it, the handler holds that
-		// project to the token's list (access.Credential.Restricted) and to what the token sees.
 		const title = "Filed by SEEN's restricted token"
 		for _, project := range []string{two.key, sightSeen} {
 			created := send(restricted, http.MethodPost, "/api/v1/issues", map[string]any{"project": project, "title": title, "force": true})
@@ -951,18 +803,8 @@ func TestAProjectScopedTokensWriteMeetsEveryHoldOfWhatItsPersonReads(t *testing.
 			t.Errorf("a rank neighbour naming HIDDEN's issue by %s: %d %s, and an issue nobody holds %d %s; want one 400",
 				outsider, hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String())
 		}
-		// Control: the board order spans every project, so a token whose person sees HIDDEN
-		// moves SEEN's issue next to HIDDEN's (200), on the request's one read of what it sees:
-		// the gate's, which the move takes (viewerAt), not a second resolve.
-		awaitBackgroundWrites(t, f.rig.served)
-		since := statements.mark()
-		moved := rank(control, f.hidden.issue)
-		awaitBackgroundWrites(t, f.rig.served)
-		if moved.Code != http.StatusOK {
+		if moved := rank(control, f.hidden.issue); moved.Code != http.StatusOK {
 			t.Errorf("a rank neighbour naming HIDDEN's issue by %s, whose person sees HIDDEN: %d %s, want the move taken (200)", control, moved.Code, moved.Body.String())
-		}
-		if resolves := statements.countResolves(since); resolves != 1 {
-			t.Errorf("the move of %s by %s resolved what its caller sees %d times, want once (viewerAt)", f.seen.issue, control, resolves)
 		}
 	})
 

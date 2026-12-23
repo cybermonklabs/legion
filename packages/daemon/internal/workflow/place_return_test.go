@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// issueAndWalkOf is key as the store holds it now and the walk of its run.
 func issueAndWalkOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) (record.Issue, Walk) {
 	t.Helper()
 	return issueOf(t, pool, engine, key), walkOf(t, pool, engine, key)
@@ -138,7 +137,6 @@ func TestAReturnToTheSecondOfTwoStepsOfStepStartsItsRole(t *testing.T) {
 	}
 }
 
-// rolesOf is the role each notice names, in order.
 func rolesOf(notices []record.Notice) []claim.Role {
 	roles := make([]claim.Role, len(notices))
 	for i, notice := range notices {

@@ -22,12 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// keptWorld is one database and two processes of it, each with its own pool and its own worker,
-// holding asks whose links reach every arm of the count: a stored ask (ask), one cited once
-// (other), one with no link (bare) and one whose part a link names (source's block cites ask).
-// Its rows are written as the store's writers write them, under session_replication_role =
-// replica so no parent row is needed beyond those the case deletes through; the marking triggers
-// fire in that mode too (ENABLE ALWAYS).
 type keptWorld struct {
 	t        *testing.T
 	ctx      context.Context
@@ -38,12 +32,10 @@ type keptWorld struct {
 	ids      keptIDs
 }
 
-// keptIDs is the ids of a keptWorld's rows.
 type keptIDs struct {
 	ask, other, bare, source, comment, message, private, artifact string
 }
 
-// alice and bob are readers who prove an author; the zero actor proves none.
 var (
 	keptAlice = model.Actor{Kind: "user", ID: "alice"}
 	keptBob   = model.Actor{Kind: "user", ID: "bob"}
@@ -108,7 +100,6 @@ func newKeptWorld(t *testing.T) *keptWorld {
 	if live := w.live(w.pools[0], model.Actor{}, []string{id.ask}); live[id.ask] < 5 {
 		t.Fatalf("the world's ask counts %d links for a reader who proves no author, want its 5 arms' links: %v", live[id.ask], live)
 	}
-	// A read answers a stored count: one set wrong is what it answers.
 	w.asWorker(`update backlink_counts set count = count + 100 where target_id = $1`, id.ask)
 	if kept, live := w.kept(w.pools[1], model.Actor{}, []string{id.ask}, keptChecks{}), w.live(w.pools[1], model.Actor{}, []string{id.ask}); kept[id.ask] != live[id.ask]+100 {
 		t.Fatalf("with the ask's stored count set 100 too high, the kept read answers %d against the live %d: it does not read the stored count", kept[id.ask], live[id.ask])
@@ -117,8 +108,6 @@ func newKeptWorld(t *testing.T) *keptWorld {
 	return w
 }
 
-// keptSQL is text with each $n replaced by args[n-1] as a quoted literal, so one string of
-// statements runs whole over the simple protocol.
 func keptSQL(text string, args ...string) string {
 	for n := len(args); n >= 1; n-- {
 		text = strings.ReplaceAll(text, "$"+strconv.Itoa(n), store.QuoteLiteral(args[n-1]))
@@ -126,13 +115,11 @@ func keptSQL(text string, args ...string) string {
 	return text
 }
 
-// replica runs the statements in one transaction under session_replication_role = replica.
 func (w *keptWorld) replica(text string, args ...string) {
 	w.t.Helper()
 	w.inTx(true, text, args...)
 }
 
-// write runs the statements in one ordinary transaction.
 func (w *keptWorld) write(text string, args ...string) {
 	w.t.Helper()
 	w.inTx(false, text, args...)
@@ -158,8 +145,6 @@ func (w *keptWorld) inTx(replica bool, text string, args ...string) {
 	}
 }
 
-// settle runs both workers' units, one by one, until neither has work, each reading what is
-// left to fill at once. Then every count names an ask (requireCountsNameAsks).
 func (w *keptWorld) settle() {
 	w.t.Helper()
 	for range 500 {
@@ -180,9 +165,6 @@ func (w *keptWorld) settle() {
 	w.t.Fatal("the workers still had work after 500 units")
 }
 
-// requireCountsNameAsks holds every row of backlink_counts to a target that is an ask: the id of
-// a row of asks, or of one of the world's asks a case deleted, whose count stays since the worker
-// never deletes one. A pending row's own key, a document block's node id among them, is no ask.
 func (w *keptWorld) requireCountsNameAsks() {
 	w.t.Helper()
 	rows, err := w.pools[0].Query(w.ctx, `
@@ -201,7 +183,6 @@ func (w *keptWorld) requireCountsNameAsks() {
 	}
 }
 
-// kept is the count of ids each reader reads through pool, with the checks skip names left out.
 func (w *keptWorld) kept(pool *store.Pool, who model.Actor, ids []string, skip keptChecks) map[string]int {
 	w.t.Helper()
 	statement, args, err := keptAskCountStatementWith(w.ctx, who, ids, skip)
@@ -220,8 +201,6 @@ func (w *keptWorld) kept(pool *store.Pool, who model.Actor, ids []string, skip k
 	return counts
 }
 
-// live is the count of ids who reads through pool from the statement alone, as a build with no
-// kept count reads it.
 func (w *keptWorld) live(pool *store.Pool, who model.Actor, ids []string) map[string]int {
 	w.t.Helper()
 	counts, err := BacklinkCounts(w.ctx, pool, who, *model.ServerViewer, "ask", ids, AskBacklinkExclusions)
@@ -231,7 +210,6 @@ func (w *keptWorld) live(pool *store.Pool, who model.Actor, ids []string) map[st
 	return counts
 }
 
-// asks is the world's asks, and the reads of each: one at a time, and all in one list.
 func (w *keptWorld) reads() [][]string {
 	all := []string{w.ids.ask, w.ids.other, w.ids.bare, w.ids.source}
 	reads := [][]string{all}
@@ -241,8 +219,6 @@ func (w *keptWorld) reads() [][]string {
 	return reads
 }
 
-// requireAsLive holds every read of both processes, by every reader, of each ask alone and of
-// all of them in a list, to the live statement's answer.
 func (w *keptWorld) requireAsLive(when string) {
 	w.t.Helper()
 	for process, pool := range w.pools {
@@ -256,8 +232,6 @@ func (w *keptWorld) requireAsLive(when string) {
 	}
 }
 
-// requireControlDiffers holds a read with skip's checks left out to another answer than the
-// live statement's, for some process, reader and read: the case is one only that check catches.
 func (w *keptWorld) requireControlDiffers(skip keptChecks, when string) {
 	w.t.Helper()
 	for _, pool := range w.pools {
@@ -272,8 +246,6 @@ func (w *keptWorld) requireControlDiffers(skip keptChecks, when string) {
 	w.t.Fatalf("%s, every read with %+v left out answers as the live statement: the case shows nothing that check catches", when, skip)
 }
 
-// requireStored holds ask's stored row to one a read answers: counted under this build's
-// definition and the current storage, with no mark of the ask and no pending row.
 func (w *keptWorld) requireStored(ask, when string) {
 	w.t.Helper()
 	var stored bool
@@ -289,7 +261,6 @@ func (w *keptWorld) requireStored(ask, when string) {
 	}
 }
 
-// state is what the count's own tables hold, for a failure.
 func (w *keptWorld) state() string {
 	var storage, rows, marks, pending string
 	_ = w.pools[0].QueryRow(w.ctx, `select `+keptCountStorage+`,
@@ -299,9 +270,6 @@ func (w *keptWorld) state() string {
 	return "storage " + storage + ", rows " + rows + ", marks " + marks + ", pending " + pending
 }
 
-// change runs one case's change: then every read answers as the live statement before any
-// count, a read with skip left out answers otherwise, and once the workers have counted every
-// read answers as the live statement again, the world's ask from its stored row.
 func (w *keptWorld) change(skip keptChecks, apply func()) {
 	w.t.Helper()
 	apply()
@@ -312,8 +280,6 @@ func (w *keptWorld) change(skip keptChecks, apply func()) {
 	w.requireStored(w.ids.ask, "after the workers count the change")
 }
 
-// unchanged runs a change of something the count does not read: it leaves no mark and no pending
-// row, and the world's ask's stored row is still one a read answers.
 func (w *keptWorld) unchanged(when string, apply func()) {
 	w.t.Helper()
 	apply()
@@ -327,8 +293,6 @@ func (w *keptWorld) unchanged(when string, apply func()) {
 	w.requireStored(w.ids.ask, "after "+when)
 }
 
-// requireReached holds a read of ask, now, to taking it for marked: a mark of it stands, or the
-// pending rows reach it as the read expands them itself (keptPendingRead).
 func (w *keptWorld) requireReached(ask, when string) {
 	w.t.Helper()
 	var reached bool
@@ -342,7 +306,6 @@ func (w *keptWorld) requireReached(ask, when string) {
 	}
 }
 
-// liveOfEach is the live count of ask for each of the world's readers, on the first process.
 func (w *keptWorld) liveOfEach(ask string) []int {
 	w.t.Helper()
 	counts := make([]int, len(w.readers))
@@ -352,9 +315,6 @@ func (w *keptWorld) liveOfEach(ask string) []int {
 	return counts
 }
 
-// narrowTrigger makes the marking trigger name of table again from its definition as narrow
-// rewrites it, in mode A, and has both workers trust the triggers and functions as they then
-// stand (their manifest), as a build whose migration narrowed the trigger would.
 func (w *keptWorld) narrowTrigger(table, name string, narrow func(definition string) string) {
 	w.t.Helper()
 	var definition string
@@ -376,15 +336,11 @@ func (w *keptWorld) narrowTrigger(table, name string, narrow func(definition str
 	w.workers[0].manifest, w.workers[1].manifest = manifest, manifest
 }
 
-// asWorker runs the statements as the worker does, in one transaction that may change the
-// count's own tables.
 func (w *keptWorld) asWorker(text string, args ...string) {
 	w.t.Helper()
 	w.write(`set local dispatch.backlink_counts_worker = 'on';`+text, args...)
 }
 
-// refused runs the statements, each in a transaction of its own, ordinary and then as the
-// replica role, and requires a guard to refuse each.
 func (w *keptWorld) refused(statements ...string) {
 	w.t.Helper()
 	for _, replica := range []bool{false, true} {
@@ -408,7 +364,6 @@ func (w *keptWorld) refused(statements ...string) {
 	}
 }
 
-// dump runs pg_dump with args into a file and answers its path.
 func (w *keptWorld) dump(args ...string) string {
 	w.t.Helper()
 	program, err := exec.LookPath("pg_dump")
@@ -423,7 +378,6 @@ func (w *keptWorld) dump(args ...string) string {
 	return path
 }
 
-// restore runs pg_restore of path with args into the world's database.
 func (w *keptWorld) restore(path string, args ...string) {
 	w.t.Helper()
 	program, err := exec.LookPath("pg_restore")
@@ -439,8 +393,6 @@ func (w *keptWorld) restore(path string, args ...string) {
 	}
 }
 
-// restoreTolerant runs pg_restore of path with args into the world's database, going on past
-// the errors a restore over a database whose extensions another role owns meets.
 func (w *keptWorld) restoreTolerant(path string, args ...string) {
 	w.t.Helper()
 	program, err := exec.LookPath("pg_restore")
@@ -451,7 +403,6 @@ func (w *keptWorld) restoreTolerant(path string, args ...string) {
 	w.t.Logf("pg_restore %v: %v: %s", args, err, output)
 }
 
-// functionDefinition is the statement that makes the function signature names as it stands.
 func (w *keptWorld) functionDefinition(signature string) string {
 	w.t.Helper()
 	var definition string
@@ -461,7 +412,6 @@ func (w *keptWorld) functionDefinition(signature string) string {
 	return definition
 }
 
-// exec runs one statement with no parameters on the first process's pool.
 func (w *keptWorld) exec(statement string) {
 	w.t.Helper()
 	if _, err := w.pools[0].Exec(w.ctx, statement); err != nil {
@@ -469,14 +419,11 @@ func (w *keptWorld) exec(statement string) {
 	}
 }
 
-// keptRetryable says err is a refusal of the kind a later unit meets no more.
 func keptRetryable(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && slices.Contains([]string{"40001", "40P01"}, pgErr.Code)
 }
 
-// truncateAndCopy truncates table and loads back with COPY, in the same transaction, the rows of
-// it where keeps.
 func (w *keptWorld) truncateAndCopy(table, keeps string) {
 	w.t.Helper()
 	tx, err := w.pools[0].Begin(w.ctx)
@@ -514,8 +461,6 @@ func (w *keptWorld) truncateAndCopy(table, keeps string) {
 	}
 }
 
-// reopen gives both processes new pools and new workers, as after a restart of the database
-// server ended every connection.
 func (w *keptWorld) reopen() {
 	w.t.Helper()
 	for process := range w.pools {

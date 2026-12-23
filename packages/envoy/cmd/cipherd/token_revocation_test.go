@@ -1,13 +1,3 @@
-// token_revocation_test.go drives the REAL compiled broker's RFC 7009 revocation route over HTTP,
-// on a real Postgres, against a local OpenID issuer standing in for the cluster's. An exchanged
-// access token — a pod's, the one kind no credential revocation can reach, since it carries no
-// credential id — is ended through POST /v1/oauth/revoke and stops introspecting at once, while
-// the pod's other token, issued by another exchange, goes on working; a machine login's own access
-// token is ended the same way and the login it belongs to still refreshes. Every way in that must
-// not work is refused: the introspection-only caller cannot end a token, nor can a caller naming
-// the wrong client, and a token the broker never issued is answered 200 having ended nothing.
-// Nothing here is a unit test — the binary is the one cmd/cipherd builds, the schema is a fresh one
-// on the test server, and every request crosses a socket.
 package main
 
 import (

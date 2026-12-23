@@ -1,8 +1,3 @@
-// cmd/cipherd/airlock_cluster_ranges_test.go
-// BROKER_AIRLOCK_CLUSTER_RANGES against the REAL compiled broker. config's own rows prove how the
-// setting is read and when it is required; these prove that the boot runs that check before it
-// binds anything, and that the ranges reach the proxy port main builds, so a tunnel into them is
-// refused by a broker started the way a deployment starts one.
 package main
 
 import (

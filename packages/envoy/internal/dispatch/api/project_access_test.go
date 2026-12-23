@@ -1,9 +1,5 @@
 package api
 
-// project_access_test.go holds a project's access record (project_access.go), the members
-// (members.go), the secrets broker's access answers (access_answer.go) and a personal token's list
-// of projects (tokenProjects) to who may read and write each, through the server whole.
-
 import (
 	"context"
 	"fmt"
@@ -23,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The people of the access fixture: a project's owner, an administrator (DISPATCH_ADMINS) the
-// project's list does not name, a full member, and a restricted member.
 const (
 	accessOwner      = "owner@example.com"
 	accessAdmin      = "admin@example.com"
@@ -32,7 +26,6 @@ const (
 	accessRestricted = "restricted@example.com"
 )
 
-// accessFixture is a server whose one administrator is accessAdmin, holding the four people.
 type accessFixture struct {
 	handler  http.Handler
 	database *store.Store
@@ -49,7 +42,6 @@ func newAccessFixture(t *testing.T, options testServerOptions) accessFixture {
 	return accessFixture{handler: handler, database: database, deps: deps}
 }
 
-// project makes key, a public project accessOwner owns, with one issue, and answers the issue's key.
 func (f accessFixture) project(t *testing.T, key string) string {
 	t.Helper()
 	if created := f.send(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": key, "name": key}, accessOwner); created.Code != http.StatusCreated {
@@ -68,7 +60,6 @@ func (f accessFixture) send(t *testing.T, method, target string, body any, login
 	return dispatchRequest(t, f.handler, method, target, body, login)
 }
 
-// wantAccess fails t unless response is status, and, for a refusal, carries code.
 func wantAccess(t *testing.T, what string, response *httptest.ResponseRecorder, status int, code apicode.Code) {
 	t.Helper()
 	if response.Code != status || !code.IsZero() && gateRefusalOf(response).Code != code.Name() {
@@ -76,10 +67,6 @@ func wantAccess(t *testing.T, what string, response *httptest.ResponseRecorder, 
 	}
 }
 
-// makePrivate makes key private as its owner at the store, as E6b's switch will through the route
-// (which refuses the switch in this release, TestTheSwitchToPrivateIsNotYetAvailable), and stops the test
-// unless the stored record reads private, so a later step never runs against a project still
-// public.
 func (f accessFixture) makePrivate(t *testing.T, key string) {
 	t.Helper()
 	accessWrite(t, f.database, "make "+key+" private", func(tx pgx.Tx) error {
@@ -92,9 +79,6 @@ func (f accessFixture) makePrivate(t *testing.T, key string) {
 	}
 }
 
-// makeRestricted makes email a restricted member at the store, as E6b's route will (which refuses
-// the kind in this release, TestMakingARestrictedMemberIsNotYetAvailable), and stops the test
-// unless the stored kind reads restricted, so a later step never runs against a full member.
 func (f accessFixture) makeRestricted(t *testing.T, email string) {
 	t.Helper()
 	accessWrite(t, f.database, "make "+email+" restricted", func(tx pgx.Tx) error {
@@ -106,7 +90,6 @@ func (f accessFixture) makeRestricted(t *testing.T, email string) {
 	}
 }
 
-// accessChangers is the person each project.access_changed of key names as its actor, oldest first.
 func (f accessFixture) accessChangers(t *testing.T, key string) []string {
 	t.Helper()
 	rows, err := f.database.Pool.Query(context.Background(), `
@@ -151,7 +134,6 @@ func TestOnlyTheOwnerOrAnAdminChangesAProjectsAccess(t *testing.T) {
 	wantAccess(t, "a transfer to a restricted member", f.send(t, http.MethodPut, "/api/v2/projects/OWNED/access",
 		map[string]any{"owner": accessRestricted}, accessOwner), http.StatusBadRequest, apicode.OwnerNotAllowed)
 
-	// An owner who is no longer a full member does not act as one.
 	seedExec(t, f.database, "make the owner restricted", `update people set member_kind = 'restricted' where email = $1`, accessOwner)
 	wantAccess(t, "visibility by the owner made restricted", f.send(t, http.MethodPut, "/api/v2/projects/OWNED/access",
 		map[string]any{"visibility": model.ProjectPublic}, accessOwner), http.StatusForbidden, apicode.ProjectOwnerRequired)
@@ -380,7 +362,6 @@ func TestAnAdminsTokenIsHeldToItsProjects(t *testing.T) {
 		wantAccess(t, name+" marks a member", agentRequest(t, f.handler, http.MethodPut, "/api/v2/members/"+accessFull,
 			map[string]any{"member_kind": "full"}, token), http.StatusForbidden, apicode.AdminRequired)
 	}
-	// A token that lists SEEN reaches its record, and the administrator's own sign-in reaches both.
 	listed := mint([]string{"SEEN"})
 	wantAccess(t, "a token listing SEEN reads its access", agentRequest(t, f.handler, http.MethodGet,
 		"/api/v2/projects/SEEN/access", nil, listed), http.StatusOK, apicode.Code{})
@@ -416,8 +397,6 @@ func TestAProjectScopedTokenChangesNoAccess(t *testing.T) {
 	f.project(t, "VLX")
 	f.project(t, "OTHER")
 	caller := newBrokerCaller(t)
-	// token is a live broker token of caller's whose list is VLX alone, acting for person in a
-	// session of that person's own: of the project scope named, or a confirmed box sign-in.
 	token := func(person string, named bool) string {
 		kind, answer := "box sign-in", signInApproveAnswer(caller.jkt)
 		if named {
@@ -497,7 +476,7 @@ func TestAProjectScopedTokenChangesNoAccess(t *testing.T) {
 func TestARestrictedMembersTokenIsHeldToItsProjectInACascadeAndAnOpenChildRefusal(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour})
-	const other = privateTestProject // public in this test
+	const other = privateTestProject
 	token := func(person, session string) string {
 		answer := liveNamedToken(rig.caller.jkt)
 		answer.Person, answer.Session, answer.Projects = person, session, []string{brokerTestProject}
@@ -634,8 +613,6 @@ func TestAnAdminListsARestrictedMemberAndMakesThemFull(t *testing.T) {
 	readIssue := func() int { return f.send(t, http.MethodGet, "/api/v2/issues/"+issue, nil, accessFull).Code }
 	wantAccess(t, "a full member marks another", mark(accessOwner, accessFull, "restricted"), http.StatusForbidden, apicode.AdminRequired)
 	f.makeRestricted(t, accessFull)
-	// whoami and /api/v2/me answer the kind the store holds, which a client reads to tell a full
-	// member's sight of a public project from a restricted member's.
 	kindOf := func(target string) string {
 		return decodeBody[struct {
 			MemberKind string `json:"member_kind"`
@@ -698,7 +675,6 @@ func TestALimitedMembersTokenListsItsProjects(t *testing.T) {
 	wantAccess(t, "a read-only token listing a project", mint(accessRestricted, []string{"SEEN"}, model.ScopeRead),
 		http.StatusBadRequest, apicode.TokenProjectsInput)
 
-	// 17 projects the full member sees, so only the bound can refuse the longer list.
 	many := make([]string, 17)
 	for i := range many {
 		many[i] = fmt.Sprintf("P%d", i)
@@ -754,9 +730,6 @@ func TestTheAccessAnswersAdmitOnlyTheAccessAccounts(t *testing.T) {
 
 	f.makePrivate(t, "PRIV")
 	account := issuer.mint(t, serviceTokenAudience)
-	// The owner's token lists PRIV, so it sees the private project and reaches the handler; a full
-	// member's token that lists nothing sees the public part of what its person sees, and PRIV's list
-	// does not name that person.
 	owners := f.send(t, http.MethodPost, "/api/v2/me/agent-tokens",
 		map[string]any{"name": "the owner's", "scopes": []string{model.ScopePerson}, "projects": []string{"PRIV"}}, accessOwner)
 	wantAccess(t, "the owner mints a token listing PRIV", owners, http.StatusCreated, apicode.Code{})

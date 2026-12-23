@@ -1,4 +1,3 @@
-// Package modeltools runs the pinned model tools installer and validates its shell settings.
 package modeltools
 
 import (
@@ -76,8 +75,6 @@ func Install(ctx context.Context, root string, java bool, stdout, stderr io.Writ
 	return err
 }
 
-// Tools returns the validated settings of the model tools: those a Bazel target declared
-// (declaredTools), where it names them, else those the pinned installer emits.
 func Tools(ctx context.Context, root string, java bool, stderr io.Writer) (map[string]string, error) {
 	if os.Getenv("QUINT_ROW") != "" {
 		values, _, err := declaredTools(java)
@@ -87,13 +84,6 @@ func Tools(ctx context.Context, root string, java bool, stderr io.Writer) (map[s
 	return values, err
 }
 
-// declaredTools returns the settings of the model tools a Bazel target declared
-// (bazel/tools/defs.bzl's model_tools), running no installer and fetching nothing: QUINT and
-// QUINT_HOME as the target's variables name them, JAVA_HOME with java, and each version from the
-// row its repository was fetched by (QUINT_ROW, QUINT_EVALUATOR_ROW and APALACHE_ROW, each file a
-// line `<row> <version> <digest>`, bazel/ci_tools.bzl). It fails, naming it, where a variable is
-// unset or a file the settings lead to is not there: the evaluator and Apalache under QUINT_HOME
-// are where Quint and the runner read them, and a missing one would send Quint to the network.
 func declaredTools(java bool) (map[string]string, []string, error) {
 	order := []string{"QUINT", "QUINT_VERSION", "QUINT_HOME", "QUINT_EVALUATOR_VERSION"}
 	values := map[string]string{"QUINT": os.Getenv("QUINT"), "QUINT_HOME": os.Getenv("QUINT_HOME")}
@@ -128,7 +118,6 @@ func declaredTools(java bool) (map[string]string, []string, error) {
 	return values, order, nil
 }
 
-// rowVersion is the version the row file the variable names gives: its second field.
 func rowVersion(variable string) (string, error) {
 	path := os.Getenv(variable)
 	if path == "" {

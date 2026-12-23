@@ -1,16 +1,3 @@
-// cmd/cipherd/airlock_reread_test.go
-// Rows against the REAL compiled broker: a reread of a secret's name reaches the airlock's proxy,
-// so the values the proxy holds for a grant are read again before the next request is decided.
-// They are driven through the reread route a person actually uses — POST
-// /v1/secrets/{name}/reread on the broker's own port — rather than by calling the proxy's
-// DropName, because what these rows are about is the wiring between the two.
-//
-// What they read is the audit trail: every read the proxy makes writes one grant.used row marked
-// airlock, which is the same row a session's own release writes. Every stored secret of the rig is
-// behind the one kind its profiles file declares (rereadKind), whose allow list is present and
-// empty, so it allows no method or path at all: every request through the proxy is refused by the
-// airlock's own decision — which runs after the values are read — and the rows need no service
-// for the proxy to reach.
 package main
 
 import (

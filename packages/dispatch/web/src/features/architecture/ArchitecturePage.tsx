@@ -4,12 +4,14 @@ import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { architectureSourcesQuery } from "../../api/queries";
+import { readWithinBound } from "../../api/read-bound";
 import type {
   ArchitectureTree,
   ArchitectureTreeComponent,
   ArchitectureTreeSource,
 } from "../../api/types";
 import { Chip } from "../../components/Chip";
+import { heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -55,6 +57,7 @@ import { ARCHITECTURE_COMPONENT_PARAM } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { closestMatching, roveFocus } from "../shell/roving";
+import { endedWithoutVerdict } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AttachmentLists, type AttachmentView } from "./AttachmentLists";
 import { ComponentDetails, type ComponentLinkProps } from "./ComponentDetails";
@@ -141,14 +144,19 @@ export function ArchitecturePage({ project }: { project: string }): ReactNode {
     queryFn: () => api.getArchitecture(project),
     staleTime: 15_000,
   });
+  const readTree = () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["architecture", project] }),
+      queryClient.invalidateQueries({ queryKey: architectureSourcesQuery().queryKey }),
+    ]);
   const refresh = useKeyedWrite({
     label: (repo: string) => `Refresh of ${project}'s architecture source ${repo}`,
     method: "POST",
     write: (repo, bounds) => api.syncArchitectureSource(project, repo, bounds),
-    onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: ["architecture", project] });
-      void queryClient.invalidateQueries({ queryKey: architectureSourcesQuery().queryKey });
+    onError: (error) => {
+      if (!endedWithoutVerdict(error)) void readTree();
     },
+    reread: () => readWithinBound(readTree()),
   });
 
   if (tree.isPending) {
@@ -533,9 +541,8 @@ function SourceLine({
         <span aria-hidden="true">·</span>
         <button
           aria-label={refreshing ? `Refreshing ${source.repo}…` : `Refresh ${source.repo}`}
-          className={`min-h-11 font-medium disabled:cursor-not-allowed disabled:opacity-50 md:min-h-0 ${linkText} ${linkHoverText}`}
-          disabled={refresh?.pending === true}
-          onClick={onRefresh}
+          className={`min-h-11 font-medium refused:cursor-not-allowed refused:opacity-50 md:min-h-0 ${linkText} ${linkHoverText}`}
+          {...heldPress(refresh?.pending === true, onRefresh)}
           type="button"
         >
           {refreshing ? "Refreshing…" : "Refresh"}

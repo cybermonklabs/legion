@@ -15,17 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// An implementer's run that began before a correction moved its issue to another repository still
-// names the pull request of the repository the issue left, and the workflow writes that pull
-// request's close or merge on its row alone, telling nobody (workflow's writeLeftRow). So the
-// completion judges it as no pull request of the issue's: a merge there lets no implementation
-// move, and a close there told no architect. With GitHub listing no open pull request on the
-// branch of the repository the issue works now, the completion is refused as for a run that names
-// none, and nothing is recorded. With GitHub's read failing, the completion is applied unread, and
-// the workflow core reads the task as naming no pull request (record.LeftBehind): the completion
-// is recorded and held in implementing, as one whose run names none is. A pull request the issue
-// links is its own in any repository, so its merge at the completion's commit moves the task on
-// to testing, as before.
 func TestHandoffCompleteJudgesNoPullRequestOfTheRepositoryItsIssueLeft(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
