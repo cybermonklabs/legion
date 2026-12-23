@@ -167,6 +167,7 @@ go_test(
         "outdated_issue_fact_test.go",
         "outdated_redelivery_test.go",
         "own_write_asker_test.go",
+        "per_session_copies_test.go",
         "person_actor_test.go",
         "plan_refusals_test.go",
         "position_test.go",
