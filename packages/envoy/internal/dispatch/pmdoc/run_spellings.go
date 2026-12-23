@@ -486,9 +486,10 @@ func orderMarks(active, next []Mark, nodes []*Node, index int, escapePipes, wwwB
 func keepingOpen(active, marks, following []Mark) []Mark {
 	kept := sharedOpenMarks(active, marks)
 	ordered := append(make([]Mark, 0, len(marks)), active[:kept]...)
+	open, next := lookupOf(active[:kept]), lookupOf(following)
 	for _, carried := range []bool{true, false} {
 		for _, mark := range marks {
-			if !containsSameMark(active[:kept], mark) && containsSameMark(following, mark) == carried {
+			if !open.has(mark) && next.has(mark) == carried {
 				ordered = append(ordered, mark)
 			}
 		}
@@ -497,8 +498,12 @@ func keepingOpen(active, marks, following []Mark) []Mark {
 }
 
 func sharedOpenMarks(active, marks []Mark) int {
+	if len(active) == 0 {
+		return 0
+	}
+	carried := lookupOf(marks)
 	kept := 0
-	for kept < len(active) && containsSameMark(marks, active[kept]) {
+	for kept < len(active) && carried.has(active[kept]) {
 		kept++
 	}
 	return kept
@@ -517,17 +522,18 @@ func byReach(active, marks []Mark, nodes []*Node, index int, escapePipes, wwwBar
 		mark  Mark
 		texts int
 	}
+	open := lookupOf(active[:kept])
 	rest := make([]reach, 0, len(marks))
 	for _, mark := range marks {
-		if !containsSameMark(active[:kept], mark) {
+		if !open.has(mark) {
 			rest = append(rest, reach{mark: mark, texts: 1})
 		}
 	}
 	for texts, reaching := 1, len(rest); reaching > 0 && index+texts < len(nodes); texts++ {
-		later := spelledMarks(nodes[index+texts], escapePipes, wwwBare, spelling)
+		later := lookupOf(spelledMarks(nodes[index+texts], escapePipes, wwwBare, spelling))
 		reaching = 0
 		for at := range rest {
-			if rest[at].texts == texts && containsSameMark(later, rest[at].mark) {
+			if rest[at].texts == texts && later.has(rest[at].mark) {
 				rest[at].texts++
 				reaching++
 			}
@@ -548,9 +554,10 @@ func byReach(active, marks []Mark, nodes []*Node, index int, escapePipes, wwwBar
 // letter.
 func reopening(active, marks []Mark) []Mark {
 	ordered := make([]Mark, 0, len(marks))
+	open := lookupOf(active)
 	for _, held := range []bool{false, true} {
 		for _, mark := range marks {
-			if containsSameMark(active, mark) == held {
+			if open.has(mark) == held {
 				ordered = append(ordered, mark)
 			}
 		}
@@ -734,8 +741,9 @@ func closesOrOpensDelimiterBeside(beside, text *Node) bool {
 	if beside.Type != "text" || !hasDelimiterMark(beside.Marks) {
 		return false
 	}
+	carried := lookupOf(beside.Marks)
 	for _, mark := range text.Marks {
-		if (markDelimiter(mark) != 0 || mark.Type == "inlineCode") && !containsSameMark(beside.Marks, mark) {
+		if (markDelimiter(mark) != 0 || mark.Type == "inlineCode") && !carried.has(mark) {
 			return false
 		}
 	}

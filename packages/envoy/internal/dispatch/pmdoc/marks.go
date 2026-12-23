@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"reflect"
 	"slices"
 	"strings"
 	"unicode"
@@ -846,104 +847,6 @@ func visibleMarks(marks []Mark) []Mark {
 	return out
 }
 
-// exchangeOrderedMarks is the most marks orderByRank reorders with the exchange sort itself, whose
-// comparisons grow with the square of the marks; a longer list takes the same exchanges from the
-// positions each rank holds (rankExchanges).
-const exchangeOrderedMarks = 16
-
-// orderByRank puts marks in writing order by renderMarkRank as an exchange sort does: for each
-// position in turn, every later mark of a lower rank than the one standing there swaps into it.
-// That sort is not stable, and the order it leaves ties in is the order every build has written
-// them in, so a list of any length keeps exactly its exchanges.
-func orderByRank(marks []Mark) {
-	if len(marks) > exchangeOrderedMarks {
-		rankExchanges(marks)
-		return
-	}
-	for i := range marks {
-		for j := i + 1; j < len(marks); j++ {
-			if renderMarkRank(marks[j].Type) < renderMarkRank(marks[i].Type) {
-				marks[i], marks[j] = marks[j], marks[i]
-			}
-		}
-	}
-}
-
-// rankExchanges makes orderByRank's exchanges in time linear-logarithmic in the marks. At position
-// i the exchange sort swaps in, in turn, each later mark whose rank is below the rank standing at i
-// then, and leaves the mark it displaced where the lower one stood: so the next swap's mark is the
-// first after i of any rank below the standing one, every mark between keeps its place, and no
-// mark before that swap's position can be the one after it. A heap of the positions after i that
-// hold each rank finds that mark, and a swap moves the displaced mark's position to its rank's
-// heap. A position at or before i is read no more, so a heap drops it when it comes to the top.
-func rankExchanges(marks []Mark) {
-	var positions [markRanks]positionHeap
-	for position, mark := range marks {
-		rank := renderMarkRank(mark.Type)
-		positions[rank] = append(positions[rank], position)
-	}
-	for i := range marks {
-		standing := renderMarkRank(marks[i].Type)
-		for {
-			next, nextRank := len(marks), -1
-			for rank := range standing {
-				heap := &positions[rank]
-				for len(*heap) > 0 && (*heap)[0] <= i {
-					heap.pop()
-				}
-				if len(*heap) > 0 && (*heap)[0] < next {
-					next, nextRank = (*heap)[0], rank
-				}
-			}
-			if nextRank < 0 {
-				break
-			}
-			positions[nextRank].pop()
-			positions[standing].push(next)
-			marks[i], marks[next] = marks[next], marks[i]
-			standing = nextRank
-		}
-	}
-}
-
-// positionHeap is a min-heap of mark positions. Positions appended in ascending order are one.
-type positionHeap []int
-
-func (h *positionHeap) push(position int) {
-	*h = append(*h, position)
-	heap := *h
-	for child := len(heap) - 1; child > 0; {
-		parent := (child - 1) / 2
-		if heap[parent] <= heap[child] {
-			return
-		}
-		heap[parent], heap[child] = heap[child], heap[parent]
-		child = parent
-	}
-}
-
-func (h *positionHeap) pop() {
-	heap := *h
-	last := len(heap) - 1
-	heap[0] = heap[last]
-	heap = heap[:last]
-	for parent := 0; ; {
-		child := 2*parent + 1
-		if child >= len(heap) {
-			break
-		}
-		if child+1 < len(heap) && heap[child+1] < heap[child] {
-			child++
-		}
-		if heap[parent] <= heap[child] {
-			break
-		}
-		heap[parent], heap[child] = heap[child], heap[parent]
-		parent = child
-	}
-	*h = heap
-}
-
 func sharedMarks(left, right []Mark) int {
 	limit := len(left)
 	if len(right) < limit {
@@ -970,23 +873,91 @@ func containsSameMark(marks []Mark, mark Mark) bool {
 	return false
 }
 
-// markRanks is how many ranks renderMarkRank gives: 0 through markRanks-1.
-const markRanks = 6
+// markKey is what two marks that sameMark finds equal share: the type, a record mark's id, and the
+// href, title and marker that a link's, bold's and italic's typed fields hold. A field left unset,
+// or a mark with no typed fields, keys as the empty string, since sameMark finds a mark with no
+// typed fields equal to one whose fields are unset. Two marks under one key can still differ, in
+// their unrecognized values or in whether a field is held, so a lookup confirms a match with
+// sameMark.
+type markKey struct{ typ, id, href, title, marker string }
+
+func keyOf(mark Mark) markKey {
+	key := markKey{typ: mark.Type, id: mark.Attrs.ID().Value()}
+	switch core := mark.Attrs.Core.(type) {
+	case LinkAttrs:
+		key.href, key.title = core.Href.Value(), core.Title.Value()
+	case StrongAttrs:
+		key.marker = core.Marker.Value()
+	case EmphasisAttrs:
+		key.marker = core.Marker.Value()
+	}
+	return key
+}
+
+// scannedMarks is the most marks a markLookup scans as containsSameMark does: below it a scan is
+// cheaper than filing the marks in a map, and a text is rarely under more marks than that.
+const scannedMarks = 16
+
+// markLookup answers containsSameMark for one list of marks, read for each mark of another list.
+// A list longer than scannedMarks is filed by key (keyOf), so a lookup runs sameMark only over the
+// marks filed under the sought mark's key; each run of identical marks under a key is filed once,
+// since identical marks match the same marks. A text under thousands of marks is then ordered
+// against its neighbour's in time linear in their marks, where a scan for each mark takes time in
+// their product.
+type markLookup struct {
+	marks []Mark
+	filed map[markKey][]Mark
+}
+
+func lookupOf(marks []Mark) markLookup {
+	if len(marks) <= scannedMarks {
+		return markLookup{marks: marks}
+	}
+	filed := make(map[markKey][]Mark)
+	for _, mark := range marks {
+		key := keyOf(mark)
+		under := filed[key]
+		if len(under) > 0 && reflect.DeepEqual(under[len(under)-1], mark) {
+			continue
+		}
+		filed[key] = append(under, mark)
+	}
+	return markLookup{filed: filed}
+}
+
+// has reports what containsSameMark reports for the looked-up list and mark.
+func (l markLookup) has(mark Mark) bool {
+	if l.filed == nil {
+		return containsSameMark(l.marks, mark)
+	}
+	return containsSameMark(l.filed[keyOf(mark)], mark)
+}
+
+// The ranks renderMarkRank gives, outermost first, and markRanks, how many there are.
+const (
+	linkRank = iota
+	strongRank
+	emphasisRank
+	strikeThroughRank
+	codeRank
+	otherRank
+	markRanks
+)
 
 func renderMarkRank(markType string) int {
 	switch markType {
 	case "link":
-		return 0
+		return linkRank
 	case "strong":
-		return 1
+		return strongRank
 	case "emphasis":
-		return 2
+		return emphasisRank
 	case "strike_through":
-		return 3
+		return strikeThroughRank
 	case "inlineCode":
-		return 4
+		return codeRank
 	default:
-		return 5
+		return otherRank
 	}
 }
 

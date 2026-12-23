@@ -151,6 +151,9 @@ func countedVerdict(leaf countedLeaf, samples [2]countedSample) (failures []stri
 	growth := float64(units[1]) / float64(units[0])
 	limit, model := slack*growth, "linear"
 	if leaf.nLogNGrowth {
+		if units[0] < 2 {
+			return []string{fmt.Sprintf("%s: n log n's growth from %d %ss has no bound, since log 1 is 0: the smaller size must be at least 2", leaf.name, units[0], unit)}, readings
+		}
 		limit = nLogNSlack * growth * math.Log(float64(units[1])) / math.Log(float64(units[0]))
 		model = "n log n"
 	}

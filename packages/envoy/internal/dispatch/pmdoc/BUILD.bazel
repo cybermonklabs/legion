@@ -75,6 +75,7 @@ go_library(
         "manifest.go",
         "markers.go",
         "marks.go",
+        "marks_order.go",
         "membership.go",
         "multiblock.go",
         "nesting.go",

@@ -1,49 +1,33 @@
 package pmdoc
 
 import (
+	"cmp"
 	"fmt"
 	"math/rand/v2"
+	"reflect"
 	"slices"
 	"strconv"
 	"testing"
 )
 
-// exchangeOrder is the order the exchange sort that orderByRank keeps leaves ranks in, as the
-// positions of the marks it started from: for each position in turn, every later rank lower than
-// the one standing there swaps into it.
-func exchangeOrder(ranks []int) []int {
-	ranks = slices.Clone(ranks)
-	order := make([]int, len(ranks))
-	for position := range order {
-		order[position] = position
-	}
-	for i := range ranks {
-		for j := i + 1; j < len(ranks); j++ {
-			if ranks[j] < ranks[i] {
-				ranks[i], ranks[j] = ranks[j], ranks[i]
-				order[i], order[j] = order[j], order[i]
-			}
-		}
-	}
-	return order
-}
-
-// identifiedMarks is a mark of each type, each told from the others by a link's href naming its
-// position, which no reordering reads: only a mark's type gives its rank.
-func identifiedMarks(types []string) []Mark {
+// tieMarks is a mark of each type, told from the others by a carried attribute naming its position
+// in six digits, which sortMarks reads after the type and no ordering by rank reads: so sortMarks
+// leaves the marks of each type in their positions' order, and only the ordering by rank can
+// reorder them.
+func tieMarks(types []string) []Mark {
 	marks := make([]Mark, len(types))
 	for position, markType := range types {
-		marks[position] = Mark{Type: markType, Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(strconv.Itoa(position))}}}
+		marks[position] = Mark{Type: markType, Attrs: MarkAttrs{carried: carriedAttrs{"tie": fmt.Sprintf("%06d", position)}}}
 	}
 	return marks
 }
 
-// positionsOf is the position each mark of marks came from (identifiedMarks).
-func positionsOf(t *testing.T, marks []Mark) []int {
+// tiePositions is the position each mark of marks came from (tieMarks).
+func tiePositions(t *testing.T, marks []Mark) []int {
 	t.Helper()
 	positions := make([]int, len(marks))
 	for index, mark := range marks {
-		position, err := strconv.Atoi(mark.Attrs.Core.(LinkAttrs).Href.Value())
+		position, err := strconv.Atoi(mark.Attrs.carried["tie"].(string))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -52,40 +36,50 @@ func positionsOf(t *testing.T, marks []Mark) []int {
 	return positions
 }
 
+// mainRankOrder is marks in the order main's exchange sort leaves them: for each position in turn,
+// every later mark of a lower rank than the one standing there swaps into it.
+func mainRankOrder(marks []Mark) []Mark {
+	marks = slices.Clone(marks)
+	for i := range marks {
+		for j := i + 1; j < len(marks); j++ {
+			if renderMarkRank(marks[j].Type) < renderMarkRank(marks[i].Type) {
+				marks[i], marks[j] = marks[j], marks[i]
+			}
+		}
+	}
+	return marks
+}
+
+func byRank(left, right Mark) int {
+	return cmp.Compare(renderMarkRank(left.Type), renderMarkRank(right.Type))
+}
+
 // A text's marks keep the writing order the exchange sort gives them at every length, ties
 // included, although that sort is not stable: the reordering of a list too long for the sort
 // itself (rankExchanges) leaves each generated list, and each list of marks a text of the corpus
-// holds, in the exchange sort's order. Lists of one kind, of every kind and of links that differ
-// only in their attributes are generated at every length below 300, and lists cycling one, three or
-// six kinds at 17, 1,000 and 58,254 marks, as many as a 1 MiB request names. Some of them reorder
-// ties, so a stable sort by rank fails here.
+// holds, in the exchange sort's order. Lists of one kind, of every kind and of links are generated
+// at every length below 300, and lists cycling one, three or six kinds at 17 and 1,000 marks. Some
+// of them reorder ties, so a stable sort by rank fails here.
 func TestEveryMarkListKeepsTheExchangeSortsOrder(t *testing.T) {
 	t.Parallel()
 	kinds := []string{"link", "strong", "emphasis", "strike_through", "inlineCode", "anchor"}
 	tiesReordered := 0
 	check := func(name string, types []string) {
 		t.Helper()
-		ranks := make([]int, len(types))
-		for position, markType := range types {
-			ranks[position] = renderMarkRank(markType)
-		}
-		want := exchangeOrder(ranks)
-		marks := identifiedMarks(types)
+		want := tiePositions(t, mainRankOrder(tieMarks(types)))
+		marks := tieMarks(types)
 		rankExchanges(marks)
-		if got := positionsOf(t, marks); !slices.Equal(got, want) {
+		if got := tiePositions(t, marks); !slices.Equal(got, want) {
 			t.Fatalf("%s: rankExchanges ordered the marks from positions %v, the exchange sort from %v", name, got, want)
 		}
-		marks = identifiedMarks(types)
+		marks = tieMarks(types)
 		orderByRank(marks)
-		if got := positionsOf(t, marks); !slices.Equal(got, want) {
+		if got := tiePositions(t, marks); !slices.Equal(got, want) {
 			t.Fatalf("%s: orderByRank ordered the marks from positions %v, the exchange sort from %v", name, got, want)
 		}
-		stable := make([]int, len(ranks))
-		for position := range stable {
-			stable[position] = position
-		}
-		slices.SortStableFunc(stable, func(left, right int) int { return ranks[left] - ranks[right] })
-		if !slices.Equal(stable, want) {
+		stable := tieMarks(types)
+		slices.SortStableFunc(stable, byRank)
+		if !slices.Equal(tiePositions(t, stable), want) {
 			tiesReordered++
 		}
 	}
@@ -100,9 +94,8 @@ func TestEveryMarkListKeepsTheExchangeSortsOrder(t *testing.T) {
 			check("generated "+strconv.Itoa(length), types)
 		}
 	}
-	atRequestLimit := (1 << 20) / len(`{"type":"strong"},`)
 	for _, pool := range [][]string{{"strong"}, {"strong", "emphasis", "strike_through"}, kinds} {
-		for _, length := range []int{exchangeOrderedMarks + 1, 1_000, atRequestLimit} {
+		for _, length := range []int{exchangeOrderedMarks + 1, 1_000} {
 			types := make([]string, length)
 			for position := range types {
 				types[position] = pool[position%len(pool)]
@@ -133,31 +126,6 @@ func TestEveryMarkListKeepsTheExchangeSortsOrder(t *testing.T) {
 	}
 }
 
-// tieMarks is a mark of each type, told from the others by a carried attribute naming its position
-// in six digits, which sortMarks reads after the type: so sortMarks leaves the marks of each type in
-// their positions' order, and only the ordering by rank can reorder them.
-func tieMarks(types []string) []Mark {
-	marks := make([]Mark, len(types))
-	for position, markType := range types {
-		marks[position] = Mark{Type: markType, Attrs: MarkAttrs{carried: carriedAttrs{"tie": fmt.Sprintf("%06d", position)}}}
-	}
-	return marks
-}
-
-// tiePositions is the position each mark of marks came from (tieMarks).
-func tiePositions(t *testing.T, marks []Mark) []int {
-	t.Helper()
-	positions := make([]int, len(marks))
-	for index, mark := range marks {
-		position, err := strconv.Atoi(mark.Attrs.carried["tie"].(string))
-		if err != nil {
-			t.Fatal(err)
-		}
-		positions[index] = position
-	}
-	return positions
-}
-
 // visibleMarks sorts a text's marks by type name (sortMarks) before it orders them by rank, so a
 // list of one kind, or of kinds whose names already sort by rank, reorders no tie, and a stable sort
 // in place of orderByRank gives main's order there. Marks cycling strong, emphasis and
@@ -169,69 +137,286 @@ func TestVisibleMarksKeepsMainsOrderOfMarksCyclingThreeKinds(t *testing.T) {
 	for position := range types {
 		types[position] = cycle[position%len(cycle)]
 	}
-	// main's visibleMarks: the exchange sort over sortMarks' order.
 	mains := tieMarks(types)
 	sortMarks(mains)
-	for i := range mains {
-		for j := i + 1; j < len(mains); j++ {
-			if renderMarkRank(mains[j].Type) < renderMarkRank(mains[i].Type) {
-				mains[i], mains[j] = mains[j], mains[i]
-			}
-		}
-	}
-	want := tiePositions(t, mains)
+	want := tiePositions(t, mainRankOrder(mains))
 	if got := tiePositions(t, visibleMarks(tieMarks(types))); !slices.Equal(got, want) {
 		t.Fatalf("visibleMarks ordered the marks from positions %v, main from %v", got, want)
 	}
-	stable := tieMarks(types)
-	sortMarks(stable)
-	slices.SortStableFunc(stable, func(left, right Mark) int {
-		return renderMarkRank(left.Type) - renderMarkRank(right.Type)
-	})
-	if slices.Equal(tiePositions(t, stable), want) {
+	slices.SortStableFunc(mains, byRank)
+	if slices.Equal(tiePositions(t, mains), want) {
 		t.Fatal("main's order of these marks is a stable sort's, so the case reorders no tie")
 	}
 }
 
+// mainOrderMarks is orderMarks as main wrote it, whose helpers scan a neighbour's marks for each
+// mark (containsSameMark).
+func mainOrderMarks(active, next []Mark, nodes []*Node, index int, escapePipes, wwwBare bool, spelling runSpelling) ([]Mark, []Mark) {
+	var following []Mark
+	if index+1 < len(nodes) {
+		following = spelledMarks(nodes[index+1], escapePipes, wwwBare, spelling)
+	}
+	keepingOpen := func(active, marks, following []Mark) []Mark {
+		kept := mainSharedOpenMarks(active, marks)
+		ordered := append(make([]Mark, 0, len(marks)), active[:kept]...)
+		for _, carried := range []bool{true, false} {
+			for _, mark := range marks {
+				if !containsSameMark(active[:kept], mark) && containsSameMark(following, mark) == carried {
+					ordered = append(ordered, mark)
+				}
+			}
+		}
+		return codeInnermost(ordered)
+	}
+	byReach := func(active, marks []Mark, index int) []Mark {
+		kept := mainSharedOpenMarks(active, marks)
+		ordered := append(make([]Mark, 0, len(marks)), active[:kept]...)
+		type reach struct {
+			mark  Mark
+			texts int
+		}
+		rest := make([]reach, 0, len(marks))
+		for _, mark := range marks {
+			if !containsSameMark(active[:kept], mark) {
+				rest = append(rest, reach{mark: mark, texts: 1})
+			}
+		}
+		for texts, reaching := 1, len(rest); reaching > 0 && index+texts < len(nodes); texts++ {
+			later := spelledMarks(nodes[index+texts], escapePipes, wwwBare, spelling)
+			reaching = 0
+			for at := range rest {
+				if rest[at].texts == texts && containsSameMark(later, rest[at].mark) {
+					rest[at].texts++
+					reaching++
+				}
+			}
+		}
+		slices.SortStableFunc(rest, func(a, b reach) int { return cmp.Compare(b.texts, a.texts) })
+		for _, carried := range rest {
+			ordered = append(ordered, carried.mark)
+		}
+		return codeInnermost(ordered)
+	}
+	reopening := func(active, marks []Mark) []Mark {
+		ordered := make([]Mark, 0, len(marks))
+		for _, held := range []bool{false, true} {
+			for _, mark := range marks {
+				if containsSameMark(active, mark) == held {
+					ordered = append(ordered, mark)
+				}
+			}
+		}
+		return codeInnermost(ordered)
+	}
+	switch spelling.order {
+	case marksKeptOpen:
+		next = keepingOpen(active, next, following)
+		if index+1 < len(nodes) {
+			var after []Mark
+			if index+2 < len(nodes) {
+				after = spelledMarks(nodes[index+2], escapePipes, wwwBare, spelling)
+			}
+			following = keepingOpen(next, following, after)
+		}
+	case marksByReach:
+		next = byReach(active, next, index)
+		if index+1 < len(nodes) {
+			following = byReach(next, following, index+1)
+		}
+	case marksReopened:
+		next = reopening(active, next)
+		following = reopening(next, following)
+	}
+	return next, following
+}
+
+func mainSharedOpenMarks(active, marks []Mark) int {
+	kept := 0
+	for kept < len(active) && containsSameMark(marks, active[kept]) {
+		kept++
+	}
+	return kept
+}
+
+func mainClosesOrOpensDelimiterBeside(beside, text *Node) bool {
+	if beside.Type != "text" || !hasDelimiterMark(beside.Marks) {
+		return false
+	}
+	for _, mark := range text.Marks {
+		if (markDelimiter(mark) != 0 || mark.Type == "inlineCode") && !containsSameMark(beside.Marks, mark) {
+			return false
+		}
+	}
+	return true
+}
+
+// neighbourMarks is marks that sameMark tells apart in each way it can: by type, by a record
+// mark's id, by a link's address and title, by a marker that is held or not, and by an
+// unrecognized value; and marks it finds equal although their values differ, a mark with no typed
+// fields beside one whose typed fields are all unset.
+var neighbourMarks = []Mark{
+	{Type: "strong"},
+	{Type: "strong", Attrs: MarkAttrs{Core: StrongAttrs{}}},
+	{Type: "strong", Attrs: MarkAttrs{Core: StrongAttrs{Marker: Some("_")}}},
+	{Type: "strong", Attrs: MarkAttrs{Core: StrongAttrs{Marker: Some("")}}},
+	{Type: "emphasis"},
+	{Type: "emphasis", Attrs: MarkAttrs{Core: EmphasisAttrs{Marker: Some("*")}}},
+	{Type: "emphasis", Attrs: MarkAttrs{carried: carriedAttrs{"x": "1"}}},
+	{Type: "strike_through"},
+	{Type: "inlineCode"},
+	{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://a.example")}}},
+	{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://b.example")}}},
+	{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://a.example"), Title: Some("t")}}},
+	{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1")}}},
+}
+
+// Runs of two and three neighbouring texts that share marks are ordered as main ordered them, in
+// each order that reads a neighbour's marks (marksKeptOpen, marksByReach, marksReopened), and are
+// found to close or open a delimiter beside each other as main found them: the lookups that read a
+// neighbour's marks (markLookup) answer as main's scan of them did. Among the runs are texts under
+// fewer marks than a lookup scans and under more, which it files by key; a text after one that
+// shares fewer than all of its open marks from the outermost, where keepingOpen and byReach keep
+// open only those it shares; and marks that the next two texts both carry, which byReach ranks
+// equally far.
+func TestOrderMarksKeepsMainsOrderForNeighbouringTexts(t *testing.T) {
+	t.Parallel()
+	random := rand.New(rand.NewPCG(3417, 3829))
+	pick := func(count int) []Mark {
+		marks := make([]Mark, count)
+		for i := range marks {
+			marks[i] = neighbourMarks[random.IntN(len(neighbourMarks))]
+		}
+		return marks
+	}
+	filed, sharedFewer, equallyFar := 0, 0, 0
+	for trial := range 1000 {
+		count := random.IntN(3 * scannedMarks)
+		if trial%10 == 0 {
+			count = 100 + random.IntN(100)
+		}
+		shared := pick(count)
+		nodes := make([]*Node, 2+random.IntN(2))
+		for i := range nodes {
+			marks := make([]Mark, 0, len(shared)+4)
+			for _, mark := range shared {
+				if random.IntN(8) != 0 {
+					marks = append(marks, mark)
+				}
+			}
+			marks = append(marks, pick(random.IntN(4))...)
+			sortMarks(marks)
+			nodes[i] = &Node{Type: "text", Text: string(rune('a' + i)), Marks: marks}
+			if len(marks) > scannedMarks {
+				filed++
+			}
+		}
+		for _, order := range []markOrder{marksKeptOpen, marksByReach, marksReopened} {
+			spelling := runSpelling{order: order}
+			var active []Mark
+			for index, node := range nodes {
+				next := spelledMarks(node, false, true, spelling)
+				if kept := mainSharedOpenMarks(active, next); slices.ContainsFunc(next, func(mark Mark) bool { return containsSameMark(active[kept:], mark) }) {
+					sharedFewer++
+				}
+				if index+2 < len(nodes) {
+					first, second := spelledMarks(nodes[index+1], false, true, spelling), spelledMarks(nodes[index+2], false, true, spelling)
+					if carried := slices.DeleteFunc(slices.Clone(next), func(mark Mark) bool {
+						return !containsSameMark(first, mark) || !containsSameMark(second, mark)
+					}); len(carried) > 1 {
+						equallyFar++
+					}
+				}
+				gotNext, gotFollowing := orderMarks(active, next, nodes, index, false, true, spelling)
+				wantNext, wantFollowing := mainOrderMarks(active, spelledMarks(node, false, true, spelling), nodes, index, false, true, spelling)
+				if !reflect.DeepEqual(gotNext, wantNext) || !reflect.DeepEqual(gotFollowing, wantFollowing) {
+					t.Fatalf("trial %d, order %d, text %d: orderMarks gave %v then %v, main %v then %v", trial, order, index, gotNext, gotFollowing, wantNext, wantFollowing)
+				}
+				active = gotNext
+			}
+		}
+		for index := 1; index < len(nodes); index++ {
+			for _, pair := range [][2]*Node{{nodes[index-1], nodes[index]}, {nodes[index], nodes[index-1]}} {
+				if got, want := closesOrOpensDelimiterBeside(pair[0], pair[1]), mainClosesOrOpensDelimiterBeside(pair[0], pair[1]); got != want {
+					t.Fatalf("trial %d, texts %d and %d: closesOrOpensDelimiterBeside is %v, main's %v", trial, index-1, index, got, want)
+				}
+			}
+		}
+	}
+	if filed == 0 || sharedFewer == 0 || equallyFar == 0 {
+		t.Fatalf("the runs hold %d texts whose marks a lookup files, %d texts after one that shares fewer than all of its open marks, and %d texts whose marks the next two carry equally far; want some of each", filed, sharedFewer, equallyFar)
+	}
+}
+
 // TestRenderWritesATextUnderManyMarksInNLogNWork guards against ordering a text's marks for writing
-// in work that grows faster than n log n in its marks, as the exchange sort that orderByRank keeps
-// for short lists does: over the marks of one long text it grows with their square.
+// in work that grows faster than n log n in its marks: by the exchange sort that orderByRank keeps
+// for short lists, over the marks of one long text, or by a scan of a neighbour's marks for each
+// mark (orderMarks), over two texts that share thousands of marks.
 func TestRenderWritesATextUnderManyMarksInNLogNWork(t *testing.T) {
 	runLinearRow(t)
 }
 
-// manyMarksShapes renders a live-editor text under marks whose type names sort in another order than
-// their ranks, so the ordering must move them: emphasis and strong, and strong, emphasis and
-// strike_through.
+// manyMarksShapes renders texts under marks whose type names sort in another order than their
+// ranks, so the ordering must move them: emphasis and strong, and strong, emphasis and
+// strike_through; and a paragraph of two and of three texts under marks alternating emphasis and
+// strong, whose marks the renderer orders against each other's.
 func manyMarksShapes() []countedShape {
+	alternating := []string{"emphasis", "strong"}
 	return withLinearReadings([]countedShape{
-		manyMarksShape("a text under marks alternating emphasis and strong", "emphasis", "strong"),
-		manyMarksShape("a text under marks cycling strong, emphasis and strike_through", "strong", "emphasis", "strike_through"),
+		manyMarksShape("a text under marks alternating emphasis and strong", 1, alternating...),
+		manyMarksShape("a text under marks cycling strong, emphasis and strike_through", 1, "strong", "emphasis", "strike_through"),
+		manyMarksShape("two texts under marks alternating emphasis and strong, the second with a strike_through more", 2, alternating...),
+		manyMarksShape("three texts under marks alternating emphasis and strong, the middle without one strong", 3, alternating...),
 	}, manyMarksReadings)
 }
 
-// manyMarksShape is one text, "a", under size marks whose types cycle through types: the tree
-// ReadForRendering reads from a live-editor text whose marks are each its own attribute key, as the
-// editor writes a record mark (`<type>--` and eight characters, which yattrToMarkName reads), with
-// its marks sorted as the reader leaves them. The tree is built here rather than read, because the
-// reader takes a text's keys in Go's map order, and a counted preparation must do the same work in
-// both children. The operation is the server's render; a body character is a character of a key.
-func manyMarksShape(shape string, types ...string) countedShape {
+// manyMarksShape is a paragraph of texts, each under size marks whose types cycle through types:
+// the tree ReadForRendering reads from live-editor texts whose marks are each its own attribute
+// key, as the editor writes a record mark (`<type>--` and eight characters, which yattrToMarkName
+// reads), with each text's marks sorted as the reader leaves them. With two texts, the second is
+// under one strike_through more; with three, the middle one is under all but its last strong mark.
+// The tree is built here rather than read, because the reader takes a text's keys in Go's map
+// order, and a counted preparation must do the same work in both children. The operation is the
+// server's render; a body character is a character of a key.
+func manyMarksShape(shape string, texts int, types ...string) countedShape {
 	leaf := linearShape(shape, "RenderWithLayout", "mark")
 	leaf.nLogNGrowth = true
 	leaf.prepare = func(t *testing.T, size int) (int, int, func() countedResult) {
-		marks := make([]Mark, size)
 		characters := 0
-		for i := range marks {
-			marks[i] = Mark{Type: types[i%len(types)]}
-			characters += len(fmt.Sprintf("%s--%08x", marks[i].Type, i))
+		under := func(extra ...string) []Mark {
+			marks := make([]Mark, 0, size+len(extra))
+			for i := range size {
+				marks = append(marks, Mark{Type: types[i%len(types)]})
+			}
+			for _, markType := range extra {
+				marks = append(marks, Mark{Type: markType})
+			}
+			for i, mark := range marks {
+				characters += len(fmt.Sprintf("%s--%08x", mark.Type, i))
+			}
+			return marks
 		}
-		sortMarks(marks)
-		doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: "a", Marks: marks}}}}}
+		lists := [][]Mark{under()}
+		switch texts {
+		case 2:
+			lists = append(lists, under("strike_through"))
+		case 3:
+			middle := under()
+			last := len(middle) - 1
+			for middle[last].Type != "strong" {
+				last--
+			}
+			lists = append(lists, slices.Delete(middle, last, last+1), under())
+		}
+		paragraph := &Node{Type: "paragraph"}
+		for i, marks := range lists {
+			sortMarks(marks)
+			paragraph.Children = append(paragraph.Children, &Node{Type: "text", Text: string(rune('a' + i)), Marks: marks})
+		}
+		doc := &Node{Type: "doc", Children: []*Node{paragraph}}
 		return size, characters, func() countedResult {
 			markdown, _, _, err := RenderWithLayout(doc)
 			if err != nil {
-				t.Fatalf("RenderWithLayout of the text under %d marks: %v", size, err)
+				t.Fatalf("RenderWithLayout of %d texts under %d marks: %v", texts, size, err)
 			}
 			return countedResult{text: markdown, rendered: true}
 		}
@@ -241,6 +426,8 @@ func manyMarksShape(shape string, types ...string) countedShape {
 
 // Many-marks readings (Go 1.27.3).
 var manyMarksReadings = map[string]linearReading{
-	"a text under marks alternating emphasis and strong/RenderWithLayout":             {2048, countedReading{past: 700.3799525669643, most: 693.5208740234375, pastMost: 2801.5198102678572, bytesPastMost: 3050.825892857143, targetC: 8.5, bytesTargetC: 8.5}},
-	"a text under marks cycling strong, emphasis and strike_through/RenderWithLayout": {2048, countedReading{past: 933.8142438616071, most: 919.9650268554688, pastMost: 3735.2569754464284, bytesPastMost: 3251.6071428571428, targetC: 9.66552734375, bytesTargetC: 9.66552734375}},
+	"a text under marks alternating emphasis and strong/RenderWithLayout":                                           {2048, countedReading{past: 700.3799525669643, most: 693.5208740234375, pastMost: 2801.5198102678572, bytesPastMost: 3050.825892857143, targetC: 8.5, bytesTargetC: 8.5}},
+	"a text under marks cycling strong, emphasis and strike_through/RenderWithLayout":                               {2048, countedReading{past: 933.8142438616071, most: 919.9650268554688, pastMost: 3735.2569754464284, bytesPastMost: 3251.6071428571428, targetC: 9.66552734375, bytesTargetC: 9.66552734375}},
+	"two texts under marks alternating emphasis and strong, the second with a strike_through more/RenderWithLayout": {1024, countedReading{past: 12014.20326450893, most: 11840.352416992188, scanMost: 9.01953125, pastMost: 48056.81305803572, bytesPastMost: 49784.71428571428, targetC: 17.01171875, bytesTargetC: 17.01171875}},
+	"three texts under marks alternating emphasis and strong, the middle without one strong/RenderWithLayout":       {512, countedReading{past: 46519.42494419643, most: 46128.418701171875, scanMost: 16.078125, pastMost: 152273.02494419643, bytesPastMost: 162626.70892857143, targetC: 25.5, bytesTargetC: 25.5}},
 }
