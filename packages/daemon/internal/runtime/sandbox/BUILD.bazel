@@ -181,7 +181,6 @@ go_test(
         "live_sessions_test.go",
         "live_setup_pure_test.go",
         "live_setup_test.go",
-        "live_setup_unit_test.go",
         "live_test.go",
         "long_prompt_test.go",
         "main_test.go",
