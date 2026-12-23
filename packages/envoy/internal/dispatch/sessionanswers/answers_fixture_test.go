@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -536,20 +535,13 @@ func (f *answersFixture) event(owner eventOwner, eventType string, actor model.A
 }
 
 // publishedSessions is each session whose own topic destinations hold, in their order and each
-// once, as the catch-up pass reads a published event's subjects: the form of a topic
-// (contracts.TopicForms) that is a session's own topic of one token. An owner's, a role's or an
-// intent's topic names no session.
+// once, as the catch-up pass reads a published event's subjects (contracts.SessionOfSubject). An
+// owner's, a role's or an intent's topic names no session.
 func publishedSessions(destinations []string) []string {
 	var sessions []string
 	for _, topic := range destinations {
-		for _, form := range contracts.TopicForms(topic) {
-			session, found := strings.CutPrefix(form, contracts.AgentTopicPrefix)
-			if found && session != "" && !strings.Contains(session, ".") {
-				if !slices.Contains(sessions, session) {
-					sessions = append(sessions, session)
-				}
-				break
-			}
+		if session, ok := contracts.SessionOfSubject(topic); ok && !slices.Contains(sessions, session) {
+			sessions = append(sessions, session)
 		}
 	}
 	return sessions

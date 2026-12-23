@@ -737,7 +737,8 @@ type outcome struct {
 // lookupPathRecipients is the rows of event when it has no mark, an older build's that the
 // lookups routed: one for each session or role destination of a route in its list, whoever the
 // batch reached, with that destination's reason and its place in the list, counted from 1. An
-// owner subject and a relay intent get none, and a marked event none at all.
+// owner subject and a relay intent get none, nor does an addressee past the store's address
+// bound, and a marked event none at all.
 func lookupPathRecipients(event *batchEvent) []eventRecipient {
 	if event.marked {
 		return nil
@@ -754,6 +755,12 @@ func lookupPathRecipients(event *batchEvent) []eventRecipient {
 				continue
 			}
 			row.Kind, row.Addressee = model.RecipientKindSession, session
+		}
+		// event_recipients keys a row by its addressee, and Postgres refuses an index row past
+		// about 2,704 bytes: one such row would fail the batch's one record statement and hold
+		// back every event of the owner. The write leaves the same addressees out of its rows.
+		if !graphstore.AddressFits(row.Addressee) {
+			continue
 		}
 		rows = append(rows, row)
 	}
@@ -1906,7 +1913,11 @@ func failedMentionsOf(event model.Event, look lookup, d *destinations) (map[stri
 // ask's thread is its followers' (addFollowerRoutes), and so does a new comment that heads a
 // thread, which nobody can have left yet.
 func eventThread(event model.Event) string {
-	return recipients.EventThread(event.Type, payloadString(event.Payload, "ask_id"), payloadString(event.Payload, "reply_to"), payloadString(event.Payload, "id"))
+	return recipients.EventThread(event.Type, recipients.Payload{
+		ID:      payloadString(event.Payload, "id"),
+		AskID:   payloadString(event.Payload, "ask_id"),
+		ReplyTo: payloadString(event.Payload, "reply_to"),
+	})
 }
 
 type threadLeave struct {

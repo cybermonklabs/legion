@@ -187,14 +187,14 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 		observer := storetest.SecondProcess(t, database)
 		var batches int
 		var commitErr error
-		var afterFirst map[int64][]catchUpRow
+		var afterFirst map[int64][]storetest.RecipientRow
 		pass := passOn(t, database, catchUpOptions{Batch: 1, AfterBatch: func() {
 			batches++
 			switch batches {
 			case 1:
 				commitErr = open.Commit(context.Background())
 			case 2:
-				afterFirst = readCatchUpRows(t, observer, []int64{first.ID, second.ID})
+				afterFirst = storetest.ReadRecipientRows(t, observer, []int64{first.ID, second.ID})
 			}
 		}})
 		if commitErr != nil {
@@ -274,27 +274,27 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 		t.Parallel()
 		database := catchUpDatabase(t)
 		event := aPersonsComment(t, database)
-		recorded := []catchUpRow{
-			{kind: "session", addressee: "session-route", reason: "route", place: 1, personWords: true, atCommit: true},
-			{kind: "session", addressee: "session-claimant", reason: "claimant", place: 2, personWords: true, atCommit: true},
+		recorded := []storetest.RecipientRow{
+			{Kind: "session", Addressee: "session-route", Reason: "route", Place: 1, PersonWords: true, AtCommit: true},
+			{Kind: "session", Addressee: "session-claimant", Reason: "claimant", Place: 2, PersonWords: true, AtCommit: true},
 		}
-		markWithRows(t, database, event.ID, recorded)
+		storetest.MarkWithRows(t, database, event.ID, model.PersonWordsEventTypesSQL, recorded)
 		published := publishAsAnOlderOutbox(t, database, event.ID,
 			contracts.DispatchIssueSubject("TT", "T-1", event.Type),
 			contracts.LegacyAgentSubject("session-route"), contracts.LegacyAgentSubject("session-other"))
 		pastTheCatchUpMargin(t, database, published)
 		passOn(t, database, catchUpOptions{})
-		var got []catchUpRow
-		for _, row := range readCatchUpRows(t, database, []int64{event.ID})[event.ID] {
-			if row.reason == "published" {
-				row.place = 0
+		var got []storetest.RecipientRow
+		for _, row := range storetest.ReadRecipientRows(t, database, []int64{event.ID})[event.ID] {
+			if row.Reason == "published" {
+				row.Place = 0
 			}
 			got = append(got, row)
 		}
 		want := append(slices.Clone(recorded),
-			catchUpRow{kind: "session", addressee: "session-other", reason: "published", personWords: true})
-		slices.SortFunc(got, func(a, b catchUpRow) int { return strings.Compare(a.addressee, b.addressee) })
-		slices.SortFunc(want, func(a, b catchUpRow) int { return strings.Compare(a.addressee, b.addressee) })
+			storetest.RecipientRow{Kind: "session", Addressee: "session-other", Reason: "published", PersonWords: true})
+		slices.SortFunc(got, func(a, b storetest.RecipientRow) int { return strings.Compare(a.Addressee, b.Addressee) })
+		slices.SortFunc(want, func(a, b storetest.RecipientRow) int { return strings.Compare(a.Addressee, b.Addressee) })
 		if !slices.Equal(got, want) {
 			t.Fatalf("the event holds the rows %+v; want the write's rows as it recorded them and a published row for the session they do not name, %+v", got, want)
 		}
@@ -438,7 +438,7 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 		acrossTheMove := aPersonsComment(t, database)
 		publishAsAnOlderOutbox(t, database, acrossTheMove.ID, contracts.LegacyAgentSubject("session-a"))
 		passUntil(t, database, "the rows of a publish after a transaction open across the move", func() bool {
-			return len(readCatchUpRows(t, database, []int64{acrossTheMove.ID})[acrossTheMove.ID]) > 0
+			return len(storetest.ReadRecipientRows(t, database, []int64{acrossTheMove.ID})[acrossTheMove.ID]) > 0
 		})
 		requirePublishedRows(t, database, acrossTheMove.ID, "session-a")
 		if err := open.Rollback(ctx); err != nil {
@@ -449,7 +449,7 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 		goneLive := aPersonsComment(t, database)
 		publishAsAnOlderOutbox(t, database, goneLive.ID, contracts.LegacyAgentSubject("session-b"))
 		passUntil(t, database, "the rows of a publish of a process that went live after the move", func() bool {
-			return len(readCatchUpRows(t, database, []int64{goneLive.ID})[goneLive.ID]) > 0
+			return len(storetest.ReadRecipientRows(t, database, []int64{goneLive.ID})[goneLive.ID]) > 0
 		})
 		requirePublishedRows(t, database, goneLive.ID, "session-b")
 
@@ -469,7 +469,7 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 		unlisted := aPersonsComment(t, database)
 		publishAsAnOlderOutbox(t, database, unlisted.ID, contracts.LegacyAgentSubject("session-c"))
 		passUntil(t, database, "the rows of a publish of a process the live list does not show", func() bool {
-			return len(readCatchUpRows(t, database, []int64{unlisted.ID})[unlisted.ID]) > 0
+			return len(storetest.ReadRecipientRows(t, database, []int64{unlisted.ID})[unlisted.ID]) > 0
 		})
 		requirePublishedRows(t, database, unlisted.ID, "session-c")
 	})
@@ -673,69 +673,16 @@ func catchUpCursor(t *testing.T, database *store.Store) (*time.Time, *int64) {
 	return &at, &eventID
 }
 
-// catchUpRow is one event_recipients row, as a test of the catch-up reads and writes it.
-type catchUpRow struct {
-	kind, addressee, reason string
-	place                   int64
-	personWords, atCommit   bool
-}
-
-// readCatchUpRows reads the event_recipients rows of ids, each event's in place order.
-func readCatchUpRows(t *testing.T, database *store.Store, ids []int64) map[int64][]catchUpRow {
-	t.Helper()
-	rows, err := database.Pool.Query(t.Context(), `
-		select event_id, addressee_kind, addressee, reason, place, person_words, at_commit
-		from event_recipients where event_id = any($1::bigint[])
-		order by event_id, place
-	`, ids)
-	if err != nil {
-		t.Fatalf("read the event_recipients rows of %d events: %v", len(ids), err)
-	}
-	defer rows.Close()
-	recorded := map[int64][]catchUpRow{}
-	for rows.Next() {
-		var eventID int64
-		var row catchUpRow
-		if err := rows.Scan(&eventID, &row.kind, &row.addressee, &row.reason, &row.place, &row.personWords, &row.atCommit); err != nil {
-			t.Fatalf("read an event_recipients row: %v", err)
-		}
-		recorded[eventID] = append(recorded[eventID], row)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the event_recipients rows of %d events: %v", len(ids), err)
-	}
-	return recorded
-}
-
-// markWithRows writes eventID's mark and rows as a write records them at its commit: each row
-// written at the commit, with its event's time and whether its event is a person's words
-// (model.PersonWordsEventTypesSQL).
-func markWithRows(t *testing.T, database *store.Store, eventID int64, rows []catchUpRow) {
-	t.Helper()
-	batch := &pgx.Batch{}
-	batch.Queue(`insert into event_recipients_written (event_id) values ($1)`, eventID)
-	for _, row := range rows {
-		batch.Queue(`
-			insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
-			select id, $2, $3, $4, $5, actor->>'kind' = 'user' and type in `+model.PersonWordsEventTypesSQL+`, true, created_at
-			from events where id = $1
-		`, eventID, row.kind, row.addressee, row.reason, row.place)
-	}
-	if err := database.Pool.SendBatch(t.Context(), batch).Close(); err != nil {
-		t.Fatalf("write the mark and the rows of event %d: %v", eventID, err)
-	}
-}
-
 // requirePublishedRows fails unless eventID's rows are one published row for each of sessions, in
 // that place order, each of a person's words and none written at the commit.
 func requirePublishedRows(t *testing.T, database *store.Store, eventID int64, sessions ...string) {
 	t.Helper()
 	var got []string
-	for _, row := range readCatchUpRows(t, database, []int64{eventID})[eventID] {
-		if row.kind != "session" || row.reason != "published" || row.atCommit || !row.personWords {
+	for _, row := range storetest.ReadRecipientRows(t, database, []int64{eventID})[eventID] {
+		if row.Kind != "session" || row.Reason != "published" || row.AtCommit || !row.PersonWords {
 			t.Fatalf("event %d holds the row %+v; want a session's published row of a person's words, not written at the commit", eventID, row)
 		}
-		got = append(got, row.addressee)
+		got = append(got, row.Addressee)
 	}
 	if !slices.Equal(got, sessions) {
 		t.Fatalf("event %d's rows name %v; want %v", eventID, got, sessions)
@@ -744,7 +691,7 @@ func requirePublishedRows(t *testing.T, database *store.Store, eventID int64, se
 
 func requireNoRows(t *testing.T, database *store.Store, eventID int64, when string) {
 	t.Helper()
-	if rows := readCatchUpRows(t, database, []int64{eventID})[eventID]; len(rows) != 0 {
+	if rows := storetest.ReadRecipientRows(t, database, []int64{eventID})[eventID]; len(rows) != 0 {
 		t.Fatalf("%s event %d holds the rows %+v; want none", when, eventID, rows)
 	}
 }

@@ -10,14 +10,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// staticRecipientRules are the model's rules as the write's statement reads them, in SQL, since
-// package recipients imports no package of the server.
+// staticRecipientRules are the model's rules as the write's statement reads them, in SQL, and the
+// address bound it holds its rows to, since package recipients imports no package of the server.
 var staticRecipientRules = recipients.Rules{
 	MentionSession:      model.MentionSessionSQL,
 	MentionAbandoned:    model.MentionAbandonedSQL,
 	RoleRoutePattern:    model.RoleRoutePattern,
 	SessionRoutePattern: model.SessionRoutePattern,
 	PersonWordsTypes:    model.PersonWordsEventTypesSQL,
+	MaxAddressBytes:     model.MaxAddressBytes,
 }
 
 // queueStaticRecipients queues on batch the statement that writes event's static recipients into
@@ -52,7 +53,7 @@ func (b *Broker) queueStaticRecipients(batch *store.WriteBatch, event model.Even
 			if err := rows.Scan(&id, &issue, &route); err != nil {
 				return err
 			}
-			b.log().Warn("dispatch: the route of an event's issue does not parse, so the route reaches nobody",
+			b.log().Warn("dispatch: the route of an event's issue does not parse or names an addressee past the address bound, so the route reaches nobody",
 				"event_id", id, "issue", issue, "route", route)
 		}
 		return nil

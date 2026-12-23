@@ -12,8 +12,9 @@ body: |-
   reads no route, claim, follow, leave, credit or mention for it; the recipients a write answers
   come from the same rows. So a route or a claim that changes after a write no longer changes who
   receives that write's event. An event that a server before this release wrote has no mark: the
-  outbox chooses its recipients as before, and records them as rows. A route that does not parse
-  now writes no route row and holds back none of the event's other copies.
+  outbox chooses its recipients as before, and records them as rows. A route that does not parse,
+  or an addressee longer than 1,024 bytes, gets no row and holds back none of the event's other
+  copies; the write logs a warning naming such a route.
 
   An agent's answers read (`GET /api/v1/agents/{session_id}/answers` and its `/api/v2` successor)
   lists an item from its write's commit, before any copy is sent: a routed item from its rows, and

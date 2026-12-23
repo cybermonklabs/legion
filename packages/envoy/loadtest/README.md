@@ -104,7 +104,9 @@ same step before and after its change, and compares the two rows.
 | `replay_run.go` | The replay's sending (`loadgen run -source replay`): the setup taken from the bundle before the step, id resolution through `public.loadtest_replay_ids` and the run's own responses, one connection and one 60 s deadline per action, and the outbox wait after the drain (`-replay-outbox-wait`) |
 | `replay_edit.go` | The replay's edit ops: from the logged diff (`replace` of changed words, `insert` of an added paragraph) or substitutes, each one Dispatch 35efd326's edit route accepts on the client's text (The replay below); `TestReplayEditsBundle` (with `LOADTEST_REPLAY_BUNDLE`) replays every edit `replay-plan` plans at rate 1 against a model of those rules |
 | `replay_record.go` | The replay's per-run record: `summary.json` `replay` (Dispatch's CPU over the window from `/proc`, cores at the full rate, idle-corrected, drain, writes, saturation), `meta.json` `replay`, and the id record `replay-ids.jsonl` |
-| `recipients_parity.go` | `loadgen recipients-parity`: the comparison of the parity run's two replays, and the verdict of a figure measured again (`-remeasure`) (Recipient parity across two builds, below) |
+| `recipients_parity.go` | `loadgen recipients-parity`: the comparison of the parity run's two replays (Recipient parity across two builds, below) |
+| `recipients_parity_read.go` | The comparison's reads: each run's events, rows and marks, the base's changes and credits, and each step's `dispatch.log` |
+| `recipients_parity_remeasure.go` | `loadgen recipients-parity -remeasure`: the verdict of a figure measured again |
 | `replay-seed-len16.patch` | The allocation-free `len16` that `stack.sh replay-seed` applies to Dispatch at 35efd326 for the seed, with its tests (The replay, below) |
 | `zz_loadtest_pprof.go.txt` | The pprof listener a Dispatch tree without `cmd/dispatch/pprof.go` gets when `stack.sh` builds it from another commit |
 | `commit-trigger.sql` | The commit-time trigger for the delivery latency from commit |
@@ -2984,12 +2986,12 @@ none, and `replay.outbox_wait.ended`) and `replay-ids.jsonl`.
   `public.loadtest_replay_ids` and the step's `replay-ids.jsonl`, and as themselves otherwise, so
   the objects each run created under ids of its own match.
 - *The base's recipients* are the sessions and roles of the event's `published_destinations` and
-  `refused_destinations`, each subject read by the first of its forms (`contracts.TopicForms`)
-  that is `notifications.agent.` and one literal session, as the store's catch-up pass reads a
-  session, or `notifications.role.`, a project and one literal role: an owner's subject, an
-  `intent:` subject and a wildcard reach neither, so they are none. *The head's* are the
-  addressees of its rows with `at_commit` true. A role reads as its project and name, whichever
-  form it was written in.
+  `refused_destinations`: a subject's session as the store's catch-up pass reads one
+  (`contracts.SessionOfSubject`, the first of its forms that is `notifications.agent.` and one
+  literal session), or the first of its forms that is `notifications.role.`, a project and one
+  literal role: an owner's subject, an `intent:` subject and a wildcard reach neither, so they are
+  none. *The head's* are the addressees of its rows with `at_commit` true. A role reads as its
+  project and name, whichever form it was written in.
 - *The mention rule.* On an event that holds a taken attempt of its own mention intents
   (`delivery_intents.event_id`, its `comment_deliveries` attempt `sent` or `queued`) in either
   run's database, each session that holds such an attempt in either leaves both sides, and so does
@@ -3006,21 +3008,29 @@ none, and `replay.outbox_wait.ended`) and `replay-ids.jsonl`.
   `published` row.
 - *The move to commit time.* A difference is listed apart, and counted, not failed, where a change
   the base committed after the event's `created_at` and by its `published_at` names the addressee
-  and is about what the event's rows read: a claim or release (`issue.claimed`, `issue.released`,
-  which names the session on each side) of the event's issue; a route change of its issue
-  (`issue.updated` or `issue.closed` whose `changed` holds `route`, which names the route it set and
-  the route it left, the route of the issue's latest earlier `issue.created`, `issue.updated` or
-  `issue.closed`); a follow or a leave of the event's ask (`ask.follower_*`, by its `ask_id`) or of
-  its thread (`thread.follower_*`, by its `comment_id`); a credit (`artifact.created`,
-  `artifact.version`, `artifact.human_edited` by the addressee) of the event's document or of its
-  issue's primary document; a later comment by the addressee in the event's thread; or a mention
-  intent of the event's comment that settled `failed` or `refused` in that time. So is a
-  difference whose addressee is a credit of the event's document or of its issue's primary
-  document (by the head's `credit` row, or by `artifacts.created_by` and `artifact_versions.authors`
-  in the base's database), where the issue gained or lost its route or its session claim in that
-  time. A route or a claim that moved from one holder to another gained and lost nothing, and a
-  route change with no earlier event that holds the route names only the route it set, and lost
-  the route only where it set none.
+  and moves an arm of the route table that the event admits, as `recipients.Arms` reads the
+  event's type, `notify`, actor, owner and payload: a claim or release (`issue.claimed`,
+  `issue.released`, which names the session on each side) of the event's issue moves the
+  claimant's arm (2); a route change of its issue (`issue.updated` or `issue.closed` whose
+  `changed` holds `route`, which names the route it set and the route it left, the route of the
+  issue's latest earlier `issue.created`, `issue.updated` or `issue.closed`, each as
+  `model.ParseRoute` reads it) the route's (1); a follow or a leave of the event's ask
+  (`ask.follower_*`, by its `ask_id`), or a session's comment in the ask's thread, which follows
+  the ask, the followers' (5); a follow or a leave of the event's thread (`thread.follower_*`, by
+  its `comment_id`), or a later comment by the addressee in it, the arms that read the thread's
+  members or its leavers (3 and 4a to 4c, the thread as `recipients.EventThread` reads it); a
+  credit (`artifact.created`, `artifact.version`, `artifact.human_edited` by the addressee) of its
+  issue's primary document the spec's credits (3), and one of the event's document the arms that
+  read that document's credits (4a, 4b and 4f). So is a difference where a mention intent of the
+  event's comment for the addressee settled `failed` or `refused` in that time, and one whose
+  addressee is a credit (by the head's `credit` row, or by `artifacts.created_by` and
+  `artifact_versions.authors` in the base's database) of the issue's primary document, on an event
+  that admits arm 3, where the issue gained or lost its route or its session claim in that time, or
+  of the event's document, on an event that admits arm 4a or 4b and whose claimant hears it
+  (`recipients.TellsClaimant`), where the issue gained or lost its session claim. A route or a
+  claim that moved from one holder to another gained and lost nothing, and a route change with no
+  earlier event that holds the route names only the route it set, and lost the route only where it
+  set none.
 - *The report* prints the compared events by type and by the head's reasons, the counts taken out
   and set aside, how each step's outbox wait ended, each differing event, each event moved to
   commit time with its addressee and the change, the unmatched events, the head events whose sends

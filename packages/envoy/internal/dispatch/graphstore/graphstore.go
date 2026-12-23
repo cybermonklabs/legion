@@ -68,7 +68,7 @@ const NoEvent int64 = 0
 // answering that row, and no stream stops on it (a role name of 1,400 bytes once stopped an
 // issue's outbox for good). The census counts each such address as a class of its own, not as a
 // difference (internal/dispatch/graphcensus).
-const MaxAddressBytes = 1024
+const MaxAddressBytes = model.MaxAddressBytes
 
 // AddressFits is whether address is inside that bound, the one question every writer of this
 // store asks of each node id and each relation end before it writes it.

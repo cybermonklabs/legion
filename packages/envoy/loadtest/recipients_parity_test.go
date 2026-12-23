@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 )
 
 // parityAt is a minute of the replayed window, from 22:55:00.
@@ -374,13 +375,23 @@ func TestRecipientsParityHeadSendsAgainstRows(t *testing.T) {
 
 // TestRecipientsParityApartRule: a difference is listed apart, as the move to commit time, where a
 // change the base committed between the event's creation and its publish names the addressee and
-// is about what the event's rows read (a claim or a route of its issue, a follow or a leave of its
-// ask or its thread, a credit of its document or of its issue's primary document, a later comment
-// in its thread, a failed mention attempt of its comment), or where the addressee is a credit of
-// the primary document or of the document and the issue gained or lost its route or its session
-// claim in that time; every other difference counts. The event is comment c1, which heads its
-// thread, in the thread of ask ask-1, on document doc-1 of issue LINUX-1.
+// moves an arm of the route table that the event admits (recipients.Arms): a claim of its issue
+// moves the claimant's arm, a route of its issue the route's, a follow or a leave of its ask, or a
+// session's comment in the ask's thread, the followers', a follow or a leave of its thread, or a
+// later comment in it, the arms that read the thread, a credit of its issue's primary document the
+// spec's arm, and a credit of its document the arms that read that document's credits; or where a
+// mention attempt of its comment failed; or where the addressee is a credit that such an arm reads
+// behind the issue's route or session claim, and the issue gained or lost that route or claim in
+// that time. Every other difference counts. The event is a person's reply to comment c1, which
+// heads its thread on document doc-1 of issue LINUX-1, unless the case names a session's reply
+// there, a person's comment in the thread of ask ask-1 on the issue, or a person's answer to it.
 func TestRecipientsParityApartRule(t *testing.T) {
+	const (
+		thread     = "5b0f7a3e-2c41-4d8e-9f16-0a7c3e5d2b81" // c1
+		reply      = "c2e4a6f8-1b3d-4e5f-8a7b-9c0d1e2f3a4b"
+		ask        = "8d3a1f6c-7e2b-4a9d-b5c0-3f1e6a8d2c47" // ask-1
+		askComment = "e1f2a3b4-c5d6-4e7f-8a9b-0c1d2e3f4a5b"
+	)
 	session := func(id string) parityAddressee { return parityAddressee{Kind: "session", ID: id} }
 	sessions := func(ids ...string) []parityAddressee {
 		out := make([]parityAddressee, len(ids))
@@ -390,8 +401,25 @@ func TestRecipientsParityApartRule(t *testing.T) {
 		return out
 	}
 	lead := parityAddressee{Kind: "role", ID: "LINUX.lead"}
+	event := func(id int64, on string) parityEvent {
+		ev := parityPublished(id, 1, "comment.created", reply)
+		ev.Notify, ev.ActorKind, ev.ActorID = true, "user", "alice"
+		ev.Document, ev.Payload = "doc-1", recipients.Payload{ID: reply, ReplyTo: thread}
+		switch on {
+		case "session's reply":
+			ev.Notify, ev.ActorKind, ev.ActorID = false, "session", "ses-writer"
+		case "ask comment":
+			ev.PayloadID, ev.Document, ev.Ask = askComment, "", ask
+			ev.Payload = recipients.Payload{ID: askComment, AskID: ask}
+		case "answer":
+			ev.Type, ev.PayloadID, ev.Document, ev.Ask = "ask.answered", ask, "", ask
+			ev.Payload = recipients.Payload{ID: ask}
+		}
+		return ev
+	}
 	cases := []struct {
 		name     string
+		on       string   // the event where it is not a person's reply: "session's reply", "ask comment" or "answer"
 		base     []string // the base event's session subjects
 		rows     []parityRow
 		changes  []parityChange
@@ -405,20 +433,24 @@ func TestRecipientsParityApartRule(t *testing.T) {
 			base: []string{"ses-c"}, changes: []parityChange{{At: parityAt(13), Kind: parityChangeClaim, Issue: "LINUX-1", Names: sessions("ses-c")}}},
 		{name: "a claim on another issue excuses nothing",
 			base: []string{"ses-c"}, changes: []parityChange{{At: parityAt(11), Kind: parityChangeClaim, Issue: "LINUX-2", Names: sessions("ses-c")}}},
+		{name: "a claim excuses nothing on a session's reply, which tells no claimant", on: "session's reply",
+			base: []string{"ses-c"}, changes: []parityChange{{At: parityAt(11), Kind: parityChangeClaim, Issue: "LINUX-1", Names: sessions("ses-c")}}},
 		{name: "a leave of the event's thread names the session the head kept",
-			rows: []parityRow{atCommit("session", "ses-l", "author")}, changes: []parityChange{{At: parityAt(11), Kind: parityChangeLeave, Issue: "LINUX-1", Thread: "c1", Names: sessions("ses-l")}}, moved: true},
+			rows: []parityRow{atCommit("session", "ses-l", "author")}, changes: []parityChange{{At: parityAt(11), Kind: parityChangeLeave, Issue: "LINUX-1", Thread: thread, Names: sessions("ses-l")}}, moved: true},
 		{name: "a leave of another thread of the issue excuses nothing",
 			rows: []parityRow{atCommit("session", "ses-l", "author")}, changes: []parityChange{{At: parityAt(11), Kind: parityChangeLeave, Issue: "LINUX-1", Thread: "c9", Names: sessions("ses-l")}}},
-		{name: "a follow of the event's ask names the follower the base reached",
-			base: []string{"ses-f"}, changes: []parityChange{{At: parityAt(11), Kind: parityChangeFollow, Issue: "LINUX-1", Ask: "ask-1", Names: sessions("ses-f")}}, moved: true},
-		{name: "a follow of another ask of the issue excuses nothing",
+		{name: "a follow of the event's ask names the follower the base reached", on: "ask comment",
+			base: []string{"ses-f"}, changes: []parityChange{{At: parityAt(11), Kind: parityChangeFollow, Issue: "LINUX-1", Ask: ask, Names: sessions("ses-f")}}, moved: true},
+		{name: "a follow of another ask of the issue excuses nothing", on: "ask comment",
 			base: []string{"ses-f"}, changes: []parityChange{{At: parityAt(11), Kind: parityChangeFollow, Issue: "LINUX-1", Ask: "ask-2", Names: sessions("ses-f")}}},
+		{name: "a session's comment in the ask's thread names the follower the base reached on its answer", on: "answer",
+			base: []string{"ses-f"}, changes: []parityChange{{At: parityAt(11), Kind: parityChangeComment, Issue: "LINUX-1", Ask: ask, Names: sessions("ses-f")}}, moved: true},
 		{name: "a later comment in the same thread by the addressee",
-			base: []string{"ses-t"}, changes: []parityChange{{At: parityAt(11), Kind: parityChangeComment, Issue: "LINUX-1", Thread: "c1", Names: sessions("ses-t")}}, moved: true},
+			base: []string{"ses-t"}, changes: []parityChange{{At: parityAt(11), Kind: parityChangeComment, Issue: "LINUX-1", Thread: thread, Names: sessions("ses-t")}}, moved: true},
 		{name: "a later comment in another thread excuses nothing",
 			base: []string{"ses-t"}, changes: []parityChange{{At: parityAt(11), Kind: parityChangeComment, Issue: "LINUX-1", Thread: "c9", Names: sessions("ses-t")}}},
 		{name: "a mention attempt of the comment that failed after the commit",
-			base: []string{"ses-f"}, changes: []parityChange{{At: parityAt(11), Kind: parityChangeMention, Comment: "c1", Names: sessions("ses-f")}}, moved: true},
+			base: []string{"ses-f"}, changes: []parityChange{{At: parityAt(11), Kind: parityChangeMention, Comment: reply, Names: sessions("ses-f")}}, moved: true},
 		{name: "a credit change on the event's document names the credit",
 			base: []string{"ses-k"}, changes: []parityChange{{At: parityAt(11), Kind: parityChangeCredit, Issue: "LINUX-1", Document: "doc-1", Names: sessions("ses-k")}}, moved: true},
 		{name: "a credit change on the issue's primary document names the credit",
@@ -427,9 +459,15 @@ func TestRecipientsParityApartRule(t *testing.T) {
 		{name: "a credit change on another document of the issue excuses nothing",
 			base: []string{"ses-k"}, primary: map[string]string{"LINUX-1": "spec-1"},
 			changes: []parityChange{{At: parityAt(11), Kind: parityChangeCredit, Issue: "LINUX-1", Document: "doc-2", Names: sessions("ses-k")}}},
+		{name: "a credit change on the issue's primary document excuses nothing on an answer, which reads no credit", on: "answer",
+			base: []string{"ses-k"}, primary: map[string]string{"LINUX-1": "spec-1"},
+			changes: []parityChange{{At: parityAt(11), Kind: parityChangeCredit, Issue: "LINUX-1", Document: "spec-1", Names: sessions("ses-k")}}},
 		{name: "a credit of the primary document where the issue lost its route",
 			base: []string{"ses-k"}, primary: map[string]string{"LINUX-1": "spec-1"}, document: map[string][]string{"spec-1": {"ses-k"}},
 			changes: []parityChange{{At: parityAt(11), Kind: parityChangeRoute, Issue: "LINUX-1", Names: []parityAddressee{lead}, GainedOrLost: true}}, moved: true},
+		{name: "a credit of the primary document where the issue lost its route excuses nothing on an answer", on: "answer",
+			base: []string{"ses-k"}, primary: map[string]string{"LINUX-1": "spec-1"}, document: map[string][]string{"spec-1": {"ses-k"}},
+			changes: []parityChange{{At: parityAt(11), Kind: parityChangeRoute, Issue: "LINUX-1", Names: []parityAddressee{lead}, GainedOrLost: true}}},
 		{name: "a credit of the document where the issue gained its session claim",
 			base: []string{"ses-k"}, document: map[string][]string{"doc-1": {"ses-k"}},
 			changes: []parityChange{{At: parityAt(11), Kind: parityChangeClaim, Issue: "LINUX-1", Names: sessions("ses-other"), GainedOrLost: true}}, moved: true},
@@ -458,10 +496,9 @@ func TestRecipientsParityApartRule(t *testing.T) {
 		for _, s := range c.base {
 			subjects = append(subjects, paritySession(s))
 		}
-		base := parityPublished(101, 1, "comment.created", "c1", subjects...)
-		base.Document, base.Ask = "doc-1", "ask-1"
-		head := parityPublished(201, 1, "comment.created", "c1")
-		head.Document, head.Ask = "doc-1", "ask-1"
+		base := event(101, c.on)
+		base.Published = subjects
+		head := event(201, c.on)
 		head.Rows = c.rows
 		// The head's outbox sent to its rows, so only the base and the head differ.
 		for _, row := range c.rows {
@@ -487,12 +524,13 @@ func TestRecipientsParityApartRule(t *testing.T) {
 
 // TestRecipientsParityChangeOf: a claim names the session on each side and gained or lost the
 // session claim only where one side alone holds a session; a route change names the route it left
-// (the latest earlier issue event's) and the route it set, and gained or lost the route only where
-// one of them is none, which it cannot tell where no earlier event holds the route; a follow or a
-// leave names its session and its ask or its thread's root; a session's version names it and its
-// document; a session's comment names it and its thread's root. A person's version, an issue
-// update that left the route alone and a removed subscription, which no other event's row reads,
-// are no change.
+// (the latest earlier issue event's) and the route it set, each as model.ParseRoute reads it, so a
+// route it refuses names nobody, and gained or lost the route only where one of them is none, which
+// it cannot tell where no earlier event holds the route; a follow or a leave names its session and
+// its ask or its thread's root; a session's version names it and its document; a session's comment
+// names it and its thread's root, or, in an ask's thread, the ask, which the comment follows. A
+// person's version, an issue update that left the route alone and a removed subscription, which no
+// other event's row reads, are no change.
 func TestRecipientsParityChangeOf(t *testing.T) {
 	at := parityAt(11)
 	route := func(before *string, after string) parityChangeRow {
@@ -500,7 +538,7 @@ func TestRecipientsParityChangeOf(t *testing.T) {
 			Payload: []byte(`{"key":"LINUX-1","changed":["route"],"route":` + after + `}`)}
 	}
 	text := func(s string) *string { return &s }
-	lead := parityAddressee{Kind: "role", ID: "LINUX.lead"}
+	lead := parityRoleOf("lead")
 	session := func(id string) parityAddressee { return parityAddressee{Kind: "session", ID: id} }
 	cases := []struct {
 		name string
@@ -526,8 +564,11 @@ func TestRecipientsParityChangeOf(t *testing.T) {
 			row:  route(text("session:ses-a"), `"session:ses-b"`),
 			want: parityChange{At: at, Kind: parityChangeRoute, Issue: "LINUX-1", Names: []parityAddressee{session("ses-a"), session("ses-b")}}, ok: true},
 		{name: "an issue with no route gains one",
-			row:  route(text(""), `"role:LINUX.lead"`),
+			row:  route(text(""), `"role:lead"`),
 			want: parityChange{At: at, Kind: parityChangeRoute, Issue: "LINUX-1", Names: []parityAddressee{lead}, GainedOrLost: true}, ok: true},
+		{name: "an issue gains a route that model.ParseRoute refuses",
+			row:  route(text(""), `"role:LINUX.lead"`),
+			want: parityChange{At: at, Kind: parityChangeRoute, Issue: "LINUX-1", GainedOrLost: true}, ok: true},
 		{name: "an issue loses its route",
 			row:  route(text("role:lead"), `null`),
 			want: parityChange{At: at, Kind: parityChangeRoute, Issue: "LINUX-1", Names: []parityAddressee{parityRoleOf("lead")}, GainedOrLost: true}, ok: true},
@@ -552,6 +593,9 @@ func TestRecipientsParityChangeOf(t *testing.T) {
 		{name: "a session's reply in a thread",
 			row:  parityChangeRow{At: at, Type: "comment.created", Issue: "LINUX-1", ActorKind: "session", ActorID: "ses-t", Payload: []byte(`{"id":"c2","reply_to":"c1"}`)},
 			want: parityChange{At: at, Kind: parityChangeComment, Issue: "LINUX-1", Thread: "c1", Names: []parityAddressee{session("ses-t")}}, ok: true},
+		{name: "a session's comment in an ask's thread",
+			row:  parityChangeRow{At: at, Type: "comment.created", Issue: "LINUX-1", ActorKind: "session", ActorID: "ses-f", Payload: []byte(`{"id":"c3","ask_id":"ask-1"}`)},
+			want: parityChange{At: at, Kind: parityChangeComment, Issue: "LINUX-1", Ask: "ask-1", Names: []parityAddressee{session("ses-f")}}, ok: true},
 	}
 	for _, c := range cases {
 		got, ok := parityChangeOf(c.row)
@@ -638,6 +682,9 @@ func TestRecipientsParityReport(t *testing.T) {
 	differingHead := parityPublished(202, 2, "comment.created", "c2", paritySession("ses-b"))
 	moved := parityPublished(103, 3, "comment.created", "c3", paritySession("ses-c"))
 	movedHead := parityPublished(203, 3, "comment.created", "c3")
+	for _, ev := range []*parityEvent{&moved, &movedHead} {
+		ev.Notify, ev.ActorKind, ev.ActorID = true, "user", "alice"
+	}
 	onlyBase := parityPublished(104, 4, "comment.created", "c4")
 	in := parityInput{
 		Base:    parityRun{Step: parityQuiet(), Events: []parityEvent{ok, differing, moved, onlyBase}},

@@ -9,12 +9,14 @@ import (
 	"github.com/google/uuid"
 )
 
-// Rules are the model's rules that the arms read, as SQL text, since this package imports no
-// package of the server: model.MentionSessionSQL and model.MentionAbandonedSQL,
-// model.RoleRoutePattern and model.SessionRoutePattern, and model.PersonWordsEventTypesSQL.
+// Rules are the model's rules that the arms and Statement read, since this package imports no
+// package of the server: as SQL text, model.MentionSessionSQL and model.MentionAbandonedSQL,
+// model.RoleRoutePattern and model.SessionRoutePattern, and model.PersonWordsEventTypesSQL; and
+// model.MaxAddressBytes, the longest addressee Statement records.
 type Rules struct {
 	MentionSession, MentionAbandoned                        func(row string) string
 	RoleRoutePattern, SessionRoutePattern, PersonWordsTypes string
+	MaxAddressBytes                                         int
 }
 
 // Event is what the arms read of an event: its type, whether it notifies (events.Broker.Notify),
@@ -181,11 +183,15 @@ func (a *armBuilder) uuid(id string) (string, bool) {
 	return a.param(parsed.String(), "uuid"), true
 }
 
+// routeOrder is the route arm's Order, by which Statement tells whether the route named anyone.
+const routeOrder = 1
+
 // route is arm 1: the route of the event's issue, or of its document's issue, a session row for
 // session:<id> and a role row for role:<name> (addRoute). A route that does not parse writes no
-// row, where the lookup path backs the event off, and Statement answers it for the write to name.
+// row, where the lookup path backs the event off, and neither does one whose addressee Statement
+// holds past the address bound; Statement answers either for the write to name.
 func (a *armBuilder) route() {
-	a.add(1, "1", `
+	a.add(routeOrder, "1", `
 	select 'route' as reason, routed.kind, routed.addressee, 0 as rank
 	from owner
 	cross join lateral `+a.parsed("owner.route")+` as routed (kind, addressee)
@@ -247,17 +253,20 @@ func TellsSpecCredits(eventType string, notify, onIssue bool) bool {
 // primaryCredits is arm 3: the sessions the issue's primary document credits, for an event
 // TellsSpecCredits admits on an issue with no route and no session claimant
 // (addPrimaryDocumentAuthors, ReachesSpecCredits), less the actor and the leavers of the event's
-// thread.
+// thread. The routing gate reads owner alone in a subquery, which Postgres runs once as a
+// one-time filter before the credits read and so skips that read for a routed or claimed issue,
+// as the outbox's takesPrimaryAuthors skips its lookup; beside the read in a join, the order of
+// the two would be the planner's.
 func (a *armBuilder) primaryCredits() {
 	if !TellsSpecCredits(a.event.Type, a.event.Notify, a.event.IssueKey != nil) {
 		return
 	}
 	const credit = "credited.session_id"
-	conditions := a.stays(a.notActor([]string{"owner.claimant = ''", "coalesce(owner.route, '') = ''"}, credit), credit)
+	const routing = "(select owner.claimant = '' and coalesce(owner.route, '') = '' from owner)"
+	conditions := a.stays(a.notActor([]string{routing}, credit), credit)
 	a.add(3, "3", `
 	select 'credit' as reason, 'session' as kind, `+credit+` as addressee, credited.rank
-	from owner
-	cross join `+numbered(PrimaryDocumentAuthors("array["+a.text(*a.event.IssueKey)+"]"), "key, session_id")+` as credited`+
+	from `+numbered(PrimaryDocumentAuthors("array["+a.text(*a.event.IssueKey)+"]"), "key, session_id")+` as credited`+
 		where(conditions))
 }
 
@@ -466,21 +475,21 @@ func (a *armBuilder) notActor(conditions []string, column string) []string {
 	return append(conditions, column+" <> "+a.text(a.event.ActorID))
 }
 
-// EventThread is the comment thread an event of eventType is in, for the read of who left it
-// (Leaves): a reply's replyTo, else the event's own comment, id, for its edit, delete, resolution
-// or reopening. An event in an ask's thread (askID) names none, since an ask's thread is its
-// followers', and so does a new comment that heads a thread, which nobody can have left yet. The
-// arms and the outbox's eventThread both read it.
-func EventThread(eventType, askID, replyTo, id string) string {
+// EventThread is the comment thread an event of eventType with payload p is in, for the read of
+// who left it (Leaves): a reply's ReplyTo, else the event's own comment, ID, for its edit, delete,
+// resolution or reopening. An event in an ask's thread (AskID) names none, since an ask's thread
+// is its followers', and so does a new comment that heads a thread, which nobody can have left
+// yet. The arms and the outbox's eventThread both read it.
+func EventThread(eventType string, p Payload) string {
 	switch {
-	case askID != "":
+	case p.AskID != "":
 		return ""
-	case replyTo != "":
-		return replyTo
+	case p.ReplyTo != "":
+		return p.ReplyTo
 	}
 	switch eventType {
 	case "comment.edited", "comment.deleted", "comment.resolved", "comment.reopened":
-		return id
+		return p.ID
 	}
 	return ""
 }
@@ -489,8 +498,7 @@ func EventThread(eventType, askID, replyTo, id string) string {
 // (Leaves), unless a mention of the comment keeps it (threadLeave.keeps). A thread that is no uuid
 // names no comment, so nobody left it.
 func (a *armBuilder) stays(conditions []string, column string) []string {
-	p := a.event.Payload
-	thread := EventThread(a.event.Type, p.AskID, p.ReplyTo, p.ID)
+	thread := EventThread(a.event.Type, a.event.Payload)
 	if thread == "" {
 		return conditions
 	}

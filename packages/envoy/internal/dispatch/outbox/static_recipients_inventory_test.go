@@ -11,8 +11,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -529,7 +527,7 @@ func walkTheWholeSet(t *testing.T) {
 		}
 	}
 
-	recorded := readRecipientRows(t, database, ids)
+	recorded := storetest.ReadRecipientRows(t, database, ids)
 	forgetRecipients(t, database, ids)
 	answers, err := SelectWriteDestinations(ctx, withHeldRoles(Deps{Store: database}), ids)
 	if err != nil {
@@ -546,8 +544,8 @@ func walkTheWholeSet(t *testing.T) {
 		rows := map[recipientKey]string{}
 		var inPlace []recipientKey
 		for _, row := range recorded[item.event.ID] {
-			rows[recipientKey{row.kind, row.addressee}] = row.reason
-			inPlace = append(inPlace, recipientKey{row.kind, row.addressee})
+			rows[recipientKey{row.Kind, row.Addressee}] = row.Reason
+			inPlace = append(inPlace, recipientKey{row.Kind, row.Addressee})
 		}
 		named := map[recipientKey]bool{}
 		for _, recipient := range answered[item.event.ID].Items {
@@ -763,7 +761,7 @@ func walkACopyBehindAMentionIntent(t *testing.T) {
 			t.Fatalf("one batch did not publish the %s, event %d: %+v", mention.eventType, ids[index], readEventRow(t, database, ids[index]))
 		}
 	}
-	recorded := readRecipientRows(t, database, ids)
+	recorded := storetest.ReadRecipientRows(t, database, ids)
 	for index, mention := range mentions {
 		want := map[recipientKey]string{}
 		for _, dest := range chosen[ids[index]] {
@@ -773,10 +771,10 @@ func walkACopyBehindAMentionIntent(t *testing.T) {
 		}
 		got := map[recipientKey]string{}
 		for _, row := range recorded[ids[index]] {
-			if row.atCommit {
+			if row.AtCommit {
 				t.Errorf("the batch recorded the %s's row %+v as written at the commit, which its build did not write", mention.eventType, row)
 			}
-			got[recipientKey{row.kind, row.addressee}] = row.reason
+			got[recipientKey{row.Kind, row.Addressee}] = row.Reason
 		}
 		if !maps.Equal(got, want) {
 			t.Errorf("the batch recorded the %s's rows %v, want the recipients the lookups chose, %v", mention.eventType, got, want)
@@ -828,40 +826,6 @@ func insertUnmarkedEvent(t *testing.T, database *store.Store, event model.Event)
 	return event
 }
 
-// recipientRow is one event_recipients row, as a test reads and writes it.
-type recipientRow struct {
-	kind, addressee, reason string
-	place                   int64
-	personWords, atCommit   bool
-}
-
-// readRecipientRows reads the event_recipients rows of ids, each event's in place order.
-func readRecipientRows(t *testing.T, database *store.Store, ids []int64) map[int64][]recipientRow {
-	t.Helper()
-	rows, err := database.Pool.Query(t.Context(), `
-		select event_id, addressee_kind, addressee, reason, place, person_words, at_commit
-		from event_recipients where event_id = any($1::bigint[])
-		order by event_id, place
-	`, ids)
-	if err != nil {
-		t.Fatalf("read the event_recipients rows of %d events: %v", len(ids), err)
-	}
-	defer rows.Close()
-	recorded := map[int64][]recipientRow{}
-	for rows.Next() {
-		var eventID int64
-		var row recipientRow
-		if err := rows.Scan(&eventID, &row.kind, &row.addressee, &row.reason, &row.place, &row.personWords, &row.atCommit); err != nil {
-			t.Fatalf("read an event_recipients row: %v", err)
-		}
-		recorded[eventID] = append(recorded[eventID], row)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the event_recipients rows of %d events: %v", len(ids), err)
-	}
-	return recorded
-}
-
 // forgetRecipients deletes the marks and the rows of ids, which leaves each event as a build
 // before the static recipients wrote it, whose recipients the lookups choose.
 func forgetRecipients(t *testing.T, database *store.Store, ids []int64) {
@@ -873,24 +837,5 @@ func forgetRecipients(t *testing.T, database *store.Store, ids []int64) {
 		if _, err := database.Pool.Exec(t.Context(), statement, ids); err != nil {
 			t.Fatalf("%s: %v", strings.TrimSpace(statement), err)
 		}
-	}
-}
-
-// markWithRows writes eventID's mark and rows as a write records them at its commit: each row
-// written at the commit, with its event's time and whether its event is a person's words
-// (model.PersonWordsEventTypesSQL).
-func markWithRows(t *testing.T, database *store.Store, eventID int64, rows []recipientRow) {
-	t.Helper()
-	batch := &pgx.Batch{}
-	batch.Queue(`insert into event_recipients_written (event_id) values ($1)`, eventID)
-	for _, row := range rows {
-		batch.Queue(`
-			insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
-			select id, $2, $3, $4, $5, actor->>'kind' = 'user' and type in `+model.PersonWordsEventTypesSQL+`, true, created_at
-			from events where id = $1
-		`, eventID, row.kind, row.addressee, row.reason, row.place)
-	}
-	if err := database.Pool.SendBatch(t.Context(), batch).Close(); err != nil {
-		t.Fatalf("write the mark and the rows of event %d: %v", eventID, err)
 	}
 }

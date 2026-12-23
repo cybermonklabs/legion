@@ -153,9 +153,13 @@ func Recipients(comments string) string {
 // choice recorded on that root (comment_thread_follows, the DELETE of
 // /api/v1/comments/{id}/followers/{session_id}) that no comment of the session in the thread, read
 // down from the root to the same depth, is later than: such a comment rejoins the thread, as a
-// reply to an ask follows the ask. The two times are written on one clock (clock_timestamp()), and
-// a tie keeps the leave, as the API reads it (threadFollowState.leaveStands). It reads no document
-// credit, so no row a credit read refuses can fail it.
+// reply to an ask follows the ask. The walk down (below) and the read of its comments (written)
+// run once for each root that a leave is recorded on, not once for each leave, since a thread can
+// hold many leavers and many replies: written is materialized, as Postgres would otherwise inline
+// it into the rejoin test and read the comments again for each leave. The two times are written on
+// one clock (clock_timestamp()), and a tie keeps the leave, as the API reads it
+// (threadFollowState.leaveStands). It reads no document credit, so no row a credit read refuses
+// can fail it.
 func Leaves(comments string) string {
 	return `
 	with recursive
@@ -174,23 +178,28 @@ func Leaves(comments string) string {
 		from up u
 		join comment_thread_follows f on f.comment_id = u.id and not f.follows
 		where u.reply_to is null
+	),
+	below as (
+		select l.root, l.root as id, 0 as depth
+		from (select distinct root from left_thread) as l
+		union
+		select b.root, c.id, b.depth + 1
+		from below b
+		join comments c on c.reply_to = b.id
+		where b.depth < ` + maxDepthSQL + `
+	),
+	written as materialized (
+		select b.root, c.author->>'id' as session_id, c.created_at
+		from below b
+		join comments c on c.id = b.id
+		where c.author->>'kind' = 'session'
 	)
 	select l.key::text, l.session_id
 	from left_thread l
 	where not exists (
-		with recursive below as (
-			select l.root as id, 0 as depth
-			union
-			select c.id, b.depth + 1
-			from below b
-			join comments c on c.reply_to = b.id
-			where b.depth < ` + maxDepthSQL + `
-		)
 		select 1
-		from below b
-		join comments c on c.id = b.id
-		where c.author->>'kind' = 'session' and c.author->>'id' = l.session_id
-		  and c.created_at > l.since
+		from written w
+		where w.root = l.root and w.session_id = l.session_id and w.created_at > l.since
 	)
 	order by 1, 2
 `

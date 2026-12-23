@@ -62,7 +62,7 @@ type sessionCopies struct {
 }
 
 func (c *sessionCopies) receive(msg *natsgo.Msg) {
-	session, ok := subjectSession(msg.Subject)
+	session, ok := contracts.SessionOfSubject(msg.Subject)
 	if !ok {
 		return
 	}
@@ -90,17 +90,6 @@ func (c *sessionCopies) missing(recipients []staticRecipient) string {
 		}
 	}
 	return strings.Join(lines, "; ")
-}
-
-// subjectSession is the session whose subject subject is, in either form: the form of
-// contracts.TopicForms that is contracts.AgentTopicPrefix followed by one token.
-func subjectSession(subject string) (string, bool) {
-	for _, form := range contracts.TopicForms(subject) {
-		if session, ok := strings.CutPrefix(form, contracts.AgentTopicPrefix); ok && session != "" && !strings.ContainsAny(session, ".*>") {
-			return session, true
-		}
-	}
-	return "", false
 }
 
 // postedID is the id of what a write of p answered 201 for.

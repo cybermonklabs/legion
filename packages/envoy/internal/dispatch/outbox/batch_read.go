@@ -170,12 +170,15 @@ const readBatchSQL = `
 `
 
 // eventRecipientsSQL reads, beside an event e, its mark and the addressee and the reason of each of
-// its event_recipients rows, in place order, as one JSON array (eventRecipient), null where it has
-// none, each through its table's primary key.
+// the event_recipients rows its write wrote at the commit, in place order, as one JSON array
+// (eventRecipient), null where it has none, each through its table's primary key. On a marked
+// event those rows are the write's whole decision. The catch-up pass's published row for a session
+// an older outbox reached is no part of it, and read as a destination it would add a copy and an
+// answer the write never named, at a place counted apart from the write's.
 const eventRecipientsSQL = `exists (select from event_recipients_written w where w.event_id = e.id),
 	       (select jsonb_agg(jsonb_build_object('addressee_kind', r.addressee_kind, 'addressee', r.addressee, 'reason', r.reason)
 	                         order by r.place)
-	        from event_recipients r where r.event_id = e.id)`
+	        from event_recipients r where r.event_id = e.id and r.at_commit)`
 
 // eventRecipient is one event_recipients row as the outbox reads it for a marked event
 // (eventRecipientsSQL) and writes it for an event with no mark (lookupPathRecipients, recordBatch).

@@ -4,18 +4,11 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
-
-// recipientRow is one row of event_recipients: its event, its addressee and its reason.
-type recipientRow struct {
-	event                   int64
-	kind, addressee, reason string
-}
 
 // A reset of the event log that restarts its ids gives the next append an id an earlier event
 // held. The reset's trigger takes that event's mark and rows with it, so the append's insert of its
@@ -77,20 +70,12 @@ func TestAnAppendAfterAResetOfTheEventLogIsMarkedOnce(t *testing.T) {
 			if marks != 1 {
 				t.Errorf("event %d holds %d marks, want 1", after.ID, marks)
 			}
-			rows, err := db.Pool.Query(ctx, `select event_id, addressee_kind, addressee, reason from event_recipients order by event_id, place`)
-			if err != nil {
-				t.Fatalf("read event_recipients: %v", err)
+			var held []storetest.RecipientRow
+			for _, row := range storetest.ReadRecipientRows(t, db, []int64{after.ID})[after.ID] {
+				held = append(held, storetest.RecipientRow{Kind: row.Kind, Addressee: row.Addressee, Reason: row.Reason})
 			}
-			var held []recipientRow
-			var row recipientRow
-			if _, err := pgx.ForEachRow(rows, []any{&row.event, &row.kind, &row.addressee, &row.reason}, func() error {
-				held = append(held, row)
-				return nil
-			}); err != nil {
-				t.Fatalf("read event_recipients: %v", err)
-			}
-			if want := []recipientRow{{after.ID, "session", "session-after", "route"}}; !slices.Equal(held, want) {
-				t.Errorf("event_recipients holds %v, want %v alone", held, want)
+			if want := []storetest.RecipientRow{{Kind: "session", Addressee: "session-after", Reason: "route"}}; !slices.Equal(held, want) {
+				t.Errorf("event %d holds the rows %+v, want %+v alone", after.ID, held, want)
 			}
 		})
 	}

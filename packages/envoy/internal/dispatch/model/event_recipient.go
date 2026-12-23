@@ -1,5 +1,13 @@
 package model
 
+// MaxAddressBytes bounds an address that a btree key holds: an addressee of event_recipients,
+// whose primary key (event_id, addressee_kind, addressee) and event_recipients_session (addressee,
+// event_at) key it, and an address of the graph store (graphstore.MaxAddressBytes), whose
+// graph_tuples_once keys two of them at once. A btree entry holds about 2,704 bytes on an 8 KiB
+// page, and neither a route nor a session id carries a length bound of its own, so each writer
+// leaves an address past this bound out rather than fail the write it is part of.
+const MaxAddressBytes = 1024
+
 // The kinds of addressee a row of event_recipients (migration 20261220225447_event_recipients)
 // names in its addressee_kind column: a session, whose id is the addressee, or a role, whose name
 // is.

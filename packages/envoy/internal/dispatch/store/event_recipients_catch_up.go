@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"math"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -60,12 +59,11 @@ func (k catchUpKey) after(other catchUpKey) bool {
 // CatchUpRecipients writes the event_recipients rows of what a build before the static recipients
 // published: a 'published' row for each session subject of the published_destinations of each
 // person's event of the types personWordsTypesSQL lists (model.PersonWordsEventTypesSQL, which
-// store may not import), read through contracts.TopicForms, the session being the form that is
-// contracts.AgentTopicPrefix and one literal token. A row is not written at the commit, is of a
-// person's words, takes its event's created_at and its subject's place among the event's
-// sessions, and leaves a row that stands as it is. An owner, role or intent subject, a null
-// element and an event whose created_at is not finite give no row; such an event is logged once,
-// by the batch that reads it, and passed.
+// store may not import), each read by contracts.SessionOfSubject. A row is not written at the
+// commit, is of a person's words, takes its event's created_at and its subject's place among the
+// event's sessions, and leaves a row that stands as it is. An owner, role or intent subject, a
+// null element and an event whose created_at is not finite give no row; such an event is logged
+// once, by the batch that reads it, and passed.
 //
 // The pass first computes its bound, in READ COMMITTED statements of their own, as
 // ComputeTextVersionsReach computes the keyword table's reach: T0, the database's time, and Tm, T0
@@ -313,7 +311,7 @@ func (r *catchUpRows) add(eventID int64, createdAt time.Time, destinations []pgt
 		if !subject.Valid {
 			continue
 		}
-		session, ok := subjectSession(subject.String)
+		session, ok := contracts.SessionOfSubject(subject.String)
 		if !ok || slices.Contains(r.addressees[first:], session) {
 			continue
 		}
@@ -346,17 +344,4 @@ func (r catchUpRows) insert(ctx context.Context, db interface {
 		return 0, fmt.Errorf("catch up the recipients: write the rows: %w", err)
 	}
 	return tag.RowsAffected(), nil
-}
-
-// subjectSession is the session whose own subject subject is, in either of its forms
-// (contracts.TopicForms): the form that is contracts.AgentTopicPrefix followed by one literal
-// token. An owner, role or intent subject names none.
-func subjectSession(subject string) (string, bool) {
-	for _, form := range contracts.TopicForms(subject) {
-		session, ok := strings.CutPrefix(form, contracts.AgentTopicPrefix)
-		if ok && session != "" && session != "*" && session != ">" && !strings.Contains(session, ".") {
-			return session, true
-		}
-	}
-	return "", false
 }
