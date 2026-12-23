@@ -28,7 +28,7 @@ private def BirthFrame (s t : Dispatch) (birth : Option IssueId) : Prop :=
 private theorem stableBirth {s t : Dispatch} (ordinals : t.creationOrdinals = s.creationOrdinals)
     (noNew : ∀ i, s.issues i = none → t.issues i = none) : BirthFrame s t none := by
   intro i
-  exact ⟨fun impossible => by cases impossible, fun _ => ⟨congrFun ordinals i, noNew i⟩⟩
+  exact ⟨(fun impossible => by cases impossible), fun _ => ⟨congrFun ordinals i, noNew i⟩⟩
 
 private theorem stableRows {s t : Dispatch} (ordinals : t.creationOrdinals = s.creationOrdinals)
     (issues : t.issues = s.issues) : BirthFrame s t none :=
@@ -46,7 +46,8 @@ private theorem existingRow {s t : Dispatch} {i x y} (known : s.issues i = some 
 private theorem stopBirth {s : World} {i row actor} (found : s.dispatch.issues i = some row) :
     BirthFrame s.dispatch (s.stopFamily (row.key i) row actor).dispatch none := by
   classical
-  apply stableBirth rfl
+  refine stableBirth ?_ ?_
+  · rfl
   intro j fresh
   by_cases root : j = i
   · subst j; rw [found] at fresh; cases fresh
@@ -60,7 +61,7 @@ private theorem worldBirthFrame {s t : World} {p e} (edge : Move s p e t) :
     intro j
     by_cases target : j = i
     · subst j
-      refine ⟨fun _ => ⟨new, _, _⟩, fun impossible => (impossible rfl).elim⟩
+      refine ⟨(fun _ => ⟨new, ?_, ?_⟩), fun impossible => (impossible rfl).elim⟩
       · exact ⟨_, by simp [Dispatch.createIssue, put]⟩
       · simp [Dispatch.createIssue, put]
     · refine ⟨fun impossible => (target (Option.some.inj impossible).symm).elim, fun _ => ⟨?_, ?_⟩⟩
@@ -96,19 +97,27 @@ private theorem fleetBirthFrame {s t : Fleet.State} {p e} (edge : Fleet.Step s p
   cases edge <;> try exact stableRows rfl rfl
   case engine => exact coreBirthFrame (by assumption)
   case admission =>
-    cases ‹Admission.Step _ _ _ _› <;> try exact stableRows rfl rfl <;> try contradiction
+    cases ‹Admission.Step _ _ _ _› <;> try exact stableRows rfl rfl
+    case external => exact (show False from ‹Fleet.allowAdmission .external›).elim
+    case worldEvent => exact (show False from ‹Fleet.allowAdmission (.world _)›).elim
     case answer => expose_names; exact grantAnswerBirth s.admission r
     case stopWaiting => expose_names; exact stopBirth found
   case work =>
-    cases ‹WorkStep _ _ _ _› <;> try exact stableRows rfl rfl <;> try contradiction
-    expose_names
-    have raw := worldBirthFrame commit
-    cases duty <;> exact raw
+    cases ‹WorkStep _ _ _ _› <;> try exact stableRows rfl rfl
+    case engine => exact (show False from ‹Fleet.allowWork (.engine _)›).elim
+    case external => exact (show False from ‹Fleet.allowWork .external›).elim
+    case execute =>
+      expose_names
+      have raw := worldBirthFrame commit
+      cases duty <;> exact raw
   case terminal =>
-    cases ‹TerminalStep _ _ _ _› <;> try exact stableRows rfl rfl <;> try contradiction
-    cases ‹TerminalCommit _ _ _›
-    case close => expose_names; exact existingRow found rfl rfl
-    case stop => expose_names; subst key; exact stopBirth found
+    cases ‹TerminalStep _ _ _ _› <;> try exact stableRows rfl rfl
+    case engine => exact (show False from ‹Fleet.allowTerminal (.engine _)›).elim
+    case external => exact (show False from ‹Fleet.allowTerminal .external›).elim
+    case accept =>
+      cases ‹TerminalCommit _ _ _›
+      case close => expose_names; exact existingRow found rfl rfl
+      case stop => expose_names; subst key; exact stopBirth found
 
 private theorem timedBirthFrame {s t : TimedFleet.State} {p e} (edge : TimedFleet.Step s p e t) :
     BirthFrame s.fleet.engine.world.dispatch t.fleet.engine.world.dispatch (timedBirth e) := by
@@ -147,7 +156,8 @@ private theorem dutyBirth {s f z p e next t z'} (edge : NativeDuties.Step s f z 
 
 private theorem attachedBirth (s : TimedFleet.State) (i : IssueId) (mode : OpaqueModeDrain.State) :
     BirthFrame s.fleet.engine.world.dispatch (RuleRunner.reflectMode s i mode).fleet.engine.world.dispatch none := by
-  apply stableBirth rfl
+  refine stableBirth ?_ ?_
+  · rfl
   intro j fresh
   change put s.fleet.engine.world.dispatch.issues i ((s.fleet.engine.world.dispatch.issues i).map _) j = none
   by_cases target : j = i
@@ -217,15 +227,16 @@ private theorem birthAt (r : Runner Original) (n : Nat) :
 
 private theorem tagIsBirth (e : Option TimedFleet.Event) (i : IssueId) :
     e.bind timedBirth = some i ↔ e = some (.base (.engine (.engine (.create i)))) := by
-  cases e with
-  | none => simp [timedBirth]
-  | some timed =>
-    cases timed <;> try simp [timedBirth]
-    case base action =>
-      cases action <;> try simp [timedBirth, fleetBirth]
-      case engine act =>
-        cases act <;> try simp [timedBirth, fleetBirth, coreBirth]
-        case engine event => cases event <;> simp [timedBirth, fleetBirth, coreBirth, worldBirth]
+  rcases e with _ | timed
+  · simp
+  cases timed <;> try decide
+  case base action =>
+    cases action <;> try decide
+    case engine act =>
+      cases act <;> try decide
+      case engine event =>
+        cases event <;> simp only [Option.bind_some, timedBirth, fleetBirth, coreBirth, worldBirth,
+          Option.some.injEq, reduceCtorEq]
 
 private theorem ordinalPersists (r : Runner Original) {n m i ord x} (later : n ≤ m)
     (known : (world (r.state n)).dispatch.issues i = some x)
@@ -277,7 +288,7 @@ theorem originalCreationOrdinal (r : Runner Original) (boot : Boots r) (input : 
   have existsOrdinal : ∃ ord, observed ord := ⟨_, m, creation, ordinalAfter⟩
   classical
   change (if has : ∃ ord, observed ord then some (Classical.choose has) else none).getD 0 = _
-  rw [dif_pos existsOrdinal]
+  rw [dite_eq_left existsOrdinal]
   obtain ⟨k, atK, recorded⟩ := Classical.choose_spec existsOrdinal
   have before : k < n := by
     by_cases early : k < n

@@ -9,7 +9,7 @@ private def entries : Nat → Option Input
   | 0 => some (.dispatch (.base (.engine (.engine (.create 0)))))
   | 1 => some (.dispatch (.base (.engine (.engine (.create 1)))))
   | 2 => nativeInputAt (event false 2)
-  | 3 => some (.eligibility probe.2)
+  | 3 => nativeInputAt (event false 3)
   | 5 => some (.dispatch (.base (.admission (.stopWaiting 0))))
   | 9 => some (.senderAccepted (.grant 3))
   | _ => none
@@ -43,6 +43,7 @@ local macro "sample_cases " n:Lean.Parser.Tactic.elimTarget : tactic =>
 
 attribute [local simp] entries takes event owner signal nativeInputAt Input.isNativeIntake
 attribute [local simp] timedEvent RuleRunner.Event.capturedFleet DispatchCommand RuleRunner.EligibilityVerdict.event
+attribute [local simp] birth stopLabel refusalEdge askGrant
 
 /-- The optional refusal arrival belongs only to the arm that reserved a
 slot. The two authoritatively supplied blocker verdicts are not optional. -/
@@ -138,9 +139,12 @@ theorem prefixCausalInputs {faulty : Bool} (tail : Runner (rules faulty)) (unifo
     intro absent
     cases absent
 
-private theorem originalHasNoGrantOffer (tail : Runner (rules false)) (uniform initial mail) (n : Nat) (early : n ≤ 9) :
+private theorem originalHasNoGrantOffer (tail : Runner (rules false)) (uniform : tail.originalUntil = 0)
+    (initial : tail.state 0 = (blockerPrefix false).state 11)
+    (mail : tail.sender 0 = (blockerPrefix false).sender 11) (n : Nat) (early : n ≤ 9) :
     DurableReply (((blockerPrefix false).join tail uniform initial mail).state n) (.grant 3) = none := by
-  rw [((blockerPrefix false).joinBefore tail uniform initial mail).1 n (by omega)].1
+  have before : n ≤ 11 := by omega
+  rw [((blockerPrefix false).joinBefore tail uniform initial mail).1 n before |>.1]
   sample_cases n <;> first | rfl | omega
 
 theorem causalScript (goodTail : Runner (rules false)) (badTail : Runner (rules true))

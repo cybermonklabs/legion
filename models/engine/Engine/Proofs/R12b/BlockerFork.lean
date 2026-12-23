@@ -16,7 +16,7 @@ private def boot : RuleRunner.State := {
   mode := OpaqueModeDrain.initial .a2
   native := { limits := some config } }
 
-private def birth (i : IssueId) : TimedFleet.Event := .base (.engine (.engine (.create i)))
+def birth (i : IssueId) : TimedFleet.Event := .base (.engine (.engine (.create i)))
 
 private def birthFleet (s : RuleRunner.State) (i : IssueId) : TimedFleet.State := {
   s.fleet with fleet := { (fleet s) with engine := { (fleet s).engine with world := {
@@ -318,7 +318,7 @@ private theorem stopFamilyKeepsMode {w : World} {issue j : IssueId} {x y : Issue
           by simp [World.stopFamily, Issue.key, put, same, child, found, done], rfl, rfl⟩
     · exact ⟨y, by simp [World.stopFamily, Issue.key, put, same, child, found], rfl, rfl⟩
 
-private def stopLabel (i : IssueId) : TimedFleet.Event := .base (.admission (.stopWaiting i))
+def stopLabel (i : IssueId) : TimedFleet.Event := .base (.admission (.stopWaiting i))
 
 private def stoppedState (s : RuleRunner.State) (i : IssueId) (row : Issue) (actor : StopActor) : RuleRunner.State :=
   let w := (world s).stopFamily (row.key i) row actor
@@ -370,7 +370,7 @@ theorem stopWaitingPreservesReservation (rules : Rules) (s : RuleRunner.State)
 
 #print axioms stopWaitingPreservesReservation
 
-private def refusalEdge (id : Nat) : TimedFleet.Event := .base (.admission (.reply id))
+def refusalEdge (id : Nat) : TimedFleet.Event := .base (.admission (.reply id))
 
 private def refusedState (s : RuleRunner.State) (res : Admission.Reservation) (reason : Admission.Refusal) :
     RuleRunner.State :=
@@ -588,7 +588,7 @@ private def parkedGood := stoppedState (tick currentGood) 0 todo (.person 0)
 private def parkedBad := stoppedState blockerHeld 0 todo (.person 0)
 private def denied := refusedState parkedBad reservation .noCurrentEligibility
 private def released := releasedState denied reservation
-private def askGrant : RuleRunner.RequestRef := .grant 3
+def askGrant : RuleRunner.RequestRef := .grant 3
 private def rejection : RuleRunner.ReplyPayload := .grant (.refused .noCurrentEligibility)
 private def offerMail : RuleRunner.SenderState := { offered := put (fun _ => none) askGrant (some ()) }
 private def arriveMail : RuleRunner.SenderState := { offerMail with arrived := put offerMail.arrived askGrant (some ()) }

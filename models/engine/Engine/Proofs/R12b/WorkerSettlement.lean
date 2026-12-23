@@ -87,7 +87,8 @@ private theorem submitStop (faulty : Bool) :
           all_goals exact ⟨rfl, rfl, working, rfl, (by intro h; cases h), rfl, rfl, rfl, rfl⟩
         · have written : f.fleet.finalRequests 4 = some request := rfl
           rw [unused, written] at captured
-          simp [request, key, Ne.symm atIssue] at captured
+          have different : request.key.issue ≠ i := Ne.symm atIssue
+          simp [different] at captured
       · simp [Ne.symm atId] at captured
     · rintro i ⟨kind, id⟩ written; cases kind <;> cases written
   cases faulty <;> exact lift _ actual rfl rfl rfl (Or.inl rfl) trivial ⟨trivial, trivial⟩ typed
@@ -127,8 +128,9 @@ private theorem answerStop (faulty : Bool) :
       by_cases atId : id = 4
       · subst id
         have same : i = 0 := by
-          change decide (0 = i) = true at recorded
-          simpa [eq_comm] using recorded
+          have committed : f.fleet.finalReplies 4 = some .committed := rfl
+          simp only [NativeDrain.captureCommit, answer, fresh, pending, committed, Option.any_some] at recorded
+          simpa [request, TerminalRequest.key, key, eq_comm] using recorded
         subst i
         refine ⟨?_, ?_⟩
         · intro effect found
@@ -156,8 +158,10 @@ private theorem releaseSlot (faulty : Bool) :
   have stale : (world s).dispatch.issues 0 = some parked := by cases faulty <;> rfl
   have obsolete : parked.key 0 ≠ grant.key := by decide
   have actual : TimedFleet.Step s.fleet .daemon release f := by
-    cases faulty <;> exact .base _ _ _ _ (.admission _ _ _ _ (.release _ grant held (Or.inr ⟨parked, stale, Or.inl obsolete⟩))
-      trivial trivial) trivial trivial
+    exact .base s.fleet .daemon (.admission (.release 3)) f.fleet
+      (.admission s.fleet.fleet .daemon (.release 3) _
+        (.release s.fleet.fleet.admission grant held (Or.inr ⟨parked, stale, Or.inl obsolete⟩)) trivial trivial)
+      trivial trivial
   have typed : s.native.drain.permitsFleet s.fleet release f .original := by
     refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
     · rintro _ ⟨kind, _⟩ _ captured; cases kind <;> cases captured

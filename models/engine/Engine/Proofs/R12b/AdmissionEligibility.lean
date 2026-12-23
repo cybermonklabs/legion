@@ -279,15 +279,19 @@ private theorem lastPublishedOrigin (input : InputTrace) (i n : Nat) (entry : Ad
           by_cases exactIssue : q.issue = i
           · exact ⟨n, Nat.lt_succ_self _, q, observed, exactIssue,
               Option.some.inj (by simpa [replayVerdict, observed, exactIssue] using read)⟩
-          · simp [replayVerdict, observed, exactIssue] at read
+          · simp [exactIssue] at read
 
-private theorem authorizingVerdictRow (r : Runner Original) (n : Nat) (q : RuleRunner.EligibilityVerdict)
-    (taken : r.event n = .eligibility q) :
-    ∃ row, (world (r.state n)).dispatch.issues q.issue = some row ∧ row.row.basis = q.eligibility.basis := by
-  have edge := r.nativeStepAt n _ taken (by intro _ impossible; cases impossible)
+private theorem authorizedRow {rules : Rules} {s t : RuleRunner.State} {p q}
+    (edge : RuleRunner.Step rules s p (.eligibility q) t) :
+    ∃ row, (world s).dispatch.issues q.issue = some row ∧ row.row.basis = q.eligibility.basis := by
   cases edge
   obtain ⟨_, _, row, found, basis, _⟩ := ‹q.authorized _›
   exact ⟨row, found, basis⟩
+
+private theorem authorizingVerdictRow (r : Runner Original) (n : Nat) (q : RuleRunner.EligibilityVerdict)
+    (taken : r.event n = .eligibility q) :
+    ∃ row, (world (r.state n)).dispatch.issues q.issue = some row ∧ row.row.basis = q.eligibility.basis :=
+  authorizedRow (r.nativeStepAt n _ taken (by intro _ impossible; cases impossible))
 
 /-- The boundary retains the revision and eligibility bit. If that
 revision is current, provenance and monotone issue rows recover the matching
