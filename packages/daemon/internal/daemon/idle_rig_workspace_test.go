@@ -22,10 +22,9 @@ import (
 
 // idleRigWorkspaces is the remote the rig's issue pods are provisioned from and the workspace of
 // each pod while it runs: a local bare repository standing for GitHub, holding `main` and each
-// issue's branch `legion/<KEY>`, and on each pod's disk a workspace where a pod's provisioning
-// puts one (workspace.Location): one clone of the remote, and the issue's jj workspace of that
-// clone on the issue's branch. The rig makes it with git and jj run on the remote directly
-// (provision), not with workspace.Provision: Provision reaches the repository at
+// issue's branch `legion/<KEY>`, and on each pod's disk a colocated Git and Jujutsu checkout.
+// The rig makes it with git and jj run on the remote directly (provision), not with
+// workspace.Provision: Provision reaches the repository at
 // https://github.com/<repo> alone (workspace.GitHubURL), and every process it starts may use no
 // transport but https, so it can reach no local remote. So a pod's workspace holds what the
 // remote holds when the pod starts, and nothing the test wrote by hand anywhere else; a pod the
@@ -40,9 +39,8 @@ import (
 // check that clears every write, as the shim's own workspace tests name one (leakguardtest).
 type idleRigWorkspaces struct {
 	root string
-	// remote is the bare repository standing for GitHub: the origin of each disk's clone, which
-	// the pods' role processes push to. repo is the repository the rig's issues are on
-	// (liveRepo), which places each disk's clone and workspace (workspace.Location).
+	// remote is the bare repository standing for GitHub, the origin of each disk's checkout.
+	// repo is the repository the rig's issues are on (liveRepo).
 	remote string
 	repo   ghrepo.Repository
 	home   string
@@ -55,7 +53,7 @@ type idleRigWorkspaces struct {
 }
 
 type idleRigWorkspace struct {
-	cluster, dir, clone string
+	cluster, dir string
 }
 
 func newIdleRigWorkspaces(t *testing.T, keys []string) *idleRigWorkspaces {
@@ -82,26 +80,33 @@ func newIdleRigWorkspaces(t *testing.T, keys []string) *idleRigWorkspaces {
 		key, value, _ := strings.Cut(entry, "=")
 		t.Setenv(key, value)
 	}
-	seed := filepath.Join(root, "seed")
-	if err := os.MkdirAll(seed, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	git := fixturegit.Runner{TB: t, Env: w.env()}
 	git.Run(root, fixturegit.InitBare(w.remote, "main")...)
-	git.Run(seed, fixturegit.InitWorkTree(seed, "main")...)
-	writeIdleRigFile(t, filepath.Join(seed, "README.md"), "The project the rig's issues are on.\n")
-	git.Run(seed, "git", "add", "-A")
-	git.Run(seed, "git", "commit", "--quiet", "-m", "The project's main")
-	git.Run(seed, "git", "remote", "add", "origin", w.remote)
-	git.Run(seed, "git", "push", "--quiet", "origin", "main")
+	var stream strings.Builder
+	when := time.Now().Unix()
+	commit := func(ref, message, file, content string) {
+		fmt.Fprintf(&stream, "commit refs/heads/%s\n", ref)
+		if ref == "main" {
+			stream.WriteString("mark :1\n")
+		}
+		fmt.Fprintf(&stream, "committer Legion test <legion-test@example.invalid> %d +0000\n", when)
+		fmt.Fprintf(&stream, "data %d\n%s\n", len(message), message)
+		if ref != "main" {
+			stream.WriteString("from :1\n")
+		}
+		fmt.Fprintf(&stream, "M 100644 inline %s\ndata %d\n%s\n", file, len(content), content)
+	}
+	commit("main", "The project's main", "README.md", "The project the rig's issues are on.\n")
 	// Each issue's branch holds a commit of its own, so a workspace provisioned on it is told
 	// from one on main or on another issue's branch.
 	for _, key := range keys {
-		git.Run(seed, "git", "checkout", "--quiet", "-b", "legion/"+key, "main")
-		writeIdleRigFile(t, filepath.Join(seed, idleRigBranchFile(key)), "The branch of "+key+".\n")
-		git.Run(seed, "git", "add", "-A")
-		git.Run(seed, "git", "commit", "--quiet", "-m", "The branch of "+key)
-		git.Run(seed, "git", "push", "--quiet", "origin", "legion/"+key)
+		commit("legion/"+key, "The branch of "+key, idleRigBranchFile(key), "The branch of "+key+".\n")
+	}
+	stream.WriteString("done\n")
+	importer := exec.CommandContext(t.Context(), "git", "fast-import", "--quiet", "--done")
+	importer.Dir, importer.Env, importer.Stdin = w.remote, w.env(), strings.NewReader(stream.String())
+	if out, err := importer.CombinedOutput(); err != nil {
+		t.Fatalf("import the move's issue branches: %v\n%s", err, out)
 	}
 	return w
 }
@@ -110,15 +115,6 @@ func idleRigBranchFile(key string) string { return strings.ToLower(key) + ".txt"
 
 func (w *idleRigWorkspaces) env() []string {
 	return append(fixtureenv.Isolated(w.home), "PATH="+os.Getenv("PATH"), "PUBLIC_LEAK_CHECK="+w.leakCheck)
-}
-
-// writeIdleRigFile writes content to path, failing t when it cannot: the caller's own test, so a step
-// that fails here fails as that step.
-func writeIdleRigFile(t *testing.T, path, content string) {
-	t.Helper()
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
 }
 
 // provision readies the pod's disk for the issue's workspace (readyDisk) and records that
@@ -133,57 +129,45 @@ func (w *idleRigWorkspaces) provision(ctx context.Context, cluster, disk, pod, k
 	if err != nil {
 		return err
 	}
-	if err := w.readyDisk(ctx, diskRoot, ws); err != nil {
+	if err := w.readyDisk(ctx, ws.Dir, ws.Bookmark); err != nil {
 		return fmt.Errorf("provision %s's workspace on disk %s: %w", key, disk, err)
 	}
 	w.mu.Lock()
-	w.live[pod] = idleRigWorkspace{cluster: cluster, dir: ws.Dir, clone: ws.Clone}
+	w.live[pod] = idleRigWorkspace{cluster: cluster, dir: ws.Dir}
 	w.mu.Unlock()
 	return nil
 }
 
-// readyDisk readies ws on the disk at diskRoot with git and jj run on the remote, as a pod's
-// provisioning readies it from GitHub. On a disk that kept the workspace, the workspace stays as
-// it is, with its commits, bookmarks and working-copy change, and is brought up to date as
-// workspace.Provision brings a kept one: `jj workspace update-stale`, then a fetch of the remote.
-// On a disk with none, the disk's clone of the remote is made, colocated as a pod's is, or
-// fetched where a provision cut short left one; the issue's branch is tracked from origin, which
-// makes the bookmark `legion/<KEY>` at origin's commit; and the issue's jj workspace is added on
-// that bookmark with a working copy of its own on top, where createWorkspace starts the workspace
-// of a branch GitHub has. The remote holds every issue's branch (newIdleRigWorkspaces), so no
-// workspace starts on `main`, as createWorkspace starts one whose branch GitHub does not have.
-func (w *idleRigWorkspaces) readyDisk(ctx context.Context, diskRoot string, ws workspace.Workspace) error {
-	kept, err := idleRigPathExists(ws.Dir)
+func (w *idleRigWorkspaces) readyDisk(ctx context.Context, dir, bookmark string) error {
+	kept, err := idleRigPathExists(dir)
 	if err != nil {
 		return err
 	}
 	if kept {
-		if err := w.run(ctx, ws.Dir, "jj", "workspace", "update-stale"); err != nil {
+		if err := w.run(ctx, dir, "jj", "workspace", "update-stale"); err != nil {
 			return err
 		}
-		return w.run(ctx, ws.Dir, "jj", "git", "fetch")
+		return w.run(ctx, dir, "jj", "git", "fetch")
 	}
-	// This makes diskRoot too, where `jj git clone` runs below: the clone makes the directories
-	// above itself, and `jj workspace add` does not make those above the workspace.
-	if err := os.MkdirAll(filepath.Dir(ws.Dir), 0o755); err != nil {
+	parent := filepath.Dir(dir)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
 		return err
 	}
-	cloned, err := idleRigPathExists(ws.Clone)
+	checkout, err := os.MkdirTemp(parent, "checkout-")
 	if err != nil {
 		return err
 	}
-	if cloned {
-		err = w.run(ctx, ws.Clone, "jj", "git", "fetch")
-	} else {
-		err = w.run(ctx, diskRoot, "jj", "git", "clone", "--colocate", w.remote, ws.Clone)
-	}
-	if err != nil {
+	defer os.RemoveAll(checkout)
+	if err := w.run(ctx, parent, "git", "clone", "--branch", bookmark, "--", w.remote, checkout); err != nil {
 		return err
 	}
-	if err := w.run(ctx, ws.Clone, "jj", "bookmark", "track", ws.Bookmark, "--remote", "origin"); err != nil {
+	if err := w.run(ctx, checkout, "jj", "git", "init", "--colocate"); err != nil {
 		return err
 	}
-	return w.run(ctx, ws.Clone, "jj", "workspace", "add", ws.Dir, "--name", filepath.Base(ws.Dir), "--revision", ws.Bookmark)
+	if err := w.run(ctx, checkout, "jj", "bookmark", "track", bookmark, "--remote", "origin"); err != nil {
+		return err
+	}
+	return os.Rename(checkout, dir)
 }
 
 func idleRigPathExists(path string) (bool, error) {
@@ -244,7 +228,7 @@ func (w *idleRigWorkspaces) leaveLocalTag(t *testing.T, pod, tag, base string) {
 		t.Fatalf("the pod %s runs no workspace", pod)
 	}
 	head := w.jj(t, pod, "log", "-r", "@-", "--no-graph", "-T", "commit_id")
-	fixturegit.Runner{TB: t, Env: w.env()}.Run(live.clone, "git", "tag", tag, head)
+	fixturegit.Runner{TB: t, Env: w.env()}.Run(live.dir, "git", "tag", tag, head)
 	w.jj(t, pod, "git", "import")
 	w.jj(t, pod, "new", base)
 	if tagged := w.jj(t, pod, "log", "-r", "(tags() ~ ::(working_copies() | bookmarks() | remote_bookmarks() | remote_tags())) & commit_id("+head+")", "--no-graph", "-T", "commit_id"); tagged != head {
@@ -254,16 +238,23 @@ func (w *idleRigWorkspaces) leaveLocalTag(t *testing.T, pod, tag, base string) {
 
 // work leaves work in the pod's workspace as its role would: each of commits a commit of its own
 // file, described by its name, and then a change of the working copy when change names a file.
-func (w *idleRigWorkspaces) work(t *testing.T, pod string, commits []string, change string) {
-	t.Helper()
-	dir := w.dir(t, pod)
+func (w *idleRigWorkspaces) work(ctx context.Context, pod string, commits []string, change string) error {
+	live, ok := w.running(pod)
+	if !ok {
+		return fmt.Errorf("the pod %s runs no workspace", pod)
+	}
 	for _, name := range commits {
-		writeIdleRigFile(t, filepath.Join(dir, name), "The work "+name+" holds.\n")
-		w.jj(t, pod, "commit", "-m", name)
+		if err := os.WriteFile(filepath.Join(live.dir, name), []byte("The work "+name+" holds.\n"), 0o644); err != nil {
+			return err
+		}
+		if err := w.run(ctx, live.dir, "jj", "commit", "-m", name); err != nil {
+			return err
+		}
 	}
 	if change != "" {
-		writeIdleRigFile(t, filepath.Join(dir, change), "The working copy's change "+change+".\n")
+		return os.WriteFile(filepath.Join(live.dir, change), []byte("The working copy's change "+change+".\n"), 0o644)
 	}
+	return nil
 }
 
 func (w *idleRigWorkspaces) holds(t *testing.T, pod, file string) bool {

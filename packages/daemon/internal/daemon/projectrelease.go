@@ -260,9 +260,13 @@ func newProjectReleaser(s *supervision, st *store.Store, w *workflowRuntime) *pr
 		reread: projectReleaseReread, poll: projectReleasePoll, retry: projectReleaseRetry, listPause: projectReleaseListPause,
 		now: time.Now, log: s.log,
 	}
-	if timing := s.plan.releaseTiming; timing.boundClock != nil {
+	timing := s.plan.releaseTiming
+	if timing.boundClock != nil {
 		r.boundClock = timing.boundClock
 		r.now = r.boundClock.Now
+	}
+	if timing.poll > 0 {
+		r.poll, r.reread = timing.poll, timing.poll
 	}
 	if pods, ok := s.runtime.(runtime.ProjectPods); ok {
 		r.pods = pods
@@ -286,6 +290,7 @@ func newProjectReleaser(s *supervision, st *store.Store, w *workflowRuntime) *pr
 type projectReleaseTiming struct {
 	boundClock  clock.Clock
 	deliveryNow func(claim.Token) time.Time
+	poll        time.Duration
 }
 
 // wallBound preserves the duration left on the release clock when handing a

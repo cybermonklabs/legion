@@ -35,9 +35,11 @@ const moveRoleMessageBody = "CI settled at head while the move test's release he
 func (m *projectMove) awaitHeldStart(t *testing.T, rd *moveRelease) {
 	t.Helper()
 	key := idleRigKey(m.silent.key, string(m.silent.role))
-	idleRigEventually(t, "the outbox holding the start the claim behind its entry is owed", func() bool {
+	moveEventually(t, "the outbox holding the start the claim behind its entry is owed", func() bool {
 		starts, _ := rd.starts.seen()
-		return len(starts[key]) > 0
+		rows := m.rig.outboxRowsOf(m.silent.key, record.OutboxKindSupervise)
+		return len(starts[key]) > 0 && len(rows) == 1 && rows[0].attempts == 0 &&
+			strings.Contains(rows[0].lastError, api.ProjectReleaseHeldSentence)
 	})
 }
 
@@ -49,7 +51,7 @@ func (m *projectMove) awaitHeldMessage(t *testing.T) {
 	t.Helper()
 	r := m.rig
 	var rows []idleRigOutboxRow
-	idleRigEventually(t, "the outbox holding the role message for the release", func() bool {
+	moveEventually(t, "the outbox holding the role message for the release", func() bool {
 		rows = r.outboxRowsOf(m.clean.key, record.OutboxKindRoleMessage)
 		return len(rows) != 1 || strings.Contains(rows[0].lastError, api.ProjectReleaseHeldSentence)
 	})
@@ -106,7 +108,7 @@ func (m *projectMove) makeMoveDeliveryDue(t *testing.T, kind record.OutboxKind, 
 func (m *projectMove) releaseRoleMessage(t *testing.T) {
 	t.Helper()
 	r := m.rig
-	idleRigEventually(t, "the role message waiting for the clean pod's role to be held again", func() bool {
+	moveEventually(t, "the role message waiting for the clean pod's role to be held again", func() bool {
 		rows := r.outboxRowsOf(m.clean.key, record.OutboxKindRoleMessage)
 		if len(rows) != 1 {
 			t.Fatalf("the outbox holds %d role messages before the role is held, want the one it must defer", len(rows))
@@ -126,25 +128,21 @@ func (m *projectMove) awaitMovedRole(t *testing.T, token claim.Token) {
 	r := m.rig
 	session := r.api.claim(token).Session
 	listener := notify.New(r.listener.url, "")
-	idleRigEventually(t, "the clean pod's restarted session to take its role", func() bool {
-		holder, _, err := listener.RoleHolder(t.Context(), string(token))
-		return err == nil && holder != "" && holder == session
+	moveEventually(t, "the clean pod's restarted session to take its role", func() bool {
+		holder, state, err := listener.RoleHolder(t.Context(), string(token))
+		return err == nil && holder != "" && holder == session && state == notify.StateLive
 	})
 }
 
 func (m *projectMove) checkDelivery(t *testing.T, rd *moveRelease) {
 	t.Helper()
 	r := m.rig
-	architect := m.clean
-	architect.role = claim.RoleArchitect
-	token := r.token(architect)
+	token := r.roleToken(m.clean, claim.RoleArchitect)
 	m.awaitMovedRole(t, token)
-	// This role gets no boot task. Once the listener reports its live holder,
-	// move that role's first-turn clock without putting it into a turn.
-	m.noticeReady.Store(&token)
-	defer m.noticeReady.Store(nil)
-	role := string(architect.role)
-	idleRigEventually(t, "the delivery reaching "+m.clean.name+"'s architect", func() bool {
+	m.deliveryReady.Store(&token)
+	defer m.deliveryReady.Store(nil)
+	role := string(claim.RoleArchitect)
+	moveEventually(t, "the delivery reaching "+m.clean.name+"'s architect", func() bool {
 		m.makeMoveDeliveryDue(t, record.OutboxKindNotice, "reason", moveDeliveryText)
 		return idleRigCount(r.agents.messages(m.clean.key, role), moveDeliveryText) > 0
 	})
@@ -171,8 +169,11 @@ func (m *projectMove) checkRoleMessage(t *testing.T, rd *moveRelease) {
 	t.Helper()
 	r := m.rig
 	role := string(m.clean.role)
-	// The session holds its role now; make its delayed row eligible for the normal sweep.
-	idleRigEventually(t, "the role message's row leaving the outbox", func() bool {
+	token := r.token(m.clean)
+	m.awaitMovedRole(t, token)
+	m.deliveryReady.Store(&token)
+	defer m.deliveryReady.Store(nil)
+	moveEventually(t, "the role message's row leaving the outbox", func() bool {
 		m.makeMoveDeliveryDue(t, record.OutboxKindRoleMessage, "body", moveRoleMessageBody)
 		return len(r.outboxRowsOf(m.clean.key, record.OutboxKindRoleMessage)) == 0
 	})
@@ -196,7 +197,7 @@ func (m *projectMove) checkRoleMessage(t *testing.T, rd *moveRelease) {
 	}
 	// The row leaves the outbox once the listener has answered the publish, and the role process
 	// records the message as its session's consumer relays it, so that record is waited for.
-	idleRigEventually(t, "the role message reaching "+m.clean.name+"'s "+role, func() bool {
+	moveEventually(t, "the role message reaching "+m.clean.name+"'s "+role, func() bool {
 		return idleRigCount(r.agents.messages(m.clean.key, role), moveRoleMessageBody) > 0
 	})
 	seen := r.agents.role(m.clean.key, role)
