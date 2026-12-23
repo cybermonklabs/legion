@@ -1,5 +1,9 @@
+load("@rules_oci//oci:defs.bzl", "oci_image")  # keep
+load("@rules_pkg//pkg:mappings.bzl", "pkg_attributes", "pkg_files")  # keep
+load("@rules_pkg//pkg:tar.bzl", "pkg_tar")  # keep
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
-load("//bazel/sh:defs.bzl", "step_test")  # keep
+load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
+load("//bazel/images:defs.bzl", "built_image_loader")  # keep
 
 go_library(
     name = "heldportwrapper_lib",
@@ -69,41 +73,54 @@ go_test(
 )
 
 # keep
-step_test(
+static_binaries(
+    name = "heldport_real_program",
+    binaries = {"//packages/envoy/cmd/listener": "envoy-listener"},
+)
+
+# keep
+static_binaries(
+    name = "heldport_wrapper_program",
+    binaries = {":heldportwrapper": "envoy-listener"},
+)
+
+# keep
+pkg_files(
+    name = "heldport_programs",
+    srcs = [
+        ":heldport_real_program",
+        ":heldport_wrapper_program",
+    ],
+    attributes = pkg_attributes(
+        gid = 0,
+        mode = "0755",
+        uid = 0,
+    ),
+    renames = {
+        ":heldport_real_program": "usr/local/libexec",
+        ":heldport_wrapper_program": "usr/local/bin",
+    },
+)
+
+# keep
+pkg_tar(
+    name = "heldport_program_layer",
+    srcs = [":heldport_programs"],
+    create_parents = False,
+)
+
+# keep
+oci_image(
     name = "heldport_image",
-    timeout = "long",
-    command = [
-        "docker",
-        "buildx",
-        "build",
-        "--load",
-        "--provenance=false",
-        "--build-arg",
-        "BASE=$${ENVOY_SMOKE_IMAGE}",
-        "--tag",
-        "$${ENVOY_SMOKE_HELD_PORT_IMAGE}",
-        "--file",
-        "packages/envoy/infra/host/heldportwrapper/Dockerfile",
-        ".",
-    ],
-    data = [
-        "Dockerfile",
-        "Dockerfile.dockerignore",
-        "//packages/envoy:context_tree",
-        "//packages/envoy:smoke_image",
-    ],
-    deadline = 900,
-    env = {"BUILDX_METADATA_PROVENANCE": "disabled"},
-    env_inherit = [
-        "ENVOY_SMOKE_HELD_PORT_IMAGE",
-        "ENVOY_SMOKE_IMAGE",
-    ],
-    tags = [
-        "ci-shared-image",
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],
+    base = "//packages/envoy:smoke_image",
+    target_compatible_with = ["@platforms//os:linux"],
+    tars = [":heldport_program_layer"],
+)
+
+# keep
+built_image_loader(
+    name = "heldport_loader",
+    image = ":heldport_image",
     visibility = ["//packages/envoy/infra/host:__pkg__"],
 )
 

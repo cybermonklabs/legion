@@ -180,7 +180,7 @@ A stopping app or listener pod keeps serving for a wait after it is told to stop
 The app's wait is `preStopSeconds`, 5 seconds by default, and the listener's is its own 5 seconds.
 The kubelet runs that wait inside the pod's one `terminationGracePeriodSeconds` and signals the container only once it returns, so each pod asks for the wait plus its own stop, and the two ask for different numbers.
 The app asks for `terminationGracePeriodSeconds`, 35 seconds by default: the 5 of the wait added to the thirty `envoy-dispatch`'s own shutdown is built for (`stopGrace` in `packages/envoy/cmd/dispatch/shutdown.go`) rather than taken out of them.
-The component refuses a `terminationGracePeriodSeconds` under `preStopSeconds` plus 30, a copy of `stopGrace` that `TestDispatchPodGracePeriodCoversStopGrace` in `packages/envoy/cmd/dispatch` holds to it.
+The component refuses a `terminationGracePeriodSeconds` under `preStopSeconds` plus 30.
 So a deployment whose load balancer needs a longer wait raises both: a wait the grace period does not cover is paid for out of the server's drain, which spends its document service's reserve and kills a slow write mid-commit.
 The listener asks for 40 seconds: the five of the wait added to its own stop of 28 seconds, with a
 margin of 7 seconds (`listenerGraceMargin`) for the kubelet's own latency between the pre-stop

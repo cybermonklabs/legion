@@ -48,24 +48,16 @@ func githubSenderField(payload map[string]any, field string) string {
 	return s
 }
 
-// CIRecorder folds check-run and check-suite observations into CI state, each within ctx. Record
-// and RecordSuite take a delivery that names the record's pull request; RecordHeld takes one that
-// names no pull request and folds it into every record the store already holds of its commit,
-// answering those records' heads (cistore.Store.RecordHeld).
 type CIRecorder interface {
 	Record(context.Context, contracts.CIObservation) error
 	RecordSuite(context.Context, contracts.CIObservation) error
 	RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error)
 }
 
-// MergeStateObserver is told of each delivery the GitHub route published, as GitHub sent it
-// (mergestate.Listener.Observe). Its error fails the delivery, so GitHub's redelivery records the
-// read that a push owed again.
 type MergeStateObserver interface {
 	Observe(ctx context.Context, event string, body map[string]any) error
 }
 
-// WithMergeState tells observer of each delivery the route published; a nil observer is none.
 func WithMergeState(observer MergeStateObserver) GitHubOption {
 	return func(o *githubOptions) { o.mergeState = observer }
 }
@@ -81,17 +73,8 @@ var (
 	githubHandleDeadline = 15 * time.Second
 )
 
-// GitHubHandler returns the HTTP handler for GitHub webhook events, which reads its bodies against
-// bodies, the listener's one body budget. verdictAppID is the verdict App's id: a `tester` or
-// `architect` run is recorded only from that App, no `legion-verdict` run is recorded from any App
-// (contracts.ReviewerVerdictDecision), and that App's own check suites are left out
-// (contracts.VerdictAppsOwnSuite); with it empty, no verdict run is recorded and no suite is left
-// out by that setting. Whatever verdictAppID holds, the CI record takes only a check suite whose
-// App can hold a head, GitHub Actions' or one naming no App (contracts.GithubSuiteCanHold). That
-// App is the signed body's check_suite.app.id, never the delivery's target headers: the signature
-// does not cover them, and one signed suite can reach the listener through several Apps' webhooks
-// or a repository's, so the webhook that delivered it cannot say whose suite it is. Each handler
-// remembers the failed deliveries it has logged (failedDeliveries).
+const githubResponseWriteReserve = 500 * time.Millisecond
+
 func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publisher, ci CIRecorder, bodies *bodybudget.BodyBudget, opts ...GitHubOption) http.HandlerFunc {
 	failures := newFailedDeliveries(githubFailuresKept, githubFailureAge)
 	options := githubHandlerOptions(opts)
@@ -101,9 +84,11 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			return
 		}
 		start := time.Now()
-		extendDeadlines(w, start)
+		readBy := start.Add(githubBodyDeadline)
+		writeBy := readBy.Add(githubHandleDeadline)
+		extendDeadlines(w, readBy, writeBy)
 		counted := &countingReader{r: r.Body}
-		ctx, cancel := context.WithDeadline(r.Context(), start.Add(githubBodyDeadline))
+		ctx, cancel := context.WithDeadline(r.Context(), readBy)
 		defer cancel()
 		body, release, err := bodies.ReadBody(ctx, w, r, counted, githubMaxBody, githubRoomWait)
 		defer release()
@@ -112,6 +97,10 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				r.Header.Get("X-GitHub-Delivery"), r.Header.Get("X-GitHub-Event"), r.ContentLength,
 				counted.n, time.Since(start).Round(time.Millisecond), err)
 			return
+		}
+		workBy := time.Now().Add(githubHandleDeadline)
+		if latest := writeBy.Add(-githubResponseWriteReserve); latest.Before(workBy) {
+			workBy = latest
 		}
 		delivery := r.Header.Get("X-GitHub-Delivery")
 		event := r.Header.Get("X-GitHub-Event")
@@ -146,7 +135,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				targetType, targetID,
 				delivery, event)
 		}
-		answer, cancelAnswer := context.WithDeadline(r.Context(), start.Add(githubBodyDeadline+githubHandleDeadline))
+		answer, cancelAnswer := context.WithDeadline(r.Context(), workBy)
 		defer cancelAnswer()
 		publishedLine := func(key, fields string) func(topic string, duplicate, resent bool) {
 			return func(topic string, duplicate, resent bool) {
@@ -329,15 +318,15 @@ func mergeGroupFields(payload string) string {
 		group.HeadSHA, group.HeadRef, group.BaseSHA, group.BaseRef, group.Reason)
 }
 
-func extendDeadlines(w http.ResponseWriter, start time.Time) {
+func extendDeadlines(w http.ResponseWriter, readBy, writeBy time.Time) {
 	rc := http.NewResponseController(w)
 	for _, set := range []struct {
 		name string
 		fn   func(time.Time) error
 		at   time.Time
 	}{
-		{"read", rc.SetReadDeadline, start.Add(githubBodyDeadline)},
-		{"write", rc.SetWriteDeadline, start.Add(githubBodyDeadline + githubHandleDeadline)},
+		{"read", rc.SetReadDeadline, readBy},
+		{"write", rc.SetWriteDeadline, writeBy},
 	} {
 		if err := set.fn(set.at); err != nil && !errors.Is(err, http.ErrNotSupported) {
 			log.Printf("WARN github %s deadline not extended: %v", set.name, err)

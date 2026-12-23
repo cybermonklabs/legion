@@ -68,8 +68,11 @@ The package's `TestMain` drops the template (`scratchDispatchTemplateMain`), and
 A killed run can leave `dispatch_scratch_template_<hex>` and `dispatch_scratch_test_<hex>` databases behind: drop each with `drop database <name> with (force)` when no run is going.
 
 Dispatch's store package cannot import `storetest`, which imports it, and its migration tests each need the schema as it stood at some earlier version.
-Its own tests take `openMigratedTestStore(t, version)` (`store_test.go`): a file copy of a template migrated through that version, and `openTestStore(t)` is the copy of the newest one.
-For an earlier version, `templateLadder` builds one template from the nearest earlier template it has. At the newest version, it starts with an empty template and runs `Store.Migrate` so the production baseline supplies the old schema in one step. The historical migration tests still apply and check the older versions individually.
+Its own tests take `openMigratedTestStore(t, version)` (`store_test.go`):
+a file copy of a template migrated through that version, and `openTestStore(t)` is the copy of the newest one.
+For an earlier version, `templateLadder` builds one template from the nearest earlier template it has.
+At the newest version, it starts with an empty template and runs `Store.Migrate` so the production baseline supplies the old schema in one step.
+The historical migration tests still apply and check the older versions individually.
 The package's `TestMain` drops them all by `testdb.TeardownDeadline` counted from the tests' start, and fails the run on a drop error.
 A test that moves its copy further forward applies only the migrations past its version (`migrateAbove`), not the whole history again, and a test that only needs a schema takes a copy rather than running `Migrate` on an empty database, which only the tests of the runner itself do, and three tests that need an empty database.
 The down-file walk clones the template at the preceding version when it starts or recovers from a failed rollback.

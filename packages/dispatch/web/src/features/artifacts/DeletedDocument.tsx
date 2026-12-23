@@ -74,6 +74,7 @@ export function DeletedDocumentRoute({
         error={documents.error}
         message="Could not load this document."
         onRetry={() => void documents.refetch()}
+        retrying={documents.isFetching}
       />
     );
   }

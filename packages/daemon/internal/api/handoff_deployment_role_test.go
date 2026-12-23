@@ -22,9 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// seedCheckerStep writes the plan before the issue is seeded at step, because today's default
-// line has no custom role and cannot stand in that phase: task a of `implementer checker`, whose
-// plan defines checker, of the type testing, and critic, of the type review.
 func seedCheckerStep(t *testing.T, h *harness, key string) {
 	t.Helper()
 	err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -49,7 +46,6 @@ func seedCheckerStep(t *testing.T, h *harness, key string) {
 	}
 }
 
-// assertFailureText holds recorder to one refusal of status, code and sentence.
 func assertFailureText(t *testing.T, recorder *httptest.ResponseRecorder, status int, code, text string) {
 	t.Helper()
 	if recorder.Code != status {
@@ -64,7 +60,6 @@ func assertFailureText(t *testing.T, recorder *httptest.ResponseRecorder, status
 	}
 }
 
-// A plan role completes its step without a handoff report, even when its type is testing.
 func TestAPlanRoleReportsWithAVerdictAndACommit(t *testing.T) {
 	const key = "LEGION-208"
 	one := 1
@@ -127,8 +122,6 @@ func TestAPlanRoleReportsWithAVerdictAndACommit(t *testing.T) {
 	}
 }
 
-// An unread step task backs a completion only for the role at that task's current place.
-// A second role of the plan cannot complete the checker's step merely because both run as step.
 func TestAHeldStepTaskBacksOnlyTheRunningStepsRole(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -166,8 +159,6 @@ func TestAHeldStepTaskBacksOnlyTheRunningStepsRole(t *testing.T) {
 	}
 }
 
-// A keyed implementer claim can run a custom step. Its completion follows the stored run's
-// custom role for every configured type: commit and pass/fail verdict, with no handoff record.
 func TestAKeyedClaimReportsTheStoredCustomRoleRegardlessOfItsType(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
