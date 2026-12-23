@@ -28,15 +28,6 @@ import {
 } from "../../pi-shared/test/omp-harness";
 import { SESSION_ANSWERS_MARKER } from "../src/session-answers";
 
-// What release-one-stack.live.test.ts runs real sessions beside: the identity Dispatch presents to
-// the real Envoy listener, a recording proxy in front of a Dispatch server (or a listener) that can
-// hold a request, one stand-in model that every session and its host read their turns from, the
-// lists of people's answers a session's model read in each turn, the real Oh My Pi with this
-// checkout's pi-envoy and the real Claude Code with this checkout's claude-envoy, each on the
-// stack's listener and NATS, and a capture of every frame stored on a session's subject. Each
-// session's child gets a whole environment of its own, so nothing of the caller's Dispatch, broker
-// or Envoy settings reaches it.
-
 const CHECKOUT = path.resolve(import.meta.dir, "../../..");
 
 /** The pi-envoy entry every Oh My Pi session loads. */
@@ -555,18 +546,6 @@ export interface ClaudeSession {
   /** Sends one user turn on its input. */
   turn(message: string): void;
   end(): Promise<void>;
-}
-
-/** Builds this checkout's claude-envoy plugin into `out`, as the release does. */
-export function buildClaudePlugin(out: string): void {
-  const build = Bun.spawnSync([process.execPath, "scripts/build.ts", "--out", out], {
-    cwd: path.join(CHECKOUT, "packages", "claude-envoy"),
-    env: { ...bunCacheOff, PATH: process.env.PATH ?? "" },
-    stderr: "pipe",
-  });
-  if (build.exitCode !== 0) {
-    throw new Error(`claude-envoy's scripts/build.ts --out failed: ${build.stderr.toString()}`);
-  }
 }
 
 /**

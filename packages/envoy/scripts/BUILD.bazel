@@ -6,8 +6,10 @@ load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")
-load(":defs.bzl", "dispatch_release_build", "dispatch_release_source")
+load(":defs.bzl", "dispatch_release_build", "dispatch_release_listener_build", "dispatch_release_plugin_pack", "dispatch_release_source")
 load(":forced-order.bzl", "forced_order_binaries")  # keep
+
+_RELEASE_ONE_COMMIT = PINS["RELEASE_ONE_BASE_COMMIT"] if PINS["RELEASE_ONE_BASE_COMMIT"] == PINS["RELEASE_ONE_LISTENER_COMMIT"] else fail("RELEASE_ONE_BASE_COMMIT and RELEASE_ONE_LISTENER_COMMIT must match: the release-1 builds share one source")
 
 exports_files(
     [
@@ -524,19 +526,29 @@ filegroup(
 # keep
 exports_files(
     ["dispatch-build-pins.txt"],
-    visibility = ["//packages/envoy/internal/dispatch/releaseonepin:__pkg__"],
+    visibility = [
+        "//packages/envoy-client:__pkg__",
+        "//packages/envoy/cmd/listener:__pkg__",
+        "//packages/envoy/internal/dispatch/releaseonepin:__pkg__",
+    ],
 )
 
 exports_files(
     ["dispatch-build-test.sh"],
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+    visibility = [
+        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/cmd/listener:__pkg__",
+    ],
 )
 
 sh_binary(
     name = "require_one_go_test_pass",
     srcs = ["require-one-go-test-pass.sh"],
     data = ["//bazel/go:test2json"],
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+    visibility = [
+        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/cmd/listener:__pkg__",
+    ],
 )
 
 [
@@ -565,6 +577,41 @@ sh_binary(
         ("rollback_floor", "ROLLBACK_FLOOR_COMMIT"),
     ]
 ]
+
+dispatch_release_source(
+    name = "dispatch_release_one_base_release_source",
+    commit = _RELEASE_ONE_COMMIT,
+    floor = PINS["FLOOR_COMMIT"],
+    include_pi_envoy = True,
+    include_pi_shared = True,
+    remote = "https://github.com/cybermonklabs/legion.git",
+    tags = ["manual"],
+    visibility = ["//packages/envoy-client:__pkg__"],
+)
+
+dispatch_release_build(
+    name = "dispatch_release_one_base_release",
+    source = ":dispatch_release_one_base_release_source",
+    tags = ["manual"],
+    visibility = [
+        "//packages/envoy-client:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
+    ],
+)
+
+dispatch_release_listener_build(
+    name = "dispatch_release_one_listener_release",
+    source = ":dispatch_release_one_base_release_source",
+    tags = ["manual"],
+    visibility = ["//packages/envoy/cmd/listener:__pkg__"],
+)
+
+dispatch_release_plugin_pack(
+    name = "dispatch_release_one_t0_pi_envoy",
+    source = ":dispatch_release_one_base_release_source",
+    tags = ["manual"],
+    visibility = ["//packages/envoy-client:__pkg__"],
+)
 
 dispatch_release_source(
     name = "issue_create_producer_source",

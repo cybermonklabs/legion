@@ -34,8 +34,6 @@ import (
 	"github.com/sjawhar/envoy/roleholder"
 )
 
-// releaseOneBaseBuildVariable names the base build the release-one rows run beside, which
-// packages/envoy/scripts/dispatch-build-test.sh prepares where the caller leaves it unset.
 const releaseOneBaseBuildVariable = "DISPATCH_RELEASE_ONE_BASE_BUILD"
 
 // releaseOneBrokerOrigin is the DISPATCH_SERVER_URL a process that checks broker tokens is given:
@@ -86,9 +84,11 @@ func releaseOneAwaitPasses(t *testing.T, database *store.Store, lease string, pa
 
 // The senders the listener stand-in tells apart: each build's processes deliver through a front
 // of their own (releaseOneListener.env), so every send is counted under the build that made it.
+// The seed's boot has a stand-in of its own (releaseOneLane).
 const (
 	releaseOneBaseSender = "base"
 	releaseOneHeadSender = "head"
+	releaseOneSeedSender = "seed"
 )
 
 // releaseOneRelayWait is how long a row waits for a delivery the build holding the outbox owes:

@@ -17,12 +17,26 @@ go_library(
 # the commit's files never change, so its result keeps.
 go_test(
     name = "releaseonepin_test",
-    srcs = ["frozen_copies_test.go"],
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "archived_copies_test.go",
+        "frozen_copies_test.go",
+    ],
     data = [
+        "base_payload_reader.go",  # keep
+        "base_payload_schema.go",  # keep
+        "//bazel:archives.MODULE.bazel",  # keep
         "//packages/contracts:fixtures/base-dispatch-frame-schema.json",  # keep
+        "//packages/envoy-client:test/base-release-reader.ts",  # keep
         "//packages/envoy/scripts:dispatch-build-pins.txt",  # keep
+        "@legion_release_one_base_a8f01faa//:root_package_json",  # keep
+        "@legion_release_one_base_a8f01faa//:srcs",  # keep
     ],
     embed = [":releaseonepin"],
+    env = {
+        "RELEASE_ONE_BASE_ROOT_PACKAGE_JSON": "$(rlocationpath @legion_release_one_base_a8f01faa//:root_package_json)",
+    },
     tags = [
         "no-sandbox",
         "requires-network",

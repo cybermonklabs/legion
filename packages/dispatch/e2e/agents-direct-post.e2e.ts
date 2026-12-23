@@ -4,7 +4,7 @@
  * comment whose `direct_session_id` is the chosen session, the session's conversation shows it at
  * once and after a reload, and a reply written under that session's credential shows beneath it.
  *
- * The stack row runs only as the child of packages/envoy-client's release-one-stack.live.test.ts,
+ * The stack row runs only as the child of packages/envoy-client's release-one-stack/browser.live.test.ts,
  * which sets DISPATCH_E2E_RELEASE_ONE_STACK=1, points the run at its own Dispatch with a real
  * listener and real sessions, and names in DISPATCH_E2E_RELEASE_ONE_SESSION the Oh My Pi session
  * the Send goes to. Its database holds the live stack's sessions, tokens and events, so the row
@@ -119,7 +119,7 @@ test.describe("on the release-one stack", () => {
 
   // SLOW(>=2s): the post waits for a live session's take and its answer through a real model turn.
   test(STACK_ROW, async ({ page }) => {
-    test.skip(!stackRun, "only release-one-stack.live.test.ts runs this row, on its own stack");
+    test.skip(!stackRun, "only release-one-stack/browser.live.test.ts runs this row, on its own stack");
     test.setTimeout(180_000);
     const session = process.env.DISPATCH_E2E_RELEASE_ONE_SESSION;
     if (session === undefined || session === "") {

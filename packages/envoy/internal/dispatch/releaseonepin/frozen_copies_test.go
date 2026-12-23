@@ -23,15 +23,12 @@ const repositoryRoot = "../../../../.."
 const (
 	pinsFile         = "packages/envoy/scripts/dispatch-build-pins.txt"
 	pinName          = "RELEASE_ONE_BASE_COMMIT"
-	baseSchemaFile   = "packages/contracts/schemas/dispatch-frame.schema.json"
+	baseSchemaFile   = "packages/envoy/internal/contracts/dispatch_frame_generated.go"
 	frozenSchemaFile = "packages/contracts/fixtures/base-dispatch-frame-schema.json"
 	baseReaderFile   = "packages/envoy/internal/contracts/dispatch_frame.go"
 	baseSendersFile  = "packages/envoy/internal/dispatch/outbox/intents.go"
 )
 
-// frozenCopy is one file a release-1 check reads as the base build has it: the commit the copy
-// names, the copy's bytes, the file it copies, and that file's bytes at the commit as the copy
-// must hold them, with the one change the copy makes on purpose.
 type frozenCopy struct {
 	name   string
 	commit string
@@ -40,35 +37,33 @@ type frozenCopy struct {
 	want   func(t *testing.T, base []byte) []byte
 }
 
-// frozenCopies is every frozen copy of a base reader: the frozen frame schema, which the
-// TypeScript checks and TestEachReleaseOneFrameIsValidUnderTheBaseSchema read and whose $comment
-// names its commit, the Go reader DispatchPayloadIsEvent with the schema it reads, and the base
-// senders' predicates the api package's TestABaseSenderTakesNoReleaseOneAttempt copies
-// (BaseSendersCommit), which hold no predicate while the pinned base carries no guard.
 func frozenCopies(t *testing.T) []frozenCopy {
 	t.Helper()
 	schema := readRepositoryFile(t, frozenSchemaFile)
-	reader, err := os.ReadFile("base_payload_reader.go")
-	if err != nil {
-		t.Fatalf("read the reader's copy: %v", err)
-	}
+	reader := readLocalFile(t, "base_payload_reader.go")
+	readerSchema := readLocalFile(t, "base_payload_schema.go")
 	return []frozenCopy{
-		{"the frozen frame schema", commentCommit(t, schema), schema, baseSchemaFile, withCommentOf(schema)},
-		{"the schema the reader reads", PayloadReaderCommit, []byte(dispatchFrameSchemaJSON + "\n"), baseSchemaFile,
-			withCommentOf([]byte(dispatchFrameSchemaJSON))},
+		{"the frozen frame schema", commentCommit(t, schema), schema, baseSchemaFile, func(t *testing.T, base []byte) []byte {
+			return append(withCommentOf(schema)(t, frameSchema(t, base)), '\n')
+		}},
+		{"the schema the reader reads", PayloadReaderCommit, readerSchema, baseSchemaFile, func(t *testing.T, base []byte) []byte {
+			schema := frameSchema(t, base)
+			return bytes.Replace(inPackage("contracts", "releaseonepin")(t, base), schema,
+				withCommentOf([]byte(dispatchFrameSchemaJSON))(t, schema), 1)
+		}},
 		{"the reader", PayloadReaderCommit, reader, baseReaderFile, inPackage("contracts", "releaseonepin")},
 		{"the base senders' predicates", BaseSendersCommit, nil, baseSendersFile, func(*testing.T, []byte) []byte { return nil }},
 	}
 }
 
-// TestTheFrozenBaseCopiesNameThePin holds each frozen copy to the base build release 1 serves
-// beside: the commit it names is RELEASE_ONE_BASE_COMMIT, and its bytes are that commit's file, by
-// digest, read from the checkout's history. A copy refreshed from this tree, or a pin moved
-// without copying the files again from the new commit, fails here.
 func TestTheFrozenBaseCopiesNameThePin(t *testing.T) {
 	t.Parallel()
 	pin := pinnedCommit(t)
 	checkout := testcheckout.Dir(t)
+	t.Run("the archived TypeScript readers", func(t *testing.T) {
+		t.Parallel()
+		requireArchivedBaseCopies(t, checkout, pin)
+	})
 	for _, c := range frozenCopies(t) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -85,7 +80,6 @@ func TestTheFrozenBaseCopiesNameThePin(t *testing.T) {
 	}
 }
 
-// pinnedCommit is the one value the pins file gives RELEASE_ONE_BASE_COMMIT, a full commit id.
 func pinnedCommit(t *testing.T) string {
 	t.Helper()
 	var values []string
@@ -103,7 +97,6 @@ func pinnedCommit(t *testing.T) string {
 
 var fullCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-// commentCommit is the commit the $comment of schema, a frozen JSON Schema, names.
 func commentCommit(t *testing.T, schema []byte) string {
 	t.Helper()
 	var document struct {
@@ -119,8 +112,6 @@ func commentCommit(t *testing.T, schema []byte) string {
 	return commit
 }
 
-// withCommentOf is the base's JSON Schema with the $comment of copied, a frozen copy, in place of
-// its own: the copy's comment names the commit where the base's names its generator.
 func withCommentOf(copied []byte) func(t *testing.T, base []byte) []byte {
 	return func(t *testing.T, base []byte) []byte {
 		t.Helper()
@@ -132,7 +123,6 @@ func withCommentOf(copied []byte) func(t *testing.T, base []byte) []byte {
 	}
 }
 
-// commentMember is the $comment member of the JSON object document as its text writes it.
 func commentMember(t *testing.T, document []byte) []byte {
 	t.Helper()
 	var members map[string]json.RawMessage
@@ -146,20 +136,39 @@ func commentMember(t *testing.T, document []byte) []byte {
 	return append([]byte(`"$comment": `), comment...)
 }
 
-// inPackage is a Go file of package from with its package clause naming package to, the one line
-// a Go copy changes.
 func inPackage(from, to string) func(t *testing.T, base []byte) []byte {
 	return func(t *testing.T, base []byte) []byte {
 		t.Helper()
-		rest, found := bytes.CutPrefix(base, []byte("package "+from+"\n"))
-		if !found {
-			t.Fatalf("the base file does not open with the package clause of %s", from)
+		fromClause, toClause := []byte("package "+from+"\n"), []byte("package "+to+"\n")
+		if bytes.Count(base, fromClause) != 1 {
+			t.Fatalf("the base file does not hold exactly one package clause of %s", from)
 		}
-		return append([]byte("package "+to+"\n"), rest...)
+		return bytes.Replace(base, fromClause, toClause, 1)
 	}
 }
 
-// readRepositoryFile reads path, a file of the repository the target names in its data.
+func frameSchema(t *testing.T, base []byte) []byte {
+	t.Helper()
+	_, rest, found := bytes.Cut(base, []byte("const dispatchFrameSchemaJSON = `"))
+	if !found {
+		t.Fatal("the base's generated Go file holds no frame schema")
+	}
+	schema, after, found := bytes.Cut(rest, []byte("`"))
+	if !found || len(bytes.TrimSpace(after)) != 0 {
+		t.Fatal("the base's generated Go file holds no complete frame schema literal")
+	}
+	return schema
+}
+
+func readLocalFile(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return data
+}
+
 func readRepositoryFile(t *testing.T, path string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(repositoryRoot, path))
@@ -174,13 +183,7 @@ func readRepositoryFile(t *testing.T, path string) []byte {
 // none of them.
 func gitBlob(t *testing.T, dir, commit, path string) []byte {
 	t.Helper()
-	cmd := exec.Command("git", "cat-file", "blob", commit+":"+path)
-	cmd.Dir = dir
-	for _, entry := range os.Environ() {
-		if !strings.HasPrefix(entry, "GIT_") {
-			cmd.Env = append(cmd.Env, entry)
-		}
-	}
+	cmd := gitCommand(dir, "cat-file", "blob", commit+":"+path)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -191,7 +194,17 @@ func gitBlob(t *testing.T, dir, commit, path string) []byte {
 	return out
 }
 
-// firstDifference names the first line at which got and want differ.
+func gitCommand(dir string, args ...string) *exec.Cmd {
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	for _, entry := range os.Environ() {
+		if !strings.HasPrefix(entry, "GIT_") {
+			cmd.Env = append(cmd.Env, entry)
+		}
+	}
+	return cmd
+}
+
 func firstDifference(got, want []byte) string {
 	gotLines, wantLines := strings.Split(string(got), "\n"), strings.Split(string(want), "\n")
 	for i := range max(len(gotLines), len(wantLines)) {

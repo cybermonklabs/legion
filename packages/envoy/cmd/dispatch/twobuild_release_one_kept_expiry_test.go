@@ -190,6 +190,7 @@ func holdReleaseOneOwnerLock(t *testing.T, database *store.Store, issue string) 
 func TestAKeptRoleCopysEndIsSettledByReleaseOne(t *testing.T) {
 	t.Parallel()
 	roll := newReleaseOneRoll(t, true)
+	defer roll.logActions(t)
 	dispatchSlots.reserve(t, 2)
 	base := roll.startBase(t)
 	awaitReleaseOnePublisher(t, base, "the base")

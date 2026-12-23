@@ -3,7 +3,7 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 usage() {
-  printf 'usage: %s resolve <build> | prepare <build> <dir>\n  <build>: previous, first-rollout, release-one-base or release-one-listener\n' "$0" >&2
+  printf 'usage: %s resolve <build> | prepare <build> <dir>\n  <build>: previous or first-rollout\n' "$0" >&2
   exit 2
 }
 
@@ -196,20 +196,7 @@ release_history() {
 }
 
 known_build() {
-  case "$1" in previous | first-rollout | release-one-base | release-one-listener) ;; *) usage ;; esac
-}
-
-release_one_commit() {
-  local name=${1#release-one-} resolved
-  name=RELEASE_ONE_${name^^}_COMMIT
-  resolved=$(commit_pin "$name")
-  resolved=$("$build_script" --commit "$resolved" --resolve)
-  if ! git_read merge-base --is-ancestor "$resolved" "$release_base"; then
-    [[ -n "${DISPATCH_RELEASE_ONE_INTERIM:-}" ]] ||
-      fail "$name ($resolved) is not in the history of the release base $release_base (LEGION_BASE_SHA where it is set, else origin's main): a release-1 pin names a commit of main. Only a development run of an interim pin sets DISPATCH_RELEASE_ONE_INTERIM to take it."
-    note "$name ($resolved) is not in the history of the release base $release_base; DISPATCH_RELEASE_ONE_INTERIM takes it for this development run"
-  fi
-  printf '%s\n' "$resolved"
+  case "$1" in previous | first-rollout) ;; *) usage ;; esac
 }
 
 resolve() {
@@ -232,16 +219,13 @@ resolve() {
       fail "the tag $tag names commit $resolved, but FIRST_ROLLOUT_COMMIT in $pins pins the first-rollout build to $commit, and firstRolloutRelease in packages/envoy/cmd/dispatch/twobuild_harness_test.go holds the same commit. Move the tag back to $commit, or change the pin in both places."
     printf '%s\n' "$commit"
     ;;
-  release-one-base | release-one-listener) release_one_commit "$1" ;;
   *) usage ;;
   esac
 }
 
 prepare() {
-  local build=$1 dir=$2 sha entry name entries=() builder=()
+  local build=$1 dir=$2 sha entry entries=()
   sha=$(resolve "$build")
-  builder=("$build_script")
-  [[ "$build" != release-one-listener ]] || builder+=(--listener)
   if [[ -e "$dir" && -n "$(ls -A -- "$dir")" ]]; then
     fail "$dir is not empty. Give an absent or empty directory."
   fi
@@ -249,13 +233,10 @@ prepare() {
     IFS=: read -r -a entries <<<"$DISPATCH_BUILD_CACHE"
   fi
   for entry in ${entries[@]+"${entries[@]}"}; do
-    name=${entry%/}
-    name=${name##*/}
     [[ -n "$entry" && -f "$entry/COMMIT" && "$(<"$entry/COMMIT")" == "$sha" ]] || continue
-    [[ "$build" != release-one-* || "$name" == "dispatch-$build" ]] || continue
     mkdir -p -- "$dir"
     cp -R -- "$entry/." "$dir/"
-    if "${builder[@]}" --commit "$sha" --out "$dir"; then
+    if "$build_script" --commit "$sha" --out "$dir"; then
       note "copied the $build build ($sha) from the cache entry $entry into $dir"
       return 0
     fi
@@ -263,7 +244,7 @@ prepare() {
     rm -rf -- "$dir"
     break
   done
-  "${builder[@]}" --commit "$sha" --out "$dir"
+  "$build_script" --commit "$sha" --out "$dir"
 }
 
 (($# > 0)) || usage

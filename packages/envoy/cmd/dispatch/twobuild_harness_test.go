@@ -110,11 +110,7 @@ const rankFirstBuildVariable = "DISPATCH_RANK_FIRST_BUILD"
 // the build from, holds the same commit.
 const rankFirstRelease = "4cf2bd80d2bb68ead8850588867fa1cc707a0461"
 
-// releaseOneRelease is the commit of the base build release 1 of the comment-backed posts serves
-// beside, which its two-build rows read from DISPATCH_RELEASE_ONE_BASE_BUILD. RELEASE_ONE_BASE_COMMIT
-// in packages/envoy/scripts/dispatch-build-pins.txt, which the target that runs those rows prepares
-// the build from, holds the same commit, and so does RELEASE_ONE_LISTENER_COMMIT there.
-const releaseOneRelease = "e0882b47e26cbfdded33bdaeeb9491ac746f46ae"
+const releaseOneRelease = "a8f01faa6a98655bb7396a6a4104f9a272dbd7eb"
 
 // buildPart is one part of an earlier build's directory a row reads.
 type buildPart struct {
@@ -360,7 +356,7 @@ type laneStep struct { //nolint:unused,nolintlint // used by the twobuild and ta
 // is migrateLaneDatabase's, which carries the earlier build's seeded rows.
 func migrateInOrder(t *testing.T, dsn string, steps ...laneStep) { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
-	runLaneSteps(t, dsn, nil, steps)
+	runLaneSteps(t, dsn, nil, nil, steps)
 }
 
 // migrateLaneDatabase is migrateInOrder of earlier's boot and then later's migrate step,
@@ -369,13 +365,14 @@ func migrateInOrder(t *testing.T, dsn string, steps ...laneStep) { //nolint:unus
 // rollout's run over what production holds.
 func migrateLaneDatabase(t *testing.T, dsn string, earlier, later twoBuildExecutable) { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
 	t.Helper()
-	runLaneSteps(t, dsn, seedThroughTheEarlierBuild, []laneStep{{earlier, "boot"}, {later, "migrate"}})
+	runLaneSteps(t, dsn, seedThroughTheEarlierBuild, nil, []laneStep{{earlier, "boot"}, {later, "migrate"}})
 }
 
 // runLaneSteps runs steps in order on the database dsn names and records each one it completes
 // (migrateInOrder). A non-nil seed runs on the first step's boot before it stops, so the build that
-// boots first writes rows through its own API (seedThroughTheEarlierBuild).
-func runLaneSteps(t *testing.T, dsn string, seed func(t *testing.T, p *dispatchProcess, dsn string), steps []laneStep) { //nolint:unused,nolintlint // used by the twobuild, taskprogressroll and twobuild_release_one rows
+// boots first writes rows through its own API (seedThroughTheEarlierBuild); seedEnv is added to
+// that boot's environment.
+func runLaneSteps(t *testing.T, dsn string, seed func(t *testing.T, p *dispatchProcess, dsn string), seedEnv map[string]string, steps []laneStep) { //nolint:unused,nolintlint // used by the twobuild, taskprogressroll and twobuild_release_one rows
 	t.Helper()
 	db, err := store.Open(testwait.Context(t), dsn)
 	if err != nil {
@@ -399,6 +396,9 @@ func runLaneSteps(t *testing.T, dsn string, seed func(t *testing.T, p *dispatchP
 			// The earlier boot must not publish the candidate's build and mask a missing step.
 			page := writeLanePage(t, "/assets/index-twobuild-earlier.js")
 			options := dispatchOptions{NATSURL: nats, SkipProvision: true, SigningKey: multiprocessSigningKey, WebDist: page}
+			if seed != nil && i == 0 {
+				options.Env = seedEnv
+			}
 			var p *dispatchProcess
 			if step.binary.input == (twoBuildInput{}) {
 				// A harness self-test's stand-in names no build input and boots unrecorded. The shim

@@ -1,10 +1,11 @@
 kind: Added
 body: |-
-  Release 1's two earlier builds (`release-one-base` and `release-one-listener`) are pinned in
-  `dispatch-build-pins.txt` and prepared from git history by `dispatch-build-prepare.sh` (the
-  listener by the new `build-release-one-binary.sh`), which refuses such a pin outside main's
-  history unless `DISPATCH_RELEASE_ONE_INTERIM` is set; the two-build runner keeps a release-1
-  build the caller names.
+  Release 1's base server, listener and T0 pi-envoy pack are declared, cacheable Bazel builds
+  from one pinned source. Both RELEASE_ONE pins in `dispatch-build-pins.txt` name the same
+  commit of main. The listener uses `build-dispatch-build.sh --listener --archive`; the
+  plugin uses the pin's `pack-plugin.sh`, both offline. No test prepares a release-1 build.
+  The two-build runner keeps caller-set release-1 base and listener build paths so each
+  test's COMMIT check can refuse a build at another pin.
 time: 2026-12-21T23:00:00Z
 custom:
   Issue: INFRA-9373

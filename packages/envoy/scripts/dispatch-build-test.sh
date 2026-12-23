@@ -16,7 +16,7 @@ test=
 while (($# > 0)); do
   case "$1" in
   --build)
-    (($# >= 2)) && [[ "$2" =~ ^[A-Z_][A-Z0-9_]*=(previous|first-rollout|release-one-base|release-one-listener)$ ]] || usage
+    (($# >= 2)) && [[ "$2" =~ ^[A-Z_][A-Z0-9_]*=(previous|first-rollout)$ ]] || usage
     builds+=("$2")
     shift 2
     ;;
@@ -66,6 +66,12 @@ shift
 : "${TEST_SRCDIR:?dispatch-build-test.sh runs as a Bazel test, which sets TEST_SRCDIR}"
 
 for pair in ${declared[@]+"${declared[@]}"}; do
+  variable=${pair%%=*}
+  case "$variable" in
+  DISPATCH_RELEASE_ONE_BASE_BUILD | DISPATCH_RELEASE_ONE_LISTENER_BUILD)
+    [[ ! -v "$variable" ]] || continue
+    ;;
+  esac
   path=$TEST_SRCDIR/${pair#*=}
   [[ -e "$path" ]] || {
     echo "dispatch-build-test.sh: ${pair%%=*} names ${pair#*=}, which the runfiles do not hold" >&2
@@ -121,7 +127,6 @@ if ((${#builds[@]} > 0)); then
   }
   for pair in ${builds[@]+"${builds[@]}"}; do
     variable=${pair%%=*} build=${pair#*=}
-    [[ "$build" != release-one-* || -z "${!variable:-}" ]] || continue
     prepare_build "$build"
     export "$variable=$TEST_TMPDIR/dispatch-$build"
   done

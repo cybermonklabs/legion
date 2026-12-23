@@ -453,7 +453,7 @@
       ],
       "depths": {
         "ci": {
-          "limit": "5m",
+          "limit": "45s",
           "simulate": { "seed": "0x51a7", "samples": 2000, "steps": 40 }
         },
         "deep": {

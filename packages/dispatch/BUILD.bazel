@@ -1300,6 +1300,9 @@ exports_files(
 )
 
 exports_files(
-    ["e2e/agents-direct-post.e2e.ts"],
+    [
+        "e2e/agents-direct-post.e2e.ts",
+        "e2e/chromium-netlink.c",
+    ],
     visibility = ["//packages/envoy-client:__pkg__"],
 )

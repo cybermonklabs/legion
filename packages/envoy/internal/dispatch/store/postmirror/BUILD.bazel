@@ -3,10 +3,14 @@ load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 go_test(
     name = "postmirror_test",
+    size = "small",  # keep
+    timeout = "short",  # keep
     srcs = ["replay_test.go"],
     data = [
         "post_mirror.qnt",  # keep
+        "//:bazel_pins",  # keep
     ],
+    deadline = 60,  # keep
     services = ["postgres"],
     tags = ["block-network"],  # keep
     tools = ["quint"],  # keep
@@ -20,34 +24,64 @@ go_test(
     ],
 )
 
+_POST_MIRROR_PROPERTIES = [
+    "sidesEqualAfterCopy",
+    "noEcho",
+    "noLostWrite",
+    "onlyMovedPostsMirror",
+    "owedTogether",
+    "indexedOnce",
+    "embeddedOnce",
+    "writeDuringCopy",
+    "embedBeforePark",
+]
+
 # keep
-with_tools_test(
+[
+    with_tools_test(
+        name = "formal_model_post_mirror_" + property,
+        size = "small",
+        timeout = "short",
+        args = [
+            "--",
+            "env",
+            "QUINT=$${TEST_SRCDIR}/_main/$(rootpath //bazel/tools:quint)",
+            "bash",
+            "tests/models/matrix-leg.sh",
+            "run",
+            "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+            "post-mirror",
+            "ci",
+            "--property",
+            property,
+        ],
+        data = [
+            "//bazel/tools:quint",
+            "//tests/models:post_mirror_model_reads",
+            "//tools/models/cmd/models",
+        ],
+        deadline = 60,
+        env = {"MODELS_JOB_LIMIT": "4"},
+        tags = [
+            "block-network",
+            "cpu:4",
+        ],
+        test = "//bazel/sh:checkout.sh",
+        tools = [
+            "git",
+            "go",
+            "jq",
+            "quint",
+            "source_tree",
+        ],
+    )
+    for property in _POST_MIRROR_PROPERTIES
+]
+
+# keep
+test_suite(
     name = "formal_model_post_mirror",
-    args = [
-        "--",
-        "env",
-        "QUINT=$${TEST_SRCDIR}/_main/$(rootpath //bazel/tools:quint)",
-        "bash",
-        "tests/models/matrix-leg.sh",
-        "run",
-        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
-        "post-mirror",
-    ],
-    data = [
-        "//bazel/tools:quint",
-        "//tests/models:post_mirror_model_reads",
-        "//tools/models/cmd/models",
-    ],
-    deadline = 1500,
-    tags = ["block-network"],
-    test = "//bazel/sh:checkout.sh",
-    tools = [
-        "git",
-        "go",
-        "jq",
-        "quint",
-        "source_tree",
-    ],
+    tests = [":formal_model_post_mirror_" + property for property in _POST_MIRROR_PROPERTIES],
 )
 
 # keep

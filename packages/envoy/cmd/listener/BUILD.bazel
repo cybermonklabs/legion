@@ -1,8 +1,10 @@
-load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
+load("//packages/envoy/scripts:defs.bzl", "dispatch_build_test")  # keep
 load(":test_groups.bzl", "GROUPS", "listener_test_parts")  # keep
 
 # gazelle:build_tags natslive
 # gazelle:build_tags odatrace
+# gazelle:build_tags releaseonebuild
 # gazelle:build_tags serverchange
 
 # keep
@@ -648,6 +650,7 @@ go_test(
         "relay_too_large_notice_test.go",
         "relay_too_large_test.go",
         "release_keeps_subscriptions_test.go",
+        "release_one_build_test.go",
         "release_one_pin_test.go",
         "released_handoff_test.go",
         "relock_free_lock_test.go",
@@ -982,6 +985,29 @@ go_tagged_test(
     services = [],
     tag = "serverchange",
     tags = [],
+)
+
+# keep
+go_tagged_inner(
+    name = "listener_release_one_inner",
+    of = "listener_test",
+    data = [],
+    tag = "releaseonebuild",
+)
+
+# keep
+dispatch_build_test(
+    name = "listener_release_one_test",
+    size = "small",
+    timeout = "short",
+    builds = {"DISPATCH_RELEASE_ONE_LISTENER_BUILD": "//packages/envoy/scripts:dispatch_release_one_listener_release"},
+    data = [
+        "testdata/release_one_direct_post_frames.json",
+        "//packages/envoy/scripts:dispatch-build-pins.txt",
+    ],
+    deadline = 60,
+    inner = ":listener_release_one_inner",
+    test = "TestEachDirectPostFramePassesTheGuardsEdgeListener",
 )
 
 # keep

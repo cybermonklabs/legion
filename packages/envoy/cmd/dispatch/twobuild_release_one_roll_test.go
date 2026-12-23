@@ -60,10 +60,24 @@ func releaseOneLane(t *testing.T, build previousBuild, current twoBuildExecutabl
 		steps = append(steps, laneStep{current, "migrate"})
 	}
 	return storetest.OpenFrom(t, key, func(url string) error {
+		// The base's broadcast route reads each target from the listener's registry before it
+		// writes, so the seed's boot has a listener that knows every session and refuses every send.
+		seedListener := startReleaseOneListener(t, nil, releaseOneSeedSender)
+		seedListener.failSends(func(string, string) bool { return true })
+		phaseStarted := time.Now()
+		phase := "base shutdown"
+		if migrated {
+			phase = "base shutdown and head migration"
+		}
 		runLaneSteps(t, url, func(t *testing.T, base *dispatchProcess, url string) {
+			t.Logf("phase=base migration and first boot elapsed=%s", time.Since(phaseStarted))
+			seedStarted := time.Now()
 			seedThroughTheEarlierBuild(t, base, url)
 			seedReleaseOnePosts(t, base)
-		}, steps)
+			t.Logf("phase=base seed elapsed=%s", time.Since(seedStarted))
+			phaseStarted = time.Now()
+		}, map[string]string{"ENVOY_URL": seedListener.fronts[releaseOneSeedSender]}, steps)
+		t.Logf("phase=%s elapsed=%s", phase, time.Since(phaseStarted))
 		ctx := context.Background()
 		config, err := store.ConnConfig(url)
 		if err != nil {
@@ -85,12 +99,13 @@ func releaseOneLane(t *testing.T, build previousBuild, current twoBuildExecutabl
 // through the base, and whether this tree's migrate step has run on the database.
 type releaseOneRoll struct {
 	*twoBuilds
-	listener *releaseOneListener
-	js       natsgo.JetStreamContext
-	model    map[string]string
-	project  string
-	issue    string
-	migrated bool
+	listener  *releaseOneListener
+	js        natsgo.JetStreamContext
+	model     map[string]string
+	project   string
+	issue     string
+	migrated  bool
+	actionsAt time.Time
 }
 
 // newReleaseOneRoll opens the base build and the row's database (releaseOneLane: migrated past
@@ -117,6 +132,7 @@ func newReleaseOneRoll(t *testing.T, migrated bool) *releaseOneRoll {
 		js:        js,
 		model:     releaseOneModelEnv(t),
 		migrated:  migrated,
+		actionsAt: time.Now(),
 	}
 }
 
@@ -130,9 +146,19 @@ func (r *releaseOneRoll) headEnv(more ...map[string]string) map[string]string {
 	return releaseOneEnv(r.listener.env(releaseOneHeadSender), append([]map[string]string{r.model}, more...)...)
 }
 
-// startBase starts a process of the base and returns once it serves.
+func (r *releaseOneRoll) logActions(t *testing.T) {
+	t.Helper()
+	t.Logf("phase=row actions elapsed=%s", time.Since(r.actionsAt))
+}
+
 func (r *releaseOneRoll) startBase(t *testing.T, more ...map[string]string) *dispatchProcess {
 	t.Helper()
+	r.logActions(t)
+	started := time.Now()
+	defer func() {
+		t.Logf("phase=base boot elapsed=%s", time.Since(started))
+		r.actionsAt = time.Now()
+	}()
 	return r.startPrevious(t, r.baseEnv(more...))
 }
 
@@ -142,10 +168,18 @@ func (r *releaseOneRoll) startBase(t *testing.T, more ...map[string]string) *dis
 // is never ready on a database its migrate step has not prepared.
 func (r *releaseOneRoll) startHead(t *testing.T, more ...map[string]string) *dispatchProcess {
 	t.Helper()
+	r.logActions(t)
 	if !r.migrated {
+		started := time.Now()
 		r.migrateLane(t, r.executable)
 		r.migrated = true
+		t.Logf("phase=head migration elapsed=%s", time.Since(started))
 	}
+	started := time.Now()
+	defer func() {
+		t.Logf("phase=head boot elapsed=%s", time.Since(started))
+		r.actionsAt = time.Now()
+	}()
 	return r.startCurrent(t, r.headEnv(more...))
 }
 

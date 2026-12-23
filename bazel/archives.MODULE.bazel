@@ -55,6 +55,39 @@ filegroup(
 )
 
 http_archive(
+    name = "legion_release_one_base_a8f01faa",
+    build_file_content = """
+filegroup(
+    name = "srcs",
+    srcs = glob([
+        "packages/cipher-client/src/**",
+        "packages/contracts/src/**",
+        "packages/envoy-client/src/**",
+        "packages/pi-shared/src/**",
+    ]) + [
+        "packages/cipher-client/package.json",
+        "packages/contracts/package.json",
+        "packages/envoy-client/package.json",
+        "packages/pi-shared/package.json",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "root_package_json",
+    srcs = ["package.json"],
+    visibility = ["//visibility:public"],
+)
+""",
+    patch_cmds = [
+        "rm packages/cipher-client/BUILD.bazel packages/contracts/BUILD.bazel packages/envoy-client/BUILD.bazel packages/pi-shared/BUILD.bazel",
+    ],
+    sha256 = "d0118c60626ee5a167716abe37a4fd66b24decad8f986cbb75bb1bef98ad0e72",
+    strip_prefix = "legion-a8f01faa6a98655bb7396a6a4104f9a272dbd7eb",
+    urls = ["https://github.com/cybermonklabs/legion/archive/a8f01faa6a98655bb7396a6a4104f9a272dbd7eb.tar.gz"],
+)
+
+http_archive(
     name = "nats_hub_server_linux_amd64",
     build_file_content = 'exports_files(["nats-server"], visibility = ["@@//bazel/images/nats-hub:__pkg__"])',
     sha256 = "1a0a9f398d8d77f21866555c144acecce7a14abafe29ff27323182ad631748d3",

@@ -76,7 +76,10 @@ bun_build(
     srcs = [":srcs"],
     out_dir = "dist",
     script = "build",
-    visibility = ["//packages/dispatch:__pkg__"],
+    visibility = [
+        "//packages/dispatch:__pkg__",
+        "//packages/envoy-client:__pkg__",
+    ],
 )
 
 bun_script_test(
@@ -679,6 +682,7 @@ filegroup(
     ),
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/envoy-client:__pkg__",
     ],
 )
 

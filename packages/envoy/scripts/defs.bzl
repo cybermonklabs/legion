@@ -42,6 +42,10 @@ a commit that is not a commit of main, and one the floor release (FLOOR_COMMIT, 
 legion-envoy-v30.11.0) is not an ancestor of: a build from its archive makes no history check of
 its own (build-dispatch-build.sh --archive).
 
+The command's plugin-exclusion description is the default install: include_pi_envoy and
+include_pi_shared opt those packages in. Their false values preserve the held releases' command
+bytes, including its comments, so a rule-doc edit does not fetch those releases again.
+
 It is a build action, not a repository rule, for the reason go_module_proxy is one
 (bazel/go/module_proxy.bzl): a repository is fetched in every output base that analyzes a target
 holding it, and nothing of it is cached between them, while an action's output is keyed by its
@@ -56,6 +60,11 @@ kept is pinned by an h1: line of that commit's go.sum (bazel/tools/go-module-pin
 dispatch_release_build: the directory build-dispatch-build.sh writes for that commit, built from
 the fetched source alone (--archive, --node-modules, GOPROXY=file://), with no network, so the remote
 cache keeps it too: a run builds it only when the source, the script or the tools change.
+
+dispatch_release_listener_build: the listener and COMMIT from the same source, built offline by
+build-dispatch-build.sh --listener --archive. dispatch_release_plugin_pack runs that source's
+pack-plugin.sh offline to write pi-envoy.tgz and COMMIT. Each kind has its own action command, so
+changing one leaves the other builds cached.
 
 dispatch_next_release_build: release N+1, which the next-release rows boot (nextRelease,
 cmd/dispatch/twobuild_migrations_test.go): for each set of migrations a row edits, this tree's
@@ -80,7 +89,7 @@ build the same app twice on every change to it.
 load("//bazel/sh:defs.bzl", "deadline_test", "job_url_inherit", "service_runner_test", "test_tags")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes", "with_tools_test")
 
-_PREPARED = ["previous", "release-one-base", "release-one-listener"]
+_PREPARED = ["previous"]
 
 _RUNNER = "//packages/envoy/scripts:dispatch-build-test.sh"
 
@@ -119,10 +128,8 @@ def dispatch_build_test(
         scenario's build tag; several scenarios may share one.
       builds: each variable the tests read a build's directory from, mapped to the build: the
         label of a build output the target holds (dispatch_release_build, dispatch_tree_build),
-        or one the runner prepares from git history (dispatch-build-prepare.sh): previous, the
-        newest release in main's history, or release-one-base or release-one-listener, release
-        1's pinned builds, which the runner prepares only where the caller leaves the variable
-        unset.
+        or previous, the newest release in main's history, which the runner prepares from git
+        history (dispatch-build-prepare.sh).
       base: the label of a base release the target holds (dispatch_release_build), whose server
         the runner links as $TMPDIR/base-dispatch, with TMPDIR a directory of the test's own, where
         baseRelease reads it.
@@ -136,7 +143,7 @@ def dispatch_build_test(
       data: files the tests read beyond the inner test's own data.
       declare: each variable the tests read a file of the target's from, mapped to the file: a
         label, or a pair of a label of a directory and a path in it. The runner exports each as
-        its absolute path in the runfiles.
+        its absolute path in the runfiles, except a caller-set release-1 base or listener build.
       args: the inner's arguments after the filter.
       env_inherit: variables the tests read from the leg, beyond the ones the preparation of a
         build from git history reads (LEGION_BASE_SHA, DISPATCH_BUILD_CACHE, and
@@ -325,8 +332,11 @@ def _dispatch_release_source_impl(ctx):
             fail("%s: %s must be a full sha of 40 lower-case hex, not %r" % (ctx.label, field, getattr(ctx.attr, field)))
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
     out = ctx.actions.declare_directory(ctx.label.name)
+    command = _SOURCE_COMMAND.replace("__PI_SHARED_FILTER__", "" if ctx.attr.include_pi_shared else " --filter '!./packages/pi-shared'")
+    if ctx.attr.include_pi_envoy:
+        command = command.replace(" --filter '!./packages/pi-envoy'", "")
     ctx.actions.run_shell(
-        command = _SOURCE_COMMAND.replace("__PI_SHARED_FILTER__", "" if ctx.attr.include_pi_shared else " --filter '!./packages/pi-shared'"),
+        command = command,
         arguments = [ctx.file._bun.path, sdk.go.path, ctx.file._pinned.path, ctx.file._downloader.path, ctx.attr.remote, ctx.attr.commit, out.path, ctx.attr.floor, ctx.file._install_tar.path, ctx.file._cyclic_bin_finalizer.path],
         inputs = depset(
             [ctx.file._bun, ctx.file._pinned, ctx.file._downloader, ctx.file._install_tar, ctx.file._cyclic_bin_finalizer, sdk.go, sdk.root_file, sdk.package_list],
@@ -345,6 +355,7 @@ dispatch_release_source = rule(
     attrs = {
         "commit": attr.string(mandatory = True, doc = "The full sha of the commit to fetch."),
         "floor": attr.string(mandatory = True, doc = "The full sha of the floor release (FLOOR_COMMIT of dispatch-build-pins.txt), which must be an ancestor of commit or commit itself."),
+        "include_pi_envoy": attr.bool(doc = "Include pi-envoy's dependencies for a pack of the archived plugin; false keeps the held releases' source action unchanged."),
         "include_pi_shared": attr.bool(doc = "Include pi-shared's dependencies for a proof that loads the archived daemon client."),
         "remote": attr.string(mandatory = True, doc = "The public repository the action fetches the commit from."),
         "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
@@ -415,6 +426,102 @@ dispatch_release_build = rule(
     },
     toolchains = ["@rules_go//go:toolchain"],
     doc = "build-dispatch-build.sh's directory for one commit, built offline: its server, web app, command bundle, test data and COMMIT.",
+)
+
+_LISTENER_COMMAND = """
+set -euo pipefail
+go=$(readlink -f "$1")
+build=$PWD/$2
+source=$PWD/$3
+commit=$4
+output=$PWD/$5
+work=$output.work
+chmod -R u+w -- "$work" 2>/dev/null || true
+rm -rf -- "$work"
+mkdir -p "$work/bin" "$work/home" "$work/tmp"
+trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
+ln -s "$go" "$work/bin/go"
+PATH="$work/bin:$PATH" HOME="$work/home" TMPDIR="$work/tmp" GOPATH="$work/gopath" GOCACHE="$work/gocache" \\
+  GOMODCACHE="$work/modcache" GOFLAGS="-trimpath -modcacherw" CGO_ENABLED=0 GOTOOLCHAIN=local \\
+  GOPROXY="file://$source/goproxy" GOSUMDB=off GONOSUMDB= GONOPROXY= GOPRIVATE= GOINSECURE= GOENV=off \\
+  DO_NOT_TRACK=1 NO_COLOR=1 \\
+  "$build" --listener --commit "$commit" --archive "$source/source.tar" --out "$work/out" >&2
+mkdir -p "$output"
+cp -R "$work/out/." "$output/"
+"""
+
+def _dispatch_release_listener_build_impl(ctx):
+    source = ctx.attr.source[DispatchReleaseSourceInfo]
+    sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
+    output = ctx.actions.declare_directory(ctx.label.name)
+    ctx.actions.run_shell(
+        command = _LISTENER_COMMAND,
+        arguments = [sdk.go.path, ctx.file._build_script.path, source.dir.path, source.commit, output.path],
+        inputs = depset(
+            [ctx.file._build_script, source.dir, sdk.go, sdk.root_file, sdk.package_list],
+            transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
+        ),
+        outputs = [output],
+        env = {"PATH": "/usr/bin:/bin"},
+        mnemonic = "DispatchReleaseListenerBuild",
+        progress_message = "Building the listener at %s for %%{label}" % source.commit,
+    )
+    return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
+
+dispatch_release_listener_build = rule(
+    implementation = _dispatch_release_listener_build_impl,
+    attrs = {
+        "source": attr.label(mandatory = True, providers = [DispatchReleaseSourceInfo], doc = "The commit's dispatch_release_source."),
+        "_build_script": attr.label(default = "//packages/envoy/scripts:build-dispatch-build.sh", allow_single_file = True),
+    },
+    toolchains = ["@rules_go//go:toolchain"],
+    doc = "The listener and COMMIT for one commit, built offline from its held source.",
+)
+
+_PLUGIN_COMMAND = """
+set -euo pipefail
+bun=$(readlink -f "$1")
+jq=$(readlink -f "$2")
+source=$PWD/$3
+commit=$4
+output=$PWD/$5
+work=$output.work
+chmod -R u+w -- "$work" 2>/dev/null || true
+rm -rf -- "$work"
+mkdir -p "$work/bin" "$work/home" "$work/tmp" "$work/src" "$output"
+trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
+for name in bun bunx node; do ln -s "$bun" "$work/bin/$name"; done
+ln -s "$jq" "$work/bin/jq"
+export PATH="$work/bin:$PATH" HOME="$work/home" TMPDIR="$work/tmp" DO_NOT_TRACK=1 NO_COLOR=1
+tar -xf "$source/source.tar" -C "$work/src"
+tar -xf "$source/node_modules.tar" -C "$work/src"
+packed=$(cd "$work/src" && bash scripts/e2e/lib/pack-plugin.sh pi-envoy "$work/packed")
+mv -- "$packed" "$output/pi-envoy.tgz"
+printf '%s\\n' "$commit" > "$output/COMMIT"
+"""
+
+def _dispatch_release_plugin_pack_impl(ctx):
+    source = ctx.attr.source[DispatchReleaseSourceInfo]
+    output = ctx.actions.declare_directory(ctx.label.name)
+    ctx.actions.run_shell(
+        command = _PLUGIN_COMMAND,
+        arguments = [ctx.file._bun.path, ctx.file._jq.path, source.dir.path, source.commit, output.path],
+        inputs = [ctx.file._bun, ctx.file._jq, source.dir],
+        outputs = [output],
+        env = {"PATH": "/usr/bin:/bin"},
+        mnemonic = "DispatchReleasePluginPack",
+        progress_message = "Packing pi-envoy at %s for %%{label}" % source.commit,
+    )
+    return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
+
+dispatch_release_plugin_pack = rule(
+    implementation = _dispatch_release_plugin_pack_impl,
+    attrs = {
+        "source": attr.label(mandatory = True, providers = [DispatchReleaseSourceInfo], doc = "The commit's dispatch_release_source, including pi-envoy and pi-shared."),
+        "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
+        "_jq": attr.label(default = "//bazel/tools:jq", allow_single_file = True, cfg = "exec"),
+    },
+    doc = "pi-envoy.tgz and COMMIT for one commit, packed offline by its pack-plugin.sh.",
 )
 
 _NEXT_RELEASE_COMMAND = """

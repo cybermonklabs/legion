@@ -1471,17 +1471,6 @@ dispatch_build_test(
     ],
 )
 
-# Release 1 of the comment-backed posts beside the base build it serves beside: every test the
-# twobuild_release_one tag adds, this tree's stamped server beside the base RELEASE_ONE_BASE_COMMIT
-# pins (packages/envoy/scripts/dispatch-build-pins.txt), which the runner prepares from git history
-# where the caller leaves DISPATCH_RELEASE_ONE_BASE_BUILD unset, since the pin can name a commit main
-# does not hold yet and dispatch_release_source refuses one. Its inner is compiled with its own tag
-# alone, so the twobuild scenarios run none of its rows. Like the newest-release scenario it builds
-# from git history with the host go in the checkout and reads the job's Postgres, so it is external
-# and reserves what that scenario's builds held. Its rows read
-# packages/contracts/fixtures/no_route_answers.json, which they record themselves under -update, so
-# the inner takes it through //packages/contracts:all_files, a glob that holds it whether or not it is
-# recorded yet.
 # keep
 go_tagged_inner(
     name = "dispatch_twobuild_release_one_inner",
@@ -1494,24 +1483,93 @@ go_tagged_inner(
 )
 
 # keep
-dispatch_build_test(
+RELEASE_ONE_TWOBUILD = [
+    "TestTheBaseFailsAndDoublesNoReleaseOnePost",
+    "TestABaseWriteAfterTheMigrationShowsAtOnceOnReleaseOne",
+    "TestABaseDeliveryIsNotHeldBehindAReleaseOneIntentInBackOff",
+    "TestTheBaseRelaysAReleaseOneReplyInAMovedIssueThreadOnce",
+    "TestACarriedPendingAttemptIsSentOnceUnderItsMessageKeyWhileTheBaseLives",
+    "TestACarriedPendingAttemptIsSentOnceUnderItsMessageKeyAfterTheBaseStops",
+    "TestReleaseOneHoldsABaseMessageUntilTheBaseEnds",
+    "TestAKilledHeadsSendsAreFinishedOnceAfterARollback",
+    "TestABaseMessageRetryOfAMovedPostIsPublishedOnceUnderOneKey",
+    "TestReleaseOneRelaysABaseMessageIntentAt48HoursWhileTheBaseServes",
+    "TestAnIntentPastItsBoundIsFailedAndNeverSent",
+    "TestAnAnswerThatMeetsABaseProcessReachesReleaseOne",
+    "TestABasePluginsAnswerToADirectPostIsRefusedOnTheBase",
+    "TestTheBaseAnswersNoRouteAtEachNewPath",
+    "TestTheHeadsDirectReplyAnswersAreTheFixture",
+    "TestABaseRepeatOfAReleaseOneKeyedMessageWriteIsRetryable",
+    "TestTheHeadsDirectPostFramesAreTheFixtures",
+    "TestAHeadAnswerToACarriedAttemptShowsOnTheBase",
+    "TestABaseTakesTheRoleHoldersAnswerToAMovedReplyAfterARollback",
+    "TestABasePluginHoldersAnswerToAnOwnerlessRolePostIsStored",
+    "TestABaseWrittenRoleMessageTakesItsOwnerOnReachFromTheBase",
+    "TestABaseWrittenRoleMessageTakesItsOwnerOnReachAfterTheBaseStops",
+    "TestABaseWrittenRoleMessageTakesItsOwnerOnReachFromAKeptAttempt",
+    "TestTheOwnerCheckRefusesAnUnmarkedCommentWithNoOwner",
+    "TestABaseReplyInAMovedThreadAfterARollbackIsSentOnce",
+    "TestBaseWritesBetweenTheTriggersAndTheCopyAreEqualAfterIt",
+    "TestABaseNodedDirectPostResolvesOnTheHeadBeforeAndAfterTheCensus",
+    "TestTheBaseSearchAndReadsGiveNoTextOfADirectPost",
+    "TestTheCarriedHistoryReadsOnTheHeadAlone",
+    "TestTheKeywordFillPausesAtADirectPostOnTheBase",
+    "TestTheVectorPassHoldsEachOwnerKeyUntilItCommits",
+    "TestTheVectorPassKeepsTheWindowsTheHeadWrote",
+    "TestTheMigrationCarriesTheIndexDebtOfEachMovedPost",
+    "TestEachWindowOfAMovedPostIsEmbeddedOnce",
+    "TestABaseSettleSettlesTheComment",
+    "TestTheBaseAloneEmbedsAParkedWindowThroughItsTwin",
+    "TestADirectPostDrainedByBothBuildsKeepsItsReferences",
+    "TestAReleaseOneAttemptOfAPostDeletedOnTheBaseIsSettledFailedUnsent",
+    "TestAKeptRoleCopysEndIsSettledByReleaseOne",
+]
+
+_RELEASE_ONE_TWOBUILD_PARTS = {
+    test: "dispatch_twobuild_release_one_%s_test" % "".join([
+        "_" + char.lower() if char in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" else char
+        for char in test[4:].elems()
+    ])[1:]
+    for test in RELEASE_ONE_TWOBUILD
+}
+
+[
+    dispatch_build_test(
+        name = name,
+        size = "small",
+        timeout = "short",
+        builds = {"DISPATCH_RELEASE_ONE_BASE_BUILD": "//packages/envoy/scripts:dispatch_release_one_base_release"},
+        data = _CURRENT_DATA,
+        deadline = 60,
+        declare = _CURRENT_DECLARE,
+        env = dict(
+            _CURRENT_ENV,
+            DISPATCH_TEST_LAZY_TEMPLATES = "1",
+        ),
+        inner = ":dispatch_twobuild_release_one_inner",
+        services = ["postgres"],
+        tags = [
+            "cpu:2",
+            "x86_64",
+        ],
+        test = test,
+    )
+    for test, name in _RELEASE_ONE_TWOBUILD_PARTS.items()
+]
+
+test_suite(
     name = "dispatch_twobuild_release_one_test",
-    builds = {"DISPATCH_RELEASE_ONE_BASE_BUILD": "release-one-base"},
-    data = _TWO_BUILD_DATA,
-    deadline = 1800,
-    env_inherit = [
-        "DISPATCH_RELEASE_ONE_INTERIM",
-        "GITHUB_SHA",
-    ],
-    inner = ":dispatch_twobuild_release_one_inner",
-    tag = "twobuild_release_one",
-    tags = [
-        "cpu:2",
-        "no-sandbox",
-        "requires-network",
-        "resources:memory:5600",
-        "x86_64",
-    ],
+    tests = [":" + name for name in _RELEASE_ONE_TWOBUILD_PARTS.values()],
+)
+
+harness_test(
+    name = "dispatch_twobuild_release_one_parts_test",
+    size = "small",
+    timeout = "short",
+    src = "dispatch-twobuild-release-one-parts.test.sh",
+    args = ["$(rootpath //tools/bazelci/cmd/tagged-tests)"] + RELEASE_ONE_TWOBUILD,
+    data = glob(["*_test.go"]) + ["//tools/bazelci/cmd/tagged-tests"],
+    deadline = 60,
 )
 
 # .github/scripts/workflow-expressions.test.sh holds the merge bot runtime stand-in's verdict jobs to

@@ -144,75 +144,102 @@ DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
 
 ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
 
-RELEASE_ONE = [
-    "TestABaseSenderTakesNoReleaseOneAttempt",
-    "TestABroadcastCopyIsADirectPost",
-    "TestACarriedBaseMessageToAnUnknownSessionIsQueued",
-    "TestACommandPostRecordsItsOutcome",
-    "TestACommentSearchRunsTheMovedPostsArm",
-    "TestAConfirmedSuccessorsReadOfADirectPostNamesTheSessionItReplaced",
-    "TestAConnectedOnlyDirectPostToAKeptRoleIsNotKept",
-    "TestADirectPostCarriesUrgencyInItsAttemptAndFrame",
-    "TestADirectPostCreateAnswersTheOutcomeTheRelaySettled",
-    "TestADirectPostCreateNeedsThePersonScope",
-    "TestADirectPostDeliversOnlyToItsSession",
-    "TestADirectPostFrameCarriesOnlyItsKeys",
-    "TestADirectPostNamesNoOwnedItem",
-    "TestADirectPostToAnUnknownSessionIsQueuedAndReachesItOnRegister",
-    "TestADirectPostsEventsCarryNoProject",
-    "TestADirectThreadTakesNoFollowAndItsReplyReachesOnlyItsSession",
-    "TestAKeptSendResumesOnTheRouteItWentOutOn",
-    "TestAKeyedMessageWriteRepeatedOnReleaseOneAnswersTheFirstPost",
-    "TestAMessageWriteAppendsCommentCreated",
-    "TestAMovedPostIsFoundByMeaningAlone",
-    "TestAMovedPostsReferenceAndWebAddressOpenItsComment",
-    "TestAPersonsDirectPostReplyMarksTheSessionsRepliesRead",
-    "TestAPostThroughAnAgentsTokenIsNeverATurn",
-    "TestAProjectMadeLaterGetsItsPartitionThenItsIndex",
-    "TestAProjectionRowCommitsOnlyWithItsNode",
-    "TestAQueuedIssueMessageReachesItsSessionWhenItRegisters",
-    "TestARelatedCheckFindsAMovedPostByMeaning",
-    "TestARetryInAnotherModeOpensANewAttemptAndADelivery",
-    "TestASecondTakeTheTakesCheckMissesMeetsTheAcceptancesKey",
-    "TestASessionReplyFromACallbackIsACommentReply",
-    "TestASessionsOwnAnswerReachesNoSession",
-    "TestAStopWithdrawsTheLatestDirectPostAttempt",
-    "TestASwitchToAStoppedSessionFailsAndIsNotQueued",
-    "TestAnOlderPluginsMessageReplyToADirectPostIsStored",
-    "TestAnUnknownSessionIsQueuedForAMessageRoutePostAndNotForAnIssueComment",
-    "TestAnUnmentionedCommentReachesTheClaimantOnceAndRecordsNoAttempt",
-    "TestCommentAcceptancesHoldExactlyTheCommentsWithAnAcceptedAttempt",
-    "TestEachAnswerRouteOfADirectPostChecksTheSessionRule",
-    "TestEachMessageRouteAnswersInItsShapeFromComments",
-    "TestEveryCommentArmFeedsOneMeaningList",
-    "TestEveryCommentIDRouteActsOnADirectPostByItsRule",
-    "TestEveryPostReaderIsListed",
-    "TestEveryPostWriterIsInTheReleaseOneCapture",
-    "TestEveryReaderOfAMovedPostReadsItsComment",
-    "TestEveryReleaseOneCommentWriteStoresExactlyOneOwner",
-    "TestNoSearchFindsADirectPost",
-    "TestReleaseOneTakesWhatEachGuardSkipLeaves",
-    "TestReleaseOneWritesNoMessage",
-    "TestTheAgentInboxCountsWhatTheConversationShows",
-    "TestTheAgentListAnswersTodaysRowShape",
-    "TestTheAgentListFollowsTheSessionRule",
-    "TestTheAgentListShowsNoCommentTheCallerCannotRead",
-    "TestTheAgentListShowsNoRolePostThatAnotherSessionOwns",
-    "TestTheAnswersRouteListsATakenDirectPostAndAMovedDirectMessage",
-    "TestTheAskRewriteSideQuestionIsADirectPostAndItsAnswerIsRead",
-    "TestTheCommentThreadsListTakesPersonNone",
-    "TestTheCoveredBlockPickJudgesEachBlockByItsRevision",
-    "TestTheDefineSideQuestionLeavesNoRowAndNoEventAndKeepsItsAnswer",
-    "TestTheDirectReplyRouteAdmitsEachCredentialAndRefusesAsTheSpecSays",
-    "TestTheInboxReadTypeMessageReadsAsComment",
-    "TestTheMarkKindMessageReadsAsComment",
-    "TestTheMessageReplyRoutesOnADirectPostCheckTheSessionRule",
-    "TestTheMovedPostsArmReadsEachProjectApart",
-    "TestTheMovedPostsArmWaitsForItsIndex",
-    "TestTheReferenceReadsTreatADirectPostAsADirectMessage",
-    "TestTheSessionRuleReadsADirectPostPastTheSightGate",
-    "TestTheTakeOfADirectPostRefusesEachCaseATakeOfAMessageRefuses",
-]
+RELEASE_ONE_PARTS = {
+    "direct_post_delivery": [
+        "TestABaseSenderTakesNoReleaseOneAttempt",
+        "TestABroadcastCopyIsADirectPost",
+        "TestACarriedBaseMessageToAnUnknownSessionIsQueued",
+        "TestACommandPostRecordsItsOutcome",
+        "TestACommentSearchRunsTheMovedPostsArm",
+        "TestAConfirmedSuccessorsReadOfADirectPostNamesTheSessionItReplaced",
+        "TestAConnectedOnlyDirectPostToAKeptRoleIsNotKept",
+        "TestADirectPostCarriesUrgencyInItsAttemptAndFrame",
+        "TestADirectPostCreateAnswersTheOutcomeTheRelaySettled",
+        "TestADirectPostCreateNeedsThePersonScope",
+        "TestADirectPostDeliversOnlyToItsSession",
+        "TestADirectPostFrameCarriesOnlyItsKeys",
+        "TestADirectPostNamesNoOwnedItem",
+        "TestADirectPostToAnUnknownSessionIsQueuedAndReachesItOnRegister",
+    ],
+    "direct_thread_writes": [
+        "TestADirectPostsEventsCarryNoProject",
+        "TestADirectThreadTakesNoFollowAndItsReplyReachesOnlyItsSession",
+        "TestAKeptSendResumesOnTheRouteItWentOutOn",
+        "TestAKeyedMessageWriteRepeatedOnReleaseOneAnswersTheFirstPost",
+        "TestAMessageWriteAppendsCommentCreated",
+    ],
+    "moved_post_meaning": [
+        "TestAMovedPostIsFoundByMeaningAlone",
+    ],
+    "moved_post_writes_and_attempts": [
+        "TestAMovedPostsReferenceAndWebAddressOpenItsComment",
+        "TestAPersonsDirectPostReplyMarksTheSessionsRepliesRead",
+        "TestAPostThroughAnAgentsTokenIsNeverATurn",
+        "TestAProjectMadeLaterGetsItsPartitionThenItsIndex",
+        "TestAProjectionRowCommitsOnlyWithItsNode",
+        "TestAQueuedIssueMessageReachesItsSessionWhenItRegisters",
+        "TestARelatedCheckFindsAMovedPostByMeaning",
+        "TestARetryInAnotherModeOpensANewAttemptAndADelivery",
+        "TestASecondTakeTheTakesCheckMissesMeetsTheAcceptancesKey",
+        "TestASessionReplyFromACallbackIsACommentReply",
+        "TestASessionsOwnAnswerReachesNoSession",
+        "TestAStopWithdrawsTheLatestDirectPostAttempt",
+        "TestASwitchToAStoppedSessionFailsAndIsNotQueued",
+    ],
+    "legacy_reply_delivery": [
+        "TestAnOlderPluginsMessageReplyToADirectPostIsStored",
+        "TestAnUnknownSessionIsQueuedForAMessageRoutePostAndNotForAnIssueComment",
+        "TestAnUnmentionedCommentReachesTheClaimantOnceAndRecordsNoAttempt",
+    ],
+    "acceptances_and_answer_routes": [
+        "TestCommentAcceptancesHoldExactlyTheCommentsWithAnAcceptedAttempt",
+        "TestEachAnswerRouteOfADirectPostChecksTheSessionRule",
+        "TestEachMessageRouteAnswersInItsShapeFromComments",
+    ],
+    "comment_arms_and_route_inventory": [
+        "TestEveryCommentArmFeedsOneMeaningList",
+        "TestEveryCommentIDRouteActsOnADirectPostByItsRule",
+        "TestEveryPostReaderIsListed",
+        "TestEveryPostWriterIsInTheReleaseOneCapture",
+    ],
+    "moved_post_readers_and_owners": [
+        "TestEveryReaderOfAMovedPostReadsItsComment",
+        "TestEveryReleaseOneCommentWriteStoresExactlyOneOwner",
+    ],
+    "direct_post_search": [
+        "TestNoSearchFindsADirectPost",
+    ],
+    "agent_lists_and_side_questions": [
+        "TestReleaseOneTakesWhatEachGuardSkipLeaves",
+        "TestReleaseOneWritesNoMessage",
+        "TestTheAgentInboxCountsWhatTheConversationShows",
+        "TestTheAgentListAnswersTodaysRowShape",
+        "TestTheAgentListFollowsTheSessionRule",
+        "TestTheAgentListShowsNoCommentTheCallerCannotRead",
+        "TestTheAgentListShowsNoRolePostThatAnotherSessionOwns",
+        "TestTheAnswersRouteListsATakenDirectPostAndAMovedDirectMessage",
+        "TestTheAskRewriteSideQuestionIsADirectPostAndItsAnswerIsRead",
+        "TestTheCommentThreadsListTakesPersonNone",
+        "TestTheCoveredBlockPickJudgesEachBlockByItsRevision",
+        "TestTheDefineSideQuestionLeavesNoRowAndNoEventAndKeepsItsAnswer",
+    ],
+    "direct_reply_credentials": [
+        "TestTheDirectReplyRouteAdmitsEachCredentialAndRefusesAsTheSpecSays",
+    ],
+    "inbox_marks_and_replies": [
+        "TestTheInboxReadTypeMessageReadsAsComment",
+        "TestTheMarkKindMessageReadsAsComment",
+        "TestTheMessageReplyRoutesOnADirectPostCheckTheSessionRule",
+    ],
+    "moved_index_and_session_reads": [
+        "TestTheMovedPostsArmWaitsForItsIndex",
+        "TestTheReferenceReadsTreatADirectPostAsADirectMessage",
+        "TestTheSessionRuleReadsADirectPostPastTheSightGate",
+        "TestTheTakeOfADirectPostRefusesEachCaseATakeOfAMessageRefuses",
+    ],
+}
+
+RELEASE_ONE = [test for tests in RELEASE_ONE_PARTS.values() for test in tests]
 
 NORACE_COUNTED = [
     "TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms",
@@ -507,17 +534,35 @@ go_test_part(
 )
 
 # keep
-go_test_part(
+[
+    go_test_part(
+        name = "api_release_one_%s_test" % name,
+        size = "small",
+        timeout = "short",
+        of = "api_test",
+        args = [
+            "-test.run",
+            anchored(tests),
+        ],
+        check = "//packages/envoy/scripts:database_skips_check",
+        deadline = 60,
+        services = ["postgres"],
+        shared = True,
+        tags = _API_PART_TAGS,
+        tools = [
+            "bun",
+            "bun_checkout",
+            "postgresql",
+            "source_tree",
+        ],
+    )
+    for name, tests in RELEASE_ONE_PARTS.items()
+]
+
+# keep
+test_suite(
     name = "api_release_one_test",
-    of = "api_test",
-    args = [
-        "-test.run",
-        anchored(RELEASE_ONE),
-    ],
-    check = "//packages/envoy/scripts:database_skips_check",  # keep
-    deadline = 900,
-    shared = True,
-    tags = _API_PART_TAGS,
+    tests = [":api_release_one_%s_test" % name for name in RELEASE_ONE_PARTS],
 )
 
 # keep
