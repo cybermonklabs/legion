@@ -19,8 +19,9 @@ private theorem handoverKeepsOrdinaryDisposition (s : NativeDrain.State) (f : Ti
   have other : address ≠ s.oldGrantAddr f owner address.2 := by
     intro same
     exact ordinary _ (congrArg Prod.fst same)
-  by_cases same : issue = owner <;>
-    simp [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, put, same, other]
+  by_cases same : issue = owner
+  · simp [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, same, put, other]
+  · simp [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, same]
 
 private theorem afterAttachedKeepsOrdinaryDisposition (s : RuleRunner.NativeState) (f : TimedFleet.State)
     (issue owner : Nat) (mode : OpaqueModeDrain.State) (e : OpaqueModeDrain.Event) (address : NativeDrain.Addr)
@@ -58,8 +59,13 @@ private theorem nativeOrdinaryDispositionLabel {s t : NativeDrain.State} {f g p 
     OrdinaryDispositionEvent issue address (.drain e) := by
   cases move <;> try exact (wrote fresh).elim
   case authorizeStartCancellation =>
-    exact (wrote (by expose_names; by_cases same : issue = i <;>
-      simp [NativeDrain.State.setRows, put, same, fresh])).elim
+    expose_names
+    apply False.elim
+    apply wrote
+    by_cases same : issue = i
+    · subst issue
+      simpa only [NativeDrain.State.setRows, if_pos rfl] using fresh
+    · simpa only [NativeDrain.State.setRows, if_neg same] using fresh
   case cancelStart => exact setDispositionOnlyExact .cancelled issue address fresh wrote
   case cancel => exact setDispositionOnlyExact .cancelled issue address fresh wrote
   case complete => exact setDispositionOnlyExact .completed issue address fresh wrote
