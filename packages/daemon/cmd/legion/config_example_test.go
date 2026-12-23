@@ -367,7 +367,7 @@ func TestShippedLegionYAMLExampleRefusesAWorkerSilenceUnderTheFloor(t *testing.T
 	var out, errb bytes.Buffer
 	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
-	want := "legion config check: worker_silence_minutes (5m0s) is below the minimum of 6m0s: set worker_silence_minutes to 6 or more in the daemon's configuration file, so that the Legion plugin's default 5-minute reminder comes due before the controller's tick lists an idle worker as silent\n"
+	want := "legion config check: worker_silence_minutes (5m0s) is below the 6m0s floor under it: a healthy phase worker that has not completed its phase is quiet for the 5m its phase reminder waits before it comes again (DEFAULT_STALL_LIMITS.reminderMs), so a shorter bound would list as silent a worker whose own reminder is about to start a turn\n"
 	if code != 1 || out.Len() != 0 || errb.String() != want {
 		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 1, nothing, and %q", code, out.String(), errb.String(), want)
 	}

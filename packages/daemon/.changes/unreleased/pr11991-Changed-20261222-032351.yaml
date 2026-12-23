@@ -6,10 +6,13 @@ body: |-
   the daemon can move is relaunched onto the daemon's plugin and gets the task with the relaunch;
   at boot, a session still on an older plugin is given its recorded task (its held task, or the
   phase's resume task or an acceptance's owner step) with the floor, so that relaunch brings it.
-  Nothing refuses the older plugin's registration: the task alone waits. A Claude Code worker under
-  Kubernetes runs its image's own plugin, which no relaunch moves: until the deployment moves
-  `runtime.kubernetes.image` to this release's worker image, such a worker gets no phase task, and
-  its task stays owed. A new `owner-step` notice is an Envoy notice and carries no floor.
+  The floor refuses no registration: the task alone waits. The stale-plugin rule still refuses the
+  registration of a session whose launch installs a plugin other than the daemon's, as before. Where
+  no relaunch can move the plugin, the task stays owed: a Claude Code worker under Kubernetes runs
+  its image's own plugin, so it gets no phase task until the deployment moves
+  `runtime.kubernetes.image` to this release's worker image and its running pod is released, since
+  a running pod keeps its image until its release; and a daemon that installs no plugin pair holds
+  every such task the same way. A new `owner-step` notice is an Envoy notice and carries no floor.
 time: 2026-12-22T03:23:51Z
 custom:
   Issue: pr11991

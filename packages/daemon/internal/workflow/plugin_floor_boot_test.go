@@ -208,12 +208,18 @@ func TestTheBootQueuesAnOlderPluginsWorkerTheRulePassesOverNothing(t *testing.T)
 	}
 }
 
-// A level worker of an issue that recorded a wait (record.Issue.ReleasedForWaitAt: another worker
-// of the issue declared one) is queued its floored resume start by the boot's step as any worker
-// is: the boot reads no wait mark, since the design keeps a slot with its issue during a wait.
+// A level worker of an issue that gave its admission slot back to wait
+// (record.Issue.ReleasedForWaitAt: another worker of the issue declared one; the release deleted
+// the issue's slots row) is queued its floored resume start by the boot's step as any worker is,
+// and that start waits for no slot: it is enqueued directly, as the ready's resume of a level
+// worker is, with no slot mark, so the outbox does not hold it back (record's startWaitsForSlot)
+// while the issue waits on another. A start held back that way would be a queued start for the
+// worker, under which neither the plugin's ask (unpromptedPhaseWorker) nor the relaunch's ready
+// (queuedRowCovers) gives a task.
 //
-// Its control (prs2-plant-boot-released.patch): a released-for-wait check put back on the boot's
-// start, under which the boot queues the worker nothing.
+// Its controls: prs2-plant-boot-released.patch, a released-for-wait check put back on the boot's
+// start, under which the boot queues the worker nothing; and prs2-plant-boot-slot.patch, the
+// start written through startOrOwe again, under which it is marked for the slot and waits for it.
 func TestTheBootQueuesTheStartOfAWorkerOfAnIssueThatRecordedAWait(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -233,6 +239,17 @@ func TestTheBootQueuesTheStartOfAWorkerOfAnIssueThatRecordedAWait(t *testing.T) 
 	if len(got) != 1 || got[0].Op != "start" || got[0].Role != claim.RoleTester || got[0].Task != want ||
 		got[0].MinPluginContract != olderPluginFloor || !got[0].ResumeTask {
 		t.Fatalf("the boot's step queued %+v for a worker of an issue that recorded a wait; want one floored start of its resume task %q", got, want)
+	}
+	if got[0].NeedsSlot {
+		t.Fatalf("the boot's start for a worker of an issue that gave its slot back is marked for a slot: %+v; want none", got[0])
+	}
+	tx, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(t.Context()) }()
+	if waits, err := engine.store.WaitsForItsSlot(t.Context(), tx, silenceIssue); err != nil || waits {
+		t.Fatalf("WaitsForItsSlot(%s) after the boot's start = %t, %v; want the start not held back for a slot", silenceIssue, waits, err)
 	}
 }
 

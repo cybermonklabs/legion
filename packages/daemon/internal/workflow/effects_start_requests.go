@@ -505,13 +505,15 @@ const (
 // a claim the project release stopped, in place of a held start whose task/run fence alone, or
 // whose generation, the issue has left (admit's finishFencedStarts, record.ReleaseStoppedStart),
 // and the phase's resume task a ready worker level with the entry its run names is given
-// (catch_up.go's readyWorkerTask) are enqueued directly and stay claimable at once. None of the
-// first seven puts a worker to work on a phase it was not already at, so none of them is the cap's
-// to hold, and a slot they waited for might never be offered. The last is sent to a worker already
-// at work on the phase it is in — its agent has just reported ready — so in a phase that keeps a
-// slot the issue holds the row the cap counts already or gave it back to wait on another issue, a
-// wait that stops none of its work, and where the rule keeps no slot the issue needs none
-// (record.KeepsSlot), so this one has nothing to wait for in any case. The work of an entry that
+// (catch_up.go's readyWorkerTask), and the same resume task the boot queues such a worker whose
+// session is on an older plugin (plugin_floor_boot.go's olderPluginTask), are enqueued directly
+// and stay claimable at once. None of the first seven puts a worker to work on a phase it was not
+// already at, so none of them is the cap's to hold, and a slot they waited for might never be
+// offered. The last two are sent to a worker already at work on the phase it is in — its agent
+// has just reported ready, or is up between turns — so in a phase that keeps a slot the issue
+// holds the row the cap counts already or gave it back to wait on another issue, a wait that
+// stops none of its work, and where the rule keeps no slot the issue needs none
+// (record.KeepsSlot), so these have nothing to wait for in any case. The work of an entry that
 // same ready worker stands below, or a claim the project release stopped stands below, is sent
 // through SendOwedEntry, and that start comes through here with the rest.
 func StartOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, issue string, payload record.SuperviseRequest, at time.Time) error {
@@ -548,10 +550,8 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.
 	// and it is marked here rather than at each caller because this is where every start of a
 	// phase worker is written: a transition's start, the held phase's retry, admission's start of a
 	// mid-phase member, the sends of an owed entry, the boot's resume and the merger cutover repair
-	// build theirs with Engine.started, and the boot's start for a session on an older plugin
-	// (olderPluginTask) builds its own with startRequest and no start at, since it carries no
-	// `legion working-copy` line. The moment is the one the caller was handed, the fact's own, not a
-	// clock read again here.
+	// build theirs with Engine.started. The moment is the one the caller was handed, the fact's
+	// own, not a clock read again here.
 	//
 	// It is marked whether or not the row written takes out one the issue already owes: an issue
 	// that has waited for its slot since its first start and takes a later transition's task has

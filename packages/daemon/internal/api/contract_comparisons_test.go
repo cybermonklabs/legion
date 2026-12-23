@@ -207,10 +207,10 @@ var contractComparisonRows = []contractComparisonRow{
 	// A task's plugin floor (record.SuperviseRequest.MinPluginContract) is a contract number
 	// carried with the work, kept nonnegative where it is written and read, and compared with the
 	// session's registered contract at delivery (supervise's gatePluginTask) and by the boot's raise
-	// of a held task's floor (RaisePluginFloor). Nothing refuses a registration by it.
+	// of a held task's floor (RaisePluginFloor). The floor refuses no registration.
 	{row: "Work that needs a plugin contract", compares: []comparisonSite{
 		comparedIn("internal/supervise/plugin.go", "Claim.NeedsPluginContract", "c.PluginContract < floor"),
-		comparedIn("internal/supervise/plugin.go", "Machine.pluginRefreshAvailable", "m.deps.PluginContract < floor"),
+		comparedIn("internal/supervise/plugin.go", "Machine.floorHoldReason", "m.deps.PluginContract < floor"),
 		comparedIn("internal/supervise/plugin.go", "Machine.RaisePluginFloor", "p.MinPluginContract >= floor"),
 		comparedIn("internal/record/outbox_validate.go", "validateOutboxPayload", "value.MinPluginContract < 0", "value.MinPluginContract > 0"),
 		comparedIn("internal/store/claims.go", "pluginContractFloorColumn", "d.MinPluginContract == 0", "d.MinPluginContract < 0"),

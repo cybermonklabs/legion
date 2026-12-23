@@ -24,11 +24,11 @@ import (
 //     queued a start carrying that step's text and its exact run (olderPluginOwnerStep);
 //   - a phase worker that owes the step its plugin's ask would answer (owedPhaseWorkerStep) is
 //     queued that phase's resume task (ResumeTask), built with the start builder (startRequest,
-//     which carries the floor) and the slot rule (startOrOwe), with no start at and no hold for a
-//     merge forward. A worker of an issue waiting on another keeps its slot, as the design keeps a
-//     slot with its issue during a wait, so it is queued as any other. A worker behind its entry
-//     is sent that entry's own work by admission's owed-entry repair, whose start carries the
-//     floor too;
+//     which carries the floor) and enqueued directly, as the ready's resume of a level worker is
+//     (readyWorkerTask), with no start at, no slot mark and no hold for a merge forward. A worker
+//     of an issue that gave its slot back to wait on another is queued as any other: its start
+//     waits for no slot, as the plugin's answer holds none. A worker behind its entry is sent
+//     that entry's own work by admission's owed-entry repair, whose start carries the floor too;
 //   - every other claim is queued nothing.
 //
 // An engine built with no floor queues nothing.
@@ -47,24 +47,25 @@ func (e *Engine) olderPluginTask(ctx context.Context, tx pgx.Tx, fact intake.Old
 	if err != nil {
 		return intake.Result{}, err
 	}
-	// The start re-asserts work the record already owes the worker, so it marks no movement of
-	// the issue (startMarks.reasserts), and its resume mark keeps the outbox from sending a second
-	// prompt to a claim that holds its phase's task by the time the row runs. It is built as every
-	// start of a phase worker is (startRequest, which carries the floor, and startOrOwe, which
-	// marks it for the slot rule), naming the exact worker, but it names no start at
-	// (record.SuperviseRequest.StartAt): it is the task the plugin's ask would answer, which carries
-	// no `legion working-copy` line, and the daemon decides nothing on a branch or a head, so the
-	// row waits on no merged head and reads none from GitHub. Nor does the boot hold the worker for
-	// a merge forward (holdSentWorker), which reads the ask's head against the pull request's: the
-	// floored task goes only at the relaunch's ready, and that ready holds the worker as every ready
-	// does (claimReady).
+	// The start re-asserts work the record already owes the worker, and its resume mark keeps the
+	// outbox from sending a second prompt to a claim that holds its phase's task by the time the
+	// row runs. It is built by the one builder of a phase worker's start (startRequest, which
+	// carries the floor), naming the exact worker, and enqueued directly, as the ready's resume of
+	// a level worker is (readyWorkerTask; StartOrOwe says why): it goes to a worker already at work
+	// on the phase it is in, so it marks no movement of the issue and waits for no admission slot,
+	// which an issue that gave its slot back to wait on another does not hold. Nor does it name a
+	// start at (record.SuperviseRequest.StartAt): it is the task the plugin's ask would answer,
+	// which carries no `legion working-copy` line, and the daemon decides nothing on a branch or a
+	// head, so the row waits on no merged head and reads none from GitHub. Nor does the boot hold
+	// the worker for a merge forward (holdSentWorker), which reads the ask's head against the pull
+	// request's: the floored task goes only at the relaunch's ready, and that ready holds the worker
+	// as every ready does (claimReady).
 	worker, err := e.taskWorkerNamed(ctx, tx, read.scope, fact.Role)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	marks := startMarks{resumeTask: true, resend: true, reasserts: true, readmission: readmissionIn(ctx, read.scope.issue.Key)}
-	start := startRequest(read.scope, fact.Role, worker, resume, read.entry.Entry.Entry, marks, e.cfg.TaskPluginFloor)
-	return intake.Result{}, startOrOwe(ctx, tx, e.store, e.cfg.SlotRule, read.scope.issue, start, e.now(), reassertion, read.scope.plan)
+	return intake.Result{}, e.enqueue(ctx, tx, read.scope.issue.Key, startRequest(read.scope, fact.Role, worker, resume,
+		read.entry.Entry.Entry, startMarks{resumeTask: true, resend: true}, e.cfg.TaskPluginFloor))
 }
 
 // olderPluginOwnerStep queues the issue's own architect, when it owes an owner step

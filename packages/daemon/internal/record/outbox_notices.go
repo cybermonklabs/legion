@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // Notice is a role-facing workflow observation. A phase-finished notice carries the finishing
@@ -240,13 +241,10 @@ func (n Notice) validateObligation(issue string) error {
 
 // NoticeStep is one run of a step of an issue as an owner-step notice names it: the place of the
 // step in its task (StepPlace) and the count of starts of that place that began the run
-// (StepRef.Starts, StepRef.Notice).
-type NoticeStep struct {
-	Task   string `json:"task"`
-	Kind   string `json:"kind"`
-	Place  int    `json:"place"`
-	Starts int64  `json:"starts"`
-}
+// (StepRef.Starts, StepRef.Notice). Its fields are supervise.OwnerStepRun's, defined once there,
+// so a start that carries the run (SuperviseRequest.OwnerStep) and the delivery the daemon builds
+// from it name it alike.
+type NoticeStep supervise.OwnerStepRun
 
 // StepPlace is the place of the step the run is of.
 func (s NoticeStep) StepPlace() StepPlace {

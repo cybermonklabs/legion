@@ -2603,9 +2603,9 @@ type Machine struct {
 	// a claim still stale (refreshStalePlugins in internal/daemon), so a restart that forgets this
 	// mark finds the same claim again, and letGo drops it with the process it was made for.
 	staleRelaunch *string
-	// floorHeld is the id of the pending delivery whose wait for a plugin that meets its floor,
-	// with no relaunch able to bring one, this machine last logged (gatePluginTask), so a task
-	// that waits is logged once rather than at every send it is asked for.
+	// floorHeld is the id of the pending delivery this machine last held for a plugin that meets
+	// its floor (gatePluginTask): that delivery's hold was judged, and its reason read and logged,
+	// once, so a later send of it holds the task and reads nothing.
 	floorHeld string
 	// turnRepoint is a stale address held for the agent's turn to end: the runtime's
 	// StaleAddress over a process whose moved address leaves it working, its role profile alone

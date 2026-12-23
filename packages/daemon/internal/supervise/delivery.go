@@ -1344,19 +1344,20 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 	if !asking && m.asked.delivery == p.ID {
 		return nil
 	}
-	// Nor is a claim whose every `legion` call this daemon refuses for a stale plugin handed its
-	// task: it waits for the process the refresh lane's relaunch starts (staleRefusesClaim). It is
-	// asked below the three above and below the question of whether there is a task at all,
-	// because it is the costliest of the four: under Kubernetes, for a claim its cheap terms find
-	// stale, Deps.NoPluginInstall reads the plan of the claim's issue from the daemon's store, and
-	// every send of a claim holding nothing would otherwise pay for it.
-	if m.staleRefusesClaim(ctx) {
-		return nil
-	}
 	// Nor is a task whose plugin floor the session's registered plugin is below
 	// (gatePluginTask): it is never sent to the older plugin, and waits for a process on one that
-	// meets it.
+	// meets it. It is asked before the stale-plugin check below, because it holds the task whatever
+	// that check would read, and it reads the claim's install at most once per delivery.
 	if m.gatePluginTask(ctx, *p) {
+		return nil
+	}
+	// Nor is a claim whose every `legion` call this daemon refuses for a stale plugin handed its
+	// task: it waits for the process the refresh lane's relaunch starts (staleRefusesClaim). It is
+	// asked below the three checks of the claim above, the question of whether there is a task at
+	// all and the floor's hold, because it is the costliest of them: under Kubernetes, for a claim
+	// its cheap terms find stale, Deps.NoPluginInstall reads the plan of the claim's issue from the
+	// daemon's store, and every send of a claim holding nothing would otherwise pay for it.
+	if m.staleRefusesClaim(ctx) {
 		return nil
 	}
 	// The definition of the claim's role on its issue (reviewsRecordedHead, over roleCommits)

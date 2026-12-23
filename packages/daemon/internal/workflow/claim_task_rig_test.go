@@ -59,7 +59,8 @@ type silenceRecord struct {
 	// stands before its head is read.
 	nextChangeNoHead bool
 	// releasedForWait records the issue as having given its admission slot back to wait
-	// (record.Issue.ReleasedForWaitAt), which one worker's declared wait does for the whole issue.
+	// (record.Issue.ReleasedForWaitAt), which one worker's declared wait does for the whole issue,
+	// and seeds no slots row for it, since that release deletes the issue's row.
 	releasedForWait bool
 }
 
@@ -113,9 +114,11 @@ func seedSilence(t *testing.T, pool *pgxpool.Pool, rec silenceRecord) record.Iss
 		// writes it as that release does.
 		execSQL(t, pool, `update issues set released_for_wait_at = $1 where key = $2`, *issue.ReleasedForWaitAt, silenceIssue)
 	}
-	if record.KeepsSlot(issue) {
+	if record.KeepsSlot(issue) && issue.ReleasedForWaitAt == nil {
 		seedSlot(t, pool, record.Slot{Issue: silenceIssue, Index: 0, AdmittedAt: silenceClock()})
 	} else {
+		// An issue that gave its slot back to wait holds no slots row (the release deletes it), so
+		// its tree stands open by its lifecycle alone, as a tree in a phase that keeps no slot does.
 		seedTreeLifecycle(t, pool, silenceIssue)
 	}
 	token := silenceToken(t, claim.RoleTester)
