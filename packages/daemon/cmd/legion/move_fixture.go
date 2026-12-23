@@ -2,13 +2,8 @@
 
 package main
 
-import (
-	"os"
-	"time"
-)
+import "time"
 
 func init() {
-	if os.Getenv("LEGION_TEST_MOVE_FAST_POLL") == "1" {
-		projectReleasePoll = 40 * time.Millisecond
-	}
+	projectReleasePoll = 40 * time.Millisecond
 }
