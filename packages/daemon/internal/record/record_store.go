@@ -190,7 +190,7 @@ type Store interface {
 
 	PutReviewAssignment(ctx context.Context, tx pgx.Tx, assigned ReviewAssignment) error
 	ReviewAssignmentOf(ctx context.Context, tx pgx.Tx, issue string) (*ReviewAssignment, error)
-
+	CompleteReviewAssignment(ctx context.Context, tx pgx.Tx, assigned ReviewAssignment) error
 	SetStackedCheckWait(ctx context.Context, tx pgx.Tx, issue, branch, base string, after time.Time) error
 
 	ClearStackedCheckWaits(ctx context.Context, tx pgx.Tx, issue string) error
@@ -291,6 +291,7 @@ type Store interface {
 	StartSubmittedReview(ctx context.Context, tx pgx.Tx, submitted SubmittedReview) (SubmittedReview, error)
 	SetSubmittedReviewAttempt(ctx context.Context, tx pgx.Tx, submitted SubmittedReview) error
 	PutSubmittedReview(ctx context.Context, tx pgx.Tx, submitted SubmittedReview) error
+	CompletedSubmittedReviewID(ctx context.Context, tx pgx.Tx, issue, request string) (int64, error)
 	SubmittedReviewOf(ctx context.Context, tx pgx.Tx, repo string, id int64) (*SubmittedReview, error)
 	SubmittedReviewsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]SubmittedReview, error)
 
@@ -760,6 +761,7 @@ type Store interface {
 	DropUnfencedCheckWakes(ctx context.Context, tx pgx.Tx, check ProductionCheck) error
 
 	OutboxLeased(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (bool, error)
+	StartPredatesRetirement(ctx context.Context, tx pgx.Tx, id int64, token claim.Token) (bool, error)
 	TreeIssues(ctx context.Context, tx pgx.Tx, tree string) ([]Issue, error)
 
 	EarlierNotices(ctx context.Context, tx pgx.Tx, tree string, id int64) ([]OutboxRow, error)

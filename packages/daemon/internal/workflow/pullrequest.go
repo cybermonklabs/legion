@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -331,7 +332,14 @@ func (e *Engine) ownOfTask(ctx context.Context, tx pgx.Tx, s TaskScope, pr recor
 	return e.samePullRequest(*own, pr), nil
 }
 
-func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact intake.PullRequestSynchronized) (intake.Result, error) {
+func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact intake.PullRequestSynchronized, askMergeState bool) (result intake.Result, err error) {
+	if askMergeState {
+		defer func() {
+			if askMergeState && err == nil && result.Refusal == nil {
+				err = e.askMergeState(ctx, tx, fact)
+			}
+		}()
+	}
 	if fact.BaseOnly {
 		return intake.Result{}, e.pullRequestBaseObserved(ctx, tx, fact)
 	}
@@ -352,6 +360,17 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 			return intake.Result{}, nil
 		}
 		return intake.Result{}, e.putPullRequest(ctx, tx, *pr)
+	}
+	if classify.SynchronizeNeedsHeadRead(*pr, named) {
+		if askMergeState && e.cfg.ReadMergeState != nil {
+			read := keyOf(*pr)
+			read.RecheckClock = fact.UpdatedAt
+			pg.OnCommit(ctx, func() { e.cfg.ReadMergeState(read) })
+		}
+		if fact.UpdatedAt.Equal(pr.HeadUpdatedAt) {
+			askMergeState = false
+			return intake.Result{}, nil
+		}
 	}
 	if fact.Base != "" {
 		pr.Base = fact.Base

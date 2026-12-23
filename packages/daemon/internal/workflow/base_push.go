@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -12,8 +13,9 @@ import (
 )
 
 type PullRequestKey struct {
-	Repo   string
-	Number int
+	Repo         string
+	Number       int
+	RecheckClock time.Time
 }
 
 func keyOf(pr record.PullRequest) PullRequestKey {

@@ -76,7 +76,6 @@ type documentSocket interface {
 	RefuseHiddenDocument(http.ResponseWriter)
 }
 
-// seenDocumentSocket holds the document socket to the rule withinSeenDocument holds the document
 func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		reader, judged := r.Context().Value(documentSocketReaderKey{}).(model.Actor)
@@ -88,7 +87,23 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 			socket.RefuseHiddenDocument(w)
 			return
 		}
-		socket.ServeHTTP(w, r)
+		ctx := r.Context()
+		if read, ok := ctx.Value(liveSocketReadKey{}).(liveSocketRead); ok {
+			reader.Viewer = read.viewer
+			if read.epoch != s.socketAccess.Epoch() {
+				viewer, err := s.viewerOf(ctx, reader)
+				if err != nil {
+					s.log().Error("dispatch: renew the document socket's reader before admission", "error", err)
+					socket.RefuseHiddenDocument(w)
+					return
+				}
+				reader.Viewer = &viewer
+			}
+			ctx = model.WithSocketReader(ctx, reader)
+		} else {
+			ctx = withSocketRequestReader(ctx, reader)
+		}
+		socket.ServeHTTP(w, r.WithContext(ctx))
 	}
 }
 
