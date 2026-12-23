@@ -144,11 +144,9 @@ func (w labelWrite) action() string {
 	return "remove"
 }
 
-// setLabels sets HeldLabel of each pull request of s, in a repository of the CI gate, to match its
-// decision at its head: a held verdict adds it, a free or unread one removes it. It compares each
-// decision with the labels s holds, so it also puts back what another writer changed, and a write
-// GitHub refused is sent again by the next pass. A pull request whose labels no read has read, one
-// with no decision at its current head, and one whose label already matches get no write.
+// setLabels matches the hold decision at the current head. An unread decision
+// within its peer read bound leaves the label alone. For other decisions, the
+// comparison also repairs labels changed by another writer.
 func (e *Evaluator) setLabels(ctx context.Context, lease *pgxpool.Conn, repo string, s Snapshot, decisions []decision, budget *labelBudget) {
 	if !e.gated(repo) {
 		return
@@ -158,9 +156,10 @@ func (e *Evaluator) setLabels(ctx context.Context, lease *pgxpool.Conn, repo str
 		pulls[p.Number] = p
 	}
 	var writes []labelWrite
+	now := e.clock().Now()
 	for _, d := range decisions {
 		p, ok := pulls[d.number]
-		if !ok || p.Head != d.head || p.Labels == nil {
+		if !ok || p.Head != d.head || p.Labels == nil || now.Before(d.peerReadUntil) {
 			continue
 		}
 		if want := d.verdict == journalHeld; slices.Contains(p.Labels, HeldLabel) != want {
@@ -178,12 +177,17 @@ func (e *Evaluator) setRecordedLabels(ctx context.Context, lease *pgxpool.Conn, 
 	if !e.gated(m.repo) || m.fingerprint == "" || m.state.decided != m.fingerprint {
 		return
 	}
-	rows, err := lease.Query(ctx, `select number, head, verdict from merge_window_decisions where repo = $1`, m.repo)
+	rows, err := lease.Query(ctx, `select number, head, verdict, peer_read_until from merge_window_decisions where repo = $1`, m.repo)
 	if err == nil {
 		var decisions []decision
 		decisions, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (decision, error) {
 			var d decision
-			return d, row.Scan(&d.number, &d.head, &d.verdict)
+			var until *time.Time
+			err := row.Scan(&d.number, &d.head, &d.verdict, &until)
+			if until != nil {
+				d.peerReadUntil = *until
+			}
+			return d, err
 		})
 		if err == nil {
 			e.setLabels(ctx, lease, m.repo, m.snapshot, decisions, budget)
