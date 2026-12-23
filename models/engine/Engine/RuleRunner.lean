@@ -22,6 +22,11 @@ inductive Ingress where
   | ready (attempt : SessionId)
   | stopFeed (receipt : StopReceipt)
 
+structure SavedReady where
+  ticket : StartClock
+  stamp : OpaqueModeDrain.Effect
+  arrival : Nat
+
 structure ReleaseDebt where
   architect : Nat → EscalationKey → Prop := fun _ _ => False
   worker : Nat → EscalationKey → SessionId → Prop := fun _ _ _ => False
@@ -31,6 +36,7 @@ structure ReleaseDebt where
 
 structure NativeState where
   readyAt : Table SessionId Nat := fun _ => none
+  savedReady : Table SessionId SavedReady := fun _ => none
   stopAt : Table StopReceipt Nat := fun _ => none
   limits : Option NativeTiming.Limits := none
   pendingInput : Option Ingress := none
@@ -188,6 +194,7 @@ structure Rules where
   request : RequestTransport.Variant := .original
   parent : ParentCapacityControls.Variant := .original
   replacesUnread : Bool := false
+  dropsCrashedReady : Bool := false
 
 /-- A planted fault makes dispatching an owed start depend on the protected head.
     The correct engine receives only the recorded start intent. -/
@@ -223,6 +230,34 @@ def Rules.authorizesStartAction (rules : Rules) (s : TimedFleet.State) (key : Es
   s.current key ∨ (rules.fleet = .startsBeforeGrant ∧ role = .architect ∧ s.grantInFlight key ∧
     ∃ row, s.fleet.engine.world.dispatch.issues key.issue = some row ∧ row.row.status = .todo)
 
+def State.validReady (s : State) (id : SessionId) (frame : SavedReady) : Prop :=
+  let key := frame.ticket.key
+  let ledger := s.native.drain.ledger s.fleet key.issue
+  s.fleet.pending id frame.ticket ∧ s.fleet.sent id = some () ∧
+  s.fleet.fleet.engine.world.daemon.runtimeOutbox id = some key ∧
+  frame.arrival < frame.ticket.dueAt ∧
+  ledger.effects (.executionGrant, id) = some frame.stamp ∧
+  frame.stamp.id = id ∧ frame.stamp.kind = .executionGrant ∧
+  ledger.phase = .active frame.stamp.mode ∧ ledger.epoch = frame.stamp.epoch ∧
+  ledger.receipts (.executionGrant, id) = none ∧ ledger.dispositions (.executionGrant, id) = none ∧
+  ∃ row, s.fleet.fleet.engine.world.dispatch.issues key.issue = some row ∧
+    key = row.key key.issue ∧ row.active ∧ row.stepless = true ∧
+    row.modeEpoch = frame.stamp.epoch ∧ NativeDrain.issueMode row = frame.stamp.mode
+
+def State.protectedReady (s : State) (id : SessionId) : Prop :=
+  ∃ frame, s.native.savedReady id = some frame ∧ s.validReady id frame
+
+def Rules.deferReady (rules : Rules) (s : State) (id : SessionId) (frame : SavedReady) : Prop :=
+  rules.dropsCrashedReady = false ∧ s.native.limits.isSome = true ∧
+  s.native.savedReady id = none ∧ frame.arrival = s.fleet.now ∧ s.validReady id frame ∧
+  (s.native.drain.ledger s.fleet frame.ticket.key.issue).process = .crashed
+
+@[simp] theorem State.noProtectedReady {s : State} {id : SessionId} (missing : s.native.savedReady id = none) :
+    ¬ s.protectedReady id := by
+  rintro ⟨frame, found, _⟩
+  rw [missing] at found
+  cases found
+
 def Rules.permitsNativeFleet (rules : Rules) (s : State) (e : TimedFleet.Event) (t : TimedFleet.State) : Prop :=
   match s.native.limits with
   | none => True
@@ -235,7 +270,8 @@ def Rules.permitsNativeFleet (rules : Rules) (s : State) (e : TimedFleet.Event) 
       rules.permitsCompetingStart s ∧
       ∀ attempt, s.fleet.fleet.engine.world.daemon.attempts id = some attempt →
         rules.authorizesStartAction s.fleet attempt.key attempt.role ∧ rules.permitsEpoch s.fleet attempt.key
-    | .timeout id => s.fleet.sent id = some ()
+    | .timeout id => s.fleet.sent id = some () ∧ ¬ s.protectedReady id
+    | .runtimeRefused id => ¬ s.protectedReady id
     | .beginRelease ep => rules.permitsReleaseBegin s ep t
     | .base (.engine (.enqueue key)) => NativeTiming.parentEnvelope s.fleet t key limits
     | .finishRelease episode => s.native.releaseEnds episode = some ()
@@ -543,6 +579,9 @@ inductive Event where
   | ingress (event : Ingress)
   | acceptReady (attempt : SessionId)
   | discardReady (attempt : SessionId)
+  | retainReady (attempt : SessionId)
+  | recoverReady (attempt : SessionId)
+  | retireReady (attempt : SessionId)
   | applyStop (receipt : StopReceipt)
   | queueExpired (attempt : SessionId)
   | workerClock (event : NativeWorker.Event)
@@ -561,7 +600,7 @@ inductive Event where
 
 def Event.capturedFleet : Event → Option TimedFleet.Event
   | .fleet event | .gap (.fleet event) => some event
-  | .acceptReady id => some (.connected id)
+  | .acceptReady id | .recoverReady id => some (.connected id)
   | .eligibility verdict => some verdict.event
   | _ => none
 
@@ -647,9 +686,8 @@ def Rules.authorizesReady (rules : Rules) (s : State) (ticket : StartClock) : Pr
   rules.authorizesStartAction s.fleet ticket.key ticket.role ∧
     (s.native.limits = none ∨ rules.permitsEpoch s.fleet ticket.key)
 
-/-- A ready frame can be acknowledged only while its actual stamped
-execution grant is still consumable. Discard uses the complement of these
-same guards, so a drain cannot leave an obsolete ingress buffered forever. -/
+/-- An ordinary ready frame can immediately consume the stamped execution
+grant. A crash can instead park that exact frame outside the global buffer. -/
 def Rules.readyPermitted (rules : Rules) (s : State) (id : SessionId) : Prop :=
   ∃ ticket next, s.fleet.pending id ticket ∧ s.fleet.sent id = some () ∧
     rules.authorizesReady s ticket ∧ s.fleet.now < ticket.dueAt ∧
@@ -734,8 +772,30 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
           pendingInput := none } }
   | discardReady (s : State) (id : SessionId)
       (buffered : s.native.pendingInput = some (.ready id))
-      (inactive : ¬ rules.readyPermitted s id) :
+      (inactive : ¬ rules.readyPermitted s id)
+      (notDeferred : ¬ ∃ frame, rules.deferReady s id frame) :
       Step rules s .daemon (.discardReady id) { s with native := { s.native with pendingInput := none } }
+  | retainReady (s : State) (id : SessionId) (frame : SavedReady)
+      (buffered : s.native.pendingInput = some (.ready id))
+      (retain : rules.deferReady s id frame) :
+      Step rules s .daemon (.retainReady id) { s with native := { s.native with
+        pendingInput := none
+        savedReady := put s.native.savedReady id (some frame) } }
+  | recoverReady (s : State) (id : SessionId) (frame : SavedReady) (next : World)
+      (saved : s.native.savedReady id = some frame) (live : s.validReady id frame)
+      (current : rules.authorizesReady s frame.ticket)
+      (receives : Move s.fleet.fleet.engine.world .daemon (.receiveRunning id) next)
+      (keepsMode : s.keepsMode (NativeTiming.acceptReady s.fleet id frame.ticket next))
+      (drain : rules.permitsDrainFleet s (.connected id) (NativeTiming.acceptReady s.fleet id frame.ticket next)) :
+      Step rules s .daemon (.recoverReady id) { s with
+        fleet := NativeTiming.acceptReady s.fleet id frame.ticket next
+        native := { s.native.captureFleet s.fleet (.connected id)
+          (NativeTiming.acceptReady s.fleet id frame.ticket next) with
+          savedReady := put s.native.savedReady id none } }
+  | retireReady (s : State) (id : SessionId) (frame : SavedReady)
+      (saved : s.native.savedReady id = some frame) (obsolete : ¬ s.validReady id frame) :
+      Step rules s .daemon (.retireReady id) { s with native := { s.native with
+        savedReady := put s.native.savedReady id none } }
   | applyStop (s : State) (stop : StopReceipt)
       (buffered : s.native.pendingInput = some (.stopFeed stop)) :
       Step rules s .daemon (.applyStop stop) { s with
@@ -1127,6 +1187,9 @@ theorem Step.preservesModeAttachment {rules : Rules} {s t : State} {p : Part} {e
     (step : Step rules s p event t) :
     t.modeIssue = s.modeIssue ∧ (s.keepsMode s.fleet → t.keepsMode t.fleet) := by
   cases step
+  case retainReady => exact ⟨rfl, id⟩
+  case recoverReady => exact ⟨rfl, fun _ => by assumption⟩
+  case retireReady => exact ⟨rfl, id⟩
   · exact ⟨rfl, fun _ => by assumption⟩
   · exact ⟨rfl, id⟩
   · exact ⟨rfl, fun _ issue tracked => keepsReflectedMode s _ _ (by assumption) (by assumption) issue tracked⟩

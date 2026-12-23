@@ -218,7 +218,9 @@ def DaemonService {rules : Rules} (r : Runner rules) : Prop :=
   (∀ duty, Services r .daemon fun input => ∃ id, timedEvent input = some (.base (.work (.enqueue id duty)))) ∧
   (∀ key attempt, DutyService r (.parent key) attempt) ∧
   (∀ issue attempt, Services r .daemon (· = .drain (.cancelStart issue attempt))) ∧
-  (∀ attempt, Services r .daemon (· = .retireOlder attempt))
+  (∀ attempt, Services r .daemon (· = .retireOlder attempt)) ∧
+  (∀ attempt, Services r .daemon (· = .recoverReady attempt)) ∧
+  (∀ attempt, Services r .daemon (· = .retireReady attempt))
 
 /-- Dispatch may finish or abort. Service selects the owning issue and its
 active drain epoch, not a preferred conclusion or an assumed successful CAS. -/
@@ -603,11 +605,13 @@ def ReadyFrameService {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :
     StartSent r send id ticket.key → send < arrival → b.runtimeReady arrival id →
     (timed (r.state arrival)).now < ticket.dueAt → (timed (r.state arrival)).results id = none →
     (timed (r.state arrival)).current ticket.key →
-    ∀ n ≥ arrival,
-      (∀ k, arrival ≤ k → k < n → ¬ Seen r k (.connected id) ∧ ¬ StartNoLongerOwed r b k id ticket.key) →
-      (StartNoLongerOwed r b n id ticket.key ∨
-        ((timed (r.state n)).now < ticket.dueAt ∧ ¬ Seen r n (.timeout id) ∧
-          ¬ Seen r n (.runtimeRefused id) ∧ ¬ b.queueExpired n id))
+    ∃ settled ≥ arrival,
+      (Seen r settled (.connected id) ∨ StartNoLongerOwed r b settled id ticket.key) ∧
+      ∀ n, arrival ≤ n → n < settled →
+        (¬ Seen r n (.timeout id) ∧ ¬ Seen r n (.runtimeRefused id) ∧ ¬ b.queueExpired n id) ∧
+        ((timed (r.state n)).now < ticket.dueAt ∨
+          ∃ frame, (r.state n).native.savedReady id = some frame ∧ frame.ticket = ticket ∧
+            frame.arrival ≤ (timed (r.state arrival)).now)
 
 def FreshDelivery {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   ∀ n key duty, FirstExecutable r n key duty →
@@ -1867,7 +1871,7 @@ theorem Runner.retireOlderWhenRecurring {rules : Rules} (r : Runner rules) (n id
     ∃ m ≥ n, r.event m = .retireOlder id ∧ ∃ attempt,
       (world (r.state m)).daemon.attempts id = some attempt ∧
       (world (r.state (m+1))).daemon.attempts id = some { attempt with phase := .ended } := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, handler⟩ := service
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, handler, _⟩ := service
   obtain ⟨m, later, _, fired⟩ := handler id n (by
     intro k bound
     obtain ⟨m, after, attempt, row, found, current, older, live, urgent⟩ := recurs k bound
@@ -2164,7 +2168,8 @@ private def ExactlyOne : List Prop → Prop
 def SingleFault (m : Rules) : Prop :=
   ExactlyOne [m.fleet ≠ Original.fleet, m.merge ≠ Original.merge, m.mode ≠ Original.mode,
     m.admission ≠ Original.admission, m.gap ≠ Original.gap, m.readsGitBeforeSend ≠ Original.readsGitBeforeSend,
-    m.request ≠ Original.request, m.parent ≠ Original.parent, m.replacesUnread ≠ Original.replacesUnread]
+    m.request ≠ Original.request, m.parent ≠ Original.parent, m.replacesUnread ≠ Original.replacesUnread,
+    m.dropsCrashedReady ≠ Original.dropsCrashedReady]
 
 def MatchedArrivals (i j : InputTrace) (n : Nat) (temporal : Bool) : Prop :=
   i.script = j.script ∧ i.limits = j.limits ∧ (∀ m ≤ n, i.arrival m = j.arrival m) ∧
