@@ -16,7 +16,12 @@ private theorem exactStoredWorkCanRecord (s : NativeDutyDrain.State) (f : TimedF
     ∀ record, NativeDutyDrain.CanRecord s f issue .a2 epoch (.work id) record → record.debt = debt := by
   constructor
   · cases decision : (NativeDuties.world f).dispatch.decided id with
-    | some _ => exact ⟨_, .handled debt frozen (by rw [decision]; intro bad; cases bad)⟩
+    | some _ =>
+      refine ⟨_, .handled debt frozen ?_⟩
+      change (NativeDuties.world f).dispatch.decided id ≠ none
+      rw [decision]
+      intro bad
+      cases bad
     | none =>
       have opened : NativeDuties.Open f debt.key (.work id) := by
         cases known : (NativeDuties.world f).dispatch.obligations id with
@@ -43,8 +48,10 @@ private theorem workNudgeUnchangedAtFence (r : Runner Original) (fence issue id 
     (world (r.state (fence+1))).daemon.nudged id = (world (r.state fence)).daemon.nudged id := by
   apply Classical.byContradiction
   intro changed
-  rcases workNudgeChangeHasWriter r fence id changed with selected | ⟨_, selected⟩ <;>
+  rcases workNudgeChangeHasWriter r fence id changed with selected | ⟨_, selected⟩
+  · change timedEvent (r.event fence) = some _ at selected
     rcases fenced with label | ⟨_, label⟩ <;> rw [label] at selected <;> cases selected
+  · rcases fenced with label | ⟨_, label⟩ <;> rw [label] at selected <;> cases selected
 
 /-- During the exact drain of a current A2 run, each frozen work row can
 be recorded with precisely its frozen clock and nudge, even after decision. -/
@@ -67,7 +74,7 @@ theorem frozenWorkDutyAdmitsExactDisposition (r : Runner Original) (boot : Boots
   obtain ⟨source, belongs, currentAtFence, owed, stored, keyEq, _⟩ := NativeDutyDrain.eligibleSource wasEligible
   obtain ⟨origin, visible, same, _⟩ := currentAtFence
   rw [belongs] at visible same
-  have matches := Option.some.inj (visible.symm.trans seen)
+  have sameRow := Option.some.inj (visible.symm.trans seen)
   subst origin
   have sameNudge : ∀ k ≥ fence + 1, (world (r.state k)).daemon.nudged id = (world (r.state fence)).daemon.nudged id := by
     intro k after

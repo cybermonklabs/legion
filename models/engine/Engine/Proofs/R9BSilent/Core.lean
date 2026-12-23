@@ -37,3 +37,5 @@ import Engine.Proofs.R9BSilent.DispositionWriter
 import Engine.Proofs.R9BSilent.SilentProgress
 import Engine.Proofs.R9BSilent.InstalledReaderService
 import Engine.Proofs.R9BSilent.AdmittedTypedCoverage
+import Engine.Proofs.R9BSilent.ParentQuiet
+import Engine.Proofs.R9BSilent.ReaderEndEvent

@@ -145,8 +145,8 @@ theorem admittedDrainEventuallyConcludes (r : Runner Original) (boot : Boots r) 
   obtain ⟨abort, happened⟩ := actualDrainExitConcludes r boot m key.issue (epoch+1) .a2 .a1 limits (config m)
     (drainExitFromDispatch r m key.issue exit) exit retiring stampedAtExit
   refine ⟨m, after, ?_, abort, happened, cutoverKeepsRunAndReservation r m (epoch+1) key res .a2 .a1 abort atExit happened⟩
-  intro j afterStart until
-  obtain ⟨same, draining, exactly, _⟩ := exactWindow j afterStart until
+  intro j afterStart beforeExit
+  obtain ⟨same, draining, exactly, _⟩ := exactWindow j afterStart beforeExit
   exact ⟨same, draining, exactly⟩
 
 #print axioms admittedDrainEventuallyConcludes
