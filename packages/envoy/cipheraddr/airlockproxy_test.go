@@ -7,12 +7,8 @@ import (
 	"testing"
 )
 
-// airlockProxyTestHost is the host of every proxy URL below. Each URL is built from its parts,
-// and none is written as one literal: a line holding `scheme://user:password@host` is a
-// credential in a URL to the push leak check, which refuses the push.
 const airlockProxyTestHost = "broker.internal.example:13381"
 
-// proxyURL is a proxy URL with user and password, either empty for none.
 func proxyURL(user, password string) string {
 	parsed := &url.URL{Scheme: "http", Host: airlockProxyTestHost}
 	switch {
@@ -41,7 +37,6 @@ func TestNamesAirlockProxyKnowsTheAirlocksUserAlone(t *testing.T) {
 		proxyURL(AirlockProxyUser+"-other", "placeholder"): false,
 		proxyURL("other+"+AirlockProxyUser, "placeholder"): false,
 		"": false,
-		// A URL net/url cannot parse: %zz is no percent-encoded byte.
 		"http://" + AirlockProxyUser + ":%zz" + "@" + airlockProxyTestHost: false,
 	} {
 		if got := NamesAirlockProxy(value); got != want {

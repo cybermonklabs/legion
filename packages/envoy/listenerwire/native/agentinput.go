@@ -6,13 +6,6 @@ import (
 	"strings"
 )
 
-// The daemon's agent-input family, notifications.legion.<token>.input.v1.<sid>.<kind>, and the
-// origin a library gives its host for each copy: the twins of agentInputSubject,
-// parseAgentInputSubject and readNativeOrigin in packages/contracts
-// (src/envoy-native-subjects.ts), which fixtures/envoy-native/agent-input.json holds both to. The
-// family's project reads from the notifications.legion.> row of contracts.SubjectProject, which
-// gains no row for it.
-
 // AgentInput is one agent input's subject read back: the daemon's project token and the project
 // it names, the addressed session, the kind and the version.
 type AgentInput struct {
@@ -58,7 +51,6 @@ func ParseAgentInputSubject(subject string) AgentInputParse {
 	if !strings.HasPrefix(subject, legionTopicPrefix) {
 		return AgentInputParse{Class: AgentInputOutside}
 	}
-	// The prefix is two tokens, which hold no dot, so the split's first two are its own.
 	tokens := strings.Split(subject, ".")
 	if len(tokens) < 5 || tokens[3] != AgentInputSegment {
 		return AgentInputParse{Class: AgentInputOutside}

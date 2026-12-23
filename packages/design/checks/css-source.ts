@@ -1,31 +1,15 @@
-/**
- * A shared scanner for stylesheets and TypeScript source. It knows the strings
- * (`"…"` and `'…'`, with escapes) of both, the escapes (`\;`), parentheses and unquoted `url(…)` of
- * a style sheet, and the template literals (`` `…${…}…` ``) and `//` line comments of a TypeScript
- * source, so what it reports (a comment, a rule's brace, a declaration's `;`, a template
- * expression) is never text inside a string or an escape, and a brace or a `;` inside a style
- * sheet's parentheses marks nothing. A pattern such as `/\/\*[\s\S]*?\*\//g` knows none of them: a
- * `/*` inside `content: "/*"` or `"src/**\/*.ts"` starts a comment for it, and everything up to the
- * next `*\/` goes; a pattern that counts braces stops at the `}` of a string.
- */
-
 type Language = "css" | "ts";
 
-/** What `scan` reports. A comment is `start` to `end`; a template expression is its `${` to just
- *  past its `}`; a mark is the `{`, the `}` or the `;` of a style sheet at `index`. */
 type ScanEvent =
   | { readonly kind: "comment"; readonly end: number; readonly start: number }
   | { readonly kind: "expression"; readonly end: number; readonly start: number }
   | { readonly kind: "mark"; readonly char: "{" | "}" | ";"; readonly index: number };
 
-/** A `${` being read: where it starts, and how many `{` of its own are still open. */
 interface Opening {
   braces: number;
   readonly start: number;
 }
 
-/** The end of the string literal that opens at `start`: just past its closing quote, or at the
- *  line break that ends it unclosed, as a CSS string and a JavaScript string both end. */
 export function quotedEnd(source: string, start: number): number {
   const quote = source[start];
   let index = start + 1;
@@ -44,23 +28,16 @@ export function quotedEnd(source: string, start: number): number {
   return source.length;
 }
 
-/** A CSS escape: a backslash and one to six hex digits, which it captures, with the one white
- *  space that may end them, or a backslash and the one character after it, which it captures,
- *  where that is no line break. */
 const ESCAPE_AT = /\\(?:([0-9a-fA-F]{1,6})(?:\r\n|[ \t\n\r\f])?|([^\n\r\f]))/y;
 const ESCAPES = new RegExp(ESCAPE_AT.source, "g");
 
-/** A character of a CSS name besides an escape: a letter, a digit, `_`, `-` or one past ASCII. */
 const NAME_CHARACTER = /[\w\-\u0080-\uFFFF]/;
 
-/** The end of the CSS escape at `start`, just past it; -1 where the backslash there escapes
- *  nothing, as before a line break or at the end. */
 function escapeEnd(source: string, start: number): number {
   ESCAPE_AT.lastIndex = start;
   return ESCAPE_AT.test(source) ? ESCAPE_AT.lastIndex : -1;
 }
 
-/** The end of the run of name characters and escapes that starts at `start`. */
 function nameEnd(source: string, start: number): number {
   let index = start;
   while (index < source.length) {
@@ -79,8 +56,6 @@ function nameEnd(source: string, start: number): number {
   return index;
 }
 
-/** `name` with each escape in it read as the character it stands for, and as U+FFFD where it
- *  stands for zero, a surrogate or a code point past Unicode's last. */
 function unescaped(name: string): string {
   return name.replace(ESCAPES, (_escape: string, hex: string | undefined, character: string) => {
     if (hex === undefined) {
@@ -93,7 +68,6 @@ function unescaped(name: string): string {
   });
 }
 
-/** The end of the CSS white space that starts at `from`. */
 function spaceEnd(source: string, from: number): number {
   let index = from;
   while (index < source.length && " \t\n\r\f".includes(source.charAt(index))) {
@@ -102,12 +76,8 @@ function spaceEnd(source: string, from: number): number {
   return index;
 }
 
-/** Where an unquoted `url(…)` opens: `url(`, spaces, and a first character that is no quote. */
 const UNQUOTED_URL = /url\(\s*[^\s"']/iy;
 
-/** The end of the unquoted `url(…)` that opens at `start`, just past its `)`: a CSS token whose
- *  whole text, `/*`, `;` and an escaped `\)` too, is the address. -1 where none opens there; a
- *  quoted `url("…")` is a string inside parentheses and the string scan reads it. */
 function unquotedUrlEnd(source: string, start: number): number {
   UNQUOTED_URL.lastIndex = start;
   if (!UNQUOTED_URL.test(source)) {
@@ -120,15 +90,11 @@ function unquotedUrlEnd(source: string, start: number): number {
   return Math.min(index + 1, source.length);
 }
 
-/** The end of the block comment that opens at `start`, just past its `*\/`. */
 function commentEnd(source: string, start: number): number {
   const close = source.indexOf("*/", start + 2);
   return close === -1 ? source.length : close + 2;
 }
 
-/** The end of the part of the template literal that starts at `from`, inside its backticks: just
- *  past the closing backtick, or just past a `${`, which `openings` then holds with no `{` of its
- *  own open yet. */
 function templatePartEnd(source: string, from: number, openings: Opening[]): number {
   let index = from;
   while (index < source.length) {
@@ -147,18 +113,10 @@ function templatePartEnd(source: string, from: number, openings: Opening[]): num
   return source.length;
 }
 
-/**
- * Walks `source` once and reports, in the order they close, its comments, and then by `language`:
- * the `{`, `}` and `;` of a `"css"` source that stand outside every string, comment, escape,
- * parenthesis and unquoted `url(…)`, or the template expressions of a `"ts"` source, each balanced
- * against the braces inside it, a nested template's too.
- */
 function* scan(source: string, language: Language): Generator<ScanEvent> {
   const typescript = language === "ts";
   const openings: Opening[] = [];
-  /** How many `(` of a style sheet are open. */
   let parens = 0;
-  /** Where the last escape of a style sheet ends: a name it is part of goes on there. */
   let escaped = -1;
   let index = 0;
   while (index < source.length) {
@@ -195,7 +153,6 @@ function* scan(source: string, language: Language): Generator<ScanEvent> {
       yield { end, kind: "comment", start: index };
       index = end;
     } else if (!typescript && (char === "u" || char === "U")) {
-      // A `u` that goes on a name, after a name's character or an escape, opens no `url(…)`.
       const inName =
         index === escaped || (index > 0 && NAME_CHARACTER.test(source.charAt(index - 1)));
       const end = inName ? -1 : unquotedUrlEnd(source, index);
@@ -212,12 +169,6 @@ function* scan(source: string, language: Language): Generator<ScanEvent> {
   }
 }
 
-/**
- * The style sheet `source` with its comments taken out: each comment becomes the line breaks it
- * held, or one space where it held none, so no two tokens run together and every line keeps its
- * number. What a string or an unquoted `url(…)` holds is never a comment, and an escaped `/` opens
- * none.
- */
 export function withoutComments(source: string): string {
   let kept = "";
   let from = 0;
@@ -231,11 +182,6 @@ export function withoutComments(source: string): string {
   return kept + source.slice(from);
 }
 
-/**
- * The template expressions of a TypeScript `source` (`${…}` inside backticks), each from its `${`
- * to just past its `}`, in the order written. An expression holds the braces and the templates
- * written inside it, and a `${` in a string or a comment is none.
- */
 export function templateExpressions(source: string): { start: number; end: number }[] {
   const expressions: { start: number; end: number }[] = [];
   for (const event of scan(source, "ts")) {
@@ -246,18 +192,11 @@ export function templateExpressions(source: string): { start: number; end: numbe
   return expressions.sort((a, b) => a.start - b.start);
 }
 
-/** One block of a style sheet: the selector or at-rule before its `{`, and what is inside. */
 export interface CssBlock {
   readonly body: string;
   readonly prelude: string;
 }
 
-/**
- * The blocks of `css` that stand at its top level, in the order written: each with its prelude,
- * trimmed and with its comments out, and its body as written. A `{` or a `}` inside a string, an
- * unquoted `url(…)` or parentheses, or escaped, opens and closes nothing. A body is a style sheet
- * too, so `topLevelBlocks` reads the blocks of an `@media` inside it.
- */
 export function topLevelBlocks(css: string): CssBlock[] {
   const blocks: CssBlock[] = [];
   let depth = 0;
@@ -287,33 +226,19 @@ export function topLevelBlocks(css: string): CssBlock[] {
   return blocks;
 }
 
-/** One declaration of a style sheet: its property, the line it starts on, its value with the
- *  comments taken out, and the text of the comment that ends it, `undefined` where none does. */
 export interface CssDeclaration {
   readonly comment: string | undefined;
-  /** The 1-based line of the text read that its property starts on, past the comments ahead of
-   *  it, whose line breaks count. */
   readonly line: number;
-  /** The property with its escapes read (`\63 olor` is `color`), in lower case unless it is a
-   *  custom property (`--…`), whose case is part of its name. */
   readonly property: string;
   readonly value: string;
 }
 
-/** How a CSS identifier opens, its escapes as written: `--` and one more character, or an
- *  optional `-` and a letter, a `_`, a character past ASCII or an escape. */
 const IDENTIFIER_OPENING = /^(?:--.|-?[a-zA-Z_\u0080-\uFFFF\\])/;
 
-/** The declarations of `css`, which is a rule's inside where `inside` is 1 and a whole style sheet
- *  where it is 0, whose declarations are those of its rules. */
 function declarationsAt(css: string, inside: number): CssDeclaration[] {
   const declarations: CssDeclaration[] = [];
-  /** How many rules are open. */
   let depth = inside;
-  /** Where the declaration or the selector being read began. */
   let start = 0;
-  /** The line of `css` that `counted` is on. Declarations are read in the order written, so the
-   *  count only goes forward. */
   let line = 1;
   let counted = 0;
   const declare = (end: number, comment: string | undefined): void => {
@@ -370,20 +295,10 @@ function declarationsAt(css: string, inside: number): CssDeclaration[] {
   return declarations;
 }
 
-/**
- * Each declaration of the style sheet `css`, in the order written and at any depth of rule: its
- * property, the line it starts on, its value and the comment that ends it, which is the comment
- * that follows its `;` on its own line. A comment of any other place ends no declaration and is
- * part of none: a colour named in a comment between two rules, or ahead of a declaration, or
- * inside its value, is no declaration's. A `;`, a `{`, a `}` or a `/*` inside a string or an
- * unquoted `url(…)`, or escaped, ends nothing and starts nothing, nor does a `;`, a `{` or a `}`
- * inside parentheses. A declaration the last of its rule with no `;` has no comment.
- */
 export function declarationsWithTrailingComment(css: string): CssDeclaration[] {
   return declarationsAt(css, 0);
 }
 
-/** `declarationsWithTrailingComment` for what is inside one rule, a `CssBlock`'s `body`. */
 export function ruleDeclarations(body: string): CssDeclaration[] {
   return declarationsAt(body, 1);
 }
