@@ -25,9 +25,6 @@ const capture = loadCaptureFile(resolve(values.capture));
 const out = resolve(values.out);
 mkdirSync(out, { recursive: true });
 if (readdirSync(out).length !== 0) throw new Error(`Replay output ${out} must be empty`);
-// A signal stops the replay at any await: the reader it runs is stopped, the directory is removed,
-// and no reader starts after (lifetime.ts). The handlers stay installed until that stop ends, so a
-// repeated signal joins it and keeps the first signal's exit status.
 const owner = lifetime("the kind-at-cut replay");
 const work = mkdtempSync(join(tmpdir(), "kind-at-cut-replay-"));
 owner.hold("making the replay's directory", async () =>
