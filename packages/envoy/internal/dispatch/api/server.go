@@ -2042,7 +2042,7 @@ func (e *apiError) Error() string { return e.message }
 
 // statusFor is the status e answers r with, in the version r's route serves.
 func (e *apiError) statusFor(r *http.Request) int {
-	_, status, _ := codePair(requestAPIVersion(r), e.code)
+	_, status, _ := apirefusal.VersionPair(requestAPIVersion(r).form(), e.code)
 	return status
 }
 
@@ -3350,9 +3350,9 @@ func WriteJSON(w http.ResponseWriter, status int, body any) {
 }
 
 // writeJSONCreatedOrOK writes body as the JSON response of a write that made what it answers
-// (created: 201) or answered what already stood (200). Each status is a constant at its call, as
-// the errorbody analyzer requires of a success: a status read from a variable is the shared
-// refusal writer's.
+// (created: 201) or answered what already stood (200). Its callers decide from a flag or from a
+// status another function returns, which the errorbody analyzer cannot prove a success, so each
+// status is a constant here.
 func writeJSONCreatedOrOK(w http.ResponseWriter, created bool, body any) {
 	if created {
 		WriteJSON(w, http.StatusCreated, body)
@@ -3387,22 +3387,12 @@ func writeErrorAt(w http.ResponseWriter, r *http.Request, code apicode.Code, sta
 	apirefusal.WriteAt(w, r, requestRefusalForm(r), code, status, message)
 }
 
-// writeVersionedError is writeError and writeErrorAt for a form given rather than read from the
-// request, which the writer that refuses from inside a ResponseWriter needs: the drain's and the
-// past-time answer's hold the request they serve, and the mount builds the first with the route's
-// form (drainingWriter.begin). status is the call's status for a code that takes one, and 0 for
-// every other.
-func writeVersionedError(w http.ResponseWriter, r *http.Request, form apirefusal.Form, code apicode.Code, status int, message string) {
-	apirefusal.WriteAt(w, r, form, code, status, message)
-}
-
-// codePair is the name and status code answers with under version, and whether that version
-// answers it at all. A code whose status is the call's answers with status 0 here.
-func codePair(version apiVersion, code apicode.Code) (string, int, bool) {
-	if version == apiV2 {
-		return code.Name(), code.Status(), code.InV2()
-	}
-	return code.V1Name(), code.V1Status(), code.InV1()
+// writeBody is writeError for a refusal whose body has more than an errorBody's two members: build
+// makes the body from the code's name, as apirefusal.WriteBody calls it, in the form the mount
+// decides. callStatus is the status of a code that takes its status from the call, and 0 for any
+// other.
+func writeBody(w http.ResponseWriter, r *http.Request, code apicode.Code, callStatus int, build func(name string) any) {
+	apirefusal.WriteBody(w, r, requestRefusalForm(r), code, callStatus, build)
 }
 
 func encodeJSON(value any) ([]byte, error) {

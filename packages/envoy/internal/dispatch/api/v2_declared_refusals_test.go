@@ -514,23 +514,31 @@ func TestAV2HandlerWritingAnUndeclaredCodeFails(t *testing.T) {
 		}
 	})
 
-	t.Run("the violations are listed", func(t *testing.T) {
+	t.Run("each violation is listed with what finds its write", func(t *testing.T) {
 		t.Parallel()
-		// What TestMain prints when it fails the binary: each violation's route, scope, code and
-		// reason, which a reader can find the write of.
-		got := formatRoutePolicyViolations([]apirefusal.Violation{
-			{Route: "GET /api/v2/widgets", Scope: apirefusal.ScopeHandler, Code: apicode.NotFound, Detail: "the code is not declared by its route"},
-			{Route: "PUT /api/v2/widgets/{id}", Scope: apirefusal.ScopeLayer, Code: apicode.FileStoreUnavailable, Detail: "the code is not declared by its route"},
-		})
-		for _, line := range []string{
-			"2 refusal(s) written with a code their route does not declare",
-			"GET /api/v2/widgets: the handler wrote " + apicode.NotFound.String(),
-			"PUT /api/v2/widgets/{id}: the layer wrote " + apicode.FileStoreUnavailable.String(),
-			"handlerRefusalCodes",
-			"layerRefusalCodes",
-		} {
-			if !strings.Contains(got, line) {
-				t.Errorf("the listing of violations lacks %q:\n%s", line, got)
+		// TestMain prints the listing when it fails the binary: each violation on one line of its
+		// own, which names its route, the scope of the write, its code and why.
+		violations := []apirefusal.Violation{
+			{Route: "GET /api/v2/widgets", Scope: apirefusal.ScopeHandler, Code: apicode.NotFound, Detail: "the first reason"},
+			{Route: "PUT /api/v2/widgets/{id}", Scope: apirefusal.ScopeLayer, Code: apicode.FileStoreUnavailable, Detail: "the second reason"},
+		}
+		got := formatRoutePolicyViolations(violations)
+		lines := strings.Split(got, "\n")
+		for _, violation := range violations {
+			var named []string
+			for _, line := range lines {
+				if strings.Contains(line, violation.Route) {
+					named = append(named, line)
+				}
+			}
+			if len(named) != 1 {
+				t.Errorf("the listing names %s on %d lines, want one:\n%s", violation.Route, len(named), got)
+				continue
+			}
+			for _, part := range []string{violation.Scope.String(), violation.Code.String(), violation.Detail} {
+				if !strings.Contains(named[0], part) {
+					t.Errorf("the listing's line of %s lacks %q: %q", violation.Route, part, named[0])
+				}
 			}
 		}
 	})

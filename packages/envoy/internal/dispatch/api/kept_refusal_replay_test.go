@@ -1,20 +1,23 @@
 package api
 
-// kept_replay_r2_test.go drives the replay of an answer an earlier build kept under an
-// idempotency key (replayStoredAnswer): a kept 2xx is
-// replayed byte for byte, a kept refusal the secrets broker wrote on a route that relays it under
-// relayBrokerResponse's rule on /api/v1 and /api/v2's fixed broker messages on /api/v2, a kept refusal of
-// any other route, or one the broker route wrote itself, with the fixed message of its code where
-// the code is one whose live message named what a system Dispatch calls answered, and every other
-// refusal byte for byte. A key lives a day, so a
-// body an earlier build stored with GitHub's, the listener's or the broker's words in it is
-// replayed by this build, and is held as a live answer is.
+// kept_refusal_replay_test.go drives the replay of a refusal kept under an idempotency key
+// (replayStoredAnswer). A refusal this build's writer answered is kept with the writer's mark and
+// replayed byte for byte. A row with no mark was kept by an earlier build: a kept 2xx is replayed
+// byte for byte, a kept refusal the secrets broker wrote on a route that relays it under
+// relayBrokerResponse's rule on /api/v1 and /api/v2's fixed broker messages on /api/v2, a kept
+// refusal of any other route, or one the broker route wrote itself, with the fixed message of its
+// code where the code is one whose live message named what a system Dispatch calls answered and
+// the message is not one that build wrote itself, and every other refusal byte for byte. A key
+// lives a day, so a body an earlier build stored with GitHub's, the listener's or the broker's
+// words in it is replayed by this build, and is held as a live answer is.
 
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -27,18 +30,20 @@ import (
 // keptReplayRig is one route behind the keyed layer, mounted under the version a replay reads
 // (withMount) with the route the server's table mounts at that method and pattern, whose form its
 // refusals take (apiRoute.refusalForm), and the BrokerRelay the route table derives for it,
-// with a database a kept answer is seeded in.
+// with a database a kept answer is seeded in. answers is the handler's answer of the request sent
+// under each key (answerTwice); a request under any other key must be answered by its key.
 type keptReplayRig struct {
 	handler  http.Handler
 	database *store.Store
 	method   string
 	pattern  string
 	target   string
+	answers  map[string]http.HandlerFunc
 }
 
 // newKeptReplayRig mounts method and pattern at version under the keyed layer, as register mounts
-// a keyed route, with a handler that fails the test: every request of this test is answered by the
-// key its first request left, and none of them runs the handler.
+// a keyed route, with a handler that answers the request of a key answerTwice names and fails the
+// test for any other: a row keep seeds is answered by its key, and runs no handler.
 func newKeptReplayRig(t *testing.T, version apiVersion, method, pattern, target string) *keptReplayRig {
 	t.Helper()
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -51,11 +56,27 @@ func newKeptReplayRig(t *testing.T, version apiVersion, method, pattern, target 
 	if found {
 		mounted.route = &row
 	}
+	rig := &keptReplayRig{database: database, method: method, pattern: pattern, target: target, answers: map[string]http.HandlerFunc{}}
 	mux.HandleFunc(name, routeContext(withMount(mounted, nil,
-		served.keyedWrites(route, func(http.ResponseWriter, *http.Request) {
-			t.Errorf("%s ran its handler: the repeat was not answered from its key", name)
+		served.keyedWrites(route, func(w http.ResponseWriter, r *http.Request) {
+			answer, named := rig.answers[r.Header.Get(contracts.IdempotencyKeyHeader)]
+			if !named {
+				t.Errorf("%s ran its handler: the repeat was not answered from its key", name)
+				return
+			}
+			answer(w, r)
 		}))))
-	return &keptReplayRig{handler: mux, database: database, method: method, pattern: pattern, target: target}
+	rig.handler = mux
+	return rig
+}
+
+// answerTwice sends the request under key twice: answer answers the first, as this build's
+// handler, and the key the second.
+func (rig *keptReplayRig) answerTwice(t *testing.T, key string, answer http.HandlerFunc) (first, repeat *httptest.ResponseRecorder) {
+	t.Helper()
+	rig.answers[key] = answer
+	first = keyedRequest(t, rig.handler, rig.method, rig.target, keptReplayBody, "alice", key)
+	return first, keyedRequest(t, rig.handler, rig.method, rig.target, keptReplayBody, "alice", key)
 }
 
 // servedRouteOf is the route the route table of served mounts at method and pattern.
@@ -112,9 +133,9 @@ func keptReplayPathValues(pattern, target string) map[string]string {
 	return values
 }
 
-// r2KeptRefusal is the code and the message a replayed refusal carries, and the members its body
+// replayedRefusal is the code and the message a replayed refusal carries, and the members its body
 // holds beside them, of a replay served as contentType.
-func r2KeptRefusal(t *testing.T, response *httptest.ResponseRecorder, contentType string) (code, message string, members []string) {
+func replayedRefusal(t *testing.T, response *httptest.ResponseRecorder, contentType string) (code, message string, members []string) {
 	t.Helper()
 	var body map[string]any
 	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
@@ -138,7 +159,7 @@ func r2KeptRefusal(t *testing.T, response *httptest.ResponseRecorder, contentTyp
 
 func TestAKeptRefusalIsReplayedWithoutUpstreamText(t *testing.T) {
 	t.Parallel()
-	const canary = r2Canary
+	const canary = plantedCredential
 	const brokerV1 = "/api/v1/credential-requests/{id}/approve"
 	const brokerV2 = "/api/v2/credential-requests/{id}/state"
 	const resultsRoute = "/api/v1/projects/{key}/results"
@@ -158,8 +179,8 @@ func TestAKeptRefusalIsReplayedWithoutUpstreamText(t *testing.T) {
 
 	t.Run("a broker relay on /api/v1", func(t *testing.T) {
 		t.Parallel()
-		declared := r2Fixture(t, "broker-refusals", "decide-on-broker-page.http").withJSON(t, func(body map[string]any) {
-			body["error"] = body["error"].(string) + ": " + r2UpstreamText
+		declared := readCapturedAnswer(t, "broker-refusals", "decide-on-broker-page.http").withJSON(t, func(body map[string]any) {
+			body["error"] = body["error"].(string) + ": " + plantedUpstreamText
 			body["detail"] = canary
 		})
 		for _, row := range []struct {
@@ -198,7 +219,7 @@ func TestAKeptRefusalIsReplayedWithoutUpstreamText(t *testing.T) {
 				t.Parallel()
 				rig := newKeptReplayRig(t, apiV1, http.MethodPost, brokerV1, "/api/v1/credential-requests/rec1/approve")
 				response := rig.keep(t, row.key, row.status, row.stored)
-				code, message, members := r2KeptRefusal(t, response, "application/json")
+				code, message, members := replayedRefusal(t, response, "application/json")
 				if response.Code != row.status || code != row.code || message != row.message {
 					t.Fatalf("the replay = %d %s, want %d %s %q", response.Code, response.Body, row.status, row.code, row.message)
 				}
@@ -239,7 +260,7 @@ func TestAKeptRefusalIsReplayedWithoutUpstreamText(t *testing.T) {
 				t.Parallel()
 				rig := newKeptReplayRig(t, apiV2, http.MethodPut, brokerV2, "/api/v2/credential-requests/rec1/state")
 				response := rig.keep(t, row.key, row.status, row.stored)
-				code, message, _ := r2KeptRefusal(t, response, apirefusal.ProblemContentType)
+				code, message, _ := replayedRefusal(t, response, apirefusal.ProblemContentType)
 				if response.Code != row.status || code != row.code || message != row.message {
 					t.Fatalf("the replay = %d %s, want %d %s %q", response.Code, response.Body, row.status, row.code, row.message)
 				}
@@ -255,7 +276,7 @@ func TestAKeptRefusalIsReplayedWithoutUpstreamText(t *testing.T) {
 		rig := newKeptReplayRig(t, apiV1, http.MethodPost, resultsRoute, "/api/v1/projects/CORE/results")
 		stored := `{"code":"CHECK_RUN_NOT_SHOWN","error":"GitHub refuses Dispatch the read of check run 61: ` + canary + `"}`
 		response := rig.keep(t, "results-check-run", http.StatusForbidden, stored)
-		code, message, members := r2KeptRefusal(t, response, "application/json")
+		code, message, members := replayedRefusal(t, response, "application/json")
 		if response.Code != http.StatusForbidden || code != "CHECK_RUN_NOT_SHOWN" {
 			t.Fatalf("the replay = %d %s, want 403 CHECK_RUN_NOT_SHOWN", response.Code, response.Body)
 		}
@@ -368,4 +389,190 @@ func TestAKeptV2RefusalOfAnEarlierBuildIsReplayedAsAProblem(t *testing.T) {
 			}
 		})
 	}
+}
+
+// keptRefusalRoute is a route a kept refusal is replayed on: its version, its method, pattern and
+// target, the form its refusals take, and whether it relays the secrets broker.
+type keptRefusalRoute struct {
+	version                 apiVersion
+	method, pattern, target string
+	form                    apirefusal.Form
+	broker                  bool
+}
+
+// keptRefusalRoutes are a route of each version that relays the secrets broker and one of each
+// that does not.
+var keptRefusalRoutes = map[string]keptRefusalRoute{
+	"v1":        {apiV1, http.MethodPost, "/api/v1/projects/{key}/results", "/api/v1/projects/CORE/results", apirefusal.V1, false},
+	"v2":        {apiV2, http.MethodPatch, "/api/v2/issues/{key}", "/api/v2/issues/CORE-1", apirefusal.V2Problem, false},
+	"v1-broker": {apiV1, http.MethodPost, "/api/v1/credential-requests/{id}/approve", "/api/v1/credential-requests/rec1/approve", apirefusal.V1, true},
+	"v2-broker": {apiV2, http.MethodPut, "/api/v2/credential-requests/{id}/state", "/api/v2/credential-requests/rec1/state", apirefusal.V2Problem, true},
+}
+
+// keptRefusalCode is a code a refusal is written under: the code, and the name and status it
+// answers with.
+type keptRefusalCode struct {
+	code   apicode.Code
+	name   string
+	status int
+}
+
+// upstreamTextCodes are the codes whose kept refusal can carry upstream text on route, as its
+// writer answers each: the codes of upstreamRefusalMessages its version answers on any route, and
+// on a route that relays the broker each code the broker answers, which /api/v1 relays under the
+// broker's name and status (apicode.Relayed) and /api/v2 answers under the code a call declares.
+func upstreamTextCodes(route keptRefusalRoute) []keptRefusalCode {
+	var codes []keptRefusalCode
+	for code := range upstreamRefusalMessages {
+		if name, status, answers := apirefusal.VersionPair(route.form, code); answers {
+			codes = append(codes, keptRefusalCode{code, name, status})
+		}
+	}
+	if !route.broker {
+		return codes
+	}
+	if route.version == apiV2 {
+		for code := range brokerFixedMessages {
+			codes = append(codes, keptRefusalCode{code, code.Name(), code.Status()})
+		}
+		return codes
+	}
+	relayed := map[keptRefusalCode]bool{}
+	relay := func(name string, status int) {
+		relayed[keptRefusalCode{apicode.Relayed(name, status), name, status}] = true
+	}
+	for code := range brokerFixedMessages {
+		relay(code.Name(), code.Status())
+	}
+	for _, account := range brokerAccountRefusals {
+		relay(account.Refusal.Code.Name(), account.BrokerStatus)
+	}
+	relay(apicode.NotFound.Name(), http.StatusNotFound)
+	for code := range relayed {
+		codes = append(codes, code)
+	}
+	return codes
+}
+
+// A refusal this build's writer answered under a key is kept with the writer's mark, and the
+// key's repeat is answered the first answer's status, Content-Type and bytes on both versions,
+// under each code whose kept refusal can carry upstream text, in words of this build's own that
+// the rule for an unmarked row rewrites. The mark never reaches the client. An unmarked row, which
+// an earlier build kept, under such a code replays as stored where its message is one that build
+// wrote itself (on /api/v2 as the problem of its code, status and message), and is rewritten in
+// any other words under the same code, with none of them.
+func TestAKeptRefusalThisBuildWroteReplaysAsAnswered(t *testing.T) {
+	t.Parallel()
+	everywhere := []string{"v1", "v2", "v1-broker", "v2-broker"}
+	brokers := []string{"v1-broker", "v2-broker"}
+	// Each message the build before the mark wrote itself under a code whose kept refusal can
+	// carry upstream text, a value in place of each verb, and the routes the code carries such
+	// text on.
+	ownWords := []struct {
+		code    apicode.Code
+		message string
+		routes  []string
+	}{
+		{apicode.AgentSecretsUnavailable, "the secrets broker is unreachable", everywhere},
+		{apicode.BrowserSignInRequired, "this request presents a box sign-in token with approve; sign in to Dispatch in a browser to use this credential route", brokers},
+		{apicode.EnvoyUnavailable, "ENVOY_URL is not configured", everywhere},
+		{apicode.EnvoyUnavailable, "envoy listener: ENVOY_URL is not configured", everywhere},
+		{apicode.EnvoyUnavailable, "ENVOY_URL is not configured, so Dispatch cannot tell whether session ses_a (Reviewer) is still working", everywhere},
+		{apicode.EnvoyUnavailable, "the Envoy listener did not answer, so Dispatch cannot tell which routes reach a live session; route_status=unknown lists the routed issues", everywhere},
+		{apicode.EnvoyUnavailable, "the Envoy listener cannot yet read which sessions replaced ses_a, so Dispatch cannot tell whether this session may answer this delivery", everywhere},
+		{apicode.EnvoyUnavailable, "Dispatch is still recording delivery attempt 2", everywhere},
+		{apicode.EnvoyUnavailable, "the listener does not name this session as the current role holder", everywhere},
+		{apicode.EnvoyUnavailable, "the listener could not yet confirm the role delivery handover", everywhere},
+		{apicode.EnvoyUnavailable, "the listener has not confirmed the role delivery handover", everywhere},
+		{apicode.InternalError, "internal server error", brokers},
+		{apicode.InvalidDecision, "request body must be a JSON object", brokers},
+		{apicode.NotFound, "not found", []string{"v1-broker"}},
+		{apicode.RequestTooLarge, "request body exceeds the size limit", brokers},
+		{apicode.RequestTooLarge, "request body exceeds 1048576 bytes", brokers},
+	}
+	for routeName, route := range keptRefusalRoutes {
+		t.Run(routeName, func(t *testing.T) {
+			t.Parallel()
+			rig := newKeptReplayRig(t, route.version, route.method, route.pattern, route.target)
+			for _, written := range upstreamTextCodes(route) {
+				// A 401, a 408 and a 429 are never a key's answer; a 5xx is where the run kept its
+				// failure, as the handler below does.
+				if !storedStatus(written.status, true) {
+					continue
+				}
+				key := fmt.Sprintf("marked-%s-%d", written.name, written.status)
+				words := "this build's own words under " + written.name + ", naming acme/widgets and its branch main"
+				first, repeat := rig.answerTwice(t, key, func(w http.ResponseWriter, r *http.Request) {
+					keepKeyedFailure(r.Context())
+					apirefusal.Write(w, r, requestRefusalForm(r), written.code, words)
+				})
+				if code, _ := refusalOf(t, first); first.Code != written.status || code != written.name {
+					t.Fatalf("%s: this build answered %d %s, want %d %s", key, first.Code, first.Body, written.status, written.name)
+				}
+				if repeat.Code != first.Code || repeat.Header().Get("Content-Type") != first.Header().Get("Content-Type") ||
+					repeat.Body.String() != first.Body.String() {
+					t.Errorf("%s: the repeat = %d %s %q, want the first answer %d %s %q", key,
+						repeat.Code, repeat.Header().Get("Content-Type"), repeat.Body, first.Code, first.Header().Get("Content-Type"), first.Body)
+				}
+				if !replayed(repeat) {
+					t.Errorf("%s: the repeat carries no %s: ?1", key, contracts.IdempotencyReplayedHeader)
+				}
+				for header := range repeat.Header() {
+					if strings.Contains(header, " ") {
+						t.Errorf("%s: the repeat carries the stored value %q", key, header)
+					}
+				}
+			}
+			rewritten := map[apicode.Code]string{}
+			for i, own := range ownWords {
+				if !slices.Contains(own.routes, routeName) {
+					continue
+				}
+				name, status, answers := apirefusal.VersionPair(route.form, own.code)
+				if !answers {
+					continue
+				}
+				if _, seen := rewritten[own.code]; !seen {
+					rewritten[own.code] = own.message + ": " + plantedUpstreamText
+				}
+				key := fmt.Sprintf("own-%d", i)
+				stored := keptRefusalBody(t, name, own.message)
+				replay := rig.keep(t, key, status, stored)
+				if route.form != apirefusal.V2Problem {
+					if replay.Code != status || replay.Body.String() != stored {
+						t.Errorf("%s: an earlier build's own words replayed %d %q, want %d %q", key, replay.Code, replay.Body, status, stored)
+					}
+					continue
+				}
+				if code, message, _ := replayedRefusal(t, replay, apirefusal.ProblemContentType); replay.Code != status || code != name || message != own.message {
+					t.Errorf("%s: an earlier build's own words replayed %d %s, want the problem of %d %s %q", key, replay.Code, replay.Body, status, name, own.message)
+				}
+			}
+			for code, words := range rewritten {
+				name, status, _ := apirefusal.VersionPair(route.form, code)
+				key := "other-words-" + name
+				stored := keptRefusalBody(t, name, words)
+				replay := rig.keep(t, key, status, stored)
+				contentType := "application/json"
+				if route.form == apirefusal.V2Problem {
+					contentType = apirefusal.ProblemContentType
+				}
+				replayedCode, message, _ := replayedRefusal(t, replay, contentType)
+				if replay.Code != status || replayedCode != name || message == words || strings.Contains(replay.Body.String(), plantedCredential) {
+					t.Errorf("%s: other words under an earlier build's code replayed %d %s, want %d %s in Dispatch's fixed words", key, replay.Code, replay.Body, status, name)
+				}
+			}
+		})
+	}
+}
+
+// keptRefusalBody is a refusal named name with message as a build kept it: {code, error} and the
+// newline its writer ends a body with.
+func keptRefusalBody(t *testing.T, name, message string) string {
+	t.Helper()
+	body, err := json.Marshal(apirefusal.ErrorBody{Code: name, Error: message})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(body) + "\n"
 }

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -358,7 +359,7 @@ func TestEveryIDRouteIsNamed(t *testing.T) {
 				t.Errorf("%s leaves its {block_id} unresolved", name)
 			}
 			for column, code := range map[string]apicode.Code{"NotFound": entry.NotFound, "BlockNotFound": entry.BlockNotFound} {
-				if spelled, _, _ := codePair(route.Version, code); !code.IsZero() && !strings.HasSuffix(spelled, "NOT_FOUND") {
+				if spelled, _, _ := apirefusal.VersionPair(route.Version.form(), code); !code.IsZero() && !strings.HasSuffix(spelled, "NOT_FOUND") {
 					t.Errorf("%s states the %s code %q, which is no not-found code", name, column, spelled)
 				}
 			}

@@ -18,8 +18,8 @@ func WriteJSON(w http.ResponseWriter, status int, body any) {
 var fallback = errorBody{Code: "INTERNAL"} // want `^errorbody: an ErrorBody literal outside apirefusal`
 
 func madeUp() (codes.Code, *codes.Condition) {
-	code := codes.Code{}            // want `^errorbody: an apicode\.Code literal outside apicode`
-	return code, &codes.Condition{} // want `^errorbody: an apicode\.Condition literal outside apicode`
+	code := codes.Code{}            // allowed: the zero code, which names no code
+	return code, &codes.Condition{} // want `^errorbody: an apicode\.Condition literal outside apicode: use a declared condition$`
 }
 
 var callerCodes = []codes.Code{codes.NoRoute} // allowed: a slice of declared codes
@@ -35,8 +35,8 @@ type successBody struct {
 }
 
 func responseShapes(w http.ResponseWriter, r *http.Request, status int) {
-	WriteJSON(w, http.StatusBadRequest, "request")       // want `^errorbody: WriteJSON with an error or non-constant status`
-	WriteJSON(w, status, "request")                      // want `^errorbody: WriteJSON with an error or non-constant status`
+	WriteJSON(w, http.StatusBadRequest, "request")       // want `^errorbody: WriteJSON with an error status`
+	WriteJSON(w, status, "request")                      // want `^errorbody: WriteJSON with an error status`
 	WriteJSON(w, http.StatusOK, successBody{})           // allowed: an ordinary success response
 	WriteJSON(w, http.StatusOK, statusChangeRefusal{})   // want `^errorbody: a struct with code and error JSON fields`
 	_ = json.NewEncoder(w).Encode(statusChangeRefusal{}) // want `^errorbody: a struct with code and error JSON fields`
@@ -51,15 +51,36 @@ func responseShapes(w http.ResponseWriter, r *http.Request, status int) {
 	})
 }
 
+// writeBody is the shared writer at the form the request's route answers.
+func writeBody(w http.ResponseWriter, r *http.Request, code codes.Code, callStatus int, build func(name string) any) {
+	refusal.WriteBody(w, r, 1, code, callStatus, build)
+}
+
+func ambiguousBody(name string) any {
+	return map[string]any{"code": name, "error": "ambiguous", "candidates": []string{}} // allowed: writeBody's builder
+}
+
+func keepBuilder(build func(name string) any) {}
+
+func bodyShapes(w http.ResponseWriter, r *http.Request) {
+	writeBody(w, r, codes.NoRoute, 0, func(name string) any {
+		return map[string]string{"code": name, "error": "not found"} // allowed: built by writeBody
+	})
+	writeBody(w, r, codes.NoRoute, 0, ambiguousBody)
+	keepBuilder(func(name string) any {
+		return map[string]string{"code": name, "error": "not found"} // want `^errorbody: a map with code and error keys`
+	})
+}
+
 func directEncode(w http.ResponseWriter) {
-	w.WriteHeader(http.StatusBadRequest) // want `^errorbody: WriteHeader with an error or non-constant status`
+	w.WriteHeader(http.StatusBadRequest) // want `^errorbody: WriteHeader with an error status`
 	enc := json.NewEncoder(w)
 	_ = enc.Encode("not a request")
 }
 
 func marshalAndWrite(w http.ResponseWriter, status int) {
 	body, _ := json.Marshal("refused")
-	w.WriteHeader(status) // want `^errorbody: WriteHeader with an error or non-constant status`
+	w.WriteHeader(status) // want `^errorbody: WriteHeader with an error status`
 	_, _ = w.Write(body)
 }
 
@@ -70,13 +91,13 @@ type brokerError struct {
 
 func relayBrokerResponse(w http.ResponseWriter, brokerErr brokerError) {
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(brokerErr.Status) // want `^errorbody: WriteHeader with an error or non-constant status`
+	w.WriteHeader(brokerErr.Status) // want `^errorbody: WriteHeader with an error status`
 	_, _ = w.Write(brokerErr.Body)
 	_ = codes.Relayed("BROKER", brokerErr.Status) // allowed: this function alone declares relayed broker codes
 }
 
 func relayProblem(w http.ResponseWriter, status int, body []byte) {
 	w.Header().Set("Content-Type", "application/problem+json")
-	w.WriteHeader(status) // want `^errorbody: WriteHeader with an error or non-constant status`
+	w.WriteHeader(status) // want `^errorbody: WriteHeader with an error status`
 	_, _ = w.Write(body)
 }

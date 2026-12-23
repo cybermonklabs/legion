@@ -1,4 +1,4 @@
-package api
+package api // want `^errortext: the allow list names refusePriorityWrite's refusal of code RankInput in api/priorities\.go, and no refusal there carries error text: remove the entry$`
 
 import (
 	"errors"

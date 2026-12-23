@@ -18,9 +18,6 @@ import (
 	"testing/iotest"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -90,6 +87,7 @@ func TestEachRouterRefusalKeepsItsBytes(t *testing.T) {
 	routerGitHubLinkRefusalRows(t, rows)
 	routerCSPRefusalRows(t, rows)
 	routerRUMRefusalRows(t, rows)
+	routerStartingRefusalRows(t, rows)
 	for name, row := range rows {
 		if strings.Contains(name, "/api/v2") {
 			requireStrictProblem(t, name, row)
@@ -435,14 +433,9 @@ func routerGitHubRefusalRows(t *testing.T, rows routerRefusalRows) {
 	if _, err := database.Pool.Exec(t.Context(), `insert into people (email, member_kind) values ('outside@example.com', 'restricted')`); err != nil {
 		t.Fatalf("seed a restricted member: %v", err)
 	}
-	// Each statement goes with its text, so the fault meets the member-kind read however often a
-	// connection ran it before.
 	fault := commitfaulttest.New()
 	members, _ := newTestRouterWith(t, func(options *AppContextOptions) {
-		options.Store = storetest.Reopened(t, database, func(config *pgxpool.Config) {
-			config.ConnConfig.DialFunc = fault.Wrap(config.ConnConfig.DialFunc)
-			config.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeDescribeExec
-		})
+		options.Store = storetest.Reopened(t, database, fault.Configure)
 	})
 	rows.record(t, "github-restricted-member", "RESTRICTED_MEMBER", 403, request(members, http.MethodGet, pull, "outside@example.com"), false, nil)
 	fault.Arm(commitfaulttest.Unsent, "select member_kind from people")
@@ -513,9 +506,10 @@ func routerGitHubRefusalRows(t *testing.T, rows routerRefusalRows) {
 // request can reach, beside the start's refusal of a machine credential. The refusals the link
 // shares with the router's other routes, of an identity (identity.WriteError), a browser sign-in
 // and a request's origin, have no row here: each is its code's rendering (api's
-// TestEachCodeKeepsItsRenderedBytes) with the words the base wrote. The start's refusals of a state
-// or a flow cookie that cannot be signed have no row either: both are strings and numbers, which
-// always encode, so no request reaches them; their code is the pending link's.
+// TestEachCodeKeepsItsRenderedBytes) of the one fixed message its shared writer answers on every
+// route. The start's refusals of a state or a flow cookie that cannot be signed have no row either:
+// both are strings and numbers, which always encode, so no request reaches them; their code is the
+// pending link's.
 func routerGitHubLinkRefusalRows(t *testing.T, rows routerRefusalRows) {
 	t.Helper()
 	unconfigured := linkSettings
@@ -583,13 +577,8 @@ func routerGitHubLinkRefusalRows(t *testing.T, rows routerRefusalRows) {
 	close(held.release)
 	rows.record(t, "github-link-complete-ended", "GITHUB_LINK_ENDED", 409, <-done, false, nil)
 
-	// Each statement goes with its text, so the fault meets the one it is armed for whichever
-	// connection ran that statement before.
 	fault := commitfaulttest.New()
-	faulted := newLinkCompletionRigOn(t, &linkGitHub{}, func(config *pgxpool.Config) {
-		config.ConnConfig.DialFunc = fault.Wrap(config.ConnConfig.DialFunc)
-		config.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeDescribeExec
-	})
+	faulted := newLinkCompletionRigOn(t, &linkGitHub{}, fault.Configure)
 	fault.Arm(commitfaulttest.Unsent, "insert into github_pending_links")
 	rows.record(t, "github-link-start-not-recorded", "GITHUB_LINK_START_FAILED", 500, startLink(faulted.handler, http.MethodPost, linkOrigin, faulted.cookies, nil), false, nil)
 	for _, row := range []struct {
@@ -654,6 +643,17 @@ func routerRUMRefusalRows(t *testing.T, rows routerRefusalRows) {
 	}
 	rows.record(t, "rum-no-identity"+rumForwardPath, "NO_IDENTITY", 401, send(""), false, nil)
 	rows.record(t, "rum-disabled"+rumForwardPath, "RUM_DISABLED", 503, send("alice@d.example"), false, nil)
+}
+
+// routerStartingRefusalRows are RefuseWhileStarting's answers, the refusal a server gives every
+// path but its probes' before it opens its routes: on a /api/v1 path, on a dashboard path and on a
+// /api/v2 path.
+func routerStartingRefusalRows(t *testing.T, rows routerRefusalRows) {
+	t.Helper()
+	for _, path := range []string{"/api/v1/issues", "/settings", "/api/v2/issues"} {
+		request := httptest.NewRequest(http.MethodGet, refusalOrigin+path, nil)
+		rows.record(t, "not-ready"+path, "NOT_READY", 503, routerRefusalRequest(http.HandlerFunc(RefuseWhileStarting), request), false, nil)
+	}
 }
 
 // requireStrictProblem fails t unless row, a refusal the router answers at a /api/v2 path, is an

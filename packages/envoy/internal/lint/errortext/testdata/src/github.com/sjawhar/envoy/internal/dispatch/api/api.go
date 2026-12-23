@@ -19,18 +19,42 @@ import (
 
 const code = "REFUSED"
 
-func writeError(http.ResponseWriter, *http.Request, apicode.Code, string)                    {}
-func writeErrorAt(http.ResponseWriter, *http.Request, apicode.Code, int, string)             {}
-func writeVersionedError(http.ResponseWriter, *http.Request, int, apicode.Code, int, string) {}
-func writeHandlerError(http.ResponseWriter, *http.Request, error)                            {}
-func testHookFailure(apicode.Code, string)                                                   {}
+func writeError(http.ResponseWriter, *http.Request, apicode.Code, string)        {}
+func writeErrorAt(http.ResponseWriter, *http.Request, apicode.Code, int, string) {}
+func writeHandlerError(http.ResponseWriter, *http.Request, error)                {}
+func testHookFailure(apicode.Code, string)                                       {}
+
+// writeBody is the shared body writer at the form the request's route answers.
+func writeBody(w http.ResponseWriter, r *http.Request, c apicode.Code, callStatus int, build func(string) any) {
+	apirefusal.WriteBody(w, r, apirefusal.V1, c, callStatus, build)
+}
 
 // apiError is the refusal a handler returns, which writeHandlerError writes.
-type apiError struct{}
+type apiError struct {
+	code    apicode.Code
+	message string
+	scope   string
+}
 
-func (*apiError) Error() string { return "refused" }
+func (e *apiError) Error() string { return e.message }
 
-func errorf(apicode.Code, string, ...any) *apiError { return nil }
+func errorf(code apicode.Code, format string, args ...any) *apiError {
+	return &apiError{code: code, message: fmt.Sprintf(format, args...)}
+}
+
+// missingScope builds the refusal a handler returns from its message, as missingScopeError does:
+// a call to it is checked as a call to errorf is.
+func missingScope(scope, message string) *apiError {
+	return &apiError{code: apicode.Refused, message: message, scope: scope}
+}
+
+func literals(w http.ResponseWriter, r *http.Request, err error) {
+	writeHandlerError(w, r, &apiError{code: code, message: err.Error()})          // want `error text in a refusal message`
+	writeHandlerError(w, r, &apiError{code, "failed: " + err.Error(), ""})        // want `error text in a refusal message`
+	writeHandlerError(w, r, &apiError{code: code, message: "fixed"})              // allowed: a fixed message
+	writeHandlerError(w, r, missingScope("write", err.Error()))                   // want `error text in a refusal message`
+	writeHandlerError(w, r, missingScope("write", "the write needs scope write")) // allowed: a fixed message
+}
 
 func writes(w http.ResponseWriter, r *http.Request, err error, b bool) {
 	writeError(w, r, code, err.Error())                 // want `error text in a refusal message`
@@ -41,12 +65,12 @@ func writes(w http.ResponseWriter, r *http.Request, err error, b bool) {
 	if b {
 		msg = strings.Join([]string{"a", err.Error()}, ": ")
 	}
-	writeErrorAt(w, r, code, 400, msg)                                        // want `error text in a refusal message`
-	writeVersionedError(w, r, 1, code, 400, fmt.Errorf("x: %w", err).Error()) // want `error text in a refusal message`
-	apirefusal.Render(1, code, err.Error())                                   // want `error text in a refusal message`
-	apirefusal.WriteAt(w, r, 1, code, 400, err.Error())                       // want `error text in a refusal message`
-	testHookFailure(code, err.Error())                                        // want `error text in a refusal message`
-	writeHandlerError(w, r, errorf(code, "%s", reason.Reason(err)))           // want `error text in a refusal message`
+	writeErrorAt(w, r, code, 400, msg)                                       // want `error text in a refusal message`
+	apirefusal.WriteAt(w, r, 1, code, 400, fmt.Errorf("x: %w", err).Error()) // want `error text in a refusal message`
+	apirefusal.Render(1, code, err.Error())                                  // want `error text in a refusal message`
+	apirefusal.WriteAt(w, r, 1, code, 400, err.Error())                      // want `error text in a refusal message`
+	testHookFailure(code, err.Error())                                       // want `error text in a refusal message`
+	writeHandlerError(w, r, errorf(code, "%s", reason.Reason(err)))          // want `error text in a refusal message`
 }
 
 type badBody struct{ Code, Error string }
@@ -64,7 +88,13 @@ func builders(w http.ResponseWriter, r *http.Request, err error, conflict confli
 	apirefusal.WriteBody(w, r, 1, code, 0, namedBuilder) // want `error text in a refusal body`
 	message := fmt.Sprintf("failure: %s", err)
 	build := func(name string) any { return badBody{Code: name, Error: message} }
-	apirefusal.WriteBody(w, r, 1, code, 0, build) // want `error text in a refusal body`
+	apirefusal.WriteBody(w, r, 1, code, 0, build)    // want `error text in a refusal body`
+	writeBody(w, r, code, 0, func(name string) any { // want `error text in a refusal body`
+		return badBody{Code: name, Error: err.Error()}
+	})
+	writeBody(w, r, code, 0, func(name string) any { // allowed: a fixed message
+		return badBody{Code: name, Error: "fixed"}
+	})
 }
 
 func namedBuilder(name string) any { return badBody{name, conflict{}.Error()} }

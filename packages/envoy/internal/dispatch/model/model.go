@@ -1267,16 +1267,9 @@ type DispatchLimits struct {
 // upload with, which name the deployment's place for larger files where it has one. A client
 // that reads them refuses such a file before it sends it.
 type DispatchLimitSet struct {
-	BlockUnits     int    `json:"block_units"`
-	ItemBlocks     int    `json:"item_blocks"`
-	AskOptions     int    `json:"ask_options"`
-	AskUnits       int    `json:"ask_units"`
-	EventBodyUnits int    `json:"event_body_units"`
-	RequestBytes   int64  `json:"request_bytes"`
-	DocumentBytes  int    `json:"document_bytes"`
-	HandoffBytes   int    `json:"handoff_bytes"`
-	FileBytes      int64  `json:"file_bytes"`
-	FileTooLarge   string `json:"file_too_large"`
+	DispatchLimits
+	FileBytes    int64  `json:"file_bytes"`
+	FileTooLarge string `json:"file_too_large"`
 }
 
 // DuplicateCandidate is a potential duplicate issue proposed before creation.

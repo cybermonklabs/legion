@@ -24,7 +24,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -846,7 +845,7 @@ func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 	updated, events, err := s.writeMarksIn(r.Context(), actor, steps, dismissals)
 	var stale *markStale
 	if errors.As(err, &stale) {
-		apirefusal.WriteBody(w, r, requestRefusalForm(r), apicode.StateStale, 0, func(name string) any {
+		writeBody(w, r, apicode.StateStale, 0, func(name string) any {
 			return markStaleV2{Code: name, Error: stale.Error(), State: stale.mark}
 		})
 		return 0, false

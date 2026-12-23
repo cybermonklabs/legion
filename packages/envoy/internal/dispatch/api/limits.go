@@ -8,23 +8,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// getLimits answers the bounds this server holds a write to, each read from the constant that
-// enforces it, so a client prints them (`dispatch limits`) rather than carrying a copy that can
-// drift from what the server refuses.
+// getLimits answers the bounds this server holds a write to (dispatchLimits), so a client prints
+// them (`dispatch limits`) rather than carrying a copy that can drift from what the server
+// refuses.
 func (s *server) getLimits(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	WriteJSON(w, http.StatusOK, model.DispatchLimits{
-		BlockUnits:     contracts.DispatchBlockUnits,
-		ItemBlocks:     contracts.DispatchItemBlocks,
-		AskOptions:     maxAskOptions,
-		AskUnits:       contracts.DispatchEventBodyMax,
-		EventBodyUnits: contracts.DispatchEventBodyMax,
-		RequestBytes:   maxJSONRequestBytes,
-		DocumentBytes:  maxDocumentMarkdownBytes,
-		HandoffBytes:   contracts.DispatchHandoffBodyMax,
-	})
+	WriteJSON(w, http.StatusOK, dispatchLimits())
 }
 
 // getLimitSet answers what getLimits answers, and the file cap of an upload with the words this
@@ -35,6 +26,16 @@ func (s *server) getLimitSet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, model.DispatchLimitSet{
+		DispatchLimits: dispatchLimits(),
+		FileBytes:      files.MaxObjectSize,
+		FileTooLarge:   uploadTooLarge(s.deps.LargeFileStorage).message,
+	})
+}
+
+// dispatchLimits is the bounds this server holds a write to, each read from the constant that
+// enforces it.
+func dispatchLimits() model.DispatchLimits {
+	return model.DispatchLimits{
 		BlockUnits:     contracts.DispatchBlockUnits,
 		ItemBlocks:     contracts.DispatchItemBlocks,
 		AskOptions:     maxAskOptions,
@@ -43,7 +44,5 @@ func (s *server) getLimitSet(w http.ResponseWriter, r *http.Request) {
 		RequestBytes:   maxJSONRequestBytes,
 		DocumentBytes:  maxDocumentMarkdownBytes,
 		HandoffBytes:   contracts.DispatchHandoffBodyMax,
-		FileBytes:      files.MaxObjectSize,
-		FileTooLarge:   uploadTooLarge(s.deps.LargeFileStorage).message,
-	})
+	}
 }

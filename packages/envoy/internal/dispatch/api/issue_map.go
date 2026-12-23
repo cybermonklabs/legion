@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -85,7 +84,7 @@ func (s *server) getIssueMap(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(rows.nodes) > s.issueMapWalkLimit {
 		found, limit := len(rows.nodes), s.issueMapWalkLimit
-		apirefusal.WriteBody(w, r, requestRefusalForm(r), apicode.MapTooLarge, 0, func(name string) any {
+		writeBody(w, r, apicode.MapTooLarge, 0, func(name string) any {
 			return issueMapTooLarge{Code: name,
 				Error: fmt.Sprintf("issue map walk found %d issues, above the limit of %d", found, limit),
 				Found: found, Limit: limit}

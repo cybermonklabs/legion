@@ -20,7 +20,6 @@
 package api
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -116,7 +115,9 @@ func relayBrokerResponse(w http.ResponseWriter, r *http.Request, body json.RawMe
 			if !declared {
 				message = brokerUndeclaredMessage(brokerErr.Status, brokerErr.Code)
 			}
-			kept, order := keptBrokerMembers(brokerErr.Body), objectMemberNames(brokerErr.Body)
+			kept := keptBrokerMembers(brokerErr.Body)
+			// A broker's body that is no JSON object names no order.
+			order, _ := apirefusal.ObjectMembers(brokerErr.Body)
 			apirefusal.WriteBody(w, r, apirefusal.V1, apicode.Relayed(brokerErr.Code, brokerErr.Status), 0, func(name string) any {
 				return brokerRefusalV1{refusal: kept.refusal(name, message), order: order}
 			})
@@ -135,8 +136,8 @@ func relayBrokerResponse(w http.ResponseWriter, r *http.Request, body json.RawMe
 // broker's body does not name follows, in brokerRefusalV2's order.
 type brokerRefusalV1 struct {
 	refusal brokerRefusalV2
-	// order is the names of the members of the broker's body, in its order (objectMemberNames).
-	order []string
+	// order is the members of the broker's body, in its order; only their names are read.
+	order []apirefusal.Member
 }
 
 func (body brokerRefusalV1) MarshalJSON() ([]byte, error) {
@@ -144,47 +145,18 @@ func (body brokerRefusalV1) MarshalJSON() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	var values map[string]json.RawMessage
-	if err := json.Unmarshal(encoded, &values); err != nil {
+	members, err := apirefusal.ObjectMembers(encoded)
+	if err != nil {
 		return nil, err
 	}
-	var object bytes.Buffer
-	object.WriteByte('{')
-	for _, name := range slices.Concat(body.order, objectMemberNames(encoded)) {
-		value, held := values[name]
-		if !held {
-			continue
+	ordered := make([]apirefusal.Member, 0, len(members))
+	for _, named := range body.order {
+		if at := slices.IndexFunc(members, func(member apirefusal.Member) bool { return member.Name == named.Name }); at >= 0 {
+			ordered = append(ordered, members[at])
+			members = slices.Delete(members, at, at+1)
 		}
-		delete(values, name)
-		if object.Len() > 1 {
-			object.WriteByte(',')
-		}
-		key, _ := json.Marshal(name) // a string always encodes
-		object.Write(key)
-		object.WriteByte(':')
-		object.Write(value)
 	}
-	object.WriteByte('}')
-	return object.Bytes(), nil
-}
-
-// objectMemberNames is the names of the members of the JSON object data, in their order: none for
-// data that is no JSON object, and those before the first member that does not decode.
-func objectMemberNames(data []byte) []string {
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	if open, err := decoder.Token(); err != nil || open != json.Delim('{') {
-		return nil
-	}
-	var names []string
-	for decoder.More() {
-		key, err := decoder.Token()
-		var value json.RawMessage
-		if err != nil || decoder.Decode(&value) != nil {
-			return names
-		}
-		names = append(names, key.(string))
-	}
-	return names
+	return apirefusal.JoinMembers(append(ordered, members...)), nil
 }
 
 // writeBrokerUnanswered answers, in both versions, a call of the broker that failed before the

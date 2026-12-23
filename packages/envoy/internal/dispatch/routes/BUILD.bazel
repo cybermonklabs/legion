@@ -75,7 +75,7 @@ go_test(
         "log_restore_test.go",
         "mounted_paths_test.go",
         "people_directory_test.go",
-        "r2_canary_test.go",
+        "planted_credentials_test.go",
         "refusal_bytes_test.go",
         "refusal_code_line_test.go",
         "refusal_codes_test.go",

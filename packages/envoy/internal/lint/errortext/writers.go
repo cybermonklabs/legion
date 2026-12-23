@@ -1,7 +1,6 @@
 package errortext
 
 import (
-	"go/ast"
 	"go/token"
 	"go/types"
 	"math/bits"
@@ -89,15 +88,11 @@ func (a *analysisState) deriveWriters(functions []*ssa.Function, sites map[token
 		returns, known := uint64(0), false
 		for _, block := range fn.Blocks {
 			for _, inst := range block.Instrs {
-				call, ok := inst.(ssa.CallInstruction)
-				if !ok {
-					continue
-				}
-				s, ok := sites[call.Pos()]
+				s, args, ok := siteOf(inst, sites)
 				if !ok || s.sink.kind == logSink || s.sink.message < 0 {
 					continue
 				}
-				found := a.sinkFlow(fn, call.Common(), s, false)
+				found := a.sinkFlow(fn, args, s, false)
 				// Bit i of the flow is parameter i of fn, a method's receiver first.
 				message := flow{Inputs: found.Inputs >> receiver, Formatted: found.Formatted >> receiver}
 				if message == (flow{}) {
@@ -106,7 +101,7 @@ func (a *analysisState) deriveWriters(functions []*ssa.Function, sites map[token
 				if !known {
 					returns, known = returned(fn, sites), true
 				}
-				code, fixed := a.writtenCode(fn, call.Common(), s, receiver)
+				code, fixed := a.writtenCode(fn, args, s, receiver)
 				learned = a.addWriter(obj, message, code, fixed, returns) || learned
 			}
 		}
@@ -114,15 +109,12 @@ func (a *analysisState) deriveWriters(functions []*ssa.Function, sites map[token
 	return learned
 }
 
-// writtenCode is the code the refusal at s names: the argument of fn that holds it where the call
-// takes it from one of fn's own parameters, else the name it is written with.
-func (a *analysisState) writtenCode(fn *ssa.Function, call *ssa.CallCommon, s site, receiver int) (code int, fixed string) {
+// writtenCode is the code the refusal at s, whose sink counts args, names: the argument of fn
+// that holds it where the site takes it from one of fn's own parameters, else the name it is
+// written with.
+func (a *analysisState) writtenCode(fn *ssa.Function, args []ssa.Value, s site, receiver int) (code int, fixed string) {
 	if s.sink.code < 0 {
 		return -1, s.sink.fixed
-	}
-	args := call.Args
-	if !call.IsInvoke() && call.Signature().Recv() != nil {
-		args = args[1:]
 	}
 	if s.sink.code < len(args) {
 		if param, ok := args[s.sink.code].(*ssa.Parameter); ok {
@@ -169,16 +161,12 @@ func returned(fn *ssa.Function, sites map[token.Pos]site) (results uint64) {
 	}
 	for _, block := range fn.Blocks {
 		for _, inst := range block.Instrs {
-			call, ok := inst.(ssa.CallInstruction)
-			if !ok {
-				continue
-			}
-			s, ok := sites[call.Pos()]
+			s, _, ok := siteOf(inst, sites)
 			if !ok || s.sink.kind == logSink {
 				continue
 			}
-			built, ok := call.(*ssa.Call)
-			if !ok || s.sink.returns == 0 {
+			built := builtValue(inst)
+			if built == nil || s.sink.returns == 0 {
 				return 0
 			}
 			reached, other := refusalUses(built, s.sink.returns)
@@ -195,39 +183,49 @@ func returned(fn *ssa.Function, sites map[token.Pos]site) (results uint64) {
 func makesRefusal(fn *ssa.Function, sites map[token.Pos]site) bool {
 	for _, block := range fn.Blocks {
 		for _, inst := range block.Instrs {
-			if call, ok := inst.(ssa.CallInstruction); ok {
-				if s, ok := sites[call.Pos()]; ok && s.sink.kind != logSink {
-					return true
-				}
+			if s, _, ok := siteOf(inst, sites); ok && s.sink.kind != logSink {
+				return true
 			}
 		}
 	}
 	return slices.ContainsFunc(fn.AnonFuncs, func(anon *ssa.Function) bool { return makesRefusal(anon, sites) })
 }
 
-// dropped reports whether the refusal call builds goes nowhere: no write, return or other call
-// reads it, as when its caller checks err != nil and moves on. Such a call answers no refusal.
-func (a *analysisState) dropped(call *ast.CallExpr, s sink) bool {
-	if s.returns == 0 {
-		return false
+// builtValue is the refusal the site at inst builds: the value of a call, or the allocation an
+// apiError literal stores its fields into; nil for a go or defer statement, whose value no one
+// reads.
+func builtValue(inst ssa.Instruction) ssa.Value {
+	switch inst := inst.(type) {
+	case *ssa.Call:
+		return inst
+	case *ssa.Store:
+		if field, ok := inst.Addr.(*ssa.FieldAddr); ok {
+			return field.X
+		}
 	}
-	built, ok := a.calls[call.Lparen]
-	if !ok {
+	return nil
+}
+
+// dropped reports whether the refusal the site at inst builds goes nowhere: no write, return or
+// other call reads it, as when its caller checks err != nil and moves on. Such a site answers no
+// refusal.
+func dropped(inst ssa.Instruction, s sink) bool {
+	built := builtValue(inst)
+	if s.returns == 0 || built == nil {
 		return false
 	}
 	results, other := refusalUses(built, s.returns)
 	return results == 0 && !other
 }
 
-// refusalUses is where the refusal that call builds, in the results held names, goes in the
-// function that makes the call: the results of that function it is returned as, and whether
-// anything else reads it.
-func refusalUses(call *ssa.Call, held uint64) (results uint64, other bool) {
+// refusalUses is where the refusal built, in the results held names, goes in the function that
+// builds it: the results of that function it is returned as, and whether anything else reads it.
+func refusalUses(built ssa.Value, held uint64) (results uint64, other bool) {
 	var values []ssa.Value
-	if _, tuple := call.Type().(*types.Tuple); !tuple {
-		values = append(values, call)
+	if _, tuple := built.Type().(*types.Tuple); !tuple {
+		values = append(values, built)
 	} else {
-		for _, inst := range *call.Referrers() {
+		for _, inst := range *built.Referrers() {
 			if extract, ok := inst.(*ssa.Extract); ok && held&(1<<extract.Index) != 0 {
 				values = append(values, extract)
 			}
@@ -245,12 +243,23 @@ func refusalUses(call *ssa.Call, held uint64) (results uint64, other bool) {
 			switch inst := inst.(type) {
 			case *ssa.BinOp:
 				// A comparison, as err != nil makes, reads none of the refusal.
+			case *ssa.FieldAddr:
+				// Nor does a field written, as an apiError literal writes its own; a field read
+				// does.
+				other = other || !fieldWritten(inst)
 			case *ssa.Return:
 				for i, result := range inst.Results {
 					if result == value {
 						results |= 1 << i
 					}
 				}
+			case *ssa.UnOp:
+				if inst.Op != token.MUL {
+					other = true
+					continue
+				}
+				// A literal of the value type is loaded from its allocation.
+				values = append(values, inst)
 			case *ssa.MakeInterface, *ssa.ChangeInterface, *ssa.ChangeType, *ssa.Phi:
 				values = append(values, inst.(ssa.Value))
 			default:
@@ -259,6 +268,16 @@ func refusalUses(call *ssa.Call, held uint64) (results uint64, other bool) {
 		}
 	}
 	return results, other
+}
+
+// fieldWritten reports whether field is only stored into.
+func fieldWritten(field *ssa.FieldAddr) bool {
+	for _, use := range *field.Referrers() {
+		if store, ok := use.(*ssa.Store); !ok || store.Addr != field {
+			return false
+		}
+	}
+	return true
 }
 
 // exportWriters makes the writers that another package can call known to the packages that

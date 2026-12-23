@@ -41,7 +41,7 @@ import (
 )
 
 // APIPackage is the package whose route files declare the server's routes.
-const APIPackage = report.ModulePath + "/internal/dispatch/api"
+const APIPackage = report.DispatchPrefix + "api"
 
 // The fields of a declaration the reader reads, which an Unread names.
 const (

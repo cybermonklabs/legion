@@ -25,6 +25,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
+	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
 // Analyzer reports each string literal of a production file of internal/dispatch outside apicode
@@ -35,10 +36,7 @@ var Analyzer = &analysis.Analyzer{
 	Run:  run,
 }
 
-const (
-	dispatchPath = report.ModulePath + "/internal/dispatch"
-	apicodeDir   = "api/apicode"
-)
+const apicodePackage = routes.APIPackage + "/apicode"
 
 // allowed lists the string literals of internal/dispatch's production code that equal a wire
 // name apicode declares and are no refusal of Dispatch's, by file (its slash-separated path under
@@ -113,14 +111,11 @@ func run(pass *analysis.Pass) (any, error) {
 // and whether the rule judges it: every package of internal/dispatch but apicode, which declares
 // the codes.
 func judgedDir(pkgPath string) (string, bool) {
-	if pkgPath == dispatchPath {
-		return "", true
-	}
-	dir, ok := strings.CutPrefix(pkgPath, dispatchPath+"/")
-	if !ok || dir == apicodeDir || strings.HasPrefix(dir, apicodeDir+"/") {
+	if pkgPath == apicodePackage || strings.HasPrefix(pkgPath, apicodePackage+"/") {
 		return "", false
 	}
-	return dir, true
+	dir, ok := strings.CutPrefix(pkgPath+"/", report.DispatchPrefix)
+	return strings.TrimSuffix(dir, "/"), ok
 }
 
 // spelling is a string literal that holds a wire name where a refusal's code is spelled.
@@ -131,7 +126,8 @@ type spelling struct {
 }
 
 // spellings is each string literal of file that equals a wire name and stands as a value of a
-// const or var declaration (declaredValues), as an operand of == or !=, or as a case of a switch.
+// const or var declaration, a short one (:=) included (declaredValues), as an operand of == or !=,
+// or as a case of a switch.
 func spellings(pass *analysis.Pass, file *ast.File) []spelling {
 	var found []spelling
 	note := func(expr ast.Expr, where string) {
@@ -148,6 +144,12 @@ func spellings(pass *analysis.Pass, file *ast.File) []spelling {
 		case *ast.ValueSpec:
 			for _, value := range node.Values {
 				declaredValues(pass, value, func(expr ast.Expr) { note(expr, "the value of a const or var declaration") })
+			}
+		case *ast.AssignStmt:
+			if node.Tok == token.DEFINE {
+				for _, value := range node.Rhs {
+					declaredValues(pass, value, func(expr ast.Expr) { note(expr, "the value of a const or var declaration") })
+				}
 			}
 		case *ast.BinaryExpr:
 			if node.Op == token.EQL || node.Op == token.NEQ {

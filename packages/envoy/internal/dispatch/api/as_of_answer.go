@@ -174,7 +174,7 @@ func (a *pastAnswer) refuse() {
 	for _, name := range refusedAnswerHeaders {
 		header.Del(name)
 	}
-	writeVersionedError(a.ResponseWriter, a.req, requestRefusalForm(a.req), apicode.InternalError, 0, "internal server error")
+	writeError(a.ResponseWriter, a.req, apicode.InternalError, "internal server error")
 }
 
 // isRefused reports whether the answer is refused, so that the writer drops what the handler

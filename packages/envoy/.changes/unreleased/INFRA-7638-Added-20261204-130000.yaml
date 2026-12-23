@@ -9,7 +9,8 @@ body: |-
   No refusal body holds the text of an error from GitHub, the sign-in issuer, the Envoy listener or the secrets broker.
   Each such refusal keeps its status and code and has a fixed message for the code, and the log line of the refusal holds the error types, the upstream status and the call site instead of the error text.
   A refusal of the secrets broker keeps its `answer_id` and `approve_url` and no other member of the broker body.
-  A repeat of a keyed request whose kept answer is such a refusal gets the fixed message, so a refusal that an earlier build wrote with upstream text is not repeated.
+  A repeat of a keyed request gets the bytes of the refusal its key kept, when this build kept it.
+  A refusal an earlier build kept keeps its words where they are Dispatch's own, and under a code that can carry upstream text it gets the code's fixed message instead, so a refusal that an earlier build wrote with upstream text is not repeated.
   An edit to a document whose live state would pass the history decode cap now stores a rebuilt history instead of a refusal, where no room of the document may be open, as an upload already did.
 time: 2026-12-04T13:00:00Z
 custom:

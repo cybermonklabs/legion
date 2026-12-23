@@ -1,25 +1,32 @@
 package errortext
 
 import (
+	"cmp"
 	"go/ast"
 	"go/token"
+	"go/types"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/types/typeutil"
+	"golang.org/x/tools/go/ssa"
 
 	"github.com/sjawhar/envoy/internal/lint/internal/astread"
+	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// OwnErrorSite identifies a Dispatch-authored message by its containing file,
-// function and refusal code. File is relative to internal/dispatch.
+// ownErrorSite identifies a Dispatch-authored message by its containing file,
+// function and refusal code. file is relative to internal/dispatch.
 // A wrapper writer (refusalWriterFact) is a site of its own: the call, in its caller's function,
 // with the code the wrapper writes.
-type OwnErrorSite struct{ File, Function, Code string }
+type ownErrorSite struct{ file, function, code string }
 
-// AllowedOwnErrors lists the local errors that can retain their detail. It
-// does not exempt logging at these sites or text from an upstream system.
-var AllowedOwnErrors = map[OwnErrorSite]string{
+// allowedOwnErrors lists the local errors that can retain their detail. It
+// does not exempt logging at these sites or text from an upstream system. An entry that lets no
+// refusal carry error text is reported at its file's package clause (reportStale), and one whose
+// file is gone fails TestEveryAllowedFileIsAFileOfTheModule.
+var allowedOwnErrors = map[ownErrorSite]string{
 	{"api/artifact_rebuild.go", "rebuildDocument", "DocumentLive"}:                                 "Dispatch rejected a rebuild while a live editor owns the document",
 	{"api/artifact_rebuild.go", "rebuildDocument", "DocumentLoads"}:                                "Dispatch can load the document without rebuilding it",
 	{"api/artifacts.go", "multipartArtifactUpload", "ArtifactInput"}:                               "the caller's multipart request cannot be parsed",
@@ -82,7 +89,6 @@ var AllowedOwnErrors = map[OwnErrorSite]string{
 	{"api/server.go", "asOfGate", "InvalidAsOf"}:                                                   "the caller's as-of time cannot be parsed",
 	{"api/server.go", "blockBoundError", "DecisionBlockInBody"}:                                    "Dispatch rejected a decision block in the caller's text",
 	{"api/server.go", "blockBoundError", "CapExceeded"}:                                            "Dispatch's size check explains its limit",
-	{"api/server.go", "readJSONBodyAllowingNUL", "InvalidJSON"}:                                    "the caller's request is not valid JSON",
 	{"api/state.go", "putUserState", "StateStale"}:                                                 "Dispatch's stale write error accompanies the current state",
 	{"api/steps.go", "writeIssueStep", "unmade"}:                                                   "Dispatch has not created the named step",
 	{"api/steps.go", "writeIssueStep", "StepInput"}:                                                "Dispatch rejected the caller's step",
@@ -105,105 +111,142 @@ var AllowedOwnErrors = map[OwnErrorSite]string{
 	{"api/premortem_convert.go", "convertPremortemRoute", "ArtifactInput"}:                         "Dispatch rejected the caller's pre-mortem entries",
 	{"api/premortem_convert.go", "convertPremortemRoute", "InvalidPointer"}:                        "Dispatch names the caller's pointer it cannot write",
 	{"api/premortem_convert.go", "convertPremortemRoute", "ArtifactNotFound"}:                      "Dispatch names the document the caller's pre-mortem lacks",
+	{"api/premortem_convert.go", "convertPremortemRoute", "code"}:                                  "Dispatch rejected the caller's pre-mortem entries while it owes the block index",
 	{"api/server.go", "invalidJSONBody", "InvalidJSON"}:                                            "the caller's request is not valid JSON",
 	{"api/steps.go", "writeIssueStep", "StepWriter"}:                                               "Dispatch names the writer the step belongs to",
 	{"api/stored_version_hook.go", "seedStoredVersion", "InvalidBody"}:                             "the test hook's seed breaks Dispatch's own seed rules",
 	{"api/stored_version_hook.go", "seedStoredVersion", "PreconditionFailed"}:                      "the test hook's seed holds more than its content",
 }
 
-func allowed(pass *analysis.Pass, s site) bool {
-	if s.sink.kind == logSink {
-		return false
-	}
-	code := siteCode(pass, s)
-	pkg, _ := strings.CutPrefix(pass.Pkg.Path(), dispatchPrefix)
-	file := pkg + "/" + s.file
-	if (file == "routes/router.go" && s.owner == "authCallback" && code == "AuthParamsInvalid" ||
-		file == "routes/github_link.go" && s.owner == "authGitHubCallback" && code == "GitHubLinkParamsInvalid") &&
-		!localCallbackError(pass, s) {
-		return false
-	}
-	return AllowedOwnErrors[OwnErrorSite{file, s.owner, code}] != ""
+// callbackSites are the entries of the allow list whose message is the text of the error
+// auth.ParseCallback returned, which holds the issuer's own words where it is a CallbackError:
+// the list allows them only where those are ruled out (localCallbackError).
+var callbackSites = map[ownErrorSite]bool{
+	{"routes/router.go", "authCallback", "AuthParamsInvalid"}:                  true,
+	{"routes/github_link.go", "authGitHubCallback", "GitHubLinkParamsInvalid"}: true,
 }
 
-// ParseCallback can return an issuer's text. A negative errors.As guard, or
-// an early return in its positive branch, separates the local parse error. The message is the
-// error's text, alone or after a constant prefix.
-func localCallbackError(pass *analysis.Pass, s site) bool {
-	if s.sink.message >= len(s.call.Args) {
+// allowed is the entry of the allow list that lets the refusal at s, whose sink counts args in
+// block, carry error text, and false where none does: a log beside a refusal never may.
+func allowed(pass *analysis.Pass, s site, args []ssa.Value, block *ssa.BasicBlock) (ownErrorSite, bool) {
+	if s.sink.kind == logSink {
+		return ownErrorSite{}, false
+	}
+	pkg, _ := strings.CutPrefix(pass.Pkg.Path(), report.DispatchPrefix)
+	entry := ownErrorSite{pkg + "/" + s.file, s.owner, siteCode(pass, s)}
+	if callbackSites[entry] && !localCallbackError(args, block, s) {
+		return ownErrorSite{}, false
+	}
+	return entry, allowedOwnErrors[entry] != ""
+}
+
+// reportStale reports, at its file's package clause, each entry of the allow list for a file of
+// the pass's package that let no refusal carry error text (used): its site is gone, or writes no
+// error text any longer.
+func reportStale(pass *analysis.Pass, used map[ownErrorSite]bool) {
+	pkg, _ := strings.CutPrefix(pass.Pkg.Path(), report.DispatchPrefix)
+	clauses := make(map[string]token.Pos, len(pass.Files))
+	for _, file := range pass.Files {
+		clauses[pkg+"/"+filepath.Base(pass.Fset.File(file.Pos()).Name())] = file.Package
+	}
+	var stale []ownErrorSite
+	for entry := range allowedOwnErrors {
+		if _, ok := clauses[entry.file]; ok && !used[entry] {
+			stale = append(stale, entry)
+		}
+	}
+	slices.SortFunc(stale, func(a, b ownErrorSite) int {
+		return cmp.Or(strings.Compare(a.file, b.file), strings.Compare(a.function, b.function), strings.Compare(a.code, b.code))
+	})
+	for _, entry := range stale {
+		report.Reportf(pass, clauses[entry.file], "the allow list names %s's refusal of code %s in %s, and no refusal there carries error text: remove the entry", entry.function, entry.code, entry.file)
+	}
+}
+
+// localCallbackError reports whether the message of the refusal at s, whose sink counts args in
+// block, is the text of the error auth.ParseCallback returned, alone or after a constant, on a
+// path where errors.As found no *auth.CallbackError in it: ParseCallback answers the issuer's
+// words as a CallbackError, and writes each other error itself.
+func localCallbackError(args []ssa.Value, block *ssa.BasicBlock, s site) bool {
+	if s.sink.message < 0 || s.sink.message >= len(args) {
 		return false
 	}
-	text := ast.Unparen(s.call.Args[s.sink.message])
-	if sum, ok := text.(*ast.BinaryExpr); ok && sum.Op == token.ADD {
-		text = ast.Unparen(sum.Y)
+	text := args[s.sink.message]
+	if sum, ok := text.(*ssa.BinOp); ok && sum.Op == token.ADD {
+		if _, prefix := sum.X.(*ssa.Const); !prefix {
+			return false
+		}
+		text = sum.Y
 	}
-	message, _ := text.(*ast.CallExpr)
-	if message == nil {
+	message, ok := text.(*ssa.Call)
+	if !ok || !message.Call.IsInvoke() || message.Call.Method.Name() != "Error" {
 		return false
 	}
-	selection, _ := ast.Unparen(message.Fun).(*ast.SelectorExpr)
-	if selection == nil || selection.Sel.Name != "Error" {
+	err := message.Call.Value
+	if !parsedCallback(err) {
 		return false
 	}
-	errID, ok := ast.Unparen(selection.X).(*ast.Ident)
-	if !ok {
-		return false
-	}
-	sameAs := func(expr ast.Expr) bool {
-		call, ok := ast.Unparen(expr).(*ast.CallExpr)
-		if !ok || len(call.Args) != 2 {
-			return false
-		}
-		callee := typeutil.StaticCallee(pass.TypesInfo, call)
-		if callee == nil || callee.Pkg() == nil || callee.Pkg().Path() != "errors" || callee.Name() != "As" {
-			return false
-		}
-		id, ok := ast.Unparen(call.Args[0]).(*ast.Ident)
-		if !ok || pass.TypesInfo.ObjectOf(id) != pass.TypesInfo.ObjectOf(errID) {
-			return false
-		}
-		ptr, ok := ast.Unparen(call.Args[1]).(*ast.UnaryExpr)
-		if !ok || ptr.Op != token.AND {
-			return false
-		}
-		path, name := namedType(pass.TypesInfo.TypeOf(ptr.X))
-		return path == dispatchPrefix+"auth" && name == "CallbackError"
-	}
-	for _, group := range s.groups {
-		block, ok := group.(*ast.BlockStmt)
-		if !ok {
+	for _, use := range *err.Referrers() {
+		as, ok := use.(*ssa.Call)
+		if !ok || !isFunc(as.Call.StaticCallee(), "errors", "As") || len(as.Call.Args) != 2 || as.Call.Args[0] != err || !callbackTarget(as.Call.Args[1]) {
 			continue
 		}
-		for _, stmt := range block.List {
-			br, ok := stmt.(*ast.IfStmt)
-			if !ok || br.Pos() >= s.call.Pos() {
+		for _, guard := range *as.Referrers() {
+			branch, ok := guard.(*ssa.If)
+			if !ok {
 				continue
 			}
-			if br.Body.Pos() < s.call.Pos() && s.call.End() <= br.Body.End() {
-				if not, ok := ast.Unparen(br.Cond).(*ast.UnaryExpr); ok && not.Op == token.NOT && sameAs(not.X) {
-					return true
-				}
-			}
-			if sameAs(br.Cond) {
-				if br.Else != nil && br.Else.Pos() < s.call.Pos() && s.call.End() <= br.Else.End() {
-					return true
-				}
-				if br.End() < s.call.Pos() && len(br.Body.List) > 0 {
-					if _, ok := br.Body.List[len(br.Body.List)-1].(*ast.ReturnStmt); ok {
-						return true
-					}
-				}
+			// The block errors.As's false edge leads to, entered by no other edge, comes before
+			// every path to the refusal.
+			notFound := branch.Block().Succs[1]
+			if len(notFound.Preds) == 1 && notFound.Dominates(block) {
+				return true
 			}
 		}
 	}
 	return false
 }
 
+// parsedCallback reports whether err is the error result of a call of auth.ParseCallback.
+func parsedCallback(err ssa.Value) bool {
+	result, ok := err.(*ssa.Extract)
+	if !ok {
+		return false
+	}
+	call, ok := result.Tuple.(*ssa.Call)
+	return ok && isFunc(call.Call.StaticCallee(), report.DispatchPrefix+"auth", "ParseCallback") &&
+		result.Index == call.Call.Signature().Results().Len()-1
+}
+
+// callbackTarget reports whether target, the target errors.As fills, points at a
+// *auth.CallbackError.
+func callbackTarget(target ssa.Value) bool {
+	boxed, ok := target.(*ssa.MakeInterface)
+	if !ok {
+		return false
+	}
+	pointer, ok := boxed.X.Type().Underlying().(*types.Pointer)
+	if !ok {
+		return false
+	}
+	pkg, name := namedType(pointer.Elem())
+	return pkg == report.DispatchPrefix+"auth" && name == "CallbackError"
+}
+
+// isFunc reports whether fn is the function name of the package at pkg.
+func isFunc(fn *ssa.Function, pkg, name string) bool {
+	if fn == nil {
+		return false
+	}
+	obj, ok := fn.Object().(*types.Func)
+	return ok && obj.Pkg() != nil && obj.Pkg().Path() == pkg && obj.Name() == name
+}
+
 func siteCode(pass *analysis.Pass, s site) string {
-	if s.sink.code < 0 || s.sink.code >= len(s.call.Args) {
+	if s.code == nil {
 		return s.sink.fixed
 	}
-	switch expr := ast.Unparen(s.call.Args[s.sink.code]).(type) {
+	switch expr := ast.Unparen(s.code).(type) {
 	case *ast.Ident:
 		return expr.Name
 	case *ast.SelectorExpr:

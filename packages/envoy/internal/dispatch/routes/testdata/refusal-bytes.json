@@ -581,6 +581,24 @@
     "headers": {},
     "body": "{\"code\":\"NOT_FOUND\",\"error\":\"no route for GET /ws/x\",\"hint\":\"GET /api/v1 lists every route\"}\n"
   },
+  "not-ready/api/v1/issues": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"NOT_READY\",\"error\":\"Dispatch is not ready to serve requests\"}\n"
+  },
+  "not-ready/api/v2/issues": {
+    "status": 503,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#not_ready\",\"title\":\"Service Unavailable\",\"status\":503,\"detail\":\"Dispatch is not ready to serve requests\",\"code\":\"NOT_READY\",\"error\":\"Dispatch is not ready to serve requests\"}\n"
+  },
+  "not-ready/settings": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"NOT_READY\",\"error\":\"Dispatch is not ready to serve requests\"}\n"
+  },
   "origin-refused-former-host": {
     "status": 403,
     "content_type": "application/json",

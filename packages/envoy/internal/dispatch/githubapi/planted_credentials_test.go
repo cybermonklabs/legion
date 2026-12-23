@@ -11,7 +11,7 @@ import (
 
 func TestATokenMintFailureAnswersAFixedMessage(t *testing.T) {
 	// Not parallel: captureProxyLog swaps the default logger (logtest.SetDefault).
-	const canary = "ghs_INFRA7638canary0123456789abcdef"
+	const canary = "ghs_PLANTED00canary0123456789abcdef"
 	const path = Prefix + "repos/acme/web/pulls/711"
 	client, fake := newProxyRig(t)
 	var messageFromGitHub atomic.Pointer[string]

@@ -15,8 +15,8 @@ const maxChain = 16
 // RefusalLogFielder is an error that gives the fields of its own a refusal's log line may hold
 // (LogFields), as the key and value pairs slog's functions take: each value one its type holds
 // apart from the text of the system that failed, which can carry a credential or a caller's words.
-// The error types of the packages that call other systems implement it (githubapp's StatusError
-// and RateLimitError, cipher's Error), and import nothing of this package to do so.
+// An error type that holds what another system answered implements it, and needs no import of
+// this package to do so, since an interface is met by its method alone.
 type RefusalLogFielder interface {
 	RefusalLogFields() []any
 }
@@ -150,7 +150,6 @@ func (c *chain) add(key string, value any) {
 	c.fields = append(c.fields, key, value)
 }
 
-// addText adds key with text, where text is not empty.
 func (c *chain) addText(key, text string) {
 	if text != "" {
 		c.add(key, text)

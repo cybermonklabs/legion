@@ -3,7 +3,9 @@
 // <message>", names the file, the line and the rule broken. A site in a file of another package,
 // which a rule judged in the program's root package finds through facts, is reported at that
 // file's own line (At), and something a rule needs and the package lacks is reported at the
-// declaration that should hold it (Absence).
+// declaration that should hold it (Absence). It also names the packages the rules read: the
+// module's (ModulePath, InModule) and the Dispatch server's production packages (DispatchPrefix,
+// DispatchProduction).
 package report
 
 import (
@@ -23,6 +25,26 @@ const ModulePath = "github.com/sjawhar/envoy"
 // InModule is whether path is the import path of a package of the module.
 func InModule(path string) bool {
 	return path == ModulePath || strings.HasPrefix(path, ModulePath+"/")
+}
+
+// DispatchPrefix is the import path of the Dispatch server's directory, internal/dispatch, and the
+// slash that starts the rest of the path of each package under it.
+const DispatchPrefix = ModulePath + "/internal/dispatch/"
+
+// DispatchProduction is whether path is a production package of the Dispatch server: a package
+// under internal/dispatch none of whose path elements ends in "test", the suffix its test helpers
+// are named with (apitest, files/filestest).
+func DispatchProduction(path string) bool {
+	rest, ok := strings.CutPrefix(path, DispatchPrefix)
+	if !ok || rest == "" {
+		return false
+	}
+	for part := range strings.SplitSeq(rest, "/") {
+		if strings.HasSuffix(part, "test") {
+			return false
+		}
+	}
+	return true
 }
 
 // Site is a place in a file of the module, named the way a fact can carry it from the pass of the

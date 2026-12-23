@@ -37,23 +37,28 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-const r2Canary = "ghs_INFRA7638canary0123456789abcdef"
-const r2TokenCanary = "dsp_INFRA7638canary0123456789abcdef"
-const r2UpstreamText = "upstream-only diagnostic: " + r2Canary
+// The credentials a test plants in an upstream's answer, which no refusal body and no log line
+// may carry.
+const plantedCredential = "ghs_PLANTED00canary0123456789abcdef"
+const plantedToken = "dsp_PLANTED00canary0123456789abcdef"
+const plantedUpstreamText = "upstream-only diagnostic: " + plantedCredential
 
-func r2Capture(t *testing.T) *logtest.Buffer {
+func captureDefaultLog(t *testing.T) *logtest.Buffer {
 	t.Helper()
 	logged := new(logtest.Buffer)
 	logtest.SetDefault(t, slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	return logged
 }
 
-func r2Refusal(t *testing.T, response *httptest.ResponseRecorder, logged *logtest.Buffer, status int, code string, says ...string) string {
+// refusalWithoutPlantedText holds response to a refusal at status under code whose message names
+// each of says, and response and logged, the log written while it was answered, to no planted
+// text. It answers the message.
+func refusalWithoutPlantedText(t *testing.T, response *httptest.ResponseRecorder, logged *logtest.Buffer, status int, code string, says ...string) string {
 	t.Helper()
-	if logs := logged.String(); strings.Contains(logs, r2Canary) || strings.Contains(logs, r2TokenCanary) || strings.Contains(logs, "upstream-only diagnostic") {
+	if logs := logged.String(); strings.Contains(logs, plantedCredential) || strings.Contains(logs, plantedToken) || strings.Contains(logs, "upstream-only diagnostic") {
 		t.Errorf("refusal logged the upstream error text: %s", logs)
 	}
-	if body := response.Body.String(); strings.Contains(body, r2Canary) || strings.Contains(body, r2TokenCanary) || strings.Contains(body, "upstream-only diagnostic") {
+	if body := response.Body.String(); strings.Contains(body, plantedCredential) || strings.Contains(body, plantedToken) || strings.Contains(body, "upstream-only diagnostic") {
 		t.Errorf("refusal body contains the upstream error text: %s", body)
 	}
 	if response.Code != status {
@@ -71,13 +76,13 @@ func r2Refusal(t *testing.T, response *httptest.ResponseRecorder, logged *logtes
 	return message
 }
 
-type r2HTTPAnswer struct {
+type capturedAnswer struct {
 	status int
 	header http.Header
 	body   []byte
 }
 
-func r2Fixture(t *testing.T, dir, name string) r2HTTPAnswer {
+func readCapturedAnswer(t *testing.T, dir, name string) capturedAnswer {
 	t.Helper()
 	capture, err := os.ReadFile(filepath.Join("testdata", dir, name))
 	if err != nil {
@@ -100,10 +105,10 @@ func r2Fixture(t *testing.T, dir, name string) r2HTTPAnswer {
 	if _, err := read.ReadByte(); err != io.EOF {
 		t.Fatalf("response fixture %s has bytes after its body", name)
 	}
-	return r2HTTPAnswer{response.StatusCode, response.Header, body}
+	return capturedAnswer{response.StatusCode, response.Header, body}
 }
 
-func (answer r2HTTPAnswer) withJSON(t *testing.T, replace func(map[string]any)) r2HTTPAnswer {
+func (answer capturedAnswer) withJSON(t *testing.T, replace func(map[string]any)) capturedAnswer {
 	t.Helper()
 	endsWithNewline := bytes.HasSuffix(answer.body, []byte("\n"))
 	var body map[string]any
@@ -122,7 +127,7 @@ func (answer r2HTTPAnswer) withJSON(t *testing.T, replace func(map[string]any)) 
 	return answer
 }
 
-func (answer r2HTTPAnswer) serve(w http.ResponseWriter, _ *http.Request) {
+func (answer capturedAnswer) serve(w http.ResponseWriter, _ *http.Request) {
 	for name, values := range answer.header {
 		if name != "Content-Length" {
 			w.Header()[name] = values
@@ -132,7 +137,7 @@ func (answer r2HTTPAnswer) serve(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write(answer.body)
 }
 
-func r2GitHubOptions(t *testing.T, handle http.HandlerFunc) testServerOptions {
+func githubStandInOptions(t *testing.T, handle http.HandlerFunc) testServerOptions {
 	t.Helper()
 	return testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: fixtureAppPEM(t)},
@@ -141,24 +146,24 @@ func r2GitHubOptions(t *testing.T, handle http.HandlerFunc) testServerOptions {
 }
 
 func TestAGitHubFailureAnswersAFixedMessage(t *testing.T) {
-	// Not parallel: r2Capture swaps the default logger (logtest.SetDefault).
+	// Not parallel: captureDefaultLog swaps the default logger (logtest.SetDefault).
 	const installation = "/api/v1/github/app-installation/acme/widgets"
 	t.Run("installation lookup without an App key", func(t *testing.T) {
 		handler := newTestHandler(t)
-		logged := r2Capture(t)
+		logged := captureDefaultLog(t)
 		response := agentRequest(t, handler, http.MethodGet, installation, nil, "agent-token")
-		r2Refusal(t, response, logged, http.StatusServiceUnavailable, "GITHUB_APP_UNCONFIGURED", githubapp.ErrNoAppKey.Error())
+		refusalWithoutPlantedText(t, response, logged, http.StatusServiceUnavailable, "GITHUB_APP_UNCONFIGURED", githubapp.ErrNoAppKey.Error())
 	})
 	t.Run("installation lookup refused by GitHub", func(t *testing.T) {
-		refused := r2Fixture(t, "github-refusals", "installation-bad-jwt-401.http").withJSON(t, func(body map[string]any) { body["message"] = r2UpstreamText })
+		refused := readCapturedAnswer(t, "github-refusals", "installation-bad-jwt-401.http").withJSON(t, func(body map[string]any) { body["message"] = plantedUpstreamText })
 		var asked atomic.Bool
 		handler := appInstallationServer(t, func(w http.ResponseWriter, r *http.Request) {
 			asked.Store(r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/installation")
 			refused.serve(w, r)
 		})
-		logged := r2Capture(t)
+		logged := captureDefaultLog(t)
 		response := agentRequest(t, handler, http.MethodGet, installation, nil, "agent-token")
-		r2Refusal(t, response, logged, http.StatusBadGateway, "GITHUB_UNREADABLE", "acme/widgets")
+		refusalWithoutPlantedText(t, response, logged, http.StatusBadGateway, "GITHUB_UNREADABLE", "acme/widgets")
 		if !asked.Load() {
 			t.Error("Dispatch did not ask GitHub for the named installation")
 		}
@@ -168,7 +173,7 @@ func TestAGitHubFailureAnswersAFixedMessage(t *testing.T) {
 		if mint {
 			name = "linked repository token mint"
 		}
-		t.Run(name, func(t *testing.T) { r2LinkedRead(t, mint) })
+		t.Run(name, func(t *testing.T) { plantedLinkedRead(t, mint) })
 	}
 	for _, row := range []struct {
 		name                   string
@@ -182,7 +187,7 @@ func TestAGitHubFailureAnswersAFixedMessage(t *testing.T) {
 		{"check run token mint", http.StatusUnauthorized, http.StatusServiceUnavailable, true, "CHECK_RUN_UNREADABLE"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			r2CheckRunRead(t, row.mint, row.upstreamStatus, row.status, row.code)
+			plantedCheckRunRead(t, row.mint, row.upstreamStatus, row.status, row.code)
 		})
 	}
 	// These three captures are served as GitHub sent them, with no canary put into them: GitHub's
@@ -196,47 +201,47 @@ func TestAGitHubFailureAnswersAFixedMessage(t *testing.T) {
 		{"check run answered with a GraphQL error", "graphql-not-found-200.http", []string{"Could not resolve to a Repository", "example-nobody-7638"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			r2CheckRunAnswered(t, false, r2Fixture(t, "github-refusals", row.fixture), http.StatusServiceUnavailable, "CHECK_RUN_UNREADABLE", row.words...)
+			checkRunAnswered(t, false, readCapturedAnswer(t, "github-refusals", row.fixture), http.StatusServiceUnavailable, "CHECK_RUN_UNREADABLE", row.words...)
 		})
 	}
-	t.Run("architecture and delivery access", r2SourceAccess)
-	t.Run("merge bot shadow report", r2MergeBotShadow)
+	t.Run("architecture and delivery access", plantedSourceAccess)
+	t.Run("merge bot shadow report", plantedMergeBotShadow)
 }
 
-// r2MergeBotShadow is the shadow report of a past day whose listing of the CI workflow's
+// plantedMergeBotShadow is the shadow report of a past day whose listing of the CI workflow's
 // merge-group runs GitHub refuses with the canary in its message.
-func r2MergeBotShadow(t *testing.T) {
+func plantedMergeBotShadow(t *testing.T) {
 	var asked atomic.Bool
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"actions":"read"}}`)
 	})
-	mux.HandleFunc("POST /app/installations/{id}/access_tokens", r2GitHubToken)
+	mux.HandleFunc("POST /app/installations/{id}/access_tokens", serveInstallationToken)
 	mux.HandleFunc("GET /repos/cybermonklabs/legion/actions/workflows/.github%2Fworkflows%2Fci.yaml/runs", func(w http.ResponseWriter, _ *http.Request) {
 		asked.Store(true)
 		w.WriteHeader(http.StatusUnprocessableEntity)
-		fmt.Fprintf(w, `{"message":%q}`, r2UpstreamText)
+		fmt.Fprintf(w, `{"message":%q}`, plantedUpstreamText)
 	})
-	options := r2GitHubOptions(t, mux.ServeHTTP)
+	options := githubStandInOptions(t, mux.ServeHTTP)
 	options.mergeWindowRepos = []string{shadowRepo}
 	handler, _, _ := newTestServer(t, options)
-	logged := r2Capture(t)
+	logged := captureDefaultLog(t)
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/shadow?repo="+shadowRepo+"&day="+shadowDay.Format(time.DateOnly), nil, "alice")
-	r2Refusal(t, response, logged, http.StatusBadGateway, "GITHUB_UNREADABLE", "merge_group runs of "+shadowRepo)
+	refusalWithoutPlantedText(t, response, logged, http.StatusBadGateway, "GITHUB_UNREADABLE", "merge_group runs of "+shadowRepo)
 	if !asked.Load() {
 		t.Error("the shadow report did not list the workflow's runs at GitHub")
 	}
 }
 
-func r2LinkedRead(t *testing.T, mint bool) {
+func plantedLinkedRead(t *testing.T, mint bool) {
 	t.Helper()
 	const commit = "9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f"
-	mintAnswer := r2Fixture(t, "github-refusals", "token-mint-bad-jwt-401.http").withJSON(t, func(body map[string]any) { body["message"] = r2UpstreamText })
+	mintAnswer := readCapturedAnswer(t, "github-refusals", "token-mint-bad-jwt-401.http").withJSON(t, func(body map[string]any) { body["message"] = plantedUpstreamText })
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/acme/tools/installation", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"id":78,"permissions":{"contents":"read","pull_requests":"read"}}`)
 	})
-	mux.HandleFunc("GET /repos/acme/widgets/installation", r2GitHubInstallation)
+	mux.HandleFunc("GET /repos/acme/widgets/installation", serveInstallation77)
 	var asked atomic.Bool
 	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, r *http.Request) {
 		if mint && r.PathValue("id") == "78" {
@@ -244,7 +249,7 @@ func r2LinkedRead(t *testing.T, mint bool) {
 			mintAnswer.serve(w, r)
 			return
 		}
-		r2GitHubToken(w, r)
+		serveInstallationToken(w, r)
 	})
 	mux.HandleFunc("GET /repos/acme/widgets/commits/"+commit, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusUnprocessableEntity)
@@ -253,47 +258,47 @@ func r2LinkedRead(t *testing.T, mint bool) {
 	mux.HandleFunc("GET /repos/acme/tools/pulls/7", func(w http.ResponseWriter, _ *http.Request) {
 		asked.Store(true)
 		w.WriteHeader(http.StatusInternalServerError)
-		fmt.Fprintf(w, `{"message":%q}`, r2UpstreamText)
+		fmt.Fprintf(w, `{"message":%q}`, plantedUpstreamText)
 	})
-	handler, _, _ := newTestServer(t, r2GitHubOptions(t, mux.ServeHTTP))
+	handler, _, _ := newTestServer(t, githubStandInOptions(t, mux.ServeHTTP))
 	issue := issueInRepository(t, handler, "RELL", "acme/widgets", "A linked read that did not answer").Key
 	uploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", twoChecks)
 	linkPullRequests(t, handler, issue, "https://github.com/acme/tools/pull/7")
-	logged := r2Capture(t)
+	logged := captureDefaultLog(t)
 	response := recordResult(t, handler, issue, resultBody("k1", "pass", commit, nil))
-	r2Refusal(t, response, logged, http.StatusBadGateway, "GITHUB_UNREADABLE", "acme/tools", commit, "record the result again")
+	refusalWithoutPlantedText(t, response, logged, http.StatusBadGateway, "GITHUB_UNREADABLE", "acme/tools", commit, "record the result again")
 	if !asked.Load() || logged.Lines("could not say whether a linked repository holds a recorded result's commit") == "" {
 		t.Error("the linked read failure did not reach refuseUnknownCommit's diagnostic")
 	}
 }
 
-func r2GitHubInstallation(w http.ResponseWriter, _ *http.Request) {
+func serveInstallation77(w http.ResponseWriter, _ *http.Request) {
 	fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","checks":"read","pull_requests":"read"}}`)
 }
 
-func r2GitHubToken(w http.ResponseWriter, _ *http.Request) {
+func serveInstallationToken(w http.ResponseWriter, _ *http.Request) {
 	w.WriteHeader(http.StatusCreated)
 	fmt.Fprint(w, `{"token":"ghs_fake_77","expires_at":"2099-01-01T00:00:00Z"}`)
 }
 
-func r2CheckRunRead(t *testing.T, mint bool, upstreamStatus, status int, code string) {
+func plantedCheckRunRead(t *testing.T, mint bool, upstreamStatus, status int, code string) {
 	t.Helper()
 	name := "check-runs-not-found-404.http"
 	if mint {
 		name = "token-mint-bad-jwt-401.http"
 	}
-	refused := r2Fixture(t, "github-refusals", name).withJSON(t, func(body map[string]any) {
-		body["message"] = r2UpstreamText
+	refused := readCapturedAnswer(t, "github-refusals", name).withJSON(t, func(body map[string]any) {
+		body["message"] = plantedUpstreamText
 		body["status"] = fmt.Sprint(upstreamStatus)
 	})
 	refused.status = upstreamStatus
-	r2CheckRunAnswered(t, mint, refused, status, code)
+	checkRunAnswered(t, mint, refused, status, code)
 }
 
-// r2CheckRunAnswered is a result written under a token for check run 61 whose read of the run, or
+// checkRunAnswered is a result written under a token for check run 61 whose read of the run, or
 // whose token mint where mint is set, GitHub answers with refused: the refusal is status and code,
 // names the check run and repeats none of GitHub's words, which neither does any log line.
-func r2CheckRunAnswered(t *testing.T, mint bool, refused r2HTTPAnswer, status int, code string, words ...string) {
+func checkRunAnswered(t *testing.T, mint bool, refused capturedAnswer, status int, code string, words ...string) {
 	t.Helper()
 	var asked atomic.Bool
 	fail := func(w http.ResponseWriter, r *http.Request) {
@@ -301,22 +306,22 @@ func r2CheckRunAnswered(t *testing.T, mint bool, refused r2HTTPAnswer, status in
 		refused.serve(w, r)
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /repos/"+specResultsRepository+"/installation", r2GitHubInstallation)
+	mux.HandleFunc("GET /repos/"+specResultsRepository+"/installation", serveInstallation77)
 	if mint {
 		mux.HandleFunc("POST /app/installations/77/access_tokens", fail)
 	} else {
-		mux.HandleFunc("POST /app/installations/77/access_tokens", r2GitHubToken)
+		mux.HandleFunc("POST /app/installations/77/access_tokens", serveInstallationToken)
 		mux.HandleFunc("GET /repos/"+specResultsRepository+"/check-runs/61", fail)
 	}
-	rig := &specResultsRig{brokerTokenRig: newBrokerTokenRigOn(t, r2GitHubOptions(t, mux.ServeHTTP)), caller: newBrokerCaller(t)}
+	rig := &specResultsRig{brokerTokenRig: newBrokerTokenRigOn(t, githubStandInOptions(t, mux.ServeHTTP)), caller: newBrokerCaller(t)}
 	createTestProject(t, rig.handler, specResultsProject)
 	if set := rig.asPerson(t, http.MethodPut, "/api/v1/projects/"+specResultsProject+"/default-repository", map[string]any{"repo": specResultsRepository}); set.Code != http.StatusOK {
 		t.Fatalf("set project default repository: %d %s", set.Code, set.Body)
 	}
 	token := rig.token(func(answer *ciphertoken.Introspection) { answer.CI.CheckRunID = "61" })
-	logged := r2Capture(t)
+	logged := captureDefaultLog(t)
 	response := rig.post(t, specResultsProject, token, passOf(buildCheck))
-	r2Refusal(t, response, logged, status, code, "check run 61")
+	refusalWithoutPlantedText(t, response, logged, status, code, "check run 61")
 	for _, word := range words {
 		if strings.Contains(response.Body.String(), word) || strings.Contains(logged.String(), word) {
 			t.Errorf("the refusal or its log line repeats GitHub's words %q: %s %s", word, response.Body, logged)
@@ -327,18 +332,18 @@ func r2CheckRunAnswered(t *testing.T, mint bool, refused r2HTTPAnswer, status in
 	}
 }
 
-type r2Transport func(*http.Request) (*http.Response, error)
+type transportFunc func(*http.Request) (*http.Response, error)
 
-func (transport r2Transport) RoundTrip(r *http.Request) (*http.Response, error) {
+func (transport transportFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 	return transport(r)
 }
 
-func r2SourceAccess(t *testing.T) {
+func plantedSourceAccess(t *testing.T) {
 	const repo = "legion/arch"
 	const branch = "main"
 	const project = "CORE"
 	fake := twoSourceFake().handler(t)
-	options := r2GitHubOptions(t, fake.ServeHTTP)
+	options := githubStandInOptions(t, fake.ServeHTTP)
 	bootstrap, database, deps := newTestServer(t, testServerOptions{})
 	createTestProject(t, bootstrap, project)
 
@@ -352,13 +357,13 @@ func r2SourceAccess(t *testing.T) {
 	}
 	var failing atomic.Bool
 	client, err := githubapp.New(options.app, options.githubAPIBase, githubapp.WithHTTPClient(&http.Client{
-		Transport: r2Transport(func(r *http.Request) (*http.Response, error) {
+		Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
 			if failing.Load() {
 				switch strings.TrimPrefix(r.URL.Path, base.Path) {
 				case "/repos/" + repo + "/git/ref/heads/" + branch, "/repos/" + repo + "/commits/" + branch:
-					return nil, fmt.Errorf("%w: %s", githubapp.ErrNoBranch, r2UpstreamText)
+					return nil, fmt.Errorf("%w: %s", githubapp.ErrNoBranch, plantedUpstreamText)
 				case "/repos/acme/widgets/installation":
-					return nil, fmt.Errorf("%w: %s", githubapp.ErrNoContentsRead, r2UpstreamText)
+					return nil, fmt.Errorf("%w: %s", githubapp.ErrNoContentsRead, plantedUpstreamText)
 				}
 			}
 			return http.DefaultTransport.RoundTrip(r)
@@ -377,35 +382,35 @@ func r2SourceAccess(t *testing.T) {
 	failing.Store(true)
 
 	t.Run("put", func(t *testing.T) {
-		logged := r2Capture(t)
+		logged := captureDefaultLog(t)
 		// Alter enabled so a re-PUT cannot take the unchanged-source fast path.
 		response := dispatchRequest(t, handler, http.MethodPut, sourcePath(project, repo), map[string]any{"branch": branch, "enabled": false}, "alice")
-		r2Refusal(t, response, logged, http.StatusConflict, "SOURCE_ACCESS", githubapp.ErrNoBranch.Error(), repo, branch)
+		refusalWithoutPlantedText(t, response, logged, http.StatusConflict, "SOURCE_ACCESS", githubapp.ErrNoBranch.Error(), repo, branch)
 	})
 	t.Run("sync", func(t *testing.T) {
-		logged := r2Capture(t)
+		logged := captureDefaultLog(t)
 		response := dispatchRequest(t, handler, http.MethodPost, sourcePath(project, repo)+"/sync", nil, "alice")
-		r2Refusal(t, response, logged, http.StatusConflict, "SOURCE_ACCESS", githubapp.ErrNoBranch.Error(), repo, branch)
+		refusalWithoutPlantedText(t, response, logged, http.StatusConflict, "SOURCE_ACCESS", githubapp.ErrNoBranch.Error(), repo, branch)
 	})
 	t.Run("delivery settings", func(t *testing.T) {
-		logged := r2Capture(t)
+		logged := captureDefaultLog(t)
 		response := dispatchRequest(t, handler, http.MethodPut, "/api/v1/settings/delivery", map[string]any{
 			"deploy_repo": "acme/widgets", "deploy_workflow_path": ".github/workflows/deploy.yml",
 			"production_job_names":    []string{"widgets-release / widgets-release"},
 			"pr_checks_workflow_path": ".github/workflows/pr-checks.yml", "population_authors": []string{"octocat"},
 		}, "alice")
-		r2Refusal(t, response, logged, http.StatusConflict, "DELIVERY_SETTINGS_ACCESS", githubapp.ErrNoContentsRead.Error())
+		refusalWithoutPlantedText(t, response, logged, http.StatusConflict, "DELIVERY_SETTINGS_ACCESS", githubapp.ErrNoContentsRead.Error())
 	})
 }
 
-func r2ListenerOutage(w http.ResponseWriter) {
+func servePlantedListenerOutage(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusServiceUnavailable)
-	fmt.Fprintf(w, `{"error":%q}`, r2UpstreamText)
+	fmt.Fprintf(w, `{"error":%q}`, plantedUpstreamText)
 }
 
 func TestAListenerFailureAnswersAFixedMessage(t *testing.T) {
-	// Not parallel: r2Capture swaps the default logger (logtest.SetDefault).
+	// Not parallel: captureDefaultLog swaps the default logger (logtest.SetDefault).
 	t.Run("broadcast recipient lookup", func(t *testing.T) {
 		var asked atomic.Bool
 		listener, _ := newBroadcastListener(t, broadcastSessions, func(w http.ResponseWriter, r *http.Request) bool {
@@ -413,15 +418,15 @@ func TestAListenerFailureAnswersAFixedMessage(t *testing.T) {
 				return false
 			}
 			asked.Store(true)
-			r2ListenerOutage(w)
+			servePlantedListenerOutage(w)
 			return true
 		})
 		handler, _ := newTargetedMessageHandler(t, listener.URL)
-		logged := r2Capture(t)
+		logged := captureDefaultLog(t)
 		response := postBroadcast(t, handler, map[string]any{
 			"body": "Status?", "delivery": "steer", "session_ids": []string{"planner", "tester"},
 		}, "alice")
-		r2Refusal(t, response, logged, http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE")
+		refusalWithoutPlantedText(t, response, logged, http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE")
 		if !asked.Load() {
 			t.Error("broadcast did not ask the listener about tester")
 		}
@@ -435,7 +440,7 @@ func TestAListenerFailureAnswersAFixedMessage(t *testing.T) {
 		})
 		mux.HandleFunc("POST /v1/interests/unsubscribe", func(w http.ResponseWriter, _ *http.Request) {
 			asked.Store(true)
-			r2ListenerOutage(w)
+			servePlantedListenerOutage(w)
 		})
 		listener := httptest.NewServer(mux)
 		testcleanup.Add(t, listener.Close)
@@ -444,9 +449,9 @@ func TestAListenerFailureAnswersAFixedMessage(t *testing.T) {
 		subscription := "notifications.dispatch.issue." + key + ".>"
 		topic.Store(&subscription)
 
-		logged := r2Capture(t)
+		logged := captureDefaultLog(t)
 		response := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/planner", nil, "alice")
-		message := r2Refusal(t, response, logged, http.StatusBadGateway, "ENVOY_UNSUBSCRIBE_FAILED")
+		message := refusalWithoutPlantedText(t, response, logged, http.StatusBadGateway, "ENVOY_UNSUBSCRIBE_FAILED")
 		// The listener client discards non-200 unsubscribe bodies. Its own diagnostic is not
 		// the API's message either.
 		if strings.Contains(message, "POST /v1/interests/unsubscribe returned") {
@@ -461,14 +466,14 @@ func TestAListenerFailureAnswersAFixedMessage(t *testing.T) {
 		mux := http.NewServeMux()
 		mux.HandleFunc("GET /v1/sessions", func(w http.ResponseWriter, _ *http.Request) {
 			asked.Store(true)
-			r2ListenerOutage(w)
+			servePlantedListenerOutage(w)
 		})
 		listener := httptest.NewServer(mux)
 		testcleanup.Add(t, listener.Close)
 		handler := agentsHandler(t, listener.URL)
-		logged := r2Capture(t)
+		logged := captureDefaultLog(t)
 		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/agents", nil, "alice")
-		r2Refusal(t, response, logged, http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE")
+		refusalWithoutPlantedText(t, response, logged, http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE")
 		if !asked.Load() {
 			t.Error("Dispatch did not ask the listener for its sessions")
 		}
@@ -480,7 +485,7 @@ func TestAListenerFailureAnswersAFixedMessage(t *testing.T) {
 				return false
 			}
 			asked.Store(true)
-			r2ListenerOutage(w)
+			servePlantedListenerOutage(w)
 			return true
 		})
 		handler, _ := newTargetedMessageHandler(t, listener.URL)
@@ -492,21 +497,21 @@ func TestAListenerFailureAnswersAFixedMessage(t *testing.T) {
 			t.Fatalf("first claim: %d %s, want 200", first.Code, first.Body)
 		}
 		failing.Store(true)
-		logged := r2Capture(t)
-		r2Refusal(t, claim("tester"), logged, http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE")
+		logged := captureDefaultLog(t)
+		refusalWithoutPlantedText(t, claim("tester"), logged, http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE")
 		if !asked.Load() {
 			t.Error("the second claim did not ask whether the first holder is live")
 		}
 	})
-	t.Run("reply authorization", r2ListenerReplyRefusals)
-	t.Run("reply to a mention kept for a role", r2KeptRoleReply)
+	t.Run("reply authorization", plantedListenerReplyRefusals)
+	t.Run("reply to a mention kept for a role", plantedKeptRoleReply)
 }
 
-// r2KeptRoleReply is a session's reply to a mention the listener kept for a role, while the
+// plantedKeptRoleReply is a session's reply to a mention the listener kept for a role, while the
 // listener answers the reply's second lookup of the role, the one that says who may answer what
 // was kept for it (keptRoleHolder), with the canary; the first, the role-holder rule's
 // (lookUpRoleHolderReply), names no holder.
-func r2KeptRoleReply(t *testing.T) {
+func plantedKeptRoleReply(t *testing.T) {
 	var failing, asked atomic.Bool
 	var lookups atomic.Int32
 	listener := newStoppedAgentListener(t)
@@ -514,7 +519,7 @@ func r2KeptRoleReply(t *testing.T) {
 	listener.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if failing.Load() && r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/roles/") && lookups.Add(1) > 1 {
 			asked.Store(true)
-			r2ListenerOutage(w)
+			servePlantedListenerOutage(w)
 			return
 		}
 		kept.ServeHTTP(w, r)
@@ -531,17 +536,17 @@ func r2KeptRoleReply(t *testing.T) {
 		t.Fatalf("the role mention's attempts = %#v, want one kept for the role", settled)
 	}
 	failing.Store(true)
-	logged := r2Capture(t)
+	logged := captureDefaultLog(t)
 	response := bearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "first-reviewer"}, "attempt": 1, "target": target, "body": "Answered.",
 	})
-	r2Refusal(t, response, logged, http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE", "who holds "+unstartedRole)
+	refusalWithoutPlantedText(t, response, logged, http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE", "who holds "+unstartedRole)
 	if !asked.Load() {
 		t.Error("the reply did not ask the listener who holds the role")
 	}
 }
 
-func r2ListenerReplyRefusals(t *testing.T) {
+func plantedListenerReplyRefusals(t *testing.T) {
 	const role, previous, replier = "canary-reviewer", "ses_previous", "ses_replier"
 	upstream := &roleRouteListener{holders: map[string]string{}, lapsed: map[string]bool{}}
 	upstream.claim(role, previous, true)
@@ -553,11 +558,11 @@ func r2ListenerReplyRefusals(t *testing.T) {
 			switch r.URL.Path {
 			case rolePath:
 				askedRole.Store(true)
-				r2ListenerOutage(w)
+				servePlantedListenerOutage(w)
 				return
 			case successorsPath:
 				askedSuccessors.Store(true)
-				r2ListenerOutage(w)
+				servePlantedListenerOutage(w)
 				return
 			}
 		}
@@ -571,17 +576,17 @@ func r2ListenerReplyRefusals(t *testing.T) {
 	directMessage := rig.direct(t, previous, "Did this reach you?")
 	failing.Store(true)
 	t.Run("role lookup", func(t *testing.T) {
-		logged := r2Capture(t)
+		logged := captureDefaultLog(t)
 		response := rig.replyMessage(t, roleMessage, replier, map[string]any{"body": "A reply"}, false)
-		r2Refusal(t, response, logged, http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE", "role:"+role)
+		refusalWithoutPlantedText(t, response, logged, http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE", "role:"+role)
 		if !askedRole.Load() {
 			t.Error("Dispatch did not ask who holds the role")
 		}
 	})
 	t.Run("successors lookup", func(t *testing.T) {
-		logged := r2Capture(t)
+		logged := captureDefaultLog(t)
 		response := rig.replyMessage(t, directMessage, replier, map[string]any{"body": "A reply"}, false)
-		r2Refusal(t, response, logged, http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE", previous)
+		refusalWithoutPlantedText(t, response, logged, http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE", previous)
 		if !askedSuccessors.Load() {
 			t.Error("Dispatch did not ask for successors of the attempt's session")
 		}
@@ -589,7 +594,7 @@ func r2ListenerReplyRefusals(t *testing.T) {
 }
 
 func TestABrokerFailureAnswersAFixedMessage(t *testing.T) {
-	// Not parallel: r2Capture swaps the default logger (logtest.SetDefault).
+	// Not parallel: captureDefaultLog swaps the default logger (logtest.SetDefault).
 	const decideV1 = "/api/v1/credential-requests/rec1/approve"
 	const decideV2 = "/api/v2/credential-requests/rec1/state"
 	const listV1 = "/api/v1/credential-requests?approver=me"
@@ -597,15 +602,15 @@ func TestABrokerFailureAnswersAFixedMessage(t *testing.T) {
 	const decideBroker = "POST /v1/credential-requests/rec1/approve"
 	const undeclaredMessage = "the secrets broker answered 409 GRANT_SHIFTING"
 
-	read := func(name string) r2HTTPAnswer { return r2Fixture(t, "broker-refusals", name) }
+	read := func(name string) capturedAnswer { return readCapturedAnswer(t, "broker-refusals", name) }
 	approval := read("decide-on-broker-page.http")
 	proof := read("proof-invalid-401.http")
 	internalFailure := read("broker-500.http")
-	unknown := r2HTTPAnswer{http.StatusConflict, http.Header{"Content-Type": {"application/json"}}, []byte(`{"code":"GRANT_SHIFTING","error":"the grant moved"}`)}
-	badCode := r2HTTPAnswer{http.StatusConflict, unknown.header, []byte(`{"code":"bad-code","error":"malformed refusal code"}`)}
+	unknown := capturedAnswer{http.StatusConflict, http.Header{"Content-Type": {"application/json"}}, []byte(`{"code":"GRANT_SHIFTING","error":"the grant moved"}`)}
+	badCode := capturedAnswer{http.StatusConflict, unknown.header, []byte(`{"code":"bad-code","error":"malformed refusal code"}`)}
 
 	type relay struct {
-		answer r2HTTPAnswer
+		answer capturedAnswer
 		route  string
 		asked  atomic.Bool
 	}
@@ -624,7 +629,7 @@ func TestABrokerFailureAnswersAFixedMessage(t *testing.T) {
 	declaredMessage := brokerFixedMessages[brokerDecideOnBrokerPageRefusal.Code]
 	for _, row := range []struct {
 		name, method, target, brokerRoute string
-		answer                            r2HTTPAnswer
+		answer                            capturedAnswer
 		status                            int
 		code, message                     string
 		keeps                             []string
@@ -649,11 +654,11 @@ func TestABrokerFailureAnswersAFixedMessage(t *testing.T) {
 							t.Fatalf("broker fixture does not carry %s", name)
 						}
 					}
-					body["error"] = body["error"].(string) + ": " + r2UpstreamText
-					body["detail"] = r2Canary
+					body["error"] = body["error"].(string) + ": " + plantedUpstreamText
+					body["detail"] = plantedCredential
 				})
 			} else {
-				answer.body = []byte(string(answer.body) + r2UpstreamText + "\n")
+				answer.body = []byte(string(answer.body) + plantedUpstreamText + "\n")
 			}
 			current := &relay{answer: answer, route: row.brokerRoute}
 			fixture.Store(current)
@@ -664,12 +669,12 @@ func TestABrokerFailureAnswersAFixedMessage(t *testing.T) {
 			case http.MethodPost:
 				input = map[string]any{}
 			}
-			logged := r2Capture(t)
+			logged := captureDefaultLog(t)
 			response := dispatchRequest(t, handler, row.method, row.target, input, "alice")
 			if !current.asked.Load() {
 				t.Fatalf("Dispatch did not call %s: %d %s", row.brokerRoute, response.Code, response.Body)
 			}
-			message := r2Refusal(t, response, logged, row.status, row.code)
+			message := refusalWithoutPlantedText(t, response, logged, row.status, row.code)
 			if row.message != "" && message != row.message {
 				t.Errorf("broker refusal message = %q, want %q", message, row.message)
 			}
@@ -694,26 +699,26 @@ func TestABrokerFailureAnswersAFixedMessage(t *testing.T) {
 	}
 	t.Run("unanswered", func(t *testing.T) {
 		handler := newCredentialTestHandler(t, "http://"+testport.Refused(t))
-		logged := r2Capture(t)
+		logged := captureDefaultLog(t)
 		response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/credential-grants", nil, "alice")
-		if message := r2Refusal(t, response, logged, http.StatusServiceUnavailable, "AGENT_SECRETS_UNAVAILABLE"); message != "the secrets broker is unreachable" {
+		if message := refusalWithoutPlantedText(t, response, logged, http.StatusServiceUnavailable, "AGENT_SECRETS_UNAVAILABLE"); message != "the secrets broker is unreachable" {
 			t.Errorf("unanswered broker message = %q, want %q", message, "the secrets broker is unreachable")
 		}
 	})
 }
 
-// r2HookDocument is the document whose stored history r2FailingLoad does not load.
-const r2HookDocument = "r2-hook-document"
+// failingHookDocument is the document whose stored history failingHookLoad does not load.
+const failingHookDocument = "failing-hook-document"
 
-// r2FailingLoad is a document store whose load of r2HookDocument fails with a database error whose
-// message is the text failure holds.
-type r2FailingLoad struct {
+// failingHookLoad is a document store whose load of failingHookDocument fails with a database
+// error whose message is the text failure holds.
+type failingHookLoad struct {
 	docs.VersionedStore
 	failure atomic.Pointer[string]
 }
 
-func (s *r2FailingLoad) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
-	if room != r2HookDocument {
+func (s *failingHookLoad) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	if room != failingHookDocument {
 		return s.VersionedStore.Load(ctx, room)
 	}
 	return persistence.LoadResult{}, &pgconn.PgError{Code: "XX000", Message: *s.failure.Load()}
@@ -722,8 +727,8 @@ func (s *r2FailingLoad) Load(ctx context.Context, room string) (persistence.Load
 // A test hook whose read of the document store fails answers one body whatever the store's error
 // said, and neither that body nor a log line holds the error's text.
 func TestATestHookFailureAnswersAFixedMessage(t *testing.T) {
-	// Not parallel: r2Capture swaps the default logger (logtest.SetDefault).
-	failing := &r2FailingLoad{}
+	// Not parallel: captureDefaultLog swaps the default logger (logtest.SetDefault).
+	failing := &failingHookLoad{}
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
 		failing.VersionedStore = docs.NewPgVersioned(database)
 		service := docs.New(docs.Deps{Store: database, Persistence: failing, Events: events.NewBroker(), Settle: time.Hour, TestHooks: true})
@@ -731,11 +736,11 @@ func TestATestHookFailureAnswersAFixedMessage(t *testing.T) {
 		return service
 	}, func(input *DepsInput) { input.TestHooksEnabled = true })
 	var answers []string
-	for _, planted := range []string{r2UpstreamText, r2TokenCanary} {
+	for _, planted := range []string{plantedUpstreamText, plantedToken} {
 		failing.failure.Store(&planted)
-		logged := r2Capture(t)
-		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+r2HookDocument+"/_test/yjs-state", nil, "alice")
-		r2Refusal(t, response, logged, http.StatusInternalServerError, "TEST_HOOK_FAILED")
+		logged := captureDefaultLog(t)
+		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+failingHookDocument+"/_test/yjs-state", nil, "alice")
+		refusalWithoutPlantedText(t, response, logged, http.StatusInternalServerError, "TEST_HOOK_FAILED")
 		if logged.Lines("pg_code=XX000") == "" {
 			t.Errorf("no log line names the store's failure by its SQLSTATE: %s", logged)
 		}
@@ -747,14 +752,14 @@ func TestATestHookFailureAnswersAFixedMessage(t *testing.T) {
 }
 
 func TestAnExternalLinkTakenNamesNoDatabaseText(t *testing.T) {
-	// Not parallel: r2Capture swaps the default logger (logtest.SetDefault).
+	// Not parallel: captureDefaultLog swaps the default logger (logtest.SetDefault).
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	key := createTestIssue(t, handler, "TEST", "Add a link")
 	const requested = "https://github.com/acme/widgets/pull/9"
 	// The pre-write read finds no holder. Simulate the insert-time unique violation, but
 	// with a Detail that names the canary rather than a URL from the request.
 	_, err := database.Pool.Exec(t.Context(), fmt.Sprintf(`
-		create function r2_external_link_taken() returns trigger language plpgsql as $$
+		create function planted_external_link_taken() returns trigger language plpgsql as $$
 		begin
 			raise unique_violation using
 				message = 'duplicate key value violates unique constraint "issue_external_links_url"',
@@ -762,36 +767,36 @@ func TestAnExternalLinkTakenNamesNoDatabaseText(t *testing.T) {
 				constraint = 'issue_external_links_url', table = 'issue_external_links';
 		end;
 		$$;
-		create trigger r2_external_link_taken before insert on issue_external_links
-			for each row execute function r2_external_link_taken();`, r2Canary))
+		create trigger planted_external_link_taken before insert on issue_external_links
+			for each row execute function planted_external_link_taken();`, plantedCredential))
 	if err != nil {
 		t.Fatalf("inject unique violation: %v", err)
 	}
-	logged := r2Capture(t)
+	logged := captureDefaultLog(t)
 	response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key,
 		map[string]any{"external_links": []map[string]string{{"url": requested}}}, "alice")
 	want := requested + " is already linked from another issue"
-	if message := r2Refusal(t, response, logged, http.StatusConflict, "EXTERNAL_LINK_TAKEN"); message != want {
+	if message := refusalWithoutPlantedText(t, response, logged, http.StatusConflict, "EXTERNAL_LINK_TAKEN"); message != want {
 		t.Errorf("external link refusal = %q, want %q", message, want)
 	}
 }
 
 func TestAnInternalAnswerLogsNoCredential(t *testing.T) {
-	// Not parallel: r2Capture swaps the default logger (logtest.SetDefault).
+	// Not parallel: captureDefaultLog swaps the default logger (logtest.SetDefault).
 	t.Run("architecture source token mint", func(t *testing.T) {
 		mux := http.NewServeMux()
-		mux.HandleFunc("GET /repos/acme/widgets/installation", r2GitHubInstallation)
-		failure := r2Fixture(t, "github-refusals", "token-mint-bad-jwt-401.http").withJSON(t, func(body map[string]any) { body["message"] = r2TokenCanary })
+		mux.HandleFunc("GET /repos/acme/widgets/installation", serveInstallation77)
+		failure := readCapturedAnswer(t, "github-refusals", "token-mint-bad-jwt-401.http").withJSON(t, func(body map[string]any) { body["message"] = plantedToken })
 		var asked atomic.Bool
 		mux.HandleFunc("POST /app/installations/77/access_tokens", func(w http.ResponseWriter, r *http.Request) {
 			asked.Store(true)
 			failure.serve(w, r)
 		})
-		handler, _, _ := newTestServer(t, r2GitHubOptions(t, mux.ServeHTTP))
+		handler, _, _ := newTestServer(t, githubStandInOptions(t, mux.ServeHTTP))
 		createTestProject(t, handler, "CORE")
-		logged := r2Capture(t)
+		logged := captureDefaultLog(t)
 		response := dispatchRequest(t, handler, http.MethodPut, sourcePath("CORE", "acme/widgets"), map[string]string{"branch": "main"}, "alice")
-		r2InternalRefusal(t, response, logged, "putArchitectureSourceFrom")
+		requireInternalRefusal(t, response, logged, "putArchitectureSourceFrom")
 		if !asked.Load() {
 			t.Error("the source PUT never attempted to mint a GitHub token")
 		}
@@ -812,12 +817,12 @@ func TestAnInternalAnswerLogsNoCredential(t *testing.T) {
 		testcleanup.Add(t, broker.Close)
 		handler := newCredentialTestHandler(t, broker.URL)
 		var answers []string
-		for _, planted := range []string{r2UpstreamText, r2TokenCanary} {
+		for _, planted := range []string{plantedUpstreamText, plantedToken} {
 			createdAt.Store(&planted)
-			logged := r2Capture(t)
+			logged := captureDefaultLog(t)
 			response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/credential-grants", nil, "alice")
-			r2Refusal(t, response, logged, http.StatusInternalServerError, "INTERNAL")
-			r2InternalLog(t, logged, "writeBrokerPage", "*time.ParseError")
+			refusalWithoutPlantedText(t, response, logged, http.StatusInternalServerError, "INTERNAL")
+			requireInternalLog(t, logged, "writeBrokerPage", "*time.ParseError")
 			answers = append(answers, response.Body.String())
 		}
 		if !asked.Load() {
@@ -832,38 +837,38 @@ func TestAnInternalAnswerLogsNoCredential(t *testing.T) {
 		key := createTestIssue(t, handler, "TEST", "Hold the guard")
 		const guarded = "A title the guard refuses"
 		_, err := database.Pool.Exec(t.Context(), fmt.Sprintf(`
-			create function r2_issues_guard() returns trigger language plpgsql as $$
+			create function planted_issues_guard() returns trigger language plpgsql as $$
 			begin
 				raise exception using message = '%s', errcode = 'check_violation',
 					constraint = 'issues_guard', table = 'issues';
 			end;
 			$$;
-			create trigger r2_issues_guard before update on issues
-				for each row when (new.title = '%s') execute function r2_issues_guard();`, r2TokenCanary, guarded))
+			create trigger planted_issues_guard before update on issues
+				for each row when (new.title = '%s') execute function planted_issues_guard();`, plantedToken, guarded))
 		if err != nil {
 			t.Fatalf("install the guard: %v", err)
 		}
-		logged := r2Capture(t)
+		logged := captureDefaultLog(t)
 		response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"title": guarded}, "alice")
-		r2InternalRefusal(t, response, logged, "answerIssueWrite", "*pgconn.PgError", "23514", "issues_guard")
+		requireInternalRefusal(t, response, logged, "answerIssueWrite", "*pgconn.PgError", "23514", "issues_guard")
 	})
 }
 
-// r2InternalRefusal holds response to the fixed 500 INTERNAL /api/v1 answers, and its log line as
-// r2InternalLog does.
-func r2InternalRefusal(t *testing.T, response *httptest.ResponseRecorder, logged *logtest.Buffer, site string, fields ...string) {
+// requireInternalRefusal holds response to the fixed 500 INTERNAL /api/v1 answers, and its log line
+// as requireInternalLog does.
+func requireInternalRefusal(t *testing.T, response *httptest.ResponseRecorder, logged *logtest.Buffer, site string, fields ...string) {
 	t.Helper()
-	r2Refusal(t, response, logged, http.StatusInternalServerError, "INTERNAL")
+	refusalWithoutPlantedText(t, response, logged, http.StatusInternalServerError, "INTERNAL")
 	if want := "{\"code\":\"INTERNAL\",\"error\":\"internal server error\"}\n"; response.Body.String() != want {
 		t.Errorf("internal refusal = %q, want %q", response.Body, want)
 	}
-	r2InternalLog(t, logged, site, fields...)
+	requireInternalLog(t, logged, site, fields...)
 }
 
-// r2InternalLog holds the handler-failed log line to the error's Go types, the function that
+// requireInternalLog holds the handler-failed log line to the error's Go types, the function that
 // handed the error to the writers as its site (handlerSite), and each of fields, the fault's
 // classes that docs.LoggedFault names.
-func r2InternalLog(t *testing.T, logged *logtest.Buffer, site string, fields ...string) {
+func requireInternalLog(t *testing.T, logged *logtest.Buffer, site string, fields ...string) {
 	t.Helper()
 	line := logged.Lines("dispatch: API handler failed")
 	if !regexp.MustCompile(`site=\S*\b`+regexp.QuoteMeta(site)+`\b\S*:[1-9][0-9]*`).MatchString(line) ||

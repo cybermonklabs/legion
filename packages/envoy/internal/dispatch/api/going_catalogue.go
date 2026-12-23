@@ -1000,7 +1000,7 @@ func (c GoingCaller) Do(ctx context.Context, action string, arguments map[string
 			form = apirefusal.V2Problem
 		}
 		response := httptest.NewRecorder()
-		writeVersionedError(response, nil, form, apicode.GoingInput, 0,
+		apirefusal.WriteAt(response, nil, form, apicode.GoingInput, 0,
 			"remove_external_link is CLI-only. Use dispatch issue-update --remove-external-link.")
 		return response.Result(), nil
 	}

@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
@@ -43,7 +42,7 @@ func writeAmbiguousID(w http.ResponseWriter, r *http.Request, ambiguous *refs.Er
 			}
 		}
 	})
-	apirefusal.WriteBody(w, r, requestRefusalForm(r), apicode.IDAmbiguous, 0, func(name string) any {
+	writeBody(w, r, apicode.IDAmbiguous, 0, func(name string) any {
 		return map[string]any{
 			"error":      ambiguous.Error(),
 			"code":       name,

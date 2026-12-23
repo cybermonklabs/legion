@@ -309,7 +309,7 @@ var githubLinkRelayScript = `(function () {
           if (answer.code === "` + apicode.GitHubLinkOutcomeUnknown.ServerName() + `") {
             status.textContent = answer.error;
             again.hidden = false;
-          } else if (response.status !== 404 || answer.code !== "NOT_FOUND" || answer.error !== "no route for POST ` + githubLinkCompletePath + `") {
+          } else if (response.status !== 404 || answer.code !== "` + apicode.NotFound.V1Name() + `" || answer.error !== "no route for POST ` + githubLinkCompletePath + `") {
             refused(answer.error || "the server answered " + response.status);
           } else if (attempt === waits.length) {
             refused(` + strconv.Quote(contracts.NoRouteRollingReleaseMessage) + `);

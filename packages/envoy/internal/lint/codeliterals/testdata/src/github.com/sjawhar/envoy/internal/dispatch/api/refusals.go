@@ -29,6 +29,14 @@ func inAFunction() {
 	_ = code
 }
 
+func shortDeclared() {
+	code := "NOT_FOUND"                         // want `^codeliterals: the string "NOT_FOUND", a wire name apicode declares, is the value of a const or var declaration`
+	name, frame := "x", "INVALID_FRAME"         // want `^codeliterals: the string "INVALID_FRAME", a wire name apicode declares, is the value of a const or var declaration`
+	known := map[string]bool{"NOT_FOUND": true} // want `^codeliterals: the string "NOT_FOUND", a wire name apicode declares, is the value of a const or var declaration`
+	described := describe("code", "NOT_FOUND")
+	_, _, _, _, _ = code, name, frame, known, described
+}
+
 func compares(s string) bool {
 	return s == "NOT_FOUND" // want `^codeliterals: the string "NOT_FOUND", a wire name apicode declares, is an operand of == outside apicode`
 }

@@ -1750,8 +1750,8 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 	// writes plain refusals at the same status as its rich one (an issue PATCH's 409
 	// ISSUE_CHANGED beside its 409 FOREIGN_CHILD_OPEN, a create's 409 PARENT_INPUT beside its 409
 	// POSSIBLE_DUPLICATE). So each such status holds errorBody beside its rich bodies. The zero
-	// value names the type alone: only writeVersionedError builds an errorBody (the code-rule
-	// analyzer errorbody).
+	// value names the type alone: an errorBody literal outside apirefusal is the code rule
+	// errorbody's to refuse.
 	var plainBody errorBody
 	plain, err := e.schema(plainBody)
 	if err != nil {
@@ -1840,10 +1840,6 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 	return responses, nil
 }
 
-// problemHeaderMembers are the members of an RFC 9457 problem's header, in the order a /api/v2
-// refusal writes them before its body's own (apirefusal.ProblemOf).
-var problemHeaderMembers = []string{"type", "title", "status", "detail"}
-
 // problemAnswer makes at, a refusal status of a route the rules of /api/v2 bind, answer the
 // problems its refusals are written as: problem, Problem, for writeError's plain body, and for
 // each richer body its problem schema (problemSchema), under application/problem+json alone.
@@ -1900,8 +1896,9 @@ func (e *openAPIEmitter) problemSchema(schema, problem map[string]any) (map[stri
 		if !isObject || header == nil {
 			return nil, fmt.Errorf("%s is no object with members a problem's header can stand beside", bodyName)
 		}
-		required := make([]any, 0, len(problemHeaderMembers))
-		for _, member := range problemHeaderMembers {
+		headerMembers := apirefusal.ProblemHeaderMembers()
+		required := make([]any, 0, len(headerMembers))
+		for _, member := range headerMembers {
 			if _, clash := properties[member]; clash {
 				return nil, fmt.Errorf("%s holds %s, a member of a problem's header", bodyName, member)
 			}

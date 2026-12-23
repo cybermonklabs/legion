@@ -17,7 +17,7 @@ import (
 
 func TestASignInFailureAnswersAFixedMessage(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault).
-	const canary = "ghs_INFRA7638canary0123456789abcdef"
+	const canary = "ghs_PLANTED00canary0123456789abcdef"
 	const exchangeText = "issuer rejected the exchange"
 	const callbackText = "issuer rejected the callback"
 	const noTokenText = "issuer-only diagnostic"
@@ -58,7 +58,7 @@ func TestASignInFailureAnswersAFixedMessage(t *testing.T) {
 			name: "issuer answered 200 with no token", status: http.StatusBadGateway, code: "SIGNIN_FAILED", upstream: noTokenText,
 			callback: func(t *testing.T, rig *signInRig) *httptest.ResponseRecorder {
 				t.Helper()
-				return r2CallbackWithoutToken(t, rig, noTokenText+": "+canary)
+				return callbackWithoutToken(t, rig, noTokenText+": "+canary)
 			},
 		},
 	} {
@@ -133,7 +133,7 @@ func TestASignInFailureAnswersAFixedMessage(t *testing.T) {
 }
 
 // This token endpoint answers a well-formed object with neither a token nor an OAuth error.
-func r2CallbackWithoutToken(t *testing.T, rig *signInRig, message string) *httptest.ResponseRecorder {
+func callbackWithoutToken(t *testing.T, rig *signInRig, message string) *httptest.ResponseRecorder {
 	t.Helper()
 	mux := http.NewServeMux()
 	issuer := httptest.NewServer(mux)

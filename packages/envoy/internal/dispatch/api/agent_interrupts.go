@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -178,7 +177,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeAgentInterruptNoAnswer(w http.ResponseWriter, r *http.Request, message, cause string) {
-	apirefusal.WriteBody(w, r, requestRefusalForm(r), apicode.AgentNoAnswer, 0, func(name string) any {
+	writeBody(w, r, apicode.AgentNoAnswer, 0, func(name string) any {
 		return agentInterruptNoAnswerResponse{Code: name, Error: message, Cause: cause}
 	})
 }

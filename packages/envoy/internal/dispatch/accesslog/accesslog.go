@@ -971,11 +971,10 @@ type Part interface {
 }
 
 // RefusalHolder is a writer that keeps the answer written to it rather than sending it as it
-// comes, and sends it later or answers its request in another form. NoteRefusal hands it the name
-// of a refusal written to it (HoldRefusal) and goes no further, so a request's line names only a
-// refusal it is sent: the holder notes the name on the writer it sends the held answer to when it
-// sends it (api.keyedAnswer, whose answer a key keeps first), or notes none where its caller sends
-// an answer of its own, whose write notes what it sends (api.errorAnswer).
+// comes, and sends it later. NoteRefusal hands it the name of a refusal written to it
+// (HoldRefusal) and goes no further, so a request's line names only a refusal it is sent: the
+// holder notes the name on the writer it sends the held answer to when it sends it
+// (api.keyedAnswer, whose answer a key keeps first).
 type RefusalHolder interface {
 	HoldRefusal(name string)
 }

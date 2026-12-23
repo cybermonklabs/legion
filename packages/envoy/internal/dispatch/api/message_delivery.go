@@ -1564,7 +1564,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	s.publish(r.Context(), events...)
-	writeJSONCreatedOrOK(w, status == http.StatusCreated, response)
+	WriteJSON(w, status, response)
 }
 
 // keptMessageReplier is who may answer attempt of a targeted message when that attempt is one

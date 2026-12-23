@@ -84,7 +84,7 @@ func checkWrites(pass *analysis.Pass, node ast.Node, function *ast.FuncDecl, bui
 				assign(lhs, n.Values)
 			}
 		case *ast.CompositeLit:
-			if pkg != apirefusalPackage && !builder && IsRefusalMap(pass, n) {
+			if pkg != apirefusalPackage && !builder && isRefusalMap(pass, n) {
 				report.Reportf(pass, n.Pos(), "a map with code and error keys outside apirefusal: build the refusal with WriteBody")
 			}
 		case *ast.CallExpr:
@@ -130,9 +130,9 @@ func checkWrites(pass *analysis.Pass, node ast.Node, function *ast.FuncDecl, bui
 		}
 		if calls(pass, call, apiPackage, "WriteJSON") && len(call.Args) == 3 {
 			if refusalStatus(pass, call.Args[1]) && transportOf(pass, function) == "" {
-				report.Reportf(pass, call.Pos(), "WriteJSON with an error or non-constant status: use the shared refusal writer")
+				report.Reportf(pass, call.Pos(), "WriteJSON with an error status, or one read at run time that is not always a 2xx: use the shared refusal writer")
 			}
-			if !builder && (HasRefusalFields(pass.TypesInfo.TypeOf(call.Args[2])) || HasRefusalFields(pass.TypesInfo.TypeOf(origin(call.Args[2])))) {
+			if !builder && (hasRefusalFields(pass.TypesInfo.TypeOf(call.Args[2])) || hasRefusalFields(pass.TypesInfo.TypeOf(origin(call.Args[2])))) {
 				reportRefusalStruct(pass, call.Pos())
 			}
 			continue
@@ -171,7 +171,7 @@ func checkWrites(pass *analysis.Pass, node ast.Node, function *ast.FuncDecl, bui
 			value, _ := astread.StringValue(pass, call.Args[1])
 			mediaType, _, _ := strings.Cut(value, ";")
 			hdr, ok := origin(method.X).(*ast.CallExpr)
-			if !ok || !jsonMediaType(strings.TrimSpace(mediaType)) {
+			if !ok || !jsonMediaType(strings.TrimSpace(mediaType)) && !formContentType(pass, call.Args[1]) {
 				continue
 			}
 			if sel, ok := ast.Unparen(hdr.Fun).(*ast.SelectorExpr); ok && sel.Sel.Name == "Header" && responseWriter(pass.TypesInfo.TypeOf(sel.X)) {
@@ -180,7 +180,7 @@ func checkWrites(pass *analysis.Pass, node ast.Node, function *ast.FuncDecl, bui
 		}
 	}
 	for _, w := range writes {
-		if w.body != nil && !builder && (HasRefusalFields(pass.TypesInfo.TypeOf(w.body)) || HasRefusalFields(pass.TypesInfo.TypeOf(origin(w.body)))) {
+		if w.body != nil && !builder && (hasRefusalFields(pass.TypesInfo.TypeOf(w.body)) || hasRefusalFields(pass.TypesInfo.TypeOf(origin(w.body)))) {
 			reportRefusalStruct(pass, w.call.Pos())
 		}
 	}
@@ -208,7 +208,7 @@ func checkWrites(pass *analysis.Pass, node ast.Node, function *ast.FuncDecl, bui
 					continue
 				}
 			}
-			report.Reportf(pass, header.call.Pos(), "WriteHeader with an error or non-constant status beside a JSON response: use the shared refusal writer")
+			report.Reportf(pass, header.call.Pos(), "WriteHeader with an error status, or one read at run time that is not always a 2xx, beside a JSON response: use the shared refusal writer")
 			break
 		}
 	}
@@ -224,6 +224,13 @@ func jsonMediaType(mediaType string) bool {
 	const suffix = "+json"
 	return strings.EqualFold(mediaType, "application/json") ||
 		len(mediaType) > len(suffix) && strings.EqualFold(mediaType[len(mediaType)-len(suffix):], suffix)
+}
+
+// formContentType reports whether expr is the Content-Type of a refusal's form
+// (apirefusal.Form.ContentType), which is JSON whichever the form.
+func formContentType(pass *analysis.Pass, expr ast.Expr) bool {
+	call, ok := ast.Unparen(expr).(*ast.CallExpr)
+	return ok && calls(pass, call, apirefusalPackage, "ContentType")
 }
 
 func responseWriter(t types.Type) bool {
@@ -277,7 +284,7 @@ func transportReason(pass *analysis.Pass, f *ast.FuncDecl, header, body write) s
 	switch pass.Pkg.Path() {
 	case apiPackage:
 		return transportOf(pass, f)
-	case dispatchPrefix + "githubapi":
+	case githubapiPackage:
 		// Exempt only answer.status with answer.body, never a refusal
 		// written by another branch of proxyREST.
 		if filepath.Base(pass.Fset.File(f.Pos()).Name()) == "proxy.go" && f.Name.Name == "proxyREST" &&

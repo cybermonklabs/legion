@@ -12,6 +12,17 @@ type ErrorBody struct {
 	Error string `json:"error"`
 }
 
+// Form is the shape a refusal is written in.
+type Form int
+
+// ContentType is the Content-Type of a refusal written in form f.
+func (f Form) ContentType() string {
+	if f == 1 {
+		return "application/problem+json"
+	}
+	return "application/json"
+}
+
 func render(code, message string) ErrorBody {
 	return ErrorBody{Code: code, Error: message} // allowed: the shared writer's literal
 }

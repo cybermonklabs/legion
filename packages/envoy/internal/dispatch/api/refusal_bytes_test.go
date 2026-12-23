@@ -127,6 +127,7 @@ func TestEachAPIRefusalKeepsItsBytes(t *testing.T) {
 	apiIssueRefusalRows(t, rows, handler, database)
 	apiDocumentRefusalRows(t, rows, handler, served)
 	apiBrokerRefusalRows(t, rows)
+	apiBoxSignInRefusalRows(t, rows)
 	apiGitHubRefusalRows(t, rows)
 	apiListenerRefusalRows(t, rows)
 	apiLimitedTokenRefusalRows(t, rows)
@@ -427,7 +428,8 @@ func apiKeyReplayRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Han
 
 	// A kept refusal whose message an earlier build wrote from another system's words is answered
 	// again with its code's fixed message, and on a route that relays the secrets broker under the
-	// broker's rule, each member it keeps where the broker wrote it.
+	// broker's rule, each member it keeps where the broker wrote it. One in words that build wrote
+	// itself is answered as it was kept.
 	keptRefusal := func(pattern, target string, pathValues map[string]string, key string, status int, stored string) *httptest.ResponseRecorder {
 		body := map[string]any{"state": "approved"}
 		holdRequestKey(t, database, heldKey{
@@ -448,6 +450,9 @@ func apiKeyReplayRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Han
 	rows.record(t, "v1/kept-broker-refusal-replayed", "DECIDE_ON_BROKER_PAGE", http.StatusForbidden, keptRefusal(
 		"/api/v1/credential-requests/{id}/approve", "/api/v1/credential-requests/rec1/approve", map[string]string{"id": "rec1"},
 		"fixed-kept-broker-refusal", http.StatusForbidden, refusalBrokerDeclared), &upstreamTextReplaced)
+	rows.record(t, "v1/kept-own-broker-route-refusal-replayed", "INVALID_DECISION", http.StatusBadRequest, keptRefusal(
+		"/api/v1/credential-requests/{id}/approve", "/api/v1/credential-requests/rec1/approve", map[string]string{"id": "rec1"},
+		"fixed-kept-own-refusal", http.StatusBadRequest, `{"code":"INVALID_DECISION","error":"request body must be a JSON object"}`+"\n"), nil)
 }
 
 func apiIssueRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler, database *store.Store) {
@@ -581,6 +586,49 @@ func apiBrokerRefusalRows(t *testing.T, rows apiRefusalRows) {
 		}
 		rows.record(t, row.name, row.code, row.result, response, &upstreamTextReplaced)
 	}
+
+	// Dispatch's own refusals of a route that relays the broker, each sent twice under one key:
+	// the key keeps the first and answers the repeat with its bytes, and a body past the limit is
+	// refused before the key is claimed, so its repeat is refused the same again.
+	own := func(name, key, code string, status int, body any) {
+		t.Helper()
+		const approve = "/api/v1/credential-requests/rec1/approve"
+		first := keyedRequest(t, handler, http.MethodPost, approve, body, "alice", key)
+		again := keyedRequest(t, handler, http.MethodPost, approve, body, "alice", key)
+		if again.Body.String() != first.Body.String() {
+			t.Errorf("%s: the repeat %q is not the first answer %q", name, again.Body, first.Body)
+		}
+		rows.record(t, name, code, status, first, nil)
+		rows.record(t, name+"-repeat", code, status, again, nil)
+	}
+	broker.refuse(http.StatusForbidden, refusalBrokerDeclared, "")
+	own("v1/broker-route-invalid-decision", "own-invalid-decision", "INVALID_DECISION", http.StatusBadRequest, []any{})
+	own("v1/broker-route-too-large", "own-too-large", "REQUEST_TOO_LARGE", http.StatusRequestEntityTooLarge, strings.Repeat("x", int(maxJSONRequestBytes)))
+	if calls := broker.calls(); len(calls) != 0 {
+		t.Errorf("Dispatch's own refusals called the broker: %v", calls)
+	}
+}
+
+// apiBoxSignInRefusalRows are the refusal of a confirmed box sign-in's token on a route that relays
+// the broker and decides a credential, sent twice under one key: the gate answers it before the
+// keyed layer, so the repeat is refused the same again.
+func apiBoxSignInRefusalRows(t *testing.T, rows apiRefusalRows) {
+	t.Helper()
+	_, rig := newCredentialRelayRig(t)
+	caller := newBrokerCaller(t)
+	const token = "confirmed-box-with-approve"
+	rig.broker.Says(token, signInApproveAnswer(caller.jkt))
+	send := func() *httptest.ResponseRecorder {
+		request := caller.presenting(t, http.MethodPost, "/api/v1/credential-requests/rec1/approve", token, map[string]any{"code": "ABCD-2345"})
+		request.Header.Set(contracts.IdempotencyKeyHeader, "own-browser-sign-in")
+		return rig.serve(request)
+	}
+	first, again := send(), send()
+	if again.Body.String() != first.Body.String() {
+		t.Errorf("the repeat %q is not the first answer %q", again.Body, first.Body)
+	}
+	rows.record(t, "v1/broker-route-browser-sign-in", "BROWSER_SIGN_IN_REQUIRED", http.StatusForbidden, first, nil)
+	rows.record(t, "v1/broker-route-browser-sign-in-repeat", "BROWSER_SIGN_IN_REQUIRED", http.StatusForbidden, again, nil)
 }
 
 // apiGitHubRefusalRows are the /api/v1 refusals of a read of GitHub that failed, each under the
@@ -633,6 +681,16 @@ func apiGitHubRefusalRows(t *testing.T, rows apiRefusalRows) {
 	sources.repos["legion/arch"].branchMissing = true
 	rows.record(t, "v1/architecture-source-sync-access", "SOURCE_ACCESS", http.StatusConflict,
 		dispatchRequest(t, architecture, http.MethodPost, sourcePath("CORE", "legion/arch")+"/sync", nil, "alice"), &upstreamTextReplaced)
+	// The same sync under a key: the key keeps this build's refusal in its own words, and its
+	// repeat is answered with the bytes it was kept with.
+	syncKept := func() *httptest.ResponseRecorder {
+		return keyedRequest(t, architecture, http.MethodPost, sourcePath("CORE", "legion/arch")+"/sync", nil, "alice", "fixed-kept-source-sync")
+	}
+	first, again := syncKept(), syncKept()
+	if !replayed(again) || again.Body.String() != first.Body.String() {
+		t.Errorf("the kept SOURCE_ACCESS was answered %q, then %q", first.Body, again.Body)
+	}
+	rows.record(t, "v1/kept-source-sync-access-replayed", "SOURCE_ACCESS", http.StatusConflict, again, &upstreamTextReplaced)
 	rows.record(t, "v1/delivery-settings-access", "DELIVERY_SETTINGS_ACCESS", http.StatusConflict,
 		dispatchRequest(t, architecture, http.MethodPut, "/api/v1/settings/delivery", map[string]any{
 			"deploy_repo": "acme/widgets", "deploy_workflow_path": ".github/workflows/deploy.yml",

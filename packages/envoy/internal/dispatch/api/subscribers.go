@@ -681,7 +681,7 @@ func (s *server) unsubscribeSession(
 	}
 	if _, err := s.deps.Envoy.Unsubscribe(r.Context(), sessionID, exact); err != nil {
 		slog.Warn("dispatch: the Envoy listener did not remove a subscription", append([]any{"session", sessionID}, apirefusal.LogFields(err)...)...)
-		writeError(w, r, apicode.EnvoyUnsubscribeFailed, "the Envoy listener did not remove the subscription")
+		writeError(w, r, apicode.EnvoyUnsubscribeFailed, listenerUnsubscribeFailedMessage)
 		return
 	}
 	event, err := s.completeSubscriptionRemoval(r.Context(), own, sessionID, *requestID, actor)
@@ -695,6 +695,16 @@ func (s *server) unsubscribeSession(
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// The messages of a failed call of the Envoy listener, which name nothing of the failure. A kept
+// refusal of an earlier build under the same code is replayed with them (upstreamRefusalMessages).
+const (
+	// listenerUnansweredMessage is ENVOY_UNAVAILABLE's message of a call the listener did not
+	// answer (writeEnvoyError).
+	listenerUnansweredMessage = "the Envoy listener did not answer"
+	// listenerUnsubscribeFailedMessage is ENVOY_UNSUBSCRIBE_FAILED's message.
+	listenerUnsubscribeFailedMessage = "the Envoy listener did not remove the subscription"
+)
+
 // writeEnvoyError answers a listener failure: the listener's refilling answer as 503
 // ENVOY_REFILLING (writeEnvoyRefilling), any other ErrUnavailable as 503 ENVOY_UNAVAILABLE, whose
 // message names the call's window where that window ended the call (envoy.EndedWindow) and
@@ -707,7 +717,7 @@ func (s *server) writeEnvoyError(w http.ResponseWriter, r *http.Request, err err
 	}
 	if errors.Is(err, envoy.ErrUnavailable) {
 		slog.Warn("dispatch: the Envoy listener did not answer", apirefusal.LogFields(err)...)
-		message := "the Envoy listener did not answer"
+		message := listenerUnansweredMessage
 		if window, ended := envoy.EndedWindow(err); ended {
 			message += " within its call's window, " + window
 		}

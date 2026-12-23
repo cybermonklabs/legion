@@ -138,12 +138,13 @@ func requireStrictProblem(t *testing.T, name string, row apiRefusalBytes) {
 			Status int    `json:"status"`
 			Detail string `json:"detail"`
 		}
-		members, err := orderedMembers([]byte(row.Body))
-		if err != nil || len(members) < 4 {
+		members, err := apirefusal.ObjectMembers([]byte(row.Body))
+		headerSize := len(apirefusal.ProblemHeaderMembers())
+		if err != nil || len(members) < headerSize {
 			t.Errorf("%s: %s is no object of a problem's header and a body: %v", name, row.Body, err)
 			return
 		}
-		headerObject, bodyObject := joinMembers(members[:4]), joinMembers(members[4:])
+		headerObject, bodyObject := apirefusal.JoinMembers(members[:headerSize]), apirefusal.JoinMembers(members[headerSize:])
 		into := reflect.New(reflect.TypeOf(body))
 		if !strict(headerObject, &header) || !strict(bodyObject, into.Interface()) {
 			return
@@ -178,51 +179,6 @@ func requireStrictProblem(t *testing.T, name string, row apiRefusalBytes) {
 		problem.Status != row.Status || problem.Detail != problem.Error {
 		t.Errorf("%s: %s, want the type of its code, the status %d and its error as its detail", name, row.Body, row.Status)
 	}
-}
-
-// rawMember is one member of a JSON object, its value as the object's bytes hold it.
-type rawMember struct {
-	key   string
-	value json.RawMessage
-}
-
-// orderedMembers is the members of the JSON object data, in their order.
-func orderedMembers(data []byte) ([]rawMember, error) {
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	if _, err := decoder.Token(); err != nil {
-		return nil, err
-	}
-	var members []rawMember
-	for decoder.More() {
-		key, err := decoder.Token()
-		if err != nil {
-			return nil, err
-		}
-		var value json.RawMessage
-		if err := decoder.Decode(&value); err != nil {
-			return nil, err
-		}
-		name, _ := key.(string)
-		members = append(members, rawMember{name, value})
-	}
-	return members, nil
-}
-
-// joinMembers is the JSON object of members, in their order.
-func joinMembers(members []rawMember) []byte {
-	var object bytes.Buffer
-	object.WriteByte('{')
-	for index, member := range members {
-		if index > 0 {
-			object.WriteByte(',')
-		}
-		key, _ := json.Marshal(member.key)
-		object.Write(key)
-		object.WriteByte(':')
-		object.Write(member.value)
-	}
-	object.WriteByte('}')
-	return object.Bytes()
 }
 
 // apiV2ProblemRefusalRows are the /api/v2 rows of the refusals a route the rules of /api/v2 bind

@@ -6,8 +6,9 @@ body: |-
   after `#`), `title` (the status's text; `ANSWER_NOT_KEPT` has its own, `Answer Not Kept`),
   `status` and `detail` (equal to `error`), then `code`, `error` and every member the refusal
   carried before, in the same order. The router's refusals at any `/api/v2` path are problems too:
-  the no-route answer, the cookie-origin guard, `FORWARDED_FOR_INVALID`, `HOST_MISMATCH` and the
-  refusals of `POST /api/v2/rum/forward`. The own refusals of the rows of the INFRA-979 tree and
+  the no-route answer, the cookie-origin guard, `FORWARDED_FOR_INVALID`, `HOST_MISMATCH`, the
+  refusals of `POST /api/v2/rum/forward`, and `NOT_READY`, which every path answers while the
+  server starts. The own refusals of the rows of the INFRA-979 tree and
   of the test hooks under `/api/v2/_test/` keep `{code, error}` under `application/json`, and
   `/api/v1`, `/auth` and the GitHub proxy keep their bytes. A refusal an earlier build kept under an
   `Idempotency-Key` of a bound route is replayed as a problem. The new package

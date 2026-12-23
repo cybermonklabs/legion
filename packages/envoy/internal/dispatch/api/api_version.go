@@ -18,6 +18,15 @@ const (
 	apiV2 apiVersion = 2
 )
 
+// form is the form whose names and statuses version answers a code with (apirefusal.VersionPair):
+// /api/v2's for apiV2, and /api/v1's for every other.
+func (version apiVersion) form() apirefusal.Form {
+	if version == apiV2 {
+		return apirefusal.V2
+	}
+	return apirefusal.V1
+}
+
 // mountKey is the request-context key of the *mount a request was served under.
 type mountKey struct{}
 

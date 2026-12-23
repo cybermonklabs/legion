@@ -14,6 +14,9 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Mode is what an armed Fault does to the commit it acts on.
@@ -32,8 +35,8 @@ const (
 	Cut Mode = "cut"
 )
 
-// Fault is the fault a pool's connections meet. Wrap its dial into the pool's configuration
-// (pgx.ConnConfig.DialFunc) before the pool opens.
+// Fault is the fault a pool's connections meet. Configure the pool's configuration with it, or wrap
+// its dial into that configuration (pgx.ConnConfig.DialFunc), before the pool opens.
 type Fault struct {
 	mu     sync.Mutex
 	mode   Mode
@@ -53,12 +56,19 @@ func New() *Fault { return &Fault{Held: make(chan *Conn, 1)} }
 // Arm makes the next commit meet mode. With a marker, only the commit of a transaction whose
 // statements carried marker's bytes does, so the other work of a server on the same pool, which
 // commits too, passes through. A statement's text goes on the wire only where pgx does not run it
-// from its statement cache, so a pool whose marked statements must be seen sends each with its text
-// (pgx.QueryExecModeDescribeExec).
+// from its statement cache, so a pool whose marked statements must be seen is one Configure set up.
 func (f *Fault) Arm(mode Mode, marker string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.mode, f.marker, f.armed = mode, marker, true
+}
+
+// Configure puts each connection of a pool built from config on f's wire, and makes the pool send
+// each statement with its text (pgx.QueryExecModeDescribeExec), so a marker meets the statement it
+// is armed for however often a connection ran that statement before.
+func (f *Fault) Configure(config *pgxpool.Config) {
+	config.ConnConfig.DialFunc = f.Wrap(config.ConnConfig.DialFunc)
+	config.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeDescribeExec
 }
 
 // take is the mode a commit of a transaction that sent marked meets, which disarms the fault.

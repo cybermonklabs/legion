@@ -20,7 +20,12 @@ go_library(
 
 go_test(
     name = "apirefusal_test",
-    srcs = ["apirefusal_test.go"],
+    srcs = [
+        "apirefusal_test.go",
+        "callersite_test.go",
+        "logfields_test.go",
+        "policy_test.go",
+    ],
     deps = [
         ":apirefusal",
         "//packages/envoy/dispatchwire",

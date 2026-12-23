@@ -14,10 +14,13 @@ func refusalPair(code apicode.Code) (string, int) { return code.Name(), http.Sta
 // name.
 func refuseOwn(w http.ResponseWriter) {
 	name, status := refusalPair(apicode.NoRoute)
-	WriteJSON(w, status, map[string]string{"code": name})                                // want `WriteJSON with an error or non-constant status: use the shared refusal writer`
-	WriteJSON(w, http.StatusConflict, map[string]string{"code": apicode.NoRoute.Name()}) // want `WriteJSON with an error or non-constant status: use the shared refusal writer`
+	WriteJSON(w, status, map[string]string{"code": name})                                // want `WriteJSON with an error status, or one read at run time that is not always a 2xx: use the shared refusal writer`
+	WriteJSON(w, http.StatusConflict, map[string]string{"code": apicode.NoRoute.Name()}) // want `WriteJSON with an error status, or one read at run time that is not always a 2xx: use the shared refusal writer`
 }
 
-// leftOut holds a code literal whose element leaves its type out, which the rule refuses as it
-// refuses any apicode.Code literal outside apicode.
-var leftOut = []apicode.Code{{}} // want `an apicode.Code literal outside apicode: use a declared code or condition`
+// leftOut holds a condition literal whose element leaves its type out, which the rule refuses as
+// it refuses any apicode.Condition literal outside apicode.
+var leftOut = []apicode.Condition{{}} // want `an apicode.Condition literal outside apicode: use a declared condition`
+
+// none holds zero codes, each of which names no code, whether its type is written or left out.
+var none = []apicode.Code{{}, apicode.Code{}} // allowed: the zero code

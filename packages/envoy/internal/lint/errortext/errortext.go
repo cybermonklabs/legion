@@ -14,8 +14,8 @@ import (
 	"golang.org/x/tools/go/ssa"
 	"golang.org/x/tools/go/types/typeutil"
 
-	"github.com/sjawhar/envoy/internal/lint/errorbody"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
+	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
 // Analyzer finds error text in refusal bodies and their log calls.
@@ -31,9 +31,8 @@ var Analyzer = &analysis.Analyzer{
 }
 
 const (
-	dispatchPrefix = report.ModulePath + "/internal/dispatch/"
-	apiPackage     = dispatchPrefix + "api"
-	writerPackage  = dispatchPrefix + "apirefusal"
+	apiPackage    = routes.APIPackage
+	writerPackage = report.DispatchPrefix + "apirefusal"
 )
 
 // A sink is a call that writes a refusal, or logs beside one. message and code count the call's
@@ -81,8 +80,8 @@ func directSink(callee *types.Func, last int) (sink, bool) {
 		switch callee.Name() {
 		case "writeError", "writeErrorAt":
 			return sink{message: last, code: 2, kind: messageSink}, true
-		case "writeVersionedError":
-			return sink{message: last, code: 3, kind: messageSink}, true
+		case "writeBody":
+			return sink{message: last, code: 2, kind: builderSink}, true
 		case "errorf":
 			// Its result is the refusal a handler returns, which writeHandlerError writes.
 			return sink{message: 1, code: 0, kind: formatSink, returns: 1 << 0}, true
@@ -91,7 +90,7 @@ func directSink(callee *types.Func, last int) (sink, bool) {
 		case "writeHandlerError", "writeAuthenticationError":
 			return sink{message: -1, code: -1, kind: messageSink}, true
 		}
-	case dispatchPrefix + "identity":
+	case report.DispatchPrefix + "identity":
 		if callee.Name() == "WriteError" {
 			// It maps an error to fixed text.
 			return sink{message: -1, code: -1, kind: messageSink}, true
@@ -115,13 +114,31 @@ func (a *analysisState) refusalSink(call *ast.CallExpr, callee *types.Func) (sin
 	return sink{}, false
 }
 
+// A site is a refusal written or built, or a log beside one: a call of a sink, or an apiError
+// literal (literalSite).
 type site struct {
-	call   *ast.CallExpr
+	at   token.Pos     // where it is reported: its call, or its literal
+	call *ast.CallExpr // nil for an apiError literal
+	// code is the expression that names the refusal's code: the call's argument the sink names,
+	// or the literal's code field; nil where there is none.
+	code   ast.Expr
 	owner  string
 	file   string
 	sink   sink
 	groups []ast.Node // the lexical blocks in this function, outermost first
 }
+
+// apiErrorType is api's apiError, the refusal a handler returns, which writeHandlerError writes
+// with the message and the code its fields hold.
+const (
+	apiErrorType    = "apiError"
+	apiErrorMessage = "message"
+	apiErrorCode    = "code"
+)
+
+// literalSink is the sink of an apiError literal: it builds the refusal, as errorf does, and
+// siteOf counts the message it stores as its argument 0 and the code as its argument 1.
+var literalSink = sink{message: 0, code: 1, kind: messageSink, returns: 1 << 0}
 
 func (a *analysisState) refusalSites() map[token.Pos]site {
 	pass := a.pass
@@ -133,25 +150,37 @@ func (a *analysisState) refusalSites() map[token.Pos]site {
 			continue
 		}
 		ast.PreorderStack(file, nil, func(n ast.Node, stack []ast.Node) bool {
-			call, ok := n.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			callee := typeutil.StaticCallee(pass.TypesInfo, call)
-			if callee == nil || callee.Pkg() == nil {
-				return true
-			}
-			kind, refusal := a.refusalSink(call, callee)
-			if refusal && a.dropped(call, kind) {
-				return true
-			}
-			if !refusal {
-				if callee.Pkg().Path() != "log/slog" || !isLogCall(callee.Name()) {
+			var key token.Pos
+			var s site
+			switch n := n.(type) {
+			case *ast.CallExpr:
+				callee := typeutil.StaticCallee(pass.TypesInfo, n)
+				if callee == nil || callee.Pkg() == nil {
 					return true
 				}
-				kind = sink{message: 0, code: -1, kind: logSink}
+				kind, refusal := a.refusalSink(n, callee)
+				if built, ok := a.calls[n.Lparen]; refusal && ok && dropped(built, kind) {
+					return true
+				}
+				if !refusal {
+					if callee.Pkg().Path() != "log/slog" || !isLogCall(callee.Name()) {
+						return true
+					}
+					kind = sink{message: 0, code: -1, kind: logSink}
+				}
+				key, s = n.Lparen, site{at: n.Pos(), call: n, sink: kind}
+				if kind.code >= 0 && kind.code < len(n.Args) {
+					s.code = n.Args[kind.code]
+				}
+			case *ast.CompositeLit:
+				var ok bool
+				if key, s, ok = a.literalSite(n); !ok {
+					return true
+				}
+			default:
+				return true
 			}
-			s := site{call: call, file: filename, sink: kind}
+			s.file = filename
 			for _, parent := range stack {
 				switch parent := parent.(type) {
 				case *ast.FuncDecl:
@@ -162,10 +191,10 @@ func (a *analysisState) refusalSites() map[token.Pos]site {
 					s.groups = append(s.groups, parent)
 				}
 			}
-			if refusal && len(s.groups) != 0 {
+			if s.sink.kind != logSink && len(s.groups) != 0 {
 				writers[s.groups[len(s.groups)-1]] = true
 			}
-			sites[call.Lparen] = s
+			sites[key] = s
 			return true
 		})
 	}
@@ -175,6 +204,106 @@ func (a *analysisState) refusalSites() map[token.Pos]site {
 		}
 	}
 	return sites
+}
+
+// literalSite is the site of lit where it is an apiError literal that sets the message, keyed by
+// the position of its message field, where SSA stores the message (siteOf). ok is false for any
+// other literal, and for one whose refusal goes nowhere (dropped).
+func (a *analysisState) literalSite(lit *ast.CompositeLit) (key token.Pos, s site, ok bool) {
+	named, _ := types.Unalias(a.pass.TypesInfo.TypeOf(lit)).(*types.Named)
+	if named == nil || named.Obj().Pkg() == nil || named.Obj().Pkg().Path() != apiPackage || named.Obj().Name() != apiErrorType {
+		return token.NoPos, site{}, false
+	}
+	fields, _ := named.Underlying().(*types.Struct)
+	if fields == nil {
+		return token.NoPos, site{}, false
+	}
+	s = site{at: lit.Pos(), sink: literalSink}
+	for i, element := range lit.Elts {
+		name, value, pos := "", element, element.Pos()
+		if pair, keyed := element.(*ast.KeyValueExpr); keyed {
+			id, _ := pair.Key.(*ast.Ident)
+			if id == nil {
+				continue
+			}
+			name, value, pos = id.Name, pair.Value, pair.Colon
+		} else if i < fields.NumFields() {
+			name = fields.Field(i).Name()
+		}
+		switch name {
+		case apiErrorMessage:
+			key = pos
+		case apiErrorCode:
+			s.code = value
+		}
+	}
+	if !key.IsValid() {
+		return token.NoPos, site{}, false
+	}
+	if store, ok := a.stores[key]; ok && dropped(store, literalSink) {
+		return token.NoPos, site{}, false
+	}
+	return key, s, true
+}
+
+// siteOf is the site inst makes, if any, and the values its sink counts: a call's arguments, less
+// a method's receiver, or the message and the code an apiError literal stores (literalSink).
+func siteOf(inst ssa.Instruction, sites map[token.Pos]site) (site, []ssa.Value, bool) {
+	switch inst := inst.(type) {
+	case ssa.CallInstruction:
+		s, ok := sites[inst.Pos()]
+		if !ok || s.call == nil {
+			return site{}, nil, false
+		}
+		common := inst.Common()
+		args := common.Args
+		if !common.IsInvoke() && common.Signature().Recv() != nil {
+			args = args[1:]
+		}
+		return s, args, true
+	case *ssa.Store:
+		s, ok := sites[inst.Pos()]
+		field, stored := inst.Addr.(*ssa.FieldAddr)
+		if !ok || s.call != nil || !stored {
+			return site{}, nil, false
+		}
+		return s, []ssa.Value{inst.Val, storedField(field.X, apiErrorCode)}, true
+	}
+	return site{}, nil, false
+}
+
+// storedField is the value stored into the field named name of the struct base points to, and nil
+// where none is.
+func storedField(base ssa.Value, name string) ssa.Value {
+	uses := base.Referrers()
+	if uses == nil {
+		return nil
+	}
+	for _, use := range *uses {
+		field, ok := use.(*ssa.FieldAddr)
+		if !ok || field.X != base || fieldName(field) != name {
+			continue
+		}
+		for _, write := range *field.Referrers() {
+			if store, ok := write.(*ssa.Store); ok && store.Addr == field {
+				return store.Val
+			}
+		}
+	}
+	return nil
+}
+
+// fieldName is the name of the field field addresses.
+func fieldName(field *ssa.FieldAddr) string {
+	pointer, _ := field.X.Type().Underlying().(*types.Pointer)
+	if pointer == nil {
+		return ""
+	}
+	fields, _ := pointer.Elem().Underlying().(*types.Struct)
+	if fields == nil || field.Field >= fields.NumFields() {
+		return ""
+	}
+	return fields.Field(field.Field).Name()
 }
 
 func isLogCall(name string) bool {
@@ -187,8 +316,8 @@ func isLogCall(name string) bool {
 
 func run(pass *analysis.Pass) (any, error) {
 	path := pass.Pkg.Path()
-	dispatch := errorbody.ReadsPackage(path)
-	if !dispatch && (!report.InModule(path) || strings.HasPrefix(path, dispatchPrefix) || strings.HasSuffix(path, "test")) {
+	dispatch := report.DispatchProduction(path)
+	if !dispatch && (!report.InModule(path) || strings.HasPrefix(path, report.DispatchPrefix) || strings.HasSuffix(path, "test")) {
 		return nil, nil
 	}
 	built, srcFuncs := buildSSA(pass)
@@ -212,11 +341,17 @@ func run(pass *analysis.Pass) (any, error) {
 		return nil, nil
 	}
 	a.calls = make(map[token.Pos]*ssa.Call)
+	a.stores = make(map[token.Pos]*ssa.Store)
 	for _, fn := range functions {
 		for _, block := range fn.Blocks {
 			for _, inst := range block.Instrs {
-				if call, ok := inst.(*ssa.Call); ok {
-					a.calls[call.Pos()] = call
+				switch inst := inst.(type) {
+				case *ssa.Call:
+					a.calls[inst.Pos()] = inst
+				case *ssa.Store:
+					if _, field := inst.Addr.(*ssa.FieldAddr); field {
+						a.stores[inst.Pos()] = inst
+					}
 				}
 			}
 		}
@@ -228,9 +363,17 @@ func run(pass *analysis.Pass) (any, error) {
 		sites = a.refusalSites()
 	}
 	a.exportWriters()
-	if len(sites) == 0 {
-		return nil, nil
+	used := make(map[ownErrorSite]bool)
+	if len(sites) != 0 {
+		a.judge(built, functions, sites, used)
 	}
+	reportStale(pass, used)
+	return nil, nil
+}
+
+// judge reports each site whose refusal or log carries error text that no entry of the allow list
+// allows, and records in used each entry that allows one.
+func (a *analysisState) judge(built *ssa.Package, functions []*ssa.Function, sites map[token.Pos]site, used map[ownErrorSite]bool) {
 	if init := built.Func("init"); init != nil {
 		functions = append(functions, init)
 	}
@@ -247,22 +390,21 @@ func run(pass *analysis.Pass) (any, error) {
 	for _, fn := range functions {
 		for _, block := range fn.Blocks {
 			for _, inst := range block.Instrs {
-				call, ok := inst.(ssa.CallInstruction)
-				if !ok {
-					continue
-				}
-				s, ok := sites[call.Pos()]
+				s, args, ok := siteOf(inst, sites)
 				if !ok || s.sink.message < 0 {
 					continue
 				}
-				if a.sinkFlow(fn, call.Common(), s, true).Source && !allowed(pass, s) {
-					reportAtSink(pass, s)
+				if a.sinkFlow(fn, args, s, true).Source {
+					if entry, ok := allowed(a.pass, s, args, block); ok {
+						used[entry] = true
+					} else {
+						reportAtSink(a.pass, s)
+					}
 				}
-				delete(sites, call.Pos())
+				delete(sites, inst.Pos())
 			}
 		}
 	}
-	return nil, nil
 }
 
 // buildSSA builds the SSA of the package the way buildssa.Analyzer does, and answers it with the
@@ -298,15 +440,12 @@ func buildSSA(pass *analysis.Pass) (*ssa.Package, []*ssa.Function) {
 	return built, functions
 }
 
-// sinkFlow is the error text that call, the call at s, writes into its refusal or log: a source
-// in the function itself, and the parameters of fn from which the text comes. concrete reads the
-// closure bindings fn was made with, so it finds the text of a closure's captured variable.
-func (a *analysisState) sinkFlow(fn *ssa.Function, call *ssa.CallCommon, s site, concrete bool) flow {
+// sinkFlow is the error text that the site s, whose sink counts args, writes into its refusal or
+// log: a source in the function itself, and the parameters of fn from which the text comes.
+// concrete reads the closure bindings fn was made with, so it finds the text of a closure's
+// captured variable.
+func (a *analysisState) sinkFlow(fn *ssa.Function, args []ssa.Value, s site, concrete bool) flow {
 	q := trace{analysis: a, fn: fn, seen: make(map[visit]bool), concrete: concrete}
-	args := call.Args
-	if !call.IsInvoke() && call.Signature().Recv() != nil {
-		args = args[1:]
-	}
 	i := s.sink.message
 	if i >= len(args) {
 		return flow{}
@@ -353,10 +492,10 @@ func (q *trace) builder(value ssa.Value) (found flow) {
 func reportAtSink(pass *analysis.Pass, s site) {
 	switch s.sink.kind {
 	case logSink:
-		report.Reportf(pass, s.call.Pos(), "error text in a refusal log: log structured fields instead")
+		report.Reportf(pass, s.at, "error text in a refusal log: log structured fields instead")
 	case builderSink:
-		report.Reportf(pass, s.call.Pos(), "error text in a refusal body: use a fixed message")
+		report.Reportf(pass, s.at, "error text in a refusal body: use a fixed message")
 	default:
-		report.Reportf(pass, s.call.Pos(), "error text in a refusal message: use a fixed message")
+		report.Reportf(pass, s.at, "error text in a refusal message: use a fixed message")
 	}
 }

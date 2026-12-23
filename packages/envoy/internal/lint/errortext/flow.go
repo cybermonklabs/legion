@@ -37,6 +37,7 @@ type analysisState struct {
 	imports       map[*types.Func][]flow
 	closures      map[*ssa.Function]*ssa.MakeClosure
 	calls         map[token.Pos]*ssa.Call            // the package's calls, by their opening parenthesis
+	stores        map[token.Pos]*ssa.Store           // the package's stores into a field, by their position
 	writers       map[*types.Func]*refusalWriterFact // functions of this package that write a refusal from their parameters
 	writerImports map[*types.Func]*refusalWriterFact // the same, read from the facts of the packages this one imports
 }
@@ -267,9 +268,9 @@ func (q *trace) field(base ssa.Value, index int) flow {
 	switch {
 	case pkg == apiPackage && name == "brokerRefusalV2" && field == "Error":
 		return flow{Source: true} // decoded secrets broker text
-	case pkg == dispatchPrefix+"cipher" && name == "Error" && field == "Body":
+	case pkg == report.DispatchPrefix+"cipher" && name == "Error" && field == "Body":
 		return flow{Source: true} // raw secrets broker answer
-	case pkg == dispatchPrefix+"githubapp" && (name == "StatusError" || name == "RateLimitError") && field == "Body":
+	case pkg == report.DispatchPrefix+"githubapp" && (name == "StatusError" || name == "RateLimitError") && field == "Body":
 		return flow{Source: true} // raw GitHub answer
 	case pkg == "github.com/jackc/pgx/v5/pgconn" && name == "PgError":
 		switch field {
@@ -351,7 +352,7 @@ func (q *trace) call(call *ssa.CallCommon, result int) flow {
 				return flow{Source: true}
 			}
 			path, t := namedType(recv.Type())
-			if path == dispatchPrefix+"githubapp" && (t == "StatusError" || t == "RateLimitError") && name == "Message" {
+			if path == report.DispatchPrefix+"githubapp" && (t == "StatusError" || t == "RateLimitError") && name == "Message" {
 				return flow{Source: true} // reads GitHub's message from Body
 			}
 		}

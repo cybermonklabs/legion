@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -376,7 +375,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		nearCopyRecord = newNearCopyCheckRow(s.newNearCopyRowID(), input.Project, actor, input.Title, spec, parentKey, outcome.Check)
 		if len(outcome.Refuse) > 0 {
 			if s.recordNearCopyRefusal(r.Context(), nearCopyRecord, outcome.Check) {
-				apirefusal.WriteBody(w, r, requestRefusalForm(r), apicode.PossibleDuplicate, 0, func(name string) any {
+				writeBody(w, r, apicode.PossibleDuplicate, 0, func(name string) any {
 					return issueDuplicateError{
 						Candidates: outcome.Refuse,
 						Code:       name,

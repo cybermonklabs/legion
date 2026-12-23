@@ -159,7 +159,7 @@ type issueClaimedError struct {
 func (s *server) writeClaimError(w http.ResponseWriter, r *http.Request, err error) {
 	var conflict *claimConflict
 	if errors.As(err, &conflict) {
-		apirefusal.WriteBody(w, r, requestRefusalForm(r), apicode.IssueClaimed, 0, func(name string) any {
+		writeBody(w, r, apicode.IssueClaimed, 0, func(name string) any {
 			return issueClaimedError{
 				Claim: &conflict.claim,
 				Code:  name,
@@ -808,7 +808,7 @@ func (s *server) answerContendedClaim(w http.ResponseWriter, r *http.Request, ke
 		message = claimHolder(current.Actor, "") + " holds the claim on " + key +
 			" as of this read; it changed twice while this request ran, so nothing was applied — read the issue and try again"
 	}
-	apirefusal.WriteBody(w, r, requestRefusalForm(r), apicode.ClaimContended, 0, func(name string) any {
+	writeBody(w, r, apicode.ClaimContended, 0, func(name string) any {
 		return issueClaimedError{
 			Claim: current,
 			Code:  name,

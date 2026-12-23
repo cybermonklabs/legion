@@ -370,11 +370,11 @@ func progressTasks(read map[string]any) string {
 // of its error, and never by the error's text, which can name a member of the answer
 // (logMisnamedAbsent).
 func TestAMisnamedPastTimeAnswerLogsNoErrorText(t *testing.T) {
-	// Not parallel: r2Capture swaps the default logger (logtest.SetDefault).
-	logged := r2Capture(t)
-	logMisnamedAbsent("GET /api/v1/issues/{key}", fmt.Errorf("member %s: %w", r2Canary, context.Canceled))
+	// Not parallel: captureDefaultLog swaps the default logger (logtest.SetDefault).
+	logged := captureDefaultLog(t)
+	logMisnamedAbsent("GET /api/v1/issues/{key}", fmt.Errorf("member %s: %w", plantedCredential, context.Canceled))
 	logs := logged.String()
-	if strings.Contains(logs, r2Canary) {
+	if strings.Contains(logs, plantedCredential) {
 		t.Errorf("the line holds the error's text: %s", logs)
 	}
 	for _, want := range []string{"route=", "GET /api/v1/issues/{key}", "*fmt.wrapError", "context.Canceled", "as_of_answer.go:"} {

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -35,7 +36,7 @@ func refusedByTheGate(route apiRoute, response *httptest.ResponseRecorder) bool 
 		notFound, noun := sightNotFound(route)
 		code, message = notFound, noun+" not found"
 	}
-	name, status, _ := codePair(route.Version, code)
+	name, status, _ := apirefusal.VersionPair(route.Version.form(), code)
 	refusal := gateRefusalOf(response)
 	return response.Code == status && refusal.Code == name && (message == "" || refusal.Error == message)
 }
@@ -305,7 +306,7 @@ func TestTheGateRefusesBeforeTheRouteDecodesOrClaimsAKey(t *testing.T) {
 		key := uuid.NewString()
 		hidden := f.keyedWrite(write.method, at(f.hidden.issue), write.undecodable, key, sightOutsider)
 		missing := f.keyedWrite(write.method, at(sightHidden+"-1999999999"), write.undecodable, uuid.NewString(), sightOutsider)
-		gateCode, _, _ := codePair(apiV2, apicode.IssueNotFound)
+		gateCode, _, _ := apirefusal.VersionPair(apirefusal.V2, apicode.IssueNotFound)
 		answered, want := hidden.Code == http.StatusNotFound && gateRefusalOf(hidden).Code == gateCode, "the gate's 404"
 		if !write.gate {
 			answered, want = hidden.Code == http.StatusBadRequest, "the decoder's 400"

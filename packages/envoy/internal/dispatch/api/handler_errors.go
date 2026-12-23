@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"reflect"
 	"runtime"
 	"strconv"
 	"strings"
@@ -119,7 +118,7 @@ func preconditionBody(currentDocument string, mismatches []model.EditPreconditio
 // writeEditPrecondition answers r with the 409 PRECONDITION_FAILED body, named and given its
 // status as r's version answers PRECONDITION_FAILED.
 func writeEditPrecondition(w http.ResponseWriter, r *http.Request, body editPreconditionError) {
-	apirefusal.WriteBody(w, r, requestRefusalForm(r), apicode.PreconditionFailed, 0, func(name string) any {
+	writeBody(w, r, apicode.PreconditionFailed, 0, func(name string) any {
 		body.Code = name
 		return body
 	})
@@ -164,7 +163,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	// request's own transaction, which stands open while this writes it.
 	var formRefusal *specFormRefusal
 	if errors.As(err, &formRefusal) {
-		apirefusal.WriteBody(w, r, requestRefusalForm(r), apicode.SpecForm, 0, func(name string) any {
+		writeBody(w, r, apicode.SpecForm, 0, func(name string) any {
 			return formRefusal.body(name)
 		})
 		return
@@ -192,7 +191,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		}
 		writeError(w, r, apiErr.code, apiErr.message)
 		// A 500 the handler named is a server fault like any other, so the operator's log shows it.
-		if name, status, _ := codePair(requestAPIVersion(r), apiErr.code); status == http.StatusInternalServerError && !closed {
+		if name, status, _ := apirefusal.VersionPair(requestAPIVersion(r).form(), apiErr.code); status == http.StatusInternalServerError && !closed {
 			s.logHandlerError(r, slog.LevelError, "dispatch: API handler failed", err, "code", name)
 		}
 		return
@@ -200,7 +199,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	// A write that R24 refuses names each issue that holds the rule (parent_status_rule.go).
 	var conflict *parentStatusConflict
 	if errors.As(err, &conflict) {
-		apirefusal.WriteBody(w, r, requestRefusalForm(r), apicode.ParentStatusConflict, 0, func(name string) any {
+		writeBody(w, r, apicode.ParentStatusConflict, 0, func(name string) any {
 			return conflict.body(name)
 		})
 		return
@@ -212,7 +211,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	var deleted *artifactDeletedRefusal
 	if errors.As(err, &deleted) {
 		w.Header().Set("Cache-Control", "no-store")
-		apirefusal.WriteBody(w, r, requestRefusalForm(r), apicode.ArtifactDeleted, 0, func(name string) any {
+		writeBody(w, r, apicode.ArtifactDeleted, 0, func(name string) any {
 			return deleted.body(name)
 		})
 		return
@@ -221,7 +220,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	// (refuseOpenForeignChildren in issue_parent.go).
 	var open openForeignChildrenError
 	if errors.As(err, &open) {
-		apirefusal.WriteBody(w, r, requestRefusalForm(r), apicode.ForeignChildOpen, 0, func(name string) any {
+		writeBody(w, r, apicode.ForeignChildOpen, 0, func(name string) any {
 			return open.body(name)
 		})
 		return
@@ -271,7 +270,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	var lostEdit *docs.ErrEditLost
 	if errors.As(err, &lostEdit) {
-		apirefusal.WriteBody(w, r, requestRefusalForm(r), apicode.EditLostToConcurrentChange, 0, func(name string) any {
+		writeBody(w, r, apicode.EditLostToConcurrentChange, 0, func(name string) any {
 			body := editLostError{
 				Code:         name,
 				Error:        lostEdit.Error(),
@@ -470,12 +469,11 @@ func (s *server) logHandlerError(r *http.Request, level slog.Level, message stri
 	s.log().Log(context.Background(), level, message, args...)
 }
 
-// handlerErrorWriters are forwarding helpers handlerSite reads past to find the handler's call.
-// Method expressions keep this list checked by the compiler; init avoids an initialization cycle.
-var handlerErrorWriters = map[string]bool{}
-
 func init() {
-	forwarding := []any{
+	// The writers that answer a refusal or a handler's error for their caller, so the site each
+	// log line names is that caller: a refusal's (apirefusal.CallerSite) and a handler error's
+	// (handlerSite).
+	apirefusal.Forwards(
 		(*server).writeHandlerError,
 		(*server).writeAuthenticationError,
 		(*server).writeClaimError,
@@ -492,13 +490,10 @@ func init() {
 		(*server).refuseStatusChangeKey,
 		(*server).refuseKeyed,
 		(*server).refusePriorityWrite,
-	}
-	for _, writer := range forwarding {
-		handlerErrorWriters[runtime.FuncForPC(reflect.ValueOf(writer).Pointer()).Name()] = true
-	}
-	// A refusal's own log line names the caller of each of these too (apirefusal.CallerSite), and
-	// the caller of the three writers that pass a refusal straight on to apirefusal.
-	apirefusal.Forwards(append(forwarding, writeError, writeErrorAt, writeVersionedError)...)
+		writeError,
+		writeErrorAt,
+		writeBody,
+	)
 }
 
 // handlerSite returns the function and line that handed an error to the forwarding helpers.
@@ -510,7 +505,7 @@ func handlerSite() string {
 	for {
 		frame, more := frames.Next()
 		switch {
-		case handlerErrorWriters[frame.Function]:
+		case apirefusal.IsForwarder(frame.Function):
 			writing = true
 		case writing:
 			function := frame.Function[strings.LastIndexByte(frame.Function, '/')+1:]
@@ -542,7 +537,8 @@ func refusalWords[T error](err, sentinel error) (string, bool) {
 // it with the entries of the steps that committed (writeStatusChangeRefusal). outer is the writer
 // of the request it answers for, where there is one: Unwrap hands it to the walk of
 // accesslog.MarkClosedByClient, so a request its client closed is logged 499 with no ERROR line
-// through this writer too.
+// through this writer too, and to accesslog.NoteRefusal's, whose last note the request's line
+// names, so the caller's own write of the answer it sends names that answer's code.
 type errorAnswer struct {
 	outer  http.ResponseWriter
 	header http.Header
@@ -564,11 +560,6 @@ func (a *errorAnswer) RecordRefusalCode(code apicode.Code, callStatus int) {
 	a.code, a.callStatus = code, callStatus
 }
 
-// HoldRefusal notes nothing on the request's line, so that it implements accesslog.RefusalHolder:
-// the answer is not sent as written, and the caller's own write of the answer it sends notes that
-// answer's code.
-func (a *errorAnswer) HoldRefusal(string) {}
-
 // Unwrap is the request's writer (outer), nil where errorAnswer answers for no request.
 func (a *errorAnswer) Unwrap() http.ResponseWriter { return a.outer }
 
@@ -583,7 +574,7 @@ type ambiguousTargetError struct {
 // writeAmbiguousTarget serves a quote that resolved in several places: the caller picks one by
 // the candidates' positions, or narrows the quote.
 func writeAmbiguousTarget(w http.ResponseWriter, r *http.Request, message string, candidates []pmdoc.Candidate) {
-	apirefusal.WriteBody(w, r, requestRefusalForm(r), apicode.TargetAmbiguous, 0, func(name string) any {
+	writeBody(w, r, apicode.TargetAmbiguous, 0, func(name string) any {
 		return ambiguousTargetError{
 			Candidates: candidates,
 			Code:       name,

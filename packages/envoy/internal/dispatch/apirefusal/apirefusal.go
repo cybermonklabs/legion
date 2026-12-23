@@ -6,12 +6,11 @@
 // body with a code and an error member is written through Write, WriteAt or WriteBody, and
 // ErrorBody has one literal, in this package.
 //
-// It is a leaf: it imports the standard library, apicode, accesslog, dispatchwire and pgx's pgconn
-// alone, so packages that cannot call into package api (identity, docs, githubapi, routes) write
-// their refusals through it too. Each writer notes the name it wrote on the writer it writes to
-// (accesslog.NoteRefusal), before it writes a byte, so a request's access-log line names the
-// refusal the request is sent and none written into an answer it is not sent. The form a refusal
-// is written in is the caller's to name (Form), since this package reads no mount.
+// It imports no package that writes a refusal, so every package that writes one, those package api
+// imports among them, writes it through this one. Each writer notes the name it wrote on the
+// writer it writes to (accesslog.NoteRefusal), before it writes a byte, so a request's access-log
+// line names the refusal the request is sent and none written into an answer it is not sent. The
+// form a refusal is written in is the caller's to name (Form), since this package reads no mount.
 package apirefusal
 
 import (
@@ -21,6 +20,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/sjawhar/envoy/dispatchwire"
@@ -127,8 +127,8 @@ func WriteAt(w http.ResponseWriter, r *http.Request, form Form, code apicode.Cod
 // and reports a violation to the route's policy (WithRoutePolicy), so the code a client reads, the
 // code the route's declared set was checked against and the code the writer records are one
 // value. A struct field encoded as Code or CODE does not name the member, which clients read
-// exactly as "code". In the form V2Problem a body that holds a member of the problem's own
-// (type, title, status or detail) is not sent either (ProblemOf).
+// exactly as "code". In the form V2Problem a body that holds a member of the problem's header
+// (ProblemHeaderMembers) is not sent either (ProblemOf).
 func WriteBody(w http.ResponseWriter, r *http.Request, form Form, code apicode.Code, callStatus int, build func(name string) any) {
 	respond(w, r, form, code, callStatus, build, true)
 }
@@ -195,7 +195,7 @@ func Title(code apicode.Code, status int) string {
 
 // errProblemMember is a body that holds a member of a problem's own, which the problem's header
 // would hide.
-var errProblemMember = errors.New("the body holds a member the problem's header writes (type, title, status or detail)")
+var errProblemMember = errors.New("the body holds a member of the problem's header")
 
 // errNoMessage is a body with no error string, which a problem's detail repeats.
 var errNoMessage = errors.New("the body has no error member that is a string")
@@ -203,28 +203,35 @@ var errNoMessage = errors.New("the body has no error member that is a string")
 // errNoObject is a body that is not one JSON object.
 var errNoObject = errors.New("the body is no JSON object")
 
+// ProblemHeaderMembers is the members of an RFC 9457 problem's header, in the order ProblemOf
+// writes them before the members of the body it is given, which may hold none of them.
+func ProblemHeaderMembers() [4]string {
+	return [4]string{"type", "title", "status", "detail"}
+}
+
 // ProblemOf is the RFC 9457 problem a refusal body becomes on /api/v2: body is the encoded JSON
 // object a writer made (an ErrorBody, or a richer body), name the code's /api/v2 name, title the
-// problem's title (Title) and status the HTTP status. The problem is the members type
-// (dispatchwire.ProblemType of name), title, status and detail, in that order, and then every
-// member of body as body has them, in their order and with their bytes, then one newline; detail
-// is the bytes of the body's error member. So a plain refusal's problem is the bytes of
-// dispatchwire.Problem encoded, and a rich body keeps every member it carries. The live writer
-// and a replay of a refusal an earlier build kept both make a problem here alone. It refuses a
-// body that is not one JSON object, one whose error member is missing or no string, and one that
-// holds type, title, status or detail already.
+// problem's title (Title) and status the HTTP status. The problem is the members of its header
+// (ProblemHeaderMembers): type (dispatchwire.ProblemType of name), title, status and detail, and
+// then every member of body as body has them, in their order and with their bytes, then one
+// newline; detail is the bytes of the body's error member. So a plain refusal's problem is the
+// bytes of dispatchwire.Problem encoded, and a rich body keeps every member it carries. The live
+// writer and a replay of a refusal an earlier build kept both make a problem here alone. It refuses
+// a body that is not one JSON object, one whose error member is missing or no string, and one that
+// holds a member of the header already.
 func ProblemOf(name, title string, status int, body []byte) ([]byte, error) {
-	members, err := objectMembers(body)
+	members, err := ObjectMembers(body)
 	if err != nil {
 		return nil, err
 	}
+	header := ProblemHeaderMembers()
 	var detail json.RawMessage
 	for _, member := range members {
-		switch member.key {
-		case "type", "title", "status", "detail":
+		if slices.Contains(header[:], member.Name) {
 			return nil, errProblemMember
-		case "error":
-			detail = member.value
+		}
+		if member.Name == "error" {
+			detail = member.Value
 		}
 	}
 	if len(detail) == 0 || detail[0] != '"' {
@@ -232,52 +239,40 @@ func ProblemOf(name, title string, status int, body []byte) ([]byte, error) {
 	}
 	typeURI, _ := json.Marshal(dispatchwire.ProblemType(name)) // a string always encodes
 	titleText, _ := json.Marshal(title)
-	var out bytes.Buffer
-	out.WriteString(`{"type":`)
-	out.Write(typeURI)
-	out.WriteString(`,"title":`)
-	out.Write(titleText)
-	out.WriteString(`,"status":`)
-	out.WriteString(strconv.Itoa(status))
-	out.WriteString(`,"detail":`)
-	out.Write(detail)
-	for _, member := range members {
-		key, _ := json.Marshal(member.key)
-		out.WriteByte(',')
-		out.Write(key)
-		out.WriteByte(':')
-		out.Write(member.value)
+	values := [len(header)]json.RawMessage{typeURI, titleText, []byte(strconv.Itoa(status)), detail}
+	problem := make([]Member, 0, len(header)+len(members))
+	for i, memberName := range header {
+		problem = append(problem, Member{Name: memberName, Value: values[i]})
 	}
-	out.WriteString("}\n")
-	return out.Bytes(), nil
+	return append(JoinMembers(append(problem, members...)), '\n'), nil
 }
 
-// member is one member of a JSON object, its value's bytes as the object holds them.
-type member struct {
-	key   string
-	value json.RawMessage
+// Member is one member of a JSON object: its name, and its value's bytes as the object holds them.
+type Member struct {
+	Name  string
+	Value json.RawMessage
 }
 
-// objectMembers is the members of the JSON object body, in their order, each value's bytes as
-// body holds them; an error for a body that is not one JSON object, white space aside.
-func objectMembers(body []byte) ([]member, error) {
+// ObjectMembers is the members of the JSON object body, in their order; an error for a body that is
+// not one whole JSON object, white space aside.
+func ObjectMembers(body []byte) ([]Member, error) {
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	start, err := decoder.Token()
 	if err != nil || start != json.Delim('{') {
 		return nil, errNoObject
 	}
-	var members []member
+	var members []Member
 	for decoder.More() {
 		token, err := decoder.Token()
 		if err != nil {
 			return nil, errNoObject
 		}
-		key, _ := token.(string)
+		name, _ := token.(string)
 		var value json.RawMessage
 		if err := decoder.Decode(&value); err != nil {
 			return nil, errNoObject
 		}
-		members = append(members, member{key: key, value: value})
+		members = append(members, Member{Name: name, Value: value})
 	}
 	if end, err := decoder.Token(); err != nil || end != json.Delim('}') {
 		return nil, errNoObject
@@ -286,6 +281,24 @@ func objectMembers(body []byte) ([]member, error) {
 		return nil, errNoObject
 	}
 	return members, nil
+}
+
+// JoinMembers is the JSON object of members, in their order, each value as its bytes are, with
+// nothing between the members.
+func JoinMembers(members []Member) []byte {
+	var object bytes.Buffer
+	object.WriteByte('{')
+	for i, member := range members {
+		if i > 0 {
+			object.WriteByte(',')
+		}
+		name, _ := json.Marshal(member.Name) // a string always encodes
+		object.Write(name)
+		object.WriteByte(':')
+		object.Write(member.Value)
+	}
+	object.WriteByte('}')
+	return object.Bytes()
 }
 
 // codeProblem is why the encoded body does not name the code name, and "" where it does.
@@ -394,16 +407,26 @@ func codePair(form Form, code apicode.Code, callStatus int) (name string, status
 	case code.IsFrame() || code.IsZero():
 		return "", 0, false
 	}
-	switch form.Names() {
-	case V1:
-		name, status, answers = code.V1Name(), code.V1Status(), code.InV1()
-	case V2:
-		name, status, answers = code.Name(), code.Status(), code.InV2()
-	}
+	name, status, answers = VersionPair(form, code)
 	if code.StatusFromCall() {
 		status = callStatus
 	}
 	return name, status, answers && code.StatusFromCall() == (callStatus != 0)
+}
+
+// VersionPair is the name and status the version whose names form answers (Names) gives code in
+// apicode's table, and whether that version answers it. A code whose status is the call's answers
+// with status 0; a server, relayed or frame code, which no version's table holds, and every code of
+// a form this package does not know, are answered by none (RenderCode answers a server or relayed
+// code in every form).
+func VersionPair(form Form, code apicode.Code) (name string, status int, answers bool) {
+	switch form.Names() {
+	case V1:
+		return code.V1Name(), code.V1Status(), code.InV1()
+	case V2:
+		return code.Name(), code.Status(), code.InV2()
+	}
+	return "", 0, false
 }
 
 // internalPair is what a refusal the writer cannot send as asked is written as: INTERNAL 500 of

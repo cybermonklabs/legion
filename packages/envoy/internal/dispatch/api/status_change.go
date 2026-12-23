@@ -48,7 +48,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -957,7 +956,7 @@ func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 	}
 	var conflict *parentStatusConflict
 	if errors.As(err, &conflict) {
-		apirefusal.WriteBody(w, r, requestRefusalForm(r), apicode.ParentStatusConflict, 0, func(name string) any {
+		writeBody(w, r, apicode.ParentStatusConflict, 0, func(name string) any {
 			body := conflict.body(name)
 			return statusChangeConflict{Code: body.Code, Error: body.Error, Issues: body.Issues, Changed: changed}
 		})
@@ -974,7 +973,7 @@ func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 	maps.Copy(w.Header(), refused.header)
 	// The refusal's code and call status are the ones the writer rendered into refused, not read
 	// back from its body, so ANSWER_NOT_KEPT keeps the status of the answer it could not keep.
-	apirefusal.WriteBody(w, r, requestRefusalForm(r), refused.code, refused.callStatus, func(name string) any {
+	writeBody(w, r, refused.code, refused.callStatus, func(name string) any {
 		return statusChangeRefusal{Code: name, Error: body.Error, Changed: changed}
 	})
 }

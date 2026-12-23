@@ -124,7 +124,7 @@ var versionHeaders = [...]string{"Deprecation", "Link", "Sunset"}
 // continue before sending it (Expect: 100-continue) and was never told: it sends nothing, and the
 // first read would tell it to send all of it. The drain refuses from inside the answer's writer,
 // which keeps the request it serves for the refusal's writer (drainingWriter.req), and the mount
-// builds it with the form its route's refusals take (writeVersionedError, apiRoute.refusalForm) and
+// builds it with the form its route's refusals take (apiRoute.refusalForm) and
 // the route's own body bound (apiRoute.BodyLimit).
 func (s *server) drainBeforeAnswer(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	form, limit, tooLarge := route.refusalForm(), route.BodyLimit.Bytes, route.BodyLimit.TooLarge
@@ -224,7 +224,7 @@ func (w *drainingWriter) begin(status int) {
 			header[name] = kept[index]
 		}
 	}
-	writeVersionedError(w.ResponseWriter, w.req, w.form, w.tooLarge.code, 0, w.tooLarge.message)
+	apirefusal.WriteAt(w.ResponseWriter, w.req, w.form, w.tooLarge.code, 0, w.tooLarge.message)
 	w.replaced = true
 }
 

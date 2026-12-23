@@ -141,6 +141,69 @@
       "pull_request": 11667
     }
   },
+  "v1/broker-route-browser-sign-in": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-requests/rec1/state\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"BROWSER_SIGN_IN_REQUIRED\",\"error\":\"this request presents a box sign-in token with approve; sign in to Dispatch in a browser to use this credential route\"}\n"
+  },
+  "v1/broker-route-browser-sign-in-repeat": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-requests/rec1/state\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"BROWSER_SIGN_IN_REQUIRED\",\"error\":\"this request presents a box sign-in token with approve; sign in to Dispatch in a browser to use this credential route\"}\n"
+  },
+  "v1/broker-route-invalid-decision": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-requests/rec1/state\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"INVALID_DECISION\",\"error\":\"request body must be a JSON object\"}\n"
+  },
+  "v1/broker-route-invalid-decision-repeat": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {
+      "Idempotency-Replayed": [
+        "?1"
+      ],
+      "Link": [
+        "\u003c/api/v2/credential-requests/rec1/state\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"INVALID_DECISION\",\"error\":\"request body must be a JSON object\"}\n"
+  },
+  "v1/broker-route-too-large": {
+    "status": 413,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-requests/rec1/state\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"REQUEST_TOO_LARGE\",\"error\":\"request body exceeds 1048576 bytes\"}\n"
+  },
+  "v1/broker-route-too-large-repeat": {
+    "status": 413,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-requests/rec1/state\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"REQUEST_TOO_LARGE\",\"error\":\"request body exceeds 1048576 bytes\"}\n"
+  },
   "v1/broker-undeclared": {
     "status": 409,
     "content_type": "application/json",
@@ -284,6 +347,19 @@
       "pull_request": 11667
     }
   },
+  "v1/kept-own-broker-route-refusal-replayed": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {
+      "Idempotency-Replayed": [
+        "?1"
+      ],
+      "Link": [
+        "\u003c/api/v2/credential-requests/rec1/state\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"INVALID_DECISION\",\"error\":\"request body must be a JSON object\"}\n"
+  },
   "v1/kept-refusal-replayed": {
     "status": 400,
     "content_type": "application/json",
@@ -306,6 +382,23 @@
       ]
     },
     "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"the Envoy listener did not say who holds legion-test-test-1-reviewer\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/kept-source-sync-access-replayed": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {
+      "Idempotency-Replayed": [
+        "?1"
+      ],
+      "Link": [
+        "\u003c/api/v2/projects/CORE/architecture-syncs\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"SOURCE_ACCESS\",\"error\":\"Dispatch cannot read branch main of legion/arch: the branch does not exist\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
       "pull_request": 11667
