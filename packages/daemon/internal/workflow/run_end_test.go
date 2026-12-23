@@ -8,12 +8,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// If this test fails because it is brittle, delete it.
 // Every move of the table that leaves a step names the end of the run it leaves: the result the
 // table's trigger gives it, which the record does not hold, so a move that named none would end
 // its run stopped whatever it was. Each row is moved on an issue of its own, standing at the
@@ -87,6 +89,7 @@ func TestEveryMoveOutOfAStepNamesItsEnd(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A move whose start an open Dispatch child holds (dispatch://INFRA-3320 R9) ends the step it
 // leaves as the move it holds would: the tester's pass passed, a request for changes failed. The
 // parent's wait in awaiting_children follows the step, and it runs no step of its own. With the

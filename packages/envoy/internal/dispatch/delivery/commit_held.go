@@ -7,12 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
-// commit_held.go holds the two reads the result handler makes before it stores a check result
-// (api/results_linked.go, refuseUnknownCommit): whether a repository holds a commit at all, and whether
-// a pull request an issue links is open or merged, which says whether that pull request's
-// repository is one a result of the issue may name a commit of. Neither is an answer about a
-// branch, which branch.go owns alone, and neither keeps anything: GitHub is asked each time.
-
 // RepositoryHoldsCommit answers whether repoFull holds sha, through the App: it mints the
 // repository's installation token, through the repositoryRead prologue askGitHubCommitOnBranch
 // and readRepository share, and makes githubapp.Client.HasCommit's read.

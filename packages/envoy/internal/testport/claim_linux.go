@@ -13,9 +13,6 @@ import (
 	"syscall"
 )
 
-// claimDraws is how many addresses Claim draws before it gives up: an address a live process
-// holds is drawn again, and with 16,516,096 to draw from, this many held in a row means the draw
-// is broken (one that gives the same address every time), not that the machine is full.
 const claimDraws = 64
 
 // ClaimFrom is Claim with each address drawn from draw rather than LoopbackIP, so a test can
@@ -45,10 +42,6 @@ func ClaimFrom(dir string, owner int, draw func() net.IP) (string, error) {
 	return "", fmt.Errorf("no loopback address claimed in %d draws: a live process held each one drawn, the last %s", claimDraws, held)
 }
 
-// ownClaimDir makes dir, a directory only this user may enter, when it is missing, and refuses it
-// unless it is one: a directory, not a link to one, owned by this user, with mode 0700. ClaimDir
-// is a fixed path in the shared /tmp, so another user can make it first: with mode 0755 to refuse
-// every claim, or 0777 to remove claims or plant them.
 func ownClaimDir(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("make the loopback claims directory: %w", err)
@@ -80,12 +73,6 @@ func kindOf(info fs.FileInfo) string {
 	}
 }
 
-// lockClaimDir takes an exclusive flock(2) on dir, which claim, sweep and Release each hold while
-// they read a claim and then write or remove it, so no two of them, in this process or another,
-// decide on one claim at once. flock locks the open file and each call opens dir anew, so two
-// goroutines of one process exclude each other too. The lock is on dir itself, which nothing here
-// removes or replaces, so it adds no file that sweep would meet. ClaimFrom refuses a directory
-// ownClaimDir refuses before it takes the lock. Closing the returned file releases the lock.
 func lockClaimDir(dir string) (*os.File, error) {
 	directory, err := os.Open(dir)
 	if err != nil {
@@ -104,9 +91,6 @@ func lockClaimDir(dir string) (*os.File, error) {
 	}
 }
 
-// sweep removes claims whose records are abandoned or whose processes no longer run. It is
-// housekeeping: an entry it cannot read or remove is left for a later sweep, and claim takes a
-// stale claim it meets anyway.
 func sweep(dir string) {
 	directory, err := lockClaimDir(dir)
 	if err != nil {
@@ -126,8 +110,6 @@ func sweep(dir string) {
 	}
 }
 
-// claim creates path holding owner's id, and reports whether it now holds it: false when a live
-// process holds the claim. An abandoned record or a claim naming an exited process is replaced.
 func claim(path string, owner int) (bool, error) {
 	directory, err := lockClaimDir(filepath.Dir(path))
 	if err != nil {
@@ -143,7 +125,6 @@ func claim(path string, owner int) (bool, error) {
 				err = closeErr
 			}
 			if err != nil {
-				// The directory lock keeps another owner from replacing our new record before rollback.
 				writeErr := fmt.Errorf("write the claim %s: %w", path, err)
 				if removeErr := os.Remove(path); removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) {
 					return false, errors.Join(writeErr, fmt.Errorf("remove the incomplete claim %s: %w", path, removeErr))
@@ -164,9 +145,6 @@ func claim(path string, owner int) (bool, error) {
 	}
 }
 
-// readClaimPID accepts only a positive canonical decimal PID followed by one newline. Zero means
-// an abandoned record; read errors remain errors. Callers hold the writer's directory lock, so a
-// partial record cannot belong to a cooperating writer that is still writing.
 func readClaimPID(path string) (int, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -181,7 +159,6 @@ func readClaimPID(path string) (int, error) {
 			return 0, nil
 		}
 		pid = pid*10 + int64(digit-'0')
-		// Linux's pid_t is signed 32-bit even where Go's int is wider.
 		if pid > 1<<31-1 {
 			return 0, nil
 		}
@@ -197,8 +174,6 @@ func holderRuns(path string) bool {
 	if pid == 0 {
 		return false
 	}
-	// Signal 0 checks the process without signalling it: no error, or EPERM for another user's
-	// process, means it runs.
 	err = syscall.Kill(pid, 0)
 	return err == nil || errors.Is(err, syscall.EPERM)
 }
