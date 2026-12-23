@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -791,16 +792,28 @@ func RequireCopyFenceKept(t testing.TB, leader *bus.Client, subject string, cras
 // the renewal.
 func LogTakeovers(t testing.TB, exchanges []Exchange, renewed map[uint32]time.Time) {
 	t.Helper()
+	raw, err := json.Marshal(struct {
+		Renewed   map[uint32]time.Time `json:"renewed"`
+		Exchanges []Exchange           `json:"exchanges"`
+	}{renewed, exchanges})
+	if err != nil {
+		t.Fatalf("encode takeover exchanges: %v", err)
+	}
+	t.Logf("takeover exchanges JSON: %s", raw)
 	for _, slot := range slices.Sorted(maps.Keys(renewed)) {
 		read, key, n := DirectLastGet(LivenessStream, LivenessSubject(store.LivenessKey(slot))), StateSubject(store.OwnerKey(slot)), 0
-		var gone, start, owner *Exchange
+		var present, gone, start, owner *Exchange
 		for i := range exchanges {
 			e := &exchanges[i]
 			switch {
 			case gone == nil && e.Subject == read:
 				n++
-				if last, ok := e.Last(); ok && strings.HasPrefix(last.Status, "NATS/1.0 404") {
-					gone = e
+				if last, ok := e.Last(); ok {
+					if strings.HasPrefix(last.Status, "NATS/1.0 404") {
+						gone = e
+					} else if headerValue(last.Header, "Nats-Sequence") != "" && headerValue(last.Header, "KV-Operation") == "" {
+						present = e
+					}
 				}
 			case gone != nil && start == nil && e.Subject == StreamInfo(StateStream) && string(e.Data) == IndexRead(key):
 				start = e
@@ -808,12 +821,26 @@ func LogTakeovers(t testing.TB, exchanges []Exchange, renewed map[uint32]time.Ti
 				owner = e
 			}
 		}
+		if present != nil {
+			answer, _ := present.Last()
+			stored, err := time.Parse(time.RFC3339Nano, headerValue(answer.Header, "Nats-Time-Stamp"))
+			if err != nil {
+				t.Fatalf("the last present liveness answer holds no stored timestamp: %v:\n%s", err, Describe([]Exchange{*present}))
+			}
+			t.Logf("the key %s: last present read written at %s (%v after renewal), answered at %s (%v after renewal), stored at %s; key age at request %v and at answer %v",
+				store.LivenessKey(slot), present.WroteAt.Format(time.RFC3339Nano), present.WroteAt.Sub(renewed[slot]), answer.ReadAt.Format(time.RFC3339Nano), answer.ReadAt.Sub(renewed[slot]), stored.Format(time.RFC3339Nano), present.WroteAt.Sub(stored), answer.ReadAt.Sub(stored))
+		} else {
+			t.Logf("the key %s: no present liveness answer precedes its gone read in the trace", store.LivenessKey(slot))
+		}
 		if gone == nil || start == nil || owner == nil {
 			t.Logf("the survivor's trace holds no liveness read that found the key %s gone, or no owner-key read or write after it", store.LivenessKey(slot))
 			continue
 		}
 		t.Logf("the key %s: last renewal before the kill at %s; found gone at the survivor's liveness read %d of it, written %v after the renewal; the takeover started %v after it and wrote the owner key %v after it",
 			store.LivenessKey(slot), renewed[slot].Format(time.RFC3339Nano), n, gone.WroteAt.Sub(renewed[slot]), start.WroteAt.Sub(renewed[slot]), owner.WroteAt.Sub(renewed[slot]))
+		answer, _ := gone.Last()
+		t.Logf("the key %s: gone read written at %s and answered at %s; key age from last renewal at request %v and at answer %v",
+			store.LivenessKey(slot), gone.WroteAt.Format(time.RFC3339Nano), answer.ReadAt.Format(time.RFC3339Nano), gone.WroteAt.Sub(renewed[slot]), answer.ReadAt.Sub(renewed[slot]))
 	}
 }
 

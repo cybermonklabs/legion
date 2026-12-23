@@ -13,8 +13,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // The order a takeover keeps among its requests, read from its replica's trace of its storage
@@ -43,7 +47,7 @@ func TakeoverWindow(t testing.TB, exchanges []Exchange, partition uint32, mailbo
 	}
 	copied := []byte(native.HeaderSourceSeq + ": " + strconv.FormatUint(src, 10) + "\r\n")
 	end := slices.IndexFunc(exchanges[gone:], func(e Exchange) bool {
-		return e.Subject == mailbox && bytes.Contains(e.Header, copied)
+		return e.Subject == mailbox && bytes.Contains(e.Header, copied) && e.Stored()
 	})
 	if end < 0 {
 		t.Fatalf("the trace holds no copy of the source at %d into %s after the liveness read:\n%s", src, mailbox, Describe(exchanges[start:]))
@@ -106,7 +110,7 @@ func RequireMailboxFenceDeletesAfterTheirReads(t testing.TB, window []Exchange, 
 			continue
 		}
 		seq := deletedSeq(t, d, del)
-		resent := previous >= 0 && len(window[previous].Replies) == 0 && deletedSeq(t, previous, window[previous]) == seq
+		resent := previous >= 0 && firstAnswer(window[previous]) >= del.Wrote && deletedSeq(t, previous, window[previous]) == seq
 		previous = d
 		if resent {
 			continue
@@ -250,46 +254,141 @@ func messageOf(data []byte) (storedMessage, error) {
 // batchCommit is the header that marks the last message of a NATS atomic batch.
 const batchCommit = "Nats-Batch-Commit:"
 
-// RequireStateFromTheWitnessedCheckpoint fails t unless window reads partition's state, and each
-// chunk of it, a direct get of envoy_fanout's stream that names the partition's checkpoint among
-// its multi_last subjects, whose answers are the state values the takeover takes, is answered with
-// the checkpoint at the witnessed revision: the sequence that the answer to the commit of the
-// checkpoint's rewrite acknowledged, read before the chunk was written.
 func RequireStateFromTheWitnessedCheckpoint(t testing.TB, window []Exchange, partition uint32) {
 	t.Helper()
 	checkpoint := StateSubject(store.CheckpointKey(partition))
+	active := find(window, Request{StateSubject(store.OwnerKey(partition)), `"phase":"active"`}, nil)
+	if active < 0 {
+		t.Fatalf("the trace holds no activation of partition %d:\n%s", partition, Describe(window))
+	}
+	witness := -1
+	var sequence uint64
+	for i, e := range window[:active] {
+		if e.Subject == checkpoint && bytes.Contains(e.Header, []byte(batchCommit)) && e.Stored() {
+			witness = i
+			reply, _ := e.Last()
+			var ack struct {
+				Sequence uint64 `json:"seq"`
+			}
+			_ = json.Unmarshal(reply.Data, &ack)
+			sequence = ack.Sequence
+		}
+	}
+	if witness < 0 {
+		t.Fatalf("partition %d activated without an acknowledged checkpoint witness:\n%s", partition, Describe(window))
+	}
+	commit := window[witness]
+	identity := headerValue(commit.Header, "Envoy-Checkpoint-Stream-Id")
+	stored := headerValue(commit.Header, "Envoy-Checkpoint-Stored-Seq")
+	if identity == "" || stored == "" {
+		t.Fatalf("partition %d's witness lacks its stored-sequence or stream-identity proof:\n%s", partition, Describe(window))
+	}
+	prefixes := []string{store.ContextPrefix(partition), "authority." + strconv.FormatUint(uint64(partition), 10) + ".", "nonce." + strconv.FormatUint(uint64(partition), 10) + "."}
+	if partition == store.RouterSlot {
+		prefixes = []string{store.RoutingPrefix}
+	}
+	listed := map[string]bool{}
+	for _, prefix := range prefixes {
+		filter := StateSubject(prefix + ">")
+		var pages []Exchange
+		for _, e := range window[witness+1 : active] {
+			var request struct {
+				Filter string `json:"subjects_filter"`
+			}
+			if e.Subject == StreamInfo(StateStream) && json.Unmarshal(e.Data, &request) == nil && request.Filter == filter {
+				pages = append(pages, e)
+			}
+		}
+		if len(pages) == 0 {
+			t.Fatalf("partition %d took an absence without a listing of %s:\n%s", partition, filter, Describe(window))
+		}
+		total := -1
+		subjects := map[string]bool{}
+		for _, e := range pages {
+			last, ok := e.Last()
+			var page struct {
+				jetstream.StreamInfo
+				Total  int             `json:"total"`
+				Offset int             `json:"offset"`
+				Error  json.RawMessage `json:"error"`
+			}
+			var request struct {
+				Offset int `json:"offset"`
+			}
+			_ = json.Unmarshal(e.Data, &request)
+			if !ok || json.Unmarshal(last.Data, &page) != nil || len(page.Error) != 0 || page.Config.Name != StateStream ||
+				page.Config.Metadata[bus.StreamIDMetadataKey] != identity || page.State.LastSeq < sequence ||
+				page.Cluster == nil || page.Cluster.Leader == "" || slices.ContainsFunc(page.Cluster.Replicas, func(peer *jetstream.PeerInfo) bool { return peer != nil && peer.Name == page.Cluster.Leader }) ||
+				page.Offset != request.Offset || page.Total < 0 || total >= 0 && total != page.Total ||
+				len(page.State.Subjects) != min(100000, page.Total-page.Offset) ||
+				e.Wrote <= firstAnswer(commit) || last.Read >= window[active].Wrote {
+				t.Fatalf("partition %d took a value or absence from an unproved listing of %s:\n%s", partition, filter, Describe(window))
+			}
+			total = page.Total
+			for subject, count := range page.State.Subjects {
+				if subjects[subject] || !bus.SubjectContains(filter, subject) || count == 0 {
+					t.Fatalf("partition %d's listing of %s holds a repeated, unrelated or empty subject:\n%s", partition, filter, Describe(window))
+				}
+				subjects[subject], listed[subject] = true, true
+			}
+		}
+		if len(subjects) != total {
+			t.Fatalf("partition %d took an absence from an incomplete listing of %s:\n%s", partition, filter, Describe(window))
+		}
+	}
+	delete(listed, checkpoint)
+	received := map[string]bool{}
 	chunks := 0
-	for c, chunk := range window {
+	for _, chunk := range window[witness+1 : active] {
 		var request struct {
 			Subjects []string `json:"multi_last"`
+			Through  uint64   `json:"up_to_seq"`
 		}
 		if chunk.Subject != "$JS.API.DIRECT.GET."+StateStream || json.Unmarshal(chunk.Data, &request) != nil || !slices.Contains(request.Subjects, checkpoint) {
 			continue
 		}
 		chunks++
-		var witnessed uint64
-		for _, e := range window[:c] {
-			last, ok := e.Last()
-			if e.Subject != checkpoint || !bytes.Contains(e.Header, []byte(batchCommit)) || !ok || last.Read >= chunk.Wrote {
+		asked, answered := map[string]bool{}, map[string]bool{}
+		for _, subject := range request.Subjects {
+			if asked[subject] || subject != checkpoint && (!listed[subject] || received[subject]) {
+				t.Fatalf("partition %d's state chunk asks for a repeated or unlisted subject:\n%s", partition, Describe(window))
+			}
+			asked[subject] = true
+		}
+		if request.Through != sequence || chunk.Wrote <= firstAnswer(commit) {
+			t.Fatalf("partition %d's state chunk does not follow its exact checkpoint witness:\n%s", partition, Describe(window))
+		}
+		for i, reply := range chunk.Replies {
+			if reply.Status != "" && reply.Status != "NATS/1.0" {
+				if i != len(chunk.Replies)-1 || !strings.HasPrefix(reply.Status, "NATS/1.0 204") || headerValue(reply.Header, "Nats-Num-Pending") != "0" || len(answered) != len(asked) || reply.Read >= window[active].Wrote {
+					t.Fatalf("partition %d used an incomplete state chunk:\n%s", partition, Describe(window))
+				}
 				continue
 			}
-			var ack struct {
-				Seq uint64 `json:"seq"`
+			subject := headerValue(reply.Header, "Nats-Subject")
+			seq, err := strconv.ParseUint(headerValue(reply.Header, "Nats-Sequence"), 10, 64)
+			_, timeErr := time.Parse(time.RFC3339Nano, headerValue(reply.Header, "Nats-Time-Stamp"))
+			operation := headerValue(reply.Header, "KV-Operation")
+			if !asked[subject] || answered[subject] || err != nil || seq == 0 || seq > sequence || timeErr != nil || headerValue(reply.Header, "Nats-Stream") != StateStream ||
+				operation != "" && operation != "DEL" && operation != "PURGE" {
+				t.Fatalf("partition %d used an unsupported state value or absence:\n%s", partition, Describe(window))
 			}
-			if json.Unmarshal(last.Data, &ack) == nil {
-				witnessed = ack.Seq
+			if subject == checkpoint && (seq != sequence || !bytes.Equal(reply.Data, commit.Data) ||
+				headerValue(reply.Header, "Envoy-Checkpoint-Stored-Seq") != stored || headerValue(reply.Header, "Envoy-Checkpoint-Stream-Id") != identity) {
+				t.Fatalf("partition %d's state chunk lacks its full checkpoint witness:\n%s", partition, Describe(window))
+			}
+			answered[subject] = true
+			if subject != checkpoint {
+				received[subject] = true
 			}
 		}
-		carried := slices.ContainsFunc(chunk.Replies, func(r Reply) bool {
-			return headerValue(r.Header, "Nats-Subject") == checkpoint && headerValue(r.Header, "Nats-Sequence") == strconv.FormatUint(witnessed, 10)
-		})
-		if witnessed == 0 || !carried {
-			t.Fatalf("the state chunk at %d of the trace was answered with %s at the witnessed revision %t; the revision, from the answer to the rewrite's commit read before the chunk was written, is %d (0 for none):\n%s",
-				c, checkpoint, carried, witnessed, Describe(window))
+		last, ok := chunk.Last()
+		if !ok || !strings.HasPrefix(last.Status, "NATS/1.0 204") {
+			t.Fatalf("partition %d used a state chunk without its successful terminator:\n%s", partition, Describe(window))
 		}
 	}
-	if chunks == 0 {
-		t.Fatalf("the takeover read no chunk of partition %d's state:\n%s", partition, Describe(window))
+	if chunks == 0 || len(received) != len(listed) {
+		t.Fatalf("partition %d did not prove every listed state value or marker:\n%s", partition, Describe(window))
 	}
 }
 
@@ -301,4 +400,340 @@ func headerValue(header []byte, key string) string {
 		}
 	}
 	return ""
+}
+
+func (e Exchange) Stored() bool {
+	reply, ok := e.Last()
+	if !ok {
+		return false
+	}
+	var ack struct {
+		Sequence uint64          `json:"seq"`
+		Error    json.RawMessage `json:"error"`
+	}
+	return json.Unmarshal(reply.Data, &ack) == nil && ack.Sequence != 0 && len(ack.Error) == 0
+}
+
+type RequestKind struct {
+	Name string
+	Request
+	Header, WithoutHeader, SubjectPrefix string
+}
+
+func ReplicaLossRequestKinds(mailboxes []string, routed bool) []RequestKind {
+	var kinds []RequestKind
+	add := func(name, subject, data string) {
+		kinds = append(kinds, RequestKind{Name: name, Request: Request{Subject: subject, Data: data}})
+	}
+	for p, mailbox := range mailboxes {
+		token := strconv.Itoa(p)
+		owner, checkpoint := StateSubject("owner."+token), StateSubject("checkpoint."+token)
+		live := LivenessSubject(token)
+		copyFence, mailboxFence := native.CopyFenceSubject(uint64(p)), native.MailboxFenceSubject(uint64(p))
+		add("liveness direct", DirectLastGet(LivenessStream, live), "")
+		add("owner index", StreamInfo(StateStream), IndexRead(owner))
+		add("owner get", MessageGet(StateStream), LastRead(owner))
+		add("owner write", owner, "{")
+		add("checkpoint get", MessageGet(StateStream), LastRead(checkpoint))
+		add("checkpoint write", checkpoint, "{")
+		add("liveness index", StreamInfo(LivenessStream), IndexRead(live))
+		add("liveness get", MessageGet(LivenessStream), LastRead(live))
+		add("liveness write", live, "{")
+		add("copy-fence get", MessageGet(bus.Stream), LastRead(copyFence))
+		add("copy-fence write", copyFence, "{")
+		add("mailbox-fence get", MessageGet(native.MailboxStream), LastRead(mailboxFence))
+		add("mailbox-fence versions", MessageGet(native.MailboxStream), fmt.Sprintf(`"next_by_subj":%q`, mailboxFence))
+		add("mailbox-fence write", mailboxFence, "{")
+		for _, prefix := range []string{"context.", "authority.", "nonce."} {
+			add("state index", StreamInfo(StateStream), IndexRead(StateSubject(prefix+token+".>")))
+		}
+		add("state chunk", "$JS.API.DIRECT.GET."+StateStream, fmt.Sprintf(`"multi_last":[%q`, checkpoint))
+		add("authority state", StateSubject("authority."+token+".INFRA"), "{")
+		if !routed {
+			durable := bus.Stream + ".envoy-fanout-p" + token
+			add("source consumer", "$JS.API.CONSUMER.INFO."+durable, "")
+			add("source pull", "$JS.API.CONSUMER.MSG.NEXT."+durable, `"expires":`)
+			add("source batch", "$JS.API.CONSUMER.MSG.NEXT."+durable, `"no_wait":true`)
+		} else {
+			subject := "envoy.fanout.v1.route.partition." + token
+			add("copy route", subject, `"step":"copy"`)
+			add("commit route", subject, `"step":"commit"`)
+		}
+		for _, bucket := range []string{native.PresenceBucket, native.PositionsBucket} {
+			durable := "KV_" + bucket + ".envoy-fanout-" + bucket + "-p" + token
+			add("reader consumer", "$JS.API.CONSUMER.INFO."+durable, "")
+			add("reader reset", "$JS.API.CONSUMER.RESET."+durable, `{"seq":`)
+			add("reader pull", "$JS.API.CONSUMER.MSG.NEXT."+durable, `"expires":`)
+			add("reader batch", "$JS.API.CONSUMER.MSG.NEXT."+durable, `"no_wait":true`)
+		}
+		add("mailbox head", MessageGet(native.MailboxStream), LastRead(mailbox))
+		for _, marker := range []string{native.MarkerTerm, native.MarkerRegistration} {
+			kinds = append(kinds, RequestKind{Name: "mailbox " + marker + " marker", Request: Request{Subject: mailbox}, Header: native.HeaderMarker + ": " + marker + "\r\n"})
+		}
+		kinds = append(kinds, RequestKind{Name: "mailbox copy", Request: Request{Subject: mailbox}, Header: native.HeaderSourceSeq + ": ", WithoutHeader: native.HeaderMarker + ": "})
+		kinds = append(kinds, RequestKind{Name: "context state write", SubjectPrefix: StateSubject("context." + token + ".")})
+		for _, subject := range []string{StateSubject("checkpoint." + token), mailbox} {
+			stream := StateStream
+			if subject == mailbox {
+				stream = native.MailboxStream
+			}
+			add("empty-subject guard", StreamInfo(stream), IndexRead(subject))
+		}
+		add("copy-fence guard", StreamInfo(bus.Stream), IndexRead(native.CopyFenceSubject(uint64(p))))
+		add("mailbox-fence guard", StreamInfo(native.MailboxStream), IndexRead(native.MailboxFenceSubject(uint64(p))))
+	}
+	for _, stream := range []string{StateStream, LivenessStream, bus.Stream, native.MailboxStream, topology.ControlStream, "KV_envoy_context_records", "KV_" + native.PresenceBucket, "KV_" + native.PositionsBucket} {
+		add("stream status", StreamInfo(stream), "{}")
+	}
+	add("state bucket open", StreamInfo(StateStream), "")
+	add("liveness bucket open", StreamInfo(LivenessStream), "")
+	add("context record", MessageGet("KV_envoy_context_records"), `"last_by_subj":`)
+	add("mailbox-fence delete", MailboxDelete, `"no_erase":true`)
+	add("control-fence get", MessageGet(topology.ControlStream), LastRead(store.ControlFenceSubject))
+	add("control-fence write", store.ControlFenceSubject, "{")
+	add("control-fence guard", StreamInfo(topology.ControlStream), IndexRead(store.ControlFenceSubject))
+	add("control pass get", MessageGet(topology.ControlStream), LastRead(store.ControlPassSubject))
+	add("control pass index", StreamInfo(topology.ControlStream), IndexRead(store.ControlPassSubject))
+	add("control predecessor", MessageGet(topology.ControlStream), `{"seq":`)
+	add("authority pass get", MessageGet(bus.Stream), LastRead(native.AuthorityPassSubject))
+	add("authority pass index", StreamInfo(bus.Stream), IndexRead(native.AuthorityPassSubject))
+	add("control validation", store.ControlPassSubject, "")
+	add("authority validation", native.AuthorityPassSubject, "")
+	add("authority index get", MessageGet(bus.Stream), LastRead(native.AuthorityIndexSubject))
+	add("authority index write", native.AuthorityIndexSubject, "{")
+	add("notifications tip", MessageGet(bus.Stream), LastRead(">"))
+	add("source read", MessageGet(bus.Stream), `{"seq":`)
+	add("control pass", store.ControlPassSubject, "{")
+	add("authority pass", native.AuthorityPassSubject, "{")
+	if routed {
+		owner, checkpoint, live := StateSubject("owner.router"), StateSubject("checkpoint.router"), LivenessSubject("router")
+		add("router owner index", StreamInfo(StateStream), IndexRead(owner))
+		add("router owner get", MessageGet(StateStream), LastRead(owner))
+		add("router owner write", owner, "{")
+		add("router checkpoint get", MessageGet(StateStream), LastRead(checkpoint))
+		add("router checkpoint write", checkpoint, "{")
+		add("router liveness direct", DirectLastGet(LivenessStream, live), "")
+		add("router liveness index", StreamInfo(LivenessStream), IndexRead(live))
+		add("router liveness get", MessageGet(LivenessStream), LastRead(live))
+		add("router liveness write", live, "{")
+		add("router fence get", MessageGet(bus.Stream), LastRead(native.CopyFencePrefix+"router"))
+		add("router fence write", native.CopyFencePrefix+"router", "{")
+		add("router fence guard", StreamInfo(bus.Stream), IndexRead(native.CopyFencePrefix+"router"))
+		add("router checkpoint guard", StreamInfo(StateStream), IndexRead(checkpoint))
+		kinds = append(kinds, RequestKind{Name: "router routing write", SubjectPrefix: StateSubject(store.RoutingPrefix)})
+		add("router state index", StreamInfo(StateStream), IndexRead(StateSubject(store.RoutingPrefix+">")))
+		add("router state chunk", "$JS.API.DIRECT.GET."+StateStream, fmt.Sprintf(`"multi_last":[%q`, checkpoint))
+		add("router consumer", "$JS.API.CONSUMER.INFO."+bus.Stream+".envoy-fanout-router", "")
+		add("router pull", "$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+".envoy-fanout-router", `"expires":`)
+		add("router batch", "$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+".envoy-fanout-router", `"no_wait":true`)
+	}
+	return kinds
+}
+
+func LogTakeoverRequests(t testing.TB, window []Exchange, kinds []RequestKind, labels ...Label) {
+	t.Helper()
+	subjects, counts := map[string]int{}, map[string]int{}
+	var problems strings.Builder
+	for _, e := range window {
+		subjects[e.Subject]++
+		var matched []string
+		for _, kind := range kinds {
+			subject := e.Subject == kind.Subject || kind.SubjectPrefix != "" && strings.HasPrefix(e.Subject, kind.SubjectPrefix)
+			payload := kind.Data == "" && len(e.Data) == 0 || kind.Data != "" && strings.Contains(string(e.Data), kind.Data) || kind.SubjectPrefix != "" || kind.Header != "" && kind.Data == ""
+			if subject && payload && (kind.Header == "" || bytes.Contains(e.Header, []byte(kind.Header))) && (kind.WithoutHeader == "" || !bytes.Contains(e.Header, []byte(kind.WithoutHeader))) {
+				matched = append(matched, kind.Name)
+			}
+		}
+		if len(matched) != 1 {
+			fmt.Fprintf(&problems, "%s %s matched %d request kinds %v\n", e.Subject, clip(e.Data), len(matched), matched)
+		} else {
+			counts[matched[0]]++
+		}
+	}
+	describe := func(counts map[string]int) string {
+		names := make([]string, 0, len(counts))
+		for name := range counts {
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		var out strings.Builder
+		for _, name := range names {
+			fmt.Fprintf(&out, "  %3d %s\n", counts[name], name)
+		}
+		return out.String()
+	}
+	t.Logf("takeover requests:\n%scounts per subject:\n%scounts per kind:\n%s", DescribeTakeover(window, labels...), describe(subjects), describe(counts))
+	if problems.Len() != 0 {
+		t.Fatalf("takeover request classification failed:\n%s", problems.String())
+	}
+}
+
+func RequireTakeoverBranches(t testing.TB, window []Exchange, partition uint32, labels ...Label) {
+	t.Helper()
+	owner := StateSubject(store.OwnerKey(partition))
+	checkpoint := StateSubject(store.CheckpointKey(partition))
+	live := LivenessSubject(store.LivenessKey(partition))
+	copyFence, mailboxFence := native.CopyFenceSubject(uint64(partition)), native.MailboxFenceSubject(uint64(partition))
+	ownerIndex := Request{StreamInfo(StateStream), IndexRead(owner)}
+	acquiring := Request{owner, `"phase":"acquiring"`}
+	active := Request{owner, `"phase":"active"`}
+	direct := Request{DirectLastGet(LivenessStream, live), ""}
+	fenceGet := Request{MessageGet(bus.Stream), LastRead(copyFence)}
+	mailboxGet := Request{MessageGet(native.MailboxStream), LastRead(mailboxFence)}
+	gone := find(window, direct, nil)
+	if gone < 0 {
+		t.Fatalf("the takeover holds no opening liveness read:\n%s", DescribeTakeover(window, labels...))
+	}
+	opening := Since(window, firstAnswer(window[gone])+1)
+	reads := []Request{ownerIndex, fenceGet, mailboxGet, {MessageGet(StateStream), LastRead(checkpoint)}, direct}
+	if partition == 0 {
+		reads = append(reads, Request{MessageGet(topology.ControlStream), LastRead(store.ControlFenceSubject)})
+	}
+	RequireSentTogether(t, "takeover opening reads", opening, reads...)
+	RequireSentAfterAnswer(t, "owner compare-and-set", opening, ownerIndex, acquiring)
+	RequireSentAfterAnswer(t, "liveness guard after the free-check read", opening, direct, Request{StreamInfo(LivenessStream), IndexRead(live)})
+	requireGuardBefore(t, "owner guard", opening, StateStream, owner, acquiring, true)
+	requireGuardBefore(t, "free-check liveness guard", opening, LivenessStream, live, acquiring, true)
+	if find(opening, Request{checkpoint, ""}, nil) >= 0 {
+		requireGuardBefore(t, "initial checkpoint guard", opening, StateStream, checkpoint, Request{checkpoint, ""}, false)
+	}
+
+	acquired := find(opening, acquiring, nil)
+	fencing := Since(opening, firstAnswer(opening[acquired])+1)
+	RequireSentAfterAnswer(t, "copy-fence install", fencing, fenceGet, Request{copyFence, ""})
+	RequireSentAfterAnswer(t, "ordered fence installs", fencing, Request{copyFence, ""}, mailboxGet)
+	mailboxRead := fencing[find(fencing, mailboxGet, nil)]
+	if reply, ok := mailboxRead.Last(); ok {
+		if _, err := messageOf(reply.Data); err == nil {
+			versions := Request{MessageGet(native.MailboxStream), NextRead(0, mailboxFence)}
+			RequireSentAfterAnswer(t, "mailbox-fence versions", fencing, mailboxGet, versions)
+			RequireSentAfterAnswer(t, "mailbox-fence install", fencing, versions, Request{mailboxFence, ""})
+		}
+	}
+	requireGuardBefore(t, "copy-fence guard", fencing, bus.Stream, copyFence, Request{copyFence, ""}, false)
+	requireGuardBefore(t, "mailbox-fence guard", fencing, native.MailboxStream, mailboxFence, Request{mailboxFence, ""}, false)
+	if partition == 0 {
+		controlGet := Request{MessageGet(topology.ControlStream), LastRead(store.ControlFenceSubject)}
+		RequireSentAfterAnswer(t, "ordered control-fence install", fencing, Request{mailboxFence, ""}, controlGet)
+		RequireSentAfterAnswer(t, "control-fence install", fencing, controlGet, Request{store.ControlFenceSubject, ""})
+		RequireSentAfterAnswer(t, "activation after control fence", fencing, Request{store.ControlFenceSubject, ""}, active)
+		requireGuardBefore(t, "control-fence guard", fencing, topology.ControlStream, store.ControlFenceSubject, Request{store.ControlFenceSubject, ""}, false)
+	} else {
+		RequireSentAfterAnswer(t, "activation after mailbox fence", fencing, Request{mailboxFence, ""}, active)
+	}
+
+	witness := slices.IndexFunc(fencing, func(e Exchange) bool {
+		return e.Subject == checkpoint && bytes.Contains(e.Header, []byte(batchCommit))
+	})
+	if witness < 0 {
+		t.Fatalf("the takeover holds no checkpoint witness commit:\n%s", DescribeTakeover(window, labels...))
+	}
+	state := fencing[witness:]
+	var indexes []Request
+	for _, prefix := range []string{store.ContextPrefix(partition), "authority." + strconv.FormatUint(uint64(partition), 10) + ".", "nonce." + strconv.FormatUint(uint64(partition), 10) + "."} {
+		index := Request{StreamInfo(StateStream), IndexRead(StateSubject(prefix + ">"))}
+		indexes = append(indexes, index)
+		RequireSentAfterAnswer(t, "state index after its witness", state, Request{checkpoint, ""}, index)
+		RequireSentAfterAnswer(t, "state chunk after its index", state, index, Request{"$JS.API.DIRECT.GET." + StateStream, checkpoint})
+	}
+	RequireSentTogether(t, "witnessed state indexes", state, indexes...)
+	activated := find(fencing, active, nil)
+	activation := Since(fencing, firstAnswer(fencing[activated])+1)
+	if find(activation, Request{live, ""}, nil) >= 0 {
+		RequireSentAfterAnswer(t, "first liveness renewal after its leader read", activation, Request{MessageGet(LivenessStream), LastRead(live)}, Request{live, ""})
+		requireGuardBefore(t, "first-renewal liveness guard", activation, LivenessStream, live, Request{live, ""}, false)
+	}
+	mailbox := window[len(window)-1].Subject
+	requireGuardBefore(t, "mailbox term-marker guard", activation, native.MailboxStream, mailbox, Request{mailbox, ""}, false)
+	RequireTakeoverFenceDeletes(t, window, partition, labels...)
+	RequireStateFromTheWitnessedCheckpoint(t, window, partition)
+}
+
+func requireGuardBefore(t testing.TB, what string, window []Exchange, stream, subject string, write Request, required bool) {
+	t.Helper()
+	end := find(window, write, nil)
+	if end < 0 {
+		t.Fatalf("%s: the trace holds no write on %s:\n%s", what, write.Subject, Describe(window))
+	}
+	index, get := IndexRead(subject), LastRead(subject)
+	previous := -1
+	guarded, needsGet, needsIndex := false, false, false
+	fail := func(why string) {
+		t.Fatalf("%s: %s:\n%s", what, why, Describe(window))
+	}
+	for i, e := range window[:end] {
+		isIndex := e.Subject == StreamInfo(stream) && string(e.Data) == index
+		isGet := e.Subject == MessageGet(stream) && string(e.Data) == get
+		if !isIndex && !isGet {
+			continue
+		}
+		if (guarded || isIndex) && previous >= 0 && e.Wrote <= firstAnswer(window[previous]) {
+			fail("a guard read preceded the previous read's answer")
+		}
+		reply, ok := e.Last()
+		if !ok {
+			fail("a guard read drew no answer")
+		}
+		if isIndex {
+			if needsGet {
+				fail("a listed subject was not read at its leader")
+			}
+			var answer struct {
+				jetstream.StreamInfo
+				Error json.RawMessage `json:"error"`
+			}
+			if json.Unmarshal(reply.Data, &answer) != nil || answer.Config.Name != stream || len(answer.Error) != 0 {
+				fail("a subject-index answer was unavailable")
+			}
+			guarded, needsIndex = true, false
+			needsGet = answer.State.Subjects[subject] > 0
+		} else {
+			if guarded && (!needsGet || needsIndex) {
+				fail("a leader read did not follow an index that listed the subject")
+			}
+			_, err := messageOf(reply.Data)
+			needsGet = false
+			needsIndex = err != nil
+			required = required || needsIndex
+		}
+		previous = i
+	}
+	if required && !guarded || needsGet || needsIndex {
+		fail("the write lacks a completed expect-empty guard")
+	}
+	if guarded && window[end].Wrote <= firstAnswer(window[previous]) {
+		fail("the write preceded the guard's final answer")
+	}
+}
+
+func ThroughReplacedDelete(t testing.TB, exchanges, window []Exchange, replaced uint64) []Exchange {
+	t.Helper()
+	start := slices.IndexFunc(exchanges, func(e Exchange) bool { return e.Wrote == window[0].Wrote && e.Subject == window[0].Subject })
+	end := slices.IndexFunc(exchanges, func(e Exchange) bool {
+		return e.Wrote > window[len(window)-1].Wrote && e.Subject == MailboxDelete && strings.HasPrefix(string(e.Data), fmt.Sprintf(`{"seq":%d,`, replaced))
+	})
+	if start < 0 || end < start {
+		t.Fatalf("the trace holds no cleanup delete of the replaced mailbox-fence version at %d:\n%s", replaced, Describe(exchanges))
+	}
+	return exchanges[start : end+1]
+}
+
+func RequireTakeoverFenceDeletes(t testing.TB, window []Exchange, partition uint32, labels ...Label) {
+	t.Helper()
+	var own []Exchange
+	for _, e := range window {
+		if slot := PartitionOf(e, labels...); slot == "" || slot == strconv.FormatUint(uint64(partition), 10) {
+			own = append(own, e)
+		}
+	}
+	RequireMailboxFenceDeletesAfterTheirReads(t, own, partition)
+}
+
+func LogTakeoverCopy(t testing.TB, window []Exchange, renewed time.Time, storedAfter time.Duration) {
+	t.Helper()
+	copied := window[len(window)-1]
+	reply, _ := copied.Last()
+	t.Logf("first stored copy: mailbox %s, source_seq %s, server stored at %s (%v after renewal); request at %s, successful ACK at %s (%v after renewal)",
+		copied.Subject, headerValue(copied.Header, native.HeaderSourceSeq), renewed.Add(storedAfter).Format(time.RFC3339Nano), storedAfter,
+		copied.WroteAt.Format(time.RFC3339Nano), reply.ReadAt.Format(time.RFC3339Nano), reply.ReadAt.Sub(renewed))
 }

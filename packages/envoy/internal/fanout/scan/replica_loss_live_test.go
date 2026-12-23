@@ -83,8 +83,10 @@ func TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds(t *testing.T) {
 			t.Parallel()
 			w := startWorld(t, 1, fanouttest.Options{})
 			sid := w.sessionIn(t, "ses_loss", 0)
-			w.register(t, sid, ctxN(1), alpha)
-			a := w.startArm(t, 0, w.config("replica-a"))
+			registration := w.register(t, sid, ctxN(1), alpha)
+			initial := &fanouttest.SocketTrace{}
+			initialConn, initialProxy := w.rig.ConnectFanout(t, 0, initial.Dialer())
+			a := w.startArmOn(t, initialConn, initialProxy, w.config("replica-a"))
 			w.awaitOwned(t, a.Arm, "replica A to own the partition")
 			w.awaitMarker(t, sid, ctxN(1))
 			mailboxes := w.ops.Leader(native.MailboxStream)
@@ -163,6 +165,29 @@ func TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds(t *testing.T) {
 			}
 			mailbox := mailboxOf(t, sid, ctxN(1))
 			took := fanouttest.CopiedAt(t, mailboxes, mailbox, src).Sub(renewed)
+			fanouttest.AwaitNewVersionAlone(t, mailboxes, native.MailboxFenceSubject(0), mailboxFence)
+			testwait.Receive(t, "the proxy to drop each answer to the replaced version's delete it was to drop", lostReplaced.Lost())
+			if row.lostReplaced > 0 {
+				fanouttest.AwaitReplacedDeletedOnce(t, trace, native.MailboxFenceSubject(0), mailboxFence)
+			}
+			exchanges := trace.Exchanges()
+			fanouttest.LogTakeovers(t, exchanges, map[uint32]time.Time{0: renewed})
+			t.Logf("the partition resumed %v after the lost owner's renewal", took)
+			window := fanouttest.TakeoverWindow(t, exchanges, 0, mailbox, src)
+			fanouttest.LogTakeoverCopy(t, window, renewed, took)
+			labels := fanouttest.DeleteLabels("0", leftover, mailboxFence)
+			fanouttest.LogTakeoverRequests(t, window, fanouttest.ReplicaLossRequestKinds([]string{mailbox}, false), labels...)
+			if row.want == resumes {
+				fanouttest.RequireTakeoverBranches(t, window, 0, labels...)
+			}
+			complete := fanouttest.ThroughReplacedDelete(t, exchanges, window, mailboxFence)
+			fanouttest.LogTakeoverRequests(t, complete, fanouttest.ReplicaLossRequestKinds([]string{mailbox}, false), labels...)
+			fanouttest.RequireTakeoverFenceDeletes(t, complete, 0, labels...)
+			first := fanouttest.TakeoverWindow(t, initial.Exchanges(), 0, mailboxOf(t, sid, ctxN(1)), registration)
+			t.Log("replica A's initial acquisition of partition 0")
+			fanouttest.LogTakeoverRequests(t, first, fanouttest.ReplicaLossRequestKinds([]string{mailboxOf(t, sid, ctxN(1))}, false))
+			fanouttest.RequireTakeoverBranches(t, first, 0)
+			fanouttest.RequireReplacedDeletedAfterTheFirstCopy(t, exchanges, window, mailboxFence)
 			switch {
 			case row.want == resumes && took > fanouttest.ReplicaLossBound:
 				t.Fatalf("the partition resumed %v after the lost owner's renewal, past %v", took, fanouttest.ReplicaLossBound)
@@ -171,20 +196,7 @@ func TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds(t *testing.T) {
 			case row.want == late && took <= fanouttest.ReplicaLossBound:
 				t.Fatalf("the partition resumed %v after the lost owner's renewal, within %v: a contender that reads every 5 s cannot see the loss in time", took, fanouttest.ReplicaLossBound)
 			}
-			t.Logf("the partition resumed %v after the lost owner's renewal", took)
 
-			fanouttest.AwaitNewVersionAlone(t, mailboxes, native.MailboxFenceSubject(0), mailboxFence)
-			testwait.Receive(t, "the proxy to drop each answer to the replaced version's delete it was to drop", lostReplaced.Lost())
-			if row.lostReplaced > 0 {
-				fanouttest.AwaitReplacedDeletedOnce(t, trace, native.MailboxFenceSubject(0), mailboxFence)
-			}
-			exchanges := trace.Exchanges()
-			window := fanouttest.TakeoverWindow(t, exchanges, 0, mailbox, src)
-			fanouttest.RequireReplacedDeletedAfterTheFirstCopy(t, exchanges, window, mailboxFence)
-			fanouttest.LogTakeovers(t, exchanges, map[uint32]time.Time{0: renewed})
-			if row.want == resumes && row.leftover {
-				t.Logf("replica B's requests from the liveness read that found the key gone to its first copy:\n%s", fanouttest.DescribeTakeover(window))
-			}
 			if sent := fanouttest.Deletes(exchanges, bus.Stream); len(sent) != 0 {
 				t.Fatalf("replica B sent %d deletes into %s, want none: the copy fence deletes nothing", len(sent), bus.Stream)
 			}
@@ -205,11 +217,14 @@ func testFourPartitionsResumeTogether(t *testing.T) {
 	const partitions = 4
 	w := startWorld(t, partitions, fanouttest.Options{})
 	var sessions [partitions]string
+	var registrations [partitions]uint64
 	for p := range uint32(partitions) {
 		sessions[p] = w.sessionIn(t, fmt.Sprintf("ses_four_%d", p), p)
-		w.register(t, sessions[p], ctxN(1), alpha)
+		registrations[p] = w.register(t, sessions[p], ctxN(1), alpha)
 	}
-	a := w.startArm(t, 0, w.config("replica-a"))
+	initial := &fanouttest.SocketTrace{}
+	initialConn, initialProxy := w.rig.ConnectFanout(t, 0, initial.Dialer())
+	a := w.startArmOn(t, initialConn, initialProxy, w.config("replica-a"))
 	w.awaitOwned(t, a.Arm, "replica A to own all four partitions")
 	for _, sid := range sessions {
 		w.awaitMarker(t, sid, ctxN(1))
@@ -238,6 +253,11 @@ func testFourPartitionsResumeTogether(t *testing.T) {
 		labels = append(labels, fanouttest.DeleteLabels(fmt.Sprint(p), leftovers[p], newest[p])...)
 		labels = append(labels, fanouttest.Label{Fragment: mailboxOf(t, sessions[p], ctxN(1)), Partition: fmt.Sprint(p)})
 	}
+	mailboxSubjects := make([]string, partitions)
+	for p, sid := range sessions {
+		mailboxSubjects[p] = mailboxOf(t, sid, ctxN(1))
+	}
+	kinds := fanouttest.ReplicaLossRequestKinds(mailboxSubjects, false)
 	for p, sid := range sessions {
 		w.awaitCopies(t, "after the four-partition takeover", sid, ctxN(1), sources[p])
 	}
@@ -257,15 +277,26 @@ func testFourPartitionsResumeTogether(t *testing.T) {
 	exchanges := trace.Exchanges()
 	fanouttest.LogTakeovers(t, exchanges, renewed)
 	var windows [partitions][]fanouttest.Exchange
-	for p, sid := range sessions {
-		windows[p] = fanouttest.TakeoverWindow(t, exchanges, uint32(p), mailboxOf(t, sid, ctxN(1)), sources[p])
+	for p := range sessions {
+		windows[p] = fanouttest.TakeoverWindow(t, exchanges, uint32(p), mailboxSubjects[p], sources[p])
+		fanouttest.LogTakeoverRequests(t, windows[p], kinds, labels...)
+		fanouttest.RequireTakeoverBranches(t, windows[p], uint32(p), labels...)
+		fanouttest.LogTakeoverCopy(t, windows[p], renewed[uint32(p)], fanouttest.CopiedAt(t, mailboxes, mailboxSubjects[p], sources[p]).Sub(renewed[uint32(p)]))
+		complete := fanouttest.ThroughReplacedDelete(t, exchanges, windows[p], newest[p])
+		fanouttest.LogTakeoverRequests(t, complete, kinds, labels...)
+		fanouttest.RequireTakeoverFenceDeletes(t, complete, uint32(p), labels...)
+		fanouttest.RequireReplacedDeletedAfterTheFirstCopy(t, exchanges, windows[p], newest[p])
 	}
-	t.Logf("replica B's requests from the liveness read that found partition 0's key gone to its first copy there:\n%s", fanouttest.DescribeTakeover(windows[0], labels...))
+	for p := range sessions {
+		first := fanouttest.TakeoverWindow(t, initial.Exchanges(), uint32(p), mailboxSubjects[p], registrations[p])
+		t.Logf("replica A's initial acquisition of partition %d", p)
+		fanouttest.LogTakeoverRequests(t, first, kinds, labels...)
+		fanouttest.RequireTakeoverBranches(t, first, uint32(p), labels...)
+	}
 	if slow != nil {
 		t.Fatal(slow)
 	}
 	for p := range partitions {
-		fanouttest.RequireReplacedDeletedAfterTheFirstCopy(t, exchanges, windows[p], newest[p])
 		fanouttest.RequireLost(t, "the partition's leftover delete", lostLeftover[p])
 		fanouttest.RequireCopyFenceKept(t, w.ops.Leader(bus.Stream), native.CopyFenceSubject(uint64(p)), copyFences[p])
 	}
