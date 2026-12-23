@@ -818,6 +818,7 @@ func routeProbeQueries(owned crossProject) map[string]string {
 			"to":   {"2222222222222222222222222222222222222222"},
 		}.Encode(),
 		"GET /api/v2/merge-window/decisions": url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
+		"GET /api/v2/merge-window/labels":    url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
 		"GET /api/v2/design-gate-changes":    url.Values{"day": {"2026-12-07"}}.Encode(),
 
 		// The probe cursor, beside the session id seededProbePath gives, so each read reaches

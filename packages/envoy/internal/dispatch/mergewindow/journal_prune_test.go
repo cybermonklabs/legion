@@ -74,3 +74,61 @@ func TestMergeWindowJournalPruneDeletesOldRowsOfEveryRepository(t *testing.T) {
 		t.Errorf("the Dispatch changes after the prune are %d; want the one younger than a day", changes)
 	}
 }
+
+// PruneJournal deletes each write of the held label older than 30 days that does not count as the
+// last write (a failed one, a remove of unknown outcome), or that a later counted write of its pull
+// request followed, so the last counted write of each pull request stays: #1's old add, followed
+// only by a failed remove, and #5's, followed only by a remove of unknown outcome, are still the
+// window's own label to remove when its repository leaves the CI gate, and an add of unknown
+// outcome counts (#6, #7). Younger writes stay.
+func TestMergeWindowJournalPruneKeepsTheLastLabelWriteGitHubTook(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	database := storetest.Open(t)
+	ctx := t.Context()
+	now := time.Now()
+	old, young := now.Add(-32*24*time.Hour), now.Add(-29*24*time.Hour)
+	for _, row := range []struct {
+		number          int
+		action, outcome string
+		at              time.Time
+	}{
+		{1, "add", "written", old},
+		{1, "remove", "failed", old.Add(time.Hour)},
+		{2, "add", "written", old},
+		{2, "remove", "written", young},
+		{3, "add", "written", old},
+		{4, "add", "failed", young},
+		{5, "add", "written", old},
+		{5, "remove", "unknown", old.Add(time.Hour)},
+		{6, "add", "unknown", old},
+		{7, "add", "written", old},
+		{7, "add", "unknown", old.Add(time.Hour)},
+	} {
+		if _, err := database.Pool.Exec(ctx, `insert into merge_window_label_writes (repo, number, head, action, written_at, outcome)
+			values ('acme/widgets', $1, 'h', $2, $3, $4)`, row.number, row.action, row.at, row.outcome); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := mergewindow.PruneJournal(ctx, database.Pool, now); err != nil {
+		t.Fatalf("prune the journal: %v", err)
+	}
+	rows, err := database.Pool.Query(ctx, `select number::text || ' ' || action || ' ' || outcome from merge_window_label_writes order by id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept []string
+	for rows.Next() {
+		var row string
+		if err := rows.Scan(&row); err != nil {
+			t.Fatal(err)
+		}
+		kept = append(kept, row)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"1 add written", "2 remove written", "3 add written", "4 add failed", "5 add written", "6 add unknown", "7 add unknown"}; !slices.Equal(kept, want) {
+		t.Errorf("the label journal after the prune holds %v; want %v", kept, want)
+	}
+}
