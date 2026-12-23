@@ -116,8 +116,6 @@ go_test(
         "-test.skip",
         anchored(CHECK_STATES_TESTS),
     ],  # keep
-    # TestTheHeldLabelIsTheLabelCIReads reads the CI files that name the held label, so a change to
-    # any of them selects it.
     data = glob(["testdata/**"]) + [
         "//:.github/workflows/ci.yaml",  # keep
         "//.github/scripts:ci-targets/gate.py",  # keep

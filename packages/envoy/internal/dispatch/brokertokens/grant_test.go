@@ -11,7 +11,6 @@ import (
 	"time"
 )
 
-// grantsOf releases grant for every profile, or refuses each with err.
 type grantsOf struct {
 	grant    Grant
 	err      error
@@ -23,8 +22,6 @@ func (g *grantsOf) Grant(_ context.Context, profile string) (Grant, error) {
 	return g.grant, g.err
 }
 
-// registrations records each token registered as an installation's, and each installation the
-// rate counter is told of.
 type registrations struct {
 	tokens        []string
 	installations []int64

@@ -138,8 +138,6 @@ golangci="$scratch/golangci-lint"
 GOWORK=off GOFLAGS='' go -C "$pinned_module" build -o "$golangci" github.com/golangci/golangci-lint/v2/cmd/golangci-lint ||
   refuse "go build of golangci-lint from $pinned_module failed"
 
-# List both tag sets so a test loaded only by odatrace is still checked without
-# asking golangci-lint to load a package under tags that select no Go files.
 list() {
   local tags=$1 module=$2
   shift 2

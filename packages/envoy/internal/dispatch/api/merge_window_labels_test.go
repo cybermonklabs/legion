@@ -19,7 +19,6 @@ func TestMergeWindowLabelsRouteAnswersTheRepositorysWritesOfTheDayOldestFirst(t 
 	t.Parallel()
 	handler, db := newTestHandlerWithStore(t)
 	seedPeople(t, db, "alice")
-	// Inserted out of time order, so an answer in id order lists the remove first.
 	seedExec(t, db, "merge window label writes", `insert into merge_window_label_writes
 		(repo, number, head, action, written_at, outcome) values
 		('acme/widgets', 2, 'h2', 'remove', '2026-12-07T12:05:00Z', 'absent'),

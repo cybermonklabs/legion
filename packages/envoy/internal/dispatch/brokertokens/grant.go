@@ -71,7 +71,6 @@ func (g Grant) PlaceholderExpires() time.Time {
 	return g.ExpiresAt
 }
 
-// redacted stands in a message's text for a credential taken out of it.
 const redacted = "[redacted]"
 
 // Redact is text with each of g's credentials taken out, and with the start of one that a cut of

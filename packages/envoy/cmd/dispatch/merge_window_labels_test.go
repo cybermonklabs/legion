@@ -22,10 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// labelStand is GitHub's issue labels as the airlock proxy carries a call to them: GET
-// /repos/{repo} answers 200, POST .../issues/{n}/labels adds, DELETE .../labels/{name} removes or
-// answers 404, each answering the issue's labels after it, to a token of GITHUB_MERGE_WINDOW_LABEL
-// alone, and 401 to any other token. It records the profile of each write's token.
 type labelStand struct {
 	rig    *accountsessiontest.Rig
 	mu     sync.Mutex
@@ -87,7 +83,6 @@ func labelRig(t *testing.T) (*accountsessiontest.Rig, *labelStand, *brokertokens
 	return rig, stand, rigBroker(t, rig)
 }
 
-// rigBroker is a new session at rig's broker, which holds no grant yet.
 func rigBroker(t *testing.T, rig *accountsessiontest.Rig) *brokertokens.Client {
 	t.Helper()
 	return brokerOf(t, bootConfig{MergeBotBroker: brokertokens.Config{

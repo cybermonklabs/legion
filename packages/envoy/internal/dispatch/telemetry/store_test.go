@@ -101,7 +101,6 @@ func TestStoreFixtureResetsTheDatabaseAndStreams(t *testing.T) {
 	})
 }
 
-// reaches reports whether the test store's stream and durable accept a publish on the lane.
 func reaches(store *telemetrytest.Store, lane string) bool {
 	return lane == testnatsstream.CIFilter || slices.Contains(store.Carried, lane)
 }

@@ -17,17 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// labelStall is how long a stalled write of heldLabels waits for its context before it answers.
 const labelStall = 30 * time.Second
 
-// heldLabels stands in for the window's label writer (mergewindow.LabelWrites): it changes the
-// labels the harness's fake GitHub holds of each pull request, as GitHub's own answer to the
-// write would, and records each write; a remove of a label the pull request does not hold answers
-// mergewindow.ErrHeldLabelAbsent, as GitHub's 404 does. While refusing, it records each write and
-// answers GitHub's refusal (mergewindow.ErrHeldLabelNotWritten), changing nothing. While stalled, it
-// records each write and answers nothing until the write's context ends or labelStall passes, as a
-// GitHub that does not answer. While answering late, it makes each write and then answers as
-// stalled, as a GitHub whose answer comes after the caller stopped waiting.
 type heldLabels struct {
 	h        *mergewindowtest.Harness
 	mu       sync.Mutex
@@ -83,28 +74,24 @@ func (l *heldLabels) write(ctx context.Context, repo string, number int, action 
 	return after, nil
 }
 
-// answerLate makes each later write land and then go unanswered where late says so.
 func (l *heldLabels) answerLate(late bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.late = late
 }
 
-// stall makes each later write wait unanswered where stalled says so.
 func (l *heldLabels) stall(stalled bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.stalled = stalled
 }
 
-// refuse makes each later write fail where refusing says so.
 func (l *heldLabels) refuse(refusing bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.refusing = refusing
 }
 
-// taken is each write since the last call, in order.
 func (l *heldLabels) taken() []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -113,8 +100,6 @@ func (l *heldLabels) taken() []string {
 	return taken
 }
 
-// gatedRig is the verdict rig with the CI gate on for the harness's repository, its label writes
-// going to the fake GitHub.
 func gatedRig(t *testing.T) (*verdictRig, *heldLabels) {
 	t.Helper()
 	r := newVerdictRig(t)
@@ -123,12 +108,10 @@ func gatedRig(t *testing.T) (*verdictRig, *heldLabels) {
 	return r, labels
 }
 
-// labelOf sets pull request n's labels on the fake GitHub, as another writer does.
 func labelOf(r *verdictRig, n int, labels ...string) {
 	r.h.GitHub.Edit(n, func(p *mergewindowtest.Pull) { p.Labels = labels })
 }
 
-// requireWrites fails the test unless the label writes since the last read are want.
 func requireWrites(t *testing.T, step string, l *heldLabels, want ...string) {
 	t.Helper()
 	if got := l.taken(); !slices.Equal(got, want) {
@@ -136,8 +119,6 @@ func requireWrites(t *testing.T, step string, l *heldLabels, want ...string) {
 	}
 }
 
-// requireJournalledLabelWrite fails the test unless the last write the label journal holds of
-// pull request number is action, with outcome, at a head.
 func requireJournalledLabelWrite(t *testing.T, r *verdictRig, number int, action, outcome string) {
 	t.Helper()
 	var got, gotOutcome, head string
@@ -157,7 +138,6 @@ func requireJournalledLabelWrite(t *testing.T, r *verdictRig, number int, action
 // though nothing changed. A repository outside the gate gets no write.
 func TestMergeWindowVerdictForEveryPullRequestSetsTheHeldLabel(t *testing.T) {
 	t.Parallel()
-	// holderAndHeld opens #1 (ACME-1, P1) and #2 (ACME-2, P2), both ready and conflicting in s.txt.
 	holderAndHeld := func(r *verdictRig) {
 		r.issue("ACME-1", "ACME", 1, "A")
 		r.issue("ACME-2", "ACME", 2, "M")
@@ -195,7 +175,6 @@ func TestMergeWindowVerdictForEveryPullRequestSetsTheHeldLabel(t *testing.T) {
 		r.open(1, "", true, "s.txt")
 		labelOf(r, 1, mergewindow.HeldLabel)
 		r.h.Reconcile()
-		// No read has decided the pull request's issue link, so its rank was not read.
 		r.h.Exec(`update pull_request_heads set checked_at = null where repo = $1`, mergewindowtest.Repo)
 		r.pass(false)
 		if v, ok := r.verdict(t, 1); !ok || v.Kind != mergewindow.NotJudged {
@@ -259,7 +238,6 @@ func TestMergeWindowVerdictForEveryPullRequestSetsTheHeldLabel(t *testing.T) {
 		r.pass(true)
 		r.requireFree(t, "the first pass", 1)
 		requireWrites(t, "the first pass", labels)
-		// The facts say the label stands, as after a read that came before another writer removed it.
 		r.h.Exec(`update pull_request_window_facts set labels = array['priority', $1] where lower(repo) = lower($2) and number = 1`,
 			mergewindow.HeldLabel, mergewindowtest.Repo)
 		r.pass(false)
@@ -305,8 +283,6 @@ func TestMergeWindowVerdictForEveryPullRequestRemovesItsLabelsWhenTheGateGoesOff
 	}
 }
 
-// takenSorted is each write of l since the last read, in name order: writes of one pass go out at
-// once, so their order is not the window's.
 func takenSorted(l *heldLabels) []string {
 	taken := l.taken()
 	slices.Sort(taken)
@@ -426,9 +402,6 @@ func TestMergeWindowVerdictForEveryPullRequestRemovesItsOwnLabelsOfOpenPullReque
 	requireWrites(t, "the pass after #3 opened again", labels, "remove "+mergewindowtest.Repo+" #3")
 }
 
-// answeredLabels stands in for the label writer where the window's snapshot comes from a Load of
-// the test's own: it records each write and answers as GitHub would, without a fake GitHub's
-// pull request to change, or refuses each write while refusing.
 type answeredLabels struct {
 	mu       sync.Mutex
 	writes   []string

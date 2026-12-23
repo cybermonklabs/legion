@@ -49,7 +49,6 @@ func brokerBoot(rig *accountsessiontest.Rig, mode string) bootConfig {
 	}
 }
 
-// brokerOf is the session at the broker boot names (openBroker), nil where it names none.
 func brokerOf(t *testing.T, boot bootConfig) *brokertokens.Client {
 	t.Helper()
 	broker, err := openBroker(boot, slog.New(slog.DiscardHandler))

@@ -220,10 +220,7 @@ type PullRequest struct {
 	CodeOwners                        []CodeOwnerSet
 	ChangesRequested                  []string
 	ReviewDecision                    string
-	// Labels is the pull request's label names as the reconcile last read them, or as GitHub
-	// answered the window's own write of HeldLabel; nil where no read has read them. No verdict
-	// reads them: the CI gate compares them with each verdict (Evaluator.CIGate).
-	Labels []string
+	Labels                            []string
 }
 
 // CheckRun is one check run of a pull request's checks at ChecksHead, the newest of its name by

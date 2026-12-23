@@ -884,7 +884,6 @@ func TestNoLossCICases(t *testing.T) {
 	if window <= 0 {
 		t.Fatalf("the CI stream %s keeps no duplicate window, so no redelivery can come after one", testnatsstream.CIStream)
 	}
-	// The case depends on expiry, not on the production window's duration.
 	cfg := stream.Config
 	cfg.Duplicates = time.Second
 	stream, err = store.JS.UpdateStream(&cfg)

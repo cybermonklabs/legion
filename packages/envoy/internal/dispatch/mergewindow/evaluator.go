@@ -148,15 +148,9 @@ type Evaluator struct {
 	// Bot is the merge bot's view (BotView), read for a repository whose bot mode is not off: its
 	// facts with each snapshot, and whether it would take each pull request that could hold others
 	// by rank. Nil reads no bot, as for a repository whose bot is off.
-	Bot BotView
-	// CIGate is the repositories of the CI gate (DISPATCH_MERGE_WINDOW_CI_GATE): each pass sets the
-	// HeldLabel of their pull requests to match their decisions through Labels (setLabels), and
-	// removes the window's own labels from every other repository (removeOwnLabels). Labels nil
-	// writes no label.
-	CIGate []string
-	Labels LabelWrites
-	// LabelBudget is how long one pass may spend on label writes, summed over them: a write not
-	// answered within it waits for the next pass, which sends it again. Zero is defaultLabelBudget.
+	Bot         BotView
+	CIGate      []string
+	Labels      LabelWrites
 	LabelBudget time.Duration
 	// Events appends and publishes the merge_window.stack_lending_changed of each completed pass
 	// that changes a repository's stack lending (storeStackLending). Nil appends through a broker
@@ -175,9 +169,7 @@ type Evaluator struct {
 	mintFailures map[string]mintFailure
 	// botInputs is the last usable input this process delivered to each bot.
 	// Another replica completing an input does not refresh this process's bot.
-	botInputs map[string]string
-	// noLabelWriter says once that the window's own labels stand outside the CI gate with no
-	// Labels to remove them.
+	botInputs     map[string]string
 	noLabelWriter sync.Once
 	// lendingTold is each repository whose stack lending this process has appended an event of
 	// since it started, so its first completed pass appends the lending whether or not it changed.
@@ -334,9 +326,6 @@ func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 		e.publish(planned)
 		publications = append(publications, planned...)
 	}
-	// A repository the pass did not set the labels of, current or in a retry wait, has them matched
-	// to the decisions it recorded, after the judged repositories' writes: a label write left
-	// unmatched waits for the next pass, not for a judgement or the end of a retry wait.
 	for _, m := range members {
 		if !m.labelsSet && (m.class == classCurrent || m.class == classHeld) {
 			e.setRecordedLabels(m.ctx, lease, m, &labels)
@@ -466,7 +455,6 @@ type member struct {
 	// (fillDecided), rather than judging.
 	undecided []int64
 	fill      bool
-	// labelsSet is whether judge set the repository's labels to match the decisions it made.
 	labelsSet bool
 }
 
@@ -868,8 +856,6 @@ func (e *Evaluator) noChecksWrite(log *slog.Logger, repo string) {
 // their count, and whether it was read; with no cap, nothing. An entry's state, position, merge
 // group and held mark move no verdict, so a change of them alone runs no pass. Of each pull
 // request's rank it hashes no Priority, which no rule reads (DeliveryRank), so a change of an
-// issue's priority alone runs no pass either. It hashes no pull request's labels, which no verdict
-// reads: every pass compares them with the decisions anyway (setLabels, setRecordedLabels).
 func fingerprintOf(build string, s Snapshot) string {
 	// read_at moves at every complete read, and hashing it would judge every repository again at
 	// each.

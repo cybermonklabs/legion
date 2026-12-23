@@ -188,26 +188,17 @@ func (startup *startupState) startGitHubLoops() {
 		// of the decision journal (merge_window_events), whose insert wakes the evaluator on
 		// mergewindow.MergeWindowChannel.
 		worker := appCtx.ConflictWorker()
-		// Dispatch holds one session at the secrets broker, which the bot's writes and the window's
-		// label writes share (openBroker).
 		broker, err := openBroker(boot, slog.Default())
 		if err != nil {
 			slog.Error("dispatch: open the session at the secrets broker", "error", err)
 			os.Exit(1)
 		}
-		// The bot's writes and the window's label writes go out on the process's shared rate limits
-		// and count of calls to GitHub.
 		writeOptions := []githubapp.Option{githubapp.WithLimits(ratelimit.New(database.Pool)), githubapp.WithRateCounter(gitHubCalls)}
-		// The bot's writes take the secrets broker's profiles; a mode that writes refuses the start
-		// while a profile it needs is not served (openMergeBotWriter).
 		writer, err := openMergeBotWriter(ctx, boot, appCfg, mergeWindow, broker, slog.Default(), writeOptions...)
 		if err != nil {
 			slog.Error("dispatch: open the merge bot's writer", "error", err)
 			startup.exitBoot()
 		}
-		// The CI gate's label writes take the broker's GITHUB_MERGE_WINDOW_LABEL profile, which a
-		// gated repository needs served at start: a gate that cannot write stops the start rather
-		// than leave held pull requests unlabelled (newMergeWindowLabels).
 		labels, err := newMergeWindowLabels(ctx, broker, appCfg, boot.GitHubAPIBase, boot.MergeWindowCIGate, writeOptions...)
 		if err != nil {
 			slog.Error("dispatch: open the merge window's label writer", "error", err)

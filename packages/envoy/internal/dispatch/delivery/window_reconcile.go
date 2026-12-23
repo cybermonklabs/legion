@@ -1046,10 +1046,6 @@ const windowReviewNodes = `pageInfo{hasNextPage endCursor} nodes{databaseId stat
 // windowPullSelection is what the list and the direct read ask of each pull request where no
 // approval check is configured (WindowReconcile.selection). GraphQL provides the stack
 // membership, so no per-pull-request REST read is needed, the mergeable answer, whether the
-// pull request's merge conflicts with its base, GitHub's review decision, whether its base's
-// required reviews hold at its head (writePull), and its labels, which the CI gate compares with
-// each verdict (mergewindow.Evaluator.CIGate): a first page of them, the labels of a pull request
-// with more left as the last read that read them whole wrote them.
 const windowPullSelection = `number state updatedAt headRefOid headRefName baseRefName isCrossRepository isDraft mergeable reviewDecision stack{number baseRefName} labels(first:100){pageInfo{hasNextPage} nodes{name}} latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReviewNodes + `}`
 
 // windowApprovalCheckPage is the most check suites of the App, and the most runs of the check's

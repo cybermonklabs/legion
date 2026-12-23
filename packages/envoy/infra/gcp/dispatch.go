@@ -287,12 +287,7 @@ type DispatchArgs struct {
 	// mode leaves every layer of a GitHub stack out of its groups. Each name is one of
 	// mergeWindowRepos, compared without case and named once. Empty by default, it renders no
 	// variable. Refused with clusterOnly.
-	MergeBotStacks []string `pulumi:"mergeBotStacks,optional"`
-	// MergeWindowCIGateRepos names the repositories (owner/name) whose pull requests Dispatch
-	// labels merge-window:held while their verdict is held, through the secrets broker's
-	// GITHUB_MERGE_WINDOW_LABEL profile, rendered as DISPATCH_MERGE_WINDOW_CI_GATE in name order,
-	// joined by commas. Each is one of mergeWindowRepos, compared without case and named once.
-	// Empty by default, it renders no variable and gates nothing. Refused with clusterOnly.
+	MergeBotStacks         []string `pulumi:"mergeBotStacks,optional"`
 	MergeWindowCIGateRepos []string `pulumi:"mergeWindowCIGateRepos,optional"`
 	// MergeBotRunnerGoogleServiceAccount is the email of a project-owned Google IAM service account
 	// that the merge bot runner's Kubernetes ServiceAccount, merge-bot-runner in the component's

@@ -83,27 +83,26 @@ type PullRequestReview struct {
 // GitHub's review decision as the reconcile's last read answered it at the head row's head, ""
 // where no read at that head answered it.
 type WindowFacts struct {
-	HeadSHA              string
-	Draft                *bool
-	Queued               bool
-	QueueHead            string
-	queueStay            bool // unread place at this head on the repository's queue, with no pending move
-	FailedChecks         []string
-	PassedChecks         []string
-	RunningChecks        []string
-	SuccessfulChecks     []string
-	StatusContexts       []string
-	CheckRuns            []mergewindow.CheckRun
-	ChecksHead           string
-	StackHead, StackBase string
-	StackNumber          *int
-	StackBaseRef         *string
-	Unread               []string
-	UnreadCauses         map[string]string
-	Mergeable            string
-	MergeableReadAt      time.Time
-	ReviewDecision       string
-	// Labels is the label names the reconcile last read, nil where no read has.
+	HeadSHA               string
+	Draft                 *bool
+	Queued                bool
+	QueueHead             string
+	queueStay             bool // unread place at this head on the repository's queue, with no pending move
+	FailedChecks          []string
+	PassedChecks          []string
+	RunningChecks         []string
+	SuccessfulChecks      []string
+	StatusContexts        []string
+	CheckRuns             []mergewindow.CheckRun
+	ChecksHead            string
+	StackHead, StackBase  string
+	StackNumber           *int
+	StackBaseRef          *string
+	Unread                []string
+	UnreadCauses          map[string]string
+	Mergeable             string
+	MergeableReadAt       time.Time
+	ReviewDecision        string
 	Labels                []string
 	approvalCheck         *windowApprovalCheckRead
 	approvalCheckAnswered int64

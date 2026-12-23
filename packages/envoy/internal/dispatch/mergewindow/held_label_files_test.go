@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// repoRoot is the repository's root from this package's directory, which is the test's working
-// directory under go test and in its Bazel runfiles tree alike.
 const repoRoot = "../../../../.."
 
 // The label the window writes is the label CI reads: the HELD_LABEL of the gate (gate.py) and of
