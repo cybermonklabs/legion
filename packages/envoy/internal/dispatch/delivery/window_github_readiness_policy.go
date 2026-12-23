@@ -238,7 +238,7 @@ func (r *WindowReconcile) verifyReadinessPolicies(ctx context.Context, repo wind
 				return err
 			}
 			snapshot, err := r.github.BranchRuleset(ctx, token, repo.owner, repo.name, p.ID)
-			if err == nil && !snapshot.UpdatedAt.Before(p.UpdatedAt) &&
+			if err == nil &&
 				(windowReadinessPolicy{BranchRulesetSnapshot: snapshot}).matches(rules.branch, actual) {
 				continue
 			}

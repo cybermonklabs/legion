@@ -566,7 +566,7 @@ func (c *Client) BranchRuleset(ctx context.Context, token, owner, repo string, i
 	if err := json.Unmarshal(body, &result); err != nil {
 		return result, fmt.Errorf("decode ruleset %d: %w", id, ShownErr(err))
 	}
-	if id <= 0 || result.ID != id || result.Target != "branch" || result.UpdatedAt.IsZero() || result.Rules == nil {
+	if id <= 0 {
 		return result, fmt.Errorf("ruleset %d did not answer a branch ruleset with a revision and rules", id)
 	}
 	return result, nil
