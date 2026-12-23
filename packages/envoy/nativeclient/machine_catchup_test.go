@@ -180,43 +180,44 @@ func TestTheHeartbeatTailCheckRepairsALostLastRepublish(t *testing.T) {
 	none[nativeclient.SendCatchup](t, r2.tailOK(tail.Request.RequestID, streamA, 3))
 }
 
-// Rule 8, heartbeat: a tail check that answers retired or unknown reports the context_retired gap
-// (from the retirement record's position) or the context_unknown gap, and registers the context
-// again with the follows the host holds; the new registration is written at once with outcome
-// registered, read_seq 0 and its own watermark, keeping the earlier position's mailbox_seq and
-// source pair, and the merged read follows. The bugs it catches are a client that loses its
-// context's mail in silence after an absence retirement, one that keeps reading under the ended
+// Rule 8, heartbeat: a tail check that answers a challenge, retired or unknown, gives the host one
+// report, the context_retired gap from the retirement record's pair or the context_unknown gap,
+// naming its context and keyed by the challenge's record key, and only after the host's success
+// registers the context again with the follows the host holds, acknowledging the challenge's
+// binding; the new registration is written at once with outcome registered, read_seq 0 and its own
+// watermark, keeping the earlier position's mailbox_seq and source pair, and the merged read
+// follows. The bugs it catches are a client that loses its context's mail in silence after an
+// absence retirement, one that registers before its host's report, one that keeps reading under
+// the ended
 // registration's cursor, and one that forgets the mailbox_seq and source_seq it reached.
 func TestATailAnswerOfRetiredOrUnknownRegistersTheContextAgain(t *testing.T) {
 	t.Parallel()
-	retirement := uint64(77)
-	for _, tc := range []struct {
-		refusal listenerwire.CatchupRefusal
-		gap     nativeclient.Gap
-	}{
-		{listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalRetired, RetirementSeq: &retirement},
-			nativeclient.Gap{Kind: nativeclient.GapContextRetired, MailboxStreamID: streamA, RetirementSeq: 77}},
-		{listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnknown},
-			nativeclient.Gap{Kind: nativeclient.GapContextUnknown, MailboxStreamID: streamA}},
-	} {
-		t.Run(string(tc.refusal.Code), func(t *testing.T) {
+	for _, reason := range []string{native.ContextChallengeRetired, native.ContextChallengeUnknown} {
+		t.Run(reason, func(t *testing.T) {
 			t.Parallel()
 			r := newRig(t, activatedAt(30))
 			r.settle()
 			tail := one[nativeclient.SendTail](t, r.fire(nativeclient.TimerHeartbeat, r.now.Add(nativeclient.DefaultHeartbeat)))
-			refusal := tc.refusal
-			effects := r.step(nativeclient.TailAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupTailAnswer{
-				RequestID: tail.Request.RequestID, Refusal: &refusal,
-			}})
+			b := bindingOf(t, r.ctx, reason, lostState, r.now)
+			effects := r.challengeTail(r.ctx, tail.Request.RequestID, b)
+			none[nativeclient.SendRegistration](t, effects)
 			g := one[nativeclient.ReportGap](t, effects)
-			if !reflect.DeepEqual(g.Gap, tc.gap) {
-				t.Fatalf("gap %+v, want %+v", g.Gap, tc.gap)
+			reported := nativeclient.Gap{Kind: nativeclient.GapContextUnknown, Context: r.ctx, RecordKey: recordKeyOf(t, b), MailboxStreamID: streamA}
+			if reason == native.ContextChallengeRetired {
+				reported.Kind, reported.RetirementSeq, reported.RetirementStream = nativeclient.GapContextRetired, retiredAt.Seq, retiredAt.Stream
 			}
+			if !reflect.DeepEqual(g.Gap, reported) {
+				t.Fatalf("gap %+v, want %+v", g.Gap, reported)
+			}
+			effects = r.host(g.Ticket, nativeclient.HostApplied)
+			none[nativeclient.WritePosition](t, effects)
 			reg := one[nativeclient.SendRegistration](t, effects)
 			if reg.Request.Scope != "scope-o" || len(reg.Request.Topics) != 1 || reg.Request.Topics[0] != originTopic {
 				t.Fatalf("registration %+v, want the context's scope and the host's follows", reg.Request)
 			}
-			none[nativeclient.WritePosition](t, r.host(g.Ticket, nativeclient.HostApplied))
+			if a := reg.Request.Acknowledges; a == nil || !reflect.DeepEqual(*a, b) {
+				t.Fatalf("registration acknowledges %+v, want the challenge's binding %+v", a, b)
+			}
 
 			effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx,
 				RequestID: reg.Request.RequestID,
@@ -439,11 +440,12 @@ func TestAMissingPositionRegistersBeforeReadingEvenWhenActivationWasKnown(t *tes
 // transfer_pending answer, which waits for its interval with no gap, no delivery and no read
 // meanwhile, after an unavailable answer, after no answer within R, after a send the driver could
 // not make, and after a reconnect. An answer to an earlier attempt is stale, and the latest
-// attempt's answer puts the registration in force. The registration that a later unknown answer
-// asks for is another change, with a change id of its own. The bugs it catches are a client that
-// reports a gap or reads under a registration the service has not admitted, one that draws a new
-// change id for a retry, which the service stores as a second registration, and one that sends a
-// retry under an earlier attempt's request id.
+// attempt's answer puts the registration in force. A read refused unknown leads to the tail check,
+// and the registration that its challenge asks for, after the host's report, is another change,
+// with a change id of its own. The bugs it catches are a client that reports a gap or reads under a
+// registration the service has not admitted, one that draws a new change id for a retry, which the
+// service stores as a second registration, and one that sends a retry under an earlier attempt's
+// request id.
 func TestARegistrationKeepsItsChangeIDAcrossEveryRetry(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, nil)
@@ -509,8 +511,13 @@ func TestARegistrationKeepsItsChangeIDAcrossEveryRetry(t *testing.T) {
 	effects = r.step(nativeclient.CatchupAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupCatchupAnswer{
 		RequestID: read.Request.RequestID, Refusal: &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnknown},
 	}})
-	if again := one[nativeclient.SendRegistration](t, effects).Request; again.Change != drawnChange(2) {
-		t.Fatalf("the registration after an unknown answer went as %+v, want a new change with the next change id drawn, %s", again, drawnChange(2))
+	none[nativeclient.SendRegistration](t, effects)
+	none[nativeclient.ReportGap](t, effects)
+	effects = r.gone(r.ctx, one[nativeclient.SendTail](t, effects).Request.RequestID, listenerwire.CatchupRefusalUnknown)
+	none[nativeclient.SendRegistration](t, effects)
+	gap := one[nativeclient.ReportGap](t, effects)
+	if again := one[nativeclient.SendRegistration](t, r.host(gap.Ticket, nativeclient.HostApplied)).Request; again.Change != drawnChange(2) || again.Acknowledges == nil {
+		t.Fatalf("the registration after the challenge's report went as %+v, want a new change acknowledging it with the next change id drawn, %s", again, drawnChange(2))
 	}
 }
 
@@ -578,11 +585,9 @@ func TestANewRegistrationStartsReadSeqAtZeroAndARetryOfTheSameKeepsIt(t *testing
 			r := newRig(t, activatedAt(40))
 			r.settle()
 			tail := one[nativeclient.SendTail](t, r.fire(nativeclient.TimerHeartbeat, r.now.Add(nativeclient.DefaultHeartbeat)))
-			effects := r.step(nativeclient.TailAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupTailAnswer{
-				RequestID: tail.Request.RequestID, Refusal: &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnknown},
-			}})
-			reg := one[nativeclient.SendRegistration](t, effects).Request
-			r.host(one[nativeclient.ReportGap](t, effects).Ticket, nativeclient.HostApplied)
+			effects := r.challengeTail(r.ctx, tail.Request.RequestID, bindingOf(t, r.ctx, native.ContextChallengeUnknown, lostState, r.now))
+			none[nativeclient.SendRegistration](t, effects)
+			reg := one[nativeclient.SendRegistration](t, r.host(one[nativeclient.ReportGap](t, effects).Ticket, nativeclient.HostApplied)).Request
 			commit := commitOf(reg, tc.registration, 40, r.now)
 			commit.RegistrationStream = tc.stream
 			accountedAt := r.now.Add(-30 * time.Second)
@@ -693,12 +698,12 @@ func TestARegistrationWithNoWatermarkMakesTheFirstReadReportARetentionGapFirst(t
 	}
 }
 
-// The tail check that goes with a context's first registration can read the context's subject
-// before the registration's record lands, and its unknown answer can come after the registration's
-// own answer has put it in force. That answer decides nothing of the registration in force: the
-// context asks the tail again under a new request id, reports no gap and registers nothing new, and
-// the new check's answer starts the merged read, which hands the host its copy. The bug it catches
-// is a client that takes the earlier answer for a context gone since, which shows the host a
+// The tail check that goes with a context's first registration can read the context's head before
+// the registration's record lands, and its challenge can come after the registration's own answer
+// has put it in force. That challenge decides nothing of the registration in force: the context
+// asks the tail again under a new request id, reports no gap and registers nothing new, and the new
+// check's answer starts the merged read, which hands the host its copy. The bug it catches is a
+// client that takes the earlier challenge for a context gone since, which shows the host a
 // context_unknown gap and registers the context again.
 func TestAnUnknownAnswerToATailCheckSentBeforeTheRegistrationIsAskedAgain(t *testing.T) {
 	t.Parallel()
@@ -737,7 +742,7 @@ func TestAnUnknownAnswerToATailCheckSentBeforeTheRegistrationIsAskedAgain(t *tes
 		})
 	}
 
-	t.Run("a refusal of the resent check still reports the gap", func(t *testing.T) {
+	t.Run("a challenge of the resent check still reports the gap", func(t *testing.T) {
 		t.Parallel()
 		r := newRig(t, nil)
 		effects := r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})
@@ -750,10 +755,12 @@ func TestAnUnknownAnswerToATailCheckSentBeforeTheRegistrationIsAskedAgain(t *tes
 		r.written(one[nativeclient.WritePosition](t, effects).Write)
 		again := one[nativeclient.SendTail](t, r.gone(r.ctx, early, listenerwire.CatchupRefusalUnknown)).Request.RequestID
 		effects = r.gone(r.ctx, again, listenerwire.CatchupRefusalUnknown)
-		if g := one[nativeclient.ReportGap](t, effects).Gap; g.Kind != nativeclient.GapContextUnknown || g.MailboxStreamID != streamA {
-			t.Fatalf("gap %+v, want context_unknown under %s", g, streamA)
+		none[nativeclient.SendRegistration](t, effects)
+		g := one[nativeclient.ReportGap](t, effects)
+		if g.Gap.Kind != nativeclient.GapContextUnknown || g.Gap.MailboxStreamID != streamA {
+			t.Fatalf("gap %+v, want context_unknown under %s", g.Gap, streamA)
 		}
-		one[nativeclient.SendRegistration](t, effects)
+		acknowledging(t, one[nativeclient.SendRegistration](t, r.host(g.Ticket, nativeclient.HostApplied)), reg.Change)
 	})
 
 	// At the session's end no check goes again, so such an answer is taken as it stands: the

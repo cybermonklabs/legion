@@ -41,11 +41,11 @@ type expected struct {
 //     and its buffer are inert: reading, gapFlag and live are compared for the other states only.
 //   - offAt is the epoch the session went away, which only the model's absence retirement reads;
 //     the machine holds no such value, so it is not compared.
-//   - sid, mseq, rseq: the model's client restarts its view under a new mailbox_stream_id at the
-//     next step of its read; the machine restarts at the tail answer that names the new identity,
-//     which can come first. While the model's client holds an old sid and the machine already
-//     holds the model's mailbox stream, the machine must show the restarted view: the new stream,
-//     mailbox_seq and read_seq 0.
+//   - sid, mseq, rseq, srcSeq: the model's client restarts its view under a new mailbox_stream_id
+//     at the next step of its read; the machine restarts at the tail answer that names the new
+//     identity, which can come first. While the model's client holds an old sid and the machine
+//     already holds the model's mailbox stream, the machine must show the restarted view: the new
+//     stream, mailbox_seq, read_seq and source_seq 0.
 //   - accAt: an epoch of the model's retention clock is epochTime of the catch-up service's clock,
 //     and the model's -1 (none) the machine's void watermark. When the machine restarts its view
 //     under a new identity it voids its watermark, whose sequence named the old stream, where the
@@ -79,7 +79,7 @@ func (r *replay) expect(c string) expected {
 		compareRead: k.st != "stopped", reading: k.reading, gapDue: k.reading && k.gapFlag,
 	}
 	if k.sid != post.sid && v.MailboxStreamID == streamName(post.sid) {
-		e.stream, e.mseq, e.rseq = streamName(post.sid), 0, 0
+		e.stream, e.mseq, e.rseq, e.srcSeq = streamName(post.sid), 0, 0, 0
 	}
 	e.gapDueUnheard = e.gapDue && r.heard[c] < post.now
 	e.gapDueVoid = !e.gapDue && k.reading && r.voided[c] && v.AccountedAt.IsZero()

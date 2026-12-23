@@ -595,9 +595,10 @@ func TestLibsVMergedViewARegistrationIsWrittenBeforeTheFirstCopy(t *testing.T) {
 	if len(registrations) == 0 {
 		t.Fatal("the session sent no registration")
 	}
-	registration, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterRequest](registrations[0].body)
+	// A first registration meets a challenge, so the one admitted is the last, which acknowledges it.
+	registration, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterRequest](registrations[len(registrations)-1].body)
 	if err != nil {
-		t.Fatalf("the session's registration %q: %v", registrations[0].body, err)
+		t.Fatalf("the session's registration %q: %v", registrations[len(registrations)-1].body, err)
 	}
 	_, _, prefix := r.subjects()
 	answers := registrationAnswers(all, prefix, registration.RequestID)
@@ -660,12 +661,14 @@ func TestLibsVMergedViewARegistrationUnderAnotherStreamTakesNoWatermarkOfThePosi
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The service writes the context's head key twice, its creation record and then the
-	// registration's commit, and the bucket's source stores each as the next record of
-	// ENVOY_NOTIFICATIONS, so the commit, whose position the registration takes, is the second: the
-	// copies are in ENVOY_MAILBOXES and the positions and presence in their buckets. The answer's
-	// sequence is checked below.
-	registration := info.State.LastSeq + 2
+	// The bucket's source stores in ENVOY_NOTIFICATIONS the records of the head keys and of the
+	// sync key alone: the copies are in ENVOY_MAILBOXES and the positions and presence in their
+	// buckets. The context has no head, so its first registration meets a challenge and the
+	// registration that acknowledges it commits. The stream then takes, in order: the sync key's
+	// record (notifications.envoy.context.sync), the head's creation record, and the registration's
+	// commit, whose sequence the registration takes; the confirmation of the resolved pair follows
+	// it. The answer's sequence is checked below.
+	registration := info.State.LastSeq + 3
 	identity := r.writer.MailboxIdentity()
 	if r.writer.RegistrationStream() == restoredStream {
 		t.Fatalf("the planted registration_stream %s is the stream's own", restoredStream)
@@ -676,6 +679,9 @@ func TestLibsVMergedViewARegistrationUnderAnotherStreamTakesNoWatermarkOfThePosi
 		AccountedSeq: seqs[0], AccountedAt: time.Now().Add(-time.Minute).UTC(), Outcome: native.OutcomeHandled,
 	})
 	r.cluster.AwaitStreamStored(t, testnats.CatchupStoreAccount, positionsStream, 3, revision)
+	// The host's record holds the registration this position was written under, so over the missing
+	// head it answers known and reports context_unknown.
+	r.host.begin(r.ctx)
 	tap := newWireTap()
 	s := r.startWith(r.cluster.URLs(), "nativeclient-"+t.Name(), tap.on)
 	register := serviceSubject(t, listenerwire.CatchupVerbRegister, r.ctx)
@@ -798,16 +804,18 @@ func TestLibsVMergedViewARetriedRegistrationKeepsReadSeq(t *testing.T) {
 	seqs := []uint64{r.store(1), r.store(2)}
 	register := serviceSubject(t, listenerwire.CatchupVerbRegister, r.ctx)
 	proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL())
-	held := proxy.Withhold(register, "")
+	// The context has no head, so its first registration meets a challenge and the registration
+	// that acknowledges it is the one that commits: that one is held and lost.
+	held := proxy.Withhold(register, `"acknowledges"`)
 	tap := newWireTap()
 	before := r.clock.Now()
 	s := r.startWith([]string{proxy.URL()}, "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
 		tap.on(cfg)
 		cfg.Activated = false
 	})
-	testwait.Receive(t, "the registration held back", held.Held())
-	first := awaitRecorded(t, "the registration on the session's wire", tap.carried, func(all []carried) ([]wireMessage, bool) {
-		sent := sentOn(all, register)
+	testwait.Receive(t, "the acknowledging registration held back", held.Held())
+	first := awaitRecorded(t, "the acknowledging registration on the session's wire", tap.carried, func(all []carried) ([]wireMessage, bool) {
+		sent := acknowledgingOn(all, register)
 		return sent, len(sent) > 0
 	})[0]
 	lost := proxy.WithholdServerMessage(first.reply, "")
@@ -828,8 +836,16 @@ func TestLibsVMergedViewARetriedRegistrationKeepsReadSeq(t *testing.T) {
 	read := r.awaitView(s, "the read past copy 2", func(v nativeclient.ContextView) bool { return v.ReadSeq >= seqs[1] && !v.Reading })
 	r.positionOf(r.ctx, "read_seq past copy 2 written", func(p native.NativePosition) bool { return p.ReadSeq == read.ReadSeq })
 
+	// Answers of attempts the challenge's registration replaced can be counted before it; the late
+	// answer is the next.
+	unmatched := 0
+	for _, c := range r.counts.all() {
+		if c.Reason == nativeclient.CountReplyUnmatched {
+			unmatched++
+		}
+	}
 	lost.Release()
-	if c := r.countOf(nativeclient.CountReplyUnmatched, 1); c.Detail != first.reply {
+	if c := r.countOf(nativeclient.CountReplyUnmatched, unmatched+1); c.Detail != first.reply {
 		t.Fatalf("the session counted %q as a reply naming no request, want the late answer's subject %s", c.Detail, first.reply)
 	}
 	if v := r.view(s, "the session's view", func(nativeclient.ContextView) bool { return true }); v.ReadSeq != read.ReadSeq || v.RegistrationSeq != read.RegistrationSeq || v.Reading {
@@ -839,9 +855,9 @@ func TestLibsVMergedViewARetriedRegistrationKeepsReadSeq(t *testing.T) {
 		t.Fatalf("after the late answer the position is %s under registration %d, want read_seq %d under %d", writeLine(p), p.RegistrationSeq, read.ReadSeq, read.RegistrationSeq)
 	}
 	all := tap.carried.all()
-	sent := sentOn(all, register)
+	sent := acknowledgingOn(all, register)
 	if len(sent) != 2 {
-		t.Fatalf("the session sent %d registrations, want the first and its retry", len(sent))
+		t.Fatalf("the session sent %d acknowledging registrations, want the first and its retry", len(sent))
 	}
 	registration, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterRequest](first.body)
 	if err != nil {
@@ -875,6 +891,17 @@ func TestLibsVMergedViewARetriedRegistrationKeepsReadSeq(t *testing.T) {
 	if registered != 1 {
 		t.Fatalf("the session wrote %d registered positions, want one", registered)
 	}
+}
+
+// acknowledgingOn is each registration on subject in all that acknowledges a challenge.
+func acknowledgingOn(all []carried, subject string) []wireMessage {
+	var out []wireMessage
+	for _, m := range sentOn(all, subject) {
+		if req, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterRequest](m.body); err == nil && req.Acknowledges != nil {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 // sameCommit says a and b are one commit answer, their watermark times the same instant.

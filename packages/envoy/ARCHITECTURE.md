@@ -129,6 +129,7 @@ The four share one module, which pins their dependency versions, and one image; 
 - A NATS subject Envoy sends has one exported name in its owning package, and `natsgrant` builds every grant from those names, so a client and its grant agree.
 
 - A topic is compared only through `contracts.TopicForms`: issue, agent and role subjects have an old and a project form.
+  The one exception is the publisher-source table (`native.PublisherSourceAllowed`), which compares the prefix of a copy's stored `Envoy-Origin-Subject` as written, not a topic, since an old and a project form of one topic can fall on different lanes.
   Reload hints use `contracts.IssueReloadHints`; it reads old-form follows through `CanonicalTopic` and old-only issue filters through `LegacyIssueFilter` before classifying their issue-subject matches.
 
 - The envelope, the shared constants, the Dispatch tool specs, the block schema, the project token, the words and bounds of native delivery and the catch-up wire's types and field tables are generated from `packages/contracts`.

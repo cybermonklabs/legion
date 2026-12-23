@@ -106,6 +106,15 @@ filegroup(
     visibility = ["//packages/envoy/internal/contextstate:__pkg__"],
 )
 
+# The catch-up vectors, which nativeclient's library codec tests hold its own encode and decode
+# paths to.
+# keep
+filegroup(
+    name = "reads_nativeclient",
+    srcs = glob(["testdata/catchup/*.json"]),
+    visibility = ["//packages/envoy/nativeclient:__pkg__"],
+)
+
 # The seven client packages clients_test.go inspects with the declared go's `go list -deps -export`
 # (wirecheck.Check), as their sources (bazel/go:srcs.bzl): no test runs a binary or archive Bazel
 # built, so a run of listenerwire_test compiles none of them with Bazel.

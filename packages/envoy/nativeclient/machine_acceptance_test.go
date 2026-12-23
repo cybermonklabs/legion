@@ -218,10 +218,12 @@ func TestAFrameOfAnotherIdentityStartsOneTailReadAndTheAnswerDecidesIt(t *testin
 }
 
 // Rule 2, identity: a tail answer naming a new identity takes the stream_replaced path before any
-// frame's sequence is used: the host is shown a stream_replaced gap, the watermark is void, and
-// the view starts again from the new stream's first copy, mailbox_seq and read_seq 0 under the new
-// identity. The bug it catches is a client that applies the old stream's sequence space to the new
-// one and drops the new stream's copy 3 as a duplicate of the old copy 3.
+// frame's sequence is used: the host is shown a stream_replaced gap, the watermark and the source
+// pair are void, and the view starts again from the new stream's first copy, mailbox_seq and
+// read_seq 0 under the new identity. The bugs it catches are a client that applies the old
+// stream's sequence space to the new one and drops the new stream's copy 3 as a duplicate of the
+// old copy 3, and one that keeps the old stream's source pair, which skips the new stream's copies
+// by an old sequence.
 func TestANewIdentityTakesTheStreamReplacedPathBeforeAnySequenceIsUsed(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, activatedAt(7))
@@ -243,6 +245,9 @@ func TestANewIdentityTakesTheStreamReplacedPathBeforeAnySequenceIsUsed(t *testin
 	p := w.Position
 	if p.MailboxStreamID != streamB || p.MailboxSeq != 0 || p.ReadSeq != 0 || p.AccountedSeq != 0 || !p.AccountedAt.IsZero() || p.Outcome != native.OutcomeGap {
 		t.Fatalf("position %+v, want the view restarted at 0 under %s with a void watermark", p, streamB)
+	}
+	if p.SourceStreamID != "" || p.SourceSeq != 0 {
+		t.Fatalf("position %+v, want the old stream's source pair void under %s", p, streamB)
 	}
 	read := one[nativeclient.SendCatchup](t, r.written(w.Write))
 	if read.Request.MailboxStreamID != streamB || read.Request.ReadSeq == nil || *read.Request.ReadSeq != 0 {

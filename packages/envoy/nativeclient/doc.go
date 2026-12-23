@@ -8,8 +8,9 @@
 // letter the role service stores. A Session takes a role from its granted claim's canonical answer
 // (SessionConfig.Roles, Session.HoldRole), reads the role's frames on the context's live subject
 // with no role subscription, and reads a role mailbox in order through the ordered role read on the
-// context's connection. It moves the session from one context to another in the scope change's
-// order, and retires every context when the session itself ends.
+// context's connection, page by page within its RoleBuffer, giving the host nothing of a page
+// before that page's answer. It moves the session from one context to another in the scope
+// change's order, and retires every context when the session itself ends.
 //
 // Its core is Machine, the client state machine of a session's native contexts. The machine does
 // no I/O: whatever drives it feeds it Inputs, each stamped with the moment it happened, and carries
@@ -25,6 +26,19 @@
 // registration marker in force activates the context. An unavailable tail establishes no identity.
 // Gap.ReloadableIssueState names current Dispatch issue state from the context's applied follows.
 // It is a reload hint, not recovered mail; a role mailbox's gap has no such state.
+//
+// A tail check or a registration that meets a missing, lost or retired head is answered with a
+// challenge. The machine reports the challenge's gap to the host first, keyed by its binding's
+// record key, asks the host whether a missing head is a new context (Host.ContextIsNew), and only
+// then registers under a new change id that acknowledges the challenge. A context_unknown marker
+// is reported keyed by its loss. A withheld item is passed with outcome gap, and the host is told
+// how many a read held once that read ends (Host.WithheldCopies). A refusal marker of the
+// session's own mailbox, from a republished or a catch-up frame of ENVOY_MAILBOXES, goes to
+// Host.RefusalNotice as a gap report goes, with its mailbox subject, its native.FanoutMarkerID, its
+// count, first and latest times and limit; the position passes it with outcome accounted only
+// after the host answers applied or already-applied. A copy whose envelope's source
+// native.PublisherSourceAllowed refuses on its Envoy-Origin-Subject is refused permanently as
+// forged_source.
 //
 // A tail answer that offers predecessor mail starts an inherited read, before or after activation.
 // Its frames are accepted only as catch-up frames of that pending request, for the predecessors its
@@ -42,7 +56,8 @@
 // again if its reader is still too old. No timer retries the copy.
 //
 // Start runs a Session, the machine on a real NATS connection for each of the session's contexts,
-// dialled through natsdial with the context's reply prefix as its inbox prefix. Each connection
+// dialled through natsdial with the context's reply prefix as its inbox prefix and named with the
+// host's name and this binary's build (buildversion.ConnectionBuild). Each connection
 // subscribes only the context's live subject, the session's agent-stream control subject and the
 // one-token subjects of the context's reply prefix. One goroutine owns the machine: every message,
 // answer, timer and host answer becomes an Input stamped on the session's Clock, and the effects
@@ -66,11 +81,12 @@
 // restricted_lane ends the change (TopicsRefused, ServiceRefused). The follows the session holds,
 // which its view shows and every later registration sends, take a change only at its commit. A
 // follow, an unfollow, or a running session's retirement of a scope change's old context refused
-// retired or unknown is not final: the context checks its tail first; where the tail answers
-// retired or unknown it registers again with the follows it holds, reports that gap once and sends
-// the change again, and where the tail answers that the context is registered it sends the change
-// again with no gap. At the session's end every pending change ends with ErrEnding, and a
-// retirement's refusal is final.
+// retired or unknown is not final: the context checks its tail first; where the tail answers with
+// a challenge it reports that gap, registers again under a change id that acknowledges it with the
+// follows it holds, and sends the change again, and where the tail answers that the context is
+// registered it sends the change again with no gap. At the session's end every pending change ends
+// with ErrEnding, and a retirement's refusal is final. UnfollowInEachContext drops one topic from
+// every context the session holds, the call a host makes when it handles subscription.removed.
 //
 // A session's own sends (Send) go into ENVOY_NOTIFICATIONS on the current context's connection
 // under a publication id of 128 random bits that every retry of the send keeps (NewPublicationID),

@@ -10,14 +10,15 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// A context takes a live message as a frame only when native.DecodeFrame takes its header (which
-// holds Nats-Stream to ENVOY_MAILBOXES, every header its kind needs, and Nats-TTL to a republished
-// frame) and when the mailbox it names is one the context may read; it drops and counts every
-// other message. A copy frame holds its copy with the verified origin native.ReadOrigin reads from
-// the frame, the permanent refusal it takes its place with (machine_refusals.go), or the copy that
-// waits for a newer reader. A taken frame waits in the live buffer until a tail answer decides its
-// mailbox_stream_id: until then it is
-// neither compared with any position nor given to the host.
+// A context takes a live message as a frame only when native.DecodeFrame takes its header and body
+// (which holds Nats-Stream to ENVOY_MAILBOXES, every header its kind needs, Nats-TTL to a
+// republished frame, and no body to a withheld item), when the Envoy-Mailbox-Predecessor it
+// carries, if any, is one native.ParseMailboxPredecessor reads, and when the mailbox it names is
+// one the context may read; it drops and counts every other message, so no position moves past it.
+// A copy frame holds its copy with the verified origin native.ReadOrigin reads from the frame, the
+// permanent refusal it takes its place with (machine_refusals.go), or the copy that waits for a
+// newer reader. A taken frame waits in the live buffer until a tail answer decides its
+// mailbox_stream_id: until then it is neither compared with any position nor given to the host.
 
 // subscribe takes a confirmed live subscription: the identity is held again only from the answer
 // of a tail request sent now. A subscription confirmed again with no Disconnected between is a
@@ -84,7 +85,7 @@ func (m *Machine) disconnect(c *contextState) {
 
 // take applies the frame-acceptance rule to one live message, and buffers the frame it takes.
 func (m *Machine) take(c *contextState, header map[string][]string, data []byte) {
-	f, err := native.DecodeFrame(header)
+	f, err := native.DecodeFrame(header, data)
 	if err != nil {
 		detail := err.Error()
 		if fe := (*native.FrameError)(nil); errors.As(err, &fe) {
@@ -92,6 +93,12 @@ func (m *Machine) take(c *contextState, header map[string][]string, data []byte)
 		}
 		m.count(c, CountFrameRefused, detail)
 		return
+	}
+	if values := header[native.HeaderMailboxPredecessor]; len(values) > 0 {
+		if _, ok := native.ParseMailboxPredecessor(values[0]); !ok {
+			m.count(c, CountFrameRefused, native.RefusalInvalidHeader)
+			return
+		}
 	}
 	size := len(data)
 	for name, values := range header {
@@ -171,8 +178,11 @@ func (m *Machine) replayOf(c *contextState, header map[string][]string, f *nativ
 
 // decodeCopy is the copy frame f carries with body data, with the verified origin
 // native.ReadOrigin reads from the frame alone; the permanent refusal it takes its place with, a
-// family copy the host must not see or a body that is no envelope of a format the library reads;
-// or, for an envelope whose format is above that, the copy that waits for a newer reader.
+// family copy the host must not see, a body that is no envelope of a format the library reads, or
+// an envelope whose source native.PublisherSourceAllowed refuses on the frame's
+// Envoy-Origin-Subject, which fan-out or the role service wrote, never on the envelope's topic,
+// which its publisher wrote; or, for an envelope whose format is above that, the copy that waits
+// for a newer reader.
 func (m *Machine) decodeCopy(f *native.Frame, data []byte) (*Copy, *deadLetter, *NewerFormatCopy) {
 	cp := f.Item.Copy
 	origin, err := native.ReadOrigin(f.Subject, cp.OriginSubject, cp.OriginProject, m.session)
@@ -193,6 +203,9 @@ func (m *Machine) decodeCopy(f *native.Frame, data []byte) (*Copy, *deadLetter, 
 	}
 	if err != nil {
 		return nil, envelopeRefusal(err), nil
+	}
+	if !native.PublisherSourceAllowed(env.Source, cp.OriginSubject) {
+		return nil, forgedSourceRefusal(env.Source), nil
 	}
 	return &Copy{
 		MailboxSubject:    f.Subject,
@@ -326,6 +339,28 @@ func (m *Machine) chain(c *contextState, e *entry) bool {
 	}
 	a.head = e.frame.Sequence
 	return true
+}
+
+// refusalLink is a refusal marker at sequence at, 0 for none, whose Nats-Last-Sequence is last.
+// The marker is no link of its mailbox's Envoy-Mailbox-Predecessor chain, so fan-out may delete it
+// while the next frame is not yet stored: NATS names it in a republished frame's
+// Nats-Last-Sequence only while it stands, and last once it is deleted.
+type refusalLink struct {
+	at, last uint64
+}
+
+// refusalLinkOf is frame f's refusal link where f is a refusal marker, and none otherwise.
+func refusalLinkOf(f *native.Frame) refusalLink {
+	if f.Item.Marker != native.MarkerRefusal {
+		return refusalLink{}
+	}
+	return refusalLink{at: f.Sequence, last: f.LastSequence}
+}
+
+// follows says whether a republished frame whose Nats-Last-Sequence is last comes next after the
+// frame at head: last is head, or, where r is a refusal marker at head, r's own Nats-Last-Sequence.
+func follows(last, head uint64, r refusalLink) bool {
+	return last == head || (r.at != 0 && r.at == head && last == r.last)
 }
 
 // decide takes a tail answer naming identity id, sent when frame sentAt was the last to arrive. It

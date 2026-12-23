@@ -60,15 +60,29 @@ type roleService struct {
 	writes   []uint64
 	noops    []native.RoleReceiptRequest
 	// items is the role mailbox as the role service stores it, and gaps the gaps its role read
-	// answers name.
+	// answers name, each at or below the answer's last_seq.
 	items []stored
 	gaps  []native.FrameGap
 	// holdReads leaves each role read to the test, which serves it with serve.
 	holdReads bool
+	// during, when not nil, runs as the stand-in serves its nth role read (from 1), after the
+	// page's frames and before its answer.
+	during func(n int, req native.RoleCatchupRequest)
+	served int
 
 	reads    *recorded[roleCall[native.RoleCatchupRequest]]
+	pages    *recorded[servedPage]
 	receipts *recorded[roleCall[native.RoleReceiptRequest]]
 	leases   *recorded[roleCall[native.RoleLeaseReadRequest]]
+}
+
+// servedPage is a role read the stand-in answered: its request, the sequences of its frames in
+// order, each frame's size as the role service measures it, and its answer's last_seq.
+type servedPage struct {
+	req     native.RoleCatchupRequest
+	seqs    []uint64
+	sizes   []int
+	lastSeq uint64
 }
 
 // newRoleService subscribes the stand-in to the context's role subjects, at the epoch pair (1, 7)
@@ -85,6 +99,7 @@ func newRoleService(r *liveRig) *roleService {
 		t: t, conn: r.cluster.Connect(t, 0, r.cluster.Operator), live: live, subject: subject,
 		stream: r.writer.MailboxIdentity(), generation: 1, epoch: 7,
 		reads:    &recorded[roleCall[native.RoleCatchupRequest]]{},
+		pages:    &recorded[servedPage]{},
 		receipts: &recorded[roleCall[native.RoleReceiptRequest]]{},
 		leases:   &recorded[roleCall[native.RoleLeaseReadRequest]]{},
 	}
@@ -183,7 +198,10 @@ func (svc *roleService) frame(in native.ServiceFrame, item stored, stream string
 		return nil, err
 	}
 	msg := &nats.Msg{Subject: svc.live, Header: nats.Header(h.Map())}
-	if item.gapKind == "" {
+	switch {
+	case item.body != nil:
+		msg.Data = item.body
+	case item.gapKind == "":
 		msg.Data = envelopeBody(svc.t, item.seq)
 	}
 	return msg, nil
@@ -222,11 +240,28 @@ func (svc *roleService) send(msg *nats.Msg) {
 	}
 }
 
+// serviceFrameBytes is msg's size as the role service measures a frame against a request's byte
+// bound: its header block and body, with one NATS control line at its longest and the CRLF after
+// the payload, as native.RoleServiceFrameMaxBytes counts the largest frame.
+func serviceFrameBytes(msg *nats.Msg) (int, error) {
+	var h native.Headers
+	for name, values := range msg.Header {
+		for _, value := range values {
+			h = append(h, native.HeaderField{Name: name, Value: value})
+		}
+	}
+	block, err := native.EncodeHeaderBlock(h)
+	return len(block) + len(msg.Data) + native.NatsMaxControlLineBytes + len("\r\n"), err
+}
+
 // serve answers role read c as the role service does: the catch-up frame of each stored item above
-// its requested position, each chained to the one before, then its answer with the stand-in's gaps.
-// It runs on the subscription's goroutine unless reads are held.
+// its requested position, each chained to the one before, up to the first of the request's bounds
+// it reaches, then its answer with the stand-in's gaps at or below the page's last frame. It runs
+// on the subscription's goroutine unless reads are held.
 func (svc *roleService) serve(c roleCall[native.RoleCatchupRequest]) {
 	svc.mu.Lock()
+	svc.served++
+	n, during := svc.served, svc.during
 	stream, items, gaps := svc.stream, slices.Clone(svc.items), slices.Clone(svc.gaps)
 	svc.mu.Unlock()
 	req := c.req
@@ -234,28 +269,56 @@ func (svc *roleService) serve(c roleCall[native.RoleCatchupRequest]) {
 		svc.t.Errorf("role read %+v, want a read of %s %s", req, roleProject, roleName)
 		return
 	}
-	last := req.Position
+	page := servedPage{req: req, lastSeq: req.Position}
+	var bytes int64
 	for _, item := range items {
 		if item.seq <= req.Position {
 			continue
 		}
-		msg, err := svc.frame(native.ServiceFrame{Kind: native.FrameKindCatchup, RequestID: req.Request, LastSequence: last}, item, stream)
+		if len(page.seqs) == req.MaxFrames {
+			break
+		}
+		msg, err := svc.frame(native.ServiceFrame{Kind: native.FrameKindCatchup, RequestID: req.Request, LastSequence: page.lastSeq}, item, stream)
+		var size int
 		if err == nil {
-			err = svc.conn.PublishMsg(msg)
+			size, err = serviceFrameBytes(msg)
 		}
 		if err != nil {
 			svc.t.Errorf("the role read's frame of %+v: %v", item, err)
 			return
 		}
-		last = item.seq
+		if bytes+int64(size) > req.MaxBytes {
+			break
+		}
+		if err := svc.conn.PublishMsg(msg); err != nil {
+			svc.t.Errorf("the role read's frame of %+v: %v", item, err)
+			return
+		}
+		bytes += int64(size)
+		page.seqs, page.sizes, page.lastSeq = append(page.seqs, item.seq), append(page.sizes, size), item.seq
 	}
-	data, err := native.EncodeRoleCatchupAnswer(native.RoleCatchupAnswer{Request: req.Request, MailboxStreamID: stream, LastSeq: last, Gaps: gaps}, req)
+	if during != nil {
+		during(n, req)
+	}
+	var below []native.FrameGap
+	for _, g := range gaps {
+		highest := g.CoveredSeq
+		if g.Form == native.GapFormRange {
+			highest = g.Through
+		}
+		if *highest <= page.lastSeq {
+			below = append(below, g)
+		}
+	}
+	data, err := native.EncodeRoleCatchupAnswer(native.RoleCatchupAnswer{Request: req.Request, MailboxStreamID: stream, LastSeq: page.lastSeq, Gaps: below}, req)
 	if err == nil {
 		err = c.msg.Respond(data)
 	}
 	if err != nil {
 		svc.t.Errorf("the role read's answer: %v", err)
+		return
 	}
+	svc.pages.add(page)
 }
 
 // answer answers receipt c with text, which the contracts' canonical decoder takes.
@@ -451,6 +514,28 @@ func newRoleLive(t *testing.T, position uint64) *roleLive {
 // startRoleLive starts a session holding held, after preparing the stand-in's mailbox.
 func startRoleLive(t *testing.T, held nativeclient.HeldRole, prepare ...func(*roleService)) *roleLive {
 	t.Helper()
+	return startRoleLiveWith(t, held, nil, prepare...)
+}
+
+// startRoleLiveWith is startRoleLive with configure's changes, when it is not nil, to the
+// session's config.
+func startRoleLiveWith(t *testing.T, held nativeclient.HeldRole, configure func(*nativeclient.SessionConfig), prepare ...func(*roleService)) *roleLive {
+	t.Helper()
+	r := startRoleSession(t, held, configure, prepare...)
+	if read, from := r.svc.read(1), held.Claim.Projects[roleProject].HandledPosition; read.req.Position != from {
+		t.Fatalf("the first role read %+v, want the mailbox from its handled position %d", read.req, from)
+	}
+	r.awaitRole("the first role read's end", func(v nativeclient.RoleView) bool { return !v.Reading && v.MailboxStreamID != "" })
+	// The stand-in's live frames reach the session only through the session's own subscription.
+	r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, r.svc.live)
+	return r
+}
+
+// startRoleSession starts a session holding held, with configure's changes, when it is not nil,
+// to its config, after preparing the stand-in's mailbox. It returns once the session has started,
+// with its first role read perhaps under way.
+func startRoleSession(t *testing.T, held nativeclient.HeldRole, configure func(*nativeclient.SessionConfig), prepare ...func(*roleService)) *roleLive {
+	t.Helper()
 	lr := newLiveRig(t, true)
 	lr.position()
 	svc := newRoleService(lr)
@@ -463,13 +548,10 @@ func startRoleLive(t *testing.T, held nativeclient.HeldRole, prepare ...func(*ro
 	r.s = lr.startWith([]string{r.proxy.URL()}, "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
 		cfg.Host = r.host.run(nil)
 		cfg.Roles = []nativeclient.HeldRole{held}
+		if configure != nil {
+			configure(cfg)
+		}
 	})
-	if read, from := svc.read(1), held.Claim.Projects[roleProject].HandledPosition; read.req.Position != from {
-		t.Fatalf("the first role read %+v, want the mailbox from its handled position %d", read.req, from)
-	}
-	r.awaitRole("the first role read's end", func(v nativeclient.RoleView) bool { return !v.Reading && v.MailboxStreamID != "" })
-	// The stand-in's live frames reach the session only through the session's own subscription.
-	lr.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, svc.live)
 	return r
 }
 

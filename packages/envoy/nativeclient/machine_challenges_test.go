@@ -1,0 +1,351 @@
+package nativeclient_test
+
+import (
+	"errors"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/nativeclient"
+)
+
+// The machine's rules for a tail check's or a registration's three classes of answer, the host's
+// report of a challenge before the registration that acknowledges its binding, the question over a
+// missing head, the registration equal to the one in force, and the pair a registration marker
+// makes the machine ask catch-up for.
+
+// challengedRig is a context activated at 3 whose heartbeat tail check answered a challenge of
+// reason over a head that carries lost; it returns the rig, the binding and the report.
+func challengedRig(t *testing.T, reason string) (*rig, native.ContextBinding, nativeclient.ReportGap) {
+	t.Helper()
+	r := newRig(t, activatedAt(3))
+	r.settle()
+	r.now = r.now.Add(nativeclient.DefaultHeartbeat)
+	tail := one[nativeclient.SendTail](t, r.fire(nativeclient.TimerHeartbeat, r.now)).Request.RequestID
+	b := bindingOf(t, r.ctx, reason, lostState, r.now)
+	effects := r.challengeTail(r.ctx, tail, b)
+	none[nativeclient.SendRegistration](t, effects)
+	none[nativeclient.AskContextIsNew](t, effects)
+	return r, b, one[nativeclient.ReportGap](t, effects)
+}
+
+// go-v-missing-head, case 1, at the machine: an unknown challenge of a first registration over a
+// missing head, a key with no value or a creation record alone, asks the host first, with the
+// challenge's generation_seen as it came; the tail check's challenge of the same state, read later,
+// asks nothing more; on new the machine sends the registration acknowledging the binding under a new
+// change id, and shows nothing. Catches: a machine that asks nothing over a missing head, one that
+// takes only a key with no value as one, one that drops or rewrites generation_seen, and one that
+// registers without acknowledges after new.
+func TestAMissingHeadAsksTheHostFirstAndNewRegistersWithNoReport(t *testing.T) {
+	t.Parallel()
+	for name, state := range map[string]string{"a key with no value": emptyState, "a creation record alone": creationState} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, nil)
+			effects := r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})
+			reg := one[nativeclient.SendRegistration](t, effects).Request
+			tail := one[nativeclient.SendTail](t, effects).Request.RequestID
+			seen := t0.Add(-3 * time.Hour)
+			b := bindingOf(t, r.ctx, native.ContextChallengeUnknown, state, r.now)
+			effects = r.challengeRegistration(r.ctx, reg, b, seen)
+			none[nativeclient.ReportGap](t, effects)
+			none[nativeclient.SendRegistration](t, effects)
+			q := one[nativeclient.AskContextIsNew](t, effects)
+			if q.Context != r.ctx || q.GenerationSeen == nil || !q.GenerationSeen.Equal(seen) {
+				t.Fatalf("question %+v, want context %s with generation_seen %s as the challenge carried it", q, r.ctx, seen)
+			}
+			r.now = r.now.Add(time.Second)
+			effects = r.challengeTail(r.ctx, tail, bindingOf(t, r.ctx, native.ContextChallengeUnknown, state, r.now))
+			none[nativeclient.AskContextIsNew](t, effects)
+			none[nativeclient.ReportGap](t, effects)
+			effects = r.step(nativeclient.ContextIsNewAnswer{Now: r.now, Context: r.ctx, Ticket: q.Ticket, New: true})
+			none[nativeclient.ReportGap](t, effects)
+			ack := one[nativeclient.SendRegistration](t, effects).Request
+			if ack.Acknowledges == nil || !reflect.DeepEqual(*ack.Acknowledges, b) || ack.Change == reg.Change {
+				t.Fatalf("registration %+v, want one acknowledging %+v under a change id other than %s", ack, b, reg.Change)
+			}
+		})
+	}
+}
+
+// go-v-missing-head, cases 2 and 3, at the machine: over a missing head the host's known reports
+// context_unknown and then registers acknowledging the binding; an error, which a question with no
+// answer is too, takes neither answer and asks again after Periods.Retry; a challenge with no
+// generation_seen asks with none. Over a head that carries lost, a registration that resolves
+// unknown, a retirement and a creation record that carries collect the machine asks nothing and
+// reports. Catches: a machine that takes known as new, one that takes an error as either answer,
+// and one that asks the host over any other state.
+func TestAMissingHeadReportsOnKnownAndAsksAgainAfterAnError(t *testing.T) {
+	t.Parallel()
+	missing := func(t *testing.T) (*rig, native.ContextBinding, listenerwire.CatchupRegisterRequest, []nativeclient.Effect) {
+		t.Helper()
+		r := newRig(t, nil)
+		reg := one[nativeclient.SendRegistration](t, r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})).Request
+		b := bindingOf(t, r.ctx, native.ContextChallengeUnknown, emptyState, r.now)
+		return r, b, reg, r.challengeRegistration(r.ctx, reg, b, time.Time{})
+	}
+	t.Run("known", func(t *testing.T) {
+		t.Parallel()
+		r, b, _, effects := missing(t)
+		if q := one[nativeclient.AskContextIsNew](t, effects); q.GenerationSeen != nil {
+			t.Fatalf("question %+v, want none of generation_seen for a challenge that carries none", q)
+		}
+		effects = r.answerQuestion(effects, false, nil)
+		none[nativeclient.SendRegistration](t, effects)
+		g := one[nativeclient.ReportGap](t, effects)
+		if g.Gap.Kind != nativeclient.GapContextUnknown || g.Gap.RecordKey != recordKeyOf(t, b) || g.Gap.Context != r.ctx {
+			t.Fatalf("gap %+v, want context_unknown under the binding's record key", g.Gap)
+		}
+		ack := one[nativeclient.SendRegistration](t, r.host(g.Ticket, nativeclient.HostApplied)).Request
+		if ack.Acknowledges == nil || !reflect.DeepEqual(*ack.Acknowledges, b) {
+			t.Fatalf("registration %+v, want one acknowledging %+v", ack, b)
+		}
+	})
+	t.Run("an error first", func(t *testing.T) {
+		t.Parallel()
+		r, _, _, effects := missing(t)
+		effects = r.answerQuestion(effects, false, errors.New("the host's record is unreadable"))
+		none[nativeclient.ReportGap](t, effects)
+		none[nativeclient.SendRegistration](t, effects)
+		at := r.armedAt(effects, nativeclient.TimerQuestion)
+		if !at.Equal(r.now.Add(nativeclient.DefaultRetry)) {
+			t.Fatalf("the question goes again at %s, want Periods.Retry from now", at)
+		}
+		effects = r.fire(nativeclient.TimerQuestion, at)
+		effects = r.answerQuestion(effects, true, nil)
+		none[nativeclient.ReportGap](t, effects)
+		if ack := one[nativeclient.SendRegistration](t, effects).Request; ack.Acknowledges == nil {
+			t.Fatalf("registration %+v, want one acknowledging the challenge", ack)
+		}
+	})
+	collect, err := listenerwire.EncodeCatchup(listenerwire.CatchupContextCreation{Create: true, Collect: &listenerwire.CatchupHeadCollect{Keys: 3}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct{ reason, state string }{
+		"a head that carries lost":             {native.ContextChallengeUnknown, lostState},
+		"a registration that resolves unknown": {native.ContextChallengeUnknown, digestOf([]byte(`{"registration":"unresolved"}`))},
+		"a retirement":                         {native.ContextChallengeRetired, digestOf([]byte(`{"status":"retired"}`))},
+		"a creation record with collect":       {native.ContextChallengeUnknown, digestOf(collect)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, nil)
+			reg := one[nativeclient.SendRegistration](t, r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})).Request
+			effects := r.challengeRegistration(r.ctx, reg, bindingOf(t, r.ctx, tc.reason, tc.state, r.now), t0.Add(-100*time.Hour))
+			none[nativeclient.AskContextIsNew](t, effects)
+			none[nativeclient.SendRegistration](t, effects)
+			one[nativeclient.ReportGap](t, effects)
+		})
+	}
+}
+
+// go-v-report-before-replacement, case 3, at the machine: the report answered wait and then error
+// goes to the host again after Periods.Retry each time, and no registration goes before applied;
+// the registration that acknowledges the binding keeps its new change id on its retry after a lost
+// answer, and on an unavailable answer asks again after its interval under that id. Catches: a
+// machine that takes wait as success, one that keeps the old change id or draws a new one for a
+// retry, and one that asks again before the interval.
+func TestTheAcknowledgedRegistrationWaitsForSuccessAndKeepsItsChangeID(t *testing.T) {
+	t.Parallel()
+	r, b, g := challengedRig(t, native.ContextChallengeUnknown)
+	for _, outcome := range []nativeclient.HostOutcome{nativeclient.HostWait, nativeclient.HostError} {
+		effects := r.host(g.Ticket, outcome)
+		none[nativeclient.SendRegistration](t, effects)
+		effects = r.fire(nativeclient.TimerHost, r.armedAt(effects, nativeclient.TimerHost))
+		none[nativeclient.SendRegistration](t, effects)
+		again := one[nativeclient.ReportGap](t, effects)
+		if again.Ticket == g.Ticket || again.Gap.RecordKey != g.Gap.RecordKey {
+			t.Fatalf("the report went again as %+v after %+v, want the same record key under a new ticket", again, g)
+		}
+		g = again
+	}
+	effects := r.host(g.Ticket, nativeclient.HostApplied)
+	ack := one[nativeclient.SendRegistration](t, effects).Request
+	if ack.Acknowledges == nil || !reflect.DeepEqual(*ack.Acknowledges, b) {
+		t.Fatalf("registration %+v, want one acknowledging %+v", ack, b)
+	}
+	retry := one[nativeclient.SendRegistration](t, r.fire(nativeclient.TimerRegistration, r.armedAt(effects, nativeclient.TimerRegistration))).Request
+	if retry.Change != ack.Change || retry.RequestID == ack.RequestID || !reflect.DeepEqual(retry.Acknowledges, ack.Acknowledges) {
+		t.Fatalf("the retry went as %+v after %+v, want the same change and binding under a new request id", retry, ack)
+	}
+	effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, RequestID: retry.RequestID,
+		Refusal: &native.ContextRefusal{Change: retry.Change, Refused: native.ContextRefusalUnavailable, RetryAfterMs: 10000}})
+	none[nativeclient.SendRegistration](t, effects)
+	at := r.armedAt(effects, nativeclient.TimerRegistration)
+	if !at.Equal(r.now.Add(10 * time.Second)) {
+		t.Fatalf("the unavailable registration goes again at %s, want 10 s from now", at)
+	}
+	none[nativeclient.SendRegistration](t, r.fire(nativeclient.TimerRegistration, at.Add(-time.Second)))
+	if again := one[nativeclient.SendRegistration](t, r.fire(nativeclient.TimerRegistration, at)).Request; again.Change != ack.Change {
+		t.Fatalf("after unavailable the registration went as %+v, want change %s", again, ack.Change)
+	}
+}
+
+// go-v-report-before-replacement, case 5, at the machine: the acknowledged registration that meets a
+// challenge with another binding reports again, keyed by the new binding, and acknowledges the new
+// binding under another new change id; one answered registered by another instance's registration
+// in force is taken as the context's registration, with no second report and no new registration
+// state written, as is a registration equal to the one in force answered with its change id (case
+// 8). Catches: a machine that acknowledges a binding it did not report, one that reports on
+// registered, and one that takes an equal registration's answer as a refusal or a new registration.
+func TestAnAcknowledgedRegistrationReportsAnotherBindingAndTakesRegisteredAsIs(t *testing.T) {
+	t.Parallel()
+	t.Run("another binding", func(t *testing.T) {
+		t.Parallel()
+		r, _, g := challengedRig(t, native.ContextChallengeRetired)
+		ack := one[nativeclient.SendRegistration](t, r.host(g.Ticket, nativeclient.HostApplied)).Request
+		b2 := bindingOf(t, r.ctx, native.ContextChallengeUnknown, digestOf([]byte(`{"lost":"loss-2"}`)), r.now)
+		effects := r.challengeRegistration(r.ctx, ack, b2, time.Time{})
+		none[nativeclient.SendRegistration](t, effects)
+		g2 := one[nativeclient.ReportGap](t, effects)
+		if g2.Gap.RecordKey != recordKeyOf(t, b2) || g2.Gap.Kind != nativeclient.GapContextUnknown {
+			t.Fatalf("the second report %+v, want context_unknown under the new binding's key", g2.Gap)
+		}
+		ack2 := one[nativeclient.SendRegistration](t, r.host(g2.Ticket, nativeclient.HostApplied)).Request
+		if ack2.Change == ack.Change || ack2.Acknowledges == nil || !reflect.DeepEqual(*ack2.Acknowledges, b2) {
+			t.Fatalf("registration %+v after %+v, want the new binding acknowledged under another change id", ack2, ack)
+		}
+	})
+	t.Run("registered in force", func(t *testing.T) {
+		t.Parallel()
+		r, _, g := challengedRig(t, native.ContextChallengeUnknown)
+		ack := one[nativeclient.SendRegistration](t, r.host(g.Ticket, nativeclient.HostApplied)).Request
+		inForce := native.ContextCommitAnswer{
+			Change: "0f0e0d0c0b0a09080706050403020100", Seq: registrationSeq, RegistrationSeq: registrationSeq, RegistrationStream: registrationStream,
+			Watermark: native.ContextWatermark{Seq: 3, At: t0},
+		}
+		effects := r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, RequestID: ack.RequestID,
+			Result: &listenerwire.CatchupRegisterResult{Commit: inForce, MailboxStreamID: streamA, AccountedSeq: 3, AccountedAt: t0}})
+		none[nativeclient.ReportGap](t, effects)
+		none[nativeclient.WritePosition](t, effects)
+		none[nativeclient.SendRegistration](t, effects)
+		if v := r.view(); !v.Registered || v.ReadSeq != 3 || v.RegistrationSeq != registrationSeq || v.AccountedSeq != 3 {
+			t.Fatalf("view %+v, want the registration in force at the position, read_seq 3 kept", v)
+		}
+	})
+}
+
+// go-v-report-before-replacement, at the session's end: a challenge taken at the end asks nothing,
+// reports nothing and registers nothing, and a report's success at the end sends no registration.
+// Catches: a machine that keeps recovering during the end, which registers a context the end retires.
+func TestAChallengeAtTheSessionsEndRegistersNothing(t *testing.T) {
+	t.Parallel()
+	r, _, g := challengedRig(t, native.ContextChallengeUnknown)
+	effects := r.step(nativeclient.EndSession{Now: r.now})
+	effects = append(effects, r.host(g.Ticket, nativeclient.HostApplied)...)
+	none[nativeclient.SendRegistration](t, effects)
+	none[nativeclient.ReportGap](t, effects)
+	none[nativeclient.AskContextIsNew](t, effects)
+}
+
+// pairMarker is the frame of the registration marker at seq of the context's own mailbox, after
+// last, of the registration whose record is at registration under the ENVOY_NOTIFICATIONS identity
+// source: a live republish when id is "", else catch-up request id's frame.
+func (r *rig) pairMarker(id string, seq, last, registration uint64, source string) message {
+	r.t.Helper()
+	h := registrationMarkerHeader(streamA, registration)
+	h[native.HeaderSourceStreamID] = []string{source}
+	if id == "" {
+		return republished(r.t, h, r.mailbox, seq, last, nil)
+	}
+	return serviceFrame(r.t, h, r.mailbox, seq, streamA, id, last, nil)
+}
+
+// go-v-pair-change, cases 1 to 3, at the machine: a registration marker that names another pair than
+// the position starts a tail check and moves nothing until its answer. registered with another pair
+// writes that pair, the first watermark the answer's registration carries and read_seq 0, keeps
+// mailbox_seq and the source pair, and reads the merged view again from 0, where an earlier
+// registration's marker passes after its own tail check, a sibling's copy reaches the host, and the
+// marker of the new pair, stored above the kept mailbox_seq, activates the context. When the pair
+// comes back to the old one, the old marker at or below the kept mailbox_seq activates nothing, and
+// the new marker of that pair does. Catches: a machine that takes a marker's pair without asking
+// catch-up, one that keeps its old pair or read_seq, one that computes a watermark of its own, and
+// one that activates at the first marker of a pair it held before.
+func TestAMarkerOfAnotherPairTakesTheRegistrationInForcesPairFromCatchup(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, activatedAt(35))
+	r.settle()
+	old := native.ContextRetirementPair{Seq: registrationSeq, Stream: registrationStream}
+	moved := native.ContextRetirementPair{Seq: 9, Stream: restoredStream}
+	accountedAt := r.now.Add(-time.Minute)
+
+	effects := r.inForce(r.live(r.pairMarker("", 40, 35, moved.Seq, "src-restored")), moved, 38, accountedAt)
+	w := one[nativeclient.WritePosition](t, effects)
+	want := *positionAt(r.ctx, 35, 35)
+	want.RegistrationSeq, want.RegistrationStream, want.ReadSeq = moved.Seq, moved.Stream, 0
+	want.AccountedSeq, want.AccountedAt, want.Outcome = 38, accountedAt, native.OutcomeRegistered
+	if w.Position != want {
+		t.Fatalf("the pair change wrote %+v, want %+v", w.Position, want)
+	}
+	read := one[nativeclient.SendCatchup](t, r.written(w.Write)).Request
+	if read.ReadSeq == nil || *read.ReadSeq != 0 {
+		t.Fatalf("the read after the pair change is %+v, want the merged view from read_seq 0", read)
+	}
+	r.accounted(r.inForce(r.live(r.pairMarker(read.RequestID, 30, 0, old.Seq, sourceStream)), moved, 38, accountedAt))
+	if v := r.view(); v.Activated || v.RegistrationSeq != moved.Seq {
+		t.Fatalf("view %+v, want the earlier registration's marker passed with no change", v)
+	}
+	r.handled(r.live(r.catchCopy(read.RequestID, r.siblingMailbox, 37, 30)))
+	r.accounted(r.live(r.pairMarker(read.RequestID, 40, 37, moved.Seq, "src-restored")))
+	if point, known := nativeclient.ActivationPoint(r.m, r.ctx); !known || point != 40 {
+		t.Fatalf("activation (%d, %t), want the moved pair's marker 40", point, known)
+	}
+	r.accounted(r.readDone(read.RequestID, 41, 40))
+
+	effects = r.inForce(r.live(r.pairMarker("", 45, 40, old.Seq, sourceStream)), old, 0, time.Time{})
+	w = one[nativeclient.WritePosition](t, effects)
+	if p := w.Position; p.RegistrationSeq != old.Seq || p.RegistrationStream != old.Stream || p.ReadSeq != 0 || p.MailboxSeq != 40 || !p.AccountedAt.IsZero() {
+		t.Fatalf("the pair's return wrote %+v, want the old pair at read_seq 0 with mailbox_seq 40 kept and no watermark", p)
+	}
+	read = one[nativeclient.SendCatchup](t, r.written(w.Write)).Request
+	r.accounted(r.live(r.pairMarker(read.RequestID, 30, 0, old.Seq, sourceStream)))
+	if _, known := nativeclient.ActivationPoint(r.m, r.ctx); known {
+		t.Fatal("the old marker 30, at or below the kept mailbox_seq, activated the context")
+	}
+	r.handled(r.live(r.catchCopy(read.RequestID, r.siblingMailbox, 37, 30)))
+	r.accounted(r.inForce(r.live(r.pairMarker(read.RequestID, 40, 37, moved.Seq, "src-restored")), old, 0, time.Time{}))
+	r.accounted(r.live(r.pairMarker(read.RequestID, 45, 40, old.Seq, sourceStream)))
+	if point, known := nativeclient.ActivationPoint(r.m, r.ctx); !known || point != 45 {
+		t.Fatalf("activation (%d, %t), want the returned pair's new marker 45", point, known)
+	}
+}
+
+// go-v-pair-change, case 4, at the machine, and rule 16: the tail check of a marker of another pair
+// that answers an unknown challenge reports, and registers only after the host's success; a pair
+// change whose captured watermark is under another mailbox_stream_id writes a void watermark.
+// Catches: a machine that registers before the report, and one that keeps a watermark of an
+// identity it does not know.
+func TestAPairCheckChallengeReportsAndAnUnknownWatermarkIsVoid(t *testing.T) {
+	t.Parallel()
+	t.Run("challenge", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t, activatedAt(35))
+		r.settle()
+		effects := r.live(r.pairMarker("", 40, 35, 9, "src-restored"))
+		tail := one[nativeclient.SendTail](t, effects).Request.RequestID
+		effects = r.gone(r.ctx, tail, listenerwire.CatchupRefusalUnknown)
+		none[nativeclient.SendRegistration](t, effects)
+		none[nativeclient.WritePosition](t, effects)
+		g := one[nativeclient.ReportGap](t, effects)
+		if ack := one[nativeclient.SendRegistration](t, r.host(g.Ticket, nativeclient.HostApplied)).Request; ack.Acknowledges == nil {
+			t.Fatalf("registration %+v, want one acknowledging the challenge", ack)
+		}
+	})
+	t.Run("an unknown watermark identity", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t, activatedAt(35))
+		r.settle()
+		tail := one[nativeclient.SendTail](t, r.live(r.pairMarker("", 40, 35, 9, "src-restored"))).Request.RequestID
+		reg := tailRegistrationOf(native.ContextRetirementPair{Seq: 9, Stream: restoredStream}, streamB, r.now)
+		reg.AccountedSeq, reg.AccountedAt = 38, r.now
+		effects := r.step(nativeclient.TailAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupTailAnswer{
+			RequestID: tail, Result: &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: 40, TailAt: r.now, Registration: reg},
+		}})
+		if p := one[nativeclient.WritePosition](t, effects).Position; p.AccountedSeq != 0 || !p.AccountedAt.IsZero() || p.RegistrationSeq != 9 {
+			t.Fatalf("the pair change wrote %+v, want registration 9 with a void watermark", p)
+		}
+	})
+}

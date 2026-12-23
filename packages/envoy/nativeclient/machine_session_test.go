@@ -455,9 +455,10 @@ func TestASuspensionSendsNoRetirement(t *testing.T) {
 
 // pendingRecovery is a session of four contexts, A (the rig's), B, C and D, set up for an end
 // while recovery is pending: B and C each have a tail check in flight, and D's tail check
-// answered unknown, so D's registration again is owed, and D's connection is lost. It returns the
-// rig, the contexts in order, and B's and C's tail requests.
-func pendingRecovery(t *testing.T) (r *rig, a, b, c, d, tailB, tailC string) {
+// answered an unknown challenge, whose report the host holds unanswered, so D's registration again
+// waits for that report, and D's connection is lost. It returns the rig, the contexts in order,
+// B's and C's tail requests and the ticket of D's report.
+func pendingRecovery(t *testing.T) (r *rig, a, b, c, d, tailB, tailC string, reportD uint64) {
 	t.Helper()
 	r, _ = sessionOf(t, "scope-n", "scope-x", "scope-y")
 	a, b, c, d = r.ctx, r.sibling, contextID(t, "scope-x"), contextID(t, "scope-y")
@@ -467,46 +468,61 @@ func pendingRecovery(t *testing.T) (r *rig, a, b, c, d, tailB, tailC string) {
 		return one[nativeclient.SendTail](t, r.step(nativeclient.TimerFired{Now: beat, Timer: nativeclient.Timer{Kind: nativeclient.TimerHeartbeat, Context: ctx}})).Request.RequestID
 	}
 	tailB, tailC = tailOf(b), tailOf(c)
-	one[nativeclient.SendRegistration](t, r.gone(d, tailOf(d), listenerwire.CatchupRefusalUnknown))
+	effects := r.gone(d, tailOf(d), listenerwire.CatchupRefusalUnknown)
+	none[nativeclient.SendRegistration](t, effects)
+	reportD = one[nativeclient.ReportGap](t, effects).Ticket
 	r.step(nativeclient.Disconnected{Now: r.now, Context: d})
-	return r, a, b, c, d, tailB, tailC
+	return r, a, b, c, d, tailB, tailC, reportD
 }
 
-// gone answers tail request id of context ctx with code, a retired one naming its record.
+// gone answers tail request id of context ctx with the challenge of code: retired, naming its
+// record (retiredAt), or unknown over a head that carries lost.
 func (r *rig) gone(ctx, id string, code listenerwire.CatchupRefusalCode) []nativeclient.Effect {
 	r.t.Helper()
-	ref := &listenerwire.CatchupRefusal{Code: code}
+	reason := native.ContextChallengeUnknown
 	if code == listenerwire.CatchupRefusalRetired {
-		seq := uint64(7)
-		ref.RetirementSeq = &seq
+		reason = native.ContextChallengeRetired
 	}
-	return r.step(nativeclient.TailAnswer{Now: r.now, Context: ctx, Answer: listenerwire.CatchupTailAnswer{RequestID: id, Refusal: ref}})
+	return r.challengeTail(ctx, id, bindingOf(r.t, ctx, reason, lostState, r.now))
+}
+
+// hostOf answers the host's ticket of context ctx with outcome.
+func (r *rig) hostOf(ctx string, ticket uint64, outcome nativeclient.HostOutcome) []nativeclient.Effect {
+	r.t.Helper()
+	return r.step(nativeclient.HostAnswer{Now: r.now, Context: ctx, Ticket: ticket, Outcome: outcome})
 }
 
 // libs-v-send-dial, session end: the session ends while one retirement's answer is held and
-// another has completed, and a retired and an unknown tail answer and a reconnect whose recovery
-// was already pending arrive during the end: no registration is sent during or after it; the
-// reconnected context gets its retirement and nothing else, and the session's Close follows the
-// last answer. A running session given the same tail answers and the same reconnect registers
-// each context again, as its control shows. The bug it catches is a client that keeps tail-answer
-// re-registration or reconnect recovery on during the end, so contexts the end retires register
-// again and take copies for ever.
+// another has completed, a retired and an unknown challenge of tail checks, a reconnect, and the
+// host's success for a challenge's report whose registration was pending arrive during the end: no
+// registration and no report is sent during or after it; the reconnected context gets its
+// retirement and nothing else, and the session's Close follows the last answer. A running session
+// given the same answers reports each challenge and, after the host's success, registers each
+// context again, as its control shows. The bug it catches is a client that keeps challenge
+// recovery or reconnect recovery on during the end, so contexts the end retires register again and
+// take copies for ever.
 func TestNoRegistrationGoesDuringOrAfterTheSessionEnd(t *testing.T) {
 	t.Parallel()
 	t.Run("a running session registers again", func(t *testing.T) {
 		t.Parallel()
-		r, _, b, c, d, tailB, tailC := pendingRecovery(t)
-		for _, effects := range [][]nativeclient.Effect{
-			r.gone(b, tailB, listenerwire.CatchupRefusalRetired),
-			r.gone(c, tailC, listenerwire.CatchupRefusalUnknown),
-			r.step(nativeclient.Subscribed{Now: r.now, Context: d}),
-		} {
-			one[nativeclient.SendRegistration](t, effects)
+		r, _, b, c, d, tailB, tailC, reportD := pendingRecovery(t)
+		for _, gone := range []struct {
+			ctx, tail string
+			code      listenerwire.CatchupRefusalCode
+		}{{b, tailB, listenerwire.CatchupRefusalRetired}, {c, tailC, listenerwire.CatchupRefusalUnknown}} {
+			effects := r.gone(gone.ctx, gone.tail, gone.code)
+			none[nativeclient.SendRegistration](t, effects)
+			reg := one[nativeclient.SendRegistration](t, r.hostOf(gone.ctx, one[nativeclient.ReportGap](t, effects).Ticket, nativeclient.HostApplied))
+			if reg.Context != gone.ctx || reg.Request.Acknowledges == nil {
+				t.Fatalf("registration %+v, want %s's acknowledging its challenge", reg, gone.ctx)
+			}
 		}
+		none[nativeclient.SendRegistration](t, r.step(nativeclient.Subscribed{Now: r.now, Context: d}))
+		one[nativeclient.SendRegistration](t, r.hostOf(d, reportD, nativeclient.HostApplied))
 	})
 	t.Run("an ending session", func(t *testing.T) {
 		t.Parallel()
-		r, a, b, c, d, tailB, tailC := pendingRecovery(t)
+		r, a, b, c, d, tailB, tailC, reportD := pendingRecovery(t)
 		var during []nativeclient.Effect
 		step := func(effects []nativeclient.Effect) []nativeclient.Effect {
 			during = append(during, effects...)
@@ -523,6 +539,7 @@ func TestNoRegistrationGoesDuringOrAfterTheSessionEnd(t *testing.T) {
 		step(r.retirementAnswer(byContext[a], nil))
 		step(r.gone(b, tailB, listenerwire.CatchupRefusalRetired))
 		step(r.gone(c, tailC, listenerwire.CatchupRefusalUnknown))
+		step(r.hostOf(d, reportD, nativeclient.HostApplied))
 		reconnect := step(r.step(nativeclient.Subscribed{Now: r.now, Context: d}))
 		retireD := one[nativeclient.SendRetirement](t, reconnect)
 		if retireD.Context != d {

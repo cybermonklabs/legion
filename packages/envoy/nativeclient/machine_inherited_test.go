@@ -232,8 +232,13 @@ func TestMachineInheritedHostAnswerOfReplacedIdentityReportsNoOldProgress(t *tes
 	r.tailOK(tail.Request.RequestID, streamB, 0)
 	effects := r.host(d.Ticket, nativeclient.HostApplied)
 	g := one[nativeclient.ReportGap](t, effects)
+	if v := r.view(); v.SourceSeq != 10 || v.ReadSeq != 10 || v.MailboxSeq != 10 {
+		t.Fatalf("the old identity's inherited copy moved the position before the replacement: %+v", v)
+	}
 	effects = r.host(g.Ticket, nativeclient.HostApplied)
-	if w := one[nativeclient.WritePosition](t, effects); w.Position.ReadSeq != 0 || w.Position.MailboxSeq != 0 || w.Position.SourceSeq != 10 {
+	// The replacement voids the source pair (a context keeps its own values only while its
+	// mailbox_stream_id is current); the old identity's inherited copy moves none of it.
+	if w := one[nativeclient.WritePosition](t, effects); w.Position.ReadSeq != 0 || w.Position.MailboxSeq != 0 || w.Position.SourceStreamID != "" || w.Position.SourceSeq != 0 {
 		t.Fatalf("old inherited copy changed replacement position: %+v", w.Position)
 	}
 	tail = one[nativeclient.SendTail](t, r.fire(nativeclient.TimerHeartbeat, r.now.Add(nativeclient.DefaultHeartbeat)))

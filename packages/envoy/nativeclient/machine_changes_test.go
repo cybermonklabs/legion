@@ -4,6 +4,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -12,7 +13,8 @@ import (
 
 // The tests of a context's follows and unfollows (ChangeTopics) and of the recovery of a retired or
 // unknown refusal, of a change and of a running session's retirement of a scope change's old
-// context.
+// context: the tail check's challenge, the host's report and the registration that acknowledges
+// it, in that order.
 
 // extraTopic is a topic the rig's contexts do not follow at the start.
 const extraTopic = "notifications.topic.INFRA.extra"
@@ -86,10 +88,20 @@ func refusalOf(code listenerwire.CatchupRefusalCode) *listenerwire.CatchupRefusa
 	return ref
 }
 
-// tailRefusedAs answers context cid's tail request id with ref.
-func (r *rig) tailRefusedAs(cid, id string, ref *listenerwire.CatchupRefusal) []nativeclient.Effect {
+// tailChallengedAs answers context cid's tail request id with the challenge of the state ref names:
+// retired, naming the retirement record ref names under registrationStream, or unknown over a head
+// that carries lost.
+func (r *rig) tailChallengedAs(cid, id string, ref *listenerwire.CatchupRefusal) []nativeclient.Effect {
 	r.t.Helper()
-	return r.step(nativeclient.TailAnswer{Now: r.now, Context: cid, Answer: listenerwire.CatchupTailAnswer{RequestID: id, Refusal: ref}})
+	reason := native.ContextChallengeUnknown
+	if ref.Code == listenerwire.CatchupRefusalRetired {
+		reason = native.ContextChallengeRetired
+	}
+	b := bindingOf(r.t, cid, reason, lostState, r.now)
+	if b.Retirement != nil {
+		b.Retirement.Seq = *ref.RetirementSeq
+	}
+	return r.challengeTail(cid, id, b)
 }
 
 // registered answers registration req of context cid with its commit, its record at seq.
@@ -101,16 +113,26 @@ func (r *rig) registered(cid string, req nativeclient.SendRegistration, seq uint
 	})
 }
 
-// wantGap requires gap g to be the gap a tail answered with ref reports: context_retired from the
-// retirement record's position, or context_unknown.
+// wantGap requires gap g to be the report of a challenge of the state ref names: context_retired
+// from the retirement record's pair, or context_unknown, naming its context and keyed by its
+// record key.
 func wantGap(t *testing.T, g nativeclient.Gap, ref *listenerwire.CatchupRefusal) {
 	t.Helper()
 	want := nativeclient.Gap{Kind: nativeclient.GapContextUnknown, MailboxStreamID: streamA}
 	if ref.Code == listenerwire.CatchupRefusalRetired {
-		want.Kind, want.RetirementSeq = nativeclient.GapContextRetired, *ref.RetirementSeq
+		want.Kind, want.RetirementSeq, want.RetirementStream = nativeclient.GapContextRetired, *ref.RetirementSeq, registrationStream
 	}
-	if g.Kind != want.Kind || g.RetirementSeq != want.RetirementSeq || g.MailboxStreamID != want.MailboxStreamID {
-		t.Fatalf("gap %+v, want %+v", g, want)
+	if g.Kind != want.Kind || g.RetirementSeq != want.RetirementSeq || g.RetirementStream != want.RetirementStream || g.MailboxStreamID != want.MailboxStreamID || g.Context == "" || g.RecordKey == "" {
+		t.Fatalf("gap %+v, want %+v naming its context and record key", g, want)
+	}
+}
+
+// acknowledging requires registration s to acknowledge a challenge, under a change id other than
+// any of earlier.
+func acknowledging(t *testing.T, s nativeclient.SendRegistration, earlier ...string) {
+	t.Helper()
+	if s.Request.Acknowledges == nil || slices.Contains(earlier, s.Request.Change) {
+		t.Fatalf("registration %+v, want one acknowledging a challenge under a new change id, none of %q", s.Request, earlier)
 	}
 }
 
@@ -199,19 +221,21 @@ func TestTopicChangesGoInOrderAndOnlyACommitChangesTheHeldFollows(t *testing.T) 
 	}
 	r.now = r.now.Add(nativeclient.DefaultHeartbeat)
 	tail := one[nativeclient.SendTail](t, r.fire(nativeclient.TimerHeartbeat, r.now))
-	reg := one[nativeclient.SendRegistration](t, r.gone(r.ctx, tail.Request.RequestID, listenerwire.CatchupRefusalUnknown))
+	gap := one[nativeclient.ReportGap](t, r.gone(r.ctx, tail.Request.RequestID, listenerwire.CatchupRefusalUnknown))
+	reg := one[nativeclient.SendRegistration](t, r.host(gap.Ticket, nativeclient.HostApplied))
 	if !slices.Equal(reg.Request.Topics, []string{extraTopic}) {
 		t.Fatalf("the next registration sent %q, want the committed follows", reg.Request.Topics)
 	}
 }
 
 // A follow or an unfollow refused retired or unknown checks the tail first, and sends nothing else
-// until its answer. Where the tail answers with the same word, the context registers again with the
-// follows it held before the change, reports one gap, context_retired from the retirement record's
-// position or context_unknown, and sends the change again under its change id once that
-// registration is in force; its commit ends the change. Catches: a library that takes either word
-// as a final error (the change never commits), one that registers before the tail check, and one
-// that registers with the pending change's effect.
+// until its answer. Where the tail answers a challenge, the host gets one report, context_retired
+// from the retirement record's pair or context_unknown, and only after its success does the context
+// register again, acknowledging the challenge, with the follows it held before the change; the
+// change goes again under its change id once that registration is in force, and its commit ends
+// the change. Catches: a library that takes either word as a final error (the change never
+// commits), one that registers before the tail check or before the host's report, and one that
+// registers with the pending change's effect.
 func TestARetiredOrUnknownRefusalRegistersAgainOnlyAfterTheTailCheck(t *testing.T) {
 	t.Parallel()
 	for _, verb := range []listenerwire.CatchupVerb{listenerwire.CatchupVerbFollow, listenerwire.CatchupVerbUnfollow} {
@@ -243,19 +267,21 @@ func TestARetiredOrUnknownRefusalRegistersAgainOnlyAfterTheTailCheck(t *testing.
 				none[nativeclient.ReportGap](t, effects)
 				tail := one[nativeclient.SendTail](t, effects)
 
-				effects = r.tailRefusedAs(r.ctx, tail.Request.RequestID, ref)
-				reg := one[nativeclient.SendRegistration](t, effects)
-				if !slices.Equal(reg.Request.Topics, []string{originTopic}) {
-					t.Fatalf("the registration again sent %q, want the follows held before the pending change", reg.Request.Topics)
-				}
+				effects = r.tailChallengedAs(r.ctx, tail.Request.RequestID, ref)
+				none[nativeclient.SendRegistration](t, effects)
 				gap := one[nativeclient.ReportGap](t, effects)
 				wantGap(t, gap.Gap, ref)
 				none[nativeclient.SendFollow](t, effects)
 				none[nativeclient.SendUnfollow](t, effects)
-				effects = r.registered(r.ctx, reg, 9)
+				effects = r.host(gap.Ticket, nativeclient.HostApplied)
+				reg := one[nativeclient.SendRegistration](t, effects)
+				if !slices.Equal(reg.Request.Topics, []string{originTopic}) {
+					t.Fatalf("the registration again sent %q, want the follows held before the pending change", reg.Request.Topics)
+				}
+				acknowledging(t, reg, first)
 				none[nativeclient.SendFollow](t, effects)
 				none[nativeclient.SendUnfollow](t, effects)
-				effects = r.host(gap.Ticket, nativeclient.HostApplied)
+				effects = r.registered(r.ctx, reg, 9)
 				gaps := 1 + len(all[nativeclient.ReportGap](effects))
 				var commit []nativeclient.Effect
 				if verb == listenerwire.CatchupVerbFollow {
@@ -366,9 +392,9 @@ func TestAFinalRefusalEndsTheChangeAndKeepsTheHeldFollows(t *testing.T) {
 
 // A retry of a change whose record aged out reaches catch-up as the host's intent now: against a
 // registration in force it is committed; against a retired head it is refused retired, and takes
-// the tail check, the registration again and the resend under the same change id. Catches: a
-// library that draws a new change id for the retry, or takes the retired refusal of an aged-out
-// retry as final.
+// the tail check, the host's report of its challenge, the registration that acknowledges it and
+// the resend under the same change id. Catches: a library that draws a new change id for the retry,
+// or takes the retired refusal of an aged-out retry as final.
 func TestAnAgedOutChangeIsDecidedOnTheStateInForce(t *testing.T) {
 	t.Parallel()
 	t.Run("registered", func(t *testing.T) {
@@ -392,12 +418,13 @@ func TestAnAgedOutChangeIsDecidedOnTheStateInForce(t *testing.T) {
 		retry := one[nativeclient.SendFollow](t, r.fire(nativeclient.TimerChange, r.armedAt(effects, nativeclient.TimerChange)))
 		ref := refusalOf(listenerwire.CatchupRefusalRetired)
 		tail := one[nativeclient.SendTail](t, r.followAnswer(retry, ref))
-		effects = r.tailRefusedAs(r.ctx, tail.Request.RequestID, ref)
-		reg := one[nativeclient.SendRegistration](t, effects)
+		effects = r.tailChallengedAs(r.ctx, tail.Request.RequestID, ref)
+		none[nativeclient.SendRegistration](t, effects)
 		gap := one[nativeclient.ReportGap](t, effects)
 		wantGap(t, gap.Gap, ref)
-		r.registered(r.ctx, reg, 9)
-		effects = r.host(gap.Ticket, nativeclient.HostApplied)
+		reg := one[nativeclient.SendRegistration](t, r.host(gap.Ticket, nativeclient.HostApplied))
+		acknowledging(t, reg, first.Request.Change)
+		effects = r.registered(r.ctx, reg, 9)
 		s := one[nativeclient.SendFollow](t, effects)
 		if s.Request.Change != first.Request.Change {
 			t.Fatalf("the resend went as %+v, want change %s", s.Request, first.Request.Change)
@@ -425,12 +452,13 @@ func scopeRetirement(t *testing.T) (*rig, nativeclient.SendRetirement) {
 }
 
 // A running session's retirement of a scope change's old context refused retired or unknown checks
-// the old context's tail on its own connection; where the tail answers with the same word, the old
-// context registers again with its follows, reports one gap, and sends the same retirement again
-// once that registration is in force, whose result closes it; where the tail answers with a
-// result, the retirement goes again at once with no gap. At the session's end the same refusals
-// are final: reported, with no tail check and no registration. Catches: a running session that
-// takes either word as final, which leaves the old context registered, and an end that recovers.
+// the old context's tail on its own connection; where the tail answers a challenge, the host gets
+// one report, and only after its success does the old context register again with its follows,
+// acknowledging the challenge, and send the same retirement again once that registration is in
+// force, whose result closes it; where the tail answers with a result, the retirement goes again at
+// once with no gap. At the session's end the same refusals are final: reported, with no tail check
+// and no registration. Catches: a running session that takes either word as final, which leaves the
+// old context registered, one that registers before the report, and an end that recovers.
 func TestARunningRetirementRecoversFromRetiredAndUnknownButTheEndDoesNot(t *testing.T) {
 	t.Parallel()
 	for _, code := range []listenerwire.CatchupRefusalCode{listenerwire.CatchupRefusalRetired, listenerwire.CatchupRefusalUnknown} {
@@ -445,15 +473,18 @@ func TestARunningRetirementRecoversFromRetiredAndUnknownButTheEndDoesNot(t *test
 			if tail.Context != first.Context {
 				t.Fatalf("the tail check went for %s, want the old context %s", tail.Context, first.Context)
 			}
-			effects = r.tailRefusedAs(first.Context, tail.Request.RequestID, ref)
-			reg := one[nativeclient.SendRegistration](t, effects)
+			effects = r.tailChallengedAs(first.Context, tail.Request.RequestID, ref)
+			none[nativeclient.SendRegistration](t, effects)
 			gap := one[nativeclient.ReportGap](t, effects)
+			wantGap(t, gap.Gap, ref)
+			effects = r.host(gap.Ticket, nativeclient.HostApplied)
+			none[nativeclient.SendRetirement](t, effects)
+			reg := one[nativeclient.SendRegistration](t, effects)
 			if reg.Context != first.Context || !slices.Equal(reg.Request.Topics, []string{originTopic}) {
 				t.Fatalf("the registration again went as %+v, want the old context's with its follows", reg)
 			}
-			wantGap(t, gap.Gap, ref)
-			none[nativeclient.SendRetirement](t, r.registered(first.Context, reg, 9))
-			effects = r.host(gap.Ticket, nativeclient.HostApplied)
+			acknowledging(t, reg)
+			effects = r.registered(first.Context, reg, 9)
 			none[nativeclient.ReportGap](t, effects)
 			again := one[nativeclient.SendRetirement](t, effects)
 			if again.Context != first.Context || again.Request.Change != first.Request.Change || again.Request.RequestID == first.Request.RequestID {
@@ -500,10 +531,11 @@ func TestARunningRetirementRecoversFromRetiredAndUnknownButTheEndDoesNot(t *test
 	}
 }
 
-// A whole-store recovery leaves every context of the session lost, so each one's tail answers
-// unknown: each registers again once, with the follows it held, its committed follow among them,
-// and reports one context_unknown gap. Catches: a recovery that loses a committed follow, or reports
-// a context's gap twice.
+// A whole-store recovery leaves every context of the session lost, so each one's tail answers an
+// unknown challenge: each reports one context_unknown gap and then registers again once, with the
+// follows it held, its committed follow among them. A second challenge of the same state, read at
+// another time, while its report is with the host, reports nothing more. Catches: a recovery that
+// loses a committed follow, or reports a context's gap twice.
 func TestEveryLostContextRegistersAgainOnceWithItsHeldFollows(t *testing.T) {
 	t.Parallel()
 	r, ids := sessionOf(t, "scope-n", "scope-x")
@@ -517,15 +549,21 @@ func TestEveryLostContextRegistersAgainOnceWithItsHeldFollows(t *testing.T) {
 	}
 	for _, cid := range ids {
 		effects := r.gone(cid, tails[cid], listenerwire.CatchupRefusalUnknown)
-		reg := one[nativeclient.SendRegistration](t, effects)
+		none[nativeclient.SendRegistration](t, effects)
 		gap := one[nativeclient.ReportGap](t, effects)
-		if reg.Context != cid || gap.Context != cid || !slices.Equal(reg.Request.Topics, []string{originTopic, extraTopic}) {
-			t.Fatalf("context %s registered again as %+v with gap %+v", cid, reg, gap)
+		if gap.Context != cid || gap.Gap.Context != cid {
+			t.Fatalf("context %s reported %+v", cid, gap)
 		}
 		wantGap(t, gap.Gap, refusalOf(listenerwire.CatchupRefusalUnknown))
-		effects = r.gone(cid, tails[cid], listenerwire.CatchupRefusalUnknown)
+		r.now = r.now.Add(time.Second)
+		effects = r.step(nativeclient.Subscribed{Now: r.now, Context: cid})
+		effects = append(effects, r.gone(cid, one[nativeclient.SendTail](t, effects).Request.RequestID, listenerwire.CatchupRefusalUnknown)...)
 		none[nativeclient.ReportGap](t, effects)
 		none[nativeclient.SendRegistration](t, effects)
+		reg := one[nativeclient.SendRegistration](t, r.hostOf(cid, gap.Ticket, nativeclient.HostApplied))
+		if reg.Context != cid || !slices.Equal(reg.Request.Topics, []string{originTopic, extraTopic}) {
+			t.Fatalf("context %s registered again as %+v", cid, reg)
+		}
 	}
 }
 

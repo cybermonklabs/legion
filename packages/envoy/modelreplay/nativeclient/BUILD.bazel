@@ -9,6 +9,7 @@ go_test(
         "compare_test.go",
         "driver_test.go",
         "frames_test.go",
+        "identity_test.go",
         "model_test.go",
         "probe_test.go",
         "replay_test.go",

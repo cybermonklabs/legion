@@ -105,12 +105,14 @@ func TestAfterActivationAnOwnFrameTakesThePredecessorCheckAlone(t *testing.T) {
 // Rule 4, activation: a new registration's activation point is its own registration marker, the
 // one whose Envoy-Source-Seq is the registration_seq its answer named; a merged read that passes
 // it activates the context, which then takes its own live frames by their predecessor. A
-// registration marker of another registration passes without activating, below the tail the
-// answer captured or above it, as one lies when fan-out writes an earlier registration's marker
-// after that capture. Each marker, the activation point too, carries nothing for the host: it is
-// written with outcome accounted at the marker, and the read's end above the marker likewise. The
-// bugs it catches are a context that takes another registration's marker for its activation
-// point, the first own registration marker above the captured tail included, one that never
+// registration marker of another registration starts a tail check, which commits nothing, and
+// passes without activating once catch-up answers the registration in force at the position's pair,
+// below the tail the answer captured or above it, as one lies when fan-out writes an earlier
+// registration's marker after that capture. Each marker, the activation point too, carries nothing
+// for the host: it is written with outcome accounted at the marker, and the read's end above the
+// marker likewise. The bugs it catches are a context that takes another registration's marker for
+// its activation point, the first own registration marker above the captured tail included, one
+// that takes a marker's pair without asking catch-up, one that never
 // activates and so reads its merged view for ever, and one that writes its activation point as a
 // handled copy.
 func TestOnlyTheMarkerOfTheRegistrationInForceActivatesTheContext(t *testing.T) {
@@ -137,7 +139,8 @@ func TestOnlyTheMarkerOfTheRegistrationInForceActivatesTheContext(t *testing.T) 
 	id := read.Request.RequestID
 
 	// The marker of registration 4, an earlier one, below the captured tail.
-	effects = r.live(r.catchRegistration(id, r.mailbox, 15, 0, 4))
+	pair := native.ContextRetirementPair{Seq: 9, Stream: registrationStream}
+	effects = r.inForce(r.live(r.catchRegistration(id, r.mailbox, 15, 0, 4)), pair, 20, r.now)
 	none[nativeclient.Deliver](t, effects)
 	none[nativeclient.ReportGap](t, effects)
 	if v := r.view(); v.Activated || v.ReadSeq != 15 || v.MailboxSeq != 15 {
@@ -152,7 +155,7 @@ func TestOnlyTheMarkerOfTheRegistrationInForceActivatesTheContext(t *testing.T) 
 		t.Fatalf("position %+v, want registration 9 with read_seq 21", w.Position)
 	}
 	// The marker of registration 7, another earlier one, which fan-out wrote after the captured tail.
-	effects = r.live(r.catchRegistration(id, r.mailbox, 22, 21, 7))
+	effects = r.inForce(r.live(r.catchRegistration(id, r.mailbox, 22, 21, 7)), pair, 20, r.now)
 	if v := r.view(); v.Activated || v.ReadSeq != 22 || v.MailboxSeq != 22 {
 		t.Fatalf("view %+v, want registration 7's marker 22 passed and no activation", v)
 	}
@@ -179,12 +182,13 @@ func TestOnlyTheMarkerOfTheRegistrationInForceActivatesTheContext(t *testing.T) 
 
 // Rule 4, activation: a context restored from its position, whose activation point the machine
 // does not know, reads its merged view until it passes the registration marker of the position's
-// registration_seq, and activates there; the marker of another registration passes without
-// activating. Each marker is written with outcome accounted, the activation point at read_seq and
-// mailbox_seq at the marker with the source pair and watermark it had kept. The bugs it catches
-// are a restored context that takes the first registration marker its read meets for its
-// activation point, one that cannot activate without registering again, and one whose activation
-// point's write drops the source pair or names a handled copy.
+// registration_seq, and activates there; the marker of another registration starts a tail check
+// and passes without activating once catch-up answers the position's pair. Each marker is written
+// with outcome accounted, the activation point at read_seq and mailbox_seq at the marker with the
+// source pair and watermark it had kept. The bugs it catches are a restored context that takes the
+// first registration marker its read meets for its activation point, one that cannot activate
+// without registering again, and one whose activation point's write drops the source pair or names
+// a handled copy.
 func TestARestoredContextActivatesOnTheMarkerOfItsPositionsRegistration(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, withPosition(3, 3))
@@ -195,7 +199,7 @@ func TestARestoredContextActivatesOnTheMarkerOfItsPositionsRegistration(t *testi
 	id := read.Request.RequestID
 
 	// The marker of registration 2, an earlier one.
-	effects := r.live(r.catchRegistration(id, r.mailbox, 4, 3, 2))
+	effects := r.inForce(r.live(r.catchRegistration(id, r.mailbox, 4, 3, 2)), native.ContextRetirementPair{Seq: registrationSeq, Stream: registrationStream}, 3, t0)
 	none[nativeclient.Deliver](t, effects)
 	none[nativeclient.ReportGap](t, effects)
 	if v := r.view(); v.Activated || v.ReadSeq != 4 || v.MailboxSeq != 4 {

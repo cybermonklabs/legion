@@ -1,6 +1,8 @@
 package nativeclient_test
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -50,14 +52,95 @@ func registrationStreamOf(identity string) string {
 }
 
 // tailRegistration is the registration in force a tail result names: positionAt's registration,
-// with a watermark on stream at at. The machine reads none of it, but the codec refuses a tail
-// result without one.
+// with a watermark on stream at at. The machine reads its pair on the tail check a registration
+// marker of another pair starts.
 func tailRegistration(stream string, at time.Time) listenerwire.CatchupTailRegistration {
+	return tailRegistrationOf(native.ContextRetirementPair{Seq: registrationSeq, Stream: registrationStream}, stream, at)
+}
+
+// tailRegistrationOf is the registration in force at pair a tail result names, with its captured
+// watermark on stream at at.
+func tailRegistrationOf(pair native.ContextRetirementPair, stream string, at time.Time) listenerwire.CatchupTailRegistration {
 	return listenerwire.CatchupTailRegistration{
 		Change:                "0f0e0d0c0b0a09080706050403020100",
-		ContextRetirementPair: native.ContextRetirementPair{Seq: registrationSeq, Stream: registrationStream},
+		ContextRetirementPair: pair,
 		Watermark:             listenerwire.CatchupHeadWatermark{MailboxStreamID: stream, ContextWatermark: native.ContextWatermark{At: at}},
 	}
+}
+
+// The states a challenge's binding names: a head that carries lost, a key with no value, and a
+// creation record alone, as the contracts encode it.
+var (
+	lostState     = digestOf([]byte(`{"lost":"loss-1"}`))
+	emptyState    = digestOf(nil)
+	creationState = digestOf(func() []byte {
+		body, err := listenerwire.EncodeCatchup(listenerwire.CatchupContextCreation{Create: true})
+		if err != nil {
+			panic(err)
+		}
+		return body
+	}())
+)
+
+func digestOf(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// retiredAt is the retirement record's pair a retired challenge binds.
+var retiredAt = native.ContextRetirementPair{Seq: 7, Stream: registrationStream}
+
+// bindingOf is the binding of a challenge of context ctx for reason, over a head whose value hashes
+// to state, read at at: a retired one names retiredAt.
+func bindingOf(t *testing.T, ctx, reason, state string, at time.Time) native.ContextBinding {
+	t.Helper()
+	ckey, err := native.ContextCkey(session, ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, err := native.ContextHistory("notifications-1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := native.ContextBinding{Context: ckey, Generation: "generation-1", Revision: 3, State: state, History: history, Reason: reason, At: at.UTC()}
+	if reason == native.ContextChallengeRetired {
+		pair := retiredAt
+		b.Retirement = &pair
+	}
+	return b
+}
+
+// recordKeyOf is the record key the contracts give binding b.
+func recordKeyOf(t *testing.T, b native.ContextBinding) string {
+	t.Helper()
+	key, err := native.GapChallengeRecordKey(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+// challengeTail answers tail request id of context ctx with the challenge of binding b.
+func (r *rig) challengeTail(ctx, id string, b native.ContextBinding) []nativeclient.Effect {
+	r.t.Helper()
+	return r.step(nativeclient.TailAnswer{Now: r.now, Context: ctx, Answer: listenerwire.CatchupTailAnswer{
+		RequestID: id, Challenge: &native.ContextChallenge{Change: id, Challenge: b},
+	}})
+}
+
+// challengeRegistration answers registration req of context ctx with the challenge of binding b,
+// whose generation_seen is seen (zero for none).
+func (r *rig) challengeRegistration(ctx string, req listenerwire.CatchupRegisterRequest, b native.ContextBinding, seen time.Time) []nativeclient.Effect {
+	r.t.Helper()
+	return r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: ctx, RequestID: req.RequestID,
+		Challenge: &native.ContextChallenge{Change: req.Change, Challenge: b, GenerationSeen: seen}})
+}
+
+// answerQuestion answers the one AskContextIsNew among effects: isNew, or err.
+func (r *rig) answerQuestion(effects []nativeclient.Effect, isNew bool, err error) []nativeclient.Effect {
+	r.t.Helper()
+	q := one[nativeclient.AskContextIsNew](r.t, effects)
+	return r.step(nativeclient.ContextIsNewAnswer{Now: r.now, Context: q.Context, Ticket: q.Ticket, New: isNew, Err: err})
 }
 
 type rig struct {
@@ -385,6 +468,22 @@ func (r *rig) tailRestored(id, stream string, tail uint64, through *uint64) []na
 		RequestID: id,
 		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: stream, TailSeq: tail, TailAt: r.now, Registration: tailRegistration(stream, r.now)},
 	}, RestoredThrough: through})
+}
+
+// inForce answers the one tail check among effects, which a registration marker naming another
+// pair than the position started, with the registration in force at pair, its watermark captured
+// on streamA with first watermark (accountedSeq, accountedAt); it requires that the marker moved no
+// position before that answer, and returns the effects of the answer.
+func (r *rig) inForce(effects []nativeclient.Effect, pair native.ContextRetirementPair, accountedSeq uint64, accountedAt time.Time) []nativeclient.Effect {
+	r.t.Helper()
+	none[nativeclient.WritePosition](r.t, effects)
+	tail := one[nativeclient.SendTail](r.t, effects).Request.RequestID
+	reg := tailRegistrationOf(pair, streamA, r.now)
+	reg.AccountedSeq, reg.AccountedAt = accountedSeq, accountedAt
+	return r.step(nativeclient.TailAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupTailAnswer{
+		RequestID: tail,
+		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: r.view().ReadSeq, TailAt: r.now, Registration: reg},
+	}})
 }
 
 // connect subscribes and answers the tail request with streamA at tail; it returns the catch-up

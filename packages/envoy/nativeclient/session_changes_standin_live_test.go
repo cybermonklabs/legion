@@ -35,13 +35,15 @@ type headResponder struct {
 	heads   map[string]listenerwire.CatchupContextHead
 	seq     uint64
 	retired uint64
+	// bindings is the binding of each context's challenge while its head stays as it is.
+	bindings map[string]native.ContextBinding
 }
 
 // newHeadResponder answers the session's verbs, with the rig's context accepted under the
 // registration the rig's position names, following topics.
 func newHeadResponder(t *testing.T, r *liveRig, topics []string) *headResponder {
 	t.Helper()
-	h := &headResponder{t: t, r: r, heads: map[string]listenerwire.CatchupContextHead{}, seq: r.registration - 1}
+	h := &headResponder{t: t, r: r, heads: map[string]listenerwire.CatchupContextHead{}, bindings: map[string]native.ContextBinding{}, seq: r.registration - 1}
 	h.heads[r.ctx] = h.registration(id.New(), topics, liveToken)
 	conn := r.cluster.ConnectCatchup(t, 0, natscred.CatchupAnswerUser)
 	if _, err := conn.Subscribe(native.CatchupPrefix+"*.session."+liveSession+".*", h.serve); err != nil {
@@ -129,6 +131,7 @@ func (h *headResponder) lose(cids ...string) {
 			h.t.Fatalf("the responder holds no head of context %s", cid)
 		}
 		head.Lost = listenerwire.CatchupLostKept
+		delete(h.bindings, cid)
 		h.heads[cid] = h.canonical(head)
 	}
 }
@@ -139,6 +142,7 @@ func (h *headResponder) retireLost(cid string) {
 	defer h.mu.Unlock()
 	head := h.changed(h.heads[cid], id.New(), listenerwire.CatchupChangeRetirement, nil)
 	head.Lost = listenerwire.CatchupLostStale
+	delete(h.bindings, cid)
 	h.heads[cid] = h.canonical(head)
 }
 
@@ -197,15 +201,40 @@ func decoded[T listenerwire.CatchupWireType](t *testing.T, msg *nats.Msg) (T, bo
 // back.
 var standInTopics = []string{liveSendSubject, liveFollowTopic, extraTopic}
 
+// challengeOf is the binding of the challenge that answers a tail check or a registration of
+// context cid over head (ok false for none): over no head a key with no value, over a lost head an
+// unknown state, over a retired one the retirement's pair. It is kept until the head changes, so
+// every challenge of one state carries one binding.
+func (h *headResponder) challengeOf(cid string, head listenerwire.CatchupContextHead, ok bool) native.ContextBinding {
+	if b, held := h.bindings[cid]; held {
+		return b
+	}
+	var b native.ContextBinding
+	switch {
+	case !ok:
+		b = liveBinding(h.t, h.r, cid, native.ContextChallengeUnknown, emptyState, native.ContextRetirementPair{}, time.Now())
+	case head.Lost != "":
+		b = liveBinding(h.t, h.r, cid, native.ContextChallengeUnknown, stateOf("a lost head of "+cid), native.ContextRetirementPair{}, time.Now())
+	default:
+		b = liveBinding(h.t, h.r, cid, native.ContextChallengeRetired, stateOf("a retired head of "+cid),
+			native.ContextRetirementPair{Seq: h.retired, Stream: h.r.writer.RegistrationStream()}, time.Now())
+	}
+	h.bindings[cid] = b
+	return b
+}
+
 func (h *headResponder) serve(msg *nats.Msg) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	tokens := strings.Split(msg.Subject, ".")
 	verb, cid := listenerwire.CatchupVerb(tokens[3]), tokens[len(tokens)-1]
-	head, ok := h.heads[cid]
+	head, exists := h.heads[cid]
+	gone := !exists || head.Lost != "" || head.Status == listenerwire.CatchupStatusRetired
+	// A change or a read of a gone head is refused retired or unknown; a tail check or a
+	// registration is answered with the challenge of its state.
 	var refusal *listenerwire.CatchupRefusal
 	switch {
-	case !ok || head.Lost != "":
+	case !exists || head.Lost != "":
 		refusal = &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnknown}
 	case head.Status == listenerwire.CatchupStatusRetired && verb != listenerwire.CatchupVerbRetire:
 		retired := h.retired
@@ -215,8 +244,10 @@ func (h *headResponder) serve(msg *nats.Msg) {
 	switch verb {
 	case listenerwire.CatchupVerbTail:
 		if req, ok := decoded[listenerwire.CatchupTailRequest](h.t, msg); ok {
-			ans := listenerwire.CatchupTailAnswer{RequestID: req.RequestID, Refusal: refusal}
-			if refusal == nil {
+			ans := listenerwire.CatchupTailAnswer{RequestID: req.RequestID}
+			if gone {
+				ans.Challenge = &native.ContextChallenge{Change: req.RequestID, Challenge: h.challengeOf(cid, head, exists)}
+			} else {
 				ans.Result = &listenerwire.CatchupTailResult{MailboxStreamID: h.r.writer.MailboxIdentity(), TailSeq: tail, TailAt: at, Registration: tailRegistration(h.r.writer.MailboxIdentity(), at)}
 			}
 			respond(h.t, msg, ans)
@@ -235,9 +266,20 @@ func (h *headResponder) serve(msg *nats.Msg) {
 		}
 	case listenerwire.CatchupVerbRegister:
 		if req, ok := decoded[listenerwire.CatchupRegisterRequest](h.t, msg); ok {
-			if head, ok = h.heads[cid]; !ok || head.Lost != "" || head.Status != listenerwire.CatchupStatusRegistered || head.Registration.ID != req.Change {
+			if gone && req.Acknowledges == nil {
+				body, err := native.EncodeContextChallenge(native.ContextChallenge{Change: req.Change, Challenge: h.challengeOf(cid, head, exists)})
+				if err == nil {
+					err = msg.Respond(body)
+				}
+				if err != nil {
+					h.t.Errorf("answer %s: %v", msg.Subject, err)
+				}
+				return
+			}
+			if gone || head.Registration.ID != req.Change {
 				head = h.registration(req.Change, req.Topics, native.TokenAnswer{Scope: req.Scope, ReadOnly: req.ReadOnly, Projects: req.Projects})
 				h.heads[cid] = head
+				delete(h.bindings, cid)
 			}
 			respond(h.t, msg, listenerwire.CatchupRegisterResult{
 				Commit: *h.commit(head, req.Change), MailboxStreamID: h.r.writer.MailboxIdentity(),
@@ -266,6 +308,7 @@ func (h *headResponder) serve(msg *nats.Msg) {
 			if refusal == nil {
 				if head.Status != listenerwire.CatchupStatusRetired {
 					head = h.changed(head, req.Change, listenerwire.CatchupChangeRetirement, followsOf(head.Follows))
+					delete(h.bindings, cid)
 					h.heads[cid] = head
 				}
 				commit = h.commit(head, req.Change)
@@ -325,7 +368,10 @@ func TestLibsVProtocolEveryLostAcceptedHeadRegistersAgainWithItsHeldFollows(t *t
 	}
 	h.lose(r.ctx, moved)
 	r.clock.Advance(sessionPeriods.Heartbeat)
-	r.until("both contexts' unknown tail answers taken", func() bool { return len(r.contextGaps()) == 2 })
+	// The old context, leaving with its retirement held, reports its gap once that retirement is
+	// refused unknown and its tail check challenged; the new one reports at its heartbeat's
+	// challenge.
+	r.until("the new context's unknown tail answer taken", func() bool { return len(r.contextGaps()) >= 1 })
 	held.Release()
 	r.until("the old context retired and the new one registered again", func() bool {
 		v := r.views(s)
@@ -337,8 +383,10 @@ func TestLibsVProtocolEveryLostAcceptedHeadRegistersAgainWithItsHeldFollows(t *t
 	}
 	for cid, want := range map[string][]string{r.ctx: start, moved: {liveSendSubject, extraTopic}} {
 		regs := registrations(t, tap, cid)
-		if cid == moved && len(regs) > 0 {
-			regs = regs[1:]
+		// The new context's first registration meets its missing head's challenge, and the one that
+		// acknowledges it registers the context; the registration again follows.
+		if cid == moved && len(regs) > 1 {
+			regs = regs[2:]
 		}
 		if len(regs) != 1 || !slices.Equal(sorted(regs[0].Topics...), sorted(want...)) {
 			t.Fatalf("context %s registered again as %+v, want once with %q", cid, regs, want)

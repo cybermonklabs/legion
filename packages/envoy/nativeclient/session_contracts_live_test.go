@@ -11,7 +11,9 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -138,6 +140,11 @@ func TestARegistrationMarkerMatchesBothCommittedFieldsInEitherOrder(t *testing.T
 					frame.header[native.HeaderSourceStreamID] = []string{"other-source-identity"}
 				}
 				effects := r.live(frame)
+				if seq != correct {
+					// A marker of another pair than the position's waits for the tail check that
+					// says which pair is in force; the position's pair passes it.
+					effects = r.inForce(effects, native.ContextRetirementPair{Seq: registrationSeq, Stream: registrationStream}, 0, time.Time{})
+				}
 				none[nativeclient.Deliver](t, effects)
 				none[nativeclient.ReportGap](t, effects)
 				r.accounted(effects)
@@ -190,7 +197,7 @@ func TestLibsVSendDialRepliesRespectTheImportedBounds(t *testing.T) {
 			sid := strings.Repeat("s", native.NativeSessionIDMaxBytes+extra)
 			tap := newWireTap()
 			cfg := nativeclient.SessionConfig{
-				Session: sid, Token: liveToken, Host: &fakeHost{calls: &recorded[hostCall]{}},
+				Session: sid, Token: liveToken, Host: newFakeHost(),
 				Servers: []string{uri}, NATS: []nats.Option{nats.Name("nativeclient-" + t.Name())},
 				Clock: nativeclient.AdaptClock(clocktest.New(t0)), Dialer: tap,
 				Plan:     natsdial.Plan{DialBound: 10 * time.Second, PassBudget: 30 * time.Second, RedialWait: time.Second},
@@ -269,6 +276,7 @@ func TestLibsVMergedViewRegistrationMarkerIdentityInBothOrders(t *testing.T) {
 				header, err := native.BuildFanoutMarkerHeader(native.FanoutMarker{
 					Kind: native.MarkerRegistration, MailboxSubject: r.mailbox,
 					MailboxStreamID: r.writer.MailboxIdentity(), SourceStreamID: "other-notifications-identity", SourceSeq: r.registration,
+					RegistrationOrigin: "other-notifications-identity", RegistrationRevision: 1, NotificationsStreamID: "other-notifications-identity",
 				})
 				if err != nil {
 					t.Fatal(err)
@@ -319,5 +327,67 @@ func TestLibsVMergedViewRegistrationMarkerIdentityInBothOrders(t *testing.T) {
 				t.Fatalf("the host was shown %q, want its one copy after the correct marker", calls)
 			}
 		})
+	}
+}
+
+// The head, not the retained notifications record or the current source identity, owns the
+// admitted registration pair. Losing the position must not invent a new pair for the same set.
+func TestLibsVMergedViewARegistrationPairSurvivesRecordExpiryAndNotificationsRestore(t *testing.T) {
+	t.Parallel()
+	r := newLiveRig(t, true)
+	first := r.startWith(r.cluster.URLs(), "nativeclient-first-"+t.Name(), func(cfg *nativeclient.SessionConfig) { cfg.Activated = false })
+	before := r.awaitView(first, "the initial registration read ended", func(v nativeclient.ContextView) bool {
+		return v.Registered && v.RegistrationSeq != 0 && !v.Reading
+	})
+	r.writer.RegistrationMarker(liveSession, r.ctx, before.RegistrationSeq)
+	r.awaitView(first, "the original registration activated", func(v nativeclient.ContextView) bool { return v.Activated && !v.Reading })
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r.purgeRecords(r.ctx)
+	notifications, err := r.operator.Stream(testwait.Context(t), bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := notifications.Info(testwait.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restored.State.LastSeq < before.RegistrationSeq {
+		t.Fatalf("%s's last sequence %d is below the registration's %d", bus.Stream, restored.State.LastSeq, before.RegistrationSeq)
+	}
+	r.writer.RestoreNotifications(listenerwire.CatchupRecoveryRecord{
+		RecoveryID:       "restore-" + id.New(),
+		PreviousStreamID: r.writer.NotificationsIdentity(),
+		StreamID:         "restored-notifications-" + id.New(),
+		RestoredThrough:  restored.State.LastSeq,
+	})
+	if r.writer.RegistrationStream() == before.RegistrationStream {
+		t.Fatal("the restored source identity did not change its shared registration digest")
+	}
+	stream, err := r.operator.Stream(testwait.Context(t), positionsStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Purge(testwait.Context(t), jetstream.WithPurgeSubject(keySubject(t, r.ctx))); err != nil {
+		t.Fatal(err)
+	}
+	tap := newWireTap()
+	again := r.startWith(r.cluster.URLs(), "nativeclient-again-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
+		cfg.Activated = false
+		tap.on(cfg)
+	})
+	r.awaitView(again, "the context registered again", func(v nativeclient.ContextView) bool {
+		return v.Registered && v.RegistrationSeq != 0
+	})
+	admitted := r.registrationOn(tap)
+	if admitted.Commit.RegistrationSeq != before.RegistrationSeq || admitted.Commit.RegistrationStream != before.RegistrationStream {
+		t.Fatalf("registration after expiry/restore was answered %+v, want the original pair %d/%s", admitted.Commit, before.RegistrationSeq, before.RegistrationStream)
+	}
+	after := r.awaitView(again, "the original marker activated the re-registered context", func(v nativeclient.ContextView) bool {
+		return v.Registered && v.Activated && !v.Reading
+	})
+	if after.RegistrationSeq != admitted.Commit.RegistrationSeq || after.RegistrationStream != admitted.Commit.RegistrationStream {
+		t.Fatalf("the library kept %+v instead of commit %+v", after, admitted.Commit)
 	}
 }

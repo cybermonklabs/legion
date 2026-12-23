@@ -16,10 +16,11 @@ import (
 // The session's agent-stream control subject (contracts.AgentStreamControlSubject) carries
 // Dispatch's controls of the session's live agent stream: watch, which Dispatch publishes with no
 // reply subject, and replay, history and interrupt, each a request whose answer goes to its reply
-// subject. Inside the session account another session can aim a response at this subject, which
-// arrives as a publish acknowledgement with no header and no reply subject, so the session takes a
-// message with no reply subject only when it decodes exactly as the watch control, and a request
-// only with a reply subject and decoding as that request. It drops and counts anything else.
+// subject, at most once, on the reply subject the request came with. Inside the session account
+// another session can aim a response at this subject, which arrives as a publish acknowledgement
+// with no header and no reply subject, so the session takes a message with no reply subject only
+// when it decodes exactly as the watch control, and a request only with a reply subject and
+// decoding as that request. It drops and counts anything else.
 
 // The kinds of an agent-stream control (packages/contracts/src/agent-stream.ts).
 const (
@@ -84,11 +85,15 @@ func decodeControl(msg *nats.Msg) (AgentStreamControl, error) {
 
 // control takes msg, a message on the session's agent-stream control subject, which came on
 // context c's connection: a control the session takes goes to the host's AgentStream, and the
-// answer the host gives a request goes to the request's reply subject.
+// answer the host gives a request goes to the request's reply subject, once (controlReplies).
 func (s *Session) control(c *contextLink, msg *nats.Msg) {
 	control, err := decodeControl(msg)
 	if err != nil {
 		s.count(c.id, CountControlRefused, err.Error())
+		return
+	}
+	if control.Kind != ControlWatch && !s.controls.take(msg.Reply) {
+		s.count(c.id, CountControlRefused, fmt.Sprintf("a %s request the session took already, on %s", control.Kind, msg.Reply))
 		return
 	}
 	l, reply := c.link, msg.Reply
@@ -101,4 +106,37 @@ func (s *Session) control(c *contextLink, msg *nats.Msg) {
 			s.post(func() { s.count(c.id, CountRequestUnsent, "agent stream answer: "+err.Error()) })
 		}
 	})
+}
+
+// controlReplies is the reply subject of each of the newest messageBuffer control requests the
+// session took, each of which it answers once: the session's grant allows one response to each.
+// A scope change's new connection subscribes the control subject before the session moves to it
+// and holds what it takes until then, so once the session has moved, that connection can deliver
+// again, under the same reply subject, a request the old connection delivered and the session
+// took. A connection holds at most messageBuffer messages for its session, so no request older
+// than the newest messageBuffer taken comes again.
+type controlReplies struct {
+	taken map[string]struct{}
+	// order is the subjects taken, oldest at next once messageBuffer are held.
+	order []string
+	next  int
+}
+
+// take records reply and reports true, or reports false for a reply subject taken already.
+func (r *controlReplies) take(reply string) bool {
+	if _, ok := r.taken[reply]; ok {
+		return false
+	}
+	if r.taken == nil {
+		r.taken = make(map[string]struct{})
+	}
+	if len(r.order) < messageBuffer {
+		r.order = append(r.order, reply)
+	} else {
+		delete(r.taken, r.order[r.next])
+		r.order[r.next] = reply
+		r.next = (r.next + 1) % messageBuffer
+	}
+	r.taken[reply] = struct{}{}
+	return true
 }

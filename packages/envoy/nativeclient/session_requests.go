@@ -69,7 +69,7 @@ type pendingRequest struct {
 func (p *pendingRequest) what() string {
 	switch p.slot.kind {
 	case requestRoleCatchup:
-		return native.RoleCatchupVerb
+		return roleReadDetail
 	case requestReceipt:
 		return "receipt"
 	case requestLease:

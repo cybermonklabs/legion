@@ -95,6 +95,7 @@ func (m *Machine) next(c *contextState, now time.Time) bool {
 	}
 	if a := c.attempt; a != nil && a.closed {
 		c.attempt = nil
+		m.tellWithheld(c)
 		if a.result != nil {
 			m.finishRead(c, a.result)
 		}
@@ -107,8 +108,6 @@ func (m *Machine) takeNotice(c *contextState, now time.Time) {
 	n := c.notices[0]
 	c.notices = c.notices[1:]
 	switch n.kind {
-	case noticeGap:
-		m.reportGap(c, n.gap, nil)
 	case noticeReplaced:
 		c.replaceQueued = false
 		if c.replacing != "" {
@@ -148,9 +147,10 @@ func (m *Machine) takeChained(c *contextState, i int) {
 }
 
 // takeLive takes the first buffered live frame. Before the activation point it only starts the
-// next merged read. After it, a frame of the context's own mailbox is handled when its
-// Nats-Last-Sequence is mailbox_seq; one above it marks a gap, which a catch-up read fills before
-// any later frame is handled.
+// next merged read. After it, a frame of the context's own mailbox is handled when it follows
+// mailbox_seq: its Nats-Last-Sequence is mailbox_seq, or, after a refusal marker there, the
+// marker's own Nats-Last-Sequence. One above it marks a gap, which a catch-up read fills before any
+// later frame is handled.
 func (m *Machine) takeLive(c *contextState, i int) {
 	e := c.buf[i]
 	f := &e.frame
@@ -160,7 +160,7 @@ func (m *Machine) takeLive(c *contextState, i int) {
 	case f.Subject != c.mailbox:
 		c.remove(i)
 		m.count(c, CountNotInView, f.Subject)
-	case f.LastSequence != c.pos.MailboxSeq:
+	case !follows(f.LastSequence, c.pos.MailboxSeq, c.refusal):
 		m.startRead(c)
 	default:
 		c.remove(i)
@@ -169,8 +169,9 @@ func (m *Machine) takeLive(c *contextState, i int) {
 }
 
 // handle gives a copy to the host, or takes its permanent refusal, reports a gap marker as a gap,
-// and passes a marker. A marker carries nothing for the host, so passing it handles nothing: its
-// write has outcome accounted.
+// receipts a withheld item, gives the host a refusal marker's notice, and passes any other marker.
+// Such a marker carries nothing for the host, so passing it handles nothing: its write has outcome
+// accounted.
 func (m *Machine) handle(c *contextState, e *entry) {
 	switch e.frame.Item.Type {
 	case native.ItemTypeCopy:
@@ -187,18 +188,66 @@ func (m *Machine) handle(c *contextState, e *entry) {
 		c.item = &item{ticket: c.tickets, frame: &e.frame, copy: e.copy}
 		m.emit(Deliver{Context: c.id, Ticket: c.tickets, Copy: *e.copy})
 	case native.ItemTypeGap:
-		m.reportGap(c, Gap{
-			Kind:            e.frame.Item.Gap.Kind,
-			MailboxStreamID: e.frame.MailboxStreamID,
-			MailboxSubject:  e.frame.Subject,
-			MailboxSeq:      e.frame.Sequence,
-		}, &e.frame)
+		switch g := e.frame.Item.Gap; g.Kind {
+		case native.GapKindWithheld:
+			m.withheld(c, &e.frame)
+		case native.GapKindContextUnknown:
+			// DecodeFrame takes as Envoy-Gap-Loss only a loss identity GapLossRecordKey takes.
+			key, _ := native.GapLossRecordKey(g.Loss)
+			m.reportGap(c, Gap{Kind: GapContextUnknown, Context: g.Context, RecordKey: key}, &e.frame)
+		default:
+			m.reportGap(c, Gap{
+				Kind:            g.Kind,
+				MailboxStreamID: e.frame.MailboxStreamID,
+				MailboxSubject:  e.frame.Subject,
+				MailboxSeq:      e.frame.Sequence,
+			}, &e.frame)
+		}
 	default:
-		if m.passInherited(c, &e.frame) {
+		if e.frame.Item.Marker == native.MarkerRefusal {
+			m.reportRefusal(c, &e.frame)
+			return
+		}
+		if m.holdPairMarker(c, e) || m.passInherited(c, &e.frame) {
 			return
 		}
 		m.pass(c, &e.frame)
 		m.queueWrite(c, native.OutcomeAccounted)
+	}
+}
+
+// reportRefusal gives the host the notice of refusal marker f as a gap report is given, and moves
+// no position until the host answers applied or already-applied (hostAnswer): fan-out deletes the
+// marker once the handled position passes it, so a notice lost after that write is lost for good.
+func (m *Machine) reportRefusal(c *contextState, f *native.Frame) {
+	c.tickets++
+	c.item = &item{ticket: c.tickets, frame: f}
+	m.emit(ReportRefusal{Context: c.id, Ticket: c.tickets, Notice: refusalNotice(c.id, f)})
+}
+
+// refusalNotice is context ctx's notice of refusal marker f. Its id is taken over what a
+// republished and a catch-up frame both carry, never from Nats-Msg-Id, which a catch-up frame does
+// not carry.
+func refusalNotice(ctx string, f *native.Frame) RefusalNotice {
+	r := f.Item.Refusal
+	// DecodeFrame takes a refusal marker only on a session mailbox, with a count, times and limit
+	// FanoutMarkerID takes.
+	id, _ := native.FanoutMarkerID(native.FanoutMarker{
+		Kind:           native.MarkerRefusal,
+		MailboxSubject: f.Subject,
+		RefusalCount:   r.Count,
+		RefusalFirstMs: r.FirstMs,
+		RefusalLastMs:  r.LastMs,
+		RefusalLimit:   r.Limit,
+	})
+	return RefusalNotice{
+		Context:        ctx,
+		MailboxSubject: f.Subject,
+		MarkerID:       id,
+		Count:          r.Count,
+		First:          time.UnixMilli(r.FirstMs).UTC(),
+		Latest:         time.UnixMilli(r.LastMs).UTC(),
+		Limit:          r.Limit,
 	}
 }
 
@@ -217,13 +266,60 @@ func (m *Machine) replay(c *contextState, i int) {
 }
 
 func (m *Machine) reportGap(c *contextState, g Gap, f *native.Frame) {
-	g.ReloadableIssueState = c.reloadableIssueState()
+	g.ReloadableIssueState = m.reloadHints(c, &g)
 	c.tickets++
 	c.item = &item{ticket: c.tickets, frame: f, gap: &g}
 	m.emit(ReportGap{Context: c.id, Ticket: c.tickets, Gap: g})
 }
 
-// redeliver gives the host again the copy or gap it answered wait or error for, under a new ticket.
+// reloadHints are the reload hints of gap g, which context c reports: for a gap that names its
+// context, a challenge's or a context_unknown marker's, those of that context's applied follows,
+// and none where the machine serves no such context, so every copy of one loss gives the host one
+// list; for any other, c's own.
+func (m *Machine) reloadHints(c *contextState, g *Gap) []IssueState {
+	if g.Context == "" {
+		return c.reloadableIssueState()
+	}
+	if named := m.contexts[g.Context]; named != nil {
+		return named.reloadableIssueState()
+	}
+	return nil
+}
+
+// withheldCount is the count of withheld items a context passed for one catch-up request, its
+// request id.
+type withheldCount struct {
+	request string
+	count   uint64
+}
+
+// withheld passes a withheld item, the place of a copy of the context's own mailbox that its token
+// no longer sees: its receipt has outcome gap, so mailbox_seq passes it, and the host is shown
+// nothing of it but the count of its request's withheld items, once that request's read ends.
+func (m *Machine) withheld(c *contextState, f *native.Frame) {
+	if c.withheld.request != f.CatchupRequestID {
+		m.tellWithheld(c)
+		c.withheld.request = f.CatchupRequestID
+	}
+	c.withheld.count++
+	if m.passInherited(c, f) {
+		return
+	}
+	m.pass(c, f)
+	m.queueWrite(c, native.OutcomeGap)
+}
+
+// tellWithheld tells the host how many withheld items the context passed for the last request that
+// held one, once.
+func (m *Machine) tellWithheld(c *contextState) {
+	if c.withheld.count > 0 {
+		m.emit(WithheldCopies{Context: c.id, Count: c.withheld.count})
+	}
+	c.withheld = withheldCount{}
+}
+
+// redeliver gives the host again the copy, gap or refusal marker's notice it answered wait or error
+// for, under a new ticket.
 func (m *Machine) redeliver(c *contextState) {
 	it := c.item
 	if it == nil || !c.hostWaiting {
@@ -232,12 +328,15 @@ func (m *Machine) redeliver(c *contextState) {
 	c.hostWaiting = false
 	c.tickets++
 	it.ticket = c.tickets
-	if it.copy != nil {
+	switch {
+	case it.copy != nil:
 		m.emit(Deliver{Context: c.id, Ticket: it.ticket, Copy: *it.copy})
-		return
+	case it.gap == nil:
+		m.emit(ReportRefusal{Context: c.id, Ticket: it.ticket, Notice: refusalNotice(c.id, it.frame)})
+	default:
+		it.gap.ReloadableIssueState = m.reloadHints(c, it.gap)
+		m.emit(ReportGap{Context: c.id, Ticket: it.ticket, Gap: *it.gap})
 	}
-	it.gap.ReloadableIssueState = c.reloadableIssueState()
-	m.emit(ReportGap{Context: c.id, Ticket: it.ticket, Gap: *it.gap})
 }
 
 func (c *contextState) reloadableIssueState() []IssueState {
@@ -253,12 +352,14 @@ func (c *contextState) reloadableIssueState() []IssueState {
 }
 
 // pass moves the position past frame f: read_seq always, and mailbox_seq for the context's own
-// mailbox. A marker that is the context's activation point sets it.
+// mailbox, where it keeps whether f is a refusal marker (follows). A marker that is the context's
+// activation point sets it.
 func (m *Machine) pass(c *contextState, f *native.Frame) {
 	own := f.Subject == c.mailbox
 	c.pos.ReadSeq = max(c.pos.ReadSeq, f.Sequence)
 	if own {
 		c.pos.MailboxSeq = max(c.pos.MailboxSeq, f.Sequence)
+		c.refusal = refusalLinkOf(f)
 	}
 	if own && !c.act.known && c.activatesAt(f) {
 		c.act = activation{known: true, point: f.Sequence}
@@ -293,7 +394,7 @@ func (c *contextState) activatesAt(f *native.Frame) bool {
 		}
 	}
 	src := f.Item.MarkerSource
-	if f.Item.Marker != native.MarkerRegistration || src == nil || src.Seq != c.pos.RegistrationSeq {
+	if f.Item.Marker != native.MarkerRegistration || src == nil || src.Seq != c.pos.RegistrationSeq || f.Sequence <= c.act.floor {
 		return false
 	}
 	stream, err := native.RegistrationStream(src.StreamID)
@@ -302,8 +403,9 @@ func (c *contextState) activatesAt(f *native.Frame) bool {
 
 // hostAnswer takes the host's answer for the item with it, the context's or a role mailbox's.
 // applied passes a copy as handled; already_applied passes it as a repeat and raises repeats; a
-// gap passes with outcome gap; a replay's copy passes nothing. wait and error move nothing, and the
-// same item goes to the host again after Periods.Retry.
+// gap passes with outcome gap; a refusal marker's notice passes the marker with outcome accounted,
+// as a marker passes, for it takes no receipt of its own; a replay's copy passes nothing. wait and
+// error move nothing, and the same item goes to the host again after Periods.Retry.
 func (m *Machine) hostAnswer(c *contextState, now time.Time, ticket uint64, outcome HostOutcome) {
 	if mb := c.roleItemOf(ticket); mb != nil {
 		m.roleHostAnswer(c, mb, now, outcome)
@@ -336,6 +438,12 @@ func (m *Machine) hostAnswer(c *contextState, now time.Time, ticket uint64, outc
 			return
 		}
 		m.queueWrite(c, native.OutcomeHandled)
+	case it.gap == nil && it.frame != nil:
+		if m.passInherited(c, it.frame) {
+			return
+		}
+		m.pass(c, it.frame)
+		m.queueWrite(c, native.OutcomeAccounted)
 	case it.frame != nil:
 		if m.passInherited(c, it.frame) {
 			return
@@ -350,8 +458,9 @@ func (m *Machine) hostAnswer(c *contextState, now time.Time, ticket uint64, outc
 }
 
 // replace restarts the view under the new identity once the host holds the stream_replaced gap:
-// mailbox_seq and read_seq at 0, from the new stream's first copy, the watermark void, and the
-// activation point the stream_replaced path's rule finds through the restored_through the tail
+// mailbox_seq and read_seq at 0, from the new stream's first copy, the watermark and the source
+// pair void, since a context keeps its own values only while its mailbox_stream_id is current, and
+// the activation point the stream_replaced path's rule finds through the restored_through the tail
 // answer named (activation).
 func (m *Machine) replace(c *contextState) bool {
 	id := c.replacing
@@ -362,6 +471,7 @@ func (m *Machine) replace(c *contextState) bool {
 	c.pos.MailboxStreamID = id
 	c.pos.MailboxSeq, c.pos.ReadSeq = 0, 0
 	c.pos.AccountedSeq, c.pos.AccountedAt = 0, time.Time{}
+	c.pos.SourceStreamID, c.pos.SourceSeq = "", 0
 	c.act = activation{replaced: true, through: c.restoredThrough}
 	c.restoredThrough = nil
 	m.startRead(c)

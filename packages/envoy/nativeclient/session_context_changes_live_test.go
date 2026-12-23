@@ -72,11 +72,13 @@ func forgetChangeKey(t *testing.T, r *liveRig, subject string) uint64 {
 }
 
 // changeWire is every request the session sent on subject, failing t on one past
-// native.ContextPartRequestMaxBytes, one that is neither a part request nor a manifest, and one
-// under another change id than change.
-func changeWire(t *testing.T, tap *wireTap, subject, change string) []wireMessage {
+// native.ContextPartRequestMaxBytes, one that is neither a part request nor a manifest, one under
+// a change id that changes does not hold, and one under a change id of changes that follows one
+// under a later change id of changes.
+func changeWire(t *testing.T, tap *wireTap, subject string, changes ...string) []wireMessage {
 	t.Helper()
 	sent := sentOn(tap.carried.all(), subject)
+	latest := 0
 	for _, msg := range sent {
 		if len(msg.body) > native.ContextPartRequestMaxBytes {
 			t.Fatalf("the session sent a change request of %d bytes, past %d", len(msg.body), native.ContextPartRequestMaxBytes)
@@ -89,11 +91,46 @@ func changeWire(t *testing.T, tap *wireTap, subject, change string) []wireMessag
 		} else {
 			t.Fatalf("the large registration sent a request that is neither a part nor its manifest: %.120q", msg.body)
 		}
-		if got != change {
-			t.Fatalf("an attempt of the registration went under change %s, want its change %s", got, change)
+		i := slices.Index(changes, got)
+		if i < latest {
+			t.Fatalf("an attempt of the registration went under change %s, want one of %q in that order", got, changes[latest:])
 		}
+		latest = i
 	}
 	return sent
+}
+
+// changeOf is the change id of a part request or a manifest, "" for any other body.
+func changeOf(body []byte) string {
+	if p, err := native.DecodeContextPartRequest(body); err == nil {
+		return p.Change
+	}
+	if m, err := native.DecodeContextManifest(body); err == nil {
+		return m.Change
+	}
+	return ""
+}
+
+// changesOn is each change id of sent, in the order it first went.
+func changesOn(sent []wireMessage) []string {
+	var ids []string
+	for _, m := range sent {
+		if id := changeOf(m.body); id != "" && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// underChange is each of sent under change id change.
+func underChange(sent []wireMessage, change string) []wireMessage {
+	var out []wireMessage
+	for _, m := range sent {
+		if changeOf(m.body) == change {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 // held reports whether w has held a message back.
@@ -108,17 +145,20 @@ func held(w *testnats.Withheld) bool {
 
 // libs-v-merged-view-go, change cases, on the real catch-up service: a registration of 256
 // topics of the largest size and an authority of three parts goes as part requests of at most
-// 524,288 bytes with its manifest last. The answer of its first part is lost, and its retry sends
-// that part again; the service refuses its manifest text_missing and then authority_missing, as
-// the test deleted a topic text and then a staged authority part, and each time the session stores
-// every text and part again and sends the manifest again; the answer of the commit is lost, and the
-// retry is answered from the registration it committed, which the service holds once. Every attempt
-// keeps the one change id, the late answers on the lost inboxes are dropped, and read_seq reaches
-// the mailbox's tail under that one registration. Then one-topic changes each go as one canonical
+// 524,288 bytes with its manifest last. The context has no head, so the service answers that
+// registration with a challenge, and the registration that acknowledges it goes as part requests
+// again under a change id of its own. The answer of that registration's first part is lost, and its
+// retry sends that part again. The service refuses its manifest
+// text_missing and then authority_missing, as the test deleted a topic text and then a staged
+// authority part, and each time the session stores every text and part again and sends the
+// manifest again; the answer of the commit is lost, and the retry is answered from the
+// registration it committed, which the service holds once. Every attempt of a registration keeps
+// its change id, the late answers on the lost inboxes are dropped, and read_seq reaches the
+// mailbox's tail under that one registration. Then one-topic changes each go as one canonical
 // request and commit, and the real service's too_many_topics refusal and its restricted_lane and
 // private_subject 400 answers each end a follow. Catches: a session that sends the whole change as
-// one request (the server or the service refuses it for size), one that draws a new change id on a
-// retry, and one that takes text_missing or authority_missing as final, which never registers.
+// one request (the server or the service refuses it for size), one that draws a new change id on
+// a retry, and one that takes text_missing or authority_missing as final, which never registers.
 func TestLibsVMergedViewChangesALargeRegistrationRecoversOnTheRealService(t *testing.T) {
 	t.Parallel()
 	token, topics, authority := largeRegistration(t)
@@ -127,8 +167,8 @@ func TestLibsVMergedViewChangesALargeRegistrationRecoversOnTheRealService(t *tes
 	proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL())
 	tap := newWireTap()
 	subject := serviceSubject(t, listenerwire.CatchupVerbRegister, r.ctx)
-	firstHeld := proxy.Withhold(subject, "")
-	manifestHeld := proxy.Withhold(subject, `"kind":"registration"`)
+	tailHeld := proxy.Withhold(serviceSubject(t, listenerwire.CatchupVerbTail, r.ctx), "")
+	endedManifest := proxy.Withhold(subject, `"kind":"registration"`)
 	s := r.startWith([]string{proxy.URL()}, "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
 		cfg.Token, cfg.Topics = token, topics
 		tap.on(cfg)
@@ -141,20 +181,41 @@ func TestLibsVMergedViewChangesALargeRegistrationRecoversOnTheRealService(t *tes
 			}
 		}
 	}
-	r.until("the first registration request held back", func() bool {
+	// The context has no head, so its tail check and the first registration's manifest would each
+	// be answered with a challenge, and the registration that acknowledges it goes under a change
+	// id of its own. The proxy holds both, and the clock stays, so no retry goes; once the manifest
+	// is held nothing else is in flight on subject, and the next request there is the acknowledging
+	// registration's first part, which the case follows.
+	testwait.Until(t, "the first registration's manifest held back", func() (struct{}, bool) {
+		stuck()
+		return struct{}{}, held(endedManifest)
+	})
+	_, endedRaw := endedManifest.Request()
+	ended, err := native.DecodeContextManifest(endedRaw)
+	if err != nil || ended.Acknowledges != nil {
+		t.Fatalf("the first registration's manifest is %+v (%v), want one that acknowledges nothing", ended, err)
+	}
+	first := ended.Change
+	firstHeld := proxy.Withhold(subject, "")
+	manifestHeld := proxy.Withhold(subject, `"acknowledges"`)
+	endedManifest.Release()
+	r.until("the acknowledging registration's first part held back", func() bool {
 		stuck()
 		return held(firstHeld)
 	})
+	tailHeld.Release()
 	firstReply, firstBody := firstHeld.Request()
 	part, err := native.DecodeContextPartRequest(firstBody)
-	if err != nil {
-		t.Fatalf("the registration's first request is no part request (%d bytes): %v", len(firstBody), err)
+	if err != nil || part.Change == first {
+		t.Fatalf("after the challenge the session sent %+v (%d bytes, %v), want the first part of a registration under a change id other than %s", part, len(firstBody), err, first)
 	}
 	change := part.Change
+	// wire is every request of the acknowledging registration, which went after every one of the
+	// first registration's.
 	wire := func() []wireMessage {
 		t.Helper()
 		stuck()
-		return changeWire(t, tap, subject, change)
+		return underChange(changeWire(t, tap, subject, first, change), change)
 	}
 	await := func(what string, holds func([]wireMessage) bool) {
 		t.Helper()

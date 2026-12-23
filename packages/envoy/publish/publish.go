@@ -35,7 +35,9 @@
 //   - a "no responders" answer is refused, ReasonUncaptured, only when a read of the stream's
 //     configuration (STREAM.INFO) confirms the stream does not capture the subject; a read that
 //     finds the subject captured is ReasonNoLeader, since no copy of the stream took the publish,
-//     and a read that fails is ReasonUnconfirmed;
+//     and a read that fails is ReasonUnconfirmed, a read the connection's grant does not hold among
+//     them, as the daemon's grant holds no STREAM.INFO of the stream: the server's refusal of that
+//     read ends it at once, as it ends a publish outside the grant;
 //   - another stream answering for the subject (JetStream 10060, an expected stream that does not
 //     match) is refused, ReasonUncaptured, since no two streams of an account capture one subject;
 //   - a full stream under its discard-new rule (JetStream 10077 naming a limit) is ReasonStreamFull,
@@ -107,9 +109,9 @@ type Publisher struct {
 	waiting map[string][]*refusalWait
 }
 
-// refusalWait is one publish's wait for the server's refusal of it under the connection's grant:
-// cancel ends the publish's send, and violation is the permissions violation that ended it, nil
-// while none has.
+// refusalWait is one publish's wait, or the read of the stream's configuration's, for the server's
+// refusal of it under the connection's grant: cancel ends the publish's send, and violation is the
+// permissions violation that ended it, nil while none has.
 type refusalWait struct {
 	cancel    context.CancelFunc
 	violation error
@@ -201,7 +203,7 @@ const (
 	// no copy of the stream took the publish.
 	ReasonNoLeader Reason = "no_leader"
 	// ReasonUnconfirmed is a "no responders" answer whose read of the stream's configuration failed,
-	// a stream that is not there among the reasons.
+	// a stream that is not there and a grant that does not hold the read among the reasons.
 	ReasonUnconfirmed Reason = "unconfirmed"
 	// ReasonInProcess is a publish under an id the stream still has in process from an earlier
 	// publish, which answers as a duplicate once that publish is stored.
@@ -388,13 +390,25 @@ func streamAnswer(subject string, code jetstream.ErrorCode, description string, 
 	return &Outage{Reason: ReasonStreamError, Subject: subject, Err: err}
 }
 
+// streamInfoSubject is the JetStream API subject of the read of the stream's configuration, which
+// the server refuses under a grant that does not hold it, as the daemon's does not.
+const streamInfoSubject = "$JS.API.STREAM.INFO." + bus.Stream
+
 // noResponders names a publish nothing answered, answer, by a read of the stream's configuration
 // within ctx: a stream that does not capture the subject is a *Refused, one that captures it an
 // *Outage with no copy that took the publish, and a read that fails an *Outage the read could not
 // confirm. A "no responders" answer alone cannot tell a subject no stream captures from a stream
-// whose group is between leaders, which takes the same publish once it has elected one.
+// whose group is between leaders, which takes the same publish once it has elected one. The read
+// ends at the server's refusal of it under the connection's grant (refusedBy), which no answer of
+// the read's own ever names.
 func (p *Publisher) noResponders(ctx context.Context, subject string, answer error) error {
-	stream, err := p.js.Stream(ctx, bus.Stream)
+	read, cancel := context.WithCancel(ctx)
+	defer cancel()
+	wait := p.awaitRefusal(streamInfoSubject, cancel)
+	stream, err := p.js.Stream(read, bus.Stream)
+	if violation := p.endWait(streamInfoSubject, wait); violation != nil {
+		err = violation
+	}
 	if err != nil {
 		return &Outage{Reason: ReasonUnconfirmed, Subject: subject,
 			Err: fmt.Errorf("%w, and the read of stream %s's configuration failed: %w", answer, bus.Stream, err)}
@@ -408,8 +422,9 @@ func (p *Publisher) noResponders(ctx context.Context, subject string, answer err
 		Err: fmt.Errorf("%w: stream %s captures the subject, and no copy of it took the publish", answer, bus.Stream)}
 }
 
-// awaitRefusal puts a wait for the server's refusal of a publish to subject at the end of that
-// subject's queue, before the publish is sent, with cancel, which ends the publish's send.
+// awaitRefusal puts a wait for the server's refusal of a publish to subject, a request's among
+// them, at the end of that subject's queue, before the publish is sent, with cancel, which ends the
+// publish's send.
 func (p *Publisher) awaitRefusal(subject string, cancel context.CancelFunc) *refusalWait {
 	wait := &refusalWait{cancel: cancel}
 	p.mu.Lock()
@@ -438,9 +453,9 @@ func (p *Publisher) endWait(subject string, wait *refusalWait) error {
 // refusedBy ends the oldest publish still waiting on the subject err names, when err is the
 // server's permissions violation of a publish (bus.RefusedPublishSubject): `Permissions Violation
 // for Publish to "<subject>"`, which the server reports on the connection and never in the
-// publish's own answer, one violation for each message it refused. A late violation, whose own
-// publish has already ended, still ends the oldest publish of its subject that waits; it is dropped
-// only when none waits.
+// publish's own answer, one violation for each message it refused, the read of the stream's
+// configuration among them. A late violation, whose own publish has already ended, still ends the
+// oldest publish of its subject that waits; it is dropped only when none waits.
 func (p *Publisher) refusedBy(err error) {
 	if !errors.Is(err, nats.ErrPermissionViolation) {
 		return

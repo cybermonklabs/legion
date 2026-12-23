@@ -105,11 +105,11 @@ type CatchupClusterConfig struct {
 
 // NativeSession is a session of a catch-up cluster whose user may also write its own presence
 // key and each of its contexts' position keys, read each of those position keys by its exact-key
-// direct get, send each context's role receipts and lease reads, and subscribe to the session's
-// agent-stream control subject. The store account exports what these reach as services
-// (nativeServices), which the session account imports, each as a same-name import; its sends go
-// through the import every session has. It stands in for the session grant that the deployment
-// renders.
+// direct get, send each context's ordered role reads, role receipts and lease reads, and subscribe
+// to the session's agent-stream control subject. The store account exports what these reach as
+// services (nativeServices), which the session account imports, each as a same-name import; its
+// sends go through the import every session has. It stands in for the session grant that the
+// deployment renders.
 type NativeSession struct {
 	SessionID string
 	// Contexts are the session's contexts the grant names.
@@ -150,6 +150,11 @@ func (n NativeSession) grant(t testing.TB) (publish, subscribe []string) {
 			t.Fatalf("a catch-up cluster's native session: %v", err)
 		}
 		publish = append(publish, position, nativeDirectGet+position)
+		read, err := native.RoleCatchupSubject(n.SessionID, ctx)
+		if err != nil {
+			t.Fatalf("a catch-up cluster's native session: %v", err)
+		}
+		publish = append(publish, read)
 		for _, verb := range []native.RoleSessionVerb{native.RoleSessionVerbReceipt, native.RoleSessionVerbRead} {
 			subject, err := native.RoleSessionSubject(verb, n.SessionID, ctx)
 			if err != nil {

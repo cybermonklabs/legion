@@ -11,6 +11,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsdial"
 	"github.com/sjawhar/envoy/positions"
@@ -88,16 +89,29 @@ type natsLink struct {
 }
 
 // dialNATS is the dial of cfg's servers through natsdial, under cfg.Plan on clk: the caller's
-// options, then the context's reply prefix as the connection's inbox prefix. The connection does
-// not reconnect by itself (natsdial); the session recovers on its own period. Each send's
+// options, then the context's reply prefix as the connection's inbox prefix, then the connection's
+// name: the name the caller's options give, a space and this binary's build
+// (buildversion.ConnectionBuild), or that name alone in a binary that names no build. That is the
+// form of every other client of the module (internal/bus) and of the TypeScript library's
+// clientConnectionName, since legacy-subjects-gate.sh reads each connection's build from the end of
+// its name in the hub's census of connections; so a session's every dial goes through here: its
+// first, its dial again after a lost connection, and a new context's on ChangeScope. The connection
+// does not reconnect by itself (natsdial); the session recovers on its own period. Each send's
 // acknowledgement waits StoreAnswer on clk.
 func dialNATS(cfg *SessionConfig, clk Clock) dialFunc {
+	build := buildversion.ConnectionBuild()
+	named := func(o *nats.Options) error {
+		if build != "" {
+			o.Name += " " + build
+		}
+		return nil
+	}
 	return func(ctx context.Context, cid string, events linkEvents) (link, error) {
 		prefix, err := native.SessionReplyPrefix(cfg.Session, cid)
 		if err != nil {
 			return nil, fmt.Errorf("nativeclient: %w", err)
 		}
-		opts := append(slices.Clip(cfg.NATS), nats.CustomInboxPrefix(prefix))
+		opts := append(slices.Clip(cfg.NATS), nats.CustomInboxPrefix(prefix), named)
 		conn, err := natsdial.Connect(ctx, cfg.Servers, cfg.Plan, natsdial.Options{
 			Clock:    clk,
 			Resolver: cfg.Resolver,

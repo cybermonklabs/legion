@@ -24,6 +24,15 @@ import (
 //   - A data copy at sequence s with stored predecessor p goes to the host only when p is passed;
 //     one at or below that point is dropped as already handled; one whose p is not passed waits,
 //     and the mailbox reads the gap through an ordered role read before it gives the host anything.
+//   - An ordered role read goes in pages, each request naming where the stored order is passed and
+//     the page's bounds (RoleBuffer). The host gets nothing of a page before its answer, which
+//     places the answer's gap evidence among the page's frames in stored order; the page is then
+//     released in that order, the live frames that waited on it after it, and the next page asks
+//     from where the stored order is passed then. A page frame that cannot be released yet, one
+//     whose predecessor's gap evidence the answer left out, stays stored with the frames after
+//     it, and a later page brings them again. The read goes on until no live frame waits and the
+//     stored order is passed through every frame it discarded or set aside; a page that would ask
+//     from where the last one started goes after Periods.Retry.
 //   - Gap evidence (a role gap frame, a stored gap marker, a role read answer's gap) is reported
 //     whatever the position, under its gap digest, once the items before it in stored order are
 //     passed or the message it covers is. A recorded scalar gap passes its own sequence, so the
@@ -37,14 +46,16 @@ import (
 //     lease read decides: this session at the same pair sends it again, anything else ends the
 //     pair with every receipt it holds, as a refusal does.
 //   - A copy the host must never see, a family copy of the daemon's agent-input family (which a
-//     role mailbox never holds by right) or one whose body is no envelope, takes its place in
-//     stored order and queues a refusal receipt in place of the host's handling: a receipt that
-//     carries the refusal's reason and detail (native.RoleReceiptRefusal), which goes in stored
-//     order with the handled receipts and is answered, retried and recovered as they are. The role
-//     service stores its dead letter and moves the project's position past it; only the role
-//     service moves a role mailbox's position, so a role copy never goes to catch-up's dead-letter
-//     intake. The mailbox gives nothing past the refused copy until that receipt's success, whose
-//     position passes it as a handled receipt's success passes its copy.
+//     role mailbox never holds by right), one whose body is no envelope, or one whose source the
+//     publisher-source table refuses on the send endpoint's subject the role service wrote as its
+//     Envoy-Origin-Subject, takes its place in stored order and queues a refusal receipt in place
+//     of the host's handling: a receipt that carries the refusal's reason and detail
+//     (native.RoleReceiptRefusal), which goes in stored order with the handled receipts and is
+//     answered, retried and recovered as they are. The role service stores its dead letter and
+//     moves the project's position past it; only the role service moves a role mailbox's
+//     position, so a role copy never goes to catch-up's dead-letter intake. The mailbox gives
+//     nothing past the refused copy until that receipt's success, whose position passes it as a
+//     handled receipt's success passes its copy.
 //   - A new epoch inherits no receipt and reads each mailbox again from the position its lease
 //     names; a new stream identity is shown as a stream_replaced gap, voids the recorded
 //     descriptors, which are digests of the old identity, and reads the mailbox again from its
@@ -88,14 +99,25 @@ type roleMailbox struct {
 	run uint64
 
 	// frameBuffer is every frame taken and not yet handled or dropped, in arrival order, with a
-	// read answer's gap placed among the read's frames.
+	// read answer's gap placed among the read's frames. liveFrames and liveBytes measure its live
+	// frames; the rest of it is the page's.
 	frameBuffer
+	liveFrames int
+	liveBytes  int
 
-	// reading is an ordered read wanted or in progress, read its attempt, and readHold a read that
-	// waits for its retry timer.
+	// reading is an ordered read wanted or in progress, read its page in flight, and readHold a
+	// page that waits for its timer. through is the last sequence under stream of a frame the
+	// mailbox discarded or set aside, which stays stored, so the read goes on past it. asked says a
+	// page of the read went from from, answered that its answer took it, and rested that
+	// Periods.Retry passed since it ended.
 	reading  bool
 	read     *roleRead
 	readHold bool
+	through  uint64
+	asked    bool
+	from     uint64
+	answered bool
+	rested   bool
 
 	// item is the copy or gap with the host, hostWaiting one the host answered wait or error for.
 	item        *roleItem
@@ -113,14 +135,16 @@ type span struct {
 	from, through uint64
 }
 
-// roleRead is one attempt of an ordered role read: its request id, its chain head (its cursor,
-// then its last accepted frame), whether it takes frames still, and whether its answer completed
-// it.
+// roleRead is one page of an ordered role read: its request id, its requested position, its chain
+// head (from, then its last accepted frame), whether it takes frames still, whether its answer
+// completed it, and whether the reserve discarded a live frame while it was in flight.
 type roleRead struct {
-	id     string
-	head   uint64
-	closed bool
-	done   bool
+	id        string
+	from      uint64
+	head      uint64
+	closed    bool
+	done      bool
+	discarded bool
 }
 
 // roleItem is the mailbox's copy or gap with the host, or the refused copy whose refusal receipt is
@@ -135,6 +159,14 @@ type roleItem struct {
 func (it *roleItem) refused() bool {
 	return it.entry.refusal != nil
 }
+
+// roleReadDetail names an ordered role catch-up request in a count's detail, and the details of
+// CountBufferOverflow name the bound a role frame found full.
+const (
+	roleReadDetail    = "role"
+	roleReserveDetail = "reserve"
+	rolePageDetail    = "page"
+)
 
 type receiptState int
 
@@ -288,6 +320,42 @@ func (mb *roleMailbox) receiptRequest(r *receipt) native.RoleReceiptRequest {
 	}
 }
 
+// live says frame f counts against the reserve: every frame but a page's.
+func live(f *native.Frame) bool {
+	return f.Kind != native.FrameKindCatchup
+}
+
+// push appends frame e.
+func (mb *roleMailbox) push(e *entry) {
+	mb.frameBuffer.push(e)
+	if live(&e.frame) {
+		mb.liveFrames++
+		mb.liveBytes += e.size
+	}
+}
+
+// remove takes entry i out of the buffer.
+func (mb *roleMailbox) remove(i int) {
+	if e := mb.buf[i]; e.framed() && live(&e.frame) {
+		mb.liveFrames--
+		mb.liveBytes -= e.size
+	}
+	mb.frameBuffer.remove(i)
+}
+
+// clear empties the buffer.
+func (mb *roleMailbox) clear() {
+	mb.buf, mb.frames, mb.bytes, mb.liveFrames, mb.liveBytes = nil, 0, 0, 0, 0
+}
+
+// passOver says the mailbox dropped frame f, whose copy stays stored, so its read goes on past f's
+// sequence. A frame of another identity than the traversal's names no sequence of it.
+func (mb *roleMailbox) passOver(f *native.Frame) {
+	if f.MailboxStreamID == mb.stream {
+		mb.through = max(mb.through, f.Sequence)
+	}
+}
+
 // takeRole takes a frame of a role mailbox, whose header weighs size with its body data: only of
 // a role mailbox the context holds, and a live role frame only at the held pair. A copy frame holds
 // its copy or its permanent refusal.
@@ -313,8 +381,31 @@ func (m *Machine) takeRole(c *contextState, f native.Frame, data []byte, size in
 	case f.Item.Gap != nil:
 		e.gap = &Gap{Kind: f.Item.Gap.Kind, MailboxStreamID: f.MailboxStreamID, MailboxSubject: f.Subject, MailboxSeq: f.Sequence, RoleGap: f.Item.Gap}
 	}
-	if m.overBound(&mb.frameBuffer, size) {
-		m.roleOverflow(c, mb)
+	b := &m.roleBuffer
+	switch {
+	case !live(&f):
+		if a := mb.read; a == nil || a.closed || f.CatchupRequestID != a.id {
+			m.count(c, CountStaleFrame, f.CatchupRequestID)
+			return
+		}
+		if mb.frames-mb.liveFrames+1 > b.PageFrames || mb.bytes-mb.liveBytes+size > b.PageBytes {
+			// The service sent more than the request's bounds: the page is not whole.
+			m.count(c, CountBufferOverflow, rolePageDetail)
+			mb.passOver(&f)
+			m.closeRoleRead(c, mb)
+			return
+		}
+	case mb.reading:
+		if mb.liveFrames+1 > b.ReserveFrames || mb.liveBytes+size > b.ReserveBytes {
+			m.count(c, CountBufferOverflow, roleReserveDetail)
+			mb.passOver(&f)
+			if a := mb.read; a != nil {
+				a.discarded = true
+			}
+			return
+		}
+	case mb.frames+1 > b.Frames || mb.bytes+size > b.Bytes:
+		m.roleOverflow(c, mb, &f)
 		return
 	}
 	c.arrivals++
@@ -322,21 +413,18 @@ func (m *Machine) takeRole(c *contextState, f native.Frame, data []byte, size in
 	mb.push(e)
 }
 
-// roleOverflow discards the mailbox's buffer, the frame that would pass its bound with it, and
-// reads the mailbox again from where its stored order is passed.
-func (m *Machine) roleOverflow(c *contextState, mb *roleMailbox) {
+// roleOverflow discards the live buffer of a mailbox that reads nothing, which frame f would take
+// past its capacity, with f, and reads the mailbox past each of them, since each stays stored.
+func (m *Machine) roleOverflow(c *contextState, mb *roleMailbox, f *native.Frame) {
 	for _, e := range mb.buf {
 		if e.framed() {
 			m.count(c, CountBufferOverflow, "")
+			mb.passOver(&e.frame)
 		}
 	}
 	m.count(c, CountBufferOverflow, "")
-	mb.buf, mb.frames, mb.bytes = nil, 0, 0
-	if a := mb.read; a != nil {
-		// Its accepted frames are gone, so its answer completes no read.
-		mb.read = nil
-		m.disarmTimer(mb.timer(c, TimerRoleRead))
-	}
+	mb.passOver(f)
+	mb.clear()
 	mb.reading = true
 }
 
@@ -444,7 +532,7 @@ func (m *Machine) pumpRoles(c *contextState, now time.Time) {
 		for _, mb := range r.mailboxes {
 			for !c.formatWaiting {
 				m.routeRole(c, mb, now)
-				if !m.nextRole(c, mb, now) {
+				if !m.nextRole(c, mb) {
 					break
 				}
 			}
@@ -457,9 +545,10 @@ func (m *Machine) pumpRoles(c *contextState, now time.Time) {
 }
 
 // nextRole takes one step of the mailbox's work, and says whether it took one: the stream_replaced
-// gap it owes, then while a read is in progress the items of its answered attempt, otherwise its
-// live frames.
-func (m *Machine) nextRole(c *contextState, mb *roleMailbox, now time.Time) bool {
+// gap it owes; the items of the page whose answer placed its gap evidence among them; the live
+// frames, once a page of the read in progress was answered; and the end of a read on which no live
+// frame waits and whose stored order is passed through every frame it discarded or set aside.
+func (m *Machine) nextRole(c *contextState, mb *roleMailbox) bool {
 	if mb.role.ended || mb.item != nil {
 		return false
 	}
@@ -467,39 +556,72 @@ func (m *Machine) nextRole(c *contextState, mb *roleMailbox, now time.Time) bool
 		m.giveRole(c, mb, &entry{gap: &Gap{Kind: native.GapKindStreamReplaced, MailboxStreamID: mb.replacing, MailboxSubject: mb.subject}})
 		return true
 	}
-	state := entryLive
-	if mb.reading {
-		// The answer can name gap evidence below the read's first copy, even one whose predecessor
-		// is passed, so none of the read's items goes to the host before the answer places that
-		// evidence among them. An attempt that ended without its answer gives none of them: the
-		// next attempt brings them again.
-		if a := mb.read; a == nil || !a.done {
-			if a == nil || !a.closed {
-				return false
-			}
-			m.dropRoleChain(mb)
+	if a := mb.read; a != nil {
+		switch {
+		case a.done:
+			return m.nextOfPage(c, mb)
+		case a.closed:
+			// A page that ended without its answer gives the host none of its frames.
+			m.setAsidePage(mb)
 			mb.read = nil
 			return true
 		}
-		state = entryChained
+		// The answer can name gap evidence below the page's first copy, even one whose predecessor
+		// is passed, so nothing of the page goes to the host before it.
+		return false
 	}
-	i := mb.first(state)
+	if mb.reading && !mb.answered {
+		// Until a page of the read is answered, an answer's gap evidence at or below its position
+		// can still belong below a live frame.
+		return false
+	}
+	if i := mb.first(entryLive); i >= 0 {
+		e := mb.buf[i]
+		reach := mb.reach()
+		switch {
+		case e.isCopy() && e.frame.Sequence <= reach:
+			// At or behind the committed position, or a copy this traversal already handled.
+			mb.remove(i)
+			m.count(c, CountDuplicate, "")
+		case !mb.waits(e, reach):
+			mb.remove(i)
+			m.giveRole(c, mb, e)
+		case !mb.reading:
+			mb.reading = true
+		default:
+			return false
+		}
+		return true
+	}
+	if mb.reading && mb.reach() >= mb.through {
+		m.endRoleRead(c, mb)
+		return true
+	}
+	return false
+}
+
+// nextOfPage takes the answered page's next item in stored order. A frame that waits for a
+// predecessor the answer brought no gap evidence for cannot be released yet: it and the page's
+// frames after it stay stored, and a later page brings them again.
+func (m *Machine) nextOfPage(c *contextState, mb *roleMailbox) bool {
+	i := mb.first(entryChained)
 	if i < 0 {
-		return mb.reading && m.endOfRoleRead(c, mb, now)
+		mb.read = nil
+		return true
 	}
 	e := mb.buf[i]
 	reach := mb.reach()
-	if e.isCopy() && e.frame.Sequence <= reach {
-		// At or behind the committed position, or a copy this traversal already handled.
+	switch {
+	case e.isCopy() && e.frame.Sequence <= reach:
 		mb.remove(i)
 		m.count(c, CountDuplicate, "")
-		return true
+	case mb.waits(e, reach):
+		m.setAsidePage(mb)
+		mb.read = nil
+	default:
+		mb.remove(i)
+		m.giveRole(c, mb, e)
 	}
-	if mb.waits(e, reach) {
-		return m.roleWait(c, mb, now)
-	}
-	mb.remove(i)
-	m.giveRole(c, mb, e)
 	return true
 }
 
@@ -522,46 +644,21 @@ func (mb *roleMailbox) waits(e *entry, reach uint64) bool {
 	}
 }
 
-// roleWait holds the mailbox's next item, whose predecessor is not passed: it reads the gap
-// through an ordered read first, and gives the host nothing until that read is done. An answered
-// read that brought neither the item nor its gap reads again after Periods.Retry.
-func (m *Machine) roleWait(c *contextState, mb *roleMailbox, now time.Time) bool {
-	if !mb.reading {
-		mb.reading = true
-		return true
-	}
-	m.dropRoleChain(mb)
-	mb.read = nil
-	m.holdRoleRead(c, mb, now)
-	return true
-}
-
-// endOfRoleRead takes the end of an answered read whose items are all taken: it ends the read,
-// unless the live frame next in line still waits for its predecessor.
-func (m *Machine) endOfRoleRead(c *contextState, mb *roleMailbox, now time.Time) bool {
-	mb.read = nil
-	if i := mb.first(entryLive); i >= 0 {
-		if e, reach := mb.buf[i], mb.reach(); !(e.isCopy() && e.frame.Sequence <= reach) && mb.waits(e, reach) {
-			m.holdRoleRead(c, mb, now)
-			return true
+// setAsidePage drops the page's items; each of its frames stays stored, so the read goes on past
+// it.
+func (m *Machine) setAsidePage(mb *roleMailbox) {
+	for _, e := range mb.buf {
+		if e.framed() && !live(&e.frame) {
+			mb.passOver(&e.frame)
 		}
 	}
-	mb.reading = false
-	return true
+	m.dropRoleChain(mb)
 }
 
-// holdRoleRead counts a complete read that brought neither the item a predecessor names nor its
-// gap, and reads again after Periods.Retry.
-func (m *Machine) holdRoleRead(c *contextState, mb *roleMailbox, now time.Time) {
-	m.count(c, CountPredecessorMissing, mb.subject)
-	mb.readHold = true
-	m.armTimer(mb.timer(c, TimerRoleRead), now.Add(m.periods.Retry))
-}
-
-// dropRoleChain removes the read's items, which its next attempt brings again.
+// dropRoleChain removes the page's items: its frames, and the gaps its answer placed among them.
 func (m *Machine) dropRoleChain(mb *roleMailbox) {
 	for i := 0; i < len(mb.buf); {
-		if mb.buf[i].state == entryChained {
+		if e := mb.buf[i]; e.state == entryChained || (e.framed() && !live(&e.frame)) {
 			mb.remove(i)
 			continue
 		}
@@ -648,9 +745,9 @@ func (m *Machine) roleHostAnswer(c *contextState, mb *roleMailbox, now time.Time
 }
 
 // replaceRole restarts the traversal under the new identity once the host holds its
-// stream_replaced gap: the recorded descriptors are digests of the old identity and go, and the
-// mailbox reads again from its committed position. The copies above it come again, so the
-// receipts queued behind the pending one go with the old traversal.
+// stream_replaced gap: the recorded descriptors and the frames passed over are of the old
+// identity and go, and the mailbox reads again from its committed position. The copies above it
+// come again, so the receipts queued behind the pending one go with the old traversal.
 func (m *Machine) replaceRole(mb *roleMailbox) {
 	if mb.replacing == "" {
 		return
@@ -658,6 +755,7 @@ func (m *Machine) replaceRole(mb *roleMailbox) {
 	mb.stream, mb.replacing = mb.replacing, ""
 	mb.spans = nil
 	mb.head = mb.committed
+	mb.through = 0
 	mb.queue = nil
 	mb.reading = true
 }
@@ -674,22 +772,49 @@ func (m *Machine) readRoles(c *contextState) {
 	}
 }
 
-// sendRoleRead sends the wanted read's next attempt, after the point the mailbox's stored order is
-// passed to. It waits until the context holds the identity the mailbox is bound to, no tail request
-// is in progress, and nothing of the mailbox is with the host, so its cursor is where every taken
-// item reached.
+// sendRoleRead sends the read's next page, from where the mailbox's stored order is passed. It
+// waits until the context holds the identity the mailbox is bound to, no tail request is in
+// progress, and nothing of the mailbox is with the host, so the position is where every taken item
+// reached. A page that would ask from where the read's last page started goes Periods.Retry after
+// that one ended. The live frames past the reserve go first, the latest first, which leaves the
+// page the room its bounds name.
 func (m *Machine) sendRoleRead(c *contextState, mb *roleMailbox, now time.Time) {
 	if !mb.reading || mb.read != nil || mb.readHold || mb.role.ended || !c.subscribed || c.held == "" || c.tail != nil ||
 		mb.stream != c.held || mb.replacing != "" || mb.item != nil {
 		return
 	}
-	req := native.RoleCatchupRequest{Request: m.newRequestID(), Project: mb.project, Role: mb.role.name, Position: mb.reach()}
-	mb.read = &roleRead{id: req.Request, head: req.Position}
+	from := mb.reach()
+	if mb.asked && from == mb.from && !mb.rested {
+		if mb.answered {
+			m.count(c, CountPredecessorMissing, mb.subject)
+		}
+		mb.readHold = true
+		m.armTimer(mb.timer(c, TimerRoleRead), now.Add(m.periods.Retry))
+		return
+	}
+	m.keepReserve(c, mb)
+	b := &m.roleBuffer
+	req := native.RoleCatchupRequest{Request: m.newRequestID(), Project: mb.project, Role: mb.role.name, Position: from, MaxFrames: b.PageFrames, MaxBytes: int64(b.PageBytes)}
+	mb.read = &roleRead{id: req.Request, from: from, head: from}
+	mb.asked, mb.from, mb.answered, mb.rested = true, from, false, false
 	m.emit(SendRoleCatchup{Context: c.id, Request: req})
 	m.armTimer(mb.timer(c, TimerRoleRead), now.Add(m.periods.CatchupAnswer))
 }
 
-// closeRoleRead ends the pending read's frames: it takes no frame and no answer after this.
+// keepReserve discards the latest live frames until those left fit the reserve, the room a page
+// in flight leaves them. Each stays stored, so the read goes on past it.
+func (m *Machine) keepReserve(c *contextState, mb *roleMailbox) {
+	b := &m.roleBuffer
+	for i := len(mb.buf) - 1; i >= 0 && (mb.liveFrames > b.ReserveFrames || mb.liveBytes > b.ReserveBytes); i-- {
+		if e := mb.buf[i]; e.framed() && live(&e.frame) {
+			m.count(c, CountBufferOverflow, roleReserveDetail)
+			mb.passOver(&e.frame)
+			mb.remove(i)
+		}
+	}
+}
+
+// closeRoleRead ends the pending page's frames: it takes no frame and no answer after this.
 func (m *Machine) closeRoleRead(c *contextState, mb *roleMailbox) {
 	mb.read.closed = true
 	m.disarmTimer(mb.timer(c, TimerRoleRead))
@@ -699,14 +824,14 @@ func (m *Machine) closeRoleRead(c *contextState, mb *roleMailbox) {
 func (m *Machine) endRoleRead(c *contextState, mb *roleMailbox) {
 	m.dropRoleChain(mb)
 	mb.read = nil
-	mb.reading, mb.readHold = false, false
+	mb.reading, mb.readHold, mb.asked, mb.answered, mb.rested = false, false, false, false, false
 	m.disarmTimer(mb.timer(c, TimerRoleRead))
 }
 
-// roleReadAnswer takes the answer of the mailbox's pending read, which comes after the read's last
+// roleReadAnswer takes the answer of the mailbox's pending page, which comes after the page's last
 // frame. An answer under another identity than the mailbox's waits for a tail answer, and one whose
-// last frame the read did not take completes nothing: the next attempt reads from the cursor. Each
-// gap of a complete answer, evidence at or below the cursor included, goes among the read's items
+// last frame the page did not take completes nothing: the next page reads from the position. Each
+// gap of a complete answer, evidence at or below the position included, goes among the page's items
 // in stored order: a scalar gap before the first item at or above the sequence it covers, a
 // retention descriptor before the first item above its From.
 func (m *Machine) roleReadAnswer(c *contextState, mb *roleMailbox, now time.Time, ans native.RoleCatchupAnswer) {
@@ -722,6 +847,12 @@ func (m *Machine) roleReadAnswer(c *contextState, mb *roleMailbox, now time.Time
 		return
 	}
 	a.done = true
+	mb.answered = true
+	if a.head == a.from && !a.discarded {
+		// A page holds a frame whenever a copy is stored above its position, so none of the frames
+		// passed over before it was asked stays stored.
+		mb.through = 0
+	}
 	for _, g := range ans.Gaps {
 		var above uint64
 		if g.Form == native.GapFormRange {
@@ -742,8 +873,8 @@ func (m *Machine) roleReadAnswer(c *contextState, mb *roleMailbox, now time.Time
 	}
 }
 
-// roleReadFailed takes a role read the driver could not send or that lost its answer: it is
-// asked again at retryAt.
+// roleReadFailed takes a page the driver could not send or that no responder took: the read asks
+// again at retryAt.
 func (m *Machine) roleReadFailed(c *contextState, mb *roleMailbox, retryAt time.Time) {
 	m.closeRoleRead(c, mb)
 	mb.readHold = true
@@ -866,17 +997,18 @@ func (m *Machine) endRole(c *contextState, r *roleState, detail string) {
 	}
 }
 
-// dropRoleWork drops what the mailbox holds for the pair it held: its buffered frames, its read,
-// its receipts and lease read, the host's answer for the item with it, and a refused copy, which
-// the next traversal meets again.
+// dropRoleWork drops what the mailbox holds for the pair it held: its buffered frames, its read
+// with the frames it passed over, its receipts and lease read, the host's answer for the item with
+// it, and a refused copy, which the next traversal meets again.
 func (m *Machine) dropRoleWork(c *contextState, mb *roleMailbox, detail string) {
 	for _, e := range mb.buf {
 		if e.framed() {
 			m.count(c, CountWrongPair, detail)
 		}
 	}
-	mb.buf, mb.frames, mb.bytes = nil, 0, 0
+	mb.clear()
 	m.endRoleRead(c, mb)
+	mb.through = 0
 	mb.receipt, mb.queue, mb.lease = nil, nil, 0
 	m.disarmTimer(mb.timer(c, TimerReceipt))
 	m.disarmTimer(mb.timer(c, TimerLease))
@@ -947,18 +1079,20 @@ func (m *Machine) roleHeld(c *contextState, h HeldRole) {
 	}
 }
 
-// rolesDisconnected drops what went with the connection: each mailbox's buffered frames and read,
-// and the pending receipt's answer, whose result is now unknown, and the lease read in flight. The
-// item with the host goes on, and so does a refused copy with its refusal receipt.
+// rolesDisconnected drops what went with the connection: each mailbox's buffered frames, which stay
+// stored, so its next read goes on past them, and its read, and the pending receipt's answer, whose
+// result is now unknown, and the lease read in flight. The item with the host goes on, and so does
+// a refused copy with its refusal receipt.
 func (m *Machine) rolesDisconnected(c *contextState) {
 	for _, r := range c.roles {
 		for _, mb := range r.mailboxes {
 			for _, e := range mb.buf {
 				if e.framed() {
 					m.count(c, CountDisconnected, "")
+					mb.passOver(&e.frame)
 				}
 			}
-			mb.buf, mb.frames, mb.bytes = nil, 0, 0
+			mb.clear()
 			m.endRoleRead(c, mb)
 			if rc := mb.receipt; rc != nil {
 				rc.state = receiptUnknown
@@ -992,9 +1126,10 @@ func (m *Machine) roleTimerFired(c *contextState, now time.Time, t Timer) {
 		m.redeliverRole(c, mb)
 	case TimerRoleRead:
 		if a := mb.read; a != nil && !a.closed {
-			// No answer within R: the attempt is lost with the items it accepted, and the next one
-			// starts from the cursor.
+			// No answer within R: the page is lost with the frames it accepted.
 			a.closed = true
+		} else if mb.readHold {
+			mb.rested = true
 		}
 		mb.readHold = false
 	case TimerReceipt:

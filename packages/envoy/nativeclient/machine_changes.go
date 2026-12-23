@@ -165,8 +165,9 @@ func refusedWord(err error) string {
 	return err.Error()
 }
 
-// recheck asks for the tail check that decides a retired or unknown refusal. A tail request already
-// in flight went before the refusal, so only its gone answer decides it; its result is followed by
+// recheck asks for the tail check that decides a retired or unknown refusal: the refusal names no
+// state the host can report, and the check's challenge does (challenged). A tail request already
+// in flight went before the refusal, so only its challenge decides it; its result is followed by
 // another check (tailAnswer).
 func (m *Machine) recheck(c *contextState, now time.Time) {
 	c.recheckOwed = true
@@ -176,21 +177,13 @@ func (m *Machine) recheck(c *contextState, now time.Time) {
 }
 
 // rechecked takes a registered answer to the recheck: another instance of the session registered
-// the context again and reported its gap, so the change or retirement goes again with none.
+// the context again and reported its gap, so the change or retirement goes again with no report.
 func (m *Machine) rechecked(c *contextState) {
 	if len(c.changes) > 0 {
 		c.changes[0].recheck = false
 	}
 	if rt := c.retiring; rt != nil {
 		rt.recovering = false
-	}
-}
-
-// recheckGone takes a gone tail answer: the change waits only for the registration that follows.
-func (m *Machine) recheckGone(c *contextState) {
-	c.recheckOwed = false
-	if len(c.changes) > 0 {
-		c.changes[0].recheck = false
 	}
 }
 

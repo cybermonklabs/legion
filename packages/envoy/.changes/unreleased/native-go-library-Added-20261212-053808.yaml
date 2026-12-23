@@ -12,6 +12,9 @@ body: |-
   the grant or one the stream does not capture, and an outage for a full
   stream, a stream with no leader or a lost acknowledgement. Its
   `SessionSender` gives a native session's own sends the same answers.
+  A "no responders" answer whose read of the stream's configuration the
+  connection's grant refuses, as the daemon's grant refuses STREAM.INFO, ends
+  at the server's refusal as an outage (`unconfirmed`), never a refusal.
   `nativeclient` holds the session's client state machine: it takes a live
   frame only from a mailbox it may read and only once a tail answer requested
   after its subscription names the frame's stream identity, takes catch-up
@@ -23,6 +26,12 @@ body: |-
   format without a receipt, position advance or dead letter, counting it and
   telling `Host.WaitsForNewerReader` once per stored copy in a session.
   Reconnects do not repeat that notice; a new session reports it again.
+  A refusal marker of a mailbox frame of `ENVOY_MAILBOXES`, republished or
+  from catch-up, goes to `Host.RefusalNotice` as a gap report goes, with the
+  marker's mailbox subject, its `FanoutMarkerID`, the count, the first and
+  latest refusal times and the limit; the library writes `accounted` past it
+  only after the host answers applied or already-applied, and takes the next
+  frame whose `Nats-Last-Sequence` names the marker or the marker's own.
   It delivers a held role's copies in stored order with ordered role receipts,
   and retires every context of a session that ends.
   Each context change, a registration, a follow, an unfollow or a retirement,
@@ -49,6 +58,9 @@ body: |-
   and sends the change again, and a tail answered registered sends it again
   with no gap. The session's end ends every pending change with `ErrEnding`
   and takes a retirement's refusal as final.
+  `Session.UnfollowInEachContext` drops one topic from the follows of every
+  context the session holds, the call a host makes when it handles
+  `subscription.removed`; a context a scope change stops takes no change.
   A registration takes catch-up's commit answer:
   its `registration_seq` and `registration_stream`, which every native position
   write then carries, so a registration under another `registration_stream`
@@ -90,8 +102,9 @@ body: |-
   `Session.HoldRole`) only for this session at its presence's client
   instance, keeps the handled position and expiry floor apart, and reads each
   role mailbox through the ordered role read on the context's connection,
-  giving the host none of a read's items until its answer has placed the
-  read's gap evidence among them in stored order.
+  giving the host none of a page's items until its answer has placed the
+  page's gap evidence among them in stored order.
+  The ordered role read goes in pages on the role service's subject, each request carrying `RoleBuffer`'s frame bound and a byte bound within the role mailbox's live buffer less a reserve for live frames: the next page asks from where the mailbox's stored order is passed, a live frame that finds the reserve full is discarded and read past without restarting the read, a page that would ask from where the last one started waits `Periods.Retry`, and `NewMachine` refuses a buffer smaller than its page bounds plus its reserve or a byte bound below the largest role service frame.
   `Session.Send` stores a session's own send under a publication id of 128
   random bits that every retry keeps (`Session.NewPublicationID`), so a lost
   acknowledgement's retry is answered duplicate and the stream keeps one copy;
@@ -106,6 +119,14 @@ body: |-
   blank `payload_summary` and so no text to read among them, and a body past
   the source admission limit (`too_large`). A one-line message, whose
   `payload_summary` is its whole text and which carries no `payload`, is sent.
+  Each connection a session opens, its first, each one after a lost connection
+  and a new context's on a change of scope, presents the host's name, a space
+  and the binary's build `legion@<commit>`, or the host's name alone in a
+  binary that names no build.
+  Every Go program that reaches `nativeclient` is built with
+  `-X github.com/sjawhar/envoy/internal/buildversion.commit=<commit>`, a Bazel
+  `go_binary` through `x_defs` `{STABLE_LEGION_COMMIT}`, and CI fails one that
+  is not.
 time: 2026-12-12T05:38:08Z
 custom:
     Issue: native-go-library

@@ -185,7 +185,9 @@ func tailBeforeRegistration(t *testing.T, tap *wireTap, ctx, after string) {
 
 // registerElsewhere registers the session's context ctx at the service as another instance of the
 // session does, on a connection of its own and under a change id of its own, with the session's
-// topic, asking again after an unavailable answer.
+// topic, asking again after an unavailable answer. A challenge it takes as that instance's library
+// does once its host has reported the gap: it registers again acknowledging the binding, under a
+// new change id.
 func (r *liveRig) registerElsewhere(ctx string) {
 	r.t.Helper()
 	conn := r.cluster.Connect(r.t, 2, r.cluster.Session(r.t, liveSession, ctx))
@@ -204,6 +206,13 @@ func (r *liveRig) registerElsewhere(ctx string) {
 			if refusal.Change != request.Change || refusal.Refused != native.ContextRefusalUnavailable {
 				r.t.Fatalf("the registration elsewhere was refused %+v", refusal)
 			}
+			return struct{}{}, false
+		}
+		if challenge, err := native.DecodeContextChallenge(reply.Data); err == nil {
+			if challenge.Change != request.Change {
+				r.t.Fatalf("the registration elsewhere %+v was answered with the challenge %+v", request, challenge)
+			}
+			request.Change, request.Acknowledges = id.New(), &challenge.Challenge
 			return struct{}{}, false
 		}
 		answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterResult](reply.Data)

@@ -5,6 +5,7 @@ package nativeclient_test
 import (
 	"fmt"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -198,6 +199,10 @@ func startRegistrationStandIn(t *testing.T, r *liveRig, accepted, reanswer nativ
 		r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, subject)
 	}
 
+	// inForce is the commit of the registration in force, whose pair each tail check answers: the
+	// first registration's until a registration commits.
+	var mu sync.Mutex
+	inForce := accepted
 	serve(listenerwire.CatchupVerbTail, func(msg *nats.Msg) ([]byte, error) {
 		req, err := listenerwire.DecodeCatchup[listenerwire.CatchupTailRequest](msg.Data)
 		if err != nil {
@@ -207,8 +212,11 @@ func startRegistrationStandIn(t *testing.T, r *liveRig, accepted, reanswer nativ
 		if err != nil {
 			return nil, err
 		}
+		mu.Lock()
+		pair := native.ContextRetirementPair{Seq: inForce.RegistrationSeq, Stream: inForce.RegistrationStream}
+		mu.Unlock()
 		return listenerwire.EncodeCatchup(listenerwire.CatchupTailAnswer{RequestID: req.RequestID, Result: &listenerwire.CatchupTailResult{
-			MailboxStreamID: identity, TailSeq: last, TailAt: at, Registration: tailRegistration(identity, at),
+			MailboxStreamID: identity, TailSeq: last, TailAt: at, Registration: tailRegistrationOf(pair, identity, at),
 		}})
 	})
 
@@ -218,6 +226,7 @@ func startRegistrationStandIn(t *testing.T, r *liveRig, accepted, reanswer nativ
 		if err != nil {
 			return nil, err
 		}
+		mu.Lock()
 		commit, ok := commits[req.Change]
 		if !ok {
 			commit = reanswer
@@ -227,6 +236,8 @@ func startRegistrationStandIn(t *testing.T, r *liveRig, accepted, reanswer nativ
 			commit.Change = req.Change
 			commits[req.Change] = commit
 		}
+		inForce = commit
+		mu.Unlock()
 		s.requests.add(req)
 		return listenerwire.EncodeCatchup(listenerwire.CatchupRegisterResult{
 			Commit: commit, MailboxStreamID: identity, AccountedSeq: commit.Watermark.Seq, AccountedAt: commit.Watermark.At,
@@ -297,12 +308,13 @@ func (s *registrationStandIn) view(t *testing.T, r *liveRig, session *nativeclie
 }
 
 // storeRegistrationMarkerUnder stores in the context's mailbox fan-out's registration marker of
-// the record at seq that landed under the ENVOY_NOTIFICATIONS identity identity.
+// the record at seq that landed, and was resolved, under the ENVOY_NOTIFICATIONS identity identity.
 func storeRegistrationMarkerUnder(t *testing.T, r *liveRig, identity string, seq uint64) uint64 {
 	t.Helper()
 	header, err := native.BuildFanoutMarkerHeader(native.FanoutMarker{
 		Kind: native.MarkerRegistration, MailboxSubject: r.mailbox,
-		MailboxStreamID: r.writer.MailboxIdentity(), SourceStreamID: identity, SourceSeq: seq,
+		MailboxStreamID: r.writer.MailboxIdentity(), SourceStreamID: identity, SourceSeq: seq, Nonce: id.New(),
+		RegistrationOrigin: identity, RegistrationRevision: 1, NotificationsStreamID: identity,
 	})
 	if err != nil {
 		t.Fatal(err)

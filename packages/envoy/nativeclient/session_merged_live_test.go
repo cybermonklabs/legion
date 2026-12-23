@@ -289,8 +289,8 @@ func TestLibsVMergedViewTheOldContextsBacklogReachesTheHostWhileItsFailedRetirem
 	retryAt := armedWithin(t, r.clock, "O's retirement's answer wait", before.Add(sessionPeriods.CatchupAnswer), r.clock.Now().Add(sessionPeriods.CatchupAnswer))
 	r.clock.Set(retryAt)
 	r.released(s, r.ctx, "O retired by its retry")
-	if tail := r.tailOf(r.ctx); tail.Refusal == nil || tail.Refusal.Code != listenerwire.CatchupRefusalRetired {
-		t.Fatalf("O's tail answers %+v, want retired", tail)
+	if tail := r.tailOf(r.ctx); tail.Challenge == nil || tail.Challenge.Challenge.Reason != native.ContextChallengeRetired {
+		t.Fatalf("O's tail answers %+v, want a retired challenge", tail)
 	}
 	sent := sentOn(wire.tap.carried.all(), retire)
 	var ids []string
@@ -782,13 +782,15 @@ func TestLibsVMergedViewAReadWhosePageEndsOnItsByteBudgetLeavesTheWatermarkBelow
 // registration answer returns" and "a retried registration answer returns the same one", with the
 // mutant "computes a first watermark of its own in place of the answer's". The session handles
 // copy 1 in context O, whose watermark is the one its registration stood at, and moves to
-// N{DOCS,INFRA}. The real service stores N's registration and answers it with N's first watermark:
-// O's, older and lower than N's own captured tail. The proxy holds that answer back; once the
-// registration's answer wait passes on the session's clock, the registration goes again, the same
-// change under a new request id, and the service answers the retry with the same registration and
-// the same watermark, which N takes: its one registered write names that watermark and the
-// registration_seq and registration_stream of the commit answer. The late first answer is dropped
-// and counted, and N's watermark stays. Catches: a library that writes, on a scope change, a first
+// N{DOCS,INFRA}. N has no head, so its first registration meets a challenge, and the registration
+// that acknowledges it is the one that commits. The real service stores that
+// registration and answers it with N's first watermark: O's, older and lower than N's own captured
+// tail. The proxy holds that answer back; once the registration's answer wait passes on the
+// session's clock, the registration goes again, the same change under a new request id, and the
+// service answers the retry with the same registration and the same watermark, which N takes: its
+// one registered write names that watermark and the registration_seq and registration_stream of
+// the commit answer. The late first answer is dropped and counted, and N's watermark stays.
+// Catches: a library that writes, on a scope change, a first
 // watermark of its own, such as its captured tail, in place of the answer's, so the new context's
 // first read reports no retention gap for mail the old one never accounted for.
 func TestLibsVMergedViewAScopeChangeTakesTheWatermarkItsRetriedRegistrationAnswerReturns(t *testing.T) {
@@ -803,12 +805,21 @@ func TestLibsVMergedViewAScopeChangeTakesTheWatermarkItsRetriedRegistrationAnswe
 	r.positionOf(r.ctx, "copy 1's write", func(p native.NativePosition) bool { return p.MailboxSeq == first })
 	n := contextOf(t, "DOCS", "INFRA")
 	register := serviceSubject(t, listenerwire.CatchupVerbRegister, n)
-	held := proxy.Withhold(register, "")
+	acknowledging := func(all []carried) []wireMessage {
+		var out []wireMessage
+		for _, m := range sentOn(all, register) {
+			if req, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterRequest](m.body); err == nil && req.Acknowledges != nil {
+				out = append(out, m)
+			}
+		}
+		return out
+	}
+	held := proxy.Withhold(register, `"acknowledges"`)
 	before := r.clock.Now()
 	r.moveTo(s, "DOCS", "INFRA")
-	testwait.Receive(t, "N's registration held back", held.Held())
-	sent := awaitRecorded(t, "N's registration on the session's wire", tap.carried, func(all []carried) ([]wireMessage, bool) {
-		sent := sentOn(all, register)
+	testwait.Receive(t, "N's acknowledging registration held back", held.Held())
+	sent := awaitRecorded(t, "N's acknowledging registration on the session's wire", tap.carried, func(all []carried) ([]wireMessage, bool) {
+		sent := acknowledging(all)
 		return sent, len(sent) > 0
 	})[0]
 	lost := proxy.WithholdServerMessage(sent.reply, "")
@@ -835,15 +846,23 @@ func TestLibsVMergedViewAScopeChangeTakesTheWatermarkItsRetriedRegistrationAnswe
 		}
 		return struct{}{}, false
 	})
+	// Answers of attempts the acknowledging registration replaced can be counted before it; the
+	// late answer is the next.
+	unmatched := 0
+	for _, c := range r.counts.all() {
+		if c.Reason == nativeclient.CountReplyUnmatched {
+			unmatched++
+		}
+	}
 	lost.Release()
-	if c := r.countOf(nativeclient.CountReplyUnmatched, 1); c.Detail != sent.reply {
+	if c := r.countOf(nativeclient.CountReplyUnmatched, unmatched+1); c.Detail != sent.reply {
 		t.Fatalf("the session counted %q as a reply naming no request, want the late answer's subject %s", c.Detail, sent.reply)
 	}
 
 	all := tap.carried.all()
-	again := sentOn(all, register)
+	again := acknowledging(all)
 	if len(again) != 2 {
-		t.Fatalf("the session sent %d registrations of N, want the first and its retry", len(again))
+		t.Fatalf("the session sent %d acknowledging registrations of N, want the first and its retry", len(again))
 	}
 	registration, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterRequest](again[0].body)
 	if err != nil {
@@ -898,8 +917,9 @@ func (r *liveRig) voidSibling() {
 	})
 }
 
-// registrationOn is the registration the session sent for its context, and the answer it was
-// given, read off its wire.
+// registrationOn is the answer that admitted the session's registration of its context, read off
+// its wire: a first registration meets a challenge, so the admission answers the registration that
+// acknowledges it.
 func (r *liveRig) registrationOn(tap *wireTap) listenerwire.CatchupRegisterResult {
 	r.t.Helper()
 	all := tap.carried.all()
@@ -907,12 +927,15 @@ func (r *liveRig) registrationOn(tap *wireTap) listenerwire.CatchupRegisterResul
 	if len(sent) == 0 {
 		r.t.Fatal("the session sent no registration")
 	}
-	registration, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterRequest](sent[0].body)
-	if err != nil {
-		r.t.Fatal(err)
-	}
 	_, _, prefix := r.subjects()
-	answers := registrationAnswers(all, prefix, registration.RequestID)
+	var answers []registrationAnswer
+	for _, m := range sent {
+		registration, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterRequest](m.body)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		answers = append(answers, registrationAnswers(all, prefix, registration.RequestID)...)
+	}
 	if len(answers) == 0 || answers[len(answers)-1].Result == nil {
 		r.t.Fatalf("the registration was answered %+v, want its admission", answers)
 	}

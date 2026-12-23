@@ -59,6 +59,9 @@ const (
 	DefaultReconnectPeriod = 5 * time.Second
 	// DefaultStoreAnswer bounds each wait of the session's own on its connection.
 	DefaultStoreAnswer = 10 * time.Second
+	// DefaultHostAnswer bounds the host's answer to the question over a missing head and to a
+	// challenge's report.
+	DefaultHostAnswer = time.Minute
 )
 
 // The reasons of the Counts a Session adds to its machine's.
@@ -129,9 +132,9 @@ func (c moduleClock) AfterFunc(d time.Duration, f func()) ClockTimer {
 }
 
 // Host is the session's host: the agent host whose durable record holds each message and gap it
-// was shown. Each method is called on a goroutine of its own, at most one Handle or ReportGap at a
-// time for the context and one for each role mailbox it holds, and must return once ctx ends, which
-// it does when the session closes.
+// was shown. Each method is called on a goroutine of its own, at most one Handle, ReportGap or
+// RefusalNotice at a time for the context and one for each role mailbox it holds, and must return
+// once ctx ends, which it does when the session closes.
 type Host interface {
 	// Handle shows the host one copy, keyed by the receiving session and c.PublicationDigest.
 	// HostApplied only once the host's durable record holds the message, HostAlreadyApplied when
@@ -140,9 +143,28 @@ type Host interface {
 	// position, whatever the answer.
 	Handle(ctx context.Context, c Copy) (HostOutcome, error)
 	// ReportGap shows the host one gap, as a gap and never as a handled message, keyed by the
-	// receiving session and, for a role mailbox's gap, g.RoleGap.Digest. HostApplied once its
-	// record holds the gap, HostAlreadyApplied for a gap it already recorded.
+	// receiving session and, for a role mailbox's gap, g.RoleGap.Digest, and for a challenge's
+	// report or a context_unknown marker's, each of which names its context in g.Context,
+	// g.RecordKey. HostApplied once its record holds the gap, HostAlreadyApplied for a gap it
+	// already recorded. A report with a record key whose answer does not come within
+	// SessionConfig.HostAnswer has its ctx ended, and is given again after Periods.Retry, as after
+	// HostWait or an error; no registration replaces the challenged state before HostApplied or
+	// HostAlreadyApplied.
 	ReportGap(ctx context.Context, g Gap) (HostOutcome, error)
+	// ContextIsNew answers whether context of session is new, over a challenge's missing head:
+	// generationSeen is the challenge's generation_seen, nil where it carries none. The host
+	// answers by its own record of the session ids it minted and of the contexts whose
+	// registration it began. true sends the registration with nothing shown; false reports the
+	// context_unknown gap. An error, or no answer within SessionConfig.HostAnswer, takes neither
+	// answer: the question is asked again after Periods.Retry.
+	ContextIsNew(ctx context.Context, session, context string, generationSeen *time.Time) (bool, error)
+	// WithheldCopies tells the host that one catch-up request of context withheld count copies
+	// its token no longer sees. An error changes nothing and is not retried.
+	WithheldCopies(ctx context.Context, session, context string, count uint64) error
+	// RefusalNotice gives the host a refusal marker's notice, as ReportGap gives a gap, with the
+	// same answers. n.MarkerID names the marker and is not the host's record key: the host keys its
+	// record by its own rule.
+	RefusalNotice(ctx context.Context, n RefusalNotice) (HostOutcome, error)
 	// WaitsForNewerReader reports a copy that blocks later work until a newer reader reads it.
 	// It is called once per Session for each mailbox stream identity, subject and sequence,
 	// including across reconnects. An error changes no position and is not retried.
@@ -176,8 +198,10 @@ type SessionConfig struct {
 	Resolver natsdial.Resolver
 	Dialer   natsdial.Dialer
 	// NATS are the caller's options for each connection, its credential among them. The session
-	// adds the context's reply prefix as the inbox prefix, and sets closed and error handlers of
-	// its own, which then call the ones the caller's options set.
+	// adds the context's reply prefix as the inbox prefix and, after the name the options give
+	// (nats.Name), a space and the binary's build (buildversion.ConnectionBuild) where it names
+	// one, and sets closed and error handlers of its own, which then call the ones the caller's
+	// options set.
 	NATS []nats.Option
 
 	// Clock is the clock every period and bound runs on. nil is the wall clock (clock.Real).
@@ -199,6 +223,10 @@ type SessionConfig struct {
 	// its subscriptions, each position read and write, each presence write, and each send's
 	// reservation, publish acknowledgement and settle. Zero is DefaultStoreAnswer.
 	StoreAnswer time.Duration
+	// HostAnswer bounds the host's answer to the question over a missing head (Host.ContextIsNew)
+	// and to a report with a record key: a call that has not returned by then has its ctx ended,
+	// and is taken as no answer. Zero is DefaultHostAnswer.
+	HostAnswer time.Duration
 
 	// SourceLimit is the source admission limit, the max_msg_size of ENVOY_NOTIFICATIONS: a send
 	// whose body is larger is refused before anything is sent (Send). Zero is the largest message
@@ -209,10 +237,11 @@ type SessionConfig struct {
 	// lock of its own. nil is crypto/rand.
 	Random io.Reader
 
-	// Retention, BufferFrames and BufferBytes are the machine's (Config).
+	// Retention, BufferFrames, BufferBytes and RoleBuffer are the machine's (Config).
 	Retention    RetentionRule
 	BufferFrames int
 	BufferBytes  int
+	RoleBuffer   RoleBuffer
 
 	// OnCount, when not nil, is told each Count the machine or the session makes: every message
 	// dropped, and every answer not taken, with its reason. It is called one count at a time, on
@@ -234,11 +263,12 @@ type Session struct {
 	clock    Clock
 	presence native.Presence
 	onCount  func(Count)
-	// presencePeriod, reconnectPeriod and storeAnswer are the config's, with their defaults, and
-	// sourceLimit and random its own.
+	// presencePeriod, reconnectPeriod, storeAnswer and hostAnswer are the config's, with their
+	// defaults, and sourceLimit and random its own.
 	presencePeriod  time.Duration
 	reconnectPeriod time.Duration
 	storeAnswer     time.Duration
+	hostAnswer      time.Duration
 	sourceLimit     int64
 	// randomMu guards random, which NewPublicationID reads on any goroutine and the loop reads for
 	// each change id.
@@ -275,6 +305,8 @@ type Session struct {
 	// topicTicket the last ticket given.
 	topicWaits  map[uint64]chan<- error
 	topicTicket uint64
+	// controls holds the reply subjects of the control requests the session took (control).
+	controls controlReplies
 }
 
 // contextLink is one context's connection and what rides on it.
@@ -347,6 +379,7 @@ func start(ctx context.Context, cfg SessionConfig, clk Clock, dial dialFunc) (*S
 		Retention:    cfg.Retention,
 		BufferFrames: cfg.BufferFrames,
 		BufferBytes:  cfg.BufferBytes,
+		RoleBuffer:   cfg.RoleBuffer,
 		NewRequestID: id.New,
 		NewChangeID:  s.newChangeID,
 	})
@@ -379,7 +412,7 @@ func newSession(cfg SessionConfig, clk Clock, dial dialFunc) (*Session, error) {
 			return nil, err
 		}
 	}
-	if cfg.PresencePeriod < 0 || cfg.ReconnectPeriod < 0 || cfg.StoreAnswer < 0 {
+	if cfg.PresencePeriod < 0 || cfg.ReconnectPeriod < 0 || cfg.StoreAnswer < 0 || cfg.HostAnswer < 0 {
 		return nil, errors.New("nativeclient: a period is negative")
 	}
 	if cfg.SourceLimit < 0 {
@@ -414,6 +447,7 @@ func newSession(cfg SessionConfig, clk Clock, dial dialFunc) (*Session, error) {
 		presencePeriod:  cmp.Or(cfg.PresencePeriod, DefaultPresencePeriod),
 		reconnectPeriod: cmp.Or(cfg.ReconnectPeriod, DefaultReconnectPeriod),
 		storeAnswer:     cmp.Or(cfg.StoreAnswer, DefaultStoreAnswer),
+		hostAnswer:      cmp.Or(cfg.HostAnswer, DefaultHostAnswer),
 		sourceLimit:     cfg.SourceLimit,
 		random:          cfg.Random,
 		dial:            dial,
@@ -794,6 +828,17 @@ func (s *Session) apply(e Effect) {
 		s.deliver(e)
 	case ReportGap:
 		s.reportGap(e)
+	case AskContextIsNew:
+		s.askContextIsNew(e)
+	case ReportRefusal:
+		s.tasks.Go(func() {
+			outcome, err := s.host.RefusalNotice(s.ctx, e.Notice)
+			s.post(func() { s.hostAnswered(e.Context, e.Ticket, outcome, err) })
+		})
+	case WithheldCopies:
+		s.tasks.Go(func() {
+			_ = s.host.WithheldCopies(s.ctx, s.sid, e.Context, e.Count)
+		})
 	case WaitsForNewerReader:
 		s.tasks.Go(func() {
 			_ = s.host.WaitsForNewerReader(s.ctx, e.Copy)
@@ -853,11 +898,32 @@ func (s *Session) deliver(e Deliver) {
 	})
 }
 
-// reportGap shows the host the gap of e.
+// reportGap shows the host the gap of e. A challenge's report, which names a record key, waits
+// HostAnswer at most for its answer: the host's call has its ctx ended then, and its answer is no
+// success unless the host's record took the gap before it returned.
 func (s *Session) reportGap(e ReportGap) {
 	s.tasks.Go(func() {
-		outcome, err := s.host.ReportGap(s.ctx, e.Gap)
+		ctx, cancel := s.ctx, context.CancelFunc(func() {})
+		if e.Gap.RecordKey != "" {
+			ctx, cancel = clock.WithShownTimeout(s.clock, s.ctx, s.hostAnswer)
+		}
+		outcome, err := s.host.ReportGap(ctx, e.Gap)
+		cancel()
 		s.post(func() { s.hostAnswered(e.Context, e.Ticket, outcome, err) })
+	})
+}
+
+// askContextIsNew asks the host the question of e, whose answer waits HostAnswer at most: a call
+// that has not returned by then has its ctx ended, and a host that returns then with an error gives
+// no answer.
+func (s *Session) askContextIsNew(e AskContextIsNew) {
+	s.tasks.Go(func() {
+		ctx, cancel := clock.WithShownTimeout(s.clock, s.ctx, s.hostAnswer)
+		isNew, err := s.host.ContextIsNew(ctx, s.sid, e.Context, e.GenerationSeen)
+		cancel()
+		s.post(func() {
+			s.step(ContextIsNewAnswer{Now: s.now(), Context: e.Context, Ticket: e.Ticket, New: isNew, Err: err})
+		})
 	})
 }
 

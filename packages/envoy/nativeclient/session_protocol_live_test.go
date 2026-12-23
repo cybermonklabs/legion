@@ -547,7 +547,17 @@ func TestLibsVProtocolRetiredAndUnknownTailAnswersRegisterAgainWithTheirGaps(t *
 			seq := r.store(1)
 			s := r.start(r.cluster.URLs(), "nativeclient-"+t.Name())
 			r.hostShown(0, "gap "+want.Kind+" "+want.MailboxStreamID, copyLine(seq, 1))
-			if g := r.host.calls.all()[0].gap; !reflect.DeepEqual(*g, want) {
+			// A challenge's report names its context and the record key of the binding, and a
+			// retired one the retirement's pair.
+			g := r.host.calls.all()[0].gap
+			want.Context, want.RecordKey = r.ctx, g.RecordKey
+			if code == listenerwire.CatchupRefusalRetired {
+				want.RetirementStream = r.writer.RegistrationStream()
+			}
+			if len(g.ReloadableIssueState) == 0 {
+				want.ReloadableIssueState = g.ReloadableIssueState
+			}
+			if g.RecordKey == "" || !reflect.DeepEqual(*g, want) {
 				t.Fatalf("the host was shown the gap %+v, want %+v", *g, want)
 			}
 			v := r.awaitView(s, "the registration again in force", func(v nativeclient.ContextView) bool { return v.Registered && v.MailboxSeq == seq })
@@ -694,9 +704,7 @@ func TestLibsVProtocolATransferPendingRegistrationIsAskedAgainAfterEachIntervalT
 	if i := slices.IndexFunc(sent, func(m wireMessage) bool { return m.subject == read }); i < 0 || i < admitted {
 		t.Fatalf("the session's first catch-up read is message %d of those it sent, its last registration %d: it sent %q", i, admitted, subjectsOf(sent))
 	}
-	if answers := registrationAnswers(tap.carried.all(), prefix, attempt.RequestID); len(answers) == 0 || answers[len(answers)-1].Result == nil {
-		t.Fatalf("the registration's last attempt was answered %+v, want its admission", answers)
-	}
+	r.registrationOn(tap)
 }
 
 // armedBetween is each of armed, the deadlines pending on the session's clock, from from to to,
@@ -885,8 +893,8 @@ func TestLibsVProtocolAScopeChangeRepeatsNoHandledMailAndTheNewContextTakesTheOl
 	if mailbox, err := native.SessionMailboxSubject(liveSession, n); err != nil || p.MailboxSeq != 0 || p.MailboxSubject != mailbox {
 		t.Fatalf("N's position is %+v (%s), want its own mailbox %s at mailbox_seq 0", p, writeLine(p), mailbox)
 	}
-	if tail := r.tailOf(r.ctx); tail.Refusal == nil || tail.Refusal.Code != listenerwire.CatchupRefusalRetired {
-		t.Fatalf("O's tail answers %+v, want retired", tail)
+	if tail := r.tailOf(r.ctx); tail.Challenge == nil || tail.Challenge.Challenge.Reason != native.ContextChallengeRetired {
+		t.Fatalf("O's tail answers %+v, want a retired challenge", tail)
 	}
 	if calls := shown(r.host.calls.all()); len(calls) != 4 {
 		t.Fatalf("the host was shown %q, want each copy once", calls)

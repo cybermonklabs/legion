@@ -37,6 +37,8 @@ type stored struct {
 	from, through uint64
 	// publication is a copy's publication id: one message keeps it across replays and restores.
 	publication string
+	// body is a copy's body, nil for envelopeBody's.
+	body []byte
 }
 
 func roleCopy(seq, pred uint64) stored {
@@ -165,8 +167,8 @@ func (r *roleRig) push(items ...stored) []nativeclient.Effect {
 }
 
 // serve answers role read read as the role service does: a catch-up frame of each stored item
-// after its requested position, each chained to the one before, then its answer with readGaps, as
-// the contracts' canonical codec writes and reads it.
+// after its requested position, each chained to the one before, up to the request's frame bound,
+// then its answer with readGaps, as the contracts' canonical codec writes and reads it.
 func (r *roleRig) serve(read nativeclient.SendRoleCatchup) []nativeclient.Effect {
 	r.t.Helper()
 	if read.Request.Project != roleProject || read.Request.Role != roleName {
@@ -174,13 +176,18 @@ func (r *roleRig) serve(read nativeclient.SendRoleCatchup) []nativeclient.Effect
 	}
 	last := read.Request.Position
 	var out []nativeclient.Effect
+	sent := 0
 	for _, item := range r.items {
 		if item.seq <= read.Request.Position {
 			continue
 		}
+		if sent == read.Request.MaxFrames {
+			break
+		}
 		f := r.frame(native.ServiceFrame{Kind: native.FrameKindCatchup, RequestID: read.Request.Request, LastSequence: last}, item)
 		out = append(out, r.live(f)...)
 		last = item.seq
+		sent++
 	}
 	text, err := native.EncodeRoleCatchupAnswer(native.RoleCatchupAnswer{Request: read.Request.Request, MailboxStreamID: r.stream, LastSeq: last, Gaps: r.readGaps}, read.Request)
 	if err != nil {

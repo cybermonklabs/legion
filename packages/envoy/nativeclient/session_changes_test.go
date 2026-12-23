@@ -119,25 +119,24 @@ func TestSessionBareChangeAnswersRequireTheirInboxAndChange(t *testing.T) {
 	}
 }
 
-// A registration's bare result that names another change, and the old result wrapped under a
-// request id, are dropped and counted; the bare result of its own change puts it in force. Catches:
-// a session that takes another change's registration, or still reads the old wrapper.
-func TestSessionBareRegistrationRejectsAnotherChangeAndAnOldWrapper(t *testing.T) {
+// The old result wrapped under a request id is dropped and counted; a registration's bare result
+// puts it in force, also one that names another change id, that of a registration in force equal to
+// it, which committed nothing. Catches: a session that reads the old wrapper, and one that refuses
+// the answer of an equal registration, which then never comes in force.
+func TestSessionBareRegistrationTakesTheChangeInForceAndRejectsAnOldWrapper(t *testing.T) {
 	t.Parallel()
 	r := startSessionRig(t, nil, nil)
 	r.answerTail(r.requestOf(listenerwire.CatchupVerbTail, 1), 3)
 	p := r.requestOf(listenerwire.CatchupVerbRegister, 1)
 	req := r.registerRequest(p)
-	result := listenerwire.CatchupRegisterResult{Commit: *commitOfChange(id.New(), registrationSeq), MailboxStreamID: streamA, AccountedSeq: 3, AccountedAt: t0}
-	answerOn(r, p, result, listenerwire.EncodeCatchup[listenerwire.CatchupRegisterResult])
-	r.countOf(nativeclient.CountReplyRefused, 1)
-	result.Commit.Change = req.Change
+	result := listenerwire.CatchupRegisterResult{Commit: *commitOfChange(req.Change, registrationSeq), MailboxStreamID: streamA, AccountedSeq: 3, AccountedAt: t0}
 	body, err := listenerwire.EncodeCatchup(result)
 	if err != nil {
 		t.Fatal(err)
 	}
 	r.inject(&nats.Msg{Subject: p.msg.Reply, Data: append(append([]byte(`{"request_id":"`+req.RequestID+`","result":`), body...), '}')})
-	r.countOf(nativeclient.CountReplyRefused, 2)
+	r.countOf(nativeclient.CountReplyRefused, 1)
+	result.Commit.Change = id.New()
 	answerOn(r, p, result, listenerwire.EncodeCatchup[listenerwire.CatchupRegisterResult])
 	if got := r.positionStored(1); got.RegistrationSeq != registrationSeq {
 		t.Fatalf("bare registration wrote %+v", got)

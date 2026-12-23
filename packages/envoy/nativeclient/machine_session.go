@@ -21,15 +21,17 @@ import (
 // answer. Step 4 waits for steps 1 and 2, so no mail reaches neither context, and step 3 waits for
 // nothing of step 4, so a failed retirement leaves O registered and blocks nothing.
 //
-// The session's end stops every context's registration, its registration again after a retired or
-// unknown tail answer, its reconnect recovery and every other request and host delivery, so its
-// connections carry the retirements alone; the position writes in flight still finish, and every
-// pending follow or unfollow ends. It sends every context's retirement at once, reports every
-// answer with its send and answer time, an unavailable answer and its retry's answer included, and
-// closes the session's connection once every retirement has its final answer: a result, or a
-// refusal no retry can change, which leaves its context registered. A suspension is no end: it
-// retires nothing. A running session's retirement refused retired or unknown checks the tail,
-// registers again where the context is gone, and sends the same retirement again.
+// The session's end stops every context's registration, its registration after a challenge's
+// report, its reconnect recovery and every other request and host delivery, so its connections
+// carry the retirements alone; the position writes in flight still finish, and every pending follow
+// or unfollow ends. It sends every context's retirement at once, reports every answer with its send
+// and answer time, an unavailable answer and its retry's answer included, and closes the session's
+// connection once every retirement has its final answer: a result, or a refusal no retry can
+// change. A retirement refused retired or unknown there sends no registration and no retirement
+// again: fan-out's absence retirement ends that context. A suspension is no end: it retires
+// nothing. A running session's retirement refused retired or unknown checks the tail; on
+// its challenge the host reports the gap and the context registers again, acknowledging it, and
+// then the same retirement goes again, so the context ends retired.
 
 // retirement is a context's retirement and its attempt in progress. The retirement is one change:
 // its first attempt draws its change id, and every retry, after a lost answer, an unavailable

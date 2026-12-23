@@ -128,7 +128,7 @@ func copyHeader(mailbox, stream string, src int, topic string, contexts []string
 func envelopeBody(src int, topic string) ([]byte, error) {
 	return json.Marshal(listenerwire.Envelope{
 		EventID:        fmt.Sprintf("event-%d", src),
-		Source:         "envoy",
+		Source:         "agent",
 		SourceEventID:  fmt.Sprintf("source-%d", src),
 		Topic:          originSubject(topic),
 		DedupeKey:      fmt.Sprintf("dedupe-%d", src),

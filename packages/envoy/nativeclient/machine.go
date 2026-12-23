@@ -37,6 +37,10 @@ const (
 	DefaultClockSkew = 5 * time.Minute
 	// DefaultRoleAnswer is Periods.RoleAnswer when it is zero.
 	DefaultRoleAnswer = 10 * time.Second
+	// DefaultRolePageFrames and DefaultRolePageBytes are the bounds of each page of an ordered role
+	// read when RoleBuffer's are zero: the most frames a request may name, and 16 MiB.
+	DefaultRolePageFrames = native.StoredReadPageMaxItems
+	DefaultRolePageBytes  = 16 << 20
 
 	// repeatsFlush is how soon a raised repeats count is durable with no later mail.
 	repeatsFlush = time.Second
@@ -75,6 +79,8 @@ type Config struct {
 	// can make durable progress before the next attempt.
 	BufferFrames int
 	BufferBytes  int
+	// RoleBuffer bounds each role mailbox's live buffer and the pages of its ordered role read.
+	RoleBuffer RoleBuffer
 	// NewRequestID draws the request id of each catch-up service request: 32 lowercase hex
 	// characters of 128 random bits.
 	NewRequestID func() string
@@ -107,6 +113,28 @@ type ContextConfig struct {
 	Activated bool
 	// Roles are the role leases the context holds, whose role mailboxes it reads.
 	Roles []HeldRole
+}
+
+// RoleBuffer is each role mailbox's live buffer: its capacity, the bounds of each page of its
+// ordered role read, which every request carries, and the reserve it keeps for live frames while
+// it reads. A page's frames are held apart from the live frames. While the mailbox reads, a live
+// frame that finds the reserve full is discarded, displaces no frame of the page and restarts
+// nothing: the read goes on past its sequence, since the copy stays stored. While it reads
+// nothing, a live frame that finds the capacity full is discarded with every frame the buffer
+// holds, and the mailbox reads past them. NewMachine refuses a capacity smaller than the page's
+// bounds plus the reserve, and page bounds a request cannot carry.
+type RoleBuffer struct {
+	// Frames and Bytes are the capacity. Zero is DefaultBufferFrames and DefaultBufferBytes.
+	Frames int
+	Bytes  int
+	// PageFrames is each page's frame bound, from 1 to native.StoredReadPageMaxItems, and zero is
+	// DefaultRolePageFrames. PageBytes is its byte bound, from native.RoleServiceFrameMaxBytes, so
+	// that every page holds a frame, to native.JSONSequenceMax, and zero is DefaultRolePageBytes.
+	PageFrames int
+	PageBytes  int
+	// ReserveFrames and ReserveBytes are the reserve. Zero is the capacity less the page's bound.
+	ReserveFrames int
+	ReserveBytes  int
 }
 
 // HeldRole is a role lease a context holds: the role the claim request named, and the granted
@@ -158,6 +186,7 @@ type Machine struct {
 	retention    RetentionRule
 	bufferFrames int
 	bufferBytes  int
+	roleBuffer   RoleBuffer
 	newRequestID func() string
 	newChangeID  func() (string, error)
 	contexts     map[string]*contextState
@@ -190,6 +219,8 @@ type contextState struct {
 	// or the one the bucket held, and has no MailboxStreamID while there is none.
 	pos     native.NativePosition
 	written native.NativePosition
+	// refusal is the refusal marker at mailbox_seq, where the frame passed there is one (follows).
+	refusal refusalLink
 
 	registered bool
 	// admissions counts the registrations the context admitted (admit), so a tail answer to a
@@ -223,6 +254,9 @@ type contextState struct {
 	gapQueued   bool
 	attempt     *attempt
 	inherited   inheritedState
+	// withheld counts the withheld items the context passed for one catch-up request, whose host is
+	// told the count once that request's read ends (tellWithheld).
+	withheld withheldCount
 	// readHold is a read that waits for its retry timer after a refusal.
 	readHold bool
 
@@ -234,7 +268,8 @@ type contextState struct {
 
 	notices []notice
 
-	// item is the copy or gap with the host, hostWaiting one the host answered wait or error for.
+	// item is the copy, gap or refusal marker's notice with the host, hostWaiting one the host
+	// answered wait or error for.
 	item        *item
 	hostWaiting bool
 	tickets     uint64
@@ -267,6 +302,29 @@ type contextState struct {
 	// after it.
 	changes     []*topicChange
 	recheckOwed bool
+
+	// challenge is the state the context is in until a registration replaces it, nil while it is
+	// in none; pairMarker is a registration marker of its own mailbox naming another pair than the
+	// position, held until the tail check it started answers.
+	challenge  *challenge
+	pairMarker *entry
+}
+
+// challenge is a challenge the context took and what it owes for it: the binding as the challenge
+// carried it, its generation_seen (zero for none) and its record key; missing says the host is
+// asked first, over a missing head it has not answered known for; asking is the ticket of the
+// question in flight, 0 for none, and askHold a failed question that waits for its retry; report
+// is the report with the host; acked says the host answered the report with success, or new, so
+// the registration that acknowledges the binding may go.
+type challenge struct {
+	binding native.ContextBinding
+	seen    time.Time
+	key     string
+	missing bool
+	asking  uint64
+	askHold bool
+	report  *item
+	acked   bool
 }
 
 // activation is what the machine knows of a context's activation point: known with its point, or
@@ -277,12 +335,15 @@ type contextState struct {
 // rebuild_complete marker stored above it. A marker at or below through is one the restore kept,
 // which cannot show that fan-out rebuilt the view, so it activates no context. With no
 // restored_through, no recorded restore kept a copy of the stream, so the registration marker in
-// force is the activation point.
+// force is the activation point. A marker at or below floor, the mailbox_seq the context kept when
+// its pair last changed or held at its start, is one it passed under an earlier registration, so
+// it activates nothing either: the resolved pair can come back to one an earlier marker names.
 type activation struct {
 	known    bool
 	point    uint64
 	replaced bool
 	through  *uint64
+	floor    uint64
 }
 
 type tailPurpose int
@@ -294,8 +355,11 @@ const (
 	tailIdentity
 	// tailHeartbeat is the heartbeat's tail check.
 	tailHeartbeat
-	// tailRecheck is the check a retired or unknown refusal of a change or a retirement starts.
+	// tailRecheck is the check a retired or unknown refusal of a change, a read or a retirement
+	// starts.
 	tailRecheck
+	// tailPair is the check a registration marker naming another pair than the position starts.
+	tailPair
 )
 
 // tailRequest is a context's one tail request: pending, or waiting for its retry timer.
@@ -306,8 +370,10 @@ type tailRequest struct {
 	sentAt  uint64
 	purpose tailPurpose
 	pending bool
-	// recheck says the request went after a retired or unknown refusal, so its result decides it.
+	// recheck says the request went after a retired or unknown refusal, so its result decides it,
+	// and pair that it went while a registration marker waits for it (pairMarker).
 	recheck bool
+	pair    bool
 	// admissions is the context's admissions when the request went.
 	admissions uint64
 	progress   native.ProgressReport
@@ -315,12 +381,14 @@ type tailRequest struct {
 
 // registration is one registration of a context: its change id, "" until its first attempt draws
 // it, which every attempt keeps, and the request id of its latest attempt, which is pending until
-// that attempt has its answer.
+// that attempt has its answer; and, for the registration that follows a challenge's report or a
+// host's answer new, the binding it acknowledges, as the challenge carried it.
 type registration struct {
-	change  string
-	id      string
-	pending bool
-	failed  error
+	change       string
+	id           string
+	pending      bool
+	failed       error
+	acknowledges *native.ContextBinding
 }
 
 // attempt is one catch-up attempt: its request id, its chain head (its start cursor, then its
@@ -363,8 +431,10 @@ type entry struct {
 	// arrived numbers the frame among every frame the context took.
 	arrived uint64
 	state   entryState
-	// tailStarted says the frame started a tail request, which it does at most once.
+	// tailStarted says the frame started a tail request, which it does at most once, and
+	// pairChecked that a registration marker's tail check found the position's pair in force.
 	tailStarted bool
+	pairChecked bool
 }
 
 // framed says the entry is a frame: DecodeFrame takes no frame at sequence 0.
@@ -417,10 +487,8 @@ func (m *Machine) overBound(b *frameBuffer, size int) bool {
 type noticeKind int
 
 const (
-	// noticeGap shows a gap the machine learned of: context_retired or context_unknown.
-	noticeGap noticeKind = iota
 	// noticeReplaced shows the stream_replaced gap and restarts the view under the new identity.
-	noticeReplaced
+	noticeReplaced noticeKind = iota
 	// noticeRegistered takes a registration answer.
 	noticeRegistered
 )
@@ -428,13 +496,12 @@ const (
 // notice is work the machine itself makes, which goes before any frame.
 type notice struct {
 	kind noticeKind
-	gap  Gap
 	reg  *listenerwire.CatchupRegisterResult
 }
 
-// item is the copy or gap with the host, or the permanent refusal whose dead letter is in
-// progress: frame is the frame it passes, nil for a gap the machine learned from an answer and for
-// a replay.
+// item is the copy, gap or refusal marker's notice with the host, or the permanent refusal whose
+// dead letter is in progress: frame is the frame it passes, the refusal marker alone for a notice,
+// nil for a gap the machine learned from an answer and for a replay.
 type item struct {
 	ticket  uint64
 	frame   *native.Frame
@@ -474,12 +541,17 @@ func NewMachine(cfg Config) (*Machine, error) {
 		return nil, errors.New("nativeclient: a buffer bound is negative")
 	}
 	bufferFrames, bufferBytes := cmp.Or(cfg.BufferFrames, DefaultBufferFrames), cmp.Or(cfg.BufferBytes, DefaultBufferBytes)
+	roleBuffer, err := roleBufferWithDefaults(cfg.RoleBuffer)
+	if err != nil {
+		return nil, err
+	}
 	m := &Machine{
 		session:      cfg.Session,
 		periods:      periods,
 		retention:    retention,
 		bufferFrames: bufferFrames,
 		bufferBytes:  bufferBytes,
+		roleBuffer:   roleBuffer,
 		newRequestID: cfg.NewRequestID,
 		newChangeID:  cfg.NewChangeID,
 		contexts:     make(map[string]*contextState, len(cfg.Contexts)),
@@ -526,6 +598,29 @@ func retentionWithDefaults(r RetentionRule) (RetentionRule, error) {
 	return r, nil
 }
 
+// roleBufferWithDefaults is b with its defaults, or an error naming a bound that leaves a page no
+// room beside the reserve, or that a request cannot carry.
+func roleBufferWithDefaults(b RoleBuffer) (RoleBuffer, error) {
+	if b.Frames < 0 || b.Bytes < 0 || b.PageFrames < 0 || b.PageBytes < 0 || b.ReserveFrames < 0 || b.ReserveBytes < 0 {
+		return b, errors.New("nativeclient: a role buffer bound is negative")
+	}
+	b.Frames, b.Bytes = cmp.Or(b.Frames, DefaultBufferFrames), cmp.Or(b.Bytes, DefaultBufferBytes)
+	b.PageFrames, b.PageBytes = cmp.Or(b.PageFrames, DefaultRolePageFrames), cmp.Or(b.PageBytes, DefaultRolePageBytes)
+	if b.PageFrames > native.StoredReadPageMaxItems {
+		return b, fmt.Errorf("nativeclient: a role page's frame bound %d is above %d", b.PageFrames, native.StoredReadPageMaxItems)
+	}
+	if b.PageBytes < native.RoleServiceFrameMaxBytes || int64(b.PageBytes) > native.JSONSequenceMax {
+		return b, fmt.Errorf("nativeclient: a role page's byte bound %d is not from the largest role service frame, %d, to %d", b.PageBytes, native.RoleServiceFrameMaxBytes, int64(native.JSONSequenceMax))
+	}
+	b.ReserveFrames = cmp.Or(b.ReserveFrames, max(b.Frames-b.PageFrames, 0))
+	b.ReserveBytes = cmp.Or(b.ReserveBytes, max(b.Bytes-b.PageBytes, 0))
+	if b.Frames < b.PageFrames+b.ReserveFrames || b.Bytes < b.PageBytes+b.ReserveBytes {
+		return b, fmt.Errorf("nativeclient: a role mailbox's live buffer of %d frames and %d bytes is smaller than its page bound of %d frames and %d bytes plus its reserve of %d frames and %d bytes",
+			b.Frames, b.Bytes, b.PageFrames, b.PageBytes, b.ReserveFrames, b.ReserveBytes)
+	}
+	return b, nil
+}
+
 func newContextState(sid string, cc ContextConfig) (*contextState, error) {
 	mailbox, err := native.SessionMailboxSubject(sid, cc.ID)
 	if err != nil {
@@ -542,6 +637,9 @@ func newContextState(sid string, cc ContextConfig) (*contextState, error) {
 	}
 	if cc.Activated && c.registered {
 		c.act = activation{known: true}
+	}
+	if p := cc.Position; p != nil && !cc.Activated {
+		c.act.floor = p.MailboxSeq
 	}
 	c.pos.MailboxSubject = mailbox
 	if p := cc.Position; p != nil {
@@ -596,8 +694,10 @@ func (m *Machine) Step(in Input) []Effect {
 	}
 	switch in := in.(type) {
 	case Subscribed:
+		c.pairMarker = nil
 		m.subscribe(c, now)
 	case Disconnected:
+		c.pairMarker = nil
 		m.disconnect(c)
 	case LiveMessage:
 		m.take(c, in.Header, in.Data)
@@ -623,6 +723,9 @@ func (m *Machine) Step(in Input) []Effect {
 		m.requestFailed(c, now, in.Verb, in.RequestID)
 	case HostAnswer:
 		m.hostAnswer(c, now, in.Ticket, in.Outcome)
+		m.challengeReported(c, now)
+	case ContextIsNewAnswer:
+		m.questionAnswered(c, now, in)
 	case PositionWritten:
 		m.positionWritten(c, in.Write)
 	case PositionWriteFailed:
@@ -633,7 +736,7 @@ func (m *Machine) Step(in Input) []Effect {
 		if mb := c.roleReadOf(in.Answer.Request); mb != nil {
 			m.roleReadAnswer(c, mb, now, in.Answer)
 		} else {
-			m.count(c, CountStaleAnswer, native.RoleCatchupVerb)
+			m.count(c, CountStaleAnswer, roleReadDetail)
 		}
 	case ReceiptAnswer:
 		m.receiptAnswer(c, now, in)
@@ -644,6 +747,7 @@ func (m *Machine) Step(in Input) []Effect {
 	}
 	if m.contexts[c.id] == c {
 		m.pump(c, now)
+		m.recover(c, now)
 		m.retire(c, now)
 	}
 	m.moveScopes(now)
@@ -711,9 +815,10 @@ func (c *contextState) hasRecord() bool {
 	return c.written.MailboxStreamID != ""
 }
 
-// idle says nothing is with the host and no position write is in flight or owed.
+// idle says nothing is with the host, no position write is in flight or owed, and no registration
+// marker waits for its tail check.
 func (c *contextState) idle() bool {
-	return c.item == nil && c.writing == nil && !c.writeQueued
+	return c.item == nil && c.writing == nil && !c.writeQueued && c.pairMarker == nil
 }
 
 func (m *Machine) emit(e Effect) {
@@ -803,6 +908,10 @@ func (m *Machine) timerFired(c *contextState, now time.Time, t Timer) {
 		}
 	case TimerHost:
 		m.redeliver(c)
+	case TimerQuestion:
+		if ch := c.challenge; ch != nil {
+			ch.askHold = false
+		}
 	case TimerWrite:
 		if c.writing != nil && c.writeHold {
 			c.writeHold = false

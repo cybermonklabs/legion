@@ -3,9 +3,11 @@ package nativeclient_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -508,10 +510,10 @@ func TestARegistrationKeepsItsChangeIDAndItsCommitAnswerIsTheFirstWrite(t *testi
 	}
 }
 
-// A registration again, after a tail check answers the context unknown, whose commit answer names
-// the registration_seq of the context's position under another registration_stream is a new
-// registration: its write keeps none of the position's watermark or read_seq, only the answer's
-// watermark, its registration_seq and registration_stream, read_seq 0 and the position's
+// A registration again, after a tail check's challenge and the host's report of it, whose commit
+// answer names the registration_seq of the context's position under another registration_stream is
+// a new registration: its write keeps none of the position's watermark or read_seq, only the
+// answer's watermark, its registration_seq and registration_stream, read_seq 0 and the position's
 // mailbox_seq and source pair. Catches: a library that binds the watermark to registration_seq
 // alone, which takes such a registration for a retry of the position's and keeps its watermark.
 func TestARegistrationUnderAnotherStreamTakesNoWatermarkOfThePosition(t *testing.T) {
@@ -519,12 +521,16 @@ func TestARegistrationUnderAnotherStreamTakesNoWatermarkOfThePosition(t *testing
 	start := positionAt(contextID(t, "scope-o"), 40, 40)
 	r := startSessionRig(t, start, nil)
 	tail := r.requestOf(listenerwire.CatchupVerbTail, 1)
+	b := bindingOf(t, r.ctx, native.ContextChallengeUnknown, lostState, t0)
 	answerOn(r, tail, listenerwire.CatchupTailAnswer{
-		RequestID: r.tailRequest(tail), Refusal: &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnknown},
+		RequestID: r.tailRequest(tail), Challenge: &native.ContextChallenge{Change: r.tailRequest(tail), Challenge: b},
 	}, listenerwire.EncodeCatchup[listenerwire.CatchupTailAnswer])
 	reg := r.requestOf(listenerwire.CatchupVerbRegister, 1)
-	if g := r.hostCall(1).gap; g == nil || g.Kind != nativeclient.GapContextUnknown {
-		t.Fatalf("the host was first shown %+v, want the context_unknown gap", r.hostCall(1))
+	if g := r.hostCall(1).gap; g == nil || g.Kind != nativeclient.GapContextUnknown || g.RecordKey != recordKeyOf(t, b) {
+		t.Fatalf("the host was first shown %+v, want the challenge's context_unknown gap", r.hostCall(1))
+	}
+	if a := r.registerRequest(reg).Acknowledges; a == nil || !a.At.Equal(b.At) || a.State != b.State {
+		t.Fatalf("the registration acknowledges %+v, want the challenge's binding %+v", a, b)
 	}
 	accountedAt := t0.Add(30 * time.Second)
 	answerOn(r, reg, listenerwire.CatchupRegisterResult{
@@ -609,7 +615,7 @@ func TestStartRefusesAHeldRoleOfAnotherHolder(t *testing.T) {
 			cfg := nativeclient.SessionConfig{
 				Session: session,
 				Token:   rigToken,
-				Host:    &fakeHost{calls: &recorded[hostCall]{}},
+				Host:    newFakeHost(),
 				Roles:   []nativeclient.HeldRole{held},
 			}
 			_, err := nativeclient.StartWith(testwait.Context(t), cfg, clocktest.New(t0), func(context.Context, string, func(), func(error)) (nativeclient.Link, error) {
@@ -670,7 +676,7 @@ func TestRoleRequestsGoToTheRoleServiceAndTheirAnswersToTheMachine(t *testing.T)
 		t.Fatalf("the machine's second stale answer is %+v, want the lease read", c)
 	}
 
-	role := native.RoleCatchupRequest{Request: "00000000000000000000000000000abc", Project: "INFRA", Role: "triage", Position: 10}
+	role := native.RoleCatchupRequest{Request: "00000000000000000000000000000abc", Project: "INFRA", Role: "triage", Position: 10, MaxFrames: nativeclient.DefaultRolePageFrames, MaxBytes: nativeclient.DefaultRolePageBytes}
 	if !nativeclient.Apply(r.s, nativeclient.SendRoleCatchup{Context: r.ctx, Request: role}) {
 		t.Fatal("the session took no role read")
 	}
@@ -687,13 +693,13 @@ func TestRoleRequestsGoToTheRoleServiceAndTheirAnswersToTheMachine(t *testing.T)
 	answerOn(r, roleRead, native.RoleCatchupAnswer{Request: other.Request, MailboxStreamID: streamA, LastSeq: 10}, func(a native.RoleCatchupAnswer) ([]byte, error) {
 		return native.EncodeRoleCatchupAnswer(a, other)
 	})
-	if c := r.countOf(nativeclient.CountReplyRefused, 2); !strings.HasPrefix(c.Detail, native.RoleCatchupVerb+":") {
+	if c := r.countOf(nativeclient.CountReplyRefused, 2); !strings.HasPrefix(c.Detail, "role:") {
 		t.Fatalf("the second refused answer is %+v, want the role read's answer naming another request", c)
 	}
 	answerOn(r, roleRead, native.RoleCatchupAnswer{Request: role.Request, MailboxStreamID: streamA, LastSeq: 10}, func(a native.RoleCatchupAnswer) ([]byte, error) {
 		return native.EncodeRoleCatchupAnswer(a, role)
 	})
-	if c := r.countOf(nativeclient.CountStaleAnswer, 3); c.Detail != native.RoleCatchupVerb {
+	if c := r.countOf(nativeclient.CountStaleAnswer, 3); c.Detail != "role" {
 		t.Fatalf("the machine's third stale answer is %+v, want the role read it holds none of", c)
 	}
 }
@@ -864,6 +870,14 @@ func TestARoleReadAnswerReachesOnlyItsOwnPendingMailbox(t *testing.T) {
 	}
 
 	r.clock.Advance(sessionPeriods.CatchupAnswer)
+	retry := r.clock.Now().Add(sessionPeriods.Retry)
+	r.clock.AwaitArmedAt(t, "OPS's read again from where it started, after its retry period", retry)
+	for _, p := range r.published.all() {
+		if p.msg.Subject == ops.p.msg.Subject && p.msg.Reply != ops.p.msg.Reply && p.msg.Reply != docs.p.msg.Reply && p.msg.Reply != infra.p.msg.Reply {
+			t.Fatalf("OPS's read went again on %s before its retry period", p.msg.Reply)
+		}
+	}
+	r.clock.Set(retry)
 	again := r.roleReadOf(4)
 	if again.req.Project != "OPS" || again.req.Position != 6 || again.req.Request == ops.req.Request {
 		t.Fatalf("role read %+v after OPS's read went unanswered, want OPS again from 6 under a new request id", again.req)
@@ -900,7 +914,7 @@ func TestARoleReadNoResponderTookIsAskedAgainForItsMailboxAlone(t *testing.T) {
 	default:
 		t.Fatal("the fake connection's buffer is full")
 	}
-	if c := r.countOf(nativeclient.CountNoResponders, 1); c.Detail != native.RoleCatchupVerb {
+	if c := r.countOf(nativeclient.CountNoResponders, 1); c.Detail != "role" {
 		t.Fatalf("count %+v, want the role read no responder took", c)
 	}
 	retry := r.clock.Now().Add(sessionPeriods.Retry)
@@ -1046,4 +1060,150 @@ func (r *sessionRig) retireRequest(p published) listenerwire.CatchupRetireReques
 		r.t.Fatalf("the retirement request does not decode: %v", err)
 	}
 	return req
+}
+
+// go-v-missing-head, case 2's last run, on the session: over a missing head the session asks its
+// host whether the context is new, passing the challenge's generation_seen unchanged; a question
+// that gets no answer within HostAnswer has its ctx ended and is asked again after Periods.Retry,
+// and the host's new then sends the registration acknowledging the challenge's binding, under a new
+// change id, with no gap shown. Catches: a session that waits for ever on a host that does not
+// answer, one that takes no answer as known or new, and one that drops generation_seen.
+func TestASessionAsksItsHostOverAMissingHeadAgainAfterNoAnswer(t *testing.T) {
+	t.Parallel()
+	const hostAnswer = 30 * time.Second
+	r := startSessionRig(t, nil, func(cfg *nativeclient.SessionConfig) {
+		cfg.HostAnswer = hostAnswer
+		cfg.Host.(*fakeHost).silent = 1
+	})
+	r.answerTail(r.requestOf(listenerwire.CatchupVerbTail, 1), 3)
+	p := r.requestOf(listenerwire.CatchupVerbRegister, 1)
+	req := r.registerRequest(p)
+	seen := t0.Add(-3 * time.Hour)
+	b := bindingOf(t, r.ctx, native.ContextChallengeUnknown, emptyState, t0)
+	answerOn(r, p, native.ContextChallenge{Change: req.Change, Challenge: b, GenerationSeen: seen}, native.EncodeContextChallenge)
+	first := awaitRecorded(t, "the first question", r.host.questions, func(qs []hostQuestion) (hostQuestion, bool) {
+		if len(qs) == 0 {
+			return hostQuestion{}, false
+		}
+		return qs[0], true
+	})
+	if first.session != session || first.context != r.ctx || first.seen == nil || !first.seen.Equal(seen) {
+		t.Fatalf("question %+v, want session %s's context %s with generation_seen %s", first, session, r.ctx, seen)
+	}
+	r.clock.AwaitArmedAt(t, "the question's answer bound", t0.Add(hostAnswer))
+	r.clock.Advance(hostAnswer)
+	r.clock.AwaitArmedAt(t, "the question's retry", t0.Add(hostAnswer+sessionPeriods.Retry))
+	r.clock.Advance(sessionPeriods.Retry)
+	ack := r.registerRequest(r.requestOf(listenerwire.CatchupVerbRegister, 2))
+	if ack.Change == req.Change || ack.Acknowledges == nil || !ack.Acknowledges.At.Equal(b.At) || ack.Acknowledges.State != b.State {
+		t.Fatalf("registration %+v after %+v, want one acknowledging the challenge's binding under a new change id", ack, req)
+	}
+	if qs := r.host.questions.all(); len(qs) != 2 || !qs[0].silent || !qs[1].isNew {
+		t.Fatalf("questions %+v, want one with no answer and then new", qs)
+	}
+	for _, c := range r.host.calls.all() {
+		if c.gap != nil {
+			t.Fatalf("the host was shown the gap %+v over a missing head it answered new", c.gap)
+		}
+	}
+}
+
+// go-v-report-before-replacement, case 6, on the session: a tail check's challenge whose binding's
+// members come in another order than the canonical one is reported under the record key of the
+// binding's canonical encoding, and the registration acknowledges the binding as it was decoded.
+// Catches: a session that keys the report by the bytes as they arrived.
+func TestAChallengesRecordKeyIsTheCanonicalBindings(t *testing.T) {
+	t.Parallel()
+	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
+	tail := r.requestOf(listenerwire.CatchupVerbTail, 1)
+	b := bindingOf(t, r.ctx, native.ContextChallengeRetired, lostState, t0)
+	canonical, err := native.EncodeContextBinding(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reversed := reversedMembers(t, canonical)
+	if bytes.Equal(reversed, canonical) {
+		t.Fatal("the reversed binding is the canonical one")
+	}
+	id := r.tailRequest(tail)
+	body := `{"request_id":"` + id + `","challenge":{"v":1,"change":"` + id + `","challenge":` + string(reversed) + `}}`
+	r.inject(&nats.Msg{Subject: tail.msg.Reply, Data: []byte(body)})
+	g := r.hostCall(1).gap
+	if g == nil || g.Kind != nativeclient.GapContextRetired || g.RecordKey != recordKeyOf(t, b) || g.Context != r.ctx {
+		t.Fatalf("the host was shown %+v, want context_retired under the canonical binding's key %s", g, recordKeyOf(t, b))
+	}
+	if keyOfArrived, err := native.TextDigest(native.GapChallengeRecordKeyTag, string(reversed)); err == nil && keyOfArrived == g.RecordKey {
+		t.Fatal("the record key is the digest of the binding's bytes as they arrived")
+	}
+	if a := r.registerRequest(r.requestOf(listenerwire.CatchupVerbRegister, 1)).Acknowledges; a == nil || !a.At.Equal(b.At) || a.History != b.History {
+		t.Fatalf("the registration acknowledges %+v, want %+v", a, b)
+	}
+}
+
+// reversedMembers is the JSON object raw holds with its members in reverse order, each value's text
+// as it was.
+func reversedMembers(t *testing.T, raw []byte) []byte {
+	t.Helper()
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &members); err != nil {
+		t.Fatal(err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	var names []string
+	if _, err := dec.Token(); err != nil {
+		t.Fatal(err)
+	}
+	for dec.More() {
+		name, err := dec.Token()
+		if err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, name.(string))
+		var skip json.RawMessage
+		if err := dec.Decode(&skip); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := []byte{'{'}
+	for i := len(names) - 1; i >= 0; i-- {
+		if i < len(names)-1 {
+			out = append(out, ',')
+		}
+		out = append(out, strconv.Quote(names[i])...)
+		out = append(out, ':')
+		out = append(out, members[names[i]]...)
+	}
+	return append(out, '}')
+}
+
+// The session hands its host each withheld count and refusal notice the machine gives it, and
+// takes the notice's answer as a host answer of its ticket. Catches: a session that drops either
+// effect, names another session or context, or never hands the machine the notice's answer.
+func TestASessionHandsItsHostWithheldCountsAndRefusalNotices(t *testing.T) {
+	t.Parallel()
+	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
+	r.requestOf(listenerwire.CatchupVerbTail, 1)
+	if !nativeclient.Apply(r.s, nativeclient.WithheldCopies{Context: r.ctx, Count: 2}) {
+		t.Fatal("the session took no effect")
+	}
+	got := awaitRecorded(t, "the withheld count", r.host.withheld, func(all []hostWithheld) (hostWithheld, bool) {
+		if len(all) == 0 {
+			return hostWithheld{}, false
+		}
+		return all[0], true
+	})
+	if got != (hostWithheld{session: session, context: r.ctx, count: 2}) {
+		t.Fatalf("the host was told %+v, want 2 withheld copies of session %s's context %s", got, session, r.ctx)
+	}
+	notice := nativeclient.RefusalNotice{Context: r.ctx, MailboxSubject: r.mailbox, MarkerID: digestOf([]byte("marker")), Count: 3,
+		First: t0, Latest: t0.Add(time.Minute), Limit: "bytes"}
+	if !nativeclient.Apply(r.s, nativeclient.ReportRefusal{Context: r.ctx, Ticket: 77, Notice: notice}) {
+		t.Fatal("the session took no effect")
+	}
+	if c := r.hostCall(1); c.refusal == nil || *c.refusal != notice {
+		t.Fatalf("the host was shown %+v, want the refusal notice %+v", c, notice)
+	}
+	if c := r.countOf(nativeclient.CountStaleAnswer, 1); c.Detail != "host" {
+		t.Fatalf("count %+v, want the notice's answer handed to the machine as a host answer", c)
+	}
 }

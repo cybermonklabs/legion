@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/publish"
 )
 
@@ -163,6 +164,9 @@ type durableHost struct {
 	shownGaps *recorded[nativeclient.Gap]
 	calls     *recorded[hostCall]
 	answers   *recorded[hostAnswer]
+	// begun says whether the host's record holds a begun registration of a context: the rig's
+	// own record of it (fakeHost.begin).
+	begun func(ctx string) bool
 }
 
 // shownMessage is a message the host showed its agent: its publication digest, its original
@@ -181,7 +185,7 @@ type hostAnswer struct {
 // durableHost is a host for the rig's sessions whose clock stands at the wall clock's moment now
 // until the test moves it.
 func (r *liveRig) durableHost() *durableHost {
-	return &durableHost{clock: clocktest.New(time.Now()), record: newDurableRecord(), shown: &recorded[shownMessage]{}, shownGaps: &recorded[nativeclient.Gap]{}, calls: r.host.calls, answers: &recorded[hostAnswer]{}}
+	return &durableHost{clock: clocktest.New(time.Now()), record: newDurableRecord(), shown: &recorded[shownMessage]{}, shownGaps: &recorded[nativeclient.Gap]{}, calls: r.host.calls, answers: &recorded[hostAnswer]{}, begun: r.host.isBegun}
 }
 
 // run is one run of the host process over the host's record: the Host of one session's start,
@@ -275,6 +279,21 @@ func (s *standIn) ReportGap(_ context.Context, g nativeclient.Gap) (nativeclient
 func (s *standIn) WaitsForNewerReader(_ context.Context, c nativeclient.NewerFormatCopy) error {
 	s.host.calls.add(hostCall{newer: &c})
 	return nil
+}
+
+// ContextIsNew answers new for a context whose registration the host's record never began, and
+// known for one it began.
+func (s *standIn) ContextIsNew(_ context.Context, _, cid string, _ *time.Time) (bool, error) {
+	return !s.host.begun(cid), nil
+}
+
+func (s *standIn) WithheldCopies(context.Context, string, string, uint64) error {
+	return nil
+}
+
+func (s *standIn) RefusalNotice(_ context.Context, n nativeclient.RefusalNotice) (nativeclient.HostOutcome, error) {
+	s.host.calls.add(hostCall{refusal: &n})
+	return nativeclient.HostApplied, nil
 }
 
 func (s *standIn) AgentStream(_ context.Context, c nativeclient.AgentStreamControl) ([]byte, error) {
@@ -1026,7 +1045,7 @@ func TestLibsVRestoreMoveAnOperatorReplayReachesTheHostAsAReplayAndMovesNoPositi
 	if err != nil {
 		t.Fatal(err)
 	}
-	operator := r.cluster.Connect(t, 2, r.cluster.Operator, nats.CustomInboxPrefix("_INBOX_envoy.operator.nativeclient-test"))
+	operator := r.cluster.Connect(t, 2, r.cluster.Operator, nats.CustomInboxPrefix(natsgrant.OperatorInbox))
 	reply, err := operator.RequestWithContext(testwait.Context(t), subject, body)
 	if err != nil {
 		t.Fatalf("ask the replay as the operator: %v", err)
@@ -1357,6 +1376,7 @@ func storeRestoreRegistration(t *testing.T, r *liveRig) uint64 {
 	header, err := native.BuildFanoutMarkerHeader(native.FanoutMarker{
 		Kind: native.MarkerRegistration, MailboxSubject: r.mailbox, MailboxStreamID: r.writer.MailboxIdentity(),
 		SourceStreamID: r.writer.NotificationsIdentity(), SourceSeq: r.registration, Nonce: id.New(),
+		RegistrationOrigin: r.writer.NotificationsIdentity(), RegistrationRevision: 1, NotificationsStreamID: r.writer.NotificationsIdentity(),
 	})
 	if err != nil {
 		t.Fatal(err)

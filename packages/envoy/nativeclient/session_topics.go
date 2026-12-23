@@ -2,7 +2,9 @@ package nativeclient
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/sjawhar/envoy/listenerwire"
@@ -33,9 +35,56 @@ func (s *Session) Unfollow(ctx context.Context, contextID string, topics []strin
 	return s.changeTopics(ctx, contextID, listenerwire.CatchupVerbUnfollow, topics)
 }
 
+// UnfollowInEachContext drops topic from the follows of every context the session holds, each as
+// Unfollow drops it from one, all at once, and returns once each has ended: the call a host makes
+// when it handles subscription.removed, so a follow of the topic the session made again after
+// catch-up committed the removal does not outlive it. A context a scope change stops takes no
+// change and retires, its follows with it, so its ErrContextLeaving is no error here. It returns
+// every other context's error joined, each naming its context, an error for a topic the unfollow
+// request refuses, ErrClosed once the session has closed, or ctx's error first, when the unfollows
+// go on without the caller.
+func (s *Session) UnfollowInEachContext(ctx context.Context, topic string) error {
+	topics := []string{topic}
+	if err := checkTopics(listenerwire.CatchupVerbUnfollow, topics); err != nil {
+		return err
+	}
+	started := make(chan map[string]chan error, 1)
+	if !s.post(func() {
+		ended := make(map[string]chan error, len(s.contexts))
+		for cid := range s.contexts {
+			ended[cid] = make(chan error, 1)
+			s.topicTicket++
+			s.topicWaits[s.topicTicket] = ended[cid]
+			s.step(ChangeTopics{Now: s.now(), Context: cid, Ticket: s.topicTicket, Verb: listenerwire.CatchupVerbUnfollow, Topics: topics})
+		}
+		started <- ended
+	}) {
+		return ErrClosed
+	}
+	var ended map[string]chan error
+	select {
+	case ended = <-started:
+	case <-s.done:
+		return ErrClosed
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	var errs []error
+	for _, cid := range slices.Sorted(maps.Keys(ended)) {
+		switch err := s.topicEnd(ctx, ended[cid]); {
+		case err == nil, errors.Is(err, ErrContextLeaving):
+		case errors.Is(err, ErrClosed), ctx.Err() != nil && errors.Is(err, ctx.Err()):
+			return err
+		default:
+			errs = append(errs, fmt.Errorf("context %s: %w", cid, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 func (s *Session) changeTopics(ctx context.Context, cid string, verb listenerwire.CatchupVerb, topics []string) error {
-	if _, err := listenerwire.EncodeCatchup(listenerwire.CatchupFollowRequest{RequestID: topicCheckID, Change: topicCheckID, Topics: topics}); err != nil {
-		return fmt.Errorf("nativeclient: the topics of a %s: %w", verb, err)
+	if err := checkTopics(verb, topics); err != nil {
+		return err
 	}
 	// The loop reads the topics after a caller whose ctx ends has returned and may reuse its slice.
 	topics = slices.Clone(topics)
@@ -47,6 +96,20 @@ func (s *Session) changeTopics(ctx context.Context, cid string, verb listenerwir
 	}) {
 		return ErrClosed
 	}
+	return s.topicEnd(ctx, ended)
+}
+
+// checkTopics refuses a topic list of a verb change that the follow request's codec refuses.
+func checkTopics(verb listenerwire.CatchupVerb, topics []string) error {
+	if _, err := listenerwire.EncodeCatchup(listenerwire.CatchupFollowRequest{RequestID: topicCheckID, Change: topicCheckID, Topics: topics}); err != nil {
+		return fmt.Errorf("nativeclient: the topics of a %s: %w", verb, err)
+	}
+	return nil
+}
+
+// topicEnd is the end of a topic change that comes on ended, ErrClosed once the session has closed
+// without it, or ctx's error first.
+func (s *Session) topicEnd(ctx context.Context, ended <-chan error) error {
 	select {
 	case err := <-ended:
 		return err

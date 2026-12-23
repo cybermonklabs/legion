@@ -38,14 +38,15 @@ const serviceErrorCode = "400"
 // built now.
 func (s *Session) stageChange(c *contextLink, p *pendingRequest, e Effect) ([]byte, error) {
 	var (
-		kind      string
-		topics    []string
-		whole     func() ([]byte, error)
-		authority func() ([][]byte, error)
+		kind         string
+		topics       []string
+		acknowledges *native.ContextBinding
+		whole        func() ([]byte, error)
+		authority    func() ([][]byte, error)
 	)
 	switch e := e.(type) {
 	case SendRegistration:
-		p.change, kind, topics = e.Request.Change, native.ContextChangeRegistration, e.Request.Topics
+		p.change, kind, topics, acknowledges = e.Request.Change, native.ContextChangeRegistration, e.Request.Topics, e.Request.Acknowledges
 		whole = func() ([]byte, error) { return listenerwire.EncodeCatchup(e.Request) }
 		authority = func() ([][]byte, error) {
 			return listenerwire.EncodeCatchupAuthorityParts(s.sid, e.Request.Scope, e.Request.ReadOnly, e.Request.Projects)
@@ -77,16 +78,17 @@ func (s *Session) stageChange(c *contextLink, p *pendingRequest, e Effect) ([]by
 			return nil, err
 		}
 	}
-	if p.staged, err = stageParts(p.change, kind, topics, parts); err != nil {
+	if p.staged, err = stageParts(p.change, kind, topics, parts, acknowledges); err != nil {
 		return nil, err
 	}
 	return p.staged.bodies[0], nil
 }
 
 // stageParts is change's part requests, its topic texts and then its authority parts, each request
-// packed as full as native.ContextPartRequestMaxBytes lets it, and then its manifest. A topic named
-// twice is staged once, since the manifest names each topic once.
-func stageParts(change, kind string, topics []string, authority [][]byte) (*stagedChange, error) {
+// packed as full as native.ContextPartRequestMaxBytes lets it, and then its manifest, which names
+// the binding a registration acknowledges, nil for none. A topic named twice is staged once, since
+// the manifest names each topic once.
+func stageParts(change, kind string, topics []string, authority [][]byte, acknowledges *native.ContextBinding) (*stagedChange, error) {
 	head, each, err := partOverhead(change)
 	if err != nil {
 		return nil, err
@@ -114,7 +116,7 @@ func stageParts(change, kind string, topics []string, authority [][]byte) (*stag
 		size += each + len(item.Bytes)
 		return nil
 	}
-	manifest := native.ContextManifest{Change: change, Kind: kind, Parts: uint64(len(authority)), Topics: make([]native.ContextManifestTopic, 0, len(topics))}
+	manifest := native.ContextManifest{Change: change, Kind: kind, Parts: uint64(len(authority)), Topics: make([]native.ContextManifestTopic, 0, len(topics)), Acknowledges: acknowledges}
 	named := make(map[string]bool, len(topics))
 	for _, topic := range topics {
 		digest, err := native.TopicDigest(topic)
@@ -190,10 +192,12 @@ func (s *Session) publishRequest(c *contextLink, p *pendingRequest, body []byte)
 }
 
 // contextAnswer takes msg, an answer to change request p: the NATS Services error 400 whose word
-// ends the change, or a bare refusal or result that names p's change, as the machine's input; or,
-// while the change goes on, a part answer, after which the change's next body goes, or a
-// text_missing or authority_missing refusal, after which its bodies go again from the first. The
-// input is nil while the change goes on, and the error says why msg is no answer of p.
+// ends the change, or a bare refusal or result that names p's change, or a registration's
+// challenge, decoded strictly, as the machine's input; or, while the change goes on, a part answer,
+// after which the change's next body goes, or a text_missing or authority_missing refusal, after
+// which its bodies go again from the first. A registration's result may name the change id of the
+// registration in force in place of p's: one equal to it commits nothing and answers so. The input
+// is nil while the change goes on, and the error says why msg is no answer of p.
 func (s *Session) contextAnswer(c *contextLink, p *pendingRequest, msg *nats.Msg) (Input, error) {
 	if msg.Header.Get(micro.ErrorCodeHeader) == serviceErrorCode {
 		switch word := msg.Header.Get(micro.ErrorHeader); listenerwire.CatchupRefusalCode(word) {
@@ -202,7 +206,7 @@ func (s *Session) contextAnswer(c *contextLink, p *pendingRequest, msg *nats.Msg
 			if p.slot.kind == requestFollow || p.slot.kind == requestUnfollow {
 				err = &TopicsRefused{Refusal: listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalCode(word)}}
 			}
-			return s.contextInput(c, p, nil, nil, nil, err), nil
+			return s.contextInput(c, p, contextAnswers{err: err}), nil
 		}
 	}
 	staged := p.staged
@@ -211,11 +215,17 @@ func (s *Session) contextAnswer(c *contextLink, p *pendingRequest, msg *nats.Msg
 			return nil, fmt.Errorf("the refusal names change %q", ref.Change)
 		}
 		if staged == nil || ref.Refused != native.ContextRefusalTextMissing && ref.Refused != native.ContextRefusalAuthorityMissing {
-			return s.contextInput(c, p, nil, nil, &ref, nil), nil
+			return s.contextInput(c, p, contextAnswers{refusal: &ref}), nil
 		}
 		staged.next = 0
 		s.sendStaged(c, p)
 		return nil, nil
+	}
+	if challenge, err := native.DecodeContextChallenge(msg.Data); err == nil && p.slot.kind == requestRegister {
+		if challenge.Change != p.change {
+			return nil, fmt.Errorf("the challenge names change %q", challenge.Change)
+		}
+		return s.contextInput(c, p, contextAnswers{challenge: &challenge}), nil
 	}
 	if staged != nil && staged.items[staged.next] > 0 {
 		answer, err := native.DecodeContextPartAnswer(msg.Data)
@@ -231,13 +241,10 @@ func (s *Session) contextAnswer(c *contextLink, p *pendingRequest, msg *nats.Msg
 	}
 	if p.slot.kind == requestRegister {
 		result, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterResult](msg.Data)
-		if err == nil && result.Commit.Change != p.change {
-			err = fmt.Errorf("the registration names change %q", result.Commit.Change)
-		}
 		if err != nil {
 			return nil, err
 		}
-		return s.contextInput(c, p, &result, nil, nil, nil), nil
+		return s.contextInput(c, p, contextAnswers{registration: &result}), nil
 	}
 	result, err := native.DecodeContextCommitAnswer(msg.Data)
 	if err == nil && result.Change != p.change {
@@ -246,7 +253,7 @@ func (s *Session) contextAnswer(c *contextLink, p *pendingRequest, msg *nats.Msg
 	if err != nil {
 		return nil, err
 	}
-	return s.contextInput(c, p, nil, &result, nil, nil), nil
+	return s.contextInput(c, p, contextAnswers{commit: &result}), nil
 }
 
 // sendStaged renews the machine's answer wait of change request p and sends its next body.
@@ -255,16 +262,26 @@ func (s *Session) sendStaged(c *contextLink, p *pendingRequest) {
 	s.publishRequest(c, p, p.staged.bodies[p.staged.next])
 }
 
-func (s *Session) contextInput(c *contextLink, p *pendingRequest, registration *listenerwire.CatchupRegisterResult, commit *native.ContextCommitAnswer, refusal *native.ContextRefusal, err error) Input {
+// contextAnswers is the answer a change request took: a registration's result or challenge, a
+// commit answer, a refusal, or the error that ends the change.
+type contextAnswers struct {
+	registration *listenerwire.CatchupRegisterResult
+	challenge    *native.ContextChallenge
+	commit       *native.ContextCommitAnswer
+	refusal      *native.ContextRefusal
+	err          error
+}
+
+func (s *Session) contextInput(c *contextLink, p *pendingRequest, a contextAnswers) Input {
 	now := s.now()
 	switch p.slot.kind {
 	case requestRegister:
-		return RegistrationAnswer{Now: now, Context: c.id, RequestID: p.requestID, Result: registration, Refusal: refusal, Err: err}
+		return RegistrationAnswer{Now: now, Context: c.id, RequestID: p.requestID, Result: a.registration, Challenge: a.challenge, Refusal: a.refusal, Err: a.err}
 	case requestFollow:
-		return FollowAnswer{Now: now, Context: c.id, RequestID: p.requestID, Result: commit, Refusal: refusal, Err: err}
+		return FollowAnswer{Now: now, Context: c.id, RequestID: p.requestID, Result: a.commit, Refusal: a.refusal, Err: a.err}
 	case requestUnfollow:
-		return UnfollowAnswer{Now: now, Context: c.id, RequestID: p.requestID, Result: commit, Refusal: refusal, Err: err}
+		return UnfollowAnswer{Now: now, Context: c.id, RequestID: p.requestID, Result: a.commit, Refusal: a.refusal, Err: a.err}
 	default:
-		return RetirementAnswer{Now: now, Context: c.id, RequestID: p.requestID, Result: commit, Refusal: refusal, Err: err}
+		return RetirementAnswer{Now: now, Context: c.id, RequestID: p.requestID, Result: a.commit, Refusal: a.refusal, Err: a.err}
 	}
 }

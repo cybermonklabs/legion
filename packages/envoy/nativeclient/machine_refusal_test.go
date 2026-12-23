@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
@@ -264,10 +265,18 @@ func TestAFamilyCopyTheHostMustNotSeeIsRefusedAndDeadLetteredBeforeThePositionMo
 // pred.
 func (r *roleRig) roleFamilyFrame(seq, pred uint64) message {
 	r.t.Helper()
+	return r.roleFrameOf(seq, pred, familySubject(r.t, session, native.AgentInputInstruction), fmt.Sprintf("role-family-%d", seq), envelopeBody(r.t, seq))
+}
+
+// roleFrameOf is the live role frame, at the rig's epoch pair, of the copy of publication whose
+// Envoy-Origin-Subject is origin and whose body is data, planted at seq of the rig's role mailbox
+// with stored predecessor pred.
+func (r *roleRig) roleFrameOf(seq, pred uint64, origin, publication string, data []byte) message {
+	r.t.Helper()
 	h, err := native.BuildRoleCopyHeader(native.RoleCopy{
-		OriginSubject:   familySubject(r.t, session, native.AgentInputInstruction),
+		OriginSubject:   origin,
 		Sender:          "s9",
-		PublicationID:   native.MsgIDPublicationID(fmt.Sprintf("role-family-%d", seq)),
+		PublicationID:   native.MsgIDPublicationID(publication),
 		OriginProject:   roleProject,
 		MailboxSubject:  r.subject,
 		MailboxStreamID: r.stream,
@@ -287,7 +296,7 @@ func (r *roleRig) roleFamilyFrame(seq, pred uint64) message {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	return message{header: frame.Map(), data: envelopeBody(r.t, seq)}
+	return message{header: frame.Map(), data: data}
 }
 
 // wantRefusalReceipt requires effects to send exactly one receipt: the refusal receipt of seq at
@@ -427,6 +436,164 @@ func TestARefusedRoleCopyGoesToTheRoleServiceAsARefusalReceiptInStoredOrder(t *t
 	})
 }
 
+// sourcedBody is the envelope of the copy of source src whose source is source and whose topic,
+// which its publisher writes, is topic.
+func sourcedBody(t *testing.T, src uint64, source, topic string) []byte {
+	t.Helper()
+	body, err := json.Marshal(listenerwire.Envelope{
+		EventID:        fmt.Sprintf("event-%d", src),
+		Source:         source,
+		SourceEventID:  fmt.Sprintf("source-%d", src),
+		Topic:          topic,
+		DedupeKey:      fmt.Sprintf("dedupe-%d", src),
+		IssuedAt:       t0.Unix(),
+		PayloadSummary: fmt.Sprintf("message %d", src),
+		TraceID:        "trace",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return body
+}
+
+// roleSendSubject is the role service's send endpoint of kind for caller,
+// envoy.roles.v1.send.<kind>.<caller>: the Envoy-Origin-Subject the role service writes on each
+// role copy that a caller of that kind sent.
+func roleSendSubject(kind, caller string) string {
+	return native.RoleServicePrefix + "send." + kind + "." + caller
+}
+
+// copyFrames are the frames in which a copy reaches a context: a live frame, which NATS
+// republished, and a catch-up frame of the context's read.
+var copyFrames = []string{"live", "catch-up"}
+
+// frameOfCopy readies r to take the copy at 4 in a frame of kind, one of copyFrames, and returns
+// that frame of the copy whose header is header and whose body is data, and the frame of r's copy
+// 5 that follows it.
+func (r *rig) frameOfCopy(kind string, header map[string][]string, data []byte) (message, message) {
+	r.t.Helper()
+	if kind == "live" {
+		r.settle()
+		return republished(r.t, header, r.mailbox, 4, 3, data), r.liveCopy(5, 4)
+	}
+	id := r.connect(5).Request.RequestID
+	return serviceFrame(r.t, header, r.mailbox, 4, streamA, id, 3, data), r.catchCopy(id, r.mailbox, 5, 4)
+}
+
+// Rule 26, a forged publisher source: a copy whose envelope's source native.PublisherSourceAllowed
+// refuses on the copy's Envoy-Origin-Subject is a permanent refusal, on a live frame and in a
+// catch-up frame alike. The host never sees it; it is counted and dead-lettered with the reason
+// forged_source and its source as the detail, and the position passes it only once its dead letter
+// is durable, while the copy after it waits. The table reads the subject fan-out wrote, never the
+// envelope's topic, which the publisher writes: source dispatch on a session's agent subject, in
+// its project form and its legacy form, is refused while its topic names a Dispatch subject, and so
+// are source github on a role subject and a source with no row. Catches: a client that gives the
+// host such a copy, one that reads the envelope's topic, and one that checks live frames alone.
+func TestACopyWhoseSourceTheTableRefusesIsDeadLetteredAsAForgedSource(t *testing.T) {
+	t.Parallel()
+	dispatchTopic := contracts.DispatchIssueSubject("INFRA", "INFRA-12", "comment.created")
+	for _, tc := range []struct {
+		name, origin, project, source, topic string
+	}{
+		{"dispatch on an agent subject", contracts.AgentSubject("INFRA", session), "INFRA", "dispatch", dispatchTopic},
+		{"dispatch on a legacy agent subject", contracts.LegacyAgentSubject(session), "", "dispatch", dispatchTopic},
+		{"github on a role subject", contracts.RoleSubject("INFRA", "implementer"), "INFRA", "github", contracts.GithubSubject("acme", "widgets", "pull_request")},
+		{"a source with no row on an agent subject", contracts.AgentSubject("INFRA", session), "INFRA", "human", contracts.AgentSubject("INFRA", session)},
+	} {
+		for _, kind := range copyFrames {
+			t.Run(tc.name+" in a "+kind+" frame", func(t *testing.T) {
+				t.Parallel()
+				r := newRig(t, activatedAt(3))
+				forged, next := r.frameOfCopy(kind, copyHeaderOf(t, r.mailbox, streamA, 4, tc.origin, tc.project), sourcedBody(t, 4, tc.source, tc.topic))
+				dl := wantDeadLetter(t, r.live(forged), 4, nativeclient.CountForgedSource, tc.source)
+				none[nativeclient.Deliver](t, r.live(next))
+				if v := r.view(); v.MailboxSeq != 3 || v.ReadSeq != 3 {
+					t.Fatalf("view %+v, want the position at 3 until the dead letter is durable", v)
+				}
+				w := one[nativeclient.WritePosition](t, r.deadLettered(dl))
+				if p := w.Position; p.MailboxSeq != 4 || p.ReadSeq != 4 || p.Outcome != native.OutcomeRefused || p.SourceSeq != 3 {
+					t.Fatalf("position %+v, want copy 4 passed as refused, source_seq unmoved", p)
+				}
+				if d := one[nativeclient.Deliver](t, r.written(w.Write)); d.Copy.MailboxSeq != 5 {
+					t.Fatalf("delivered %+v, want copy 5 after the refused copy", d.Copy)
+				}
+			})
+		}
+	}
+}
+
+// Rule 26, the lanes the table allows: source dispatch on a Dispatch subject, source github on a
+// GitHub and a CI subject, and source agent on a GitHub subject reach the host with the envelope as
+// sent and the origin fan-out wrote, on a live frame and in a catch-up frame, also where the
+// envelope's topic is off the source's lane. Catches: a client that refuses a copy on an allowed
+// lane, and one that reads the envelope's topic in place of Envoy-Origin-Subject.
+func TestACopyOnItsSourcesLaneReachesTheHostWhateverItsTopic(t *testing.T) {
+	t.Parallel()
+	agentTopic := contracts.AgentSubject("INFRA", session)
+	for _, tc := range []struct {
+		name, origin, project, source, topic string
+	}{
+		{"dispatch on a Dispatch subject, its topic off its lane", contracts.DispatchIssueSubject("INFRA", "INFRA-12", "comment.created"), "INFRA", "dispatch", agentTopic},
+		{"github on a GitHub subject", contracts.GithubSubject("acme", "widgets", "pull_request"), "", "github", contracts.GithubSubject("acme", "widgets", "pull_request")},
+		{"github on a CI subject", contracts.GithubCISubject("acme", "widgets", "workflow_run"), "", "github", contracts.GithubCISubject("acme", "widgets", "workflow_run")},
+		{"agent on a GitHub subject", contracts.GithubSubject("acme", "widgets", "pull_request"), "", "agent", agentTopic},
+	} {
+		for _, kind := range copyFrames {
+			t.Run(tc.name+" in a "+kind+" frame", func(t *testing.T) {
+				t.Parallel()
+				r := newRig(t, activatedAt(3))
+				copied, _ := r.frameOfCopy(kind, copyHeaderOf(t, r.mailbox, streamA, 4, tc.origin, tc.project), sourcedBody(t, 4, tc.source, tc.topic))
+				effects := r.live(copied)
+				none[nativeclient.SendDeadLetter](t, effects)
+				wantCounts(t, effects)
+				d := one[nativeclient.Deliver](t, effects)
+				if c := d.Copy; c.MailboxSeq != 4 || c.Envelope.Source != tc.source || c.Envelope.Topic != tc.topic || c.Origin != (native.Origin{Subject: tc.origin, Project: tc.project}) {
+					t.Fatalf("delivered %+v, want copy 4 from %s on %s with the topic %s", c, tc.source, tc.origin, tc.topic)
+				}
+			})
+		}
+	}
+}
+
+// Rule 26 for a role copy: a role copy whose source the table refuses on the Envoy-Origin-Subject
+// the role service wrote, its send endpoint's own subject, is refused as a role copy whose body is
+// no envelope is. The host never sees it; it is counted with the reason forged_source and its
+// source as the detail and goes to the role service as its refusal receipt carrying both, never to
+// catch-up's dead-letter intake, and nothing past it reaches the host before that receipt's
+// success. Source github and source dispatch on the session kind's send endpoint are refused;
+// source dispatch on the Dispatch kind's send endpoint reaches the host. Catches: a client that
+// checks session copies alone, and one that refuses a role copy on the Dispatch kind's endpoint.
+func TestARoleCopyWhoseSourceTheTableRefusesGoesAsAForgedSourceRefusalReceipt(t *testing.T) {
+	t.Parallel()
+	r := newRoleRig(t, 10)
+	r.connect()
+	sessionSend := roleSendSubject("session", "s9."+contextID(t, "scope-o"))
+	var effects []nativeclient.Effect
+	for _, tc := range []struct {
+		seq    uint64
+		source string
+	}{{11, "github"}, {12, "dispatch"}} {
+		step := r.run(r.live(r.roleFrameOf(tc.seq, tc.seq-1, sessionSend, fmt.Sprintf("role-publication-%d", tc.seq), sourcedBody(t, tc.seq, tc.source, roleOrigin))))
+		effects = append(effects, step...)
+		if c := one[nativeclient.Count](t, step); c.Reason != nativeclient.CountForgedSource || c.Detail != tc.source {
+			t.Fatalf("count %+v, want %s with %s", c, nativeclient.CountForgedSource, tc.source)
+		}
+		s := r.wantRefusalReceipt(step, tc.seq, native.RoleReceiptRefusal{Reason: nativeclient.CountForgedSource, Detail: tc.source})
+		if v := r.roleView(); v.Passed != tc.seq-1 || v.Pending != tc.seq {
+			t.Fatalf("role view %+v, want the refusal receipt of %d pending and nothing passed past it", v, tc.seq)
+		}
+		effects = append(effects, r.answer(s, success(tc.seq, tc.seq))...)
+	}
+	step := r.run(r.live(r.roleFrameOf(13, 12, roleSendSubject("dispatch", "prod"), "role-publication-13", sourcedBody(t, 13, "dispatch", roleOrigin))))
+	effects = append(effects, step...)
+	r.wantReceipt(step, 13)
+	none[nativeclient.SendDeadLetter](t, effects)
+	if got := r.deliveredSeqs(effects); !slices.Equal(got, []uint64{13}) {
+		t.Fatalf("delivered %v, want the Dispatch kind's copy 13 alone", got)
+	}
+	r.wantShown("copy 13")
+}
+
 // replayFrame is the frame of the operator's replay identity of the item stored at seq on mailbox
 // with header stored: a catch-up frame of the replay's request, marked
 // listenerwire.CatchupReplayHeader.
@@ -441,9 +608,10 @@ func replayFrame(t *testing.T, stored map[string][]string, mailbox string, seq, 
 // with the operator's identity, also at or behind the position, and whatever the host answers no
 // position moves and nothing is written. A replay frame of another mailbox, one with no operator
 // identity and one that carries no copy are dropped and counted; a replayed family copy the host
-// must not see is dropped with its refusal's count and no second dead letter. The bug it catches
-// is a client that takes a replay for new mail and moves its position by it, or that drops a copy
-// the operator asked to show again as a duplicate.
+// must not see, and a replayed copy whose source the publisher-source table refuses, are dropped
+// with their refusal's count and no second dead letter. The bug it catches is a client that takes
+// a replay for new mail and moves its position by it, that drops a copy the operator asked to show
+// again as a duplicate, or that shows the host a forged copy through a replay.
 func TestAReplayFrameReachesTheHostAsAReplayAndMovesNoPosition(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, activatedAt(5))
@@ -470,6 +638,7 @@ func TestAReplayFrameReachesTheHostAsAReplayAndMovesNoPosition(t *testing.T) {
 		{"no operator identity", replayFrame(t, copyHeader(t, r.mailbox, streamA, 3), r.mailbox, 3, 2, "op.1", envelopeBody(t, 3)), nativeclient.CountFrameRefused},
 		{"a marker", replayFrame(t, registrationMarkerHeader(streamA, registrationSeq), r.mailbox, 2, 1, "operator-1", nil), nativeclient.CountReplayDropped},
 		{"a family copy of another session", replayFrame(t, copyHeaderOf(t, r.mailbox, streamA, 1, familySubject(t, "s2", native.AgentInputInstruction), "INFRA"), r.mailbox, 1, 0, "operator-1", envelopeBody(t, 1)), nativeclient.CountAgentInputRefused},
+		{"a forged source", replayFrame(t, copyHeader(t, r.mailbox, streamA, 1), r.mailbox, 1, 0, "operator-1", sourcedBody(t, 1, "dispatch", originTopic)), nativeclient.CountForgedSource},
 	} {
 		effects := r.live(tc.msg)
 		none[nativeclient.Deliver](t, effects)
@@ -725,12 +894,13 @@ func TestANewerFormatWaitStillRecoversARetiredFollow(t *testing.T) {
 	first := one[nativeclient.SendFollow](t, r.follow(r.ctx, 1, extraTopic))
 	ref := refusalOf(listenerwire.CatchupRefusalRetired)
 	tail := one[nativeclient.SendTail](t, r.followAnswer(first, ref))
-	effects := r.tailRefusedAs(r.ctx, tail.Request.RequestID, ref)
-	reg := one[nativeclient.SendRegistration](t, effects)
+	effects := r.tailChallengedAs(r.ctx, tail.Request.RequestID, ref)
+	none[nativeclient.SendRegistration](t, effects)
 	gap := one[nativeclient.ReportGap](t, effects)
 	wantGap(t, gap.Gap, ref)
-	none[nativeclient.SendFollow](t, r.registered(r.ctx, reg, 9))
 	effects = r.host(gap.Ticket, nativeclient.HostApplied)
+	none[nativeclient.SendFollow](t, effects)
+	effects = r.registered(r.ctx, one[nativeclient.SendRegistration](t, effects), 9)
 	again := one[nativeclient.SendFollow](t, effects)
 	if again.Request.Change != first.Request.Change {
 		t.Fatalf("the follow went again as %+v, want change %s", again.Request, first.Request.Change)

@@ -93,20 +93,41 @@ func userEntry(nkey string, grant natsgrant.Permissions) string {
 		nkey, rules(grant.Publish, grant.PublishDeny), rules(grant.Subscribe, grant.SubscribeDeny))
 }
 
-// startRig starts the rig's cluster with no stream in it, and connects the admin to member n2.
+// startRig starts the rig's cluster with no stream in it, its daemon's user holding daemonGrant, and
+// connects the admin to member n2.
 func startRig(t *testing.T) *rig {
+	t.Helper()
+	return startRigWith(t, daemonGrant())
+}
+
+// startRigWith is startRig with the daemon's user holding grant.
+func startRigWith(t *testing.T, grant natsgrant.Permissions) *rig {
 	t.Helper()
 	_, adminKey := testnats.User(t)
 	daemonSeed, daemonKey := testnats.User(t)
 	everything := natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{">"}}
 	config := fmt.Sprintf("authorization {\n  users = [\n    %s\n    %s\n  ]\n}\nno_auth_user: %q\n",
-		userEntry(adminKey, everything), userEntry(daemonKey, daemonGrant()), adminKey)
+		userEntry(adminKey, everything), userEntry(daemonKey, grant), adminKey)
 	cluster := testnats.StartClusterConfig(t, 3, config)
 	conn := testnats.Connect(t, cluster.Servers[1].URL())
 	t.Cleanup(conn.Close)
 	admin, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	require.NoError(t, err)
 	return &rig{cluster: cluster, seed: daemonSeed, admin: admin, ctx: testnats.Context(t)}
+}
+
+// narrowedDaemonGrant is daemonGrant less the two reads of the notification stream the daemon's
+// grant does not hold once its account narrows it: STREAM.INFO, the read of the stream's
+// configuration that confirms a "no responders" answer, and STREAM.MSG.GET.
+func narrowedDaemonGrant(t *testing.T) natsgrant.Permissions {
+	t.Helper()
+	grant := daemonGrant()
+	held := len(grant.Publish)
+	grant.Publish = slices.DeleteFunc(grant.Publish, func(subject string) bool {
+		return subject == "$JS.API.STREAM.INFO."+bus.Stream || subject == "$JS.API.STREAM.MSG.GET."+bus.Stream
+	})
+	require.Len(t, grant.Publish, held-2, "Daemon() holds STREAM.INFO and STREAM.MSG.GET of %s to take out", bus.Stream)
+	return grant
 }
 
 // createStream creates the notification stream with three copies, as a deployment holds it
@@ -471,6 +492,38 @@ func TestASubjectTheStreamsConfigurationConfirmsItDoesNotCaptureIsRefused(t *tes
 			_, err := newRow(t, subject, keyOf("INFRA:uncaptured", subject)).stored(r.ctx, p)
 			requireRefused(t, err, publish.ReasonUncaptured)
 			require.ErrorIs(t, err, jetstream.ErrNoStreamResponse)
+		}
+		require.Zero(t, r.messages(t))
+	})
+}
+
+// go-v-send-dial, the case of the daemon's narrowed grant: the daemon's user holds Daemon() with its
+// two lanes' publishes and neither STREAM.INFO nor STREAM.MSG.GET of the notification stream
+// (narrowedDaemonGrant). A publish to the state lane or the agent-input family of a stream
+// configured without them draws "no responders", and the server refuses the read of the stream's
+// configuration that would confirm the subject uncaptured: an outage the read could not confirm,
+// never a refusal, with nothing stored. The read ends at the server's refusal of it, with the
+// publish's acknowledgement wait on a fake that nothing moves. Each lane is a subtest, the family's
+// instruction and control alike. Catches: a Stored that takes a "no responders" answer as a refusal
+// with no read that confirms it, which would drop a row the stream takes once it captures the
+// subject, and one whose refused read waits out the acknowledgement wait.
+func TestUnderTheNarrowedDaemonGrantANoRespondersAnswerIsAnUnconfirmedOutage(t *testing.T) {
+	t.Parallel()
+	onEachLane(t, func(t *testing.T, l lane) {
+		r := startRigWith(t, narrowedDaemonGrant(t))
+		subjects := l.subjects(t, token)
+		r.createStream(t, func(config *natsgo.StreamConfig) {
+			config.Subjects = slices.DeleteFunc(config.Subjects, func(pattern string) bool {
+				return slices.ContainsFunc(subjects, func(subject string) bool { return bus.SubjectContains(pattern, subject) })
+			})
+		}, contracts.AgentSubject("INFRA", session))
+		p, _ := publisher(t, r.daemon(t, 0))
+
+		for _, subject := range subjects {
+			_, err := newRow(t, subject, keyOf("INFRA:narrowed", subject)).stored(r.ctx, p)
+			requireOutage(t, err, publish.ReasonUnconfirmed)
+			require.ErrorIs(t, err, jetstream.ErrNoStreamResponse)
+			require.ErrorIs(t, err, natsgo.ErrPermissionViolation, "the read's refusal by the server")
 		}
 		require.Zero(t, r.messages(t))
 	})

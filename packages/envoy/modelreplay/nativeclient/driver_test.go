@@ -1,8 +1,11 @@
 package nativeclient
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -17,7 +20,8 @@ import (
 // that answer its Effects at once, as the model's atomic steps assume. The model's actions map to
 // machine inputs as follows.
 //
-//   - copyStep, rebuildStep and restore append mailbox messages; each to a context whose client is
+//   - copyStep, rebuildStep, restartOwner and restore append mailbox messages; each to a context
+//     whose client is
 //     up or waiting is a republished frame of that context's mailbox, whose Nats-Last-Sequence is
 //     the model's pred. The frame waits on the wire until the model's client handles it (see
 //     arrive). restore also discards the frames on the wire, as the model clears every live list.
@@ -41,11 +45,13 @@ import (
 //     a stalled client's frames wait on the wire.
 //
 // The service answers a tail request with the model's mailbox stream, its tail and the model's
-// clock, and, for a stream a restore made, that restore's restored_through; or with the refusal
-// retired, naming the retirement record in force, while the record in force on the context's
-// subject is a retirement. It answers a registration with the context's newest registration
-// record and the model's watermark of the context. The host answers each Deliver and ReportGap
-// applied, the bucket confirms each WritePosition.
+// clock, and, for a stream a restore made, that restore's restored_through; or, while the record
+// in force on the context's subject is a retirement, with the challenge of a retired binding that
+// names that retirement record (the challenge, the host's report and then the registration that
+// acknowledges the binding, which the replay checks; the model's reregistered step is all three,
+// compared after the last). It answers a registration with the context's newest
+// registration record and the model's watermark of the context. The host answers each Deliver and
+// ReportGap applied, the bucket confirms each WritePosition.
 
 // sessionRig is the machine of one model session and every input it has taken.
 type sessionRig struct {
@@ -61,6 +67,14 @@ type wireFrame struct {
 	seq, pred int
 	item      mailboxItem
 	stream    string
+}
+
+// replacedGap is a stream_replaced gap of a new identity: the identity it names and the
+// restored_through it was answered under, where a restore made that identity (restored).
+type replacedGap struct {
+	stream   string
+	through  uint64
+	restored bool
 }
 
 // readAttempt is the catch-up read the machine has in flight for a context: its request id, its
@@ -90,6 +104,9 @@ type replay struct {
 	connecting bool
 	// serviceRetired says the catch-up service finds the context's record in force a retirement.
 	serviceRetired map[string]bool
+	// challenged is the binding of the challenge a context's tail check was answered with, which
+	// its next registration acknowledges, after the host's report of its gap.
+	challenged map[string]*native.ContextBinding
 	// heard is the newest epoch of the catch-up service's clock an answer gave the context.
 	heard map[string]int
 	// voided says the machine restarted its view under a new mailbox_stream_id, showing the
@@ -111,6 +128,9 @@ type replay struct {
 	dropped   map[string][]int
 	extra     map[string][]uint64
 	overflows map[string]int
+	// liveStream is the mailbox stream identity each frame the replay handed a context names, by
+	// its sequence.
+	liveStream map[string]map[uint64]string
 	// restoredThrough is the restored_through of each mailbox stream a restore made, by the
 	// model's mailbox sid: the restored stream's last sequence while its writers were held.
 	restoredThrough map[int]uint64
@@ -118,11 +138,15 @@ type replay struct {
 	// fate is the outcome of each message for each session as the machine's deliveries and gaps
 	// give it; pending are the retention gaps the model's read gave a context that the machine has
 	// not shown yet in that read; retentionShown says the machine showed the read's retention gap;
-	// retiredShown are the retirement records of the context_retired gaps shown in this step.
+	// retiredShown are the retirement records of the context_retired gaps shown in this step;
+	// replacedShown is the stream_replaced gap of a new identity the machine showed a context and the
+	// model's client has not taken yet (the model takes it at its read's next step): the identity
+	// it names, and the restored_through the tail answer that named it gave.
 	fate           map[fateKey]string
 	pending        map[string][]fateKey
 	retentionShown map[string]bool
 	retiredShown   map[string][]uint64
+	replacedShown  map[string]replacedGap
 
 	pre, post *modelState
 	// journal holds each input and effect of the step, which a disagreement's report describes.
@@ -166,11 +190,11 @@ func newReplay(init *modelState) (*replay, error) {
 	r := &replay{
 		sessions: map[string]*sessionRig{}, ids: map[string]string{}, byID: map[string]string{},
 		mailbox: map[string]string{}, clock: t0, wire: map[string][]wireFrame{}, attempts: map[string]*readAttempt{},
-		leaving: map[string]bool{}, serviceRetired: map[string]bool{}, heard: map[string]int{},
+		leaving: map[string]bool{}, serviceRetired: map[string]bool{}, challenged: map[string]*native.ContextBinding{}, heard: map[string]int{},
 		voided: map[string]bool{}, registered: map[string]registration{}, staleLive: map[string]int{},
-		dropped: map[string][]int{}, extra: map[string][]uint64{}, overflows: map[string]int{}, restoredThrough: map[int]uint64{},
+		dropped: map[string][]int{}, extra: map[string][]uint64{}, overflows: map[string]int{}, liveStream: map[string]map[uint64]string{}, restoredThrough: map[int]uint64{},
 		fate: map[fateKey]string{}, pending: map[string][]fateKey{}, retentionShown: map[string]bool{},
-		retiredShown: map[string][]uint64{}, pre: init, post: init,
+		retiredShown: map[string][]uint64{}, replacedShown: map[string]replacedGap{}, pre: init, post: init,
 	}
 	for _, c := range contexts {
 		id, err := native.ContextID(sessionOf(c), scopeOf(c), false, []string{project})
@@ -284,7 +308,7 @@ func (r *replay) input(s *sessionRig, in client.Input) error {
 func (r *replay) describe(v any) string {
 	switch v := v.(type) {
 	case client.LiveMessage:
-		f, err := native.DecodeFrame(v.Header)
+		f, err := native.DecodeFrame(v.Header, v.Data)
 		if err != nil {
 			return fmt.Sprintf("LiveMessage of %s refused: %v", r.byID[v.Context], err)
 		}
@@ -299,8 +323,8 @@ func (r *replay) describe(v any) string {
 		}
 	case client.TailAnswer:
 		switch a := v.Answer; {
-		case a.Refusal != nil && a.Refusal.RetirementSeq != nil:
-			return fmt.Sprintf("TailAnswer of %s: %s, retirement record %d", r.byID[v.Context], a.Refusal.Code, *a.Refusal.RetirementSeq)
+		case a.Challenge != nil && a.Challenge.Challenge.Retirement != nil:
+			return fmt.Sprintf("TailAnswer of %s: challenge %s, retirement record %d", r.byID[v.Context], a.Challenge.Challenge.Reason, a.Challenge.Challenge.Retirement.Seq)
 		case a.Result != nil && v.RestoredThrough != nil:
 			return fmt.Sprintf("TailAnswer of %s: stream %s at %d, restored_through %d", r.byID[v.Context], a.Result.MailboxStreamID, a.Result.TailSeq, *v.RestoredThrough)
 		case a.Result != nil:
@@ -338,8 +362,12 @@ func (r *replay) effect(s *sessionRig, e client.Effect) ([]client.Input, error) 
 		ans := listenerwire.CatchupTailAnswer{RequestID: e.Request.RequestID}
 		in := client.TailAnswer{Now: now, Context: e.Context}
 		if r.serviceRetired[c] {
-			seq := uint64(r.pre.retirement(c))
-			ans.Refusal = &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalRetired, RetirementSeq: &seq}
+			b, err := retiredBinding(c, r.ids[c], uint64(r.pre.retirement(c)), epochTime(r.post.now))
+			if err != nil {
+				return nil, err
+			}
+			r.challenged[c] = &b
+			ans.Challenge = &native.ContextChallenge{Change: e.Request.RequestID, Challenge: b}
 		} else {
 			ans.Result = &listenerwire.CatchupTailResult{
 				MailboxStreamID: streamName(r.post.sid), TailSeq: uint64(len(r.post.items)), TailAt: epochTime(r.post.now),
@@ -366,6 +394,15 @@ func (r *replay) effect(s *sessionRig, e client.Effect) ([]client.Input, error) 
 			return nil, fmt.Errorf("context %s registers, and the model holds no registration record of it", c)
 		}
 		k := r.post.clients[c]
+		if b := r.challenged[c]; b != nil {
+			if e.Request.Acknowledges == nil || !reflect.DeepEqual(*e.Request.Acknowledges, *b) {
+				return nil, fmt.Errorf("context %s registers again acknowledging %+v, want the binding of its tail check's challenge %+v", c, e.Request.Acknowledges, *b)
+			}
+			if !slices.Contains(r.retiredShown[c], b.Retirement.Seq) {
+				return nil, fmt.Errorf("context %s registers again before its host's report of the context_retired gap from %d", c, b.Retirement.Seq)
+			}
+			delete(r.challenged, c)
+		}
 		r.serviceRetired[c] = false
 		// The registration is answered under the state of the model's step that registered the
 		// context: registerN's, which the scope change's subscription follows, maybe after a
@@ -493,10 +530,13 @@ func (r *replay) showGap(c string, g client.Gap) error {
 			return fmt.Errorf("context %s showed a stored %s gap, which no model message is", c, g.Kind)
 		}
 	case g.Kind == native.GapKindStreamReplaced:
-		// The machine shows the change of identity itself, which covers no message: the model's
-		// store_loss gaps are the stream_replaced markers fan-out stores. The machine's view
+		// The machine shows the change of identity itself, from the tail answer that names the new
+		// identity, which can come a step before the model's client takes it: the model's store_loss
+		// of the messages the restore lost goes with that gap (settleFate). The machine's view
 		// restarts under the new identity with its watermark void.
 		r.voided[c] = true
+		through, ok := r.restoredThrough[r.post.sid]
+		r.replacedShown[c] = replacedGap{stream: g.MailboxStreamID, through: through, restored: ok}
 	case g.Kind == client.GapContextRetired:
 		r.retiredShown[c] = append(r.retiredShown[c], g.RetirementSeq)
 	case g.Kind == native.GapKindRetention:
@@ -524,6 +564,24 @@ func (r *replay) markGap(session string, srcs []int, kind string) {
 			r.fate[fateKey{session, i}] = kind
 		}
 	}
+}
+
+// retiredBinding is the binding of a challenge of context c, whose id is cid, read at at over a
+// head whose record in force is the retirement record at seq.
+func retiredBinding(c, cid string, seq uint64, at time.Time) (native.ContextBinding, error) {
+	ckey, err := native.ContextCkey(sessionOf(c), cid)
+	if err != nil {
+		return native.ContextBinding{}, err
+	}
+	history, err := native.ContextHistory("notifications-1", nil)
+	if err != nil {
+		return native.ContextBinding{}, err
+	}
+	state := sha256.Sum256(fmt.Appendf(nil, "retirement %d", seq))
+	return native.ContextBinding{
+		Context: ckey, Generation: "generation-1", Revision: seq, State: hex.EncodeToString(state[:]), History: history,
+		Reason: native.ContextChallengeRetired, Retirement: &native.ContextRetirementPair{Seq: seq, Stream: registrationStream}, At: at.UTC(),
+	}, nil
 }
 
 func (r *replay) view(c string) (client.ContextView, bool) {
@@ -569,7 +627,10 @@ func (r *replay) step(post *modelState) error {
 func (r *replay) drive() error {
 	pre, post := r.pre, r.post
 	switch post.action {
-	case "copyStep", "rebuildStep":
+	case "copyStep", "rebuildStep", "restartOwner":
+		// restartOwner, fan-out's restart under a new term, appends a message only where a
+		// restore stopped the owner: the stream_replaced markers of the contexts its checkpoint
+		// registers. Otherwise it writes only fan-out's owner key and fences.
 		if post.sid != pre.sid || len(post.items) < len(pre.items) {
 			return fmt.Errorf("%s replaced the mailbox stream", post.action)
 		}
@@ -753,6 +814,10 @@ func (r *replay) deliver(c string, f wireFrame) error {
 	if err != nil {
 		return err
 	}
+	if r.liveStream[c] == nil {
+		r.liveStream[c] = map[uint64]string{}
+	}
+	r.liveStream[c][uint64(f.seq)] = f.stream
 	return r.input(r.sessions[sessionOf(c)], client.LiveMessage{Now: r.clock, Context: r.ids[c], Header: h, Data: body})
 }
 
@@ -883,8 +948,23 @@ func (r *replay) noteViews() {
 		}
 	}
 	if r.post.action == "readNext" {
-		if c, err := r.post.pickedContext(); err == nil && r.pre.clients[c].reading && !r.post.clients[c].reading {
+		c, err := r.post.pickedContext()
+		if err != nil {
+			return
+		}
+		if r.pre.clients[c].reading && !r.post.clients[c].reading {
 			r.voided[c] = false
+		}
+		// The model's client takes a new mailbox_stream_id by starting its view again from the new
+		// stream's first copy, and drops every live frame it held: that read covers them. The
+		// machine keeps the frames of the new identity it buffers until its read's tail, which
+		// covers them too, so what it buffers is beyond the model's list, and the frames still on
+		// the wire never reach either side live.
+		if r.pre.clients[c].sid != r.post.clients[c].sid {
+			r.wire[c], r.dropped[c] = nil, nil
+			if v, ok := r.view(c); ok {
+				r.extra[c] = slices.Clone(v.Live[min(r.staleLive[c], len(v.Live)):])
+			}
 		}
 	}
 }
@@ -926,6 +1006,11 @@ func (r *replay) settleFate() error {
 			return fmt.Errorf("the machine showed %s a context_retired gap from %v, and the model registers it again at no step", c, shown)
 		}
 	}
+	if post.action == "readNext" && pre.clients[acting].sid != post.clients[acting].sid {
+		if err := r.takeIdentity(acting, keys); err != nil {
+			return err
+		}
+	}
 	// A retention gap the model gave is moot once the session holds the message.
 	for c, keys := range r.pending {
 		r.pending[c] = slices.DeleteFunc(keys, func(k fateKey) bool { _, ok := r.fate[k]; return ok })
@@ -935,6 +1020,46 @@ func (r *replay) settleFate() error {
 			return fmt.Errorf("the model's read of %s gave sources %v a retention gap, and the machine's read showed none", acting, srcsOf(p))
 		}
 		r.retentionShown[acting] = false
+	}
+	return nil
+}
+
+// takeIdentity checks the step at which the model's client of c takes a new mailbox_stream_id,
+// the one step where the replay maps the model's identity change to the machine's earlier one,
+// and gives the machine's fate the model's store_loss. keys are the model's fate keys after the
+// step.
+//
+// The model's read gives store_loss to the messages the restore lost at or below its
+// restored_through that the context accepts (lostFor). The stream_replaced gap the machine showed
+// stands for exactly those: it must name that identity, under the same restored_through, at this
+// step or at the earlier tail answer that named it, and the model may give no other message
+// store_loss at this step. The frames the machine keeps buffered across the new identity, which
+// the model's restarted read drops (noteViews), must be the new identity's alone: the machine
+// drops every frame that names another.
+func (r *replay) takeIdentity(c string, keys []fateKey) error {
+	pre, post := r.pre, r.post
+	k := post.clients[c]
+	want := replacedGap{stream: streamName(post.sid)}
+	if k.restoredThrough != noRestore {
+		want.through, want.restored = uint64(k.restoredThrough), true
+	}
+	if shown := r.replacedShown[c]; shown != want {
+		return fmt.Errorf("the model's client of %s takes the mailbox identity %+v, and the machine showed the stream_replaced gap %+v", c, want, shown)
+	}
+	delete(r.replacedShown, c)
+	for _, key := range keys {
+		if post.fate[key] != "store_loss" || pre.fate[key] == "store_loss" {
+			continue
+		}
+		if key.session != sessionOf(c) {
+			return fmt.Errorf("the model gives source %d of session %s store_loss at %s's new mailbox identity", key.src, key.session, c)
+		}
+		r.markGap(key.session, []int{key.src}, "store_loss")
+	}
+	for _, seq := range r.extra[c] {
+		if got := r.liveStream[c][seq]; got != streamName(post.sid) {
+			return fmt.Errorf("at %s's new mailbox identity %s the machine still buffers frame %d of %s", c, streamName(post.sid), seq, got)
+		}
 	}
 	return nil
 }

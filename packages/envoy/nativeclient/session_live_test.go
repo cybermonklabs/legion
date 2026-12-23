@@ -138,7 +138,7 @@ func newLiveRigForToken(t *testing.T, token native.TokenAnswer, service bool, se
 		ctx:      ctx,
 		mailbox:  mailbox,
 		clock:    clocktest.Held(),
-		host:     &fakeHost{calls: &recorded[hostCall]{}},
+		host:     newFakeHost(),
 		counts:   &recorded[nativeclient.Count]{},
 	}
 }
@@ -186,26 +186,31 @@ func (r *liveRig) recordRegistration(ctx string, token native.TokenAnswer) uint6
 }
 
 // unrecordedPosition writes the context's position as position does, under a registration
-// sequence no record of the test holds and with no head of the context, so the service answers the
-// context unknown and a session registers it again.
+// sequence no record of the test holds and with no head of the context, so the service challenges
+// the context over a missing head, which the host, holding the context's begun registration,
+// answers known, and a session reports the gap and registers it again.
 func (r *liveRig) unrecordedPosition() uint64 {
 	r.t.Helper()
 	r.registration = 1 << 20
 	return r.positionAt()
 }
 
-// positionAt writes the context's position under r.registration and returns its revision.
+// positionAt writes the context's position under r.registration, whose pair is that sequence
+// under the current ENVOY_NOTIFICATIONS identity's registration_stream, and returns its revision.
+// The host's record holds the context's begun registration from then on.
 func (r *liveRig) positionAt() uint64 {
 	r.t.Helper()
 	revision := r.writer.Position(liveSession, r.ctx, native.NativePosition{
-		MailboxStreamID: r.writer.MailboxIdentity(),
-		RegistrationSeq: r.registration,
-		SourceStreamID:  "source-stream",
-		SourceSeq:       1,
-		AccountedAt:     time.Now().UTC(),
-		Outcome:         native.OutcomeRegistered,
+		MailboxStreamID:    r.writer.MailboxIdentity(),
+		RegistrationSeq:    r.registration,
+		RegistrationStream: r.writer.RegistrationStream(),
+		SourceStreamID:     "source-stream",
+		SourceSeq:          1,
+		AccountedAt:        time.Now().UTC(),
+		Outcome:            native.OutcomeRegistered,
 	})
 	r.cluster.AwaitStreamStored(r.t, testnats.CatchupStoreAccount, positionsStream, 3, revision)
+	r.host.begin(r.ctx)
 	return revision
 }
 
@@ -939,8 +944,8 @@ func TestLibsVSendDialAFailedRetirementLeavesItsContextRegisteredAndTheEndCloses
 	if tail := r.tailOf(r.ctx); tail.Result == nil {
 		t.Fatalf("the failed context's tail answers %+v, want it registered", tail)
 	}
-	if tail := r.tailOf(moved); tail.Refusal == nil || tail.Refusal.Code != listenerwire.CatchupRefusalRetired {
-		t.Fatalf("the retired context's tail answers %+v, want retired", tail)
+	if tail := r.tailOf(moved); tail.Challenge == nil || tail.Challenge.Challenge.Reason != native.ContextChallengeRetired {
+		t.Fatalf("the retired context's tail answers %+v, want a retired challenge", tail)
 	}
 	if _, err := s.View(testwait.Context(t)); err == nil {
 		t.Fatal("the ended session still answers View")

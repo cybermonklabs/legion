@@ -1,0 +1,842 @@
+package nativeclient_test
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/nativeclient"
+)
+
+// The library's own encode and decode paths of each wire form it sends or receives, held to that
+// form's shared vector (go-v-library-codecs): a request goes out as the session's loop carries out
+// its effect (nativeclient.Apply) and its body is compared byte for byte with the vector, and an
+// answer is the vector's own text put on the request's reply subject, which the session decodes or
+// refuses. No test here builds a vector's value with the contracts' codecs, so a codec swapped for
+// a mutant in listenerwire changes what the library writes and reads, and the vector does not
+// move with it.
+
+// vectorDirs are the two directories of shared vector files.
+var (
+	nativeVectorDir  = filepath.Join("..", "..", "contracts", "fixtures", "envoy-native")
+	catchupVectorDir = filepath.Join("..", "listenerwire", "testdata", "catchup")
+)
+
+// vectorRow is row name of list in the shared vector file at path, by its fields.
+func vectorRow(t *testing.T, path, list, name string) map[string]json.RawMessage {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the vectors: %v", err)
+	}
+	var file map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &file); err != nil {
+		t.Fatalf("%s holds no JSON object: %v", path, err)
+	}
+	var rows []map[string]json.RawMessage
+	if err := json.Unmarshal(file[list], &rows); err != nil {
+		t.Fatalf("%s holds no list %s: %v", path, list, err)
+	}
+	for _, row := range rows {
+		var rowName string
+		if json.Unmarshal(row["name"], &rowName) == nil && rowName == name {
+			return row
+		}
+	}
+	t.Fatalf("%s's list %s holds no row %q", path, list, name)
+	return nil
+}
+
+// vectorText is field of row name of list in the shared vector file at path, a JSON string.
+func vectorText(t *testing.T, path, list, name, field string) string {
+	t.Helper()
+	var text string
+	if err := json.Unmarshal(vectorRow(t, path, list, name)[field], &text); err != nil {
+		t.Fatalf("row %q of %s's %s holds no text %s: %v", name, path, list, field, err)
+	}
+	return text
+}
+
+// catchupVector is the value of the valid catch-up vector name of wire type typeName.
+func catchupVector(t *testing.T, typeName, name string) string {
+	t.Helper()
+	return vectorText(t, filepath.Join(catchupVectorDir, typeName+".json"), "valid", name, "value")
+}
+
+// nativeVector is field of row name of list in the native vector file file.
+func nativeVector(t *testing.T, file, list, name, field string) string {
+	t.Helper()
+	return vectorText(t, filepath.Join(nativeVectorDir, file+".json"), list, name, field)
+}
+
+// sameBody fails t unless the session sent body p as want, the form's shared vector.
+func sameBody(t *testing.T, what string, p published, want string) {
+	t.Helper()
+	if string(p.msg.Data) != want {
+		t.Fatalf("the session sent %s as\n  %s\nwant the shared vector\n  %s", what, p.msg.Data, want)
+	}
+}
+
+// applied carries out effect e on the rig's session, as if its machine had returned it, and
+// returns the message the session published for it on subject, the nth there.
+func (r *sessionRig) applied(e nativeclient.Effect, subject string, nth int) published {
+	r.t.Helper()
+	if !nativeclient.Apply(r.s, e) {
+		r.t.Fatalf("the session took no %T", e)
+	}
+	return r.publishedOn(subject, nth)
+}
+
+// sentinels numbers the replies answerTaken puts on a token of no request.
+var sentinels atomic.Uint64
+
+// answerTaken puts body on the reply subject of request p, as the service answers p, and returns
+// the refusal the session counted for it, "" for an answer it took. A reply on a token of no
+// request follows it on the same connection, so the session's count of that reply, which comes
+// after it has taken or refused body, says when to look.
+func (r *sessionRig) answerTaken(p published, body string) string {
+	r.t.Helper()
+	before := r.countsOf(nativeclient.CountReplyRefused)
+	sentinel := fmt.Sprintf("%s.%032x", r.replyPrefix, sentinels.Add(1))
+	for _, msg := range []*nats.Msg{{Subject: p.msg.Reply, Data: []byte(body)}, {Subject: sentinel}} {
+		select {
+		case p.link.in <- msg:
+		default:
+			r.t.Fatal("the fake connection's buffer is full")
+		}
+	}
+	awaitRecorded(r.t, "the session's count of the reply after the answer", r.counts, func(all []nativeclient.Count) (bool, bool) {
+		return true, slices.ContainsFunc(all, func(c nativeclient.Count) bool {
+			return c.Reason == nativeclient.CountReplyUnmatched && c.Detail == sentinel
+		})
+	})
+	var refused []string
+	for _, c := range r.counts.all() {
+		if c.Reason == nativeclient.CountReplyRefused {
+			refused = append(refused, c.Detail)
+		}
+	}
+	if len(refused) > before {
+		return refused[len(refused)-1]
+	}
+	return ""
+}
+
+// requireTaken fails t unless the session took body as the answer of request p.
+func (r *sessionRig) requireTaken(what string, p published, body string) {
+	r.t.Helper()
+	if refused := r.answerTaken(p, body); refused != "" {
+		r.t.Fatalf("the session refused %s, the shared vector\n  %s\nas %s", what, body, refused)
+	}
+}
+
+// requireRefused fails t unless the session refused body as the answer of request p.
+func (r *sessionRig) requireRefused(what string, p published, body string) {
+	r.t.Helper()
+	if refused := r.answerTaken(p, body); refused == "" {
+		r.t.Fatalf("the session took %s, the shared vector\n  %s\nwhich its decoder refuses", what, body)
+	}
+}
+
+// serviceSubject is the rig's context's subject of catch-up verb.
+func (r *sessionRig) serviceSubject(verb listenerwire.CatchupVerb) string {
+	r.t.Helper()
+	subject, err := native.SessionServiceSubject(string(verb), session, r.ctx)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return subject
+}
+
+// The vectors' own ids, which a request built from a vector's values carries.
+const (
+	vectorRequestID = "0123456789abcdef0123456789abcdef"
+	vectorChange    = "5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5"
+)
+
+// vectorBinding is the binding of the catch-up vectors' retired challenge.
+func vectorBinding(t *testing.T) *native.ContextBinding {
+	t.Helper()
+	at, err := time.Parse(time.RFC3339Nano, "2026-12-19T18:37:33.314319Z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &native.ContextBinding{
+		Context:    "bc810f69d77e5d7ab656357692f81d23c30171b48dcca130b2ffd33b62d8d47a",
+		Generation: "8f2c4b1d9e0a7f3c5b6d2e1a0c9f8e7d",
+		Revision:   41,
+		State:      "7cf445f562c0f8b328f6156ee266ced106be5c85e7ecbdaa3202f38fb6722529",
+		History:    "9b0747af53831c5b69567598a883db4401637df5768a3f9f24b1cb57b4cbe79b",
+		Reason:     native.ContextChallengeRetired,
+		Retirement: &native.ContextRetirementPair{Seq: 977, Stream: "1f0e2d3c4b5a69788796a5b4c3d2e1f0"},
+		At:         at,
+	}
+}
+
+// Each catch-up request the session sends goes out as its shared vector's text, and each answer's
+// shared vector is taken as that request's answer: the tail check, the read, the inherited read,
+// the registration, a follow and an unfollow, the retirement and the dead letter, with the
+// catch-up gap, the challenge, the context commit answer and the context refusal they carry. Each
+// subtest is one form, and fails when that form's codec in listenerwire writes or reads a member
+// the vector does not hold. Catches: a library that writes or reads any of them through a codec of
+// its own, or through no codec at all, whose output the swap leaves where the vector is.
+func TestTheLibraryCodecsOfTheCatchupRequestsAndAnswers(t *testing.T) {
+	t.Parallel()
+	start := func(t *testing.T) *sessionRig {
+		t.Helper()
+		return startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
+	}
+
+	t.Run("CatchupTailRequest", func(t *testing.T) {
+		t.Parallel()
+		r := start(t)
+		subject := r.serviceSubject(listenerwire.CatchupVerbTail)
+		r.publishedOn(subject, 1)
+		p := r.applied(nativeclient.SendTail{Context: r.ctx, Request: listenerwire.CatchupTailRequest{RequestID: vectorRequestID}}, subject, 2)
+		sameBody(t, "the tail request", p, catchupVector(t, "CatchupTailRequest", "the request id"))
+		report := listenerwire.CatchupProgressReport{{Session: "ses_p1", LastSeq: 17}, {Session: "ses_p2", LastSeq: 42}}
+		p = r.applied(nativeclient.SendTail{Context: r.ctx, Request: listenerwire.CatchupTailRequest{RequestID: vectorRequestID, Progress: &report}}, subject, 3)
+		sameBody(t, "a heartbeat's tail request with its progress report", p, catchupVector(t, "CatchupTailRequest", "a heartbeat's progress report of two predecessors"))
+	})
+
+	t.Run("CatchupTailAnswer", func(t *testing.T) {
+		t.Parallel()
+		r := start(t)
+		subject := r.serviceSubject(listenerwire.CatchupVerbTail)
+		r.publishedOn(subject, 1)
+		for i, name := range []string{
+			"the identity, tail and time",
+			"a registered result with its registration",
+			"an identity a restore created, with restored_through below the tail",
+			"unavailable",
+			"retired",
+			"a retired challenge with its retirement pair and generation_seen",
+			"an unknown challenge with generation_seen",
+		} {
+			p := r.applied(nativeclient.SendTail{Context: r.ctx, Request: listenerwire.CatchupTailRequest{RequestID: vectorRequestID}}, subject, i+2)
+			r.requireTaken("the tail answer "+name, p, catchupVector(t, "CatchupTailAnswer", name))
+		}
+	})
+
+	t.Run("CatchupCatchupRequest", func(t *testing.T) {
+		t.Parallel()
+		r := start(t)
+		subject := r.serviceSubject(listenerwire.CatchupVerbCatchup)
+		seq, read := uint64(1186), uint64(1042)
+		p := r.applied(nativeclient.SendCatchup{Context: r.ctx, Request: listenerwire.CatchupCatchupRequest{RequestID: vectorRequestID, MailboxSeq: &seq}}, subject, 1)
+		sameBody(t, "an own-mailbox read", p, catchupVector(t, "CatchupCatchupRequest", "an own-mailbox read"))
+		p = r.applied(nativeclient.SendCatchup{Context: r.ctx, Request: listenerwire.CatchupCatchupRequest{RequestID: vectorRequestID, MailboxStreamID: "n7Kd2pQwZr9xLmTa", ReadSeq: &read}}, subject, 2)
+		sameBody(t, "a merged-view read", p, catchupVector(t, "CatchupCatchupRequest", "a merged-view read"))
+	})
+
+	t.Run("CatchupCatchupAnswer", func(t *testing.T) {
+		t.Parallel()
+		r := start(t)
+		subject := r.serviceSubject(listenerwire.CatchupVerbCatchup)
+		seq := uint64(1180)
+		for i, name := range []string{"a read to its tail with no gap", "a retention gap", "unavailable"} {
+			p := r.applied(nativeclient.SendCatchup{Context: r.ctx, Request: listenerwire.CatchupCatchupRequest{RequestID: vectorRequestID, MailboxSeq: &seq}}, subject, i+1)
+			r.requireTaken("the read's answer "+name, p, catchupVector(t, "CatchupCatchupAnswer", name))
+		}
+	})
+
+	t.Run("CatchupInheritedRequest", func(t *testing.T) {
+		t.Parallel()
+		r := start(t)
+		subject := r.serviceSubject(listenerwire.CatchupVerbInherited)
+		p := r.applied(nativeclient.SendInherited{Context: r.ctx, Request: listenerwire.CatchupInheritedRequest{
+			Request:  "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+			Progress: native.ProgressReport{{Session: "ses_p1", LastSeq: 17}, {Session: "ses_p2", LastSeq: 42}},
+		}}, subject, 1)
+		sameBody(t, "an inherited read", p, catchupVector(t, "CatchupInheritedRequest", "a read from the start of the chain, reporting two predecessors"))
+		p = r.applied(nativeclient.SendInherited{Context: r.ctx, Request: listenerwire.CatchupInheritedRequest{
+			Request:  "1a2b3c4d5e6f708192a3b4c5d6e7f809",
+			Progress: native.ProgressReport{{Session: "ses_p1", LastSeq: 17}},
+			From:     "ses_p3",
+		}}, subject, 2)
+		sameBody(t, "an inherited read that goes on", p, catchupVector(t, "CatchupInheritedRequest", "a read that goes on from the predecessor the answer before named"))
+	})
+
+	t.Run("CatchupInheritedAnswer", func(t *testing.T) {
+		t.Parallel()
+		r := start(t)
+		subject := r.serviceSubject(listenerwire.CatchupVerbInherited)
+		for i, name := range []string{"two covered predecessors, each with the last sequence sent", "a page that names the predecessor to go on from", "unavailable"} {
+			p := r.applied(nativeclient.SendInherited{Context: r.ctx, Request: listenerwire.CatchupInheritedRequest{Request: "0f1e2d3c4b5a69788796a5b4c3d2e1f0", Progress: native.ProgressReport{}}}, subject, i+1)
+			r.requireTaken("the inherited read's answer "+name, p, catchupVector(t, "CatchupInheritedAnswer", name))
+		}
+	})
+
+	t.Run("ContextChallengeReportKey", func(t *testing.T) {
+		t.Parallel()
+		r := start(t)
+		p := r.requestOf(listenerwire.CatchupVerbTail, 1)
+		body := catchupVector(t, "CatchupTailAnswer", "a retired challenge with its retirement pair and generation_seen")
+		r.requireTaken("the tail check's retired challenge", p, strings.Replace(body, `"`+vectorRequestID+`"`, `"`+memberText(t, p.msg.Data, "request_id")+`"`, 1))
+		gap := r.hostCall(1).gap
+		want := nativeVector(t, "context-records", "challenge_record_keys", "a retired binding", "key")
+		if gap == nil || gap.Kind != nativeclient.GapContextRetired || gap.RecordKey != want || gap.RetirementSeq != 977 {
+			t.Fatalf("the host's first call is the gap %+v, want context_retired at 977 keyed by the vector's record key %s", gap, want)
+		}
+	})
+
+	t.Run("CatchupContextCreation", func(t *testing.T) {
+		t.Parallel()
+		r := start(t)
+		p := r.requestOf(listenerwire.CatchupVerbTail, 1)
+		created := sha256.Sum256([]byte(catchupVector(t, "CatchupContextCreation", "a creation record")))
+		body := catchupVector(t, "CatchupTailAnswer", "an unknown challenge with generation_seen")
+		empty := sha256.Sum256(nil)
+		body = strings.Replace(body, `"`+hex.EncodeToString(empty[:])+`"`, `"`+hex.EncodeToString(created[:])+`"`, 1)
+		r.requireTaken("the tail check's unknown challenge over a creation record", p, strings.Replace(body, `"`+vectorRequestID+`"`, `"`+memberText(t, p.msg.Data, "request_id")+`"`, 1))
+		q := awaitRecorded(t, "the host's question over the missing head", r.host.questions, func(all []hostQuestion) (hostQuestion, bool) {
+			if len(all) == 0 {
+				return hostQuestion{}, false
+			}
+			return all[0], true
+		})
+		if q.context != r.ctx || q.seen == nil || !q.seen.Equal(time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)) {
+			t.Fatalf("the host was asked %+v, want context %s with the challenge's generation_seen", q, r.ctx)
+		}
+	})
+
+	t.Run("CatchupRegisterRequest", func(t *testing.T) {
+		t.Parallel()
+		r := start(t)
+		subject := r.serviceSubject(listenerwire.CatchupVerbRegister)
+		p := r.applied(nativeclient.SendRegistration{Context: r.ctx, Request: listenerwire.CatchupRegisterRequest{
+			RequestID: vectorRequestID, Change: vectorChange, Scope: "projects", Projects: []string{"INFRA", "LEGION"},
+			Topics: []string{"notifications.agent.INFRA.ses_a", "notifications.dispatch.issue.INFRA.INFRA-12.>", "notifications.github.cybermonklabs.legion.*.workflow_run.completed"},
+		}}, subject, 1)
+		sameBody(t, "a registration", p, catchupVector(t, "CatchupRegisterRequest", "a registration of three topics"))
+		p = r.applied(nativeclient.SendRegistration{Context: r.ctx, Request: listenerwire.CatchupRegisterRequest{
+			RequestID: vectorRequestID, Change: "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b", Scope: "projects", Projects: []string{"INFRA", "LEGION"},
+			Topics: []string{"notifications.agent.INFRA.ses_a"}, Acknowledges: vectorBinding(t),
+		}}, subject, 2)
+		sameBody(t, "an acknowledged registration", p, catchupVector(t, "CatchupRegisterRequest", "a registration that acknowledges a retired challenge's binding"))
+	})
+
+	t.Run("CatchupRegisterResult", func(t *testing.T) {
+		t.Parallel()
+		r := start(t)
+		p := r.applied(nativeclient.SendRegistration{Context: r.ctx, Request: listenerwire.CatchupRegisterRequest{
+			RequestID: vectorRequestID, Change: vectorChange, Scope: "projects", Projects: []string{"INFRA"}, Topics: []string{originTopic},
+		}}, r.serviceSubject(listenerwire.CatchupVerbRegister), 1)
+		r.requireTaken("the registration's result", p, catchupVector(t, "CatchupRegisterResult", "a first registration with no watermark"))
+	})
+
+	t.Run("ContextChallenge", func(t *testing.T) {
+		t.Parallel()
+		r := start(t)
+		subject := r.serviceSubject(listenerwire.CatchupVerbRegister)
+		for i, name := range []string{"a retired challenge, with the generation's stored time", "an unknown challenge before the generation's key exists"} {
+			p := r.applied(nativeclient.SendRegistration{Context: r.ctx, Request: listenerwire.CatchupRegisterRequest{
+				RequestID: vectorRequestID, Change: vectorChange, Scope: "projects", Projects: []string{"INFRA"}, Topics: []string{originTopic},
+			}}, subject, i+1)
+			r.requireTaken("the registration's challenge "+name, p, nativeVector(t, "context-records", "challenges", name, "value"))
+		}
+	})
+
+	t.Run("CatchupFollowRequest", func(t *testing.T) {
+		t.Parallel()
+		r := start(t)
+		p := r.applied(nativeclient.SendFollow{Context: r.ctx, Request: listenerwire.CatchupFollowRequest{
+			RequestID: vectorRequestID, Change: vectorChange, Topics: []string{"notifications.team.alpha"},
+		}}, r.serviceSubject(listenerwire.CatchupVerbFollow), 1)
+		sameBody(t, "a follow", p, catchupVector(t, "CatchupFollowRequest", "one topic"))
+	})
+
+	t.Run("CatchupUnfollowRequest", func(t *testing.T) {
+		t.Parallel()
+		r := start(t)
+		p := r.applied(nativeclient.SendUnfollow{Context: r.ctx, Request: listenerwire.CatchupUnfollowRequest{
+			RequestID: vectorRequestID, Change: vectorChange, Topics: []string{"notifications.team.alpha"},
+		}}, r.serviceSubject(listenerwire.CatchupVerbUnfollow), 1)
+		sameBody(t, "an unfollow", p, catchupVector(t, "CatchupUnfollowRequest", "one topic"))
+	})
+
+	t.Run("ContextCommitAnswerAndRefusal", func(t *testing.T) {
+		t.Parallel()
+		r := start(t)
+		subject := r.serviceSubject(listenerwire.CatchupVerbFollow)
+		follow := nativeclient.SendFollow{Context: r.ctx, Request: listenerwire.CatchupFollowRequest{RequestID: vectorRequestID, Change: vectorChange, Topics: []string{"notifications.team.alpha"}}}
+		commit := nativeVector(t, "context-records", "commit_answers", "a follow's commit answer, naming the registration in force", "value")
+		r.requireTaken("a follow's commit answer", r.applied(follow, subject, 1), strings.Replace(commit, `"0a1b2c3d4e5f60718293a4b5c6d7e8f9"`, `"`+vectorChange+`"`, 1))
+		for i, name := range []string{"refused as too_many_topics", "refused as unavailable", "refused as unknown"} {
+			r.requireTaken("a follow's refusal "+name, r.applied(follow, subject, i+2), nativeVector(t, "context-records", "refusals", name, "value"))
+		}
+	})
+
+	t.Run("CatchupRetireRequest", func(t *testing.T) {
+		t.Parallel()
+		r := start(t)
+		p := r.applied(nativeclient.SendRetirement{Context: r.ctx, Request: listenerwire.CatchupRetireRequest{RequestID: vectorRequestID, Change: vectorChange}},
+			r.serviceSubject(listenerwire.CatchupVerbRetire), 1)
+		sameBody(t, "a retirement", p, catchupVector(t, "CatchupRetireRequest", "the request id and the change id"))
+		r.requireTaken("the retirement's commit answer", p, nativeVector(t, "context-records", "commit_answers", "a registration's commit answer, its cut its registration_seq", "value"))
+	})
+
+	t.Run("CatchupDeadLetterRequestAndAnswer", func(t *testing.T) {
+		t.Parallel()
+		r := start(t)
+		subject := r.serviceSubject(listenerwire.CatchupVerbDeadLetter)
+		p := r.applied(nativeclient.SendDeadLetter{Context: r.ctx, Request: listenerwire.CatchupDeadLetterRequest{
+			RequestID: vectorRequestID, MailboxSeq: 1187, Reason: "agent_input_refused", Detail: "role_mailbox",
+		}}, subject, 1)
+		sameBody(t, "a dead letter", p, catchupVector(t, "CatchupDeadLetterRequest", "an agent-input refusal with its case"))
+		r.requireTaken("the dead letter's answer", p, catchupVector(t, "CatchupDeadLetterAnswer", "the dead letter's sequence"))
+		p = r.applied(nativeclient.SendDeadLetter{Context: r.ctx, Request: listenerwire.CatchupDeadLetterRequest{RequestID: vectorRequestID, MailboxSeq: 1, Reason: "host_refused"}}, subject, 2)
+		sameBody(t, "a dead letter with no detail", p, catchupVector(t, "CatchupDeadLetterRequest", "a refusal with no detail"))
+		r.requireTaken("the dead letter's refusal", p, catchupVector(t, "CatchupDeadLetterAnswer", "copy_not_found"))
+	})
+
+	t.Run("ContextPartAnswerAndManifest", func(t *testing.T) {
+		t.Parallel()
+		r := start(t)
+		subject := r.serviceSubject(listenerwire.CatchupVerbFollow)
+		topics := make([]string, listenerwire.CatchupTopicsMax)
+		for i := range topics {
+			topics[i] = fmt.Sprintf("notifications.team.t%d.", i)
+			topics[i] += strings.Repeat("x", listenerwire.CatchupTopicMaxBytes-len(topics[i]))
+		}
+		change := "0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+		if !nativeclient.Apply(r.s, nativeclient.SendFollow{Context: r.ctx, Request: listenerwire.CatchupFollowRequest{RequestID: vectorRequestID, Change: change, Topics: topics}}) {
+			t.Fatal("the session took no follow")
+		}
+		answer := nativeVector(t, "context-records", "part_answers", "no item stored", "value")
+		for n := 1; ; n++ {
+			p := r.publishedOn(subject, n)
+			if len(p.msg.Data) == 0 || p.msg.Data[0] == '{' {
+				want := nativeVector(t, "context-records", "manifests", "a follow's manifest", "value")
+				if got, wanted := memberNames(t, p.msg.Data), memberNames(t, []byte(want)); !slices.Equal(got, wanted) {
+					t.Fatalf("the follow's manifest %s names %q, want the shared vector's %q", p.msg.Data, got, wanted)
+				}
+				return
+			}
+			stored := fmt.Sprintf(`"stored":%d`, partItems(t, p.msg.Data))
+			r.requireTaken(fmt.Sprintf("the answer of part %d", n), p, strings.Replace(answer, `"stored":0`, stored, 1))
+		}
+	})
+}
+
+// memberNames is the name of each member of raw, one JSON object, at each depth, in order, each
+// array's items' named as its first item's are.
+func memberNames(t *testing.T, raw []byte) []string {
+	t.Helper()
+	var names []string
+	var walk func(prefix string, v any)
+	walk = func(prefix string, v any) {
+		switch v := v.(type) {
+		case orderedObject:
+			for _, m := range v {
+				names = append(names, prefix+m.name)
+				walk(prefix+m.name+".", m.value)
+			}
+		case []any:
+			if len(v) > 0 {
+				walk(prefix+"[].", v[0])
+			}
+		}
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	v, err := readOrdered(dec)
+	if err != nil {
+		t.Fatalf("%s is no JSON: %v", raw, err)
+	}
+	walk("", v)
+	return names
+}
+
+// orderedObject is a JSON object's members in the order its text holds them.
+type orderedObject []struct {
+	name  string
+	value any
+}
+
+// readOrdered reads one JSON value from dec, each object as an orderedObject.
+func readOrdered(dec *json.Decoder) (any, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	switch tok {
+	case json.Delim('{'):
+		var object orderedObject
+		for dec.More() {
+			name, err := dec.Token()
+			if err != nil {
+				return nil, err
+			}
+			value, err := readOrdered(dec)
+			if err != nil {
+				return nil, err
+			}
+			object = append(object, struct {
+				name  string
+				value any
+			}{name.(string), value})
+		}
+		_, err := dec.Token()
+		return object, err
+	case json.Delim('['):
+		var items []any
+		for dec.More() {
+			item, err := readOrdered(dec)
+			if err != nil {
+				return nil, err
+			}
+			items = append(items, item)
+		}
+		_, err := dec.Token()
+		return items, err
+	}
+	return tok, nil
+}
+
+// partItems is how many items part request body carries: the vector file's layout of a part
+// request, a version byte and the change id's 32 characters, then each item as its kind's byte,
+// its part index and its length as unsigned 64-bit big-endian integers, and its bytes.
+func partItems(t *testing.T, body []byte) int {
+	t.Helper()
+	rest := body[min(len(body), 33):]
+	n := 0
+	for len(rest) > 0 {
+		if len(rest) < 17 {
+			t.Fatalf("the part request ends in the middle of an item's head")
+		}
+		size := binary.BigEndian.Uint64(rest[9:17])
+		if uint64(len(rest)-17) < size {
+			t.Fatalf("the part request ends in the middle of an item's bytes")
+		}
+		rest = rest[17+size:]
+		n++
+	}
+	return n
+}
+
+// Each role service request the session sends goes out as its shared vector's text, and each
+// answer's shared vector is taken as that request's answer: the ordered role read with its gaps,
+// a role receipt and a refusal receipt with their answer, and a lease read with its answer, whose
+// fields in another order the session refuses. Catches: a library that writes or reads any of
+// them through a codec of its own, or that reads a lease read's members in any order.
+func TestTheLibraryCodecsOfTheRoleRequestsAndAnswers(t *testing.T) {
+	t.Parallel()
+	start := func(t *testing.T) *sessionRig {
+		t.Helper()
+		return startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
+	}
+
+	t.Run("RoleCatchupRequestAndAnswer", func(t *testing.T) {
+		t.Parallel()
+		r := start(t)
+		subject, err := native.RoleCatchupSubject(session, r.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		read := nativeclient.SendRoleCatchup{Context: r.ctx, Request: native.RoleCatchupRequest{
+			Request: "8c7b6a5948372615f4e3d2c1b0a99887", Project: "INFRA", Role: "legion-infra-architect", Position: 20, MaxFrames: 100, MaxBytes: 1048576,
+		}}
+		name := "a request from a context of the holder's session naming project INFRA and its role, at the requested position 20"
+		p := r.applied(read, subject, 1)
+		sameBody(t, "an ordered role read", p, nativeVector(t, "role-catchup", "requests", name, "encoded"))
+		for i, name := range []string{
+			"an answer naming its last frame's sequence, carrying an expired gap, a lost gap, a scalar retention gap, an expired gap at or below the requested position and the retention descriptor (10, 30]",
+			"an answer of a read that sent no frame, naming the requested position, with no gap",
+		} {
+			if i > 0 {
+				p = r.applied(read, subject, i+1)
+			}
+			r.requireTaken("the role read's answer "+name, p, nativeVector(t, "role-catchup", "answers", name, "encoded"))
+		}
+	})
+
+	t.Run("RoleReceiptRequestAndAnswer", func(t *testing.T) {
+		t.Parallel()
+		r := start(t)
+		subject, err := native.RoleSessionSubject(native.RoleSessionVerbReceipt, session, r.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := r.applied(nativeclient.SendReceipt{Context: r.ctx, Attempt: 1, Request: native.RoleReceiptRequest{
+			Role: "legion-infra-controller", Project: "INFRA", ReceiptSeq: 30, HolderGeneration: 2, HolderEpoch: 7,
+		}}, subject, 1)
+		sameBody(t, "a role receipt", p, nativeVector(t, "role-receipt-request", "requests", "a receipt of message 30 of a project's role mailbox at the epoch pair (2, 7)", "request"))
+		r.requireTaken("the receipt's answer", p, nativeVector(t, "receipts", "answers", "a new commit of receipt 30 answers success with the project's position 30", "answer"))
+		p = r.applied(nativeclient.SendReceipt{Context: r.ctx, Attempt: 2, Request: native.RoleReceiptRequest{
+			Role: "legion-infra-controller", Project: "INFRA", ReceiptSeq: 31, HolderGeneration: 2, HolderEpoch: 7,
+			Refusal: &native.RoleReceiptRefusal{Reason: "agent_input_refused", Detail: "other_session"},
+		}}, subject, 2)
+		sameBody(t, "a refusal receipt", p, nativeVector(t, "role-receipt-request", "requests", "a refusal receipt of an agent-input copy for another session, naming its case", "request"))
+	})
+
+	t.Run("RoleLeaseReadRequestAndRead", func(t *testing.T) {
+		t.Parallel()
+		r := start(t)
+		subject, err := native.RoleSessionSubject(native.RoleSessionVerbRead, session, r.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lease := nativeclient.ReadLease{Context: r.ctx, Attempt: 1, Request: native.RoleLeaseReadRequest{Role: "legion-infra-controller", Project: "INFRA"}}
+		p := r.applied(lease, subject, 1)
+		sameBody(t, "a lease read", p, nativeVector(t, "role-lease-read", "requests", "a read of a project's role lease", "request"))
+		r.requireTaken("the lease read's answer", p, nativeVector(t, "role-lease-read", "reads", "a lease a live holder's client instance holds, served by the role service", "read"))
+		p = r.applied(lease, subject, 2)
+		r.requireRefused("a lease read's answer with its fields in another order", p, nativeVector(t, "role-lease-read", "reads", "the fields in another order", "read"))
+	})
+}
+
+// memberText is the text of member name of raw, one JSON object, failing t where it holds none.
+func memberText(t *testing.T, raw []byte, name string) string {
+	t.Helper()
+	var object map[string]json.RawMessage
+	var text string
+	if err := json.Unmarshal(raw, &object); err != nil || json.Unmarshal(object[name], &text) != nil {
+		t.Fatalf("%s holds no text member %s", raw, name)
+	}
+	return text
+}
+
+// A send of the session's own goes out as the shared vectors say at each step: its reservation
+// request, its envelope's body, which the stream stores, and its settle, each byte for byte as its
+// vector once the request id the session drew for it stands in the vector's place; the
+// reservation's and the settle's answers, each the vector's text under that request id, are taken.
+// Catches: a library that writes or reads a reservation, a settle or an envelope through a codec of
+// its own.
+func TestTheLibraryCodecsOfASend(t *testing.T) {
+	t.Parallel()
+	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
+	absent := nativeVector(t, "envelope", "formats", "absent", "body")
+	env := listenerwire.Envelope{
+		EventID: "event", Source: "agent", SourceEventID: "source", Topic: "notifications.agent.INFRA.ses_b", DedupeKey: "dedupe",
+		IssuedAt: 1, PayloadSummary: "message", TraceID: "trace", Sender: &listenerwire.EnvelopeSender{SessionID: "ses_a"},
+	}
+	type result struct {
+		sent nativeclient.Sent
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		sent, err := r.s.Send(testwait.Context(t), env.Topic, native.MsgIDPublicationID("00112233445566778899aabbccddeeff"), env)
+		done <- result{sent, err}
+	}()
+	call := func(nth int) *serviceCall {
+		return awaitRecorded(t, fmt.Sprintf("the send's request %d", nth), r.requests, func(all []*serviceCall) (*serviceCall, bool) {
+			if len(all) < nth {
+				return nil, false
+			}
+			return all[nth-1], true
+		})
+	}
+	asVector := func(c *serviceCall, vector string, own ...string) string {
+		t.Helper()
+		got := string(c.data)
+		for _, name := range own {
+			member := func(raw []byte) string { return fmt.Sprintf("%q:%q", name, memberText(t, raw, name)) }
+			got = strings.Replace(got, member(c.data), member([]byte(vector)), 1)
+		}
+		return got
+	}
+	answer := func(c *serviceCall, vector string) {
+		c.answer <- []byte(strings.Replace(vector, `"`+vectorRequestID+`"`, `"`+memberText(t, c.data, "request_id")+`"`, 1))
+	}
+
+	reserve := call(1)
+	want := catchupVector(t, "CatchupReserveRequest", "an agent's message")
+	if got := asVector(reserve, want, "request_id"); got != want {
+		t.Fatalf("the reservation went as\n  %s\nwant the shared vector, under the session's request id\n  %s", reserve.data, want)
+	}
+	answer(reserve, catchupVector(t, "CatchupReserveAnswer", "a counted reservation"))
+	stored := awaitRecorded(t, "the send's store", r.stores, func(all []storeCall) (storeCall, bool) {
+		if len(all) == 0 {
+			return storeCall{}, false
+		}
+		return all[0], true
+	})
+	if string(stored.body) != absent {
+		t.Fatalf("the send stored\n  %s\nwant the shared vector\n  %s", stored.body, absent)
+	}
+	settle := call(2)
+	want = catchupVector(t, "CatchupSettleRequest", "stored")
+	if got := asVector(settle, want, "request_id", "instance"); got != want {
+		t.Fatalf("the settle went as\n  %s\nwant the shared vector, under the session's request id and the reservation's instance\n  %s", settle.data, want)
+	}
+	answer(settle, catchupVector(t, "CatchupSettleAnswer", "given back"))
+	got := testwait.Receive(t, "the send", done)
+	if got.err != nil || !got.sent.Counted || !got.sent.Settled || !got.sent.Refunded {
+		t.Fatalf("Send = %+v, %v; want a counted send whose settle gave the charge back", got.sent, got.err)
+	}
+}
+
+// frameVector is row name of list in the native vector file file: the header block a frame of it
+// carries, its headers and the headers a republish adds, and the frame it decodes to, nil for one
+// the decoder refuses.
+func frameVector(t *testing.T, file, list, name string) (map[string][]string, map[string]any) {
+	t.Helper()
+	row := vectorRow(t, filepath.Join(nativeVectorDir, file+".json"), list, name)
+	header := map[string][]string{}
+	for _, field := range []string{"headers", "republish"} {
+		var pairs [][2]string
+		if raw, ok := row[field]; ok {
+			if err := json.Unmarshal(raw, &pairs); err != nil {
+				t.Fatalf("frame %q holds no header list %s: %v", name, field, err)
+			}
+		}
+		for _, pair := range pairs {
+			header[pair[0]] = append(header[pair[0]], pair[1])
+		}
+	}
+	var frame map[string]any
+	if decoded, ok := row["frame"]; ok {
+		if err := json.Unmarshal(decoded, &frame); err != nil {
+			t.Fatalf("frame %q holds no decoded frame: %v", name, err)
+		}
+	}
+	return header, frame
+}
+
+// vectorNames is the name of each row of list in the native vector file file.
+func vectorNames(t *testing.T, file, list string) []string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(nativeVectorDir, file+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lists map[string]json.RawMessage
+	var rows []struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(raw, &lists); err != nil || json.Unmarshal(lists[list], &rows) != nil {
+		t.Fatalf("%s holds no list %s", file, list)
+	}
+	var names []string
+	for _, row := range rows {
+		names = append(names, row.Name)
+	}
+	return names
+}
+
+// vectorMachine is a machine of session sid holding context ctx, at position, or none for nil.
+func vectorMachine(t *testing.T, sid, ctx string, position *native.NativePosition) *nativeclient.Machine {
+	t.Helper()
+	ids := 0
+	m, err := nativeclient.NewMachine(nativeclient.Config{
+		Session:      sid,
+		Contexts:     []nativeclient.ContextConfig{{ID: ctx, Scope: "scope-o", Projects: []string{"INFRA"}, Topics: []string{originTopic}, Position: position, Activated: position != nil}},
+		NewRequestID: func() string { ids++; return fmt.Sprintf("%032x", ids) },
+		NewChangeID:  func() (string, error) { return drawnChange(1), nil },
+	})
+	if err != nil {
+		t.Fatalf("NewMachine: %v", err)
+	}
+	return m
+}
+
+// The library takes each frame the vectors hold that the decoder takes, live or from catch-up, of a
+// session or a role mailbox, copy, marker or gap, fan-out's markers and the frames of an inherited
+// and of an ordered role read among them, with no refusal of its header block, and refuses each
+// frame the decoder refuses; and a republished copy of the session's own mailbox, its header block
+// the vector's and its body the envelope vector's, reaches the host with the vector's publication
+// digest, origin and envelope. Catches: a library that reads a frame's header block or a copy's
+// envelope through a codec of its own, or takes a frame the decoder refuses.
+func TestTheLibraryCodecsOfTheFramesItTakes(t *testing.T) {
+	t.Parallel()
+	ctx := contextID(t, "scope-o")
+	for _, list := range [][2]string{{"frames", "decodes"}, {"frames", "fanout_markers"}, {"inherited-read", "frames"}, {"role-catchup", "frames"}} {
+		for _, name := range vectorNames(t, list[0], list[1]) {
+			header, frame := frameVector(t, list[0], list[1], name)
+			sid := "ses_a"
+			if s, ok := frame["mailbox_session"].(string); ok {
+				sid = s
+			}
+			effects := vectorMachine(t, sid, ctx, nil).Step(nativeclient.LiveMessage{Now: t0, Context: ctx, Header: header})
+			refused := slices.ContainsFunc(all[nativeclient.Count](effects), func(c nativeclient.Count) bool { return c.Reason == nativeclient.CountFrameRefused })
+			if refused != (frame == nil) {
+				t.Errorf("the library refused %s's frame %q: %t, want %t, among %s", list[0], name, refused, frame == nil, show(effects))
+			}
+		}
+	}
+
+	name := "a republished frame of a session copy, carrying the stored copy's Nats-TTL: 72h"
+	header, frame := frameVector(t, "frames", "decodes", name)
+	sid, mailboxCtx, stream := frame["mailbox_session"].(string), frame["mailbox_context"].(string), frame["mailbox_stream_id"].(string)
+	mailbox := frame["subject"].(string)
+	var last uint64
+	if _, err := fmt.Sscan(frame["last_sequence"].(string), &last); err != nil {
+		t.Fatal(err)
+	}
+	stamp, err := time.Parse(time.RFC3339Nano, header[native.HeaderNatsTimeStamp][0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := stamp.Add(time.Second)
+	m := vectorMachine(t, sid, mailboxCtx, &native.NativePosition{
+		MailboxStreamID: stream, MailboxSubject: mailbox, MailboxSeq: last, RegistrationSeq: registrationSeq, RegistrationStream: registrationStream,
+		ReadSeq: last, SourceStreamID: sourceStream, SourceSeq: last, AccountedSeq: last, AccountedAt: stamp, Outcome: native.OutcomeHandled,
+	})
+	tail := one[nativeclient.SendTail](t, m.Step(nativeclient.Subscribed{Now: now, Context: mailboxCtx}))
+	read := one[nativeclient.SendCatchup](t, m.Step(nativeclient.TailAnswer{Now: now, Context: mailboxCtx, Answer: listenerwire.CatchupTailAnswer{
+		RequestID: tail.Request.RequestID,
+		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: stream, TailSeq: last, TailAt: now, Registration: tailRegistration(stream, now)},
+	}}))
+	m.Step(nativeclient.CatchupAnswer{Now: now, Context: mailboxCtx, Answer: listenerwire.CatchupCatchupAnswer{
+		RequestID: read.Request.RequestID,
+		Result:    &listenerwire.CatchupFramesResult{MailboxStreamID: stream, TailSeq: last, TailAt: now, LastFrameSeq: last},
+	}})
+	body := nativeVector(t, "envelope", "formats", "absent", "body")
+	effects := m.Step(nativeclient.LiveMessage{Now: now, Context: mailboxCtx, Header: header, Data: []byte(body)})
+	delivered := one[nativeclient.Deliver](t, effects).Copy
+	copyOf := frame["item"].(map[string]any)["copy"].(map[string]any)
+	if delivered.PublicationDigest != copyOf["publication_digest"] || delivered.Origin.Subject != copyOf["origin_subject"] || delivered.Origin.Project != copyOf["origin_project"] {
+		t.Fatalf("the host got copy %+v, want the vector's digest %v and origin %v of %v", delivered, copyOf["publication_digest"], copyOf["origin_subject"], copyOf["origin_project"])
+	}
+	if e := delivered.Envelope; e.EventID != "event" || e.Topic != "notifications.agent.INFRA.ses_b" || e.Sender == nil || e.Sender.SessionID != "ses_a" {
+		t.Fatalf("the host got envelope %+v, want the envelope vector's", e)
+	}
+}
+
+// The library reads each native position of position.json from a direct get's answer whose body
+// is the vector's value: the position it holds, byte for byte as stored, with the vector's
+// sequences. Catches: a library that reads a position through a codec of its own.
+func TestTheLibraryCodecsOfAPositionItReads(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"a context after a handled copy", "an accounted position past a copy the merged view excludes, before activation"} {
+		row := vectorRow(t, filepath.Join(nativeVectorDir, "position.json"), "native", name)
+		var sid, ctx, value string
+		var record struct {
+			MailboxSeq uint64 `json:"mailbox_seq"`
+			ReadSeq    uint64 `json:"read_seq"`
+		}
+		for field, into := range map[string]any{"sid": &sid, "ctx": &ctx, "value": &value, "record": &record} {
+			if err := json.Unmarshal(row[field], into); err != nil {
+				t.Fatalf("position %q holds no %s: %v", name, field, err)
+			}
+		}
+		key, err := native.NativePositionKeySubject(sid, ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		msg := &nats.Msg{Data: []byte(value), Header: nats.Header{
+			native.HeaderNatsStream: {"KV_" + native.PositionsBucket}, native.HeaderNatsSubject: {key},
+			native.HeaderNatsSequence: {"12"}, native.HeaderNatsTimeStamp: {"2026-12-01T12:00:00Z"},
+		}}
+		read, err := nativeclient.PositionAnswer(key, msg)
+		if err != nil || read.Position == nil || string(read.Value) != value || read.Position.MailboxSeq != record.MailboxSeq || read.Position.ReadSeq != record.ReadSeq {
+			t.Fatalf("the library read position %q as %+v (%v), want the vector's at mailbox_seq %d, read_seq %d", name, read, err, record.MailboxSeq, record.ReadSeq)
+		}
+	}
+}

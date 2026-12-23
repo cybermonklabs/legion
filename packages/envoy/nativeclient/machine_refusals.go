@@ -11,18 +11,20 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// Permanent refusals: a copy the host must never see, a family copy native.ReadOrigin refuses or
-// one whose body is no envelope, takes its place in order like any copy, and goes to the catch-up
-// service's dead-letter intake instead of the host. Its position moves past it, with outcome
-// refused, only once an answer with a result says the dead letter is durable, so a refused copy is
-// never lost in silence and never counts as handled; and it never stalls a read, since its frame
-// keeps its place in the read's chain. An unavailable answer asks again after its interval, and an
-// attempt with no answer within R, or one the driver could not send, asks again under a new request
-// id. A refusal is sent only while the context holds the identity its frame names, so the sequence
-// the service reads is the refused copy's; a new identity drops it, and the view that restarts
-// under that identity meets the copy again. A role mailbox's refused copy goes to the role service
-// instead, as a refusal receipt in its receipt order (machine_roles.go): only the role service
-// moves a role mailbox's position, so catch-up's intake would leave the mailbox stopped at it.
+// Permanent refusals: a copy the host must never see, a family copy native.ReadOrigin refuses, one
+// whose body is no envelope, or one whose envelope names a source native.PublisherSourceAllowed
+// refuses on its Envoy-Origin-Subject, takes its place in order like any copy, and goes to the
+// catch-up service's dead-letter intake instead of the host. Its position moves past it, with
+// outcome refused, only once an answer with a result says the dead letter is durable, so a refused
+// copy is never lost in silence and never counts as handled; and it never stalls a read, since its
+// frame keeps its place in the read's chain. An unavailable answer asks again after its interval,
+// and an attempt with no answer within R, or one the driver could not send, asks again under a new
+// request id. A refusal is sent only while the context holds the identity its frame names, so the
+// sequence the service reads is the refused copy's; a new identity drops it, and the view that
+// restarts under that identity meets the copy again. A role mailbox's refused copy goes to the role
+// service instead, as a refusal receipt in its receipt order (machine_roles.go): only the role
+// service moves a role mailbox's position, so catch-up's intake would leave the mailbox stopped at
+// it.
 
 // deadLetter is one permanent refusal: why, and for a session mailbox's copy the attempt the
 // dead-letter intake has in progress. A role mailbox's copy carries its reason and detail in its
@@ -53,6 +55,12 @@ func originRefusal(err error) *deadLetter {
 // with err.
 func envelopeRefusal(err error) *deadLetter {
 	return &deadLetter{reason: CountEnvelopeRefused, detail: deadLetterDetail(err.Error())}
+}
+
+// forgedSourceRefusal is the permanent refusal of a copy whose envelope names source, which
+// native.PublisherSourceAllowed refuses on the copy's Envoy-Origin-Subject.
+func forgedSourceRefusal(source string) *deadLetter {
+	return &deadLetter{reason: CountForgedSource, detail: source}
 }
 
 // deadLetterDetail is text as a dead letter's detail holds it: valid UTF-8 with no control

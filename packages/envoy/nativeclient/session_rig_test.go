@@ -300,21 +300,64 @@ type published struct {
 	msg  *nats.Msg
 }
 
-// hostCall is one call of the host: a copy, a gap or a control.
+// hostCall is one call of the host: a copy, a gap, a refusal notice or a control.
 type hostCall struct {
 	copy    *nativeclient.Copy
 	gap     *nativeclient.Gap
+	refusal *nativeclient.RefusalNotice
 	control *nativeclient.AgentStreamControl
 	newer   *nativeclient.NewerFormatCopy
 }
 
+// hostQuestion is one question the host was asked over a missing head, and its answer, or none
+// (silent).
+type hostQuestion struct {
+	session, context string
+	seen             *time.Time
+	isNew            bool
+	silent           bool
+}
+
+// hostWithheld is one count of withheld copies the host was told.
+type hostWithheld struct {
+	session, context string
+	count            uint64
+}
+
 // fakeHost records each call and answers HostApplied, and a request control with answer. With
 // hold set, Handle returns only once hold closes, whatever its context does: a host slow to return,
-// which holds the session's teardown.
+// which holds the session's teardown. It answers the question over a missing head by the contexts
+// whose registration it began before this session's, as for each context a test gives a position
+// (begin): known for one of them, new for any other; the first silent questions it leaves
+// unanswered until their ctx ends, and records as no answer.
 type fakeHost struct {
-	calls  *recorded[hostCall]
-	answer []byte
-	hold   chan struct{}
+	calls     *recorded[hostCall]
+	questions *recorded[hostQuestion]
+	withheld  *recorded[hostWithheld]
+	answer    []byte
+	hold      chan struct{}
+
+	mu     sync.Mutex
+	begun  map[string]bool
+	silent int
+}
+
+func newFakeHost() *fakeHost {
+	return &fakeHost{calls: &recorded[hostCall]{}, questions: &recorded[hostQuestion]{}, withheld: &recorded[hostWithheld]{}, begun: map[string]bool{}}
+}
+
+// begin records that the host began the registration of context ctx.
+func (h *fakeHost) begin(ctx string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.begun[ctx] = true
+}
+
+// isBegun says whether the host began the registration of context ctx.
+func (h *fakeHost) isBegun(ctx string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.begun[ctx]
 }
 
 func (h *fakeHost) Handle(_ context.Context, c nativeclient.Copy) (nativeclient.HostOutcome, error) {
@@ -327,6 +370,31 @@ func (h *fakeHost) Handle(_ context.Context, c nativeclient.Copy) (nativeclient.
 
 func (h *fakeHost) ReportGap(_ context.Context, g nativeclient.Gap) (nativeclient.HostOutcome, error) {
 	h.calls.add(hostCall{gap: &g})
+	return nativeclient.HostApplied, nil
+}
+
+func (h *fakeHost) ContextIsNew(ctx context.Context, session, cid string, seen *time.Time) (bool, error) {
+	h.mu.Lock()
+	if h.silent > 0 {
+		h.silent--
+		h.mu.Unlock()
+		h.questions.add(hostQuestion{session: session, context: cid, seen: seen, silent: true})
+		<-ctx.Done()
+		return false, ctx.Err()
+	}
+	isNew := !h.begun[cid]
+	h.mu.Unlock()
+	h.questions.add(hostQuestion{session: session, context: cid, seen: seen, isNew: isNew})
+	return isNew, nil
+}
+
+func (h *fakeHost) WithheldCopies(_ context.Context, session, ctx string, count uint64) error {
+	h.withheld.add(hostWithheld{session: session, context: ctx, count: count})
+	return nil
+}
+
+func (h *fakeHost) RefusalNotice(_ context.Context, n nativeclient.RefusalNotice) (nativeclient.HostOutcome, error) {
+	h.calls.add(hostCall{refusal: &n})
 	return nativeclient.HostApplied, nil
 }
 
@@ -375,7 +443,7 @@ func startSessionRig(t *testing.T, position *native.NativePosition, configure fu
 		t:         t,
 		clock:     clocktest.New(t0),
 		bucket:    &fakeBucket{revision: 6},
-		host:      &fakeHost{calls: &recorded[hostCall]{}},
+		host:      newFakeHost(),
 		counts:    &recorded[nativeclient.Count]{},
 		published: &recorded[published]{},
 		presence:  &recorded[native.Presence]{},
@@ -388,6 +456,9 @@ func startSessionRig(t *testing.T, position *native.NativePosition, configure fu
 	}
 	r.ctx = contextID(t, "scope-o")
 	r.mailbox = mailboxOf(t, r.ctx)
+	if position != nil {
+		r.host.begin(r.ctx)
+	}
 	var err error
 	if r.live, err = native.SessionLiveSubject(session, r.ctx); err != nil {
 		t.Fatal(err)
