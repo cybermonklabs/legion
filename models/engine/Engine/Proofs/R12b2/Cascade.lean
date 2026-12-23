@@ -1868,7 +1868,7 @@ private theorem KeepsCut.append {rules other : Rules} {cut size length : Nat}
     {allowed : RuleRunner.NativeUrgency.permits rules (p.state size) label}
     (bound : cut ≤ size) (prior : KeepsCut p target cut) :
     KeepsCut (appendNative p part label next move allowed) target cut :=
-  KeepsCut.trans (fun n h =>
+  KeepsCut.trans (fun _ h =>
     ⟨Contracts.Proofs.R12b2.appendNativeState p move allowed (Nat.le_trans h bound),
      Contracts.Proofs.R12b2.appendNativeSender p move allowed (Nat.le_trans h bound)⟩) prior
 
