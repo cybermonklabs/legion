@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -130,30 +131,30 @@ const (
 // A held task stands at a joined step: the tester leads at step 2 and the reviewer runs together
 // with it at step 3 (plan_steps.together), each on its own open run and claim. The owner's
 // acceptance at step 4 runs on its own, past the group's end, with no run and no report taken: the
-// group ends before it (v_group_end, 3). The migration reads each member of the group whose report
-// the join has not taken (plan_tasks.join_reported), and takes work only from a member whose claim
-// the hold stopped (v_join_recovered): a failed claim, or one the idle rule released (suspended_by
-// released) given an entry below its run's, or its run's entry in another tree, as admit's entry
-// rule reads it (entryCovered). It stops at no group: where no member is the one the hold stopped,
-// it releases the task with no start, and the architect decides.
-//   - tester_lead_failed and tester_lead_failed_with_the_reviewer_unreported: the tester's saved
-//     entry 3 is resent with its task, under a new obligation; the reviewer member stays as it was,
-//     whether the join took its report or not.
-//   - tester_lead_released_below_its_entry: the tester's entry 3 is resent once, as for
-//     tester_lead_failed.
-//   - reviewer_member_failed, reviewer_member_released_below_its_entry and
-//     reviewer_member_released_at_its_entry_in_another_tree: the reviewer's saved entry 5, which its
-//     step did not complete, is resent with its task under a new obligation, as the tester's is.
-//     The tester lead's run, claim and obligations stay as they were.
-//   - every_member_live, tester_lead_released_at_its_entry, reviewer_member_released_at_its_entry
-//     and reviewer_member_released_above_its_entry: each member holds its run under a live claim, or
-//     under one the idle rule released given its run's entry in its own tree or a later entry, which
-//     holds that entry's work, so the migration writes no start and no obligation.
-//   - reported_member_not_live: the join took the reviewer's report and its claim is suspended. A
-//     reported member needs no start, so the migration writes none.
-//   - reviewer_member_suspended and lead_suspended: the daemon suspended the unreported reviewer's
-//     claim, or the tester lead's while the join took the reviewer's report. No member is the one
-//     the hold stopped, so the migration writes no start and no obligation, and raises nothing.
+// group ends before it (v_group_end, 3). The workflow core of this release walks a task's steps one
+// place at a time: its first settle ends each run at a place the task does not stand at and
+// withdraws what that run is owed (core/workflow's endOverRuns), so a member past the lead whose
+// report the join has not taken (plan_tasks.join_reported) could never report to the join. The
+// migration stops at such a member on its open run, naming the issue, the task and the member's
+// place and role, whatever the members' claims, and writes nothing:
+//   - tester_lead_failed_with_the_reviewer_unreported, reviewer_member_failed,
+//     reviewer_member_released_below_its_entry, reviewer_member_released_at_its_entry_in_another_tree,
+//     every_member_live, reviewer_member_released_at_its_entry,
+//     reviewer_member_released_above_its_entry and reviewer_member_suspended, and
+//     reviewer_member_failed_under_plan_sinks beneath the issue's hold for its plan's unrecorded
+//     needs.
+//
+// Where the join took the reviewer's report, the migration reads the lead alone, and takes work
+// from it only where the hold stopped its claim: a failed claim, or one the idle rule released
+// (suspended_by released) given an entry below its run's, or its run's entry in another tree, as
+// admit's entry rule reads it (entryCovered). Where the hold stopped no claim, it releases the task
+// with no start, and the architect decides.
+//   - tester_lead_failed and tester_lead_released_below_its_entry: the tester's saved entry 3 is
+//     resent with its task, under a new obligation, and the reported reviewer stays as it was.
+//   - tester_lead_released_at_its_entry, reported_member_not_live and lead_suspended: the tester
+//     lead holds its run under a live claim, a claim the idle rule released given its run's entry in
+//     its own tree, or a claim the daemon suspended, so the migration writes no start and no
+//     obligation.
 //   - held_before_its_start: the task is held while the tester's step waits for its agent, with no
 //     run of the issue's, no claim and no report taken (seedHeldJoinedWait). The lead's step gets
 //     the core's held start (agent_wait_effect, the open start obligation
@@ -161,18 +162,16 @@ const (
 //     member, past the lead, gets no wait of its own.
 //
 // Beneath the issue's hold for its plan's unrecorded needs (hold reason plan-sinks), the issue keeps
-// that hold and its copy, and no start, obligation or point is written, whatever the members' claims
-// (tester_lead_failed_under_plan_sinks, reviewer_member_failed_under_plan_sinks and
-// lead_suspended_under_plan_sinks): an open run under a failed claim is the ordinary failed claim,
-// which `legion claims retry` starts again once the version that records the plan's needs ends the
-// hold.
+// that hold and its copy, and no start, obligation or point is written, whatever the lead's claim
+// (tester_lead_failed_under_plan_sinks and lead_suspended_under_plan_sinks): an open run under a
+// failed claim is the ordinary failed claim, which `legion claims retry` starts again once the
+// version that records the plan's needs ends the hold.
 //
-// In each case the migration passes, the task is released to running, the issue's copy stands at
-// testing, or stays held from testing for the plan's needs beneath that hold, and the runs, the
-// claims and the join's reports stay as they were. Before, the migration stopped at every row but
-// tester_lead_failed, tester_lead_released_below_its_entry, tester_lead_failed_under_plan_sinks and
-// reported_member_not_live, the controls: at a member past the lead whose report the join had not
-// taken, and at a lead whose claim the hold did not stop.
+// In each case the migration passes over, the task is released to running, the issue's copy stands
+// at testing, or stays held from testing for the plan's needs beneath that hold, and the runs, the
+// claims and the join's reports stay as they were. Before, the migration took no stop at a member
+// past the lead: it resent the reviewer's saved entry 5 where the hold stopped the reviewer's claim,
+// a run and an obligation the first settle ends at once.
 func TestAHeldJoinedGroupThroughMigration(t *testing.T) {
 	t.Parallel()
 	working, failed := joinedClaim{state: supervise.StateWorking}, joinedClaim{state: supervise.StateFailed}
@@ -183,34 +182,37 @@ func TestAHeldJoinedGroupThroughMigration(t *testing.T) {
 		tester, reviewer joinedClaim
 		reported         []int32
 		recovered        claim.Role
+		// strands says the migration stops at the reviewer, a member past the lead whose report the
+		// join has not taken.
+		strands bool
 		// sinks holds the issue for its plan's unrecorded needs (hold reason plan-sinks).
 		sinks bool
 		// waiting seeds the group held before its start (seedHeldJoinedWait) in place of its runs.
 		waiting bool
 	}{
 		{name: "tester_lead_failed", tester: failed, reviewer: working, reported: reported, recovered: claim.RoleTester},
-		{name: "tester_lead_failed_with_the_reviewer_unreported", tester: failed, reviewer: working, recovered: claim.RoleTester},
+		{name: "tester_lead_failed_with_the_reviewer_unreported", tester: failed, reviewer: working, strands: true},
 		{name: "tester_lead_released_below_its_entry", tester: releasedJoinedClaim(-1, ""), reviewer: working, reported: reported,
 			recovered: claim.RoleTester},
-		{name: "reviewer_member_failed", tester: working, reviewer: failed, recovered: claim.RoleReviewer},
-		{name: "reviewer_member_released_below_its_entry", tester: working, reviewer: releasedJoinedClaim(-1, ""), recovered: claim.RoleReviewer},
+		{name: "reviewer_member_failed", tester: working, reviewer: failed, strands: true},
+		{name: "reviewer_member_released_below_its_entry", tester: working, reviewer: releasedJoinedClaim(-1, ""), strands: true},
 		{name: "reviewer_member_released_at_its_entry_in_another_tree", tester: working, reviewer: releasedJoinedClaim(0, "LEGION-500"),
-			recovered: claim.RoleReviewer},
-		{name: "every_member_live", tester: working, reviewer: working},
-		{name: "tester_lead_released_at_its_entry", tester: releasedJoinedClaim(0, ""), reviewer: working},
-		{name: "reviewer_member_released_at_its_entry", tester: working, reviewer: releasedJoinedClaim(0, "")},
-		{name: "reviewer_member_released_above_its_entry", tester: working, reviewer: releasedJoinedClaim(1, "")},
+			strands: true},
+		{name: "every_member_live", tester: working, reviewer: working, strands: true},
+		{name: "tester_lead_released_at_its_entry", tester: releasedJoinedClaim(0, ""), reviewer: working, reported: reported},
+		{name: "reviewer_member_released_at_its_entry", tester: working, reviewer: releasedJoinedClaim(0, ""), strands: true},
+		{name: "reviewer_member_released_above_its_entry", tester: working, reviewer: releasedJoinedClaim(1, ""), strands: true},
 		{name: "reported_member_not_live", tester: working, reviewer: suspended, reported: reported},
-		{name: "reviewer_member_suspended", tester: working, reviewer: suspended},
+		{name: "reviewer_member_suspended", tester: working, reviewer: suspended, strands: true},
 		{name: "lead_suspended", tester: suspended, reviewer: working, reported: reported},
 		{name: "held_before_its_start", waiting: true},
 		{name: "tester_lead_failed_under_plan_sinks", tester: failed, reviewer: working, reported: reported, sinks: true},
-		{name: "reviewer_member_failed_under_plan_sinks", tester: working, reviewer: failed, sinks: true},
+		{name: "reviewer_member_failed_under_plan_sinks", tester: working, reviewer: failed, sinks: true, strands: true},
 		{name: "lead_suspended_under_plan_sinks", tester: suspended, reviewer: working, reported: reported, sinks: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			heldJoinedGroup(t, tc.tester, tc.reviewer, tc.reported, tc.recovered, tc.sinks, tc.waiting)
+			heldJoinedGroup(t, tc.tester, tc.reviewer, tc.reported, tc.recovered, tc.strands, tc.sinks, tc.waiting)
 		})
 	}
 }
@@ -219,24 +221,43 @@ func TestAHeldJoinedGroupThroughMigration(t *testing.T) {
 // reviewer's claims as named and the join's reports, beneath the issue's hold for its plan's
 // unrecorded needs where sinks says so, or the group held before its start (seedHeldJoinedWait)
 // where waiting says so. It migrates once and reads the rows before any daemon boots. recovered is
-// the member the migration owes its saved entry, "" for none.
-func heldJoinedGroup(t *testing.T, testerClaim, reviewerClaim joinedClaim, reported []int32, recovered claim.Role, sinks, waiting bool) {
+// the tester where the migration owes the lead its saved entry, "" for none; strands says the
+// migration stops at the reviewer, whose report the join has not taken.
+func heldJoinedGroup(t *testing.T, testerClaim, reviewerClaim joinedClaim, reported []int32, recovered claim.Role, strands, sinks, waiting bool) {
 	t.Helper()
 	ctx := t.Context()
 	st := openHeldUpgradePredecessor(t)
 	pool := st.Pool()
-	var tester, reviewer record.Run
+	var tester record.Run
 	if waiting {
 		seedHeldJoinedWait(t, st)
 	} else {
-		tester, reviewer = seedHeldJoinedGroup(t, st, testerClaim, reviewerClaim, reported, sinks)
+		tester, _ = seedHeldJoinedGroup(t, st, testerClaim, reviewerClaim, reported, sinks)
 	}
 	testerOwe := obsoleteHoldOwe{task: joinedTask, place: 2, role: claim.RoleTester, phase: phase.Testing,
 		entry: joinedTesterEntry, claim: tester.Claim}
-	reviewerOwe := obsoleteHoldOwe{task: joinedTask, place: 3, role: claim.RoleReviewer, phase: phase.Reviewing,
-		entry: joinedReviewerEntry, claim: reviewer.Claim}
 	runs, claims := obsoleteHoldRuns(t, pool, joinedKey), obsoleteHoldClaims(t, pool, joinedKey)
 
+	if strands {
+		const stop = "obsolete hold strands a joined member past its lead: issue " + joinedKey +
+			", generation 1, task " + joinedTask + ", place 3, role reviewer, lead place 2"
+		if n, err := st.Migrate(ctx); err == nil || n != 0 || !strings.Contains(err.Error(), stop) {
+			t.Fatalf("migrate the held joined group whose reviewer's report the join has not taken = %d, %v; want it stopped: %q", n, err, stop)
+		}
+		var taskState string
+		var joined []int32
+		if err := pool.QueryRow(ctx, `select state, join_reported from plan_tasks where issue=$1 and generation=$2 and task=$3`,
+			joinedKey, joinedGeneration, joinedTask).Scan(&taskState, &joined); err != nil {
+			t.Fatalf("read task %s after the stop: %v", joinedTask, err)
+		}
+		if taskState != "held" || len(joined) != 0 || obsoleteHoldRuns(t, pool, joinedKey) != runs ||
+			obsoleteHoldClaims(t, pool, joinedKey) != claims || len(obsoleteHoldLiveSubjects(t, pool, joinedKey)) != 0 ||
+			len(entryStartRows(t, pool, joinedKey)) != 0 {
+			t.Fatalf("after the stop, task %s is %s with reports %v, and the runs, claims, obligations or starts of %s changed; want the predecessor's rows as they were",
+				joinedTask, taskState, joined, joinedKey)
+		}
+		return
+	}
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the held joined group: %v", err)
 	}
@@ -294,29 +315,25 @@ func heldJoinedGroup(t *testing.T, testerClaim, reviewerClaim joinedClaim, repor
 			t.Fatalf("read the points of %s: %v", joinedKey, err)
 		}
 		if len(subjects) != 0 || len(starts) != 0 || points != 0 {
-			t.Fatalf("after the migration, %s has obligations %v, %d starts and %d points; want none: no member's claim needs its run back",
+			t.Fatalf("after the migration, %s has obligations %v, %d starts and %d points; want none: the lead's claim needs no run back",
 				joinedKey, subjects, len(starts), points)
 		}
-	case claim.RoleTester, claim.RoleReviewer:
-		owe, work := testerOwe, joinedTesterWork
-		if recovered == claim.RoleReviewer {
-			owe, work = reviewerOwe, joinedReviewerWork
+	case claim.RoleTester:
+		if !slices.Equal(subjects, []string{testerOwe.subject(joinedKey)}) || len(starts) != 1 {
+			t.Fatalf("after the migration, %s has obligations %v and %d starts; want only the tester's %s and its one start",
+				joinedKey, subjects, len(starts), testerOwe.subject(joinedKey))
 		}
-		if !slices.Equal(subjects, []string{owe.subject(joinedKey)}) || len(starts) != 1 {
-			t.Fatalf("after the migration, %s has obligations %v and %d starts; want only the %s's %s and its one start",
-				joinedKey, subjects, len(starts), recovered, owe.subject(joinedKey))
-		}
-		episode := obsoleteHoldOwedEpisode(t, pool, joinedKey, owe)
-		assertHeldUpgradeEpisode(t, pool, joinedKey, joinedGeneration, owe.subject(joinedKey), episode)
+		episode := obsoleteHoldOwedEpisode(t, pool, joinedKey, testerOwe)
+		assertHeldUpgradeEpisode(t, pool, joinedKey, joinedGeneration, testerOwe.subject(joinedKey), episode)
 		start := starts[0].request
 		got, err := start.ClaimOf("legion", joinedKey)
-		if err != nil || got != owe.claim || start.Tree != joinedKey || start.Generation != joinedGeneration ||
-			start.PlanTask != joinedTask || start.Role != recovered || start.Entry != owe.entry ||
-			start.Phase != owe.phase || start.Task != work || !start.ResendEntry || start.ResumeTask ||
+		if err != nil || got != testerOwe.claim || start.Tree != joinedKey || start.Generation != joinedGeneration ||
+			start.PlanTask != joinedTask || start.Role != recovered || start.Entry != testerOwe.entry ||
+			start.Phase != testerOwe.phase || start.Task != joinedTesterWork || !start.ResendEntry || start.ResumeTask ||
 			start.OwedEffect != episode || start.ObligationGeneration != joinedGeneration || start.Obligation == nil ||
-			*start.Obligation != (record.ObligationRef{Kind: "step", Subject: owe.subject(joinedKey), Episode: episode}) {
-			t.Fatalf("after the migration, queued start = %+v for %s (%v); want the %s's resend of entry %d at episode %d",
-				start, got, err, recovered, owe.entry, episode)
+			*start.Obligation != (record.ObligationRef{Kind: "step", Subject: testerOwe.subject(joinedKey), Episode: episode}) {
+			t.Fatalf("after the migration, queued start = %+v for %s (%v); want the tester's resend of entry %d at episode %d",
+				start, got, err, testerOwe.entry, episode)
 		}
 	default:
 		t.Fatalf("no case recovers %s", recovered)
