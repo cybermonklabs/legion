@@ -581,9 +581,8 @@ func TestAFailedDialIsLabelledConnect(t *testing.T) {
 // A dial of a fresh name's connection is bounded by the caller's context, even when the dialer
 // ignores it, as natsauth's connect does: the boot stops when its context ends, names op connect,
 // and the connection that arrives late is closed, never kept.
-//
-//nolint:paralleltest // its boot must reach the dial inside a 200 ms context and return before `waited > time.Second`, wall-clock bounds the load of tests beside it can cross.
 func TestADialEndsWithItsContext(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	cutover(t, pool, consumernames.CutoverDone)
 	js, _, _ := freshJetStream(t)
@@ -591,24 +590,40 @@ func TestADialEndsWithItsContext(t *testing.T) {
 	spec := freshSpec(t, logs, js)
 	late := make(chan *nats.Conn, 1)
 	connect := spec.Connect
+	// The dial ignores its context and is held until release closes; the caller's context ends
+	// once the dial has begun, so OpenConsumers answers while the dial is still going or not at
+	// all.
+	dialing, release := make(chan struct{}), make(chan struct{})
+	var began sync.Once
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
 	spec.Connect = func(_ context.Context, name string) (*nats.Conn, error) {
-		time.Sleep(2 * time.Second)
+		began.Do(func() { close(dialing) })
+		<-release
 		conn, err := connect(context.Background(), name)
 		late <- conn
 		return conn, err
 	}
-	bounded, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	began := time.Now()
-	_, err := OpenConsumers(bounded, js, testpg.ForProject(pool), spec)
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("OpenConsumers with a dial slower than its context = %v, want the context's deadline", err)
+	opened := make(chan error, 1)
+	go func() {
+		_, err := OpenConsumers(ctx, js, testpg.ForProject(pool), spec)
+		opened <- err
+	}()
+	testwait.Receive(t, "the dial of the fresh name to begin", dialing)
+	cancel()
+	if err := testwait.Receive(t, "OpenConsumers' answer while its dial is held", opened); !errors.Is(err, context.Canceled) {
+		t.Fatalf("OpenConsumers whose context ended during a held dial = %v, want the context's end", err)
 	}
-	if waited := time.Since(began); waited > time.Second {
-		t.Fatalf("OpenConsumers returned after %s, want it at its context's deadline, not the dial's end", waited)
-	}
+	close(release)
 	oneErrorLine(t, logs, dispatchConsumerName(spec.Project), operationConnect)
-	conn := <-late
+	conn := testwait.Receive(t, "the late connection", late)
 	testwait.Eventually(t, "the late connection closed", func() bool { return conn != nil && conn.IsClosed() })
 }
 
@@ -657,7 +672,7 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 		for i := range errs {
 			boots.Go(func() { _, errs[i] = OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec) })
 		}
-		boots.Wait()
+		testwait.Returns(t, "the two boots to end", boots.Wait)
 		for i, err := range errs {
 			if err != nil {
 				t.Fatalf("daemon %d: OpenConsumers = %v", i+1, err)

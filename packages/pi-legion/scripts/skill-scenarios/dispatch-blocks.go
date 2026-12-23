@@ -157,11 +157,10 @@ const usage = "usage: dispatch-blocks blocks | seed | replace | body | upload | 
 var builtFrom string
 
 // What the served api and model packages declare, stamped by dispatch-blocks.ts with -ldflags -X.
-var fileUnderRoleNameRefusal, specWriter, roleFileConversion, filePreconditionRefusal, fileVersionTokens, uploadPrecondition, approvalCarriesVersion string
+var fileUnderRoleNameRefusal, roleFileConversion, filePreconditionRefusal, fileVersionTokens, uploadPrecondition, approvalCarriesVersion string
 
 type declarations struct {
 	FileUnderRoleNameRefusal bool `json:"fileUnderRoleNameRefusal"`
-	SpecWriter               bool `json:"specWriter"`
 	RoleFileConversion       bool `json:"roleFileConversion"`
 	FilePreconditionRefusal  bool `json:"filePreconditionRefusal"`
 	FileVersionTokens        bool `json:"fileVersionTokens"`
@@ -334,7 +333,6 @@ func main() {
 			Commit: builtFrom, Glue: api.SkillScenariosGlue, DocsGlue: docs.SkillScenariosDocsGlue,
 			Declares: declarations{
 				FileUnderRoleNameRefusal: fileUnderRoleNameRefusal == "true",
-				SpecWriter:               specWriter == "true",
 				RoleFileConversion:       roleFileConversion == "true",
 				FilePreconditionRefusal:  filePreconditionRefusal == "true",
 				FileVersionTokens:        fileVersionTokens == "true",

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
@@ -149,8 +151,9 @@ func (p PhaseCompletion) Matches(session string, generation uint64, current phas
 // issue reaches, and a suspension does not take it either: it waits the suspension out and goes on
 // the resume (settle).
 type Delivery struct {
-	ID   string
-	Task string
+	ID     string
+	Task   string
+	Reason string
 	// Branch names the task's working copy. Empty means the issue's own working copy.
 	Branch string
 	// WaitID identifies the declaration whose time produced this task.
@@ -639,8 +642,8 @@ type sentences struct{ abandoned, ended bool }
 // text that tells the two apart, since two such texts can be the same word for word. The
 // relaunch's record is no task, and gets no such sentence.
 //
-// Each prompt to a review role — the reviewer, or a role of type review the deployment or the
-// claim's issue's plan defines (Machine.reviewsRecordedHead), the roles whose launch records a
+// Each prompt to a review role — the reviewer, or a role of type review the claim's issue's plan
+// defines (Machine.reviewsRecordedHead), the roles whose launch records a
 // head — names the recorded head its process was launched at (Claim.ReviewLaunchHead, the commit
 // LEGION_REVIEW_HEAD names and the optional `legion review-read` helper reads), where that is a
 // full commit ID: a reviewer's task names it just before its closing sentence, which
@@ -1020,7 +1023,7 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		id = rand.Text()
 	}
 	role := m.claim.otherRole(request.Role)
-	d := Delivery{ID: id, Task: request.Task, Phase: request.Phase, Generation: request.Generation, Kept: request.Kept,
+	d := Delivery{ID: id, Task: request.Task, Reason: request.Reason, Phase: request.Phase, Generation: request.Generation, Kept: request.Kept,
 		Resume: request.Resume, News: request.News, NewsOnly: request.NewsOnly, Entry: request.Entry, Role: role,
 		PhaseAssignment: request.PhaseAssignment, PhaseAssignmentEntry: request.PhaseAssignmentEntry,
 		CheckLook: request.CheckLook, LookID: request.LookID, RetroRun: request.RetroRun, PlanTask: request.PlanTask, WaitID: request.WaitID,
@@ -1233,6 +1236,13 @@ func (c Claim) openRoundHoldsTask() bool {
 // could be worked with. So such a task waits for the credit and then for the replacement
 // process's ready, which is the same wait every other task of that claim is already in.
 //
+// A daemon whose project release holds every start hands no claim anything at all
+// (Deps.ProjectReleaseHolds): the release deletes the pod at its bound, so a task a role took up
+// when its turn ended would be work held open to that bound and lost with the pod. The task stays
+// pending, and the ready of the process the next boot starts sends it, or, when the release's
+// record did not commit and the mark was cleared in this process, the ProjectReleaseCleared event the daemon
+// posts to every machine then (internal/daemon's sendHeldTasks).
+//
 // This daemon queues no ask of an update round as a task: it publishes the ask to the role's
 // Envoy topic (record.UpdateAsk). A task under an `update:` delivery id (updateTaskPrefix) is one
 // an older daemon queued, and a claim restored from the store can hold one. Such a task is
@@ -1296,6 +1306,10 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	if state := m.claim.State; (state != StateReady && state != StateIdle) || m.held != nil || m.launchWaits() || m.processGone || m.podReplacementHolds() {
 		return nil
 	}
+	// Nor is any claim while the daemon's project release holds every start (the doc above).
+	if m.deps.ProjectReleaseHolds != nil && m.deps.ProjectReleaseHolds() {
+		return nil
+	}
 	// A claim that answered its open update round is handed nothing until the round ends.
 	if m.claim.answeredOpenRound() {
 		return nil
@@ -1305,12 +1319,8 @@ func (m *Machine) sendPending(ctx context.Context) error {
 		return nil
 	}
 	// Nor is a claim whose every `legion` call this daemon refuses for a stale plugin handed its
-	// task: it waits for the process the refresh lane's relaunch starts (staleRefusesClaim). It is
-	// asked below the three above and below the question of whether there is a task at all,
-	// because it is the costliest of the four: under Kubernetes, for a claim its cheap terms find
-	// stale, Deps.NoPluginInstall reads the plan of the claim's issue from the daemon's store, and
-	// every send of a claim holding nothing would otherwise pay for it.
-	if m.staleRefusesClaim(ctx) {
+	// task: it waits for the process the refresh lane's relaunch starts (staleRefusesClaim).
+	if m.staleRefusesClaim() {
 		return nil
 	}
 	// The definition of the claim's role on its issue (reviewsRecordedHead, over roleCommits)
@@ -1324,7 +1334,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	}
 	// Nor is a claim whose task the daemon holds back for a reason the claim does not record
 	// (Deps.DeliveryWaits), told whether the claim's role is a review role on its issue: a review
-	// role the deployment or the issue's plan defines whose process runs in a pod whose role-init
+	// role the issue's plan defines whose process runs in a pod whose role-init
 	// prepares no recorded review commits for it is handed its task in the pod that replaces it,
 	// once its process runs there and is ready. The task is the held thing, under the one hold
 	// source a machine has (PendingTaskHold), since a claim holds at most one pending task, so the
@@ -1340,7 +1350,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// once it is ready. A record that does not answer holds the task too, and the next decision
 	// asks again.
 	if holds, err := m.reviewHeadHolds(ctx, false); err != nil {
-		m.log.Warn("supervise: the record did not answer which head the reviewer's task is for; the task waits", "delivery", p.ID, "error", err)
+		m.logStoreFailure(ctx, err, slog.LevelWarn, reviewTaskHeadUnread, "delivery", p.ID)
 		return nil
 	} else if !holds {
 		return nil
@@ -1439,7 +1449,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 		var refusal claim.Refusal
 		switch {
 		case !errors.As(err, &refusal):
-			m.log.Warn("supervise: the store did not answer whether this claim holds its session; the task waits", "delivery", p.ID, "error", err)
+			m.logStoreFailure(ctx, err, slog.LevelWarn, sendHoldUnanswered, "delivery", p.ID)
 		case m.unheldDelivery != p.ID:
 			m.unheldDelivery = p.ID
 			m.log.Error("supervise: this claim records a session it does not hold, so no task is sent to its process; the task waits until the claim holds it: an operator gives the claim a new session, or records it as the rightful holder of a name held for none",
@@ -1530,6 +1540,20 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	}
 	return m.startSend(ctx, conn)
 }
+
+// reviewTaskHeadUnread is the line of a reviewer's task whose read of the head its record holds
+// failed (reviewHeadHolds), and sendHoldUnanswered of a task whose hold of the claim's session the
+// store did not answer (holdRecorded): each sends nothing (sendPending).
+var (
+	reviewTaskHeadUnread = storeFailureLines{
+		failed:  "supervise: the record did not answer which head the reviewer's task is for; the task waits",
+		stopped: "supervise: the daemon's stop cut short the read of the head the reviewer's task is for; the task waits",
+	}
+	sendHoldUnanswered = storeFailureLines{
+		failed:  "supervise: the store did not answer whether this claim holds its session; the task waits",
+		stopped: "supervise: the daemon's stop cut short the hold of this claim's session; the task waits, and the claim's next decision asks again",
+	}
+)
 
 // taskDrop is which of sendPending's drops takes a pending task rather than send it, of those
 // that read nothing of the task's text, or keepsTask for none (pendingDrop).
@@ -2205,7 +2229,7 @@ func (m *Machine) lookHolds(ctx context.Context, d Delivery) (bool, error) {
 	if d.LookID == "" {
 		return false, nil
 	}
-	holds, err := m.deps.LookHolds(ctx, m.claim.Issue, d.CheckLook, d.LookID)
+	holds, err := m.deps.LookHolds(ctx, m.claim.Issue, m.claim.Role, d.CheckLook, d.LookID)
 	if err != nil {
 		return false, fmt.Errorf("read the production check look of %s: %w", m.claim.Token, err)
 	}
@@ -2490,8 +2514,9 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 // The send's prompt runs outside the lock, after sendPending's holds were read. An answer of an
 // earlier prompt of the task can make the send moot in that time (sending.resulted): a result
 // reporting the turn that prompt ran — one whose wait ran out, or whose turn the daemon matched to
-// no prompt — confirms the task and, in an idle claim, retires it. So the send asks once more just
-// before its prompt is written (answeredBeforePrompt), and one an answer reached writes none; its
+// no prompt — confirms the task and, in an idle claim, retires it. So the send asks once more
+// before its prompt is written (answeredBeforePrompt; where it records the prompt on the worker
+// lane, again after the lane's write, below), and one an answer reached writes none; its
 // outcome (errSendAnswered) is moot at the fence (fenceOutcome), whether or not the machine still
 // holds the send.
 //
@@ -2501,6 +2526,23 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 // what it carries against what the shim's record of the id may carry (Machine.shimCopy), and its
 // acknowledgement, and a turn taken for the task's while it is in flight, credit that record's
 // copy (creditNews, acked, turnAnswers).
+//
+// A send of a claim with an issue and a session, with worker events on (Deps.WorkerEvent), records
+// the prompt on the worker lane (recordsPrompt), and only such a send: the project's controller,
+// which has no issue, records none, and so does a claim with no session yet. Such a send is
+// remembered first (Machine.sends, promptEvent), and records the prompt after the ask
+// (answeredBeforePrompt) and before the prompt, and its result once the send returns
+// (recordPromptResult), each naming its delivery and its send and under the bound of a decision's
+// store call. A send an answer reached before that ask records nothing on the lane, since it
+// writes no prompt. The lane's write is a store call, which can wait on the pool's queue and then
+// run to its bound, so the send asks again once the write ends, whether it landed or failed: a
+// send an answer reached during the write writes no prompt either, its outcome is that answer
+// (errSendAnswered), and where the write landed it records its result as that answer, which the
+// lane reads as not delivered. A write that failed is logged where it failed (writeWorkerEvent),
+// whatever the send's outcome. Otherwise a prompt the lane could not record is not sent: the
+// outcome is that failure, marked as the store's (runtime.ErrWorkerEventUnavailable) so that its
+// refusal is logged by that name rather than as the transport's silence, and no prompt reaches a
+// worker that the lane does not hold.
 func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	if err := m.currentWorkingCopy(ctx); err != nil {
 		return err
@@ -2508,13 +2550,20 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	d := *m.claim.Pending
 	token, generation := m.claim.Token, m.claim.Generation
 	prompt, carried := d.message(m.claim)
+	recordsPrompt := m.recordsWorkerEvents() && m.claim.Session != ""
+	prompted := runtime.NewSend(d.ID)
+	var workerEvent workerevent.Event
+	if recordsPrompt {
+		m.rememberSend(recordedSend{id: prompted.ID, session: m.claim.Session})
+		workerEvent = m.promptEvent(d, prompted)
+	}
 	m.carried.abandoned = m.carried.abandoned || carried.abandoned
 	m.carried.ended = m.carried.ended || carried.ended
 	if p := m.claim.Pending; p != nil && p.ID == d.ID {
 		p.Prompted = true
 	}
-	send := &sending{id: d.ID, generation: generation}
-	m.send, m.lastSend, m.helloDuringSend, m.heldSend, m.replaced = send, send, false, "", ""
+	send := &sending{id: d.ID, request: prompted.ID, generation: generation}
+	m.send, m.lastSend, m.helloDuringSend, m.heldSend, m.replaced, m.refusedEarly = send, send, false, "", "", nil
 	m.shimCopy.wrote(d.ID, generation, d.News)
 	if seq := conn.Sequence(); seq > m.sentThrough {
 		m.sentThrough = seq
@@ -2525,20 +2574,41 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 		// one fresh context, one after another.
 		working := m.worker()
 		var err error
-		var request string
 		if m.answeredBeforePrompt(send) {
 			err = errSendAnswered
-		} else {
+		}
+		if err == nil && recordsPrompt {
+			written := m.writePromptEvent(working, workerEvent, d, prompt)
+			switch {
+			case m.answeredBeforePrompt(send):
+				err = errSendAnswered
+				if written == nil {
+					m.recordPromptResult(working, workerEvent, err)
+				}
+			case written != nil:
+				err = fmt.Errorf("%w: record the prompt of send %s: %w", runtime.ErrWorkerEventUnavailable, prompted.ID, written)
+			}
+		}
+		if err == nil {
 			sending, cancel := context.WithTimeout(working, m.deps.Timeouts.RPC)
-			request, err = conn.Prompt(sending, d.ID, prompt)
+			err = conn.Prompt(sending, prompted, prompt)
 			cancel()
+			if recordsPrompt {
+				m.mu.Lock()
+				m.sendAnswered(prompted.ID, err)
+				m.mu.Unlock()
+				m.recordPromptResult(working, workerEvent, err)
+			}
 		}
-		var ev Event = PromptAcked{Claim: token, Generation: generation, DeliveryID: d.ID, Request: request, send: send}
+		if m.sendAsked != nil {
+			m.sendAsked()
+		}
+		var ev Event = PromptAcked{Claim: token, Generation: generation, DeliveryID: d.ID, SendID: prompted.ID, send: send}
 		if err != nil {
-			ev = PromptRefused{Claim: token, Generation: generation, DeliveryID: d.ID, Request: request, Err: err, send: send}
+			ev = PromptRefused{Claim: token, Generation: generation, DeliveryID: d.ID, SendID: prompted.ID, Err: err, send: send}
 		}
-		if err := m.Handle(working, ev); err != nil {
-			m.log.Error("supervise: prompt outcome", "delivery", d.ID, "error", err)
+		if handleErr := m.Handle(working, ev); handleErr != nil {
+			m.log.Log(working, DecisionErrorLevel(handleErr), "supervise: prompt outcome", "delivery", d.ID, "error", handleErr)
 		}
 		m.finishGoroutine()
 	}()
@@ -2550,8 +2620,8 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 var errSendAnswered = errors.New("an answer of the task reached the send before its prompt was written, so the prompt was not sent")
 
 // answeredBeforePrompt is whether an answer of the task has made send moot (sending.resulted),
-// read under the machine's lock, which every answer is decided under, just before the send's
-// prompt is written (startSend). An answer decided after this read does not stop the prompt.
+// read under the machine's lock, which every answer is decided under; an answer decided after the
+// last read does not stop the prompt.
 func (m *Machine) answeredBeforePrompt(send *sending) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -2575,10 +2645,12 @@ func (m *Machine) answeredBeforePrompt(send *sending) bool {
 // merge, which names no phase and opens with the same line, composed where the retro's task is
 // given (workflow's retroTask). A task of news alone (NewsOnly) holds none of the phase's text,
 // and no other task of no phase (an operator's own, a look's, a wake's) is composed with the line.
-// The daemon's answer (its workingCopy) reads no record: what can fail is its decoding of the news
-// the task holds, which fails the same way at every trigger while the task holds that news. An
-// answer that fails sends nothing: the task stays pending, unsent and charged nothing, so no send
-// carries a line its process does not work in and none goes without one.
+// The daemon's answer (its workingCopy) reads no record. What can fail is its decoding of the news
+// the task holds, which fails the same way at every trigger while the task holds that news, and,
+// for a pod of the Sandbox runtime, its read of whether that pod's workspace is a virtual one
+// (VirtualWorkspaceOf), which fails while the runtime's view holds no such pod. An answer that
+// fails sends nothing: the task stays pending, unsent and charged nothing, so no send carries a
+// line its process does not work in and none goes without one.
 //
 // A task the answer leaves as it is is sent as it is. One it rewrites is persisted before it is
 // sent, so a restart reads the task this send carries, under the id it keeps (Delivery). The line
@@ -2628,7 +2700,7 @@ func (m *Machine) roleEntry() int64 {
 
 // roleCommits is whether the claim's role commits to its issue's shared working copy in its phase
 // (Deps.RoleCommits, plan.RoleCommits.InPhase): by the definition of the role the issue's plan in
-// force gives it, else the deployment's or Legion's. It is read once for the launch the claim
+// force gives it, else Legion's. It is read once for the launch the claim
 // names (Claim.Generation) and the phase entry of its pending task (roleEntry), and kept for them
 // (Machine.committing): the launch that starts a process keeps the answer its spec carries
 // (runtime.SpawnSpec.PhaseCommits), or reads it as it builds the spec where the builder gave none
@@ -3556,13 +3628,65 @@ func restoredShimCopy(c Claim) shimCopy {
 func (m *Machine) keepHeldPrompt(r PromptRefused) {
 	p := m.claim.Pending
 	if !m.outstandingPrompt(p.ID) {
-		m.outstanding = &awaitedPrompt{id: p.ID, held: true}
+		m.outstanding = &awaitedPrompt{id: p.ID, held: true, send: r.SendID}
 	}
 	m.log.Info("supervise: the prompt's send ran out while the handoff held it; its turn is still the task's",
 		"delivery", p.ID, "error", r.Err)
 	if m.compacting == nil && p.ConfirmedAt.IsZero() && !m.processGone {
 		m.disarm(TimerTurn)
 		m.arm(TimerTurn, m.deps.Timeouts.RPC, p.ID)
+	}
+}
+
+// takeRefusedEarly takes the refusal of send that reached the machine before send's outcome did
+// (Machine.refusedEarly), and clears the field whichever send it names. Each row that decides a
+// send's outcome (acked, ackedInTurn, refused) takes it before it decides, and reads it once the
+// decision is made (readRefusedEarly).
+func (m *Machine) takeRefusedEarly(send string) *StreamLateRefusal {
+	early := m.refusedEarly
+	m.refusedEarly = nil
+	if early == nil || early.SendID != send {
+		return nil
+	}
+	return early
+}
+
+// readRefusedEarly reads early, a refusal of a send's own prompt that reached the machine before
+// the send's outcome (takeRefusedEarly), once that outcome is decided, as though it came then:
+// through the fence, and the late refusal's row for the state the outcome left (lateRefused,
+// refusedUnprompted), joining what that returns to *err. So the order the two reach the machine
+// in decides nothing. An outcome that kept the send as the task's held prompt lets it through as
+// that prompt's refusal (refusesHeldSend), so the task goes back at once; an acknowledgement
+// that marked the task read lets it through to clear the mark (refusedElsewhere). It reads nothing
+// where early is nil, or after a decision the store refused, which the rebuild replaces.
+//
+// It runs the late refusal's row inside the outcome's, outside handle, so it checks that row's
+// own ends itself (outsideRow), under the late refusal's name; handle then checks the outcome
+// row's ends over both. Those hold too: under refused, the late refusal's rows end in no state
+// refused does not list (lateRefused lists the same ends, and refusedUnprompted none), and under
+// acked and ackedInTurn, which list none, the kept refusal names the acknowledged send, which no
+// held prompt carries (keepHeldPrompt runs on a refused outcome, and a send has one outcome), so it
+// answers an earlier send (answersAnEarlierSend) and refusedElsewhere clears a mark or takes back a
+// confirmation, moving no state. handle settles once, after both rows have run.
+func (m *Machine) readRefusedEarly(ctx context.Context, early *StreamLateRefusal, err *error) {
+	if early == nil || m.refusal != nil {
+		return
+	}
+	m.log.Info("supervise: a refusal of the send's prompt came before the send's outcome; it is read now",
+		"delivery", early.DeliveryID, "send", early.SendID)
+	pass, fenced := m.fence(ctx, *early)
+	if !pass {
+		*err = errors.Join(*err, fenced)
+		return
+	}
+	row := table[key{m.claim.State, kindOf(*early)}]
+	if row.act == nil {
+		return
+	}
+	from, held := m.claim.State, m.held != nil
+	*err = errors.Join(*err, row.act(m, ctx, *early))
+	if m.refusal == nil {
+		*err = errors.Join(*err, m.outsideRow(row, from, held))
 	}
 }
 
@@ -3573,6 +3697,22 @@ func (m *Machine) heldPrompt() (string, bool) {
 		return o.id, true
 	}
 	return "", false
+}
+
+// refusesHeldSend is whether r is a refusal of the task's held prompt (keepHeldPrompt): Oh My Pi
+// took the send the handoff parked and refused it, so that prompt ran no turn, and the refusal is
+// the agent's answer to the task's prompt, read as a refusal after an acknowledgement is
+// (lateRefused), not as the answer of an earlier send (answersAnEarlierSend) or of a send other
+// than the one acknowledged last (answersAnotherSend). It is matched by the held send's request id,
+// not by the delivery alone: every send of the task carries its one delivery id, and the shim folds
+// a later send of a delivery into the first only while Oh My Pi has not answered the first, and
+// forgets the delivery once Oh My Pi refuses it (shimwire.Dedupe), so a refusal of an earlier send
+// of the delivery can come after the held send was forwarded as a prompt of its own, and it says
+// nothing of that prompt. The held prompt's own refusal carries the held send's id: as Oh My Pi's
+// answer to it, or as the shim's copy of the answer to the send it folded the held send into.
+func (m *Machine) refusesHeldSend(r StreamLateRefusal) bool {
+	o := m.outstanding
+	return o != nil && o.held && o.send != "" && r.DeliveryID == o.id && r.SendID == o.send
 }
 
 // acknowledgedPrompt is whether the outstanding prompt is one Oh My Pi acknowledged rather than

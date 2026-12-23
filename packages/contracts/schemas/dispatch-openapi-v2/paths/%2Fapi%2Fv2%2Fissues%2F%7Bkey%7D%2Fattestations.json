@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Read every attestation of the issue, one declaration that /api/v1 and /api/v2 serve and answer alike: {issue, attestations}, each attestation as PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place} answers it, of every generation, in the order of generation, attested task, attesting task and place; [] for an issue no Legion daemon attested. A closed issue's read too. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
+    "description": "Read the issue's attestations in generation, attested task, attesting task and place order. The latest registered plan of each generation selects evidence by both task slugs and block IDs. Where that plan names no task block IDs or no plan is registered, only evidence without block IDs is visible. Served alike at /api/v1 and /api/v2 as {issue, attestations}, including for closed issues. An issue with no matching evidence answers []. An unknown issue is 404 ISSUE_NOT_FOUND.",
     "operationId": "getApiV2IssuesByKeyAttestations",
     "parameters": [
       {
@@ -81,9 +81,11 @@
       "NUL_CHARACTER": 400,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
+      "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "RESULTS_ONLY_TOKEN": 403,
       "SIGNIN_UNAVAILABLE": 503,
+      "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "UNAUTHORIZED": 401
     }

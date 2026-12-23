@@ -201,11 +201,9 @@ type DispatchSettings struct {
 	AppEphemeral     string
 	ProxyEphemeral   string
 	PprofPort        int
-	// ServerURL is DISPATCH_SERVER_URL and the url output (serverURL), and OutsideOrigin the
-	// second origin as rendered, "" when unset. SignInDomain and SignInWorkspaceDomains are
-	// DISPATCH_SIGNIN_DOMAIN and DISPATCH_SIGNIN_WORKSPACE_DOMAINS' entries as rendered.
+	// ServerURL is DISPATCH_SERVER_URL and the url output. SignInDomain and SignInWorkspaceDomains
+	// are DISPATCH_SIGNIN_DOMAIN and DISPATCH_SIGNIN_WORKSPACE_DOMAINS' entries as rendered.
 	ServerURL              string
-	OutsideOrigin          string
 	SignInDomain           string
 	SignInWorkspaceDomains []string
 
@@ -235,7 +233,6 @@ func ResolveDispatch(args *DispatchArgs) (DispatchSettings, error) {
 		ProxyEphemeral:         s.appResources.proxyEphemeralStorage,
 		PprofPort:              s.pprofPort,
 		ServerURL:              s.serverURL(),
-		OutsideOrigin:          s.outsideOrigin,
 		SignInDomain:           s.signIn.domain,
 		SignInWorkspaceDomains: s.signInWorkspaceDomains,
 
@@ -255,5 +252,12 @@ func DispatchKubeconfig(endpoint, ca, name string) string {
 // credential, which no refusal of the URL reads: nil when the URL renders an environment.
 func DispatchListenerEnvError(hostname, url string) error {
 	_, err := dispatchListenerEnv(dispatchSettings{hostname: hostname, namespace: defaultDispatchNamespace}, corev1.EnvVarArgs{}, hostname+"-listener", url)
+	return err
+}
+
+// ResolveEventStore is newEventStoreSettings' refusal, for gcp:EventStore's refusal table, which
+// needs no engine.
+func ResolveEventStore(args *EventStoreArgs) error {
+	_, err := newEventStoreSettings(args)
 	return err
 }

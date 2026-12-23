@@ -1,8 +1,10 @@
 import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
 import {
   AGENT_INPUT_CUT_SUBJECT,
+  ENVOY_AUTHORITY_INDEX_SUBJECT,
   ENVOY_AUTHORITY_PASS_SUBJECT,
   ENVOY_AUTHORITY_RECORD_PREFIX,
+  ENVOY_CATCHUP_VISIBILITY_SUBJECT,
   ENVOY_CONTEXT_PREFIX,
   ENVOY_COPY_FENCE_PREFIX,
   ENVOY_DEAD_LETTER_PREFIX,
@@ -159,6 +161,9 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
   },
   // Where a deleted session consumer stopped, which names a session and no project.
   { family: "notifications.envoy.resume.>", read: none },
+  // A program's GitHub API use, each minute for each scope it counts its calls under: an App
+  // installation's account, an App or the program names no project.
+  { family: "notifications.envoy.github_rate.>", read: none },
   // A role a session took from another, named by its claim's key before the previous holder and
   // the attempt: a key of one token, a role's bare name, works for the role's own project, and a
   // key of two, a free-form role under a project, for the project it names first, as its kept
@@ -179,9 +184,11 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
   { family: `${ENVOY_CONTEXT_PREFIX}>`, read: none },
   { family: `${ENVOY_AUTHORITY_RECORD_PREFIX}>`, read: none },
   { family: ENVOY_AUTHORITY_PASS_SUBJECT, read: none },
+  { family: ENVOY_AUTHORITY_INDEX_SUBJECT, read: none },
   { family: `${ENVOY_COPY_FENCE_PREFIX}>`, read: none },
   { family: `${ENVOY_DEAD_LETTER_PREFIX}>`, read: none },
   { family: AGENT_INPUT_CUT_SUBJECT, read: none },
+  { family: ENVOY_CATCHUP_VISIBILITY_SUBJECT, read: none },
   { family: `${ENVOY_RETIRE_PREFIX}>`, read: none },
   { family: `$KV.${ENVOY_TRANSFERS_BUCKET}.>`, read: none },
 ];

@@ -17,16 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// buildTermStatistics runs one full term-statistics build for every project, the build the
-// server runs itself where the schema carries it (buildEverySearchTermStats), so
-// `search_term_totals` holds a row for each. The refresh builds a project with no totals row in
-// full whatever else it is asked to do, so a measured pass on a database with no rows here would
-// be measuring a first-use full build.
-//
-// The build is the one the database's own schema carries: the measurement protocol seeds a
-// database migrated from the release before this change with --no-migrate and this tool, where
-// the refresh of this release reads a search_term_totals column and a queue table that are not
-// there.
 func (r *seedRun) buildTermStatistics(ctx context.Context) error {
 	if err := buildEverySearchTermStats(ctx, r.database.Pool); err != nil {
 		return err
@@ -41,7 +31,6 @@ func (r *seedRun) buildTermStatistics(ctx context.Context) error {
 	return nil
 }
 
-// reportTables are the tables the command prints a row count for, in the order it prints them.
 var reportTables = []string{
 	"projects", "issues", "issue_links", "issue_components",
 	"issue_component_members", "priority_nodes", "priority_tuples",
@@ -56,9 +45,6 @@ var reportTables = []string{
 	"issue_facts", "issue_facts_computed", "issue_filings",
 }
 
-// report prints every row count, every distribution the spec states as one, the measurement
-// subjects and the words, which is what a sibling measurement binds. It is the whole record of a
-// run: nobody should have to read this command's code to use its database.
 func (r *seedRun) report(ctx context.Context) error {
 	fmt.Fprintln(r.out, "\nrow counts")
 	counts, err := r.rowCounts(ctx)
@@ -70,6 +56,9 @@ func (r *seedRun) report(ctx context.Context) error {
 	}
 	if r.sizes.expertPress {
 		if err := r.reportExpertPressCounts(counts); err != nil {
+			return err
+		}
+		if err := r.reportInboxReader(ctx); err != nil {
 			return err
 		}
 	}
@@ -136,9 +125,9 @@ func (r *seedRun) reportExpertPressCounts(counts map[string]int) error {
 	}{
 		{"issues", s.Issues},
 		{"artifacts", s.Documents},
-		{"asks", s.Asks},
-		{"comments", s.Comments},
-		{"messages", s.Messages},
+		{"asks", s.Asks + readerRows(s, inboxReaderAsks)},
+		{"comments", s.Comments + readerRows(s, inboxReaderComments)},
+		{"messages", s.Messages + readerRows(s, inboxReaderMessages)},
 		{"refs", s.DocumentMentions + s.AskMentions + s.CommentMentions + s.MessageMentions + 1},
 		{"block_refs", s.DocumentBlockRefs},
 		{"events", s.TotalEvents},
@@ -171,8 +160,6 @@ func (r *seedRun) reportExpertPressCounts(counts map[string]int) error {
 	return nil
 }
 
-// Group each kind before joining the issues so a busy issue's comments cannot multiply its
-// ask count, or vice versa. Include issues with no rows, and keep document ownership separate.
 func expertPressIssueDistribution(table string) string {
 	return fmt.Sprintf(`
 		with owned as (
@@ -193,11 +180,6 @@ func expertPressIssueDistribution(table string) string {
 		group by kind order by kind`, table)
 }
 
-// reportDistributions prints every figure the spec states as a distribution rather than a row
-// count: a row count cannot show any of them, so without these lines nothing a run prints says
-// whether the data set it wrote has the shape the measurements were designed on. Each figure of
-// distributionReadings prints a line also where no row feeds it, as a run at a small --scale can
-// leave a table: a reading that answers no row prints noRow.
 func (r *seedRun) reportDistributions(ctx context.Context) error {
 	for _, item := range r.distributionReadings() {
 		value, err := r.figure(ctx, item.query)
@@ -210,11 +192,6 @@ func (r *seedRun) reportDistributions(ctx context.Context) error {
 	return nil
 }
 
-// figure is the text a figure's line reads after its label: the rows query answers, as text,
-// joined by ", ", or noRow where it answers none. A small data set can hold none of what a query
-// reads: a reading that groups its rows, as issues per project does by project, then answers no
-// row, as does an expert-press subject at --scale 0.0001, where the one ask is closed. Without
-// noRow the line would stop at its label.
 func (r *seedRun) figure(ctx context.Context, query string) (string, error) {
 	rows, err := r.database.Pool.Query(ctx, query)
 	if err != nil {
@@ -230,18 +207,11 @@ func (r *seedRun) figure(ctx context.Context, query string) (string, error) {
 	return strings.Join(values, ", "), nil
 }
 
-// reading is one line of the report: its label and the query its text is read from, through
-// seedRun.figure.
 type reading struct {
 	label string
 	query string
 }
 
-// distributionReadings are the figures reportDistributions prints, in the order it prints them:
-// those of every profile, then the expert-press ones where sizes.expertPress is set. A reading
-// that takes an aggregate with no group by can meet none of the rows it reads in a small data
-// set: an aggregate that answers NULL over no row (max, min, avg, percentile_disc) goes through
-// orNone, and count, which answers 0 there, is not wrapped.
 func (r *seedRun) distributionReadings() []reading {
 	readings := []reading{
 		{"issues per project", `select project_key || '=' || count(*) from issues group by project_key order by count(*) desc, project_key`},
@@ -259,7 +229,6 @@ func (r *seedRun) distributionReadings() []reading {
 		{"versions per document", `select 'min=' || ` + orNone(`min(versions)`) + ` || ' max=' || ` + orNone(`max(versions)`) +
 			` || ' mean=' || ` + orNone(`round(avg(versions), 2)`) + `
 			from (select artifact_id, count(*) as versions from artifact_versions group by artifact_id) v`},
-		// The size is the latest version's text's (versions.Form.TextOf), counted in characters.
 		{"latest version size bands", `with latest as (
 			select distinct on (artifact_id) artifact_id, length(` + r.form.TextOf("") + `) as bytes
 			from artifact_versions order by artifact_id, number desc
@@ -287,9 +256,6 @@ func (r *seedRun) distributionReadings() []reading {
 			group by e.type order by e.type`},
 		{"rows with an embedding", `select kind || '=' || count(*) filter (where embedding is not null) || '/' || count(*)
 			from embeddings group by kind order by kind`},
-		// A document, an ask, a comment and a message are embedded in windows of their blocks, and
-		// the seed gives a vector to one window of every other one of them (embeddedRows), so the
-		// row counts above are windows and this is how many of their owners hold a vector.
 		{"owners with an embedded window", `select kind || '=' || count(distinct split_part(id, '#', 1)) filter (where embedding is not null) ||
 			'/' || count(distinct split_part(id, '#', 1)) from embeddings where kind in ` + refs.WindowKinds + ` group by kind order by kind`},
 		{"issues with a repository of their own", `select count(*) || ' of ' || (select count(*) from issues) from issues where repo is not null`},
@@ -300,9 +266,6 @@ func (r *seedRun) distributionReadings() []reading {
 			       ' relations stated=' || (select count(*) from stated) ||
 			       ' issues stating one=' || (select count(distinct key) from stated) ||
 			       ' issues under one, the inheritance counted=' || (select count(distinct key) from members)`},
-		// Priority work in backlog or icebox is an issue there that states a priority no issue above
-		// it carries, as the route reads it (api's priorityBacklogTerms): a relation the descent
-		// reaches from an issue above is carried there already.
 		{"priority faults", `with recursive ` + priorityMemberTerms + `
 			select 'work in flight advancing none=' || (
 			         select count(*) from issues i
@@ -323,9 +286,6 @@ func (r *seedRun) distributionReadings() []reading {
 			       ' issues in backlog or icebox'
 			from events e join issues i on i.key = e.issue_key
 			where ` + statusMoveEvent},
-		// Every other `issue.updated` the seed writes is a re-rank after the newest move of an issue
-		// in backlog or icebox (planIssueUpdates): an entry of events_issue_state above that move,
-		// which events_backlog_moves does not hold.
 		{"re-ranks", `select 're-ranks=' || count(*) || ' over ' || count(distinct i.key) || ' issues, ' ||
 			       count(*) filter (where i.status in (` + priorityBacklogStatuses + `)) ||
 			       ' of them on an issue in backlog or icebox now'
@@ -353,22 +313,12 @@ func (r *seedRun) distributionReadings() []reading {
 	return readings
 }
 
-// noRow is what a figure of the report reads where no row feeds it: a query that answers no row
-// (seedRun.figure), an aggregate over no row (orNone) and the band count of a run that
-// wrote no version (bandReport). A 0 there would read as a measured value, such as a document
-// with 0 versions or a median of 0 replies.
 const noRow = "none"
 
-// orNone is aggregate, an aggregate a reading takes with no group by, as text that reads noRow
-// where the aggregate meets no row. Over no row max, min, avg and percentile_disc answer NULL,
-// and a NULL concatenated into a figure makes its whole line NULL, which pgx.RowTo[string]
-// refuses, failing the run after every row is written.
 func orNone(aggregate string) string {
 	return `coalesce((` + aggregate + `)::text, '` + noRow + `')`
 }
 
-// bandReport is the versions written in each markdown size band as band=count pairs in band
-// order, or noRow where the run wrote none.
 func bandReport(bands map[string]int) string {
 	if len(bands) == 0 {
 		return noRow
@@ -385,16 +335,8 @@ func bandReport(bands map[string]int) string {
 	return strings.Join(parts, ", ")
 }
 
-// wordRanks are the vocabulary ranks the command measures to choose its rare, medium and common
-// word. Word 1 is drawn most often and word 20,000 least, so the hit counts fall across this
-// list and the three words are chosen from what the database actually holds.
 var wordRanks = []int{1, 5, 20, 100, 400, 1_500, 4_000, 7_000, 10_000, 13_000, 16_000, 19_000, 20_000}
 
-// reportWords measures how many documents each candidate word is in, at their latest version,
-// and prints a rare word (fewer hits than api/search.go's per-arm limit, contracts.SearchKindDepth),
-// a medium one and a common one. The counts are measured rather than assumed: the English
-// stemmer, not the draw, decides what a tsvector finally holds. Each version's vector is read
-// through the accessor for the database's form (versions.Form.SearchOf).
 func (r *seedRun) reportWords(ctx context.Context) error {
 	words := make([]string, len(wordRanks))
 	for index, rank := range wordRanks {
@@ -423,10 +365,6 @@ func (r *seedRun) reportWords(ctx context.Context) error {
 		return fmt.Errorf("count the candidate words: %w", err)
 	}
 	sort.Slice(hits, func(a, b int) bool { return hits[a].docs < hits[b].docs })
-	// The rare word is the one closest to search's per-arm limit from below: a word no document
-	// holds would make the search check trivially true, and one above the limit cannot be
-	// compared with what the route returns. The medium word is then halfway up to the most
-	// common one, so the three are in order and each is a different selectivity for a plan.
 	rarest := 0
 	for index, found := range hits {
 		if found.docs > 0 && found.docs < contracts.SearchKindDepth {
@@ -443,11 +381,6 @@ func (r *seedRun) reportWords(ctx context.Context) error {
 	return nil
 }
 
-// reportSubjects prints the named rows a measurement binds. Each is decided by this run's own
-// plan and draw - the largest project, its most linked issue, the rarest word - so a measurement
-// written elsewhere cannot name them by reading the code; it reads them from this report. The
-// agents' answers read's window and its three sessions are read from the database by the rules
-// a measurement chooses them by (answerswindow.Read).
 func (r *seedRun) reportSubjects(ctx context.Context) error {
 	plan := r.plan
 	hub := plan.issues[plan.hub]

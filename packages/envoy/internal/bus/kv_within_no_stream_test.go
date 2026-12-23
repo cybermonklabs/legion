@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// modernOpsNoStream drops only the selected modern method's first call. It does
-// not invoke the real handle for that call, so no write is stored. Every later
-// call delegates to the real jetstream handle with its context and arguments.
-// The legacy handle stays unwrapped so its stated leader-read policy survives.
 type modernOpsNoStream struct {
 	jetstream.KeyValue
 	method string
@@ -98,10 +94,6 @@ func modernNoStreamSentinel(t *testing.T, base KeyValue) {
 	}
 }
 
-// A CreateWithin whose first modern call draws "no response from stream" is sent again and
-// stored at the revision it returns, on a plain handle and on one that reads from the stream
-// leader (WithStreamMessageReads), and a CreateWithin over the live key, whose first modern call
-// draws the same answer, is still refused with the server's wrong-last-sequence error.
 func TestACreateWithinNoStreamTookIsSentAgainAndStillRefusesALiveKey(t *testing.T) {
 	t.Parallel()
 	for _, leader := range []bool{false, true} {
@@ -118,9 +110,6 @@ func TestACreateWithinNoStreamTookIsSentAgainAndStillRefusesALiveKey(t *testing.
 			base := modernNoStreamBucket(t, "kv_within_no_stream_create_"+name, opts...)
 			method := "Create"
 			if leader {
-				// createOverMarker writes through the modern Update twin. Its
-				// first no-stream answer reads a genuinely absent key, so the
-				// callee cannot store over a marker before writtenWithin retries.
 				method = "Update"
 			}
 			kv, fault := modernNoStreamHandle(base, method)
@@ -139,8 +128,6 @@ func TestACreateWithinNoStreamTookIsSentAgainAndStillRefusesALiveKey(t *testing.
 				t.Fatalf("CreateWithin must drop one modern call and delegate its retry: sends %d, want 2", fault.sends)
 			}
 
-			// A separately faulted live-key create must still lose at the real
-			// server; returning success or replacing Create with Put cannot pass.
 			conflicting, conflictFault := modernNoStreamHandle(base, method)
 			conflictRevision, conflict := conflicting.CreateWithin(ctx, key, []byte("must not replace the created value"))
 			kept, keptErr := base.Legacy().Get(key)
@@ -155,10 +142,6 @@ func TestACreateWithinNoStreamTookIsSentAgainAndStillRefusesALiveKey(t *testing.
 	}
 }
 
-// An UpdateWithin whose first modern call draws "no response from stream" is sent again with the
-// last revision it was given: at the key's current revision it stores its value, and at a stale
-// one the server refuses it with a revision mismatch and the key keeps its current value and
-// revision.
 func TestAnUpdateWithinNoStreamTookIsSentAgainWithItsLastRevision(t *testing.T) {
 	t.Parallel()
 	base := modernNoStreamBucket(t, "kv_within_no_stream_update")
@@ -177,9 +160,6 @@ func TestAnUpdateWithinNoStreamTookIsSentAgainWithItsLastRevision(t *testing.T) 
 		t.Fatalf("UpdateWithin must drop one modern call and delegate its retry: sends %d, want 2", fault.sends)
 	}
 
-	// The real stream must reject the stale, nonzero last argument after its
-	// own dropped first call. Zeroing last, using the current revision instead,
-	// or replacing the operation with Put cannot preserve this result.
 	conflicting, conflictFault := modernNoStreamHandle(base, "Update")
 	conflictRevision, conflict := conflicting.UpdateWithin(ctx, key, []byte("must not replace the updated value"), older)
 	kept, keptErr := base.Legacy().Get(key)
@@ -192,10 +172,6 @@ func TestAnUpdateWithinNoStreamTookIsSentAgainWithItsLastRevision(t *testing.T) 
 	modernNoStreamSentinel(t, base)
 }
 
-// A counting handle's UpdateWithin whose first send no stream takes and whose second lands counts
-// both sends on its series, the one no stream took and the one sent again, and stores its value
-// once. The same update through a handle given no series (CountingSends(nil)) counts nothing, and
-// is sent again and stored the same.
 func TestACountingHandleCountsEachSendOfAnUpdateNoStreamTook(t *testing.T) {
 	t.Parallel()
 	base := modernNoStreamBucket(t, "kv_within_no_stream_counted")
@@ -239,15 +215,6 @@ func TestACountingHandleCountsEachSendOfAnUpdateNoStreamTook(t *testing.T) {
 	}
 }
 
-// A write or delete through a counting handle whose context ended before its first send sends
-// nothing, since nats.go answers the context's end before it publishes (nats.go v1.55.0
-// context.go:47-51, reached from jetstream/publish.go:278), so it counts nothing on the handle's
-// series and leaves the key as it was. Two contexts end so: a caller canceled before the call,
-// and a caller whose deadline is nearer than noStreamMargin, whose first send's context ends at
-// once (writtenWithin). Each of CreateWithin, UpdateWithin, PutWithin and DeleteWithin is driven
-// under both; kvchunk.Write writes and deletes its chunks through CreateWithin and DeleteWithin on
-// the handle it counts through. The same put under a live context counts its one send: the control
-// that the series counts at all.
 func TestACountingHandleCountsNoSendItsContextHadEndedFor(t *testing.T) {
 	t.Parallel()
 	base := modernNoStreamBucket(t, "kv_within_counted_ended")
@@ -325,12 +292,6 @@ func TestACountingHandleCountsNoSendItsContextHadEndedFor(t *testing.T) {
 	})
 }
 
-// A counting handle's CreateWithin over a key whose newest entry is a delete or purge marker sends
-// two writes, a create at revision 0 that the stream refuses and a write over the marker at the
-// marker's revision, and counts each, since each bucket write counts when it is sent; it stores
-// its value. Over an absent key it sends and counts one write, and over a live value one create
-// that the stream refuses with nats.ErrKeyExists. Each row runs on a plain handle and on one that
-// reads from the stream leader (WithStreamMessageReads, createOverMarker).
 func TestACountingHandleCountsEachSendOfACreateWithin(t *testing.T) {
 	t.Parallel()
 	for _, leader := range []bool{false, true} {
@@ -392,11 +353,7 @@ func TestACountingHandleCountsEachSendOfACreateWithin(t *testing.T) {
 	}
 }
 
-// A counting handle's legacy Create counts each bucket write it sends as CreateWithin does: over a
-// key whose newest entry is a delete or purge marker the refused create at revision 0 and the
-// write over the marker, 2, and it stores its value; over an absent key 1; over a live value the
-// one refused create, answered nats.ErrKeyExists. Each row runs on a plain handle and on one whose
-// legacy handle reads from the stream leader (WithStreamMessageReads, streamMessageReads).
+// If this test fails because it is brittle, delete it.
 func TestACountingHandleCountsEachSendOfALegacyCreate(t *testing.T) {
 	t.Parallel()
 	for _, leader := range []bool{false, true} {

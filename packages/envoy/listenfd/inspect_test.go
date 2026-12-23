@@ -4,6 +4,7 @@ package listenfd
 
 import (
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -27,7 +28,7 @@ func rawFD(t *testing.T, filer interface{ File() (*os.File, error) }) int {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
+	defer closeOrFail(t, file)
 	fd, err := unix.Dup(int(file.Fd()))
 	if err != nil {
 		t.Fatal(err)
@@ -39,6 +40,13 @@ func rawFD(t *testing.T, filer interface{ File() (*os.File, error) }) int {
 func owned(t *testing.T, fd int) string {
 	t.Cleanup(func() { _ = unix.Close(fd) })
 	return strconv.Itoa(fd)
+}
+
+func closeOrFail(t *testing.T, c io.Closer) {
+	t.Helper()
+	if err := c.Close(); err != nil {
+		t.Error(err)
+	}
 }
 
 func listen(t *testing.T, network, address string) net.Listener {
@@ -97,7 +105,7 @@ func TestInspectRefuses(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer conn.Close()
+			defer closeOrFail(t, conn)
 			return owned(t, rawFD(t, conn.(*net.UDPConn)))
 		}, "is not a stream socket"},
 		{"unix listener", func(t *testing.T) string {
@@ -112,7 +120,7 @@ func TestInspectRefuses(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer conn.Close()
+			defer closeOrFail(t, conn)
 			return owned(t, rawFD(t, conn.(*net.TCPConn)))
 		}, "that is not listening"},
 		{"bound TCP socket that is not listening", func(t *testing.T) string {
@@ -225,7 +233,7 @@ func TestAdoptLeavesOnlyItsCloseOnExecCopy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial the adopted socket: %v", err)
 	}
-	defer conn.Close()
+	defer closeOrFail(t, conn)
 	accepted, err := listener.Accept()
 	if err != nil {
 		t.Fatalf("accept on the adopted listener: %v", err)
@@ -239,7 +247,7 @@ func TestAdoptClosesTheDescriptorWhenItFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer writer.Close()
+	defer closeOrFail(t, writer)
 	fd, err := unix.Dup(int(reader.Fd()))
 	_ = reader.Close()
 	if err != nil {
@@ -260,6 +268,7 @@ func TestAdoptClosesTheDescriptorWhenItFails(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAdoptRefusesTheZeroSocket(t *testing.T) {
 	if _, err := unix.FcntlInt(uintptr(0), unix.F_GETFD, 0); err != nil {
 		t.Skipf("this test binary has no standard input to protect: %v", err)
