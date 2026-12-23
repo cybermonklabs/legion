@@ -175,6 +175,30 @@ func init() {
 			status:     http.StatusForbidden,
 		}
 	}
+	// A project's access record, which P reads for a project P sees. The members and the secrets
+	// broker's access answers answer an administrator and an access account alone, and the drive
+	// names neither, so each of its credentials is refused before the handler reads anything.
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		readRowDrives["GET "+version+"/projects/{key}/access"] = rowDrive{
+			target:    version + "/projects/$project/access",
+			statement: statementOf(`\bfrom\s+project_access\s+listed\b`),
+		}
+		readRowDrives["GET "+version+"/members"] = rowDrive{
+			target:     version + "/members",
+			fromMemory: "it refuses 403 ADMIN_REQUIRED a person DISPATCH_ADMINS does not name, as the drive names none, before it reads anything",
+			status:     http.StatusForbidden,
+		}
+		for _, answer := range []struct{ pattern, target string }{
+			{"/access/person", "/access/person?person=$person"},
+			{"/projects/{key}/membership", "/projects/$project/membership?person=$person"},
+		} {
+			readRowDrives["GET "+version+answer.pattern] = rowDrive{
+				target:     version + answer.target,
+				fromMemory: "it refuses 403 ACCESS_ACCOUNT_REQUIRED every caller but an access account, as each of the drive's is, before it reads anything",
+				status:     http.StatusForbidden,
+			}
+		}
+	}
 	// The project's repositories, served at /api/v2 alone, answer a verified service-account token
 	// whose subject and issuer an entry of DISPATCH_PROJECT_REPOSITORY_READERS names alone, and every
 	// credential of both pairs acts for P, so each is refused before the handler reads anything.
