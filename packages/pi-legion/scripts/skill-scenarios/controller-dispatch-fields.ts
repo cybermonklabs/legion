@@ -164,6 +164,10 @@ const SCOPED_BODY = [
       [
         "plugin_receipt_to_accept_ms",
         "machine delivery timing (finite elapsed number in ms), not person-written prose",
+      ],
+      [
+        "first_handling",
+        "the listener's first-handling proof for this attempt, a machine token, not person-written prose",
       ]
     ),
   },
