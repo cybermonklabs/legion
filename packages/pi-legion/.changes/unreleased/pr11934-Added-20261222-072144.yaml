@@ -5,4 +5,4 @@ body: |-
   The architect records the findings and its plan decision in one version of `goal-check.md`.
 time: 2026-12-22T07:21:44Z
 custom:
-    Issue: INFRA-9410
+    Issue: pr11934

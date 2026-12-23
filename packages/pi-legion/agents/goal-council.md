@@ -15,7 +15,9 @@ Use read-only commands for your review.
 Use `jj --ignore-working-copy` for Jujutsu reads and use `dispatch` and `gh` to read records.
 
 1. **Read the approved spec first.**
-   Use `dispatch doc-read --issue <ROOT> --artifact <SPEC_DOCUMENT> --version <N>` with the document and version your brief names.
+   Use `dispatch doc-read --issue <ROOT> --version <N>` with the version in your brief.
+   If the brief names a document other than the primary spec, pass it as `--artifact <SPEC_DOCUMENT>`.
+   If the approved version is unavailable, report that gap and read the other records.
 
 2. **Read the running plans and step records.**
    Use `dispatch doc-read` with the plan document and version in your brief.

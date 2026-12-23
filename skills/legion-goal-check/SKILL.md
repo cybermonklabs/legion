@@ -14,22 +14,24 @@ Its findings concern the plan Legion is running.
 
 1. **Read the records.**
    Read the notice's links.
-   Use `dispatch doc-read --issue <ROOT>` to find the approved version in the `Approval:` line.
-   If that line gives no approved version, use the root's `read_record` in the `legion` tool.
-   Take the document and version from `record.designGate.artifactId` and `record.designGate.approvedVersion`.
-   Read the approved text with `dispatch doc-read --issue <ROOT> --version <N>`.
-   If you got the version from `read_record`, add `--artifact <SPEC_DOCUMENT>` to that command.
+   Use `dispatch doc-read --issue <ROOT>` to find the version in the `Approval: approved v<N>` line.
+   If there is no standing approval on that line, read `primary_artifact_id` with `dispatch api --path /api/v1/issues/<ROOT>`.
+   Use `dispatch api --path /api/v1/artifacts/<ID>/reviews` for its approval history.
+   For each version, use the latest person verdict (`actor.kind` is `user`, `kind` is `person` or absent).
+   Choose the highest version with an approving verdict.
+   Read that version with `dispatch doc-read --issue <ROOT> --version <N>`.
+   If no approved version is readable, record `Spec version: unavailable` and why.
+   Base plan changes on an approved version you have read.
    Start at the root and recurse with `dispatch read --ref dispatch://<ISSUE>/children`.
    Use `read_record` on each issue to find the running plan in `record.plan.document` and `record.plan.version`.
    Read that version with `dispatch doc-read --issue <ISSUE> --artifact <DOCUMENT> --version <VERSION>`.
-   Use `record.tasks` for task states and in place of a plan document for a confirmed default task.
-   The notice names a default task when the root is running one.
+   Use `record.tasks` for task states and for a confirmed default task.
    If you cannot verify either a plan or a default task, record the plan as unavailable.
    Run `dispatch steps --issue <ISSUE>` for each issue's step states and runs.
 
 2. **Start the council.**
    Start three `task(agent="goal-council")` subagents together, one per perspective.
-   Brief each with the root key, its goal of delivering the approved spec, and the spec document and version.
+   Give each member the root key, goal, and approved spec document and version, or why they are unavailable.
    List each issue by key with its running plan document and version, confirmed default task, or unavailable plan record.
    Include the pull request step and the member's perspective.
    Each member draws its own conclusions from those sources.
@@ -43,6 +45,7 @@ Its findings concern the plan Legion is running.
      What is the smallest result someone can use next that serves the goal?
      Which work could you remove, combine or run in parallel while delivering every approved outcome?
      Name the wait that most delays the result, the evidence for that dependency, and what can proceed before it clears.
+     Which `needs` entries lack evidence of a dependency?
 
    - **Dropped-work check.**
      Compare the approved requirements with the running plans across the tree.
@@ -50,7 +53,7 @@ Its findings concern the plan Legion is running.
      Compare each running plan with its two preceding saved versions in Dispatch, where available.
      Name any outcome that disappeared or was deferred without a way to restart it.
      Distinguish missing work from an approved decision, work a child issue carries, delivered work and work that is still scheduled.
-     Find missing or outdated `serves` links from tasks to the requirements they deliver.
+     Name missing `serves` links and links on tasks that no longer deliver their requirement.
 
    - **Loop breaker.**
      Which earlier shortcut causes repeated work, lost results or a longer wait?
@@ -66,26 +69,38 @@ Its findings concern the plan Legion is running.
    Use `wait` until all three respond.
 
 4. **Decide from the evidence.**
-   Reread the `Approval:` line for the root spec and the plan versions of the root and every descendant as in step 1.
-   Read the new text for any version that changed.
+   Reread the approved spec and running plans as in step 1.
+   Read any version that changed.
    Choose a change if it helps the team deliver the approved spec in full.
    If a person asks for work outside the approved spec, send that person a proposed spec change.
-   Keep `needs` between tasks with a recorded technical dependency, such as an output, interface or file the later task uses.
-   Remove the other `needs` so independent tasks can proceed on their own.
 
-5. **Read the current state.**
-   Read the running plan and current records after the plan decision.
+5. **Register at most one plan change.**
+   If you choose a change, start from the plan Legion runs.
+   If its live document has unrelated draft task edits, keep the draft as it is and record why no change took.
+   Pass `--summary '<what changed>, <finding it serves>, <why>'` when you save.
+   Use one `dispatch doc-edit` batch with the live `--precondition-json '{"document":"<TOKEN>"}'`.
+   If no plan document exists, use `dispatch artifact` to create `plan.md` with the same summary flag.
+   If the token is stale, reread the plan before saving.
+   Read the exact saved version and compare its task changes with the running plan.
+   Reread the approved spec and running plan before registration.
+   If they still support the change and the saved version contains only the intended task changes, give it to Legion.
+   Pass `issue`, `artifactId` and the saved `version` to `register_plan`.
+   Confirm the result with `read_record`.
+
+6. **Read the current state.**
+   Use the running plan and current records after any registration attempt.
    List the next required results and each hold on the work.
    Give each hold one line with its evidence link, its start time from the record (or `unknown`) and who can act.
    For a list you confirm is empty, write `None`.
 
-6. **Write `goal-check.md` before changing the plan.**
-   Save the document below with the spec and root plan versions the council read.
-   Wait for Dispatch to confirm the new `goal-check.md` version before you edit or register the plan.
+7. **Write `goal-check.md`.**
+   Save one version with the spec and plan versions the council read.
    If the decision uses a newer spec, add `Decision spec version: <N>\` below `Spec version:`.
    Read `date -u` for `Checked at`.
    Keep `Outcome` at or below 800 characters.
-   In `Outcome`, write `No change: <reason>` or name the plan to change, what changes, the finding and why.
+   In `Outcome`, name the plan version Legion took, what changed, the finding and why.
+   If nothing changed, write `No change: <reason>`, including any refusal.
+   If you could not confirm the result, say what remains unconfirmed and why.
    Write the findings and remaining disagreements as ordinary Markdown, by perspective.
    Use `dispatch artifact --issue <ROOT> --name goal-check.md --content-file <FILE>` for a first write.
    The first creation can appear to people or sessions that follow the issue.
@@ -124,15 +139,3 @@ Its findings concern the plan Legion is running.
    When Legion confirms the root runs its default task, write `Plan: default task\`.
    If the root's plan cannot be read, write `Plan: unavailable\` and explain why in `Outcome`.
    Keep Markdown hard breaks so Dispatch preserves header lines.
-
-7. **Register at most one plan change.**
-   When `Outcome` records a change, recheck the approved spec and running plan.
-   If those records still support the change, apply it to the running plan identified in `Outcome`.
-   Pass `--summary '<what changed>, <finding it serves>, <why>'` when you save the plan version.
-   Use one `dispatch doc-edit` batch with the live document token as `--precondition-json`.
-   If no plan document exists, use `dispatch artifact` to create `plan.md` with the same summary flag.
-   If the token is stale, reread the plan before saving.
-   Take the exact version number from the save that included `--summary`.
-   Pass `issue`, `artifactId` and that `version` to `register_plan` in the `legion` tool.
-   Confirm the document and version with `read_record`.
-   In your reply, report the confirmed registration, any refusal, or what you could not verify.
