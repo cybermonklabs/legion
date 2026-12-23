@@ -1,7 +1,5 @@
 package upkeep_test
 
-//ci:reads packages/envoy/internal/dispatch/embedqueue/testdata/head_coverage_query.sql the coverage route tests compare the report with this source query
-
 import (
 	"encoding/json"
 	"errors"

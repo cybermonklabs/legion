@@ -1,7 +1,5 @@
 package upkeep_test
 
-//ci:reads packages/envoy/cmd/dispatch-seed/** TestAKeywordMarkSurvivesEveryDeleteOfThisIssue builds and runs dispatch-seed
-
 import (
 	"context"
 	_ "embed"
