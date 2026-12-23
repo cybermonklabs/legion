@@ -401,6 +401,15 @@ theorem expiredDrainUnchanged (s : RuleRunner.State) (id : Nat) (ticket : StartC
 
 #print axioms expiredDrainUnchanged
 
+theorem allocatedKeepsBuffer (s : RuleRunner.State) (key : EscalationKey) (id : SessionId) :
+    (allocated s key id).native.pendingInput = s.native.pendingInput := rfl
+
+theorem transmittedKeepsBuffer (s : RuleRunner.State) (key : EscalationKey) (id : SessionId) :
+    (transmitted s key id).native.pendingInput = s.native.pendingInput := rfl
+
+#print axioms allocatedKeepsBuffer
+#print axioms transmittedKeepsBuffer
+
 #print axioms allocated
 #print axioms retry
 
