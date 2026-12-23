@@ -7,6 +7,19 @@ open Engine.V6 TimedFleet
 private def KeepsPresence (f g : TimedFleet.State) : Prop :=
   ∀ duty, (NativeDutyDrain.source g duty).isSome = (NativeDutyDrain.source f duty).isSome
 
+private theorem optionClockMap {α : Type} (x : Option α) (encode : α → NativeDutyDrain.Debt) :
+    (x.map encode).map (fun d => (d.since, d.deadline)) =
+      x.map (fun value => ((encode value).since, (encode value).deadline)) := by
+  cases x <;> rfl
+
+/-- The contract's duty clock is the source row's clock, not the
+sample's observed time or its current reader stamp. -/
+theorem dutyClockReadsSource (s : RuleRunner.State) (duty : DutyId) :
+    (NativeDutyDrain.source (timed s) duty.native).map (fun d => (d.since, d.deadline)) = DutyClock s duty := by
+  cases duty <;> exact optionClockMap _ _
+
+#print axioms dutyClockReadsSource
+
 private theorem presenceOfFrames {f g : TimedFleet.State}
     (work : (NativeDrain.world g).dispatch.obligations = (NativeDrain.world f).dispatch.obligations)
     (refusal : g.refusalDuties = f.refusalDuties) (parent : g.fleet.engine.owed = f.fleet.engine.owed) :
