@@ -1,0 +1,559 @@
+import Engine.Proofs.R12b.RecoveredDecisionFork
+import Engine.Proofs.R12b.ReportWorker
+import Engine.Proofs.R12b.RootShutdown
+import Engine.Proofs.R12b.AttemptEnd
+import Engine.Proofs.R12a2.CloseMail
+import Engine.Proofs.R12b.PulseTail
+
+namespace Engine.V7.Proofs.R12b.RecoveredDecision
+
+open Engine.V6 Contracts TimedFleet FairContinuation
+open ReportTrace RetryTrace
+open Engine.V7.Contracts.Proofs.R12a2
+
+abbrev terminalRules (faulty : Bool) : Rules :=
+  if faulty then { fleet := .dropsRecoveredTerminalReceipt 4 } else Original
+
+private theorem normalTerminal (s : RuleRunner.NativeState) :
+    Original.allowsNormal s ↔ (terminalRules true).allowsNormal s := by
+  cases h : s.pendingInput
+  · change True ↔ True
+    rfl
+  · rename_i frame
+    cases frame <;> rfl
+
+private theorem nativeTerminal (s : RuleRunner.State) (t : TimedFleet.State) (event : TimedFleet.Event)
+    (prior : Original.permitsNativeFleet s event t) : (terminalRules true).permitsNativeFleet s event t := by
+  cases h : s.native.limits with
+  | none =>
+    simp only [RuleRunner.Rules.permitsNativeFleet, h]
+    split <;> first | contradiction | trivial
+  | some limits =>
+    simp only [RuleRunner.Rules.permitsNativeFleet, h] at prior ⊢
+    refine ⟨(normalTerminal s.native).mp prior.1, ?_⟩
+    have gate := prior.2
+    cases event <;> try exact gate
+    case worker key id => exact ⟨gate.1, gate.2.1, gate.2.2.1,
+      Or.inl (gate.2.2.2.resolve_right (fun impossible => by cases impossible))⟩
+    case base action =>
+      cases action <;> try exact gate
+      case engine action =>
+        cases action <;> try exact gate
+        case engine event => cases event <;> exact gate
+
+private theorem liftTerminalFleet {s t : RuleRunner.State} {p e}
+    (step : RuleRunner.Step Original s p (.fleet e) t) :
+    RuleRunner.Step (terminalRules true) s p (.fleet e) t := by
+  cases step with
+  | fleet move mode gap route parent native drain =>
+    exact .fleet _ (.native (Audit.originalStep move)) mode gap route parent (nativeTerminal _ _ _ native) drain
+  | admission move mode gap route parent native drain =>
+    exact .admission _ move mode gap route parent (nativeTerminal _ _ _ native) drain
+  | parent move mode gap route native drain =>
+    exact .parent _ move mode gap route (nativeTerminal _ _ _ native) drain
+  | dropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
+
+private theorem liftTerminalEligibility {s t : RuleRunner.State} {v : RuleRunner.EligibilityVerdict}
+    (step : RuleRunner.Step Original s .dispatch (.eligibility v) t) :
+    RuleRunner.Step (terminalRules true) s .dispatch (.eligibility v) t := by
+  cases step
+  exact .eligibility _ _ (by assumption) (.native (Audit.originalStep (by assumption)))
+    (by assumption) (by assumption) (by assumption) (by assumption)
+
+private theorem liftTerminalReady {s t : RuleRunner.State} {p id}
+    (step : RuleRunner.Step Original s p (.acceptReady id) t) :
+    RuleRunner.Step (terminalRules true) s p (.acceptReady id) t := by
+  cases step
+  expose_names
+  have legal := ‹Original.authorizesReady _ _›
+  have kept : (terminalRules true).authorizesReady s ticket :=
+    ⟨Or.inl (legal.1.resolve_right (fun impossible => by cases impossible.1)), legal.2⟩
+  exact .acceptReady _ _ _ _ (by assumption) (by assumption) (by assumption) kept
+    (by assumption) (by assumption) (by assumption) (by assumption)
+
+private theorem liftTerminalRequest {s t : RuleRunner.State} {p e}
+    (step : RuleRunner.Step Original s p (.request e) t) :
+    RuleRunner.Step (terminalRules true) s p (.request e) t := by
+  cases step
+  exact .request _ (by assumption) (by assumption)
+
+private def workerUp (merge : OpaqueMerge.State) : Prefix Original 4 :=
+  let p := reportSourcePrefix merge false
+  { state := p.state, owner := p.owner, event := p.event, sender := p.sender, senderEvent := p.senderEvent
+    valid n before := p.valid n (by omega) }
+
+private def terminalBootTape (merge : OpaqueMerge.State) : Prefix Original 24 :=
+  appendPrefix (reportWorkPrefix merge false) (workerUp merge) (reportWorkPrefixEnds merge false).symm rfl
+
+private theorem terminalBootStep (merge : OpaqueMerge.State) (n : Nat) (earlier : n < 24) :
+    let p := terminalBootTape merge
+    RuleRunner.Step (terminalRules true) (p.state n) (p.owner n) (p.event n) (p.state (n + 1)) := by
+  let p := terminalBootTape merge
+  have step := (p.valid n earlier).1
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later
+  all_goals first
+    | exact liftTerminalFleet step
+    | exact liftTerminalEligibility step
+    | exact liftTerminalReady step
+    | exact liftTerminalRequest step
+    | (cases step; exact .ingress _ _ (by assumption))
+    | (cases step; exact .duties _ trivial (by assumption) (by assumption))
+    | omega
+
+private def terminalBoot (merge : OpaqueMerge.State) (faulty : Bool) : Prefix (terminalRules faulty) 24 := by
+  cases faulty
+  · exact terminalBootTape merge
+  · let p := terminalBootTape merge
+    refine {
+      state := p.state, owner := p.owner, event := p.event, sender := p.sender, senderEvent := p.senderEvent
+      valid := ?_ }
+    intro n earlier
+    have urgent := (p.valid n earlier).2.2
+    refine ⟨terminalBootStep merge n earlier, rfl, ?_⟩
+    cases pending : (p.state n).native.pendingInput with
+    | none => exact Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, pending]))
+    | some input =>
+      cases input <;> simpa [RuleRunner.NativeUrgency.permits, RuleRunner.Rules.allowsNormal,
+        terminalRules, Original, pending] using urgent
+
+private def stoppedWorker (merge : OpaqueMerge.State) : RuleRunner.State :=
+  AttemptEnd.state (runningWorker merge) 9 ⟨RootShutdown.key, .worker, .running⟩
+
+private def terminalWorkerEnds (merge : OpaqueMerge.State) (faulty : Bool) : Prefix (terminalRules faulty) 1 where
+  state n := if n = 0 then runningWorker merge else stoppedWorker merge
+  sender _ := {}
+  owner _ := .daemon
+  event _ := .fleet (AttemptEnd.label 9)
+  senderEvent _ := none
+  valid n before := by
+    have first : n = 0 := by omega
+    subst n
+    cases faulty <;> exact ⟨AttemptEnd.step rfl rfl rfl rfl rfl (Or.inl rfl), rfl, Or.inr (Or.inl trivial)⟩
+
+private theorem terminalContext (merge : OpaqueMerge.State) (faulty : Bool) :
+    RootShutdown.Context (terminalRules faulty) (stoppedWorker merge) := by
+  cases faulty <;> constructor <;> first
+    | rfl
+    | exact (fun h => by cases h)
+    | exact ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩
+
+private def terminalSubmitted (merge : OpaqueMerge.State) (faulty : Bool) : Prefix (terminalRules faulty) 1 where
+  state n := if n = 0 then stoppedWorker merge else RootShutdown.submitted (stoppedWorker merge)
+  sender _ := {}
+  owner _ := .agent
+  event _ := .fleet RootShutdown.submit
+  senderEvent _ := none
+  valid n before := by
+    have first : n = 0 := by omega
+    subst n
+    cases faulty <;> exact ⟨RootShutdown.submitStop (terminalContext merge _), rfl, Or.inr (Or.inl trivial)⟩
+
+private def beforeTerminalSubmit (merge : OpaqueMerge.State) (faulty : Bool) : Prefix (terminalRules faulty) 25 :=
+  appendPrefix (terminalBoot merge faulty) (terminalWorkerEnds merge faulty) (by cases faulty <;> rfl)
+    (by cases faulty <;> rfl)
+
+def queuedTerminalPrefix (merge : OpaqueMerge.State) (faulty : Bool) : Prefix (terminalRules faulty) 26 :=
+  appendPrefix (beforeTerminalSubmit merge faulty) (terminalSubmitted merge faulty) rfl rfl
+
+private def terminalRebootLabel : TimedFleet.Event := .base (.engine (.engine .reboot))
+private def queuedStop (merge : OpaqueMerge.State) := RootShutdown.submitted (stoppedWorker merge)
+
+private def armTerminalFleet (merge : OpaqueMerge.State) : TimedFleet.State :=
+  let s := (queuedStop merge).fleet
+  s.afterBase (.engine (.engine .reboot)) s.fleet
+
+def terminalRecovered (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := queuedStop merge
+  let t := armTerminalFleet merge
+  { s with fleet := t, native := s.native.captureFleet s.fleet terminalRebootLabel t }
+
+private theorem terminalReboots (merge : OpaqueMerge.State) (faulty : Bool) :
+    RuleRunner.Step (terminalRules faulty) (queuedStop merge) .daemon (.fleet terminalRebootLabel)
+      (terminalRecovered merge) := by
+  let s := queuedStop merge
+  have raw : Fleet.Step s.fleet.fleet .daemon (.engine (.engine .reboot)) s.fleet.fleet :=
+    .engine _ _ _ _ (.engine _ _ _ _ (.reboot _) rfl) trivial trivial
+  have edge := (Audit.sharedRecoveryReboot (terminalRules faulty).fleet s.fleet s.fleet.fleet raw).2.1
+  have drain : (terminalRules faulty).permitsDrainFleet s terminalRebootLabel (armTerminalFleet merge) := by
+    cases faulty <;> refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+    all_goals first
+      | (rintro _ ⟨kind, _⟩ _ queued; cases kind <;> cases queued)
+      | (rintro _ ⟨kind, _⟩ committed; cases kind <;> cases committed)
+  cases faulty <;> exact .fleet _ edge (by intro _ impossible; cases impossible) rfl trivial (Or.inl rfl)
+    ⟨trivial, trivial⟩ drain
+
+private def stoppedWorkerWithSnapshot (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := stoppedWorker merge
+  { s with fleet := { s.fleet with recoverySnapshot := some (queuedStop merge).fleet.fleet } }
+
+noncomputable def terminalRecoveryAnswer (merge : OpaqueMerge.State) (faulty : Bool) : RuleRunner.State :=
+  if faulty then
+    let s := terminalRecovered merge
+    { s with native := s.native.captureFleet s.fleet RootShutdown.answer s.fleet }
+  else RootShutdown.stopped (stoppedWorkerWithSnapshot merge)
+
+theorem terminalRecoveryAnswers (merge : OpaqueMerge.State) (faulty : Bool) :
+    RuleRunner.Step (terminalRules faulty) (terminalRecovered merge) .dispatch
+      (.fleet RootShutdown.answer) (terminalRecoveryAnswer merge faulty) := by
+  cases faulty
+  · have context : RootShutdown.Context Original (stoppedWorkerWithSnapshot merge) :=
+      by constructor <;> first
+        | rfl
+        | exact (fun h => by cases h)
+        | exact ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩
+    exact RootShutdown.commitStop context
+  · let s := terminalRecovered merge
+    have ready : RootShutdown.request.ready (world s) :=
+      ⟨RootShutdown.working, rfl, rfl, Or.inl rfl, rfl, rfl, fun _ bad => by cases bad⟩
+    obtain ⟨_, _, dropped, _, _⟩ :=
+      pairedTerminalReceiptEdges s.fleet 4 RootShutdown.request rfl rfl ready _ rfl rfl rfl
+    have drain : (terminalRules true).permitsDrainFleet s RootShutdown.answer s.fleet := by
+      refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+      · rintro _ ⟨kind, _⟩ _ wrote; cases kind <;> cases wrote
+      · rintro i ⟨kind, id⟩ wrote
+        cases kind <;> try cases wrote
+        change (decide (4 = id ∧ s.fleet.fleet.finalReplies id = none ∧
+          s.fleet.fleet.finalReplies id = some .committed) && _) = true at wrote
+        have bits := of_decide_eq_true (Bool.and_eq_true_iff.mp wrote).1
+        have impossible := bits.2.1.symm.trans bits.2.2
+        cases impossible
+    exact .fleet _ dropped (by intro _ impossible; cases impossible) rfl trivial (Or.inl rfl)
+      ⟨trivial, trivial⟩ drain
+
+private noncomputable def terminalRebootAndAnswer (merge : OpaqueMerge.State) (faulty : Bool) : Prefix (terminalRules faulty) 2 where
+  state
+    | 0 => queuedStop merge
+    | 1 => terminalRecovered merge
+    | _ => terminalRecoveryAnswer merge faulty
+  sender _ := {}
+  owner
+    | 0 => .daemon
+    | _ => .dispatch
+  event
+    | 0 => .fleet terminalRebootLabel
+    | _ => .fleet RootShutdown.answer
+  senderEvent _ := none
+  valid n before := by
+    rcases n with _ | _ | later
+    · cases faulty <;> exact ⟨terminalReboots merge _, rfl, Or.inr (Or.inl trivial)⟩
+    · cases faulty <;> exact ⟨terminalRecoveryAnswers merge _, rfl, Or.inr (Or.inl trivial)⟩
+    · omega
+
+noncomputable def terminalRecoveryPrefix (merge : OpaqueMerge.State) (faulty : Bool) : Prefix (terminalRules faulty) 28 :=
+  appendPrefix (queuedTerminalPrefix merge faulty) (terminalRebootAndAnswer merge faulty) rfl rfl
+
+theorem terminalRecoveryPrefixEnds (merge : OpaqueMerge.State) (faulty : Bool) :
+    (terminalRecoveryPrefix merge faulty).state 28 = terminalRecoveryAnswer merge faulty ∧
+      (terminalRecoveryPrefix merge faulty).sender 28 = {} :=
+  appendPrefixEnd (queuedTerminalPrefix merge faulty) (terminalRebootAndAnswer merge faulty) rfl rfl
+
+#print axioms terminalRecovered
+#print axioms terminalRecoveryAnswer
+#print axioms terminalRecoveryAnswers
+#print axioms terminalRecoveryPrefix
+#print axioms terminalRecoveryPrefixEnds
+
+#print axioms terminalRules
+#print axioms queuedTerminalPrefix
+
+private def terminalDroppedAt (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
+  let s := terminalRecovered merge
+  { s with fleet := { s.fleet with now := n } }
+
+private theorem pendingStopBlocksIdle (merge : OpaqueMerge.State) (n : Nat) (key : EscalationKey) :
+    ¬ NativeChoice.idleScope (terminalDroppedAt merge n).fleet key := by
+  intro idle
+  obtain ⟨res, present, belongs, _⟩ := idle.2.1
+  change res ∈ [RootShutdown.res] at present
+  have same := List.mem_singleton.mp present
+  subst res
+  have root : key = RootShutdown.key := belongs.symm
+  subst key
+  exact idle.2.2.2.1 4 RootShutdown.request rfl rfl rfl
+
+private theorem noTerminalCandidate (merge : OpaqueMerge.State) (n : Nat) (k : EscalationKey) (stamp : Nat) :
+    ¬ (terminalDroppedAt merge n).native.choice.candidate k stamp := by
+  have blocked := pendingStopBlocksIdle merge n k
+  intro candidate
+  change (_ ∧ NativeChoice.idleScope (queuedStop merge).fleet k) ∨
+    (NativeChoice.ready (queuedStop merge).fleet k ∧ _) at candidate
+  rcases candidate with ⟨_, scope⟩ | ⟨ready, _⟩
+  · exact blocked scope
+  · exact blocked ready.1
+
+private theorem terminalChoiceQuiet (merge : OpaqueMerge.State) (n : Nat) :
+    let s := terminalDroppedAt merge n
+    s.native.choice.capture s.fleet s.fleet = s.native.choice := by
+  let s := terminalDroppedAt merge n
+  let choice := s.native.choice
+  have candidates : (choice.capture s.fleet s.fleet).candidate = choice.candidate := by
+    funext k stamp
+    apply propext
+    constructor
+    · rintro (⟨_, scope⟩ | ⟨ready, _⟩)
+      · exact (pendingStopBlocksIdle merge n k scope).elim
+      · exact (pendingStopBlocksIdle merge n k ready.1).elim
+    · intro candidate
+      exact (noTerminalCandidate merge n k stamp candidate).elim
+  have superseded : (choice.capture s.fleet s.fleet).superseded = choice.superseded := by
+    funext k stamp
+    apply propext
+    constructor
+    · rintro (prior | ⟨candidate, _⟩)
+      · exact prior
+      · exact (noTerminalCandidate merge n k stamp candidate).elim
+    · exact Or.inl
+  have frame : ({ choice with candidate := (choice.capture s.fleet s.fleet).candidate
+      superseded := (choice.capture s.fleet s.fleet).superseded } : NativeChoice.State) = choice := by
+    rw [candidates, superseded]
+    cases choice
+    rfl
+  exact frame
+
+private theorem noTerminalCommit (merge : OpaqueMerge.State) (n i : Nat) (addr : NativeDrain.Addr) :
+    NativeDrain.captureCommit (terminalDroppedAt merge n).fleet (terminalDroppedAt merge n).fleet
+      RootShutdown.answer i addr = false := by
+  obtain ⟨kind, id⟩ := addr
+  cases kind <;> try rfl
+  simp [NativeDrain.captureCommit, RootShutdown.answer, show
+    (terminalDroppedAt merge n).fleet.fleet.finalReplies id = none from rfl]
+
+/-- Repeated Dispatch service in the receipt control is a real selected
+terminal-answer edge. It never records a reply to the immutable intent. -/
+set_option maxHeartbeats 1400000 in
+theorem terminalRecoveryStutters (merge : OpaqueMerge.State) (n : Nat) :
+    let s := terminalDroppedAt merge n
+    RuleRunner.Step (terminalRules true) s .dispatch (.fleet RootShutdown.answer) s ∧
+      s.native.captureFleet s.fleet RootShutdown.answer s.fleet = s.native := by
+  let s := terminalDroppedAt merge n
+  have ready : RootShutdown.request.ready (world s) :=
+    ⟨RootShutdown.working, rfl, rfl, Or.inl rfl, rfl, rfl, fun _ bad => by cases bad⟩
+  obtain ⟨_, _, dropped, _, _⟩ :=
+    pairedTerminalReceiptEdges s.fleet 4 RootShutdown.request rfl rfl ready _ rfl rfl rfl
+  have queues (i) (addr : NativeDrain.Addr) :
+      NativeDrain.captureQueue s.native.drain s.fleet s.fleet RootShutdown.answer i addr = none := by
+    obtain ⟨kind, id⟩ := addr
+    cases kind <;> rfl
+  have drain : (terminalRules true).permitsDrainFleet s RootShutdown.answer s.fleet := by
+    refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+    · intro i addr value captured; rw [queues] at captured; cases captured
+    · intro i addr captured; rw [noTerminalCommit merge n] at captured; cases captured
+  have drainFrame : s.native.drain.afterFleet s.fleet RootShutdown.answer s.fleet = s.native.drain :=
+    NativeDrain.afterFleetUnchanged (fun i addr => ⟨queues i addr, noTerminalCommit merge n i addr⟩)
+  have meter : NativeTiming.meters s.fleet s.native.spent s.fleet.now = s.native.spent := by
+    funext id
+    unfold NativeTiming.meters
+    split <;> simp
+  have cfg : s.native.limits = some {} := rfl
+  have pending : s.native.pendingRelease = none := rfl
+  have frame : s.native.captureFleet s.fleet RootShutdown.answer s.fleet = s.native := by
+    have choice := terminalChoiceQuiet merge n
+    have observes : NativeChoice.observesFleet RootShutdown.answer = true := rfl
+    have duties : s.native.duties.captureFleet s.fleet s.fleet RootShutdown.answer = s.native.duties := rfl
+    simp only [RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet, cfg, Option.isSome,
+      ite_true, meter, drainFrame, pending, observes, Bool.and_true, duties, choice,
+      RootShutdown.answer, RuleRunner.NativeState.captureWorkerEnd]
+    generalize s.native = previous at cfg pending ⊢
+    cases previous
+    cases cfg
+    cases pending
+    rfl
+  have move := RuleRunner.Step.fleet (rules := terminalRules true) s dropped
+    (by intro _ h; cases h) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ drain
+  rw [frame] at move
+  exact ⟨move, frame⟩
+
+#print axioms terminalRecoveryStutters
+
+private def receiptGrant : RuleRunner.RequestRef := .grant 3
+private def receiptStop : RuleRunner.RequestRef := .terminal 4
+private def grantReply : RuleRunner.ReplyPayload := .grant (.committed ⟨0, 2⟩)
+private def stopReply : RuleRunner.ReplyPayload := .terminal .committed
+private def grantReceived := CloseMail.received {} receiptGrant grantReply
+
+def terminalRecoveredMail (faulty : Bool) : RuleRunner.SenderState :=
+  if faulty then grantReceived else CloseMail.received grantReceived receiptStop stopReply
+
+noncomputable def terminalRecoveredEnd (merge : OpaqueMerge.State) (faulty : Bool) : RuleRunner.State :=
+  if faulty then terminalDroppedAt merge 0 else RootShutdown.released (stoppedWorkerWithSnapshot merge)
+
+private theorem terminalOriginalContext (merge : OpaqueMerge.State) :
+    RootShutdown.Context Original (stoppedWorkerWithSnapshot merge) := by
+  constructor <;> first
+    | rfl
+    | exact (fun h => by cases h)
+    | exact ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩
+
+private noncomputable def terminalDispositions (merge : OpaqueMerge.State) (faulty : Bool) :
+    Prefix (terminalRules faulty) 9 where
+  state n := if faulty then terminalDroppedAt merge 0 else
+    match n with
+    | 0 => terminalRecoveryAnswer merge false
+    | 1 => RootShutdown.buffered (stoppedWorkerWithSnapshot merge)
+    | 2 => RootShutdown.retired (stoppedWorkerWithSnapshot merge)
+    | _ => terminalRecoveredEnd merge false
+  sender
+    | 0 | 1 | 2 | 3 => {}
+    | 4 => CloseMail.offered {} receiptGrant
+    | 5 => CloseMail.arrived {} receiptGrant
+    | 6 => grantReceived
+    | 7 => if faulty then grantReceived else CloseMail.offered grantReceived receiptStop
+    | 8 => if faulty then grantReceived else CloseMail.arrived grantReceived receiptStop
+    | _ => terminalRecoveredMail faulty
+  owner
+    | 3 => .dispatch
+    | 4 | 5 => .daemon
+    | 6 => .dispatch
+    | 7 | 8 => if faulty then .dispatch else .agent
+    | _ => if faulty then .dispatch else .daemon
+  event n :=
+    match n with
+    | 3 => .sender (.offer receiptGrant)
+    | 4 => .sender (.arrive receiptGrant)
+    | 5 => .sender (.receive receiptGrant)
+    | _ => if faulty then .fleet RootShutdown.answer else
+      match n with
+      | 0 => .ingress (.stopFeed RootShutdown.receipt)
+      | 1 => .applyStop RootShutdown.receipt
+      | 2 => .fleet RootShutdown.release
+      | 6 => .sender (.offer receiptStop)
+      | 7 => .sender (.arrive receiptStop)
+      | _ => .sender (.receive receiptStop)
+  senderEvent n :=
+    match n with
+    | 3 => some (.offer receiptGrant)
+    | 4 => some (.arrive receiptGrant)
+    | 5 => some (.receive receiptGrant)
+    | _ => if faulty then none else
+      match n with
+      | 6 => some (.offer receiptStop)
+      | 7 => some (.arrive receiptStop)
+      | 8 => some (.receive receiptStop)
+      | _ => none
+  valid n earlier := by
+    have grant : RuleRunner.DurableReply (terminalRecoveredEnd merge faulty) receiptGrant = some grantReply := by
+      cases faulty <;> rfl
+    have sent : RuleRunner.RequestRecorded (terminalRecoveredEnd merge faulty) receiptGrant := by
+      cases faulty <;> intro h <;> cases h
+    have quiet : (terminalRecoveredEnd merge faulty).native.pendingInput = none := by cases faulty <;> rfl
+    obtain ⟨offer, arrive, receive⟩ := CloseMail.exchange (rules := terminalRules faulty)
+      (fun _ h => by cases h) sent grant (CloseMail.vacantEmpty receiptGrant) quiet
+    cases faulty
+    · have vacant : CloseMail.vacant grantReceived receiptStop :=
+        CloseMail.receivedKeepsVacant (by intro h; cases h) (CloseMail.vacantEmpty _)
+      obtain ⟨stopOffer, stopArrive, stopReceive⟩ := CloseMail.exchange (rules := Original)
+        (s := terminalRecoveredEnd merge false) (reply := stopReply) (fun _ h => by cases h)
+        (by intro h; cases h) rfl vacant rfl
+      let context := terminalOriginalContext merge
+      rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | later
+      · exact CloseMail.normalLocalStep (RootShutdown.takeStop context) trivial
+      · exact ⟨RootShutdown.applyStop context, rfl, Or.inr (Or.inr ⟨_, rfl, rfl⟩)⟩
+      · exact CloseMail.normalLocalStep (RootShutdown.releasesObsoleteSlot context (List.mem_cons_self ..)) trivial
+      · exact offer
+      · exact arrive
+      · exact receive
+      · exact stopOffer
+      · exact stopArrive
+      · exact stopReceive
+      · omega
+    · have stutters := (terminalRecoveryStutters merge 0).1
+      rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | later
+      · exact CloseMail.normalLocalStep stutters trivial
+      · exact CloseMail.normalLocalStep stutters trivial
+      · exact CloseMail.normalLocalStep stutters trivial
+      · exact offer
+      · exact arrive
+      · exact receive
+      · exact CloseMail.normalLocalStep stutters trivial
+      · exact CloseMail.normalLocalStep stutters trivial
+      · exact CloseMail.normalLocalStep stutters trivial
+      · omega
+
+noncomputable def terminalMatchedPrefix (merge : OpaqueMerge.State) (faulty : Bool) : Prefix (terminalRules faulty) 37 :=
+  appendPrefix (terminalRecoveryPrefix merge faulty) (terminalDispositions merge faulty)
+    (by cases faulty
+        · exact (terminalRecoveryPrefixEnds merge false).1.symm
+        · rw [(terminalRecoveryPrefixEnds merge true).1]
+          change terminalDroppedAt merge 0 =
+            { terminalDroppedAt merge 0 with native := (terminalDroppedAt merge 0).native.captureFleet
+              (terminalDroppedAt merge 0).fleet RootShutdown.answer (terminalDroppedAt merge 0).fleet }
+          rw [(terminalRecoveryStutters merge 0).2])
+    (by cases faulty <;> exact (terminalRecoveryPrefixEnds merge _).2.symm)
+
+#print axioms terminalRecoveredMail
+#print axioms terminalRecoveredEnd
+#print axioms terminalMatchedPrefix
+
+theorem terminalMatchedPrefixEnds (merge : OpaqueMerge.State) (faulty : Bool) :
+    (terminalMatchedPrefix merge faulty).state 37 = terminalRecoveredEnd merge faulty ∧
+      (terminalMatchedPrefix merge faulty).sender 37 = terminalRecoveredMail faulty := by
+  have cut := appendPrefixEnd (terminalRecoveryPrefix merge faulty) (terminalDispositions merge faulty)
+    (by cases faulty
+        · exact (terminalRecoveryPrefixEnds merge false).1.symm
+        · rw [(terminalRecoveryPrefixEnds merge true).1]
+          change terminalDroppedAt merge 0 =
+            { terminalDroppedAt merge 0 with native := (terminalDroppedAt merge 0).native.captureFleet
+              (terminalDroppedAt merge 0).fleet RootShutdown.answer (terminalDroppedAt merge 0).fleet }
+          rw [(terminalRecoveryStutters merge 0).2])
+    (by cases faulty <;> exact (terminalRecoveryPrefixEnds merge _).2.symm)
+  cases faulty <;> exact cut
+
+private theorem terminalEndNoWorker (merge : OpaqueMerge.State) (faulty : Bool) (id : Nat) (key : EscalationKey) :
+    (world (terminalRecoveredEnd merge faulty)).daemon.attempts id ≠ some ⟨key, .worker, .running⟩ := by
+  intro found
+  by_cases worker : id = 9
+  · subst id; cases faulty <;> cases found
+  · by_cases architect : id = 3
+    · subst id; cases faulty <;> cases found
+    · let attempts := (world (runningWorker merge)).daemon.attempts
+      have noneAt : attempts id = none := by
+        change put (put (put (put (fun _ : Nat => (none : Option Attempt))
+          3 (some ⟨RootShutdown.key, .architect, .pending⟩)) 3 (some ⟨RootShutdown.key, .architect, .running⟩))
+          9 (some ⟨RootShutdown.key, .worker, .pending⟩)) 9 (some ⟨RootShutdown.key, .worker, .running⟩) id = none
+        simp [put, worker, architect]
+      cases faulty
+      · change (put attempts 9 (some ⟨RootShutdown.key, .worker, .ended⟩) id).map _ = some _ at found
+        simp [put, worker, noneAt] at found
+      · change put attempts 9 (some ⟨RootShutdown.key, .worker, .ended⟩) id = some _ at found
+        simp [put, worker, noneAt] at found
+
+noncomputable def terminalUnansweredRunTail (merge : OpaqueMerge.State) : Runner (terminalRules true) :=
+  pulseTailWithOwner (terminalRecoveredEnd merge true) (terminalRecoveredMail true)
+    0 .dispatch (.fleet RootShutdown.answer)
+    (fun n => CloseMail.normalLocalStep (terminalRecoveryStutters merge n).1 trivial)
+    (fun n => CloseMail.normalLocalStep (settledClockStep (rules := terminalRules true)
+      (terminalRecoveredEnd merge true) n rfl rfl rfl rfl (terminalEndNoWorker merge true)) trivial)
+
+noncomputable def terminalAnsweredRunTail (merge : OpaqueMerge.State) : Runner Original where
+  state := atClock (terminalRecoveredEnd merge false)
+  sender _ := terminalRecoveredMail false
+  owner _ := .daemon
+  event _ := .fleet .tick
+  senderEvent _ := none
+  valid n := by
+    simp only [Nat.not_lt_zero, ite_false]
+    exact CloseMail.normalLocalStep (settledClockStep (rules := Original)
+      (terminalRecoveredEnd merge false) n rfl rfl rfl rfl (terminalEndNoWorker merge false)) trivial
+
+theorem terminalUnansweredTailKeepsRequest (merge : OpaqueMerge.State) (n : Nat) :
+    (fleet ((terminalUnansweredRunTail merge).state n)).finalRequests 4 = some RootShutdown.request ∧
+    (fleet ((terminalUnansweredRunTail merge).state n)).finalReplies 4 = none ∧
+    (world ((terminalUnansweredRunTail merge).state n)).dispatch.issues 0 = some RootShutdown.working :=
+  ⟨rfl, rfl, rfl⟩
+
+theorem terminalUnansweredTailServicesExactReply (merge : OpaqueMerge.State) :
+    ∀ n, ∃ m ≥ n,
+      (terminalUnansweredRunTail merge).owner m = .dispatch ∧
+      (terminalUnansweredRunTail merge).event m = .fleet RootShutdown.answer :=
+  pulseTailWithOwnerScheduled _ _ 0 .dispatch _
+    (fun n => CloseMail.normalLocalStep (terminalRecoveryStutters merge n).1 trivial)
+    (fun n => CloseMail.normalLocalStep (settledClockStep (rules := terminalRules true)
+      (terminalRecoveredEnd merge true) n rfl rfl rfl rfl (terminalEndNoWorker merge true)) trivial)
+
+#print axioms terminalMatchedPrefixEnds
+#print axioms terminalUnansweredRunTail
+#print axioms terminalAnsweredRunTail
+#print axioms terminalUnansweredTailKeepsRequest
+#print axioms terminalUnansweredTailServicesExactReply
+
+end Engine.V7.Proofs.R12b.RecoveredDecision
