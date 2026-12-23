@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
-load("//bazel/images:tags.bzl", "IMAGE_TAGS")  # keep
 load(":test_groups.bzl", "GROUPS", "listener_test_parts")  # keep
 
 # gazelle:build_tags natslive
@@ -1007,28 +1006,22 @@ go_test_part(
 # keep
 go_test_part(
     name = "event_store_containers_test",
-    timeout = "eternal",
     of = "listener_test",
     args = [
         "-test.run",
         anchored(EVENT_STORE),
     ],
-    data = _LISTENER_TEST_DATA + ["//packages/envoy/internal/eventstoreimage"],
-    deadline = 1800,
+    data = _LISTENER_TEST_DATA,
+    deadline = 180,
     env = {
         "ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES,
-        "TELEMETRY_CLICKHOUSE_IMAGE": IMAGE_TAGS["//bazel/images:ci_clickhouse_server"],
-        "TELEMETRY_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
-        "TELEMETRY_READER_IMAGE": IMAGE_TAGS["//bazel/images:ci_redpanda_connect"],
-        "TELEMETRY_STORE_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/eventstoreimage)",
     },
-    images = [
-        "//bazel/images:ci_clickhouse_server",
-        "//bazel/images:ci_nats_2_15_4_alpine",
-        "//bazel/images:ci_redpanda_connect",
+    services = [
+        "clickhouse",
+        "nats_event_store",
     ],
-    services = [],
-    tags = ["requires-docker"],
+    size = "medium",
+    timeout = "moderate",
 )
 
 # keep
