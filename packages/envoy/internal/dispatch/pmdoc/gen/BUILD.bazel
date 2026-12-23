@@ -16,7 +16,7 @@ bun_script_test(
         "//packages/proof-editor:reads_pmdoc_gen",
         "//packages/proof-editor:srcs",
     ],
-    deadline = 600,
+    deadline = 300,
     tags = ["x86_64"],
 )
 
@@ -43,7 +43,7 @@ bun_script_test(
         "//packages/proof-editor:reads_pmdoc_gen",
         "//packages/proof-editor:srcs",
     ],
-    deadline = 600,
+    deadline = 300,
     directory = "packages/envoy",
     overlay = API_GENERATED,
     tags = ["x86_64"],
@@ -63,14 +63,14 @@ harness_test(
     size = "small",
     src = "differential.test.sh",
     data = ["differential.sh"],
-    deadline = 600,
+    deadline = 60,
     tags = [
         "x86_64",
     ],
 )
 
 # Job test-x86_64: the comparison of pmdoc's reading with the browser editor's, run from the pmdoc
-# package in the sandbox, within a 3-minute deadline: `bash gen/differential.sh --base-build <dir>
+# package in the sandbox, within a 60-second deadline: `bash gen/differential.sh --base-build <dir>
 # --head-test <binary> --out <dir> --rendering-reported`. Its base is the commit the change lands
 # onto (LEGION_BASE_SHA in Bazel's client environment, or the no-base fact CI_COMPARISON_KIND=none),
 # whose files the change_base repository pmdoc_base reads (MODULE.bazel); differential.bzl builds
@@ -83,7 +83,7 @@ harness_test(
 # the base, or the corpus, the scripts or the proof editor change.
 with_tools_test(
     name = "differential",
-    size = "medium",
+    size = "small",
     args = [
         "--in",
         "packages/envoy/internal/dispatch/pmdoc",
@@ -110,7 +110,7 @@ with_tools_test(
         "//packages/envoy/internal/dispatch/pmdoc:differential_corpus",
         "//packages/proof-editor:srcs",
     ],
-    deadline = 180,
+    deadline = 60,
     tags = [
         "block-network",
         "x86_64",

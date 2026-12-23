@@ -30,6 +30,7 @@ go_library(
 
 go_test(
     name = "duty_test",
+    size = "small",  # keep
     srcs = [
         "exclusive_bounds_test.go",
         "exclusive_latency_test.go",
@@ -79,7 +80,7 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
-    deadline = 600,
+    deadline = 60,
     tags = [
         "cpu:16",
         "exclusive-if-local",

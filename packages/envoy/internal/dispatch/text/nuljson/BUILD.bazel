@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "nuljson_test",
+    size = "small",  # keep
     srcs = ["nuljson_test.go"],
     embed = [":nuljson"],
 )

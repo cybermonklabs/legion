@@ -16,6 +16,7 @@ go_library(
 
 go_test(
     name = "hnswfreeze_test",
+    size = "small",  # keep
     srcs = ["freeze_test.go"],
     embed = [":hnswfreeze"],
     services = ["postgres"],

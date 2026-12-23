@@ -17,6 +17,7 @@ go_library(
 
 go_test(
     name = "dashboard_test",
+    size = "small",  # keep
     srcs = [
         "dashboard_refusal_test.go",
         "dashboard_test.go",

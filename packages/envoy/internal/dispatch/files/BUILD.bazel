@@ -34,6 +34,7 @@ go_library(
 
 go_test(
     name = "files_test",
+    size = "small",  # keep
     srcs = [
         "backfill_test.go",
         "bucket_name_length_test.go",

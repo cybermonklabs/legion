@@ -33,6 +33,7 @@ go_library(
 
 go_test(
     name = "mergebotgithub_test",
+    size = "small",  # keep
     srcs = [
         "attempts_test.go",
         "audit_reads_test.go",

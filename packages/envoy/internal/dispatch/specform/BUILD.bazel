@@ -34,6 +34,7 @@ go_library(
 
 go_test(
     name = "specform_test",
+    size = "small",  # keep
     srcs = [
         "boundary_test.go",
         "check_attributes_test.go",

@@ -26,6 +26,7 @@ go_library(
 
 go_test(
     name = "text_test",
+    size = "small",  # keep
     srcs = [
         "bytes_test.go",
         "code_test.go",

@@ -32,6 +32,7 @@ go_library(
 
 go_test(
     name = "mergewindowtest_test",
+    size = "small",  # keep
     srcs = ["origin_test.go"],
     deps = [":mergewindowtest"],
 )

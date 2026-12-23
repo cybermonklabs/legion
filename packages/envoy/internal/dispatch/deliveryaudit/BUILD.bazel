@@ -19,6 +19,7 @@ go_library(
 
 go_test(
     name = "deliveryaudit_test",
+    size = "small",  # keep
     srcs = ["deliveryaudit_test.go"],
     data = glob(["testdata/**"]),
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).

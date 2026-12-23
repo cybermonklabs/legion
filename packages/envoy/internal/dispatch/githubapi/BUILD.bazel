@@ -20,6 +20,7 @@ go_library(
 
 go_test(
     name = "githubapi_test",
+    size = "small",  # keep
     srcs = [
         "cache_snapshot_test.go",
         "cache_test.go",

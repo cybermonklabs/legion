@@ -13,6 +13,7 @@ go_library(
 
 go_test(
     name = "checkapply_test",
+    size = "small",  # keep
     srcs = ["checkapply_test.go"],
     embed = [":checkapply"],
 )

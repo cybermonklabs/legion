@@ -13,6 +13,7 @@ go_library(
 
 go_test(
     name = "modelrun_test",
+    size = "small",  # keep
     srcs = [
         "drafts_test.go",
         "record_test.go",

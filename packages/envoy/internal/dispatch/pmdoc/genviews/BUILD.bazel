@@ -18,6 +18,7 @@ go_binary(
 
 go_test(
     name = "genviews_test",
+    size = "small",  # keep
     srcs = ["genviews_test.go"],
     data = [
         "//packages/envoy/internal/dispatch/pmdoc:block_views_generated.go",  # keep

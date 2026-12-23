@@ -91,7 +91,7 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/spec-check:files_testdata_all",  # keep
     ],
-    deadline = 600,  # keep
+    deadline = 300,  # keep
     embed = [":specgraph"],
     tags = ["x86_64"],  # keep
     deps = [

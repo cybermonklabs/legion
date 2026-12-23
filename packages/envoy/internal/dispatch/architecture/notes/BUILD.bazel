@@ -17,13 +17,14 @@ go_library(
 
 go_test(
     name = "notes_test",
+    size = "small",  # keep
     srcs = [
         "notes_test.go",
         "parse_test.go",
         "readset_test.go",
     ],
     data = glob(["testdata/**"]),
-    deadline = 600,  # keep
+    deadline = 60,  # keep
     embed = [":notes"],
     tags = ["x86_64"],
     tools = ["source_tree"],  # keep

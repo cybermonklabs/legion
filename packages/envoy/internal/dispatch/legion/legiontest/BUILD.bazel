@@ -18,6 +18,7 @@ go_library(
 
 go_test(
     name = "legiontest_test",
+    size = "small",  # keep
     srcs = [
         "keyword_fill_test.go",
         "legiontest_test.go",

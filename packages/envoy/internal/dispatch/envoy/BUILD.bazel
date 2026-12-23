@@ -22,6 +22,7 @@ go_library(
 
 go_test(
     name = "envoy_test",
+    size = "small",  # keep
     srcs = [
         "account_token_test.go",
         "call_deadline_test.go",

@@ -10,6 +10,7 @@ go_library(
 
 go_test(
     name = "draftstream_test",
+    size = "small",  # keep
     srcs = ["draftstream_test.go"],
     deps = [
         ":draftstream",

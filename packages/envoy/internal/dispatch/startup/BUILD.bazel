@@ -17,6 +17,7 @@ go_library(
 
 go_test(
     name = "startup_test",
+    size = "small",  # keep
     srcs = [
         "delivery_rank_cutover_test.go",
         "started_loop_test.go",

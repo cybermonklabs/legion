@@ -39,6 +39,7 @@ go_test(
 # keep
 go_test(
     name = "compare_test",
+    size = "small",  # keep
     srcs = ["compare_test.go"],
     data = glob(["testdata/**"]),
     embed = [":runner"],
@@ -56,6 +57,7 @@ exports_files(
 
 go_test(
     name = "runner_test",
+    size = "small",  # keep
     srcs = ["events_test.go"],
     data = glob(["testdata/**"]),
     embed = [":runner"],

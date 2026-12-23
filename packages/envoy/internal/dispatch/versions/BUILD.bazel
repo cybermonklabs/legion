@@ -18,6 +18,7 @@ go_library(
 
 go_test(
     name = "versions_test",
+    size = "small",  # keep
     srcs = ["versions_test.go"],
     data = [
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep

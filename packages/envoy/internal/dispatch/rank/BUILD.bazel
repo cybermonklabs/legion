@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "rank_test",
+    size = "small",  # keep
     srcs = ["rank_test.go"],
     embed = [":rank"],
 )

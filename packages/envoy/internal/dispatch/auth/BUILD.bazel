@@ -23,6 +23,7 @@ go_library(
 
 go_test(
     name = "auth_test",
+    size = "small",  # keep
     srcs = [
         "agent_token_test.go",
         "caller_log_test.go",

@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "githubauthority_test",
+    size = "small",  # keep
     srcs = [
         "authority_test.go",
         "deadlines_test.go",

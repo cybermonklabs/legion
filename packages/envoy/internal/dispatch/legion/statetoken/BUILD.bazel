@@ -13,6 +13,7 @@ go_library(
 
 go_test(
     name = "statetoken_test",
+    size = "small",  # keep
     srcs = ["statetoken_test.go"],
     embed = [":statetoken"],
 )

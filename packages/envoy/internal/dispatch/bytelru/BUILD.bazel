@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "bytelru_test",
+    size = "small",  # keep
     srcs = [
         "bytelru_test.go",
         "github_authority_event_test.go",

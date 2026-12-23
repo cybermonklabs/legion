@@ -17,6 +17,7 @@ go_library(
 
 go_test(
     name = "eventidtest_test",
+    size = "small",  # keep
     srcs = ["parse_test.go"],
     embed = [":eventidtest"],
 )

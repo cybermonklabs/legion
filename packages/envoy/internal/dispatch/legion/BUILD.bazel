@@ -44,7 +44,7 @@ go_library(
 
 go_test(
     name = "legion_test",
-    timeout = "eternal",  # keep
+    timeout = "moderate",  # keep
     srcs = [
         "board_rules_test.go",
         "client_test.go",
@@ -76,7 +76,7 @@ go_test(
         "//packages/contracts:fixtures/daemon-api/state-events.json",  # keep
         "//packages/contracts:fixtures/daemon-api/state-narrowed-repositories.json",  # keep
     ],
-    deadline = 3600,  # keep
+    deadline = 300,  # keep
     embed = [":legion"],
     services = ["postgres"],
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep

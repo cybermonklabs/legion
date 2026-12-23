@@ -22,6 +22,7 @@ go_library(
 
 go_test(
     name = "goingrun_test",
+    size = "small",  # keep
     srcs = ["goingrun_test.go"],
     embed = [":goingrun"],
     services = ["postgres"],

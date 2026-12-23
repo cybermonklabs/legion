@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "modeltest_test",
+    size = "small",  # keep
     srcs = ["modeltest_test.go"],
     deps = [":modeltest"],
 )

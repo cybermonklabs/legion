@@ -23,6 +23,7 @@ go_library(
 
 go_test(
     name = "goingplan_test",
+    size = "small",  # keep
     srcs = [
         "observe_test.go",
         "plan_test.go",

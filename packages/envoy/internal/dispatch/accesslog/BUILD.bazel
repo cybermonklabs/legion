@@ -20,6 +20,7 @@ go_library(
 
 go_test(
     name = "accesslog_test",
+    size = "small",  # keep
     srcs = [
         "accesslog_test.go",
         "github_calls_test.go",

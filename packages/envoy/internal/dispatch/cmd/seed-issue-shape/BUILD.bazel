@@ -2,6 +2,7 @@ load("//bazel/go:defs.bzl", "go_test")
 
 go_test(
     name = "seed-issue-shape_test",
+    size = "small",  # keep
     srcs = ["seed_test.go"],
     services = ["postgres"],
     deps = [

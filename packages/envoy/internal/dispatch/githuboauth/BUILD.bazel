@@ -10,6 +10,7 @@ go_library(
 
 go_test(
     name = "githuboauth_test",
+    size = "small",  # keep
     srcs = ["client_test.go"],
     embed = [":githuboauth"],
 )

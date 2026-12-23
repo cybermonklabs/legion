@@ -17,6 +17,7 @@ go_library(
 
 go_test(
     name = "rerank_test",
+    size = "small",  # keep
     srcs = [
         "azure_test.go",
         "rerank_test.go",

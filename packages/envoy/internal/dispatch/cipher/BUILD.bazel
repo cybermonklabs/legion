@@ -15,6 +15,7 @@ go_library(
 
 go_test(
     name = "cipher_test",
+    size = "small",  # keep
     srcs = ["client_test.go"],
     embed = [":cipher"],
     deps = [

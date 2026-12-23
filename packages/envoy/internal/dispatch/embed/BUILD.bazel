@@ -34,6 +34,7 @@ go_library(
 
 go_test(
     name = "embed_test",
+    size = "small",  # keep
     srcs = [
         "azure_test.go",
         "azuretoken_test.go",

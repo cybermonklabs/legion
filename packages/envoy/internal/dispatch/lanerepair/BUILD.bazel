@@ -18,6 +18,7 @@ go_library(
 
 go_test(
     name = "lanerepair_test",
+    size = "small",  # keep
     srcs = [
         "main_test.go",
         "publisher_test.go",

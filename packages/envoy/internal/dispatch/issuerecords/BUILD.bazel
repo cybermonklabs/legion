@@ -16,6 +16,7 @@ go_library(
 
 go_test(
     name = "issuerecords_test",
+    size = "small",  # keep
     srcs = ["issuerecords_test.go"],
     embed = [":issuerecords"],
     services = ["postgres"],

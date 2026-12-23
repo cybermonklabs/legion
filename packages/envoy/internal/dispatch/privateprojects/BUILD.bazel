@@ -14,6 +14,7 @@ go_library(
 
 go_test(
     name = "privateprojects_test",
+    size = "small",  # keep
     srcs = [
         "main_test.go",
         "privateprojects_test.go",

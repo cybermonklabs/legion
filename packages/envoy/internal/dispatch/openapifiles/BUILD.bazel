@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "openapifiles_test",
+    size = "small",  # keep
     srcs = ["files_test.go"],
     embed = [":openapifiles"],
 )

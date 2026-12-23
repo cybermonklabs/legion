@@ -21,6 +21,7 @@ go_library(
 
 go_test(
     name = "prioritystore_test",
+    size = "small",  # keep
     srcs = [
         "attributes_test.go",
         "prioritystore_test.go",

@@ -248,14 +248,15 @@ go_test(
 # keep
 go_test_part(
     name = "outbox_alone_test",
-    size = "large",
+    size = "small",
+    timeout = "short",
     of = "outbox_test",
     args = [
         "-test.run",
         anchored(ALONE),
         "-test.parallel=1",
     ],
-    deadline = 600,
+    deadline = 60,
     # Its own tags, cpu:16 and exclusive-if-local alone; it starts the Postgres server outbox_test's services name.
     tags = [
         "cpu:16",
@@ -270,12 +271,15 @@ go_test_part(
 # keep
 go_test_part(
     name = "outbox_expects_reply_test",
+    size = "small",
+    timeout = "short",
     of = "outbox_test",
     args = [
         "-test.run",
         anchored(EXPECTS_REPLY),
     ],
     data = ["//packages/contracts:files_src_dispatch_apiany_ts"],
+    deadline = 60,
     services = [],
     shared = True,
 )
