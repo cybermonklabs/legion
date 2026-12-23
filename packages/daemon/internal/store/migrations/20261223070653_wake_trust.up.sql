@@ -1,3 +1,8 @@
+-- Retain the project's original wake activation and each durable's contiguous acknowledgement floor.
+-- An older daemon does not read these tables or the new intake failure column.
+-- Leave the record in place on rollback so a later upgrade cannot replace the original boundary.
+--
+-- It carries no way back.
 create table wake_trust (
     project text not null,
     stream_id text not null,
