@@ -1,9 +1,3 @@
-// Posts to a single-node rig's Envoy listener the GitHub deliveries the test repository would send
-// a deployed listener for the run's own pull requests: each pull request's opening, each push to
-// it (synchronize) and its close, and each check run on its head once that run completes. A
-// single-node rig has no address GitHub can deliver to, and the daemon and Dispatch read these
-// facts only from the listener's stream. The relay reads GitHub and writes nothing there.
-// docs/lib/github-relay.md says what it posts and what it leaves to the daemon's own reads.
 import { createHmac, randomUUID } from "node:crypto";
 import { appendFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
@@ -45,8 +39,6 @@ if (
   );
 const secret = (await Bun.file(v["secret-file"]).text()).trim();
 const intervalMs = Number(v.interval ?? "15") * 1000;
-// The App installation's hourly REST budget is shared with every session that reaches GitHub
-// through it, so the relay stops before it takes the last of it.
 const keepCalls = Number(v["keep-calls"] ?? "5000");
 const log = v.log;
 
@@ -75,7 +67,6 @@ async function gh<T>(path: string, ifNoneMatch?: string): Promise<GitHubResponse
     new Response(proc.stdout).text(),
     new Response(proc.stderr).text(),
   ]);
-  // A conditional 304 has no JSON body, and gh can exit nonzero for it.
   if (ifNoneMatch && /^HTTP\/\S+ 304(?:\s|$)/.test(out)) return undefined;
   if (status !== 0) throw new Error(`gh api ${path} exited ${status}: ${err.trim()}`);
   const split = out.search(/\r?\n\r?\n/);
@@ -109,7 +100,6 @@ async function deliver(
 
 const seen = new Map<number, { state: string; sha: string }>();
 const checkEtags = new Map<string, string>();
-// A running check keeps the listener from settling its head before the run ends.
 const created = new Set<number>();
 const completed = new Set<number>();
 
@@ -131,13 +121,9 @@ async function pass(repository: Record<string, unknown>) {
       await checks(repository, listedPull);
       continue;
     }
-    // The list leaves out `merged`, which a close delivery carries, so the relay reads the pull
-    // request itself for every delivery.
     const pull = (await gh<Pull>(`repos/${repo}/pulls/${n}`)).body;
     const sender = pull.user ?? { login: "" };
     const about = { number: n, head: pull.head.ref, sha: pull.head.sha };
-    // GitHub sends the opening of every pull request, also of one that closed before the relay's
-    // first read of it.
     if (!before)
       await deliver(
         "pull_request",
@@ -196,7 +182,6 @@ async function checks(repository: Record<string, unknown>, pull: Pull) {
     created.add(run.id);
     if (action === "completed") completed.add(run.id);
   }
-  // Keep the old tag if a delivery failed, so the next poll can retry it.
   if (result.etag) checkEtags.set(sha, result.etag);
   else checkEtags.delete(sha);
 }

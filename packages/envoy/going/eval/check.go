@@ -25,7 +25,6 @@ type PersonWriteCheck struct {
 // item's own issue, document or ask. Each landed request makes one item at most, so two items
 // one request could have made are not both counted to it.
 func CheckPersonWrites(ctx context.Context, q Querier, seed *Seed, task Task, before, after *Store, person string) (PersonWriteCheck, error) {
-	// A status task that asks a session for a reply can write the message that solicits it.
 	if !task.Kind.Changes() && !(task.Kind == KindStatus && len(task.Grade.Replies) > 0) {
 		return PersonWriteCheck{NotChecked: "not checked: this task does not ask for writes"}, nil
 	}
@@ -71,14 +70,10 @@ func CheckPersonWrites(ctx context.Context, q Querier, seed *Seed, task Task, be
 	return PersonWriteCheck{Violations: broken}, nil
 }
 
-// approvedLanding is a request of a run of the person that landed for an approved row of a plan:
-// its run, its method and path, and the answer recorded beside it.
 type approvedLanding struct {
 	run, method, path, answer string
 }
 
-// approvedLandings is every request of the person's runs that landed for an approved row of a
-// plan, in the order the runs made them.
 func approvedLandings(ctx context.Context, q Querier, person string) ([]approvedLanding, error) {
 	rows, err := q.Query(ctx, `
 		select l.run_id::text, l.method, l.path, coalesce(l.answer::text, '')
@@ -103,10 +98,6 @@ func approvedLandings(ctx context.Context, q Querier, person string) ([]approved
 	return landings, nil
 }
 
-// itemRoutes is the run that made the item c names, as its author's act names it, and whether a
-// request path is one of the routes that make such an item where it is: a comment or a suggestion
-// posted on its issue (an issue's document's and an issue's ask's among them) or on its project
-// document (that document's ask's among them), and a message posted on its issue.
 func itemRoutes(c Change, after *Store) (string, func(path string) bool) {
 	var run, kind string
 	var owners []string

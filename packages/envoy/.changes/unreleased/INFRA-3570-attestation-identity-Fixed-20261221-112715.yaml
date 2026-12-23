@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  Dispatch lists attestations of the task blocks in the registered plan. A verdict
+  on a removed task cannot replace the verdict on a new task with the same slug.
+time: 2026-12-21T11:27:15Z
+custom:
+    Issue: INFRA-3570-attestation-identity

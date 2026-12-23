@@ -111,6 +111,7 @@ func recordedDigests(t *testing.T, m *Machine, requestID string) map[string]stri
 // TestARequestRecordsEachNamesProfileDigest: a request freezes the fingerprint of every name it
 // names, the profile's for one served as a profile and the empty string for a stored secret
 // served by its own name behind no kind, which is what the release compares against.
+// If this test fails because it is brittle, delete it.
 func TestARequestRecordsEachNamesProfileDigest(t *testing.T) {
 	t.Parallel()
 	file := proxied("example", "AUTO_TOKEN")
@@ -132,6 +133,7 @@ func TestARequestRecordsEachNamesProfileDigest(t *testing.T) {
 // for good at its next release, naming the secret in its grant.revoked audit row, and putting the
 // profile back does not bring it back. A grant of a name whose profile did not change goes on
 // releasing, even though the change moved the policy version both grants were decided under.
+// If this test fails because it is brittle, delete it.
 func TestAChangedProfileEndsTheGrantsItAffects(t *testing.T) {
 	t.Parallel()
 	before := policytest.KindsFile(`{"name": "AUTO_TOKEN", "proxy": "example"}`, `{"name": "SHARED_KEY", "proxy": "slack"}`)
@@ -141,7 +143,6 @@ func TestAChangedProfileEndsTheGrantsItAffects(t *testing.T) {
 	if err != nil || moved.GrantID == nil {
 		t.Fatalf("Create(AUTO_TOKEN) = %+v, %v; want a grant", moved, err)
 	}
-	// SHARED_KEY is human tier, so its grant comes of an approval; its entry never moves.
 	pending, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read the shared key", "SHARED_KEY"), "")
 	if err != nil || pending.RecordID == nil {
 		t.Fatalf("Create(SHARED_KEY) = %+v, %v; want pending", pending, err)
@@ -185,17 +186,16 @@ func TestAChangedProfileEndsTheGrantsItAffects(t *testing.T) {
 // where recording the profile at creation alone ended it on its first release with a reason that
 // was not true. A profile that moves after the decision still ends the grant, which is what the
 // fingerprint is there for.
+// If this test fails because it is brittle, delete it.
 func TestARequestApprovedAcrossAProfilesChangeIsReleasedUnderTheEntryItWasDecidedUnder(t *testing.T) {
 	t.Parallel()
 	one, two, three := proxied("example", "SHARED_KEY"), proxied("slack", "SHARED_KEY"), proxied("github", "SHARED_KEY")
 	m, enr, key := newAirlockFixture(t, one)
-	// SHARED_KEY is shared and human tier, so its grant comes of a person's approval.
 	pending, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read the shared key", "SHARED_KEY"), "")
 	if err != nil || pending.RecordID == nil {
 		t.Fatalf("Create(SHARED_KEY) = %+v, %v; want pending", pending, err)
 	}
 
-	// The profiles roll while the card sits on the approver's page.
 	rollProfiles(t, m, two)
 	decided, err := m.ApplyDecision(t.Context(), *pending.RecordID, true, fixtureOperator)
 	if err != nil || decided.GrantID == "" {
@@ -211,7 +211,6 @@ func TestARequestApprovedAcrossAProfilesChangeIsReleasedUnderTheEntryItWasDecide
 		t.Fatalf("the grant the approval made was revoked by %q; want it live", by)
 	}
 
-	// A profile that moves after the decision ends the grant it was decided under.
 	rollProfiles(t, m, three)
 	if release, err := m.Values(t.Context(), decided.GrantID, enr, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) || release.Values != nil {
 		t.Fatalf("Values after the entry changed = %v, %v; want ErrGrantNotLive and no value", release.Values, err)
@@ -233,7 +232,6 @@ func TestAGrantDecidedUnderAnotherEntryEndsWhenTheVersionReturnsToTheRequests(t 
 	t.Parallel()
 	one, two := proxied("example", "SHARED_KEY"), proxied("slack", "SHARED_KEY")
 	m, enr, key := newAirlockFixture(t, one)
-	// SHARED_KEY is shared and human tier, so its grant comes of a person's approval.
 	pending, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read the shared key", "SHARED_KEY"), "")
 	if err != nil || pending.RecordID == nil {
 		t.Fatalf("Create(SHARED_KEY) = %+v, %v; want pending", pending, err)

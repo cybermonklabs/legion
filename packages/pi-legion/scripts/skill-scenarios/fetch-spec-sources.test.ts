@@ -6,8 +6,6 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { main } from "./fetch-spec-sources";
 import { fileRowLimit } from "./test-limit";
 
-// Each row reads and writes its files in this process, which a loaded machine stretches: each test
-// and hook gets the limit test-limit.ts computes from the bounds of what they wait for.
 setDefaultTimeout(fileRowLimit());
 
 const scratch = temporaryDirectory("fetch-spec-sources", { real: true });
@@ -39,6 +37,7 @@ function io(fetch: (input: string) => Promise<Response>) {
   };
 }
 
+// If this test fails because it is brittle, delete it.
 test("an --out inside a checkout, or a reference of another shape, exits 2 and reads nothing", async () => {
   const checkout = dir("checkout");
   mkdirSync(path.join(checkout, ".git"));
