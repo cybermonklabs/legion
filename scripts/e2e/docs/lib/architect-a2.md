@@ -2,7 +2,11 @@
 
 Run `bash scripts/e2e/engine-cases.sh architect-a2 --source CHECKOUT` with the credentials the [single-node rig](../single-node-acceptance.md) takes.
 The case changes only a scratch Dispatch project and a runner-owned branch of the test repository, aside from the fixture's real merge into the test repository's `main`.
-The overlay branch keeps the implementer instructions off both `main` and the pull request's head, so the report must get its marker from the requested checkout base.
+The overlay branch keeps the implementer guidance off both `main` and the pull request's head.
+The driver checks that the runtime supplies its marker outside the brief, then requires that marker in the report.
+
+Dispatch uses a throwaway App and a loopback GitHub stand-in that reads only the smoke repository.
+The implementer and merger use their own GitHub credentials for real writes, and the existing relay delivers the signed pull request events to the listener.
 
 The driver holds the implementer's report until it has read the open handle with the runtime diagnostic and observed the architect's wait.
 It then holds the after-merge result until Dispatch has finalized the protected merge and refused a second verified close for the pending check.

@@ -88,7 +88,7 @@ func (c *Composer) assemblePrompts(source map[string][]byte) error {
 			c.assembled[rolePromptKey{role, configuredStep}] = c.Part(string(role) + ".md")
 		}
 	}
-	if err := putLaunched(retroRole, a2Role, a2Parts(retroRole)); err != nil {
+	if err := putLaunched(claim.RoleRetro, a2Role, a2Parts(claim.RoleRetro)); err != nil {
 		return err
 	}
 	for _, role := range subOwnerRoles {

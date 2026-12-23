@@ -7,12 +7,26 @@ architect_a2_instructions() {
 Work only on the test issue and the branch Legion or your brief names. Make only the change the issue specifies.
 
 Architect: before you request the implementer, fetch the fixture base into the shared clone with `git fetch --no-tags origin refs/heads/legion/<issue-key>.overlay:refs/remotes/origin/legion/<issue-key>.overlay`. Use the issue's branch as `ref` and `legion/<issue-key>.overlay` as `base`. The implementer opens its pull request against `main`; the separate base only supplies role instructions.
+Do not copy the separate base's role instructions into the implementer brief. The driver checks that the runtime supplies those instructions separately.
 Architect: use task ID `build`. It has one planned step, the implementer. The implementer may begin once you request the session, but its brief must tell it to wait to report until `$LEGION_E2E_RUN/architect-a2-implementer-release` exists. Include `e1-implementer-handle-proof` in the brief so the driver can identify the handle on the session transcript. Open the PR through the implementer, not from your pane. Once its report passes, bind the pull request. Request one retro and one merger. Pass the pull request to the merger and give it the exact head and base. Set the merger brief to wait for `$LEGION_E2E_RUN/architect-a2-check-release` before recording the after-merge result.
 
 The driver releases the check after observing your verified close refused twice: once with the bound PR open (before requesting the merger), and once after Dispatch records the merge while the check is still pending. After each attempt, if the check is still pending, declare a wait for new owed items. Complete every opened owed item and close only when Dispatch says the basis holds.
 
 Implementer and merger: a release file is a signal from the driver, not an agreed check. Wait for it before making the gated report or recording the agreed result. The driver will create it from the evidence it sees; leave the file alone.
 EOF
+}
+
+architect_a2_start_dispatch() {
+  local log="$evidence/logs/github-read.log" port app_pem
+  start_process dispatch_github bun "$root/scripts/e2e/lib/github-read-standin.ts" "$repo"
+  await_start dispatch_github "$dispatch_github_pid" 60 "the GitHub read stand-in to report its port" \
+    report_port "$log" 'GitHub read stand-in on 127\.0\.0\.1:'
+  port=$(report_port "$log" 'GitHub read stand-in on 127\.0\.0\.1:') ||
+    fail "the GitHub read stand-in reported no port in $log"
+  app_pem=$(openssl genrsa 2048 2>/dev/null) || fail "could not generate the fixture App key"
+  DISPATCH_GITHUB_API_BASE="http://127.0.0.1:$port" \
+    DISPATCH_APP_CLIENT_ID=Iv1.scratch DISPATCH_APP_PEM_B64="$app_pem" \
+    start_scratch_dispatch "$kit/envoy-dispatch"
 }
 
 architect_a2_operator() {
@@ -175,6 +189,10 @@ EOF
   "$kit/legion" runtime resolve --config "$work/legion.yaml" --handle "$handle" >"$run_dir/runtime-resolve.txt"
   grep -Fq e1-implementer-handle-proof "$run_dir/runtime-resolve.txt" || fail "resolved prompt lost the implementer brief"
   grep -Fq "$repo" "$run_dir/runtime-resolve.txt" || fail "resolved handle lost its checkout repository"
+  jq -eRs 'index("\n## Your work\n") as $start | $start != null and
+    (.[:$start] | contains("Include e1-implementer-base-overlay in the report summary.")) and
+    (.[$start:] | contains("e1-implementer-base-overlay") | not)' "$run_dir/runtime-resolve.txt" >/dev/null ||
+    fail "the repository overlay marker must come from the base, not the implementer brief"
   cp "$run_dir/architect-waits.json" "$run_dir/architect-waits-before-report.json"
   cp "$run_dir/work-record.json" "$run_dir/work-record-before-report.json"
   daemon_state >"$run_dir/state-with-implementer.json"

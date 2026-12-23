@@ -291,8 +291,6 @@ func ownPart(role claim.Role) func(bool) []string {
 	return func(bool) []string { return []string{own} }
 }
 
-const retroRole claim.Role = "retro"
-
 func a2Parts(role claim.Role) []string {
 	if role == claim.RoleArchitect {
 		return []string{"architect-a2.md", podA2Part, commonPart}
@@ -302,7 +300,7 @@ func a2Parts(role claim.Role) []string {
 		parts = append(parts, "core/"+string(role)+".md")
 	}
 	switch role {
-	case claim.RoleImplementer, claim.RoleMerger, claim.RolePlanner, retroRole:
+	case claim.RoleImplementer, claim.RoleMerger, claim.RolePlanner, claim.RoleRetro:
 		parts = append(parts, string(role)+"-a2.md")
 	}
 	return append(parts, workerA2Part, podA2Part, commonPart)

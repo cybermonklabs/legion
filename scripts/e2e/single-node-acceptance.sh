@@ -334,6 +334,7 @@ teardown() {
   stop_pid "$dispatch_pid"
   stop_pid "$dispatch_identity_issuer_pid"
   stop_pid "$dispatch_broker_pid"
+  stop_pid "${dispatch_github_pid:-}"
   stop_pid "$daemon_keeper_pid"
   # The shell is a child subreaper (lib/subreaper.sh), so the walk passes another session's process
   # whose environment it cannot read by its line of parents (run_descendant). A line that changes
@@ -802,7 +803,10 @@ claim_nats_host "$work" || fail "no loopback address could be claimed for NATS a
 listener_host=$nats_host
 start_envoy
 note "Envoy: compose project $compose_project, NATS on $nats_host:$port_nats, the listener on $listener_host:$port_listener"
-start_scratch_dispatch "$kit/envoy-dispatch"
+case "$scenario" in
+  architect-a2) architect_a2_start_dispatch ;;
+  *) start_scratch_dispatch "$kit/envoy-dispatch" ;;
+esac
 dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "Single-node acceptance $project" '{key:$key,name:$name}')" >/dev/null
 dispatch_human PUT "projects/$project/default-repository" "$(jq -cn --arg repo "$repo" '{repo:$repo}')" >/dev/null
 # The plugins are packed from --source, which needs its own packages installed.

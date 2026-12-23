@@ -1551,7 +1551,9 @@ export function createLegionTool(deps: {
               onWaitDeclared: (id) => deps.onWaitDeclared?.(context, id),
               ...(deps.env === undefined ? {} : { env: deps.env }),
             },
-            parameters
+            a2 && operation === "declare_wait" && parameters.ends_on === undefined
+              ? { ...parameters, ends_on: [] }
+              : parameters
           );
           // `ready_for_update` answers the pod's update message, and the worker then waits for its
           // process to be replaced rather than working, so the turn it ends after answering earns
