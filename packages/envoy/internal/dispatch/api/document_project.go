@@ -133,6 +133,7 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 			socket.RefuseHiddenDocument(w)
 			return
 		}
+		_, _, _ = artifactProject(r.Context(), s.deps.Store.Pool, r.PathValue("room"))
 		socket.ServeHTTP(w, r.WithContext(withSocketRequestReader(r.Context(), reader)))
 	}
 }
