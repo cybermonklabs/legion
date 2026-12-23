@@ -34,13 +34,6 @@ func writeReadyz(w http.ResponseWriter, missing []string) {
 	api.WriteJSON(w, http.StatusServiceUnavailable, readyzResponse{Missing: missing})
 }
 
-// readyzHandler answers /readyz once a process serves. A step-on process's readiness gate read
-// every release prerequisite before it opened, so its only read is a bounded round trip on the
-// health pool, even after an outage. A step-off process (release is its readiness build) serves
-// before it builds the optional indexes (store.MigrateDeferredIndexes), so until one read finds
-// every prerequisite of its build done it reads them as the gate does, within readyzTimeout;
-// after that it only pings. A failed optional build stays pending, so such a process answers
-// 503 naming it until `envoy-dispatch migrate` or a restart builds it.
 func readyzHandler(database *store.Store, release *readiness.Build) http.HandlerFunc {
 	var prerequisitesDone atomic.Bool
 	prerequisitesDone.Store(release == nil)
@@ -80,8 +73,6 @@ const (
 	readinessWaitingForFinalRead
 )
 
-// readinessGate serves probes before the database and the application are open. Only its poller
-// can switch to the full handler, so it cannot read any prerequisite after the first ready answer.
 type readinessGate struct {
 	starting http.Handler
 	served   atomic.Pointer[http.Handler]
@@ -124,7 +115,6 @@ func livez(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNo
 
 func (g *readinessGate) startingReadyz(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
-	// The gate may have opened since ServeHTTP chose the starting mux.
 	if next := g.served.Load(); next != nil {
 		g.mu.Unlock()
 		(*next).ServeHTTP(w, r)
@@ -137,7 +127,6 @@ func (g *readinessGate) startingReadyz(w http.ResponseWriter, r *http.Request) {
 	case readinessWaitingForRegistration:
 		missing = append(missing, "registry")
 	case readinessWaitingForFinalRead:
-		// Do not report ready until the post-registration read opens the gate.
 		if !g.assetsMissing && !g.readFailed {
 			missing = append(missing, "registry")
 		}
@@ -152,8 +141,6 @@ func (g *readinessGate) startingReadyz(w http.ResponseWriter, r *http.Request) {
 	writeReadyz(w, missing)
 }
 
-// noteMissingAssets records a refusal under the registry lock. A poll that started before the
-// refusal cannot clear it, since that read may have seen the build before a prune committed.
 func (g *readinessGate) noteMissingAssets() {
 	g.mu.Lock()
 	g.assetsMissing = true
@@ -161,15 +148,12 @@ func (g *readinessGate) noteMissingAssets() {
 	g.mu.Unlock()
 }
 
-// noteFailedRead records a connection failure during registration until the poller's next successful read.
 func (g *readinessGate) noteFailedRead() {
 	g.mu.Lock()
 	g.readFailed = true
 	g.mu.Unlock()
 }
 
-// openAfterRegistration hands the poller the full handler. It makes a final asset read before it
-// opens the gate; if the assets disappeared while registration waited, it keeps polling for them.
 func (g *readinessGate) openAfterRegistration(ctx context.Context, handler http.Handler) bool {
 	select {
 	case g.registeredHandler <- handler:
@@ -191,14 +175,12 @@ func (g *readinessGate) poll(ctx context.Context, pool *store.Pool, build readin
 		var available bool
 		var err error
 		var assetsEpoch uint64
-		if g.phase != readinessWaitingForPrerequisites { // The poller is the only writer.
+		if g.phase != readinessWaitingForPrerequisites {
 			g.mu.Lock()
 			assetsEpoch = g.assetsEpoch
 			g.mu.Unlock()
 			available, err = readiness.CheckAssets(readCtx, pool, build.DashboardBuild, build.DashboardAssets)
 			if err == nil && build.DashboardBuild == "" {
-				// CheckAssets does no I/O without a dashboard. Only a database round trip
-				// can clear a registration failure or open the gate after the final check.
 				err = pool.PingHealthWithin(readCtx, readinessPollTimeout)
 			}
 		} else {
@@ -243,11 +225,8 @@ func (g *readinessGate) poll(ctx context.Context, pool *store.Pool, build readin
 	}
 }
 
-// openStepDatabase retries failed opens. The initial pgx pool dial may outlive cancellation;
-// keep it off the boot goroutine so a signal can still drain the starting HTTP server at once.
 func openStepDatabase(ctx context.Context, boot bootConfig) *store.Store {
 	opened := make(chan *store.Store)
-	// Per-process worker.
 	go func() {
 		for ctx.Err() == nil {
 			database, err := openServerStore(ctx, boot)

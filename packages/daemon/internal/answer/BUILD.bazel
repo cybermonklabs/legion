@@ -48,26 +48,12 @@ go_test(
         "rig_test.go",
         "tools_test.go",
     ],
-    # Bound the number of independent fixtures that can start Oh My Pi at once.
     args = ["-test.parallel=5"],  # keep
-    deadline = 300,  # keep
     embed = [":answer"],
-    # The pinned Oh My Pi its real-binary tests run (testbin.OMP): the path names the bytes, and
-    # its release's only Linux build is linux-x64 (x86_64).
     env_inherit = ["LEGION_TEST_OMP"],  # keep
-    # End and Close reach the engine's map of running answers from the daemon's other goroutines,
-    # and an answer's tool calls run on goroutines of their own.
     race = "on",  # keep
-    # Its tests use a Postgres server of the target's own (services) and reach no server a job runs.
-    # The pinned Oh My Pi opens the session database with Bun's SQL client, which refuses the
-    # postgres service's one-iteration SCRAM verifier, so the server is postgres_bun's.
     services = ["postgres_bun"],
-    # Give each shard its own CI target so they can run on different workers.
     shards = 2,  # keep
-    # In separate four-CPU x86-64 build pods, each uncached shard and its PostgreSQL
-    # server used 3.92 CPUs at the 95th percentile of ten-second windows. The larger
-    # working-set growth (memory.current less inactive_file, sampled each second)
-    # was 1,893 MB. Reserve four CPUs and 2,100 MB per shard.
     tags = [
         "cpu:4",
         "resources:memory:2100",

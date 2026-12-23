@@ -33,24 +33,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// daemonAccount is the ServiceAccount whose projected token the daemon presents in these tests, and
-// daemonServices the hub's BROKER_NATS_SERVICES: that account under a daemon/-/* entry, which the
-// auth service answers with natsgrant.Daemon() whole. daemonUser is the user it admits the daemon's
-// connection as (its decision's name), which /connz?auth=true reports as that connection's
-// authorized user.
 const (
 	daemonAccount  = "system:serviceaccount:legion-example:legion-daemon"
 	daemonServices = "daemon/-/*=" + daemonAccount
 	daemonUser     = "daemon/" + daemonAccount
 )
 
-// connectTimeout bounds a connect's dial and handshake, which here wait on the auth service's
-// decision: room for a loaded machine, as natscred's rig tests leave their connects.
 const connectTimeout = 10 * time.Second
 
-// readServiceToken is these tests' verifier of the daemon's token in the broker's place
-// (testnatscallout.Verifier): the account, issue and expiry the unsigned token names, read
-// unverified, as natscred's rig reads a platform token (natscred/rig_test.go, readPlatformToken).
 func readServiceToken(_ context.Context, raw string) (string, bool, time.Time, time.Time, error) {
 	parts := strings.Split(raw, ".")
 	if len(parts) != 3 {
@@ -70,16 +60,11 @@ func readServiceToken(_ context.Context, raw string) (string, bool, time.Time, t
 	return claims.Sub, false, time.Unix(claims.Iat, 0), time.Unix(claims.Exp, 0), nil
 }
 
-// refusingVerifier is readServiceToken behind a count of refusals still to make: it refuses that
-// many of the tokens it is given next, as the broker refuses a token while it cannot read the key
-// set of the token's issuer, and reads every other one. The auth service asks it on goroutines of
-// its own.
 type refusingVerifier struct {
 	mu     sync.Mutex
 	refuse int
 }
 
-// refuseNext makes the verifier refuse the next n tokens it is given.
 func (v *refusingVerifier) refuseNext(n int) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -99,9 +84,6 @@ func (v *refusingVerifier) verify(ctx context.Context, raw string) (string, bool
 	return readServiceToken(ctx, raw)
 }
 
-// writeToken writes token to path as the kubelet writes a projected token: whole, to a file of its
-// own beside path, renamed over the one before, so no reader reads a part of it. The mode is a
-// projected token's, 0644, which nothing that reads the token holds against it.
 func writeToken(t *testing.T, path, token string) {
 	t.Helper()
 	next := path + ".next"
@@ -113,8 +95,6 @@ func writeToken(t *testing.T, path, token string) {
 	}
 }
 
-// tokenFile is a file of its own under t's temporary directory holding token, written as
-// writeToken writes it.
 func tokenFile(t *testing.T, token string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "token")
@@ -122,10 +102,6 @@ func tokenFile(t *testing.T, token string) string {
 	return path
 }
 
-// connectService is natsauth.ConnectService of the token in file, under the configuration key, to
-// hub, named for t, with the options the daemon's workflow gives it (LogEvents into logs, or
-// nowhere when logs is nil, and ReconnectForever) and connectTimeout, then options; it is closed
-// when t ends, and a connect that fails fails t with the auth service's log.
 func connectService(t *testing.T, hub *testnatscallout.Hub, file string, logs *lockedBuffer, options ...nats.Option) *nats.Conn {
 	t.Helper()
 	var sink io.Writer = io.Discard
@@ -141,17 +117,12 @@ func connectService(t *testing.T, hub *testnatscallout.Hub, file string, logs *l
 	return conn
 }
 
-// hubConnection is one client connection as the hub's monitoring endpoint reports it with
-// auth=true: the user it was authorized as, which for a client the auth service admitted is the
-// name its decision gave (daemon/<account> for a daemon entry), and for a static user its public
-// key (testnatscallout.Hub.StaticKeys).
 type hubConnection struct {
 	CID            uint64 `json:"cid"`
 	Name           string `json:"name"`
 	AuthorizedUser string `json:"authorized_user"`
 }
 
-// hubConnections is every client connection the hub's monitoring endpoint lists at /connz?query.
 func hubConnections(t *testing.T, hub *testnatscallout.Hub, query string) []hubConnection {
 	t.Helper()
 	monitor := hub.MonitorURL()
@@ -175,8 +146,6 @@ func hubConnections(t *testing.T, hub *testnatscallout.Hub, query string) []hubC
 	return connz.Connections
 }
 
-// authorizedAs is the user the hub authorized conn's open connection as, read from its monitoring
-// endpoint by the client id the server gave that connection.
 func authorizedAs(t *testing.T, hub *testnatscallout.Hub, conn *nats.Conn) string {
 	t.Helper()
 	cid, err := conn.GetClientID()
@@ -190,9 +159,6 @@ func authorizedAs(t *testing.T, hub *testnatscallout.Hub, conn *nats.Conn) strin
 	return listed[0].AuthorizedUser
 }
 
-// decidedConnections is each connection the hub lists at /connz?auth=true&state=all, open or
-// closed, but its two static users' (testnatscallout.Hub.StaticKeys: the admin's and the auth
-// service's own): every connection the auth service decided, by the client id the server gave it.
 func decidedConnections(t *testing.T, hub *testnatscallout.Hub) map[uint64]hubConnection {
 	t.Helper()
 	static := hub.StaticKeys()
@@ -205,8 +171,6 @@ func decidedConnections(t *testing.T, hub *testnatscallout.Hub) map[uint64]hubCo
 	return decided
 }
 
-// requireEveryDecidedConnectionIsTheDaemon fails t naming each of decided that the hub authorized
-// as anyone but the daemon (daemonUser).
 func requireEveryDecidedConnectionIsTheDaemon(t *testing.T, decided map[uint64]hubConnection) {
 	t.Helper()
 	for _, each := range decided {
@@ -217,10 +181,6 @@ func requireEveryDecidedConnectionIsTheDaemon(t *testing.T, decided map[uint64]h
 	}
 }
 
-// requirePresentedInOrder fails t unless every token the auth service was given (given) is one of
-// held, the tokens the file held in the order it held them, and they were given in that order:
-// each CONNECT presented the token the file held when it read it, and none made after a rewrite
-// presented a token from before it.
 func requirePresentedInOrder(t *testing.T, given []string, held ...string) {
 	t.Helper()
 	last := 0
@@ -238,7 +198,6 @@ func requirePresentedInOrder(t *testing.T, given []string, held ...string) {
 	}
 }
 
-// presentations is how many of given are token.
 func presentations(given []string, token string) int {
 	n := 0
 	for _, each := range given {
@@ -249,7 +208,6 @@ func presentations(given []string, token string) int {
 	return n
 }
 
-// linesNaming is each line of text that holds every one of words, case aside.
 func linesNaming(text string, words ...string) []string {
 	var lines []string
 	for line := range strings.SplitSeq(text, "\n") {
@@ -261,8 +219,6 @@ func linesNaming(text string, words ...string) []string {
 	return lines
 }
 
-// permissionRefusals is every line in which the daemon's log (LogEvents) or the hub's server log
-// names a permission the server refused the daemon's connection, the subject among them, joined.
 func permissionRefusals(logs *lockedBuffer, hub *testnatscallout.Hub) string {
 	lines := linesNaming(logs.String(), "NATS refused the daemon a permission")
 	lines = append(lines, linesNaming(hub.ServerLog(), "Publish Violation")...)
@@ -270,14 +226,6 @@ func permissionRefusals(logs *lockedBuffer, hub *testnatscallout.Hub) string {
 	return strings.Join(lines, "\n")
 }
 
-// The daemon's own credential is its service token when either form of the setting names a file
-// (natsauth.DaemonCredential): the key, nats_daemon_service_token_file (the path legion.yaml's
-// directory resolved, config.Config.NatsDaemonServiceTokenFile), wins over the variable,
-// NATS_DAEMON_SERVICE_TOKEN_FILE, as the seed's key wins over its variables; the variable alone is
-// the token too; and the variable set but empty is refused naming it, never read as no setting.
-// Each answer names the file, the setting that named it and the account the file's token names,
-// and presents no seed, though a pane seed is set beside it. With neither set the answer is
-// today's: the daemon seed by its key or its variable, else the pane seed, else nothing.
 func TestTheDaemonServiceTokenFileResolvesByItsKeyThenItsVariable(t *testing.T) {
 	t.Parallel()
 	const (
@@ -345,8 +293,6 @@ func TestTheDaemonServiceTokenFileResolvesByItsKeyThenItsVariable(t *testing.T) 
 	})
 }
 
-// seedNamed is which of seeds (each by its name) seed is, so a failure says which seed a
-// credential presents without printing it.
 func seedNamed(seed string, seeds map[string]string) string {
 	if seed == "" {
 		return "no seed"
@@ -359,17 +305,6 @@ func seedNamed(seed string, seeds map[string]string) string {
 	return "a seed the test never set"
 }
 
-// The service token is refused beside each setting of the daemon seed, on presence alone and
-// before any seed is read (natsauth.RefuseServiceTokenBesideDaemonSeed, which DaemonCredential runs
-// first): the token's key or its variable beside nats_daemon_nkey_seed_file,
-// NATS_DAEMON_NKEY_SEED_FILE or NATS_DAEMON_NKEY_SEED, six rows, each refused naming the two
-// settings set, in the bus's words. Each seed setting here names a file that does not exist or
-// holds a value that is no seed, and each token setting a file that does not exist, so a resolver
-// that read either before it refused would answer that read's error instead: the refusal is made on
-// what is set, not on what it holds. A seed variable set but empty is set. Where more than one
-// setting of a side is set, the refusal names the one that wins: the token's key over its variable;
-// the seed's key, then its file variable, then its value variable. No refusal carries a path or the
-// value set. The controls: the token alone, and a daemon seed setting alone, are no refusal.
 func TestTheDaemonServiceTokenIsRefusedBesideEachDaemonSeedSetting(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -445,15 +380,6 @@ func TestTheDaemonServiceTokenIsRefusedBesideEachDaemonSeedSetting(t *testing.T)
 	})
 }
 
-// A token file the daemon cannot use is refused when the daemon resolves its credential at its
-// start (natsauth.ServiceIdentity, which DaemonCredential runs), naming the setting that named it,
-// through the bus's reader (natscred.ServiceFile) and natscred.Identity: a file that cannot be read
-// by the setting and the system's reason alone, never its path, since the path is where a person
-// who pasted the token itself puts it; a file that is empty by its path; a file whose token names
-// no account by the setting and the path. The token pasted where the path goes is refused as a
-// file that cannot be read, and no refusal holds a run of printedRun characters of it or of the
-// token that names no account. Under either setting, a file holding a token that names an account
-// answers that account.
 func TestAnUnusableDaemonServiceTokenFileIsRefusedNamingItsSetting(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -521,13 +447,6 @@ func TestAnUnusableDaemonServiceTokenFileIsRefusedNamingItsSetting(t *testing.T)
 	}
 }
 
-// Beside the service token, a nats_urls entry that carries userinfo is refused (D5): nats.go
-// presents a URL's own userinfo on the CONNECT and never asks for the token then, so the daemon
-// would connect as that user and not as user service with its token. DaemonCredential and
-// ConnectService each refuse it before any dial (no host here resolves), naming the entry by its
-// position in the list alone, as an unreadable entry is named, and printing no part of it: a
-// user-only entry, which nats.go presents as a token, and a user:password one. The control is the
-// list without the userinfo, which DaemonCredential answers with the token.
 func TestTheDaemonServiceTokenIsRefusedBesideANATSURLWithUserinfo(t *testing.T) {
 	t.Parallel()
 	const (
@@ -579,8 +498,6 @@ func TestTheDaemonServiceTokenIsRefusedBesideANATSURLWithUserinfo(t *testing.T) 
 	})
 }
 
-// createNotificationStream creates ENVOY_NOTIFICATIONS, the daemon's stream, as the hub's admin,
-// as the daemon's grant tests create it (internal/daemon's createDaemonNotificationStream).
 func createNotificationStream(t *testing.T, admin *nats.Conn) {
 	t.Helper()
 	js, err := jetstream.New(admin)
@@ -592,21 +509,6 @@ func createNotificationStream(t *testing.T, admin *nats.Conn) {
 	}
 }
 
-// The daemon's service-token connection is admitted by the real NATS auth service as the daemon,
-// with today's grant whole: ConnectService presents user service and the token its file holds
-// (natscred.Service), the hub sends the CONNECT to the auth service, which is given that token,
-// verifies it with the test's verifier and admits it under the daemon/-/* entry that lists its
-// account. The hub's monitoring endpoint reports the connection authorized as daemon/<account>, as
-// it does every connection it lists but its two static users', and the service has refused nothing
-// as no_credential. Under natsgrant.Daemon() the connection subscribes the role-lane exception
-// subject subscribeNoticeExceptions takes and receives the admin's publish on it, and a JetStream
-// STREAM.INFO request on ENVOY_NOTIFICATIONS is answered on _INBOX, the reply subjects the grant
-// lets it subscribe (D7: no inbox prefix of its own). A refused subscription or publish fails the
-// test naming the subject, from the daemon's log (LogEvents) and the server's.
-//
-// The control is a connection with no credential (natsauth.Connect with no seed): the hub sends
-// it to the auth service too, which refuses it, counting a no_credential refusal, and the connect
-// fails with the authorization violation.
 func TestAServiceTokenConnectionIsAdmittedByTheAuthServiceAsTheDaemon(t *testing.T) {
 	t.Parallel()
 	hub := testnatscallout.Start(t, daemonServices, readServiceToken)
@@ -707,24 +609,8 @@ func TestAServiceTokenConnectionIsAdmittedByTheAuthServiceAsTheDaemon(t *testing
 	})
 }
 
-// keeperBound is how long a test waits for natscred's keeper to move a connection to a later
-// token: it wakes ServiceRenewBefore before the token it presented lapses, two seconds after the
-// test began here, reads the file each second and reconnects once its probe is admitted, so a few
-// seconds suffice, and the bound leaves a loaded machine room. It is far inside the first token's
-// life, which is what a keeper that never runs is measured against.
 const keeperBound = 30 * time.Second
 
-// Every connection a service-token connection opens presents the token its file holds at that
-// moment, and each is admitted as the daemon: the class "every NATS connection the daemon opens"
-// (R1) at the connection's level, whose members are its first connect, each reconnect nats.go
-// makes and the keeper's probe dial. In one run the connection connects with a token that lapses
-// soon; the keeper probes with the kubelet's later token and reconnects with it; then the file is
-// rewritten again and the connection cut. Each token the auth service was given is one the file
-// held, given in the order the file held them, so none came from anywhere else or outlived its
-// rewrite; the service refused nothing as no_credential; and the hub lists, open or closed, one
-// connection for each token the service was given, the keeper's closed probe (named for the
-// connection, with " probe") among them, every one of them but the hub's two static users' (the
-// admin and the auth service's own) authorized as daemon/<account>.
 func TestEveryConnectionOfAServiceTokenConnectionPresentsTheTokenThroughTheAuthService(t *testing.T) {
 	t.Parallel()
 	hub := testnatscallout.Start(t, daemonServices, readServiceToken)
@@ -757,8 +643,6 @@ func TestEveryConnectionOfAServiceTokenConnectionPresentsTheTokenThroughTheAuthS
 	if refused := hub.Refused(t, "no_credential"); refused != 0 {
 		t.Errorf("the auth service refused %d connections as no_credential, want none\n%s", refused, hub.ServiceLog())
 	}
-	// The server moves a closing connection to its closed list on a goroutine of its own, so the
-	// inventory is read until it lists a connection for each token given, or a while has passed.
 	var decided map[uint64]hubConnection
 	testwait.Holds(connectTimeout, 50*time.Millisecond, func() bool {
 		decided = decidedConnections(t, hub)
@@ -774,18 +658,6 @@ func TestEveryConnectionOfAServiceTokenConnectionPresentsTheTokenThroughTheAuthS
 	requireEveryDecidedConnectionIsTheDaemon(t, decided)
 }
 
-// After it has connected, a service-token connection tries a refused reconnect again until the
-// auth service admits its token, and never closes: the service refuses a token while it cannot
-// read the key set of the token's issuer ("service token not verified"), the server tells the
-// client only that it was refused (an authorization violation), nats.go reports each refused
-// reconnect to the connection's asynchronous error handler, and natscred.Service's
-// IgnoreAuthErrorAbort keeps it from closing after the same refusal twice. Here the connection is
-// connected, then the verifier refuses the next three CONNECTs and the connection is cut
-// (ForceReconnect): it presents its token four times, about two seconds apart (nats.go's reconnect
-// wait), and is admitted as the daemon on the fourth, and the refusals of that outage write one
-// LogEvents line naming the authorization violation (ConnectService's refusal report: the first of
-// an outage, then at most one a minute). A second outage after that reconnect writes its own first
-// line. A connection that closes fails the test naming the close and the CONNECTs it made.
 func TestAServiceTokenConnectionRetriesARefusedReconnectThroughTheAuthService(t *testing.T) {
 	t.Parallel()
 	verifier := &refusingVerifier{}
@@ -832,12 +704,6 @@ func TestAServiceTokenConnectionRetriesARefusedReconnectThroughTheAuthService(t 
 	requirePrintsNoCredential(t, "the daemon's log", logs.String(), []printedCredential{{"the token", token}})
 }
 
-// startAttempt is the start's attempt at its first NATS connect, as internal/daemon's
-// readinessAttempt makes it over workflow.connect: dial, and an error the credential waits out
-// (Credential.WaitsOut) is transient, logged with its text and tried again, and every other is a
-// refusal. It counts each attempt in attempts and closes a connection it made when t ends; past
-// limit attempts it ends the run's context through stop, so a wait that never stops fails the
-// test rather than hanging it.
 func startAttempt(t *testing.T, credential natsauth.Credential, attempts *int, limit int, stop context.CancelFunc, dial func() (*nats.Conn, error)) func(context.Context) bootprobe.Outcome {
 	return func(context.Context) bootprobe.Outcome {
 		*attempts++
@@ -856,21 +722,6 @@ func startAttempt(t *testing.T, credential natsauth.Credential, attempts *int, l
 	}
 }
 
-// The start's NATS wait waits out a refusal of the service token and stops at a refusal of a seed
-// or of no credential, on the boot's own mechanism: bootprobe.Run, as the daemon's "connect Envoy
-// NATS" probe runs it, given the wait decision of the credential natsauth.DaemonCredential resolved
-// (Credential.WaitsOut) in place of natsauth.Unreachable and an attempt that dials the daemon's
-// first connect, on a short retry of the test's own. The auth service refuses a token while it
-// cannot read the key set of the token's issuer, and the server answers that refusal as it answers
-// every other (an authorization violation), so the start waits out each refusal of the token.
-//
-//   - The service token (ConnectService): the verifier refuses the first three CONNECTs; Run tries
-//     again after each, logging each refused attempt with the refusal, and returns once the fourth
-//     is admitted.
-//   - A daemon seed (natsauth.Connect with the seed resolved): the hub sends an nkey user it does
-//     not list to the auth service, which refuses it as no_credential; Run returns that refusal
-//     after one attempt, as before.
-//   - No credential: refused as no_credential too; Run returns it after one attempt.
 func TestTheStartsWaitWaitsOutARefusedServiceTokenAndStopsAtARefusedSeedThroughTheAuthService(t *testing.T) {
 	t.Parallel()
 	retry := bootprobe.Retry{Initial: 20 * time.Millisecond, Max: 200 * time.Millisecond}
@@ -972,16 +823,6 @@ func TestTheStartsWaitWaitsOutARefusedServiceTokenAndStopsAtARefusedSeedThroughT
 	}
 }
 
-// The daemon's own credential is the token, one seed or nothing, never two
-// (natsauth.DaemonCredential): with the token set it presents no seed, not the daemon seed and not
-// the pane seed in its place, and the pane seed's settings stay allowed beside the token, since the
-// daemon hands the pane seed to the agents it launches (readLaunchSecrets) and does not connect
-// with it. Its whole choice as a table: the token beside a pane seed given by each of its three
-// settings (nats_nkey_seed_file, whose seed readLaunchSecrets reads and hands over,
-// NATS_NKEY_SEED_FILE and NATS_NKEY_SEED) answers the token and no seed, with no refusal, of the
-// presence rule either; the token alone answers the token; and with no token, today's order: a
-// daemon seed beside a pane seed answers the daemon seed, a pane seed alone the pane seed, and
-// nothing nothing.
 func TestTheDaemonsCredentialChoiceTakesTheServiceTokenOverThePaneSeed(t *testing.T) {
 	t.Parallel()
 	file := tokenFile(t, testnkeys.ServiceToken(daemonAccount, time.Now().Add(time.Hour)))

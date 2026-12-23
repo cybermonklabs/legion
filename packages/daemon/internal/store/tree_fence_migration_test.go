@@ -13,28 +13,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// treeFenceVersion is the tree fence migration, and treeFenceLockBudget the time its header gives
-// its tries to take every fenced table's lock before it gives up. sharedReturnReportsFenceVersion is
-// 20261222161205_shared_return_reports_fence, blockerMergeReadsVersion is
-// 20261222161319_blocker_merge_reads and workerEventsFenceVersion is
-// 20261223023410_worker_events_fence, whose triggers call the fence's function, so each applies
-// after the fence and its way back runs before the fence's.
 const (
 	treeFenceVersion                = 20261222035058
 	treeFenceLockBudget             = 15 * time.Second
-	treeFenceTriggers               = 2 * 85 // one row and one statement trigger per fenced table
+	treeFenceTriggers               = 2 * 85
 	sharedReturnReportsFenceVersion = 20261222161205
 	blockerMergeReadsVersion        = 20261222161319
 	workerEventsFenceVersion        = 20261223023410
 )
 
-// workerEventsFenceRelease names the release whose way back the header of
-// 20261223023410_worker_events_fence carries, as a failure to read that block names it.
 const workerEventsFenceRelease = "the write fence on the worker events' tables"
 
-// fenceWriterStore opens a database at the migration immediately before the tree fence. It
-// returns the unapplied fence and another session's transaction holding a row lock on
-// listener_reports, the last table the fence locks.
 func fenceWriterStore(t *testing.T) (*Store, migrations.Migration, pgx.Tx) {
 	t.Helper()
 	ctx := context.Background()
@@ -81,7 +70,6 @@ func fenceWriterStore(t *testing.T) (*Store, migrations.Migration, pgx.Tx) {
 	return st, fence, writer
 }
 
-// fenceTriggers is the number of the store's fence triggers.
 func fenceTriggers(t *testing.T, st *Store) int {
 	t.Helper()
 	var count int
@@ -92,11 +80,6 @@ func fenceTriggers(t *testing.T, st *Store) int {
 	return count
 }
 
-// The tree fence migration waits out another writer that holds one of the fenced tables: each try
-// gives up a table it cannot lock within lock_timeout and lets every table go, and the migration
-// tries again after a pause, so the writer's commit two seconds in lets the next try create every
-// triggers. The control is the migration with one try, which fails after 500 ms with the writer
-// still in flight.
 func TestTheTreeFenceMigrationWaitsOutAWriterWithinItsBudget(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -129,11 +112,6 @@ func TestTheTreeFenceMigrationWaitsOutAWriterWithinItsBudget(t *testing.T) {
 	}
 }
 
-// The tree fence migration gives up when its budget is spent: beside a writer that never lets
-// listener_reports go, it fails with lock_timeout's SQLSTATE 55P03 after treeFenceLockBudget and at
-// most one more try's 500 ms lock wait, and creates no trigger, so the boot returns its error and
-// the daemon's restart tries again; once the writer ends, the next run creates every trigger. The
-// control is the migration with one try, which fails after 500 ms, long before its budget.
 func TestTheTreeFenceMigrationGivesUpWhenItsBudgetIsSpent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
