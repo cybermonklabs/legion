@@ -37,6 +37,22 @@ func TestRawReadsOfTheServersMessages(t *testing.T) {
 	_ = strings.Contains(out.String(), strconv.Quote(listening))
 }
 
+// A constant fmt.Sprintf inside a + or strconv.Quote, with a * width or precision too, is folded
+// into the value it stands in, and a format's constant argument beside one no constant holds is
+// written into its verb; each argument a format does not write in, after a * width no constant
+// gives, is read on its own; fmt.Sprintf of a value no constant holds is no read.
+func TestReadsOfNestedFormats(t *testing.T) {
+	var out strings.Builder
+	width := len(out.String())
+	_ = strings.Contains(out.String(), "msg="+fmt.Sprintf("%q", listening))                                  // want `reads the server's text form raw \("msg=\\"dispatch: listening\\""\)`
+	_ = strings.Contains(out.String(), "msg="+strconv.Quote(fmt.Sprintf("%s: %s", "dispatch", "listening"))) // want `reads the server's text form raw \("msg=\\"dispatch: listening\\""\)`
+	_ = strings.Contains(out.String(), "msg="+fmt.Sprintf("%[1]*[2]q", 0, listening))                        // want `reads the server's text form raw \("msg=\\"dispatch: listening\\""\)`
+	_ = strings.Contains(out.String(), "msg="+fmt.Sprintf("%.*s", 21, strconv.Quote(listening)))             // want `reads the server's text form raw \("msg=\\"dispatch: listening\\""\)`
+	_ = fmt.Sprintf("prefix=%s %s", out.String(), `msg="dispatch: listening"`)                               // want `reads the server's text form raw`
+	_ = fmt.Sprintf("%*s %s", width, "level=INFO", fmt.Sprintf("msg=%q", "dispatch: listening"))             // want `reads the server's text form raw \("msg=\\"dispatch: listening\\""\)`
+	_ = strings.Contains(out.String(), "msg="+fmt.Sprintf("%q", out.String()))
+}
+
 // The access line read by route= or path= under each of the server's own roots, by / alone, with
 // an escaped slash, or by the router's own route values, is reported, and so is status= beside the
 // access line's message.
@@ -58,6 +74,19 @@ func TestReadsOfTheAccessLine(t *testing.T) {
 	_ = strings.Contains(out.String(), "route=refused status=403")         // want `reads the server's text form raw`
 	_ = strings.Contains(out.String(), fmt.Sprintf("route=%s", "refused")) // want `reads the server's text form raw`
 	_ = strings.Contains(out.String(), "dispatch: request status=500")     // want `reads the server's text form raw`
+}
+
+// A statement that names the access line's message in one constant and reads status= in another
+// reads the access line; status= in a statement of its own, or beside the message only in a block
+// the statement holds, does not.
+func TestReadsOfTheAccessLineAcrossAStatement(t *testing.T) {
+	var out strings.Builder
+	_ = strings.Contains(out.String(), "dispatch: request") && strings.Contains(out.String(), "status=500") // want `reads the server's text form raw \("status=500"\)`
+	_ = strings.Contains(out.String(), "dispatch: request")
+	_ = strings.Contains(out.String(), "status=500")
+	if strings.Contains(out.String(), "status=500") {
+		_ = strings.Contains(out.String(), "dispatch: request")
+	}
 }
 
 // The access line's method= and status= alone, which the daemon's own lines hold too, a daemon's

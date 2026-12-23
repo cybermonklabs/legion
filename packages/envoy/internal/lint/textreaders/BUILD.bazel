@@ -33,11 +33,11 @@ go_analysis_test(
         "passless_test.go",
         "textreaders_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + ["//.github/scripts:go_build_tags.py"],  # keep
     embed = [":textreaders"],
     deps = [
         "//packages/envoy/internal/lint/internal/linttest",
-        "@org_golang_x_tools//go/analysis",
+        "//packages/envoy/testcheckout",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
 )
