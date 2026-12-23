@@ -5444,7 +5444,7 @@ func famMiscSelectionRecord(census string, sites []famMiscReadSite, kept [2]famM
 // names it. Its rows are held by no site: the prior-state check compares the viewer B's code
 // computes from it in their place (ruling 834e1d1c). The census must name it (validate), so a moved
 // line fails rather than leaving the read whole.
-const famMiscResolvePos = "internal/dispatch/access/access.go:552"
+const famMiscResolvePos = "internal/dispatch/access/access.go:605"
 
 // famMiscViewerTables are the tables VisibleProjectsSQL reads (access.go:71-100,
 // store/accessrule/access_rule.go:28-41 at B 222d669e and the head), which each B request's
@@ -5581,7 +5581,7 @@ const famMiscViewerTable = "VisibleProjectsSQL"
 // are held by no site: the prior-state check compares its answers on each side in their place
 // (famMiscPersonClauseDiffs). The census must name it (validate), so a moved line fails rather
 // than leaving the read whole.
-const famMiscPersonClausePos = "internal/dispatch/access/access.go:206"
+const famMiscPersonClausePos = "internal/dispatch/access/access.go:244"
 
 // famMiscPersonClauseTable is the name a PersonClause difference takes in a record's rows.
 const famMiscPersonClauseTable = "PersonClause"
