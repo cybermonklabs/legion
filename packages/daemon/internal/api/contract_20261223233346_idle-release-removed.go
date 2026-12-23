@@ -1,6 +1,6 @@
 package api
 
-const idleReleaseRemovedContract = 20261222232932
+const idleReleaseRemovedContract = 20261223233346
 
 func init() {
 	registerEntry(contractEntry{id: idleReleaseRemovedContract, slug: "idle-release-removed",

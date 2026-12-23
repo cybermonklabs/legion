@@ -1151,13 +1151,13 @@ type answerKeyPath struct {
 }
 
 var optionalKeysNoLongerWritten = map[answerKeyPath]string{
-	{answer: AnswerRefusal, path: "setting"}: "idle-release-removed (20261222232932): only a PAUSE_UNAVAILABLE refusal for a configuration named " +
+	{answer: AnswerRefusal, path: "setting"}: "idle-release-removed (20261223233346): only a PAUSE_UNAVAILABLE refusal for a configuration named " +
 		"a setting, every other refusal of every contract since pauseContract left the key out, and no daemon refuses a pause for a configuration now",
-	{answer: AnswerAgentAction, path: "suspendedBy"}: "claim-suspension-removed (20261222232935): no claim is suspended; every reader since " +
+	{answer: AnswerAgentAction, path: "suspendedBy"}: "claim-suspension-removed (20261223233348): no claim is suspended; every reader since " +
 		"agentActionsContract takes the key as optional (legionSuspendedBy.optional() in pi-legion v25.5.0's contracts)",
-	{answer: AnswerAgentAction, path: "suspensionHeld"}: "claim-suspension-removed (20261222232935): no suspension is held; every reader since " +
+	{answer: AnswerAgentAction, path: "suspensionHeld"}: "claim-suspension-removed (20261223233348): no suspension is held; every reader since " +
 		"agentActionsContract takes the key as optional (z.literal(true).optional())",
-	{answer: AnswerAgentAction, path: "suspensionHeldBy"}: "claim-suspension-removed (20261222232935): no suspension is held; every reader since " +
+	{answer: AnswerAgentAction, path: "suspensionHeldBy"}: "claim-suspension-removed (20261223233348): no suspension is held; every reader since " +
 		"agentActionsContract takes the key as optional",
 	{answer: AnswerRefusal, path: "heldPods"}:            heldPodsNoLongerWritten,
 	{answer: AnswerRefusal, path: "heldPods.*"}:          heldPodsNoLongerWritten,
@@ -1168,7 +1168,7 @@ var optionalKeysNoLongerWritten = map[answerKeyPath]string{
 	{answer: AnswerRefusal, path: "heldPods.*.claims.*"}: heldPodsNoLongerWritten,
 }
 
-const heldPodsNoLongerWritten = "idle-release-removed (20261222232932): no pause holds a pod after the project's resume, so no " +
+const heldPodsNoLongerWritten = "idle-release-removed (20261223233346): no pause holds a pod after the project's resume, so no " +
 	"refusal names a held pod; only a project release's PROJECT_PAUSED refusal while a pod was held ever carried the key " +
 	"(api.PauseFailure's `heldPods,omitempty`), and every reader since projectReleaseContract takes it as optional " +
 	"(heldPods: z.array(legionPauseHeldPod).optional() in the contracts' LegionPauseFailureResponse; the daemon client " +
@@ -1332,10 +1332,10 @@ func TestEveryDeclaredValueAndKeyPathIsCarriedByAFixtureBody(t *testing.T) {
 }
 
 var keyPathsNoLongerWritten = map[string]string{
-	"strandedClaims.*.role":  "claim-suspension-removed (20261222232935)",
-	"strandedClaims.*.state": "claim-suspension-removed (20261222232935)",
-	"suspendedBy":            "claim-suspension-removed (20261222232935)",
-	"suspensionHeldBy":       "claim-suspension-removed (20261222232935)",
+	"strandedClaims.*.role":  "claim-suspension-removed (20261223233348)",
+	"strandedClaims.*.state": "claim-suspension-removed (20261223233348)",
+	"suspendedBy":            "claim-suspension-removed (20261223233348)",
+	"suspensionHeldBy":       "claim-suspension-removed (20261223233348)",
 }
 
 func sortedAnswerFields[V any](fields map[answerField]V) []answerField {

@@ -1,6 +1,6 @@
 package api
 
-const claimRegistrationViewContract = 20261222232933
+const claimRegistrationViewContract = 20261223233347
 
 func init() {
 	registerEntry(contractEntry{

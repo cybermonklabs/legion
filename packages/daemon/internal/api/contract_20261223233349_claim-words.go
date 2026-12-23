@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-const claimWordsContract = 20261222232936
+const claimWordsContract = 20261223233349
 
 func init() {
 	registerEntry(contractEntry{
