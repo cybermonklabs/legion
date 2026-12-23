@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"os/exec"
 	"reflect"
 	"runtime"
 	"strings"
@@ -312,8 +314,21 @@ func TestDecodeRevisionRefusesWhatIsNotARevisionOfItsSubject(t *testing.T) {
 // count: copying full path prefixes alone costs over 8 MiB for these objects and 6 MiB for these
 // arrays. The fixtures hold less than 36 KiB and 18 KiB of JSON, respectively. The 4 MiB bound
 // leaves room for decompression, JSON decoding and stack growth without permitting those copies.
-// The test stays serial, so no other test allocates while it measures DecodeRevision.
+// The test runs in its own process so unrelated goroutines do not contribute to TotalAlloc.
 func TestDecodeRevisionKeepsDiagnosticPathsInLinearMemory(t *testing.T) {
+	const child = "LEGION_CIEVIDENCE_ALLOC_CHILD"
+	if os.Getenv(child) != "1" {
+		binary, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(t.Context(), binary, "-test.run=^"+t.Name()+"$")
+		cmd.Env = append(os.Environ(), child+"=1")
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("isolated allocation check: %v\n%s", err, output)
+		}
+		return
+	}
 	const (
 		objectDepth  = 512
 		arrayDepth   = 1024

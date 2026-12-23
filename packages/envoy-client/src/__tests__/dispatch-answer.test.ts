@@ -6,19 +6,10 @@ import { runDispatchCli } from "../dispatch-cli";
 import { askSummary } from "../dispatch-commands/render-item";
 import { resetAdviceMemory } from "../dispatch-execute";
 
-// `dispatch answer` against a stub Dispatch: the ask read it makes first, and
-// `POST /api/v1/asks/{id}/answer` answered as `answerAsk`
-// (packages/envoy/internal/dispatch/api/ask_transitions.go) answers it, so each row pins what goes
-// on the wire, what the command prints of Dispatch's answer, and that each refusal records
-// nothing. The shape is `dispatch-review.test.ts`'s: one stub server driven through
-// `runDispatchCli`, with a temporary state directory per row.
-
 const makeDirectory = temporaryDirectories("dispatch-answer");
 
-/** The Dispatch bearer each command is handed. */
 const TOKEN = fixtureSecret("dsp");
 
-/** The person the token names, whom Dispatch records every answer under. */
 const PERSON = "alice@example.com";
 
 const ASK_ID = "01234567-0000-4000-8000-000000000001";
@@ -32,9 +23,7 @@ interface Recorded {
 
 const requests: Recorded[] = [];
 
-/** The ask the stub serves: an open single-select question on DSP-1, with what a row sets. */
 let ask: Record<string, unknown> = {};
-/** The refusal the answer route answers next, or null for a recorded answer. */
 let refusal: { readonly status: number; readonly code: string; readonly error: string } | null =
   null;
 
@@ -59,7 +48,6 @@ function question(fields: Record<string, unknown> = {}): Record<string, unknown>
   };
 }
 
-// Behind Dispatch's keyed layer: each 2xx to a write names the write's key back.
 const server = Bun.serve({
   port: 0,
   fetch: keyedLayer(async (request: Request) => {
@@ -77,8 +65,6 @@ const server = Bun.serve({
           { status: refusal.status }
         );
       }
-      // The answer as Dispatch records it: in the name of the person the token names, with the
-      // session the body's actor names as its act.
       const sent = body as { selected: string[]; text: string | null };
       return Response.json({
         ...ask,
@@ -148,7 +134,6 @@ async function run(argv: readonly string[]): Promise<{
   return { code, stdout, stderr };
 }
 
-/** The answers this run posted, each as its path and the body it carried. */
 function posted(): { readonly path: string; readonly body: unknown }[] {
   return requests
     .filter((recorded) => recorded.method === "POST")
@@ -178,7 +163,6 @@ describe("dispatch answer", () => {
       `GET /api/v1/asks/${ASK_ID}`,
       `POST /api/v1/asks/${ASK_ID}/answer`,
     ]);
-    // The body names the calling session, not the person the credential decides.
     expect(posted()).toEqual([
       {
         path: `/api/v1/asks/${ASK_ID}/answer`,
@@ -198,7 +182,6 @@ describe("dispatch answer", () => {
     ]);
   });
 
-  // The command's own read never stands in for the caller's: the edited_at it read is not sent.
   test("--edited-at null sends null, a text alone sends no option, and the read's edited_at is never sent in its place", async () => {
     ask = question({ edited_at: EDITED });
     const { code } = await run([
@@ -242,12 +225,9 @@ describe("dispatch answer", () => {
     expect(stdout).toContain(
       `read it again with dispatch read --ref dispatch://DSP-1/ask/${ASK_ID} and answer what it asks now`
     );
-    // Dispatch's own refusal is final: the answer was sent once, and not again.
     expect(posted()).toHaveLength(1);
   });
 
-  // An ask on a project document with no anchor: the read the refusal names is built from the
-  // document the command reads, never left out.
   test("a 409 ASK_EDITED on a project document's ask names the read of it on that document", async () => {
     ask = question({ issue_key: null, artifact_id: "artifact-notes" });
     refusal = { status: 409, code: "ASK_EDITED", error: "the question changed" };
@@ -318,7 +298,6 @@ describe("dispatch answer", () => {
     expect(stdout).toContain(
       "The person reviews that version on the document's page in Dispatch, which answers the request."
     );
-    // The person answers on the document's page, so the refusal hands the agent no command.
     expect(stdout).not.toContain("dispatch review");
     expect(posted()).toEqual([]);
   });
@@ -353,7 +332,6 @@ describe("dispatch answer", () => {
 });
 
 describe("dispatch read of an ask", () => {
-  // `dispatch answer --edited-at` takes the time this line prints, or null where it prints none.
   test("prints the Edited: line an edited ask carries, and none for an ask nobody edited", () => {
     const read = (edited_at: string | null) =>
       askSummary(
