@@ -37,24 +37,6 @@ func (r *correctionRig) childStatusWrite(seq int64, status, resolved string) {
 	applyFact(r.t, r.pool, "api", fmt.Sprintf("status/own-write-%d", seq), fact, r.engine, r.admission)
 }
 
-// TestRepositoryCorrectionFollowsRerunChildIntoTheFirstLaunch is the launch half of api's
-// TestRepositoryCorrectionFollowsRerunChild, which proves the record half: a child out of the
-// workflow on acme/widgets that Dispatch moves to acme/tools meanwhile, then run again by
-// rerun_child, starts its next run (generation 2) on acme/tools, with acme/widgets kept as the
-// repository it left. This proves that the first worker launch of that run, the planner's, is
-// addressed so: its task names acme/tools at its default branch as the issue's repository, says
-// the daemon changed the repository from acme/widgets and when, and says the work is on
-// acme/tools now; and the launch itself works acme/tools at release/v7.1.
-//
-// The child leaves the workflow by a backlog written in Dispatch, delivered as the event consumer
-// delivers a move with no session (intake.DispatchIssue): the owning architect's own backlog is
-// taken as that move is (workflow's owningArchitectsMove, dispatch://INFRA-3178). The rerun is the
-// route's own status write applied as the route applies it (childStatusWrite:
-// intake.ObservedIssue of the issue Dispatch answered, with intake.OwnStatusWrite of it as
-// Delivered). Each goes through the rig's engine then admission, the handler pair the api applies
-// a fact through. The launch is built by the daemon's own specs over
-// the workflow's own launch read (workflowRuntime.issueLaunchRepository) on the same database, as
-// newLeftPullRequestRig builds it, so nothing between the record and the task is faked.
 func TestRepositoryCorrectionFollowsRerunChildIntoTheFirstLaunch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

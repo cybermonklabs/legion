@@ -72,10 +72,6 @@ func TestAReassertLeavesItsRecordedIssueInTheWorkflow(t *testing.T) {
 	}
 }
 
-// A6 end to end, in one run rather than two tests: the write the close refused leaves the record
-// where the workflow left it (above), and the close's own event — carrying its actor, which the
-// row's read does not — then takes the issue out of the workflow. Nothing the refused write left
-// behind stands in that event's way, which is the half neither test covers alone.
 func TestTheCloseEventTakesTheIssueOutAfterItsWriteWasRefused(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

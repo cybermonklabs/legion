@@ -431,8 +431,6 @@ func bootTCPDialSide(err error) string {
 	}
 }
 
-// An arm label the recorder does not know is written as "unknown", so a label that carries a
-// credential is never recorded.
 func TestBootDiagnosticsPreservesArmLabels(t *testing.T) {
 	t.Parallel()
 	var output bytes.Buffer

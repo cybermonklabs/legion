@@ -1,31 +1,5 @@
 //go:build e2e
 
-// The rig's nats-server (RIG.md): the real binary scripts/e2e/lib/live-daemon-proof.sh installs,
-// with JetStream, its monitoring port on for /connz, and the grants production renders, so a
-// session, the listener, the daemon and Dispatch each reach NATS as production's sessions, its
-// listeners, its daemons and its Dispatch do:
-//
-//   - a client that presents no credential is the server's no_auth_user, `members`, holding
-//     core.SessionPermissions: production's sessions present none;
-//   - the listener connects as a user of its own holding core.ListenerHostPermissions, the set a
-//     listener's own user carries in production;
-//   - the daemon connects as a user of its own holding natsgrant.Daemon, read at this head,
-//     since the daemon the rig runs is this head's (natsauth.DaemonSeed, `nats_daemon_nkey_seed_file`);
-//   - Dispatch connects as a user of its own holding core.DispatchPermissions;
-//   - the rig's own reads (a stored notice, the stream's state) go through a user of the harness's
-//     that holds every subject, which no process under test is handed.
-//
-// The three sets of core are read at the envoy-infra release production renders its users with
-// (testenvoy.PinnedGrantsRevision, the deployment repository's envoy-cluster/Pulumi.yaml), by
-// scripts/e2e/lib/live-rig-grants.go, which lib/live-rig.sh runs in that tree and whose answer it
-// names in LEGION_E2E_RIG_GRANTS: core is a module of its own, which no package of this one
-// imports, and the grants that matter are that release's, not this head's nor the listener's
-// commit's.
-//
-// The server listens at a loopback address of its own (testport.LoopbackIP), its client and
-// monitoring ports each the kernel's pick, read back from its log (docs/testing/the-fixtures-a-test-takes-rather-than-copies.md). It starts
-// once; the seams one check alone uses, such as an outage of the server, are added by that
-// check's piece.
 package daemon
 
 import (

@@ -232,10 +232,6 @@ func correctRecord(t *testing.T, pool *store.Pool, records record.Store, key, re
 	}
 }
 
-// A live Dispatch event that resolves a recorded issue to another repository both role Apps are
-// installed on corrects the record onto it there and then: the record names that repository, its
-// default branch and GitHub's spelling of it, keeps the one the issue left with the moment it
-// moved, and the issue's generation and phase do not move.
 func TestRepositoryCorrectionFollowsALiveDispatchEvent(t *testing.T) {
 	t.Parallel()
 	r := newCorrectionRig(t)
@@ -250,10 +246,6 @@ func TestRepositoryCorrectionFollowsALiveDispatchEvent(t *testing.T) {
 	}
 }
 
-// A daemon that was down while the repository changed in Dispatch reads the change from its boot
-// alone, with no event of it ever delivered. The boot's listing reads GitHub for no repository, so
-// its pass applies nothing to the record and says nothing; the follow after the boot, whose
-// preparation of the issue reads GitHub, corrects it.
 func TestRepositoryCorrectionFollowsTheBootListing(t *testing.T) {
 	t.Parallel()
 	r := newCorrectionRig(t)
@@ -269,15 +261,6 @@ func TestRepositoryCorrectionFollowsTheBootListing(t *testing.T) {
 	}
 }
 
-// An issue out of the workflow whose repository changed in Dispatch meanwhile is re-admitted onto
-// the repository Dispatch resolves it to now. The re-admission is the daemon's own
-// (admission's readmit: a new generation, admitted, waiting for its slot), and the repository
-// reaches the record through the move's live event (the engine's dispatchIssue), which follows
-// Dispatch's resolution before admission re-admits in the same fact, or, where the boot's listing
-// is the first read of the move, through the follow after that boot. dispatch://INFRA-2865
-// measured the absence: a move to the backlog and a re-admission gave a new generation on the old repository,
-// because nothing re-resolved the repository, and the new run cloned the repository the issue had
-// left.
 func TestRepositoryCorrectionFollowsAReadmission(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -321,10 +304,6 @@ var gadgetsRefused = correctionRead{refusal: "the review App is not installed on
 
 const gadgetsNote = "Legion did not move this issue off acme/widgets: the review App is not installed on acme/gadgets. Install it on acme/gadgets, or set another repository (the issue header's Repository picker, or dispatch issue-update --repo owner/name). Legion moves the issue at its next event or at Legion's next boot, once both Legion Apps are installed on acme/gadgets."
 
-// A repository a role App is not installed on is not written onto the record: the record keeps
-// the repository it has, the issue is told once however many passes read the same resolution, and
-// the change waits on the record with the reason it waits. The boot's listing, which reads GitHub
-// for nothing, writes nothing over it.
 func TestRepositoryCorrectionTellsAnIssueWhoseNewRepositoryLegionCannotWork(t *testing.T) {
 	t.Parallel()
 	r := newCorrectionRig(t)
@@ -341,10 +320,6 @@ func TestRepositoryCorrectionTellsAnIssueWhoseNewRepositoryLegionCannotWork(t *t
 	}
 }
 
-// A resolution GitHub has not answered for writes nothing and says nothing: no correction, no
-// waiting change and no note. The daemon's own preparation of such a fact asks for a follow of the
-// issue (prepareRecorded, requestFollowOf), which reads GitHub again until it answers
-// (TestACorrectionGitHubDidNotAnswerIsFollowedOnceGitHubAnswers).
 func TestRepositoryCorrectionWritesNothingForARepositoryGitHubHasNotAnsweredFor(t *testing.T) {
 	t.Parallel()
 	r := newCorrectionRig(t)
@@ -362,11 +337,6 @@ func TestRepositoryCorrectionWritesNothingForARepositoryGitHubHasNotAnsweredFor(
 	}
 }
 
-// The waiting change is applied by the first pass whose preparation finds both role Apps
-// installed on the repository, and the pair the record was carrying is cleared with it. Since
-// dispatch://INFRA-4401 no read of a repository mapping reads the repository again in between, so
-// that pass is the issue's next event or the follow after the next boot: each holds here. Nothing
-// is said of the correction itself.
 func TestRepositoryCorrectionAppliesTheWaitingChangeAtTheNextEventOrTheNextBoot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -399,9 +369,6 @@ func TestRepositoryCorrectionAppliesTheWaitingChangeAtTheNextEventOrTheNextBoot(
 	}
 }
 
-// A resolution naming the repository the record already holds writes nothing and says nothing: no
-// correction, no note, and no repository note row to say one was posted. That is the common pass,
-// which every event and every listing of every recorded issue takes.
 func TestRepositoryCorrectionWritesNothingWhenDispatchNamesTheRecordedRepository(t *testing.T) {
 	t.Parallel()
 	r := newCorrectionRig(t)
@@ -419,12 +386,6 @@ func TestRepositoryCorrectionWritesNothingWhenDispatchNamesTheRecordedRepository
 	}
 }
 
-// A correction onto a repository whose default branch no admission has read is applied, and the
-// record names that repository's real default branch: the preparation of a recorded issue's event
-// reads both role Apps' installations and GitHub's name and default branch of it
-// (prepareRecorded), so the resolution the engine makes inside the fact's own transaction, which
-// performs no I/O, answers from that read. This rig is the runtime's own preparation over a GitHub
-// stand-in, rather than the reads the tests above hold in memory.
 func TestRepositoryCorrectionReadsTheDefaultBranchOfTheRepositoryItMovesTo(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -451,11 +412,6 @@ func TestRepositoryCorrectionReadsTheDefaultBranchOfTheRepositoryItMovesTo(t *te
 	}
 }
 
-// The boot's listing reads GitHub for no repository, for a recorded issue of any status: a listing
-// that moves a running root, in in_progress and at the sequence its record already holds, so that
-// nothing of it is held back for the Dispatch consumer, applies nothing and asks for the follow
-// after the boot instead (requestFollow). That follow, over Dispatch's listing, reads the
-// repository and corrects the record, with Dispatch's resolution the only thing that moved.
 func TestRepositoryCorrectionReadsTheDefaultBranchForARecordedIssueTheBootsListingShowsOutOfTodo(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

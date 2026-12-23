@@ -142,9 +142,6 @@ func TestAPauseStopOfAStepsWorkerArmsItsBackstop(t *testing.T) {
 	}
 }
 
-// A release arms the numbered step worker's own backstop, not the other released claim's.
-// Suspending the role's own claim leaves that row; suspending the worker drops it
-// (takeOverRelease, store.CancelPodBackstopsOf). The two suspends are each other's control.
 func TestTheRolesBackstopIsTheStepWorkersAndASuspendOfTheOtherClaimKeepsIt(t *testing.T) {
 	t.Parallel()
 	r := newPauseRig(t)
@@ -199,9 +196,6 @@ func TestTheRolesBackstopIsTheStepWorkersAndASuspendOfTheOtherClaimKeepsIt(t *te
 	}
 }
 
-// A due backstop wakes the numbered claim its own row names, not the first released claim of
-// that role (store.ReleasedClaimOfToken). The control is reading the role's first released claim,
-// which would wake the role's own claim instead.
 func TestADueBackstopWakesTheStepWorkerNotTheRolesFirstReleasedClaim(t *testing.T) {
 	t.Parallel()
 	w, pool, _ := wakeRuntime(t)

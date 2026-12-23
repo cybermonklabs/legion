@@ -579,9 +579,6 @@ func TestAnAcceptanceFenceOrdersAnInFlightRouteAgainstScratchDispatch(t *testing
 	t.Run("fence-commits-before-status", func(t *testing.T) { runFenceOrder(t, true, false) })
 }
 
-// The refused-route bound also protects writes with no requester: each actual writer is held
-// unsent at the reservation it recorded. The competing route must leave it unfenced, and after
-// release the real outbox/acceptance status request must still commit at its original sequence.
 func TestARefusedRouteLeavesActiveDaemonWritersUnfencedAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	for _, accepting := range []bool{false, true} {

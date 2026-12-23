@@ -304,20 +304,6 @@ func dropNullMembers(value any) any {
 	return value
 }
 
-// The fixture of the state lane (packages/contracts/fixtures/daemon-api/state-events.json): a
-// daemon of project LEGION boots over a seeded store and its records are written through one step
-// after another, each a write that queues a state event, and after each step the file holds every
-// message the lane published for it, as the Envoy listener stores its envelope, and the state the
-// route served once they were out. The seed is what the daemon recorded before this boot, written
-// with no state events: LEGION-2, a root waiting in the line behind LEGION-8, which Dispatch shows
-// in progress; LEGION-3, a root that shipped and still names its tree; and LEGION-8 and LEGION-9,
-// Dispatch issues the daemon does not run. The cap is one slot.
-//
-// Every step writes as the daemon does: a fact's writes end with the admission pass's block
-// (stateGoldenRig.pass), a claim's state is written by the claim store, and the boot event by the
-// boot's own queueStateBoot. Each step is one transaction, so the state after it is the state its
-// messages leave, and the fixture runs on a fixed clock under a fixed run id, so it is the same on
-// every run (stateGoldenRig.record says how the database's own times are put on that clock).
 func TestStateEventsGolden(t *testing.T) {
 	t.Parallel()
 	r := newStateGoldenRig(t)

@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 )
 
-// recordBrokerCalls puts a recorder in front of the broker AGENT_SECRETS_URL names for the rest
-// of t, and points AGENT_SECRETS_URL at it. It answers the calls it has passed on so far, each as
-// "METHOD PATH", in order.
 func recordBrokerCalls(t *testing.T) func() []string {
 	t.Helper()
 	target, err := url.Parse(os.Getenv("AGENT_SECRETS_URL"))

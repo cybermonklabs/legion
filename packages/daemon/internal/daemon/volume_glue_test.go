@@ -20,22 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The daemon's own glue between an issue pod's launcher and the issue's architect: a sweep the
-// launcher reports reaches volumeTrimReports.report, which turns it into the fact the workflow
-// tells the architect through. The sandbox runtime's cases stop at the seam this glue fills and
-// the workflow's start at the fact it applies, so this is the one case that drives the part in
-// between, through the guarded pool and the workflow engine. The boot binds three handlers
-// (workflow.go: blockers' mirror, the engine and admission; daemon.go, plan.volumeReports.bind).
-// The engine is the one that turns this fact into the notice; admission runs its promote pass on
-// it, as on any fact it has no case of its own for, and the mirror does not act on it. So the
-// case binds the engine alone, and it holds the notice, not admission's pass.
-//
-// It holds the two things the glue alone decides. That a report is applied at all, with what the
-// launcher measured carried into the notice the architect reads. And that the event id is the
-// daemon's own receipt rather than the report's contents: the launcher sends one report per
-// sweep with nothing in the frame that numbers it, and a second sweep of a volume that is full
-// and not changing reports the same numbers, which an id built from those numbers would have
-// ApplyFact drop as already applied (volumeTrimReports.report).
 func TestAVolumeReportThroughTheDaemonsGlueReachesTheArchitectEverySweep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -1,9 +1,3 @@
-// An issue that ran before the release of the owner's plan goes on with the steps it had.
-// The store is the one the release before leaves: every embedded migration below the first one of
-// the owner's plan (inFlightPlanMigration), applied by hand, and the record of seven issues written
-// in that schema's columns with plain SQL, one in each phase of today's line. The branch's own
-// migrations then run on it, as a deploy runs them, and the whole daemon of the branch boots on it
-// (stepRecordsRig's boot) over the real Dispatch of this package's tests.
 package daemon
 
 import (
@@ -62,15 +56,6 @@ type inFlightRig struct {
 var inFlightTitles = []string{"Planner drafts outline", "Implementer writes code", "Tester checks behaviour",
 	"Reviewer reads diff", "Owner accepts result", "Retrospective records lessons", "Merger lands branch", "Control seeds nothing"}
 
-// An issue that ran before the release goes on. Seven issues of the release before,
-// one at each phase of today's line, each with its sessions and its phase rows and its claims at the
-// plugin contract below the owner's plan, are migrated and walked to done on the branch's daemon.
-// Each goes on from its phase: its first worker launch is a resume of the session the release
-// before recorded for the role of that phase, and no planner starts for an issue past planning. Each
-// claim keeps its session, and the counts of the issue in reviewing continue from the earlier
-// implementer's row on the backfilled default task. The step runs' migration supplies that plan and
-// stamps each run with its task, claim and role. It does not repeat completed work.
-// The control deletes the phase from an eighth issue seeded in testing: it starts at its first step.
 func TestAnIssueThatRanBeforeTheReleaseGoesOn(t *testing.T) {
 	t.Parallel()
 	r := newInFlightRig(t)

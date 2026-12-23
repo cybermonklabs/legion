@@ -173,26 +173,6 @@ func keysOf(state map[string]json.RawMessage) []string {
 	return keys
 }
 
-// A daemon restarted after an operator suspended its fleet mid-phase names, once it has re-adopted
-// every claim, the claims nothing will wake: a suspended worker owning its issue's phase (nothing
-// but a start for that phase resumes it, and its start already ran), one whose phase start the
-// outbox still holds (that start waits for the operator's resume, since the operator suspended the
-// claim), a suspended tree architect (a notice to it is held, and only an admission starts it), a
-// failed phase worker (its issue is held from that phase), a failed tree architect and a retired
-// worker owning its issue's phase (no rule the daemon runs starts a retired claim, and the boot's
-// repair reads only a suspension). It names none of the claims something will still start: a
-// worker whose phase is not its own, and the members of a tree that lingers, which re-admission
-// starts again. One error line names them all,
-// each under the key of the move that brings it back (api.StrandedClaim.Move): the suspended
-// architects under `resume`, the suspended phase workers under `suspendedWorkers`, the failed
-// architects under `retry` and the failed phase workers and the retired claims under
-// `needsWorkflowStart`; the state carries the same claims, each with its state, `retired` among
-// them (INFRA-1480).
-//
-// Every slot here holds a worker with work, as a previous daemon's slot does: the suspended,
-// failed and retired workers kept the task their start gave them (holdingTask) and the planner's
-// start is still queued. A slot whose worker has neither is not stranded but repaired, since
-// admission starts that worker's phase again on its first pass (admit's resumeSlottedWorkers).
 func TestABootNamesTheClaimsNothingWillWake(t *testing.T) {
 	t.Parallel()
 	cfg := workflowConfig(t, workflowNATS(t))
@@ -270,9 +250,6 @@ func TestABootNamesTheClaimsNothingWillWake(t *testing.T) {
 	}
 }
 
-// A daemon restarted with only claims something will still start — workers suspended once their
-// phase was over or before it began, and the members of a lingering tree, its architect included —
-// reports nothing: no line, and an empty list in the state.
 func TestABootWithOnlyIdleSuspendedClaimsReportsNothing(t *testing.T) {
 	t.Parallel()
 	cfg := workflowConfig(t, workflowNATS(t))
@@ -344,8 +321,6 @@ func (g *strandedQueryGate) TraceQueryStart(ctx context.Context, conn *pgx.Conn,
 
 func (*strandedQueryGate) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// The report's shown-claims read must not hold the already-started API. The gate lets boot's
-// essential reads finish, then a real table lock holds the report's own query inside Postgres.
 func TestABootServesHealthzWhileTheStrandedReportStoreReadWaits(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -439,14 +414,6 @@ func TestABootServesHealthzWhileTheStrandedReportStoreReadWaits(t *testing.T) {
 	}
 }
 
-// A state transaction is a snapshot: when a claim changes after that snapshot begins, its worker
-// view and strandedClaims must both say what the snapshot saw. Reading worker state from the live
-// supervisor after beginning the transaction, while RoleRuns stayed in the transaction, used to
-// answer the newer `suspended` worker with no stranded entry.
-//
-// The claim the snapshot saw retired is the other half of that consistency (INFRA-1480): its
-// worker view says `retired` and the report names it, since only a start of its phase relaunches
-// it and no rule queues one.
 func TestStateSnapshotKeepsStrandedClaimsConsistentWithWorkerStates(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -510,20 +477,6 @@ func TestStateSnapshotKeepsStrandedClaimsConsistentWithWorkerStates(t *testing.T
 	}
 }
 
-// Two claims of one role on one issue can both be released, each the worker of a step of a task
-// of its own: the issue in implementing, its tasks a and b each at its implementer's step, a's open
-// run on the role's own claim and b's on the numbered agent implementer-2's, both claims left
-// `released` by the pod's release. One wake was taken since, of implementer-2's claim alone, an
-// hour ago, and its role has taken no first turn: the pod that wake was for never came back, and
-// the wake's record names that claim (store.PodResume.Claim). The claims nothing will wake, read as
-// the boot's report and the state route read them — the real store's unfinished resumes
-// (strandedReleaseWakes, over store.UnfinishedPodResumesTx) judged by workflow.Stranded in one
-// snapshot — name implementer-2's claim and not the role's own: nothing woke the own claim, so it
-// waits for a delivery, as a released pod is meant to (workflow.Stranded's rule for a released
-// claim).
-//
-// The fault it catches is a wake matched to a released claim by its issue and role alone, which
-// names every released claim of the role stranded once one of them has a wake that ran out.
 func TestAStuckWakeStrandsTheReleasedClaimItWasForAndNotAnotherClaimOfItsRole(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

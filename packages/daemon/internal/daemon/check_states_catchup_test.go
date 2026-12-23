@@ -178,19 +178,6 @@ func statesOf(ctx context.Context, pool *store.Pool, key, head string) ([]string
 	return states, cursor, err
 }
 
-// The daemon is down while Dispatch appends state events to the logs of ACME-1, in testing, and
-// ACME-2, in planning, which no consumer delivers. The test boots the daemon against the Dispatch
-// stand-in that holds those logs (liveDispatch), as the daemon's other boot tests do, and does not
-// call the catch-up itself. At the boot, the daemon's catch-up of check states reads each log after
-// its cursor and applies its state events, so ACME-1 holds both states at its head, and its cursor
-// moves to the last sequence the read went through, past an event that is no state. ACME-2 holds
-// its states too, and stays in planning, as ACME-1 stays in testing: a state moves no issue. ACME-3,
-// done, is not read. ACME-4, implementing, has a log that runs to 41, the sequence the board lists
-// it at, and an earlier boot's catch-up left its cursor at 41, so its log holds nothing to read and
-// the boot reads none of it. Controls: with catchUpCheckStates passing over each issue in testing,
-// or with its step deleted from the boot (run), ACME-1's states stay missing, and the test fails at
-// its read of them; with the catch-up reading every issue whatever the listing shows, the boot reads
-// ACME-4>41, and the test fails at its list of the logs read.
 func TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed(t *testing.T) {
 	t.Parallel()
 	board := newLiveDispatch(t, "ACME")
@@ -276,8 +263,6 @@ func (f failingState) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (inta
 	return intake.Result{}, nil
 }
 
-// A state event whose fact fails to apply is logged, and the rest of the log is still applied, but
-// the cursor stops just below it, so the next boot reads it again and holds its state then.
 func TestTheCheckStatesCatchUpReadsAnEventThatFailedAgainAtTheNextBoot(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -316,11 +301,6 @@ func TestTheCheckStatesCatchUpReadsAnEventThatFailedAgainAtTheNextBoot(t *testin
 	}
 }
 
-// A state event at a head of a SHA-256 repository is held as one at a SHA-1 repository's head is:
-// the catch-up reads both through the live decoder and the workflow's handler, the store holds the
-// state at each head, and the cursor passes both. Control: with the decoder taking 40 digits alone
-// as a head, it refuses the event at the SHA-256 head as poison, the catch-up passes it over for
-// good, and the test fails at its read of the state there.
 func TestTheCheckStatesCatchUpHoldsAStateAtAHeadOfASHA256Repository(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -372,16 +352,6 @@ func (*heldApplication) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Resu
 	return intake.Result{}, nil
 }
 
-// A page whose applications take longer than its deadline is still read to its end. ACME-1's log
-// is one page of four state events, k1 to k4 at 10 to 13, and each attempt of its read applies two
-// of them and holds the third until the attempt's deadline passes (heldApplication). The boot runs
-// the catch-up again after an attempt that ran out of time, as its readiness retry does, and the
-// retry reads on after the last event the attempt applied: at the hold ACME-1 holds k1 and k2 with
-// its durable cursor at 11, since each state event's transaction raises the cursor; the second
-// attempt reads the log after 11, applies k3 and k4, and ends with the cursor at 13. Controls: with
-// progress moved only after a whole page, each retry reads the page from 0 again, lets k1 and k2
-// through again and is held at k3 again, and the test fails at its bound on attempts; with the
-// cursor raised only after a page, the hold finds it at 0.
 func TestTheCheckStatesCatchUpReadsOnFromTheLastEventAnAttemptApplied(t *testing.T) {
 	t.Parallel()
 	checks := []string{"k1", "k2", "k3", "k4"}
@@ -426,13 +396,6 @@ func TestTheCheckStatesCatchUpReadsOnFromTheLastEventAnAttemptApplied(t *testing
 	}
 }
 
-// The page cursor an attempt lost is written by its retry. ACME-1's log is one page: k1 at 10, k2
-// at 11 and a comment at 12. The first attempt applies k1 and k2, whose transactions raise the
-// cursor to 11, passes over the comment, and its write of the page's last sequence, 12, is held
-// once past the attempt's deadline (a trigger sleeps on it). The retry reads the log after 12, an
-// empty page, and still writes 12, since the store holds 11. Control: with the page cursor written
-// only above how far the boot read before the page, the retry writes nothing and the cursor stays
-// at 11.
 func TestTheCheckStatesCatchUpWritesThePageCursorAnAttemptLost(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -690,17 +653,6 @@ func (r *stalledPagesRig) consumersStarted() {
 	})
 }
 
-// The boot's catch-up of check states resumes a log page by page. Each row boots the daemon
-// (stalledPagesRig) against a Dispatch stand-in that serves ACME-1's log statesPage events a page
-// and holds the read of its second page, after 209, until that read's deadline passes (the bound of
-// each page's attempt, catchUpRootTimeout) whenever the read just before it served the first page
-// (stallingLog): the attempt fails as one the boot's readiness retry runs again, and the retry, the
-// same boot's catch-up run again, reads on after 209, past the first page, is served, and the boot
-// ends after its second attempt. A retry that read the first page again would be held again, and
-// the boot would retry for ever: the stand-in holds the page at most stallBound times, the rows'
-// bound on attempts, and the row fails there. At the hold no durable consumer of the daemon has a
-// pull waiting, and once the boot has ended each has: the consumers start only after the catch-up
-// ends.
 func TestTheCheckStatesCatchUpResumesPageByPage(t *testing.T) {
 	t.Parallel()
 
@@ -758,10 +710,6 @@ func TestTheCheckStatesCatchUpResumesPageByPage(t *testing.T) {
 	})
 }
 
-// An issue whose log Dispatch keeps refusing does not stop the boot: the catch-up reads it again
-// after an error Dispatch may stop giving (a 5xx) up to catchUpAttempts times, after a credential
-// refusal (401) not again, then passes over it with its cursor where it stood, and the next issue
-// is caught up all the same.
 func TestTheCheckStatesCatchUpSkipsAnIssueDispatchKeepsRefusing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -797,13 +745,6 @@ func TestTheCheckStatesCatchUpSkipsAnIssueDispatchKeepsRefusing(t *testing.T) {
 	}
 }
 
-// The ways back of the check states' two migrations drop the two tables and the cursor column, and
-// the roll-forward creates them again empty, every cursor at 0. processed_events is not dropped: it
-// still holds the id of every state event the daemon applied before the ways back, both the id the
-// live consumer applied one under (dispatch-<event id>) and the id an earlier catch-up applied one
-// under. The roll-forward's first catch-up reads from the start the log of each issue that is not
-// done and does not linger, and applies each state event it reads whatever processed_events records
-// of it, so the states of each such issue are held again, as the headers of the migrations say.
 func TestTheCheckStatesCatchUpHoldsTheStatesAgainAfterTheWayBackAndTheRollForward(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

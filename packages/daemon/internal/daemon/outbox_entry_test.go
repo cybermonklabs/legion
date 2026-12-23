@@ -124,17 +124,6 @@ func startPromoted(ctx context.Context, db store.TxPool, engine *workflow.Engine
 	})
 }
 
-// A start row carries the phase entry its task is of (record.SuperviseRequest.Entry), and the
-// role stands on the entry its latest start raised on the run it started (record.Run.Entry). A
-// row below that number carries work a later entry of the same phase has superseded, and that
-// entry's own start carries that entry's task, so the executor finishes the superseded row without
-// delivering anything and without starting the role: running it would hand the worker work the
-// record has moved past.
-//
-// That fence is what lets a start row be a message with no state of its own. The two rows stand
-// together exactly when a lane holds the earlier one: EnqueueStart writes over the start an issue
-// owes while it is unleased and leaves a leased one where it is, so the row the lane holds
-// outlives its entry rather than being rewritten under the lane.
 func TestAnAppendOnlyStartRowBelowItsRolesEntryDeliversNothingAndStartsNoRole(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -191,15 +180,6 @@ func TestAnAppendOnlyStartRowBelowItsRolesEntryDeliversNothingAndStartsNoRole(t 
 	}
 }
 
-// Two tasks of one plan each stand at a tester's step, each step on a claim of its own: task a's on
-// the tester's own claim, its run at entry 2, and task b's on tester-2's claim, its run at entry 3.
-// A start carries the entry and task of its work, and the executor fences it on that claim's run
-// (record.Store.RunOfClaim). Task a's start at entry 2 and task b's at entry 3 each start their own
-// claim. Task a's stale entry 1 delivers nothing and starts no role.
-//
-// The fault: the fence read the role's latest entry, task b's, and dropped task a's start.
-// So task a's start of entry 2 was taken for a start below its role's entry, and task a's claim was
-// never started.
 func TestTwoClaimsOfOneRoleEachStartAtTheirOwnStepsEntry(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -279,12 +259,6 @@ func TestTwoClaimsOfOneRoleEachStartAtTheirOwnStepsEntry(t *testing.T) {
 	}
 }
 
-// A start row is a message, and the work it carries is a fact of the record: the transition wrote
-// the entry and that entry's task on the run it started, in its own transaction (record.RunEntry's
-// Entry and Task). A row deleted from the outbox before a lane runs it therefore loses no work —
-// the daemon writes that entry's own task again from the record alone
-// (workflow.Engine.SendOwedEntry), and the worker is given what the deleted row carried, at the
-// entry it carried.
 func TestAppendOnlyStartRowsLoseNoWorkWhenOneIsDeletedBeforeTheLaneRunsIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -339,16 +313,6 @@ func TestAppendOnlyStartRowsLoseNoWorkWhenOneIsDeletedBeforeTheLaneRunsIt(t *tes
 	}
 }
 
-// A start whose claim already holds a task of its phase and run that the worker will work hands
-// over no second prompt (keepsStartTask). The entry such a start records as given on the claim
-// (supervise.Machine.EntryGiven) is the entry of the task the claim is holding, never the entry
-// the row carried: the claim was given the work it holds and no other. The two cases below are
-// the two a held-back start meets.
-//
-// The sequence each stands in is the one the record writes: a start queues an entry's task, and
-// the promotion of a re-admitted tree's member raises the next entry with the phase's resume task
-// (workflow.Engine.StartPromotedWorker, record.SuperviseRequest.ResumeTask), which a worker
-// already at work needs no second prompt for.
 func TestAnAppendOnlyStartThatDeliversNothingRecordsOnlyTheEntryItsClaimHolds(t *testing.T) {
 	t.Parallel()
 	t.Run("a start of the entry whose task the claim holds records that entry", func(t *testing.T) {
@@ -454,17 +418,6 @@ func TestAnAppendOnlyStartThatDeliversNothingRecordsOnlyTheEntryItsClaimHolds(t 
 	})
 }
 
-// A re-admission leaves the role's entry where it stood and takes the work of it away: the task
-// is the ended generation's and goes with that generation's handoffs
-// (workflow.Engine.ClearGeneration, which workflow's Adopt and ReenterChild run for each issue
-// they move), while the number stays, because it counts the entries the role has been handed on
-// this issue and nothing of a re-admission unhands one (record.RunEntry's Entry and Task, on the
-// run whose start raised the entry, record.Run.StartedAt the moment it was raised).
-//
-// What writes the work again is the promotion of the re-admitted tree's member
-// (workflow.Engine.StartPromotedWorker): it raises the entry, writes that entry's task beside the
-// number on the run it starts in the same transaction and writes the start that carries both, so
-// the worker is started under an entry above every entry a completion still in flight could name.
 func TestAReadmissionLeavesTheEntryColumnsAndThePromotionWritesTheWorkAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -512,14 +465,6 @@ func TestAReadmissionLeavesTheEntryColumnsAndThePromotionWritesTheWorkAgain(t *t
 	}
 }
 
-// A retry of the phase its worker stands in hands that worker the entry its run already stands
-// on, with a task of its own that names the retry's reason: the held phase's retry, by any
-// route into it (workflow.Engine.restart). The claim it reaches here is the one the entry alone
-// cannot decide: its worker confirmed the entry's last task and the turn that worked it ended,
-// so the claim holds that entry as its given one (supervise.Claim.GivenEntry) with no delivery
-// pending and no outbox row of the retry recorded against it. The start says it resends that
-// entry (record.SuperviseRequest.ResendEntry), and the task reaches the worker; without the
-// mark the claim would be relaunched with no prompt.
 func TestAHeldPhasesRetryReachesAWorkerThatFinishedTheEntrysTask(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -589,30 +534,6 @@ func TestAHeldPhasesRetryReachesAWorkerThatFinishedTheEntrysTask(t *testing.T) {
 	}
 }
 
-// The whole way out of a phase entered again under a worker at work, on this package's own rigs:
-// the claim holds the earlier entry's task, nothing records the later entry on it, the completion
-// its worker reports for the task it holds is refused with nothing recorded, and the daemon sends
-// the entry its phases row names of its own accord once that task is retired.
-//
-// The sequence is the record's. The implementer's completion hands testing to the tester, whose
-// phases row is raised to entry 1 with that entry's task and whose claim takes it and begins a
-// turn on it. The promotion of a re-admitted tree's member then raises entry 2 with the phase's
-// resume task (workflow.Engine.StartPromotedWorker): the runner holds that task back, since the
-// claim is working entry 1's (keepsStartTask), and records nothing, so the claim stands below its
-// row.
-//
-// What the claim standing below its row then gives the worker is the rest of this case. The
-// tester's completion of entry 1 is refused 409 HANDOFF_STALE_ENTRY with nothing recorded, and
-// the refusal queues the task of entry 2, the entry the phase is on, to this claim
-// (coreworkflow.StaleEntryInstruction): one start row carrying the task the tester's run names. The
-// admission pass writes no second row, while that task waits for the turn on entry 1 or after the
-// turn ends. Once the turn ends and the delivery is retired, that row gives the worker entry 2's
-// task. The worker takes it, and the completion it reports in its turn is the one the daemon
-// takes: the issue moves to reviewing.
-//
-// The supervisor writes its claims to the rig's own database here rather than to the outbox
-// tests' in-memory claim store, because what the admission pass weighs against the phases row is
-// the claim the record holds (record.RoleClaim.GivenEntry, workflow.OwedEntry).
 func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

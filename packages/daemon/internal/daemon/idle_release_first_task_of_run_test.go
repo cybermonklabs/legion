@@ -11,33 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// dispatch://INFRA-2746 R1 at the release of a pod, at a pause's stop and at a release a pause
-// cancels (check c-idle-keeps-nothing-for-a-claim-that-owes-nothing, its sixth control): a
-// released claim of the open phase's role that has confirmed no task of the issue's run, and
-// holds the first task of that run and phase unconfirmed, its send failed before any turn, still
-// gets a backstop. Nothing else sends that task again while its pod is gone, so the backstop is
-// the one wake that delivers it. Two shapes reach it: a claim that has retired no run, and a live
-// claim kept across a new run N+1, which retired run N. The same claim whose phases row records
-// its completion of the row's entry owes nothing a wake could bring back, and gets none.
-//
-// A claim that has retired no run serves the run and the entry of the task it holds of the
-// issue's run and phase, as the owed answer reads them (supervise.Claim.ServingAt), so it gets
-// the backstop because it owes its phase. The kept claim still serves run N, owes nothing, and
-// gets it by the first kind of claim that owes nothing (holdsUndeliveredEntryTask), whose terms
-// are that it is behind its entry or still serves an earlier run. A kept claim that has served no
-// entry is level with its row's entry (0 compares with none), so it takes that kind for the
-// earlier run it serves alone and gets one too, and gets none where its row records its
-// completion. A kept claim whose turn confirmed the first task of run N+1 serves that task's run
-// and entry, level with its row, owes its phase and gets one. A kept claim and a claim that has
-// retired no run get none when they hold no task, or hold a task of another run or of another
-// phase unconfirmed.
-//
-// LEGION-208's implementer has retired the run named servingGeneration, the issue stands at run
-// generation in implementing, its row stands on entry rowEntry, and the claim holds the task of
-// that run, that phase and that entry. Each case runs through the three writers that arm a
-// backstop: the release's last step (outbox.armBackstops), the stop transaction of a pause
-// (projectPause.stopped) and the cancel of a release while the project is paused
-// (outbox.cancelRelease, store.ReleaseCancelPause.GetsBackstop).
 func TestIdleOfAClaimThatOwesNothingStillGetsABackstopForTheUndeliveredFirstTaskOfItsRun(t *testing.T) {
 	t.Parallel()
 	for _, writer := range []struct {

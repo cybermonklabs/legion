@@ -22,21 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A child's architect's first start that reaches the outbox while its tree does not run waits for
-// the tree to run again rather than finishing, and acts once it does: the start the child's first
-// phase start queued is the one row that creates that architect's claim, and a re-admission brings
-// back only an architect that holds one (admit's startMidPhaseMembers). The child is released, the
-// root leaves the workflow before the outbox runs the child's rows, and the outbox leaves the start
-// queued with no claim created. The person then sets the root back to todo. Once the tree runs
-// again, the start's next attempt, on its backoff, creates and spawns the child's architect claim on
-// the child and in the root's tree, and the booted architect's first notice is its catch-up naming
-// the child. That holds whether the root comes back inside its linger or after its deadline, which
-// a re-admission does not read (record.Issue.Readmittable), and the start goes on waiting while the
-// re-admitted root waits in the line for a slot, since its tree is opened only by the promotion
-// that gives it one. It holds too for the start a request for new work queues: a person's todo on
-// the merged child starts its next change in the running tree, whose first phase start gives the
-// start of the child's own architect the request's task (workflow's requestedTask), and the root
-// leaves the workflow before the outbox runs it.
 func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("a reopen inside the linger", func(t *testing.T) {
@@ -135,15 +120,6 @@ func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 	})
 }
 
-// A start queued for news alone (record.SuperviseRequest.News) of a child's own architect has the
-// shape of that architect's first start: the architect's role on a child, with no phase and no
-// task. It is no first start (childArchitectFirstStart). It carries news to a claim that already
-// holds its role, and one that reaches no claim finishes, since the start that creates or revives
-// the claim carries the news. So while the child's tree does not run it never waits on its backoff
-// as the first start does (startRoot). Under a lingering tree it finishes as every start of a
-// member of that tree does. Under a re-admitted root waiting in the line for its tree to be opened,
-// it finishes as a news-only start that reaches no claim (newsOnlyRefusal). Neither creates the
-// child's architect claim. Read as a first start, each returns the wait instead.
 func TestANewsOnlyStartOfAChildsArchitectWithNoClaimFinishesWhileItsTreeDoesNotRun(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

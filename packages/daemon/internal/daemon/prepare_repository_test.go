@@ -36,14 +36,6 @@ func refusingGitHub(t *testing.T) string {
 	}})
 }
 
-// A recorded issue's event is prepared from its record while Dispatch resolves the issue where the
-// record already holds it, and reads nothing at all: an event naming that repository, in any
-// spelling, is applied as it is, and a retained event, which names no repository
-// (ResolvedRepoMissing), takes the record's. Each carries the repository the record holds, which
-// its correction is applied against (intake.DispatchIssue.PreparedAgainst). Neither GitHub nor
-// Dispatch is read for any of them: a recorded issue's repository never comes from its issue
-// detail, and a resolution that is the record's own repository is no change for a correction to
-// read GitHub for.
 func TestARecordedIssuesEventIsPreparedFromItsRecord(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -88,14 +80,6 @@ func TestARecordedIssuesEventIsPreparedFromItsRecord(t *testing.T) {
 	}
 }
 
-// An event that resolves a recorded issue to another repository carries the read its correction
-// is written from (intake.DispatchIssue.RepositoryRead): both role Apps' installations on it and
-// GitHub's name and default branch of it, read at this preparation. The record follows the
-// repository Dispatch resolves the issue to (workflow.Engine.ApplyRepositoryChange), and the
-// engine resolves it inside the fact's own transaction, which performs no I/O, so the read is
-// made here. The repository state kept a read of zeta/tools at main, and GitHub answers trunk
-// now: the event carries trunk, never the kept read (dispatch://INFRA-3136's rule that a
-// correction never writes from a kept read). Dispatch is still not read.
 func TestARecordedIssuesEventOnAnotherRepositoryCarriesGitHubsReadOfIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -124,11 +108,6 @@ func TestARecordedIssuesEventOnAnotherRepositoryCarriesGitHubsReadOfIt(t *testin
 	}
 }
 
-// A recorded issue's event onto a repository a role App is not installed on carries GitHub's
-// refusal and its kind, which the change waits on the record with; one onto a repository GitHub
-// cannot read carries neither, so its correction writes nothing and says nothing, and the
-// preparation asks for a follow of the issue (requestFollowOf), which reads it again until GitHub
-// answers. Neither fails the fact: the event is applied.
 func TestARecordedIssuesEventCarriesWhatGitHubAnsweredForItsNewRepository(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

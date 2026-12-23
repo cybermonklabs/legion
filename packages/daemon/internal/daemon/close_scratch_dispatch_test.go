@@ -21,17 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The daemon's own close — the done a merge writes, and the done an architect's close_root writes
-// — is queued in the very transaction that takes the record out of the workflow, so the ordinary
-// rule cannot judge its retry: that rule drops a row whose issue has left the workflow, which is
-// every close. One refusal is enough to meet it, and refusals are ordinary here: Dispatch moves an
-// issue's sequence on every event, the agent's next comment and the done reason the row itself
-// posts included. The row would then be dropped, the tree would linger and free its slot, and
-// Dispatch would show the issue open for good — nothing writes that status again, since the linger
-// writes none and a later event only keeps the status the record holds.
-//
-// Both closes are driven here against the real Dispatch server, each with one unrelated event
-// between the row's read and its write, and each must end with Dispatch showing done.
 func TestTheDaemonsOwnCloseLandsOnScratchDispatchAfterAnEventOvertakesItsRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -72,10 +61,6 @@ func TestTheDaemonsOwnCloseLandsOnScratchDispatchAfterAnEventOvertakesItsRead(t 
 	}
 }
 
-// The close is owed only for the run it ended. A person who reopens the issue takes it back into
-// the workflow in a generation of its own, and the done this row carries is of the run before
-// that one: writing it would close the issue the person just reopened. The row names the
-// generation it closed, so its retry reads the record and finishes having written nothing.
 func TestAReopenedIssueKeepsTheStatusThePersonGaveItAndTheCloseWritesNothing(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
@@ -116,23 +101,14 @@ func (d *failingStatus) SetStatusAt(context.Context, dispatch.Issue, string) (di
 	return dispatch.Issue{}, &dispatch.Error{Status: http.StatusBadGateway, Code: "BAD_GATEWAY"}
 }
 
-// IssueEvent reads back through the scratch Dispatch's client the fake wraps, which stores the
-// events it publishes.
 func (d *failingStatus) IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
 	return d.Client.IssueEvent(ctx, key, id)
 }
 
-// SetStatusMarked is refused as SetStatusAt is: without it the embedded client would write.
 func (d *failingStatus) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
 	return d.SetStatusAt(ctx, issue, status)
 }
 
-// A row's first attempt is not its first chance to be stale. An attempt that ended in a backoff —
-// Dispatch answering 5xx, the daemon restarting before the write — leaves the close to a fresh
-// attempt, which begins at the first attempt's own path and never reaches the retry's rule. A
-// person who reopens the issue in between has taken it back into the workflow, so that fresh
-// attempt must write nothing: the close it carries is of the run before the reopen, and writing
-// it would close the issue the person just took back.
 func TestACloseWhoseAttemptFailedWritesNothingOverAReopen(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)

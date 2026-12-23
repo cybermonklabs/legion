@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestMachineRegistrationsAtOnceKeepOneSession: processes that each find the machine cache empty
-// at once register one session between them, and every one signs with it: the cache's key.pem is
-// always the key its enrollment was registered for.
 func TestMachineRegistrationsAtOnceKeepOneSession(t *testing.T) {
 	t.Parallel()
 	binary := chainBinary(t)
@@ -88,22 +85,6 @@ func TestMachineRegistrationsAtOnceKeepOneSession(t *testing.T) {
 	}
 }
 
-// holdsOpen reports whether the use command c, one of processes the test started, holds file
-// open: whether a descriptor in /proc/<pid>/fd, which os.Stat follows to the file it names, is
-// that file. It reads the descriptors only once c's comm, field 2 of /proc/<pid>/stat, which every
-// process may read, is comm. Before then c has not finished its exec: begin_new_exec (fs/exec.c)
-// makes the process dumpable before it sets its comm, and until then the process keeps the
-// dumpable setting of the test process that started it, under which its /proc/<pid>/fd can be
-// root's and refuse the test. A stat file gone, or one whose task is gone (ESRCH), answers not
-// yet too, and the poll then names the ended call; any other error of that read fails the test.
-//
-// A descriptor closed between the read of the directory and its stat is passed over, and a
-// process already reaped holds nothing. Any other refusal of the directory or of a descriptor is
-// checked against one read of c's /proc/<pid>/stat (readProcStat): a child reaped (the file or
-// its task gone), or exiting (state Z or X, or PF_EXITING in its flags, which do_exit sets before
-// exit_mm drops the mm the directory's owner comes from), ended before it was seen holding the
-// file, and the test fails as the poll does on an ended call once it has the call's output. A
-// live child's refusal fails the test as it is, and so does any other error of the stat read.
 func holdsOpen(t *testing.T, c *call, comm string, file os.FileInfo, processes int) bool {
 	t.Helper()
 	pid := c.cmd.Process.Pid

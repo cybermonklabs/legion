@@ -1,48 +1,3 @@
-// The rig of the whole-daemon tests of an owner's plan of several tasks (tasks_test.go and the
-// tests of tasks_*_test.go): the owner's rig (ownerStepsRig, owner_steps_rig_test.go), with its
-// issue at admitted and its architect the owner, booted under `runtime: kubernetes` over a runtime
-// of its own (tasksPod), with a real git repository behind the fake GitHub (githubtest.GitRepo).
-// The architect gives a plan through register_plan (giveTasksPlan's registerPlan) and opens the
-// gate (openGate), and the rig then plays every agent the daemon launches (agentOf), each over the
-// worker stream as the step records' rig plays one (stepClaimant), whatever its name:
-// `implementer-2` and a key's agent as much as a role's own, and the owner's own pane at a step of
-// a task it is given, such as the retro of a task with no implementation step
-// (stepClaimant.walksSteps). Each agent the rig plays is launched once, and once more for each
-// time the daemon starts a reviewer's process again on its session at a new head
-// (reviewerRestart): that agent goes on in its session in the new launch's pane, and every other
-// launch again of an agent the rig plays fails the walk (attach). The rig of an issue the release
-// before left mid-walk (tasks_release_rig_test.go) is this rig over a store that release wrote. A
-// restart (restartAttestation, tasks_attestation_test.go) stops the daemon and boots it again on the
-// same store, the pod and each pane outliving it, as a deployment's restart leaves them.
-//
-// tasksPod is the fake runtime grown the issue's pod: every launch of an issue goes into the pod
-// of that issue's Sandbox, which the first launch creates, as the Sandbox runtime finds an issue's
-// Sandbox by its name (issueSandboxName), and each create is logged (creates). Each issue's pod
-// has a separate directory under root: local maps that issue's pod paths onto its simulated disk.
-// The pod's creation makes the issue's clone of the GitHub repository and the issue's working copy
-// (sandbox.WorkspaceDir) on the issue's branch, as the pod's init container does; each agent whose
-// turn starts on a step whose task offers `legion working-copy --branch <task branch>` runs it
-// (startChange, runWorkingCopy), which makes that task's working copy beside the issue's
-// (workspace.TaskDir), from the branch as GitHub holds it, as that command does, and logs the
-// commit it started at (copies). Every git command in the pod
-// takes the clone's one lock, as the pod's CloneLock does. The pod's disk holds the session file of
-// each agent (keepSessionFile), and a Resume of a session whose file is not there is refused as the
-// pod's launcher refuses a session no store holds (Resume).
-//
-// Each fact of GitHub reaches the daemon through its own reads and its own intake, never through a
-// write to its store. An implementer commits in the directory its task's working copy line names,
-// pushes its branch to the repository, opens its pull request through GitHub's API against the
-// base its task names (main where it names none) and completes; a reviewer's step is a person's
-// approval on the stream at the pull request's head and the reviewer's completion at that head, or
-// a person's request for changes there (requestChanges); a tester reads its working copy and
-// passes; the retro rates the plan; and the merger's step is the merge on GitHub and GitHub's
-// envelope on the stream. The repository answers a pull request's merge state as GitHub answers a
-// clean one (pullAnswers).
-//
-// A failure prints what the rig saw (diagnose): the tasks as the store holds them, the starts, the
-// directories each task was told and each working copy a role's `legion working-copy` made, the
-// commits, every launch with its pod, the pull requests, each step the walk took and its agent's
-// session, and the end of the daemon's log.
 package daemon
 
 import (
@@ -292,7 +247,6 @@ type podCopy struct {
 	dir, start string
 }
 
-// Spawn records the launch (the embedded fake) and puts it in its issue's pod (launch).
 func (p *tasksPod) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	if _, err := p.Runtime.Spawn(ctx, spec); err != nil {
 		return runtime.Locator{}, err
@@ -300,11 +254,6 @@ func (p *tasksPod) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	return p.launch("Spawn", spec)
 }
 
-// Resume records the launch (the embedded fake) and puts it in its issue's pod (launch). A Resume
-// of a session file the pod's disk does not hold starts nothing and answers that no session store
-// holds the session (runtime.ErrSessionFileMissing), naming the session and its file, as the pod's
-// launcher refuses one its table holds no row of (the sandbox runtime's startRefusal); it is no
-// launch, so the fake records none.
 func (p *tasksPod) Resume(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	if file := spec.ResumeSessionFile; file != "" {
 		if _, err := os.Stat(p.rig.local(spec.Issue, file)); errors.Is(err, fs.ErrNotExist) {

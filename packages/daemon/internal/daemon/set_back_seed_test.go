@@ -263,19 +263,6 @@ func (d *movedOnWrite) SetStatusAt(_ context.Context, _ dispatch.Issue, status s
 	return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED", Message: "issue changed"}
 }
 
-// A set-back that finishes without writing, under a person's move to an accepted status whose
-// event the stream never delivered, queues the pending-basis seed of each step waiting on its
-// issue in the transaction that deletes the set-back (the outbox's finishUnwritten), and that seed
-// ends the wait. The ancestor's events after the session's retro the set-back is over end on the
-// person's retro: the set-back's check finds the person's change (setBackOwed), and the newest
-// change is the person's retro. The status repair's tick, with the seed not yet run, writes nothing
-// over the retro and names the ancestor as seeding (correctStatuses' rule 8); the seed then ends
-// the wait, and the next tick repairs the ancestor's status.
-//
-// The person's done that lands between the row's read and its write, which Dispatch refuses
-// ISSUE_CHANGED, finishes the row on the read that follows, at a third status, and queues the seed
-// the same way, whose read of the request's close names the person who closed it. A row dropped
-// while the run holds it finishes nothing and queues nothing.
 func TestASetBackFinishedWithoutWritingQueuesTheWaitingSeeds(t *testing.T) {
 	t.Parallel()
 	t.Run("the person's retro", func(t *testing.T) {
@@ -374,12 +361,6 @@ func TestASetBackFinishedWithoutWritingQueuesTheWaitingSeeds(t *testing.T) {
 	})
 }
 
-// A set-back that finishes without writing where the newest status change after the session's
-// retro it is over is no person's accepting move queues no seed, and the wait stands: the person
-// moved the ancestor back to in_progress, which accepts nothing; and, the same with a session's
-// retro after it, which the daemon sets back in turn when its event arrives, so the session's retro
-// accepts nothing either. A seed queued there would read the copy of Dispatch, which still shows
-// the session's retro (record.SeedAcceptance).
 func TestASetBackFinishedUnderAPersonsMoveAwayQueuesNoSeed(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -411,16 +392,6 @@ func TestASetBackFinishedUnderAPersonsMoveAwayQueuesNoSeed(t *testing.T) {
 	}
 }
 
-// A set-back that writes nothing, and cannot read what the events after the write it undoes say,
-// finishes as every other row finishes, through settle's finish, and queues no seed, rather than
-// failing on every attempt while it holds the issue's later status rows (the outbox's
-// finishUnwrittenReading and finishUnwritten); the wait stands. In each case the ancestor's log
-// holds a person's move to an accepted status, which a read that succeeds would seed on, as in
-// TestASetBackFinishedWithoutWritingQueuesTheWaitingSeeds: a set-back with no sequence, which an
-// earlier release queued, finds the ancestor at the person's done and reads no events; the read
-// that follows Dispatch's refusal of the write over the person's done (ISSUE_CHANGED) fails; and
-// after the person's retro the events hold an edit of the person's whose changed list does not
-// decode (intake.NewestStatusChangeTo's error).
 func TestASetBackWithoutReadableEventsFinishesAndQueuesNoSeed(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

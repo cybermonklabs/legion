@@ -1,59 +1,5 @@
 //go:build e2e
 
-// The live proof of dispatch://INFRA-3276 R4 and R3 on the binary that has them: a worker in a
-// turn is sent its task once and again only after that turn, the turn that serves a task settles
-// it, a newer task takes its place, and a relaunched process reads, in the first prompt it is
-// sent, what the relaunch ended of its subagents, its background jobs and its turn.
-// scripts/e2e/busy-relaunch-delivery.sh builds this driver with `-tags e2e` and owns the
-// nats-server and the PostgreSQL it runs against; with `--base-commit` it lays this one file over
-// a `git archive` of that commit and runs it there, which is the proof's negative control.
-//
-// It is a sibling of claim_compaction_live_test.go and provider_error_retry_live_test.go, and it
-// takes what they share as it is: liveAgentProof's reads of a claim and of the daemon's own log
-// (live_agent_proof_test.go), the run's own database, `legion` and the two plugins built from the
-// checkout, paneStandin (claim_compaction_live_test.go), which answers every turn alike and tells
-// the plugin's side question and a compaction's summary apart, and the local runtime that starts a
-// pane where there is no tmux (localruntime_live_test.go). Every stand-in this proof adds is in
-// this file, so the file compiles over the base commit, where none of the shared files has it.
-// The list below names those stand-ins and the two shared helpers the proof calls besides, which
-// the negative control's base commit must hold, as 7df0a64c does:
-//
-//   - a Hindsight stand-in (hindsightStandin). One pane's overlay turns Oh My Pi's memory backend
-//     on at it, and a step arms it to hold the recall of the next prompt. At the pin Oh My Pi
-//     acknowledges a prompt at its admission and then waits on that recall before the turn's
-//     agent_start (session/agent-session.ts, #promptWithMessage then #prepareAgentStart), and the
-//     session counts as streaming the whole time, so a held recall is the measured wait between
-//     the acknowledgement and the turn (dispatch://INFRA-3276/artifact/r4-repeat-source-md). The
-//     stand-in answers every recall 503, held or not: a recall that succeeds is committed to the
-//     session and the next prompt recalls nothing, and one that fails is not, which a run made for
-//     this proof on 18.16.0-sami.20261105-032528, the pin then, read (a recall answered 200 made
-//     the next prompt start its turn at once; one answered 503 made the next prompt recall again).
-//     The pinned build pauses automatic recall after a failed one, for hindsight.recallCooldownMs
-//     (60,000 ms by default, doubled for each further failure in a row up to 30 minutes, and kept
-//     in the process's memory: hindsight/recall-wait.ts and hindsight/settings.ts at the pinned
-//     tag), and 0 turns the pause off. The memory overlay sets it to 0 (writeOverlays), so each
-//     prompt after a 503 recalls again, as on the pin that read was made on.
-//   - a scripted answer in front of paneStandin (scriptedStandin): a `tool_use` answer, which the
-//     live proofs' shared streamAnthropicToolUse writes (live_agent_proof_test.go; at 7df0a64c,
-//     late_completion_live_test.go) as the plugins' own pane harness scripts one
-//     (packages/pi-shared/test/omp-harness.ts, messageStream), so a turn starts a `task` subagent
-//     or an `async` bash job, and a held answer, so a turn — the late turn, a turn of the agent's
-//     own, a subagent's own request — stays open until the step lets it go or the process that
-//     asked dies.
-//   - the Envoy listener a pane registers with: the live proofs' shared newPaneListener
-//     (live_agent_proof_test.go), which answers that registration with a consumer of the
-//     session's own, as a session has needed since cybermonklabs/legion#2603.
-//
-// Each step runs as a subtest of its own (run), so a step that fails ends there and the next
-// step still runs: the negative control's one run shows every step's own failure, each at the
-// assertion the step names (fails). Each step drives a claim no earlier step left in a state of
-// its own, and waits for it to hold no task and run no turn before it drives it (awaitQuiet), so
-// a step that failed leaves the next one a claim it can read.
-//
-// What a step reads of the relaunch it reads where no new Go symbol is needed: the words of the
-// sentence as literals (relaunchDiedWords and its siblings), and the claim row's `ended_work`
-// through SQL (readEndedWork), so over the base commit, whose schema has no such column, the read
-// itself is the failure of the assertion that reads it rather than a driver that does not build.
 package daemon
 
 import (
@@ -163,11 +109,6 @@ type busyPane struct {
 	stand    *scriptedStandin
 }
 
-// TestABusyAgentIsSentItsTaskOnceAndARelaunchSaysWhatItEndedLive drives the seven steps, each on a
-// claim of its own or on one an earlier step left holding nothing: the late turn of a held
-// recall, a turn of the agent's own, a newer task in a late turn, a worker in no turn, and the
-// three relaunches.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestABusyAgentIsSentItsTaskOnceAndARelaunchSaysWhatItEndedLive(t *testing.T) {
 	fixtureenv.Live(t)

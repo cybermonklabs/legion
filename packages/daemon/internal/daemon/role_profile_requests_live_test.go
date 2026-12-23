@@ -1,11 +1,5 @@
 //go:build e2e
 
-// The model stand-in of the role-profile live proofs (role_profile_live_test.go) and every read
-// they make of a request it captured: which launch a request is, whether it is that launch's main
-// turn, and what it carries — the daemon's contribution to its system prompt, the skills, the task
-// agents and the tools it offers. Nothing here holds a word of a role prompt: each expected text is
-// the composer's own bytes (prompts.Composer, runtime.ComposePrompt), and each expected skill, agent
-// and marker is read from the file of the package that ships it.
 package daemon
 
 import (

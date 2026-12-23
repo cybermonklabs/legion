@@ -171,13 +171,6 @@ func wantEventID(t *testing.T, apply owedPassApply, boot string, count uint64, e
 	}
 }
 
-// The daemon's one timer for the owed admission pass (wakeForOwedPasses), one subtest per row of
-// its state table: a fact the pass rule owes a pass for runs none (admit's Admission.Apply), and the
-// timer applies intake.OwedPass once the owed count stands above the count paid and the rest since
-// the last pass of any kind ended has passed, the larger of owedPassRest and twice the summed
-// duration of the passes of its cycle (owedPassTimer.Passed). Admission's side of each row is
-// played by the test, through the reports admission's commit hooks send (admit.OwedPassTimer), on
-// internal/clock's fake, with a counting fact applier in place of intake.ApplyFact.
 func TestTheOwedPassTimer(t *testing.T) {
 	t.Parallel()
 	const tick = "intake.ControllerTick"
@@ -602,18 +595,6 @@ func TestFailedPassAndRecoveryBothCountInNextRest(t *testing.T) {
 	wantEventID(t, next, "boot-a", 2, listed.Ended)
 }
 
-// The owed pass on the daemon's own handlers, its timer running at the production rest: a Dispatch
-// event of a recorded root owes the pass its records ask for and runs none, and the timer's pass,
-// intake.OwedPass applied through intake.ApplyFact once the rest has passed since the last pass
-// ended, the larger of owedPassRest and twice the tick's pass, the one pass of its cycle, admits the
-// root to the free slot. Each pass's `admission: pass` line names its fact: the controller tick's
-// before the event, and the owed pass's after it, which paid the event's owe and admitted the root,
-// so the event ran no pass of its own. The owed pass is the one `owed-pass` row of
-// processed_events.
-//
-// The rest is real time, which the test waits out, in the form of
-// TestTheAdmissionBlockALingerDeadlineChangesIsPublishedAtTheDeadline; it bounds the owed pass
-// from below only.
 func TestAnOwedPassIsAppliedAfterTheRestOnTheWholeDaemon(t *testing.T) {
 	t.Parallel()
 	const root, boot = "LEGION-101", "owed-pass-test"
@@ -715,10 +696,6 @@ func TestAnOwedPassIsAppliedAfterTheRestOnTheWholeDaemon(t *testing.T) {
 	}
 }
 
-// Confirming an architect's task owes a pass even though the supervisor stored the confirmation
-// outside the fact transaction. The confirmation runs no pass of its own; the owed-pass timer runs
-// it, and the root waits on the person once that pass commits: within the rest the timer computes
-// and the duration the owed pass logs.
 func TestATaskConfirmationOwesItsPass(t *testing.T) {
 	t.Parallel()
 	const root, token = "LEGION-208", "legion-legion-legion-208-architect"

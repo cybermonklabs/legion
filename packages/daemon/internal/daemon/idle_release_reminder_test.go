@@ -21,13 +21,6 @@ import (
 
 const idleRigOwesNothing = "owes-nothing"
 
-// dispatch://INFRA-2746 R1, through the daemon a deployment runs (check
-// c-idle-keeps-nothing-for-a-claim-that-owes-nothing, its daemon row): the release of a pod whose
-// open phase's role has its completion recorded, while the issue stays in that phase, arms no
-// backstop for that role, since that role owes nothing a wake could bring back. OSSV-732's
-// reviewer is the shape: its completion stood while its issue stayed in reviewing, waiting on a
-// code-owner review. The control, the same release with no completion recorded, arms the open
-// phase's backstop as it always has.
 func TestIdleOfAClaimThatOwesNothingArmsNoBackstopForItsRole(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -62,42 +55,6 @@ func TestIdleOfAClaimThatOwesNothingArmsNoBackstopForItsRole(t *testing.T) {
 	}
 }
 
-// dispatch://INFRA-2746 R1's last sentence, through the daemon a deployment runs: a claim that
-// owes nothing holds no reminder wake, so no reminder holds its pod. The idle release reads what
-// the record holds of each claim's role through the reader the daemon hands the store when it
-// attaches the release (attachIdleRelease, store.ReadIdleRecordsWith, record.FillIdleClaims), and
-// the reminder hold reads record.PhaseOwed from it (workflow.IdleRelease). The workflow and store
-// tests each bring their own half; this case fails if the daemon stops handing the store that
-// reader.
-//
-// The claim's last report names a reminder wake a minute past due: the report of a timer that
-// never got to report that it cleared it. The wake is written in the same statement that makes
-// the claim quiet (quietWithPastDueReminder), each time the case makes it quiet, so a report the
-// role's process sends meanwhile, a relaunched process's included, cannot leave the pod quiet
-// with no wake due. With its role's completion recorded, the pod is released once quiet past the
-// idle bound and no pass holds it for the reminder. The control, the same past-due wake with no
-// completion recorded, is held as reminder_due pass after pass.
-//
-// A fresh claim owes its phase too (spec v72): a live implementer whose claims row records it
-// serving run 0, as one that has retired no run, and whose pending delivery is its first task of
-// the issue's run and phase, prompted and neither delivered nor confirmed, as a send that failed
-// before any turn leaves it, serves that task's run and entry by the owed answer's rule
-// (supervise.Claim.ServingAt). The store's idle view fills each claim's served run and entry by
-// that rule (store's readIdleView, pods.IdleClaim.ReadServing), so with its reported reminder
-// wake past due the claim is held reminder_due. It reads the view through the store's own
-// release transaction (store.Store.ReleaseIdleIssue), with the record's reader the daemon hands
-// it (record.FillIdleClaims), and decides it as the idle tick does (workflow.IdleRelease); it
-// fails if the view reads the run from the claims row (serving_generation) instead.
-//
-// The seventh control (cybermonklabs/legion#4979) is read the same way: LEGION-208 stands in
-// merging with its pull request open at a head of which the daemon's merge forward has not
-// landed, and its live merger, level with its row's entry, reported a reminder wake a minute
-// past due. The merger the daemon asked to merge forward owes the merge, its own open work, so
-// its pod is held reminder_due. The merger the move into merging held rather than asked, since
-// the implementer's ask made in reviewing had not landed (workflow's holdStartedWorker), owes nothing
-// while that ask holds it (record.MergeForwardHolds, read from the pull request in the store by
-// record.FillIdleClaims), so no reminder holds its pod, and quiet past the idle bound it is
-// released.
 func TestIdleOfAClaimThatOwesNothingHoldsNoPodForAPastDueReminder(t *testing.T) {
 	t.Parallel()
 	t.Run("its role's completion is recorded", func(t *testing.T) {
@@ -244,16 +201,6 @@ func (r *pauseRig) idleDecisionWithPastDueReminder(c supervise.Claim) (workflow.
 	return got, read
 }
 
-// The other half of dispatch://INFRA-2746 R1 at the release of a pod (check
-// c-idle-keeps-nothing-for-a-claim-that-owes-nothing): a released claim that owes nothing and
-// holds no task that no turn has confirmed gets no backstop, and its later work still brings
-// its pod back, as a daemon task once it is sent. The implementer's completion is recorded and
-// its pod is released with no backstop; the pod then stays released, pass after pass, with
-// nothing to wake it for. Then the issue moves back into implementing, as a review that asks for
-// changes leaves the implementer's row: its completion gone and its entry raised above the one
-// the claim was given, with no task of that entry queued. The admission pass's owed-entry repair
-// (workflow.OwedEntry) sends that entry's task, and the task brings the pod back: the role
-// registers again and is given a task.
 func TestIdleOfAClaimThatOwesNothingGetsItsPodBackForItsNextWork(t *testing.T) {
 	t.Parallel()
 	rig := newIdleWakeRigWith(t, idleRigOptions{entrySweep: 2 * time.Second}, nil, idleRigOwesNothing)

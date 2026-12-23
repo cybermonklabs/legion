@@ -76,19 +76,6 @@ func (d *scaleLogs) readsAndPeak() (map[string][]int64, int) {
 	return maps.Clone(d.reads), d.peak
 }
 
-// The boot's catch-up of check states over a store the size of the largest deployed project's
-// records (scaleIssues, scaleNotDone): of the issues not done, scaleMoved have a log the listing
-// shows past their cursor, scaleStateIssues of those holding scaleStateEvents state events between
-// them and the others one comment each, and two of them the listing does not name; every other
-// issue not done stands at the sequence the listing shows. The catch-up reads each moved issue's
-// log once, from its cursor, and no other log, holds every state event and moves each moved
-// issue's cursor to the last sequence of its log; it reads more than one log at a time and never
-// more than checkStatesReaders; and it ends within a quarter of scaleSerialFloor, the least time
-// the catch-up that reads every issue not done one after another takes at the stand-in's latency.
-// The test logs the catch-up's time beside that floor. Controls: with the catch-up reading every
-// issue whatever the listing shows, the test fails at its reads of the issues that did not move;
-// with one reader, at its time.
-//
 //nolint:paralleltest // it holds the catch-up to a quarter of scaleSerialFloor's wall-clock time, which the parallel tests' load could make it miss.
 func TestTheCheckStatesCatchUpAtTheLargestProjectsScale(t *testing.T) {
 	ctx := context.Background()

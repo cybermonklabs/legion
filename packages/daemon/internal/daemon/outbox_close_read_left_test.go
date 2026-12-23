@@ -168,11 +168,6 @@ func (r *closeReadLeftRig) logged(msg, key string) []map[string]any {
 	return slices.DeleteFunc(loggedMessages(r.t, r.logs.String(), msg), func(line map[string]any) bool { return line["issue"] != key })
 }
 
-// A read of an issue's checks whose issue leaves the workflow while a runner holds the row makes
-// no read after the one in flight. The leave drops no row under a live lease, so the executor asks
-// again, once its failed read's fact has committed, whether anything reads the issue's checks.
-// Nothing reads them at done, so the row finishes with one line rather than retrying. The rig runs
-// on the wall clock because the leave reads the runner's lease on the database's clock.
 func TestTheCloseReadARunnerHoldsWhenItsIssueLeavesEndsWithThatAttempt(t *testing.T) {
 	t.Parallel()
 	r := newCloseReadLeftRig(t, time.Now)
@@ -202,11 +197,6 @@ func TestTheCloseReadARunnerHoldsWhenItsIssueLeavesEndsWithThatAttempt(t *testin
 	}
 }
 
-// An issue that leaves the workflow and comes back reads its checks on a fresh row. The leave drops
-// the read that waits to run, which had failed for an hour, so the event that asks for a read
-// after the return queues a row with no attempts, due now: its first failure waits a second, and
-// its answer is the one the close waits on. A row kept across the leave would carry its hour of
-// failures into the issue's new run.
 func TestAnIssueBackInTheWorkflowReadsOnAFreshRowAfterItsLeave(t *testing.T) {
 	t.Parallel()
 	clock := &closeReadLeftClock{now: closeReadLeftStart}
@@ -258,10 +248,6 @@ func TestAnIssueBackInTheWorkflowReadsOnAFreshRowAfterItsLeave(t *testing.T) {
 	}
 }
 
-// A read of an issue's checks that keeps failing is made again a second after its first failure,
-// then twice as long after each failure, up to an hour, where it stays: each read costs Dispatch
-// its listing of the issue's results on GitHub, and a route that fails for hours would spend that
-// every minute for nothing.
 func TestAFailingCloseReadBacksOffToAnHour(t *testing.T) {
 	t.Parallel()
 	clock := &closeReadLeftClock{now: closeReadLeftStart}
@@ -293,14 +279,6 @@ func TestAFailingCloseReadBacksOffToAnHour(t *testing.T) {
 	}
 }
 
-// An event that changes what a close waits for makes its read at once, though the read has failed
-// for an hour and its row waits an hour: the hour is the row's due time, which the event moves to
-// now. The events are a result recorded on the issue, a person's first version of the issue's
-// Verification document, whose lack failed each read or whose read failed at its check of a passed
-// head, and a person's approval of that document after reads that failed on Dispatch's
-// results route. A failed read stores no answer, so a version or an approval is taken as one of the
-// Verification document by the document the failed read learned from Dispatch's results, or by
-// the one the answered read it replaced named.
 func TestAnEventMakesAReadBackedOffForAnHourRunNow(t *testing.T) {
 	t.Parallel()
 	const verification = "verification-208"
@@ -410,11 +388,6 @@ func TestAnEventMakesAReadBackedOffForAnHourRunNow(t *testing.T) {
 	}
 }
 
-// A read of the checks of an issue that nothing will read them for ends before any call, and its
-// row finishes with the end line's outcome unused: an issue a person's park left at done on its
-// open change with no open production check, and an issue in the workflow short of verifying with
-// no change, whose close no judge reads yet. An open production check reads the issue's newest read
-// at its next look, so the same read at done with such a check is made.
 func TestACloseReadOfAnIssueNothingReadsEndsWithoutACall(t *testing.T) {
 	t.Parallel()
 	parked := func(r *closeReadLeftRig) record.Issue {
@@ -472,12 +445,6 @@ func TestACloseReadOfAnIssueNothingReadsEndsWithoutACall(t *testing.T) {
 	})
 }
 
-// A read of an issue's checks that answers makes due now each read of the project whose run of
-// failures began after the previous read that answered: the route such a read failed on may answer
-// again, and the read would otherwise wait out its backoff of up to an hour. A read whose failures
-// began before that previous answer kept failing while other reads answered, as one issue's route
-// can, and keeps its own due time. Each read made due is logged, naming its issue. The clock steps
-// ten seconds at a time, and at each step only the row the step names is due.
 func TestAnAnsweredCloseReadMakesDueTheReadsThatBeganFailingSinceThePreviousAnswer(t *testing.T) {
 	t.Parallel()
 	const a, b, c = closeReadLeftIssue, "LEGION-209", "LEGION-210"
@@ -544,14 +511,6 @@ func TestAnAnsweredCloseReadMakesDueTheReadsThatBeganFailingSinceThePreviousAnsw
 	}
 }
 
-// A read of an issue's checks that fails after another read of the project answered during its
-// attempt retries on the short backoff, 64 s after a 13th failure, rather than its climb to the
-// hour, where that answer would have made it due: the sweep chose it, its run of failures having
-// begun after the answer before, and could not move it with its attempt in flight; or the attempt
-// is the first failure the outbox remembers of it. The retry is logged, naming its issue. A read
-// whose run of failures began before the previous answer kept failing while other reads answered,
-// and keeps the hour though another read answers during its attempt. C's read is the only one due
-// at each run; the clock steps ten seconds at a time.
 func TestACloseReadThatFailsWhileAnotherAnswersRetriesSoon(t *testing.T) {
 	t.Parallel()
 	const a, c = closeReadLeftIssue, "LEGION-210"
@@ -638,10 +597,6 @@ func TestACloseReadThatFailsWhileAnotherAnswersRetriesSoon(t *testing.T) {
 	}
 }
 
-// A read the sweep chose with its attempt in flight retries soon however its failure falls against
-// the sweep's transaction: the choice is noted as the sweep makes it, so a failure that lands
-// before the sweep's update commits still finds it. A read the sweep chose whose attempt began after
-// the answer failed on a route that still fails, and keeps its hour.
 func TestASweptReadFailingBeforeTheSweepCommitsRetriesSoon(t *testing.T) {
 	t.Parallel()
 	var streaks closeReadStreaks

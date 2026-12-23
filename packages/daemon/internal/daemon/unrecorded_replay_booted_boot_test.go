@@ -18,27 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The boot rule, through startDaemon: a kept review whose read fails never holds back the boot. Two
-// issues each
-// link a pull request the daemon does not record; one of them, on a branch of no task, has a
-// person's review kept by a first boot, whose author's permission the daemon reads before the
-// recording applies it (resolveKeptReview; the review App's own review reads nothing, so no read of
-// it can fail). The daemon stops, a claim the daemon suspended is recorded for the other issue's
-// phase, and GitHub fails every read of the kept review's author's permission. The daemon boots
-// again:
-//   - its boot fact (DaemonBooted) applies, the other pull request is recorded by the boot's read of
-//     links, and the suspended claim starts;
-//   - the pull request whose kept review cannot be read has no row, and its review stays kept;
-//   - once GitHub answers the read, the link read the boot queued for it records the pull request
-//     and applies the review once;
-//   - the decoder's index then holds that pull request's head branch, which the boot left out with
-//     its read (workflowRuntime.booted sets the heads of the reads that applied): a push to the
-//     branch is the pull request's push, recorded on its row, and not a base push.
-//
-// Control: let the boot roll back on the failing read (workflowRuntime.booted's
-// intake.BootWithout taken away), and the boot fact never applies within the bound. Control: take
-// away the head the link read sets once it has committed (outbox.pullRequestLinkRead's linkHead),
-// and the push is a base push, which records nothing on the row.
 func TestABootLeavesOutAPullRequestWhoseKeptReviewCannotBeRead(t *testing.T) {
 	t.Parallel()
 	b := newReplayBoot(t)

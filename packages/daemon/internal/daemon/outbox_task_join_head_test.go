@@ -75,14 +75,6 @@ func (rig *taskBranchRig) loseFirstMergeInto(t *testing.T, branch string) {
 	})
 }
 
-// GitHub's merge API takes no idempotency key, so a retry of a row whose merge of the join branch
-// into the task's branch was made and its answer lost must not merge work pushed to the join branch
-// since: the row keeps the join branch's head before that merge and sends it as the merge's head,
-// and GitHub answers a base that holds it with nothing to merge. Task d needs a and c, and d's
-// branch holds work of its own, as a start again finds it. GitHub makes the join's merge into d,
-// a commit is pushed to d.join, and the answer is lost. The row runs again and d's branch stays at
-// the first merge. A run under task attestations, where each need's head is the commit its record
-// holds, keeps the join branch's head beside those commits too.
 func TestARetryMergesTheJoinHeadItsRowKept(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -163,15 +155,6 @@ func TestARetryMergesTheJoinHeadItsRowKept(t *testing.T) {
 	}
 }
 
-// A kept join head serves a retry only while the needs it was made from are the needs the retry
-// joins: under task attestations an input that goes back to its implementer and passes again at
-// another commit, within the same join attempt, is joined at that commit. Task d needs a and c,
-// both passed. GitHub makes the join's merge into d and the answer is lost. Then a goes back to
-// running and passes again at a2. The row runs again, at most three times more, and d's branch
-// holds a2.
-// The fault it catches is a retry that merges the join head kept before a2, which GitHub answers
-// with nothing to merge, so the check that d holds every input fails on every retry and the join
-// never ends.
 func TestAJoinHeadKeptBeforeAnInputPassesAgainIsReadAgain(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, twoNeeds...)
@@ -213,11 +196,6 @@ func TestAJoinHeadKeptBeforeAnInputPassesAgainIsReadAgain(t *testing.T) {
 	}
 }
 
-// The record holds a need's passed and joined head as it was given, which need not be a full commit
-// id, and the outbox decodes a kept head strictly: a row that kept one could never run again. Under
-// task attestations c's recorded head is c's branch name. GitHub makes the join's merge into d and
-// the answer is lost. The row keeps no head at all, and its retry decodes, reads the join head
-// again and joins.
 func TestANeedHeadThatIsNoCommitIDKeepsNoJoinHead(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, twoNeeds...)
@@ -242,10 +220,6 @@ func TestANeedHeadThatIsNoCommitIDKeepsNoJoinHead(t *testing.T) {
 	}
 }
 
-// A newer row of a task takes the kept heads off its older rows, the join branch's head with them,
-// so an older row that runs after it joins the needs and the join branch as they stand. R1 keeps
-// the needs' heads and the join branch's head, and GitHub makes its merge into d's branch and the
-// answer is lost. R2 of d is queued. R1's row, every key Postgres holds, keeps neither.
 func TestASupersededRowKeepsNoJoinHead(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, twoNeeds...)
@@ -274,9 +248,6 @@ func TestASupersededRowKeepsNoJoinHead(t *testing.T) {
 	}
 }
 
-// The join branch GitHub no longer has when the row reads its head, after the needs' merges, is a
-// failure the row tries again, not a need's branch the task waits for: the next run makes the join
-// branch again, and d's branch holds both needs.
 func TestAJoinBranchGoneBeforeItsHeadIsReadIsMadeAgain(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, twoNeeds...)
@@ -320,10 +291,6 @@ func TestAJoinBranchGoneBeforeItsHeadIsReadIsMadeAgain(t *testing.T) {
 	}
 }
 
-// A join branch's head GitHub answers that is no full commit id fails the run before the row keeps
-// it and before d's branch is made at it or merged with it, as a need's head does: the outbox
-// decodes a kept head strictly, so a row that kept one could never run again. The fake answers the
-// join branch's head once in upper case, or once cut to 7 digits; the row's next run joins.
 func TestAJoinHeadThatIsNoCommitIDIsNeitherKeptNorSent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

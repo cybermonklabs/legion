@@ -6,11 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -57,8 +61,6 @@ func admissionReconcileSleeping(t *testing.T, seconds int) (config.Config, *pgxp
 	return cfg, pool
 }
 
-// Put the delay in the reconcile's PostgreSQL transaction, not in Dispatch's HTTP response:
-// an individual Dispatch request has its own, shorter deadline.
 func TestBootServesAfterAdmissionReconcileOutlastsTheBootBudget(t *testing.T) {
 	t.Parallel()
 	const budget = 4 * time.Second
@@ -78,8 +80,6 @@ func TestBootServesAfterAdmissionReconcileOutlastsTheBootBudget(t *testing.T) {
 	}
 }
 
-// The reconcile's own PostgreSQL deadline is still a refusal. Only the catch-up opts into
-// retrying its attempt's own bound; a Dispatch client's HTTP timeout cannot exercise this.
 func TestBootRefusesAdmissionReconcilesOwnDeadline(t *testing.T) {
 	t.Parallel()
 	cfg, _ := admissionReconcileSleeping(t, 20)
@@ -116,4 +116,170 @@ func TestBootRefusesAdmissionReconcilesOwnDeadline(t *testing.T) {
 	if ctx.Err() != nil || !errors.Is(runErr, context.DeadlineExceeded) {
 		t.Fatalf("run = %v with daemon context error %v, want a deadline refusal while the daemon context stays live\n%s", runErr, ctx.Err(), logs.String())
 	}
+}
+
+func TestBootRefusesAProjectTheBrokerPersonCannotRead(t *testing.T) {
+	t.Parallel()
+	var projectReads, issueReads atomic.Int64
+	cfg := workflowConfigOn(t, workflowNATS(t), func(t *testing.T, project string) string {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			key := project + "-1"
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/"+project+"/legion/daemon":
+				caller, minted := sharedScratchBroker().presented(r)
+				if !minted || caller.Person != scratchBrokerOperator {
+					t.Error("project read did not carry the daemon's broker credential")
+				}
+				projectReads.Add(1)
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"code":"PROJECT_NOT_FOUND","error":"project not found"}`))
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues" && r.URL.Query().Get("project") == project:
+				issueReads.Add(1)
+				_ = json.NewEncoder(w).Encode([]map[string]any{{
+					"key": key, "title": "Labelled triage root", "status": "triage", "last_seq": 1,
+					"labels": []string{"legion"},
+				}})
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/"+key+"/events":
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"code":"ISSUE_NOT_FOUND","error":"issue not found"}`))
+			case servedBootCall(t, w, r, project):
+			default:
+				t.Errorf("unexpected Dispatch request: %s %s", r.Method, r.URL)
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(server.Close)
+		return server.URL
+	})
+	err := bootProjectRefusal(t, cfg)
+	if err == nil || !strings.Contains(err.Error(), scratchBrokerOperator) ||
+		!strings.Contains(err.Error(), cfg.Project) || !strings.Contains(err.Error(), "BROKER_EXCHANGE_ACCOUNTS") {
+		t.Fatalf("boot returned %v, want a refusal naming the broker exchange entry, its person and project %s", err, cfg.Project)
+	}
+	if got := projectReads.Load(); got != 1 {
+		t.Errorf("Dispatch saw %d reads of the project, want one", got)
+	}
+	if got := issueReads.Load(); got != 0 {
+		t.Errorf("Dispatch saw %d issue listings after the project read was refused, want none", got)
+	}
+}
+
+//nolint:paralleltest // It writes the package variable readinessRetry (fastReadiness).
+func TestBootChecksDispatchProjectResponseBeforeListingIssues(t *testing.T) {
+	fastReadiness(t, bootprobe.Retry{Initial: time.Millisecond, Max: time.Millisecond, Attempts: 3})
+	for _, tc := range []struct {
+		name         string
+		body         string
+		status       int
+		contentType  string
+		matchProject bool
+		unavailable  int64
+		wantError    string
+		omitInError  string
+	}{
+		{name: "HTML", body: "<html>Proxy page</html>", contentType: "text/html", wantError: "decode Dispatch GET"},
+		{name: "another project", body: `{"project":"OTHER"}`, wantError: "setting names", omitInError: "OTHER"},
+		{name: "matching project", matchProject: true},
+		{name: "two outages then no setting", body: "null", unavailable: 2},
+		{
+			name: "outage then project not found", unavailable: 1, status: http.StatusNotFound,
+			body: `{"code":"PROJECT_NOT_FOUND","error":"project not found"}`, wantError: "BROKER_EXCHANGE_ACCOUNTS",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var projectReads, issueReads atomic.Int64
+			wantReads := tc.unavailable + 1
+			cfg := workflowConfigOn(t, workflowNATS(t), func(t *testing.T, project string) string {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch {
+					case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/"+project+"/legion/daemon":
+						w.Header().Set("Content-Type", "application/json")
+						if projectReads.Add(1) <= tc.unavailable {
+							w.WriteHeader(http.StatusServiceUnavailable)
+							_, _ = w.Write([]byte(`{"code":"DATABASE_UNAVAILABLE","error":"database unavailable"}`))
+							return
+						}
+						if tc.contentType != "" {
+							w.Header().Set("Content-Type", tc.contentType)
+						}
+						body := tc.body
+						if tc.matchProject {
+							body = fmt.Sprintf(`{"project":%q,"state_url":"https://daemon.example.test"}`, project)
+						}
+						if tc.status != 0 {
+							w.WriteHeader(tc.status)
+						}
+						_, _ = w.Write([]byte(body))
+					case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues" && r.URL.Query().Get("project") == project:
+						issueReads.Add(1)
+						if got := projectReads.Load(); got != wantReads {
+							t.Errorf("issue listing followed %d project reads, want %d", got, wantReads)
+						}
+						w.Header().Set("Content-Type", "application/json")
+						_, _ = w.Write([]byte("[]"))
+					case servedBootCall(t, w, r, project):
+					default:
+						t.Errorf("unexpected Dispatch request: %s %s", r.Method, r.URL)
+						http.NotFound(w, r)
+					}
+				}))
+				t.Cleanup(server.Close)
+				return server.URL
+			})
+			if tc.wantError != "" {
+				err := bootProjectRefusal(t, cfg)
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+					t.Fatalf("boot returned %v, want a project read failure containing %q", err, tc.wantError)
+				}
+				if tc.omitInError != "" && strings.Contains(err.Error(), tc.omitInError) {
+					t.Errorf("boot error contains the returned project key: %v", err)
+				}
+				if tc.status == http.StatusNotFound &&
+					(!strings.Contains(err.Error(), cfg.Project) || !strings.Contains(err.Error(), scratchBrokerOperator)) {
+					t.Fatalf("boot returned %v, want a refusal naming %s and %s", err, cfg.Project, scratchBrokerOperator)
+				}
+				if got := issueReads.Load(); got != 0 {
+					t.Fatalf("Dispatch saw %d issue listings after the failed project read, want none", got)
+				}
+			} else {
+				o := fakeRuntime(fake.NewRuntime(), &built{})
+				o.workflowTokens = &workflowTokenRecorder{}
+				startDaemon(t, cfg, o)
+				if issueReads.Load() == 0 {
+					t.Fatal("Dispatch saw no issue listing after a successful project read")
+				}
+			}
+			if got := projectReads.Load(); got != wantReads {
+				t.Fatalf("Dispatch saw %d reads of the project, want %d", got, wantReads)
+			}
+		})
+	}
+}
+
+func bootProjectRefusal(t *testing.T, cfg config.Config) error {
+	t.Helper()
+	o := fakeRuntime(fake.NewRuntime(), &built{})
+	o.workflowTokens = &workflowTokenRecorder{}
+	o.githubAPI = repositoriesGitHub(t)
+	serving := make(chan struct{})
+	o.beforeServingLatched = func(context.Context) { close(serving) }
+	var logs syncBuffer
+	_, cancel, done := runTo(t, cfg, o, &logs)
+	exited := false
+	t.Cleanup(func() {
+		if !exited {
+			stopRun(t, cancel, done, &logs, stopHangGuard(stopBudget))
+		}
+	})
+	select {
+	case <-serving:
+		t.Fatal("the daemon served HTTP instead of refusing the project read")
+	case err := <-done:
+		exited = true
+		return err
+	case <-testwait.Context(t).Done():
+		t.Fatalf("the daemon did not refuse boot:\n%s", logs.String())
+	}
+	return nil
 }

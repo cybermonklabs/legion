@@ -122,14 +122,6 @@ func (r *paneUserRig) held(t *testing.T, ops ...string) {
 	}
 }
 
-// Every act a workspace, the boot gate or a capability read makes runs as the pane user, through
-// the switch, and never in the daemon's own process: one row per seam the daemon makes such an
-// act at, so a seam that fell back to acting in this process is caught by the recording tool it
-// would run.
-//
-// The resume searches are the runtime's seam (runtime/tmux's
-// TestAResumeUnderAPaneUserSearchesThroughTheSwitch): the daemon's share of it is handing the
-// runtime the pane user's account and switch, which the last row reads.
 func TestEveryWorkspaceActUnderAPaneUserRunsThroughTheSwitch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -260,9 +252,6 @@ func (s *recordingWorkspaceSwitch) requests() []paneuser.WorkspaceRequest {
 	return slices.Clone(s.asked)
 }
 
-// Under a pane user the daemon reads the configured origin's CA bundle with boot's bounds and
-// checks, then sends its bytes on the helper's input. The operator's file path never reaches the
-// helper, and a review with no fetch URL sends neither origin field.
 func TestPaneUserActsSendTheConfiguredOriginsBundleNotItsPath(t *testing.T) {
 	t.Parallel()
 	rig := newPaneUserRig(t)

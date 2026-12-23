@@ -21,7 +21,6 @@ import (
 
 type orderPause struct{ id atomic.Int64 }
 
-// Paused is the flag as a machine reads it.
 func (p *orderPause) Paused() (int64, bool) {
 	id := p.id.Load()
 	return id, id != 0
@@ -212,9 +211,6 @@ func (k memberKind) woken() memberKind {
 	return k
 }
 
-// The update round over P names a member only where it had not answered and its work may be on
-// P's disk, at every end. named is the role and the state each row's message and line name, ""
-// for none.
 func TestPodUpdateNamesWhatTheRoundsPodTookAtEachEndOfEachMember(t *testing.T) {
 	t.Parallel()
 	implementer := holdName(t, claim.RoleImplementer)

@@ -48,24 +48,6 @@ func (r *busRig) waitDelivered(keys ...string) {
 	}
 }
 
-// An approval opens a gate only where Dispatch's record shows a person's approval (actor `user`
-// naming an id, also with a session acting, and kind `person` or no kind), and the daemon reads
-// that record from the event Dispatch stores, not from the envelope.
-// On the test bus, each on a fresh gated root: a stored approval by a session, by an App
-// (`github_app`), of kind `plan_review`, and Dispatch's carry of a `plan_review` leaves the step
-// closed and logs the rule's line naming that review. A person's approval with a session acting
-// opens it, and so does one with no `kind` key. An envelope of a person's approval whose stored
-// event is a session's leaves the step closed and the line names the stored session; and where the
-// two copies differ in `kind` alone, a stored `plan_review` delivered as `person` leaves it closed,
-// naming `plan_review`, and a stored `person` delivered as `plan_review` opens it with no line.
-//
-// Seven parked labelled roots, each in the fake's parked listing with its primary document, take
-// a stored approval of that document, published under its id, while the fake holds every status
-// write: by a session, by an App, of kind `plan_review` and by nobody (`{}`), each logged; the
-// person's, the control; and two whose copies differ in `carries_version` alone, stored as a carry
-// and delivered as none, and stored as none and delivered as a carry. Only the person's root and
-// the root whose stored copy is no carry have a handover queued, and once the writes are released
-// the fake receives one `todo` write for each of those two and none for the other five.
 func TestASessionsOrAnAppsApprovalOpensNoGate(t *testing.T) {
 	t.Parallel()
 	r := newBusRig(t)
@@ -191,19 +173,6 @@ func TestASessionsOrAnAppsApprovalOpensNoGate(t *testing.T) {
 	})
 }
 
-// A person's approval is told apart from Dispatch's carry of one by Dispatch's record of the
-// review (`carries_version`), never by its reason. A carry opens a gate
-// as the approval it carries did: on a gated root, after its gate seed ran while the document
-// showed no review and with every read of the document held from then on, the person's approval
-// of version 1 opens the step, version 2 closes it, and the carry of the approval to version 2
-// (`carries_version` 1) opens it again, with no gate seed between. Across a restored version, the
-// carry delivered before its version: the approval of version 1 opens, version 2 closes, and the
-// carry to version 3 (`carries_version` 1), published before version 3, opens the step at 3, which
-// version 3 then leaves open. A carry queues no parked root, whatever its reason. A person's own
-// approval of a parked labelled root's primary document queues it once whatever its reason says:
-// with the key `carries_version` present and null, the reason Dispatch's carry once wrote and the
-// reason `Approved`; and the same two with no `carries_version` key, a review stored before
-// Dispatch recorded carries.
 func TestAPersonsApprovalIsToldFromACarryByDispatchsRecordNotItsReason(t *testing.T) {
 	t.Parallel()
 	r := newBusRig(t)

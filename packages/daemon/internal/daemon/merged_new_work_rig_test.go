@@ -1,11 +1,3 @@
-// The rig of the whole-daemon tests of new work on a closed issue whose work merged
-// (merged_new_work_test.go, D17 of the done-by-checks plan): the workflow's engine and admission as
-// the daemon wires them (the mirror, the engine and admission, in that order), the daemon's outbox
-// runner over them with the merge read's executor among the kinds it runs, the controller's tick as
-// the daemon applies it, and a Dispatch and a GitHub of the test's own. The Dispatch is the real one
-// where a test reads Dispatch's own routes (mnwDispatch), and otherwise the merge read's board
-// (mergeReadBoard of outbox_merge_read_test.go), which answers the issue read and the results read
-// in their own shape and counts each read.
 package daemon
 
 import (

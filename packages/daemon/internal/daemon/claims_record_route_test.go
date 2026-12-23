@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
-// TestTheRecordRouteAnswersAtTheObservedProjectSize uses the observed issue count, one synthetic
-// pull request per added issue, and the three-second readOwnerAccepting deadline.
-//
 //nolint:paralleltest // the record read has a three-second deadline that load from other tests could use up.
 func TestTheRecordRouteAnswersAtTheObservedProjectSize(t *testing.T) {
 	r := newObservedRig(t)
@@ -98,17 +95,6 @@ func TestTheRecordRouteAnswersAtTheObservedProjectSize(t *testing.T) {
 	}
 }
 
-// The record route's production reader (source.Record) builds each issue's entry from the live
-// claims, its issue's claims and its live tree's members' claims, and no read of every claim of
-// the project: over the observed rig's issues in every phase, done children with retired claims
-// and a role with two claims among them, beside the fixture's history of 10,000 retired claims of
-// other issues and trees, each issue's record equals its entry in the whole state the same source
-// answers (source.State), its slot state and stall arms included; every claims read the trace sees
-// is of a kind in recordRouteKinds, and no claims statement names an issue of the history.
-// One issue holds an observation of a pod that no
-// path could read and a person's confirmation of it, which its record carries as its entry does.
-// It also checks scoped pull-request and hold reads, unrecorded and missing issues, and a control
-// that removes a related root.
 func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -20,33 +20,21 @@ import (
 )
 
 const (
-	// namedService is the service the two clusters' daemons log in as; namedDaemonA and
-	// namedDaemonB are their accounts, one in each cluster; namedWorker is the account their pods
-	// run as, which BROKER_SERVICES binds to that service; namedCaller is the listed caller of the
-	// routes Dispatch's server calls; namedSession is the session name a pod writes under.
-	namedService = "legion-daemon"
-	namedDaemonA = "system:serviceaccount:legion-system:legion-daemon-a"
-	namedDaemonB = "system:serviceaccount:legion-system:legion-daemon-b"
-	namedWorker  = "system:serviceaccount:legion:legion-worker"
-	namedCaller  = "system:serviceaccount:example-ns:example-dispatch"
-	namedSession = "example-session"
-	// issuerUnavailable is the code of the answer to a token whose issuer the broker cannot read,
-	// which carries Retry-After.
+	namedService      = "legion-daemon"
+	namedDaemonA      = "system:serviceaccount:legion-system:legion-daemon-a"
+	namedDaemonB      = "system:serviceaccount:legion-system:legion-daemon-b"
+	namedWorker       = "system:serviceaccount:legion:legion-worker"
+	namedCaller       = "system:serviceaccount:example-ns:example-dispatch"
+	namedSession      = "example-session"
 	issuerUnavailable = "ISSUER_UNAVAILABLE"
 )
 
-// The lines the broker logs about the issuers BROKER_K8S_OIDC_ISSUER names: one for each issuer at
-// boot, carrying name, url and read; one when a key of an issuer it had read cannot be read; and one
-// when an issuer whose last line said it could not be read is read.
 const (
 	issuerBootMessage       = "broker: kubernetes issuer"
 	issuerUnreadableMessage = "broker: kubernetes issuer cannot be read"
 	issuerReadableMessage   = "broker: kubernetes issuer can be read again"
 )
 
-// namedIssuersEnv is the environment of a broker on databaseURL that trusts issuers, the value of
-// BROKER_K8S_OIDC_ISSUER, for enrolmentAudience, binds namedWorker's pods to namedService, and
-// stops at once when it is asked to; extra adds the settings a row is about.
 func namedIssuersEnv(t *testing.T, databaseURL, issuers string, extra ...string) []string {
 	t.Helper()
 	return append([]string{
@@ -62,22 +50,15 @@ func namedIssuersEnv(t *testing.T, databaseURL, issuers string, extra ...string)
 	}, extra...)
 }
 
-// bothIssuers is the setting naming a and b, in that order, the broker's two clusters.
 func bothIssuers(a, b *oidctest.Issuer) string {
 	return "a=" + a.URL() + ",b=" + b.URL()
 }
 
-// clusterToken is account's projected token whose iss is cluster's, signed with key, for
-// enrolmentAudience, issued a few seconds ago and living an hour, and bound to the pod podUID (""
-// for a token bound to no pod, which a daemon's login and a listed caller present). A key that is
-// not cluster's makes a token naming one issuer and carrying another's signature.
 func clusterToken(t *testing.T, cluster *oidctest.Issuer, key *oidctest.Key, account, podUID string) string {
 	t.Helper()
 	return audienceToken(t, cluster, key, account, enrolmentAudience, podUID, false)
 }
 
-// reply is the broker's answer to one call of namedClient: its status, the code of its refusal, ""
-// for an answer that is none, and its Retry-After header, "" where it carries none.
 type reply struct {
 	status     int
 	code       string
@@ -91,22 +72,16 @@ func (r reply) String() string {
 	return fmt.Sprintf("%d %q (Retry-After %s)", r.status, r.code, r.retryAfter)
 }
 
-// unavailable reports whether r is the broker's answer to a token whose issuer it cannot read: 503
-// ISSUER_UNAVAILABLE with a Retry-After of one or more whole seconds, so the caller sends the token
-// again rather than taking the answer for a refusal.
 func (r reply) unavailable() bool {
 	seconds, err := strconv.Atoi(r.retryAfter)
 	return r.status == http.StatusServiceUnavailable && r.code == issuerUnavailable && err == nil && seconds > 0
 }
 
-// namedClient drives one running broker as the clusters' daemons, pods and listed callers do.
-// Every call answers the broker's reply and logs the route and the answer, never a token.
 type namedClient struct {
 	t    *testing.T
 	base string
 }
 
-// send sends body as JSON to path with headers and answers the reply and the body.
 func (c namedClient) send(method, path string, headers map[string]string, body any) (reply, []byte) {
 	c.t.Helper()
 	var payload io.Reader
@@ -145,7 +120,6 @@ func (c namedClient) send(method, path string, headers map[string]string, body a
 	return got, answer
 }
 
-// codeOf is the code of a refusal's JSON body, "" for a body that names none.
 func codeOf(answer []byte) string {
 	var refusal struct {
 		Code string `json:"code"`
@@ -154,13 +128,11 @@ func codeOf(answer []byte) string {
 	return refusal.Code
 }
 
-// tokenLogin logs namedService in with token, its key key, and answers the credential it issued.
 func (c namedClient) tokenLogin(token string, key *ecdsa.PrivateKey) (reply, launcher) {
 	c.t.Helper()
 	return c.tokenLoginAs(namedService, token, key)
 }
 
-// tokenLoginAs logs service in with token, its key key, and answers the credential it issued.
 func (c namedClient) tokenLoginAs(service, token string, key *ecdsa.PrivateKey) (reply, launcher) {
 	c.t.Helper()
 	request, err := record.Sign(key, c.base, []record.AuthorizationDetail{
@@ -177,8 +149,6 @@ func (c namedClient) tokenLoginAs(service, token string, key *ecdsa.PrivateKey) 
 	return got, launcher{key: key, credentialID: login.CredentialID}
 }
 
-// enroll has by's credential enroll the pod podUID, which proves itself with token, under a key of
-// its own, and answers the enrollment.
 func (c namedClient) enroll(by launcher, podUID, token string) (reply, pod) {
 	c.t.Helper()
 	key := proofKey(c.t)
@@ -200,7 +170,6 @@ func (c namedClient) enroll(by launcher, podUID, token string) (reply, pod) {
 	return got, pod{runtimeID: podUID, key: key, enrollmentID: enrolled.EnrollmentID}
 }
 
-// renew renews p's enrollment with token.
 func (c namedClient) renew(p pod, token string) reply {
 	c.t.Helper()
 	path := "/v1/enrollments/" + p.enrollmentID + "/renew"
@@ -220,24 +189,18 @@ func (c namedClient) register(bearer, podToken string) reply {
 	return got
 }
 
-// registerFor registers the pod podToken names for session, as a registrar presenting its own
-// login token, bearer, does, and answers the reply and the body.
 func (c namedClient) registerFor(bearer, podToken, session string) (reply, []byte) {
 	c.t.Helper()
 	return c.send(http.MethodPost, "/v1/oauth/exchange/pod-sessions", map[string]string{"Authorization": "Bearer " + bearer},
 		map[string]any{"pod_token": podToken, "session": session})
 }
 
-// pending is GET /v1/pending, a route of the listed caller, presenting bearer.
 func (c namedClient) pending(bearer string) reply {
 	c.t.Helper()
 	got, _ := c.send(http.MethodGet, "/v1/pending?approver="+url.QueryEscape("ada@example.com"), map[string]string{"Authorization": "Bearer " + bearer}, nil)
 	return got
 }
 
-// authenticates is a launcher route by's credential reaches only while it authenticates: ending
-// an enrollment no one made, which answers 204 to a credential the broker takes and 401
-// LAUNCHER_INVALID to one it does not.
 func (c namedClient) authenticates(by launcher) reply {
 	c.t.Helper()
 	path := "/v1/enrollments/" + uuid.NewString()
@@ -249,8 +212,6 @@ func (c namedClient) authenticates(by launcher) reply {
 	return got
 }
 
-// operatorOf is the operator GET /v1/enrollments/self names for p's enrollment, the person it runs
-// for, "" for none.
 func (c namedClient) operatorOf(p pod) string {
 	c.t.Helper()
 	const path = "/v1/enrollments/self"
@@ -271,7 +232,6 @@ func (c namedClient) operatorOf(p pod) string {
 	return *self.Operator
 }
 
-// namedRoute is one call a row makes and the answer it wants. A 503 is wanted with Retry-After.
 type namedRoute struct {
 	name   string
 	call   func() reply
@@ -279,8 +239,6 @@ type namedRoute struct {
 	code   string
 }
 
-// expect runs each route as a subtest of its own, failing it unless the broker gave the status and
-// code it wants, and, for a 503, a Retry-After (reply.unavailable).
 func expect(t *testing.T, prefix string, routes []namedRoute) {
 	t.Helper()
 	for _, route := range routes {

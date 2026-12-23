@@ -407,27 +407,6 @@ func writeIdleRigJSON(w http.ResponseWriter, body any) {
 	_ = json.NewEncoder(w).Encode(body)
 }
 
-// TestIdleRigRoleProcess is the role process of a pod of TestIdleReleaseAndWake: the whole of
-// `legion worker-shim … -- <omp argv>` as a pod runs it, with Oh My Pi's own part scripted. The
-// pod's real launcher starts it, through the `legion` the runtime was configured with
-// (idleRigLegionTool), with the argv and environment a role is given.
-//
-// It is the stand-in of packages/daemon/internal/capabilities/image_test.go's fakeOmp grown the
-// three things the rig's claims need: it registers with the daemon and reports ready over the
-// worker stream the shim speaks (packages/daemon/internal/daemon/daemon_test.go's shim), claims
-// its role on the Envoy listener and takes the session's messages from the session's own
-// consumer over NATS, and records every message it is given — the daemon's prompts and the
-// consumer's frames alike — with the rig.
-//
-// It also does what the shim does on its own: it redials the worker stream when the daemon goes,
-// with the same hello (the shim's run loop), so a restarted daemon adopts it; and it answers a
-// project release's read of its pod's workspace with the shim's own read of that workspace
-// (shim.ReadUnpushed), which the rig provisions and names to it (idleRigAgents.workspace), since
-// LEGION_WORKSPACE names the pod's path and not the rig's.
-//
-// Run by anything but that launcher it does nothing: with no rig service named in its
-// environment there is no rig to serve.
-//
 //nolint:paralleltest // it is the idle rig role process and exits the test binary.
 func TestIdleRigRoleProcess(t *testing.T) {
 	rig := os.Getenv(idleRigURLVariable)

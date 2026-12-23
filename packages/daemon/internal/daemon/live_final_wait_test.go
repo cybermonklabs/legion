@@ -1,10 +1,3 @@
-// A fact's read of its agents' totals marks a live launch's final totals as on the way
-// (workflow.FactPendingFinals) where the shim refused the read because the harness exited, or where
-// the launch's connection was gone and the stream's pump has taken its frames. A step's end awaits
-// such a launch and counts its late final totals (workflow's stepSpans). A read that merely ran out
-// its bound marks nothing: a timeout is not proof the harness exited, and awaiting a launch that
-// still runs would count calls it makes after the step's end. The planner's machine records its
-// process at generation 2, so the launch the mark names is still live.
 package daemon
 
 import (

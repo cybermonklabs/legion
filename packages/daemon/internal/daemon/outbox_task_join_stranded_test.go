@@ -15,17 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A change that another issue's pull request merges into a task's join branch after the
-// task_branch row folded that join into the task's branch stays on the join. The row makes the join
-// and folds it in one run (joinBranchAt), and the row is queued only where a step of the task waits
-// for its join (workflow's waitForJoin): neither the push onto the join nor the merge of the pull
-// request queues another, so the task's branch, the task's own work built on it, and the branch of
-// task e, the task that merges, which starts from it, lack the change. The control is a start again
-// of the task, which joins again: the row folds the join once more (ghbranch.CreateAt leaves the
-// join as it stands) and carries the change.
-//
-// The fault it catches is a reading of a merge into a join branch as one that the task's branch
-// carries to the default branch, which opens a production check on a merge without the change.
 func TestAMergeIntoAJoinBranchAfterItsFoldStaysOnTheJoin(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -65,7 +54,6 @@ func TestAMergeIntoAJoinBranchAfterItsFoldStaysOnTheJoin(t *testing.T) {
 	apply("pushed-join", intake.Push{Repo: "acme/widgets", Branch: joinBranchOfD, Before: folded, After: stacked, Pusher: "a-person"})
 	apply("merged-70", intake.PullRequestMerged{Repo: "acme/widgets", Number: 70, HeadSHA: "head-70", MergeSHA: stacked,
 		Base: joinBranchOfD, MergedAt: time.Now().UTC()})
-	logStackedMergeOf(t, rig, other.Key, 70)
 	var merged *record.PullRequest
 	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -74,10 +62,8 @@ func TestAMergeIntoAJoinBranchAfterItsFoldStaysOnTheJoin(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("read #70 after its merge: %v", err)
 	}
-	if merged == nil || merged.State != record.PullRequestMerged || merged.Base != joinBranchOfD || merged.MergeSHA != stacked ||
-		!merged.MergedIntoIssueBase {
-		t.Fatalf("premise: #70 after its merge = %+v, want it merged into %s at %s, recorded as a merge into another issue's branch",
-			merged, joinBranchOfD, stacked)
+	if merged == nil || merged.State != record.PullRequestMerged || merged.Base != joinBranchOfD || merged.MergeSHA != stacked || !merged.MergedAsOwn {
+		t.Fatalf("premise: #70 after its merge = %+v, want its own merge recorded at %s into %s", merged, stacked, joinBranchOfD)
 	}
 
 	if n := joinRowsOf(t, rig, "d"); n != 0 {
@@ -117,45 +103,4 @@ func holdsCommit(t *testing.T, rig *taskBranchRig, head, commit string) bool {
 	t.Helper()
 	listed := fixturegit.Isolated(t, t.TempDir()).Run(rig.github.Dir(), "git", "rev-list", head)
 	return strings.Contains(listed, commit)
-}
-
-func logStackedMergeOf(t *testing.T, rig *taskBranchRig, issue string, number int) {
-	t.Helper()
-	ctx := context.Background()
-	var pr *record.PullRequest
-	var stored *record.Issue
-	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		if pr, err = rig.records.PullRequestByNumber(ctx, tx, "acme/widgets", number); err != nil {
-			return err
-		}
-		stored, err = rig.records.Issue(ctx, tx, issue)
-		return err
-	}); err != nil {
-		t.Fatalf("read %s's #%d: %v", issue, number, err)
-	}
-	if pr != nil {
-		t.Logf("%s's #%d: state %s, base %s, MergedIntoIssueBase %t, MergedAsOwn %t", issue, number, pr.State, pr.Base, pr.MergedIntoIssueBase, pr.MergedAsOwn)
-	}
-	if stored != nil {
-		t.Logf("%s: phase %s, merge snapshot %+v", issue, stored.Phase, stored.Merge)
-	}
-	var wait string
-	if err := rig.pool.QueryRow(ctx, `select coalesce(string_agg(stacked_check_base, ','), '') from pull_requests where issue = $1 and stacked_check_base <> ''`,
-		issue).Scan(&wait); err != nil {
-		t.Fatalf("read %s's stacked check waits: %v", issue, err)
-	}
-	t.Logf("%s: stacked check waits %q", issue, wait)
-	rows, err := rig.pool.Query(ctx, `select coalesce(payload->>'kind', ''), coalesce(payload->>'reason', '') from outbox where kind = 'notice' and issue = $1 order by id`, issue)
-	if err != nil {
-		t.Fatalf("read %s's notices: %v", issue, err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var kind, reason string
-		if err := rows.Scan(&kind, &reason); err != nil {
-			t.Fatalf("read %s's notices: %v", issue, err)
-		}
-		t.Logf("%s: notice %s: %s", issue, kind, reason)
-	}
 }

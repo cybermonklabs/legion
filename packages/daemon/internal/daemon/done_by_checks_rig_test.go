@@ -1,11 +1,3 @@
-// The rig of the whole-daemon tests of an issue that closes when the checks of its goal pass
-// (doneByChecksRig): the walk of step_records_rig_test.go, over a real Dispatch whose events are on
-// and whose App reads a GitHub stand-in of the rig's own (doneByChecksGitHub), which the daemon reads
-// too. A run makes the issues its options name (doneByChecksOptions), each on a pull request of its
-// own. The rig's steps take each pull request's number and head, so an issue's next change walks
-// on a second pull request. The GitHub stand-in also supplies independently attributed repairs
-// and directed ancestry, so a later containing merge can be read without replacing the primary
-// merge/head. Every wait is on a row the daemon or Dispatch wrote, and its log line names that row.
 package daemon
 
 import (
@@ -616,7 +608,6 @@ type doneByChecksAnswer struct {
 	}
 }
 
-// String is the answer as the log shows it: pass_stands and compared_with as Dispatch wrote them.
 func (a doneByChecksAnswer) String() string {
 	shown := fmt.Sprintf("pass_stands %s compared_with %s", a.raw.PassStands, a.raw.ComparedWith)
 	if a.raw.ComparedNothing != "" {
@@ -827,9 +818,6 @@ func (read doneByChecksRead) child(key string) (dispatch.IssueChild, bool) {
 	return dispatch.IssueChild{}, false
 }
 
-// String is the read as the log shows it: its times and generation, each check with Dispatch's
-// answer and reason, the merge commit its branch basis of main names and each subject's head with
-// its answer, and each child with its status.
 func (read doneByChecksRead) String() string {
 	var text strings.Builder
 	fmt.Fprintf(&text, "read of %s at generation %d, read_at %s, recorded_at %s:", read.issue, read.generation,

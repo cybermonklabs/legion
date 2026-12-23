@@ -21,14 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A child of a running tree whose record never left todo, while its phase went on to implementing,
-// is the shape 12 issues of a deployment stood in: the board read todo for hours of work (read
-// 2026-11-07, dispatch://INFRA-714 R2). The repair takes it: the status of the issue's phase is
-// written to Dispatch and the record is put level with it in the same transaction, so the next run
-// finds nothing to repair. The tree's own lifecycle is what says it runs, not the root's slot
-// (dispatch://INFRA-980): a running root can hold no slot, as while it waits on another issue
-// (blockers.waitsOf), so a repair that read the root's slot passed such a child over, which is
-// why the deployment's twelve stood.
 func TestTheStatusRepairTakesAChildWhoseRecordNeverLeftTodo(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -90,12 +82,6 @@ func openStatusRepairLifecycle(t *testing.T, pool *store.Pool, records record.St
 	}
 }
 
-// The repair compares the status the record holds for Dispatch against the status of the issue's
-// phase, and the record can be stale: Dispatch already shows the phase's status, and the event
-// that would have told the record so never reached the daemon. The repair queues a row on every
-// turn then, and the outbox writes none of them, because Dispatch already shows what the row would
-// write. That is the cost the design accepts for reading one field of the record rather than the
-// board, and this test is what records it.
 func TestTheStatusRepairKeepsQueuingARowTheOutboxWillNotWrite(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -130,11 +116,6 @@ func TestTheStatusRepairKeepsQueuingARowTheOutboxWillNotWrite(t *testing.T) {
 	}
 }
 
-// A person moved the issue to testing and the daemon never consumed that event, so the record
-// holds the todo it saw before. The repair queues the in_progress of the issue's phase against
-// that todo, and the outbox writes nothing: Dispatch shows neither the row's status nor the status
-// the row was queued against, which is the guard that keeps a stale row off a person's move. The
-// record and the board both stay where they were.
 func TestTheStatusRepairWritesNothingOverAStatusTheDaemonNeverSaw(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -167,10 +148,6 @@ func TestTheStatusRepairWritesNothingOverAStatusTheDaemonNeverSaw(t *testing.T) 
 	}
 }
 
-// The outbox finishes a status write it did send without touching the status the record holds for
-// Dispatch. That field moves only when Dispatch tells the daemon what it shows — the write's own
-// event, or a boot listing — so the record still reads todo here, and the next repair run queues
-// the write again until that event arrives.
 func TestNoOutboxFinishWritesTheRecordsDispatchStatus(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

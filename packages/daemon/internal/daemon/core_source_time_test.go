@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The daemon gives the workflow core's runner the source time it holds of the event it applies,
-// which the runner stores beside its runner time (core_events.source_at): an owed task's delivery
-// the moment the outbox saw it delivered (owedTaskDelivered's at).
 func TestTheDaemonGivesTheWorkflowCoreEachEventsSourceTime(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

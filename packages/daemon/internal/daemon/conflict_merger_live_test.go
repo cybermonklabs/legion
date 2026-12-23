@@ -1,63 +1,5 @@
 //go:build e2e
 
-// The live proof's driver for who gets a conflict once the work is past its review
-// (cybermonklabs/legion#4979): a pull request that conflicts with its base after the review is the
-// merger's to resolve, and nobody hands the issue back to the implementer for it. The issue stands
-// in accepting on a head GitHub then answers CONFLICTING: the daemon reads it twice a minute apart,
-// records the confirmed conflict and tells the architect but asks for no merge. The architect's
-// sign-off moves the issue to retro, which asks nothing either. Retro's
-// completion moves it to merging: the merger is started, and asked on its own Envoy role topic to
-// merge the base forward and resolve the conflict itself (record.MergeForwardMessage, Role merger,
-// Step ask); the implementer's topic takes no such message, and the architect is told once, in a
-// checks-red notice naming merging and the merger. The merger's push of its merge lands, as a
-// synchronize to a new head made by the implement App, which the merger merges as: the merger is
-// told the merge landed, with the landed message the daemon composes for it, and the reviewer is
-// asked nothing. A required check that settles red on the new head
-// is told to the merger and the architect, and not to the implementer. GitHub's merge of the pull
-// request moves the issue to verifying, and the first read of its checks after it closes the
-// issue: the project runs no production check and the issue has no check to wait for. Throughout,
-// the issue never enters implementing: every move the daemon logs for it goes from accepting to
-// retro to merging to verifying to done, no read of GET /legion/v1/state shows implementing, and
-// the daemon writes no in_progress status to Dispatch.
-// scripts/e2e/conflict-merger.sh builds this driver with
-// `-tags e2e`, owns the nats-server it runs against, and takes the PostgreSQL from
-// LEGION_TEST_PG_DSN, which it starts none of.
-//
-// The daemon is the whole daemon: run, the function `legion start` calls, booted as this package's
-// other whole-daemon proofs boot it (startDaemonLogging, through conflictLive's bootLogged), so the
-// proof exercises the real configuration, the real store and its migrations, the real HTTP API,
-// the real claim supervision and its worker stream, the real openWorkflow, the real JetStream
-// consumers, the real merge-state reads and the real outbox lanes — the lane that runs the second
-// read (record.ConflictConfirm), the one that publishes the merge forward's messages
-// (record.MergeForwardMessage) and the one that publishes a CI settlement's role messages
-// (record.RoleMessage) among them — and the real prompt bundle, composed at boot, which the
-// merger's launch carries. Facts enter only as production's do: GitHub envelopes on the
-// ENVOY_NOTIFICATIONS stream for the push onto the base, the merger's push and its synchronize,
-// CI's settlement and the merge; the daemon's own HTTP routes for each role's registration,
-// readiness, grants, the architect's sign-off and the implementer's completion of retro; and the
-// daemon's worker stream for each role's turns, which this driver speaks as `legion worker-shim`
-// does (shimwire frames). Every assertion is a read of GET /legion/v1/state, of the operator's
-// claim listing, of what the daemon published to the Envoy listener stand-in, of what it sent — or
-// did not send — to a role's own connection, of the launch the fake runtime recorded, of the
-// writes it made to the Dispatch stand-in, or of the lines the daemon logged for its decisions
-// (recordingLog). The store is read only for what no route shows: the pull request's record of the
-// conflict and of the merge forward.
-//
-// What the proof stands in for lies outside the change. The broker is a native nats-server the
-// script starts and names in LEGION_E2E_NATS_URL. GitHub is the harness's REST stand-in for the
-// issue's pull request (liveGitHub, in live_issue_proof_test.go), which answers the head
-// conflicting from the moment the driver says so, with the base's rules (conflictRulesFor). The
-// minute between the two reads is the daemon's own (workflow's conflictConfirmWait); no seam a
-// test may set shortens it, so step 1 waits it out. Dispatch is the board the package's
-// whole-daemon live proofs share (liveDispatch), which keeps every status the daemon writes, and
-// Envoy's listener is that harness's noticeListener, which names the session a role registered as
-// the holder it stored a message for and refuses a publish to a role no session holds, as the real
-// listener does (conflictLive's bootLogged). The two Apps' tokens are workflowTokenRecorder's
-// placeholders. No agent runs: every claim is launched by the package's fake runtime, which says it
-// provisions each workspace in the claim's own pod, so the daemon clones nothing, and each role the
-// proof acts as is driven over the daemon's own worker stream and HTTP routes. The issue, its pull
-// request, its slot, its architect's claim and its reviewer's are seeded through the store, as
-// every daemon test seeds its fixture; what is driven is the change.
 package daemon
 
 import (
@@ -95,11 +37,6 @@ type conflictMergerLive struct {
 	watch             *phaseWatch
 }
 
-// TestAConflictPastTheReviewIsTheMergersLive drives a confirmed conflict in accepting through
-// sign-off, retro and merge. The merger alone handles the conflict. A red check reaches it and
-// the architect. GitHub's merge moves the issue to verifying, and the read of its checks after the
-// merge closes it, without returning it to implementing.
-//
 //nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it would share, and its steps watch liveSettle's 3 s for what must not happen.
 func TestAConflictPastTheReviewIsTheMergersLive(t *testing.T) {
 	r := newConflictMergerLive(t)

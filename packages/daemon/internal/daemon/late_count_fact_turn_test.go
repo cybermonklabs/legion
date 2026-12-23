@@ -24,20 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// countLateFinal's transaction holds the project barrier exclusive, as every fact does, until it
-// commits. It runs through the runner (store.TransactScoped), which takes the pool's fact gate
-// before it begins that transaction, so a count that waits for the barrier holds no pool connection
-// while it waits (store.Pool.FactGate): at most one count, the one the gate let begin, holds a
-// connection and waits on the barrier. Here a long fact, a transaction of the store's own pool,
-// holds the barrier, and several counts of launches that ended at once run against it. While the
-// barrier is held, exactly one of them holds a connection waiting on it; the rest wait for the
-// gate, holding none, so the number of pool connections queued on the barrier stays one.
-//
-// The mutation that makes it fail: let the runner ask the pool for no fact gate (scopedAttempt
-// begins its transaction straight away). Then every count begins its transaction, takes a
-// connection and waits on the held barrier, so this many connections queue on it at once and the
-// peak below is the number of counts, not one — which is the pool exhaustion this guards against:
-// a burst of ended launches holds every connection behind one long fact.
 func TestCountingLateFinalsWaitsForTheFactGateWithoutHoldingAPoolConnection(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -130,7 +116,6 @@ func TestCountingLateFinalsWaitsForTheFactGateWithoutHoldingAPoolConnection(t *t
 	}
 }
 
-// A daemon started after a final committed but its count did not must recover that count at boot.
 func TestABootCountsStoredLateFinals(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, nil)
@@ -165,8 +150,6 @@ func TestABootCountsStoredLateFinals(t *testing.T) {
 	}
 }
 
-// A final may commit before the step end that awaits it commits its count. The production count
-// waits for the project barrier so it sees that count after the end commits.
 func TestALateFinalCountsAnEndThatCommitsAfterTheFinal(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

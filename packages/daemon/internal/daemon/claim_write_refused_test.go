@@ -71,18 +71,6 @@ func toldAgain(t *testing.T, pool *store.Pool, w *workflowRuntime, r supervise.W
 	}
 }
 
-// A refused claim write is told once for each claim, generation, SQLSTATE and constraint, to the
-// roles a run of provider errors tells (providerErrorRunReached): a phase worker's claim reaches
-// the issue's architect and the controller, the tree root's architect's own claim the controller
-// alone, and a child's own architect's claim the architect above that child and the controller. The
-// hook is called once for each refusal (supervise's refusedWrite), so the same refusal made again —
-// at the next decision after the window, or by the next daemon's machine over the same row — is
-// told again with the same key: it adds no row, from the same runtime or from a new one reading the
-// same records, as a restart's does, and it opens no fact transaction, since the workflow reads it
-// as applied first. A refusal of the next generation is a new key, and is told. A refusal the store
-// made in Go names no SQLSTATE, and its rule word stands where the constraint stands; so does a
-// retirement the store refused over another delivery in the claim's row, whose reason says what the
-// store found.
 func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 	t.Parallel()
 	const checkConstraint = "claims_suspended_by_check"

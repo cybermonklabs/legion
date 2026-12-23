@@ -14,15 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The end rule of a step's run reads three inputs the store writes - the issue's record, its pull
-// request and its hand-over fence - and the fact's settle reads the runs of each issue its
-// transaction wrote one of them for (IssuesWritten). So each writer of those inputs keeps its
-// issue, once, in the order of its first write, in a ctx that keeps writes (WithIssueWrites); a
-// writer that kept none would leave the run its write ends unended. The owner's sign-off
-// (MarkSignedOff) keeps its issue too, so the fact that applies a sign-off settles that issue
-// (workflow's SettleFact): without it, a sign-off that writes no other input left the issue
-// unsettled. A ctx that keeps no writes keeps nothing, which is the control.
 func TestEachWriterOfAnEndInputKeepsItsIssue(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	keys := []string{"LEGION-301", "LEGION-302", "LEGION-303", "LEGION-304", "LEGION-305", "LEGION-306"}
@@ -58,16 +51,8 @@ func TestEachWriterOfAnEndInputKeepsItsIssue(t *testing.T) {
 	})
 }
 
-// A fact runs the admission pass only where its transaction wrote a record of the project that
-// admission reads (RecordsWritten). Every writer of those rows keeps the mark in a ctx that keeps
-// writes when its statement matches a row, a row set to the value it held among them, and only
-// the writers of an issue's record, pull request and hand-over fence name the issue among
-// IssuesWritten, which the end of a step's run reads: the movement and the phase rows a late
-// handoff writes keep the mark and name no issue. The controls are a statement that matches no
-// row (a fence that refuses it, a key that names none), the repository backfill, which runs
-// outside any fact, and a ctx that keeps no writes. Each case runs in a transaction of its own,
-// rolled back, after a seed of its own made without the mark.
 func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	const key, generation = "LEGION-310", 3
@@ -95,10 +80,8 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct {
-		name        string
-		seed, write step
-		// marks is whether the write keeps the mark, and issue whether it names key among the
-		// issues written.
+		name         string
+		seed, write  step
 		marks, issue bool
 	}{
 		{name: "an issue's record", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
@@ -163,8 +146,6 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 			_, err := store.ClearGeneration(ctx, tx, issueFixture(key), forgetNothing)
 			must(t, err)
 		}},
-		// The clear saves the merged row's merge as the issue's snapshot before it deletes the row
-		// (clearPullRequests), and the snapshot's writer names the issue.
 		{name: "a next change's clear of its merged pull request", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.PutPullRequest(ctx, tx, merged))
 		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
@@ -375,11 +356,8 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 	})
 }
 
-// errRolledBack is what inRolledBackTx's transaction returns, so that it rolls back.
 var errRolledBack = errors.New("the case's transaction is rolled back")
 
-// inRolledBackTx runs fn in a transaction of st that is rolled back, so each case of a test
-// starts from the same rows.
 func inRolledBackTx(t *testing.T, st *store.Store, fn func(ctx context.Context, tx pgx.Tx)) {
 	t.Helper()
 	err := store.Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
