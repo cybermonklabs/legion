@@ -151,13 +151,16 @@ func TestOnlyGraphBuildsGetSizedMemoryOrWorkers(t *testing.T) {
 	fake.AwaitArmedAt(t, "the scheduler's first phase reading", phaseRead)
 	fake.Set(phaseRead)
 	fake.AwaitArmedAt(t, "the scheduler to finish its phase reading and reconsider pending graphs", phaseRead.Add(graphPhaseRead))
-	// A launched build sets its application name before its goroutine sends CREATE INDEX. Leave
+	// A launched build takes MeaningGraphBuildsKey before its goroutine sends CREATE INDEX. Leave
 	// the snapshot held until each such goroutine has reached the trigger or ended.
+	// The pass's coordinator shares the builds' application name but never takes that key.
 	testwait.Until(t, "every launched graph build to enter its command or end", func() (bool, bool) {
 		var entered bool
 		if err := s.Pool.QueryRow(ctx, `select not exists (
-			select from pg_stat_activity a where a.datname = current_database() and a.application_name = $1
-			and not exists (select from pg_stat_progress_create_index p where p.pid = a.pid))`, MaintenanceIndexBuildApplication).Scan(&entered); err != nil {
+			select from pg_locks l where l.locktype = 'advisory' and l.objsubid = 1
+			and l.database = (select oid from pg_database where datname = current_database())
+			and l.classid = (($1::bigint >> 32) & 4294967295)::oid and l.objid = ($1::bigint & 4294967295)::oid
+			and not exists (select from pg_stat_progress_create_index p where p.pid = l.pid))`, MeaningGraphBuildsKey).Scan(&entered); err != nil {
 			t.Fatal(err)
 		}
 		return entered, entered

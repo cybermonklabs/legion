@@ -106,7 +106,14 @@ func queryVector() []float32 { return angledVector(1, 1) }
 
 func defaultVector() []float32 { return angledVector(0, 1) }
 
-func issueEmbeddingText(title, spec string) string { return title + "\n\n" + spec + "\n" }
+// issueEmbeddingText is the text the store embeds for an issue (issue_embedding_text), which is the
+// title alone where the spec holds only white space.
+func issueEmbeddingText(title, spec string) string {
+	if strings.TrimSpace(spec) == "" {
+		return title
+	}
+	return title + "\n\n" + spec + "\n"
+}
 
 func processAllPending(t *testing.T, database *store.Store, embedder embed.Embedder) {
 	t.Helper()
