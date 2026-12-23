@@ -204,10 +204,12 @@ type idleRigOptions struct {
 	outboxSweep time.Duration
 	// podLoadSettle keeps the pod's start gate in use but omits the real session's memory
 	// settling delay for stand-in processes. Zero keeps the production delay.
-	podLoadSettle  time.Duration
-	noWakeJitter   bool
-	releaseTiming  projectReleaseTiming
-	parallelStarts bool
+	podLoadSettle         time.Duration
+	noWakeJitter          bool
+	releaseTiming         projectReleaseTiming
+	parallelStarts        bool
+	projectSecretsOnWrite bool
+	seededLaunchersOnly   bool
 	// workspaces gives each issue pod a workspace made with git and jj from a local remote, where a
 	// pod's provisioning puts one (idleRigWorkspaces), which the pod's role processes read and push.
 	workspaces bool
@@ -469,6 +471,7 @@ func (r *idleWakeRig) serveCluster(cluster *issueSandboxAPI) {
 	cluster.onPodReady = func(pod, uid string, roles map[string]string) { r.podReady(cluster, pod, uid, roles) }
 	cluster.onPodGone = func(pod string) { r.podGone(cluster, pod) }
 	cluster.onSecret = r.pods.project
+	cluster.projectSecretsOnWrite = r.options.projectSecretsOnWrite
 	cluster.run(r.t)
 }
 
@@ -694,7 +697,10 @@ func (r *idleWakeRig) podReady(cluster *issueSandboxAPI, pod, uid string, roles 
 	keep := []claim.Role{claim.RoleImplementer, claim.RoleArchitect}
 	switch {
 	case issue != nil:
-		keep = append(slices.Clone(issue.roles), claim.RoleArchitect)
+		keep = issue.roles
+		if !r.options.seededLaunchersOnly && !slices.Contains(keep, claim.RoleArchitect) {
+			keep = append(slices.Clone(keep), claim.RoleArchitect)
+		}
 	case pod == sandbox.SandboxName(claim.ControllerToken(r.project)):
 		key, keep = idleRigControllerPod, []claim.Role{claim.RoleController}
 	}
