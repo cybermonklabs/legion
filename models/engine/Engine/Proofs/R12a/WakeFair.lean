@@ -51,6 +51,7 @@ private theorem noCandidate {m : OpaqueMerge.State} {bad : Bool} {n i : Nat} {x 
   · rename_i root; subst i
     cases Option.some.inj found
     change (fleet (frame m bad n)).eligibility 0 = _ at same
+    change (fleet (frame m bad n)).eligibility 0 = _ at verdict
     rw [same] at verdict
     cases bad <;> cases verdict
   · cases found
@@ -86,7 +87,7 @@ private theorem noRelease {m : OpaqueMerge.State} {bad : Bool} {n : Nat} {r : Ad
     cases bad <;> cases declined
   all_goals
     change (world (frame m bad n)).dispatch.issues 0 = some x at found
-    rw [onlyRow, ite_true] at found
+    rw [onlyRow, ite_eq_left rfl] at found
     cases Option.some.inj found
     first | exact invalid rfl | contradiction
 
@@ -100,7 +101,7 @@ private theorem noWorkReady {m : OpaqueMerge.State} {bad : Bool} {n : Nat} {d : 
     change (world (frame m bad n)).agents.decisions id = _ at eq
     rw [eq] at absent
     cases bad <;> cases absent
-  case deliver id report =>
+  case deliver id =>
     obtain ⟨_, _, absent, _⟩ := ready
     have eq := congrArg (fun w : World => w.agents.reports id) same
     change (world (frame m bad n)).agents.reports id = _ at eq
@@ -158,6 +159,28 @@ private theorem ordinaryWakeImpossible {m : OpaqueMerge.State} {n i : Nat}
   change put (put (fun _ => none) 0 (some 3)) 0 none i = some id at found
   by_cases root : i = 0 <;> simp [put, root] at found
 
+private theorem noParentPending {m : OpaqueMerge.State} {bad : Bool} {n : Nat} {d : ParentDutyKey}
+    {receipt : ParentDuty} (stored : (fleet (frame m bad n)).engine.pending d = some receipt) : False := by
+  have same := congrArg (fun f : Fleet.State => f.engine.pending d) (retryTailFleet m bad n)
+  change (fleet (frame m bad n)).engine.pending d = _ at same
+  rw [same] at stored
+  cases bad <;> cases stored
+
+private theorem noParentOwed {m : OpaqueMerge.State} {bad : Bool} {n : Nat} {d : ParentDutyKey}
+    (stored : ((fleet (frame m bad n)).engine.owed d).isSome = true) : False := by
+  have same := congrArg (fun f : Fleet.State => f.engine.owed d) (retryTailFleet m bad n)
+  change (fleet (frame m bad n)).engine.owed d = _ at same
+  rw [same] at stored
+  cases bad <;> cases stored
+
+private theorem noWorkerClaim {m : OpaqueMerge.State} {bad : Bool} {n : Nat}
+    {i : IssueId} {req : V3.RequestKey} {work : V3.WorkRequest}
+    (stored : (world (frame m bad n)).dispatch.work i req = some work) : False := by
+  have same := congrArg (fun w : World => w.dispatch.work i req) (retryTailWorld m bad n)
+  change (world (frame m bad n)).dispatch.work i req = _ at same
+  rw [same] at stored
+  cases bad <;> cases stored
+
 private theorem needsBase {m : OpaqueMerge.State} {bad : Bool} {n : Nat} {p e t}
     (move : Fleet.Step (fleet (frame m bad n)) p e t) (needed : CloseBaseNeed e) :
     ∃ i, e = .engine (.engine (.wakePersonWait i)) := by
@@ -166,6 +189,8 @@ private theorem needsBase {m : OpaqueMerge.State} {bad : Bool} {n : Nat} {p e t}
     cases ‹Engine.V7.Step _ _ _ _› <;> try exact needed.elim
     all_goals first
     | exact (noParent (m := m) (bad := bad) (n := n) (by assumption)).elim
+    | exact (noParentPending (m := m) (bad := bad) (n := n) (by assumption)).elim
+    | exact (noParentOwed (m := m) (bad := bad) (n := n) (by assumption)).elim
     | (cases ‹Move _ _ _ _› <;> first
         | exact needed.elim
         | exact (noAskCommit (m := m) (bad := bad) (n := n) (by assumption) (by assumption)).elim
@@ -191,13 +216,14 @@ private theorem needsBase {m : OpaqueMerge.State} {bad : Bool} {n : Nat} {p e t}
 
 private theorem wakeOnlyRoot {m : OpaqueMerge.State} {bad : Bool} {n i : Nat}
     (ready : (frame m bad n).fleet.wakeReady i) : bad = true ∧ i = 0 := by
+  have available := ready
   obtain ⟨_, _, _, _, _, _, found, _, _⟩ := ready
   change (world (frame m bad n)).dispatch.issues i = _ at found
   rw [onlyRow] at found
   split at found
   · rename_i root
     cases bad
-    · exact (ordinaryWakeImpossible ready).elim
+    · exact (ordinaryWakeImpossible available).elim
     · exact ⟨rfl, root⟩
   · cases found
 
@@ -214,7 +240,10 @@ private theorem neededTimed {m : OpaqueMerge.State} {bad : Bool} {n : Nat} {p e 
     have gate := ‹Fleet.State.engineGate _ (.retryArchitect _ _)›
     cases slotKey (m := m) (bad := bad) (n := n) gate.2
     exact .start _
-  case worker => cases ‹Fleet.Step _ _ _ _›; cases ‹Engine.V7.Step _ _ _ _›; cases bad <;> contradiction
+  case worker =>
+    cases ‹Fleet.Step _ _ _ _›
+    cases ‹Engine.V7.Step _ _ _ _›
+    exact (noWorkerClaim (m := m) (bad := bad) (n := n) (by assumption)).elim
   case send => exact .send _ _ (by assumption)
   case timeout => exact .timeout _ _ (by assumption)
   case retire => exact .retire _ _ (by assumption)
@@ -236,6 +265,8 @@ private theorem observeNeeded {m : OpaqueMerge.State} {bad : Bool} {n : Nat} {p 
     cases bad
     · exact neededTimed (Audit.originalStep (by assumption)) needed
     · cases ‹Audit.MoveWith _ _ _ _ _› <;> try exact neededTimed (by assumption) needed <;> try contradiction
+      case acceptsWrongCloseEvidence => exact (noTerminalRequest (m := m) (bad := true) (n := n) (by assumption)).elim
+      all_goals cases ‹(profile true).fleet = _›
   case admission =>
     subst label
     cases bad <;> cases ‹AdmissionControls.MoveWith _ _ _ _ _› <;> first
@@ -288,11 +319,14 @@ private theorem noRetire {m : OpaqueMerge.State} {bad : Bool} {n id : Nat} {a : 
     (older : a.key.epoch < x.row.basis.epoch ∨ (frame m bad n).staleNativeIncumbent id a) : False := by
   rw [onlyRow] at current
   split at current
-  · cases Option.some.inj current
+  · rename_i root
+    cases Option.some.inj current
     rcases older with old | ⟨_, _, _, _, stamp, _, _, _, _, stale⟩
     · exact Nat.not_lt_zero _ old
-    · change stamp < 0 at stale
-      exact Nat.not_lt_zero _ stale
+    · have rowAt : (NativeDrain.world (frame m bad n).fleet).dispatch.issues a.key.issue = some row := by
+        change (world (frame m bad n)).dispatch.issues a.key.issue = some row
+        rw [onlyRow, ite_eq_left root]
+      simp [NativeDrain.State.ledger, retryTailControl, rowAt, row] at stale
   · cases current
 
 private theorem onlyNativeExpiry {m : OpaqueMerge.State} {bad : Bool} {n : Nat} {p e t}
@@ -350,10 +384,13 @@ private theorem onlyNativeExpiry {m : OpaqueMerge.State} {bad : Bool} {n : Nat} 
       cases stored
     case finalized =>
       cases ‹NativeFinalization.Step _ _ _ _ _ _›
-      first | exact needed.elim | (simp_all [fields.2.2.2]; contradiction)
+      first | exact needed.elim | (simp_all [fields.2.2.2] <;> contradiction)
   case finalization =>
     cases ‹NativeFinalization.StepWith _ _ _ _ _ _ _› <;> try exact needed.elim
     simp_all [fields.2.2.2]
+  case creditWrongDelivery =>
+    have unavailable := ‹Rules.creditsWrongDelivery _ _ _ _›
+    cases bad <;> rcases unavailable with ⟨impossible, _, _⟩ | ⟨impossible, _, _⟩ | ⟨impossible, _, _⟩ <;> cases impossible
   all_goals first | exact needed.elim | (cases bad <;> contradiction)
 
 private theorem policyAt (m : OpaqueMerge.State) (bad : Bool) (n : Nat) :
@@ -387,17 +424,17 @@ private theorem retryTailNativeServices (m : OpaqueMerge.State) (bad : Bool) {p 
     cases observed
     case start => exact handler.elim
     case wake selected => subst bad; exact retryTailWakeExample m first
-    case send id => exact (noRecurringTimedPending m bad id (Or.inl rfl) needed recurring).elim
-    case timeout id => exact (noRecurringTimedPending m bad id (Or.inr (Or.inl rfl)) needed recurring).elim
-    case retire id => exact (noRecurringTimedPending m bad id (Or.inr (Or.inr rfl)) needed recurring).elim
+    case send => exact (noRecurringTimedPending m bad _ (Or.inl rfl) needed recurring).elim
+    case timeout => exact (noRecurringTimedPending m bad _ (Or.inr (Or.inl rfl)) needed recurring).elim
+    case retire => exact (noRecurringTimedPending m bad _ (Or.inr (Or.inr rfl)) needed recurring).elim
   case dispatchTimed label handler =>
     have needed := closeHandler (Or.inr handler)
     have observed := observeNeeded step seen needed
     cases observed
     case start | wake => exact handler.elim
-    case send id => exact (noRecurringTimedPending m bad id (Or.inl rfl) needed recurring).elim
-    case timeout id => exact (noRecurringTimedPending m bad id (Or.inr (Or.inl rfl)) needed recurring).elim
-    case retire id => exact (noRecurringTimedPending m bad id (Or.inr (Or.inr rfl)) needed recurring).elim
+    case send => exact (noRecurringTimedPending m bad _ (Or.inl rfl) needed recurring).elim
+    case timeout => exact (noRecurringTimedPending m bad _ (Or.inr (Or.inl rfl)) needed recurring).elim
+    case retire => exact (noRecurringTimedPending m bad _ (Or.inr (Or.inr rfl)) needed recurring).elim
   case start =>
     obtain ⟨_, label⟩ := seen
     cases observeNeeded step label trivial
@@ -451,12 +488,8 @@ private theorem noScoped {m : OpaqueMerge.State} {bad : Bool} {n : Nat} {selects
     obtain ⟨_, _, enabled⟩ := selected
     obtain ⟨_, _, _, phase⟩ := enabled.1
     exact noDrain phase
-  case rejectDecision =>
-    have authored := selected.1.2.1
-    have same := congrArg (fun w : World => w.agents.decisions _) (retryTailWorld m bad n)
-    change (world (frame m bad n)).agents.decisions _ = _ at same
-    rw [same] at authored
-    cases bad <;> cases authored
+  case rejectDecision obligation decision =>
+    exact noAuthoredDecision (m := m) (bad := bad) (n := n) selected.1.2.1
 
 private theorem noSender {m : OpaqueMerge.State} {bad : Bool} {n : Nat} {p action next}
     (step : SenderStep (frame m bad n) sentGrantReceipt p action next) : False := by
@@ -495,7 +528,7 @@ private theorem noDuty {m : OpaqueMerge.State} {bad : Bool} {n : Nat} {duty atte
 
 theorem wakeTailTemporal (m : OpaqueMerge.State) (bad : Bool) : Temporal (wakeRetryTail m bad) := by
   apply temporalOfServices (attachment := R9.modeAttachmentFixed (wakeRetryTail m bad))
-  · exact fun _ _ => retryTailNativeServices m bad
+  · exact fun _ _ need => retryTailNativeServices m bad need
   · intro selects need first recurring
     obtain ⟨n, _, e, t, selected, step, _⟩ := recurring first (Nat.le_refl _)
     rw [policyAt] at step
@@ -533,7 +566,7 @@ private theorem onlyDroppedWake : SingleFault (profile true) := by
   intro p listed
   simp only [List.mem_cons, List.not_mem_nil, or_false] at listed
   rcases listed with same | same | same | same | same | same | same | same |
-    same | same | same | same | same | same <;> subst p <;> exact fun invalid => invalid rfl
+    same | same | same | same | same | same | same | same <;> subst p <;> exact fun invalid => invalid rfl
 
 theorem answerWithoutArchitectOfR9B (original : R9B) : r12_02_answerWithoutArchitect := by
   let m := OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩
