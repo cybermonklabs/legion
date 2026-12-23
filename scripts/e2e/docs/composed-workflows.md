@@ -149,7 +149,8 @@ The hosted and explicit candidate routes run `TestComposedWorkflowsLive/obsolete
 The writer stops before the candidate migrates the same isolated PostgreSQL databases; the hosted route transfers them in place and uploads no database dumps.
 Before the candidate starts, each entered hold requires an ordinary open obligation for the exact saved claim, session, generation, task, place and entry.
 When the saved prompt can be sent without rejudging a review, the migration also queues one ordinary start.
-An unentered terminal place remains a native child-input wait at the same task and generation; it starts once when the real child closes.
+An unentered terminal place gets no wait on the children: the candidate starts it once, at the same task, generation and place, while the real child is still open.
+The check fails if the child is already closed when the place starts, since that start would show nothing about a wait.
 The isolated project pause stays in force through the migration, the migration's way back run by `psql -X -v ON_ERROR_STOP=1` and the integrated predecessor's boot.
 Reapplication keeps one pending delivery and the candidate delivers it after resume.
 Separately, the early paused copy runs the ordered ways back and boots the released `legion-v28.13.1` executable while its original controller pause stays active.
