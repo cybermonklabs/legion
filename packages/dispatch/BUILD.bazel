@@ -528,25 +528,19 @@ _BROWSER_GROUPS = [
     },
 ] + [
     {
-        "id": "split_%d" % (201 + index),
-        "mode": "stub" if part[0].endswith(".stub.e2e.ts") else "real",
-        "number": 201 + index,
-        "seconds": BROWSER_SPLIT_SPECS[part[0]]["seconds"] // BROWSER_SPLIT_SPECS[part[0]]["parts"],
-        "specs": [part[0]],
+        "id": "split_%d" % number,
+        "mode": "stub" if spec.endswith(".stub.e2e.ts") else "real",
+        "number": number,
+        "seconds": BROWSER_SPLIT_SPECS[spec]["seconds"] // len(BROWSER_SPLIT_SPECS[spec]["shards"]),
+        "specs": [spec],
         "split": "%d/%d" % (
-            part[1],
-            BROWSER_SPLIT_SPECS[part[0]]["parts"],
+            index + 1,
+            len(BROWSER_SPLIT_SPECS[spec]["shards"]),
         ),
     }
-    for index, part in enumerate([
-        (spec, number)
-        for spec in sorted(BROWSER_SPLIT_SPECS)
-        if spec in _ALL_BROWSER_SPECS
-        for number in range(
-            1,
-            BROWSER_SPLIT_SPECS[spec]["parts"] + 1,
-        )
-    ])
+    for spec in sorted(BROWSER_SPLIT_SPECS)
+    if spec in _ALL_BROWSER_SPECS
+    for index, number in enumerate(BROWSER_SPLIT_SPECS[spec]["shards"])
 ]
 
 _BROWSER_GROUPS_RUN = [group for group in _BROWSER_GROUPS if group["specs"]]

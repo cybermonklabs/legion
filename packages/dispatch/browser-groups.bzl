@@ -468,21 +468,22 @@ BROWSER_REAL_GROUPS = [
     },
 ]
 
+# Shard numbers stay with their spec so a new part does not move other specs' targets.
 BROWSER_SPLIT_SPECS = {
     "e2e/concurrent-witness.e2e.ts": {
-        "parts": 2,
+        "shards": [201, 202, 209],
         "seconds": 718,
     },
     "e2e/table-controls-interactions.e2e.ts": {
-        "parts": 2,
+        "shards": [203, 204],
         "seconds": 273,
     },
     "e2e/table-controls.e2e.ts": {
-        "parts": 2,
+        "shards": [205, 206],
         "seconds": 229,
     },
     "e2e/textarea-undo.e2e.ts": {
-        "parts": 2,
+        "shards": [207, 208],
         "seconds": 265,
     },
 }
