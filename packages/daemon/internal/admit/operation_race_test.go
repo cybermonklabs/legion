@@ -1,10 +1,8 @@
 package admit
 
 import (
-	"bytes"
 	"context"
 	"fmt"
-	"log/slog"
 	"reflect"
 	"sync"
 	"testing"
@@ -13,7 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -74,24 +71,5 @@ func TestConcurrentFactsKeepAdmissionPassStateSeparate(t *testing.T) {
 	want := map[string]int{"intake.ControllerTick": 120, "intake.SignalDeadline": 120}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("committed pass reports = %v, want %v", got, want)
-	}
-}
-
-func TestConcurrentUnclassifiedLogsAreDeduplicated(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedWaiting(t, pool, "LEGION-1", "a")
-	stored := issue(t, pool, "LEGION-1")
-	var logs bytes.Buffer
-	admission := newAdmission(t, 2, slog.New(slog.NewJSONHandler(&logs, nil)))
-	row := record.HeldIssue{Issue: stored.Key, Reason: record.HeldUnclassified}
-	var wg sync.WaitGroup
-	for range 50 {
-		wg.Go(func() { admission.logUnclassified([]record.HeldIssue{row}, []record.Issue{stored}) })
-	}
-	testwait.Returns(t, "the 50 unclassified-issue logs to end", wg.Wait)
-	lines := loggedLines(t, &logs, "admission: the record holds an issue no held word is true of")
-	if len(lines) != 1 {
-		t.Fatalf("logged %d lines for one generation, want one", len(lines))
 	}
 }

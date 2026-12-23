@@ -30,6 +30,7 @@ go_binary(
 
 go_test(
     name = "legion-carry_test",
+    size = "medium",
     srcs = [
         "bazelformat_test.go",
         "jj_immutable_test.go",
@@ -46,7 +47,7 @@ go_test(
         ":legion-carry",  # keep
         "//tools/moves/internal/transform:files_testdata_specifiers_all",  # keep
     ],
-    deadline = 900,  # keep
+    deadline = 300,  # keep
     embed = [":legion-carry_lib"],
     env = {"LEGION_CARRY_BINARY": "$(rlocationpath :legion-carry)"},  # keep
     # Its TypeScript tests start a bridge in Bun, which installs the bridge's TypeScript with
