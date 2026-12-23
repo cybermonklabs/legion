@@ -83,15 +83,6 @@ _OMP_PARTS = {
     },
 }
 
-def _omp_filters(src):
-    parts = _OMP_PARTS.get(src)
-    if parts == None:
-        return [("", [])]
-    return [
-        ("_" + name, ["-t", "'^%s'" % pattern])
-        for name, pattern in parts.items()
-    ] + [("", ["-t", "'^(?!%s)'" % "|".join(parts.values())])]
-
 bun_test(
     name = "bun_test",
     size = "small",
@@ -169,7 +160,22 @@ bun_test(
         "x86_64",
     ],
     tools = ["omp"] + (["tmux"] if src == "extensions/tmux-place-omp.test.ts" else []),
-) for src in _OMP for part, rows in _omp_filters(src)]
+) for src in _OMP for part, rows in ([
+    (
+        "_" + name,
+        [
+            "-t",
+            "'^%s'" % pattern,
+        ],
+    )
+    for name, pattern in _OMP_PARTS[src].items()
+] + [(
+    "",
+    [
+        "-t",
+        "'^(?!%s)'" % "|".join(_OMP_PARTS[src].values()),
+    ],
+)] if src in _OMP_PARTS else [("", [])])]
 
 bun_test(
     name = "bun_test_pack",
