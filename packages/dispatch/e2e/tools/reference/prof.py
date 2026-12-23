@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# BrowserRows' per-row profile script for CI run 50040966273, kept as written: the reference e2e/tools/lane-cost.ts --requests ports (the requests a row's worker served while it ran).
 """Per-spec and per-row time split from Playwright blob reports, with the Dispatch server's own
 request log laid over each row.
 
@@ -134,7 +133,6 @@ def main():
             acc, nav = collections.Counter(), []
             for s in top:
                 if s["title"] in ("Before Hooks", "After Hooks"):
-                    # navigations inside fixtures still count as navigations, in hooks time
                     sub_acc = collections.Counter()
                     count(rid, s_id(s), sub_acc, nav)
                     continue

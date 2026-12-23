@@ -5,23 +5,6 @@ import { tenAtATime } from "./scale-seed";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
-/*
- * The Conversation reads an issue's comment threads a page of 100 at a time, the newest activity
- * first. On an issue of exactly 100 threads the first page holds them all.
- * A root that another person writes then moves the oldest thread to a second page: the refresh of
- * the first page answers the 100 newest, and the oldest is read again only with the next page.
- * The reader who has that oldest thread open, typing a reply, keeps the reply's field, its focus
- * and its words while the next page is out: the thread is not taken off the page under them.
- */
-
-/*
- * A root that another person writes while the first page of comments is out reaches the browser
- * as a live event before that page's answer lands. On an issue of 101 threads the first page holds
- * the 100 newest, and the Conversation walks to the second page by itself. That walk's read of the
- * second page refreshes none of the pages already held, so it must not pay the refresh the new
- * root's event asked for: only a read of the first page again answers the new root.
- */
-
 // SLOW(>=2s): fills more than one page, then delivers a live event during a held first-page read.
 test("a root created during the first comments read remains reachable after automatic paging", async ({
   browser,
@@ -41,8 +24,6 @@ test("a root created during the first comments read remains reachable after auto
     page.on("websocket", (socket) =>
       socket.on("framereceived", (event) => liveFrames.push(String(event.payload)))
     );
-    // The first read of the first page holds its answer until the row lets it go, so the new
-    // root's live event lands while that read is out.
     await page.route(
       (url) =>
         url.pathname === `/api/v1/issues/${issue.key}/comments` &&
@@ -101,8 +82,6 @@ test("an open thread keeps its reply's field and focus while a new root pushes i
   const release = Promise.withResolvers<void>();
   try {
     const page = await context.newPage();
-    // Every read of a next page waits until the row lets it go, so the row reads the page while
-    // the second page is out.
     await page.route(
       (url) =>
         url.pathname === `/api/v1/issues/${issue.key}/comments` &&

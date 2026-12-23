@@ -18,14 +18,7 @@ import { refusePosts, WRITE_REFUSED_TEXT } from "./sends";
 import { type Browser, expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
-// The margin composer a selection-bar action opens can switch between Comment, Suggest and Ask;
-// the switch retypes the provisional mark the bar wrote (LEGION-363). Alice acts, Bob watches the
-// same document in his own browser.
 const initialMarkdown = "The quick brown fox";
-// Every poll here reads the server or the two editors from Node, so the ladder is this file's
-// own: Playwright's default intervals, `[100, 250, 500, 1000]`, look again at 100, 350 and 850 ms
-// and then every second, so a write the server answered in 30 ms is read at 100 ms, and this
-// ladder looks again at 50, 100, 200 and 400 ms and then every half second.
 const PROBE = { intervals: [50, 50, 100, 200, 500] };
 
 interface Readers {
@@ -81,8 +74,6 @@ function kindButton(page: Page, name: "Comment" | "Suggest" | "Ask") {
   });
 }
 
-/** A bar Comment on `quote`, then the composer's Kind switched to Ask: the bar's comment mark is
- *  retyped into an ask mark over the same text. */
 async function commentThenAsk(page: Page, quote: string): Promise<void> {
   await selectEditorText(page, quote);
   await barAction(page, "Comment");
@@ -91,8 +82,6 @@ async function commentThenAsk(page: Page, quote: string): Promise<void> {
   await expect(askMarks(page)).toHaveText([quote]);
 }
 
-/** Mod+Z, Mod+Z, Mod+Shift+Z with the caret after "fox": the live editor offers these chords to
- *  its Yjs UndoManager first. */
 async function undoUndoRedo(page: Page): Promise<void> {
   await placeCaret(page, "after", "fox");
   await page.keyboard.press("ControlOrMeta+z");
@@ -185,8 +174,6 @@ test("a send holds every ask control", async ({ browser }) => {
   });
 });
 
-// A key reaches the composer from a control in it, never from the form, which takes no focus: the
-// Escape goes to the field, in Send's own task, before React has disabled anything.
 test("an Escape in Send's task cannot open a margin Discard prompt", async ({ browser }) => {
   await withReaders(browser, "Held margin close", async ({ alicePage }) => {
     await selectEditorText(alicePage, "brown");
@@ -257,15 +244,12 @@ test("refining the selection under an open composer leaves nothing of the first 
   browser,
 }) => {
   await withReaders(browser, "Refined selection", async ({ alicePage, bobPage }) => {
-    // The second bar Comment sits inside the first composer's mark, and the margin removes the
-    // first mark.
     await selectEditorText(alicePage, "quick brown");
     await barAction(alicePage, "Comment");
     await expect(composer(alicePage)).toContainText("quick brown");
     await selectEditorText(alicePage, "brown");
     await barAction(alicePage, "Comment");
     await expect(commentMarks(alicePage)).toHaveText(["brown"]);
-    // Escape is handled on the composer's form, so focus goes back there from the editor.
     await composer(alicePage).getByLabel("Comment").focus();
     await alicePage.keyboard.press("Escape");
     await expect(anyMarks(alicePage)).toHaveCount(0);
@@ -282,8 +266,6 @@ test("undo and redo after a switch write back no comment mark when a sent sugges
     browser,
     "Undo beside a suggestion",
     async ({ alicePage, bobPage, issueKey, artifactId }) => {
-      // A recorded suggestion's marks map entry carries the server's replacement, which its mark's
-      // attributes do not: every later mark write in this editor restamps that mark.
       await selectEditorText(alicePage, "quick");
       await barAction(alicePage, "Suggest");
       await composer(alicePage).getByLabel("Replacement").fill("red");
@@ -320,8 +302,6 @@ test("undo and redo after a switch write back no comment mark when a sent sugges
 
 test("Suggest on a mid-word selection is refused, and the comment stays", async ({ browser }) => {
   await withReaders(browser, "Mid-word suggestion", async ({ alicePage }) => {
-    // The bar's Comment accepts a mid-word selection; a suggestion over it is one upstream will
-    // not write.
     await selectEditorText(alicePage, "ick");
     await barAction(alicePage, "Comment");
     await expect(composer(alicePage)).toContainText("ick");
@@ -342,8 +322,6 @@ test("Comment over text another reader's comment covers goes through, and that c
     browser,
     "Overlapping comment",
     async ({ alicePage, bobPage, issueKey, artifactId }) => {
-      // Bob's recorded comment covers "quick brown"; Alice's comment over "brown" sits inside it
-      // rather than cutting "brown" out of it (LEGION-458).
       const bobsComment = await createComment(
         issueKey,
         { anchor: { artifact: "spec", quote: "quick brown" }, body: "whole phrase" },
@@ -380,7 +358,6 @@ test("Comment over text another reader's comment covers goes through, and that c
         )
       );
 
-      // Sent, the server verifies Alice's comment on "brown" and still reads Bob's "quick brown".
       await composer(alicePage).getByLabel("Comment").fill("just brown");
       await composer(alicePage).getByRole("button", { exact: true, name: "Send" }).click();
       await expect
@@ -416,7 +393,6 @@ test("a switch after another reader deleted the text says the highlight is gone"
   browser,
 }) => {
   await withReaders(browser, "Deleted text", async ({ alicePage, bobPage }) => {
-    // Bob deletes the text Alice's composer is about; her switch has no mark left to retype.
     await selectEditorText(alicePage, "fox");
     await barAction(alicePage, "Comment");
     await expect(composer(alicePage)).toContainText("fox");

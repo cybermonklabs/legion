@@ -1,12 +1,3 @@
-/** Provisions and serves a pinned historical Dispatch web bundle from before pages named their
- *  build on `/ws/live` and in `Dispatch-Web-Build`, for browser proof of the cutover.
- *
- *  The caller may hand a prebuilt `web/` directory (with sibling `COMMIT`) through
- *  `DISPATCH_E2E_LEGACY_WEB_DIST`; otherwise this module reuses or builds one under `os.tmpdir()`
- *  through `packages/envoy/scripts/build-dispatch-build.sh --web-only`. On a shallow checkout that
- *  lacks the pinned commit, it fetches that one commit into a private bare scratch repository under
- *  `os.tmpdir()` rather than touching the checkout's own `.git`.
- */
 import {
   existsSync,
   mkdirSync,
@@ -26,11 +17,8 @@ import type { Page } from "./test";
 import { loadsDocument } from "./traffic";
 import { type Dist, distCommit, readDist } from "./two-builds-pair";
 
-/** The pinned historical bundle opens `/ws/live` without `web_build`. */
 export const LEGACY_PRE_6421_COMMIT = "03f954138111f057bddf7dec881eeadbc4a57966";
 
-/** Optional explicit path to a prebuilt `web/` directory (with sibling `COMMIT`) of
- *  `LEGACY_PRE_6421_COMMIT`, avoiding a cold build when a caller already built it. */
 export const LEGACY_WEB_DIST_ENV = "DISPATCH_E2E_LEGACY_WEB_DIST";
 
 const DEFAULT_PUBLIC_REMOTE = "https://github.com/cybermonklabs/legion.git";
@@ -40,7 +28,6 @@ export interface LegacyWebDist {
   readonly source: "env" | "cache" | "built";
 }
 
-/** Runs within the caller's row cancellation, including every process the command starts. */
 async function runCommand(
   command: string,
   args: readonly string[],
@@ -113,9 +100,6 @@ function verifyLegacyCommit(webDir: string, label: string): void {
   }
 }
 
-/** Returns the pinned historical web dist, reusing `DISPATCH_E2E_LEGACY_WEB_DIST` or a `$TMPDIR`
- *  cache when complete, and otherwise building it from `LEGACY_PRE_6421_COMMIT` via
- *  `build-dispatch-build.sh --web-only`. The caller aborts `signal` when its row ends. */
 export async function ensureLegacyPre6421WebDist(signal: AbortSignal): Promise<LegacyWebDist> {
   signal.throwIfAborted();
   const given = process.env[LEGACY_WEB_DIST_ENV]?.trim();
@@ -186,8 +170,6 @@ export interface RoutedLegacyDist {
   readonly navigationCount: number;
 }
 
-/** Serves only the SPA document HTML and static assets of `dist` for `page`, leaving `/api/*`,
- *  `/auth/*`, and `/ws/*` untouched against the real Dispatch server. */
 export async function routeLegacyDist(
   page: Page,
   dist: Dist,
@@ -197,7 +179,6 @@ export async function routeLegacyDist(
   const routed = { navigationCount: 0 };
   const resolvedDistDir = resolve(dist.dir);
 
-  // A fulfilled navigation has no network address space. Scope LNA to this context and origin.
   if (page.context().browser()?.browserType().name() === "chromium") {
     await page.context().grantPermissions(["local-network-access"], { origin });
   }

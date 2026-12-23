@@ -22,7 +22,6 @@ import { assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
 
 // SLOW(>=2s): two browser contexts, two mounted editors on one live document, the reload the
-// row proves the text and the version picker survive, and a full-page screenshot.
 test("documentCollaborationLive", async ({ browser }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
   const alice = await asUser(browser, "alice");
@@ -40,8 +39,6 @@ test("documentCollaborationLive", async ({ browser }, testInfo) => {
     const artifact = await getProjectArtifact("CORE", "design-notes");
     const bobPage = await bob.newPage();
     await bobPage.goto("/projects/CORE/documents/design-notes");
-    // The create sends the title alone, so the document opens empty under the title Alice typed:
-    // the heading the list used to write into it is gone. The title is the page's, not the text's.
     await expect(alicePage.getByRole("heading", { name: "Design notes" })).toBeVisible();
     await expect(bobPage.getByRole("heading", { name: "Design notes" })).toBeVisible();
     await expect(documentEditor(alicePage)).toBeAttached();
@@ -51,25 +48,13 @@ test("documentCollaborationLive", async ({ browser }, testInfo) => {
     await expect(connectedDot(alicePage)).toHaveText("connected");
     await expect(connectedDot(bobPage)).toHaveText("connected");
 
-    // An empty document holds no text a caret can enter, so the first word is typed where the
-    // click puts the caret rather than after text (`typeAtEnd`).
     await documentEditor(alicePage).click();
     await alicePage.keyboard.type("Alice wrote this.");
     await expect(documentEditor(bobPage)).toContainText("Alice wrote this.");
     await alicePage.reload();
-    // The editor's textbox role is written at the very end of the reload's admission chain - the
-    // `/text` read, the transport chunk, the document socket, that socket's first sync, then the
-    // editor chunk (web ProofDocument's `admit` and its `onSynced`). One assertion on the
-    // editor's text spends a single expect budget on all of it and reports "element(s) not
-    // found" when any step of it is slow, so wait for the reload's own socket and for the editor
-    // that sync builds, each on its own budget.
     await expect.poll(aliceSockets).toBe(2);
     await expect(documentEditor(alicePage)).toBeAttached();
     await expect(documentEditor(alicePage)).toContainText("Alice wrote this.");
-    // The picker lists every settled version and the live document. A settlement landing between
-    // a read of the versions and a read of the options moves both, so one poll reads the pair and
-    // compares them against each other rather than against a count read before it. The list is
-    // opened once, and its options follow the versions while it stands open.
     const versionOptions = (await openVersions(alicePage)).getByRole("option");
     await expect
       .poll(async () => {
@@ -125,13 +110,9 @@ test("picking a file on the Documents tab uploads it at once and lists it", asyn
 });
 
 // SLOW(>=2s): two browser contexts, two mounted editors on one live document, a comment, a
-// suggestion accepted into a named version, an ask answered from bob's Inbox, and a full-page
-// screenshot.
 test("comment, suggest, and ask anchor marks on a project document; accept edits the text; the ask flows through the Inbox", async ({
   browser,
 }, testInfo) => {
-  // CORE names bob: a document has no assignee, so its question reaches the project's default
-  // assignee, and bob is the reader who answers it from his own Inbox below.
   await createProject({ key: "CORE", name: "Core" }, { login: "bob" });
   const created = await createProjectDocument("CORE", {
     content: "# Design notes\n\nComment target.\n\nSuggestion target.\n\nAsk target.\n",
@@ -204,11 +185,6 @@ test("comment, suggest, and ask anchor marks on a project document; accept edits
       throw new Error("Document ask did not retain its anchor.");
     }
     await expect(markSpan(bobPage, ask.ask.anchor.mark_id)).toContainText(ask.ask.anchor.quote);
-    // A document has no assignee, so its question reaches the default assignee of its project,
-    // which is bob: his own list holds it. The short row names the document the question
-    // belongs to, and the card - which from 1280 px the reading pane draws (INFRA-575) -
-    // answers it. Neither move is a cold load the row proves: bob is already signed in and on
-    // the page.
     await navigateInApp(bobPage, "/");
     const inboxDocumentRow = inboxRow(bobPage, askId);
     await expect(inboxDocumentRow.getByRole("link", { name: /CORE.*Design notes/ })).toBeVisible();
@@ -233,10 +209,6 @@ test("comment, suggest, and ask anchor marks on a project document; accept edits
   }
 });
 
-// The connection dot belongs to the version actions it sits after. At 390 px the Version picker,
-// Name version and the dot are 8 px wider than the header card, and the dot alone would wrap onto a
-// line of its own under the picker; at 320 px a version view's two buttons and the dot are wider
-// than the card, and a group that could not wrap pushed the dot past its edge.
 async function expectDotBeside(page: Page, neighbour: string): Promise<void> {
   const header = page.getByTestId("artifact-header");
   const dot = connectedDot(header);
@@ -280,9 +252,6 @@ test("a document's connection dot stays on the line with its version actions", a
   }
 });
 
-// The narrow-screen half of the row above, at the two widths the comment on `expectDotBeside`
-// names: the project's own, where at 390 px the picker, Name version and the dot are wider than
-// the header card, and 320 px, where a version view's two buttons and the dot are.
 test("a document's connection dot stays beside its version actions on a narrow screen @phone @phone-only", async ({
   browser,
 }) => {
@@ -310,17 +279,9 @@ test("a document's whole title wraps at every width, whether prose or one unbrok
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
-  // Five repeats of a 48-character sentence, cut to exactly 200: the length the spec names. It
-  // ends mid-sentence on a letter, so the server trims nothing and the page shows all 200.
   const title200 = "Dispatch cuts off titles that are far too long. ".repeat(5).slice(0, 200);
   const prose = await createProjectDocument("CORE", { content: "# Body\n", name: title200 });
   expect(prose.artifact.name).toHaveLength(200);
-  // A single unbroken 100-character string: no space for the browser to break on, so wrapping
-  // depends on `break-words` rather than the ordinary word-wrap every other title gets for
-  // free - and, on this header, on `min-w-0` directly on the heading itself: a flex item's
-  // automatic minimum-content width ignores `break-words` (CSS sizing excludes
-  // `overflow-wrap: break-word` from that calculation, unlike `anywhere`), so without its own
-  // `min-w-0` the heading still claimed its full unbroken width and widened the page.
   const title100 = "supercalifragilisticexpialidocious".repeat(3).slice(0, 100);
   expect(title100).toHaveLength(100);
   expect(title100).not.toContain(" ");
@@ -333,10 +294,7 @@ test("a document's whole title wraps at every width, whether prose or one unbrok
       await page.goto(`/projects/CORE/documents/${doc.artifact.slug}`);
       const heading = page.getByTestId("artifact-header").getByRole("heading", { level: 2 });
       await expect(heading).toHaveText(doc.artifact.name);
-      // Whole means nothing between the title and the document clips it: no clamp, ellipsis, or
-      // box shorter or narrower than the text it holds, at the width this project renders.
       await assertWhole(heading);
-      // The one unbroken word wraps rather than pushing the page wider than the viewport.
       await assertPageFits(page);
       await page.screenshot({
         path: testInfo.outputPath(`document-title-${doc.artifact.slug}-whole.png`),

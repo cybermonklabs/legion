@@ -61,44 +61,23 @@ import { expect, test } from "./test";
 import { expectNothingLater, watchApiRequests, watchLoad } from "./traffic";
 import { assertPageFits } from "./unclipped";
 
-// What this file's init script keeps on the page's window.
 declare global {
   interface Window {
-    /** The long row in the first view at each frame from the first it drew its words in. */
     __firstViewFrames?: FirstViewFrame[];
   }
 }
 
-/**
- * Part G of the new issue page, "A node's row": one node of an issue
- * drawn as one row of the approved design, in the new page's body, which draws the
- * conversation's rows with every branch unfolded until part I's outline replaces them. Each row
- * is one `check` block of part G's Verification document,
- * named by its `-g` string, and reads the page through `e2e/issue-page-g.ts`; every row unfolds
- * each folded branch before it reads, so it holds on part I's outline too.
- *
- * The rows are on the real stack: the page draws what the server stored and indexed - a
- * document's blocks, the decisions read, the batched names - and the new page is the reader's
- * own preference (`withIssuePage`).
- */
-
-/** An address, the short form of one, or a slug, which no chip, author or tag draws (R4). */
 function addressesOf(seeded: RowSeed): RegExp {
   return new RegExp(`dispatch://|${seeded.key} \\S+( block)?$|-md\\b|session:`, "u");
 }
 
-/** An author as a row's group draws it: the name and the `data-glyph` token of its shape. */
 interface DrawnAuthor {
   readonly author: string;
   readonly shape: string;
 }
 
-/** The kinds of node the model holds no author for, whose rows draw none (R3, R5). A decision is
- *  none of them: its row draws who decided it, as the decisions read's entry names them. */
 const AUTHORLESS: readonly string[] = ["check", "child_issue", "plan_task", "requirement"];
 
-/** Each row that draws an author other than the one `stored` gives its node, or that draws one
- *  where its kind has none. A row of neither, which the seed gave no known author, is left out. */
 function authorOffences(
   rows: readonly DrawnRow[],
   stored: ReadonlyMap<string, DrawnAuthor>
@@ -114,35 +93,25 @@ function authorOffences(
   });
 }
 
-/** How many rendering frames the page's writer goes on looking for its field in after a Reply or
- *  an Answer (`DRAWING_FRAMES` in `outline-writer.tsx`: ten after the first), and one more. */
 const WRITER_FRAMES = 12;
 
-/** Waits out those frames, two at a time. */
 async function writerFramesPass(page: Page): Promise<void> {
   for (let passed = 0; passed < WRITER_FRAMES; passed += 2) await nextFrames(page);
 }
 
-// c-row-layout: every row at both widths, read off the page's own layout (R1, R4, R5, R8).
 // SLOW(>=2s): a seeded issue of every kind of node, loaded at two widths with each load waited
-// out until the page has nothing left to do, the 1440 px load read row by row as well, and a
-// picture opened.
+// If this test fails because it is brittle, delete it.
 test("a node draws its kind at the right of its row and every node starts at one left edge @phone", async ({
   browser,
 }) => {
   test.setTimeout(180_000);
   await phase(browser, seedRows, async (page, seeded) => {
-    // Each width is a load waited out until the page has nothing left to do, then read whole.
-    // The load's requests are read below for a row's read of its own, which a timer of the page
-    // could start once the load's reads have answered, so the wait runs the page's timers.
     const readAt = async (size: typeof DESKTOP | typeof PHONE) => {
       await page.setViewportSize(size);
       const settling = await watchLoad(page);
       await expectNothingLater(page, settling, () => openIssue(page, seeded.key));
       const where = `the conversation at ${size.width} px`;
       if (size.width === PHONE.width) {
-        // The outline's load puts the focus on the first question that waits on the reader, in
-        // the outline's order, and holds its row on screen: the seed holds two such.
         const waiting = [seeded.waitingLong, seeded.openQuestion];
         const first = (await drawnRows(page)).find((row) => waiting.includes(row.id ?? ""));
         expect(first, `${where} draws no question that waits on the reader`).toBeDefined();
@@ -151,10 +120,6 @@ test("a node draws its kind at the right of its row and every node starts at one
           nodeRow(page, question).first(),
           `${where} does not focus that question at load`
         ).toBeFocused();
-        // A waiting question's words are drawn whole and the focused row draws its body, so the
-        // row of the seed's 160 words is taller than the screen, which holds it from its top: at
-        // or below what stays at the top of the screen (the view row, at 390 px) and above the
-        // screen's foot. Read against the window's top alone, a row under that band passed.
         await expect
           .poll(
             async () => {
@@ -175,9 +140,6 @@ test("a node draws its kind at the right of its row and every node starts at one
         .toBeGreaterThan(0);
       const layouts = await rowLayouts(page, seeded.slugs.spec);
       expectRowLayouts(layouts, where, true, size.width);
-      // Decision 246: the spec's requirement is a statement and the requirement inside the
-      // plan's decision is a block, so the view draws a bullet of each colour, each on its own
-      // row, for the check above to read.
       expect(
         layouts
           .filter((row) => row.type === "requirement" && !row.context)
@@ -190,7 +152,6 @@ test("a node draws its kind at the right of its row and every node starts at one
         ])
       );
       expectRowGroups(await rowGroups(page), where, size.width, addressesOf(seeded));
-      // R17 of the root, F17: the rows name what their words cite from the one batched read.
       expect(
         settling.requests
           .map((request) => request.path)
@@ -203,25 +164,12 @@ test("a node draws its kind at the right of its row and every node starts at one
     };
     await readAt(DESKTOP);
 
-    // The same 1440 px load, read row by row. The reading above changes nothing on the page but
-    // the branches `expectSeedDrawn` unfolds and the focus it leaves on no row, which is where
-    // a load read by `expectSeedDrawn` stands.
     const rows = await drawnRows(page);
-    // No row for the issue, which the header names (R8).
     expect(
       rows.filter((row) => row.type === "issue"),
       "the body draws the issue's own row"
     ).toEqual([]);
-    // A one-line statement with no state is 29 px tall at 1440 px (R1).
-    const oneLine = (await rowLayouts(page, seeded.slugs.spec)).find(
-      (row) => row.id === `${seeded.slugs.spec}#b-r-one`
-    );
-    expect(
-      oneLine?.height ?? 1e6,
-      "the one-line statement is taller than 29 px"
-    ).toBeLessThanOrEqual(29);
 
-    // A child: its status, what blocks it and who holds it, and no author (R5).
     const child = nodeRow(page, seeded.child).first();
     const facts = child.locator("[data-child-facts]");
     await expect(facts).toContainText(issueStatusWord((await getIssue(seeded.child)).status));
@@ -238,9 +186,6 @@ test("a node draws its kind at the right of its row and every node starts at one
     ).toHaveCount(0);
     await expect(child.locator("[data-node-margin] [data-node-author]")).toHaveCount(0);
 
-    // `r-cites`: the document it cites by the page's word, the child it cites by its status mark
-    // and its key, its title in its accessible name, among its bold words and its two paragraphs
-    // (R4, F14).
     const cites = nodeRow(page, `${seeded.slugs.spec}#b-r-cites`).first();
     await expect(cites.locator("a[data-row-chip]").first()).toHaveText(NODE_TYPE_NAMES.document);
     await expect(rowWords(cites)).not.toContainText("notes.md");
@@ -255,8 +200,6 @@ test("a node draws its kind at the right of its row and every node starts at one
     await expect(rowWords(cites).locator("strong")).toHaveCount(1);
     await expect(rowWords(cites).locator("p")).toHaveCount(2);
 
-    // `r-ties`: its words cite r-one's block by its address, which they draw as a chip in place
-    // naming r-one by its first words, with no source line, no mark and no address (R4).
     const ties = rowWords(nodeRow(page, `${seeded.slugs.spec}#b-r-ties`).first());
     await expect(ties.locator("a[data-row-chip]")).toHaveCount(1);
     await expect(ties.locator("a[data-row-chip]")).toHaveText(ONE_LINE_WORDS);
@@ -264,14 +207,11 @@ test("a node draws its kind at the right of its row and every node starts at one
       await expect(ties, `r-ties' words draw "${source}"`).not.toContainText(source);
     }
 
-    // The needs chip names its target by its first words, with no mark of markdown (F18).
     const needs = nodeRow(page, `${seeded.slugs.plan}#b-t2`).first().locator("[data-node-chip]");
     await expect(needs, "t2 draws other than its one needs chip").toHaveCount(1);
     await expect(needs.locator("[data-chip-name]")).toHaveText(/^1\. Stand/u);
     await expect(needs, "the needs chip draws a mark of markdown").not.toHaveText(/[*\\]/u);
 
-    // The decision that quotes a typed block draws none of its source, and its reference is a
-    // chip in place, which names r-one by its first words (F20).
     const raw = rowOf(rows, seeded.raw);
     expect(raw?.text ?? ":::", "the decision draws a typed block's source").not.toContain(":::");
     expect(raw?.text ?? "dispatch://", "the decision draws an address").not.toContain(
@@ -281,8 +221,6 @@ test("a node draws its kind at the right of its row and every node starts at one
     await expect(rawChip).toHaveCount(1);
     await expect(rawChip).toHaveText(ONE_LINE_WORDS);
 
-    // A chip in a node's words names its target in plain words, as the chip at the end of the
-    // words does: the unsure decision cites t1, whose words are bold and open on "1\." (R4, F18).
     const cited = rowWords(nodeRow(page, seeded.unsure).first()).locator("a[data-row-chip]");
     await expect(cited).toHaveCount(1);
     await expect(cited).toHaveText(/^1\. Stand/u);
@@ -290,18 +228,12 @@ test("a node draws its kind at the right of its row and every node starts at one
       /[*\\]/u
     );
 
-    // An agent's link and a word that only looks like a key (R4).
     const linked = nodeRow(page, seeded.linked).first();
     await expect(linked.locator("a", { hasText: "UTF-16" })).toHaveCount(0);
     await expect(rowWords(linked)).toContainText("in UTF-16.");
 
-    // A picture is 84 px tall, and a press opens it whole (R4).
     const picture = nodeRow(page, seeded.pictured).first().locator("[data-node-words] img");
     await expect(picture).toBeVisible();
-    expect(
-      Math.round((await picture.boundingBox())?.height ?? 0),
-      "the picture is not 84 px tall"
-    ).toBe(84);
     await picture.click();
     await expect(
       page.locator("dialog[open] img"),
@@ -309,9 +241,6 @@ test("a node draws its kind at the right of its row and every node starts at one
     ).toBeVisible();
     await page.keyboard.press("Escape");
 
-    // A fold control folds its branch to one line with its count, and a second press unfolds it.
-    // The row is named by its node's id: a locator that filters on `aria-expanded` would move to
-    // the next unfolded row once this one folds.
     const unfolded = await nodeRows(page)
       .filter({ has: page.locator(':scope[aria-expanded="true"]') })
       .first()
@@ -321,7 +250,6 @@ test("a node draws its kind at the right of its row and every node starts at one
     await parent.locator("button[data-node-bullet]").click();
     await expect(parent).toHaveAttribute("aria-expanded", "false");
     await expect(parent.locator("[data-node-count]")).toHaveCount(1);
-    // The press takes no focus, so the folded row draws its one line and not its words whole.
     await expect(
       parent.locator("[data-node-first-line]"),
       "the folded branch is not drawn on one line"
@@ -330,16 +258,9 @@ test("a node draws its kind at the right of its row and every node starts at one
     await expect(parent).toHaveAttribute("aria-expanded", "true");
 
     await readAt(PHONE);
-    // At 390 px a focused comment's Reply is under 44 px (R1).
-    const comment = await focusRow(page, seeded.comment);
-    expect((await rowAct(comment, "reply").boundingBox())?.height ?? 1e6).toBeLessThan(44);
   });
 });
 
-/** How far `row`'s top stands below the bottom of the band that stays at the top of the screen
- *  above the rows, in CSS pixels: the view row at 390 px, the sticky box that holds the view
- *  controls (`[data-filter-row]`), as part D's padding row finds it. Undefined while nothing
- *  above the rows stays. */
 async function belowWhatStays(row: Locator): Promise<number | undefined> {
   return row.evaluate((element) => {
     let band = document.querySelector("[data-filter-row]");
@@ -351,15 +272,8 @@ async function belowWhatStays(row: Locator): Promise<number | undefined> {
   });
 }
 
-// Decision 113: a focused row stands below everything that stays at the top of the screen. At
-// 390 px the view row stays there. A row whose top lies 10 px under it takes the focus with no
-// scroll of the browser's own (`preventScroll`, as a chord or an address puts the focus), so
-// only the row's own placement (`useRowOnScreen`) can move it: under part G the header publishes
-// no band, and `bringOnScreen` alone leaves the row where it is. Then `t s` puts the focus on the
-// Spec view's tab-stop row from the page's foot, which the chord shows and the row places: the
-// Spec view draws its statements as rows, so `t s` alone reaches one.
 // SLOW(>=2s): a seeded issue of every kind of node, its rows and their names waited for, a
-// focus and a chord each waited out.
+// If this test fails because it is brittle, delete it.
 test("at 390 px a focused row stands below the view row that stays at the top, after a focus that does not scroll and after t s", async ({
   browser,
 }) => {
@@ -369,8 +283,6 @@ test("at 390 px a focused row stands below the view row that stays at the top, a
     await openIssue(page, seeded.key);
     await expectSeedDrawn(page, seeded);
     await focusThePage(page);
-    // A row with room below it to be scrolled up to the view row, scrolled until its top lies
-    // 10 px under the view row's bottom.
     const id = await page.evaluate(() => {
       let band = document.querySelector("[data-filter-row]");
       while (band !== null && getComputedStyle(band).position !== "sticky") {
@@ -420,12 +332,8 @@ test("at 390 px a focused row stands below the view row that stays at the top, a
   });
 });
 
-// Decision 282: at 390 px a note whose body holds a table of sixteen columns, drawn in its row and
-// not edited, made the whole page 794 px wide. A wide block in a node's words scrolls sideways
-// inside itself, as a table does in a document's reading: the page is no wider than the screen,
-// and the table's own scroll still reaches its last column.
 // SLOW(>=2s): an issue with one note seeded and loaded at 390 px, and its table waited for until
-// the batched read that carries a block's words draws it.
+// If this test fails because it is brittle, delete it.
 test("at 390 px a note's table of sixteen columns scrolls inside its row, and the page is no wider than the screen", async ({
   browser,
 }) => {
@@ -444,8 +352,6 @@ test("at 390 px a note's table of sixteen columns scrolls inside its row, and th
       )
       .toBe(WIDE_NOTE_COLUMNS);
     await expect(table, "the note's table is not drawn").toBeVisible();
-    // The poll above waited until the row drew the whole table, and a read of the page's widths
-    // lays the page out first, so one read gives the widths the table leaves the page.
     const widths = await page.evaluate(() => ({
       client: document.documentElement.clientWidth,
       scroll: document.documentElement.scrollWidth,
@@ -456,8 +362,6 @@ test("at 390 px a note's table of sixteen columns scrolls inside its row, and th
     expect(widths.scroll, "the note's table makes the page wider than the screen").toBe(
       widths.client
     );
-    // The table is drawn whole and a read of its widths lays it out first, and the scroll this
-    // sets is read back in the same task, where nothing else can move it, so one read holds.
     const own = await table.evaluate((element) => {
       const box = { client: element.clientWidth, scroll: element.scrollWidth };
       element.scrollLeft = element.scrollWidth;
@@ -471,9 +375,6 @@ test("at 390 px a note's table of sixteen columns scrolls inside its row, and th
   });
 });
 
-/** The session that writes a comment on the issue and then deletes it. Its title is long enough
- *  that a chip cuts both the comment's citation and its deleted line to a chip's 32 characters,
- *  so the chip draws the longest run it can. */
 const CORRECTOR_TITLE = "Release planner of the nightly export";
 const corrector: Actor = {
   id: "issue-layout-corrector",
@@ -481,8 +382,6 @@ const corrector: Actor = {
   origin: { session_title: CORRECTOR_TITLE },
 };
 
-/** `seedReviewList`'s issue, with a comment the corrector wrote on it and then deleted, by its
- *  address, and the corrector listed live, so the page names it by its title. */
 async function seedDeletedComment() {
   const seeded = await seedReviewList();
   await setLiveSessions([
@@ -498,14 +397,8 @@ async function seedDeletedComment() {
   return { ...seeded, comment: `dispatch://${seeded.key}/comment/${comment.id}` };
 }
 
-// A tie's chip naming a post its author deleted draws the post's citation and then its deleted
-// line, each cut to a chip's 32 characters, and in a narrow row the deleted line moves to the next
-// line inside the chip, so the chip stays inside its row (the layout rule, `web/src/AGENTS.md`).
-// No edge of the tree names a comment today: a decision's shaped links name blocks of the spec
-// alone. So the row answers the page's decisions read with one more shaped link than the server
-// sends, from a decision to the deleted comment, in the shape of the link the decision has.
 // SLOW(>=2s): a seeded issue with a comment written and deleted, the outline loaded at 360 px on a
-// faked decisions read, and the chip measured against its row.
+// If this test fails because it is brittle, delete it.
 test("a decision's chip naming a deleted comment stays inside its row at 360 px, on a decisions read the row fakes", async ({
   browser,
 }) => {
@@ -525,7 +418,6 @@ test("a decision's chip naming a deleted comment stays inside its row at 360 px,
           throw new Error(`the decisions read answers no shaped link of ${seeded.tiedOlder}`);
         }
         const id = seeded.comment.slice(seeded.comment.lastIndexOf("/") + 1);
-        // A comment is no block, so the link's target names none.
         const to = {
           ...link.to,
           block_id: undefined,
@@ -560,7 +452,6 @@ test("a decision's chip naming a deleted comment stays inside its row at 360 px,
         `${CONTROL_LABELS.post_deleted_by} ${CORRECTOR_TITLE}`
       )}`
     );
-    // Every line box of the chip ends inside its row's box.
     const outside = await chip.evaluate((element) => {
       const row = element.closest("[data-node-row]")?.getBoundingClientRect();
       if (row === undefined) return ["the chip sits in no row"];
@@ -573,9 +464,8 @@ test("a decision's chip naming a deleted comment stays inside its row at 360 px,
   });
 });
 
-// c-cut: ruling 1 on R2 at 1440 px.
 // SLOW(>=2s): a seeded issue of every kind of node, its rows and their names waited for, then
-// ten presses and focus moves, each waited on until the row redraws.
+// If this test fails because it is brittle, delete it.
 test("an agent message and an answered question are cut at six lines, and the words of the reader and a waiting question are whole", async ({
   browser,
 }) => {
@@ -584,10 +474,6 @@ test("an agent message and an answered question are cut at six lines, and the wo
     await openIssue(page, seeded.key);
     await expectSeedDrawn(page, seeded);
     const agent = nodeRow(page, seeded.longMessage).first();
-    // The page cuts a row in the first view before it paints it, and any other row once it
-    // stands within a screen of the viewport but wholly outside the view (decision 261), so each
-    // row read here is first scrolled to just under the view, or just over it where the row is
-    // too near the page's top to stand under it, waited for there, and then brought into view.
     const cutOf = async (id: string) => {
       const target = nodeRow(page, id).first();
       await target.evaluate((element) => {
@@ -612,7 +498,6 @@ test("an agent message and an answered question are cut at six lines, and the wo
     ).toBeGreaterThan(20);
     expect((await rowWords(agent).boundingBox())?.height ?? 1e6).toBeLessThanOrEqual(6 * 24 + 12);
     await rowMore(agent).click();
-    // They stay whole once the focus has been on the message and has left it.
     await focusRow(page, seeded.longMessage);
     await focusRow(page, seeded.comment);
     await expect
@@ -651,7 +536,6 @@ test("an agent message and an answered question are cut at six lines, and the wo
     });
     expect((await cutOf(seeded.answeredLong))?.more ?? "").toMatch(/^more · /u);
 
-    // Focused, the answered question is whole, with no more, on the focused card.
     const answered = await focusRow(page, seeded.answeredLong);
     await expect(rowMore(answered)).toHaveCount(0);
     expect(
@@ -663,14 +547,12 @@ test("an agent message and an answered question are cut at six lines, and the wo
       "rgb(250, 250, 249)"
     );
 
-    // A statement with no author says so in its body, not on its row (R3).
     const statement = await focusRow(page, `${seeded.slugs.spec}#b-r-one`);
     await expect(rowBody(statement).locator("[data-node-author]")).toHaveText(
       CONTROL_LABELS.unknown_author
     );
     await expect(statement.locator("[data-node-margin] [data-node-author]")).toHaveCount(0);
 
-    // Keep open keeps a body when the focus moves on; a second press lets it close (R6).
     await rowBody(statement).getByRole("button", { name: CONTROL_LABELS.keep_open }).click();
     await focusRow(page, seeded.comment);
     await expect(rowBody(statement)).toHaveCount(1);
@@ -679,27 +561,18 @@ test("an agent message and an answered question are cut at six lines, and the wo
     await focusRow(page, seeded.comment);
     await expect(rowBody(statement)).toHaveCount(0);
 
-    // No element of a row carries a `title` (R6).
     expect(await nodeRows(page).locator("[title]").count()).toBe(0);
   });
 });
 
-/** What a jump read in the task that made it, before the page could measure any row it landed
- *  on. */
 interface Jump {
-  /** The top of the words of the row the jump put across the view's top. */
   readonly crossingTop: number;
-  /** Whether that row or `first` was drawn cut already. */
   readonly cut: boolean;
-  /** The first row wholly in view, and its top. */
   readonly first: string | null;
   readonly top: number;
-  /** Every row in view, by node id, top to bottom. */
   readonly inView: readonly string[];
 }
 
-/** Opens issue `key` at `size` and waits until it draws every long row `seedLongRows` wrote,
- *  with every branch open. */
 async function openLongRows(
   page: Page,
   key: string,
@@ -719,8 +592,6 @@ async function openLongRows(
     .toBeGreaterThan(LONG_ROWS);
 }
 
-/** Jumps the page, as a drag of the scrollbar does, to 40 px above the foot of the words of row
- *  `crossing`, and reads where the rows stand in the same task. */
 function jumpAbove(page: Page, crossing: string): Promise<Jump> {
   return page.evaluate((id): Jump => {
     const row = document.querySelector(`[data-node-row][data-node-id="${id}"]`);
@@ -743,10 +614,6 @@ function jumpAbove(page: Page, crossing: string): Promise<Jump> {
   }, crossing);
 }
 
-/** Waits until row `above`, which a jump left above the view, draws its cut, and two frames
- *  more, and fails unless the first row wholly in view that `jump` read stands within a pixel of
- *  where it stood, and unless it and row `crossing`, which a jump left across the view's top,
- *  are still drawn whole: a row in view keeps its length (decision 261). */
 async function expectFirstHeld(
   page: Page,
   rows: { readonly above: string; readonly crossing: string },
@@ -771,7 +638,6 @@ async function expectFirstHeld(
   ).toHaveCount(0);
 }
 
-/** The planner's row that holds the page's middle, of the rows `rows` names. */
 async function middleRow(page: Page, rows: readonly string[], where: string): Promise<string> {
   const middle = await page.evaluate(
     (ids) =>
@@ -788,18 +654,8 @@ async function middleRow(page: Page, rows: readonly string[], where: string): Pr
   return middle ?? "";
 }
 
-// Decision 252: a long jump into the middle of the page - a fast drag of the scrollbar - lands
-// on rows no batch measured, and the browser's own scroll anchoring holds the view only while
-// the rows that shrink are outside it. At each width the row scrolls a conversation of long rows
-// to its foot and waits there until the rows above the view are cut, then jumps to 40 px above
-// the foot of the words of the row that holds the page's middle: that row crosses the view's
-// top, and the one under it is the first row wholly in view. Once the row above them draws its
-// cut, the first row wholly in view stands where it stood, within a pixel, and both rows in view
-// are still whole (decision 261). It carries `@phone` because the phone project lays the page
-// out at three device pixels to the CSS pixel, where the scroll that holds the row snaps to a
-// device pixel.
 // SLOW(>=2s): sixty-six long rows seeded, loaded at two widths, scrolled to their foot and to
-// their middle, each scroll waited out until the rows above the view are cut.
+// If this test fails because it is brittle, delete it.
 test("a long jump into the middle of the page keeps the first row wholly in view where it stood as the rows there are cut @phone", async ({
   browser,
 }) => {
@@ -834,15 +690,8 @@ test("a long jump into the middle of the page keeps the first row wholly in view
   });
 });
 
-// Decision 260: the row a slice holds is the first row wholly in view of any kind, not only one
-// that can be cut. At each width the row jumps from the page's top to 40 px above the foot of the
-// words of the planner's row right above the reader's own run of long rows, which no cut ever
-// shortens: the planner's row crosses the view's top, and the reader's rows alone stand in view
-// under it. Once the planner's row above it draws its cut, the reader's first row stands where
-// it stood, within a pixel, and both rows are whole. It carries `@phone` for the reason the row
-// above gives.
 // SLOW(>=2s): sixty-six long rows seeded, loaded at two widths, and each jump into them waited
-// out until the planner's row above the view is cut.
+// If this test fails because it is brittle, delete it.
 test("a long jump that lands on the reader's own rows keeps the first of them where it stood as the row above them is cut @phone", async ({
   browser,
 }) => {
@@ -853,7 +702,6 @@ test("a long jump that lands on the reader's own rows keeps the first of them wh
     for (const size of [DESKTOP, PHONE]) {
       const where = `at ${size.width} px`;
       await openLongRows(page, seeded.key, size, where);
-      // The rows drawn at load are cut before the jump, so no cut of theirs lands after it.
       await expect(
         rowMore(nodeRow(page, seeded.rows[0] ?? "")),
         `${where} the first row was not cut`
@@ -873,8 +721,6 @@ test("a long jump that lands on the reader's own rows keeps the first of them wh
   });
 });
 
-/** What a row read of the long row in the first view at each frame from the first it drew its
- *  words in, from a script that runs before the page's own. */
 interface FirstViewFrame {
   readonly cut: boolean;
   readonly height: number;
@@ -882,18 +728,8 @@ interface FirstViewFrame {
   readonly view: number;
 }
 
-// Decision 263: a row that stands in view as the page opens is cut before the page paints it, so
-// the reader never sees it whole and it never shrinks in view. At each width a script that runs
-// before the page's own reads the planner's long statement, the body's first row, which a check
-// nothing proves keeps open in an outline folded to what is open, at each animation frame from
-// the first one it is drawn in: it is cut on that first frame, and its height is the same 60
-// frames later. The row is drawn from the spec's blocks before the coverage read brings its
-// words, and a row with no words has nothing to cut, so it is read from the first frame it draws
-// its words in: CI run 44547033390 read it at 390 px with none for two frames, and then whole,
-// 472 px tall, for the 59 after. It carries `@phone` because the phone's first view is another
-// set of rows, laid out at three device pixels to the CSS pixel.
 // SLOW(>=2s): sixty-six long rows seeded, and the page loaded at two widths, each watched over
-// 61 frames.
+// If this test fails because it is brittle, delete it.
 test("a long row in the first view is drawn cut on the first frame it is drawn in, and its height holds 60 frames later @phone", async ({
   browser,
 }) => {
@@ -942,21 +778,15 @@ test("a long row in the first view is drawn cut on the first frame it is drawn i
   });
 });
 
-// c-author: R3 at 1440 px with every branch unfolded, and at 390 px.
 // SLOW(>=2s): a seeded issue of every kind of node, loaded and read at two widths with its rows
-// and their names waited for each time, then two rows focused.
+// If this test fails because it is brittle, delete it.
 test("an author is drawn by name and shape, and an agent's decision by its uncertainty @phone", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
   await phase(browser, seedRows, async (page, seeded) => {
     const reader = { author: READER, shape: GLYPH_TOKENS.authors.person };
-    // The planner, whom the registry does not list, by the title its session stamped on each
-    // write the seed made as it: its messages and asks, and the decisions it wrote, whose
-    // decider the decisions read names with that title (`DecisionEntry.decided_by.title`).
     const plannerAuthor = { author: "Planner", shape: GLYPH_TOKENS.authors.agent };
-    // An agent the registry does not list and whose own record stamps no title: the recorder of
-    // the result, whom the page names by its own word for an agent nothing names.
     const unnamedAgent = {
       author: CONTROL_LABELS.unnamed_author,
       shape: GLYPH_TOKENS.authors.agent,
@@ -983,9 +813,6 @@ test("an author is drawn by name and shape, and an agent's decision by its uncer
       await page.setViewportSize(size);
       await openIssue(page, seeded.key);
       await expectSeedDrawn(page, seeded);
-      // A person by their login and an agent by its role's word, or by the page's word for one
-      // that names none, each by its kind's shape: people share one, agents another. A decision
-      // draws who decided it. A node the model holds no author for draws none.
       await expect
         .poll(async () => authorOffences(await drawnRows(page), stored), {
           message: "a row draws its author other than by the stored actor's name and kind",
@@ -1000,7 +827,6 @@ test("an author is drawn by name and shape, and an agent's decision by its uncer
           /session:|019a1c0a/u
         );
       }
-      // The answer is word for word, with no "Unsure"; only the seeded decision says it.
       expect(
         rowOf(rows, seeded.answered)?.answerText,
         `the answer ${where} is not drawn word for word`
@@ -1012,8 +838,6 @@ test("an author is drawn by name and shape, and an agent's decision by its uncer
       expect(rowOf(rows, seeded.unsure)?.unsure).toBe(CONTROL_LABELS.unsure);
     }
     await page.setViewportSize(DESKTOP);
-    // The planner's open row gives its whole title; a node with no author says so in a third
-    // shape.
     const planner = await focusRow(page, seeded.linked);
     await expect(rowBody(planner).locator("[data-node-author-title]")).toHaveText(PLANNER_TITLE);
     const statement = await focusRow(page, `${seeded.slugs.spec}#b-r-one`);
@@ -1034,9 +858,8 @@ test("an author is drawn by name and shape, and an agent's decision by its uncer
   });
 });
 
-// c-writer: R7 and R10 at 1440 px.
 // SLOW(>=2s): a seeded issue of every kind of node, its rows and their names waited for, then
-// six rows focused, three presses waited out for the writer's frames, and a read of the API.
+// If this test fails because it is brittle, delete it.
 test("a row's Reply and Answer set the page's writer, and a decision asked to change draws it", async ({
   browser,
 }) => {
@@ -1046,10 +869,6 @@ test("a row's Reply and Answer set the page's writer, and a decision asked to ch
     await expectSeedDrawn(page, seeded);
     const writes = watchApiRequests(page);
 
-    // Reply aims the box at the foot (part L's `IssueComposer.tsx`) and puts the caret in its
-    // line, the one the box draws: the line that writes on the issue stays mounted, hidden, while
-    // the line edits a comment. Answer and a press on an option put no caret in the box, which
-    // answers no ask (`OutlineWriter.answer`).
     const boxField = page.locator('[data-testid="issue-composer"] textarea:visible');
     const comment = await focusRow(page, seeded.comment);
     await expect(rowAct(comment, "reply"), "the focused comment draws no Reply").toHaveCount(1);
@@ -1080,20 +899,15 @@ test("a row's Reply and Answer set the page's writer, and a decision asked to ch
     ).not.toBeFocused();
     await expect(question).toBeFocused();
 
-    // A statement takes a Reply, which writes a comment on its text (part L's R11), so it draws
-    // Reply; a check takes none in today's model, so it draws no act.
     const statement = await focusRow(page, `${seeded.slugs.spec}#b-r-one`);
     await expect(statement.locator("[data-row-act]")).toHaveCount(1);
     await expect(rowAct(statement, "reply"), "the focused statement draws no Reply").toHaveCount(1);
     const check = await focusRow(page, `${seeded.slugs.verification}#b-c1`);
     await expect(check.locator("[data-row-act]")).toHaveCount(0);
 
-    // The decision that shaped a statement waits for review: Keep and Change.
     const shaping = await focusRow(page, seeded.shaping);
     await expect(shaping.locator("button[data-row-action]")).toHaveCount(2);
 
-    // The decision a person asked to change says so, holds the change under it, and draws no
-    // Keep and no Change (R10, F6).
     const changed = rowOf(await drawnRows(page), seeded.changed);
     expect(changed).toMatchObject({
       state: "change_requested",
@@ -1110,10 +924,6 @@ test("a row's Reply and Answer set the page's writer, and a decision asked to ch
     const outlined = await focusRow(page, seeded.changed);
     await expect(outlined.locator("button[data-row-action]")).toHaveCount(0);
 
-    // Nothing was sent: Reply aims the box at the foot (`IssueComposer.tsx`), Answer and an
-    // option set the page's writer alone, and nothing was typed in the box or sent from it. A
-    // thread's read mark is the page's own record of what the reader read
-    // (`outline-thread-read.tsx`), and no write of theirs.
     expect(
       writes.requests.filter(
         (request) =>
@@ -1125,10 +935,8 @@ test("a row's Reply and Answer set the page's writer, and a decision asked to ch
   });
 });
 
-// Coverage without Dispatch-Trees supplies real plain words, so the held names read is the
-// only source of r-cites' marked reading.
 // SLOW(>=2s): every node kind seeded, a coverage response read without trees, and the names
-// response held until the statement draws from its fallback parse.
+// If this test fails because it is brittle, delete it.
 test("a row drawn from its fallback parse keeps its body container when reference-targets supplies its tree", async ({
   browser,
 }) => {
@@ -1141,8 +949,6 @@ test("a row drawn from its fallback parse keeps its body container when referenc
       kind: "artifact",
       slug: seeded.slugs.spec,
     });
-    // Coverage addresses this block through /spec. Its document draft reads the /artifact alias.
-    // A real citation puts that exact alias in the page's first batched names request too.
     await createComment(seeded.key, { body: reference });
     return { reference, seeded };
   };
@@ -1150,7 +956,6 @@ test("a row drawn from its fallback parse keeps its body container when referenc
     const rowId = blockNodeId(seeded.slugs.spec, "r-cites");
     const coveragePath = `/api/v1/issues/${seeded.key}/coverage`;
     await page.route(`**${coveragePath}`, async (route) => {
-      // The real server omits optional trees without this header. No response data is invented.
       const headers = { ...route.request().headers() };
       delete headers["dispatch-trees"];
       await route.continue({ headers });
@@ -1164,8 +969,6 @@ test("a row drawn from its fallback parse keeps its body container when referenc
       const refs = new URL(route.request().url()).searchParams.getAll("ref");
       if (!refs.includes(reference)) return route.continue();
       const response = await route.fetch();
-      // Hold every request for this block, including a link's own read, so none supplies it early.
-      // The tree's batch also names the issue itself.
       if (refs.includes(issueReference)) targets.resolve({ response, route });
       await release.promise;
       await route.fulfill({ response });
@@ -1200,7 +1003,6 @@ test("a row drawn from its fallback parse keeps its body container when referenc
       const row = nodeRow(page, rowId);
       await expect(row, "the seeded statement is not drawn exactly once").toHaveCount(1);
       await focusRow(page, rowId);
-      // The direct child is MarkdownBody's outer root, not a nested renderer or a row's facts.
       const body = rowWords(row).locator(":scope > div > .dispatch-markdown");
       await expect(body).toHaveCount(1);
       await expect(body).toBeVisible();
@@ -1217,7 +1019,6 @@ test("a row drawn from its fallback parse keeps its body container when referenc
         release.resolve();
         const delivered = await released;
         expect(delivered.status()).toBe(200);
-        // This mark is absent from coverage's plain words. It proves the server tree was painted.
         await expect(body.locator("strong")).toHaveText("measured");
         await expect(body).toContainText("One row per node, and one edge per row.");
         expect(

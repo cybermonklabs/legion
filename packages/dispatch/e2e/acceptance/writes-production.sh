@@ -1,60 +1,4 @@
 #!/usr/bin/env bash
-# Measures in production how long the server takes to answer the writes people make (INFRA-6722's
-# write path, judged by R2's write limit): for each route ROUTES names, the access log's lines of
-# one window, read from the deployment's container logs, and their time on the server.
-#
-# Inputs: ROUTES, `;`-separated `METHOD route-template` pairs, each route as the access log's
-# `route` field writes it (`POST /api/v1/issues;PATCH /api/v1/issues/{key}`); CALLER, `all` or
-# `user` (a signed-in person, the line's `caller_kind=user`); one window, either FROM and TO, or
-# MERGE_SHA and HOURS; LOGGING_PROJECT, the project that holds the deployment's container logs;
-# MIN_N, the fewest lines a verdict reads (default 200); LOGGING_NAMESPACE, the Kubernetes
-# namespace of the deployment (default `dispatch`; lib.sh's container_log reads it). LOG_FILE,
-# for writes-production.test.sh only, is read in place of `gcloud logging read`: the log entries
-# of the window, of any route, each a line `<timestamp>\t<insertId>\t<text>` as
-# `gcloud logging read --format='value(timestamp,insertId,textPayload)'` writes it.
-#
-# The window: FROM and TO, each UTC to the second (YYYY-MM-DDTHH:MM:SSZ), read as
-# FROM <= timestamp < TO. Or MERGE_SHA and HOURS: /healthz's `fleet_commit` at DISPATCH_URL must
-# carry MERGE_SHA by GitHub's compare (`identical` or `ahead`), and the window is the HOURS from
-# the moment production began to serve a build that carries it, counted across every later build
-# that carries it too. The server writes `msg="dispatch: every live server process serves one
-# build; announced it"` with the build's `commit` when every live server process serves one build
-# (packages/envoy/internal/dispatch/startup/started.go). The look reads every such line since
-# MERGE_SHA was committed, newest first, and the window starts at the oldest of the unbroken run
-# of them, back from the newest, whose commits carry MERGE_SHA: a deploy of a later build that
-# carries it does not start the window again, and a build that does not (a rollback) ends the run.
-# A fraction of a second of the line's time counts as a whole one. Where the log holds no such
-# line, FLEET_SINCE starts the window where its FLEET_COMMIT carries MERGE_SHA, as the line a look
-# that waits ends on names them; else the window starts now.
-#
-# Cloud Logging's paged read can return one entry twice (four reads of one week of creates on
-# 2026-12-18 each wrote 1,885 lines of 1,884 entries, a different entry twice each time), so the
-# look counts each entry, by its timestamp and insertId, once.
-#
-# A line counts for a route where its head, the first ` msg="dispatch: request" method=M route=R
-# path=` of it, names that method and route exactly, and, for CALLER=user, the `caller_kind`
-# right after its path is `user`. Its timings are the last run of ` status=S elapsed_ms=E bytes=B
-# db_ms=D db_calls=C db_wait_ms=W` in it once every quoted value is blanked: a client writes text
-# that can hold such a run only in a quoted value (its user agent, before the handler's run; its
-# Dispatch-Web-Build header, written as `web_build` after it), since the log quotes every value
-# that holds a space, an `=` or a quote. A percentile is the value at rank ceil(q n) of the n
-# values in ascending order. Every line counts, whatever its status.
-#
-# Output, one line per route:
-#   <M> <route> caller=<c> from=<t> to=<t> n=<n> ok=<pct> p50=<ms> p95=<ms> p99=<ms>
-#     db_calls_p50=<n> db_calls_p95=<n> db_share=<x.xx> verdict=<PASS|OVER|UNKNOWN>
-# `ok` is the share of lines answered 2xx, in percent; `db_share` the mean over lines with a
-# non-zero elapsed_ms of db_ms / elapsed_ms, at most 1. PASS is p95 <= 500 and p99 <= 2,000;
-# OVER is either over. Fewer than MIN_N lines is UNKNOWN, written
-# `verdict=UNKNOWN: <n> lines, fewer than <MIN_N>`, with `-` for each value no line gives: an
-# empty set is never PASS. A window still to end, and a fleet that does not carry MERGE_SHA, end
-# on a line that says when to read again and exit 3: `production's fleet has carried <merge> since
-# <from> (<what started it>): read again at or after <to> with FLEET_SINCE=<from>
-# FLEET_COMMIT=<commit>`, or `production's fleet serves <commit>, which does not carry <merge>`.
-#
-# Exit codes: 0 every route PASS; 1 a route OVER; 2 the look cannot measure (a route UNKNOWN, an
-# input unset or malformed, a `gcloud logging read` that fails, a line of a route without its
-# timings, no answer from /healthz); 3 a look that waits. Exit 1 comes before exit 2.
 
 set -euo pipefail
 set +x
@@ -89,8 +33,6 @@ if [[ -n "${LOG_FILE:-}" ]]; then
   [[ -r "$LOG_FILE" ]] || cannot_measure "LOG_FILE $LOG_FILE is not a readable file"
 fi
 
-# The routes, each a method of capital letters and a route template that starts with / and holds
-# no space or quote, as the access log writes both bare.
 declare -a methods=() templates=()
 IFS=';' read -r -a pairs <<<"$ROUTES"
 for pair in "${pairs[@]}"; do
@@ -104,8 +46,6 @@ done
 work_dir
 trap 'rm -rf "$work"' EXIT
 
-# carried COMMIT: sets `carried`, yes where COMMIT carries MERGE_SHA and no where it does not, by
-# GitHub's compare (lib.sh's carries), asking GitHub once for each commit.
 declare -A carrying=()
 carried() {
   if [[ -z "${carrying[$1]:-}" ]]; then
@@ -115,10 +55,6 @@ carried() {
   carried="${carrying[$1]}"
 }
 
-# carried_since NOW: sets `since_s`, the start of the window of MERGE_SHA in seconds since the
-# epoch, and `since_by`, what started it, as the header says: the oldest announcement of the
-# unbroken run of builds that carry MERGE_SHA, read back to the time MERGE_SHA was committed; else
-# FLEET_SINCE where FLEET_COMMIT carries it; else NOW.
 # shellcheck disable=SC2034 # `epoch` reads `whole` through its name
 carried_since() {
   local merged time text commit whole fraction
@@ -164,7 +100,6 @@ carried_since() {
   since_by="now: the log holds no announcement since $merged of a build that carries it"
 }
 
-# The window, FROM <= timestamp < TO.
 if [[ -n "${FROM:-}${TO:-}" ]]; then
   [[ -z "${MERGE_SHA:-}${HOURS:-}" ]] || cannot_measure "give one window: FROM and TO, or MERGE_SHA and HOURS"
   [[ -n "${FROM:-}" && -n "${TO:-}" ]] || cannot_measure "FROM and TO come together"
@@ -201,7 +136,6 @@ fi
 ((from_s < to_s)) || cannot_measure "the window from $from to $to is empty"
 readonly from to from_s to_s
 
-# A window that has not ended holds only some of its lines: the look waits for it.
 if [[ -z "${LOG_FILE:-}" ]] && (($(now) < to_s)); then
   if [[ -n "${MERGE_SHA:-}" ]]; then
     printf "production's fleet has carried %s since %s (%s): read again at or after %s with FLEET_SINCE=%s FLEET_COMMIT=%s\n" \
@@ -212,10 +146,6 @@ if [[ -z "${LOG_FILE:-}" ]] && (($(now) < to_s)); then
   exit 3
 fi
 
-# route_lines M R: the timings of each entry of route R by method M in $work/log, each entry a
-# line `<timestamp>\t<insertId>\t<text>` and counted once, into $work/timings as
-# `status elapsed_ms db_ms db_calls`, one line each. A line that is not an entry, or an entry of
-# the route without its run of timings, ends the look, which cannot measure.
 # shellcheck disable=SC2016 # the awk program names awk variables, not shell ones
 route_lines() {
   awk -v method="$1" -v route="$2" -v caller="$kind" -v bad="$work/bad" '
@@ -266,12 +196,8 @@ route_lines() {
   }
 }
 
-# rank_of N Q: ceil(Q/100 N), the rank of the Qth percentile among N values.
 rank_of() { printf '%s' $((($2 * $1 + 99) / 100)); }
 
-# column_at COLUMN RANK: the value at RANK of $work/timings' COLUMN in ascending order. The last
-# awk reads all sort writes: one that stopped at RANK would end sort on SIGPIPE once sort's output
-# passes the pipe's buffer, and pipefail would end the look with 141.
 column_at() {
   awk -v c="$1" '{ print $c }' "$work/timings" | sort -n | awk -v r="$2" 'NR == r { v = $0 } END { print v }'
 }
@@ -282,7 +208,6 @@ for i in "${!methods[@]}"; do
   if [[ -n "${LOG_FILE:-}" ]]; then
     cp "$LOG_FILE" "$work/log"
   else
-    # access_log's read, with each entry's timestamp and insertId before its text.
     terms=("textPayload:\"msg=\\\"dispatch: request\\\"\"" "textPayload:\"method=$method route=$route \""
       "timestamp>=\"$from\"" "timestamp<\"$to\"")
     [[ "$kind" == all ]] || terms+=("textPayload:\"caller_kind=$kind \"")

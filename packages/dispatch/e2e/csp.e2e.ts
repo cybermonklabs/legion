@@ -25,23 +25,14 @@ import { seedReviewRoutes } from "./review-seed";
 import { expect, test } from "./test";
 import { withAlice } from "./users";
 
-/** The report route every page's policy names in its `report-uri`. */
 const REPORT_ROUTE = "/api/csp-reports";
 
-/** The directives a browser reports a script element's source under: `script-src-elem`, which an
- *  engine that has it checks a script element against, and `script-src`, which an engine without
- *  it names instead. */
 const SCRIPT_DIRECTIVES = new Set(["script-src-elem", "script-src"]);
 
-/** A script origin the policy does not allow. It is on loopback, so no name is looked up and no
- *  request leaves the machine, and nothing listens on port 9, so no script loads. */
 const PROBE_ORIGIN = "http://127.0.0.2:9";
 
-/** A hash source, the form the policy gives each inline script of the page. */
 const HASH_SOURCE = /^'sha256-[A-Za-z0-9+/]+={0,2}'$/;
 
-/** What a browser writes in a report's blocked address for what is no address, kept as written,
- *  as Dispatch's report route keeps it (`cspBlockedKeywords`, routes/csp_reports.go). */
 const BLOCKED_KEYWORDS = new Set([
   "inline",
   "eval",
@@ -53,10 +44,6 @@ const BLOCKED_KEYWORDS = new Set([
   "filesystem",
 ]);
 
-/** The origin of `blocked`, an event's `blockedURI`, as Dispatch's report route logs it and as an
- *  entry of `e2e/csp-known-reports.ts` names it: a keyword as it is; nothing as `none`; an http,
- *  https, ws or wss address as its scheme, host and port; any other address as its scheme alone;
- *  anything else as `other`. */
 function blockedOrigin(blocked: string): string {
   if (blocked === "") return "none";
   if (BLOCKED_KEYWORDS.has(blocked)) return blocked;
@@ -72,7 +59,6 @@ function blockedOrigin(blocked: string): string {
   }
 }
 
-/** One violation a page raised, as the init script below keeps it. */
 interface Violation {
   readonly directive: string;
   readonly blocked: string;
@@ -81,16 +67,10 @@ interface Violation {
 
 declare global {
   interface Window {
-    /** The violations the page raised since it loaded (`recordViolations`). */
     __cspViolations?: Violation[];
   }
 }
 
-/** Keeps each `securitypolicyviolation` of every document the page loads in
- *  `window.__cspViolations`, from before the page's own first script runs. It listens on the
- *  document in the capture phase, where an element's violation, which bubbles from that element,
- *  and the document's own (an `eval`) both arrive. Playwright adds the script through its own
- *  protocol, which no page policy governs. */
 function recordViolations(): void {
   const seen: Violation[] = [];
   window.__cspViolations = seen;
@@ -107,7 +87,6 @@ function recordViolations(): void {
   );
 }
 
-/** The key a report and an entry meet on: the route, the directive and the blocked origin. */
 function keyOf(route: string, directive: string, blocked: string): string {
   return `${route} ${directive} ${blocked}`;
 }
@@ -118,8 +97,6 @@ function knownKey(report: KnownReport): string {
 
 const knownKeys = new Set(knownReports.map(knownKey));
 
-/** What this worker process visited, and which entries its visits matched: `test.afterAll` reads
- *  both, as `e2e/accessibility.e2e.ts` reads its own, for the reason given there. */
 const visitedHere = new Set<string>();
 const matchedHere = new Set<string>();
 
@@ -128,12 +105,10 @@ for (const route of reviewedRoutes) {
   test(`${route.name} raises no CSP violation the known reports do not name`, async ({
     browser,
   }) => {
-    // The seed's waits give up at the bound this row's own assertions use, inside the row's clock.
     const seed = await seedReviewRoutes({ boundMs: expectTimeout });
     await withAlice(browser, async (page) => {
       await page.addInitScript(recordViolations);
       await page.goto(route.path(seed));
-      // The page a reader reads, never a loading skeleton, which would raise nothing yet.
       await waitForRouteSettled(page, route, listedRequests(page));
       // The init script kept each violation as it was raised, and the drawn page has loaded every
       // script and style it draws with, so this one read holds every report the page made.
@@ -170,9 +145,6 @@ test.afterAll(() => {
   ).toEqual([]);
 });
 
-/** The sum of the report counter's series under the script directives, any format, on the
- *  server's `/metrics`, read in the test runner: a series the server has counted no report under
- *  adds 0, since a counter writes no line for it. */
 async function scriptElementReports(): Promise<number> {
   const response = await fetch(new URL("/metrics", baseUrl));
   const text = await response.text();
@@ -188,7 +160,6 @@ async function scriptElementReports(): Promise<number> {
   return sum;
 }
 
-/** The directives of `policy`, each name lowercased with its sources. */
 function directivesOf(policy: string): Map<string, string[]> {
   return new Map(
     policy.split(";").map((directive): [string, string[]] => {
@@ -198,10 +169,6 @@ function directivesOf(policy: string): Map<string, string[]> {
   );
 }
 
-// `@firefox` and `@webkit`: each engine sends its own CSP report, to the `report-uri` of a
-// report-only policy as an `application/csp-report` body, for a script element whose source the
-// policy does not allow, so the row is kept in each engine (its clause in the paragraphs of
-// `webkit` and `firefox` in `e2e/README.md`, "The Playwright configuration").
 test("a script from an origin the page's policy does not allow is reported and counted @firefox @webkit", async ({
   browser,
 }) => {
@@ -209,11 +176,6 @@ test("a script from an origin the page's policy does not allow is reported and c
     const response = await page.goto("/");
     await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
 
-    // The scope. The page carries the report-only policy, and it reports to the route that
-    // counts. The sources a script element is checked against are the page's own origin and the
-    // hashes of its inline scripts, so the probe's origin is not allowed. Without the server's
-    // policy the first assertion fails, and no report would come; with a policy that reported
-    // elsewhere the second does.
     const policy = response?.headers()["content-security-policy-report-only"];
     expect(policy, "the page carries no report-only policy").toBeDefined();
     const directives = directivesOf(policy ?? "");

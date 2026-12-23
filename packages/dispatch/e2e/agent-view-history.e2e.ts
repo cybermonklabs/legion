@@ -93,7 +93,6 @@ function offsetInThread(turn: Locator): Promise<number> {
   });
 }
 
-// The phone case exercises the same prepend and scroll limit in a 390 px viewport.
 // SLOW(>=2s): two page reads, each with a pixel check of the kept turns, and two smaller replays.
 test("earlier turns load one page at a time and stay on screen after a smaller replay @phone", async ({
   browser,
@@ -154,8 +153,6 @@ test("earlier turns load one page at a time and stay on screen after a smaller r
     await expect(anchor).toHaveText("First replayed turn.");
     await expect(jump).toHaveText("Jump to latest");
 
-    // The next replay advertises a cursor at its newer boundary and omits the old tool result.
-    // The next press must still use the cursor from the page we already read.
     await rebuildThroughResubscribe(sessionId, {
       conversation: { id: "same chain", kind: "conversation", seq: 1, v: AGENT_STREAM_PROTOCOL },
       earlier: "before smaller replay",
@@ -231,7 +228,6 @@ test("a disjoint replay fills its gap and retries a failed page at that gap @pho
   await publishAgentStreamHistory(sessionId, initial, earlierPage(8, 12), top);
   await publishAgentStreamHistory(sessionId, top, earlierPage(4, 8));
   await publishAgentStreamHistory(sessionId, bridge, earlierPage(20, 24), retryCursor);
-  // The fake host has no page for retryCursor until the failure is visible.
 
   const context = await asUser(browser, "alice");
   const releaseFirstPage = Promise.withResolvers<void>();
@@ -261,7 +257,6 @@ test("a disjoint replay fills its gap and retries a failed page at that gap @pho
     await expect(turns).toHaveCount(8);
     await expect(turns.first()).toHaveAttribute("data-message-id", "turn-8");
 
-    // The bounded replay omits turns 16–23, written after the last turn the viewer retained.
     await rebuildThroughResubscribe(sessionId, {
       conversation,
       earlier: bridge,
@@ -303,7 +298,6 @@ test("a disjoint replay fills its gap and retries a failed page at that gap @pho
       .toBeLessThanOrEqual(1);
     await expect(load).toBeEnabled();
 
-    // The host restarted after the first refusal. Its new replay can supply a fresh cursor.
     const fresh = "before the disjoint replay after restart";
     await publishAgentStreamFrame(
       sessionId,
@@ -337,12 +331,10 @@ test("a disjoint replay fills its gap and retries a failed page at that gap @pho
   }
 });
 
-// At 390 px the top button must fit in the thread viewport when scrolled to the top.
 // SLOW(>=2s): a first turn live before any replay, a reconnect replay, a refused gap read and two page loads.
 test("earlier turns load after reconnect when the view saw its first live turn before any replay @phone", async ({
   browser,
 }, testInfo) => {
-  // Fresh for each run: a replay left by another project would skip the responder-only state.
   const id = crypto.randomUUID();
   await setLiveSessions([{ ...session, session_id: id }]);
   await setAgentStreamResponder(id, true);
@@ -372,7 +364,6 @@ test("earlier turns load after reconnect when the view saw its first live turn b
     await publishAgentStreamFrame(id, turn(3, t3));
     await expect(turns).toHaveText([t3]);
 
-    // Leave the bridge page unstaged until the ordinary automatic request fails.
     const [automatic] = await Promise.all([
       page.waitForResponse((response) => {
         const url = new URL(response.url());
@@ -500,7 +491,6 @@ test("a live branch notice replaces the transcript and its cursor without losing
       tiedTurn(24, "A"),
       tiedTurn(20, "B"),
     ]);
-    // No socket or relay drop: this live frame alone makes the mounted view get the new replay.
     await publishAgentStreamFrame(sessionId, notice);
     await expect(thread.getByText("Equal-time turn 22.")).toBeVisible();
     await expect(oldTurn).toHaveCount(0);
@@ -645,7 +635,6 @@ test("a cursorless reconnect with no replayed turns marks the gap before the fir
       session_id: sessionId,
       v: AGENT_STREAM_PROTOCOL,
     });
-    // This figure only comes from the reconnect replay, not a live frame.
     await expect(view.getByTestId("agent-context-ring")).toContainText("34%");
     await expect(turns).toHaveText(["First retained turn.", "Last retained turn."]);
 
@@ -673,7 +662,6 @@ test("a cursorless reconnect with no replayed turns marks the gap before the fir
   }
 });
 
-// The top control must remain usable after both inline attempts fail, even on the phone.
 // SLOW(>=2s): two failed inline reads at the reconnect gap, then the top page that closes it.
 test("a top history page proves adjacency before the reconnect gap @phone", async ({
   browser,
@@ -726,7 +714,6 @@ test("a top history page proves adjacency before the reconnect gap @phone", asyn
     await expect(turns).toHaveText(["Retained turn."]);
     await expect(load).toBeEnabled();
 
-    // The old cursor has no page on the restarted publisher. The refusal requests a replay.
     await publishAgentStreamFrame(id, replay(beforeThree, t3), "replay");
     const [expired, firstInline] = await Promise.all([
       page.waitForResponse((response) => cursorFrom(response.url()) === stale),
@@ -738,7 +725,6 @@ test("a top history page proves adjacency before the reconnect gap @phone", asyn
     await expect(turns).toHaveText(["Retained turn.", "Turn replayed after restart."]);
     await expect(retry(3)).toBeEnabled();
 
-    // The fresh replay moves the failed gap's cursor to before turn 4, but not the top's.
     const [relocatedInline] = await Promise.all([
       page.waitForResponse((response) => cursorFrom(response.url()) === beforeFour),
       rebuildThroughResubscribe(id, replay(beforeFour, t4)),
@@ -752,8 +738,6 @@ test("a top history page proves adjacency before the reconnect gap @phone", asyn
     await expect(retry(4)).toBeEnabled();
     await expect(load).toBeEnabled();
 
-    // Serve turn 2 only after the automatic attempts settle. That duplicate proves the edge
-    // before turn 3 without showing turn 1 or proving the separate edge before turn 4.
     await publishAgentStreamHistory(
       id,
       beforeThree,
@@ -775,9 +759,6 @@ test("a top history page proves adjacency before the reconnect gap @phone", asyn
   }
 });
 
-/** The two rebuilds that go through the live socket itself, beside the drop hook's: the server
- *  closes every open live socket with 4001, as the socket's bounded age does, or cuts it, as a
- *  restart does. The page then opens a new socket, and the session's new replay rebuilds the view. */
 const socketRebuilds = [
   { close: 4001, cut: rotateLiveSockets, name: "a rotation of the live socket" },
   { close: 1012, cut: disconnectLiveSockets, name: "a reconnect after the live socket is cut" },
@@ -802,7 +783,6 @@ for (const rebuild of socketRebuilds) {
       range(from, to).map((index) => turn(index, text(index)));
     const idsOf = (from: number, to: number) => range(from, to).map((index) => `turn-${index}`);
     await setLiveSessions([{ ...session, session_id: id }]);
-    // The first replay holds the whole transcript, turns 0-4, so it names no earlier cursor.
     await publishAgentStreamFrame(
       id,
       { conversation, frames: turnsOf(0, 5), session_id: id, v: AGENT_STREAM_PROTOCOL },
@@ -829,8 +809,6 @@ for (const rebuild of socketRebuilds) {
       await publishAgentStreamFrame(id, turn(6, text(6)));
       await expect.poll(drawnIds).toEqual(idsOf(0, 7));
 
-      // While the socket is down the session writes turn 7, and its replay now keeps only its
-      // newest five turns: it starts at turn 3 and names a cursor before it.
       await publishAgentStreamFrame(
         id,
         {

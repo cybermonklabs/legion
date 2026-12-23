@@ -19,21 +19,14 @@ import { expandedState } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
-// "bob" names the session that opened the ask - authenticated over the API with
-// the agent bearer token, not a human's signed-in session - so its own reply
-// (clause 2 below) exercises the same "agent replies live" path a real Legion
-// session would use via `dispatch comment --reply-to-ask`.
 const bobSession = {
   actor: { kind: "session" as const, id: "e2e-session-bob", origin: { tmux: "dispatch:1.3" } },
   as: "agent" as const,
 };
 
-// Asks and comment threads both render in the margin; Conversation lists one card per thread.
-
 async function expandedThread(page: Page, rootId: string): Promise<Locator> {
   const card = threadCard(page, rootId);
   const timelineThread = page.locator(`[data-turn="comment:${rootId}"]`);
-  // The card says whether its thread is open, and is read once the Conversation has drawn it.
   if ((await expandedState("the thread card", card)) === "shut") {
     await timelineThread.getByRole("button", { name: "Expand thread" }).click();
   }
@@ -50,9 +43,6 @@ test("an ask is a thread: replies before and after answering, then a live agent 
     spec: "Ship the change to production",
     title: "Threaded decision",
   });
-  // Anchored, so the ask (and its thread) render in the margin, which - unlike
-  // the open-only Inbox and issue-board feeds - keeps an answered ask visible
-  // via AskCard's onAnswered callback.
   const ask = await createAsk(
     issue.key,
     {
@@ -71,8 +61,6 @@ test("an ask is a thread: replies before and after answering, then a live agent 
 
   const alice = await asUser(browser, "alice");
   const alicePage = await alice.newPage();
-  // The session's reply below reaches the open thread over the event feed, whose refetch the
-  // page holds to one per second (`MIN_REFETCH_INTERVAL_MS`): a page timer its own clock fires.
   await alicePage.clock.install();
   await alicePage.goto(`/issues/${issue.key}`);
   await alicePage.getByRole("tab", { name: "Spec" }).click();
@@ -83,18 +71,13 @@ test("an ask is a thread: replies before and after answering, then a live agent 
   await expect(card.locator("strong")).toHaveText("change");
   const thread = margin.getByTestId(`thread-${ask.id}`);
 
-  // Alice asks back from the menu of the same compact card that can submit her answer.
   await askBack(card, "Any blockers first?");
   await expect(thread.getByText("Any blockers first?")).toBeVisible();
 
-  // Alice answers - a distinct, first-class event.
   await card.getByRole("radio", { name: "Ship" }).check();
   await card.getByRole("button", { exact: true, name: "Answer" }).click();
   await expect(margin.getByText(/Answered by/)).toBeVisible();
 
-  // Answering does not end the conversation: the thread and its composer stay
-  // open here (the margin, unlike the Inbox, keeps an anchored answered ask),
-  // and Alice replies again.
   const threadAfterAnswer = margin.getByTestId(`thread-${ask.id}`);
   await expect(threadAfterAnswer.getByLabel("Reply")).toBeVisible();
   await threadAfterAnswer.getByLabel("Reply").fill("Shipping now.");
@@ -102,15 +85,12 @@ test("an ask is a thread: replies before and after answering, then a live agent 
   await threadAfterAnswer.getByRole("button", { name: "Reply" }).click();
   await expect(threadAfterAnswer.getByText("Shipping now.")).toBeVisible();
 
-  // The thread reads oldest first, the order every surface shares (INFRA-450).
   const replies = threadAfterAnswer.locator("li");
   await expect(replies).toHaveCount(2);
   await expect(replies.nth(0)).toContainText("Any blockers first?");
   await expect(replies.nth(1)).toContainText("Shipping now.");
   await expect(margin.getByText(/Answered by/)).toBeVisible();
 
-  // The asking session replies over the API (bearer auth, its own comment on
-  // the ask). Alice's already-open page shows it live from the event feed, no reload.
   await createComment(issue.key, { ask_id: ask.id, body: "Thanks, merging." }, bobSession);
   await alicePage.clock.fastForward(MIN_REFETCH_INTERVAL_MS);
   await expect(threadAfterAnswer.getByText("Thanks, merging.")).toBeVisible();
@@ -124,9 +104,6 @@ test("an ask is a thread: replies before and after answering, then a live agent 
   await alice.close();
 });
 
-// The row above, with the race it can lose made certain: the margin's answered-ask read is held
-// until a reply has been typed into the answered card's thread, so the card moves out of Needs you
-// with the reply in it. The card moves in place, and the reply is still there to send.
 test("an answered ask's thread keeps a reply typed before the card leaves Needs you", async ({
   browser,
 }) => {
@@ -161,7 +138,6 @@ test("an answered ask's thread keeps a reply typed before the card leaves Needs 
     await expect(card).toContainText("Ship the change?");
     await expect(margin.getByRole("heading", { name: "Needs you" })).toBeVisible();
 
-    // From here on the issue's asks read waits until the reply is typed.
     const { promise: typed, resolve: releaseAsks } = Promise.withResolvers<void>();
     await page.route(
       (url) => url.pathname === `/api/v1/issues/${issue.key}/asks`,
@@ -233,7 +209,6 @@ test("a Conversation reply after an agent-authored reply targets the root withou
   }
 });
 // SLOW(>=2s): two browser contexts on one Conversation, and the resolve, reopen and edit the
-// title names, each of which both pages have to show.
 test("resolve, reopen, then edit leaves one comment turn in its final state", async ({
   browser,
 }) => {
@@ -260,8 +235,6 @@ test("resolve, reopen, then edit leaves one comment turn in its final state", as
     const aliceThread = await expandedThread(alicePage, root.id);
     await aliceThread.getByRole("button", { name: "Resolve" }).click();
     await expect(alicePage.getByRole("dialog", { name: "Thread" })).toHaveCount(0);
-    // A resolved thread is not hidden from the Conversation: it moves to the Closed bucket and
-    // is still listed under All, which every visit opens on.
     await expect(threadCard(alicePage, root.id)).toBeVisible();
     await expect(threadCard(bobPage, root.id)).toBeVisible();
     await conversationFilter(bobPage, "Open").click();
@@ -419,7 +392,6 @@ test("the phone Conversation opens a full-height thread view with its composer p
   }
 });
 // SLOW(>=2s): two pages of one reader - the Inbox and the issue - an anchored ask seeded and
-// then retracted live on both, and a full-page screenshot.
 test("a session retraction leaves its reason on the card and removes the human's live inbox item", async ({
   browser,
 }, testInfo) => {
@@ -460,25 +432,16 @@ test("a session retraction leaves its reason on the card and removes the human's
     bobSession
   );
 
-  // The retraction takes the question out of the human's Inbox, live: the switch's Blocked on you
-  // counts what the server lists, and with no reload it counts nothing once nothing waits on the
-  // reader - named for no item, and drawing no number (R8: the part stays, its number gone).
   const blockedOnYou = inboxPage.getByRole("button", { exact: true, name: "Blocked on you" });
   await expect(blockedOnYou).toBeVisible();
   await expect(blockedOnYou).toHaveText("Blocked on you");
-  // The row itself: a question the server withdraws leaves the list at once, at every width and
-  // with no reload - a withdrawn question with a live answer form invites an answer the server
-  // refuses, and nothing holds a row the reader has not touched (INFRA-575).
   await expect(inboxRow(inboxPage, ask.id)).toHaveCount(0);
   await expect(inboxPage.getByText("Nothing needs you")).toBeVisible();
-  // A retracted ask is withdrawn history: hidden by default, behind the same toggle as
-  // resolved comment threads.
   await expect(margin.getByTestId(`ask-${ask.id}`)).toHaveCount(0);
   await margin.getByRole("button", { name: /^Resolved \(\d+\)$/ }).click();
   await expect(margin.getByTestId(`ask-${ask.id}`)).toContainText(
     "Retracted by session:e2e-sess… - A newer question supersedes this one."
   );
-  // The conversation under it goes on: its thread keeps the reply composer (`takesReply`).
   await expect(
     margin.locator(`[data-margin-item="${ask.id}"]`).getByRole("textbox", { name: "Reply" })
   ).toBeVisible();
@@ -488,8 +451,6 @@ test("a session retraction leaves its reason on the card and removes the human's
   });
   await expect(issuePage.getByRole("heading", { exact: true, name: "Needs you" })).toHaveCount(0);
 
-  // The margin folds a retracted ask away; the Conversation lists it like every other
-  // conversation, under All and under Closed, with no control of its own to reveal it.
   await issuePage.getByRole("tab", { name: "Conversation" }).click();
   const conversation = issuePage.getByRole("region", { name: "Conversation" });
   const resolvedCard = conversation.getByTestId(`ask-${ask.id}`);
@@ -549,8 +510,6 @@ test("two suggestions on one block are each accepted from their collapsed card @
         expect(bounds.height).toBeGreaterThanOrEqual(testInfo.project.name === "iphone" ? 44 : 32);
       }
     }
-    // The compact stylesheet lays every button out inline-flex; the collapsed toggle's preview
-    // must still stack - struck text, then the proposal, then the note - not sit in one row.
     const [del, ins, note] = await Promise.all([
       secondCard.locator("del").boundingBox(),
       secondCard.locator("ins").boundingBox(),
@@ -562,9 +521,6 @@ test("two suggestions on one block are each accepted from their collapsed card @
     expect(ins.y).toBeGreaterThanOrEqual(del.y + del.height);
     expect(note.y).toBeGreaterThanOrEqual(ins.y + ins.height);
 
-    // An accept decides the thread; it does not take the card off the Conversation. The card
-    // stays listed under All - the filter every visit opens on - with its Accept and Reject
-    // gone, and it is the Open bucket it leaves and the Closed one it joins.
     await firstCard.getByRole("button", { name: "Accept suggestion" }).click();
     await expect(firstCard.getByRole("button", { name: "Accept suggestion" })).toHaveCount(0);
     await expect(firstCard).toHaveCount(1);
@@ -591,10 +547,6 @@ test("two suggestions on one block are each accepted from their collapsed card @
   }
 });
 
-// The later suggestion rewrites "brown fox", which holds all of the earlier one's "fox", so its
-// accept leaves the earlier suggestion no text to anchor to. (A suggestion over exactly the same
-// text as the accepted one is a mark that covers all the replaced text, and moves onto the new text
-// with the accept, as a comment there does.)
 test("accepting a later suggestion over an earlier one's text leaves the earlier Conversation turn orphaned", async ({
   browser,
 }) => {
@@ -623,8 +575,6 @@ test("accepting a later suggestion over an earlier one's text leaves the earlier
       .locator(`[data-turn="comment:${later.id}"]`)
       .getByTestId(`margin-comment-${later.id}`);
     await laterCard.getByRole("button", { name: "Accept suggestion" }).click();
-    // The accept decides the later thread without taking its card off the Conversation: it
-    // stays listed under All with its Accept and Reject gone, leaves Open and joins Closed.
     await expect(laterCard.getByRole("button", { name: "Accept suggestion" })).toHaveCount(0);
     await expect(laterCard).toHaveCount(1);
     await conversationFilter(page, "Open").click();
@@ -689,7 +639,6 @@ test("an orphaned suggestion stays non-actionable through resolve and reopen", a
     await expect(expanded.getByRole("button", { name: "Accept suggestion" })).toHaveCount(0);
     await expanded.getByRole("button", { name: "Resolve" }).click();
     await expect(page.getByRole("dialog", { name: "Thread" })).toHaveCount(0);
-    // Resolved, the thread moves to the Closed bucket; it is still listed under All.
     await expect(threadCard(page, earlier.id)).toBeVisible();
     await conversationFilter(page, "Open").click();
     await expect(threadCard(page, earlier.id)).toHaveCount(0);
@@ -709,8 +658,6 @@ test("an orphaned suggestion stays non-actionable through resolve and reopen", a
   }
 });
 
-// A Resolve closes its thread only once the server takes it: a refused one leaves the thread open,
-// with the reply the reader was writing in it.
 test("a failed queued Conversation comment action keeps its thread and reply, clears later clicks and retries explicitly", async ({
   browser,
 }) => {
@@ -754,17 +701,11 @@ test("a failed queued Conversation comment action keeps its thread and reply, cl
     await firstThread.getByRole("button", { name: "Resolve" }).click();
     await secondThread.getByRole("button", { name: "Resolve" }).click();
     resolveFirst?.();
-    // A 400 with no body is still a verdict from the API, so the card shows what the client made
-    // of it, as the header, settings and composer do (a 5xx would be tried again under the
-    // write's key instead).
     await expect(firstThread.getByText("Dispatch request failed (400)")).toBeVisible();
     await expect.poll(() => requests).toBe(1);
     await expect(firstReply).toHaveValue("Half a reply");
     await firstThread.getByRole("button", { name: "Retry" }).click();
     await expect.poll(() => requests).toBe(2);
-    // The retried Resolve is taken, so the first thread closes: its card collapses and leaves
-    // the Open bucket for Closed. It is still listed under All - a decided thread stays on the
-    // Conversation - and the second, whose queued click was cleared, is still open.
     await expect(threadCard(page, first.id)).toHaveAttribute("aria-expanded", "false");
     await expect(threadCard(page, first.id)).toHaveCount(1);
     await expect(threadCard(page, second.id)).toBeVisible();
@@ -778,7 +719,6 @@ test("a failed queued Conversation comment action keeps its thread and reply, cl
   }
 });
 
-/** An issue whose spec's last word carries a suggestion, and the route its comment sends post to. */
 async function seedSuggestion(
   title: string
 ): Promise<{ comments: string; issueKey: string; suggestionId: string }> {
@@ -796,9 +736,6 @@ async function seedSuggestion(
   };
 }
 
-// A decided suggestion's thread offers no reply, but a reply already out when someone else accepts
-// the suggestion is still the reader's: its composer stays with the draft until the server answers,
-// a refusal hands that draft back beside Retry, and Retry still sends it as a reply.
 test("a suggestion accepted while its thread's own reply is out keeps the reply's draft and refusal", async ({
   browser,
 }) => {
@@ -837,8 +774,6 @@ test("a suggestion accepted while its thread's own reply is out keeps the reply'
   }
 });
 
-// The composer a decided suggestion's thread keeps for a reply out is only that reply's: once the
-// reply lands it leaves, as the thread offers no new one.
 test("a reply out when its suggestion is accepted lands and leaves no composer behind", async ({
   browser,
 }) => {

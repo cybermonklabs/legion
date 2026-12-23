@@ -1,5 +1,10 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+exports_files(
+    ["keytable.go"],
+    visibility = ["//docs/site:__pkg__"],
+)
+
 go_library(
     name = "config",
     srcs = [

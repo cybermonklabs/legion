@@ -4,19 +4,12 @@ import { boxesApart } from "./layout";
 import { type BrowserContext, expect, type Locator, type Page, type Route, test } from "./test";
 import { asUser } from "./users";
 
-// The iPhone 13 viewport INFRA-95 measured the landing fault at. At the `phone` layout
-// `phone-conversation.e2e.ts` uses (390x844) the composer's top sits near y603, below a newest
-// turn left at y≈515 at the top of the page, so a landing row could not fail there.
 const iphone = { height: 664, width: 390 };
 const session = {
   actor: { kind: "session" as const, id: "e2e-phone-landing" },
   as: "agent" as const,
 };
 
-/** Seeds project CORE and an issue titled `title` whose Conversation holds one ask, one root
- *  comment, 8 older messages and then the newest message. The newest is created last, so it is
- *  newer than every ask and comment: a held or failing asks read cannot change which
- *  conversation is newest, only whether the list is on the page yet. */
 async function seedConversation(title: string) {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title });
@@ -29,28 +22,21 @@ async function seedConversation(title: string) {
   return { issue, newest };
 }
 
-/** Matches the Conversation's asks read for `issueKey`: the asks endpoint with `thread=1`. */
 function asksThreadRead(issueKey: string): (url: URL) => boolean {
   return (url) =>
     url.pathname === `/api/v1/issues/${issueKey}/asks` && url.searchParams.get("thread") === "1";
 }
 
-/** The newest message's turn in the Conversation's list. */
 function newestTurn(page: Page, messageId: string): Locator {
   return page.locator(`ol[aria-label="Conversation turns"] [data-turn="message:${messageId}"]`);
 }
 
-/** A new page in `context` at the `iphone` viewport. */
 async function openPhonePage(context: BrowserContext): Promise<Page> {
   const page = await context.newPage();
   await page.setViewportSize(iphone);
   return page;
 }
 
-/** Waits until `card` has finished rendering: visible, then its rect unchanged over 10
- *  consecutive frames, sampled in the page so the whole stillness costs one round trip rather
- *  than one per sample. It only samples: nothing here scrolls, focuses, taps or hovers, so where
- *  the page put the card is where it is measured. */
 async function settle(card: Locator, label: string): Promise<void> {
   await expect(card, `${label}: the newest card`).toBeVisible({ timeout: 20_000 });
   // The page function waits in the page until the box holds still or its deadline passes, so
@@ -79,8 +65,6 @@ async function settle(card: Locator, label: string): Promise<void> {
   }
 }
 
-/** Where the page has the newest card now, measured once: whether it is wholly on screen, and
- *  whether it shares no point with the docked composer. */
 async function landing(
   page: Page,
   card: Locator
@@ -108,19 +92,14 @@ async function landing(
   return { apart, inView, where };
 }
 
-/** One-shot: the newest card is wholly on screen and clear of the docked composer. */
 async function expectNewestInView(page: Page, card: Locator, label: string): Promise<void> {
   const { apart, inView, where } = await landing(page, card);
   expect(inView, `${label}: the newest card is not wholly in the viewport: ${where}`).toBe(true);
   expect(apart, `${label}: the newest card shares a point with the composer: ${where}`).toBe(true);
 }
 
-/** The three reads the Conversation's list is built from. */
 const READS = ["asks", "comments", "messages"] as const;
 
-/** Matches the Conversation's read `read` for `issueKey`. Its comments read is the paged one
- *  (`order=activity`), which the margin's flat list of the issue's comments, on the same path,
- *  is not: holding that one too would hold a read the Conversation does not wait on. */
 function conversationRead(issueKey: string, read: (typeof READS)[number]): (url: URL) => boolean {
   if (read === "asks") return asksThreadRead(issueKey);
   if (read === "comments") {
@@ -131,9 +110,6 @@ function conversationRead(issueKey: string, read: (typeof READS)[number]): (url:
   return (url) => url.pathname === `/api/v1/issues/${issueKey}/${read}`;
 }
 
-/** Opens the Conversation on a fresh page with `last` held until the other two reads have
- *  answered and the page has had time to place itself on what they brought, then lets `last`
- *  answer: the open the reader gets when that read is the one that answers last. */
 async function openWithReadLast(
   context: BrowserContext,
   issueKey: string,
@@ -141,7 +117,6 @@ async function openWithReadLast(
   label: string
 ): Promise<Page> {
   const page = await openPhonePage(context);
-  // A new page has no history entry to restore a scroll position from: it starts at the top.
   expect(
     await page.evaluate(() => ({ history: history.length, scrollY: window.scrollY })),
     `${label}: the new page before it navigates`
@@ -160,9 +135,6 @@ async function openWithReadLast(
   await page.goto(`/issues/${issueKey}/conversation`);
   await Promise.all(answered);
   await expect.poll(() => held.length).toBe(1);
-  // No in-page signal says the page has seen the partial data, so this fixed margin - two
-  // macrotasks, two frames and 300 ms - is the defended choice; the repeat-each red against
-  // the unfixed page is its proof.
   await page.evaluate(async () => {
     for (let i = 0; i < 2; i++) {
       const turn = Promise.withResolvers<void>();
@@ -180,21 +152,11 @@ async function openWithReadLast(
   });
   expect(held, `${label}: the tab made exactly one ${last} read while it was held`).toHaveLength(1);
   await held[0]?.continue();
-  // A refetch of that read after the hold is the page's own business, not this fixture's.
   await page.unroute(heldRead, hold);
   return page;
 }
 
-// INFRA-303: the Conversation's list is built from three reads, asks, comments and messages, and
-// shows nothing until all three answer. The first placement on the newest turn must not be spent
-// while one of them is still pending: a newest message known from the messages read before the
-// asks read answers otherwise lands the reader at the top of the page, the newest message under
-// the docked composer, and the asks answering later changes nothing that brings them back. Each
-// read is held last in turn, which is the title's claim and strictly more than a loop of opens
-// hoping to meet each order.
 // SLOW(>=2s): three opens, each a fresh page because only a page with no history entry is a
-// first open (`history.length` 1 above), each holding the 300 ms margin the partial-data state
-// has no in-page signal for, plus the top-of-page control the fixture needs to stay honest.
 test("on a phone, the Conversation opens with its newest message in view whichever read answers last @phone", async ({
   browser,
 }) => {
@@ -211,8 +173,6 @@ test("on a phone, the Conversation opens with its newest message in view whichev
       await expectNewestInView(page, newestTurn(page, newest.id), label);
     }
 
-    // The fixture still hides the newest message at the top of the page, which is where the
-    // fault leaves the reader; otherwise every assertion above would pass whether or not it did.
     if (page === undefined) throw new Error("expected the last open's page");
     await page.evaluate(() => window.scrollTo(0, 0));
     await settle(newestTurn(page, newest.id), "at the top of the page");
@@ -226,18 +186,6 @@ test("on a phone, the Conversation opens with its newest message in view whichev
   }
 });
 
-// A read that fails does not take the list down - the Conversation draws
-// what the other reads returned and says which read failed ("Could not load the questions." for
-// the asks read here) - and the first placement is spent on the newest card of what it drew,
-// never on that line. When a later refetch brings the failed read without changing which
-// conversation is newest, nothing else would bring the reader to it. The refetch here is TanStack
-// Query's own refetch on focus: the `visibilitychange` this row dispatches on `document` bubbles
-// to `window`, where its focusManager listens, and a read in error holds no data, so it is stale
-// and is fetched again (`main.tsx` sets `refetchOnWindowFocus`). The live socket's gap no longer
-// brings it: a drop of the tab's socket resumes the event feed, which Dispatch replays in full
-// (`replay_complete` on `events_start`), so the page refreshes nothing for that gap
-// (`api/event-feed.ts`). The row depends on the focus path: if a focus stops refetching a read in
-// error, this row stops seeing a refetch.
 test("on a phone, a Conversation whose read failed opens on its newest message once a refetch brings the list @phone", async ({
   browser,
 }) => {
@@ -262,7 +210,6 @@ test("on a phone, a Conversation whose read failed opens on its newest message o
       });
     });
     await page.goto(`/issues/${issue.key}/conversation`);
-    // Shown once the app's own retries of the asks read have failed too.
     await expect(page.getByText("Could not load the questions.")).toBeVisible({
       timeout: 15_000,
     });
@@ -284,11 +231,6 @@ test("on a phone, a Conversation whose read failed opens on its newest message o
   }
 });
 
-// INFRA-303: a reader who leaves the Conversation while it shows only "Loading conversation…"
-// was never in the list, so coming back is a first open, not a return to a place: they land on
-// the newest conversation. Returning to a tab they had scrolled still restores that scroll;
-// `doc.e2e.ts` 'tab round-trips keep one document connection, the typed text, and the
-// Conversation scroll position' holds that.
 test("on a phone, a reader who leaves the Conversation while it loads lands on its newest message when they come back @phone", async ({
   browser,
 }) => {
@@ -317,7 +259,6 @@ test("on a phone, a reader who leaves the Conversation while it loads lands on i
     await held[0]?.continue();
     await answered;
     const newestCard = newestTurn(page, newest.id);
-    // The list renders in the hidden panel before the reader comes back.
     await expect(newestCard).toBeAttached();
 
     await page.getByRole("tab", { name: "Conversation" }).click();

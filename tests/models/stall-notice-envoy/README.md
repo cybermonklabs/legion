@@ -33,17 +33,6 @@ bounds that [Fairness](#fairness) and the premise table below state.
 | A lost event | nobody, possibly | none | a webhook delivery lost past the 72-hour redelivery sweep owes no read | possibly never | a session whose base push was lost | `toldDespiteALostEvent` |
 | Each fairness premise | nobody, possibly | none | without one fairness premise a stable conflict can stay untold | possibly never | a session left untold on the control's trace | `toldWithoutEvents`, `toldWithoutGitHub`, `toldWithoutReads`, `toldWithoutTicks`, `toldWithoutPublish`, `toldWithoutSessions` |
 
-`TestMergeStateReadmeClaimsMatchTheManifest` in `packages/envoy/internal/mergestate` holds this
-table to the manifest's entry: each row names only properties the entry holds, and each property
-of the entry is named by a row, but the test's own. Its subtests take out each row in turn, put a
-missing name in a row and put an unquoted name in a row, and each must fail. To see a failure, run
-from `packages/envoy`:
-
-```sh
-STALL_NOTICE_ENVOY_README_CONTROL=row-removed go test -count=1 -run '^TestMergeStateReadmeClaimsMatchTheManifest$' ./internal/mergestate
-STALL_NOTICE_ENVOY_README_CONTROL=missing-property go test -count=1 -run '^TestMergeStateReadmeClaimsMatchTheManifest$' ./internal/mergestate
-```
-
 ## Fairness
 
 `told` and `toldCurrent` hold under eight premises, each a conjunct a control removes alone.

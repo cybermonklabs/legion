@@ -32,12 +32,9 @@ import { expect, test } from "./test";
 
 const TYPED = "Typed while A was stopped.";
 
-/** How long the store is watched once A runs again: longer than a room's close, the browser's
- *  reconnect and a room's write, so a keystroke that reaches the store has landed by its end. */
 const WATCH_MS = 4000;
 
 // SLOW(>=2s): the live editor mounts, Dispatch A is stopped while a removal and keystrokes run
-// through it, and the store is watched for WATCH_MS after A runs again.
 test("keystrokes typed into a room whose process slept through its document's removal are stored nowhere, and the page keeps them", async ({
   browser,
 }) => {
@@ -54,8 +51,6 @@ test("keystrokes typed into a room whose process slept through its document's re
   const origin = new URL(page.url()).origin;
   const artifactUrl = `${origin}/api/v1/artifacts/${id}`;
   await editor.click();
-  // A stopped inside a settlement holds its issue's owner lock, and the removal on B below would
-  // wait on it until A runs again.
   await awaitQuiet(page, `${artifactUrl}/text`);
 
   const frozen = await freezeDispatchAWithoutOwnerLock(issue.key);
@@ -65,8 +60,6 @@ test("keystrokes typed into a room whose process slept through its document's re
       headers: { Origin: origin, ...pinnedTo("b") },
     });
     removed = answer.status();
-    // A does not run, so the page has not heard of the removal: its editor takes these, and
-    // sends them to A's room.
     await page.keyboard.type(TYPED, { delay: 40 });
     await expect(editor).toContainText(TYPED);
   } finally {
