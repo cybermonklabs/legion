@@ -1044,7 +1044,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	var secondDuplicate atomic.Bool
 	ctx := testwait.Context(t)
 	go func() {
-		for i := 1; i <= messages; i++ {
+		for i := 1; i <= pauseAt+1; i++ {
 			id := strconv.Itoa(i)
 			if i == pauseAt+1 {
 				msg := natsgo.NewMsg("live.r3")
@@ -1088,7 +1088,28 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 				time.Sleep(50 * time.Millisecond)
 			}
 			acked.Store(int64(i))
-			time.Sleep(5 * time.Millisecond)
+		}
+		var pending [messages - pauseAt - 1]natsgo.PubAckFuture
+		for i := range pending {
+			id := strconv.Itoa(pauseAt + 2 + i)
+			future, err := pubJS.PublishAsync("live.r3", []byte(id), natsgo.MsgId(id))
+			if err != nil {
+				published <- fmt.Errorf("message %s could not be sent after recovery: %w", id, err)
+				return
+			}
+			pending[i] = future
+		}
+		for i, future := range pending {
+			select {
+			case <-future.Ok():
+				acked.Add(1)
+			case err := <-future.Err():
+				published <- fmt.Errorf("message %d was unacknowledged after recovery: %w", pauseAt+2+i, err)
+				return
+			case <-ctx.Done():
+				published <- fmt.Errorf("%d of %d messages were acknowledged when the wait ended: %w", acked.Load(), messages, ctx.Err())
+				return
+			}
 		}
 		published <- nil
 	}()
@@ -1168,6 +1189,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 		leader, killed.proc.Cmd.Process.Pid, r3, atKill, messages, newLeader, r3, elected.Round(time.Millisecond),
 		newMeta.name, metaElected.Round(time.Millisecond))
 	require.NoError(t, testwait.Receive(t, "the publisher to finish its run", published))
+	require.EqualValues(t, messages, acked.Load(), "the publisher acknowledged every message")
 	info, err := js.StreamInfo(r3)
 	require.NoError(t, err)
 	require.EqualValues(t, messages, info.State.Msgs)

@@ -41,7 +41,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		return rec
 	}
 
-	t.Run("the hub's servers alone", func(t *testing.T) {
+	t.Run("the hub servers alone", func(t *testing.T) {
 		t.Parallel()
 		h := newStagedHub(t, renders, natsServer, password)
 		rec := record(t, h)
@@ -286,7 +286,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		return h, rec
 	}
 
-	t.Run("an impostor at a pod's own address", func(t *testing.T) {
+	t.Run("an impostor at a hub pod address", func(t *testing.T) {
 		t.Parallel()
 		h := newStagedHub(t, renders, natsServer, password)
 		rec := record(t, h)
@@ -477,13 +477,6 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		require.Equal(t, int32(1), last.restarts, "control: the server restarted between the check's read of the pods and of its log")
 	})
 
-	pastStartWindow := func(h *stagedHub) {
-		for _, s := range h.servers {
-			if wait := time.Until(s.startedAt.Add(11 * time.Second)); wait > 0 {
-				time.Sleep(wait)
-			}
-		}
-	}
 	awaitLine := func(t *testing.T, s *stagedServer, line string) {
 		t.Helper()
 		within(t, s.name+" logging a forged line", func() error {
@@ -515,10 +508,9 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 			"findings: %v", report.Findings)
 	})
 
-	t.Run("a start line a reader writes through its server name, first in a rotated log", func(t *testing.T) {
+	t.Run("a reader name that forges the first line of a rotated log", func(t *testing.T) {
 		t.Parallel()
 		h, rec := staged(t, password)
-		pastStartWindow(h)
 		forged := map[string]string{
 			h.servers[0].name: serverLine(strconv.Itoa(h.servers[0].proc.Cmd.Process.Pid), h.servers[0].startedAt.Add(400*time.Millisecond), "INF", "Starting nats-server"),
 			h.servers[1].name: serverLine(strconv.Itoa(h.servers[1].proc.Cmd.Process.Pid), time.Now().UTC(), "INF", "Starting nats-server"),
@@ -615,7 +607,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		}
 	})
 
-	t.Run("a client's line that names a route connection's refused login", func(t *testing.T) {
+	t.Run("a client line that names a refused route login", func(t *testing.T) {
 		t.Parallel()
 		h, rec := staged(t, password)
 		s := h.servers[0]
@@ -650,7 +642,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		}
 	})
 
-	t.Run("a route peer's name that ends as a route connection's", func(t *testing.T) {
+	t.Run("a route peer name that ends with a route creation line", func(t *testing.T) {
 		t.Parallel()
 		h := newStagedHub(t, renders, natsServer, password)
 		rec := record(t, h)
