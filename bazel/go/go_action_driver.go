@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -20,7 +21,7 @@ func main() {
 }
 
 func run(args []string) error {
-	if len(args) != 5 && len(args) != 9 {
+	if len(args) != 5 && len(args) != 11 {
 		return errors.New("expected a Go SDK command or a coverage test binary specification")
 	}
 	cwd, err := os.Getwd()
@@ -34,11 +35,9 @@ func run(args []string) error {
 	}
 	defer os.RemoveAll(work)
 	dir, home, workspace, flags, proxy := work, work, "off", "", "off"
-	var command []string
 	switch {
 	case args[0] == "sdk" && len(args) == 5:
-		command = []string{"build", "-trimpath", "-o", output, args[4]}
-	case args[0] == "coverage" && len(args) == 9:
+	case args[0] == "coverage" && len(args) == 11:
 		tree := filepath.Join(work, "src")
 		if err := copyInputs(tree, args[7], false); err != nil {
 			return err
@@ -52,21 +51,74 @@ func run(args []string) error {
 		}
 		workspace, flags = "", "-modcacherw"
 		proxy = (&url.URL{Scheme: "file", Path: filepath.Join(cwd, args[4])}).String()
-		command = []string{"test", "-c", "-o", output, "-p", "4", "-trimpath", "-vet=off", "-covermode=atomic", "-coverpkg=" + args[6], "."}
 	default:
 		return fmt.Errorf("invalid Go build action mode %q", args[0])
 	}
 
-	cmd := exec.Command(goBin, command...)
-	cmd.Dir = dir
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-	cmd.Env = append(cmd.Environ(),
+	env := append(os.Environ(),
+		"PWD="+dir,
 		"HOME="+home, "GOROOT="+goroot, "GOCACHE="+filepath.Join(work, "cache"),
 		"GOMODCACHE="+filepath.Join(work, "modules"), "GOPATH="+filepath.Join(work, "path"),
 		"GOENV=off", "GOTOOLCHAIN=local", "GOWORK="+workspace, "GOFLAGS="+flags,
 		"GOPROXY="+proxy, "GOSUMDB=off", "GONOSUMDB=", "GONOPROXY=", "GOPRIVATE=", "GOINSECURE=",
 	)
-	return cmd.Run()
+	goCommand := func(argv ...string) *exec.Cmd {
+		cmd := exec.Command(goBin, argv...)
+		cmd.Dir = dir
+		cmd.Env = env
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		return cmd
+	}
+	if args[0] == "sdk" {
+		return goCommand("build", "-trimpath", "-o", output, args[4]).Run()
+	}
+
+	coverpkg := args[6]
+	if args[9] != "" {
+		list := goCommand("list", "-deps", "-f", "{{if not .Standard}}{{.ImportPath}} {{with .Module}}{{.Path}}{{end}}{{end}}", ".")
+		coverpkg, err = moduleCoverPackages(list, filepath.Join(cwd, args[9]))
+		if err != nil {
+			return err
+		}
+	}
+	return goCommand("test", "-c", "-o", output, "-p", "4", "-trimpath", "-vet=off", "-covermode="+args[10], "-coverpkg="+coverpkg, ".").Run()
+}
+
+func moduleCoverPackages(list *exec.Cmd, output string) (_ string, err error) {
+	mapping, err := os.Create(output)
+	if err != nil {
+		return "", err
+	}
+	defer func() { err = errors.Join(err, mapping.Close()) }()
+	list.Stdout = mapping
+	if err := list.Run(); err != nil {
+		return "", err
+	}
+	if _, err := mapping.Seek(0, io.SeekStart); err != nil {
+		return "", err
+	}
+	var packages strings.Builder
+	rows := bufio.NewScanner(mapping)
+	for rows.Scan() {
+		path := rows.Bytes()
+		if space := bytes.IndexByte(path, ' '); space >= 0 {
+			path = path[:space]
+		}
+		if len(path) == 0 {
+			continue
+		}
+		if packages.Len() != 0 {
+			packages.WriteByte(',')
+		}
+		packages.Write(path)
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	if packages.Len() == 0 {
+		return "", errors.New("no non-standard Go packages to instrument")
+	}
+	return packages.String(), nil
 }
 
 func copyInputs(tree, list string, generated bool) error {

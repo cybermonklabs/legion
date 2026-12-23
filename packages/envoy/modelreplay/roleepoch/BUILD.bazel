@@ -11,6 +11,7 @@ go_test(
         "role_epoch_replay_test.go",
     ],
     data = [
+        "//:bazel_pins",  # keep
         "//tests/models:manifest.json",  # keep
         "//tests/models:role-epoch/README.md",  # keep
         "//tests/models:role-epoch/faults/destination-keeps-stale-epoch.patch",  # keep

@@ -18,24 +18,24 @@ a file no Go build reads builds no new binary. The action copies the srcs, links
 go:embed refuses a link), to their workspace paths in a temporary tree, and runs the
 SDK's go test -c in the package's directory there: that SDK as GOROOT, the declared module tree
 (bazel/go/module_proxy.bzl) as its one module source, build and module caches of its own, no go env
-file or toolchain switch, without cgo, and with -trimpath, so the binary's bytes depend on its
-declared inputs.
+file or toolchain switch, without cgo, and with -trimpath. A declared driver
+stages the inputs and runs the declared Go SDK.
+
+An explicit coverpkg selects specific packages. Alternatively, modules records
+the package-to-module mapping for every non-standard dependency and selects
+those same packages for instrumentation.
 """
 
-# What the action reserves from Bazel's local resources: the 4 CPUs go compiles packages on at once
-# (-p 4), and a bound on its memory. The dispatch API's binary peaked at 6.31 GiB of go's processes'
-# summed resident memory, 6.21 GiB of it the API package's own compile (run
-# 20261220T173239Z-10dfce3e2110-8c76, arm64, sampled every 0.5 s); 8.5 GB, which rules_go reserves
-# for a compile of that package's size (patches/rules_go-action-memory.patch), bounds it. A
-# resource_set callback must be a top-level function.
 def _resources(_os, _inputs_size):
     return {"cpu": 4, "memory": 8500}
 
-# A generated src's path and the workspace path it is copied to.
 def _generated_pair(src):
     return "%s=%s" % (src.path, src.short_path)
 
 def _go_coverage_test_binary_impl(ctx):
+    modules = ctx.outputs.modules
+    if bool(ctx.attr.coverpkg) == bool(modules):
+        fail("%s: supply either coverpkg or a modules output, not both" % ctx.label)
     toolchain = ctx.toolchains["@rules_go//go:toolchain"]
     sdk = toolchain.sdk
     for src in ctx.files.srcs:
@@ -51,8 +51,6 @@ def _go_coverage_test_binary_impl(ctx):
     args.add(ctx.label.package)
     args.add(",".join(ctx.attr.coverpkg))
 
-    # A source file's path is its workspace path; a generated file's is under bazel-out, so it is
-    # copied to its short_path.
     sources = ctx.actions.args()
     sources.set_param_file_format("multiline")
     sources.use_param_file("%s", use_always = True)
@@ -61,12 +59,15 @@ def _go_coverage_test_binary_impl(ctx):
     generated.set_param_file_format("multiline")
     generated.use_param_file("%s", use_always = True)
     generated.add_all([src for src in ctx.files.srcs if not src.is_source], map_each = _generated_pair)
+    options = ctx.actions.args()
+    options.add(modules.path if modules else "")
+    options.add(ctx.attr.covermode)
     ctx.actions.run(
         executable = ctx.executable._driver,
-        outputs = [binary],
+        outputs = [binary, modules] if modules else [binary],
         inputs = depset(ctx.files.srcs + [ctx.file._proxy, sdk.root_file, sdk.package_list], transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers]),
         tools = [sdk.go],
-        arguments = [args, sources, generated],
+        arguments = [args, sources, generated, options],
         env = {
             "CGO_ENABLED": "0",
             "GOARCH": toolchain.default_goarch,
@@ -81,12 +82,14 @@ def _go_coverage_test_binary_impl(ctx):
 go_coverage_test_binary = rule(
     implementation = _go_coverage_test_binary_impl,
     attrs = {
-        "coverpkg": attr.string_list(mandatory = True, doc = "The packages whose statements the binary counts, go test's -coverpkg."),
+        "covermode": attr.string(default = "atomic", values = ["atomic", "count"], doc = "The Go coverage counter mode."),
+        "coverpkg": attr.string_list(doc = "The packages whose statements the binary counts, go test's -coverpkg."),
+        "modules": attr.output(doc = "Instead of coverpkg, count every non-standard dependency and write the package to module mapping to this file."),
         "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "The source files the build reads, at their workspace paths: a go_srcs over the package's test (bazel/go/srcs.bzl) and //:go_work."),
         "_driver": attr.label(default = Label("//bazel/go:go_action_driver"), executable = True, cfg = "exec"),
         "_proxy": attr.label(default = Label("@go_module_proxy//:proxy"), allow_single_file = True, doc = "The declared module tree, go's one module source."),
     },
     executable = True,
     toolchains = ["@rules_go//go:toolchain"],
-    doc = "The test binary of the package this target is in, built by go test -c with coverage counters in coverpkg.",
+    doc = "The test binary of this package, with statement coverage in the selected packages.",
 )
