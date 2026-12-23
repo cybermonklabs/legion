@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -435,7 +436,7 @@ func TestUnreadReadinessVerdicts(t *testing.T) {
 				t.Errorf("#1 = kind %d, %s %q; want Free and a passing check", v.Kind, h.Conclusion, h.Title)
 			}
 
-			s.RequiredChecks = append(s.RequiredChecks, mergewindow.CheckRunName)
+			s.RequiredChecks = append(s.RequiredChecks, checknames.MergeWindowCheck)
 			s.QueueCap = 2
 			s.Queue = []mergewindow.QueueEntry{{Number: 1, Position: 1, Head: "h0"}}
 			s.Published = []string{headOf(1)}
