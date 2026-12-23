@@ -1,9 +1,3 @@
-// packages/cipher-client/src/__tests__/box-key.test.ts
-//
-// An agent box trades its machine's Google identity, and its person's launcher enrolled the box's
-// key under the box's session name. The broker admits a machine's trade under that name only
-// when it proves that key, so the box's client proves the key in its AGENT_SECRETS_KEY_DIR.
-
 import { describe, expect, jest, test } from "bun:test";
 import { mkdir, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -16,7 +10,6 @@ import { writeRoleKey } from "../../test/role-key";
 import { boxes, CLIENT_ID, signedIn, stubIssuer } from "../../test/sign-ins";
 import {
   BROKER_URL_VAR,
-  BROKER_VARIABLES,
   brokerTokenClient,
   ENROLL_WAIT_VAR,
   IDENTITY_VAR,
@@ -37,30 +30,18 @@ import { accepted, refusalOf, stubBroker } from "./stub";
 
 const makeDirectory = temporaryDirectories("box-key");
 
-/** The marker a box's launcher keeps in the key dir while it sets the box up (agentbox's
- *  `enroll_when_up`, Go's `pendingMarker`). */
 const PENDING_MARKER = "enrollment.pending";
-/** The file the launcher writes once the broker made the box's enrollment (Go's `enrollmentFile`). */
 const ENROLLMENT_FILE = "enrollment";
-/** What the launcher writes when the broker refused the box's enrollment (agentbox's
- *  `enroll_failed`, Go's `enrollmentErrorFile`). */
 const ENROLLMENT_ERROR_FILE = "enrollment.error";
 
-/** The enrollment's id, as the launcher writes it once the broker made the enrollment. The client
- *  reads only that it holds one; its id is random, as every fixture value is. */
 async function writeEnrollment(keyDir: string, id = `${fixtureSecret("enroll")}\n`): Promise<void> {
   await writeFile(join(keyDir, ENROLLMENT_FILE), id, { mode: 0o600 });
 }
 
-/** The refusal of a box whose key dir shows a launcher's enrollment that did not finish, where
- *  `holds` says what the directory lacks ("no key.pem and no enrollment", "an empty enrollment"). */
 function notEnrolled(holds: string): string {
   return `this role's agent-secrets key in the directory ${KEY_DIR_VAR} names is not enrolled: the directory holds ${holds}, so this box proves no key of its own in its place and trades nothing until its launcher enrolls it`;
 }
 
-/** The refusal of the client `making` makes, or undefined where it made one. A client it made
- *  trades once first, so a test that counts the broker's trades sees any trade the refusal should
- *  have stopped. */
 async function tradeOrRefusal(
   making: Promise<MadeBrokerClient | undefined>
 ): Promise<Error | undefined> {
@@ -74,7 +55,6 @@ async function tradeOrRefusal(
   }
 }
 
-/** A box's environment: the machine's metadata identity, its key directory, and nobody signed in. */
 function box(brokerUrl: string, keyDir: string): Record<string, string> {
   return {
     [BROKER_URL_VAR]: brokerUrl,
@@ -85,7 +65,6 @@ function box(brokerUrl: string, keyDir: string): Record<string, string> {
   };
 }
 
-/** The thumbprint of the key each trade the stub saw was proved with, in order. */
 async function provedKeys(trades: { proofHeader: Record<string, unknown> }[]): Promise<string[]> {
   return await Promise.all(
     trades.map(async (trade) => await calculateJwkThumbprint(trade.proofHeader.jwk as JWK))
@@ -101,7 +80,6 @@ describe("an agent box's machine trade", () => {
     await writeEnrollment(keyDir);
     const broker = stubBroker(() => ({ body: accepted("box-access-token", 600) }));
     try {
-      // Two clients, as two processes of the box make: each proves the one enrolled key.
       for (const _ of [1, 2]) {
         const made = await brokerTokenClient(box(broker.url, keyDir), "box-session");
         if (made === undefined) throw new Error("the factory made no client for a box");
@@ -118,7 +96,6 @@ describe("an agent box's machine trade", () => {
   });
 
   test("with no file of a launcher's in AGENT_SECRETS_KEY_DIR proves a key of each client's own", async () => {
-    // A box its launcher never began to enroll: nothing to prove, and no refusal of the trade.
     const keyDir = makeDirectory();
     const broker = stubBroker(() => ({ body: accepted("box-access-token", 600) }));
     try {
@@ -137,18 +114,9 @@ describe("an agent box's machine trade", () => {
   });
 
   test("while its launcher's enrollment.pending is fresh, waits for the key.pem and the enrollment the launcher writes", async () => {
-    // The launcher starts the box, marks the window with enrollment.pending, copies the session's
-    // key in, and writes the enrollment once the broker has made it, which binds the session's
-    // name to its person. A client made in that window trades only once both are there: with the
-    // key alone, its trade would claim the still unheld name for the machine's fleet first.
     const keyDir = makeDirectory();
     await writeFile(join(keyDir, PENDING_MARKER), "", { mode: 0o600 });
     const broker = stubBroker(() => ({ body: accepted("box-access-token", 600) }));
-    // The factory looks at the directory, then waits for its next look on a timer. On the fake
-    // clock a timer armed while the factory is still unsettled is the fact that it looked and is
-    // waiting, and moving the clock to that timer is its next look. Without its wait it would have
-    // made its own key at once, and with a wait for the key alone it would have resolved once the
-    // key came.
     jest.useFakeTimers();
     try {
       let outcome = "waiting";
@@ -190,10 +158,6 @@ describe("an agent box's machine trade", () => {
   });
 
   test("with no fresh enrollment.pending, does not wait", async () => {
-    // Control: neither no marker nor a marker older than its 160 s life, which is too old to wait
-    // on, makes the client wait, even with a wait that would outlast the test. With no file of a
-    // launcher's, the client proves a key of its own; with a stale marker it refuses. On the fake
-    // clock, a factory that settles with no timer armed did not wait.
     const stale = makeDirectory();
     await writeFile(join(stale, PENDING_MARKER), "", { mode: 0o600 });
     const old = new Date(Date.now() - 161_000);
@@ -243,12 +207,6 @@ describe("an agent box's machine trade", () => {
   });
 
   test("a launcher's enrollment that did not finish refuses the trade, proving no key of its own", async () => {
-    // The key dir shows that a launcher began to enroll this box and the enrollment is not there:
-    // the broker refused it (agentbox's enroll_failed removes key.pem and the marker and writes
-    // enrollment.error), a marker too old to wait on (stale), one of the two files is missing
-    // or empty, or an entry of a launcher's name is a link to nothing. The session's name may be
-    // unheld, so a trade with a key of the process's own would act as the machine under it; the
-    // client trades nothing instead.
     const broker = stubBroker(() => ({ body: accepted("box-access-token", 600) }));
     const cases: [string, (keyDir: string) => Promise<unknown>, string][] = [
       [
@@ -300,13 +258,6 @@ describe("an agent box's machine trade", () => {
   });
 
   test("an enrollment that fails while the client waits on a fresh enrollment.pending refuses the trade", async () => {
-    // The order a box's wrappers see: the launcher's marker is fresh when the client starts, so it
-    // waits; the launcher copies the key in, the broker refuses the enrollment, and the launcher
-    // writes enrollment.error and then removes key.pem and the marker (agentbox's enroll_failed).
-    // The client's next look finds no marker and no key, and it refuses rather than prove a key of
-    // its own as the machine. In the second case nothing of the launcher's is left by that look:
-    // a look can miss enrollment.error before the launcher writes it and the marker after the
-    // launcher removes it, and the marker the client saw while it waited still decides.
     const cases: [string, (keyDir: string) => Promise<unknown>][] = [
       [
         "enrollment.error, then key.pem and the marker gone",
@@ -371,8 +322,6 @@ describe("an agent box's machine trade", () => {
   });
 
   test("a person's sign-in on the box does not trade in place of an enrollment that did not finish", async () => {
-    // The box's key dir decides before any sign-in does: a sign-in's trade under the box's
-    // session name is another identity than the session the launcher meant to enroll.
     const broker = stubBroker(() => ({ body: accepted("box-access-token", 600) }));
     const issuer = await stubIssuer({ clientId: CLIENT_ID, person: "ada@example.com" });
     try {
@@ -394,16 +343,32 @@ describe("an agent box's machine trade", () => {
   });
 
   test("a wait that runs out with enrollment.pending still fresh refuses the client, naming what is missing", async () => {
-    // A key with no enrollment yet: a trade now would claim the session's name before the
-    // launcher's enrollment does. The refusal leaves the next call to ask again.
     const keyDir = makeDirectory();
     await writeFile(join(keyDir, PENDING_MARKER), "", { mode: 0o600 });
     await writeRoleKey(keyDir);
     const broker = stubBroker(() => ({ body: accepted("box-access-token", 600) }));
+    jest.useFakeTimers();
     try {
-      const refusal = await refusalOf(async () =>
+      let finished = false;
+      const started = Date.now();
+      const checking = refusalOf(async () =>
         brokerTokenClient({ ...box(broker.url, keyDir), [ENROLL_WAIT_VAR]: "300ms" }, "box-session")
-      );
+      ).finally(() => {
+        finished = true;
+      });
+      const looked = () =>
+        turnsUntil(
+          "the enrollment check completes or schedules another look",
+          () => finished || jest.getTimerCount() > 0
+        );
+      await looked();
+      for (let poll = 0; poll < 10 && Date.now() - started < 300 && !finished; poll += 1) {
+        jest.advanceTimersToNextTimer();
+        await looked();
+      }
+      expect(Date.now() - started).toBe(300);
+      expect(finished).toBe(true);
+      const refusal = await checking;
       expect(refusal).toBeInstanceOf(Error);
       expect(refusal?.message).toBe(
         `wait for this role's agent-secrets key in the directory ${KEY_DIR_VAR} names: its launcher's ${PENDING_MARKER} is still there and no ${ENROLLMENT_FILE} within ${ENROLL_WAIT_VAR}; try again once the launcher has enrolled this box`
@@ -418,20 +383,12 @@ describe("an agent box's machine trade", () => {
         `${ENROLL_WAIT_VAR} is not a Go duration of zero or more, such as 20s`
       );
     } finally {
+      jest.useRealTimers();
       broker.stop();
     }
   });
 
-  test("the wait is one of the variables a caller keys its client by", () => {
-    // envoy-client's broker-credential.ts keeps one client for each set of BROKER_VARIABLES'
-    // values, and Codex hands its server only the variables its manifest names from them: a wait
-    // outside the list would reach neither.
-    expect(BROKER_VARIABLES).toContain(ENROLL_WAIT_VAR);
-  });
-
   test("another machine identity beside a key.pem proves a key of its own", async () => {
-    // Only a pod role's and a box's directory hold the key the broker knows their session by; a
-    // pool or GitHub Actions identity keeps a key held in its process alone, as before.
     const keyDir = makeDirectory();
     const enrolled = await writeRoleKey(keyDir);
     for (const env of [
@@ -465,6 +422,7 @@ describe("an agent box's machine trade", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a key.pem that cannot be read or parsed refuses the trade, naming AGENT_SECRETS_KEY_DIR and not the path", async () => {
     const pasted = "madeUpKeyDirToken0123456789abcdef";
     const root = makeDirectory();

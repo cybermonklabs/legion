@@ -22,15 +22,12 @@ import (
 	"github.com/google/uuid"
 )
 
-// received is one request the fake listener took.
 type received struct {
 	guid, event, sum string
 	at               time.Time
 	signed           bool
 }
 
-// fakeListener answers 202 to a request signed with secret over the bytes it carries and 401 to
-// any other, and keeps each request it took.
 type fakeListener struct {
 	secret string
 	mu     sync.Mutex
@@ -79,22 +76,18 @@ func readSent(t *testing.T, path string) []sentLine {
 	return lines
 }
 
-// Sixty seconds at 10 a second: 600 deliveries in the rates file's shares (workflow_job 4,
-// check_run 3, workflow_run 2, check_suite 1 a second), each kind at its rate in every 10-second
-// window rather than in a burst, each under a GUID of its own, each signed with the secret over
-// the bytes sent, and each in sent.jsonl with the answer it got. A replay that reuses a GUID, signs
-// other bytes or with another secret, sends a burst, or misses its rates fails here.
 func TestTheReplaySendsEachKindAtItsRateAndSignsEachDelivery(t *testing.T) {
 	dir := t.TempDir()
 	const secret = "replay-test-secret"
+	const span = 2500 * time.Millisecond
 	writeFile(t, filepath.Join(dir, "secret"), secret+"\n")
-	rates := map[string]int{"workflow_job": 4, "check_run": 3, "workflow_run": 2, "check_suite": 1}
+	rates := map[string]int{"workflow_job": 16, "check_run": 12, "workflow_run": 8, "check_suite": 4}
 	var classes []string
 	for kind, rate := range rates {
 		writeFile(t, filepath.Join(dir, "bodies", kind+"-completed.json"), fmt.Sprintf("{\n  \"action\": \"completed\",\n  %q: {\"id\": 7}\n}\n", kind))
 		classes = append(classes, fmt.Sprintf(`{"name": %q, "event": %q, "dir": %q, "glob": %q, "rate": %d}`, kind, kind, filepath.Join(dir, "bodies"), kind+"-*.json", rate))
 	}
-	writeFile(t, filepath.Join(dir, "rates.json"), `{"concurrency": 32, "phases": [{"name": "test", "duration": "60s", "classes": [`+strings.Join(classes, ",")+`]}]}`)
+	writeFile(t, filepath.Join(dir, "rates.json"), `{"concurrency": 32, "phases": [{"name": "test", "duration": "15s", "classes": [`+strings.Join(classes, ",")+`]}]}`)
 	listener := &fakeListener{secret: secret}
 	server := httptest.NewServer(listener)
 	defer server.Close()
@@ -105,8 +98,8 @@ func TestTheReplaySendsEachKindAtItsRateAndSignsEachDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("replay: %v", err)
 	}
-	if took := time.Since(began); took < 59*time.Second || took > 65*time.Second {
-		t.Errorf("the replay took %s, want about 60 s", took)
+	if took := time.Since(began); took < 14*time.Second || took > 20*time.Second {
+		t.Errorf("the replay took %s, want about 15 s", took)
 	}
 	listener.mu.Lock()
 	defer listener.mu.Unlock()
@@ -118,9 +111,6 @@ func TestTheReplaySendsEachKindAtItsRateAndSignsEachDelivery(t *testing.T) {
 	for kind := range rates {
 		windows[kind] = &[6]int{}
 	}
-	// The windows start at the replay's first send, not at the call: the call also reads the rates
-	// and the bodies, and a loaded machine delays that by up to a second, which the duration check
-	// above bounds. The windows judge the pacing from there.
 	first := listener.got[0].at
 	for _, r := range listener.got {
 		if r.at.Before(first) {
@@ -142,14 +132,15 @@ func TestTheReplaySendsEachKindAtItsRateAndSignsEachDelivery(t *testing.T) {
 		if !ok {
 			t.Fatalf("a request of event %q, which no class sends", r.event)
 		}
-		if i := int(r.at.Sub(first) / (10 * time.Second)); i < 6 {
+		if i := int(r.at.Sub(first) / span); i < 6 {
 			window[i]++
 		}
 	}
 	for kind, rate := range rates {
+		want := int(span.Seconds() * float64(rate))
 		for i, n := range windows[kind] {
-			if n < 10*rate-1 || n > 10*rate+1 {
-				t.Errorf("%s: %d requests in seconds %d-%d, want %d", kind, n, 10*i, 10*(i+1), 10*rate)
+			if n < want-1 || n > want+1 {
+				t.Errorf("%s: %d requests in window %d of %s, want %d", kind, n, i, span, want)
 			}
 		}
 	}
@@ -170,13 +161,6 @@ func TestTheReplaySendsEachKindAtItsRateAndSignsEachDelivery(t *testing.T) {
 	}
 }
 
-// A stall of the replay process holds up the sends that come due during it; once the process runs
-// again it sends each of them, late, so the phase still sends every delivery its rates name, and
-// the report gives each class's late sends and its largest lateness. A stall shorter than
-// maxLateness passes; a longer one fails the replay as unable to hold its rates, with every send
-// still made. One W2-E2 Job (legion-rt-4tg5r) missed one send in each of three classes at once,
-// with no request slower than 5.5 ms: one stall of the loaded node above 100 ms. Mutant: a send
-// more than lateTolerance late dropped as missed (the short stall's run fails).
 func TestAStalledReplaySendsWhatItHeldUpAndRecordsHowLate(t *testing.T) {
 	const secret = "stall-test-secret"
 	listener := &fakeListener{secret: secret}
@@ -190,7 +174,7 @@ func TestAStalledReplaySendsWhatItHeldUpAndRecordsHowLate(t *testing.T) {
 		r.enc = json.NewEncoder(out)
 		s := stream{name: "check_run", rate: 20, pick: func(n int) delivery {
 			if n == 3 {
-				time.Sleep(stall) // the process stalls while send 3 comes due
+				time.Sleep(stall)
 			}
 			return delivery{Event: "check_run", Action: "completed", Body: []byte(`{"action": "completed", "check_run": {"id": 7}}`)}
 		}}
@@ -221,8 +205,6 @@ func TestAStalledReplaySendsWhatItHeldUpAndRecordsHowLate(t *testing.T) {
 	})
 }
 
-// -bad-signature-at signs exactly one request wrongly, which the listener refuses with 401, and
-// marks that request's sent line; every other request is signed correctly, and the replay fails.
 func TestTheSignatureControlBreaksOneRequestAlone(t *testing.T) {
 	dir := t.TempDir()
 	const secret = "control-test-secret"
@@ -268,9 +250,6 @@ func TestTheSignatureControlBreaksOneRequestAlone(t *testing.T) {
 	}
 }
 
-// A corpus directory is read in its index's order, GitHub's deliveries alone, its large bodies
-// left out, each body's bytes as written; a JSONL named directly is read the same way, its paths
-// relative to its own directory. A body that is neither a path nor a JSON object is refused.
 func TestACorpusIsReadInItsOrderWithItsBodiesAsWritten(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "bodies", "1.json"), `{"action": "opened",  "n": 1}`)
@@ -296,9 +275,6 @@ func TestACorpusIsReadInItsOrderWithItsBodiesAsWritten(t *testing.T) {
 	}
 }
 
-// Weights send each action its share of the picks, evenly spread: completed 3 and created 1 give
-// completed, completed, created, completed, over and over, and a body whose action has no weight is
-// never sent. A weighted action with no body is refused.
 func TestWeightsSpreadEachActionsShareEvenly(t *testing.T) {
 	bodies := []delivery{{Action: "completed", Body: []byte("c1")}, {Action: "created", Body: []byte("r1")}, {Action: "rerequested", Body: []byte("q1")}, {Action: "completed", Body: []byte("c2")}}
 	pick, err := newPicker("check_run", bodies, map[string]int{"completed": 3, "created": 1})
@@ -317,9 +293,6 @@ func TestWeightsSpreadEachActionsShareEvenly(t *testing.T) {
 	}
 }
 
-// With heads_every 4, the n-th check run takes id 90,000,000,000 + n/2 (a created and its
-// completed share one), every check run and suite takes the head and suite id of its group of 4
-// check runs, each pull request it names that head, and every other number keeps its digits.
 func TestVaryGivesCheckRunsPairsAndHeads(t *testing.T) {
 	h := &heads{every: 4}
 	run := delivery{Event: "check_run", Body: []byte(`{"action":"created","check_run":{"id":1,"head_sha":"old","app":{"id":12345678901234567},
@@ -362,8 +335,6 @@ func TestVaryGivesCheckRunsPairsAndHeads(t *testing.T) {
 	}
 }
 
-// jsonField is the value at path in the JSON body b, numbers as written, printed; a path step is a
-// member name or an array index.
 func jsonField(t *testing.T, b []byte, path ...any) string {
 	t.Helper()
 	dec := json.NewDecoder(bytes.NewReader(b))
@@ -388,9 +359,6 @@ func jsonField(t *testing.T, b []byte, path ...any) string {
 	return fmt.Sprint(v)
 }
 
-// Every class of every phase of rates-e1-intake.json reads its recorded bodies, from the
-// directory a run starts in (packages/envoy), and has a body for each action it weights, so a
-// run's phases can start; and the file sets a head every few check runs.
 func TestEveryClassOfTheIntakeRatesFileReadsItsBodies(t *testing.T) {
 	envoy := filepath.Join("..", "..", "..")
 	rates, err := os.ReadFile(filepath.Join(envoy, "loadtest", "cievents", "rates-e1-intake.json"))
