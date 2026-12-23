@@ -13,8 +13,10 @@ two servers never count one issue at once, since each count takes that issue's o
   a hash of what the server's build counts with (the count's statement, the tables, columns and functions it reads, and the code that decides which reader may see what) and of how the database reads those objects now.
   Each server registers its definition when it starts, before it serves.
   A new version whose count differs, or a migration that changes something the count reads, makes a new definition, and the counts of the old one are no longer read.
-  The build hashes the counted node kinds, relations and columns, views and SQL functions, the visibility predicate, the credentials its author rule binds, and the whole source files of that rule (`graphstore/author.go`, `model/canonical_login.go`, and `internal/fold/fold.go`).
-  An edit to one of those files, a comment included, makes a new definition and refill.
+  The build hashes the counted node kinds, relations and columns, views and SQL functions, the visibility predicate, the credentials its author rule binds, and the code reached from `graphstore.ActingCredential`.
+  `internal/dispatch/refs/backlink_credential_rule.txt` holds the reached functions, methods, constants, variables and types, without comments.
+  A change to that code makes a new definition and refill.
+  Edits to comments or code the rule does not reach leave the definition unchanged.
   Registration takes the advisory lock distribution takes, refreshes `seen_at` and `catalog_rows` for an existing definition, and logs `dispatch: backlink count definition registered`.
   A failed registration is logged and tried again by the definition loop, after a second, then twice as long each time up to a minute.
 
