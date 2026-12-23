@@ -28,7 +28,7 @@ type Inputs struct {
 	// Modules is the GOPROXY=file:// tree of the module versions the nested Bazel's go_repository
 	// rules read (bazel/go/module_proxy.bzl, mode sums).
 	Modules string
-	// CPUs is the CPUs a nested build runs on, the test target's cpu tag.
+	// CPUs is the CPUs a nested build hands its actions.
 	CPUs string
 }
 
