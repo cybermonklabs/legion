@@ -347,10 +347,11 @@ type AuthorityWhere struct {
 // depends on the data, such as who wrote the object, stays in the handler, and the row's
 // description names it.
 type AuthorityRule struct {
-	Where  AuthorityWhere
-	Value  string
-	Absent bool
-	Scopes Scopes
+	Where       AuthorityWhere
+	Value       string
+	Absent      bool
+	Scopes      Scopes
+	Alternative ScopeRule
 }
 
 // ProjectPath names the object of a route's path whose project a write belongs to, which is the
@@ -477,7 +478,8 @@ type routeRow struct {
 	List listBounds
 
 	// OAuthScopes are the scopes every request to the route needs (gateRouteScopes).
-	OAuthScopes routeScopeSet
+	OAuthScopes      routeScopeSet
+	OAuthAlternative scopeRule
 	// Authorities are the scopes one value of a request needs beside OAuthScopes (R1.8).
 	Authorities []authorityRule
 	// CreatesCredential marks a whole route a box sign-in with approve cannot call.
@@ -699,7 +701,7 @@ func v1Route(s *server, declaration routeDecl) apiRoute {
 	row := routeRow{
 		Method: declaration.Method, Pattern: declaration.Pattern, Auth: declaration.Auth, Sight: declaration.Sight,
 		Description: declaration.Description,
-		Scope:       declaration.WriteClass, OAuthScopes: declaration.OAuthScopes, Shape: declaration.Shape,
+		Scope:       declaration.WriteClass, OAuthScopes: declaration.OAuthScopes, OAuthAlternative: declaration.OAuthAlternative, Shape: declaration.Shape,
 		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
 		DelegationRead: declaration.DelegationRead, VariesOnAsks: declaration.VariesOnAsks, BodyLimit: declaration.bodyLimit(),
 		RefusesClosedOwner: declaration.RefusesClosedOwner, Resumes: declaration.Resumes,

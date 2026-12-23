@@ -21,11 +21,17 @@ type Policy struct {
 	Auth Auth
 	// OAuthScopes is the set the route needs of the credential that calls it (gateRouteScopes).
 	OAuthScopes Scopes
+	// OAuthAlternative is the rule that admits a credential lacking OAuthScopes (ScopeRule).
+	OAuthAlternative ScopeRule
 	// Authorities are the scopes one value of a request needs beside OAuthScopes (R1.8).
 	Authorities []AuthorityRule
 	// Sight is what a caller that does not see a row the route reads or writes reaches, which the
 	// sight gate holds (holdToSight).
 	Sight SightClass
+	// AdminsReach and AccessAccountsReach are a sightPath row's reach, past the sight gate, for an
+	// administrator and for an access account to a project it does not see (holdToSight).
+	AdminsReach         bool
+	AccessAccountsReach bool
 	// Read is the read class of a GET route (readEntry).
 	Read Read
 	// Scope is the write class of a mutating route, which the project check decides a caller by.
@@ -124,7 +130,7 @@ func (p Policy) WithDefaults(defaults Policy) Policy {
 // module default may set one, since each decides who a route admits or, NoRequestKey, whether
 // register keys it, and the approve-only admission comes from the approve list alone.
 var operationOnlyFields = []string{
-	"Auth", "Sight", "OAuthScopes", "Read", "Scope", "CallerIntrospection", "ResultsScope",
+	"Auth", "Sight", "AdminsReach", "AccessAccountsReach", "OAuthScopes", "OAuthAlternative", "Read", "Scope", "CallerIntrospection", "ResultsScope",
 	"ApproveOnly", "ApproveState", "ApproveApprovalAsks", "NoRequestKey",
 	"Delegation", "DelegationState", "DelegationRead",
 }
@@ -150,7 +156,8 @@ func (row routeRow) policy() Policy {
 		projectOf = projectPathOf(row.Pattern)
 	}
 	return Policy{
-		Auth: row.Auth, Sight: row.Sight, OAuthScopes: row.OAuthScopes, Authorities: row.Authorities, Read: row.Read,
+		Auth: row.Auth, Sight: row.Sight, AdminsReach: row.AdminsReach, AccessAccountsReach: row.AccessAccountsReach,
+		OAuthScopes: row.OAuthScopes, OAuthAlternative: row.OAuthAlternative, Authorities: row.Authorities, Read: row.Read,
 		Scope: row.Scope, ProjectOf: projectOf, SessionPath: row.SessionPath,
 		DocumentOwner: row.DocumentOwner, IDs: row.IDs, CallerIntrospection: row.CallerIntrospection,
 		CreatesCredential: row.CreatesCredential, CreatesCredentialStates: row.CreatesCredentialStates,
@@ -170,7 +177,7 @@ func (row routeRow) policy() Policy {
 // decides read off the pattern as v1Route reads them.
 func (declaration routeDecl) policy() Policy {
 	policy := Policy{
-		Auth: declaration.Auth, Sight: declaration.Sight, OAuthScopes: declaration.OAuthScopes, Read: declaration.Read,
+		Auth: declaration.Auth, Sight: declaration.Sight, OAuthScopes: declaration.OAuthScopes, OAuthAlternative: declaration.OAuthAlternative, Read: declaration.Read,
 		Scope: declaration.WriteClass, ProjectOf: projectPathOf(declaration.Pattern),
 		DocumentOwner: documentOwnerOf(declaration.Pattern), IDs: declaration.ID,
 		ApproveOnly: declaration.ApproveOnly, ApproveState: declaration.ApproveState,
@@ -207,7 +214,8 @@ func routeFromPolicy(method, pattern string, p Policy, query any, body requestBo
 		Method: method, Pattern: pattern, Auth: p.Auth, Sight: p.Sight, VariesOnAsks: p.VariesOnAsks,
 		Versions: p.Versions, OfINFRA979: p.OfINFRA979, Resource: p.Resource, Kind: p.Kind,
 		Key: p.Key, TimeFields: p.TimeFields, Position: p.Position, CrossProject: p.CrossProject,
-		Query: query, Body: body, Refusals: p.Refusals, List: p.List, OAuthScopes: p.OAuthScopes,
+		Query: query, Body: body, Refusals: p.Refusals, List: p.List, OAuthScopes: p.OAuthScopes, OAuthAlternative: p.OAuthAlternative,
+		AdminsReach: p.AdminsReach, AccessAccountsReach: p.AccessAccountsReach,
 		Authorities: p.Authorities, CreatesCredential: p.CreatesCredential,
 		CreatesCredentialStates: p.CreatesCredentialStates, Scope: p.Scope, ProjectOf: p.ProjectOf,
 		SessionPath: p.SessionPath, IDs: p.IDs, Read: p.Read, CallerIntrospection: p.CallerIntrospection,

@@ -204,11 +204,30 @@ type Scopes []string
 
 // v2PersonScope and v2SettlesScope are the OAuth scope sets /api/v2 row files share: person for
 // routes acting as the caller's person, and person plus approve for routes that settle what a
-// person settles.
+// person settles. settingsScope is the set of a route that writes Dispatch settings alone, which
+// route files of both versions share.
 var (
 	v2PersonScope  = routeScopeSet{model.ScopePerson}
 	v2SettlesScope = routeScopeSet{model.ScopePerson, model.ScopeApprove}
+	settingsScope  = routeScopeSet{model.ScopeSettings}
 )
+
+// ScopeRule is the rule that admits a credential lacking a route's OAuthScopes: none
+// (NoScopeRule), where the scopes alone decide, or the rule of a project's registered Legion
+// controller (ControllerRule, controller_rule.go).
+type ScopeRule uint8
+
+const (
+	NoScopeRule ScopeRule = iota
+	ControllerRule
+)
+
+func (rule ScopeRule) String() string {
+	if rule == ControllerRule {
+		return "controller"
+	}
+	return ""
+}
 
 // routeDecl is one route as the file that declares it states it. A route is one operation file in
 // its module's operation package and one binding in its module's handler package; its policy
@@ -319,7 +338,8 @@ type routeDecl struct {
 	// call the route at all, or a results token may call it (refuseLimitedToken) - and it only
 	// rewrites the path value, so a short id reaches exactly the scopes the whole id reaches, and
 	// a route that needs none with a whole id needs none with a prefix.
-	OAuthScopes routeScopeSet
+	OAuthScopes      routeScopeSet
+	OAuthAlternative scopeRule
 
 	// Read is the read class of a GET route: what it writes when it serves a request, the note
 	// that says so, and how it answers a read at a past time, its as_of kind (AsOf) with what it
@@ -793,6 +813,9 @@ func (s *server) routes() []apiRoute {
 			(!route.columns && computations[route.Successor.Method+" "+route.Successor.Pattern])
 		if !route.decoded() {
 			routes[index].Description += AsOfDescription(route.Read, route.AbsentFields)
+		}
+		if route.OAuthAlternative == controllerRule {
+			routes[index].Description += controllerRuleText
 		}
 	}
 	// The approve-only token's admission is compiled here, once, and the routes carry the result

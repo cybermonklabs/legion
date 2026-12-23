@@ -943,8 +943,8 @@ type RouteFacts struct {
 }
 
 // Extensions are the members an operation of the route carries beside OpenAPI's own: who may call
-// it (x-auth), what its write belongs to (x-write-scope), the scopes it needs (x-oauth-scopes) and
-// a test hook's mark (x-test-hook); on a route /api/v2's rules bind, the declarations a client
+// it (x-auth), what its write belongs to (x-write-scope), the scopes it needs (x-oauth-scopes), the
+// rule that admits a caller lacking them (x-oauth-alternative) and a test hook's mark (x-test-hook); on a route /api/v2's rules bind, the declarations a client
 // reads to call it (v2Extensions); and on every route mounted under /api/v2, its command bindings
 // (x-cli) and its data checks (x-data-checks).
 func Extensions(p Policy, facts RouteFacts) map[string]any {
@@ -954,6 +954,9 @@ func Extensions(p Policy, facts RouteFacts) map[string]any {
 	}
 	if len(p.OAuthScopes) > 0 {
 		extensions["x-oauth-scopes"] = []string(p.OAuthScopes)
+	}
+	if p.OAuthAlternative != NoScopeRule {
+		extensions["x-oauth-alternative"] = p.OAuthAlternative.String()
 	}
 	if facts.TestHook {
 		extensions["x-test-hook"] = true
@@ -997,7 +1000,7 @@ func v2Extensions(p Policy, facts RouteFacts) map[string]any {
 		for _, rule := range p.Authorities {
 			authorities = append(authorities, authorityExtension{
 				In: string(rule.Where.In), Name: rule.Where.Name, Value: rule.Value, Absent: rule.Absent,
-				Scopes: slices.Clone([]string(rule.Scopes)),
+				Scopes: slices.Clone([]string(rule.Scopes)), Alternative: rule.Alternative.String(),
 			})
 		}
 		members["x-authorities"] = authorities
@@ -1008,13 +1011,15 @@ func v2Extensions(p Policy, facts RouteFacts) map[string]any {
 // authorityExtension is one authority rule of a row (AuthorityRule) as the document writes it: the
 // part of the request and the member or key it reads, the value that needs the scopes (none for a
 // rule on a member's presence), absent for a rule that holds where the query key names no value,
-// and the scopes, every one of which the credential must hold (gateV2Authorities).
+// the scopes, every one of which the credential must hold (gateV2Authorities), and the rule that
+// admits a credential lacking them (ScopeRule), none where the scopes alone decide.
 type authorityExtension struct {
-	In     string   `json:"in"`
-	Name   string   `json:"name"`
-	Value  string   `json:"value,omitempty"`
-	Absent bool     `json:"absent,omitempty"`
-	Scopes []string `json:"scopes"`
+	In          string   `json:"in"`
+	Name        string   `json:"name"`
+	Value       string   `json:"value,omitempty"`
+	Absent      bool     `json:"absent,omitempty"`
+	Scopes      []string `json:"scopes"`
+	Alternative string   `json:"alternative,omitempty"`
 }
 
 // CallerCodes are the codes the resolution of a request's caller can answer (optionalActor,
