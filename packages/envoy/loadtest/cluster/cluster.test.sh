@@ -2194,7 +2194,7 @@ grep -A5 -- '- name: envoy-listener-token$' "$fake/applied.yaml" | tr -d ' \n' |
   fail "Dispatch's envoy-listener-token volume is not the run's Secret's ENVOY_ACCOUNT_TOKEN as file token"
 issuer_at=$(awk '{ for (i = 1; i <= NF; i++) if ($i == "Service/oidc-issuer") { print NR; exit } }' "$fake/applies-ok.log")
 listener_at=$(awk '{ for (i = 1; i <= NF; i++) if ($i == "Service/listener") { print NR; exit } }' "$fake/applies-ok.log")
-[ -n "$issuer_at" ] && [ -n "$listener_at" ] && ((issuer_at < listener_at)) || fail "up did not apply Service oidc-issuer before Service listener"
+{ [ -n "$issuer_at" ] && [ -n "$listener_at" ] && ((issuer_at < listener_at)); } || fail "up did not apply Service oidc-issuer before Service listener"
 rollout_at=$(grep -n -m1 -- 'rollout status deployment/oidc-issuer' "$fake/kubectl.log" | cut -d: -f1)
 scale_at=$(grep -n -m1 -- 'scale deployment listener --replicas 1' "$fake/kubectl.log" | cut -d: -f1)
 probe_at=$(grep -n -m1 -- 'printf "Authorization: Bearer' "$fake/kubectl.log" | cut -d: -f1)

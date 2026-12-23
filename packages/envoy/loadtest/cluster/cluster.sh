@@ -5935,7 +5935,8 @@ cmd_rollout() {
 replay_mix_check_opts() {
   local cmd=$1 mix=${OPT[mix]:-} rate=${OPT[rate-multiple]:-} sess=${OPT[session-multiple]:-}
   local hour=${OPT[mix-hour]:-} duration=${OPT[duration]:-} probe=${OPT[probe]:-}
-  local schedule=${OPT[schedule]:-} start_minute=${OPT[schedule-start-minute]-0} schedule_hour
+  local schedule=${OPT[schedule]:-}
+  local start_minute=${OPT[schedule-start-minute]-0} schedule_hour
   [ -n "$mix" ] || die "$cmd: --mix <file> is required: the saved mix of loadgen mix-fetch the run replays"
   [ -f "$mix" ] || die "$cmd: --mix '$mix' is not a file"
   [ -n "$rate" ] || die "$cmd: --rate-multiple <r> is required: every route of the mix at its rate of --mix-hour times r"
