@@ -108,7 +108,8 @@ import {
   CLAUDE_ENVOY_USER_AGENT,
   createChannelDelivery,
 } from "../src/envoy-channel-server"
-import { inboxLineRows } from "../src/legion-inbox"
+import { InboxUnansweredError, inboxLineRows } from "../src/legion-inbox"
+import { ModRequestUnansweredError } from "../src/mod-link"
 import { type ModSession, modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
 import type { TmuxPaneInput } from "../src/session-title"
@@ -190,26 +191,35 @@ export function personSend(body: string, eventId: string, attempt = 1): string {
 export class HeldCall<T> {
   readonly promise: Promise<T>
   readonly #resolve: (value: T) => void
+  readonly #reject: (error: Error) => void
   answered = false
 
   constructor() {
-    const { promise, resolve } = Promise.withResolvers<T>()
+    const { promise, resolve, reject } = Promise.withResolvers<T>()
     this.promise = promise
     this.#resolve = resolve
+    this.#reject = reject
   }
 
   answer(value: T): void {
     this.answered = true
     this.#resolve(value)
   }
+
+  fail(error: Error): void {
+    this.answered = true
+    this.#reject(error)
+  }
 }
 
-/** A person's message the mod took to submit as a prompt, and whether its row is written. */
+/** A person's message the mod took to submit as a prompt, whether its row is written, and
+ *  whether the mod's answer to it is late and never comes (`lost`), so the mod writes it never. */
 interface Prompt {
   readonly call: HeldCall<ModCallResults["session.message"]>
   readonly eventId: string
   readonly text: string
   rowWritten: boolean
+  lost: boolean
 }
 
 /** A person's line the bridge's inbox holds until Claude Code takes it into a step. */
@@ -239,7 +249,13 @@ class NativeMod {
         const again = this.prompts.find((prompt) => prompt.eventId === eventId)
         if (again !== undefined) return await again.call.promise
         const call = new HeldCall<ModCallResults["session.message"]>()
-        this.prompts.push({ call, eventId: eventId ?? "", text: message.text, rowWritten: false })
+        this.prompts.push({
+          call,
+          eventId: eventId ?? "",
+          text: message.text,
+          rowWritten: false,
+          lost: false,
+        })
         return await call.promise
       },
       "session.state": async () => ({ interactive: true, idle: false, turnId: TURN, unread: [] }),
@@ -852,8 +868,28 @@ export class ClaudeOrderDriver implements HostDriver {
       const line = process.lines.find((held) => !held.call.answered)
       if (line !== undefined) this.#take(line)
     } else {
-      const prompt = process.mod.prompts.find((held) => !held.rowWritten)
+      const prompt = process.mod.prompts.find((held) => !held.rowWritten && !held.lost)
       if (prompt !== undefined) this.#writePromptRow(process, prompt)
+    }
+    return Promise.resolve()
+  }
+
+  /** The write of the Send ends with no answer: the inbox's connection ends before the bridge
+   *  answers the line, which the bridge then never takes, or the mod's answer to the prompt is
+   *  late, and the mod never writes it; each later request for the same Envoy event is late too. */
+  writeUnanswered(): Promise<void> {
+    const process = this.#live
+    if (this.mode === "bridge") {
+      const line = process.lines.find((held) => !held.call.answered)
+      if (line === undefined) throw new Error("The bridge holds no line to leave unanswered")
+      line.call.fail(
+        new InboxUnansweredError(line.messageId, new Error("the inbox connection ended")),
+      )
+    } else {
+      const prompt = process.mod.prompts.find((held) => !held.call.answered)
+      if (prompt === undefined) throw new Error("The mod holds no prompt to answer late")
+      prompt.lost = true
+      prompt.call.fail(new ModRequestUnansweredError("the mod did not answer session.message"))
     }
     return Promise.resolve()
   }
@@ -1071,7 +1107,7 @@ export class ClaudeOrderDriver implements HostDriver {
       prompt.call.answer({ as: "prompt" })
       return true
     }
-    const unwritten = process.mod.prompts.find((held) => !held.rowWritten)
+    const unwritten = process.mod.prompts.find((held) => !held.rowWritten && !held.lost)
     if (unwritten !== undefined) {
       this.#writePromptRow(process, unwritten)
       return true
