@@ -42,3 +42,6 @@ import Engine.Proofs.R9BSilent.ReaderEndEvent
 import Engine.Proofs.R9BSilent.AdmittedParentReady
 import Engine.Proofs.R9BSilent.RestoredDrainOutcome
 import Engine.Proofs.R9BSilent.CrossDutyControl
+import Engine.Proofs.R9BSilent.NudgeInstallHistory
+import Engine.Proofs.R9BSilent.CompetingDeparture
+import Engine.Proofs.R9BSilent.TerminalOrdinaryProgress

@@ -123,7 +123,7 @@ private theorem parentCancellationFleetWrite {s t : Fleet.State} {p} {key : Pare
   cases move with
   | engine =>
     cases ‹Engine.V7.Step _ _ _ _› with
-    | cancelParentChoice _ _ reason _ _ why _ _ =>
+    | cancelParentChoice _ reason _ _ why _ _ =>
       exact ⟨reason, why, by simp [put]⟩
 
 /-- The selected Dispatch cancellation writes the reason for this exact

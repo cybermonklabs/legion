@@ -68,7 +68,7 @@ theorem currentReaderCannotEndByCausalStop (r : Runner Original) (input : InputT
   have native := r.nativeStepAt n _ selected (by intro _ impossible; cases impossible)
   have pinned : r.policy n = Original := by simp [Runner.policy]
   rw [pinned] at native
-  obtain ⟨_, saved, applied⟩ := native.appliesStopReceipt
+  obtain ⟨_, saved, applied, _⟩ := native.appliesStopReceipt
   have effect := NativeTiming.applyStopExactly (r.state n).fleet receipt reader ⟨key, .architect, .running⟩ running.2
   change (r.state (n+1)).fleet.fleet.engine.world.daemon.attempts reader = _ at ended
   rw [applied] at ended
