@@ -6,17 +6,6 @@ import type {
   ReferenceLink,
 } from "./dispatch-api.generated";
 
-/**
- * The reference graph: what points at what, read by `GET /api/v1/references`,
- * `GET /api/v1/block-links` and an issue's `GET /api/v1/issues/{key}/references`, and the
- * document lists built on it.
- */
-
-/** One edge of the reference graph: the edge the route table holds (`GraphEdgeWithTrees`) with
- *  its excerpt typed as `GraphExcerpt`, which the document declares because the proposed node's
- *  excerpt (`ProposedNode.excerpt`) is published under it. That excerpt carries an optional
- *  `text_tree`, as `GraphExcerptWithTrees` does, so a `GraphEdgeWithTrees` is a `GraphEdge`
- *  wherever one is wanted. */
 export type GraphEdge = Omit<GraphEdgeWithTrees, "excerpt"> & { readonly excerpt?: GraphExcerpt };
 
 export type GraphEdgeKind =
@@ -40,10 +29,6 @@ export type GraphEdgeKind =
   | "authored_by"
   | (string & {});
 
-/** `GET /api/v1/issues/{key}/references` as either build of Dispatch answers it (the response
- *  members rule in `docs/site/src/content/docs/dispatch/server/processes.md`, "Two builds at once").
- *  A build from before the one-hop read answers `members` and `truncated` alone, so a missing
- *  `links` is that build's answer; a `null` list, which no build writes, holds no row. */
 export type IssueReferencesAnswer = Omit<IssueReferences, "links" | "linked_from"> &
   Partial<Pick<IssueReferences, "links" | "linked_from">>;
 
@@ -56,9 +41,6 @@ export interface IssueReferenceSections {
   readonly referencedBy: readonly ReferenceLink[];
 }
 
-/** The two sections of an answer with `links`; a `null` list counts as one with no row. An answer
- *  without `links` is a build's from before the one-hop read, which a reader shows from its
- *  `members` instead. */
 export function issueReferenceSections(
   answer: Pick<IssueReferencesAnswer, "links" | "linked_from">
 ): IssueReferenceSections {

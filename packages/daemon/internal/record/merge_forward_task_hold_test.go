@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
-// twoTasksAtStep is the issue at step with two tasks of a plan of several running at once, each at
-// its step 2 of a role the issue's plan defines: task a's checker, whose agent is check-a, and task
-// b's critic, whose agent is crit-b. a's step comes first in task id order.
 func twoTasksAtStep() Issue {
 	at := TaskPlace{Kind: PlaceStep, Position: 2}
 	return Issue{Key: "LEGION-208", Project: "legion", Phase: phase.Step, Generation: 1, Running: []RunningStep{
@@ -22,8 +19,6 @@ func twoTasksAtStep() Issue {
 	}}
 }
 
-// askedTaskPullRequests reads a's #42 and b's #45 through their stored task identities and assigned
-// branches. Each holds the implementer's ask at step; the plan's needs make b merge iff bMerges.
 func askedTaskPullRequests(t *testing.T, tx pgx.Tx, bMerges bool) (PullRequest, PullRequest) {
 	t.Helper()
 	ctx, records := t.Context(), NewStore()
@@ -108,9 +103,6 @@ func TestAMergeForwardHoldOfOneTaskAtStepReachesThatTasksRoleAlone(t *testing.T)
 	}
 }
 
-// taskRowsStore is a Store whose Phases answers no row and whose TaskPullRequestRows answers prs,
-// the rows of each task's pull request. Every other method is the embedded store's, nil here: a
-// reader that calls one fails the test.
 type taskRowsStore struct {
 	phaseRowsStore
 	prs []PullRequest
@@ -122,18 +114,6 @@ func (s taskRowsStore) TaskPullRequestRows(context.Context, pgx.Tx, string) ([]P
 	return s.prs, nil
 }
 
-// The idle view reads the hold of a merge forward for each claim on its own task: of the pod of
-// the issue at step, where a's checker agent check-a and b's critic agent crit-b each run a step at step,
-// the claim of crit-b is held by the ask on b's #45 and the claim of check-a is not, whether b's
-// #45 is the pull request of the task that merges or not. Once the ask lands, crit-b is held no
-// more. The reminder hold and the backstop of a released or pause-stopped worker read these facts
-// (workflow's IdleRelease, internal/daemon's getsBackstop).
-//
-// The fault it catches is one pull request read for the whole pod. The control is FillIdleClaimsAt
-// keeping pr = merge in its found-run branch instead of selecting the task pull request each run
-// names (PullRequestOfRunIn): crit-b loses its hold. This fixture's MergeRunPullRequestRow returns
-// nil in both rows, so that control cannot distinguish b merging from b not merging. Nor can
-// merely using b's pull request hold check-a: MergeForwardHolds also checks the task's worker role.
 func TestTheIdleHoldOfAMergeForwardReadsEachClaimsOwnTask(t *testing.T) {
 	t.Parallel()
 	tx := runFixtureTx(t)
@@ -177,12 +157,6 @@ func TestTheIdleHoldOfAMergeForwardReadsEachClaimsOwnTask(t *testing.T) {
 	}
 }
 
-// A merged pull request that ranks first on the merging task's branch does not finish its merge
-// while the applicable run still names an open pull request. The merger's run names #41, onto a
-// non-default base, then ends; #42 merges onto the default base and wins the branch ranking.
-// FillIdleClaimsAt must leave the merger owed its turn, as workflow.PhaseFinished does, and read
-// the merge as finished only once #41 itself merges. Before the task has any run, the same branch
-// rows keep the pre-run lookup and #42 finishes merging.
 func TestTheIdleMergeGateReadsThePullRequestItsEndedMergerRunNames(t *testing.T) {
 	t.Parallel()
 	for _, ran := range []bool{false, true} {

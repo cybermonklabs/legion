@@ -10,25 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAPassThroughOpAnswersInsideItsBoundWhileARefreshHoldsTheMachineLogin: A10 says the helper
-// answers every request it accepted within the time its client waits, and adds that no lock the
-// helper holds for its own work outlives a caller's bound.
-//
-// A refresh of the machine login holds credMu from its token request to its save and swap, on
-// the refresh loop's context, which has no deadline. An enroll-session-key whose enrolment the
-// broker refuses 401 LAUNCHER_INVALID drops the credential it signed with, and that drop waits
-// for a refresh in flight (dropOutsideRefresh). The drop's wait ends with the op's context, at
-// the bound (Server.brokerCall), so the op answers then with what it knows: the broker refused
-// it, ENROLL_FAILED carrying the broker's LAUNCHER_INVALID, and not an unknown outcome. The
-// refresh it stood behind goes on to its own answer and settles the credential.
-//
-// The bound and brokerCall's timer run on the server's fake clock (newRigOn): the row moves it to
-// the bound once the drop is about to wait, and never to the timer, so the answer can be no one's
-// but the op's, and the refresh it holds is let go once the row has read that answer.
-//
-// The named revert: put a sync.Mutex back as credMu, so the drop waits with no context; the op
-// then never answers while the refresh is held, and the row fails at the shared wait's bound on
-// its reply.
 func TestAPassThroughOpAnswersInsideItsBoundWhileARefreshHoldsTheMachineLogin(t *testing.T) {
 	t.Parallel()
 	r := newRigOn(t, "")
