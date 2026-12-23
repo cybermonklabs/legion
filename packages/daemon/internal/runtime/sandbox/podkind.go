@@ -913,7 +913,7 @@ func (issuePod) provision(ctx context.Context, r *Runtime, l *launch, s *sandbox
 		}
 		data = r.withGitOriginCA(map[string][]byte{provisionTokenKey: []byte(token), gitCacheCASecretKey: ca})
 	} else {
-		cache, err := r.ensureRepositoryCache(ctx, l.spec.Repository)
+		cache, err := r.ensureRepositoryCache(ctx, l.spec.Repository, false)
 		if err != nil {
 			return err
 		}
