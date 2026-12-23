@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/url"
 	"os"
 	"slices"
 	"strconv"
@@ -16,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -342,13 +345,9 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	if err != nil {
 		return err
 	}
-	// A failure to read the main records, or a landing's evidence, is recorded on each landing it
-	// leaves unread, and the collection goes on: checkGoal reads that landing's failed-test rule
-	// UNKNOWN and judges the rest.
-	publications, pubErr := c.recordPublications(ctx, o.repo)
-	if pubErr != nil && ctx.Err() != nil {
-		return ctx.Err()
-	}
+	var publications []recordPublication
+	var pubErr error
+	publicationsRead := false
 	// Each landing the merge journal links gets its evidence: the last merge's commit and tree, its
 	// staging's exact-tree evidence run and that run's tree, and the main record at the last merge.
 	// A pull request the journal does not link is left to checkGoal, which names it UNKNOWN.
@@ -357,9 +356,6 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	for _, landing := range landings {
 		land := landedRecord{Staging: landing.staging.ID, Commit: landing.last.MergeCommitSHA, MergedAt: *landing.last.MergedAt}
 		readLandingEvidence := func() error {
-			if pubErr != nil {
-				return fmt.Errorf("the main records cannot be read: %w", pubErr)
-			}
 			var err error
 			if land.Tree, err = c.tree(ctx, o.repo, land.Commit); err != nil {
 				return err
@@ -368,11 +364,25 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 			if err != nil {
 				return err
 			}
-			if land.Evidence, err = c.evidence(ctx, o.repo, run); err != nil {
-				return err
+			land.Evidence, err = c.evidence(ctx, o.repo, run)
+			if err != nil {
+				if ctx.Err() != nil || !knownFailedCI(land.Evidence) {
+					return err
+				}
+				land.Evidence.BazelReadError = err.Error()
 			}
 			if land.EvidenceTree, err = c.tree(ctx, o.repo, land.Evidence.Run.HeadSHA); err != nil {
 				return err
+			}
+			if runVerdictJob(land.Evidence.Jobs) == mergebot.CICheck {
+				return nil
+			}
+			if !publicationsRead {
+				publications, pubErr = c.recordPublications(ctx, o.repo)
+				publicationsRead = true
+			}
+			if pubErr != nil {
+				return fmt.Errorf("the main records cannot be read: %w", pubErr)
 			}
 			land.Publications = make([]recordPublication, len(publications))
 			copy(land.Publications, publications)
@@ -519,15 +529,136 @@ func (c *apiClient) recordPublications(ctx context.Context, repo string) ([]reco
 	return publications, err
 }
 
-func verdictJob(name string) bool {
-	return name == "ci-ok"
+func unrecognizedCILayout(e runEvidence, verdict string) bool {
+	return verdict == "" && slices.ContainsFunc(e.Jobs, func(j job) bool { return j.Name == mergebot.CICheck })
 }
 
-// evidence reads the attempt of the staging push run that the bot judged, attempt 1: its jobs and
-// the failed-target file of each failed job, found among the run's artifacts by the job's own check
-// run. The bot judges its staging push run at attempt 1 alone. A run whose run_attempt (GET
-// /actions/runs/<run>) is not 1 is an error naming its latest attempt: GitHub deletes a re-run
-// job's earlier artifacts, so attempt 1's failed-target files may be gone.
+func knownFailedCI(e runEvidence) bool {
+	if runVerdictJob(e.Jobs) != mergebot.CICheck || e.Run.Path != ciWorkflowPath ||
+		e.Run.Status != "completed" || !cievidence.Conclusion(e.Run.Conclusion).IsExactFailure() {
+		return false
+	}
+	j := e.Jobs[0]
+	return j.ID > 0 && j.Status == "completed" && cievidence.Conclusion(j.Conclusion).IsExactFailure()
+}
+
+// Main's target labels are diagnostic only. The whole staged CI job still has to pass.
+func (c *apiClient) mainBazelContext(ctx context.Context, repo string, staged workflowRun, targets []mergebot.FailedTarget) (*mainBazelContext, error) {
+	var listing struct {
+		Runs []workflowRun `json:"workflow_runs"`
+	}
+	path := fmt.Sprintf("/repos/%s/actions/workflows/ci.yaml/runs?branch=main&event=push&per_page=10&created=%s", repo,
+		url.QueryEscape("<="+staged.CreatedAt.UTC().Format(time.RFC3339)))
+	if err := c.get(ctx, path, &listing); err != nil {
+		return nil, err
+	}
+	slices.SortFunc(listing.Runs, func(a, b workflowRun) int {
+		return cmp.Or(b.CreatedAt.Compare(a.CreatedAt), cmp.Compare(b.ID, a.ID))
+	})
+	for _, run := range listing.Runs {
+		if run.ID <= 0 || run.HeadSHA == "" || run.Path != ciWorkflowPath || run.HeadRepository.FullName != repo ||
+			run.Event != "push" || run.HeadBranch != "main" || run.Attempt != 1 || run.Status != "completed" ||
+			run.UpdatedAt.IsZero() || run.UpdatedAt.After(staged.CreatedAt) || !cievidence.Conclusion(run.Conclusion).IsExactFailure() {
+			continue
+		}
+		jobs, err := c.jobs(ctx, repo, run.ID)
+		if err != nil {
+			return nil, err
+		}
+		if !knownFailedCI(runEvidence{Run: run, Jobs: jobs}) {
+			continue
+		}
+		file, err := c.goalBazelEvidence(ctx, repo, run)
+		if err != nil {
+			return nil, err
+		}
+		match := &mainBazelContext{Run: run.ID}
+		for _, target := range file.Targets {
+			if slices.ContainsFunc(targets, func(staged mergebot.FailedTarget) bool { return staged.Label == target.Label }) {
+				match.Targets = append(match.Targets, target)
+			}
+		}
+		return match, nil
+	}
+	return nil, nil
+}
+
+func goalCIFailure(e runEvidence) (bool, error) {
+	j := e.Jobs[0]
+	if j.ID <= 0 || j.Status != "completed" || j.Conclusion == "" {
+		return false, fmt.Errorf("job %s is not completed with a readable ID and conclusion", j.Name)
+	}
+	if e.Run.Conclusion != j.Conclusion {
+		return false, fmt.Errorf("job %s concluded %s but its run concluded %q", j.Name, j.Conclusion, e.Run.Conclusion)
+	}
+	switch {
+	case cievidence.Conclusion(j.Conclusion).IsExactFailure():
+		buildFailed := false
+		for _, step := range j.Steps {
+			if step.Name != runner.BazelBuildStep {
+				continue
+			}
+			if buildFailed || step.Status != "completed" || step.Conclusion == nil || !cievidence.Conclusion(*step.Conclusion).IsExactFailure() {
+				return false, fmt.Errorf("job %s does not have one failed %q step", j.Name, runner.BazelBuildStep)
+			}
+			buildFailed = true
+		}
+		if !buildFailed {
+			return false, fmt.Errorf("job %s has no %q step", j.Name, runner.BazelBuildStep)
+		}
+		return true, nil
+	case cievidence.Conclusion(j.Conclusion).Class() == cievidence.ClassPass:
+		return false, nil
+	default:
+		return false, fmt.Errorf("job %s concluded %s without a test verdict", j.Name, j.Conclusion)
+	}
+}
+
+func (c *apiClient) goalBazelEvidence(ctx context.Context, repo string, run workflowRun) (*mergebot.FailedTargetsFile, error) {
+	artifacts, err := c.artifacts(ctx, repo, run.ID)
+	if err != nil {
+		return nil, err
+	}
+	var found *artifact
+	for i := range artifacts {
+		a := &artifacts[i]
+		if a.Name != runner.BazelBEPArtifact {
+			continue
+		}
+		if found != nil {
+			return nil, fmt.Errorf("multiple %s artifacts", a.Name)
+		}
+		found = a
+	}
+	if found == nil {
+		return nil, fmt.Errorf("no %s artifact", runner.BazelBEPArtifact)
+	}
+	if found.WorkflowRun.ID != run.ID || run.HeadSHA == "" || found.WorkflowRun.HeadSHA != run.HeadSHA {
+		return nil, fmt.Errorf("artifact %s belongs to run %d at head %q, not run %d at head %q", found.Name, found.WorkflowRun.ID, found.WorkflowRun.HeadSHA, run.ID, run.HeadSHA)
+	}
+	var file *mergebot.FailedTargetsFile
+	err = c.visitBazelBEP(ctx, repo, *found, func(reader io.Reader) error {
+		var err error
+		file, err = mergebot.FailedTargetsFromBEP(reader)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%s/%s: %w", found.Name, runner.BazelBEPFile, err)
+	}
+	if file == nil {
+		return nil, fmt.Errorf("%s/%s names no failed Bazel test", found.Name, runner.BazelBEPFile)
+	}
+	var latest workflowRun
+	if err := c.get(ctx, fmt.Sprintf("/repos/%s/actions/runs/%d", repo, run.ID), &latest); err != nil {
+		return nil, err
+	}
+	if latest.Attempt != run.Attempt {
+		return nil, fmt.Errorf("attempt %d was current after reading %s; need attempt %d", latest.Attempt, found.Name, run.Attempt)
+	}
+	return file, nil
+}
+
+// A rerun may delete the first attempt's artifacts before the checker reads them.
 func (c *apiClient) evidence(ctx context.Context, repo string, run int64) (runEvidence, error) {
 	var e runEvidence
 	var latest workflowRun
@@ -552,10 +683,37 @@ func (c *apiClient) evidence(ctx context.Context, repo string, run int64) (runEv
 		return e, fmt.Errorf("evidence run %d enumerated no jobs", run)
 	}
 	e.FailedTargets = map[string]*mergebot.FailedTargetsFile{}
+	verdict := runVerdictJob(e.Jobs)
+	switch {
+	case unrecognizedCILayout(e, verdict):
+		return e, fmt.Errorf("evidence run %d includes job %s but it is not the only job and has no %s verdict", run, mergebot.CICheck, mergebot.CIOKCheck)
+	case verdict == mergebot.CICheck:
+		if e.Run.ID != run || e.Run.Path != ciWorkflowPath || e.Run.Status != "completed" || e.Run.Attempt != 1 {
+			return e, fmt.Errorf("evidence run %d job %s has no completed attempt 1 of %s", run, verdict, ciWorkflowPath)
+		}
+		failed, err := goalCIFailure(e)
+		if err != nil {
+			return e, fmt.Errorf("evidence run %d: %w", run, err)
+		}
+		if failed {
+			file, err := c.goalBazelEvidence(ctx, repo, e.Run)
+			if err != nil {
+				return e, fmt.Errorf("evidence run %d job %s: %w", run, verdict, err)
+			}
+			e.FailedTargets[strconv.FormatInt(e.Jobs[0].ID, 10)] = file
+			if e.Run.Event == "push" && stagingRef.MatchString(e.Run.HeadBranch) && !e.Run.CreatedAt.IsZero() {
+				e.MainCI, err = c.mainBazelContext(ctx, repo, e.Run, file.Targets)
+				if err != nil {
+					e.MainCIError = err.Error()
+				}
+			}
+		}
+		return e, nil
+	}
 	var artifacts []artifact
 	for _, j := range e.Jobs {
 		class := cievidence.Conclusion(j.Conclusion).Class()
-		if class == cievidence.ClassPass || class == cievidence.ClassNoResult || verdictJob(j.Name) {
+		if class == cievidence.ClassPass || class == cievidence.ClassNoResult || j.Name == mergebot.CIOKCheck {
 			continue
 		}
 		if artifacts == nil {
