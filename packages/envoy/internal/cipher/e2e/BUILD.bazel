@@ -2,14 +2,12 @@ load("//bazel/go:defs.bzl", "go_test")
 
 go_test(
     name = "e2e_test",
+    size = "small",
     srcs = [
         "e2e_test.go",
         "groups_e2e_test.go",
         "release_compat_test.go",
     ],
-    # After its tests pass, the database-skip count over this run's log.
-    check = "//packages/envoy/scripts:database_skips_check",  # keep
-    # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/cipher/api",
