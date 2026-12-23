@@ -887,11 +887,11 @@ retains the collected evidence, including an unsuccessful check.
 
 - `required-set` checks that ruleset 12331919 requires `ci` from App 15368 for the one-job workflow,
   or `ci-ok` and `pr-title` from App 15368 for the split workflow.
-  It requires `merge-bot` from App 5341240 and accepts `Dispatch verification` from App 5341305.
+  It requires `merge-bot` from App 5341240 and accepts `Dispatch verification` from App 5341240.
   The ruleset must require one approving review with or without
   `Dispatch verification`, or zero approving reviews with `Dispatch verification`.
   With zero approving reviews, both the ruleset and the rules GitHub applies to `main`
-  must require the check from App 5341305.
+  must require the check from App 5341240.
   The `pull_request` rule must require code-owner review in either case.
   `require_code_owner_review: false` fails; a missing setting gives UNKNOWN.
   The check also requires that only the repository Admin role can bypass the ruleset, through a

@@ -1,0 +1,5 @@
+kind: Changed
+body: The `merge-bot-check required-set` command accepts `Dispatch verification` only from App 5341240, the App Dispatch acts as after its switch to one GitHub App. A ruleset 12331919 or a rule GitHub applies to `main` that pins the check to App 5341305 fails.
+time: 2026-12-23T15:25:11.563055604Z
+custom:
+    Issue: INFRA-4192

@@ -45,7 +45,7 @@ Both help forms accept `-h` and exit successfully without reading an API.
   - For the split workflow, App 15368's `ci-ok` and `pr-title` and App 5341240's
     `merge-bot` must be required. The ruleset must not require `private-names`.
 
-  Either layout may require `Dispatch verification` from App 5341305, the App named by
+  Either layout may require `Dispatch verification` from App 5341240, the App named by
   `DISPATCH_APP_ID`. An unlisted required check fails. So does a check pinned to another
   App or no App. A record with no enforcement, no rules or no required checks gives UNKNOWN.
   The ruleset must hold no `merge_queue` rule, set
@@ -54,7 +54,7 @@ Both help forms accept `-h` and exit successfully without reading an API.
   rule's `allowed_merge_methods`. The ruleset must require one approving review
   with or without `Dispatch verification`, or zero approving reviews with
   `Dispatch verification`. With zero approving reviews, both the ruleset and the
-  rules GitHub applies to `main` must require the check from App 5341305.
+  rules GitHub applies to `main` must require the check from App 5341240.
   The `pull_request` rule must set `require_code_owner_review` to true even
   when it requires zero approving reviews. A missing `pull_request` rule or
   an explicit false fails. A record that lacks the policy, the merge methods,
