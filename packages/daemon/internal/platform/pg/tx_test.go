@@ -118,8 +118,8 @@ func TestATypedWriteJoinsTheOpenTransactionOfAnOldOpener(t *testing.T) {
 		t.Fatalf("rows = %d, rows of the failed join = %d, hooks = %v, want 3, 0 and none", n, four, hooks)
 	}
 
-	// A typed read inside an open write is refused, as a store door's read is: a join keeps the
-	// open transaction's access mode.
+	// A typed read inside an open write is refused: a join keeps the open transaction's access
+	// mode.
 	err = TransactRaw(ctx, door, pgx.TxOptions{}, func(ctx context.Context, _ pgx.Tx) error {
 		return pool.Read(ctx, ReadCommitted, func(context.Context, Tx) error { return nil })
 	})

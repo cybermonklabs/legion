@@ -698,16 +698,19 @@ func TestTheDaemonAcknowledgesAStoredControllerNoticeWithNoLine(t *testing.T) {
 		})
 	last := r.publish(c)
 	r.run(r.connect(), r.handler())
-	testwait.Eventually(t, fmt.Sprintf("%s acknowledging the controller notice or delivering it again", r.keptConsumer()), func() bool {
-		info := r.keptInfo()
-		return info.NumRedelivered > 0 || info.AckFloor.Stream >= last && info.NumPending == 0 && info.NumAckPending == 0
-	})
+	r.acknowledgedOrDeliveredAgain(last)
 
-	if info := r.keptInfo(); info.NumRedelivered != 0 {
-		t.Errorf("%s delivered the controller notice again %d times, want it acknowledged at its first delivery", r.keptConsumer(), info.NumRedelivered)
+	if info := r.keptInfo(); info.Delivered.Consumer != 1 {
+		t.Errorf("%s delivered the controller notice again %d times, want it acknowledged at its first delivery", r.keptConsumer(), int64(info.Delivered.Consumer)-1)
 	}
 	body := c.body(t)
 	for _, line := range r.lines() {
+		// Intake names the id of a fact that outlived the rig's one-second acknowledgement window,
+		// as one does on a loaded machine; that line reports how long the fact ran, not what it
+		// did, so it alone is no line of the notice's.
+		if line["msg"] == "an intake fact outlived its acknowledgement window and was held in progress while it ran" {
+			continue
+		}
 		for _, value := range line {
 			if text := fmt.Sprint(value); strings.Contains(text, c.NatsMsgID) || strings.Contains(text, body.DedupeKey) ||
 				strings.Contains(text, body.OriginalTopic) {

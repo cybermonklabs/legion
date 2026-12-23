@@ -1048,9 +1048,9 @@ func (s *Store) ShownClaimsPage(ctx context.Context, project, dispatchProject st
 
 // LiveClaims reads every claim of project that is not retired, with its pending delivery, in token
 // order, through claims_live: what the minute sweeps and the pod update request act on. It is
-// LiveClaimsTx through a read-only transaction of its own, with the planner cost scoped to that
-// read (storetext.LiveRead), since under PostgreSQL's default the planner
-// reads the whole table instead once most of the project's claims are retired.
+// LiveClaimsTx, with the planner cost scoped to that read (storetext.LiveRead), since under
+// PostgreSQL's default the planner reads the whole table instead once most of the project's claims
+// are retired.
 func (s *Store) LiveClaims(ctx context.Context, project string) ([]supervise.Claim, error) {
 	return ReadOnly(ctx, s.pool, "read the live claims of project "+project, func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
 		return s.LiveClaimsTx(ctx, tx, project)
@@ -1076,9 +1076,8 @@ func (s *Store) TreeLiveClaims(ctx context.Context, project, tree string) ([]sup
 }
 
 // IssueClaims reads every claim of issue in project, in any state, in token order, through
-// claims_issue: IssueClaimsTx through a read-only transaction of its own. A claim of the issue
-// keeps the tree it was made in, so a child carried into a tree of its own still has its claims of
-// the tree it left here.
+// claims_issue: IssueClaimsTx. A claim of the issue keeps the tree it was made in, so a child
+// carried into a tree of its own still has its claims of the tree it left here.
 func (s *Store) IssueClaims(ctx context.Context, project, issue string) ([]supervise.Claim, error) {
 	return ReadOnly(ctx, s.pool, "read the claims of issue "+issue, func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
 		return s.IssueClaimsTx(ctx, tx, project, issue)
@@ -1091,8 +1090,7 @@ func (s *Store) IssueClaimsTx(ctx context.Context, tx pgx.Tx, project, issue str
 }
 
 // IssuesClaims reads every claim of the named issues in project, in any state, in token order,
-// through claims_issue: IssuesClaimsTx through a read-only transaction of its own. No issue named
-// reads no claim and opens no transaction.
+// through claims_issue: IssuesClaimsTx. No issue named reads no claim and opens no transaction.
 func (s *Store) IssuesClaims(ctx context.Context, project string, issues []string) ([]supervise.Claim, error) {
 	if len(issues) == 0 {
 		return nil, nil
@@ -1133,7 +1131,7 @@ func (s *Store) RecordClaimsTx(ctx context.Context, tx pgx.Tx, project, dispatch
 // ClaimOfProject is the claim of token with its pending delivery, read as ReadClaim reads it, and
 // false with no error where no claim of project holds token: the operator's request for one
 // token, which answers no claim of another project, as the list of every claim of the project
-// does. It is ClaimOfProjectTx through a read-only transaction of its own.
+// does. It is ClaimOfProjectTx.
 func (s *Store) ClaimOfProject(ctx context.Context, project string, token claim.Token) (supervise.Claim, bool, error) {
 	type found struct {
 		claim supervise.Claim
@@ -1181,7 +1179,7 @@ func (s *Store) GrantClaim(ctx context.Context, project, issue, tree, session st
 	return firstClaim(claims, err)
 }
 
-// readClaimsOnly is readClaims in a read-only transaction of its own, named what.
+// readClaimsOnly is readClaims, named what.
 func (s *Store) readClaimsOnly(ctx context.Context, what, filter string, args ...any) ([]supervise.Claim, error) {
 	return ReadOnly(ctx, s.pool, what, func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
 		return readClaims(ctx, tx, filter, args...)

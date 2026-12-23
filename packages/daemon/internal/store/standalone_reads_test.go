@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/poolguard"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 // sentStatements records every statement a pool's connections send (pgx.QueryTracer).
@@ -180,7 +180,7 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 func TestAStandaloneReadJoinsTheTransactionItsCallerHasOpen(t *testing.T) {
 	t.Parallel()
 	s := migratedStore(t)
-	ctx := poolguard.WithTransactionTracking(context.Background())
+	ctx := pg.Track(context.Background(), pg.ClassUnmarked)
 	committed := tmuxClaim("legion-LEGION-209-implementer")
 	if err := s.PutClaim(ctx, committed); err != nil {
 		t.Fatalf("put the committed claim: %v", err)
