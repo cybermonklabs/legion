@@ -1760,6 +1760,14 @@ noncomputable def ProjectedModeLedger {rules : Rules} (r : Runner rules) (n : Na
       (selectObserved fun effect => effect.id = id ∧ effect.kind = kind ∧ ModeCommitAt r k issue effect).bind
         fun _ => ((world (r.state k)).dispatch.issues issue).map Issue.modeEpoch) n }
 
+/-- Exhaustion is the fresh durable disposition of this exact running worker.
+Either the autonomous handler or the worker's actual end may write it. -/
+def WorkerExhaustedAt {rules : Rules} (r : Runner rules) (n id : Nat) : Prop :=
+  ∃ key, (r.state n).native.workers.exhausted id = none ∧
+    (r.state (n + 1)).native.workers.exhausted id = some key ∧
+    (world (r.state n)).daemon.attempts id = some ⟨key, .worker, .running⟩ ∧
+    (world (r.state (n + 1))).daemon.attempts id = some ⟨key, .worker, .ended⟩
+
 def ActualReport {rules : Rules} (r : Runner rules) (n id : Nat) (key : EscalationKey) (owed : Nat) : Prop :=
   ∃ a : AuthoredReport, (world (r.state n)).dispatch.recordedReports id = none ∧
     (world (r.state (n + 1))).dispatch.recordedReports id = some a ∧ a.key = key ∧ a.obligation = owed
@@ -1858,7 +1866,7 @@ noncomputable def project {rules : Rules} (r : Runner rules) (input : InputTrace
       r.event n = .workerClock (.retain obligation record) ∧ record.worker = id
     workerBudget := r.limits.workerBudget
     workerSpent := fun n id => (r.state n).native.spent id
-    workerExhausted := fun n id => r.event n = .workerClock (.exhaust id)
+    workerExhausted := WorkerExhaustedAt r
     retained := fun n id => match r.event n with
       | .workerClock (.retain owed record) => if id = owed then some record else none
       | _ => none
@@ -2033,10 +2041,18 @@ theorem projectedQueueExpiry {rules : Rules} (r : Runner rules) (input : InputTr
 
 theorem projectedWorkerExhaustion {rules : Rules} (r : Runner rules)
     (input : InputTrace) (n id : Nat) :
-    (project r input).workerExhausted n id ↔ r.event n = .workerClock (.exhaust id) ∧
-      RuleRunner.Step (r.policy n) (r.state n) (r.owner n) (.workerClock (.exhaust id)) (r.state (n + 1)) :=
-  ⟨fun taken => ⟨taken, r.nativeStepAt n _ taken (by intro a impossible; cases impossible)⟩,
-    And.left⟩
+    (project r input).workerExhausted n id ↔ WorkerExhaustedAt r n id := Iff.rfl
+
+theorem projectedAutonomousWorkerExhaustion {rules : Rules} (r : Runner rules)
+    (input : InputTrace) (n id : Nat) (label : r.event n = .workerClock (.exhaust id))
+    (fresh : (r.state n).native.workers.exhausted id = none) : (project r input).workerExhausted n id := by
+  have step := r.nativeStepAt n _ label (by intro a impossible; cases impossible)
+  obtain ⟨_, _, _, clock, frame⟩ := step.workerClockEffect
+  obtain ⟨_, key, running, _, _, recorded, _, ended⟩ := clock.exhaustExactly
+  exact ⟨key, fresh, recorded, running, by
+    change (r.state (n + 1)).fleet.fleet.engine.world.daemon.attempts id = some ⟨key, .worker, .ended⟩
+    rw [frame]
+    exact ended⟩
 
 theorem projectedRetention {rules : Rules} (r : Runner rules) (input : InputTrace)
     (n id : Nat) (record : RetentionRecord) :

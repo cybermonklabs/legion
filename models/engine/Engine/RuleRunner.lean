@@ -162,11 +162,48 @@ theorem NativeState.captureReleaseDebtQuiet (s : NativeState) (before : TimedFle
 def NativeState.captureChoice (s : NativeState) (before after : TimedFleet.State) : NativeChoice.State :=
   if s.limits.isSome then s.choice.capture before after else s.choice
 
+/-- A worker can end before the autonomous exhaustion handler runs. Classify
+that actual end using the worker's already accumulated spend and exact run. -/
+def NativeState.captureWorkerEnd (s : NativeState) (before after : TimedFleet.State)
+    (event : TimedFleet.Event) : NativeWorker.State :=
+  match s.limits with
+  | none => s.workers
+  | some limits =>
+    match event with
+    | .base (.engine (.engine (.attemptEnded id))) => classify id limits
+    | _ => s.workers
+where
+  classify (id : SessionId) (limits : NativeTiming.Limits) : NativeWorker.State :=
+    let w := before.fleet.engine.world
+    match w.daemon.attempts id with
+    | some ⟨key, .worker, .running⟩ =>
+      match w.dispatch.issues key.issue with
+      | some row =>
+        letI : Decidable row.active := by unfold Issue.active; infer_instance
+        if row.active ∧ row.key key.issue = key ∧ limits.workerBudget key.issue ≤ s.spent id ∧
+            after.fleet.engine.world.daemon.attempts id = some ⟨key, .worker, .ended⟩ ∧
+            s.workers.exhausted id = none then
+          s.workers.recordExhaustion id key
+        else s.workers
+      | none => s.workers
+    | _ => s.workers
+
+theorem NativeState.captureWorkerEndQuiet (s : NativeState) (before after : TimedFleet.State)
+    {event : TimedFleet.Event} (quiet : NativeDrain.NoAuthoring event) :
+    s.captureWorkerEnd before after event = s.workers := by
+  unfold captureWorkerEnd
+  split <;> cases quiet <;> rfl
+
+@[simp] theorem NativeState.captureWorkerEndTick (s : NativeState) (before after : TimedFleet.State) :
+    s.captureWorkerEnd before after .tick = s.workers :=
+  s.captureWorkerEndQuiet before after .tick
+
 def NativeState.captureFleet (s : NativeState) (before : TimedFleet.State) (event : TimedFleet.Event)
     (after : TimedFleet.State) : NativeState :=
   { s.afterFleet before after with
     drain := if s.limits.isSome then s.drain.afterFleet before event after else s.drain
     duties := if s.limits.isSome then s.duties.captureFleet before after event else s.duties
+    workers := s.captureWorkerEnd before after event
     releasePending := s.captureReleasePending before event
     releaseDebt := s.captureReleaseDebt before event
     choice := if s.limits.isSome && NativeChoice.observesFleet event then s.choice.capture before after else s.choice }
