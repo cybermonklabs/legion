@@ -166,8 +166,6 @@ export const commentEventPayloadFields = {
    *  `comment.edited` and `comment.deleted`, so a reader routes a correction as it routes the
    *  post; absent on a root comment, on a reply to an ask and on every other comment event. */
   thread_root_id: z.string().optional(),
-  /** Source projects for a quote from a comment block. An empty list needs no extra access.
-   *  Events written before this field cannot establish the quote's visibility from the frame. */
   reply_block_projects: z.array(z.string()).optional(),
   /** Carried by `comment.deleted` alone, of a comment whose accepted suggestion named a document
    *  version after the comment's body: that version as the delete renamed it - its document, its

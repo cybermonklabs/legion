@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The Dispatch event feed on a page's live socket sends committed events in id order.
 //
 // Its live source is the process's event stream relay (event_stream_relay.go), which publishes
 // every committed event it reads back out of Postgres - this process's and the other
@@ -254,8 +253,6 @@ func (s *server) sendVisibleEvents(ctx context.Context, stream liveStreamer, sub
 		return contracts.IsDispatchChildEvent(kind) || contracts.ProjectableDispatchEvent(kind).Needed()
 	})
 	if project {
-		// The relay orders IDs, not commits. A grant can change before a lower-ID
-		// event reaches this delivery, even if the access event still waits behind it.
 		if request, ok := ctx.Value(requestViewerKey{}).(*lazyViewer); ok && request.caller.Credential != nil {
 			var err error
 			viewer, err = s.viewerOf(ctx, request.caller)

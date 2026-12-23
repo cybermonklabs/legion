@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A replay keeps the stored answer except issue details that its current caller cannot read.
-// Neither the kept bytes nor the recorded write changes.
 func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body []byte) ([]byte, bool, error) {
 	route, mounted := mountedRoute(ctx)
 	if !mounted || !viewerHidesRows(ctx) {
@@ -91,7 +89,6 @@ func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 	}
 	hidden, err := hiddenIssueKeys(ctx, q, keys)
 	if err != nil {
-		// The recorded outcome still holds. Omit any addresses we could not verify.
 		slog.WarnContext(ctx, "dispatch: omit unverified issue details from a kept reply", "route", routeName(ctx), "error", err)
 	} else if len(hidden) == 0 {
 		return body, false, nil
@@ -184,8 +181,6 @@ func readKeptConflictDetails(body []byte) (keptConflictDetails, error) {
 		return keptConflictDetails{}, nil
 	}
 	details := keptConflictDetails{code: wire.Code, issues: make([]keptConflictIssue, 0, len(wire.Issues))}
-	// The generated reason names the subject of each cascade step too. That address is
-	// not among the stored blockers, and can become private without any blocker doing so.
 	for word := range strings.FieldsSeq(wire.Error) {
 		key := strings.Trim(word, ".,;:()")
 		if _, ok := contracts.IssueProject(key); ok {

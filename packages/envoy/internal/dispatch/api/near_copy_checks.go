@@ -422,7 +422,6 @@ func readNearCopyCheck(ctx context.Context, q store.Queryer, id string) (model.N
 	return checks[0], nil
 }
 
-// A check belongs to the child's project. Its recorded parent can belong to another.
 func projectNearCopyParents(ctx context.Context, q store.Queryer, checks []model.NearCopyCheck) error {
 	if !viewerHidesRows(ctx) {
 		return nil

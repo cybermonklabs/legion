@@ -1511,11 +1511,6 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keye
 	s.replayStoredAnswer(w, r, route, held, ended)
 }
 
-// replayStoredAnswer answers a repeat with the first request's stored status, headers and body.
-// It refreshes write_recipients and masks issue addresses that the current caller cannot read.
-// On /api/v1 it rebuilds the Link from the values the handler recorded (recordStoredSuccessorValues).
-// The stored status can come from keyAnswered or a kept success in replayKeptOrRecovered.
-// An answer the key did not keep, and one a delete ended
 // (ended, answerEndedByDelete), is answered ANSWER_NOT_KEPT under the first answer's status instead,
 // saying which of the two it is and
 // what the request did as its key records it (committed, markRequestKeyCommitted): a request that

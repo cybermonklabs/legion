@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// Only a reader who can see all present projects can establish access to an old quote whose
-// event did not record its source projects. A failed read establishes nothing.
 func (s *server) eventSeesUnknownReplySource(ctx context.Context, viewer model.Viewer) func() bool {
 	return sync.OnceValue(func() bool {
 		var all bool
@@ -55,8 +53,6 @@ func projectEventRelationships(event *model.Event, viewer model.Viewer, seesUnkn
 	return true, nil
 }
 
-// A global reader can see the child's change without being able to name its parent.
-// Preserve the event and clear only the address carried in its header.
 func projectChildEventParent(event *model.Event, viewer model.Viewer) bool {
 	project := event.Project
 	if project == "" {

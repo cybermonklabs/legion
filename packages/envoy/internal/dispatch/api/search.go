@@ -2124,7 +2124,6 @@ func searchOwnWindowLeg(own searchOwnWindowKind, visible string) string {
 	name, windowKind, ownerKey, join := searchOwnWindowLegName(own), own.windowKind, own.ownerKey, own.join
 	visibleText := ""
 	if own.kind == searchCommentKind {
-		// A stored embedding and its covered blocks belong to the original text.
 		visibleText = ` and not case when ` + searchStatusProjectFilterSQL(searchViewer) + ` then exists (
        select from comments comment_source where comment_source.id = ` + store.CanonicalUUID("l.id") + `
          and ` + searchStatusCommentAuthorSQL("comment_source.author") + `

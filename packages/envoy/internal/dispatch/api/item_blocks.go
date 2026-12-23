@@ -188,7 +188,7 @@ func blockEmbedding(states map[string]string, blockID string) string {
 // message or with no state row), and its current block rows in body order.
 type storedItemBlocks struct {
 	body         string
-	originalBody string // only when this reader gets a projection of the indexed text
+	originalBody string
 	revision     *int
 	owed         bool
 	bodySHA256   *string
