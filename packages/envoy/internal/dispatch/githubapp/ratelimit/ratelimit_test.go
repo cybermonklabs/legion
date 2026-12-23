@@ -501,6 +501,45 @@ func TestEachHoldOfARowKeepsItsOwnCauseAndStart(t *testing.T) {
 	}
 }
 
+// A shared hold that a build before shared_started_at started inside a REST-only hold has no start
+// of its own: that build moves shared_until and counts the write (shared_until_writes), as its
+// strike of a secondary limit shorter than the REST hold does, and writes no start. The next write
+// of this build that extends it starts a hold of its own at that write's time, rather than take
+// the REST hold's start, which names A's primary limit; the write after it keeps that start.
+func TestASharedHoldWithNoStartOfItsOwnStartsAtTheNextWrite(t *testing.T) {
+	const installation = "installation:7"
+	database := storetest.Open(t)
+	a := New(database.Pool, SetBy("dispatch-a/1"))
+	b := New(database.Pool, SetBy("dispatch-b/1"))
+	rest, err := a.RecordRESTPrimary(t.Context(), installation, time.Hour, githubrate.CausePrimaryLimit)
+	if err != nil {
+		t.Fatalf("A's REST primary limit: %v", err)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `
+		update github_rate_limits
+		set shared_until = now() + interval '1 minute', shared_until_writes = shared_until_writes + 1,
+			strikes = 1, struck_at = now(), updated_at = now()
+		where scope = $1
+	`, installation); err != nil {
+		t.Fatalf("strike %s as the build before shared_started_at: %v", installation, err)
+	}
+	recorded, err := b.Record(t.Context(), installation, 3*time.Minute, githubrate.CauseSecondaryLimit)
+	if err != nil {
+		t.Fatalf("B's record: %v", err)
+	}
+	if recorded.Cause != githubrate.CauseSecondaryLimit || !recorded.StartedAt.After(rest.StartedAt) || !within(recorded.Wait, 3*time.Minute) {
+		t.Errorf("B's record of the shared hold with no start answers %s from %s, waiting %s; want secondary_limit from its own start after A's %s, waiting about three minutes",
+			recorded.Cause, recorded.StartedAt, recorded.Wait, rest.StartedAt)
+	}
+	again, err := b.Record(t.Context(), installation, 4*time.Minute, githubrate.CauseSecondaryLimit)
+	if err != nil {
+		t.Fatalf("B's second record: %v", err)
+	}
+	if !again.StartedAt.Equal(recorded.StartedAt) {
+		t.Errorf("B's second record of the same secondary limit starts at %s, want the start its first record gave it, %s", again.StartedAt, recorded.StartedAt)
+	}
+}
+
 // Clear deletes a row only as it was read. Two writes in one transaction share its now(), and so
 // one updated_at, which is how each row here makes the write after the read land in the read's
 // microsecond: a strike of this release, a strike of the release before, which counts no writes,

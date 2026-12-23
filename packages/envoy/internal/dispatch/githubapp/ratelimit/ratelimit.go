@@ -175,11 +175,13 @@ const restOnly = `until > ` + sharedEnd
 // holds every transport. On a row a REST call's primary limit holds past it (restOnly), that part
 // is a secondary limit, the one limit that moves shared_until on a row a REST primary limit holds:
 // a REST call's secondary limit (Record) or a query's (Strike) under the same scope. Its start is
-// shared_started_at (migration 20261223003600), or the row's own where no write of this build has
-// set it. On every other row it is the row's one hold, with the row's cause and start.
+// shared_started_at (migration 20261223003600), and none, the zero time, where no write of this
+// build has set it: a build before that column moves shared_until and writes no start, and the
+// row's own start is the REST hold's, another hold's. On every other row it is the row's one hold,
+// with the row's cause and start.
 const (
 	sharedCause   = `case when ` + restOnly + ` then '` + string(githubrate.CauseSecondaryLimit) + `' else cause end`
-	sharedStarted = `case when ` + restOnly + ` then coalesce(shared_started_at, started_at) else started_at end`
+	sharedStarted = `case when ` + restOnly + ` then shared_started_at else started_at end`
 )
 
 // sharedColumns is columns with the hold that holds every transport in until's place.
@@ -284,7 +286,7 @@ const (
 	oldRESTOnly      = `l.until > coalesce(l.shared_until, l.until)`
 	oldSharedEnd     = `coalesce(l.shared_until, l.until)`
 	oldSharedCause   = `case when ` + oldRESTOnly + ` then '` + string(githubrate.CauseSecondaryLimit) + `' else l.cause end`
-	oldSharedStarted = `case when ` + oldRESTOnly + ` then coalesce(l.shared_started_at, l.started_at) else l.started_at end`
+	oldSharedStarted = `case when ` + oldRESTOnly + ` then l.shared_started_at else l.started_at end`
 )
 
 // sharedStart is the start of the part of the row's hold that holds every transport after a write
@@ -292,7 +294,8 @@ const (
 // leaves an end already recorded later, and now() where the write sets the end of a new hold: on
 // a row whose hold has ended, or one of another cause, or one an older build wrote, which names
 // no cause. So one continuous hold keeps the start its first write gave it, whichever process
-// extends it.
+// extends it. A hold with no start of its own (sharedStarted), which a build before
+// shared_started_at set inside a REST-only hold, is taken as a new hold that starts at this write.
 func sharedStart(newEnd string) string {
 	return `case when (` + newEnd + ` >= ` + oldSharedEnd + ` or (` + oldSharedCause + `) is null)
 			and not (` + oldSharedEnd + ` > now() and (` + oldSharedCause + `) is not distinct from excluded.cause)

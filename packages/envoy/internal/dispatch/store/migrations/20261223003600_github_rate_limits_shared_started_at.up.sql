@@ -15,7 +15,11 @@
 --
 -- A release before this migration never writes the column. A release before 20261222194400 makes
 -- shared_until until through that migration's trigger, so the row holds one hold and the column is
--- not read. A rollback is an image rollback alone; the column left behind is read by nothing.
+-- not read. A hold of every transport that a release between the two starts inside a REST-only
+-- hold has no start in the column, and the next write of this build starts it as a new hold. One
+-- that such a release starts after an earlier one ended, whose start the column still holds, reads
+-- that start: nothing in the row tells the two apart. A rollback is an image rollback alone; the
+-- column left behind is read by nothing.
 --
 -- The nullable add rewrites no row. It holds github_rate_limits (one row per scope, a handful per
 -- deployment) ACCESS EXCLUSIVE for milliseconds; each statement on the table is one short row read
