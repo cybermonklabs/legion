@@ -79,7 +79,7 @@ theorem storedReadyStillMatches (r : Runner Original) (boot : Boots r) (n id : N
     simp only at ticket exactStamp
     subst savedTicket
     subst savedStamp
-    exact ⟨valid.1, valid.2.1, valid.2.2.1, old.2.2.2.1, valid.2.2.2.2.2⟩
+    exact ⟨valid.1, valid.2.1, valid.2.2.1, old.2.2.2.1, valid.2.2.2.2⟩
   · rw [retained.2.2.2.1]
     exact clockMonotone r author n (Nat.le_of_lt earlier)
 

@@ -50,7 +50,7 @@ theorem sentUnansweredIsPending (r : Runner Original) (input : InputTrace) (boot
           (rcases exit with ⟨e, seen, selected⟩ | expired | retired | ⟨_, stop, _⟩ | ⟨_, cancelled⟩
            · simp [Nat.add_zero, label, timedEvent, RuleRunner.Event.capturedFleet] at seen
              subst e
-             exact (show False by simpa [TimedPendingExit] using selected).elim
+             simp [TimedPendingExit] at selected
            · simp [label] at expired
            · simp [label] at retired
            · simp [label] at stop
