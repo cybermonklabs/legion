@@ -52,11 +52,9 @@ _CI_IMAGES_REACH = [
 # and every file of CI's reach, whose pins rule 9 reads.
 _CI_IMAGES_PACKAGE_DATA = [
     "ci_images.py",
-    "ci-tools.sh",
     "//.github/actions:tree",
     "//:.bun-version",
     "//:.github/ci-images.yaml",
-    "//:.github/ci-tools.yaml",
     "//:.github/workflows/ci-image-build.yaml",
     "//:github_docker",
     "//:github_pgvector_textsearch",

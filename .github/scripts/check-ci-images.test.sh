@@ -231,19 +231,6 @@ YAML
 FROM $REGISTRY@$NATS
 RUN echo the runner image
 YAML
-  cat > "$root/$RUNNER_DOCKERFILE.dockerignore" <<'IGNORE'
-**
-!ci-tools.yaml
-!scripts/ci-tools.sh
-IGNORE
-  cat > "$root/.github/ci-tools.yaml" <<YAML
-registry: $REGISTRY
-tools: []
-YAML
-  cat > "$root/.github/scripts/ci-tools.sh" <<'SH'
-#!/usr/bin/env bash
-printf '%s\n' 'CI tools fixture'
-SH
   cat > "$root/.github/ci-tools/ci-tools.Dockerfile" <<YAML
 FROM $REGISTRY@$NATS
 RUN echo the CI tools
@@ -837,8 +824,7 @@ check "naming the recipe this tree holds" \
   "$(contains "$out" "is not the image this tree's build recipe makes: the name .github/docker/browser.Dockerfile, every file of .github/docker and $BUILT_WORKFLOW hash to sha256 $(recipe "$root")")"
 
 echo "case: rule 10 — each runner build input invalidates the published recipe"
-for input in .github/ci-tools.yaml .github/scripts/ci-tools.sh "$RUNNER_DOCKERFILE" \
-  "$RUNNER_DOCKERFILE.dockerignore" "$BUILT_WORKFLOW"; do
+for input in "$RUNNER_DOCKERFILE" "$BUILT_WORKFLOW"; do
   root=$(fixture "runner-recipe-${input##*/}")
   runner_row "$root"
   published=$(recipe "$root" "$RUNNER_DOCKERFILE")
@@ -852,12 +838,29 @@ for input in .github/ci-tools.yaml .github/scripts/ci-tools.sh "$RUNNER_DOCKERFI
   check "$input: the package mode accepts the updated runner recipe" "$(is "$status" 0)"
 done
 
-echo "case: rule 10 — excluded shared-context files leave the runner recipe unchanged"
-root=$(fixture runner-recipe-excluded)
+echo "case: rule 10 — an unrelated tool manifest row leaves the runner recipe unchanged"
+root=$(fixture runner-recipe-unrelated-tool)
 runner_row "$root"
+cat > "$root/.github/ci-tools.yaml" <<YAML
+registry: $REGISTRY
+tools:
+  - name: changie
+    version: 1.26.0
+    digest: eab168c8287a6e91912e1c02e5260911232d945bfd3c89d8a0e1ace6bb7b6161
+    digest_of: the release tarball changie_1.26.0_linux_amd64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/miniscruff/changie/releases/download/v1.26.0/changie_1.26.0_linux_amd64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/miniscruff/changie/releases/download/v1.26.0/changie_1.26.0_linux_amd64.tar.gz
+    mirror_member: ""
+YAML
 published=$(recipe "$root" "$RUNNER_DOCKERFILE")
-printf 'excluded runner input\n' > "$root/.github/unrelated.txt"
-check "an unrelated .github file does not move the runner recipe hash" \
+sed -i 's/max_time: 60/max_time: 61/' "$root/.github/ci-tools.yaml"
+check "an unrelated manifest row edit does not move the runner recipe hash" \
   "$(is "$(recipe "$root" "$RUNNER_DOCKERFILE")" "$published")"
 LABELS="$RUNNER:$RUNNER_LABEL=$published" run_check package "$root"
 check "the package mode accepts the unchanged runner recipe" "$(is "$status" 0)"
@@ -875,27 +878,6 @@ BUILT_IMAGES[dockerfile] = BUILT_IMAGES[dockerfile]._replace(platforms=("linux/a
 print(recipe_sha256(dockerfile, BUILT_WORKFLOW) != published)
 ')
 check "removing a runner platform invalidates the recipe hash" "$(is "$platform_changed" True)"
-
-echo "case: a shared-context allowlist refuses traversal and glob entries"
-for variant in traversal star question bracket; do
-  root=$(fixture "runner-allowlist-$variant")
-  case "$variant" in
-    traversal) entry=../.bun-version ;;
-    star) entry='scripts/*.sh' ;;
-    question) entry='scripts/ci-tools.?h' ;;
-    bracket) entry='scripts/[c]i-tools.sh' ;;
-  esac
-  if [ "$variant" != traversal ]; then
-    # A literal file keeps a missing-file refusal from concealing an accepted glob entry.
-    printf 'literal glob fixture\n' > "$root/.github/$entry"
-  fi
-  printf '!%s\n' "$entry" >> "$root/$RUNNER_DOCKERFILE.dockerignore"
-  set +e
-  out=$(recipe "$root" "$RUNNER_DOCKERFILE" 2>&1)
-  status=$?
-  set -e
-  check "$variant: the runner recipe refuses the malformed allowlist" "$(is "$status" 1)"
-done
 
 echo "case: rule 10 — a tree holding no build workflow"
 # Half the recipe is that workflow's own text, so a tree without it is a tree this rule cannot
@@ -1142,19 +1124,19 @@ check "the image a run on main built takes the recipe tag" "$(is "$out" "$recipe
 build_out refs/heads/main push recipe-tag "$TAR_DOCKERFILE" "$TAR_BUILD"
 check "and the row's own image, which the run reused, takes none" "$(is "$out" "")"
 
-echo "case: the runner build accepts only its registered shared context"
+echo "case: the runner build accepts only its Dockerfile-directory context"
 root=$(fixture runner-build-outputs)
 runner_row "$root"
 published=$(recipe "$root" "$RUNNER_DOCKERFILE")
-build_out refs/heads/feature workflow_dispatch "$RUNNER_DOCKERFILE" .github
-check "a branch dispatch builds the runner with the .github context" "$(is "$status" 0)"
+build_out refs/heads/feature workflow_dispatch "$RUNNER_DOCKERFILE" .github/runner-image
+check "a branch dispatch builds the runner with its Dockerfile-directory context" "$(is "$status" 0)"
 check "the runner build reads its row's digest" "$(contains "$out" "^digest=$RUNNER$")"
 check "the runner build selects its own label" "$(contains "$out" "^label=$RUNNER_LABEL$")"
 check "the runner builds on amd64 and arm64" \
   "$(contains "$out" '^platforms=\["linux/amd64", "linux/arm64"\]$')"
-check "the runner build computes the shared-context recipe" "$(contains "$out" "^source=$published$")"
-build_out refs/heads/feature workflow_dispatch "$RUNNER_DOCKERFILE" .github/runner-image
-check "the runner build refuses its old Dockerfile-directory context" "$(is "$status" 1)"
+check "the runner build computes the Dockerfile-directory recipe" "$(contains "$out" "^source=$published$")"
+build_out refs/heads/feature workflow_dispatch "$RUNNER_DOCKERFILE" .github
+check "the runner build refuses the .github context" "$(is "$status" 1)"
 check "the refused runner context prints no build outputs" "$(is "$out" "")"
 
 echo "case: a row carrying both upstream: and built:"
