@@ -866,6 +866,178 @@ private theorem olderCheckBoot (merge : OpaqueMerge.State) (wrong : Bool) : Boot
   exact ⟨⟨1, 1, _, rfl⟩, ⟨.a2, rfl⟩, (by intro _ impossible; cases impossible),
     (by intro _ impossible; cases impossible), rfl, rfl⟩
 
+private def closeCommands : Nat → Option Input
+  | 0 => some (.dispatch (.base (.engine (.engine (.create 0)))))
+  | 1 => some (.eligibility grantLaunchVerdict)
+  | 6 => some (.ready 3)
+  | 10 => some (.agent submit)
+  | 11 => some (.agent stopSubmission)
+  | 17 => some (.senderAccepted (.grant 3))
+  | 20 => some (.senderAccepted (.terminal 7))
+  | 23 => some (.senderAccepted (.terminal 8))
+  | _ => none
+
+private def closeInputs : InputTrace := FairContinuation.sampleScript closeCommands (fun _ => true) {}
+
+@[local simp] private theorem closeInputAt (n : Nat) : closeInputs.at n = closeCommands n := by
+  simp [closeInputs]
+
+@[local simp] private theorem oldOwner (merge : OpaqueMerge.State) (wrong : Bool) (n : Nat) :
+    (olderCheckRun merge wrong).owner n = (if n < 25 then prefixOwner n else .daemon) :=
+  (olderCheckMetadata merge wrong n).1
+
+@[local simp] private theorem oldEvent (merge : OpaqueMerge.State) (wrong : Bool) (n : Nat) :
+    (olderCheckRun merge wrong).event n = (if n < 25 then prefixEvent n else .fleet .tick) :=
+  (olderCheckMetadata merge wrong n).2.1
+
+@[local simp] private theorem oldSenderEvent (merge : OpaqueMerge.State) (wrong : Bool) (n : Nat) :
+    (olderCheckRun merge wrong).senderEvent n = prefixSenderEvent n :=
+  (olderCheckMetadata merge wrong n).2.2
+
+local macro "older_index " n:Lean.Parser.Tactic.elimTarget : tactic =>
+  `(tactic| rcases $n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ |
+    _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | tail)
+
+@[local simp] private theorem oldCreate :
+    grantLaunchEvent 0 = .fleet (.base (.engine (.engine (.create 0)))) := rfl
+@[local simp] private theorem oldEligibility :
+    grantLaunchEvent 1 = .eligibility grantLaunchVerdict := rfl
+@[local simp] private theorem oldReserve :
+    grantLaunchEvent 2 = .fleet (.base (.admission (.reserve 3))) := rfl
+@[local simp] private theorem oldGrant :
+    grantLaunchEvent 3 = .fleet (.base (.admission (.reply 3))) := rfl
+@[local simp] private theorem oldIntent :
+    grantLaunchEvent 4 = .fleet (.start close.key 3) := rfl
+@[local simp] private theorem oldSend : grantLaunchEvent 5 = .fleet (.send 3) := rfl
+
+attribute [local simp] prefixOwner prefixEvent prefixSenderEvent grantLaunchOwner
+attribute [local simp] timedEvent RuleRunner.Event.capturedFleet NativeDuties.Event.timedEvent
+attribute [local simp] nativeInputAt Input.isNativeIntake DispatchCommand closeCommands
+attribute [local simp] submit stopSubmission answer stopAnswer slotRelease recordBasis
+
+private theorem olderCheckScriptFits (merge : OpaqueMerge.State) (wrong : Bool) :
+    FitsInputs (olderCheckRun merge wrong) closeInputs := by
+  unfold FitsInputs NativeInputsFit
+  refine ⟨⟨?_, ?_⟩, ?_, ?_, ?_, ?_,
+    ?_, ?_, ?_, ?_,
+    ?_, ?_, ?_, ?_, ?_, ?_,
+    ?_, ?_, ?_, ?_⟩
+  · intro n entry
+    older_index n <;> simp (disch := omega)
+  · intro n entry
+    older_index n <;> simp (disch := omega) <;> (intro _ same; cases same <;> simp_all)
+  · intro n id
+    older_index n <;> simp (disch := omega)
+  · intro n stop
+    older_index n <;> simp (disch := omega)
+  · intro n id
+    older_index n <;> simp (disch := omega) [Seen]
+    intro same
+    subst id
+    exact ⟨6, by decide, rfl⟩
+  · intro n ask
+    older_index n <;> simp (disch := omega) [Seen]
+  · intro n episode
+    older_index n <;> simp (disch := omega) [Seen]
+  · intro n episode
+    older_index n <;> simp (disch := omega)
+  · intro n id
+    older_index n <;> simp (disch := omega)
+  · intro n
+    older_index n <;> simp (disch := omega)
+  · intro n e
+    older_index n <;> simp (disch := omega)
+  · intro n req
+    older_index n <;> simp_all
+  · intro n req
+    older_index n <;> simp_all
+  · intro n req
+    older_index n <;> simp_all
+  · intro n e
+    older_index n <;> simp (disch := omega)
+  · intro n e
+    older_index n <;> simp (disch := omega) [Seen] <;> (intro same; cases same; trivial)
+  · exact FairContinuation.sampleScriptDelivers (fun _ _ _ _ => rfl)
+  · exact FairContinuation.sampleScriptListed
+  · exact FairContinuation.sampleScriptOrdered
+  · cases wrong <;> rfl
+
+private theorem olderCheckScriptCausal (merge : OpaqueMerge.State) (wrong : Bool) :
+    CausalInputs (olderCheckRun merge wrong) closeInputs := by
+  refine ⟨olderCheckScriptFits merge wrong, ?_, ?_, ?_⟩
+  · intro n id
+    older_index n <;> simp (disch := omega)
+    intro same
+    subst id
+    refine ⟨5, by decide, close.key, ?_⟩
+    cases wrong <;> exact ⟨rfl, rfl, rfl⟩
+  · intro n stop
+    older_index n <;> simp (disch := omega)
+  · intro n req
+    older_index n <;> simp_all
+    · intro same
+      subst req
+      exact ⟨17, Nat.le_refl _, by cases wrong <;> intro impossible <;> cases impossible⟩
+    · intro same
+      subst req
+      exact ⟨20, Nat.le_refl _, by cases wrong <;> intro impossible <;> cases impossible⟩
+    · intro same
+      subst req
+      exact ⟨23, Nat.le_refl _, by cases wrong <;> intro impossible <;> cases impossible⟩
+
+private theorem olderCheckSingleFault : SingleFault mutant := by
+  unfold SingleFault
+  left
+  refine ⟨by decide, ?_⟩
+  intro property member
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at member
+  rcases member with same | same | same | same | same | same | same <;>
+    subst property <;> exact fun mismatch => mismatch rfl
+
+private def mergeBoot : OpaqueMerge.State := OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩
+
+/-- Exact row 12: older evidence does not authorize a close of the current
+check subject, even when both composed runs continue fairly. -/
+theorem olderCheckExactControl : r12_12_olderSubject := by
+  let good := olderCheckRun mergeBoot false
+  let bad := olderCheckRun mergeBoot true
+  have goodFair : Temporal good := olderCheckFair mergeBoot false
+  have badFair : Temporal bad := olderCheckFair mergeBoot true
+  have goodCausal : CausalInputs good closeInputs := olderCheckScriptCausal mergeBoot false
+  have badCausal : CausalInputs bad closeInputs := olderCheckScriptCausal mergeBoot true
+  have goodBoot : Boots good := olderCheckBoot mergeBoot false
+  have badBoot : Boots bad := olderCheckBoot mergeBoot true
+  have refutation : ¬ r9C bad :=
+    oldCheckBreaksR9C (n := 12) (w := close) (r := bad) rfl rfl rfl (x := checked)
+      rfl rfl (List.mem_cons_self ..) (by intro impossible; cases impossible)
+  refine ⟨olderCheckSingleFault, originalClose,
+    good, bad, closeInputs, closeInputs, 12, (close, currentCheck, oldCheck), ?_⟩
+  refine ⟨goodBoot, badBoot, goodCausal, badCausal, rfl,
+    ⟨rfl, rfl, fun _ _ => rfl, fun _ _ _ _ _ _ => Iff.rfl⟩, ?_, ?_, ?_, goodFair, badFair,
+    ?_, ?_, ⟨rfl, rfl⟩, ⟨rfl, rfl, closed, rfl, rfl, rfl⟩,
+    originalClose good closeInputs goodBoot goodCausal goodFair, refutation⟩
+  · unfold CausalArrivals
+    repeat' constructor <;> intros <;> assumption
+  · intro m before
+    have mCut : m ≤ 25 := by omega
+    have left := (olderCheckBefore mergeBoot false).1 m mCut
+    have right := (olderCheckBefore mergeBoot true).1 m mCut
+    change (olderCheckRun mergeBoot false).state m = (olderCheckRun mergeBoot true).state m ∧
+      (olderCheckRun mergeBoot false).sender m = (olderCheckRun mergeBoot true).sender m
+    rw [left.1, left.2, right.1, right.2]
+    older_index m <;> first | omega | exact ⟨rfl, rfl⟩
+  · intro m before
+    have mCut : m < 25 := by omega
+    have left := (olderCheckBefore mergeBoot false).2 m mCut
+    have right := (olderCheckBefore mergeBoot true).2 m mCut
+    exact ⟨left.1.trans right.1.symm, left.2.1.trans right.2.1.symm, left.2.2.trans right.2.2.symm⟩
+  · exact ⟨rfl, rfl, checked, verification, rfl, rfl, List.mem_cons_self .., rfl, by decide,
+      rfl, by intro impossible; cases impossible⟩
+  · exact ⟨rfl, rfl, checked, verification, rfl, rfl, List.mem_cons_self .., rfl, by decide,
+      rfl, by intro impossible; cases impossible⟩
+
+#print axioms olderCheckExactControl
+
 #print axioms olderCheckFair
 #print axioms olderCheckBoot
 
