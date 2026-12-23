@@ -828,6 +828,11 @@ private theorem firstTurn {faulty} (tail : Runner (selected faulty)) (uniform in
     rw [(seen 8 (by decide)).1]
     cases faulty <;> rfl
 
+private def AwaitingGrant (s : RuleRunner.State) : Prop :=
+  reservation ∈ (fleet s).occupied ∧ reservation.route = .needsGrant ∧
+  (fleet s).grants reservation.id = some reservation ∧ (fleet s).grantReplies reservation.id = none ∧
+  (world s).daemon.attempts 3 = none ∧ (timed s).starts 3 = none ∧ (timed s).sent 3 = none
+
 theorem certifiedUncommittedGrant : r12_16_uncommittedGrant rules := by
   obtain ⟨a, b, _, _, start, aRuns, bRuns, aFair, bFair⟩ :=
     Policy.pairedFairRun (policy merge false) (policy merge true) rfl 0
@@ -881,8 +886,12 @@ theorem certifiedUncommittedGrant : r12_16_uncommittedGrant rules := by
     rcases n with _ | _ | _ | excess <;> first
       | exact ⟨aAt.1.trans bAt.1.symm, aAt.2.1.trans bAt.2.1.symm, aAt.2.2.trans bAt.2.2.symm⟩
       | omega
-  · rw [a3]; exact ⟨List.mem_cons_self .., rfl, rfl, rfl, rfl, rfl, rfl⟩
-  · rw [b3]; exact ⟨List.mem_cons_self .., rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · change AwaitingGrant (good.state 3)
+    rw [a3]
+    exact ⟨List.mem_cons_self .., rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · change AwaitingGrant (bad.state 3)
+    rw [b3]
+    exact ⟨List.mem_cons_self .., rfl, rfl, rfl, rfl, rfl, rfl⟩
   · refine ⟨7, (by decide), aTurn, ⟨0, 2⟩, ?_⟩
     rw [a7]; rfl
   · refine ⟨7, (by decide), bTurn, ?_, ?_, ?_, 5, 6, (by decide), (by decide), (by decide),

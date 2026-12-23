@@ -519,10 +519,18 @@ theorem certifiedPrematureSlotRelease : r12_16_prematureSlotRelease prematureRul
     rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | excess <;> first
       | exact ⟨left.1.trans right.1.symm, left.2.1.trans right.2.1.symm, left.2.2.trans right.2.2.symm⟩
       | omega
-  · unfold PersonCase
+  · change (CurrentWait (good.state 12) RootShutdown.key 2 ∧
+      (fleet (good.state 12)).hasAdmittedSlot RootShutdown.key ∧
+      (world (good.state 12)).dispatch.personAnswers 2 = none) ∧
+      RootShutdown.res ∈ (fleet (good.state 12)).occupied ∧
+      ∀ reason, (fleet (good.state 12)).grantReplies RootShutdown.res.id ≠ some (.refused reason)
     rw [a12]
     exact ⟨⟨registeredFacts.1, registeredFacts.2.1, registeredFacts.2.2.1⟩, registeredFacts.2.2.2⟩
-  · unfold PersonCase
+  · change (CurrentWait (bad.state 12) RootShutdown.key 2 ∧
+      (fleet (bad.state 12)).hasAdmittedSlot RootShutdown.key ∧
+      (world (bad.state 12)).dispatch.personAnswers 2 = none) ∧
+      RootShutdown.res ∈ (fleet (bad.state 12)).occupied ∧
+      ∀ reason, (fleet (bad.state 12)).grantReplies RootShutdown.res.id ≠ some (.refused reason)
     rw [b12]
     exact ⟨⟨registeredFacts.1, registeredFacts.2.1, registeredFacts.2.2.1⟩, registeredFacts.2.2.2⟩
   · change RootShutdown.res ∈ (fleet (good.state 13)).occupied
