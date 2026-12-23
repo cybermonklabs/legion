@@ -10,6 +10,7 @@
 #   ignore   every shard lists every test (a binary that reads no shard): it fails;
 #   unknown  a shard lists a name the binary does not declare: it fails, naming it;
 #   empty    the binary lists nothing: it fails as UNKNOWN, never as a pass;
+#   bad-exit the first shard prints its correct list but exits unsuccessfully: it must fail;
 # and a count of shards below 2 is refused.
 #
 # Run via //bazel/go:shard_partition_check_test, which supplies the fixture binary.
@@ -58,6 +59,9 @@ case "$LISTING_FAULT" in
   unknown)
     "$SHARD_FIXTURE" "$@"
     [ "$TEST_SHARD_INDEX" != 0 ] || echo TestGhost ;;
+  bad-exit)
+    "$SHARD_FIXTURE" "$@"
+    if [ "$TEST_SHARD_INDEX" -eq 0 ]; then exit 12; fi ;;
 esac
 SH
 chmod +x "$work/listing-control"
@@ -108,6 +112,11 @@ echo "empty"
 run empty empty 3
 check "it fails" "$(is "$(status empty)" 1)"
 check "  as UNKNOWN" "$(contains "$(out empty)" 'UNKNOWN')"
+
+echo "bad exit with a complete listing"
+run bad-exit bad-exit 3
+check "it fails" "$(is "$(status bad-exit)" 1)"
+check "it reports the first child's exit" "$(contains "$(out bad-exit)" 'shard 1 exited 12 while listing tests')"
 
 echo "count"
 run one good 1

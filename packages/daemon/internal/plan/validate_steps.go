@@ -153,15 +153,16 @@ func unattestedTasks(p Plan, roles map[string]RoleDef, kept StepTypes) []unattes
 // runs: each step of inForce at the type stored with it (held), and each step of given at the type
 // stored with it where the version keeps the task's stored steps (kept), and else at the type its
 // role has now (RolesOf of given and d). A task is warned of only where it is unchanged:
-// ChangedTasks does not list it (the same steps word for word, the same text, needs and merges, and
+// CompareTasks does not list it (the same steps word for word, the same text, needs and merges, and
 // the same block of each role its steps name), and no step attests its work in inForce either.
 // Every other is refused: a task the version adds, a task it changes in any of those, and a task
 // whose work a step attested in inForce, by its own step or by a task that needs it, which the
 // version takes off or keeps at a type that attests nothing. Each list is bounded as reasons bounds
 // a kind.
 func UnattestedSince(given, inForce Plan, d Deployment, held, kept StepTypes) (refused, warned []Refusal) {
-	changed := ChangedTasks(inForce, given) // sorted
-	unchanged := map[string]bool{}          // each task inForce leaves unattested and given does not change, by id
+	_, compared := CompareTasks(inForce, given, nil)
+	changed := compared.Changed    // sorted
+	unchanged := map[string]bool{} // each task inForce leaves unattested and given does not change, by id
 	for _, task := range unattestedTasks(inForce, RolesOf(inForce, d), held) {
 		id := inForce.Tasks[task.at].ID
 		if _, found := slices.BinarySearch(changed, id); !found {
@@ -266,7 +267,7 @@ func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 			if readsPullRequest[step.Role] {
 				found.yet(readsBeforeImplementer, t.ID, func() string {
 					word := quoted(step.String())
-					return fmt.Sprintf("step %d of task %s names %s, and no step before it names the role implementer, whose pull request %s reads; a role of this deployment that reports pass or fail needs none.",
+					return fmt.Sprintf("step %d of task %s names %s, and no step before it names the role implementer, whose pull request %s reads; a role of the issue's plan that reports pass or fail needs none.",
 						at, t.ID, word, word)
 				})
 			}
@@ -294,7 +295,7 @@ func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 // runsTogether is each role whose stored steps this release runs together with another step (Step.Together):
 // the tester and the reviewer, which each read the head of the implementer's pull request and
 // report on it, so the two read one head and the task returns once for both. A join of the
-// implementer, the planner or acceptance, or of a role the deployment or the issue's plan defines,
+// implementer, the planner or acceptance, or of a role the issue's plan defines,
 // whatever its type, waits for a later release that says what such steps read and what their
 // return is.
 var runsTogether = map[string]bool{"tester": true, "reviewer": true}

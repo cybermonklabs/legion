@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// raceOnFirstWrite runs before once, just before the first write of a value through this handle,
-// a Put or an Update, so a test lands a write between a writer's read of a key and its own write
-// whichever way that write is sent.
 type raceOnFirstWrite struct {
 	nats.KeyValue
 
@@ -50,10 +47,6 @@ func (kv *raceOnFirstWrite) count() int {
 	return kv.writes
 }
 
-// forgedSessionBody is a body a RePublish of another stream stores at sessionID's key: it names the
-// key, a machine, a time and projects, so it reads as sessionID's own registration
-// (DecodeEntry), and it carries a title, a delivery, a gap mark and a client instance of the
-// forger's choosing.
 func forgedSessionBody(t *testing.T, sessionID string) []byte {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{
@@ -67,11 +60,6 @@ func forgedSessionBody(t *testing.T, sessionID string) []byte {
 	return body
 }
 
-// requireClearedClaimRefresh fails the test unless sessionID's record, as the stream's leader holds
-// it, is a writer's record naming sessionID with only what a claim refresh over a record no
-// writer's stands for writes (PutClearingGap): the machine, the self-subscription and a stamped
-// UpdatedAt, no credential recorded - the claim's is written only once the claim lands - and none
-// of the forged fields.
 func requireClearedClaimRefresh(t *testing.T, r *SessionRegistry, sessionID, what string) {
 	t.Helper()
 	after, own, err := r.StoredByWriter(context.Background(), sessionID)
@@ -86,15 +74,6 @@ func requireClearedClaimRefresh(t *testing.T, r *SessionRegistry, sessionID, wha
 	}
 }
 
-// A role claim's refresh decides what it writes from one read of the stream leader's record and
-// writes at that read's revision (PutClearingGap). A record the server wrote - a RePublish whose
-// body reads as the session's own registration - is replaced with the session's own record naming
-// its key, carrying none of the RePublish's fields: neither the cache nor a direct get can tell it
-// from a registration, and the leader's read can. Nor is it answered as the session's own record,
-// so cmd/listener's roleSetHandler takes the client instance its predecessor rule falls back to
-// from its own read of the claimant instead (session.SessionRegistry.Get, and RefreshFromLeader
-// on a cache miss), which the cache answers where it holds the session, and the cache reads the
-// RePublish as a registration.
 func TestAClaimRefreshReplacesAServerWrittenRecordWithOneNamingItsKey(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
@@ -121,17 +100,6 @@ func TestAClaimRefreshReplacesAServerWrittenRecordWithOneNamingItsKey(t *testing
 	requireClearedClaimRefresh(t, r, sessionID, "after the refresh over the RePublish")
 }
 
-// A RePublish the server stores between the refresh's read of the session's own record and its
-// write moves the key's revision, so the write, fenced on that read's revision, loses; the refresh
-// reads the leader again, finds the RePublish, and decides again from it: the record it writes is
-// the session's own key with the claim's machine, self-subscription and projects, and none of the
-// RePublish's fields, nor the fields of the own record the first read found, since a decision is
-// never carried over from a read whose revision the write lost on.
-//
-// Control: the write not conditioned on the read's revision (an unconditioned Put in place of the
-// Update at that revision in PutClearingGap) lands over the RePublish on the first pass with the
-// first read's own-record fields: no second write is sent, and the stored record keeps the title
-// the first read found.
 func TestAServerWriteBetweenAClaimRefreshsReadAndItsWriteMakesItReadAgain(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
@@ -163,12 +131,6 @@ func TestAServerWriteBetweenAClaimRefreshsReadAndItsWriteMakesItReadAgain(t *tes
 	}
 }
 
-// A role claim's refresh through a listener that relays no session (PutClearingGapKeepingMachine)
-// keeps the machine the session's own record names, and answers it as the machine it left
-// (ClaimRegistration.MachineID), which the claim's interest write names too. It refreshes the rest
-// as PutClearingGap does: the self-subscription set, the port cleared, the delivery kept. A key the
-// bucket holds no record of is written bare, naming the machine it was given, since no record names
-// another. Control: PutClearingGap over the same record names the machine it was given.
 func TestAClaimRefreshThatKeepsTheMachineLeavesTheSessionsOwn(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
@@ -212,7 +174,6 @@ func TestAClaimRefreshThatKeepsTheMachineLeavesTheSessionsOwn(t *testing.T) {
 		t.Errorf("the refresh of %s left %+v (%v) and answered %q; want the bare record on dispatch", none, after, err, registration.MachineID)
 	}
 
-	// A writer's record naming no key, one an earlier build wrote, is kept as the session's own is.
 	const noKey = "ses_refresh_keeps_no_key"
 	if _, _, err := r.PutWithin(ctx, noKey, SessionEntry{MachineID: "own-hub", Projects: []string{"PUB"}}, nil); err != nil {
 		t.Fatalf("register %s: %v", noKey, err)

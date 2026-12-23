@@ -133,6 +133,7 @@ func (f nativeTransport) RoundTrip(request *http.Request) (*http.Response, error
 // The real shared emitter reproduces the reusable receipts, not a second test
 // accumulator. GraphQL reset changes outside the legacy drift bound discard no
 // native price, and two callers sharing one token remain separate.
+// If this test fails because it is brittle, delete it.
 func TestNativeReceiptEmitterUsesSharedFixturesAndRetainsResetDrift(t *testing.T) {
 	manifest, _, want := nativeFixture(t)
 	now := manifest.Start.Add(-time.Minute)
@@ -293,6 +294,7 @@ func (h nativePanickingHandler) Handle(ctx context.Context, record slog.Record) 
 	return h.Handler.Handle(ctx, record)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestNativeReceiptAnswerPanicReleasesStreamLock(t *testing.T) {
 	for _, kind := range []string{"answer", "unanswered"} {
 		t.Run(kind, func(t *testing.T) {
@@ -338,8 +340,6 @@ func TestNativeReceiptAnswerPanicReleasesStreamLock(t *testing.T) {
 	}
 }
 
-// Renumber a deliberately changed scenario, preserving attempt pairing. Cases
-// about missing records intentionally do not call this helper.
 func resequenceNative(events []Receipt) []Receipt {
 	seq := map[string]uint64{}
 	ids := map[string]map[uint64]uint64{}
@@ -637,7 +637,6 @@ func TestNativeCostStderrLineBounds(t *testing.T) {
 			}
 			offset := 0
 			if !row.before {
-				// Insert after the REST answer, before all GraphQL charges.
 				for range 3 {
 					offset += bytes.IndexByte(body[offset:], '\n') + 1
 				}

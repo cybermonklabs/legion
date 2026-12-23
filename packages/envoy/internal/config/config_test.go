@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/fixtureenv"
 )
 
-// ENVOY_CONSUMER_NAMES is read once at the listener's start: fixed when unset, fresh when set so,
-// and a value it does not know refuses the start, naming the variable and the value.
 func TestLoadReadsTheConsumerNamingMode(t *testing.T) {
 	for _, test := range []struct {
 		value   string
@@ -48,11 +46,6 @@ func TestLoadReadsTheConsumerNamingMode(t *testing.T) {
 	}
 }
 
-// ENVOY_MACHINE_ID is held to the durable name of the listener's naming mode. With
-// ENVOY_CONSUMER_NAMES unset or fixed it is listener-<id>, as always: a plain id of 246 bytes
-// starts and one of 247 is refused as before. In the fresh mode it is listener-<id>~ and a fresh
-// suffix (consumernames.FreshName), 23 bytes longer: an id of 223 bytes starts, and one of 224 is
-// refused naming the mode.
 func TestLoadHoldsTheMachineIDToItsModesDurableName(t *testing.T) {
 	const fixedTooLong = "makes the durable name listener-<id> 256 bytes long, over NATS's 255-byte limit for a consumer name"
 	for _, test := range []struct {
@@ -90,13 +83,6 @@ func TestLoadHoldsTheMachineIDToItsModesDurableName(t *testing.T) {
 	}
 }
 
-// ENVOY_LISTENER_ROLE says whether the listener is a host's, connecting as the NATS user that
-// host's sessions share (natsgrant.Host): unset is not, host is, and any other value refuses the
-// start, naming the variable and the value. A host listener runs fixed names for good, so the
-// fresh naming mode is refused beside it, naming both variables. It owns no stream either, so it
-// may not set the session bucket's maximum age, which is an update of that bucket's stream
-// (bus.SetKeyValueMaxAge): ENVOY_SESSION_MAX_AGE is refused beside it, naming both variables, and
-// the host listener adopts the age the bucket carries.
 func TestLoadReadsTheListenerRole(t *testing.T) {
 	for _, test := range []struct {
 		role, names, maxAge string
@@ -110,8 +96,6 @@ func TestLoadReadsTheListenerRole(t *testing.T) {
 		{role: "", maxAge: "24h", host: false},
 		{role: "Host", refused: []string{"ENVOY_LISTENER_ROLE", `"Host"`}},
 		{role: "hub", refused: []string{"ENVOY_LISTENER_ROLE", `"hub"`}},
-		// The role is read as exactly as the mode: a padded value, or one of spaces alone, is no role
-		// a deployment wrote on purpose.
 		{role: " host", refused: []string{"ENVOY_LISTENER_ROLE", `" host"`}},
 		{role: "host\n", refused: []string{"ENVOY_LISTENER_ROLE", `"host\n"`}},
 		{role: " ", refused: []string{"ENVOY_LISTENER_ROLE", `" "`}},
@@ -143,13 +127,6 @@ func TestLoadReadsTheListenerRole(t *testing.T) {
 	}
 }
 
-// ENVOY_NO_SESSION_CONSUMER_GRANT says the listener's NATS user holds no session-consumer grant:
-// true is that, unset, empty and false are not, and any other value refuses the start, naming the
-// variable and the value, since a misspelt true would leave the listener sending refused calls.
-// That user holds no read of the selection bucket either, so the listener runs fixed names for good:
-// the fresh naming mode is refused beside the setting, naming both variables, as beside a host's
-// listener (Service.NoSelectionRead). An edge listener's grant (natsgrant.Edge) holds the calls the
-// setting says its user does not, so edge mode is refused beside it, naming both variables.
 func TestLoadReadsTheNoSessionConsumerGrantSetting(t *testing.T) {
 	for _, test := range []struct {
 		value, names, edge string
@@ -193,8 +170,6 @@ func TestLoadReadsTheNoSessionConsumerGrantSetting(t *testing.T) {
 	}
 }
 
-// listeningDescriptor opens a listening loopback socket and returns its descriptor number and
-// address, for ENVOY_LISTEN_FD to name in this process.
 func listeningDescriptor(t *testing.T) (string, *net.TCPAddr) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -210,8 +185,6 @@ func listeningDescriptor(t *testing.T) (string, *net.TCPAddr) {
 	return strconv.Itoa(int(file.Fd())), listener.Addr().(*net.TCPAddr)
 }
 
-// With ENVOY_LISTEN_FD and neither ENVOY_LISTEN_HOST nor PORT given (empty is not given), the
-// listener's address is the socket's own, not 127.0.0.1 on the default port.
 func TestLoadTakesTheInheritedSocketsAddress(t *testing.T) {
 	descriptor, addr := listeningDescriptor(t)
 	t.Setenv("ENVOY_MACHINE_ID", "test-machine")
@@ -229,7 +202,6 @@ func TestLoadTakesTheInheritedSocketsAddress(t *testing.T) {
 	}
 }
 
-// ENVOY_LISTEN_HOST and PORT, when given beside ENVOY_LISTEN_FD, must name the socket's address.
 func TestLoadRefusesASettingThatIsNotTheInheritedSocketsAddress(t *testing.T) {
 	descriptor, addr := listeningDescriptor(t)
 	other := strconv.Itoa(addr.Port%65535 + 1)
@@ -289,8 +261,6 @@ func TestLoadLeavesAllowedHostsEmptyWhenUnset(t *testing.T) {
 	}
 }
 
-// An entry that is no host is refused by its position in the list, never its text: a made-up
-// credential in a URL's userinfo, pasted there, is the last row.
 func TestLoadRefusesAllowedHostsWithAPortSchemeOrPath(t *testing.T) {
 	const credential = "madeUpHostsUser0123:madeUpHostsPassword0123"
 	for _, entry := range []string{"hub.internal.example:9020", "http://hub.internal.example", "hub.internal.example/v1", "[2001:db8::1]:9020", ".", "hub.internal.example]", "::1]", "-hub.internal.example", "hub_name", "*", "192.0.2.10:9020", "192.0.2.10:", "cafe:80", "dead.beef:443", "1:2", "[192.0.2.10]", "[cafe]", "[abc.def]", "cafe:9020", "a:b", "https://" + credential + "@hub.internal.example"} {
@@ -307,8 +277,6 @@ func TestLoadRefusesAllowedHostsWithAPortSchemeOrPath(t *testing.T) {
 	}
 }
 
-// loadWith runs Load with ENVOY_NATS_REPLICAS, ENVOY_STREAM_MAX_BYTES and ENVOY_SESSION_MAX_AGE
-// as values says: a variable values lacks is unset.
 func loadWith(t *testing.T, values map[string]string) (Service, error) {
 	t.Helper()
 	t.Setenv("ENVOY_MACHINE_ID", "test-machine")
@@ -317,19 +285,12 @@ func loadWith(t *testing.T, values map[string]string) (Service, error) {
 		if value, ok := values[name]; ok {
 			t.Setenv(name, value)
 		} else {
-			// fixtureenv.Unset leaves the variable unset for this test and has Go put the value
-			// the process held back after it.
 			fixtureenv.Unset(t, name)
 		}
 	}
 	return Load(9020)
 }
 
-// Load reads ENVOY_NATS_REPLICAS, ENVOY_STREAM_MAX_BYTES and ENVOY_SESSION_MAX_AGE through
-// bus.ParseNATSReplicas, bus.ParseStreamMaxBytes and bus.ParseSessionMaxAge (their own cases are
-// in internal/bus): 1 copy, no byte limit and no maximum age when unset, and the values as set
-// otherwise. An unset maximum age is 0, which leaves the session bucket's own age exactly as it
-// is; a listener never writes an age it was not given.
 func TestLoadReadsTheReplicaCountTheStreamByteLimitAndTheSessionMaxAge(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -381,8 +342,6 @@ func TestLoadNotificationRetention(t *testing.T) {
 	}
 }
 
-// Load refuses a replica count, a byte limit or a session maximum age its parser refuses, naming
-// the variable and the value.
 func TestLoadRefusesASettingItsParserRefuses(t *testing.T) {
 	for _, tc := range []struct{ name, value string }{
 		{"ENVOY_NATS_REPLICAS", "6"},
@@ -398,10 +357,6 @@ func TestLoadRefusesASettingItsParserRefuses(t *testing.T) {
 	}
 }
 
-// ENVOY_EDGE_PROJECTS is the projects an edge listener serves, read as a broker token's own list
-// is: commas or white space between project keys, sorted, each once; unset or empty is every
-// other listener, which serves none. A list a token could never carry is refused naming the
-// variable, so a misspelt edge stays down rather than serving a project it was not meant to.
 func TestEdgeProjectsAreReadSortedAndRefusedNamingTheVariable(t *testing.T) {
 	t.Setenv("ENVOY_MACHINE_ID", "test-machine")
 	t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
@@ -434,10 +389,6 @@ func TestEdgeProjectsAreReadSortedAndRefusedNamingTheVariable(t *testing.T) {
 	}
 }
 
-// ENVOY_EDGE_PROJECTS set to anything but the empty string that names no project - a lone comma,
-// commas and white space, white space alone - is a misspelt edge setting, and it refuses the start
-// naming the variable rather than starting a listener with no edge rules. The empty string stays a
-// listener that is no edge.
 func TestAnEdgeProjectsValueNamingNoProjectIsRefused(t *testing.T) {
 	t.Setenv("ENVOY_MACHINE_ID", "test-machine")
 	t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
@@ -470,8 +421,6 @@ func TestHostName(t *testing.T) {
 	}
 }
 
-// ENVOY_EDGE_PROJECTS holds at most 16 project keys, as a broker token's list does: a seventeenth
-// refuses the start naming the variable, and sixteen start it.
 func TestEdgeProjectsRefuseMoreKeysThanATokenCarries(t *testing.T) {
 	keys := []string{"AA", "AB", "AC", "AD", "AE", "AF", "AG", "AH", "AI", "AJ", "AK", "AL", "AM", "AN", "AO", "AP", "AQ"}
 	t.Setenv(EdgeProjectsEnvVar, strings.Join(keys, ","))

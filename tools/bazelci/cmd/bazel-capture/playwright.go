@@ -13,12 +13,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// playwrightVersion is the @playwright/test that packages/dispatch/package.json and bun.lock pin.
 const playwrightVersion = "1.64.1"
 
-// playwrightCapture is one capture of Playwright's --reporter=json report: the testdata directory
-// of its configuration and spec, the files copied from it, the fixture directory it writes, and
-// the check its report must pass.
 type playwrightCapture struct {
 	source string
 	files  []string
@@ -27,9 +23,6 @@ type playwrightCapture struct {
 	check  func(path string) error
 }
 
-// The two captures. capture-playwright's one row fails on its first try and passes on its retry;
-// capture-playwright-projects has the shape packages/dispatch/e2e/playwright.config.ts gives a
-// report: named projects, and a file suite per spec file with a describe suite inside it.
 var (
 	retriedRowCapture = playwrightCapture{
 		source: "capture-playwright",
@@ -73,9 +66,6 @@ func newPlaywrightCommand(opts *options, stderr io.Writer, use, short string, c 
 	return cmd
 }
 
-// capturePlaywright installs @playwright/test into a scratch directory (never into the
-// repository), copies the capture's config and spec there, and runs them with the JSON reporter
-// writing to PLAYWRIGHT_JSON_OUTPUT_FILE. No row opens a page, so no browser runs.
 func (o *options) capturePlaywright(ctx context.Context, stderr io.Writer, bun, bunx string, c playwrightCapture) error {
 	out := filepath.Join(o.testdata, c.out)
 	if err := freshDir(out); err != nil {
@@ -125,7 +115,6 @@ func (o *options) capturePlaywright(ctx context.Context, stderr io.Writer, bun, 
 	return r.write(out, c.header)
 }
 
-// The parts of Playwright's JSON report the checks read.
 type (
 	pwReport struct {
 		Config struct {
@@ -165,12 +154,10 @@ func readReport(path string) (*pwReport, error) {
 	return &report, nil
 }
 
-// flaky says a test failed on its first try and passed on its retry.
 func (t pwTest) flaky() bool {
 	return t.Status == "flaky" && len(t.Results) == 2 && t.Results[0].Status == "failed" && t.Results[1].Status == "passed"
 }
 
-// requireRetriedPass fails unless the report's one test has two results: failed, then passed.
 func requireRetriedPass(path string) error {
 	report, err := readReport(path)
 	if err != nil {
@@ -189,10 +176,6 @@ func requireRetriedPass(path string) error {
 	return fmt.Errorf("%s has no test", path)
 }
 
-// requireProjectsReport fails unless the report names the projects chromium and firefox and holds
-// one file suite with one describe suite inside it, whose tests are each of one of those projects,
-// and of which exactly one, in chromium, failed on its first try and passed on its retry, at least
-// one passed in firefox, and at least one was skipped.
 func requireProjectsReport(path string) error {
 	report, err := readReport(path)
 	if err != nil {

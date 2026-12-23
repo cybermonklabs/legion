@@ -1,7 +1,7 @@
 /** The ask card's browser checks: the question they
  *  are read against, its surfaces, and the stand-in model's answers for Rewrite and Define.
- *  Shared by `ask-card-rewrite.e2e.ts`, `ask-card-define.e2e.ts`, `ask-card-menu.e2e.ts`,
- *  `ask-card-quote.e2e.ts` and `ask-card-badge.e2e.ts`.
+ *  Shared by `ask-card-rewrite.e2e.ts`, `ask-card-define.e2e.ts`, `ask-card-menu.e2e.ts` and
+ *  `ask-card-quote.e2e.ts`.
  *
  *  Everything here is made up: this repository is public, so nothing names a real person, host or
  *  project. The question is the shape of a Legion finding: a short first line
@@ -23,7 +23,7 @@ import {
 import { itemOf, waitingOf } from "./dashboard-support";
 import { blockId, indexedBlockAsk, setSheet } from "./editor";
 import type { FakeModelRule } from "./fake-model";
-import { modelRequests, releaseModelCalls } from "./fake-model-helpers";
+import { modelRequests } from "./fake-model-helpers";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { inboxPane, inboxRow } from "./inbox-pane";
 import { withIssuePage } from "./issue-page-option";
@@ -463,23 +463,6 @@ export function rewriteRule(
   }: { chunkMs?: number; contains?: string; delayMs?: number; held?: boolean } = {}
 ): FakeModelRule {
   return { contains, model: REWRITE_DEFINE_MODEL, reply: { chunkMs, delayMs, held, text } };
-}
-
-/** Releases a Rewrite whose pending state the row has finished reading. The page can show that
- * state before the request reaches the stand-in, so wait for the request as well. */
-export async function releaseHeldRewrite(): Promise<void> {
-  await expect
-    .poll(async () =>
-      (await modelRequests()).some(
-        (call) =>
-          call.model === REWRITE_DEFINE_MODEL &&
-          call.text.includes(REWRITE_PROMPT) &&
-          call.answeredAt === undefined &&
-          call.releasedAt === undefined
-      )
-    )
-    .toBe(true);
-  expect(await releaseModelCalls(), "the stand-in held exactly one Rewrite").toBe(1);
 }
 
 /** The stand-in's definition of `words` for any Define, citing `links`. */

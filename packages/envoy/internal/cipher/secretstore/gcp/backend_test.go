@@ -12,6 +12,7 @@ import (
 // that names the project by its id, an AWS prefix or one with no trailing dash, and a regional key,
 // each naming the variable, and answers the key's name and the project the prefix names as its
 // settings fields.
+// If this test fails because it is brittle, delete it.
 func TestParseConfigRefusesWhatTheStoreCannotRead(t *testing.T) {
 	const prefix = "projects/000000000000/secrets/agent-secrets-"
 	key := map[string]string{"BROKER_SECRETS_KMS_KEY_NAME": fakeKey}

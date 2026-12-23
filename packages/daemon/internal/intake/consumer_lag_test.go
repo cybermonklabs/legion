@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -176,6 +177,22 @@ func TestConsumerLagNamesWhatNATSDidNotAnswer(t *testing.T) {
 			t.Fatalf("GitHub consumer = %+v, want 1 waiting and stalled kept, the oldest unknown and the deadline named", got)
 		}
 	})
+
+	standIn.getMsg = nil
+	streamName := stream.CachedInfo().Config.Name
+	if err := served.DeleteConsumer(ctx, streamName, github); err != nil {
+		t.Fatalf("delete the GitHub durable: %v", err)
+	}
+	if lag := lagNamed(t, consumers.Lag(ctx), github); !strings.Contains(lag.Unavailable, jetstream.ErrConsumerNotFound.Error()) {
+		t.Errorf("GitHub lag after deleting its durable = %+v, want consumer not found", lag)
+	}
+	if err := served.DeleteStream(ctx, streamName); err != nil {
+		t.Fatalf("delete the stream: %v", err)
+	}
+	dispatch := dispatchConsumerName(spec.Project)
+	if lag := lagNamed(t, consumers.Lag(ctx), dispatch); !strings.Contains(lag.Unavailable, jetstream.ErrStreamNotFound.Error()) {
+		t.Errorf("Dispatch lag after deleting its stream = %+v, want stream not found", lag)
+	}
 }
 
 // The oldest waiting message is read on many filters of a consumer at once (firstStoredAfter), so
