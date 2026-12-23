@@ -780,6 +780,8 @@ for (const paused of [false, true]) {
       view.rerender(draw(true));
       viewport.show(card);
     });
+    // The batch flush is scheduled as a task, not an animation frame.
+    await waitFor(() => expect(batched.mock.calls.length).toBeGreaterThan(0));
     const reply = "/api/v1/references/questions?id=comment-1-earlier&kind=comment";
     // The page's reads go on a zero-delay timer, which a frame, an immediate in happy-dom, can
     // outrun; one batch with both reads is the only answer that ends the wait.
