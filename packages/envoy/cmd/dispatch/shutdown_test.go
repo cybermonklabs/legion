@@ -360,12 +360,14 @@ func TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit(t *testing.
 // send's request commits its delivery intent and waits up to a second for the relay's outcome,
 // so it answers `sent` where the relay settled it in time and `pending` where it did not
 // (dispatch://INFRA-7343, spec R5). HTTP shutdown waits for that request, so Dispatch does not
-// exit while it runs; a stopping holder, though, gives the publisher hold up and makes no
-// further send, so a send the listener answers after the signal may be cut off before its
-// outcome is recorded. What the stop must not do is lose it: the attempt is left settled, or
-// pending with its intent pending under the claim the write wrote, which the next holder relays
-// under the same dedupe id. The page's retry is answered from the send's Idempotency-Key either
-// way, holding the message the request wrote.
+// exit while it runs: the request's 201 shows it was answered. A stopping holder, though, gives
+// the publisher hold up and makes no further send, so a send the listener answers after the
+// signal may be cut off before its outcome is recorded, and Dispatch can exit once the request's
+// wait ends, which began before the signal, while the listener still holds the send. What the
+// stop must not do is lose it: the attempt is left settled, or pending with its intent pending
+// under the claim the write wrote, which the next holder relays under the same dedupe id. The
+// page's retry is answered from the send's Idempotency-Key either way, holding the message the
+// request wrote.
 func TestSIGTERMWithAKeyedSendAtTheListenerLeavesItSentOrOwed(t *testing.T) {
 	t.Parallel()
 	const sessionID = "s1"
@@ -423,12 +425,9 @@ func TestSIGTERMWithAKeyedSendAtTheListenerLeavesItSentOrOwed(t *testing.T) {
 	}
 
 	signalled := process.Terminate(t)
-	testwait.Quiet(t, "Dispatch's exit with the send still at the listener", process.Exited, time.Second,
-		"no state shows whether shutdown gives up on this held send; synctest cannot reach the child process, and releasing the listener, the only later action, ends the send")
-	releaseOnce()
-	t.Logf("the listener answered the send %v after SIGTERM", time.Since(signalled))
-	process.WaitExit(t, "the listener's answer")
+	process.WaitExit(t, "the send's request to answer")
 	t.Logf("exited %v after SIGTERM", time.Since(signalled))
+	releaseOnce()
 	if code := process.Cmd.ProcessState.ExitCode(); code != 0 {
 		t.Errorf("Dispatch exited %d after SIGTERM, want 0", code)
 	}
