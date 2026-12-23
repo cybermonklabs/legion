@@ -7344,16 +7344,23 @@ test("in a Legion pane beside a released bridge, a taken answer after the Send's
   const directory = turnDirectory()
   const posts: unknown[][] = []
   const line = Promise.withResolvers<"taken">()
+  const opened = Promise.withResolvers<void>()
   const live = await harness({
     link: fakeMod({}).link,
     directory,
     dispatch: receiptPosts(posts),
-    inbox: () => line.promise,
+    inbox: () => {
+      opened.resolve()
+      return line.promise
+    },
     inboxRows: "message",
   })
   try {
     const sending = live.router.route(frame(personSends("ship it")))
-    await waitFor(async () => live.state.record(key)?.state === "handed", "the Send's handed save")
+    // The record reads handed before its save ends and the router checks that it is still handed,
+    // so the cannot-tell is owed only once the write has opened.
+    await opened.promise
+    expect(live.state.record(key)?.state).toBe("handed")
     await live.state.oweCannotTell(key, "unguarded")
     await live.state.answerPosted(key, { state: "cannot-tell", cause: "unguarded" })
     line.resolve("taken")
