@@ -10,51 +10,28 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// writerRecord is one UTC day of main and the merge bot's journal of it, with what GitHub holds
-// for each merge and head the check judges. A nil list, or a key missing from Merges or Checks, is
-// a read that did not happen; an empty list is a read that found nothing.
 type writerRecord struct {
-	Repo   string    `json:"repo"`
-	Day    string    `json:"day"`
-	ReadAt time.Time `json:"read_at"`
-	// Journal is the journal route's rows for the day (writerJournal).
-	Journal []writerJournalRow `json:"journal"`
-	MainRef string             `json:"main_ref"`
-	// Main is MainRef's first-parent history in the checkout, newest first, from its tip down to the
-	// walk's boundary: the first commit that landed before the floor (landing, writerFloor).
-	Main []mainCommit `json:"main"`
-	// GitHubMain is main's commit as GitHub answered after Main was read.
-	GitHubMain string `json:"github_main"`
-	// TipCompare is the status of GitHub's compare of Main's tip with GitHubMain, read where they
-	// differ: ahead or identical where GitHub's main holds the tip.
-	TipCompare string `json:"tip_compare,omitempty"`
-	// Merges holds, for each commit of Main, the pull requests GitHub merged as that commit.
-	Merges map[string][]writerPull `json:"merges"`
-	// Activity is GitHub's activity log of main (GET /repos/{repo}/activity?ref=refs/heads/main),
-	// newest first: each update of main, from and to which commit, when and by whom. It reaches
-	// back to the update that brought the walk's boundary.
-	Activity []mainUpdate `json:"main_activity"`
-	// ForceBases holds, for each force push the walk met ("before...after", as GitHub's compare
-	// names it), the merge base of its before and its after: the force push brought only the
-	// commits above it.
-	ForceBases map[string]string `json:"force_merge_bases"`
-	OpenPulls  []writerPull      `json:"open_pulls"`
-	// Checks holds every merge-bot check run of App 5341240 at each head the check judges: each
-	// open pull request's head, each head a row of the day names, and each head GitHub merged one of
-	// those pull requests at.
-	Checks  map[string][]writerCheckRun `json:"checks"`
-	Ruleset ruleset                     `json:"ruleset"`
+	Repo       string                      `json:"repo"`
+	Day        string                      `json:"day"`
+	ReadAt     time.Time                   `json:"read_at"`
+	Journal    []writerJournalRow          `json:"journal"`
+	MainRef    string                      `json:"main_ref"`
+	Main       []mainCommit                `json:"main"`
+	GitHubMain string                      `json:"github_main"`
+	TipCompare string                      `json:"tip_compare,omitempty"`
+	Merges     map[string][]writerPull     `json:"merges"`
+	Activity   []mainUpdate                `json:"main_activity"`
+	ForceBases map[string]string           `json:"force_merge_bases"`
+	OpenPulls  []writerPull                `json:"open_pulls"`
+	Checks     map[string][]writerCheckRun `json:"checks"`
+	Ruleset    ruleset                     `json:"ruleset"`
 }
 
-// writerJournalRow is one entry of the journal route: one unit, a pull request or a stack's layers
-// bottom first, or a drained row with no layer. RefusedKind is one of mergebot.RefusalKinds, ""
-// for none; RefusedAt and FailurePostedAt are when the bot recorded the refusal and the failure
-// post, nil where it recorded none and on a row a release before them refused or failed.
 type writerJournalRow struct {
 	ID              int64                 `json:"id"`
 	Staging         string                `json:"staging"`
@@ -70,21 +47,14 @@ type writerJournalRow struct {
 	FailurePostedAt *time.Time            `json:"failure_posted_at"`
 }
 
-// unsettled is whether the journal has not settled the row yet, as mergebot's MergeAction.settled
-// decides: no merge confirmed, no failure posted, not drained. A refused row the bot can still
-// confirm as found done.
 func (row writerJournalRow) unsettled() bool {
 	return row.ConfirmedAt == nil && row.Action != mergebot.MergeFailurePosted && row.Action != mergebot.MergeDrained
 }
 
-// mergedOutside is whether the bot refused the row's merges as made outside its landing.
 func (row writerJournalRow) mergedOutside() bool {
 	return row.ConfirmedAt == nil && row.RefusedKind == mergebot.RefusedMergedOutside
 }
 
-// gaveUp is when the bot recorded that it gave up the row's merge: its refusal, or its failure
-// post where it recorded no refusal; nil where it recorded neither time, as a release before them
-// did.
 func (row writerJournalRow) gaveUp() *time.Time {
 	if row.RefusedAt != nil {
 		return row.RefusedAt
@@ -118,22 +88,13 @@ func (r writerCheckRun) passed() bool {
 	return cievidence.Conclusion(r.Conclusion).Class() == cievidence.ClassPass
 }
 
-// letsThrough is whether GitHub lets a required check through on the run: "Required status checks
-// must have a successful, skipped, or neutral status" (GitHub's documentation, "About protected
-// branches").
 func (r writerCheckRun) letsThrough() bool {
 	class := cievidence.Conclusion(r.Conclusion).Class()
 	return class == cievidence.ClassPass || class == cievidence.ClassNoResult
 }
 
-// writerWalkLimit stops a walk that finds no boundary: a commit committed this long before the
-// floor ends it, the record holds no boundary, and the day is UNKNOWN.
 const writerWalkLimit = 7 * 24 * time.Hour
 
-// collectWriter reads the day's journal before main; main's history from git, then GitHub's main, so a
-// tip GitHub holds shows the history whole up to that read; then down main's history, each
-// commit's merged pull request and main's activity log until the walk's boundary (walkMain); and
-// the ruleset last, as the state the day left.
 func collectWriter(ctx context.Context, c *apiClient, o options, r *writerRecord) error {
 	r.Repo, r.Day, r.MainRef, r.ReadAt = o.repo, o.day, o.mainRef, time.Now().UTC()
 	day, err := time.Parse(time.DateOnly, o.day)
@@ -200,7 +161,7 @@ func collectWriter(ctx context.Context, c *apiClient, o options, r *writerRecord
 			continue
 		}
 		path := "/repos/" + o.repo + "/commits/" + url.PathEscape(head) + "/check-runs?" +
-			url.Values{"check_name": {contracts.MergeBotCheck}, "app_id": {strconv.FormatInt(legionAppID, 10)}, "filter": {"all"}}.Encode()
+			url.Values{"check_name": {checknames.MergeBotCheck}, "app_id": {strconv.FormatInt(legionAppID, 10)}, "filter": {"all"}}.Encode()
 		runs, err := pageList[writerCheckRun](ctx, c, path, "check_runs")
 		if err != nil {
 			return err
@@ -213,9 +174,6 @@ func collectWriter(ctx context.Context, c *apiClient, o options, r *writerRecord
 	return c.get(ctx, fmt.Sprintf("/repos/%s/rulesets/%d", o.repo, cutoverRulesetID), &r.Ruleset)
 }
 
-// writerJournal is the journal route's rows for day: each row the bot wrote, posted or confirmed
-// on it; each row a layer of which landed on it; and each unit row open at its start, one written
-// before the day that the bot had neither confirmed nor posted failure for by then.
 func (c *apiClient) writerJournal(ctx context.Context, repo string, day time.Time) ([]writerJournalRow, error) {
 	var journal struct {
 		Entries []writerJournalRow `json:"entries"`
@@ -229,8 +187,6 @@ func (c *apiClient) writerJournal(ctx context.Context, repo string, day time.Tim
 	return journal.Entries, nil
 }
 
-// mergedAs is every pull request GitHub merged as commit, each read whole for its merged_by,
-// which GitHub's list of a commit's pull requests leaves out.
 func (c *apiClient) mergedAs(ctx context.Context, repo, commit string) ([]writerPull, error) {
 	listed, err := pageList[writerPull](ctx, c, "/repos/"+repo+"/commits/"+url.PathEscape(commit)+"/pulls", "")
 	if err != nil {
@@ -250,7 +206,6 @@ func (c *apiClient) mergedAs(ctx context.Context, repo, commit string) ([]writer
 	return pulls, nil
 }
 
-// mergesAs is each pull request merges holds that GitHub merged as commit.
 func mergesAs(merges map[string][]writerPull, commit string) []writerPull {
 	var pulls []writerPull
 	for _, pull := range merges[commit] {
@@ -261,8 +216,6 @@ func mergesAs(merges map[string][]writerPull, commit string) []writerPull {
 	return pulls
 }
 
-// writerIndex is what a record's commits are looked up by: by head, the pull request GitHub merged
-// at that head as a recorded commit of main; by commit, the update of main that brought it.
 type writerIndex struct {
 	byHead  map[string]writerPull
 	arrival map[string]mainUpdate
@@ -278,11 +231,6 @@ func indexRecord(r *writerRecord) writerIndex {
 	return ix
 }
 
-// walkMain records main's history down from its tip, with each commit's merged pull request, the
-// activity log that dates it and each force push's merge base, to the walk's boundary: the first
-// commit that landed before the floor (writerFloor of the day's journal). It stops sooner at a
-// commit that nothing in the log read to its end dates, and at a commit committed writerWalkLimit
-// before the floor.
 func walkMain(ctx context.Context, c *apiClient, repo string, history []mainCommit, day time.Time, r *writerRecord) error {
 	r.Main, r.Merges, r.Activity, r.ForceBases = []mainCommit{}, map[string][]writerPull{}, []mainUpdate{}, map[string]string{}
 	log := activityLog{c: c, next: "/repos/" + repo + "/activity?ref=refs%2Fheads%2Fmain&per_page=100"}
@@ -324,8 +272,6 @@ func walkMain(ctx context.Context, c *apiClient, repo string, history []mainComm
 	return nil
 }
 
-// mergeBase is the merge base of a force push's before and after, as GitHub's compare answers it;
-// a before GitHub no longer holds is an error.
 func (c *apiClient) mergeBase(ctx context.Context, repo string, push mainUpdate) (string, error) {
 	var compare struct {
 		MergeBase struct {
@@ -341,8 +287,6 @@ func (c *apiClient) mergeBase(ctx context.Context, repo string, push mainUpdate)
 	return compare.MergeBase.SHA, nil
 }
 
-// mergedRun is how many of a row's layers, from its lowest, merged: the length of the run of
-// commits before the first "".
 func mergedRun(commits []string) int {
 	run := 0
 	for run < len(commits) && commits[run] != "" {
@@ -351,9 +295,6 @@ func mergedRun(commits []string) int {
 	return run
 }
 
-// layerCommits is the squash commit of each of row's layers: the one the row records, or for a row
-// the journal has not settled, the commit GitHub merged the layer's pull request as at its head,
-// as main's recorded commits show it; "" for a layer that has not merged.
 func layerCommits(row writerJournalRow, byHead map[string]writerPull) []string {
 	commits := make([]string, len(row.Layers))
 	for i, layer := range row.Layers {
@@ -365,8 +306,6 @@ func layerCommits(row writerJournalRow, byHead map[string]writerPull) []string {
 	return commits
 }
 
-// writerFloor is the time main's walk must reach back before: the day's start, or a row's read of
-// main.
 func writerFloor(rows []writerJournalRow, start time.Time) time.Time {
 	floor := start
 	for _, row := range rows {
@@ -379,26 +318,17 @@ func writerFloor(rows []writerJournalRow, start time.Time) time.Time {
 
 func inDay(at, day time.Time) bool { return !at.Before(day) && at.Before(day.AddDate(0, 0, 1)) }
 
-// writerDay is a record's day and main's history as the checks look it up.
 type writerDay struct {
 	r                 *writerRecord
 	start, end, floor time.Time
-	// walk is Main down to the boundary, its last commit; at indexes it.
-	walk            []mainCommit
-	at              map[string]int
-	tipIsGitHubMain bool
-	ix              writerIndex
-	// rows are the day's journal rows, commits each one's layerCommits.
-	rows    []writerJournalRow
-	commits [][]string
+	walk              []mainCommit
+	at                map[string]int
+	tipIsGitHubMain   bool
+	ix                writerIndex
+	rows              []writerJournalRow
+	commits           [][]string
 }
 
-// checkWriter holds the day's main to the bot's journal: every commit that landed on main on the
-// day is the squash commit of a layer of one journal row of the day, merged by App 5341240's bot user
-// at the head its group tested, on the commit the row read, which main held at the row's write,
-// with the bot's merge-bot success standing at that head, posted after that write and before the
-// merge. At the day's end no merge-bot run of App 5341240 that GitHub lets through stands on a head
-// the bot is not merging, and the ruleset's bypass list passes required-set's rule.
 func checkWriter(r *writerRecord, _ options) result {
 	var out result
 	start, err := time.Parse(time.DateOnly, r.Day)
@@ -436,9 +366,6 @@ func checkWriter(r *writerRecord, _ options) result {
 	return out
 }
 
-// readHistory indexes main's history and answers whether it covers the day: one first-parent chain
-// from a tip GitHub's main holds, past the day's end, down to a commit that landed before the floor,
-// with each commit's merged pull request read and the update of main that brought it.
 func (d *writerDay) readHistory(out *result) bool {
 	r := d.r
 	if len(r.Main) == 0 {
@@ -508,8 +435,6 @@ func (d *writerDay) readHistory(out *result) bool {
 	return true
 }
 
-// checkCommits holds each commit that landed on main on the day to one row of the day whose layer
-// it is.
 func (d *writerDay) checkCommits(out *result) {
 	type ref struct{ row, layer int }
 	of := map[string][]ref{}
@@ -549,13 +474,10 @@ func (d *writerDay) checkCommits(out *result) {
 	out.summary = append(out.summary, fmt.Sprintf("main: %d commits on %s", merged, d.r.Day))
 }
 
-// mergeArrival is whether an update of main is a pull request's merge, not a push.
 func mergeArrival(update mainUpdate) bool {
 	return update.Type == "pr_merge" || update.Type == "merge_queue_merge"
 }
 
-// describeMerge names how commit sha came onto main: the pull request GitHub merged as it, who
-// merged it and when, or, for a push, what it is and who pushed it when.
 func (d *writerDay) describeMerge(sha string) string {
 	pulls := mergesAs(d.r.Merges, sha)
 	if update := d.ix.arrival[sha]; !mergeArrival(update) {
@@ -582,13 +504,6 @@ func actorLogin(actor *runActor) string {
 	return actor.Login
 }
 
-// checkRows judges each row of the day in the order the bot wrote them. Each unit's read of main must
-// be a commit main held at the row's write (checkRead), and the bot's last merge before it unless
-// the journal shows a stop between them: a row that confirmed no merge, or a drain. A row's layers
-// that merged must be a run from its lowest layer, each held to the bot's own merge (checkLayer):
-// a confirmed row's, and the merged run of a row whose failure the bot posted or whose merge GitHub
-// refused, which count as the bot's merges, unless it refused them as merged outside its landing;
-// for a row the journal has not settled, a merge with nothing wrong is UNKNOWN.
 func (d *writerDay) checkRows(out *result) {
 	order := make([]int, len(d.rows))
 	for k := range order {
@@ -655,7 +570,6 @@ func rowLabel(row writerJournalRow) string {
 	return strings.Join(names, "+")
 }
 
-// rowName names a row by its layers, or by its staging where it holds none.
 func rowName(row writerJournalRow) string {
 	if len(row.Layers) == 0 {
 		return "staging " + row.Staging
@@ -663,12 +577,8 @@ func rowName(row writerJournalRow) string {
 	return rowLabel(row)
 }
 
-// GitHub and git stamp whole seconds, so the checks compare a Dispatch time with one of theirs at
-// the second: an order the stamps cannot show reads as kept.
 func second(at time.Time) time.Time { return at.UTC().Truncate(time.Second) }
 
-// checkRead holds the row's read of main to the commit main held at the row's write, which follows
-// the read: on main's first-parent history, landed by then and not yet replaced.
 func (d *writerDay) checkRead(out *result, row writerJournalRow, label string) {
 	i, found := d.at[row.MainBefore]
 	if !found {
@@ -688,9 +598,6 @@ func (d *writerDay) checkRead(out *result, row writerJournalRow, label string) {
 	}
 }
 
-// checkLayer holds layer i of row, merged as commit, to the bot's own merge: commit on main, one
-// commit on below, the pull request's merge by App 5341240's bot user at the head its group tested,
-// with the merge-bot success that let it merge (checkSuccess). It reports whether all of that holds.
 func (d *writerDay) checkLayer(out *result, row writerJournalRow, prefix string, i int, commit, below string) bool {
 	layer := row.Layers[i]
 	at, found := d.at[commit]
@@ -730,8 +637,6 @@ func belowLabel(row writerJournalRow, i int) string {
 	return fmt.Sprintf("#%d's squash commit, the layer below", row.Layers[i-1].Number)
 }
 
-// checkParent holds commit, a layer's squash commit on main, to one parent, below, which what
-// names. It answers the parent and whether it is below.
 func checkParent(out *result, prefix string, number int, commit mainCommit, below, what string) (string, bool) {
 	if len(commit.Parents) != 1 {
 		out.fail("%s#%d's squash commit %s has %d parents, not one", prefix, number, commit.SHA, len(commit.Parents))
@@ -744,8 +649,6 @@ func checkParent(out *result, prefix string, number int, commit mainCommit, belo
 	return commit.Parents[0], true
 }
 
-// ownRuns is App 5341240's merge-bot check runs at head, newest first, and whether they were read
-// whole.
 func (d *writerDay) ownRuns(head string) ([]writerCheckRun, bool) {
 	runs := d.r.Checks[head]
 	if runs == nil {
@@ -753,7 +656,7 @@ func (d *writerDay) ownRuns(head string) ([]writerCheckRun, bool) {
 	}
 	var own []writerCheckRun
 	for _, run := range runs {
-		if run.App.ID != legionAppID || run.Name != contracts.MergeBotCheck {
+		if run.App.ID != legionAppID || run.Name != checknames.MergeBotCheck {
 			continue
 		}
 		if run.StartedAt.IsZero() {
@@ -765,10 +668,6 @@ func (d *writerDay) ownRuns(head string) ([]writerCheckRun, bool) {
 	return own, true
 }
 
-// checkSuccess holds the merged head of pull, a layer of row, to the merge-bot run GitHub merged
-// it on, the newest of App 5341240's posted no later than the merge: a success, posted no earlier
-// than the row's write. A head that merged keeps that success: no later run of the App replaces it.
-// It answers that run, or nil where none, and whether all of that holds.
 func (d *writerDay) checkSuccess(out *result, row writerJournalRow, pull writerPull) (*writerCheckRun, bool) {
 	head := pull.Head.SHA
 	runs, read := d.ownRuns(head)
@@ -797,9 +696,6 @@ func (d *writerDay) checkSuccess(out *result, row writerJournalRow, pull writerP
 	return &gate, ok
 }
 
-// checkStanding holds each open pull request's current head and each head a row of the day names to
-// no merge-bot run of App 5341240 that GitHub lets through standing at the day's end, unless that
-// head merged by then, or the journal held the bot's landing of it then (landingAtEnd).
 func (d *writerDay) checkStanding(out *result) {
 	r := d.r
 	if r.OpenPulls == nil {
@@ -849,15 +745,6 @@ func (d *writerDay) checkStanding(out *result) {
 	}
 }
 
-// landingAtEnd is whether a journal row held the bot's landing of head at the day's end, where
-// runs[i] stood on head then. The row was written before the end and not confirmed before it, and
-// it posted runs[i]: a success started no earlier than the row's write, with no run of the App
-// that is not a success after the write and before it. It holds the landing when its merge was
-// confirmed at or after the end, when head is a layer of its merged run that merged then
-// (checkRows), or when the bot gave the merge up (gaveUp) at or after the end. A row that gave it
-// up before the end held nothing, and gaveUp names when. Where a row the journal has not settled
-// could hold it, or a row whose give-up time the journal does not hold and whose success a later
-// run replaced, unknown says so.
 func (d *writerDay) landingAtEnd(head string, runs []writerCheckRun, i int) (landing bool, unknown string, gaveUp *time.Time) {
 	for _, row := range d.rows {
 		j := slices.IndexFunc(row.Layers, func(layer mergebot.MergeLayer) bool { return layer.Head == head })
@@ -888,12 +775,8 @@ func (d *writerDay) landingAtEnd(head string, runs []writerCheckRun, i int) (lan
 	return false, unknown, gaveUp
 }
 
-// repositoryAdminRole is the actor_id of GitHub's repository Admin role in a ruleset's bypass list.
 const repositoryAdminRole int64 = 5
 
-// checkBypassActors lets only the repository Admin role bypass the ruleset, and only through a pull
-// request: each entry must be RepositoryRole 5 in mode pull_request. GitHub returns bypass_actors
-// only to a caller with write access to the ruleset, so a null or missing list is unread, not empty.
 func checkBypassActors(out *result, rules ruleset) {
 	if rules.BypassActors == nil {
 		out.unread("ruleset bypass_actors is unreadable")

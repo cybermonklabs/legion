@@ -24,15 +24,10 @@ import { createRoleTopicFollows, type RoleTopicFollows, readRoleTopics } from ".
 import type { SessionInbound } from "./session-inbound";
 import { taskWasAbandoned } from "./task-queue";
 
-// A row that runs on Bun's fake clock (`jest.useFakeTimers`) gives the real clock back in its own
-// `finally`, and this hook gives it back too, so a row aborted at Bun's own timeout cannot leave
-// the fake clock on for the next.
 afterEach(() => {
   jest.useRealTimers();
 });
 
-/** The deadline rejection the queue answers with, which the module names through its predicate:
- *  the error class itself is private to it. */
 const expectAbandoned = async (running: Promise<unknown>): Promise<void> => {
   await running.then(
     () => {
@@ -55,15 +50,12 @@ const interestFor = (sessionID: string): Interest => ({
   topics: [],
 });
 
-/** The listener's grant of a claim for `sessionID`, with the warnings it answered it with. */
 const grantFor = (sessionID: string, warnings: readonly string[] = []): SetRoleResult => ({
   claimed: true,
   interest: interestFor(sessionID),
   warnings,
 });
 
-// Every registration a listener accepts answers the session's own consumer: this module carries
-// the answer through untouched, and no test here reads it.
 const subscribeResultFor = (sessionID: string): SubscribeResult => ({
   ...interestFor(sessionID),
   delivery: consumerDelivery(sessionID),
@@ -85,7 +77,6 @@ const notUsed = (name: string) => (): never => {
   throw new Error(`the fake listener client has no ${name}`);
 };
 
-/** The durable record of a claim the module hands its transcript writer. */
 interface RoleClaimRecord {
   readonly role: string;
   readonly sessionID: string;
@@ -100,9 +91,6 @@ const apiError = (status: number, body: Record<string, unknown> = {}): EnvoyApiE
     responseBody: JSON.stringify({ error: "no live holder", ...body }),
   });
 
-/** The listener's bus-outage error, answered with `status`: under 503 it is the answer the
- *  listener gives when its message bus did not answer (here a filter update that met a NATS
- *  reconnect, after the record was written), and under any other status it is not. */
 const busOutageAnswer = (status: number): EnvoyApiError =>
   new EnvoyApiError({
     method: "POST",
@@ -113,9 +101,7 @@ const busOutageAnswer = (status: number): EnvoyApiError =>
     }),
   });
 
-/** What a test moves while a task is parked: the open session, the deadline, each listener call. */
 interface HarnessControl {
-  /** The one session open here, which the module's `sessionOpen` answers for. */
   open: string;
   deadlineMs: number;
   subscribe: (input: SubscribeInput) => Promise<SubscribeResult>;
@@ -124,8 +110,6 @@ interface HarnessControl {
   getInterest: (sessionID: string) => Promise<Interest>;
   unsubscribe: (input: UnsubscribeInput) => Promise<void>;
   dial: (limit?: DialLimit) => Promise<SessionInbound>;
-  /** The session's connection, as the extension's `ensureConnection` answers it: it dials when
-   *  the session has none, and can wait again after the dial. */
   connect: (dial: () => Promise<SessionInbound>) => Promise<SessionInbound>;
   subscribeTopic: (topic: string, connect: () => Promise<SessionInbound>) => Promise<boolean>;
 }
@@ -137,13 +121,10 @@ interface Harness {
   readonly warnings: { readonly message: string; readonly context: unknown }[];
   readonly closedSubjects: string[];
   readonly closedConnections: string[];
-  /** Each claim the module recorded in the transcript, as it handed it to its writer. */
   readonly roleEntries: RoleClaimRecord[];
   readonly subscribedTopics: string[];
   readonly registrations: SubscribeInput[];
-  /** Each hand-back asked of the listener, as `<topic>@<the session it was held under>`. */
   readonly handBacks: string[];
-  /** Each hand-back's whole request, which names the process asking for it. */
   readonly releases: UnsubscribeInput[];
   readonly deregistrations: {
     readonly sessionID: string;
@@ -152,14 +133,9 @@ interface Harness {
   }[];
   readonly claims: SetRoleInput[];
   readonly fakeConnection: (name: string) => SessionInbound;
-  /** Claims `role` for `id` through a settled role move, as a healthy pass does. */
   readonly hold: (role: string, id: string) => Promise<RoleClaimOutcome | undefined>;
 }
 
-/**
- * The module over stand-ins of its dependencies. `roleTopics` is the deployment's role topics as
- * the module reads them; by default no role has any, and the rows that drive them pass their own.
- */
 function createHarness(
   roleTopics: RoleTopicFollows = createRoleTopicFollows({
     roleTopics: readRoleTopics(undefined),
@@ -198,8 +174,6 @@ function createHarness(
     getInterest: async (sessionID) => interestFor(sessionID),
     unsubscribe: async () => {},
     dial: async () => fakeConnection("one"),
-    // The extension's own `ensureConnection` keeps one connection per session; a test that cares
-    // about the wait after the dial replaces this.
     connect: (dial) => dial(),
     subscribeTopic: async () => true,
   };
@@ -235,8 +209,6 @@ function createHarness(
   const state = createRegistrationState({
     client: () => client,
     sessionOpen: (id) => id === control.open,
-    // No row here stops the session: the extension's rows drive a stop
-    // (`extensions/stopping-registration.test.ts`).
     stopping: () => false,
     deadlineMs: () => control.deadlineMs,
     notify: (message, level) => notices.push({ message, level }),
@@ -373,7 +345,6 @@ describe("the serial queues", () => {
 
   test("a step of a no-session task runs until the deadline", async () => {
     const { state, control } = createHarness();
-    // No session of this task's own is open: an unbound task is fenced by its deadline alone.
     control.open = "ses_elsewhere";
     const ran = await state.passes.run(async (handle) => {
       await Promise.resolve();
@@ -407,7 +378,6 @@ describe("the serial queues", () => {
   test("a pass the host leaves mid-pass decides nothing, with no new warning", async () => {
     const harness = createHarness();
     const { state, control, notices } = harness;
-    // The role whose closed notices this pass would report, held and then ended.
     await harness.hold("alpha", "ses_a");
     state.markRoleBoundSubjects([CONTROLLER_NOTICE], "alpha");
     state.endUnwantedRole("ses_a", null, ["ses_a"]);
@@ -490,9 +460,6 @@ describe("the serial queues", () => {
       await release.promise;
       return fakeConnection("limited");
     };
-    // On the fake clock from before the run, given back at the row's end: the deadline is read
-    // from it as the task is queued, and nothing moves it until the row does, so the deadline is
-    // the task's 200 ms from the run's call to the millisecond, however loaded the machine.
     jest.useFakeTimers();
     try {
       const started = performance.now();
@@ -525,8 +492,6 @@ describe("the serial queues", () => {
       await release.promise;
       return fakeConnection("subscribe-dial");
     };
-    // The adapter opens the topic only once it has a connection, as the extension's own
-    // `subscribe` does, and it takes that connection through the step the handle hands it.
     control.subscribeTopic = async (topic, connect) => {
       await connect();
       opened.push(topic);
@@ -544,9 +509,6 @@ describe("the serial queues", () => {
     expect(closedConnections).toEqual(["subscribe-dial"]);
   });
 
-  // The acquisition of the session's connection waits past its own dial: the extension closes a
-  // dial another caller's connection beat and answers with that connection instead. A task
-  // refused during that wait must act on neither.
   test("a session that moves while the connection is acquired opens no subject", async () => {
     const { state, control, closedConnections } = createHarness();
     control.open = "ses_a";
@@ -556,7 +518,6 @@ describe("the serial queues", () => {
     control.connect = async (dial) => {
       const dialled = await dial();
       acquiring.resolve();
-      // The extension's own wait on the connection another caller won the race with.
       await release.promise;
       return dialled;
     };
@@ -574,7 +535,6 @@ describe("the serial queues", () => {
     release.resolve();
     expect(await running).toBeUndefined();
     expect(opened).toEqual([]);
-    // The connection is the session's, not this task's: a refusal leaves it open.
     expect(closedConnections).toEqual([]);
   });
 
@@ -596,8 +556,6 @@ describe("the serial queues", () => {
       handle.actFor("ses_a");
       try {
         await handle.connect();
-        // What the extension does with the connection: replace the agent stream's control
-        // subscription. A task the acquisition outran never reaches it.
         watched = true;
         return true;
       } finally {
@@ -620,8 +578,6 @@ describe("the serial queues", () => {
     const running = state.passes.run(async (handle) => {
       handle.actFor("ses_a");
       await Promise.resolve();
-      // The step the move refuses, caught as `settleRole`'s catch-all catches whatever a step
-      // threw.
       try {
         handle.markInboundOpen("ses_a");
       } catch {
@@ -634,7 +590,6 @@ describe("the serial queues", () => {
     });
     control.open = "ses_b";
     await refused.promise;
-    // The host switches back: the task is still the one the move replaced.
     control.open = "ses_a";
     reopened.resolve();
     expect(await running).toBeUndefined();
@@ -704,9 +659,6 @@ describe("the serial queues", () => {
     ]);
   });
 
-  // The listener answers a bus outage after it wrote the record, when only the filter update met
-  // a NATS reconnect, so the warning that says the topics stayed registered is for every other
-  // failure: another 503, the same words under a 500, and no answer at all.
   test("an unregister the listener's message bus did not answer warns in the caller's words for that outage, and any other failure in its words for a failure", async () => {
     const { state, control, warnings } = createHarness();
     control.open = "ses_a";
@@ -812,10 +764,6 @@ describe("the serial queues", () => {
     expect(read).toEqual({ holder: { known: false }, interest: { known: false } });
   });
 
-  // The listener's 404 for a session its registry holds no key for: a session the reap took after
-  // its grace, or a fork's parent this process left. That is a known answer, the session having no
-  // row, not a read that could not be made: reading it as the latter would leave every pass for
-  // that lineage undecided and re-reading it at each heartbeat.
   test("the 404 of a session with no registry row is a known answer, and any other failure is not", async () => {
     const { state, control } = createHarness();
     control.open = "ses_a";
@@ -838,9 +786,6 @@ describe("the serial queues", () => {
     expect(unread).toEqual({ known: false });
   });
 
-  // The listener's 404 for a role no live session holds names a lapsed holder where it knows one
-  // (unresponsive, or gone and not reaped). That is a known answer naming that session: it was
-  // shown what the stream stored for the role, so a resumed session must not read it again.
   test("the 404 of a lapsed holder is a known answer naming it, and one naming none answers nobody", async () => {
     const { state, control } = createHarness();
     control.open = "ses_a";
@@ -868,7 +813,6 @@ describe("refreshRegistration", () => {
   test("carries the client instance id, takes this session's abandoned holds back, and times the registration", async () => {
     const harness = createHarness();
     const { state, control, registrations, handBacks } = harness;
-    // A hold whose hand-back the listener refused is abandoned under ses_a.
     await harness.hold("alpha", "ses_a");
     state.endUnwantedRole("ses_b", null, ["ses_b"]);
     control.unsubscribe = async () => {
@@ -888,7 +832,6 @@ describe("refreshRegistration", () => {
     expect(state.clientInstanceID).toMatch(/^[0-9a-f]{32}$/);
     expect(state.registrationFresherThan("ses_a", 60_000)).toBe(true);
 
-    // The abandoned hold is this process's own again, so the next settle hands it back.
     await state.roleMoves.run(async (handle) => {
       handle.actFor("ses_a");
       return handle.settleEndedHolds(undefined);
@@ -944,8 +887,6 @@ describe("registrationFresherThan", () => {
 
 describe("deregister", () => {
   test("a deregistration with a shutdown's remaining time hands that time to the call", async () => {
-    // A shutdown has 1 s for its DELETE (`SHUTDOWN_DEADLINE_MS`); the call gets what is left, so
-    // its credential waits on that less the request's reserve and the DELETE goes in time.
     const { state, deregistrations } = createHarness();
     await state.deregister("ses_a", 750);
     expect(deregistrations).toEqual([
@@ -955,12 +896,9 @@ describe("deregister", () => {
 });
 
 describe("handBackAllHolds", () => {
-  // The stop's own lines for a hand-back that failed (`HandBackLedger.handBackAll`).
   const STOP_NOT_HANDED_BACK = "envoy: the stop did not hand back a role this process held";
   const STOP_HAND_BACK_UNANSWERED =
     "envoy: the listener's message bus did not answer the stop's hand-back of a role this process held. The listener may already have freed the claim. The registry may already be without the role's topic.";
-  /** The stop's own writer, which the host hands the hand-back: the host's logger, with no
-   *  tell gate. */
   const stopLog = () => {
     const lines: { readonly message: string; readonly context: unknown }[] = [];
     return {
@@ -973,13 +911,10 @@ describe("handBackAllHolds", () => {
     const harness = createHarness();
     const { state, control, releases } = harness;
     await harness.hold("alpha", "ses_a");
-    // A move to beta whose hand-back of alpha the listener refused: alpha under ses_a is
-    // abandoned.
     control.unsubscribe = async () => {
       throw new Error("listener failed");
     };
     await state.adoptClaimAfterSessionMoved(BETA, "ses_b", ALPHA, "ses_a");
-    // A claim the listener granted after its task's deadline: gamma under ses_c is pending.
     const gamma = `${ROLE_TOPIC_PREFIX}gamma`;
     state.recordClaimAfterDeadline(gamma, "ses_c");
     control.unsubscribe = async () => {};
@@ -1001,7 +936,6 @@ describe("handBackAllHolds", () => {
       ])
     );
     expect(releases).toHaveLength(3);
-    // Nothing runs after a stop, so nothing is recorded either.
     expect(state.heldRole()).toBe("beta");
     expect(state.holdSessionID()).toBe("ses_b");
   });
@@ -1019,14 +953,11 @@ describe("handBackAllHolds", () => {
 
     const stop = stopLog();
     const handingBack = state.handBackAllHolds(stop.log);
-    // Both are on the wire while the second is still unanswered.
     await Promise.resolve();
     expect(releases.map((release) => release.sessionID).sort()).toEqual(["ses_a", "ses_b"]);
     held.resolve();
     await handingBack;
 
-    // The stop's own words, on the stop's own writer: none goes to the module's log, which the
-    // host's tell gate drops once the stop has begun.
     expect(stop.lines).toEqual([
       {
         message: STOP_NOT_HANDED_BACK,
@@ -1036,10 +967,6 @@ describe("handBackAllHolds", () => {
     expect(warnings).toEqual([]);
   });
 
-  // Before it answers, the listener frees the claim and takes the role's topic out of the
-  // registry, and its bus can fail to answer after either, so that outage is not warned as a
-  // role not handed back. Every other failure is: another 503, the same words under a 500, and
-  // no answer at all.
   test("a hand-back the listener's message bus did not answer is warned as that outage, and any other failure as a role not handed back", async () => {
     const harness = createHarness();
     const { state, control, warnings } = harness;
@@ -1062,7 +989,6 @@ describe("handBackAllHolds", () => {
     const stop = stopLog();
     await state.handBackAllHolds(stop.log);
 
-    // The hand-backs go side by side, so the warnings come in no set order.
     const notHandedBack = STOP_NOT_HANDED_BACK;
     expect(warnings).toEqual([]);
     expect(stop.lines).toHaveLength(4);
@@ -1118,7 +1044,6 @@ describe("endUnwantedRole", () => {
     await harness.hold("alpha", "ses_a");
     expect(state.heldRole()).toBe("alpha");
 
-    // A `/new`: the host is on ses_b, whose records name no role and which continues nothing.
     state.endUnwantedRole("ses_b", undefined, ["ses_b"]);
     expect(state.heldRole()).toBeUndefined();
     expect(state.roleEndCount()).toBe(1);
@@ -1136,16 +1061,12 @@ describe("endUnwantedRole", () => {
     const harness = createHarness();
     const { state } = harness;
     await harness.hold("alpha", "ses_a");
-    // A fork: ses_b continues ses_a, whose hold the fork carries.
     state.endUnwantedRole("ses_b", undefined, ["ses_b", "ses_a"]);
     expect(state.heldRole()).toBe("alpha");
-    // Records that name the same role keep it.
     state.endUnwantedRole("ses_b", "alpha", ["ses_b"]);
     expect(state.heldRole()).toBe("alpha");
-    // A hold under the host session itself is carried.
     state.endUnwantedRole("ses_a", undefined, ["ses_a"]);
     expect(state.heldRole()).toBe("alpha");
-    // A recorded release ends it.
     state.endUnwantedRole("ses_b", null, ["ses_b", "ses_a"]);
     expect(state.heldRole()).toBeUndefined();
   });
@@ -1161,15 +1082,10 @@ describe("endUnwantedRole", () => {
   });
 });
 
-// The deployment's role topics (`ENVOY_ROLE_TOPICS`), driven through each hook of the module: a
-// claim and a restored hold open them, a registration that carries them clears what is owed,
-// `isRoleBound` holds only what the role alone wants, and the role's end closes those.
 describe("the deployment's role topics", () => {
   const ALERTS = "notifications.slack.*.C0ALERTS.message";
   const OWN = "notifications.slack.*.C0OWN.message";
 
-  /** A harness whose `alpha` role names ALERTS and OWN, over a session that already follows
-   *  `already` itself. */
   const harnessWith = (...already: string[]) => {
     const followed = new Set(already);
     const topics = createRoleTopicFollows({
@@ -1188,9 +1104,7 @@ describe("the deployment's role topics", () => {
     await harness.hold("alpha", "ses_a");
     expect(topics.subjects()).toEqual([ALERTS, OWN]);
     expect(harness.state.isRoleBound(ALERTS)).toBe(true);
-    // The session followed OWN itself before the claim, so the ledger keeps recording it.
     expect(harness.state.isRoleBound(OWN)).toBe(false);
-    // No plugin owns them, so `envoy_role_set` may still move the role.
     expect(harness.state.pluginRoleSubjects()).toEqual([]);
   });
 
@@ -1242,7 +1156,6 @@ describe("the deployment's role topics", () => {
       },
     });
     const harness = createHarness(topics);
-    // A resumed session opened alpha's topics before a claim that decided nothing.
     topics.open("alpha", "ses_a");
     await harness.hold("beta", "ses_a");
     expect(harness.closedSubjects).toEqual([ALERTS]);
@@ -1253,24 +1166,17 @@ describe("the deployment's role topics", () => {
   test("a refusal naming this session's own id latches none, and one naming another holder latches it", async () => {
     const { harness, topics } = harnessWith();
     harness.control.open = "ses_a";
-    // Opened before the claim, as a resumed session's are.
     topics.open("alpha", "ses_a");
 
-    // The standing claim of another process under this same id: nothing ends, nothing closes.
     harness.control.setRole = async () => ({ claimed: false, holder: "ses_a" });
     await harness.state.roleMoves.run(async (handle) => {
       handle.actFor("ses_a");
       return handle.claimRole("alpha", { soft: true });
     });
-    // Nothing ended and no refusal was latched, so the topics the resume opened stay open for
-    // the next pass's claim. The pass closes them by the role it decided, which `settleRole`
-    // hands back; an own-id refusal leaves that role unsettled, so the next pass claims again.
     expect(harness.closedSubjects).toEqual([]);
     expect(topics.subjects()).toEqual([ALERTS, OWN]);
     expect(harness.state.refusalFor("ses_a")).toBeUndefined();
 
-    // Another session holds it: the refusal is latched and the role's end closes them here, so
-    // the pass's own rule has nothing left to close for this host.
     harness.control.setRole = async () => ({ claimed: false, holder: "ses_newer" });
     await harness.state.roleMoves.run(async (handle) => {
       handle.actFor("ses_a");
@@ -1288,7 +1194,6 @@ describe("markRoleBoundSubjects and unmarkRoleBoundSubjects", () => {
     expect(state.markRoleBoundSubjects([CONTROLLER_NOTICE], "alpha")).toEqual([CONTROLLER_NOTICE]);
     expect(state.isRoleBound(CONTROLLER_NOTICE)).toBe(true);
     expect(state.pluginRoleSubjects()).toEqual([CONTROLLER_NOTICE]);
-    // One already marked is not marked twice, so a later failure unmarks nothing it did not add.
     expect(state.markRoleBoundSubjects([CONTROLLER_NOTICE], "alpha")).toEqual([]);
     state.unmarkRoleBoundSubjects([CONTROLLER_NOTICE]);
     expect(state.isRoleBound(CONTROLLER_NOTICE)).toBe(false);
@@ -1305,7 +1210,6 @@ describe("markRoleBoundSubjects and unmarkRoleBoundSubjects", () => {
     await state.roleMoves.run(async (handle) => {
       handle.actFor("ses_a");
       handle.noteNoticesClosed("alpha");
-      // Said once per role the plugin opened notices for: the second call finds it reported.
       handle.noteNoticesClosed("alpha");
       return true;
     });
@@ -1428,8 +1332,6 @@ describe("adoptClaimAfterSessionMoved", () => {
     expect(await running).toBeUndefined();
     expect(state.heldRole()).toBe("alpha");
     expect(state.holdSessionID()).toBe("ses_a");
-    // What the caller tells the model: the claim landed, and the next pass carries it or hands
-    // it back.
     expect(refusals).toEqual([true]);
   });
 
@@ -1456,7 +1358,6 @@ describe("adoptClaimAfterSessionMoved", () => {
     release.resolve();
     expect(await running).toBeUndefined();
     expect(state.heldRole()).toBeUndefined();
-    // Nothing was claimed, so that is what the caller says.
     expect(refusals).toEqual([false]);
   });
 
@@ -1511,9 +1412,7 @@ describe("the readers", () => {
       handle.markAgentSessionOpen("ses_old");
       handle.markInboundOpen("ses_old");
       expect(handle.forgetOtherAgentSessions("ses_a")).toEqual(["ses_old"]);
-      // The inbound record followed the session it was opened for.
       expect(state.inboundOpenSession()).toBe("");
-      // Nothing is left to forget on a second pass.
       expect(handle.forgetOtherAgentSessions("ses_a")).toEqual([]);
       return true;
     });
@@ -1540,8 +1439,6 @@ describe("claimRole", () => {
     const harness = createHarness();
     const { state, control, handBacks, releases, warnings } = harness;
     await harness.hold("alpha", "ses_a");
-    // The release of alpha was beaten by this very holder's renewal under each of the conditional
-    // deletes it sends, so the route failed rather than reporting a release it did not make.
     const beaten = new EnvoyApiError({
       method: "POST",
       url: "/v1/interests/unsubscribe",
@@ -1554,8 +1451,6 @@ describe("claimRole", () => {
     control.unsubscribe = async () => {
       throw beaten;
     };
-    // The claim of beta landed, so it supersedes the hold of alpha: the claim stands whatever
-    // became of that hold's release, and the hold it left behind is abandoned, not forgotten.
     expect(await harness.hold("beta", "ses_a")).toEqual({ claimed: true, warnings: [] });
     expect(state.heldRole()).toBe("beta");
     expect(handBacks).toEqual([`${ALPHA}@ses_a`]);
@@ -1566,9 +1461,6 @@ describe("claimRole", () => {
       },
     ]);
 
-    // The next heartbeat registers this very session — the registration that would otherwise go
-    // on renewing the claim of alpha the refused release left standing — so the hold is this
-    // process's own again and the pass behind it sends the release, which names this process.
     control.unsubscribe = async () => {};
     await state.refreshRegistration(registrationFor("ses_a"));
     await state.roleMoves.run(async (handle) => {
@@ -1582,8 +1474,6 @@ describe("claimRole", () => {
       clientInstanceID: state.clientInstanceID,
     });
 
-    // The role this session holds is untouched, and nothing is left pending or abandoned, so no
-    // later pass asks again.
     expect(state.heldRole()).toBe("beta");
     await state.refreshRegistration(registrationFor("ses_a"));
     await state.roleMoves.run(async (handle) => {
@@ -1659,7 +1549,6 @@ describe("claimRole", () => {
   test("a refusal the task's deadline outran while the hold was read is not recorded, and the line says so", async () => {
     const { state, control, warnings } = createHarness();
     control.open = "ses_a";
-    // A hold of alpha under ses_old that the listener refused to take back.
     control.unsubscribe = async () => {
       throw new Error("the listener refused the hand-back");
     };
@@ -1670,8 +1559,6 @@ describe("claimRole", () => {
     });
     warnings.length = 0;
 
-    // ses_old is still the holder the listener names, so the refused claim reads its `last_seen`;
-    // the move is abandoned at its deadline with that read in flight.
     control.setRole = async () => ({ claimed: false, holder: "ses_old" });
     const reading = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
@@ -1709,7 +1596,6 @@ describe("claimRole", () => {
       return handle.claimRole("alpha", { soft: true });
     });
     expect(state.refusalFor("ses_a")).toBe("alpha");
-    // A hold of the same role this process gave up earlier.
     state.recordClaimAfterDeadline(ALPHA, "ses_a");
     control.setRole = async () => grantFor("ses_a");
     await state.roleMoves.run(async (handle) => {
@@ -1718,8 +1604,6 @@ describe("claimRole", () => {
     });
     expect(state.refusalFor("ses_a")).toBeUndefined();
     expect(state.holdIsUnconfirmed()).toBe(false);
-    // The listener names this session for the role now, so the pending hold is gone rather than
-    // handed back: handing it back would end the new hold.
     await state.roleMoves.run(async (handle) => {
       handle.actFor("ses_a");
       return handle.settleEndedHolds(undefined);
@@ -1777,10 +1661,6 @@ describe("claimRole", () => {
     );
   });
 
-  // A claim that names the session it replaces can land and still hand over none of that
-  // session's messages; the listener says so in a warning. Every caller of `claimRole` (a pass, the
-  // Legion plugin's claim, `envoy_role_set`) gets it logged here, and the tool repeats what this
-  // answers to the agent.
   test("a claim that landed logs each of the listener's warnings with the role and the session, and answers them", async () => {
     const { state, control, warnings } = createHarness();
     const handover =
@@ -1829,12 +1709,6 @@ describe("reassertRole", () => {
     expect(harness.state.heldRole()).toBe("alpha");
   });
 
-  // dispatch://INFRA-783: a second process that resumed this session's id can hold the role
-  // under this very session id, and the lookup says so by naming another client instance. The
-  // Claude Code channel server weighs both (`reassertRole` in envoy-channel-server.ts, which
-  // confirms the role only when the holder is this session AND this process); this side must
-  // too, or a lane whose role a continuation took reads "holder is me" for ever, never claims
-  // again and never renews the claim, which is the state the incident left behind.
   test("a tick that names this session's own id under another process claims the role again", async () => {
     const harness = createHarness();
     await harness.hold("alpha", "ses_a");
@@ -1871,9 +1745,6 @@ describe("reassertRole", () => {
     });
   });
 
-  // The other half of the same rule: the listener refuses that claim while the other process
-  // still renews it, and the refusal names this session's own id. That says nothing about
-  // another session taking the role, so the role stays here and the next heartbeat asks again.
   test("a re-assertion refused by this session's own id keeps the role and tells the pane nothing", async () => {
     const harness = createHarness();
     await harness.hold("alpha", "ses_a");
@@ -1907,12 +1778,6 @@ describe("reassertRole", () => {
     expect(harness.state.heldRole()).toBe("alpha");
   });
 
-  // dispatch://INFRA-783: a client built before a release named its process hands a role back
-  // without naming one, so the listener cannot free the live holder's claim and marks it
-  // instead. Nothing renews a marked claim, so the holder would lose the role one live window
-  // later while believing it held it. Reading the mark is what keeps that bounded: the very
-  // next heartbeat sees no hold, claims again, and the listener grants a claim from the process
-  // its claim names, which clears the mark.
   test("a tick whose own hold is marked handed back claims the role again and keeps it", async () => {
     const harness = createHarness();
     await harness.hold("alpha", "ses_a");
@@ -1937,8 +1802,6 @@ describe("reassertRole", () => {
     expect(harness.state.heldRole()).toBe("alpha");
   });
 
-  // The refusal this session's own id carries latches nothing: a latched refusal makes the next
-  // pass want no role and hand this one back, which is the opposite of keeping it.
   test("a re-assertion refused by this session's own id records no refusal", async () => {
     const harness = createHarness();
     await harness.hold("alpha", "ses_a");
@@ -1969,7 +1832,6 @@ describe("reassertRole", () => {
   test("a claim the listener lost is re-asserted and asks for a reclaimed regain", async () => {
     const harness = createHarness();
     await harness.hold("alpha", "ses_a");
-    // 404 is the listener's answer for "no live holder", not a failure.
     harness.control.getRole = async () => {
       throw apiError(404);
     };
@@ -2034,7 +1896,6 @@ describe("reassertRole", () => {
       return handle.reassertRole("alpha", false);
     });
     await reading.promise;
-    // A session event ends the role while the read is in flight.
     state.endUnwantedRole("ses_a", null, ["ses_a"]);
     release.resolve();
     expect(await running).toEqual({ decided: false });
@@ -2047,8 +1908,6 @@ describe("the process a role move names", () => {
     const harness = createHarness();
     const { state, control, claims, releases } = harness;
     await harness.hold("alpha", "ses_a");
-    // The listener names no live holder of the role this process holds, so the heartbeat's
-    // re-assertion claims it again.
     control.getRole = async (role) => ({ role, holder: "", last_seen: 1, state: "gone" });
     await state.roleMoves.run(async (handle) => {
       handle.actFor("ses_a");
@@ -2062,7 +1921,6 @@ describe("the process a role move names", () => {
       state.clientInstanceID,
       state.clientInstanceID,
     ]);
-    // The release names this process too, so the listener frees this process's claim alone.
     expect(releases).toEqual([
       { sessionID: "ses_a", topics: [ALPHA], clientInstanceID: state.clientInstanceID },
     ]);
@@ -2070,7 +1928,6 @@ describe("the process a role move names", () => {
 });
 
 describe("a claim the listener refuses", () => {
-  /** Has the listener refuse this session's soft claim of alpha, naming `holder`. */
   const refuseClaim = async (harness: Harness, holder: string): Promise<void> => {
     harness.control.open = "ses_a";
     harness.control.setRole = async () => ({ claimed: false, holder });
@@ -2094,14 +1951,10 @@ describe("a claim the listener refuses", () => {
 
   test("naming this session's own id is neither latched nor said, and the next pass claims again", async () => {
     const harness = createHarness();
-    // The standing claim of another process under this session's id, which the listener grants
-    // the moment that process stops renewing it: the rule `reassertRole` keeps for the same
-    // state, so nothing is recorded and the pane and the log hear nothing.
     await refuseClaim(harness, "ses_a");
     expect(harness.state.refusalFor("ses_a")).toBeUndefined();
     expect(harness.warnings).toEqual([]);
     expect(harness.notices).toEqual([]);
-    // That process stops renewing, and the very next claim is granted without a session event.
     harness.control.setRole = async () => grantFor("ses_a");
     await harness.state.roleMoves.run(async (handle) => {
       handle.actFor("ses_a");
@@ -2124,7 +1977,6 @@ describe("settleEndedHolds", () => {
     expect(restored).toBe(true);
     expect(state.heldRole()).toBe("alpha");
     expect(state.holdSessionID()).toBe("ses_a");
-    // Unconfirmed: nothing has checked it at the listener since.
     expect(state.holdIsUnconfirmed()).toBe(true);
     expect(handBacks).toEqual([`${BETA}@ses_a`]);
   });
@@ -2156,7 +2008,6 @@ describe("settleEndedHolds", () => {
     expect(warnings.at(-1)?.message).toBe("envoy: a role this process gave up was not handed back");
     control.unsubscribe = async () => {};
     handBacks.length = 0;
-    // Abandoned, so the next settle finds nothing: only a registration takes it back.
     await state.roleMoves.run(async (handle) => {
       handle.actFor("ses_a");
       return handle.settleEndedHolds(undefined);
@@ -2194,7 +2045,6 @@ describe("settleEndedHolds", () => {
     expect(await running).toBeUndefined();
     expect(handBacks).toEqual([`${ALPHA}@ses_a`]);
 
-    // The hold the loop stopped before is still pending for the move that replaces this one.
     control.open = "ses_a";
     await state.roleMoves.run(async (handle) => {
       handle.actFor("ses_a");
@@ -2249,9 +2099,6 @@ describe("handBackHeldRole", () => {
     const harness = createHarness();
     const { state, control, handBacks, releases, warnings } = harness;
     await harness.hold("alpha", "ses_a");
-    // The release's conditional delete was beaten by this very holder's renewal under each of
-    // the three deletes it sends, so the route failed rather than reporting a release it did
-    // not make.
     const beaten = new EnvoyApiError({
       method: "POST",
       url: "/v1/interests/unsubscribe",
@@ -2277,9 +2124,6 @@ describe("handBackHeldRole", () => {
       },
     ]);
 
-    // The next heartbeat registers this very session — the registration that would otherwise go
-    // on renewing the claim this release left standing — so the hold is this process's own
-    // again and the pass behind it sends the release, which names this process.
     control.unsubscribe = async () => {};
     await state.refreshRegistration(registrationFor("ses_a"));
     await state.roleMoves.run(async (handle) => {
@@ -2293,7 +2137,6 @@ describe("handBackHeldRole", () => {
       clientInstanceID: state.clientInstanceID,
     });
 
-    // Nothing is left pending or abandoned, so no later pass asks again.
     await state.refreshRegistration(registrationFor("ses_a"));
     await state.roleMoves.run(async (handle) => {
       handle.actFor("ses_a");

@@ -108,7 +108,7 @@ const claimColumns = `select c.token, c.project, c.tree, c.issue, c.role, c.gene
 	d.carried_news, coalesce(d.carried_ran, false), coalesce(d.news_only, false), d.round_named, d.start_at, coalesce(d.look_id, ''), coalesce(d.agent, ''),
 	coalesce(d.plan_task, ''), coalesce(d.branch, ''), coalesce(d.role, ''), coalesce(d.wait_id, ''),
 	coalesce(d.phase_assignment_id, ''), coalesce(d.phase_assignment_entry, 0), coalesce(d.phase_assignment_revision, 0), c.wake_place,
-	c.answered_model, c.start_obligation, d.shim_record`
+	c.answered_model, c.start_obligation, d.shim_record, coalesce(d.prompt_reason, '')`
 
 const claimSelect = claimColumns + `
 	from claims c left join pending_task_deliveries d on d.claim_token = c.token`
@@ -391,22 +391,25 @@ func (s *Store) ClaimActivity(ctx context.Context, token claim.Token, generation
 // Dispatch claim that session holds (left_sessions.go says why). Those same stops move no claim off
 // its session, the project release's included, whose claim the next boot starts again over the
 // session it kept, so none of them queues a release either. All three are read against the row
-// the write replaces, read under its lock (lockedClaim). The three switches (queuesRoleHolders,
-// queuesState, queuesLeftSessionRelease) depend on no stored row, so putClaim reads them inside tx
-// before it takes that lock: a write for which all three are off writes the row without reading
-// it first (upsertClaim) and queues nothing. A write that changes none queues nothing either. A
-// write of a claim of another project's issue queues no publication and no release, since only
-// that project's daemon runs a row keyed by its issue (queuesRoleHolders,
-// queuesLeftSessionRelease).
+// the write replaces, read under its lock (lockedClaim), and so are the worker events a launch and
+// a process end queue (queueClaimWorker). The four switches (queuesRoleHolders, queuesState,
+// queuesLeftSessionRelease, queuesWorker) depend on no stored row, so putClaim reads them inside tx
+// before it takes that lock: a write for which all four are off writes the row without reading it
+// first (upsertClaim) and queues nothing. A write that changes none queues nothing either. A write
+// of a claim of another project's issue queues no publication and no release, since only that
+// project's daemon runs a row keyed by its issue (queuesRoleHolders, queuesLeftSessionRelease); it
+// queues its worker events, whose rows are keyed by this daemon's project (queuesWorker).
 // A write that queued a row wakes that row's lane once tx commits, as the hook of tx's commit
-// (wakeRoleHolders, wakeLeftSessionRelease, and the state events' wake, PublishState): no caller
-// wakes it. Every claim write goes through here — PutClaim, PutClaimAndDelivery, RetireDelivery,
-// ReleaseHolds, AdmitClaim, and the pause's stop through PutClaimTx and PutClaimAndDeliveryTx — so
-// whichever decision makes a write, the store holds the change and what it queued together, or
-// neither, and each row it queued is woken once for the commit that queued it.
+// (wakeRoleHolders, wakeLeftSessionRelease, PublishState's wake), or, for a worker event, as the
+// queue's own write does (PublishWorkerEvents): no caller wakes it. Every claim write goes through
+// here — PutClaim, PutClaimAndDelivery, RetireDelivery, ReleaseHolds, AdmitClaim, and the pause's
+// stop through PutClaimTx and PutClaimAndDeliveryTx — so whichever decision makes a write, the
+// store holds the change and what it queued together, or neither, and each row it queued is woken
+// once for the commit that queued it.
 func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 	holders, state, left := s.queuesRoleHolders(c), s.queuesState(c), s.queuesLeftSessionRelease(c)
-	if !holders && state == nil && !left {
+	worker := s.queuesWorker(c)
+	if !holders && state == nil && !left && worker == nil {
 		return upsertClaimAndWork(ctx, tx, c)
 	}
 	stored, err := lockedClaim(ctx, tx, c, state)
@@ -434,6 +437,11 @@ func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) erro
 			pg.OnCommit(ctx, state.woken)
 		}
 	}
+	if worker != nil {
+		if err := queueClaimWorker(ctx, tx, worker, c, stored); err != nil {
+			return err
+		}
+	}
 	if left && stored.session != "" && c.Session != stored.session {
 		if err := enqueueLeftSessionRelease(ctx, tx, c.Issue, stored.session, time.Now().UTC()); err != nil {
 			return fmt.Errorf("put claim %s: %w", c.Token, err)
@@ -444,7 +452,8 @@ func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) erro
 }
 
 // storedClaim is what the row of a claim holds before a write replaces it (lockedClaim): its state,
-// the source of its suspension and its session, all empty for a claim the store does not hold yet.
+// the source of its suspension, its session and whether its locator is set (hasProcess), all empty
+// for a claim the store does not hold yet.
 // unlisted is whether the write is the first to list the claim's issue in the state route at all:
 // the issue has no issues row of the daemon's Dispatch project, so the route serves it for its
 // claims alone, at phase unrecorded (internal/projection's Project, over the issues
@@ -455,6 +464,7 @@ type storedClaim struct {
 	state       supervise.ClaimState
 	suspendedBy supervise.SuspendSource
 	session     string
+	hasProcess  bool
 	unlisted    bool
 }
 
@@ -468,8 +478,8 @@ type storedClaim struct {
 func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim, state *statePublication) (storedClaim, error) {
 	var stored storedClaim
 	var storedState, by, session *string
-	err := tx.QueryRow(ctx, `select state, suspended_by, session from claims where token = $1 for update`,
-		string(c.Token)).Scan(&storedState, &by, &session)
+	err := tx.QueryRow(ctx, `select state, suspended_by, session, locator is not null from claims where token = $1 for update`,
+		string(c.Token)).Scan(&storedState, &by, &session, &stored.hasProcess)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if state == nil {
 			return stored, nil
@@ -1557,10 +1567,10 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 		send_failures, last_send_failure_at, last_send_error, kept_decisions,
 		provider_error_retries, provider_error_note, resume, design_news, carried_news, carried_ran,
 		news_only, round_named, start_at, retro_run, look_id, agent, news_mark, carried_mark, plan_task, branch, role, wait_id,
-		phase_assignment_id, phase_assignment_entry, phase_assignment_revision, shim_record)
+		phase_assignment_id, phase_assignment_entry, phase_assignment_revision, shim_record, prompt_reason)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
 		coalesce($19::jsonb, '{}'::jsonb), $20, $21, $22::jsonb, $23::jsonb, $24::jsonb, $25, $26, $27, $28::jsonb, $29, nullif($30::text, ''),
-		$31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41::jsonb)
+		$31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41::jsonb, $42)
 		on conflict (claim_token) do update set delivery_id = excluded.delivery_id,
 		task = excluded.task, phase = excluded.phase, generation = excluded.generation,
 		entry = excluded.entry, check_look = excluded.check_look,
@@ -1578,14 +1588,14 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 		news_mark = excluded.news_mark, carried_mark = excluded.carried_mark, plan_task = excluded.plan_task,
 		branch = excluded.branch, role = excluded.role, wait_id = excluded.wait_id, phase_assignment_id = excluded.phase_assignment_id,
 		phase_assignment_entry = excluded.phase_assignment_entry, phase_assignment_revision = excluded.phase_assignment_revision,
-		shim_record = excluded.shim_record`,
+		shim_record = excluded.shim_record, prompt_reason = excluded.prompt_reason`,
 		string(token), d.ID, d.Task, string(d.Phase), int64(d.Generation), d.Entry,
 		d.CheckLook.Look, instant(d.CheckLook.OpenedAt), d.QueuedAt, instant(d.DeliveredAt), d.MarkedBy,
 		instant(d.ConfirmedAt), d.Interrupted, d.Prompted, d.OutOfMemory,
 		d.SendFailures, instant(d.LastSendFailureAt), d.LastSendError, kept,
 		d.ProviderErrorRetries, d.ProviderErrorNote, resume, news, carried, d.Ran, d.NewsOnly, d.RoundNamed,
 		startAt, int64(d.RetroRun), d.LookID, string(d.Agent), newsMark, carriedMark, d.PlanTask, d.Branch, string(d.Role), d.WaitID,
-		assignmentID, d.PhaseAssignmentEntry, assignmentRevision, shimRecord,
+		assignmentID, d.PhaseAssignmentEntry, assignmentRevision, shimRecord, d.Reason,
 	)
 	if err != nil {
 		return fmt.Errorf("put delivery %s on %s: %w", d.ID, token, err)
@@ -1818,7 +1828,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		stepStarted, stepEnded                               *time.Time
 		reportedAt, reminderAt, backgroundSince              *time.Time
 		kinds, lookID, planTask                              string
-		branch, deliveryAgent                                string
+		branch, deliveryAgent, promptReason                  string
 		startPhase                                           string
 		startGeneration                                      int64
 		startPlanTask                                        string
@@ -1866,7 +1876,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&queuedAt, &delivered, &markedBy, &confirmed, &interrupted, &prompted, &outOfMemory,
 		&sendFailures, &lastSendFailure, &lastSendError, &kept, &retries, &note, &resume, &news, &carried, &ran,
 		&newsOnly, &roundNamed, &startAt, &lookID, &deliveryAgent, &planTask, &branch, &deliveryRole, &waitID,
-		&assignmentID, &assignmentEntry, &assignmentRevision, &wakePlace, &answeredModel, &startObligation, &shimRecord)
+		&assignmentID, &assignmentEntry, &assignmentRevision, &wakePlace, &answeredModel, &startObligation, &shimRecord, &promptReason)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return supervise.Claim{}, err
 	}
@@ -2027,6 +2037,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		}
 		c.Pending = &supervise.Delivery{
 			ID:         *deliveryID,
+			Reason:     promptReason,
 			Task:       *task,
 			Phase:      phase.Phase(*deliveryPhase),
 			Generation: uint64(orZeroInt(deliveryGeneration)),

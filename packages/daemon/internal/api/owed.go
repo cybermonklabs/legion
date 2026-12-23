@@ -298,7 +298,7 @@ func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) O
 	nothing := OwedResponse{Architect: owner}
 	if look := c.ServingCheck(); look.Look > 0 {
 		if check := position.check; check != nil && check.Open() && check.LookOpen && check.Looks == look.Look &&
-			check.NamedBy(look.OpenedAt) && check.Role == c.Role {
+			check.NamedBy(look.OpenedAt) && check.IsReportRole(c.Role) {
 			return OwedResponse{Owes: true, Work: "the production check of " + issue.Key, Architect: owner}
 		}
 	}

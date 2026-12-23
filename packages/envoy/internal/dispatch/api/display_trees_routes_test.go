@@ -1033,6 +1033,14 @@ var noTextAtPath = map[string]map[string]string{
 		"[].thread.answers.[].selected": noAnswerOnAnOpenAsk,
 		"[].thread.answers.[].text":     noAnswerOnAnOpenAsk,
 	},
+	// An ask entry is the item GET /api/v1/inbox answers, shaped by its shape half (shapeInboxAsks).
+	"GET /api/v2/me/inbox": {
+		"items.[].ask.answer.selected":            noAnswerOnAnOpenAsk,
+		"items.[].ask.answer.text":                noAnswerOnAnOpenAsk,
+		"items.[].ask.resolution.reason":          noAnswerOnAnOpenAsk,
+		"items.[].ask.thread.answers.[].selected": noAnswerOnAnOpenAsk,
+		"items.[].ask.thread.answers.[].text":     noAnswerOnAnOpenAsk,
+	},
 	"GET /api/v2/asks": {
 		"items.[].answer.selected":            noAnswerOnAnOpenAsk,
 		"items.[].answer.text":                noAnswerOnAnOpenAsk,

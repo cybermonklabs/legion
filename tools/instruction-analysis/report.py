@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 from classify import classify_all, jev_key, questions_for, replay_probabilities, solve_file
 from episodes import build_episodes
 from kinds import OUTSIDE_CODEBOOK, Codebook, Kind, closed_read, episode_state, freeze_codebook
-from labels import owner_labels, read_labels
+from labels import read_labels, review_effects
 from models import Gateway, JEV, OPUS, SOL, gateway_opus_classifier, typesafe_jev
 from pull import Word, pull_words
 from sources import SourceError, artifact_writer, instant, read_rows, utc, write_json, write_rows
@@ -48,6 +48,11 @@ def _named_predictions(result):
     return frozen
 
 
+def _counted_kinds(result, reviews):
+    dismissed = {label['kind'] for label in result['labels'] if reviews is not None and reviews.dismisses(label)}
+    return _named_predictions(result) - dismissed
+
+
 def episode_index(out_dir):
     episodes = {}
     for episode in read_rows(out_dir / 'episodes.jsonl'):
@@ -71,7 +76,7 @@ def _correction_key(episode):
     return ('broadcast', broadcast) if broadcast else ('episode', episode['id'])
 
 
-def _rows(episodes, results, start, end):
+def _rows(episodes, results, start, end, reviews=None):
     in_window = {e['id']: e for e in episodes
                  if e['status'] == 'linked' and instant(start) <= instant(e['message']['ts']) < instant(end)}
     by_kind = defaultdict(list)
@@ -79,7 +84,7 @@ def _rows(episodes, results, start, end):
         if result['status'] != 'classified' or result['episode_id'] not in in_window:
             continue
         episode = in_window[result['episode_id']]
-        for name in _named_predictions(result):
+        for name in _counted_kinds(result, reviews):
             by_kind[name].append(episode)
     return by_kind
 
@@ -112,14 +117,15 @@ def _before_context_count(episodes):
     return f'{BEFORE_CONTEXT_PREFIX} to the last 200,000 characters in {n} episodes.'
 
 
-def render_report(out_dir, book, metadata, exclusions, audit, passages=None):
+def render_report(out_dir, book, metadata, exclusions, audit, passages=None, *, reviews=None):
     episodes = list(episode_index(out_dir).values())
     start, end = map(instant, (metadata['start'], metadata['end']))
     in_window = {e['id'] for e in episodes if start <= instant(e['message']['ts']) < end}
     results = [r for r in read_rows(out_dir / 'labels.jsonl') if r['episode_id'] in in_window]
-    grouped = _rows(episodes, results, metadata['start'], metadata['end'])
+    grouped = _rows(episodes, results, metadata['start'], metadata['end'], reviews)
     outside = {r['episode_id']: label['reason'] for r in results if r['status'] == 'classified'
-               for label in r['labels'] if label['kind'] == OUTSIDE_CODEBOOK}
+               for label in r['labels'] if label['kind'] == OUTSIDE_CODEBOOK
+               and (reviews is None or not reviews.dismisses(label))}
     definitions = {kind.id: kind for kind in book.kinds}
     links = {e['id']: f'episodes/{i:06d}.json' for i, e in enumerate(episodes, 1)}
     audit = [r for r in audit if r['episode_id'] in in_window]
@@ -146,6 +152,10 @@ def render_report(out_dir, book, metadata, exclusions, audit, passages=None):
             text.insert(text.index('## Exclusions and gaps') - 1,
                         'Counts preserve the frozen rule’s named predictions even when a citation is unavailable. '
                         'Unresolved cells do not emit a positive label.')
+    if reviews and reviews.dismissed:
+        text.insert(text.index('## Exclusions and gaps') - 1,
+                    f'Authenticated page reviews rejected {len(reviews.dismissed)} proposed labels. '
+                    'The counts exclude them; the independent reading compares the original classifier.')
     if any('before_window' in episode for episode in episodes):
         text.insert(text.index('## Exclusions and gaps') - 1,
                     _before_context_count(e for e in episodes if e['id'] in in_window))
@@ -191,6 +201,11 @@ def render_report(out_dir, book, metadata, exclusions, audit, passages=None):
                                  f'{_cell(p["version"])}, {_cell(p["evidence"])})' for p in candidates)
         text.append(f'{prefix} {examples} | {evidence} | {definition} |')
     text += ['', '## Fewer than three sessions'] + header + rare
+    if reviews and reviews.reopened:
+        text += ['', '## Definitions to reopen', '',
+                 '| Week starting UTC | Kind | Disagreements |', '| --- | --- | ---: |']
+        for (week, kind), cases in reviews.reopened.items():
+            text.append(f'| {week} | `{kind}` | {len(cases)} |')
     if outside:
         text += ['', '## Corrections outside the codebook', '',
                  'These corrections did not match a frozen kind. They are listed separately, without attribution.', '',
@@ -223,7 +238,7 @@ def render_report(out_dir, book, metadata, exclusions, audit, passages=None):
     return '\n'.join(text) + '\n'
 
 
-def verify_report(text, out_dir, start, end, *, link_base=''):
+def verify_report(text, out_dir, start, end, *, link_base='', reviews=None):
     expected = defaultdict(dict)
     episodes = episode_index(out_dir)
     lo, hi = instant(start), instant(end)
@@ -233,7 +248,7 @@ def verify_report(text, out_dir, start, end, *, link_base=''):
         e = episodes[result['episode_id']]
         if result['status'] == 'classified' and e['status'] == 'linked' and e['id'] in in_window:
             classified += 1
-            for name in _named_predictions(result):
+            for name in _counted_kinds(result, reviews):
                 expected[name][e['id']] = e['session_id']
     lines = text.splitlines()
     if [line for line in lines if line.startswith('Owner messages:')] != [
@@ -485,16 +500,12 @@ def _finish(args, output, reader, third_version, audit_version, auditor, jev, co
         write_rows(audit_path, pool.map(audit, (e for e in records if e['id'] in held_out)),
                    replace=audit_path.exists())
     checks = list(read_rows(audit_path))
-    edits = read_labels(args.page_labels)
-    signed = owner_labels(edits, args.counted_identity) if args.counted_identity else []
-    proposals = {label['case_id']: label['sample_commit'] for result in results for label in result['labels']}
-    owned = [label for label in signed if proposals.get(label.case_id) == label.sample_commit
-             and label.sample_commit is not None]
+    reviews = review_effects(results, read_labels(args.page_labels), args.counted_identity)
     exclusions = {**inputs['exclusions'],
                   **{key: data.get(key, 0) for key in ('discovery_unknown', 'discovery_bad_citations', 'freeze_read_unknown')},
-                  'page_labels_other_or_unsigned': len(edits) - len(signed),
-                  'page_labels_owner_stale_or_missing': len(signed) - len(owned),
-                  'page_labels_owner': len(owned),
+                  'page_labels_other_or_unsigned': reviews.other_or_unsigned,
+                  'page_labels_owner_stale_or_missing': reviews.stale,
+                  'page_labels_owner': len(reviews.accepted),
                   'classification_unknown': sum(r['status'] == 'classification_unknown' for r in results),
                   'classifier_yes_disputed_by_reader': sum(len(r.get('disputed', ())) for r in results),
                   **_classifier_unread_counts(results),
@@ -506,10 +517,16 @@ def _finish(args, output, reader, third_version, audit_version, auditor, jev, co
     inputs['classifier'] = args.classifier
     inputs['models'] = sorted({OPUS, SOL, third_version, audit_version}
                               | {r['served_model'] for r in read_rows(calls_path)} | built_models)
+    if args.page_labels:
+        inputs['review_effects'] = {
+            'dismissed': sorted(reviews.dismissed),
+            'reopened': [{'week_start': week, 'kind': kind, 'case_ids': cases}
+                         for (week, kind), cases in reviews.reopened.items()],
+        }
     write_json(output / 'run-receipt.json', {**inputs, 'exclusions': exclusions}, replace=True)
     passages = json.loads(args.passages.read_text()) if args.passages else None
-    text = render_report(output, book, inputs, exclusions, checks, passages)
-    receipt = verify_report(text, output, args.start, args.end, link_base=args.link_base)
+    text = render_report(output, book, inputs, exclusions, checks, passages, reviews=reviews)
+    receipt = verify_report(text, output, args.start, args.end, link_base=args.link_base, reviews=reviews)
     write_json(output / 'report-check.json', {**receipt, 'held_out': len(checks)}, replace=True)
     with artifact_writer(output / 'diagnosis-v0.md', replace=True) as stream:
         stream.write(text)

@@ -791,26 +791,30 @@ func TestTheNATSSOCKS5ProxyCarriesTheConnect(t *testing.T) {
 }
 
 // TestAProcessCreatesAStagedElementOnlyWhenTold checks that a real Dispatch process of this build
-// creates four of the five elements the raise to 19 writes, check's ci_repo and branches and
-// plan_task's size and issue, with DISPATCH_TEST_CREATE_STAGED=1 or without it, each in a document
-// of its own that holds none before, and the fifth, plan_role, which the test holds back in the
-// store, only with it. The setting's reader is shown on a store that stages an element
-// whatever the shipped manifest stages: the test moves plan_role's creatable_since in the store to
-// the version after this build's, as an unrelated later raise would leave it, and the process,
-// which installs its schema from the store's nodes, refuses a plan that puts plan_role into a
-// document that holds none unless the setting is given. It is the half of
-// TestEverySettingReachesItsReader's case for that setting that starts Dispatch processes, apart so
-// that it runs beside the other tests: it reads no process environment and no log. The hook on a
-// made-up element is pmdoc's TestATestProcessCreatesAStagedElementOnlyWhenTold. The check carrying
-// ci_repo keeps the rules of a check CI proves (ci_check set, no run, no when but the default
-// before_merge, and a negative control), so the schema alone decides its answer. Each process also
-// takes a document that puts a decision, and a plan that puts merges, into a document that holds
-// none.
+// creates four of the five elements the raise to 19 writes, with DISPATCH_TEST_CREATE_STAGED=1 or
+// without it: check's ci_repo and branches and plan_task's size and issue, each in a document of
+// its own that holds none before. It creates each element this build stages only with the
+// setting: plan_task's pull_request and workspace, which the shipped manifest reads and does not
+// create, and plan_role, which the test holds back in the store, so that the setting's reader is
+// shown on a staged element whatever the shipped manifest stages: the test moves plan_role's
+// creatable_since in the store to the version after this build's, as an unrelated later raise
+// would leave it, and the process installs its schema from the store's nodes. Without the setting
+// the process refuses a document that puts any of them into a document that holds none, and with
+// it the process stores the document and keeps the element. It is the half of
+// TestEverySettingReachesItsReader's case for that setting that starts Dispatch processes, apart
+// so that it runs beside the other tests: it reads no process environment and no log. The hook on
+// a made-up element is pmdoc's TestATestProcessCreatesAStagedElementOnlyWhenTold. The check
+// carrying ci_repo keeps the rules of a check CI proves (ci_check set, no run, no when but the
+// default before_merge, and a negative control), so the schema alone decides its answer. Each
+// process also takes a document that puts a decision, and a plan that puts merges, into a document
+// that holds none.
 func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
-	staged := struct{ element, name, content string }{
-		`typed block "plan_role"`, "plan.md", ":::plan_task{#default}\nShip it.\n:::\n\n:::plan_role{#prober type=\"testing\" model=\"m\"}\nProbe it.\n:::\n",
+	staged := []struct{ element, name, content, kept string }{
+		{`typed block "plan_role"`, "plan.md", ":::plan_task{#default}\nShip it.\n:::\n\n:::plan_role{#prober type=\"testing\" model=\"m\"}\nProbe it.\n:::\n", ":::plan_role{#prober"},
+		{`attribute "workspace" of typed block "plan_task"`, "placed.md", ":::plan_task{#placed workspace=\"worktree\"}\nShip it.\n:::\n", `workspace="worktree"`},
+		{`attribute "pull_request" of typed block "plan_task"`, "imported.md", ":::plan_task{#imported pull_request=\"acme/widgets#41\"}\nShip it.\n:::\n", `pull_request="acme/widgets#41"`},
 	}
 	created := []struct{ element, name, content string }{
 		{"a decision block", "decision.md", "The day it ships.\n\n:::decision{#decide}\nWe chose Friday.\n:::\n"},
@@ -843,30 +847,30 @@ func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 				t.Errorf("%v: the post of a document that puts %s into a document that holds none answered %s, want %d: this build creates it", run.env, document.element, answer, http.StatusCreated)
 			}
 		}
-		body, err := json.Marshal(map[string]string{"name": staged.name, "content": staged.content})
-		if err != nil {
-			t.Fatal(err)
-		}
-		answer := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(body), asUser(dispatchTestLogin))
-		var written struct {
-			Error    string `json:"error"`
-			Artifact struct {
-				ID string `json:"id"`
-			} `json:"artifact"`
-		}
-		refusal := ""
-		if run.refuses {
-			refusal = "this Dispatch build reads " + staged.element + " but cannot write it yet"
-		}
-		if err := json.Unmarshal(answer.body, &written); err != nil || answer.status != run.status || !strings.Contains(written.Error, refusal) {
-			t.Fatalf("%v: the post of a document holding %s, which the store stages, answered %s, want %d %q", run.env, staged.element, answer, run.status, refusal)
-		}
-		if !run.refuses {
-			if written.Artifact.ID == "" {
-				t.Fatalf("staged write answered without an artifact ID: %s", answer)
+		for _, staged := range staged {
+			body, err := json.Marshal(map[string]string{"name": staged.name, "content": staged.content})
+			if err != nil {
+				t.Fatal(err)
 			}
-			if text := process.documentText(t, written.Artifact.ID); !strings.Contains(text, ":::plan_role{#prober") {
-				t.Fatalf("staged write lost the plan role: %s", text)
+			answer := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(body), asUser(dispatchTestLogin))
+			var written struct {
+				Error    string `json:"error"`
+				Artifact struct {
+					ID string `json:"id"`
+				} `json:"artifact"`
+			}
+			refusal := ""
+			if run.refuses {
+				refusal = "this Dispatch build reads " + staged.element + " but cannot write it yet"
+			}
+			if err := json.Unmarshal(answer.body, &written); err != nil || answer.status != run.status || !strings.Contains(written.Error, refusal) {
+				t.Errorf("%v: the post of a document holding %s, which this build stages, answered %s, want %d %q", run.env, staged.element, answer, run.status, refusal)
+				continue
+			}
+			if !run.refuses {
+				if text := process.documentText(t, written.Artifact.ID); !strings.Contains(text, staged.kept) {
+					t.Errorf("%v: the document the staged write of %s stored reads %q, want it to keep %q", run.env, staged.element, text, staged.kept)
+				}
 			}
 		}
 	}
@@ -1186,4 +1190,19 @@ func TestACredentialPageWithAnUnreadableAccountTokenDoesNotBlameTheBroker(t *tes
 			}
 		})
 	}
+}
+
+func TestTheMigrateStepSettingTakesOnlyOnOrOff(t *testing.T) {
+	t.Parallel()
+	requireConfigCheck(t, nil, 0, "OK")
+	for _, value := range []string{"on", "off"} {
+		t.Run(value, func(t *testing.T) {
+			requireConfigCheck(t, map[string]string{"DISPATCH_MIGRATE_STEP": value}, 0, "OK")
+		})
+	}
+	requireConfigCheck(t, map[string]string{"DISPATCH_MIGRATE_STEP": ""}, 1, "DISPATCH_MIGRATE_STEP: invalid")
+	t.Run("invalid", func(t *testing.T) {
+		refusedWith(t, map[string]string{"DISPATCH_MIGRATE_STEP": "yes"}, "DISPATCH_MIGRATE_STEP")
+		requireConfigCheck(t, map[string]string{"DISPATCH_MIGRATE_STEP": "yes"}, 1, "DISPATCH_MIGRATE_STEP: invalid")
+	})
 }

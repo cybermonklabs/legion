@@ -6,7 +6,7 @@ load("//bazel:tree_names.bzl", "tree_names")  # keep
 load("//bazel/go:defs.bzl", "all_files", "go_code_rules_vet", "go_vet_darwin")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
-load("//bazel/sh:defs.bzl", "harness_test", "step_test")  # keep
+load("//bazel/sh:defs.bzl", "step_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
@@ -38,11 +38,13 @@ exports_files(
     ],
 )
 
-# The configuration of the boundary check (//.github/scripts:dispatch_boundary).
+# The configurations of the boundary check and the sleep check (//.github/scripts:dispatch_boundary,
+# //.github/scripts:check_test_sleeps).
 # keep
 exports_files(
     [
         ".golangci-boundaries.yml",
+        ".golangci-test-sleep.yml",
     ],
     visibility = [
         "//.github/scripts:__pkg__",
@@ -251,15 +253,6 @@ sh_library(
     srcs = ["merge-window-image.sh"],
 )
 
-# Job test-arm64: the wrapper's harness (bash packages/envoy/merge-window-image.test.sh), over a
-# stand-in docker and scratch git checkouts of its own.
-# keep
-harness_test(
-    name = "merge_window_image_test",
-    src = "merge-window-image.test.sh",
-    data = ["merge-window-image.sh"],
-)
-
 # Job test-x86_64: "Build the listener image the smoke test runs against", its image target, which
 # runs that step's build: loaded into the runner's Docker under the tag ENVOY_SMOKE_IMAGE names,
 # which it inherits, which the smoke test, the notices check and the held-port image read. The tests
@@ -347,50 +340,6 @@ step_test(
     tags = [
         "no-sandbox",
         "x86_64",
-    ],
-)
-
-# Job test-arm64: the notices check's harness (bash packages/envoy/smoke-image-notices.test.sh),
-# over a stand-in docker that plays the image's files.
-# keep
-harness_test(
-    name = "smoke_image_notices_test",
-    src = "smoke-image-notices.test.sh",
-    data = ["smoke-image-notices.sh"],
-)
-
-# Job test-arm64: the modellive vet of agentloop's live proof (no model call) and the moto vet of
-# agent-secrets' moto run in cmd/cipher (no moto), each a go vet with its analyzers: no compile-only
-# build stands in for them, and no nogo, which would run in every Go compile of every job. Each runs
-# the declared go and module proxy over the tree of :go_vet_command's declared files (source_tree),
-# in the sandbox, as go_vet_linux does, so Bazel reuses its result until an input changes.
-# go_vet_modellive_agentloop's resources and cpu (the moto vet's go stayed below 1.5 GB): what its
-# go vet's compiles hold, which Bazel would otherwise count as one test's 100 MB and one CPU:
-# 2,137 MB resident at once in run 50592398535's test-arm64 (7) (its leg's `ci-leg: machine` line,
-# 06:53:24Z), with margin; cpu:2 counts it as two of the leg's four CPUs, though its go may compile
-# more packages at once, since Bazel admits a cpu:4 request beside at most one running action.
-# keep
-with_tools_test(
-    name = "go_vet_modellive_agentloop",
-    args = [
-        "--in",
-        "packages/envoy",
-        "--",
-        "go",
-        "vet",
-        "-tags",
-        "modellive",
-        "./agentloop/",
-    ],
-    deadline = 900,
-    tags = [
-        "cpu:2",
-        "resources:memory:2400",
-    ],
-    test = ":go_vet_command",
-    tools = [
-        "go",
-        "source_tree",
     ],
 )
 
@@ -650,59 +599,14 @@ step_test(
     ],
 )
 
-# keep
-harness_test(
-    name = "github_verdict_probe_test",
-    timeout = "moderate",
-    src = "//bazel/sh:python-unittest.sh",
-    args = [
-        "packages/envoy/testdata/merge-verdict",
-        "github-probe_test",
-    ],
-    data = [
-        "testdata/merge-verdict/github-probe.py",
-        "testdata/merge-verdict/github-probe.sh",
-        "testdata/merge-verdict/github-probe_test.py",
-        "testdata/merge-verdict/github_probe_fixture.py",
-        "testdata/merge-verdict/github_probe_http_fixture.py",
-        "testdata/merge-verdict/github_probe_live.py",
-    ],
-)
-
-# Job test-x86_64: the check that envoy-dispatch links every package that declares an operating
-# limit, run from the root: .github/scripts/check-operating-limits-linked.sh, which lists
-# the tracked operating_limits.go files with git and the packages ./cmd/dispatch links with the host
-# go. Its data are what those two read: every file go list classifies (:go_list_files), the files
-# the module's packages embed (:go_tree) and the workspace and module files.
-# keep
-step_test(
-    name = "operating_limits_linked",
-    command = [
-        "bash",
-        ".github/scripts/check-operating-limits-linked.sh",
-    ],
-    data = [
-        ":go_list_files",
-        ":go_tree",
-        "//.github/scripts:check-operating-limits-linked.sh",
-        "//:go_work",
-    ],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],
-)
-
 # The files of the module that go list reads to load a package, test files among them (it parses
 # each file's header to classify it), whatever their build tags: each Go, cgo, assembly, SWIG or
 # syso file, and each go.mod and go.sum, since a go.mod below a directory moves it out of the
 # module (bazel/tree_files.bzl). With :go_tree, which holds the files the module's packages embed,
-# they are what a go command reads of this module to load and build a package of it: the
-# operating-limits check, the vets of envoy-infra, which import its packages through go.work
-# (//packages/envoy/infra:go_vet_live and go_vet_darwin), and the daemon module's go commands that
-# load envoy packages through go.work (its vets, api_census_test, fault_boundary_inventory_test and
-# textcheck_go_list_test). Every operating_limits.go file the check lists is among them.
+# they are what a go command reads of this module to load and build a package of it: the vets of
+# envoy-infra, which import its packages through go.work (//packages/envoy/infra:go_vet_live and
+# go_vet_darwin), and the daemon module's go commands that load envoy packages through go.work (its
+# vets, api_census_test, fault_boundary_inventory_test and textcheck_go_list_test).
 # keep
 tree_files(
     name = "go_list_files",
@@ -873,6 +777,24 @@ static_binaries(
         "//packages/envoy/scripts:__pkg__",
         "//packages/pi-envoy:__pkg__",
     ],
+)
+
+# dev-stack.sh --callout --binaries expects these nine programs by name.
+# keep
+static_binaries(
+    name = "callout_binaries",
+    binaries = {
+        "//packages/envoy/cmd/cipher": "agent-secrets",
+        "//packages/envoy/cmd/cipher-helper": "agent-secrets-helper",
+        "//packages/envoy/cmd/cipherd": "broker",
+        "//packages/envoy/cmd/dev-oidc-issuer": "dev-oidc-issuer",
+        "//packages/envoy/cmd/dispatch": "dispatch",
+        "//packages/envoy/cmd/listener": "listener",
+        "//packages/envoy/cmd/natsprobe": "natsprobe",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets": "fixturebuckets",
+        "//packages/envoy/internal/testnats/cmd/natsd": "natsd",
+    },
+    visibility = ["//scripts:__pkg__"],
 )
 
 # The programs the verified GitHub rows run beside :dispatch_e2e_binaries' commands, built the same

@@ -541,15 +541,15 @@ func TestTheBootOfAPausedProjectStopsALiveClaimOfAnotherProjectsIssue(t *testing
 	}
 }
 
-// waitingOnThePauseLock is whether a backend waits for issue's pause lock (store.LockIssueForPause),
+// pauseLockWaiters is how many backends wait for issue's pause lock (store.LockIssueForPause),
 // read by its two keys in pg_locks.
-func waitingOnThePauseLock(t *testing.T, pool *store.Pool, issue string) bool {
+func pauseLockWaiters(t *testing.T, pool *store.Pool, issue string) int {
 	t.Helper()
-	var waiting bool
-	if err := pool.QueryRow(context.Background(), `select exists (select 1 from pg_locks
+	var waiting int
+	if err := pool.QueryRow(context.Background(), `select count(*) from pg_locks
 		where locktype = 'advisory' and not granted and objsubid = 2
 		and database = (select oid from pg_database where datname = current_database())
-		and classid = hashtext('legion.pause.issue')::oid and objid = hashtext($1)::oid)`, issue).Scan(&waiting); err != nil {
+		and classid = hashtext('legion.pause.issue')::oid and objid = hashtext($1)::oid`, issue).Scan(&waiting); err != nil {
 		t.Fatalf("read pg_locks: %v", err)
 	}
 	return waiting
@@ -614,7 +614,7 @@ func TestTheLaterOfTwoOverlappingStopsHoldsThePodTheEarlierLeftIt(t *testing.T) 
 		return r.pauses.stopped(ctx, r.claim(claim.RoleTester, supervise.StateSuspended), supervise.PauseStop{Pause: held.ID, LaunchOwed: true})
 	})
 	testwait.Eventually(t, "the tester's stop to wait on LEGION-208's pause lock", func() bool {
-		return waitingOnThePauseLock(t, r.pool, pauseIssue)
+		return pauseLockWaiters(t, r.pool, pauseIssue) > 0
 	})
 	select {
 	case err := <-done:
@@ -1563,13 +1563,13 @@ func (r *pauseRig) cancelRelease() {
 // declineRelease declines LEGION-208's release through the outbox's own decline, with the rig's
 // backstop, as a workspace check that read the workspace through role and found a commit no branch
 // or tag on origin holds does (idleRigUnpushed), and fails unless the decline was recorded. The
-// runner's supervisor has no runtime, so the decline names no pod (declineFor).
+// runner's supervisor has no runtime, so the decline names no pod (checkRead).
 func (r *pauseRig) declineRelease(role claim.Role) {
 	r.t.Helper()
 	runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, supervisor: &supervisor{}, project: "legion",
 		backstop: r.pauses.backstop, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	check := record.IssueWorkspaceCheck{Tree: pauseIssue, Role: role}
-	if err := runner.declineRelease(r.ctx, pauseIssue, check, time.Now(), idleRigUnpushed, nil); err != nil {
+	if err := runner.declineRelease(r.ctx, pauseIssue, 0, check, true, runner.checkRead(pauseIssue, check, time.Now(), idleRigUnpushed, nil)); err != nil {
 		r.t.Fatalf("decline the release of %s while LEGION is paused: %v", pauseIssue, err)
 	}
 	if n := r.count(`select count(*) from idle_release_declines where issue = $1`, pauseIssue); n != 1 {

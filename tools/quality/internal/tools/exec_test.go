@@ -16,30 +16,41 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
-func TestDockerMountKeepsAColonAndQuotesAComma(t *testing.T) {
-	if got := DockerMount("/work/a:b", "/repo"); got != "type=bind,src=/work/a:b,dst=/repo" {
-		t.Errorf("DockerMount of a path holding a colon = %q", got)
+func dockerTestImage(t *testing.T) string {
+	t.Helper()
+	image := os.Getenv("QUALITY_TEST_DOCKER_IMAGE")
+	if image == "" {
+		if os.Getenv("TEST_SRCDIR") != "" {
+			t.Fatal("the Docker target did not declare its fixture image")
+		}
+		t.Skip("run //tools/quality/internal/tools:tools_docker_test to supply the pinned fixture image")
 	}
-	if got := DockerMount(`/work/a,b"c`, "/repo"); got != `type=bind,"src=/work/a,b""c",dst=/repo` {
-		t.Errorf("DockerMount of a path holding a comma and a quote = %q", got)
-	}
+	return image
 }
 
 func TestIntegrationDockerMountReadsARootHoldingAColon(t *testing.T) {
-	requireTools(t, "docker")
-	root := filepath.Join(t.TempDir(), "a:b,c")
-	if err := os.MkdirAll(root, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "x.sh"), []byte("#!/bin/sh\necho $1\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	res, err := NewShellCheck().Run(context.Background(), run.Env{Temp: t.TempDir()}, run.Side{Name: "head", Root: root, Files: []string{"x.sh"}}, run.Plan{})
+	image := dockerTestImage(t)
+	parent, err := os.MkdirTemp(os.Getenv("TEST_TMPDIR"), "quality-docker-mount-")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Findings) != 1 || res.Findings[0].Rule != "SC2086" || res.Findings[0].Path != "x.sh" {
-		t.Fatalf("ShellCheck in a root holding a colon and a comma found %+v, want the one SC2086 of x.sh", res.Findings)
+	t.Cleanup(func() { _ = os.RemoveAll(parent) })
+	for _, name := range []string{"a:b,c", `a,b"c`} {
+		root := filepath.Join(parent, name)
+		if err := os.MkdirAll(root, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		const want = "the file inside the selected mount\n"
+		if err := os.WriteFile(filepath.Join(root, "fixture"), []byte(want), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res, err := dockerRun(context.Background(), root, "--pull=never", "--network=none", "--mount", DockerMount(root, "/repo"), image, "cat", "/repo/fixture")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Exit != 0 || string(res.Stdout) != want {
+			t.Fatalf("Docker mount of %q: exit=%d stdout=%q stderr=%q", root, res.Exit, res.Stdout, res.Stderr)
+		}
 	}
 }
 
@@ -96,7 +107,6 @@ func TestCommandPastItsContextIsTheContextsError(t *testing.T) {
 	}
 }
 
-// The FIFO makes cancellation wait for the child's diagnostics, not an elapsed-time guess.
 func canceledCommandAfterWriting(t *testing.T, script string) (string, error) {
 	t.Helper()
 	captures := t.TempDir()
@@ -138,9 +148,6 @@ func canceledCommandAfterWriting(t *testing.T, script string) (string, error) {
 	return dir, err
 }
 
-// requireEndedCommandText fails t unless the error of a command its context ended names the
-// command run under sh with script, its directory and each of retained, and mentions standard
-// output exactly when withStdout is set.
 func requireEndedCommandText(t *testing.T, err error, script, dir string, withStdout bool, retained ...string) {
 	t.Helper()
 	sh, lookupErr := exec.LookPath("sh")
@@ -204,10 +211,6 @@ func TestCommandAddsItsEnvironment(t *testing.T) {
 	}
 }
 
-// integrationCache is the cache an integration test installs the real tools into: QUALITY_CACHE,
-// else the report's own default (run.DefaultCache), which outlives the test, so the package's
-// integration tests install each tool once and remove no install. A cache per test made each
-// test install the npm tools again and spend minutes removing them, past go test's 10m limit.
 func integrationCache(t *testing.T) string {
 	t.Helper()
 	if cache := run.DefaultCache(); cache != "" {
@@ -286,7 +289,6 @@ func TestCaptureTailPreservesTheWritePosition(t *testing.T) {
 	if _, err := f.WriteString("first\nsecond\nthird\n"); err != nil {
 		t.Fatal(err)
 	}
-	// A later write must still use this position after the diagnostic read.
 	if _, err := f.Seek(2, io.SeekStart); err != nil {
 		t.Fatal(err)
 	}
@@ -305,11 +307,12 @@ func TestCaptureTailPreservesTheWritePosition(t *testing.T) {
 	}
 }
 
-// requireTools skips an integration test unless QUALITY_REQUIRE_TOOLS=1, and there fails it
-// naming each program of programs that is not on PATH.
 func requireTools(t *testing.T, programs ...string) {
 	t.Helper()
 	if os.Getenv("QUALITY_REQUIRE_TOOLS") != "1" {
+		if os.Getenv("TEST_SRCDIR") != "" {
+			t.Fatal("Bazel did not enable the declared quality-tool integrations")
+		}
 		t.Skip("an integration test: set QUALITY_REQUIRE_TOOLS=1 to run it against the real tools")
 	}
 	for _, p := range programs {
@@ -317,4 +320,20 @@ func requireTools(t *testing.T, programs ...string) {
 			t.Fatalf("QUALITY_REQUIRE_TOOLS=1 and %s is not on PATH", p)
 		}
 	}
+}
+
+func requireNativeLint(t *testing.T, tool string) {
+	t.Helper()
+	requireTools(t, tool, "sh", "git")
+	bin := t.TempDir()
+	for _, name := range []string{tool, "sh", "git"} {
+		path, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(path, filepath.Join(bin, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin)
 }

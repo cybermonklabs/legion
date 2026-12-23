@@ -63,6 +63,10 @@ var itemRowLockNoRow = map[string]map[string]string{
 	"internal/dispatch/refs/refs.go": {"queueStamp": itemRowCallersTransaction},
 
 	// Writers that take no owner lock, each by its census entry's own exception.
+	"cmd/dispatch-seed/inbox_reader.go": {
+		"writeInboxReader":         itemRowNoOwnerLock,
+		"writeReaderConversations": itemRowNoOwnerLock,
+	},
 	"cmd/dispatch-seed/write_items.go": {
 		"writeAsks":     itemRowNoOwnerLock,
 		"writeComments": itemRowNoOwnerLock,
@@ -74,13 +78,20 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"writeMessages": itemRowNoOwnerLock,
 	},
 	"internal/dispatch/api/broadcasts.go":       {"writeBroadcast": itemRowNoOwnerLock},
-	"internal/dispatch/docs/decided_wording.go": {"restoreWordings": itemRowNoOwnerLock},
+	"internal/dispatch/docs/decided_wording.go": {"restoreWordings": itemRowCallersTransaction},
 	"internal/cipher/natshold/store.go": {
 		"DeleteCohort": itemRowNoOwnerLock,
 		"Move":         itemRowNoOwnerLock,
 		"PutCutover":   itemRowNoOwnerLock,
 		"PutRecord":    itemRowNoOwnerLock,
 		"Restore":      itemRowNoOwnerLock,
+	},
+	"internal/dispatch/store/cmd/baseline/cut.go": {
+		"freezeVarying":    itemRowNoOwnerLock,
+		"recomputeVarying": itemRowNoOwnerLock,
+	},
+	"internal/pgmigrate/baseline.go": {
+		"RecordBaseline": itemRowNoOwnerLock,
 	},
 	"internal/pgmigrate/identity.go": {
 		"Record":     itemRowNoOwnerLock,

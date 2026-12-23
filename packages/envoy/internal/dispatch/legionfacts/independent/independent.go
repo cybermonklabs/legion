@@ -63,7 +63,7 @@ func (w Window) String() string {
 }
 
 // Facts is one issue's five facts, as R1 names them, and the hours on the bar of each role the
-// deployment defines that the issue stood at a step of: such a step and its runs "give that role
+// issue's plan defines that the issue stood at a step of: such a step and its runs "give that role
 // a bar of its own" (dispatch://INFRA-5577's spec, R2), which no column of the hours by phase
 // tells apart, since they share the one `step` column.
 type Facts struct {
@@ -78,7 +78,7 @@ type Facts struct {
 	// Root is whether the issue is the root of its own tree, and Tree is the tree it is in.
 	Root bool
 	Tree string
-	// StepBars is the hours on the bar of each role the deployment defines that the issue stood
+	// StepBars is the hours on the bar of each role an issue's plan defines that the issue stood
 	// at a step of, by role, with a role whose bar holds no measured time left out.
 	StepBars map[string]float64
 }

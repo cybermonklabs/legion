@@ -102,9 +102,13 @@ SERVICES = {
             "TESTS3_FILER_COLLECTION": FILER_COLLECTION,
             "TESTS3_LOG": "$${SOCKET_DIR}/seaweedfs.log",
             "TESTS3_MASTER": "127.0.0.1:$${@@//bazel/seaweedfs:server.master}.$${@@//bazel/seaweedfs:server.master_grpc}",
+            "TESTS3_MASTER_GET": "$(rlocationpath //packages/envoy/internal/tests3/cmd/masterget)",
             "TESTS3_WEED": "$(rlocationpath //bazel/seaweedfs:weed)",
         },
-        data = ["//bazel/seaweedfs:weed"],
+        data = [
+            "//bazel/seaweedfs:weed",
+            "//packages/envoy/internal/tests3/cmd/masterget",
+        ],
     ),
 }
 
@@ -146,6 +150,13 @@ JOB_URLS = [
 def with_job_urls(env_inherit, urls):
     """env_inherit, with each of urls it does not name added."""
     return list(env_inherit) + [key for key in urls if key not in env_inherit]
+
+def external_job_env_inherit(env_inherit, fixed_env):
+    """Job URLs fill only the variables the external test does not set itself."""
+    return with_job_urls(
+        [key for key in env_inherit if key not in fixed_env],
+        [key for key in JOB_URLS if key not in fixed_env],
+    )
 
 def service_env(target, services, env):
     """The variables services give the test of target, a label for a refusal's text: each URL of
