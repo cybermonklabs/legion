@@ -737,37 +737,90 @@ local macro "check_parent_fields" : tactic =>
 local macro "solve_parent_wire" : tactic =>
   `(tactic| (normalize_parent_wire; constructor <;> check_parent_fields))
 
-set_option linter.unusedSimpArgs false in
-set_option maxHeartbeats 450000 in
+local macro "parent_sample" name:ident index:num : command =>
+  `(set_option linter.unusedSimpArgs false in
+    private theorem $name (bad : Bool) : ParentPoint bad $index := by
+      cases bad <;> solve_parent_wire
+      all_goals first | exact ⟨6, by decide, rfl⟩ | (rintro entry typed rfl; exact typed))
+
+parent_sample wire0 0
+parent_sample wire1 1
+parent_sample wire2 2
+parent_sample wire3 3
+parent_sample wire4 4
+parent_sample wire5 5
+parent_sample wire6 6
+parent_sample wire7 7
+parent_sample wire8 8
+parent_sample wire9 9
+parent_sample wire10 10
+parent_sample wire11 11
+parent_sample wire12 12
+parent_sample wire13 13
+parent_sample wire14 14
+parent_sample wire15 15
+parent_sample wire16 16
+parent_sample wire17 17
+parent_sample wire18 18
+parent_sample wire19 19
+parent_sample wire20 20
+parent_sample wire21 21
+parent_sample wire22 22
+parent_sample wire23 23
+parent_sample wire24 24
+parent_sample wire25 25
+parent_sample wire26 26
+parent_sample wire27 27
+parent_sample wire28 28
+parent_sample wire29 29
+parent_sample wire30 30
+
 private theorem parentWireLaunch (bad : Bool) (n : Nat) (early : n < 8) : ParentPoint bad n := by
   rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n
-  all_goals try (exfalso; omega)
-  all_goals solve_parent_wire
-  all_goals first | exact ⟨6, by decide, rfl⟩ | (rintro entry typed rfl; exact typed)
+  · exact wire0 bad
+  · exact wire1 bad
+  · exact wire2 bad
+  · exact wire3 bad
+  · exact wire4 bad
+  · exact wire5 bad
+  · exact wire6 bad
+  · exact wire7 bad
+  · exfalso; omega
 
-set_option linter.unusedSimpArgs false in
-set_option maxHeartbeats 450000 in
 private theorem parentWireDecision (bad : Bool) (n : Nat) (early : n < 8) : ParentPoint bad (n + 8) := by
   rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n
-  all_goals try (exfalso; omega)
-  all_goals solve_parent_wire
-  all_goals rintro entry typed rfl; exact typed
+  · exact wire8 bad
+  · exact wire9 bad
+  · exact wire10 bad
+  · exact wire11 bad
+  · exact wire12 bad
+  · exact wire13 bad
+  · exact wire14 bad
+  · exact wire15 bad
+  · exfalso; omega
 
-set_option linter.unusedSimpArgs false in
-set_option maxHeartbeats 450000 in
 private theorem parentWireStop (bad : Bool) (n : Nat) (early : n < 8) : ParentPoint bad (n + 16) := by
   rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n
-  all_goals try (exfalso; omega)
-  all_goals cases bad <;> solve_parent_wire
-  all_goals rintro entry typed rfl; exact typed
+  · exact wire16 bad
+  · exact wire17 bad
+  · exact wire18 bad
+  · exact wire19 bad
+  · exact wire20 bad
+  · exact wire21 bad
+  · exact wire22 bad
+  · exact wire23 bad
+  · exfalso; omega
 
-set_option linter.unusedSimpArgs false in
-set_option maxHeartbeats 450000 in
 private theorem parentWireSettle (bad : Bool) (n : Nat) (early : n < 7) : ParentPoint bad (n + 24) := by
   rcases n with _ | _ | _ | _ | _ | _ | _ | n
-  all_goals try (exfalso; omega)
-  all_goals solve_parent_wire
-  all_goals rintro entry typed rfl; exact typed
+  · exact wire24 bad
+  · exact wire25 bad
+  · exact wire26 bad
+  · exact wire27 bad
+  · exact wire28 bad
+  · exact wire29 bad
+  · exact wire30 bad
+  · exfalso; omega
 
 private theorem parentWirePrefix (bad : Bool) (n : Nat) (early : n < 31) : ParentPoint bad n := by
   if one : n < 8 then exact parentWireLaunch bad n one
@@ -904,10 +957,7 @@ theorem parentMatchedPrefix (merge : OpaqueMerge.State) :
       have second (bad : Bool) : parentServiceEvent bad n = parentControlEvent bad n := ite_eq_left (by omega)
       have third (bad : Bool) : parentControlEvent bad n =
           (if n < 8 then architectTapeEvent n else parentForkEvent (n - 8)) := by
-        unfold parentControlEvent
-        split
-        · rfl
-        · exact ite_eq_left bound
+        simp only [parentControlEvent, bound, ite_true]
       exact (first false).trans ((second false).trans ((third false).trans
         ((third true).symm.trans ((second true).symm.trans (first true).symm))))
     exact ⟨partA.trans partB.symm, eventA.trans (same.trans eventB.symm), tagA.trans tagB.symm⟩

@@ -785,7 +785,10 @@ theorem replayCausal (merge : OpaqueMerge.State) (bad : Bool) :
 
 theorem replayBoots (merge : OpaqueMerge.State) (bad : Bool) : Boots (stoppedReplayRun merge bad) := by
   cases bad <;> refine ⟨⟨1, 1, _, rfl⟩, ⟨.a2, rfl⟩, ?_, ?_, rfl, rfl⟩
-  all_goals intro _ impossible; cases impossible
+  all_goals
+    first
+    | (intro c stored; exact Option.some.inj (stored.symm.trans (bootCursor merge)))
+    | (intro _ impossible; cases impossible)
 
 private theorem replayStateBeforeFeed (merge : OpaqueMerge.State) (n : Nat) (early : n ≤ 14) :
     settledReplayState merge false n = settledReplayState merge true n := by
@@ -802,11 +805,6 @@ private theorem replayLabelBeforeFeed (merge : OpaqueMerge.State) (n : Nat) (ear
     settledReplayEvent merge false n = settledReplayEvent merge true n := by
   simp only [settledReplayEvent, show n < 19 by omega, serviceEvent, show n < 15 by omega,
     appliedPrefix, ite_true]
-  by_cases initial : n < 13
-  · simp only [initial, ite_true]
-  · have sample : n = 13 := by omega
-    subst n
-    rfl
 
 theorem replayPrefixMatches (merge : OpaqueMerge.State) :
     (∀ n ≤ 14, (stoppedReplayRun merge false).state n = (stoppedReplayRun merge true).state n ∧
@@ -875,7 +873,9 @@ theorem replayNoCandidate (merge : OpaqueMerge.State) (bad : Bool) (i : IssueId)
   · rename_i issue
     subst i
     obtain ⟨row, resumed, epoch⟩ := (configuredResumeKeepsOldAttempt merge).2.2
-    have same : x = row := Option.some.inj (found.symm.trans resumed)
+    have exactly : (world (afterSlotRelease merge bad)).dispatch.issues 0 = some row := by
+      cases bad <;> exact resumed
+    have same : x = row := Option.some.inj (found.symm.trans exactly)
     subst x
     have epochZero : 0 = row.row.basis.epoch :=
       congrArg (fun a : Admission.Eligibility => a.basis.epoch) (Option.some.inj eligible)
