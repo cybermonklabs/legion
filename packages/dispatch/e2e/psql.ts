@@ -246,16 +246,18 @@ export function spawnPsql(
 }
 
 /** A psql of its own on the database `url` names, running `rest` under `applicationName` with
- *  both of its output streams written to the open file `output`: one that runs until its caller
- *  ends it, as a diagnosed stack's activity sampler does (e2e/harness-postgres.ts). */
+ *  its results written to the open file `output` and its own words (errors, notices, a cancel)
+ *  to the open file `errors`: one that runs until its caller ends it, as a diagnosed stack's
+ *  activity sampler does (e2e/harness-postgres.ts). */
 export function spawnPsqlAt(
   url: string,
   rest: readonly string[],
   applicationName: string,
-  output: number
+  output: number,
+  errors: number
 ): ChildProcess {
   const command = psqlCommand(url, rest, applicationName);
-  return spawn("psql", command.args, { env: command.env, stdio: ["ignore", output, output] });
+  return spawn("psql", command.args, { env: command.env, stdio: ["ignore", output, errors] });
 }
 
 /** Ends this process's psql, so the next `sql` call starts another and resolves its database

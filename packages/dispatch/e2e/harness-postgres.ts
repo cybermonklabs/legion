@@ -259,22 +259,32 @@ order by pid
 const samplerApplicationName = "dispatch-e2e-pg-activity";
 
 /** Starts the activity sampler of the stack whose database `url` names, running `script`
- *  (`activitySample`) into `file` under a header of `activityColumns`. The stop it returns
- *  interrupts the `\watch`, which ends psql at the end of its script, and waits for psql to exit;
- *  a psql that ended on its own, with its server or a failed connection, has said why in `file`. */
-function sampleActivity(url: string, script: string, file: string): () => Promise<void> {
+ *  (`activitySample`) into `file` under a header of `activityColumns`, and psql's own words into
+ *  `log`, so every line of `file` is a row: the stop's interrupt, landing while a sample's query
+ *  runs, makes psql say "Cancel request sent". The stop it returns interrupts the `\watch`, which
+ *  ends psql at the end of its script, and waits for psql to exit; a psql that ended on its own,
+ *  with its server or a failed connection, has said why in `log`. */
+function sampleActivity(
+  url: string,
+  script: string,
+  file: string,
+  log: string
+): () => Promise<void> {
   writeFileSync(file, `${activityColumns.join("\t")}\n`);
   const output = openSync(file, "a");
+  const errors = openSync(log, "a");
   let child: ChildProcess;
   try {
     child = spawnPsqlAt(
       url,
       ["-X", "-q", "-A", "-t", "-F", "\t", "-f", script],
       samplerApplicationName,
-      output
+      output,
+      errors
     );
   } finally {
     closeSync(output);
+    closeSync(errors);
   }
   // A spawn that failed rejects `once` with its error, which the stop below then throws; the
   // handler keeps that rejection from being reported as unhandled before the stop awaits it.
@@ -579,7 +589,8 @@ function binariesProvider(
             : sampleActivity(
                 url,
                 diagnosis.script,
-                join(diagnosis.dir, `pg-activity-${index}.tsv`)
+                join(diagnosis.dir, `pg-activity-${index}.tsv`),
+                join(diagnosis.dir, `pg-activity-${index}.log`)
               );
         const stop = async (): Promise<void> => {
           await stopSampler?.();
