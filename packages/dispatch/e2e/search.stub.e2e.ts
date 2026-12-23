@@ -13,7 +13,13 @@ import { expect } from "@playwright/test";
 
 import { answerAsk, createAsk, createIssue, createProject } from "./api";
 import { modKey } from "./keyboard-palette";
-import { openSearchFromRail, searchSession, searchTerm, seedSearchFixture } from "./search";
+import {
+  openSearchFromRail,
+  searchable,
+  searchSession,
+  searchTerm,
+  seedSearchFixture,
+} from "./search";
 import { stubbed } from "./stub/stub-test";
 
 /** The file's own three issues - a document, a comment and a message - with the three hits the
@@ -45,10 +51,13 @@ const phoneTest = stubbed(async () => {
   return fixture;
 });
 
+const groupSearchTerm = "conversation";
+
 /** One issue, whose row names the group its hits sit in. */
 const groupTest = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Conversation view" });
+  await searchable(groupSearchTerm, "issue", issue.key);
   return { issue: issue.key };
 });
 
@@ -141,7 +150,7 @@ groupTest("each palette group is named by its owner row", async ({ page, scene }
   await expect(page.getByRole("button", { name: /^search/i })).toBeVisible();
   await page.locator("body").focus();
   await page.keyboard.press(`${await modKey(page)}+k`);
-  await page.getByRole("combobox", { name: "Search" }).fill("conversation");
+  await page.getByRole("combobox", { name: "Search" }).fill(groupSearchTerm);
   const group = page.getByRole("group", { name: new RegExp(`^${scene.issue}: `) });
   await expect(group).toBeVisible();
   // The options are inside it, and the listbox still owns them.
