@@ -1784,12 +1784,13 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 // upgrade's verification (brokerTokenActor), which bounds each check's wait for the broker. An
 // upgrade whose kept answer has ended by the time the sight gate has resolved its caller is
 // admitted only on the broker's fresh answer, which the gate waits for before anything else
-// (brokerTokenLiveAtUpgrade, liveSocketViewer), so no 101 and no frame goes out on an answer that
-// has ended. Every live socket's first check waits for the upgrade's own resolution of its caller,
-// which the sight gate makes before it reads the caller's viewer (awaitLiveUpgrade,
-// liveSocketViewer), so no check joins and cancels the read that resolution waits on. The checks
-// then run beside the gate's viewer read, as the document socket's do, and a check that closes the
-// socket while that read waits cancels it on purpose and refuses the upgrade with its own answer.
+// (brokerTokenLiveAtUpgrade, liveSocketViewer); one whose answer ends later is held to that end
+// plus one check by its checks, as any open socket is. Every live socket's first check waits for
+// the upgrade's own resolution of its caller, which the sight gate makes before it reads the
+// caller's viewer (awaitLiveUpgrade, liveSocketViewer), so no check joins and cancels the read that
+// resolution waits on. The checks then run beside the gate's viewer read, as the document socket's
+// do, and a check that closes the socket while that read waits cancels it on purpose and refuses
+// the upgrade with its own answer.
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 	admitted := s.refuseLimitedToken(liveSocketRoute, apiRoute{},
 		trackTransactions(s.holdUntilPrivate("GET "+liveSocketPattern, s.liveSocketViewer, s.writeAuthenticationError,
@@ -1799,10 +1800,11 @@ func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 }
 
 // liveSocketViewer is the live socket's viewer read for its sight gate (holdUntilPrivate). It
-// resolves the caller first, with a store or without one, and there observes the upgrade's time on
-// authentication, since nothing behind it resolves the caller again. A broker-issued token whose
-// kept answer has ended by then is asked of the broker afresh (brokerTokenLiveAtUpgrade), and its
-// refusal refuses the upgrade before the socket's checks start. It then signals the resolution
+// resolves the caller first, with a store or without one. A broker-issued token whose kept answer
+// has ended by then is asked of the broker afresh (brokerTokenLiveAtUpgrade), and its refusal
+// refuses the upgrade before the socket's checks start; timeAuth observes that upgrade as the
+// request ends. Otherwise it observes the upgrade's time on authentication there, that ask
+// included, since nothing behind it resolves the caller again, signals the resolution
 // (liveUpgradeResolved), whatever the resolution answered, so the socket's checks start, and reads
 // the viewer (requestViewerOf), which reads the resolution the request carries.
 //
@@ -1814,12 +1816,12 @@ func (s *server) liveSocketViewer(r *http.Request) (*http.Request, model.Viewer,
 	if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
 		r = s.withResolvedCaller(r)
 	}
-	authTimeOf(r.Context()).observe()
-	if decided, _ := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); decided.err == nil {
+	if _, _, err := s.optionalActor(r); err == nil {
 		if err := s.brokerTokenLiveAtUpgrade(r); err != nil {
 			return r, model.Viewer{}, false, err
 		}
 	}
+	authTimeOf(r.Context()).observe()
 	liveUpgradeResolved(r)
 	r, viewer, resolved, err := s.requestViewerOf(r)
 	if err != nil && r.Context().Err() != nil {
@@ -1995,8 +1997,9 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // has resolved its caller, as where the proof's spend outlasted it, the upgrade is admitted only on
 // the broker's fresh answer, asked before the checks start (brokerTokenLiveAtUpgrade: the live
 // socket's sight gate waits for it before it signals the resolution, and the document socket's
-// caller before it hands the request on), so the first check falls at that fresh answer's end and
-// asks nothing again for the end that passed (wakeAtKeptEnd).
+// caller before it hands the request on), so the first check falls one CredentialCheck after that
+// fresh answer, or at its end where that comes first, and asks nothing again for the end that
+// passed (wakeAtKeptEnd).
 //
 // For a live socket whose upgrade spans a revocation, the ten seconds a revoked credential's
 // socket may outlive it rest on the identity cache, not on the socket's own clock: the upgrade's
