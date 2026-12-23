@@ -81,7 +81,7 @@ const (
 func TestARollsTwoBuildsClaimNoPendingRowTogetherAndLoseNone(t *testing.T) {
 	t.Parallel()
 	build := openPreviousBuild(t)
-	database := laneDatabaseAfter(t, build)
+	database := laneDatabaseAfter(t, build, twoBuildCurrentBeside(t, build))
 	ctx := testwait.Context(t)
 	exec := func(sql string, args ...any) {
 		t.Helper()

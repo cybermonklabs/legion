@@ -1150,7 +1150,7 @@
       "docs.Service.persistLastActor",
       "docs.Service.readEventsHoldingOnce",
       "docs.Service.recordReconciledExcerptsOnce",
-      "docs.Service.restoreDecidedWordingsOnce",
+      "docs.Service.restoreDecidedWording",
       "docs.Service.sendEditNoticeOnce",
       "docs.Service.waitForCarryHold",
       "docs.Service.windowTransactionOnce",

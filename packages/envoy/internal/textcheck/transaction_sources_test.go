@@ -91,7 +91,7 @@ var transactionSources = map[string]connectionSource{
 			"read at each pass (hnswfreeze/freeze.go:28, :153, :183), and passes hourly from a tick at start (:26, :68), and its VACUUM freezes the heap and cleans no index (:255). " +
 			"A change that vacuums below that age, cleans indexes or does other work in that statement or session makes it Dispatch's own long transaction under the 5 s rule"},
 	},
-	"internal/dispatch/store.CheckVersions": {
+	"internal/dispatch/store.checkVersions": {
 		what:   "the connection of envoy-dispatch versions, configured by store.ConnConfig",
 		reason: "a standalone operator command's, which the serving process never opens",
 		bound:  operatorTransactionBound,
@@ -278,10 +278,10 @@ var transactions = map[string]inventoriedTransaction{
 		why: "the decisions step's count, one read-only transaction of two whole-table reads: transaction_timeout decisionCountTransactionTimeout (4.5 s), set to 0 first, and statement_timeout decisionCountStatementTimeout (3.5 s) on each read, armed by its begin query, 500 ms before the client's 5 s deadline; a count they end counts nothing and the next tick counts again"}},
 	"internal/dispatch/api.(*server).loadAskThreads": {way: "a query sent with no begin (Pool.Query)", bound: transactionBound{text: "none",
 		why: "the replies, the rewordings and the followers of an issue's asks, each a statement of its own, its whole implicit transaction, over at most askThreadSlice asks, so a statement's reads follow its slice and not the page; no timer bounds one"}},
-	"internal/dispatch/api.(*server).readInboxAskThreads": {way: "a read-only transaction that may run again (Pool.RunReadOnly)", bound: transactionBound{text: "none",
+	"internal/dispatch/api.(*server).readInboxAskThreadParts": {way: "a read-only transaction that may run again (Pool.RunReadOnly)", bound: transactionBound{text: "none",
 		why: "the threads of the Inbox's asks, read once the list's transaction has committed: for each slice of at most askThreadSlice asks, one read-only transaction that reads which of them the caller may see and then the replies, the rewordings, the followers and the reach of those, so a transaction's reads follow its slice and not the Inbox; no timer bounds one"}},
 	"internal/dispatch/api.scanAskReaches": {way: "a query sent with no begin (Pool.Query)", bound: transactionBound{text: "none",
-		why: "the claimant and the route of the asks, one statement for each slice of askThreadSlice asks (scanAskReachSlice), its whole implicit transaction on the pool and a statement of its slice's transaction in the Inbox's thread reads (readInboxAskThreads); no timer bounds one"}},
+		why: "the claimant and the route of the asks, one statement for each slice of askThreadSlice asks (scanAskReachSlice), its whole implicit transaction on the pool and a statement of its slice's transaction in the Inbox's thread reads (readInboxAskThreadParts); no timer bounds one"}},
 	"internal/dispatch/store.(*cacheReplay).loadRange": {way: "a batch sent with no begin (Pool.SendBatch)", bound: transactionBound{
 		function: "internal/dispatch/store.(*cacheReplay).loadRange", text: "cacheReplayBounds",
 		why: "the cache replay's one range, its whole implicit transaction: its first statement sets statement_timeout cacheReplayStatementBound (2 s), which ends pg_prewarm's read of at most cacheReplayRangeBlocks (1,024) blocks on the server, and lock_timeout 1 ms, so a relation a migration holds is given up rather than waited for"}},
@@ -351,10 +351,6 @@ type concurrentIndexSender struct {
 // and the migration runner's. The migration runner's own package sends for its callers, so its
 // callers are listed rather than it.
 var concurrentIndexSenders = map[string]concurrentIndexSender{
-	"internal/dispatch/store.(*Store).applyNonTransactionalMigration": {
-		what:     "a marked migration's statement, which the migration runner applies",
-		markedBy: "internal/dispatch/store.(*Store).applyPending", marked: "ctx = withoutTransactionWatch(ctx)",
-	},
 	"internal/dispatch/store.(*Store).buildSearchIndexes": {
 		what:     "the search index build's indexes on search_items and their INVALID leftovers",
 		markedBy: "internal/dispatch/store.(*Store).buildOutlivingContext", marked: "exec(unwatched,",

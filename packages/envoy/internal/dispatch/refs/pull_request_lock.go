@@ -27,6 +27,9 @@ func PullRequestHeadLockKeyOf(repo string) string {
 // PullRequestHeadLockKey is that key over the first bound parameter.
 var PullRequestHeadLockKey = PullRequestHeadLockKeyOf("$1")
 
+// PullRequestHeadLock waits for the lock of the pull request $1#$2 for the rest of its transaction.
+var PullRequestHeadLock = `select pg_advisory_xact_lock(` + PullRequestHeadLockKey + `) from (values ($2::bigint)) pr(number)`
+
 // PullRequestHeadsLock takes multiple publication locks in the canonical key order.
 var PullRequestHeadsLock = `
 	select pg_advisory_xact_lock(key)

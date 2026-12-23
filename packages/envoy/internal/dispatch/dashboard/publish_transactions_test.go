@@ -78,7 +78,7 @@ func TestAPublishHoldsNoTransactionAcrossAFileReadOrBetweenBatchesAndExcludesBot
 	}
 	published := make(chan publishResult, 1)
 	go func() {
-		result, err := Publish(ctx, pool, dist, "")
+		result, err := Publish(ctx, pool, dist)
 		published <- publishResult{result, err}
 	}()
 
@@ -117,7 +117,7 @@ func TestAPublishHoldsNoTransactionAcrossAFileReadOrBetweenBatchesAndExcludesBot
 	}()
 	pruned := make(chan error, 1)
 	go func() {
-		_, err := Prune(ctx, pool, nil)
+		_, err := Prune(ctx, pool)
 		pruned <- err
 	}()
 	testwait.Until(t, "an earlier build's prune and this build's to queue behind the publish's lock", func() (int, bool) {
@@ -204,7 +204,7 @@ func TestAPublishStoresNoTransactionOfFilesPastTheBatchBound(t *testing.T) {
 		keys = append(keys, key)
 		dist[key] = content
 	}
-	published, err := Publish(ctx, pool, writeDist(t, dist), "")
+	published, err := Publish(ctx, pool, writeDist(t, dist))
 	if err != nil {
 		t.Fatalf("publish: %v", err)
 	}

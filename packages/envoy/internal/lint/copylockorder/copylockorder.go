@@ -135,6 +135,7 @@ var OwnTransactionFunctions = []Function{
 	{"internal/dispatch/api/ask_transitions.go", "server.closeAskOnce"},
 	{"internal/dispatch/api/parent_status_repair.go", "server.repairParentStatuses"},
 	{"internal/dispatch/docs/decided_wording.go", "Service.RestoreDecidedWordings"},
+	{"internal/dispatch/docs/decided_wording.go", "Service.restoreDecidedWordingAgain"},
 	{"internal/dispatch/docs/decided_wording.go", "Service.restoreDecidedWording"},
 	{"internal/dispatch/api/issue_ask_repair.go", "server.repairIssueAsksOf"},
 	{"cmd/dispatch/boot_repairs.go", "tryBootRepair"},

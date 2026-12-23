@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const commandBarRuns = "/api/v2/going-runs"
@@ -115,7 +116,7 @@ func TestCommandBarRunMaintenanceKeepsYoungRun(t *testing.T) {
 	if _, err := db.Pool.Exec(t.Context(), `update going_runs set created_at = now() - interval '8 days' where id = $1`, old); err != nil {
 		t.Fatal(err)
 	}
-	maintenancePass(t.Context(), db.Pool, nil)
+	maintenancePass(t.Context(), db.Pool, store.DefaultMeaningVectorOwnerRepairCopies, nil)
 	for _, tc := range []struct {
 		id    string
 		count int

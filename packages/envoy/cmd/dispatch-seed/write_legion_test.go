@@ -52,7 +52,7 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 	s := newSizes(0.001)
 	s.LegionIssues, s.LegionPageIssues, s.LegionLargeTree = 6, 5, 2
 	s.LegionOpenRows, s.LegionAdmissionBlocks, s.LegionStrayFilings = 3, 4, 1
-	run, err := seed(ctx, database, s, io.Discard)
+	run, err := seed(ctx, database, s, embeddingShare{}, defaultEmbeddingModel, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}

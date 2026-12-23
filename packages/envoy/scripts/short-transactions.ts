@@ -7416,10 +7416,10 @@ export const SITES: Site[] = [
   },
   // A check run the merge window's evaluator posts at an open pull request's head, which a boot
   // with DISPATCH_MERGE_WINDOW_REPOS judges at once: each post reserves an attempt of the
-  // installation's check-write budget first (mergewindow.Evaluator.post, reservePost).
+  // installation's check-write budget first (mergewindow.Evaluator.post, reserveCheckWrite).
   {
     id: "merge-window-post-budget",
-    site: "mergewindow.Evaluator.reservePost, the reservation of a check-write attempt before the evaluator posts a head's check run (a boot of the server with DISPATCH_MERGE_WINDOW_REPOS naming the intake's repository, whose first pass judges its open approved pull request and posts through the loopback GitHub; mergewindow/evaluator_state.go:139-184, the installation's budget lock held before BeginHolding's transaction at 76b8381d; taken inside the reservation's transaction, :119-130 at 605c67fb)",
+    site: "mergewindow.publicationJournal.reserveCheckWrite, the reservation of a check-write attempt before the evaluator posts a head's check run (a boot of the server with DISPATCH_MERGE_WINDOW_REPOS naming the intake's repository, whose first pass judges its open approved pull request and posts through the loopback GitHub; mergewindow/check_write_budget.go, the installation's budget lock held before BeginHolding's transaction)",
     lock: "merge-window",
     key: () => INTAKE_INSTALLATION_SCOPE,
     setup: ["window-approved-pull"],

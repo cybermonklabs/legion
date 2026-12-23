@@ -211,7 +211,7 @@ func (s *server) loadAskThreads(ctx context.Context, who model.Actor, askIDs []s
 }
 
 // inboxVisibleAsksStatement reads which of the asks $1 names the caller whose credential $2 binds
-// may see, by the access filter of the Inbox's list (askProjectVisible).
+// may see, by the access filter of the Inbox's list (inboxsql.InboxAskVisible).
 var inboxVisibleAsksStatement = `
 		with ask_visibility as materialized (select ` + access.ResolveArgumentSQL("$2") + ` as arg)
 		select a.id::text
@@ -219,7 +219,7 @@ var inboxVisibleAsksStatement = `
 		left join issues i on i.key = a.issue_key
 		left join artifacts ar on ar.id = a.artifact_id
 		where a.id = any($1::uuid[])
-		  and ` + askProjectVisible(inboxViewer)
+		  and ` + inboxsql.InboxAskVisible(inboxViewer)
 
 // readInboxAskThreadParts reads the parts of the Inbox's asks' threads once the list's transaction
 // has committed, askThreadSlice asks at a time, each slice in a read-only transaction of its own,

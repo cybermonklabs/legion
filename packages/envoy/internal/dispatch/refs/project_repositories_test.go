@@ -117,13 +117,15 @@ func TestProjectRepositoriesLeaveOutAParentsPullRequestReadThroughAFork(t *testi
 			('Upstream/Widgets', 22415, '1111111111111111111111111111111111111111', 'open', 'WID-1', 'acme/fork'),
 			('acme/attributed', 7, '2222222222222222222222222222222222222222', 'open', 'WID-1', null)`)
 
-	got, err := ProjectRepositories(context.Background(), database.Pool, "WID")
-	if err != nil {
-		t.Fatalf("read WID's repositories: %v", err)
-	}
-	want := []string{"acme/attributed", "acme/fork"}
-	if !slices.Equal(got, want) {
-		t.Errorf("WID's repositories are %q, want %q: a parent's pull request read through a fork names no repository of the project", got, want)
+	for _, form := range projectRepositoryForms {
+		got, err := ProjectRepositories(context.Background(), database.Pool, "WID", form.filled)
+		if err != nil {
+			t.Fatalf("read WID's repositories %s: %v", form.name, err)
+		}
+		want := []string{"acme/attributed", "acme/fork"}
+		if !slices.Equal(got, want) {
+			t.Errorf("WID's repositories %s are %q, want %q: a parent's pull request read through a fork names no repository of the project", form.name, got, want)
+		}
 	}
 }
 
