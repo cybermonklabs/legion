@@ -636,13 +636,18 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	if err != nil && !errors.Is(err, ErrDocOutsideSchema) {
 		return err
 	}
+	if touched.repaired {
+		// The batch's stamp repaired the document it started from, which a whole read of it
+		// answers as outside the schema: its write is weighed against nothing, as above.
+		beforeMarkdown, beforeLayout = "", nil
+	}
 	unchanged := beforeMarkdown == markdown
 	if unchanged {
 		// One string retained, not two equal ones: the write's rendering and the one it was
 		// compared with.
 		markdown = beforeMarkdown
 	}
-	if err == nil {
+	if err == nil && !touched.repaired {
 		contentChanged, weighedFrom = !unchanged, before.Node()
 	}
 	// The ask blocks the write added are read off the tree before it now, so that tree is done
@@ -3074,6 +3079,7 @@ func (s *Service) runEditBatch(ctx context.Context, artifactID string, txn *crdt
 		return none, none, anchorWatch{}, operationTouch{}, err
 	}
 	verdict.UnguardedBlocks = unguarded
+	touched.repaired = repaired
 	*outcome = verdict
 	// The document the batch started from is the sparse one, whose stand-ins the blocks it read
 	// fill in place: the operation weighs the write against it and reads the ask blocks it added

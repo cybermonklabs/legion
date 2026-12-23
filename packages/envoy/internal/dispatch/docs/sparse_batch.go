@@ -388,6 +388,10 @@ func (b *sparseBatch) touchedBlocks(doc *pmdoc.Node, runs []pmdoc.BlockRun) oper
 type operationTouch struct {
 	ids      map[string]struct{}
 	children bool
+	// repaired says the batch's stamp gave a block the id it lacked (stampSparseAskBlockIDs): the
+	// document the batch started from was outside the Proof schema, which a write leaving it
+	// readable repairs (applyLiveOperation).
+	repaired bool
 }
 
 // touchedTopLevel is operationTouch over two whole trees, for an operation that read the document
