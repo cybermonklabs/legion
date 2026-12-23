@@ -25,7 +25,7 @@ exec 9> "$RUN/poller.lock"
 flock -n 9 || { echo "a poller already runs for $RUN" >&2; exit 0; }
 POLL_SECONDS=${POLL_SECONDS:-60}
 LOG_SETTLE_SECONDS=${LOG_SETTLE_SECONDS:-300}
-CLOUDLOG=${CLOUDLOG:-/legion/scratch/tmp/i7290/fill-jobs/cloudlog.sh}
+CLOUDLOG=${CLOUDLOG:-$FROZEN/inputs/fill-jobs/cloudlog.sh}
 echo $$ > "$RUN/poller.pid"
 say "poller start pid=$$ label=$LABEL: $(submitted_jobs | wc -l) Jobs submitted, $(find "$RUN/ends" -name '*.json' | wc -l) with end files"
 

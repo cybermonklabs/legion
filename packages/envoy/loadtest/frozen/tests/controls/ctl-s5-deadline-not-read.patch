@@ -1,6 +1,6 @@
 --- a/render/cshaped.sh
 +++ b/render/cshaped.sh
-@@ -74,7 +74,7 @@
+@@ -75,7 +75,7 @@
    --env HARNESS="$CSHAPED_HARNESS" --env COMMENT_PER_START=one --exclusive-label infra-7290-freeze=timed --env DRY_RUN=0 --env P=CSHAPED-V26 \
    --env "$pg_copy" --env "BASE_NEWEST=$base_newest" --env "DUMP_BASE=$DUMP_BASE" --env "DUMP_SCHEMA=$DUMP_SCHEMA" \
    --env READ=census-r7-jsonl@v2 --env "COPY_SHAPES=$(cat copy-r7-shapes.json)" --env "COPY_READ=$(cat copy-r7-read.jsonl)" \

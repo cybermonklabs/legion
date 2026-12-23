@@ -1,0 +1,12 @@
+HEAD_SHA=3759b37539be166c9478e33f63cd391d41f450c6
+BASE_SHA=ccd91893fa34555c182f7d76a900ce083359971d
+CTL_SERVER='ctl10 d7b2819405dc08a61a5ad46e9ca090067b4f23d0 own'
+CTL_WEB=
+HELD=
+PLAN=$(cat <<'PLAN_EOF'
+pair|i_ctl10vpre_version|AwaitedSave/today/New version or rebuild|iphone|ctl10|cpage|SETTLE=2s
+pair|i_ctl10vpre_parent|AwaitedSave/new/Set or clear the parent|iphone|ctl10|cpage|
+pair|i_ctl10vpre_blocked|AwaitedSave/new/Save blocked by|iphone|ctl10|cpage|
+pair|i_ctl10v|AwaitedSave/new/Status move that unlinks children|iphone|ctl10|cpage100|MARK_STATS
+PLAN_EOF
+)

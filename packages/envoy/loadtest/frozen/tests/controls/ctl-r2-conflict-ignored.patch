@@ -1,6 +1,6 @@
 --- a/rebuild-on.sh
 +++ b/rebuild-on.sh
-@@ -133,7 +133,7 @@
+@@ -135,7 +135,7 @@
    local s=$1 c=$2 np=$3 resolve=${4:-} p1 tree merged path blob mode files
    p1=$(g rev-parse "$c^1")
    : > "$work/resolved-$c"

@@ -54,6 +54,8 @@ usage='usage: rebuild-on.sh <params in> <head> <params out> [--push]'
 in=${1:?$usage} head_arg=${2:?$usage} out=${3:?$usage}
 case ${4:-} in '') push=0 ;; --push) push=1 ;; *) echo "rebuild-on.sh: the fourth word is --push, not $4" >&2; exit 1 ;; esac
 here=$(cd "$(dirname "$0")" && pwd)
+# The params name their files under ${FROZEN:?}/inputs.
+export FROZEN=$here
 repo=${REPO_GIT:-/legion/repos/github.com/cybermonklabs/legion/.git}
 g() { /usr/bin/git --git-dir="$repo" "$@"; }
 MAX_CHAIN=5
@@ -374,7 +376,7 @@ parents=()
 for t in $(printf '%s\n' "${tips[@]#* }" | awk '!seen[$0]++'); do parents+=(-p "$t"); done
 IFS=$'\t' read -r an ae cn ce < <(g log -1 --format='%an%x09%ae%x09%cn%x09%ce' "$N")
 carrier=$({
-  echo "rebuild-on.sh: the rebuilt tips of $in on $N, one parent each (scratch, not for merge)"
+  echo "rebuild-on.sh: the rebuilt tips of $(basename "$in") on $N, one parent each (scratch, not for merge)"
   echo
   printf '%s\n' "${tips[@]}"
 } | GIT_AUTHOR_NAME=$an GIT_AUTHOR_EMAIL=$ae GIT_AUTHOR_DATE=$date_n GIT_COMMITTER_NAME=$cn GIT_COMMITTER_EMAIL=$ce GIT_COMMITTER_DATE=$date_n \
@@ -416,8 +418,11 @@ mv "$tmp" "$out"
 echo "rebuilt ${#records[@]} commits of ${#tips[@]} series onto $N; params $out; $ref at $carrier$([ ! -s "$work/notices" ] || echo "; notices $stem.notices.txt")"
 
 [ "$push" = 1 ] || exit 0
-# The pre-push hook's leak check takes minutes for each branch pushed, hence one branch.
-flock "${PUSH_LOCK:-/legion/scratch/tmp/i7290/push.lock}" timeout "${PUSH_TIMEOUT:-1800}" "${PUSH_GIT:-/opt/legion/bin/git}" --git-dir="$repo" push origin "$carrier:refs/heads/$ref"
+# The pre-push hook's leak check takes minutes for each branch pushed, hence one branch. The issue's
+# agents on this pod share one push lock; a pod without the issue's scratch tree takes one of its own.
+lock=${PUSH_LOCK:-/legion/scratch/tmp/i7290/push.lock}
+[ -n "${PUSH_LOCK:-}" ] || [ -d "$(dirname "$lock")" ] || lock=${TMPDIR:-/tmp}/infra-7290-push.lock
+flock "$lock" timeout "${PUSH_TIMEOUT:-1800}" "${PUSH_GIT:-/opt/legion/bin/git}" --git-dir="$repo" push origin "$carrier:refs/heads/$ref"
 listed=$(timeout 120 "${PUSH_GIT:-/opt/legion/bin/git}" --git-dir="$repo" ls-remote origin "refs/heads/$ref")
 [ "$listed" = "$carrier	refs/heads/$ref" ] || { echo "rebuild-on.sh: origin does not hold $ref at $carrier ($listed)" >&2; exit 1; }
 echo "pushed $ref at $carrier, read back"

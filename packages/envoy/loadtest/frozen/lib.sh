@@ -9,7 +9,9 @@
 #   requests/<id>.json a re-run an analyzer asks for; requests/<id>.submitted once it is created
 # Lines of the logs start with the time.
 set -uo pipefail
-FROZEN=/legion/scratch/tmp/i7290/frozen
+# The tools' root, whose inputs/ the params and the renderers read ($FROZEN/inputs/...).
+FROZEN=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+export FROZEN
 manager() { env KUBECONFIG="${MANAGER_KUBECONFIG:-$TMPDIR/multikueue-kubeconfig}" kubectl -n builds "$@"; }
 worker() { env -u KUBECONFIG kubectl -n builds "$@"; }
 now() { date -u +%FT%TZ; }

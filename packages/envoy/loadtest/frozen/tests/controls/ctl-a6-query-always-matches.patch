@@ -1,6 +1,6 @@
 --- a/analyze/controls.sh
 +++ b/analyze/controls.sh
-@@ -82,7 +82,7 @@
+@@ -84,7 +84,7 @@
  def query(text, e):
      if not re.search(e["built"], text, re.M):
          return "BUILD-ERROR", f"no line {e['built']}"

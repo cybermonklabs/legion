@@ -1,6 +1,6 @@
 --- a/analyze/controls.sh
 +++ b/analyze/controls.sh
-@@ -89,7 +89,7 @@
+@@ -91,7 +91,7 @@
  NOT_READ = ("pass", "judges nothing (no timed first save)")
  
  def verdicts(text, log, e):

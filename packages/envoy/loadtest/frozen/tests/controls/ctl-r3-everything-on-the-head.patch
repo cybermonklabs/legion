@@ -1,6 +1,6 @@
 --- a/rebuild-on.sh
 +++ b/rebuild-on.sh
-@@ -285,7 +285,7 @@
+@@ -287,7 +287,7 @@
      fi
      c=$(g rev-parse "$c^1")
    done

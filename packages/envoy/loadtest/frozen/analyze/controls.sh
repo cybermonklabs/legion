@@ -15,6 +15,8 @@
 set -uo pipefail
 run=${1:?usage: analyze/controls.sh <run dir>}
 [ -f "$run/run.conf" ] || { echo "controls.sh: $run has no run.conf" >&2; exit 2; }
+# run.conf names its files under ${FROZEN:?}/inputs.
+export FROZEN=$(cd "$(dirname "$0")/.." && pwd)
 exec python3 - "$run" << 'PY'
 import json, os, re, subprocess, sys, tarfile, tempfile
 
@@ -24,8 +26,8 @@ expects = [json.loads(l[len("# EXPECT "):]) for l in conf if l.startswith("# EXP
 if not expects:
     print(f"controls.sh: {run}/run.conf holds no EXPECT line", file=sys.stderr)
     sys.exit(2)
-analyzer = os.environ.get("CPAGE_ANALYZER", "/legion/scratch/tmp/i7290/step2-m9/page/analyze_v29.py")
-gate_record = os.environ.get("GATE_RECORD", "/legion/scratch/tmp/i7290/step1-m9/gate-record.py")
+analyzer = os.environ.get("CPAGE_ANALYZER", os.path.join(os.environ["FROZEN"], "inputs/step2-m9/page/analyze_v29.py"))
+gate_record = os.environ.get("GATE_RECORD", os.path.join(os.environ["FROZEN"], "inputs/step1-m9/gate-record.py"))
 repo = os.environ.get("REPO_GIT", "/legion/repos/github.com/cybermonklabs/legion/.git")
 
 def param(name):

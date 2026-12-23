@@ -1,6 +1,6 @@
 --- a/analyze/controls.sh
 +++ b/analyze/controls.sh
-@@ -46,7 +46,7 @@
+@@ -48,7 +48,7 @@
                            r"^ERROR: .*(Compiling|GoCompilePkg|GoLink|failed to build)|Build did NOT complete successfully", re.M)
  
  def go(text, e):

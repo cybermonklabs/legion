@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# collect-inputs.sh [path...]: copies files the tools read from the issue's scratch tree
+# (INPUTS_SOURCE, default /legion/scratch/tmp/i7290, the path relative to it) into inputs/<path>, so
+# that a commit of this directory runs the frozen set with nothing else of that tree; with no path,
+# every path inputs/SOURCES names, again. inputs/SOURCES keeps one line a file, "<path> <sha256 of the
+# source when collected> <sha256 of the copy>". The two differ only for make-clag.sh, whose one
+# scratch path, the legion-remote-test.sh it runs, is made the copy beside it in inputs/.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+src=${INPUTS_SOURCE:-/legion/scratch/tmp/i7290}
+list=$here/inputs/SOURCES
+declare -A line=()
+if [ -f "$list" ]; then
+  while read -r p rest; do line[$p]="$p $rest"; done < "$list"
+fi
+paths=("$@")
+[ "${#paths[@]}" -gt 0 ] || paths=("${!line[@]}")
+[ "${#paths[@]}" -gt 0 ] || { echo "collect-inputs.sh: no path given and no $list" >&2; exit 1; }
+for p in "${paths[@]}"; do
+  case $p in /* | *..*) echo "collect-inputs.sh: $p is not a path inside $src" >&2; exit 1 ;; esac
+  [ -f "$src/$p" ] || { echo "collect-inputs.sh: no file $src/$p" >&2; exit 1; }
+  mkdir -p "$here/inputs/$(dirname "$p")"
+  cp -p "$src/$p" "$here/inputs/$p.tmp"
+  if [ "$p" = step2-m9/write-lag/clag/make-clag.sh ]; then
+    sed -i 's|^/legion/scratch/tmp/i7290/legion-remote-test.sh |"$here/../../../legion-remote-test.sh" |' "$here/inputs/$p.tmp"
+  fi
+  if grep -n '/legion/scratch/tmp/i7290' "$here/inputs/$p.tmp" >&2; then
+    rm -f "$here/inputs/$p.tmp"
+    echo "collect-inputs.sh: the copy of $p still names the scratch tree (lines above)" >&2
+    exit 1
+  fi
+  mv "$here/inputs/$p.tmp" "$here/inputs/$p"
+  line[$p]="$p $(sha256sum < "$src/$p" | cut -c1-64) $(sha256sum < "$here/inputs/$p" | cut -c1-64)"
+  echo "collected $p"
+done
+printf '%s\n' "${line[@]}" | sort > "$list.tmp"
+mv "$list.tmp" "$list"

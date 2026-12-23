@@ -1,6 +1,6 @@
 --- a/new-run.sh
 +++ b/new-run.sh
-@@ -21,7 +21,7 @@
+@@ -23,7 +23,7 @@
    set -a
    # shellcheck disable=SC1090
    . "$dir/run.conf"

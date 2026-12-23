@@ -15,7 +15,7 @@ for c in "ctl-s1-every-cshaped-part.patch selection: kept" \
   "ctl-s7-deadline-default.patch full: the renderer took params that name no CSHAPED_DEADLINE"; do
   patch=${c%% *} want=${c#* }
   copy=$(mktemp -d)
-  cp -r "$tools"/{lib.sh,make-manifest.sh,make-smoke.sh,new-run.sh,poller.sh,submitter.sh,render,analyze} "$copy"/
+  cp -r "$tools"/{lib.sh,make-manifest.sh,make-smoke.sh,new-run.sh,poller.sh,submitter.sh,params-m9-dryrun.conf,render,analyze,stub,inputs} "$copy"/
   if ! patch -s -p1 -d "$copy" < "$here/controls/$patch"; then
     echo "CONTROL $patch does not apply"
     status=1

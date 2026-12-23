@@ -38,7 +38,7 @@ mkrun() { # mkrun <dir> [part...]: a run dir whose every part (or only the named
   local d=$1 part
   shift
   mkdir -p "$d/ends" "$d/keep"
-  cp /legion/scratch/tmp/i7290/frozen/params-frozen.conf "$d/run.conf"
+  cp "$tools/params-frozen.conf" "$d/run.conf"
   : > "$d/submitted.jsonl"
   for part in "${!logs[@]}"; do
     jq -nc --arg id "$part" --arg job "job-$part" '{id: $id, job: $job}' >> "$d/submitted.jsonl"

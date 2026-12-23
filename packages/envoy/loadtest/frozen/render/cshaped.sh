@@ -23,8 +23,9 @@ if [ -n "${3:-}" ] && { [ "$3" != rerun ] || [ -z "$rerun" ]; }; then echo "csha
 : "${CSHAPED_DEADLINE:?the run names the deadline of each c-shaped Job}"
 [[ $CSHAPED_DEADLINE =~ ^[1-9][0-9]*$ ]] || { echo "cshaped.sh: CSHAPED_DEADLINE '$CSHAPED_DEADLINE' is no number of seconds" >&2; exit 1; }
 repo=${REPO_GIT:-/legion/repos/github.com/cybermonklabs/legion/.git}
-jobs=/legion/scratch/tmp/i7290/freeze/shaped/jobs
-shaped=/legion/scratch/tmp/i7290/step2-h14/shaped
+frozen=$(cd "$(dirname "$0")/.." && pwd)
+jobs=$frozen/inputs/freeze/shaped/jobs
+shaped=$frozen/inputs/step2-h14/shaped
 DUMP=${CSHAPED_DUMP:-out/infra/infra-7290/record-copy-h4/infra-7290-record-copy-h4-lnzqp-tcrjg/record-copy.dump 1797801823947221 05c23a270a8948edf49c90509d0a81a4a2ffc423d1383683837bb5f332d7d00d}
 FILLER=${CSHAPED_FILLER:-out/infra/infra-7290/record-copy-h4/infra-7290-record-copy-h4-lnzqp-tcrjg/filler.json 1797801826493801 7d549f87ff9f579813db131e8b88967f8166c75ae97b8a87a88d226a1189755e}
 DUMP_BASE=${DUMP_BASE:-c2d5629723e750109bab17842fb8af5263079aa8}

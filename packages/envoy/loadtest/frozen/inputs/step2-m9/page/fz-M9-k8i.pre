@@ -1,0 +1,14 @@
+HEAD_SHA=3759b37539be166c9478e33f63cd391d41f450c6
+BASE_SHA=ccd91893fa34555c182f7d76a900ce083359971d
+CTL_SERVER=$(cat <<'CTL_EOF'
+ctl8 c0da8ca9ecac816f0e17ccf2e167d358af8d7282 own
+CTL_EOF
+)
+CTL_WEB=$(cat <<'CTL_EOF'
+CTL_EOF
+)
+HELD=
+PLAN=$(cat <<'PLAN_EOF'
+pair|i_ctl8_h|AwaitedSave/today/Status move that unlinks children|iphone|ctl8|headwarm85_100|MARK_STATS
+PLAN_EOF
+)

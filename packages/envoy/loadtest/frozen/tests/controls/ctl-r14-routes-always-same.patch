@@ -1,6 +1,6 @@
 --- a/rebuild-on.sh
 +++ b/rebuild-on.sh
-@@ -321,7 +321,7 @@
+@@ -323,7 +323,7 @@
    fi
    new[$m]=$rb
    records+=("$s $m $p1 $rb $N second_parent=$p2 paths=$n differ=[$(IFS=,; echo "${differ[*]}")]")

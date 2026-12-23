@@ -1,6 +1,6 @@
 --- a/rebuild-on.sh
 +++ b/rebuild-on.sh
-@@ -361,7 +361,7 @@
+@@ -363,7 +363,7 @@
    rebuild "clag-$name" "$c"
    echo "$name $rebuilt_tip" >> "$clag_ctl"
  done < "$(param CLAG_CONTROLS)"

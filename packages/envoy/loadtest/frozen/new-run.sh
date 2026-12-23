@@ -13,6 +13,8 @@ case ${3:-} in
   *) echo "new-run.sh: the third word is --smoke, not $3" >&2; exit 1 ;;
 esac
 here=$(cd "$(dirname "$0")" && pwd)
+# The params name their files under ${FROZEN:?}/inputs.
+export FROZEN=$here
 [ ! -e "$dir/run.conf" ] || { echo "new-run.sh: $dir holds a run already" >&2; exit 1; }
 mkdir -p "$dir"
 cp "$params" "$dir/run.conf"

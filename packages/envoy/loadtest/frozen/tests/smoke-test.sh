@@ -24,17 +24,18 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 tools=$(cd "${1:-$(dirname "$here")}" && pwd)
+export FROZEN=$tools
 today=/legion/scratch/tmp/i7290/frozen/runs/dryrun-m9
-stub=/legion/scratch/tmp/i7290/frozen/stub
+stub=$tools/stub
 T=$(mktemp -d)
 fails=()
 f() { fails+=("$*"); }
 params=$T/params.conf
 {
-  cat /legion/scratch/tmp/i7290/frozen/params-m9-dryrun.conf
+  cat "$tools/params-m9-dryrun.conf"
   printf '%s\n' LIMITS_SCRIPTS=0e6dc71787042d74cf6ec774083e5f2adc372062 "LIMITS_COPY='t/copy.tar.zst 1 $(printf '0%.0s' {1..64})'" \
-    LIMITS_INPUTS=/legion/scratch/tmp/i7290/copy/b1.inputs CSHAPED_DEADLINE=43200 "V1SAME6916_COPY='t/copy6916.tar.zst 1 $(printf '0%.0s' {1..64})'" \
-    V1SAME6916_MEASURE=e4054db2fbaaac867fff77292e6e7edd874a7039 V1SAME6916_INPUTS=/legion/scratch/tmp/i7290/copy/c6916/inputs
+    'LIMITS_INPUTS=${FROZEN:?}/inputs/copy/b1.inputs' CSHAPED_DEADLINE=43200 "V1SAME6916_COPY='t/copy6916.tar.zst 1 $(printf '0%.0s' {1..64})'" \
+    V1SAME6916_MEASURE=e4054db2fbaaac867fff77292e6e7edd874a7039 'V1SAME6916_INPUTS=${FROZEN:?}/inputs/copy/c6916/inputs'
 } > "$params"
 
 # ---- selection

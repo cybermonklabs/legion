@@ -1,6 +1,6 @@
 --- a/analyze/controls.sh
 +++ b/analyze/controls.sh
-@@ -55,7 +55,7 @@
+@@ -57,7 +57,7 @@
      others = [t for t in failing if t not in e["test"].split(",")]
      if others:
          return "DIFFERENT-FAILURE", f"another test failed: {' '.join(others)}"

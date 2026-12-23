@@ -9,8 +9,9 @@
 set -euo pipefail
 name=${1:?usage: step1.sh <name>}
 : "${OUT:?OUT names the Job file}" "${HEAD:?}" "${BASE:?}"
-T=${STEP1_DIR:-/legion/scratch/tmp/i7290/step1-m9}
-R=/legion/scratch/tmp/i7290/legion-remote-test.sh
+frozen=$(cd "$(dirname "$0")/.." && pwd)
+T=${STEP1_DIR:-$frozen/inputs/step1-m9}
+R=$frozen/inputs/legion-remote-test.sh
 COST='^TestIssueReadCostDoesNotGrowWithTheIssue$'
 STORED='^TestEveryStoredReadAnswersQOfItsReader$'
 ctl() {

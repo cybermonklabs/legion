@@ -1,7 +1,7 @@
 --- a/rebuild-on.sh
 +++ b/rebuild-on.sh
-@@ -56,7 +56,7 @@
- here=$(cd "$(dirname "$0")" && pwd)
+@@ -58,7 +58,7 @@
+ export FROZEN=$here
  repo=${REPO_GIT:-/legion/repos/github.com/cybermonklabs/legion/.git}
  g() { /usr/bin/git --git-dir="$repo" "$@"; }
 -MAX_CHAIN=5

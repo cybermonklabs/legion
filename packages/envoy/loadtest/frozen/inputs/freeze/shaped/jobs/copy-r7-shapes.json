@@ -1,0 +1,131 @@
+[
+  {
+    "asks": {
+      "items": 88,
+      "links": 120
+    },
+    "docs": 181,
+    "files": 314,
+    "images": 5,
+    "source": "census.sql at 2026-12-19 07:35:40.035307+00",
+    "children": 73,
+    "comments": {
+      "items": 3705,
+      "links": 4518
+    },
+    "messages": {
+      "items": 136,
+      "links": 150
+    },
+    "versions": 2044,
+    "open_asks": 0,
+    "tuple_rows": 9168,
+    "version_bytes": 151019,
+    "blocked_issues": 2,
+    "block_relations": 6608,
+    "citing_documents": 1445,
+    "largest_versions": [
+      782,
+      319,
+      170,
+      85,
+      23
+    ],
+    "current_relations": 4036,
+    "document_mentions": 1371,
+    "key": "PRJA-1",
+    "own_comments": 2843,
+    "answered_asks": 144,
+    "resolved_asks": 50,
+    "subtree": {
+      "size": 89,
+      "depth": 3
+    }
+  },
+  {
+    "asks": {
+      "items": 31,
+      "links": 40
+    },
+    "docs": 71,
+    "files": 52,
+    "images": 581,
+    "source": "census.sql at 2026-12-19 07:35:40.035307+00",
+    "children": 82,
+    "comments": {
+      "items": 3466,
+      "links": 4437
+    },
+    "messages": {
+      "items": 64,
+      "links": 68
+    },
+    "versions": 2859,
+    "open_asks": 0,
+    "tuple_rows": 9420,
+    "version_bytes": 191650,
+    "blocked_issues": 3,
+    "block_relations": 6407,
+    "citing_documents": 946,
+    "largest_versions": [
+      736,
+      522,
+      200,
+      137,
+      40
+    ],
+    "current_relations": 3395,
+    "document_mentions": 909,
+    "key": "PRJB-1",
+    "own_comments": 707,
+    "answered_asks": 63,
+    "resolved_asks": 15,
+    "subtree": {
+      "size": 89,
+      "depth": 2
+    }
+  },
+  {
+    "asks": {
+      "items": 44,
+      "links": 66
+    },
+    "docs": 76,
+    "files": 180,
+    "images": 24,
+    "source": "census.sql at 2026-12-19 07:35:40.035307+00",
+    "children": 39,
+    "comments": {
+      "items": 3124,
+      "links": 3625
+    },
+    "messages": {
+      "items": 45,
+      "links": 45
+    },
+    "versions": 1294,
+    "open_asks": 0,
+    "tuple_rows": 4147,
+    "version_bytes": 123384,
+    "blocked_issues": 3,
+    "block_relations": 3031,
+    "citing_documents": 804,
+    "largest_versions": [
+      287,
+      200,
+      200,
+      182,
+      112
+    ],
+    "current_relations": 1909,
+    "document_mentions": 749,
+    "key": "PRJC-1",
+    "own_comments": 1461,
+    "answered_asks": 63,
+    "resolved_asks": 12,
+    "subtree": {
+      "size": 44,
+      "depth": 2
+    }
+  }
+]

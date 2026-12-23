@@ -1,0 +1,18 @@
+HEAD_SHA=3759b37539be166c9478e33f63cd391d41f450c6
+BASE_SHA=ccd91893fa34555c182f7d76a900ce083359971d
+CTL_SERVER=$(cat <<'CTL_EOF'
+CTL_EOF
+)
+CTL_WEB=$(cat <<'CTL_EOF'
+CTL_EOF
+)
+HELD=
+PLAN=$(cat <<'PLAN_EOF'
+pair|i_n_thread|AwaitedSave/new/New message thread that cites an issue|iphone|head|cpage|
+pair|i_n_answer|AwaitedSave/new/Answer, decline or clarify an ask with a citation|iphone|head|cpage|
+pair|i_n_paste|AwaitedSave/new/Paste or drop a file into a draft|iphone|head|cpage|
+pair|i_n_accept|AwaitedSave/new/Accept a suggestion|iphone|head|cpage|
+pair|i_n_reject|AwaitedSave/new/Reject a suggestion whose insert cites an issue|iphone|head|cpage|
+pair|i_n_decision|AwaitedSave/new/Change a decision by comment|iphone|head|cpage|
+PLAN_EOF
+)

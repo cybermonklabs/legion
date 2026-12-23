@@ -1,6 +1,6 @@
 --- a/rebuild-on.sh
 +++ b/rebuild-on.sh
-@@ -180,7 +180,7 @@
+@@ -182,7 +182,7 @@
      stop "$s: $c's change to $path is not $test added to the end of its parent's one -test.skip value"
      return 1
    fi

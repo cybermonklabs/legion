@@ -13,7 +13,7 @@
 #   c-v1-same         every part (the #6916 pair, its one Job).
 # A part of any other check stops it, so a check added to the manifest is never dropped unseen.
 set -euo pipefail
-cpage_dir=${CPAGE_DIR:-/legion/scratch/tmp/i7290/step2-m9/page}
+cpage_dir=${CPAGE_DIR:-$(cd "$(dirname "$0")" && pwd)/inputs/step2-m9/page}
 manifest=$(jq -c -s 'to_entries | map(.value + {line: .key})')
 others=$(jq -r '[.[].check | select(IN("step1", "c-limits", "c-shaped", "c-page", "c-write", "c-lag", "c-v1-same") | not)] | unique | join(" ")' <<< "$manifest")
 [ -z "$others" ] || { echo "make-smoke.sh: no smoke rule for check $others" >&2; exit 1; }

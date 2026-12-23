@@ -1,6 +1,6 @@
 --- a/rebuild-on.sh
 +++ b/rebuild-on.sh
-@@ -371,7 +371,7 @@
+@@ -373,7 +373,7 @@
  echo "V1SAME-ROUTES $routes"
  
  parents=()
@@ -8,4 +8,4 @@
 +for t in $(printf '%s\n' "${tips[@]#* }" | awk '!seen[$0]++' | head -1); do parents+=(-p "$t"); done
  IFS=$'\t' read -r an ae cn ce < <(g log -1 --format='%an%x09%ae%x09%cn%x09%ce' "$N")
  carrier=$({
-   echo "rebuild-on.sh: the rebuilt tips of $in on $N, one parent each (scratch, not for merge)"
+   echo "rebuild-on.sh: the rebuilt tips of $(basename "$in") on $N, one parent each (scratch, not for merge)"

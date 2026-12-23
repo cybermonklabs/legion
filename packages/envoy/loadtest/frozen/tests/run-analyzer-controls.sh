@@ -17,6 +17,7 @@ for c in "ctl-a1-go-assertion-unchecked.patch assertion: ckept-2 at another asse
   copy=$(mktemp -d)
   mkdir "$copy/analyze"
   cp "$tools/analyze/controls.sh" "$copy/analyze/"
+  cp -r "$tools/params-frozen.conf" "$tools/inputs" "$copy/"
   if ! patch -s -p1 -d "$copy" < "$here/controls/$patch"; then
     echo "CONTROL $patch does not apply"
     status=1

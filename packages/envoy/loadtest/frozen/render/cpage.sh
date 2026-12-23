@@ -10,8 +10,9 @@ set -euo pipefail
 line=${1:?usage: cpage.sh <line>|shard|ctl7}
 : "${OUT:?OUT names the Job file}" "${CPAGE_HEAD:?}" "${BASE:?}" "${CPAGE_CONTROLS:?CPAGE_CONTROLS names the control commits}" "${CPAGE_POOL_IDLE:?CPAGE_POOL_IDLE is production or harness}"
 case $CPAGE_POOL_IDLE in production | harness) ;; *) echo "cpage.sh: CPAGE_POOL_IDLE is production or harness, not $CPAGE_POOL_IDLE" >&2; exit 1 ;; esac
-dir=${CPAGE_DIR:-/legion/scratch/tmp/i7290/step2-m9/page}
-R=/legion/scratch/tmp/i7290/legion-remote-test.sh
+frozen=$(cd "$(dirname "$0")/.." && pwd)
+dir=${CPAGE_DIR:-$frozen/inputs/step2-m9/page}
+R=$frozen/inputs/legion-remote-test.sh
 prefix=${OUT%.json}
 case $line in
   shard)
