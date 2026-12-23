@@ -614,6 +614,22 @@ func TestAColdSubscriptionStartsAtTheRelaysPublishedCursor(t *testing.T) {
 	}
 }
 
+func TestEngineOnlyFactsDoNotReachLegacyLiveEvents(t *testing.T) {
+	t.Parallel()
+	rig := newLiveSocketRig(t, testServerOptions{}, nil)
+	issue := createPlainIssue(t, rig.handler, "TEST")
+	client := rig.dial(t, withBearer("agent-token"))
+	subscribeEvents(t, client, "events", nil)
+	setIssueStatus(t, rig.handler, issue, "done")
+	setIssueStatus(t, rig.handler, issue, "todo")
+	for _, want := range []string{"issue.closed", "issue.updated"} {
+		_, event := nextEvent(t, client, "events")
+		if event.Type != want {
+			t.Fatalf("legacy live feed sent %s, want %s", event.Type, want)
+		}
+	}
+}
+
 // A since above the log's newest id is an id of a log this one replaced (or no id at all): the
 // subscription starts where a cold one does, at the relay's published cursor, rather than at that
 // since, which would drop every event of the log as it now stands; and it is served what commits

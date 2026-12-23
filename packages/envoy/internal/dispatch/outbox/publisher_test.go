@@ -376,7 +376,7 @@ func TestEngineProjectionUsesTheStoredIdentityWithoutOwnerPayload(t *testing.T) 
 	row := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "issue.labels_changed", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: map[string]any{"labels": []string{"legion", "owner-only-label"}, "legion": true},
-		Engine: projection,
+		Engine:  projection,
 	})
 	publisher := &recordingPublisher{}
 	stop := run(t, database, publisher, broker)
@@ -408,6 +408,39 @@ func TestEngineProjectionUsesTheStoredIdentityWithoutOwnerPayload(t *testing.T) 
 	}
 	if foundEngine != 1 || foundOwner != 1 {
 		t.Fatalf("published %d engine and %d project issue projections; want one each", foundEngine, foundOwner)
+	}
+}
+
+func TestEngineOnlyIssueFactNeverPublishesOnOrdinaryTopics(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	seedIssue(t, database, "T-1", new("role:architect"))
+	var id int64
+	err := database.Pool.QueryRow(t.Context(), `
+		insert into events (engine_issue_key, seq, type, actor, payload, notify, engine_payload)
+		values ('T-1', 0, 'issue.labels_changed', '{"kind":"user","id":"alice"}', '{}', false,
+		        '{"run_epoch":1,"mode":"a1","mode_epoch":1,"payload":{"legion":true}}')
+		returning id
+	`).Scan(&id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publisher := &recordingPublisher{}
+	stop := run(t, database, publisher, broker)
+	defer stop()
+	waitFor(t, "the engine-only fact to publish", func() bool { return publishedAt(t, database, id) != nil })
+	items := publisher.all()
+	want := "notifications.dispatch.engine.TT.T-1.issue.labels_changed"
+	if len(items) != 1 || items[0].Topic != want {
+		t.Fatalf("engine sideband sent %+v; want only %s", items, want)
+	}
+	var got engineevent.IssueLabelsChangedEngine
+	if err := json.Unmarshal([]byte(items[0].Payload), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.EventID != fmt.Sprintf("dispatch-%d", id) || got.EventSeq != 1 || got.IssueKey != "T-1" || !got.Payload.Legion {
+		t.Fatalf("engine live projection = %+v", got)
 	}
 }
 

@@ -226,6 +226,30 @@ test("the history leaves out a check's state at a head, as it leaves out the che
   expect(kept).toEqual(["issue.claimed"]);
 });
 
+test("the history keeps the original issue write but not its engine copies", () => {
+  const at = "2026-11-15T09:00:00Z";
+  const events = [
+    event("issue.updated", at, { status: "todo", changed_fields: ["status", "labels", "parent"] }),
+    event("issue.status_changed", at, {}),
+    event("issue.labels_changed", at, {}),
+    event("issue.parent_changed", at, {}),
+  ];
+  const kept = flat(
+    buildHistory({
+      artifacts: [],
+      asks: [],
+      blocks: new Map(),
+      comments: [],
+      events,
+      ...NO_RUNS_READ,
+      lastReadSeq: 0,
+      messages: [],
+      today: "2026-11-15",
+    })
+  ).flatMap((entry) => (entry.kind === "event" ? [entry.event.type] : []));
+  expect(kept).toEqual(["issue.updated"]);
+});
+
 // An approval request is no row of the outline: the identity block draws its step. So where the
 // history leaves a question's asking, answer and hand-back to the outline, it keeps a request's.
 test("the history keeps the events of an approval request, which the outline draws no row for", () => {

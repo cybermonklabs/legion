@@ -162,7 +162,7 @@ func TestManagingParentNeedsAReasonToCancelInsteadOfVerifyingChild(t *testing.T)
 	}
 	var status, disposition, recordedReason string
 	if err := rig.database.Pool.QueryRow(t.Context(), `select status,
-		(select engine_payload->'payload'->>'reason' from events where issue_key=$1 and type='issue.status_changed' order by seq desc limit 1),
+		(select engine_payload->'payload'->>'reason' from events where engine_issue_key=$1 and type='issue.status_changed' order by event_seq desc limit 1),
 		(select payload->'actions'->0->>'reason' from work_decisions where issue_key=$2)
 		from issues where key=$1`, child, parent).Scan(&status, &disposition, &recordedReason); err != nil ||
 		status != "done" || disposition != "cancelled_by_parent" || recordedReason != reason {

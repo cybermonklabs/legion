@@ -1338,6 +1338,10 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 func selectEventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	event := item.event
 	d := &destinations{seen: map[string]struct{}{}, delivered: item.delivered}
+	if event.EngineIssueKey != nil {
+		d.add(item.item.Topic, "publish engine fact", item.item.Topic)
+		return d, nil
+	}
 	var err error
 	if event.Type == "comment.created" && payloadHasMentions(event.Payload) {
 		commentID := payloadString(event.Payload, "id")
@@ -1999,7 +2003,9 @@ func envelope(event model.Event, slug string, record *recordIssue) (contracts.En
 		return contracts.Envelope{}, fmt.Errorf("encode event: %w", err)
 	}
 	var topic string
-	if record != nil {
+	if event.EngineIssueKey != nil {
+		topic = contracts.DispatchEngineSubject(event.EngineProject, *event.EngineIssueKey, event.Type)
+	} else if record != nil {
 		if !slices.Contains(model.RecordEventTypes, event.Type) {
 			return contracts.Envelope{}, fmt.Errorf("a record row of type %s, which is no record type", event.Type)
 		}

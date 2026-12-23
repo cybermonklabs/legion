@@ -58,7 +58,7 @@ func TestAnUnlistedChildsReopenMovesItsClosedListedParent(t *testing.T) {
 	for key, status := range map[string]string{child: "todo", parent: "in_progress"} {
 		var count int
 		err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from events
-			where issue_key=$1 and type='issue.status_changed'
+			where engine_issue_key=$1 and type='issue.status_changed'
 			and engine_payload->'payload'->>'old_status'='done'
 			and engine_payload->'payload'->>'new_status'=$2`, key, status).Scan(&count)
 		if err != nil || count != 1 {
