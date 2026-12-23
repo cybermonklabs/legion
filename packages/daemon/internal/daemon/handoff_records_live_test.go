@@ -697,6 +697,9 @@ func liveCLICheckout(t *testing.T) string {
 }
 
 func dispatchCLI(root string) string {
+	if plugins := proofPluginsDir(); plugins != "" {
+		return filepath.Join(plugins, "claude-envoy", "dist", "dispatch.js")
+	}
 	return filepath.Join(root, "packages", "envoy-client", "bin", "dispatch.ts")
 }
 
