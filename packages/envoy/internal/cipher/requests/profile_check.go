@@ -116,7 +116,16 @@ func gitHubProfile(served policy.Secret) bool {
 // answers those in a moment, in the order a caller reads them. A state that is not pending
 // skips it too, so an agent-tier request and the Legion daemon's own token command reach GitHub
 // for nothing.
-func (m *Machine) checkProfiles(ctx context.Context, enr enrollmentRow, names []string, set *policy.Set, facts projectFacts, reason string, target record.Target) error {
+//
+// Where the check would run, it first reads whether a pending request of this broker already
+// holds one of sorted (pendingOverlap), unless checkAlways. Such a request makes the transaction
+// join the ask to it or refuse it REQUEST_PENDING, and put no new request to a person, so the
+// check would mint at GitHub and spend the enrollment's checks (DefaultNarrowingChecks) for
+// nothing, on every rerun of the ask while that request waits. It then makes no check and answers
+// blocked; Create starts again with checkAlways where that request is gone once it holds its
+// locks. A read that fails runs the check. Only an ask that reached here reads: one a live grant
+// answered, one naming no GitHub profile and one the policy decides at once never do.
+func (m *Machine) checkProfiles(ctx context.Context, enr enrollmentRow, scope requestScope, names, sorted []string, set *policy.Set, facts projectFacts, reason string, target record.Target, checkAlways bool) (blocked bool, err error) {
 	profiled := false
 	for _, name := range names {
 		if gitHubProfile(set.Secrets[name]) {
@@ -125,49 +134,49 @@ func (m *Machine) checkProfiles(ctx context.Context, enr enrollmentRow, names []
 		}
 	}
 	if !profiled {
-		return nil
+		return false, nil
 	}
 	requester, err := m.requester(ctx, m.Store.Pool, enr, facts)
 	if err != nil {
 		m.skippedNarrowingCheck(enr.ID, "", "the requester could not be read", err)
-		return nil
+		return false, nil
 	}
 	e, err := m.evaluate(set, names, requester, reason)
 	if err != nil || e.state != "pending" {
-		return nil
+		return false, nil
+	}
+	if !checkAlways {
+		if overlap, err := m.pendingOverlap(ctx, scope, sorted); err == nil && overlap {
+			return true, nil
+		}
 	}
 	if !m.narrowingCheckLimiter().Allow(enr.ID) {
 		m.skippedNarrowingCheck(enr.ID, "", "this enrollment has made more checks than its bound allows", nil)
-		return nil
+		return false, nil
 	}
 	budget, cancel := m.clock().WithTimeout(ctx, m.narrowingCheckBudget())
 	defer cancel()
-	// Every GitHub profile of the request in turn, since the release mints for each of them and
-	// one refusal refuses the release. The first refusal ends the check: the caller has its
-	// answer, and the names after it would be asked about for nothing.
 	for _, d := range e.decisions {
 		served := set.Secrets[d.Name]
 		secretType, source, minted, err := policy.ParseTypeSource(d.Source)
 		if err != nil || !minted || !policy.ServesGitHubTokens(secretType) || !gitHubProfile(served) {
 			continue
 		}
-		// The minter of the profile's own type: github-app's asks GitHub, and
-		// github-installations' reads the tokens its minter stored, as the release does.
 		mint := m.Minters[secretType]
 		if mint == nil {
 			m.skippedNarrowingCheck(enr.ID, d.Name, "this broker has no "+secretType+" minter", nil)
-			return nil
+			return false, nil
 		}
 		checked, refusal := m.checkProfile(budget, mint, enr.ID, d.Name, source, served, target)
 		if !checked {
-			return nil
+			return false, nil
 		}
 		if refusal != nil {
 			m.refusedBeforeApproval(enr.ID, d.Name, refusal)
-			return refusal
+			return false, refusal
 		}
 	}
-	return nil
+	return false, nil
 }
 
 // checkProfile is the check mint's verdict on the target's or profile's scope (gitHubScope).
@@ -191,10 +200,6 @@ func (m *Machine) checkProfiles(ctx context.Context, enr enrollmentRow, names []
 // scope. Refusing the request for one of those would tell the caller to fix a profile that is not
 // at fault and would hide a broken App key behind it.
 func (m *Machine) checkProfile(ctx context.Context, mint Minter, enrollmentID, name, source string, served policy.Secret, target record.Target) (checked bool, refusal error) {
-	// Create holds the target to the profile inside its transaction, once the policy has decided
-	// the names (checkTarget), which is after this check. This check runs only for a request the
-	// policy sends to a person, so no name here is denied, and a target gitHubScope refuses is
-	// answered now, as the refusal checkTarget would make, before GitHub is asked anything.
 	scope, err := gitHubScope(name, served, target)
 	if err != nil {
 		return true, err
@@ -204,49 +209,22 @@ func (m *Machine) checkProfile(ctx context.Context, mint Minter, enrollmentID, n
 		m.skippedNarrowingCheck(enrollmentID, name, "the stored value could not be read", err)
 		return false, nil
 	}
-	// The line-ending rule is spent here as the release spends it (Machine.release), and writes no
-	// line: the release logs TrailingLineEndingRemovedMessage once for each value the rule
-	// changed, and a check that logged it too would write that line twice for one release.
 	value, _ := policy.TrimLineEnding(stored)
 	switch err := m.checkMint(ctx, mint, name, served, value, scope); {
 	case err == nil:
 		return true, nil
 	case errors.Is(err, secrets.ErrMintNarrowingRefused):
-		// An empty cut, a bare token of several installations, or a scope the minter refuses
-		// before it asks GitHub anything, is its own answer: every probe below would meet it
-		// again and blame the first repository it asks about. So is every refusal of a
-		// github-installations profile, whose minter asks GitHub nothing and names what differs
-		// between the stored token and the profile. GitHub's 422 to a scope of one account's
-		// repositories is what the search reads.
 		if errors.Is(err, secrets.ErrMintEmptyCut) || errors.Is(err, secrets.ErrMintSeveralInstallations) || len(scope.Accounts) != 1 || len(scope.Repositories) == 0 ||
 			served.Type() == policy.TypeGitHubInstallations {
 			return true, fmt.Errorf("%s: %w", name, err)
 		}
 		return true, m.narrowingCause(ctx, mint, name, served, value, scope)
 	case errors.Is(err, secrets.ErrMintNoInstallation):
-		// The App has no installation on an account the scope names, which no profile of that
-		// account can mend and which the release refuses too. The minter's own words hold "has no
-		// installation on", which a released client matches in this broker's answer (appauth's
-		// brokerNoInstallation, packages/daemon), so they are carried whole and the profile's name
-		// is put in front of them.
 		return true, fmt.Errorf("%s: %w", name, err)
 	case errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
-		// The check's own budget, a mint's own bound or a caller that went away ended it, either
-		// before the mint asked GitHub anything (checkMint answers ctx.Err() first of all) or
-		// while a call of it was in flight (it wraps the context error over the minter's own,
-		// which writes the context's words into its text without wrapping it). GitHub decided
-		// nothing either way, so this is not logged as an answer of GitHub's: an operator reading
-		// a run of these raises the bounds or looks at what is slowing Create down.
 		m.skippedNarrowingCheck(enrollmentID, name, "the check's time ran out, or its caller went away, before GitHub answered", err)
 		return false, nil
 	case errors.Is(err, secrets.ErrMintStoredValue):
-		// The stored value was read and the minter cannot mint from it: for a github-app secret
-		// it is no JSON object of an app_id and a private_key, or the key does not parse; for a
-		// github-app-kms one no object of an app_id and a Cloud KMS key version, or a key version
-		// GitHub answers another App for; for a github-installations one it is no installation
-		// tokens the decoder reads. The secret's owner stores a new value, and the release says the
-		// same thing again. Nothing GitHub said is about the profile, and the error holds no part of
-		// the value.
 		why := "the stored value is not an App id and private key the minter can read"
 		switch served.Type() {
 		case policy.TypeGitHubAppKMS:
@@ -257,17 +235,9 @@ func (m *Machine) checkProfile(ctx context.Context, mint Minter, enrollmentID, n
 		m.skippedNarrowingCheck(enrollmentID, name, why, err)
 		return false, nil
 	case errors.Is(err, secrets.ErrMintTokenStale):
-		// The token a github-installations secret stores lapses within the margin, and its minter
-		// has not stored a newer one yet. That says nothing of the profile, and the minter's next
-		// write may serve the release a person approves, so the request goes to its approver.
 		m.skippedNarrowingCheck(enrollmentID, name, "the stored installation token is within the margin of its expiry", err)
 		return false, nil
 	case errors.Is(err, secrets.ErrMintRefused):
-		// GitHub refused the call rather than the scope: the App's JWT was not accepted (a clock
-		// far out, a key rotated or wrong), or its answer was some other 4xx that is no rate
-		// limit, a 404 on the token route among them. The profile may be perfectly mintable once
-		// the App works again, so the request takes the path of a request no check ran for, and
-		// the release says the same thing again.
 		m.skippedNarrowingCheck(enrollmentID, name, "GitHub refused the App rather than the narrowing", err)
 		return false, nil
 	default:
@@ -295,17 +265,10 @@ func (m *Machine) checkMint(ctx context.Context, mint Minter, name string, serve
 	}
 	bounded, cancel := m.clock().WithTimeout(ctx, m.narrowingCheckMintBound())
 	defer cancel()
-	// The request the release of this name would make, of the name's own type, which its minter
-	// counts this attempt under.
-	request := mintRequest(name, served.Type(), served, value, scope)
+	request := mintRequest(name, served.Type(), served, value, scope, "")
 	request.Check = true
 	_, err := mint(bounded, request)
 	if err != nil && bounded.Err() != nil {
-		// The bound, or the budget it was derived from, ended the call while it was in flight.
-		// The minter names such a call by its class and writes the context's own words into its
-		// text without wrapping the context error (secrets' mintCall and TransportFailure), so
-		// the context error is wrapped here instead: the caller then reads this as its time
-		// running out rather than as an answer of GitHub's that decided nothing.
 		return fmt.Errorf("%w: %w", bounded.Err(), err)
 	}
 	return err

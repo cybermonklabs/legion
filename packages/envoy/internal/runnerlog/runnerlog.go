@@ -63,8 +63,7 @@ func Printable(s string) string {
 		for i := 0; i < len(s); {
 			r, size := utf8.DecodeRuneInString(s[i:])
 			if (r == utf8.RuneError && size == 1) || escaped(r) {
-				// strconv quotes a lone byte that is not UTF-8 as \xNN, and r as its escape.
-				var quoted [12]byte // `"\U0010ffff"`, the longest a rune quotes to
+				var quoted [12]byte
 				escape := strconv.AppendQuote(quoted[:0], s[i:i+size])
 				b.Write(escape[1 : len(escape)-1])
 			} else {
@@ -77,10 +76,6 @@ func Printable(s string) string {
 	return strings.ReplaceAll(s, "##[", `##\x5b`)
 }
 
-// escaped reports whether Printable writes r as an escape: a control character (Unicode category
-// Cc), such as a line break or a terminal escape, a format character (Cf), which is invisible or
-// reorders text, or the line separator U+2028 (Zl) or the paragraph separator U+2029 (Zp), at
-// which a log viewer can show a line break.
 func escaped(r rune) bool {
 	return unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp)
 }

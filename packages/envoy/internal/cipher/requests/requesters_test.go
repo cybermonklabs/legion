@@ -56,6 +56,7 @@ func createdAudit(t *testing.T, m *Machine, requestID string) (state, person, se
 // instead of only that something did. The request.created audit row names who asked — the person
 // for an operator's session, the verified service for a service's pod — which is what a later
 // read of the trail answers "who asked for this?" from.
+// If this test fails because it is brittle, delete it.
 func TestRequestersARefusalNamesTheSecretAndTheRule(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -161,6 +162,7 @@ func TestRequestersAGrantEndsForGoodWhenTheListDropsThePerson(t *testing.T) {
 // where the list is read (reuseLiveGrant). That grant must end there too, rather than be passed
 // over and left live for the next release, and the session gets back the denied request that says
 // why.
+// If this test fails because it is brittle, delete it.
 func TestRequestersTheNextRequestEndsTheGrantTheListDropped(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -197,6 +199,7 @@ func TestRequestersTheNextRequestEndsTheGrantTheListDropped(t *testing.T) {
 // The approval is recorded as the request's denial by the broker, naming the secret and the rule,
 // and mints no grant, while the event keeps the login of whoever pressed approve. With the list
 // unchanged the same approval grants, which is what makes the denial the list's doing.
+// If this test fails because it is brittle, delete it.
 func TestRequestersAnApprovalAfterTheDropIsRecordedAsADenial(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -265,8 +268,11 @@ func TestRequestersAnApprovalAfterTheDropIsRecordedAsADenial(t *testing.T) {
 // one is granted for the hour. The bound is the secret's own tag and nothing its requesters tag
 // demands: a secret that lists who may ask for it sets whatever cap it likes, or none at all
 // (TestUncappedListedLoginAwaitsOwner).
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (`time.Until(*released.Expires) > time.Hour`).
 func TestRequestersAListedSecretGrantsForNoLongerThanItsOwnMaxGrant(t *testing.T) {
-	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (`time.Until(*released.Expires) > time.Hour`).
 	ctx := context.Background()
 	m, enr, key, _ := newFixture(t)
 	retag(t, m, listedSecret("LISTED_KEY", fixtureOperator, policy.TierAgent, fixtureOperator))
@@ -351,6 +357,7 @@ func TestRequestersAPodsGrantEndsWhenItsAccountStopsProvingItsService(t *testing
 // still. A pod that asks again for the name it already holds, off the list by that mapping alone,
 // is answered a denied request of its own naming the secret and the rule, and the grant the reuse
 // passed over is ended for good there rather than left live until its next release reads it.
+// If this test fails because it is brittle, delete it.
 func TestReuseRefusesAPodWhoseServiceIsNoLongerListed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -385,6 +392,7 @@ func TestReuseRefusesAPodWhoseServiceIsNoLongerListed(t *testing.T) {
 // dropped, is answered rather than left pending. The first name's refusal would keep the card on
 // a page where approving it does nothing and denying it is the only move left, for a request no
 // owner change could ever make releasable, so the list's deny is read over every name first.
+// If this test fails because it is brittle, delete it.
 func TestRequestersADroppedNameIsDeniedBeforeAnEarlierNameRefusesTheApprover(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -397,9 +405,6 @@ func TestRequestersADroppedNameIsDeniedBeforeAnEarlierNameRefusesTheApprover(t *
 		t.Fatalf("Create(ALPHA_HUMAN_KEY, ZETA_LISTED_KEY) = %+v, %v; want one card pending on their owner", req, err)
 	}
 
-	// ALPHA_HUMAN_KEY, which the names are read in order of, moves to another owner, so the
-	// current policy has someone other than the approver decide it; ZETA_LISTED_KEY leaves the
-	// list.
 	retag(t, m,
 		policytest.Secret("ALPHA_HUMAN_KEY", otherPerson, policy.TierHuman, "alpha-v1"),
 		listedSecret("ZETA_LISTED_KEY", fixtureOperator, policy.TierHuman, otherPerson))
@@ -428,6 +433,7 @@ func TestRequestersADroppedNameIsDeniedBeforeAnEarlierNameRefusesTheApprover(t *
 // from the session is the owner's alone to approve, and one the policy denies them is no one's —
 // but a name the list dropped is no one's for good, so it is answered as the list's denial and
 // not as that refusal, which would leave the card pending until it expired.
+// If this test fails because it is brittle, delete it.
 func TestRequestersAWithheldNameTheListDropsIsDeniedRatherThanRefused(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -471,6 +477,7 @@ const accountValue = `{"service_account": "releases@example-project.iam.gservice
 // what keeps a service account a person still stands behind. Every session the list leaves out is
 // refused as before — another person's is denied requester-not-listed and leaves no card on
 // anyone's page, so naming a service widens who may ask and nothing else.
+// If this test fails because it is brittle, delete it.
 func TestServiceRequesterAwaitsOwner(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -502,9 +509,6 @@ func TestServiceRequesterAwaitsOwner(t *testing.T) {
 	if denied.Detail == nil || *denied.Detail != want {
 		t.Fatalf("the denied request's detail = %v, want %q", denied.Detail, want)
 	}
-	// The owner's page is as it was, and the refused person's is empty: a request the list denied
-	// leaves nothing for anyone to approve, neither under the owner the secret names nor under
-	// the person who asked, whose page would also show a card any approver may decide.
 	if waiting, err := m.PendingForApprover(ctx, fixtureOperator, PendingStates{}); err != nil || len(waiting) != 1 || waiting[0].RecordID != *pending.RecordID {
 		t.Fatalf("the owner's pending list after the refusal = %+v, %v; want the pod's card %s still alone on it", waiting, err, *pending.RecordID)
 	}

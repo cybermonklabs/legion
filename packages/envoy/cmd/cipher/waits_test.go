@@ -1,11 +1,3 @@
-// packages/envoy/cmd/cipher/waits_test.go
-//
-// The waits this package's tests share. A test waits for a fact it expects: a line on a terminal,
-// a process's end, a file, a request a fake saw. Such a wait has one bound, the moment every such
-// wait gives up (waitsGaveUp, testwait.UntilGiveUp), and no span of its own. A row whose claim is
-// that code in this process honours a deadline of its own, or waits for nothing, times that code
-// against its deadline instead, allowing for the time this process was held up meanwhile
-// (requireOnTime, endsByItsDeadline, over testwait.StallMeter).
 package main
 
 import (

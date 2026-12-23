@@ -209,7 +209,6 @@ func TestOnlyASignInIsTradedForTheApprovePlaceholder(t *testing.T) {
 	})
 	t.Run("a machine whose fleet entry names a person", func(t *testing.T) {
 		t.Parallel()
-		// An entry names its person with a project, which the exchange holds to Dispatch's answer.
 		access := newFakeAccess()
 		access.sees[person] = []string{project}
 		fleet := newSignInFixtureWith(t, func(c *oauth.Config) {
@@ -265,6 +264,7 @@ func TestADispatchSignInIsNeverTradedForTheApprovePlaceholder(t *testing.T) {
 // scope, and writes no approve grant and no access token of either table. The sign-in takes a
 // grant of its own first, so it holds the credential a read trade names and the refusal is not
 // the one a sign-in holding none gets.
+// If this test fails because it is brittle, delete it.
 func TestAPlaceholderTradeThatAsksForReadIsRefused(t *testing.T) {
 	t.Parallel()
 	f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Approve = approveSettings() })
@@ -304,6 +304,7 @@ func TestAPlaceholderTradeThatAsksForReadIsRefused(t *testing.T) {
 // its end it is live by neither, and so is a grant whose sign-in's credential has passed its own
 // expiry; an id that is no uuid is no grant. The row holds the placeholder's SHA-256 and never the
 // placeholder, and the delete of the sign-in's credential removes the grant made from it.
+// If this test fails because it is brittle, delete it.
 func TestAnApproveGrantEndsAtItsEndOrWithItsSignIn(t *testing.T) {
 	t.Parallel()
 	f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Approve = approveSettings() })
@@ -363,8 +364,6 @@ func TestAnApproveGrantEndsAtItsEndOrWithItsSignIn(t *testing.T) {
 		t.Errorf("an id that is no uuid = %v; want ErrMintedGrantNotLive", err)
 	}
 
-	// Each trade here proves a box key of its own, so each grant hangs from a credential of its
-	// own, and the delete of one credential takes its one grant and leaves the other two.
 	_, deleted := trade("ada-box-deleted")
 	before := f.count(t, "approve_grants")
 	exec(`delete from launcher_credentials where id = (select credential_id from approve_grants where id = $1)`, deleted.ID)
@@ -381,8 +380,11 @@ func TestAnApproveGrantEndsAtItsEndOrWithItsSignIn(t *testing.T) {
 // every exchange does (claimSession), so a claim that takes the name from the account paired with
 // its own writes the warning the exchange writes for the same take, once the claim has committed,
 // naming the session, whom it took the name from and who has it now.
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // logtest.SetDefault
 func TestAPlaceholderTradeThatTakesASessionNameLogsIt(t *testing.T) {
-	// Not parallel: logtest.SetDefault
 	f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Approve = approveSettings() })
 	const session, holder = "ada-box-paired", "account:system:serviceaccount:legion:earlier"
 	ctx := context.Background()

@@ -14,13 +14,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
-// taskRecords holds the report snapshot under test and a transaction that minted its runs.
 type taskRecords struct {
 	record.Store
-	tx    pgx.Tx
-	issue *record.Issue
-	plan  *record.StoredPlan
-	rows  []record.PhaseRow
+	tx     pgx.Tx
+	scoped context.Context
+	issue  *record.Issue
+	plan   *record.StoredPlan
+	rows   []record.PhaseRow
 }
 
 func (s taskRecords) Issue(context.Context, pgx.Tx, string) (*record.Issue, error) {
@@ -83,12 +83,8 @@ func (s taskRecords) Runs(ctx context.Context, _ pgx.Tx, issues []string) ([]rec
 	return s.Store.Runs(ctx, s.tx, issues)
 }
 
-// roundKey is the issue of the tests of a review round read by task.
 const roundKey = "LEGION-208"
 
-// roundSteps is the steps of task of roundKey, an implementer's, a tester's and a reviewer's at
-// places 1 to 3, each worked by its role's n-th agent: the role's own name for n 1, else its
-// numbered name (`reviewer-2`).
 func roundSteps(task string, n int) []record.PlanStep {
 	name := func(role string) claim.Agent {
 		if n == 1 {
@@ -103,11 +99,6 @@ func roundSteps(task string, n int) []record.PlanStep {
 	}
 }
 
-// roundIssue is roundKey with a plan of three tasks (roundSteps): a, whose steps are each role's
-// first agent's, running at the step at place aAt, b, whose steps are each role's second agent's,
-// at the step at place bAt, each on a branch of its own, and c, which needs both and waits.
-// The record stands at the phase its tasks derive (issuePhaseOfTasks), with a's and b's steps as
-// its running steps (record.RunningOf).
 func roundIssue(t *testing.T, aAt, bAt int) (record.Issue, *record.StoredPlan) {
 	t.Helper()
 	stored := &record.StoredPlan{
@@ -226,10 +217,10 @@ func TestAReviewersStartNamesTheRoundOfItsOwnTask(t *testing.T) {
 	}
 }
 
-// A custom review step reads the commit from the stored run selected by claim, task and entry, and
-// from that run's recorded type. Another task's report row, a later plan type, or an already named
-// task must not add a sentence.
-func TestADeploymentReviewNamesOnlyTheRoundOfItsSelectedRun(t *testing.T) {
+// A review step of a role the plan defines reads the commit from the stored run selected by claim,
+// task and entry, and from that run's recorded type, through its agent's review history. Another
+// task's report row, a later plan type, or an already named task must not add a sentence.
+func TestAPlanRolesReviewNamesOnlyTheRoundOfItsSelectedRun(t *testing.T) {
 	t.Parallel()
 	const work = "Review the task."
 	for _, tc := range []struct {
@@ -283,11 +274,14 @@ func TestADeploymentReviewNamesOnlyTheRoundOfItsSelectedRun(t *testing.T) {
 					issue.Running[i].Role, issue.Running[i].Phase = "critic", phase.Step
 				}
 			}
+			first, second := agentClaim(t, roundKey, "reviewer"), agentClaim(t, roundKey, "reviewer-2")
 			rows := []record.PhaseRow{
-				{Issue: roundKey, Role: "critic", Claim: agentClaim(t, roundKey, "reviewer"), StepTask: "a", StepPlace: 3,
-					Entry: 1, EntryTask: work, ReviewedHead: stepCommitX},
-				{Issue: roundKey, Role: "critic", Claim: agentClaim(t, roundKey, "reviewer-2"), StepTask: "b", StepPlace: 3,
-					Entry: 2, EntryTask: work, ReviewedHead: stepCommitY},
+				{Issue: roundKey, Role: "critic", Claim: first, StepTask: "a", StepPlace: 3,
+					Entry: 1, EntryTask: work, ReviewedHead: stepCommitX,
+					Reviews: map[claim.Token]record.ReviewRead{first: {Head: stepCommitX, Entry: 1}}},
+				{Issue: roundKey, Role: "critic", Claim: second, StepTask: "b", StepPlace: 3,
+					Entry: 2, EntryTask: work, ReviewedHead: stepCommitY,
+					Reviews: map[claim.Token]record.ReviewRead{second: {Head: stepCommitY, Entry: 2}}},
 			}
 			records := taskRecordsAt(t, issue, stored, rows)
 			if tc.planChanged {

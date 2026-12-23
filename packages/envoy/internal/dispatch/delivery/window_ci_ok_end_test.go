@@ -10,16 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// The merge bot takes ci-ok from the window's stored checks of a head: the settlement the listener
-// publishes from its CI record (cistore.SummaryOf), which the window stores
-// (RecordWindowEnvelope) and its snapshot reads (LoadWindowSnapshot). contracts.CIOKEvidenceEnd,
-// from which a ci-ok run proves no check to the results read, is no part of that path: a ci-ok
-// success the record observed after it passes the merge bot's ci-ok gate (mergebot.Ready), and a
-// settlement that holds no ci-ok leaves the pull request out for ci-ok (LeftOutCIOKNotPassed). So
-// does one whose runs of ci-ok's job carry other names alone: ci.yaml posts `ci-ok (<why>)`,
-// passing, where its run tested nothing at the head, and contracts.NamesCIOK reads it as ci-ok's.
-// The facts the test does not hold to the gate, GitHub's mergeable answer, the delivery rank and
-// the approval's carry, are given as the gate needs them.
 func TestTheMergeBotTakesACIOKSuccessFromAfterTheEvidenceEndFromTheWindowsChecks(t *testing.T) {
 	t.Parallel()
 	after := contracts.CIOKEvidenceEnd.Add(time.Hour).Format(time.RFC3339)
@@ -63,7 +53,7 @@ func TestTheMergeBotTakesACIOKSuccessFromAfterTheEvidenceEndFromTheWindowsChecks
 			pr.Rank = mergewindow.DeliveryRank{Known: true}
 			pr.Approvals = []mergewindow.Approval{{Reviewer: "alice", Commit: "h1"}}
 			got := mergebot.Ready(pr, mergewindow.Admission{Number: 7, Head: "h1", Kind: mergewindow.Free}, mergebot.IssueResults{Read: true},
-				snapshot.RequiredChecks, snapshot.DefaultBranch, snapshot.ApprovalCheck)
+				snapshot.RequiredChecks, snapshot.Rules.CheckApps, snapshot.DefaultBranch, snapshot.ApprovalCheck)
 			if got != row.want {
 				t.Fatalf("the merge bot reads #7, whose successful checks at h1 are %v, as %+v; want %+v", pr.SuccessfulChecks, got, row.want)
 			}

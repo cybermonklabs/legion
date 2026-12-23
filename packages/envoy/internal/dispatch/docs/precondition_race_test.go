@@ -19,17 +19,12 @@ import (
 
 func TestConditionalDocumentEditDoesNotOverwriteWriterDuringTableAnchorCheck(t *testing.T) {
 	t.Parallel()
-	// The two cases run one after the other: run beside each other in envoy-go-race-docs, each
-	// took about as long as the two take in turn, so each passed a second for no gain.
 	for _, test := range []struct {
 		name         string
 		precondition bool
 		want         string
 	}{
 		{name: "conditional", precondition: true, want: "HUMAN WRITE"},
-		// Without a precondition the edit applies. It was computed on its transaction's fork of
-		// the room, so it writes only its own change, and the browser's write made while its
-		// table check waited survives beside it.
 		{name: "unconditional", want: "HUMAN WRITE"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -83,9 +78,6 @@ func TestConditionalDocumentEditDoesNotOverwriteWriterDuringTableAnchorCheck(t *
 			if tableID == "" {
 				t.Fatalf("blocks = %#v, want table", blocks)
 			}
-			// The browser writes into a room it has open. A write to a document no room holds
-			// loads none (publishLiveWrite), so the room is loaded here, before the gate below
-			// holds the asks table a room's load reads.
 			if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 				t.Fatalf("load the document's room: %v", err)
 			}
@@ -117,9 +109,6 @@ func TestConditionalDocumentEditDoesNotOverwriteWriterDuringTableAnchorCheck(t *
 				}}, actor, precondition)
 				result <- err
 			}()
-			// The edit reads the table's anchors through its own transaction (queryFrom returns the
-			// joined transaction, and checkTableAnchorRows takes it), so the wait is for that
-			// backend to queue behind the asks gate: another session queued on asks cannot end it.
 			if err, early := storetest.WaitForQueuedBehind(t, gate, editBackend, result); early {
 				t.Fatalf("the edit returned (%v) before it reached the table-anchor query lock behind the asks gate", err)
 			}
@@ -128,9 +117,6 @@ func TestConditionalDocumentEditDoesNotOverwriteWriterDuringTableAnchorCheck(t *
 			go func() {
 				err := browserStyleWrite(service, artifactID, replaceRun("keep", "HUMAN WRITE"), browserMutated)
 				if err != nil {
-					// browserStyleWrite closes browserMutated only once its write is in the tree, so a
-					// write that failed closes it here: the wait below ends, and the browser writer's
-					// result fails the test with its error.
 					close(browserMutated)
 				}
 				browserResult <- err

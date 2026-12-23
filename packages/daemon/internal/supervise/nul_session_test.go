@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -50,6 +52,9 @@ func TestARequestFromASessionWhoseIDHoldsNULIsTheClaimsOwnAfterARestart(t *testi
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
+	// supervise_test gives this test a Postgres of its own (services), so under Bazel a missing one
+	// fails here rather than skip in CloneStore, which would cache a pass with nothing run.
+	testdb.RequireUnderBazel(t)
 	st := testpg.CloneStore(t, "legion_supervise_test")
 	const project, tree, issue = "legion", "LEGION-208", "LEGION-209"
 	const session, stored = "ses_\x00implementer", "ses_\uFFFDimplementer"
@@ -77,7 +82,7 @@ func TestARequestFromASessionWhoseIDHoldsNULIsTheClaimsOwnAfterARestart(t *testi
 	handle := func(m *supervise.Machine, ev supervise.Event) error {
 		t.Helper()
 		err := m.Handle(ctx, ev)
-		m.Wait()
+		testwait.Returns(t, "the decisions in flight of the machine that took the event to end", m.Wait)
 		return err
 	}
 
@@ -124,7 +129,7 @@ func TestARequestFromASessionWhoseIDHoldsNULIsTheClaimsOwnAfterARestart(t *testi
 // readBack is token's claim as the store reads it back, as a daemon's boot reads every claim.
 func readBack(t *testing.T, ctx context.Context, st *store.Store, token claim.Token) supervise.Claim {
 	t.Helper()
-	claims, err := st.EveryClaimOfProject(ctx, "legion")
+	claims, err := testpg.ClaimSnapshot(ctx, st, "legion")
 	if err != nil {
 		t.Fatalf("read the stored claims: %v", err)
 	}

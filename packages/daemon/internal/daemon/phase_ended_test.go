@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// endedByTheWait is the phase-ended message the admission pass queues when it stops a parent's
-// tester in the middle of testing because a Dispatch child of it is open (workflow's
-// StopForChildren, dispatch://INFRA-3320 R10).
 var endedByTheWait = record.PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren,
 	Reason: "the admission pass stopped the tester's testing phase, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo)"}
 
@@ -87,10 +84,11 @@ func TestAPhaseEndedMessageToARelaunchParkedOverALiveProcessPublishesAtOnce(t *t
 func TestAPhaseEndedMessageRetriesEveryFailureAndWaitsOutNoHolder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	row := mustOutboxRow(t, "LEGION-208", endedByTheWait, time.Now())
-	row.ID, row.CreatedAt = 61, time.Now()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-208", endedByTheWait, time.Now()))
+	row.CreatedAt = time.Now()
 	publisher := &outboxPublisher{}
-	runner := &outbox{project: "legion", pool: isolatedOutboxPool(t), records: record.NewStore(), notices: publisher, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	runner := &outbox{project: "legion", pool: pool, records: records, notices: publisher, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	const denial = `envoy: the message bus denied the publish under this listener's own permissions: bus: NATS denied the publish to "notifications.agent.ses_t"`
 	for _, tc := range []struct {
 		name string

@@ -101,8 +101,10 @@ type Config struct {
 	// it; "" is leakguard.InstallDir, the one directory every role's shim reads it from. A test
 	// names a temporary one.
 	LeakCheckDir string
-	// Workspace is the issue workspace the launcher reads when the daemon asks (readWorkspace); ""
-	// is the launcher's own working directory, which the pod sets to the issue's workspace
+	// Workspace is the issue workspace the launcher reads when the daemon asks (readWorkspace) and
+	// whose clone its git lock sweep works (newGitLockSweep): WorkspaceFlag, which a pod that
+	// mounts a virtual workspace names because its container works outside the overlay; "" is the
+	// launcher's own working directory, which every other issue pod sets to the issue's workspace
 	// (internal/runtime/sandbox's rolesDirLauncher, WorkingDir). A test names a workspace of its
 	// own.
 	Workspace string
@@ -116,6 +118,16 @@ type Config struct {
 	// WatchmanDir is the directory of the pod's watchman's socket, listener, statefile and log
 	// (serveWatchman); "" is WatchmanDir, which the worker image makes. A test names one of its own.
 	WatchmanDir string
+}
+
+// cover is the cover of this launcher's pod (roleCoverFor), which role-init, the trimmer's deleter
+// and each child that runs a tool over the issue's workspace or clone are all built from: a
+// launcher told a workspace under the virtual root (WorkspaceFlag, inVirtualRoot) is a
+// virtual-mode pod's, the one pod that names one there, as no state directory lays a workspace
+// out under it (config refuses one at /vws).
+func (c Config) cover() RoleCover {
+	_, virtual := inVirtualRoot(c.Workspace)
+	return roleCoverFor(c.RolesDir, virtual)
 }
 
 // reconnectDelay is the pause after the first failure since start or the last accepted connection;
@@ -136,6 +148,9 @@ func reconnectPause(n int) time.Duration {
 	}
 	return min(pause, reconnectCap)
 }
+
+// WorkspaceFlag is the flag of `legion launcher` that names Config.Workspace.
+const WorkspaceFlag = "workspace"
 
 // redialClock is the part of clock.Clock that serveUntil reads and waits on between a role's
 // daemon connections.
@@ -343,7 +358,7 @@ func serveVolumeTrim(ctx context.Context, m *manager, guard *pidGuard) <-chan st
 		close(done)
 		return done
 	}
-	trim := newTrimmer(m.volumeTrim, m.volumeTrimming, m.sendVolumeReport, m.logf, roleCoverFor(m.cfg.RolesDir), startRemover(guard, m.cfg.MicroVM))
+	trim := newTrimmer(m.volumeTrim, m.volumeTrimming, m.sendVolumeReport, m.logf, m.cfg.cover(), startRemover(guard, m.cfg.MicroVM))
 	go func() {
 		defer close(done)
 		select {
@@ -1222,7 +1237,10 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		return shimwire.LauncherStartResult{ID: command.ID, Error: fmt.Sprintf("generation %d already exited", command.Generation)}
 	}
 	m.mu.Unlock()
-	env := mergeEnv(os.Environ(), command.Env)
+	env, err := workspace.RoleGitEnvironment(os.Environ(), command.Env)
+	if err != nil {
+		return refuse(err)
+	}
 	// The generation's own directory comes first, since everything else of the generation lives in
 	// it: the session database's connection file and the socket its proxy binds, which the resume
 	// lookup reaches the table through and which the child must find already bound.
@@ -1533,7 +1551,7 @@ func (m *manager) command(start shimwire.LauncherStart, env []string) (*roleProc
 	if m.namespaced {
 		stdout, stderr := m.log.writers(m.role)
 		process, err := newRoleProcess(RoleInitConfig{
-			RoleCover: roleCoverFor(m.cfg.RolesDir), Role: m.role, Generation: start.Generation, Argv: start.Argv,
+			RoleCover: m.cfg.cover(), Role: m.role, Generation: start.Generation, Argv: start.Argv,
 			MicroVM: m.cfg.MicroVM,
 		}, env, stdout, stderr)
 		if err != nil {

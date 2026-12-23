@@ -136,8 +136,10 @@ func delegationExec(t *testing.T, r *ciphertest.Rig, query string, args ...any) 
 	}
 }
 
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // logtest.SetDefault captures the provider's and token route's refusal logs.
 func TestDaemonDelegationRefusals(t *testing.T) {
-	// Not parallel: logtest.SetDefault captures the provider's and token route's refusal logs.
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	f := ciphertest.NewDelegationRig(t)
@@ -425,8 +427,10 @@ func TestDaemonDelegationRefusals(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // logtest.SetDefault captures the subject hold's refusal code and identities.
 func TestDaemonDelegationSubjectHeld(t *testing.T) {
-	// Not parallel: logtest.SetDefault captures the subject hold's refusal code and identities.
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
@@ -460,8 +464,10 @@ func TestDaemonDelegationSubjectHeld(t *testing.T) {
 	requireDaemonDelegationToken(t, f.Trade(t, f.Subject.Session))
 }
 
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // logtest.SetDefault captures the subject project's refusal code and identities.
 func TestDaemonDelegationSubjectProjectUnseen(t *testing.T) {
-	// Not parallel: logtest.SetDefault captures the subject project's refusal code and identities.
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	access := &projectaccesstest.Swappable{}
@@ -493,8 +499,10 @@ func TestDaemonDelegationSubjectProjectUnseen(t *testing.T) {
 	requireDaemonDelegationToken(t, f.Trade(t, f.Subject.Session))
 }
 
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // logtest.SetDefault captures the fixed-session refusal code and identities.
 func TestDaemonDelegationSubjectSessionMismatch(t *testing.T) {
-	// Not parallel: logtest.SetDefault captures the fixed-session refusal code and identities.
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	f := ciphertest.NewDelegationRig(t)
@@ -583,6 +591,7 @@ func (a *delegationProjectReadBarrier) States(ctx context.Context, projects []st
 	return a.access.States(ctx, projects)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDaemonDelegationRegistrationChangesBeforeLock(t *testing.T) {
 	t.Parallel()
 	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
@@ -652,6 +661,7 @@ func TestDaemonDelegationRegistrationChangesBeforeLock(t *testing.T) {
 // while the delegation waits on the subject's project, is refused 503 temporarily_unavailable
 // with no token, and the next trade is refused DELEGATION_SUBJECT_ISSUER_NOT_NAMED, since the
 // account's entry names the first cluster alone.
+// If this test fails because it is brittle, delete it.
 func TestDaemonDelegationRegistrationIssuerChangesBeforeLock(t *testing.T) {
 	t.Parallel()
 	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
@@ -725,8 +735,11 @@ func TestDaemonDelegationRegistrationIssuerChangesBeforeLock(t *testing.T) {
 // registration issues. Where the entry names the second alone, the second's registration issues
 // and the first's is refused, each as its pod's own trade is answered there; an entry naming both
 // issues both, and the first's issues again once its entry names the first again.
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // logtest.SetDefault captures the issuer refusal's code and identities.
 func TestDaemonDelegationSubjectIssuerNotNamed(t *testing.T) {
-	// Not parallel: logtest.SetDefault captures the issuer refusal's code and identities.
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	f := ciphertest.NewDelegationRig(t, ciphertest.WithSecondPodIssuer())
@@ -814,8 +827,9 @@ func TestDaemonDelegationSubjectIssuerNotNamed(t *testing.T) {
 // the request carries delegation fields or is an ordinary device code or refresh grant. Each still
 // answers its refusal, and no line the request writes holds its token or proof bytes. The
 // provider writes the line of each delegation it refuses (TestDaemonDelegationRefusals).
+//
+//nolint:paralleltest // logtest.SetDefault captures every line the token route writes to the process-wide logger.
 func TestDaemonDelegationPrehandlerRefusals(t *testing.T) {
-	// Not parallel: logtest.SetDefault captures every line the token route writes to the process-wide logger.
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	adjust := withOAuth(t, func(context.Context, url.Values, string) error { return nil })
@@ -830,8 +844,6 @@ func TestDaemonDelegationPrehandlerRefusals(t *testing.T) {
 	deviceCode := url.Values{
 		"grant_type": {"urn:ietf:params:oauth:grant-type:device_code"}, "client_id": {oauthwire.ClientID}, "device_code": {"not-logged-device-code"},
 	}.Encode()
-	// The bucket holds two requests: the two forms that do not parse spend them, and every request
-	// after them is refused before its form is read.
 	for _, row := range []struct {
 		name, body, code string
 		status           int

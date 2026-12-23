@@ -20,25 +20,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/claimseed"
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The extra retired claims make a scan last long enough to observe real work.
-// Serving must still begin within 30 s and an unheld build must take at least one
-// second, so waiting behind a transaction cannot satisfy the size bound.
 const claimBuildBulk = 1_000_000
 
-// Measured rigs share PostgreSQL's memory budget. Keep each rig alive alone so
-// another rig's bulk writes and heap scans cannot evict the boot's working set.
-// Small-seed CI rigs need no such restriction.
 var claimBuildMeasured sync.Mutex
 
-// Pinned from git show 0aa49c56:packages/daemon/internal/record/launches.go.
 const claimBuildBaseStepAgents = `select token from claims where issue = $1 and state <> 'retired'
 	union
 	select token from claims where role = 'architect' and tree = (select tree from issues where key = $1) and state <> 'retired'
@@ -71,7 +64,7 @@ func newClaimBuildRig(t *testing.T) *claimBuildRig {
 	}
 	testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
 	cfg := workflowConfig(t, natsURL)
-	st, err := store.Open(context.Background(), cfg.PostgresDSN)
+	st, err := testpg.OpenStore(context.Background(), cfg.PostgresDSN)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -356,8 +349,6 @@ func (r *claimBuildRig) duration(logged *syncBuffer) {
 	}
 }
 
-// An index built before serving makes the held writer stop the boot; a plain build
-// in a migration also queues the independent insert. Neither can pass the first row.
 func TestTheClaimIndexBuildsWhileTheDaemonServes(t *testing.T) {
 	t.Parallel()
 	r := newClaimBuildRig(t)
@@ -437,8 +428,6 @@ func TestTheClaimIndexBuildsWhileTheDaemonServes(t *testing.T) {
 	}
 }
 
-// A cancelled build leaves an INVALID index, whose name alone must not make a
-// later boot skip it. The long retry pause keeps the first boot from repairing it.
 func TestACancelledClaimIndexBuildIsBuiltAgainAtTheNextBoot(t *testing.T) {
 	t.Parallel()
 	for _, cancelled := range []bool{true, false} {

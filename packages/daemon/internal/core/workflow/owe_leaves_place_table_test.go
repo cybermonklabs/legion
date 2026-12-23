@@ -18,7 +18,10 @@ import (
 //     that place and role is refused 409 HANDOFF_RUN_SUPERSEDED: unspent, the state unchanged.
 //  3. (iii) runsAt counts a task only where it runs its step: not where it waits for its agent (a held
 //     start), and not where Owed holds a start of it, at that place and role, above the entry of the
-//     run Runs holds there (a refused start). A task with no run and nothing owed still counts.
+//     run Runs holds there (a refused start). A task with no run and nothing owed still counts. Rule 8
+//     reads it; rule 9a reads only the reporting task's own run, so no other task, whether its start
+//     ran, was refused or is held, makes a report current: the (iii) cases' report, of b's step
+//     behind b, is another step's.
 //
 // Each case is one report and the whole effect list Step answers it with. A refusal leaves the whole
 // state as it was but for its effect id (and the key, where it spends it); a taken report leaves
@@ -163,20 +166,15 @@ func olCases() []olCase {
 		"Nothing was recorded; end this turn without completing and tell the architect"
 	const notCurrent = "the checker does not run phase step of LEG-7; this completion changed nothing"
 	lateChecker2 := olReport("checker-2-again", olChecker2, "checker", "b", 2, VerdictPass, "checked again", 0)
-	refusedSpent := func(s State) *State {
-		w := with(s, func(w *State) {
-			w.Applied = []Applied{{Key: lateChecker2.Key}}
-			w.LastEffect++
-		})
-		return &w
-	}
+	bAhead := olReport("checker-b-ahead", olChecker2, "checker", "b", 3, VerdictPass, "checked ahead", 0)
+	const bAheadWords = "this completion is of entry 3 of phase step of LEG-7, and the checker's phases row is on entry 2: the daemon " +
+		"raises that entry in the transaction that composes the entry's task, so no task it hands out carries an entry above it. " +
+		"Nothing was recorded; end this turn without completing and tell the architect"
+	const bNotCurrentStep = "the checker's completion is not of the run of step 2 of task b of LEG-7, where the task stands; " +
+		"this completion changed nothing: end this turn without completing; the daemon sends you any next task itself"
 	refusedUnspent := func(s State) *State {
 		w := with(s, func(w *State) { w.LastEffect++ })
 		return &w
-	}
-	bTaken := func(id core.EffectID) []Effect {
-		return []Effect{finished(id, "b", 2, "linter", StepPhase, "checked again", VerdictPass),
-			stepEnd(id+1, StepRecord{Task: "b", Place: 2, Role: "linter", Claim: olChecker2, Entry: 2, Result: ResultPassed, Commit: "h2"})}
 	}
 	withRun := with(olRefused(), func(s *State) {
 		s.Runs = []Run{s.Runs[0], {Task: "a", Place: 1, Role: "checker", Claim: cChecker, Entry: 3, MovedBack: true, Given: true}, s.Runs[1], s.Runs[2], s.Runs[3]}
@@ -239,7 +237,8 @@ func olCases() []olCase {
 			effects: []Effect{
 				mootStep(2, "LEG-7/a/2/checker/1", 1, core.NoLongerWanted),
 				{ID: 3, Kind: EffectOweTask, Owe: Owe{Claim: cImplA, Role: Implementer, Task: "a", Place: 1, Phase: Implementing, Entry: 2, MovedBack: true,
-					Report: Handoff{Word: "test", Version: 1, Role: Tester, Session: "s-tester", Head: "t1", Verdict: VerdictFail, Summary: "tests fail", Body: failBody},
+					Report: Handoff{Word: "test", Version: 1, Role: Tester, Session: "s-tester", Head: "t1", Verdict: VerdictFail, Summary: "tests fail", Body: failBody,
+						Record: "rec-t"},
 					Failed: FailedInput{Task: "t", Place: 1, Input: "a", Head: "a1"}}},
 				openStep(4, "LEG-7/a/1/implementer/2", 3),
 				stepEnd(5, StepRecord{Task: "t", Place: 1, Role: Tester, Claim: cTester, Entry: 1, Result: ResultFailed, Record: "rec-t", Commit: "t1"}),
@@ -274,35 +273,35 @@ func olCases() []olCase {
 			whole:   refusedUnspent(superseded),
 		},
 		{
-			name:    "(iii) a report at step made current only by a refused start is refused HANDOFF_NOT_CURRENT_PHASE, spent",
+			// b's checker's run is of b's step 1, and b stands at its linter's step 2: rule 9a refuses
+			// the report before any task's run is read, so a's refused start makes nothing current.
+			name:    "(iii) b's checker's report beside a's refused start is of another step of b: refused HANDOFF_NOT_CURRENT_STEP, unspent",
 			start:   olRefused(),
 			report:  lateChecker2,
-			effects: []Effect{refuse(2, 409, "HANDOFF_NOT_CURRENT_PHASE", notCurrent)},
-			whole:   refusedSpent(olRefused()),
+			effects: []Effect{refuse(2, 409, "HANDOFF_NOT_CURRENT_STEP", bNotCurrentStep)},
+			whole:   refusedUnspent(olRefused()),
 		},
 		{
-			name:    "(iii) a report at step made current only by a held start is refused HANDOFF_NOT_CURRENT_PHASE, spent",
+			name:    "(iii) b's checker's report beside a's held start is of another step of b: refused HANDOFF_NOT_CURRENT_STEP, unspent",
 			start:   olHeld(),
 			report:  lateChecker2,
-			effects: []Effect{refuse(2, 409, "HANDOFF_NOT_CURRENT_PHASE", notCurrent)},
-			whole:   refusedSpent(olHeld()),
+			effects: []Effect{refuse(2, 409, "HANDOFF_NOT_CURRENT_STEP", bNotCurrentStep)},
+			whole:   refusedUnspent(olHeld()),
 		},
 		{
-			// a's owed start ran: it runs its step, so the checker is current at step, as today.
-			name:    "(iii) control: a task with its run makes its role current",
+			// a's owed start ran and a runs its checker's step; no other task's run makes b's report current.
+			name:    "(iii) b's checker's report beside a running its step is of another step of b: refused HANDOFF_NOT_CURRENT_STEP, unspent",
 			start:   withRun,
 			report:  lateChecker2,
-			effects: bTaken(2),
-			owed:    []Owed{olOwed(1, cChecker, "checker", 1, 3)},
-			task:    "b", at: 2, state: TaskDone,
+			effects: []Effect{refuse(2, 409, "HANDOFF_NOT_CURRENT_STEP", bNotCurrentStep)},
+			whole:   refusedUnspent(withRun),
 		},
 		{
-			// a, carried with no run and nothing owed, still runs its step.
-			name:    "(iii) control: a carried task with no run and nothing owed makes its role current",
+			name:    "(iii) b's checker's report beside a carried task is of another step of b: refused HANDOFF_NOT_CURRENT_STEP, unspent",
 			start:   carried,
 			report:  lateChecker2,
-			effects: bTaken(1),
-			task:    "b", at: 2, state: TaskDone,
+			effects: []Effect{refuse(1, 409, "HANDOFF_NOT_CURRENT_STEP", bNotCurrentStep)},
+			whole:   refusedUnspent(carried),
 		},
 		{
 			// Rule 8a: the report's entry is above the run's, and the only task at the checker's step
@@ -312,6 +311,33 @@ func olCases() []olCase {
 			report:  olReport("checker-a-ahead", cChecker, "checker", "a", 2, VerdictPass, "checked", 0),
 			effects: []Effect{refuse(2, 409, "HANDOFF_NOT_CURRENT_PHASE", notCurrent)},
 			whole:   refusedUnspent(olHeld()),
+		},
+		{
+			// Rule 8 reads runsAt: b's checker reports entry 3 against b's checker's run of entry 2.
+			// a, the one task at the checker's step, has a refused start there, so the checker runs no
+			// step: HANDOFF_NOT_CURRENT_PHASE, unspent.
+			name:    "(iii) rule 8: a report of another entry where only a refused start stands at its role is refused HANDOFF_NOT_CURRENT_PHASE, unspent",
+			start:   olRefused(),
+			report:  bAhead,
+			effects: []Effect{refuse(2, 409, "HANDOFF_NOT_CURRENT_PHASE", notCurrent)},
+			whole:   refusedUnspent(olRefused()),
+		},
+		{
+			// a's owed start ran: it runs its step, so the checker runs at step and rule 8 reads the
+			// entry: entry 3 is above the run's 2.
+			name:    "(iii) rule 8 control: a task with its run makes its role run: the entry above is refused HANDOFF_STALE_ENTRY",
+			start:   withRun,
+			report:  bAhead,
+			effects: []Effect{refuse(2, 409, "HANDOFF_STALE_ENTRY", bAheadWords)},
+			whole:   refusedUnspent(withRun),
+		},
+		{
+			// a, carried with no run and nothing owed, still runs its step.
+			name:    "(iii) rule 8 control: a carried task with no run and nothing owed makes its role run",
+			start:   carried,
+			report:  bAhead,
+			effects: []Effect{refuse(1, 409, "HANDOFF_STALE_ENTRY", bAheadWords)},
+			whole:   refusedUnspent(carried),
 		},
 	}
 }

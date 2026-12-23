@@ -4,14 +4,18 @@ import (
 	"context"
 	"errors"
 	"net"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 func seedOwnedSession(t *testing.T, server leftServer) {
@@ -35,8 +39,7 @@ func seedOwnedSession(t *testing.T, server leftServer) {
 // pgx preserves DialFunc in Config's copy, so routing the replacement needs no production seam.
 func TestOpeningSelectionFollowsAReopenedConnection(t *testing.T) {
 	t.Parallel()
-	docker := dockerFor(t, noDockerForLeftSettings)
-	servers := startLeftServers(t, docker, postgres16, postgres18)
+	servers := startLeftServers(t, postgres16, postgres18)
 	legacy, capable := servers[0], servers[1]
 	seedOwnedSession(t, legacy)
 	seedOwnedSession(t, capable)
@@ -46,7 +49,7 @@ func TestOpeningSelectionFollowsAReopenedConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	trace := &tracer{}
-	config.Tracer, config.DefaultQueryExecMode = trace, execMode
+	config.Tracer = trace
 	toCapable := false
 	config.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
 		if toCapable {
@@ -55,12 +58,13 @@ func TestOpeningSelectionFollowsAReopenedConnection(t *testing.T) {
 		}
 		return (&net.Dialer{}).DialContext(ctx, network, address)
 	}
-	raw, err := pgx.ConnectConfig(ctx, config)
+	dialled, err := pg.DialSessionStore(ctx, config, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn := &Conn{c: raw}
+	conn := &Conn{c: dialled}
 	t.Cleanup(func() { _ = conn.Close(ctx) })
+	first := raw(conn)
 	if conn.openingVersion != openingUnread {
 		t.Fatal("a fresh Conn did not start unread")
 	}
@@ -68,9 +72,9 @@ func TestOpeningSelectionFollowsAReopenedConnection(t *testing.T) {
 		trace.take()
 		content, found, err := Read(ctx, conn, podSessionFile)
 		sent, connects := trace.take()
-		want, version, cache := OpenRead16, "16.16", openingLegacy
+		want, version, cache := OpenRead16, postgres16.version, openingLegacy
 		if i == 1 {
-			want, version, cache = OpenRead17, "18.6", openingCapable
+			want, version, cache = OpenRead17, postgres18.version, openingCapable
 		}
 		if err != nil || !found || string(content) != session {
 			t.Fatalf("Read after physical selection %d = %q, %t, %v; want the original session whole", i, content, found, err)
@@ -78,28 +82,28 @@ func TestOpeningSelectionFollowsAReopenedConnection(t *testing.T) {
 		if connects != i || len(sent) == 0 || len(openings(sent)) != 1 || sent[0].sql != want || conn.openingVersion != cache || conn.IsClosed() {
 			t.Fatalf("selection %d: connects=%d openings=%v statements=%q cache=%d closed=%t", i, connects, openings(sent), texts(sent), conn.openingVersion, conn.IsClosed())
 		}
-		if got := postgresVersion(t, conn.c); got != version {
+		if got := postgresVersion(t, raw(conn)); got != version {
 			t.Fatalf("selection %d reached PostgreSQL %s, want %s", i, got, version)
 		}
-		if !alive(t, connectFor(t, server.admin), conn.c.PgConn().PID()) {
+		if !alive(t, connectFor(t, server.admin), raw(conn).PgConn().PID()) {
 			t.Fatal("the selected backend is not alive on its actual server")
 		}
 		// Another operation reuses the cached capability and the exact same physical backend.
-		pid, physical := conn.c.PgConn().PID(), conn.c
+		pid, physical := raw(conn).PgConn().PID(), raw(conn)
 		trace.take()
 		if at, ok, err := Written(ctx, conn, podSessionFile); err != nil || !ok || at.UnixMilli() != podSessionWritten {
 			t.Fatalf("Written on the selected backend = %v, %t, %v", at, ok, err)
 		}
 		reused, connects := trace.take()
-		if connects != 0 || conn.c != physical || conn.c.PgConn().PID() != pid || len(openings(reused)) != 1 || reused[0].sql != want {
+		if connects != 0 || raw(conn) != physical || raw(conn).PgConn().PID() != pid || len(openings(reused)) != 1 || reused[0].sql != want {
 			t.Fatal("cached selection did not keep the connection and matching whole opening")
 		}
 		if i == 0 {
 			toCapable = true
-			if err := raw.Close(ctx); err != nil {
+			if err := first.Close(ctx); err != nil {
 				t.Fatal(err)
 			}
-		} else if conn.c == raw || !raw.IsClosed() {
+		} else if raw(conn) == first || !first.IsClosed() {
 			t.Fatal("the Conn still holds the first physical connection, or left it open")
 		}
 	}
@@ -119,7 +123,7 @@ func TestOpeningSelectionFollowsAReopenedConnection(t *testing.T) {
 				t.Fatal(err)
 			}
 			trace := &tracer{}
-			config.Tracer, config.DefaultQueryExecMode = trace, execMode
+			config.Tracer = trace
 			replacing := false
 			config.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
 				if replacing {
@@ -127,12 +131,13 @@ func TestOpeningSelectionFollowsAReopenedConnection(t *testing.T) {
 				}
 				return (&net.Dialer{}).DialContext(ctx, network, address)
 			}
-			raw, err := pgx.ConnectConfig(ctx, config)
+			dialled, err := pg.DialSessionStore(ctx, config, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			conn := &Conn{c: raw}
+			conn := &Conn{c: dialled}
 			t.Cleanup(func() { _ = conn.Close(ctx) })
+			first := raw(conn)
 			admin := connectFor(t, legacy.admin)
 			trace.take()
 			trace.hook(func(c *pgx.Conn, sql string) {
@@ -145,15 +150,15 @@ func TestOpeningSelectionFollowsAReopenedConnection(t *testing.T) {
 			trace.hook(nil)
 			sent, connects := trace.take()
 			if !errors.Is(err, ErrOpeningMetadata) || !replacing || connects != 1 || len(openings(sent)) != 1 ||
-				conn.c == raw || !raw.IsClosed() || conn.IsClosed() || conn.openingVersion != openingUnread {
+				raw(conn) == first || !first.IsClosed() || conn.IsClosed() || conn.openingVersion != openingUnread {
 				t.Fatalf("replacement refusal=%v replaced=%t connects=%d openings=%v same=%t old-closed=%t new-closed=%t cache=%d",
-					err, replacing, connects, openings(sent), conn.c == raw, raw.IsClosed(), conn.IsClosed(), conn.openingVersion)
+					err, replacing, connects, openings(sent), raw(conn) == first, first.IsClosed(), conn.IsClosed(), conn.openingVersion)
 			}
-			replacement := conn.c
+			replacement := raw(conn)
 			if _, _, err := Read(ctx, conn, podSessionFile); !errors.Is(err, ErrOpeningMetadata) {
 				t.Fatalf("the same replacement's next Read = %v, want metadata refusal", err)
 			}
-			if sent, connects := trace.take(); len(sent) != 0 || connects != 0 || conn.c != replacement || conn.IsClosed() || conn.openingVersion != openingUnread {
+			if sent, connects := trace.take(); len(sent) != 0 || connects != 0 || raw(conn) != replacement || conn.IsClosed() || conn.openingVersion != openingUnread {
 				t.Fatal("the refusing replacement sent SQL, retried, closed or populated its cache")
 			}
 			if err := conn.Close(ctx); err != nil {
@@ -166,8 +171,7 @@ func TestOpeningSelectionFollowsAReopenedConnection(t *testing.T) {
 
 func TestTheOpeningStopsALeftTransactionTimeoutThroughAPool(t *testing.T) {
 	t.Parallel()
-	docker := dockerFor(t, noDockerForLeftSettings)
-	server := startLeftServers(t, docker, postgres18)[0]
+	server := startLeftServers(t, postgres18)[0]
 	startLeftPool(t, &server)
 	seedOwnedSession(t, server)
 	ctx := context.Background()
@@ -197,10 +201,10 @@ func TestTheOpeningStopsALeftTransactionTimeoutThroughAPool(t *testing.T) {
 		t.Run(operation, func(t *testing.T) {
 			trace := &tracer{}
 			conn := tracedConn(t, server.pooled, trace)
-			if got := conn.c.PgConn().ParameterStatus("server_version"); got != actual {
+			if got := raw(conn).PgConn().ParameterStatus("server_version"); got != actual {
 				t.Fatalf("the next pool client reports %q, actual %q", got, actual)
 			}
-			before, value, err := backendReads(ctx, conn.c, "current_setting('transaction_timeout')")
+			before, value, err := backendReads(ctx, raw(conn), "current_setting('transaction_timeout')")
 			if err != nil || before != pid || value != left {
 				t.Fatalf("pool did not reuse backend %d with timer %s: %d %q %v", pid, left, before, value, err)
 			}
@@ -222,7 +226,7 @@ func TestTheOpeningStopsALeftTransactionTimeoutThroughAPool(t *testing.T) {
 			}
 			trace.hook(nil)
 			sent, connects := trace.take()
-			after, value, err := backendReads(ctx, conn.c, "current_setting('transaction_timeout')")
+			after, value, err := backendReads(ctx, raw(conn), "current_setting('transaction_timeout')")
 			if err != nil || !paused || connects != 0 || after != pid || value != left || conn.IsClosed() || len(openings(sent)) != 1 {
 				t.Fatalf("pooled %s: pause=%t reconnects=%d backend=%d value=%q closed=%t error=%v; want same backend %d and %s",
 					operation, paused, connects, after, value, conn.IsClosed(), err, pid, left)
@@ -233,7 +237,7 @@ func TestTheOpeningStopsALeftTransactionTimeoutThroughAPool(t *testing.T) {
 			}
 			// The last matching completed work record correlates this operation on the reused backend.
 			mark := "pooled-opening-complete-" + operation
-			if _, err := conn.c.Exec(ctx, "SELECT '"+mark+"'"); err != nil {
+			if _, err := raw(conn).Exec(ctx, "SELECT '"+mark+"'"); err != nil {
 				t.Fatal(err)
 			}
 			text, err := completedOpening(readOwnedLog(t, server, mark), server.names.database, pid, sent[work].sql)
@@ -262,15 +266,15 @@ func TestTheOpeningStopsALeftTransactionTimeoutThroughAPool(t *testing.T) {
 				if err != failure || isolation != "read committed" || (access == "on") != read {
 					t.Fatalf("pooled callback: %v isolation=%q access=%q", err, isolation, access)
 				}
-				assertTimerRestored(t, conn.c, left)
-				tx, err := conn.c.BeginTx(ctx, pgx.TxOptions{BeginQuery: delayedOpening(t, openingFor(conn.c, read), pause)})
+				assertTimerRestored(t, raw(conn), left)
+				tx, err := raw(conn).BeginTx(ctx, pgx.TxOptions{BeginQuery: delayedOpening(t, openingFor(raw(conn), read), pause)})
 				if err != nil {
 					t.Fatal(err)
 				}
 				if err := tx.Rollback(ctx); err != nil {
 					t.Fatal(err)
 				}
-				assertTimerRestored(t, conn.c, left)
+				assertTimerRestored(t, raw(conn), left)
 			}
 		})
 	}
@@ -289,10 +293,13 @@ func mustConnectOwned(t *testing.T, address string) *Conn {
 	return conn
 }
 
+// psqlOnOwned runs the psql of the server's own tree on its socket, as postgres on names.database,
+// with PGAPPNAME=psql, and answers what psql wrote.
 func psqlOnOwned(server leftServer, args ...string) ([]byte, error) {
-	command := append([]string{"exec", "-e", "PGAPPNAME=psql", server.container, "psql", "-h", "/server", "-U", "postgres", "-d", server.names.database,
-		"-X", "-q", "-A", "-t"}, args...)
-	return exec.Command(server.docker, command...).CombinedOutput()
+	psql := exec.Command(server.psql, append([]string{"-h", server.socketDir, "-p", strconv.Itoa(leftServerPort), "-U", "postgres",
+		"-d", server.names.database, "-X", "-q", "-A", "-t"}, args...)...)
+	psql.Env = append(os.Environ(), "PGAPPNAME=psql")
+	return psql.CombinedOutput()
 }
 
 // psql receives each original constant as one -c argument, without interpolating or rewriting it.
@@ -300,17 +307,16 @@ func psqlOnOwned(server leftServer, args ...string) ([]byte, error) {
 // COMMIT and ROLLBACK by the rows another connection reads afterwards.
 func TestTheOpeningsArePlainSQLThatPsqlSendsAsTheyStand(t *testing.T) {
 	t.Parallel()
-	docker := dockerFor(t, noDockerForLeftSettings)
 	for _, fixture := range []postgresFixture{postgres16, postgres18} {
 		t.Run(fixture.version, func(t *testing.T) {
 			t.Parallel()
-			server := startLeftServers(t, docker, fixture)[0]
+			server := startLeftServers(t, fixture)[0]
 			admin := connectFor(t, server.admin)
 			if _, err := admin.Exec(context.Background(), "CREATE TABLE public.psql_opening_result (name text)"); err != nil {
 				t.Fatal(err)
 			}
 			for _, form := range openingForms {
-				if form.capable != (fixture.version == "18.6") {
+				if form.capable != (fixture == postgres18) {
 					continue
 				}
 				for _, ending := range []string{"COMMIT", "ROLLBACK"} {

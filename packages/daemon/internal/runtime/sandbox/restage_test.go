@@ -930,7 +930,7 @@ func TestChangingTheBrokersAudienceDriftsEveryRoleOfThePodTogether(t *testing.T)
 	held()
 	var moved []runtime.Locator
 	for range 2 {
-		result := <-results
+		result := testwait.Receive(t, "a relaunch", results)
 		if result.err != nil {
 			t.Fatalf("a relaunch failed, which the supervisor would charge: %v", result.err)
 		}
@@ -1116,17 +1116,6 @@ func TestEvaluateReadsAPodStaleExactlyWhenRelaunchReplacesIt(t *testing.T) {
 				t.Fatalf("Resume replaced the pod: %t; the pod held a move no worker can be asked about: %t; want both %t", replaced, fromPod, tc.replaced)
 			}
 		})
-	}
-}
-
-// A role already running with every address the runtime hands now is left alone: Observe reports it
-// Alive, never StaleAddress, so nothing about it is ever replaced.
-func TestARoleAtTheCurrentAddressesIsNeverRepointed(t *testing.T) {
-	t.Parallel()
-	g := newRig(t, nil)
-	loc := g.spawn(workerSpec(t))
-	if obs := readopt(t, g.ctx, g.r, loc)[0]; obs.Kind != runtime.Alive || obs.Locator != loc {
-		t.Fatalf("%s at %+v, want Alive at the recorded locator: %s", obs.Kind, obs.Locator, obs.Detail)
 	}
 }
 

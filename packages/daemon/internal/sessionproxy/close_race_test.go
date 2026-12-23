@@ -5,6 +5,8 @@ import (
 	"net"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // heldDialer is a dialer whose dials, once released, return a live connection whatever their
@@ -52,7 +54,7 @@ func TestALateDialDuringCloseIsClosedNotCopied(t *testing.T) {
 		t.Fatalf("dial the proxy: %v", err)
 	}
 	defer client.Close()
-	<-dialer.held
+	testwait.Receive(t, "the proxy's dial for the client", dialer.held)
 
 	began := time.Now()
 	closed := make(chan error, 1)

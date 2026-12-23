@@ -167,20 +167,6 @@ func newDispatch(t *testing.T, status, markdown string) *dispatchStandIn {
 	return d
 }
 
-// askField sets one field of the ask this stand-in answers with, and askAnswerField one field of
-// that ask's answer, so a test says only how its own case differs from an answered ask.
-func (d *dispatchStandIn) askField(name string, value any) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.ask["ask"].(map[string]any)[name] = value
-}
-
-func (d *dispatchStandIn) askAnswerField(name string, value any) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.ask["ask"].(map[string]any)["answer"].(map[string]any)[name] = value
-}
-
 func (d *dispatchStandIn) serve(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
 	d.calls = append(d.calls, dispatchCall{r.Method, r.URL.Path, r.Header.Get("Authorization")})
@@ -222,18 +208,6 @@ func (d *dispatchStandIn) got() []dispatchCall {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return append([]dispatchCall(nil), d.calls...)
-}
-
-// askReads is how many ask reads this stand-in got, which is what a test of a shared secret —
-// whose approver is nobody — reads to see that the judge asked Dispatch about no ask at all.
-func (d *dispatchStandIn) askReads() int {
-	reads := 0
-	for _, call := range d.got() {
-		if strings.HasPrefix(call.path, "/api/v1/asks/") {
-			reads++
-		}
-	}
-	return reads
 }
 
 // modelStandIn is a model endpoint speaking Chat Completions: it answers each call with the same
@@ -696,8 +670,6 @@ func (f *fakeRequests) ApplyJudgeDecision(ctx context.Context, recordID, modelID
 	if !standInWait(ctx, clk, reads) {
 		return requests.Decision{}, fmt.Errorf("%w: %v", requests.ErrProjectAccessUnavailable, ctx.Err())
 	}
-	// The transaction itself, which a cancelled context ends with the context's own error, as
-	// pgx's does.
 	if !standInWait(ctx, clk, commit) {
 		return requests.Decision{}, ctx.Err()
 	}
@@ -708,7 +680,7 @@ func (f *fakeRequests) ApplyJudgeDecision(ctx context.Context, recordID, modelID
 	defer f.mu.Unlock()
 	verdict := requests.JudgedGranted
 	if f.applyErr != nil {
-		verdict = "" // the transaction rolled back and wrote nothing
+		verdict = ""
 	}
 	f.applied = append(f.applied, f.written(judged, verdict))
 	if f.onApply != nil {
@@ -777,7 +749,7 @@ func (f *fakeRequests) DenyJudged(ctx context.Context, recordID, modelID string,
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	verdict := "" // the transaction rolled back and wrote nothing
+	verdict := ""
 	if f.denyErr == nil || f.denyCommits {
 		verdict, f.state = requests.JudgedRefused, "denied"
 	}

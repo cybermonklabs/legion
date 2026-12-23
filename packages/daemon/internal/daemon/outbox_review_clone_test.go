@@ -22,10 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// reviewCloneRemoval is an outbox whose acts are the ones given, the workspace removal row of an
-// issue whose linger expired, that issue's workspace, and the retired review clone an earlier
-// build kept for the issue's reviewer, with its `.jj` and a file, beside the supervisor and the
-// fake runtime the outbox's claims run on.
 type reviewCloneRemoval struct {
 	runner  *outbox
 	row     record.OutboxRow
@@ -69,8 +65,6 @@ func newReviewCloneRemoval(t *testing.T, acts workspaceActs) *reviewCloneRemoval
 	return &reviewCloneRemoval{runner: runner, row: row, working: working, review: review, sup: sup, rt: rt}
 }
 
-// gone fails t unless the retired review clone, and the name a removal moves it aside to, are
-// both gone.
 func (r *reviewCloneRemoval) gone(t *testing.T) {
 	t.Helper()
 	for _, gone := range []string{r.review, r.review + ".removing"} {
@@ -94,7 +88,7 @@ func TestAWorkspaceRemovalRemovesTheReviewCloneWithIt(t *testing.T) {
 	other := liveClaim(2, otherToken, rig.sup.deps.PluginContract)
 	other.Token, other.Project, other.Tree, other.Issue, other.Role = otherToken, "legion", "LEGION-209", "LEGION-209", claim.RoleImplementer
 	other.State = supervise.StateIdle
-	machine, _, err := rig.sup.Create(t.Context(), other, "")
+	machine, _, err := createPinnedForTest(t, rig.sup, t.Context(), other, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +124,7 @@ func TestAWorkspaceRemovalRemovesTheReviewCloneWithIt(t *testing.T) {
 	}
 }
 
-// A review role the deployment defines works in the issue's workspace, as the reviewer does, so
+// A review role the issue's plan defines works in the issue's workspace, as the reviewer does, so
 // the removal of that workspace, with the retired review clone beside it, waits while any such
 // role's claim of the issue still runs, and runs once every one of them has retired. Another
 // issue's retired clone stays.
@@ -162,7 +156,7 @@ func TestCustomReviewWorkKeepsTheWorkspaceUntilItsClaimRetires(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Key, Issue: issue.Key, Role: role, State: supervise.StateQueued}, "")
+		machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Key, Issue: issue.Key, Role: role, State: supervise.StateQueued}, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -204,9 +198,6 @@ func TestCustomReviewWorkKeepsTheWorkspaceUntilItsClaimRetires(t *testing.T) {
 	}
 }
 
-// answeringSwitch is a paneuser.Switch that answers each act at once with its done line, as a
-// helper that made the act answers, and records the op and the act of each request it is sent.
-// during, where set, runs while the act is in flight, before its answer.
 type answeringSwitch struct {
 	mu     sync.Mutex
 	ops    []string
@@ -226,7 +217,6 @@ func (s *answeringSwitch) Host(_ context.Context, op string, request any, answer
 	return answer([]byte(`{"kind":"` + paneuser.LineDone + `"}`))
 }
 
-// took is the op and the act of each request the daemon sent, in order.
 func (s *answeringSwitch) took() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -244,8 +234,6 @@ func TestAWorkspaceRemovalUnderAPaneUserRemovesTheReviewCloneInThisProcessUnderT
 	rig := newReviewCloneRemoval(t, newPaneActs(paneUserOf(t, rigPaneUser, host), nil, ""))
 	next := make(chan error, 1)
 	host.during = func() {
-		// The issue's turn is taken while the removal holds it, so it is the same turn, and the
-		// wait for it ends only once the removal lets it go.
 		turn, release := rig.runner.provisions.issues.take(rig.working.Dir)
 		go func() {
 			defer release()

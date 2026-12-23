@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -45,7 +46,7 @@ var memoryOverlays = []string{"/etc/legion-memory/memory.yml", "/etc/legion-memo
 
 // memoryDraw is the arm a tree the draw put in the memory group runs in, as a launch carries it
 // (runtime.SpawnSpec.Variants). The daemon's copy of the block's instructions is no part of an
-// arm: a launch names it among its prompt's own (runtime.PromptParts.VariantInstructionsPaths).
+// arm's overlays: a launch names it among its prompt's own (runtime.PromptParts.VariantInstructions).
 func memoryDraw() []runtime.Variant {
 	return []runtime.Variant{{Experiment: "memory", Name: "memory", ConfigFiles: memoryOverlays}}
 }
@@ -79,7 +80,7 @@ func TestAMemoryGroupPaneNamesTheMemoryOverlaysLast(t *testing.T) {
 	f := memoryRuntime(t, stateDir, memoryOverlays)
 	spec := f.spec(t, claim.RoleTester)
 	spec.Variants = memoryDraw()
-	spec.Prompt.VariantInstructionsPaths = []string{instructions}
+	spec.Prompt.VariantInstructions = []runtime.VariantInstruction{{Experiment: "memory", Arm: "memory", Path: instructions}}
 
 	argv, pairs := newWindow(t, f, spec)
 	want := "PI_CONFIG_FILES=/etc/legion-operator/overlay.yml:/etc/legion-operator/tester.yml:" +
@@ -90,6 +91,15 @@ func TestAMemoryGroupPaneNamesTheMemoryOverlaysLast(t *testing.T) {
 	want = "You are the stand-in.\n\n# Memory instructions (omp)\n\nRead the tree's memory."
 	if prompt := panePrompt(t, claim.RoleTester, argv); prompt != want {
 		t.Errorf("the memory pane's system prompt =\n%s\nwant\n%s", prompt, want)
+	}
+	path := filepath.Join(runtime.SecretsDir(stateDir), runtime.ClaimFile(spec.Claim, runtime.SystemPromptFile+runtime.SystemPromptArmsSuffix))
+	if slices.ContainsFunc(pairs, func(pair string) bool {
+		return strings.HasPrefix(pair, runtime.SystemPromptArmsVariable+"=")
+	}) {
+		t.Error("the legacy memory pane was given an arm span manifest")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("legacy memory manifest %s: want no file, stat returned %v", path, err)
 	}
 }
 
@@ -163,7 +173,7 @@ func TestAMissingMemoryInstructionsRefusesTheLaunch(t *testing.T) {
 	spec := f.spec(t, claim.RoleTester)
 	absent := filepath.Join(t.TempDir(), "absent.md")
 	spec.Variants = memoryDraw()
-	spec.Prompt.VariantInstructionsPaths = []string{absent}
+	spec.Prompt.VariantInstructions = []runtime.VariantInstruction{{Experiment: "memory", Arm: "memory", Path: absent}}
 	if _, err := f.Spawn(context.Background(), spec); err == nil {
 		t.Fatal("a launch over a missing memory instructions file was not refused")
 	}

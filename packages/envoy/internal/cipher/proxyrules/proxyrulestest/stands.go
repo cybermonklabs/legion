@@ -29,7 +29,6 @@ import (
 )
 
 type GoogleOptions struct {
-	AccessToken string
 	// Lifetime is the answer's expires_in, and zero is an hour. A check that drives a minted
 	// value to within the proxy's five-minute margin names a lifetime of minutes here.
 	Lifetime time.Duration
@@ -59,14 +58,7 @@ func (g *GoogleStand) Answer(w http.ResponseWriter, _ *http.Request, seen Reques
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid_request"})
 		return true
 	}
-	// A fresh token for each refresh, numbered, so a caller can tell one mint from the next:
-	// Google answers a new access token every time, and a check that a value was minted again
-	// cannot read a stand-in that answers one fixed string. AccessToken fixes it where a row
-	// wants the same answer twice.
-	token := g.options.AccessToken
-	if token == "" {
-		token = fmt.Sprintf("the-stand-in-google-access-token-%d", g.refreshes.Add(1))
-	}
+	token := fmt.Sprintf("the-stand-in-google-access-token-%d", g.refreshes.Add(1))
 	lifetime := g.options.Lifetime
 	if lifetime <= 0 {
 		lifetime = time.Hour
@@ -195,13 +187,11 @@ func configuration(w http.ResponseWriter, seen Request, tenant string) {
 		"request_uri_parameter_supported": false,
 		"http_logout_supported":           true,
 		"frontchannel_logout_supported":   true,
-		// The three a cloud's own metadata is read from, each this stand's own: the CLI reads
-		// them to tell which cloud it is speaking to.
-		"tenant_region_scope":   "NA",
-		"cloud_instance_name":   seen.Host,
-		"cloud_graph_host_name": seen.Host,
-		"msgraph_host":          seen.Host,
-		"rbac_url":              "https://" + seen.Host,
+		"tenant_region_scope":             "NA",
+		"cloud_instance_name":             seen.Host,
+		"cloud_graph_host_name":           seen.Host,
+		"msgraph_host":                    seen.Host,
+		"rbac_url":                        "https://" + seen.Host,
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(doc)
@@ -323,8 +313,6 @@ func (a *AzureResourceStand) Answer(w http.ResponseWriter, _ *http.Request, seen
 			"state":          "Enabled",
 		}}}
 	case strings.HasPrefix(seen.Path, "/subscriptions/"):
-		// Everything under one subscription - its resource groups, its providers - is empty:
-		// what a check drives here is the call and the token it carried, never a resource.
 		doc = map[string]any{"value": []any{}}
 	default:
 		return false
@@ -768,13 +756,6 @@ func dispatchError(w http.ResponseWriter, status int, code, message string) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": message, "code": code})
 }
 
-// MetadataOptions is what a MetadataStand answers with.
-type MetadataOptions struct {
-	// Token is the identity token every ask is answered with, and "" is a stand-in token of
-	// its own.
-	Token string
-}
-
 // MetadataStand is the Compute Engine metadata server a machine reads its own Google identity
 // token from (internal/googleidentity): GET
 // /computeMetadata/v1/instance/service-accounts/default/identity, answered with the token as
@@ -785,12 +766,10 @@ type MetadataOptions struct {
 // That is the whole of what that reader asks of a metadata server, so pointing GCE_METADATA_HOST
 // at one of these is what lets a local stack run the production credential path itself rather
 // than a test-only setting standing beside it.
-type MetadataStand struct {
-	options MetadataOptions
-}
+type MetadataStand struct{}
 
 // NewMetadataStand builds one. Install it with Service.AnswerWith(stand.Answer).
-func NewMetadataStand(o MetadataOptions) *MetadataStand { return &MetadataStand{options: o} }
+func NewMetadataStand() *MetadataStand { return &MetadataStand{} }
 
 // metadataIdentityPath is where the instance's default service account's identity token is
 // minted, the path internal/googleidentity asks for.
@@ -806,11 +785,7 @@ func (m *MetadataStand) Answer(w http.ResponseWriter, _ *http.Request, seen Requ
 		http.Error(w, "the stand-in metadata server takes the header Metadata-Flavor: Google", http.StatusForbidden)
 		return true
 	}
-	token := m.options.Token
-	if token == "" {
-		token = "the-stand-in-google-identity-token"
-	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	_, _ = io.WriteString(w, token)
+	_, _ = io.WriteString(w, "the-stand-in-google-identity-token")
 	return true
 }

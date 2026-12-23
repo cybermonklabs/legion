@@ -158,7 +158,7 @@
             "schema": {
               "allOf": [
                 {
-                  "$ref": "#/components/schemas/AskWithTrees"
+                  "$ref": "#/components/schemas/AskMentionResponse"
                 },
                 {
                   "properties": {

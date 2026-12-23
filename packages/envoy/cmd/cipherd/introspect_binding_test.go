@@ -1,7 +1,3 @@
-// introspect_binding_test.go drives BROKER_EXCHANGE_INTROSPECTORS on the REAL compiled broker, on
-// a real Postgres, against a local OpenID issuer standing in for the cluster's: a row bound to one
-// listed account mints tokens that read back live to that account alone, and a row bound to none
-// mints tokens that read back live to every listed account, as before the setting.
 package main
 
 import (

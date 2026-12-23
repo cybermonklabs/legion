@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/vcs"
 )
 
-// Detect takes the innermost checkout: a git worktree made inside a jj workspace is that git
-// worktree, and a jj workspace inside a git checkout's tree is that jj workspace.
 func TestDetectTakesTheInnermostCheckout(t *testing.T) {
 	testrepo.RequireJJ(t)
 	testrepo.Isolate(t)
@@ -38,8 +36,8 @@ func TestDetectTakesTheInnermostCheckout(t *testing.T) {
 			t.Fatal(err)
 		}
 		root, _ := filepath.EvalSymlinks(sub)
-		if co.Root() != root || co.DefaultTarget() != "main@origin" {
-			t.Fatalf("Detect(%s) = root %s, target %s; want the jj workspace, target main@origin", sub, co.Root(), co.DefaultTarget())
+		if co.Root() != root || co.DefaultTarget() != `remote_bookmarks(exact:"main", exact:"origin")` {
+			t.Fatalf("Detect(%s) = root %s, target %s; want the jj workspace and origin's main branch", sub, co.Root(), co.DefaultTarget())
 		}
 	})
 }

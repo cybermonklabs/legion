@@ -63,16 +63,11 @@ func (r *outageRig) RoundTrip(*http.Request) (*http.Response, error) {
 	defer r.mu.Unlock()
 	at := r.now
 	if r.firstWait == 0 {
-		// The renewal that grants the lease, before the outage and before any wait.
 		return r.granted(), nil
 	}
 	i := len(r.attempts)
 	r.attempts = append(r.attempts, leasetime.Attempt{At: at, Failed: at})
 	if at >= r.gapStart() && at < r.gapEnd() {
-		// No broker serves, and this renewal takes the delay the model's worst outage gave it
-		// to fail: nothing when the connection is refused, the whole client timeout when the
-		// outage black-holes it, and anything between when a proxy gives up on it or a
-		// terminating pod resets it.
 		var delay time.Duration
 		if i < len(r.delays) {
 			delay = min(max(r.delays[i], 0), r.timeout)
@@ -84,13 +79,8 @@ func (r *outageRig) RoundTrip(*http.Request) (*http.Response, error) {
 		}
 		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
 	}
-	// A broker serves. The renewal is the one the model's walk ends on either way, so it failed
-	// at no instant; whether the broker renews it or answers ENROLLMENT_NOT_LIVE is what the
-	// lease, rather than the outage, decides.
 	r.attempts[i].Failed = 0
 	if at >= r.expires() {
-		// Its first sweep ended this enrollment: the gap was short enough to count as a broker
-		// serving, so none of it was given back.
 		return r.notLive(), nil
 	}
 	r.renewed, r.renewedOK = at, true
@@ -163,6 +153,7 @@ func (c outageClock) Sleep(ctx context.Context, d time.Duration) error {
 	return c.rig.sleep(ctx, d, c.cancel, c.t)
 }
 
+// If this test fails because it is brittle, delete it.
 // TestRenewLoopOutlivesAnOutageOnlyAtTheLeaseBound drives the real renewLoop through the worst
 // outage of leasetime.NotServingSweeps sweeps the model found for this renewer, at one lease
 // below its floor and one above it, each far enough from the boundary that what a third of the
@@ -171,15 +162,12 @@ func (c outageClock) Sleep(ctx context.Context, d time.Duration) error {
 // their session was gone; above it, it renews. The walk it
 // takes is asserted instant by instant against the model config.Load refuses by, so the two can
 // never say different things about the same renewer.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:69).
 func TestRenewLoopOutlivesAnOutageOnlyAtTheLeaseBound(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:69).
 	const sweep = 10 * time.Second
 	model := leasetime.Production()
 	floor := model.ShortestFor(leasetime.RenewerAgentSecrets, sweep)
-	// A lease exactly at the floor renews one instant inside it, where the nanoseconds a third of
-	// the lease drops in its division (RenewAfter) decide the row. Each lease below is far enough
-	// from the floor that nothing so small carries it across, and minMargin checks that against
-	// the model rather than assuming it.
 	const minMargin = time.Second
 	for _, c := range []struct {
 		what     string
@@ -232,10 +220,6 @@ func TestRenewLoopOutlivesAnOutageOnlyAtTheLeaseBound(t *testing.T) {
 			if got := renewLoop(ctx, client, signer, enrollmentID, "", model, io.Discard, clk); got != c.wantExit {
 				t.Fatalf("renew loop exit = %d, want %d", got, c.wantExit)
 			}
-			// The renewer reads its lease on the rig's clock, so it works to the lease granted and
-			// its first wait is a third of it, to the nanosecond. Its walk is the model's at three
-			// times that wait, and each lease above is minMargin from the boundary, far more than
-			// the division drops, so which side of it the lease falls on is the same either way.
 			if want := leasetime.RenewAfter(c.lease); rig.firstWait != want {
 				t.Fatalf("the renewer waited %v after a lease of %v, want a third of it, %v", rig.firstWait, c.lease, want)
 			}

@@ -8,17 +8,10 @@ import (
 	"strings"
 )
 
-// airlockDir is the airlock's proxy port, whose refusals its own recorder writes (refuse in its
-// bound.go, record in its record.go), as answer.Middleware records the API port's.
 const airlockDir = envoyDir + "/internal/cipher/proxy"
 
-// refusalDirs is the packages checkRefusalWrites reads, in the order it lists their problems.
 var refusalDirs = []string{apiDir, approvalDir, airlockDir}
 
-// writerKey names a function of one package as refgen can name it with no type checker: the
-// type its receiver is declared on ("" for a function) and its name. The name alone is not
-// enough: proxy declares Write, Read and Close on more than one type, which is also why
-// source.funcs, keyed by the name, holds those names as ambiguous and resolves none of them.
 type writerKey struct{ recv, name string }
 
 func (k writerKey) String() string {
@@ -28,55 +21,17 @@ func (k writerKey) String() string {
 	return k.recv + "." + k.name
 }
 
-// registeredWriters is, for each package whose refusals a recorder records, each function that
-// writes one of them with the code the refusal's line and its count name: in the API package
-// writeError, writePageRefusal, writeLifetimeRefusal and writeSuccessorRefusal, whose JSON bodies
-// carry the code, and writeHoldRefusal, the NATS writer hold's, whose body carries it in error; on the approval page
-// writeMessage, which notes the code each call passes it (answer.NoteCode); on the airlock's
-// proxy port Server.refuse, which writes the port's refusal line itself (its 407,
-// refuseCredential, is a call of refuse and writes nothing of its own). A status from 400 to 499
-// reaches the wire only as the status argument of one of these, and what one writes in its own
-// body is its own. The API package also has a registered writer that is no function: the Status
-// field of an oauth.Refusal composite, which oauth.WriteRefusal writes with its code in a package
-// this rule does not read; a composite literal is no write, so the rule has nothing of it to
-// check.
-//
-// A table is needed for the reason pageAnswerers is one: refgen parses with go/ast and runs no
-// type checker, so it names a writer by its package, its receiver and its name.
 var registeredWriters = map[string][]writerKey{
-	apiDir:      {{"", "writeError"}, {"", "writePageRefusal"}, {"", "writeHoldRefusal"}, {"", "writeLifetimeRefusal"}, {"", "writeSuccessorRefusal"}},
+	apiDir:      {{"", "writeError"}, {"", "writePageRefusal"}, {"", "writeHoldRefusal"}, {"", "writeLifetimeRefusal"}, {"", "writeSuccessorRefusal"}, {"", "writeSessionRefusal"}},
 	approvalDir: {{"", "writeMessage"}},
 	airlockDir:  {{"Server", "refuse"}},
 }
 
-// forwardingWrites is each write checkRefusalWrites leaves out, because the status it writes is
-// not the broker's own: proxy's statusWriter.WriteHeader, which only httputil.ReverseProxy
-// calls, with the status the upstream answered; answerWriter.WriteHeader, the airlock
-// recorder's wrapper, which records the status its handler wrote and forwards it as it came; and
-// the API's writeCarried, which writes the status GitHub answered an App operation with, noted as
-// carried so its recorder counts it GitHub's (answer.Recorder.NoteCarried).
 var forwardingWrites = map[string][]writerKey{
 	apiDir:     {{"", "writeCarried"}},
 	airlockDir: {{"statusWriter", "WriteHeader"}, {"answerWriter", "WriteHeader"}},
 }
 
-// checkRefusalWrites refuses a refusal its port's recorder would record without the code a
-// registered writer names: in each package of refusalDirs, outside the body of every
-// registeredWriters and forwardingWrites function, each of the forms below by which net/http
-// writes a 4xx. It does not see a server with no handler, a raw 4xx status line written on a
-// hijacked connection, or a 4xx a writer in another package writes. A raw write
-// (w.WriteHeader(status), or as a method expression http.ResponseWriter.WriteHeader(w, status),
-// http.Error(w, message, status), http.Redirect(w, r, url, status) or
-// http.RedirectHandler(url, status)) is refused when its status is from 400 to 499 or is one
-// refgen cannot read as a constant. A status that is the enclosing function's own parameter is
-// followed to each call of that function, and one a local variable holds to each value it is
-// assigned; a status only returned or compared writes nothing, and is not read. A raw write
-// taken as a value rather than called is refused, since refgen cannot follow its calls, and so
-// is every name of netWrites, called or not, each of which writes a 4xx no argument names, but a
-// pointer to a ServeMux on the API port (muxPorts). A name of net/http is read by the name its
-// file imports net/http by, an alias or http, and an import of it as . or _, which names none, is
-// refused. Each problem names the file and line of the status, and of the write when the status
-// is on another line.
 func checkRefusalWrites(root string) error {
 	var problems []string
 	for _, dir := range refusalDirs {
@@ -89,32 +44,21 @@ func checkRefusalWrites(root string) error {
 	return refusedAt(problems)
 }
 
-// writes is one package read for checkRefusalWrites: its functions, every call in it, every value
-// each function's local variables are assigned and every reference netName judges (a name of
-// netWrites, or a raw write taken as a value), each with the function it is in.
 type writes struct {
-	src   *source
-	decls map[writerKey]*ast.FuncDecl
-	calls []callSite
-	// assigned is every value a name is assigned in each function, its function literals'
-	// assignments included, since a literal assigns the variables it closes over.
-	assigned map[*ast.FuncDecl]map[string][]assignment
-	// identUses and selectorUses are each reference to a name that is no call of it: a function
-	// taken as a value, or a method value.
+	src                     *source
+	decls                   map[writerKey]*ast.FuncDecl
+	calls                   []callSite
+	assigned                map[*ast.FuncDecl]map[string][]assignment
 	identUses, selectorUses map[string][]ast.Node
 	netRefs                 []netRef
-	// httpNames is each name a file of the package imports net/http by: an import's alias, or
-	// http; unnamedImports is each import of it as . or _, which names none.
-	httpNames      map[*ast.File]map[string]bool
-	unnamedImports []*ast.ImportSpec
-	skipped        map[*ast.FuncDecl]bool // the bodies the rule does not read
-	following      map[local]bool         // the names being read, so a cycle ends
-	seen           map[string]bool
-	problems       []string
+	httpNames               map[*ast.File]map[string]bool
+	unnamedImports          []*ast.ImportSpec
+	skipped                 map[*ast.FuncDecl]bool
+	following               map[local]bool
+	seen                    map[string]bool
+	problems                []string
 }
 
-// scope is where a node sits: the file holding it, the function declaring it (nil at package
-// level) and the function literals around it, outermost first.
 type scope struct {
 	file *ast.File
 	fn   *ast.FuncDecl
@@ -126,35 +70,25 @@ type callSite struct {
 	scope
 }
 
-// assignment is one value a function's variable is assigned; value is nil when refgen cannot pair
-// one with the name (a, b := f(), n += 1, a range variable).
 type assignment struct {
 	name  *ast.Ident
 	value ast.Expr
 	scope
 }
 
-// local is a name as one function reads it.
 type local struct {
 	fn   *ast.FuncDecl
 	name string
 }
 
-// write is one raw write the rule reads: its callee as written, and where it is.
 type write struct{ what, at string }
 
-// netRef is one reference netName judges, and where it is: a name of netWrites, or a raw write
-// taken as a value rather than called.
 type netRef struct {
-	sel *ast.SelectorExpr
-	// pointer is whether a pointer type holds the name (*http.ServeMux), which builds no value of
-	// it.
+	sel     *ast.SelectorExpr
 	pointer bool
 	scope
 }
 
-// readWrites walks every declaration of src itself, rather than through source.funcs, which
-// resolves no name a package declares on two types.
 func readWrites(src *source) *writes {
 	w := &writes{
 		src:          src,
@@ -184,9 +118,6 @@ func readWrites(src *source) *writes {
 		}
 	}
 	for _, f := range src.files {
-		// callee and declared are the nodes no reference is read from: each call's callee, and
-		// each name being declared, and each selector's field or method name; httpNames is the
-		// names this file imports net/http by.
 		callee := map[ast.Node]bool{}
 		declared := map[*ast.Ident]bool{}
 		httpNames := w.httpNames[f]
@@ -283,11 +214,10 @@ func readWrites(src *source) *writes {
 	return w
 }
 
-// assign records that name, at the innermost node of stack, is assigned value there.
 func (w *writes) assign(stack []ast.Node, name *ast.Ident, value ast.Expr) {
 	sc := scopeOf(stack)
 	if sc.fn == nil {
-		return // a package-level variable, which constant does not read
+		return
 	}
 	if w.assigned[sc.fn] == nil {
 		w.assigned[sc.fn] = map[string][]assignment{}
@@ -310,7 +240,6 @@ func scopeOf(stack []ast.Node) scope {
 	return sc
 }
 
-// keyOf is fn's receiver type and name.
 func keyOf(fn *ast.FuncDecl) writerKey {
 	k := writerKey{name: fn.Name.Name}
 	if fn.Recv == nil || len(fn.Recv.List) != 1 {
@@ -332,7 +261,6 @@ func keyOf(fn *ast.FuncDecl) writerKey {
 	return k
 }
 
-// check lists every problem of the package's writes.
 func (w *writes) check() []string {
 	dir := w.src.dir
 	for _, table := range []struct {
@@ -366,19 +294,12 @@ func (w *writes) check() []string {
 	return w.problems
 }
 
-// rawWrites is each function of net/http that writes the status one of its arguments holds: how
-// many arguments it takes, and which of them is the status. w.WriteHeader(status), a method, is
-// read by its name on any receiver.
 var rawWrites = map[string]struct{ args, status int }{
 	"Error":           {3, 2},
 	"Redirect":        {4, 3},
 	"RedirectHandler": {2, 1},
 }
 
-// rawWrite is the status a raw write in sc writes: w.WriteHeader(status), the same method called
-// as a method expression with its receiver first (http.ResponseWriter.WriteHeader(w, status),
-// (*T).WriteHeader(t, status)), or the status argument of a call of rawWrites (http.Error(w,
-// message, status), http.Redirect(w, r, url, status), http.RedirectHandler(url, status)).
 func (w *writes) rawWrite(call *ast.CallExpr, sc scope) (ast.Expr, bool) {
 	sel, ok := call.Fun.(*ast.SelectorExpr)
 	if !ok {
@@ -393,26 +314,13 @@ func (w *writes) rawWrite(call *ast.CallExpr, sc scope) (ast.Expr, bool) {
 	return nil, false
 }
 
-// isHTTP reports whether sel, in file, names a name of net/http: whether it is qualified by a
-// name file imports net/http by.
 func (w *writes) isHTTP(sel *ast.SelectorExpr, file *ast.File) bool {
 	pkg, ok := sel.X.(*ast.Ident)
 	return ok && w.httpNames[file][pkg.Name]
 }
 
-// The 4xx a ServeMux writes of its own: 400 to a request for "*", 404 to a path none of its
-// patterns matches, and 405 to a method none of the patterns matching the path names.
 const muxWrites = "a ServeMux, which writes a fixed 400, 404 or 405 of its own"
 
-// netWrites is each name of net/http that writes a 4xx no argument of a call names, and what it
-// writes, completing "<name>, outside a registered writer, ...". Each is refused wherever it is
-// named outside a registered writer, since a handler it returns or a function taken as a value
-// writes as its call does: a fixed 4xx net/http writes of its own, or a status it chooses as it
-// serves a file or a range, which refgen cannot read. A mux writes its own from a value of its
-// type, which a reference builds unless a pointer type holds it, a pointer being handed a mux
-// built and served elsewhere, which is accepted on the API port alone (muxPorts). A
-// CrossOriginProtection's 403 is written by the handler it wraps around the package's own, so one
-// is refused however the package holds it.
 var netWrites = map[string]string{
 	"NotFound":                 "writes a fixed 404",
 	"NotFoundHandler":          "is a handler that writes a fixed 404",
@@ -431,18 +339,8 @@ var netWrites = map[string]string{
 	"NewCrossOriginProtection": "builds a CrossOriginProtection, whose Handler writes a fixed 403 of its own",
 }
 
-// muxPorts is each package of the API port, whose answers answer.Middleware records, a mux's own
-// 400, 404 and 405 among them: api.Register mounts the API's routes and the approval page's on the
-// mux cmd/cipherd builds and serves behind it, so a pointer to a ServeMux there is that mux handed
-// in, and writes nothing the port does not record. The airlock's proxy port records only what
-// Server.refuse writes, so a mux it were handed would answer its own 400, 404 and 405 with no
-// line, and none is accepted there.
 var muxPorts = map[string]bool{apiDir: true, approvalDir: true}
 
-// netName checks ref, outside every registered writer: a name of netWrites, refused wherever it
-// is named but for a pointer to a ServeMux on the API port (muxPorts); or a raw write taken as a
-// value rather than called, refused since refgen cannot follow the value's calls to read their
-// status.
 func (w *writes) netName(ref netRef) {
 	name := ref.sel.Sel.Name
 	at, what, writers := w.src.at(ref.sel), w.src.text(ref.sel), oneOf(registeredWriters[w.src.dir])
@@ -457,8 +355,6 @@ func (w *writes) netName(ref netRef) {
 	}
 }
 
-// status reads e, a status that sc holds and that reaches the write wr: a literal or an
-// http.Status constant is checked, a name is read further, and anything else cannot be read.
 func (w *writes) status(e ast.Expr, sc scope, wr write) {
 	switch x := e.(type) {
 	case *ast.ParenExpr:
@@ -481,10 +377,6 @@ func (w *writes) status(e ast.Expr, sc scope, wr write) {
 	w.unreadable(e, wr, "")
 }
 
-// name reads a status a name holds: a parameter of the function declaring it through each call
-// of that function, a local variable through each value it is assigned, and a package-level
-// constant through its value. A parameter of a function literal cannot be read, since nothing
-// names the literal's calls.
 func (w *writes) name(id *ast.Ident, sc scope, wr write) {
 	for i := len(sc.lits) - 1; i >= 0; i-- {
 		if _, _, ok := paramAt(sc.lits[i].Type.Params, id.Name); ok {
@@ -494,7 +386,7 @@ func (w *writes) name(id *ast.Ident, sc scope, wr write) {
 	}
 	key := local{sc.fn, id.Name}
 	if w.following[key] {
-		return // already being read, further up this same chain
+		return
 	}
 	w.following[key] = true
 	defer delete(w.following, key)
@@ -521,10 +413,6 @@ func (w *writes) name(id *ast.Ident, sc scope, wr write) {
 	w.unreadable(id, wr, "")
 }
 
-// callers reads the status fn's parameter i (id where wr writes it, declared in field) holds
-// from each call of fn in the package, where each call is. A call inside a registered writer is
-// that writer's own. A function whose calls refgen cannot all see - an exported one, one taken
-// as a value - cannot be read.
 func (w *writes) callers(fn *ast.FuncDecl, i int, field *ast.Field, id *ast.Ident, wr write) {
 	key := keyOf(fn)
 	if _, variadic := field.Type.(*ast.Ellipsis); variadic {
@@ -555,9 +443,6 @@ func (w *writes) callers(fn *ast.FuncDecl, i int, field *ast.Field, id *ast.Iden
 	}
 }
 
-// calls reports whether call may call fn: by its name, a function's as an identifier and a
-// method's as a selector. With no type checker a method's name is matched on any receiver, so a
-// call of another type's method of that name is read as well.
 func calls(call *ast.CallExpr, fn *ast.FuncDecl) bool {
 	switch f := call.Fun.(type) {
 	case *ast.Ident:
@@ -568,7 +453,6 @@ func calls(call *ast.CallExpr, fn *ast.FuncDecl) bool {
 	return false
 }
 
-// paramAt is the position of the parameter name in params, and the field declaring it.
 func paramAt(params *ast.FieldList, name string) (int, *ast.Field, bool) {
 	if params == nil {
 		return 0, nil, false
@@ -589,7 +473,6 @@ func paramAt(params *ast.FieldList, name string) (int, *ast.Field, bool) {
 	return 0, nil, false
 }
 
-// constant is the value a package-level constant is declared with.
 func (w *writes) constant(name string) (ast.Expr, bool) {
 	for spec := range w.src.specs(token.CONST) {
 		vs := spec.(*ast.ValueSpec)
@@ -602,7 +485,6 @@ func (w *writes) constant(name string) (ast.Expr, bool) {
 	return nil, false
 }
 
-// code checks one status e is, which reaches the write wr.
 func (w *writes) code(code int, e ast.Expr, wr write) {
 	if code < 400 || code > 499 {
 		return
@@ -615,8 +497,6 @@ func (w *writes) code(code int, e ast.Expr, wr write) {
 	w.refuse(fmt.Sprintf("%s: %s is %d, which %s at %s writes outside a registered writer; a refusal is written through %s", at, w.src.text(e), code, wr.what, wr.at, writers))
 }
 
-// unreadable records a status e that refgen cannot read as a constant, which reaches the write
-// wr; why, when it is not empty, says what stops it.
 func (w *writes) unreadable(e ast.Expr, wr write, why string) {
 	if why != "" {
 		why = ": " + why
@@ -636,7 +516,6 @@ func (w *writes) refuse(problem string) {
 	}
 }
 
-// oneOf is "a", "a or b", "a, b or c".
 func oneOf(keys []writerKey) string {
 	names := make([]string, len(keys))
 	for i, k := range keys {

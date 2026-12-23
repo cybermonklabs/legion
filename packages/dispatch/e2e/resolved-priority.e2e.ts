@@ -16,7 +16,7 @@
  */
 import { mkdirSync } from "node:fs";
 
-import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import {
   createAsk,
   createComment,
@@ -34,8 +34,6 @@ import { withIssuePage } from "./issue-page-option";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
-/** The titles of the tree both rows seed, each unlike the others, so no create of the seed or
- *  of a row meets the near-copy check of another. */
 const TITLES = {
   root: "Rotate every signing key",
   child: "Revoke the leaked deploy token",
@@ -47,30 +45,17 @@ const TITLES = {
   none: "Tidy the onboarding guide",
 } as const;
 
-/** The issues both rows read, by what each is in the tree. */
 interface Tree {
-  /** CORE-1, a root at its own P0. */
   readonly root: string;
-  /** A child of `root` with no priority of its own: P0 from `root`. */
   readonly child: string;
-  /** A middle under `root` at its own P2. */
   readonly ownP2: string;
-  /** A child of `ownP2` with no priority of its own: P2 from `ownP2`, though its root is P0. */
   readonly ownP2Child: string;
-  /** A root at its own P1. */
   readonly p1Root: string;
-  /** A middle under `p1Root` at its own P0. */
   readonly ownP0: string;
-  /** A child of `ownP0` with no priority of its own: P0 from `ownP0`, though its root is P1. */
   readonly ownP0Child: string;
-  /** A root with no priority, which nothing above it gives one. */
   readonly none: string;
 }
 
-/** The tree, written by alice, whose browser sign-in holds p0, one issue after another, so the
- *  P0 root is CORE-1 as the plan's words name it. The middles are what tell the nearest issue's
- *  priority from the root's: a rule of the root alone reads `ownP2Child` as P0 and `ownP0Child`
- *  as P1. */
 async function seedTree(): Promise<Tree> {
   await createProject({ key: "CORE", name: "Core" });
   const root = await createIssue({ priority: 0, project: "CORE", title: TITLES.root });
@@ -115,21 +100,14 @@ async function seedTree(): Promise<Tree> {
   };
 }
 
-/** The desktop the issue pages, the issues table and the Inbox are read at. */
 const WIDE = { height: 900, width: 1440 } as const;
 
-/** The board's width, at which its seven open columns stand side by side in each lane, as
- *  `board.e2e.ts` reads them. */
 const BOARD = { height: 900, width: 1920 } as const;
 
-/** What a surface draws for a priority `level` that comes from the issue `from`. */
 function inherited(level: string, from: string): string {
   return `${level} · from ${from}`;
 }
 
-/** That today's issue page of `key` draws, in its header's priority control, the priority
- *  `level` and the issue `from` it comes from, with that issue's key a link to its page. The
- *  control is held to be in the header first, so a header that drew none fails as that. */
 async function expectPageControl(
   page: Page,
   key: string,
@@ -149,7 +127,6 @@ async function expectPageControl(
   ).toHaveAttribute("href", `/issues/${from}`);
 }
 
-/** The keys of the project's issues table, in the order it draws them. */
 function tableKeys(page: Page): Promise<string[]> {
   return page
     .locator("[data-issue-row]")
@@ -157,7 +134,6 @@ function tableKeys(page: Page): Promise<string[]> {
 }
 
 // SLOW(>=2s): eight issues, three asks and a comment seeded, then three issue pages, the board,
-// the issues table twice, the Inbox, a preview card and the new issue page's Details read.
 test("a sub-issue shows the priority it inherits, and the issue it comes from, on every page", async ({
   browser,
 }) => {
@@ -166,7 +142,6 @@ test("a sub-issue shows the priority it inherits, and the issue it comes from, o
     actor: { id: "e2e-priority-asker", kind: "session" as const },
     as: "agent" as const,
   };
-  // Each ask waits on alice, who filed its issue and so holds it.
   const rootAsk = await createAsk(tree.root, { question: "Which keys rotate first?" }, asker);
   const childAsk = await createAsk(tree.child, { question: "Who holds the leaked token?" }, asker);
   const noneAsk = await createAsk(tree.none, { question: "Which guide page goes first?" }, asker);
@@ -177,16 +152,10 @@ test("a sub-issue shows the priority it inherits, and the issue it comes from, o
     const page = await alice.newPage();
     await page.setViewportSize(WIDE);
 
-    // The issue page's control: the child's P0 from the root, and each middle's child's priority
-    // from its middle, whatever its root holds.
     await expectPageControl(page, tree.child, "P0", tree.root);
     await expectPageControl(page, tree.ownP0Child, "P0", tree.ownP0);
     await expectPageControl(page, tree.ownP2Child, "P2", tree.ownP2);
 
-    // The issues table sorts the two inherited P0s with the two own ones, before the P1 root,
-    // and the P2 middle's child with its middle, before the issue that has none. It is read
-    // before the board, since the project page keeps the reader's choice of Board for its
-    // Issues tab from then on (`project.issue-view`, `ProjectPage.tsx`).
     await page.goto("/projects/CORE/issues?sort=priority,key");
     await expect(page.getByRole("table", { name: "Project issues table" })).toBeVisible();
     await expect
@@ -212,13 +181,11 @@ test("a sub-issue shows the priority it inherits, and the issue it comes from, o
       priorityCell.getByRole("link", { exact: true, name: tree.root }),
       "the link to the root in the child's Priority cell"
     ).toHaveAttribute("href", `/issues/${tree.root}`);
-    // Its P0 filter keeps them both.
     await page.goto("/projects/CORE/issues?f.priority=0");
     await expect
       .poll(async () => (await tableKeys(page)).sort(), "the issues table's P0 filter")
       .toEqual([tree.root, tree.child, tree.ownP0, tree.ownP0Child].sort());
 
-    // The board's priority lanes put the child's card with the root's own, naming the root.
     await page.setViewportSize(BOARD);
     await page.goto("/projects/CORE");
     await page.getByRole("button", { name: "Board" }).click();
@@ -237,8 +204,6 @@ test("a sub-issue shows the priority it inherits, and the issue it comes from, o
       "the child's card in the P0 lane"
     ).toContainText(inherited("P0", tree.root));
 
-    // The Inbox bands the ask on the child with the root's ask, and tags it P0, saying in its
-    // name where the P0 comes from; the ask on the issue with none stands apart.
     await page.setViewportSize(WIDE);
     await page.goto("/?group=priority");
     await expect(inboxRow(page, rootAsk.id), "the ask on the root").toHaveAttribute(
@@ -258,7 +223,6 @@ test("a sub-issue shows the priority it inherits, and the issue it comes from, o
     await expect(tag, "the child's priority tag").toHaveText("P0");
     await expect(tag, "the child's priority tag").toHaveAccessibleName(`P0, from ${tree.root}`);
 
-    // A reference to the child previews it with its priority and where it comes from.
     await page.goto(`/issues/${tree.none}/conversation`);
     const reference = page
       .getByRole("list", { name: "Conversation turns" })
@@ -269,13 +233,9 @@ test("a sub-issue shows the priority it inherits, and the issue it comes from, o
     await expect(card, "the preview card of the child").toContainText(TITLES.child);
     await expect(card, "the preview card of the child").toContainText(inherited("P0", tree.root));
 
-    // The new issue page's Details say the same in its Priority row. The page is on from here
-    // for every load of this context, so it is read last.
     await withIssuePage(alice, "alice");
     await gotoIssue(page, `/issues/${tree.child}`);
     await openDetails(page);
-    // The row of Details by the words of its label, the label and its value (`IssueMargin.tsx`'s
-    // `Row`), read as `e2e/issue-page-h.ts` reads one for its own rows.
     const row = page
       .getByTestId("issue-margin")
       .locator("[data-margin-section] > div > div")
@@ -292,25 +252,15 @@ test("a sub-issue shows the priority it inherits, and the issue it comes from, o
   }
 });
 
-/** The `Priority:` lines one `dispatch read` printed. */
 function priorityLines(stdout: string): string[] {
   return stdout.split("\n").filter((line) => line.startsWith("Priority:"));
 }
 
-// The words a sentence of the help is read for, the ones the route index's own test reads in the
-// routes' text (`TestTheRouteIndexSaysWhenAMoveAClearOrANewChildNeedsP0`), so the row reads the
-// words and not a copy of one sentence.
 const MOVES = /\bmov(?:e|es|ing)\b/i;
 const CLEARS = /\bclear(?:s|ing|ed)?\b/i;
 const NEEDS_P0 = /\bneeds? (?:the )?p0\b/i;
-/** A new child of a P0 issue: its parent, that the parent reads P0, that it needs p0, and the
- *  parent's architect, whose session files it without p0. */
 const NEW_CHILD = [/\bparent\b/i, /\bP0\b|\b[Pp]riority (?:of )?0\b/, NEEDS_P0, /\barchitect\b/i];
 
-/** That one sentence of `help` under `flags` holds every one of `words`. The sentences are each
- *  flag's description - the lines under its own, up to the next flag - read as one text and cut
- *  at each sentence's end, so a description that names a move and p0 in two sentences says
- *  nothing of a move that needs p0. */
 function expectHelpSays(
   help: string,
   flags: readonly string[],
@@ -337,19 +287,12 @@ function expectHelpSays(
     .not.toEqual([]);
 }
 
-/** The session the P0 middle's role holders name as its architect, which files a child under it
- *  with the shared token, which holds no p0. */
 const ARCHITECT = "e2e-runner-architect";
 
-/** The title of the child a session that is no architect of the P0 middle asks to file under
- *  it, and of the one its architect files. */
 const REFUSED_CHILD = "Pin the toolchain checksum";
 const ARCHITECT_CHILD = "Write the escape incident timeline";
 
-// The command's claims are checked softly where nothing later reads them, so one run says every
-// one that fails; what a later step reads is checked hard.
 // SLOW(>=2s): eleven cold `bun` starts of the real `dispatch` command around a role holder
-// published, and one issue page read.
 test("the command prints an inherited priority, and refuses a move, a clear and a new child of a P0 issue without p0", async ({
   page,
 }, testInfo) => {
@@ -359,8 +302,6 @@ test("the command prints an inherited priority, and refuses a move, a clear and 
   const home = testInfo.outputPath("dispatch-home");
   mkdirSync(home, { recursive: true });
 
-  // `dispatch read` prints the priority each child takes and the issue it comes from: the root's
-  // for the child, and the P0 middle's for its child, whose root is P1.
   for (const [key, line] of [
     [tree.child, `Priority: P0 (from ${tree.root})`],
     [tree.ownP0Child, `Priority: P0 (from ${tree.ownP0})`],
@@ -372,7 +313,6 @@ test("the command prints an inherited priority, and refuses a move, a clear and 
       .toEqual([line]);
   }
 
-  // `dispatch issues --priority 0` lists the child, which has no priority of its own.
   const listed = await runDispatch(["issues", "--project", "CORE", "--priority", "0"], home);
   expect(listed.code, `issues --priority 0: ${listed.stdout}${listed.stderr}`).toBe(0);
   expect
@@ -382,7 +322,6 @@ test("the command prints an inherited priority, and refuses a move, a clear and 
     )
     .toContain(`P0 (from ${tree.root})`);
 
-  // The help says when a move, a clear and a new child of a P0 issue need p0.
   const updateHelp = await runDispatch(["issue-update", "--help"], home);
   expect(updateHelp.code, `issue-update --help: ${updateHelp.stderr}`).toBe(0);
   expectHelpSays(updateHelp.stdout, ["--parent"], [MOVES, NEEDS_P0], "a move under it needs p0");
@@ -401,11 +340,6 @@ test("the command prints an inherited priority, and refuses a move, a clear and 
     "a new child of a P0 issue needs p0, but from its architect"
   );
 
-  // Under the shared token, which holds no p0, a move under the P0 root of an issue with no
-  // priority, a clear of the P2 middle's own priority under that root, and a new child with no
-  // priority of the P0 middle from a session that is not its architect are each refused, and
-  // write nothing. The middle's architect is published first, so the refusal is the writer's
-  // session and not a middle that has none.
   await putIssueRoleHolders(tree.ownP0, [{ role: "architect", session: ARCHITECT }]);
   for (const [what, argv] of [
     ["a move under the P0 root", ["issue-update", "--issue", tree.none, "--parent", tree.root]],
@@ -418,8 +352,6 @@ test("the command prints an inherited priority, and refuses a move, a clear and 
     const refused = await runDispatch(argv, home);
     const printed = `${refused.stdout}${refused.stderr}`;
     expect.soft(refused.code, `${what}: ${printed}`).toBe(1);
-    // Dispatch's refusal for want of p0 prints as one line, its code and its message, which
-    // names the scope: `OAUTH_SCOPE_REQUIRED: <message>`.
     expect
       .soft(
         printed
@@ -442,8 +374,6 @@ test("the command prints an inherited priority, and refuses a move, a clear and 
     )
     .toEqual(Object.values(tree).sort());
 
-  // The architect's own session files the same kind of child with the same token, and the child
-  // takes P0 from the middle.
   const filed = await runDispatch(
     ["issue", "--project", "CORE", "--title", ARCHITECT_CHILD, "--parent", tree.ownP0],
     home,
@@ -459,7 +389,6 @@ test("the command prints an inherited priority, and refuses a move, a clear and 
     .soft(priorityLines(read.stdout), `the Priority line of read --issue ${key}`)
     .toEqual([`Priority: P0 (from ${tree.ownP0})`]);
 
-  // And a person reads the same on its page.
   await page.setViewportSize(WIDE);
   await expectPageControl(page, key, "P0", tree.ownP0);
 });
