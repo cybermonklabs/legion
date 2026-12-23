@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.test.sh: four cases of how forced-order.sh judges a run: the
-# refusal of a package whose forced-order tests all skip, alone and behind another package's
-# unterminated output, its passing twin, and a failing test's verdict behind another package's
-# open line. The refusal case requires a non-zero exit and its own message, with nothing printed
-# past the refusal, and a stand-in that fails earlier must fail it. The local, partial-chunk and
-# interleaved-failure cases use a temporary Go module. Needs internal/testnats/hooktest/skiponly/.
+# packages/envoy/scripts/forced-order.test.sh: six cases. Four are of how forced-order.sh judges a
+# run: the refusal of a package whose forced-order tests all skip, alone and behind another
+# package's unterminated output, its passing twin, and a failing test's verdict behind another
+# package's open line. Two are of -prepare: its refusal of a missing directory, and the one
+# GOWORK line it prints, in which nats-server resolves to the hooked copy. Each refusal case
+# requires a non-zero exit and its own message, with nothing printed past the refusal, and a
+# stand-in that fails earlier must fail it. The local, partial-chunk and interleaved-failure cases
+# use a temporary Go module. Needs internal/testnats/hooktest/skiponly/.
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 envoy="$(dirname "$here")"
@@ -64,6 +66,26 @@ refused() {
 # A package whose forced-order tests all skip runs no forced-order test.
 refused skip-only 'forced-order.sh: no TestForcedOrder test ran in: github.com/sjawhar/envoy/internal/testnats/hooktest/skiponly' \
   '^ok[[:space:]]' ./internal/testnats/hooktest/skiponly/
+
+refused prepare-missing-dir "forced-order.sh: -prepare '$out/no-prepare-dir' names no directory" \
+  '^GOWORK=' -prepare "$out/no-prepare-dir"
+
+mkdir "$out/prepared"
+status=0
+(cd "$envoy" && scripts/forced-order.sh -prepare "$out/prepared") >"$out/prepare.out" 2>"$out/prepare.err" || status=$?
+gowork="$(sed -n 's/^GOWORK=//p' "$out/prepare.out")"
+resolved=""
+[ -z "$gowork" ] ||
+  resolved="$(cd "$envoy" && GOWORK="$gowork" go list -m -f '{{with .Replace}}{{.Dir}}{{end}}' github.com/nats-io/nats-server/v2 2>"$out/prepare-list.err")"
+if [ "$status" -eq 0 ] && [ "$(wc -l <"$out/prepare.out")" -eq 1 ] && [ "$gowork" = "$out/prepared/go.work" ] &&
+  [ "$resolved" = "$out/prepared/nats-server" ] && [ -f "$resolved/server/zz_measure.go" ] &&
+  ! grep -q '^=== RUN' "$out/prepare.err"; then
+  echo "PASS prepare: GOWORK=$gowork, in which nats-server resolves to the hooked copy $resolved"
+else
+  echo "FAIL prepare: exit $status, GOWORK '$gowork', nats-server resolves to '$resolved'"
+  cat "$out/prepare.out" "$out/prepare.err" "$out/prepare-list.err" 2>/dev/null
+  failed=$((failed + 1))
+fi
 
 # The fixture module: package mixed passes, fails and skips one forced-order test, and package pass
 # passes one.
@@ -192,5 +214,5 @@ else
   failed=$((failed + 1))
 fi
 
-echo "forced-order.test.sh: $failed failed of 4"
+echo "forced-order.test.sh: $failed failed of 6"
 [ "$failed" -eq 0 ]
