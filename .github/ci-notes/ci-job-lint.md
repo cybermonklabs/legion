@@ -19,14 +19,9 @@ The test inventory is a whole-graph check in the `targets` job or a test leg.
 ## Lint that decides
 
 On a pull request that is not a draft, lint decides `ci-ok` in two places.
-`pr-title` runs "Check the whole tree with Biome" (`.github/scripts/check-biome-tree.sh --design`) after its text check. It fails the job, and so `ci-ok`.
+`pr-title` runs one step after its text check, which fails the job, and so `ci-ok`: "Check the whole tree with Biome" (`.github/scripts/check-biome-tree.sh`, the Biome that `bun.lock` pins over the whole tree).
 A draft's `pr-title` does not run it.
 Its Bazel target, `//.github/scripts:check_biome_tree`, is `external`, so a pull request's legs leave it out ([the pull-request selection](ci-job-targets.md#the-pull-request-selection)) and the merge group or the train runs it.
-
-Both routes run the ordinary Biome check on the whole tree, then run `biome.design.jsonc` on changed, non-test source files in `packages/dispatch/web/src` and `packages/proof-editor/src`, including CSS. The pull request uses `pr-title`'s `quality-base` receipt; the external target uses the comparison commit from the `targets` job. Both log the resolved commit and the number of files Biome checked. An explicit no-base run or a comparison with no matching files reports `not applicable`. A missing required base or unreadable commit fails the check.
-The design pass uses the Biome in the `scripts` workspace, which fails if it cannot load or run a plugin. The ordinary and sleep passes keep the root version: the design version also enables Markdown and YAML formatting that those passes do not run.
-
-Design diagnostics identify the shared control, named token, scale or typed place to use. The rules match direct source syntax, not inferred types or values reached through imports. Use the smallest `biome-ignore lint/plugin` suppression with a reason for a verified legacy exception. Do not exclude a file or directory for a legacy finding.
 
 The legs run each lint target the change reaches that is sandboxed and whose timeout is short or moderate, as they run any reached test: `//:gazelle_test`, the `gofmt` targets, the tree checks of `_TREE_CHECKS` in `.github/scripts/families/tree_checks.bzl` such as `//.github/scripts:quality_class_census`, `//.github/scripts:check_azure_cli_lock`, the whole-tree ShellCheck `//.github/scripts:shellcheck_tree` (every change reaches it through `//:tree`, and Bazel's cache answers each file it did not change), and the analyzers' own `go_analysis_test` targets.
 The lint targets that are `external` or whose timeout is long run in the merge group or the train alone: `//.github/scripts:check_daemon_api_contract` (external), `//packages/envoy:code_rules_vet`, `//.github/scripts:go_release_notices` and `//.github/scripts:dispatch_boundary` (each with a long timeout).
@@ -37,7 +32,7 @@ The quality report decides nothing ([the quality report](#the-quality-report)), 
 ## The sleep rule of the TypeScript tests
 
 `//.github/scripts:check_biome_sleeps` runs `.github/scripts/check-biome-sleeps.sh`: Biome's plugin `.github/biome/no-test-sleep.grit` alone (`biome lint . --only=plugin`) over the whole tree, then the policy check `.github/scripts/check-biome-sleeps.ts`.
-The ordinary whole-tree pass skips all plugins (`--skip=plugin`). Design lint uses a separate configuration, so the sleep target does not run design rules.
+The whole-tree Biome check runs every other rule and skips the plugin (`--skip=plugin`), so neither target pays for the other's rules.
 The target is sized medium and tagged `cpu:4`, since the plugin over every test file in scope takes several CPU-minutes.
 
 The plugin reports a real-clock sleep written in a test file, with its file and line.

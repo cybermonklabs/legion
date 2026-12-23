@@ -1122,10 +1122,10 @@ class QualityReport(unittest.TestCase):
         self.assertEqual(self.trace(document, case, failed={"title"}), ["history", "title", *self.READY])
         self.assertTrue(walked_steps(document, case, "pr-title", failed={"title"})[1])
 
-    def test_a_failed_history_fetch_fails_a_merge_group_and_spares_a_pull_request(self):
-        # On a pull request the fetch feeds the report alone, which never fails the job; on a
-        # merge group the text check reads the group's range from it, so a failed fetch fails the
-        # job before the check runs on a history it could not read.
+    def test_failed_history_fetch_stops_merge_group_but_pr_title_step_still_runs(self):
+        # Simulate step routing after a failed fetch, not the Biome command. The pull request's
+        # title step still runs, but actual design lint on a ready pull request rejects a missing
+        # comparison base. A merge group stops before the title step can read its range.
         document = load(CI_TEXT)
         pull = next(case for case in CASES if case.name == "pull request")
         active, failure = walked_steps(document, pull, "pr-title", failed={"history"})
