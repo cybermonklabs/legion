@@ -1972,7 +1972,7 @@
         "a reply sent from the pane reaches the thread, and an Agent reply goes in the Agents page's mode": 4.62,
         "a reply the session takes as its own turn says so and links the live view": 1.94,
         "a thread of six read replies folds the oldest four and ends in its reply box": 2.52,
-        "the pane opens an anchored thread's document at its section, quote lit, thread under its block": 2.7
+        "the pane places an anchored thread under its block with the quote lit, keeping the turn the reader saw, and opens the document's next thread at its section": 2.7
       },
       "inbox-thread-type.e2e.ts": {
         "Mark all read under Question marks the answered question's thread alone, and under Comment and Message marks those two threads and no ask's": 4.6,

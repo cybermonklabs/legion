@@ -14,9 +14,10 @@
  *    tree. Both the corpus and the near set carry that update. A version the hook stores is
  *    fixture provenance and says nothing of what a writer accepts.
  *
- *  The hook runs on Dispatch A alone: the round-robin proxy sends every `/_test/` request to both
- *  processes (`e2e/round-robin-proxy.ts`), which would store the version twice. So it is called on
- *  A's own port with the dashboard's `Host`, through `processHook` (`e2e/witness/surfaces.ts`). */
+ *  The hook runs on Dispatch A alone: the round-robin proxy sends a process-local `/_test/`
+ *  request to both processes (`e2e/round-robin-proxy.ts`), which would store the version twice.
+ *  So it is called on A's own port with the dashboard's `Host`, through `processHook`
+ *  (`e2e/witness/surfaces.ts`). */
 
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
