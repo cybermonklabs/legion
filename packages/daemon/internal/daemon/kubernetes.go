@@ -1018,7 +1018,6 @@ func (t *implementTokens) Token(ctx context.Context, repo ghrepo.Repository) (st
 
 // implementLeases gives opts the implement App's leases through apps, with serving as the map a
 // mint's repository goes through (newImplementTokens): the provisioning token a pod clones with
-// (sandbox.Options.Tokens), and the reader of published commits that each workspace read
 // listing work is weighed against (sandbox.Options.OriginTips), which presents the same token. The
 // reader reaches the deployment's git origin (opts.GitBaseURL, trusting opts.GitCA for it alone, as
 // a pod's git does), so a bundle that holds no certificate is refused here, at boot.

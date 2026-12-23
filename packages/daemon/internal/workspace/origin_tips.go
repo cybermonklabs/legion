@@ -36,7 +36,6 @@ type OriginTips func(ctx context.Context, repository ghrepo.Repository) (map[str
 // daemon's memory.
 const originTipsAnswerBytes = 32 << 20
 
-// originTipsTimeout bounds one read of origin's refs, the request and its whole
 // answer, within whatever bound the caller's context holds: GitHub answers a repository of about
 // 20,000 branches and tags in under a second.
 const originTipsTimeout = time.Minute
@@ -88,8 +87,6 @@ func NewOriginTips(start procgroup.Starter, origin GitOrigin, ca []byte, token f
 	}, nil
 }
 
-// readOriginNotes adds the commits reached by origin's notes refs to held. The scratch repository
-// contains no pod data. Fetch only notes, not tags or branch history, and request no trees.
 func readOriginNotes(ctx context.Context, start procgroup.Starter, url, token string, ca []byte, held map[string]bool) error {
 	dir, err := os.MkdirTemp("", "legion-origin-notes-")
 	if err != nil {
@@ -139,7 +136,6 @@ type originRefs struct {
 	hasNotes bool
 }
 
-// lsRefsRequest asks for branch, tag and notes refs, peeling annotated tags to their commits.
 var lsRefsRequest = pktLine("command=ls-refs\n") + "0001" + pktLine("peel\n") +
 	pktLine("ref-prefix refs/heads/\n") + pktLine("ref-prefix refs/tags/\n") +
 	pktLine("ref-prefix refs/notes/\n") + "0000"
@@ -167,10 +163,6 @@ func lsRefs(ctx context.Context, client *http.Client, url, token string) (origin
 }
 
 // lsRefsAnswer reads an ls-refs answer: one pkt-line for each ref, `<id> <name>` and, for an
-// annotated tag, ` peeled:<id>`, then a flush. It answers the object id of each branch, tag or
-// notes ref and each peeled tag's commit. A server may list refs outside the requested prefixes
-// (gitprotocol-v2's ref-prefix), such as GitHub's refs/pull/<n>/head; the read ignores them.
-// An ERR line, a line that is no ref, and an answer that ends
 // before its flush are errors, so a cut connection never passes for an origin with fewer refs. Each
 // id is copied out of its line, so the set holds the ids alone.
 func lsRefsAnswer(answer io.Reader) (originRefs, error) {

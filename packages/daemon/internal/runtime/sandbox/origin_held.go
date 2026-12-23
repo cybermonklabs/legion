@@ -89,7 +89,6 @@ func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHe
 	return work
 }
 
-// readOrigin reads the repository's published commits (Options.OriginTips), within half of
 // what is left of ctx's bound, so the read again keeps at least as long as origin took, and within
 // ctx alone where it has none.
 func (r *Runtime) readOrigin(ctx context.Context, repo ghrepo.Repository) (map[string]bool, error) {
