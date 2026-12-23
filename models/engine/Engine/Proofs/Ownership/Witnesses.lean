@@ -210,16 +210,25 @@ private def trainPrefix {s t f g} (e : NativeFinalization.Event)
     (Or.inr (Or.inl trivial)) sender
 
 private def configureTrainRun : Runner Original := by
-  let tail := tickRun (frame owedFleet published owed) rfl rfl (frameKeeps _ _ _ _)
+  let waiting := frame selectedFleet landed
+  let saved : RuleRunner.State := { frame owedFleet recorded owed with
+    native := { (frame owedFleet recorded owed).native with choice := waiting.native.captureChoice waiting.fleet owedFleet } }
+  let done : RuleRunner.State := { saved with native := { saved.native with finalization := published } }
+  let tail := tickRun done rfl rfl (by intro _ impossible; cases impossible)
   have publishMove : NativeFinalization.Step recorded owedFleet .dispatch (.publish delivery .landedProtected)
       published owedFleet := .publish _ _ _ _ rfl rfl
-  let publication := consRun (frame owedFleet recorded owed) .dispatch (.finalization (.publish delivery .landedProtected))
-    tail (.finalization _ trivial publishMove (frameKeeps _ _ _ _)) (Or.inr (Or.inl trivial)) rfl
+  let publication := consRun saved .dispatch (.finalization (.publish delivery .landedProtected))
+    tail (.finalization _ trivial publishMove (by intro _ impossible; cases impossible)) (Or.inr (Or.inl trivial)) rfl
   have saveMove : NativeFinalization.Step landed selectedFleet .dispatch (.record delivery .landedProtected)
       recorded recordedFleet := .record _ _ _ _ selectedIssue rfl rfl rfl
-  let recording := consRun (frame selectedFleet landed) .dispatch (.duties (.finalized delivery .landedProtected 24))
-    publication (.duties _ trivial (.finalized _ _ _ _ _ _ selectedIssue _ _ rfl saveMove ⟨rfl, rfl⟩)
-      (frameKeeps _ _ _ _)) (Or.inr (Or.inl trivial)) rfl
+  have owns : NativeDuties.Step waiting.native.duties waiting.fleet waiting.native.finalization .dispatch
+      (.finalized delivery .landedProtected 24) owed owedFleet recorded :=
+    .finalized _ _ _ delivery .landedProtected 24 selectedIssue recordedFleet recorded
+      rfl saveMove ⟨rfl, rfl⟩
+  have recordingMove : RuleRunner.Step Original waiting .dispatch (.duties (.finalized delivery .landedProtected 24)) saved :=
+    .duties _ trivial owns (frameKeeps _ _ _ _)
+  let recording := consRun waiting .dispatch (.duties (.finalized delivery .landedProtected 24))
+    publication recordingMove (Or.inr (Or.inl trivial)) rfl
   let result := trainPrefix (.outcome delivery .landedProtected) (.outcome _ _ _ _ rfl) trivial recording rfl rfl
   let selection := trainPrefix (.select delivery)
     (.select _ _ _ approvedIssue rfl (by intro bad; cases bad)) trivial result rfl rfl
@@ -276,17 +285,18 @@ private theorem configuredTrainNoSender : ∀ n, configureTrainRun.senderEvent n
 
 private theorem configuredInputAt (n : Nat) : configuredInput.at n = trainScript n := by
   unfold configuredInput InputTrace.at
-  cases trainScript n <;> rfl
+  cases found : trainScript n <;> simp [found]
 
 private theorem configuredArrival (n index : Nat) :
     configuredInput.arrival n = some index ↔ trainScript n ≠ none ∧ n = index := by
   unfold configuredInput
-  cases trainScript n <;> simp
+  cases found : trainScript n <;> simp [found]
 
 private theorem causalTrainInput : CausalInputs configureTrainRun configuredInput := by
   unfold CausalInputs FitsInputs NativeInputsFit
-  refine ⟨⟨⟨?_, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
-    ?entries, ?defined, ?order, rfl⟩, ?_, ?_, ?_⟩
+  refine ⟨⟨⟨?fromNative, ?toNative⟩, ?ready, ?stop, ?connection, ?answer, ?release, ?releaseEnd,
+    ?wire, ?gap, ?agent, ?sender, ?loss, ?silence, ?controller, ?fromDispatch,
+    ?entries, ?defined, ?order, rfl⟩, ?readyOrigin, ?stopOrigin, ?senderOrigin⟩
   case entries =>
     intro index item present _
     exact ⟨index, (configuredArrival _ _).mpr ⟨by rw [present]; simp, rfl⟩⟩
@@ -305,6 +315,9 @@ private theorem causalTrainInput : CausalInputs configureTrainRun configuredInpu
       simp [configuredTrainEvents, configuredTrainOwners, configuredTrainNoSender,
         configuredInputAt, trainEvent, trainOwner, trainScript, nativeInputAt, Input.isNativeIntake,
         Seen, timedEvent, DispatchCommand, RuleRunner.Event.capturedFleet]
+  all_goals
+    intro entry
+    cases entry <;> simp [Input.isNativeIntake]
 
 /-- A protected result enters via the external train, is atomically recorded
 with its obligation, and is published by a later Dispatch step. -/
@@ -351,7 +364,9 @@ private def grantLaunchRun : Runner Original := by
       (first : rest.state 0 = RuleRunner.grantLaunchState merge (n+1)) (sender : rest.sender 0 = {}) :=
     consRun (RuleRunner.grantLaunchState merge n) (RuleRunner.grantLaunchOwner n)
       (RuleRunner.grantLaunchEvent n) rest (first.symm ▸ RuleRunner.grantLaunchStep merge n within)
-      (.inr (.inl trivial)) sender
+      (.inr (.inl (by
+        rcases n with _ | _ | _ | _ | _ | _ | n
+        all_goals trivial))) sender
   let r5 := prepend 5 (by decide) tail rfl rfl
   let r4 := prepend 4 (by decide) r5 rfl rfl
   let r3 := prepend 3 (by decide) r4 rfl rfl
@@ -369,17 +384,41 @@ private def grantLaunchInput : InputTrace :=
 
 private theorem grantInputAt (n : Nat) : grantLaunchInput.at n = grantLaunchScript n := by
   unfold grantLaunchInput InputTrace.at
-  cases grantLaunchScript n <;> rfl
+  cases found : grantLaunchScript n <;> simp [found]
 
 private theorem grantArrival (n index : Nat) :
     grantLaunchInput.arrival n = some index ↔ grantLaunchScript n ≠ none ∧ n = index := by
   unfold grantLaunchInput
-  cases grantLaunchScript n <;> simp
+  cases found : grantLaunchScript n <;> simp [found]
+
+private def launchEvent : Nat → RuleRunner.Event
+  | 0 => .fleet (.base (.engine (.engine (.create 0))))
+  | 1 => .eligibility RuleRunner.grantLaunchVerdict
+  | 2 => .fleet (.base (.admission (.reserve 3)))
+  | 3 => .fleet (.base (.admission (.reply 3)))
+  | 4 => .fleet (.start ⟨0, 0⟩ 3)
+  | 5 => .fleet (.send 3)
+  | _ => .fleet .tick
+
+private theorem grantRunEvents : ∀ n, grantLaunchRun.event n = launchEvent n
+  | 0 | 1 | 2 | 3 | 4 | 5 | _+6 => rfl
+
+private def launchOwner (n : Nat) : Part :=
+  match n with
+  | 0 | 1 | 3 => .dispatch
+  | _ => .daemon
+
+private theorem grantRunOwners : ∀ n, grantLaunchRun.owner n = launchOwner n
+  | 0 | 1 | 2 | 3 | 4 | 5 | _+6 => rfl
+
+private theorem grantRunNoSender : ∀ n, grantLaunchRun.senderEvent n = none
+  | 0 | 1 | 2 | 3 | 4 | 5 | _+6 => rfl
 
 private theorem grantLaunchCausal : CausalInputs grantLaunchRun grantLaunchInput := by
   unfold CausalInputs FitsInputs NativeInputsFit
-  refine ⟨⟨⟨?_, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
-    ?entries, ?defined, ?order, rfl⟩, ?_, ?_, ?_⟩
+  refine ⟨⟨⟨?fromNative, ?toNative⟩, ?ready, ?stop, ?connection, ?answer, ?release, ?releaseEnd,
+    ?wire, ?gap, ?agent, ?sender, ?loss, ?silence, ?controller, ?fromDispatch,
+    ?entries, ?defined, ?order, rfl⟩, ?readyOrigin, ?stopOrigin, ?senderOrigin⟩
   case entries =>
     intro index item present _
     exact ⟨index, (grantArrival _ _).mpr ⟨by rw [present]; simp, rfl⟩⟩
@@ -395,9 +434,13 @@ private theorem grantLaunchCausal : CausalInputs grantLaunchRun grantLaunchInput
   all_goals
     match n with
     | 0 | 1 | 2 | 3 | 4 | 5 | n+6 =>
-      simp [grantInputAt, grantLaunchRun, consRun, tickRun, RuleRunner.grantLaunchEvent,
-        RuleRunner.grantLaunchOwner, grantLaunchScript, nativeInputAt, Input.isNativeIntake,
-        Seen, timedEvent, DispatchCommand, RuleRunner.Event.capturedFleet]
+      simp [grantInputAt, grantRunEvents, grantRunOwners, grantRunNoSender, launchEvent, launchOwner,
+        RuleRunner.grantLaunchEvent, RuleRunner.EligibilityVerdict.event,
+        grantLaunchScript, nativeInputAt, Input.isNativeIntake, Seen, timedEvent,
+        DispatchCommand, RuleRunner.Event.capturedFleet]
+  all_goals
+    intro entry
+    cases entry <;> simp [Input.isNativeIntake]
 
 /-- The same configured run observes a Dispatch grant receipt, a daemon
 reservation, and the daemon's different same-numbered outbox send. -/
@@ -412,7 +455,7 @@ theorem configuredOwnershipWitness :
     rfl, rfl, ⟨_, rfl⟩, rfl, ?_⟩
   · refine ⟨⟨_, _, _, rfl⟩, ⟨.a2, rfl⟩, ?_, ?_, rfl, rfl⟩
     all_goals intro _ found; cases found
-  · exact ⟨rfl, rfl, rfl, rfl⟩
+  · exact ⟨rfl, rfl, rfl⟩
 
 #print axioms configuredOwnershipWitness
 
@@ -452,7 +495,7 @@ private theorem queuedStopKeepsStamp (closed : Bool) :
     exact ⟨_, rfl, rfl, rfl⟩
   · simp only [World.stopFamily, put, ite_eq_right root]
     split
-    · rw [found]
+    · rw [found, Option.map_some]
       split <;> exact ⟨_, rfl, rfl, rfl⟩
     · exact ⟨_, found, rfl, rfl⟩
 

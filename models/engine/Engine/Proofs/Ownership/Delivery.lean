@@ -35,13 +35,13 @@ private theorem stopFamilyDelivery {w : World} {key : EscalationKey} {root : Iss
   intro i before after old new
   by_cases same : i = key.issue
   · subst i
-    simp only [World.stopFamily, put, ite_eq_left (rfl : key.issue = key.issue)] at new
+    simp only [World.stopFamily, put] at new
     cases Option.some.inj new
     cases Option.some.inj (rootAt.symm.trans old)
     rfl
   · simp only [World.stopFamily, put, ite_eq_right same] at new
     split at new
-    · rw [old] at new
+    · rw [old, Option.map_some] at new
       split at new <;> cases Option.some.inj new <;> rfl
     · exact deliveryRefl _ i before after old new
 
@@ -220,7 +220,7 @@ private theorem nativeCredits {s t : RuleRunner.State} {p e limits}
     cases ‹NativeDrain.Step _ _ _ _ _ _› <;> try exact unchangedProtected (deliveryRefl _)
     all_goals first
       | (cases addressed <;> done)
-      | exact unchangedProtected (replaceDelivery (by assumption) rfl)
+      | (expose_names; exact unchangedProtected (replaceDelivery (x := x) found rfl))
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try exact unchangedProtected (deliveryRefl _)
     case deliver delivery =>
@@ -239,7 +239,7 @@ private theorem nativeCredits {s t : RuleRunner.State} {p e limits}
   case duties =>
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> try exact unchangedProtected (deliveryRefl _)
     case delivery => cases ‹False›
-    case check => exact unchangedProtected (replaceDelivery (by assumption) rfl)
+    case check => expose_names; exact unchangedProtected (replaceDelivery (x := x) found rfl)
     case finalized => expose_names; exact finalizationCredit recorded rfl
   case finalization => exact finalizationCredit (by assumption) rfl
   case eligibility =>
@@ -248,6 +248,10 @@ private theorem nativeCredits {s t : RuleRunner.State} {p e limits}
     · exact unchangedProtected (timedDelivery (Audit.originalStep publish) (by intro i mismatch; cases mismatch))
     · exact unchangedProtected (deliveryRefl _)
   case creditWrongDelivery => expose_names; simp [RuleRunner.Rules.creditsWrongDelivery] at fault
+  case workerClock =>
+    cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> exact unchangedProtected (deliveryRefl _)
+  case workerDueSource =>
+    cases ‹WorkerDueSource.Step _ _ _ _ _ _ _› <;> exact unchangedProtected (deliveryRefl _)
 
 theorem finalizedDelivery (r : Runner Original) (input : InputTrace) (boot : Boots r)
     (fits : FitsInputs r input) : FinalizedDelivery r (project r input) := by
