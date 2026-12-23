@@ -185,7 +185,7 @@ func (db *database) expire(ctx context.Context, sid uuid.UUID, epoch int64) erro
 	if err := db.short.Renew(ctx, sid, epoch); err != nil {
 		return fmt.Errorf("end the lease of epoch %d: %w", epoch, err)
 	}
-	return within(fmt.Sprintf("the lease of epoch %d to run out by the database's clock", epoch), func() bool {
+	return within(ctx, fmt.Sprintf("the lease of epoch %d to run out by the database's clock", epoch), func() bool {
 		_, live, err := db.lease(ctx, sid)
 		return err == nil && !live
 	})
@@ -675,9 +675,8 @@ type front struct {
 
 var simOwner = event.Person("test-owner@example.com")
 
-func newFront(t *testing.T, log *gatewayLog, executorName string) *front {
+func newFront(t *testing.T, ctx context.Context, log *gatewayLog, executorName string) *front {
 	t.Helper()
-	ctx := testwait.Context(t)
 	g, err := gateway.New(ctx, log, gateway.Options{Agent: "sim", Executor: executorName, Version: "sim", Logger: testLogger(t), StdioActor: simOwner})
 	if err != nil {
 		t.Fatal(err)

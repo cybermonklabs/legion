@@ -11,24 +11,30 @@ root=$(cd "$here/../../../../../.." && pwd)
 patch_file=$here/$control.patch
 
 case $control in
-ack-before-commit) run='^TestSimulation$/^quint$' want='answered before the model acknowledged' ;;
-fence-without-epoch) run='^TestSimulation$/^quint$' want='want ErrFenced' ;;
-start-without-fenced-write) run='^TestSimulation$/^quint$' want='returned before its tool_started held' ;;
-act-before-saving) run='^TestSimulation$/^saved$/^kill-during-tool$' want='SavedBeforeActed:' ;;
-rerun-in-doubt) run='^TestSimulation$/^saved$/^lost-record$' want='NoSecondStart:' ;;
-result-after-cancel) run='^TestSimulation$/^saved$/^cancel-running$' want='CancelEndsTurn:' ;;
+ack-before-commit) kind=quint part=0 witness='trace_0\.itf\.json' want='answered before the model acknowledged' ;;
+fence-without-epoch) kind=quint part=0 witness='trace_0\.itf\.json' want='want ErrFenced' ;;
+start-without-fenced-write) kind=quint part=4 witness='trace_101\.itf\.json' want='returned before its tool_started held' ;;
+act-before-saving) kind=saved part=0 witness=kill-during-tool want='SavedBeforeActed:' ;;
+rerun-in-doubt) kind=saved part=0 witness=lost-record want='NoSecondStart:' ;;
+result-after-cancel) kind=saved part=3 witness=cancel-running want='CancelEndsTurn:' ;;
 *)
   echo "control $control: no such control" >&2
   exit 2
   ;;
 esac
+case $kind in
+quint) parts=12; limit=30m ;;
+saved) parts=4; limit=50s ;;
+esac
+if [ -n "${LEGION_TEST_SIM_TRACES:-}" ]; then limit=50s; fi
+run="^TestSimulation$/^$kind$/^$witness$"
 
 if [ -z "${LEGION_TEST_PG_DSN:-}" ]; then
   echo "control $control: LEGION_TEST_PG_DSN is not set, and without Postgres TestSimulation skips" >&2
   exit 2
 fi
-if ! command -v quint >/dev/null; then
-  echo "control $control: quint is not on PATH, and TestSimulation's replay needs it" >&2
+if [ "$kind" = quint ] && [ -z "${LEGION_TEST_SIM_TRACES:-}" ] && ! command -v quint >/dev/null; then
+  echo "control $control: set LEGION_TEST_SIM_TRACES or put the pinned Quint on PATH" >&2
   exit 2
 fi
 
@@ -53,8 +59,8 @@ fi
 printf '{"Replace":{%s}}\n' "$overlay" > "$work/overlay.json"
 
 set +e
-(cd "$root/packages/daemon" && go test -overlay="$work/overlay.json" -count=1 -v -failfast -timeout 30m \
-  -run "$run" ./internal/agentsession/sim/) > "$work/test.log" 2>&1
+(cd "$root/packages/daemon" && go test -overlay="$work/overlay.json" -count=1 -v -failfast -timeout "$limit" \
+  -run "$run" ./internal/agentsession/sim/ -sim-part-index="$part" -sim-part-count="$parts") > "$work/test.log" 2>&1
 code=$?
 set -e
 log=${CONTROL_LOG_DIR:-$work}/$control.log

@@ -25,6 +25,10 @@
 // rules the driver must keep, and to the rules each model step keeps (checkTrace). The saved
 // schedules each name the situation they must reach. With -update they write what the drivers fed
 // the core to internal/core/agentsession/leancopy/testdata/schedules, which the Lean comparison runs.
+// Bazel runs the four groups in disjoint sim_quint_*, sim_saved_*, sim_sweep_* and
+// sim_random_* targets. The Quint targets share one generated sample; every trace
+// in that sample is replayed once. A native TestSimulation run without partition
+// flags still runs all four groups.
 //
 // Each fake tool appends its token to a journal outside the harness, so a test counts real runs.
 //
@@ -33,6 +37,8 @@
 // Each patch in controls/ breaks one rule in the harness's own code, and the subtest that must
 // catch it fails with it applied. controls/run.sh <name> applies the patch to private copies with
 // go test -overlay, runs that subtest, and passes only when it fails naming the rule, with nothing
-// skipped; it needs LEGION_TEST_PG_DSN and quint on PATH. A go_control_test beside each mutated
-// package checks in the build graph that its patch still applies and compiles.
+// skipped. It needs LEGION_TEST_PG_DSN and, for Quint controls, the pinned Quint
+// on PATH or the Bazel trace archive at LEGION_TEST_SIM_TRACES. A go_control_test
+// beside each mutated package checks in the build graph that its patch still
+// applies and compiles.
 package sim
