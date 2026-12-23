@@ -1054,6 +1054,30 @@ def WakePendingStart {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
                 ∃ wait, CurrentWait (r.state (k + 1)) key wait ∧
                   (world (r.state (k + 1))).dispatch.personAnswers wait = none))))))
 
+def TerminalEffect (req : TerminalRequest) (w : World) : Prop :=
+  match req with
+  | .close key _ _ _ => ∃ x, w.dispatch.issues key.issue = some x ∧ x.closed = some key ∧ x.row.status = .done
+  | .stop key actor _ _ => ∃ x, w.dispatch.issues key.issue = some x ∧
+      x.stopped = some ⟨key, actor, key.epoch + 1⟩ ∧ x.row.status = .backlog
+
+/-- A terminal envelope that was already pending at the wake successor
+gets the same-ID terminal service, not an idle choice or a new launch. -/
+def WakePendingTerminal {rules : Rules} (r : Runner rules) (n : Nat) (key : EscalationKey) : Prop :=
+  (timed (r.state n)).current key ∧
+  ∃ id req, (fleet (r.state n)).finalRequests id = some req ∧ req.key = key ∧
+    (fleet (r.state n)).finalReplies id = none ∧
+    (∃ author < n, Seen r author (.base (.terminal (.submit id))) ∧
+      req.submittable (world (r.state author)) ∧ (fleet (r.state (author + 1))).finalRequests id = some req) ∧
+    ∃ m ≥ n, Seen r m (.base (.terminal (.answer id))) ∧
+      (fleet (r.state m)).finalRequests id = some req ∧ (fleet (r.state m)).finalReplies id = none ∧
+      (let ready := req.ready (world (r.state m))
+       (ready ∧ (fleet (r.state (m + 1))).finalReplies id = some .committed ∧
+        TerminalEffect req (world (r.state (m + 1)))) ∨
+       (¬ ready ∧ (fleet (r.state (m + 1))).finalReplies id = some .refused ∧
+        (fleet (r.state (m + 1))).refusalActs id = some key.issue ∧
+        ((timed (r.state (m + 1))).current key →
+          ∃ duty, (timed (r.state (m + 1))).refusalDuties (.terminal id) = some duty ∧ duty.key = key)))
+
 def WakeProgress {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   ∀ n key ask, RegisteredWait (r.state n) key ask →
     (world (r.state n)).dispatch.personAnswers ask = some () →
@@ -1066,7 +1090,7 @@ def WakeProgress {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
             (r.state m).native.duties.sources owed = some (.answer ask, key) ∧
             (world (r.state m)).dispatch.decided owed ≠ none ∧
             (r.state (m + 1)).native.choice.candidate key since) ∨
-          WakePendingStart r b (m + 1) key ask))
+          WakePendingStart r b (m + 1) key ask ∨ WakePendingTerminal r (m + 1) key))
 
 def KeepPersonWait {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   ∀ n key ask, RegisteredWait (r.state n) key ask →
@@ -1405,12 +1429,6 @@ def r9B {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
 def FinalClose {rules : Rules} (r : Runner rules) (n : Nat) (key : EscalationKey) : Prop :=
   ∀ m ≥ n, ∀ id decision, (world (r.state m)).agents.decisions id ≠ some decision →
     (world (r.state (m + 1))).agents.decisions id = some decision → decision.key ≠ key
-
-def TerminalEffect (req : TerminalRequest) (w : World) : Prop :=
-  match req with
-  | .close key _ _ _ => ∃ x, w.dispatch.issues key.issue = some x ∧ x.closed = some key ∧ x.row.status = .done
-  | .stop key actor _ _ => ∃ x, w.dispatch.issues key.issue = some x ∧
-      x.stopped = some ⟨key, actor, key.epoch + 1⟩ ∧ x.row.status = .backlog
 
 def TerminalSafety {rules : Rules} (r : Runner rules) : Prop :=
   ∀ n id req, (fleet (r.state n)).finalRequests id = some req →
