@@ -207,6 +207,7 @@ exports_files(
     ["manifest.json"],
     visibility = [
         "//packages/envoy/cmd/spec-check:__pkg__",
+        "//packages/envoy/modelreplay/roleepoch:__pkg__",
         "//tools/models/cmd/models:__pkg__",
         "//tools/models/internal/runner:__pkg__",
         "//tools/models/internal/selection:__pkg__",
@@ -226,7 +227,6 @@ exports_files(
 # keep
 exports_files(
     [
-        "manifest.json",
         "role-epoch/README.md",
         "role-epoch/faults/destination-keeps-stale-epoch.patch",
         "role-epoch/faults/destination-skips-check.patch",
