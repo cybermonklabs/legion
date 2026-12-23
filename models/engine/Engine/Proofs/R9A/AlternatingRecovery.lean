@@ -1366,8 +1366,14 @@ private def pendingReleased (merge : OpaqueMerge.State) : RuleRunner.State :=
   let f := { s.fleet with fleet := { s.fleet.fleet with release := .ready 1 }, releaseActor := none }
   trackedFleet s (grantCursor merge) (.finishRelease 1) f
 
-private theorem pendingReleasePrefix (merge : OpaqueMerge.State) :
-    RuleRunner.Path Original (tracked (grantLaunchState merge 0) (baseCursor merge)) (pendingReleased merge) := by
+private theorem pendingReleaseEdges (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (atGrant merge) .daemon (.gap (.reconnect 3))
+      (tracked (grantLaunchState merge 4) (grantCursor merge)) ∧
+    RuleRunner.Step Original (tracked (grantLaunchState merge 4) (grantCursor merge)) .daemon
+      (.gap (.fleet (.start root 3))) (pendingBeforePause merge) ∧
+    RuleRunner.Step Original (pendingBeforePause merge) .daemon (.gap (.fleet (.beginRelease 1))) (pendingPaused merge) ∧
+    RuleRunner.Step Original (pendingPaused merge) .daemon (.releaseEndInput 1) (pendingGotEnd merge) ∧
+    RuleRunner.Step Original (pendingGotEnd merge) .daemon (.gap (.fleet (.finishRelease 1))) (pendingReleased merge) := by
   have caughtUp : RuleRunner.Step Original (atGrant merge) .daemon (.gap (.reconnect 3))
       (tracked (grantLaunchState merge 4) (grantCursor merge)) :=
     .gap (atGrant merge) rfl (.reconnect _ (Or.inr (show 1 < 3 by decide)))
@@ -1395,6 +1401,11 @@ private theorem pendingReleasePrefix (merge : OpaqueMerge.State) :
   have off : RuleRunner.Step Original (pendingGotEnd merge) .daemon (.gap (.fleet (.finishRelease 1))) (pendingReleased merge) :=
     trackedDaemon rfl rfl rfl rfl concludes trivial ⟨trivial, rfl⟩
       (quietFleetDoesNotTouchDrain (Or.inr (Or.inr ⟨1, rfl⟩)) rfl)
+  exact ⟨caughtUp, write, on, offer, off⟩
+
+private theorem pendingReleasePrefix (merge : OpaqueMerge.State) :
+    RuleRunner.Path Original (tracked (grantLaunchState merge 0) (baseCursor merge)) (pendingReleased merge) := by
+  obtain ⟨caughtUp, write, on, offer, off⟩ := pendingReleaseEdges merge
   exact .next (.next (.next (.next (.next (trackedGrantPrefix merge) caughtUp) write) on) offer) off
 
 private def pendingOffline (merge : OpaqueMerge.State) : OfflineWindow where
@@ -1991,7 +2002,8 @@ private def transferStartRow : Issue := { row := ⟨.in_progress, true, ⟨2, 0�
 private noncomputable def protectedFenced (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := pendingReleased merge
   let f := NativeDrain.reflect s.fleet 0 transferStartRow .a2 1
-  { s with fleet := f
+  { s with
+    fleet := f
     native := { s.native with
       drain := s.native.drain.setControl 0 { phase := .draining .a2 .a1, epoch := 1 }
       dutyDrain := Original.afterNativeDutyDrain s 0 f (.fence 0 .a1) }
@@ -2001,7 +2013,8 @@ private noncomputable def protectedTransferred (merge : OpaqueMerge.State) : Rul
   let s := protectedFenced merge
   let f := NativeDrain.writeObligation s.fleet 4 ⟨root, s.fleet.now, 0⟩
   let event := NativeDrain.Event.transfer 0 transferStartAddr 4
-  { s with fleet := f
+  { s with
+    fleet := f
     native := { s.native with
       drain := s.native.drain.setRows 0 { (s.native.drain.rows 0).dispose transferStartAddr (.transferred none) with
         transfers := put (s.native.drain.rows 0).transfers transferStartAddr (some 4) }
@@ -2021,7 +2034,7 @@ private theorem protectedTransferEdge (merge : OpaqueMerge.State) :
     ⟨⟨rfl, rfl, rfl, by decide⟩, rfl⟩
   exact .drain _ rfl
     (.transfer _ _ 0 transferStartAddr transferStartEffect 4 { transferStartRow with modeEpoch := 1 } 0
-      ⟨by intro no; cases no, .a2, .a1, rfl⟩ openRow rfl (by decide) rfl rfl
+      ⟨(by intro no; cases no), .a2, .a1, rfl⟩ openRow rfl (by decide) rfl rfl
       (by intro _ no; cases no) (by intro _ no; cases no))
     (by intro _ no; cases no) (Or.inr (Or.inl rfl))
 
@@ -2030,7 +2043,8 @@ private def transferGrantEffect : OpaqueModeDrain.Effect := ⟨3, .admissionGran
 
 private noncomputable def protectedGrantCompleted (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := protectedTransferred merge
-  { s with native := { s.native with drain := s.native.drain.setRows 0
+  { s with
+    native := { s.native with drain := s.native.drain.setRows 0
       ((s.native.drain.rows 0).dispose transferGrantAddr .completed) }
     gap := s.gap.map (fun cursor => published cursor .dispatch) }
 
@@ -2038,7 +2052,7 @@ private theorem protectedGrantCompleteEdge (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (protectedTransferred merge) .dispatch
       (.drain (.complete 0 transferGrantAddr)) (protectedGrantCompleted merge) :=
   .drain _ rfl (.complete _ _ 0 transferGrantAddr transferGrantEffect 0
-    ⟨by intro no; cases no, .a2, .a1, rfl⟩ ⟨rfl, rfl, rfl, by decide⟩ rfl (by decide))
+    ⟨(by intro no; cases no), .a2, .a1, rfl⟩ ⟨rfl, rfl, rfl, by decide⟩ rfl (by decide))
     (by intro _ no; cases no) (Or.inr (Or.inl rfl))
 
 private theorem protectedNoHeldGrant (merge : OpaqueMerge.State) (id : Nat) :
@@ -2076,7 +2090,8 @@ private noncomputable def protectedSwitched (merge : OpaqueMerge.State) : RuleRu
   let s := protectedGrantCompleted merge
   let f := NativeDrain.reflect s.fleet 0 { transferStartRow with modeEpoch := 1 } .a1 1
   let drain := (s.native.drain.handoverGrants s.fleet 0 .a1 1).setControl 0 { phase := .active .a1, epoch := 1 }
-  { s with fleet := f
+  { s with
+    fleet := f
     native := { s.native with drain, dutyDrain := Original.afterNativeDutyDrain s 0 f (.finishSwitch 0 1 .a1) }
     gap := s.gap.map (fun cursor => published cursor .dispatch) }
 
@@ -2115,6 +2130,130 @@ theorem protectedStartSurvivesCompletedSwitch (merge : OpaqueMerge.State) :
     protectedSwitchEdge merge, ⟨rfl, rfl, rfl, rfl⟩, ⟨row, rfl, rfl, Or.inl rfl⟩, rfl, rfl⟩
 
 #print axioms protectedStartSurvivesCompletedSwitch
+
+private def switchedCursor (merge : OpaqueMerge.State) : GapControls.Cursor :=
+  { grantCursor merge with published := 7 }
+
+private noncomputable def protectedAligned (merge : OpaqueMerge.State) : RuleRunner.State :=
+  reconnected (protectedSwitched merge) (switchedCursor merge)
+
+private theorem protectedAlignEdge (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (protectedSwitched merge) .daemon (.gap (.reconnect 7)) (protectedAligned merge) := by
+  let s := protectedSwitched merge
+  have repair := gapRepairGuard (s := s) (Or.inr ⟨7, rfl⟩)
+  exact .gap s rfl (.reconnect _ (Or.inr (show 3 < 7 by decide)))
+    (RuleRunner.State.keepsModeAtOfKeepsMode (by intro _ no; cases no)) trivial repair.1 repair.2
+
+private noncomputable def protectedState (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
+  match n with
+  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 => prefixState merge n
+  | 8 => tracked (grantLaunchState merge 4) (grantCursor merge)
+  | 9 => pendingBeforePause merge
+  | 10 => pendingPaused merge
+  | 11 => pendingGotEnd merge
+  | 12 => pendingReleased merge
+  | 13 => protectedFenced merge
+  | 14 => protectedTransferred merge
+  | 15 => protectedGrantCompleted merge
+  | 16 => protectedSwitched merge
+  | _ => protectedAligned merge
+
+private def protectedOwner (n : Nat) : Part :=
+  match n with | 0 | 1 | 3 | 4 | 12 | 13 | 14 | 15 => .dispatch | _ => .daemon
+
+private def protectedEvent (n : Nat) : RuleRunner.Event :=
+  match n with
+  | 0 | 1 | 2 | 3 | 4 | 5 | 6 => prefixEvent n
+  | 7 => .gap (.reconnect 3)
+  | 8 => .gap (.fleet (.start root 3))
+  | 9 => .gap (.fleet (.beginRelease 1))
+  | 10 => .releaseEndInput 1
+  | 11 => .gap (.fleet (.finishRelease 1))
+  | 12 => .drain (.fence 0 .a1)
+  | 13 => .drain (.transfer 0 transferStartAddr 4)
+  | 14 => .drain (.complete 0 transferGrantAddr)
+  | 15 => .drain (.finishSwitch 0 1 .a1)
+  | _ => .gap (.reconnect 7)
+
+private noncomputable def protectedPrefix (merge : OpaqueMerge.State) : FairContinuation.Prefix Original 17 where
+  state := protectedState merge
+  sender := prefixSender
+  owner := protectedOwner
+  event := protectedEvent
+  senderEvent := prefixSenderEvent
+  valid n within := by
+    have earlier := (alternatingPrefix merge).valid
+    obtain ⟨reconnected, written, begun, releaseEnd, finished⟩ := pendingReleaseEdges merge
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | rest
+    · exact earlier 0 (by decide)
+    · exact earlier 1 (by decide)
+    · exact earlier 2 (by decide)
+    · exact earlier 3 (by decide)
+    · exact earlier 4 (by decide)
+    · exact earlier 5 (by decide)
+    · exact earlier 6 (by decide)
+    · exact ⟨reconnected, rfl, quietAllows rfl⟩
+    · exact ⟨written, rfl, quietAllows rfl⟩
+    · exact ⟨begun, rfl, quietAllows rfl⟩
+    · exact ⟨releaseEnd, rfl, quietAllows rfl⟩
+    · exact ⟨finished, rfl, quietAllows rfl⟩
+    · exact ⟨protectedFenceEdge merge, rfl, quietAllows rfl⟩
+    · exact ⟨protectedTransferEdge merge, rfl, quietAllows rfl⟩
+    · exact ⟨protectedGrantCompleteEdge merge, rfl, quietAllows rfl⟩
+    · exact ⟨protectedSwitchEdge merge, rfl, quietAllows rfl⟩
+    · exact ⟨protectedAlignEdge merge, rfl, quietAllows rfl⟩
+    · omega
+
+private theorem protectedPrefixCarriesRelease (merge : OpaqueMerge.State) :
+    (protectedPrefix merge).ReleaseCarry := by
+  intro n within episode active waiting
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | rest <;>
+    try (solve | cases active)
+  · have same : (1 : Nat) = episode := Fleet.Release.active.inj active
+    subst episode
+    exact Or.inl ⟨10, Nat.le_refl _, by decide, rfl, rfl⟩
+  · have same : (1 : Nat) = episode := Fleet.Release.active.inj active
+    subst episode
+    cases waiting
+  all_goals omega
+
+private noncomputable def protectedTailState (merge : OpaqueMerge.State) : Nat → RuleRunner.State
+  | 0 => protectedAligned merge
+  | n + 1 => tickedState (protectedTailState merge n)
+      (((switchedCursor merge).withFleet (protectedSwitched merge).fleet).reconcile.cursor)
+
+private theorem protectedTailFrame (merge : OpaqueMerge.State) (n : Nat) :
+    let s := protectedTailState merge n
+    let t := protectedAligned merge
+    s.gap = t.gap ∧ s.modeIssue = none ∧ s.native.limits = some {} ∧
+    s.native.pendingInput = none ∧ s.fleet.fleet = t.fleet.fleet ∧
+    s.fleet.starts = t.fleet.starts ∧ s.fleet.sent = t.fleet.sent ∧
+    s.fleet.results = t.fleet.results ∧ s.native.releasePending = t.native.releasePending ∧ s.fleet.now = n := by
+  induction n with
+  | zero => exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  | succ n old =>
+    obtain ⟨_, attached, limits, quiet, fleetFrame, starts, sent, results, releasePending, clock⟩ := old
+    exact ⟨rfl, attached, limits, quiet, fleetFrame, starts, sent, results,
+      (RuleRunner.NativeState.captureReleasePendingTick _ _).trans releasePending, congrArg (· + 1) clock⟩
+
+private noncomputable def protectedTail (merge : OpaqueMerge.State) : Runner Original where
+  state := protectedTailState merge
+  sender _ := grantRead
+  owner _ := .daemon
+  event _ := .gap (.fleet .tick)
+  senderEvent _ := none
+  originalUntil := 0
+  valid n := by
+    simp only [Nat.not_lt_zero, ite_false]
+    obtain ⟨tracked, unattached, cfg, quiet, _⟩ := protectedTailFrame merge n
+    have isSome : (protectedTailState merge n).native.limits.isSome = true := by rw [cfg]; rfl
+    exact ⟨tickEdge tracked unattached isSome quiet rfl, rfl, quietAllows quiet⟩
+
+private theorem protectedTailNeverSettles (merge : OpaqueMerge.State) (n : Nat) :
+    PendingStart ((protectedTail merge).state n) 3 pendingTicket := by
+  have ⟨_, _, _, _, fleetFrame, starts, sent, results, _⟩ := protectedTailFrame merge n
+  refine ⟨congrFun starts 3, congrFun sent 3, congrFun results 3, ?_⟩
+  exact congrArg (fun f : Fleet.State => f.engine.world.daemon.attempts 3) fleetFrame
 
 /-- A generic drain transfer can dispose the exact start effect without
 retiring the protected pending attempt or changing its run epoch. -/
