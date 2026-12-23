@@ -31,16 +31,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// The tests of what Dispatch's keyed layer does not settle about a status write the daemon made
-// under a key: a key past its window, whose repeat Dispatch runs afresh, and KEY_COMMITTED, which
-// says that some transaction of the key's request committed and not which one. Neither settles the
-// write, so its row stands until the issue's Dispatch event log or the write's own event settles
-// it. Every answer is the real scratch Dispatch's. A test changes only what a day's wait or a lost
-// answer leaves in the key's own row of Dispatch's request_keys, with the statements Dispatch's own
-// keyed-layer tests use (request_keys_test.go: TestAKeyPastItsWindowIsUnusedAgain's age and
-// loseAnswer), each scoped to the one key and required to change exactly its row. No test writes
-// committed_at, which only the key's own request's transactions set, and none builds a Dispatch
-// answer.
+// The tests of what Dispatch's keyed layer answers a status write the daemon made under a key and
+// sent again: a key past its window, whose repeat Dispatch runs afresh; KEY_COMMITTED, which says
+// that some transaction of the key's request committed and not which one, so the issue's Dispatch
+// event log decides; and a close whose settlement of its documents commits aside from the request
+// and marks no key, so the repeat is answered the close's own kept answer. Every answer is the real
+// scratch Dispatch's. A test changes only what a day's wait or a lost answer leaves in the key's own
+// row of Dispatch's request_keys, with the statements Dispatch's own keyed-layer tests use
+// (request_keys_test.go: TestAKeyPastItsWindowIsUnusedAgain's age and loseAnswer), each scoped to
+// the one key's row. No test writes committed_at, which only the key's own request's transactions
+// set, and none builds a Dispatch answer.
 
 // scratchAgentKeyLogin is the login a scratch Dispatch keeps the keys of the shared agent bearer
 // under (Dispatch's requestKeyAgentToken): the bearer the daemon's client sends.
@@ -54,11 +54,11 @@ const expireScratchKey = `update request_keys set created_at = now() - interval 
 
 // loseScratchAnswer leaves a key's row as a Dispatch process that died after its request committed,
 // and before the answer was kept, leaves it (loseAnswer of Dispatch's request_keys_test.go): the
-// stored answer cleared and the lease long lapsed. It touches only a row that kept a 409 beside a
-// commit its request's own transaction marked, and it writes no committed_at.
+// stored answer cleared and the lease long lapsed. It touches only a row beside a commit its
+// request's own transaction marked, and it writes no committed_at.
 const loseScratchAnswer = `update request_keys set status = null, headers = null, response = null,
 	leased_at = now() - interval '2 minutes'
-	where login = $1 and idempotency_key = $2 and status = 409 and committed_at is not null`
+	where login = $1 and idempotency_key = $2 and committed_at is not null`
 
 // scratchKeyRow is a scratch Dispatch's request_keys row of one key of the shared agent bearer: the
 // status of the answer it keeps (0 for none), whether its request committed a write (committed_at),
@@ -437,26 +437,28 @@ func TestAnExpiredKeysFreshRefusalKeepsTheOriginalRequestAgainstScratchDispatch(
 	}
 }
 
-// keyCommittedSend is one request of close_root's status write, and Dispatch's real answer to it.
-type keyCommittedSend struct {
+// closeSend is one request of close_root's status write, and Dispatch's real answer to it.
+type closeSend struct {
 	write   dispatch.AcceptanceWrite
 	written dispatch.Issue
 	err     error
 }
 
-// keyCommittedClose is the real Dispatch client of close_root, but for the answer to the close's
-// first request. Once Dispatch has refused that request ISSUE_CHANGED, after its key's request
-// committed something, and has kept that answer under the key, the client leaves the key's row as
-// a Dispatch process that died between the request's commit and the keeping of its answer leaves
-// it (loseScratchAnswer), and the route gets a broken connection in place of the answer. Every
-// request is the route's own, sent by the route through the real client, and every other answer is
-// Dispatch's, unchanged: the route's own retry under the same key meets what Dispatch makes of the
-// row. A first answer of any other kind, or a row it does not find so, goes to the route as it came.
-type keyCommittedClose struct {
+// lostCloseAnswer is the real Dispatch client of close_root, but for the answer to the close's
+// first request. Once Dispatch has answered that request, landed or refused ISSUE_CHANGED, and has
+// kept that answer under its key, the route gets a broken connection in place of the answer, and
+// the client leaves the key's row as a Dispatch process that died between the request's commit and
+// the keeping of its answer leaves it (loseScratchAnswer). That statement clears only an answer kept
+// beside a commit the key's request marked, so the row of a request that committed nothing keeps
+// its answer, as when the connection ends after Dispatch kept it. Every request is the route's own,
+// sent by the route through the real client, and every other answer is Dispatch's, unchanged: the
+// route's own retry under the same key meets what Dispatch makes of the row. A first answer of any
+// other kind, or a row the client cannot read or change, goes to the route as it came.
+type lostCloseAnswer struct {
 	dispatch.Client
 	database string
 	mu       sync.Mutex
-	sent     []keyCommittedSend
+	sent     []closeSend
 	// kept is the first request's key row as Dispatch kept it, lost the rows loseScratchAnswer
 	// changed, and lostErr why it could not read or change them.
 	kept    scratchKeyRow
@@ -466,34 +468,34 @@ type keyCommittedClose struct {
 
 var errCloseAnswerLost = errors.New("the connection ended before Dispatch's answer to the close arrived")
 
-func (d *keyCommittedClose) SetAcceptanceStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
+func (d *lostCloseAnswer) SetAcceptanceStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
 	written, err := d.Client.SetAcceptanceStatus(ctx, write)
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.sent = append(d.sent, keyCommittedSend{write: write, written: written, err: err})
+	d.sent = append(d.sent, closeSend{write: write, written: written, err: err})
 	var refusal *dispatch.Error
-	if len(d.sent) != 1 || !errors.As(err, &refusal) || refusal.Code != "ISSUE_CHANGED" {
+	if len(d.sent) != 1 || err != nil && (!errors.As(err, &refusal) || refusal.Code != "ISSUE_CHANGED") {
 		return written, err
 	}
 	if d.kept, d.lostErr = readScratchKey(ctx, d.database, write.Key); d.lostErr != nil {
 		return written, err
 	}
-	if d.lost, d.lostErr = updateScratchKey(ctx, d.database, loseScratchAnswer, write.Key); d.lostErr != nil || d.lost != 1 {
+	if d.lost, d.lostErr = updateScratchKey(ctx, d.database, loseScratchAnswer, write.Key); d.lostErr != nil {
 		return written, err
 	}
 	return dispatch.Issue{}, errCloseAnswerLost
 }
 
 // outcome is every request the client sent, and what it found and changed of the first one's row.
-func (d *keyCommittedClose) outcome() ([]keyCommittedSend, scratchKeyRow, int64, error) {
+func (d *lostCloseAnswer) outcome() ([]closeSend, scratchKeyRow, int64, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return slices.Clone(d.sent), d.kept, d.lost, d.lostErr
 }
 
-// keyCommittedAsk is a document that holds one ask block, which becomes an ask only once Dispatch
+// closeDecisionAsk is a document that holds one ask block, which becomes an ask only once Dispatch
 // settles the document.
-const keyCommittedAsk = "# Close decision\n\n:::ask{#close-unchanged urgency=\"med\" multiple=\"false\"}\nDoes the tree close with no change?\n:::\n"
+const closeDecisionAsk = "# Close decision\n\n:::ask{#close-unchanged urgency=\"med\" multiple=\"false\"}\nDoes the tree close with no change?\n:::\n"
 
 // closeRootReason is the reason of every close_root the tests make.
 const closeRootReason = "The human decided no change is needed."
@@ -555,39 +557,42 @@ func deliverLogged(t *testing.T, r *causalRig, events []loggedEvent) {
 	}
 }
 
-// newKeyCommittedRig is the smallest close_root the real workflow takes, over a real Dispatch
-// whose documents settle an hour after a change (DISPATCH_TEST_SETTLE_DELAY) and so wait for a
-// close to settle them first. The person makes project ACME on acme/widgets and its one issue,
-// ACME-1, and uploads a document with an ask block while the issue is open and carries no label,
-// which leaves the document owing its settlement and no ask indexed; then the person moves ACME-1
-// to in_progress under the legion label. The daemon records it as admission leaves a root, at
-// that sequence: admitted, holding its slot, its tree's lifecycle open, with no child, gate, pull
-// request or resting root anywhere. The root's architect is supervised so that its grant redeems,
-// as newCausalRig's is. It answers the rig and the document's id.
-func newKeyCommittedRig(t *testing.T) (*causalRig, string) {
+// newCloseRootRig is the smallest close_root the real workflow takes, over a real Dispatch whose
+// documents settle an hour after a change (DISPATCH_TEST_SETTLE_DELAY) and so wait for a close to
+// settle them first. The person makes project ACME on acme/widgets and its one issue, ACME-1. With
+// a document, the person uploads it while the issue is open and carries no label, which leaves the
+// document owing its settlement and no ask indexed. Then the person moves ACME-1 to in_progress
+// under the legion label. The daemon records it as admission leaves a root, at that sequence:
+// admitted, holding its slot, its tree's lifecycle open, with no child, gate, pull request or
+// resting root anywhere. The root's architect is supervised so that its grant redeems, as
+// newCausalRig's is. It answers the rig and the document's id, "" where document is "" and nothing
+// was uploaded.
+func newCloseRootRig(t *testing.T, document string) (*causalRig, string) {
 	t.Helper()
 	server := startScratchDispatchOn(t, scratchDispatchOptions{env: []string{"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_SETTLE_DELAY=1h"}})
 	d := &mnwDispatch{t: t, server: server}
-	dispatchCall(t, server.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": mnwProject, "name": "Key committed close"}, nil)
+	dispatchCall(t, server.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": mnwProject, "name": "Close root"}, nil)
 	dispatchCall(t, server.base, http.MethodPut, "/api/v1/projects/"+mnwProject+"/default-repository", map[string]string{"repo": liveRepo}, nil)
 	dispatchCall(t, server.base, http.MethodPost, "/api/v1/issues", map[string]any{"project": mnwProject, "title": mnwRoot}, &d.root)
 	if d.root.Key != mnwRoot {
 		t.Fatalf("Dispatch made the project's issue %q, want %s", d.root.Key, mnwRoot)
 	}
-	var uploaded struct {
-		Artifact struct {
-			ID string `json:"id"`
-		} `json:"artifact"`
-	}
-	dispatchCall(t, server.base, http.MethodPost, "/api/v1/issues/"+mnwRoot+"/artifacts",
-		map[string]string{"name": "close-decision.md", "content": keyCommittedAsk}, &uploaded)
-	artifact := uploaded.Artifact.ID
-	if artifact == "" {
-		t.Fatal("Dispatch's answer to the upload names no document")
-	}
-	if pending, asks, _ := scratchSettlementOf(t, server.database, artifact, mnwRoot); pending != 1 || asks != 0 {
-		t.Fatalf("after the upload the document owes %d settlements and %s holds %d asks, want its one settlement owed and no ask yet",
-			pending, mnwRoot, asks)
+	var artifact string
+	if document != "" {
+		var uploaded struct {
+			Artifact struct {
+				ID string `json:"id"`
+			} `json:"artifact"`
+		}
+		dispatchCall(t, server.base, http.MethodPost, "/api/v1/issues/"+mnwRoot+"/artifacts",
+			map[string]string{"name": "close-decision.md", "content": document}, &uploaded)
+		if artifact = uploaded.Artifact.ID; artifact == "" {
+			t.Fatal("Dispatch's answer to the upload names no document")
+		}
+		if pending, asks, _ := scratchSettlementOf(t, server.database, artifact, mnwRoot); pending != 1 || asks != 0 {
+			t.Fatalf("after the upload the document owes %d settlements and %s holds %d asks, want its one settlement owed and no ask yet",
+				pending, mnwRoot, asks)
+		}
 	}
 	seq := d.patch(mnwRoot, map[string]any{"status": "in_progress", "labels": []string{"legion"}})
 	client := dispatch.New(server.base, api.DaemonAPIVersion(), dispatch.BearerTransport(server.token, nil))
@@ -595,9 +600,11 @@ func newKeyCommittedRig(t *testing.T) (*causalRig, string) {
 	if err != nil || shown.LastSeq != seq || shown.Status != "in_progress" {
 		t.Fatalf("Dispatch's %s after the person's move = %+v, %v; want in_progress at %d", mnwRoot, shown, err, seq)
 	}
-	if pending, asks, _ := scratchSettlementOf(t, server.database, artifact, mnwRoot); pending != 1 || asks != 0 {
-		t.Fatalf("after the person's move the document owes %d settlements and %s holds %d asks, want its one settlement still owed and no ask",
-			pending, mnwRoot, asks)
+	if artifact != "" {
+		if pending, asks, _ := scratchSettlementOf(t, server.database, artifact, mnwRoot); pending != 1 || asks != 0 {
+			t.Fatalf("after the person's move the document owes %d settlements and %s holds %d asks, want its one settlement still owed and no ask",
+				pending, mnwRoot, asks)
+		}
 	}
 
 	return newAdmittedCloseRootRig(t, d, client, seq), artifact
@@ -788,57 +795,169 @@ func TestARefusedCloseRootReopensItsDispatchChild(t *testing.T) {
 	}
 }
 
+// closeRootThrough makes the root architect's close_root of mnwRoot through handler, under a grant
+// of its own, and answers the route's answer.
+func closeRootThrough(t *testing.T, r *causalRig, handler http.Handler) *httptest.ResponseRecorder {
+	t.Helper()
+	grant, err := r.grants.Mint(r.architect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return startFenceOrderHTTP(t, handler, "/legion/v1/roots/close", map[string]any{
+		"grantId": grant.ID, "issue": mnwRoot, "reason": closeRootReason,
+	}).finish(t)
+}
+
+// assertCloseTaken checks that the close_root of mnwRoot the route answered 200 was taken, the
+// close's status landed at landed by its request under key at landedReading, and the root first
+// read at reading. The workflow took the close: the root is done, lingering and out of its slot,
+// with the close's own status row queued and every set-back dropped. The request's row stands for
+// the done's own event, the one status change Dispatch's log holds after reading, the daemon's.
+// Delivered as the consumer delivers them, the events after reading take that row and leave the
+// root as the close left it, with no request.
+func assertCloseTaken(t *testing.T, r *causalRig, reading, landedReading, landed int64, key string) {
+	t.Helper()
+	// This synchronous rig has no timer to pay the close's admission pass.
+	settleOwedPasses(t, r.pool, r.handlers...)
+	closed := r.issue(mnwRoot)
+	if closed.Phase != phase.Done || closed.Status != record.DoneStatus || !closed.Lingers() || r.slotted(mnwRoot) {
+		t.Fatalf("%s after the close stands in %s with %s, lingering %t, slotted %t; want the close taken: done, lingering, its slot freed",
+			mnwRoot, closed.Phase, closed.Status, closed.Lingers(), r.slotted(mnwRoot))
+	}
+	if writes := statusWritesOf(t, r.mnwRig, mnwRoot); len(writes) != 1 || writes[0].Kind != record.CloseStatusRow || writes[0].Status != record.DoneStatus {
+		t.Fatalf("the status writes of %s after the close = %+v, want the set-back dropped and the close's own row alone", mnwRoot, writes)
+	}
+	rows := []string{ownWriteRowText(landedReading, record.DoneStatus, "", "")}
+	if got := ownWriteRowsIn(t, r.pool, mnwRoot); !slices.Equal(got, rows) {
+		t.Fatalf("the rows of %s before the done's event = %q, want the landed request's own, %q", mnwRoot, got, rows)
+	}
+	if operation, _ := ownWriteOperationAt(t, r.pool, mnwRoot, landedReading); operation != key {
+		t.Fatalf("the row of %s at %d is the operation %q, want the landed request's key %q", mnwRoot, landedReading, operation, key)
+	}
+	logged := loggedEventsAfter(t, r.client, mnwRoot, reading)
+	done := issueFactsOf(logged)
+	if len(done) != 1 || !done[0].DaemonActor || done[0].Requester != "" || done[0].Status != record.DoneStatus ||
+		done[0].Seq <= landedReading || done[0].Seq > landed {
+		t.Fatalf("the status events after the first reading %d = %+v, want the daemon's one done after %d, through %d",
+			reading, done, landedReading, landed)
+	}
+	deliverLogged(t, r, logged)
+	if left := ownWriteRowsIn(t, r.pool, mnwRoot); len(left) != 0 {
+		t.Fatalf("the rows of %s after the done's event = %q, want none", mnwRoot, left)
+	}
+	if got := r.issue(mnwRoot); got.Phase != phase.Done || got.Status != record.DoneStatus || !got.Lingers() {
+		t.Fatalf("%s after the done's event stands in %s with %s, want it closed as the close left it", mnwRoot, got.Phase, got.Status)
+	}
+	if requests := r.requests(mnwRoot); len(requests) != 0 {
+		t.Fatalf("the requests of %s after the close = %+v, want none", mnwRoot, requests)
+	}
+}
+
 // The root architect's close_root of an admitted root, judged by the real workflow, over a real
 // Dispatch where the root's document owes its settlement of an ask block. Dispatch settles the
-// document before the close's status transaction (issue_patch.go's settleIssueBeforeClose): that
-// commit opens the ask, appends ask.opened and marks the request's key committed, so the status
-// transaction finds the issue past the close's reading and refuses it ISSUE_CHANGED, writing no
-// status. The first answer is then lost as a crash after the commit loses it (loseScratchAnswer),
-// and the route's own retry of the same request under the same key meets Dispatch's KEY_COMMITTED:
-// a commit of the key's request that is not its status. The route reads the issue's event log,
-// finds no status change of the daemon's and answers 502 DISPATCH_FAILED, the status uncertain: the
-// close's row at its reading and its set-back stand, no close is recorded, the root stays admitted
-// in its slot, no request is made, and Dispatch shows the root open. The consumer's delivery of
-// what Dispatch did commit changes none of it. The close made again is a new request under a new
-// key at Dispatch's reading now: it lands, the workflow takes the close, which drops the set-back,
-// and the done's own event, once delivered, takes both rows. Dispatch's log after the first
-// reading then holds one status change, the daemon's done.
-func TestKeyCommittedLeavesACloseRootsStatusUncertainAgainstScratchDispatch(t *testing.T) {
+// document before the close's status transaction (settleIssueBeforeClose), aside from the request's
+// attempt, since the settlement is not the request's write: its commit opens the ask and appends
+// ask.opened, and marks no Idempotency-Key. The status transaction then finds the issue past the
+// close's reading and refuses it ISSUE_CHANGED, writing no status, and the key keeps that answer
+// beside no commit. The first answer is lost on its way to the route (lostCloseAnswer), and the
+// route's own retry of the same request under the same key is answered that kept refusal,
+// replayed: Dispatch's verdict on the request, not KEY_COMMITTED. So the route drops the request's
+// row and retires its set-back, reads the issue again, and makes the close under a new key at that
+// reading. The ask is open already, so that request opens no second one, its status lands, and the
+// workflow takes the close (assertCloseTaken). Dispatch's log after the first reading holds the one
+// ask.opened, before the second reading, and one status change, the daemon's done.
+func TestACloseRootsSettlementMarksNoKeySoItsRefusalReplaysAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
-	r, artifact := newKeyCommittedRig(t)
+	r, artifact := newCloseRootRig(t, closeDecisionAsk)
 	database := r.d.server.database
 	reading, err := r.client.IssueRow(r.ctx, mnwRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
-	remote := &keyCommittedClose{Client: r.client, database: database}
-	handler := keyCommittedAPI(r, remote)
-	closeRoot := func() *httptest.ResponseRecorder {
-		t.Helper()
-		grant, err := r.grants.Mint(r.architect)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return startFenceOrderHTTP(t, handler, "/legion/v1/roots/close", map[string]any{
-			"grantId": grant.ID, "issue": mnwRoot, "reason": closeRootReason,
-		}).finish(t)
+	remote := &lostCloseAnswer{Client: r.client, database: database}
+
+	answer := closeRootThrough(t, r, keyCommittedAPI(r, remote))
+	sent, kept, lost, lostErr := remote.outcome()
+	if answer.Code != http.StatusOK {
+		t.Fatalf("the close whose settlement committed aside from its request = %d %s after the requests %+v; want 200, the close landed at a fresh reading",
+			answer.Code, answer.Body, sent)
 	}
-	admitted := func(when string) {
-		t.Helper()
-		got := r.issue(mnwRoot)
-		if got.Phase != phase.Admitted || got.Status != "in_progress" || got.LastDispatchSeq != reading.LastSeq || got.Lingers() || !r.slotted(mnwRoot) {
-			t.Fatalf("%s: %s stands in %s with %s at %d, lingering %t, slotted %t; want admitted, in_progress at %d, in its slot, no close recorded",
-				when, mnwRoot, got.Phase, got.Status, got.LastDispatchSeq, got.Lingers(), r.slotted(mnwRoot), reading.LastSeq)
-		}
-		if requests := r.requests(mnwRoot); len(requests) != 0 {
-			t.Fatalf("%s: the requests of %s = %+v, want none", when, mnwRoot, requests)
-		}
+	if len(sent) != 3 {
+		t.Fatalf("the close sent %+v, want its first request, the route's own retry of it, and one request at a fresh reading", sent)
+	}
+	first, retried, again := sent[0], sent[1], sent[2]
+	if first.write.Issue != mnwRoot || first.write.Status != record.DoneStatus || first.write.Sequence != reading.LastSeq || first.write.Key == "" ||
+		retried.write != first.write {
+		t.Fatalf("the close's first requests = %+v and %+v, want done at %d and the same request again under the same key", first.write, retried.write, reading.LastSeq)
+	}
+	var refusal *dispatch.Error
+	if !errors.As(first.err, &refusal) || refusal.Code != "ISSUE_CHANGED" || !refusal.Echoed || refusal.Replayed {
+		t.Fatalf("Dispatch's first answer to the close = %v, want its fresh ISSUE_CHANGED", first.err)
+	}
+	if lostErr != nil || lost != 0 || kept.status != http.StatusConflict || kept.committed || kept.expired {
+		t.Fatalf("the first request's key row = %+v, loseScratchAnswer changed %d rows, %v; want the 409 kept beside no commit, so left as it was",
+			kept, lost, lostErr)
+	}
+	var replayed *dispatch.Error
+	if !errors.As(retried.err, &replayed) || replayed.Code != "ISSUE_CHANGED" || !replayed.Echoed || !replayed.Replayed ||
+		dispatch.VerdictOf(retried.err) != dispatch.Refused {
+		t.Fatalf("Dispatch's answer to the route's retry = %v, want the kept ISSUE_CHANGED replayed, naming the key, not KEY_COMMITTED", retried.err)
+	}
+	if row := scratchKeyOf(t, database, first.write.Key); row.status != http.StatusConflict || row.committed {
+		t.Fatalf("the first key's row after the retry = %+v, want its 409 still kept beside no commit", row)
+	}
+	if again.err != nil || again.write.Key == first.write.Key || again.write.Issue != mnwRoot || again.write.Status != record.DoneStatus ||
+		again.write.Sequence <= reading.LastSeq || again.written.Status != record.DoneStatus || again.written.LastSeq <= again.write.Sequence {
+		t.Fatalf("the close at a fresh reading sent %+v, answered %+v, %v; want done past %d under a new key, landed",
+			again.write, again.written, again.err, reading.LastSeq)
+	}
+	if row := scratchKeyOf(t, database, again.write.Key); row.status != http.StatusOK || !row.committed {
+		t.Fatalf("the second key's row = %+v, want its 200 kept beside the commit its status transaction marked", row)
+	}
+	if shown, err := r.client.IssueRow(r.ctx, mnwRoot); err != nil || shown.Status != record.DoneStatus || shown.LastSeq != again.written.LastSeq {
+		t.Fatalf("Dispatch's %s after the close = %+v, %v; want it done at %d, as the close left it", mnwRoot, shown, err, again.written.LastSeq)
 	}
 
-	answer := closeRoot()
+	// The close's withdrawal writes the ask's block into the document, which owes a settlement of
+	// that write afresh, so the count owed says nothing of the first settlement here.
+	if _, asks, open := scratchSettlementOf(t, database, artifact, mnwRoot); asks != 1 || open != 0 {
+		t.Fatalf("after the close %s holds %d asks, %d open; want the settlement's one ask, withdrawn by the close", mnwRoot, asks, open)
+	}
+	var opened []loggedEvent
+	for _, event := range loggedEventsAfter(t, r.client, mnwRoot, reading.LastSeq) {
+		if event.kind == "ask.opened" {
+			opened = append(opened, event)
+		}
+	}
+	if len(opened) != 1 || opened[0].seq > again.write.Sequence {
+		t.Fatalf("the ask.opened events after the first reading = %+v, want the one settlement's, at or before the second reading %d", opened, again.write.Sequence)
+	}
+	assertCloseTaken(t, r, reading.LastSeq, again.write.Sequence, again.written.LastSeq, again.write.Key)
+}
+
+// The root architect's close_root of an admitted root that holds no ask block, judged by the real
+// workflow, over a real Dispatch. Settling its documents before the close opens no ask and appends
+// no event, so the close's own status transaction commits the done at the close's reading and marks
+// the request's key committed. The answer is then lost as a crash after that commit loses it
+// (loseScratchAnswer). The route's own retry of the same request under the same key meets
+// Dispatch's KEY_COMMITTED, which does not say which of the request's transactions committed, so
+// the route reads the issue's event log after the request's sequence (committedStatus): the
+// daemon's done there is the write landing. The route answers 200 and the workflow takes the close
+// (assertCloseTaken); Dispatch's log after the reading holds one status change, the daemon's done.
+func TestAKeyCommittedCloseRootFoundInTheLogLandsAgainstScratchDispatch(t *testing.T) {
+	t.Parallel()
+	r, _ := newCloseRootRig(t, "")
+	database := r.d.server.database
+	reading, err := r.client.IssueRow(r.ctx, mnwRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := &lostCloseAnswer{Client: r.client, database: database}
+
+	answer := closeRootThrough(t, r, keyCommittedAPI(r, remote))
 	sent, kept, lost, lostErr := remote.outcome()
-	if answer.Code != http.StatusBadGateway || failureOf(t, answer).Code != "DISPATCH_FAILED" {
-		t.Fatalf("the close whose key Dispatch answered KEY_COMMITTED = %d %s after the requests %+v; want 502 DISPATCH_FAILED: its status uncertain",
+	if answer.Code != http.StatusOK {
+		t.Fatalf("the close whose key Dispatch answered KEY_COMMITTED = %d %s after the requests %+v; want 200, its done found in the log",
 			answer.Code, answer.Body, sent)
 	}
 	if len(sent) != 2 {
@@ -849,12 +968,11 @@ func TestKeyCommittedLeavesACloseRootsStatusUncertainAgainstScratchDispatch(t *t
 		retried.write != first.write {
 		t.Fatalf("the close's requests = %+v and %+v, want done at %d and the same request again under the same key", first.write, retried.write, reading.LastSeq)
 	}
-	var refusal *dispatch.Error
-	if !errors.As(first.err, &refusal) || refusal.Code != "ISSUE_CHANGED" || !refusal.Echoed || refusal.Replayed {
-		t.Fatalf("Dispatch's first answer to the close = %v, want its fresh ISSUE_CHANGED", first.err)
+	if first.err != nil || first.written.Status != record.DoneStatus || first.written.LastSeq <= reading.LastSeq {
+		t.Fatalf("Dispatch's first answer to the close = %+v, %v; want done landed past %d", first.written, first.err, reading.LastSeq)
 	}
-	if lostErr != nil || lost != 1 || kept.status != http.StatusConflict || !kept.committed || kept.expired {
-		t.Fatalf("the first request's key row = %+v, lost %d rows, %v; want the 409 kept beside the commit its own settlement marked, then its answer lost",
+	if lostErr != nil || lost != 1 || kept.status != http.StatusOK || !kept.committed || kept.expired {
+		t.Fatalf("the first request's key row = %+v, loseScratchAnswer changed %d rows, %v; want the 200 kept beside the commit its status transaction marked, then its answer lost",
 			kept, lost, lostErr)
 	}
 	var committed *dispatch.Error
@@ -865,93 +983,15 @@ func TestKeyCommittedLeavesACloseRootsStatusUncertainAgainstScratchDispatch(t *t
 	if row := scratchKeyOf(t, database, first.write.Key); row.status != 0 || !row.committed {
 		t.Fatalf("the key's row after KEY_COMMITTED = %+v, want it left committed with no answer", row)
 	}
-
-	shown, err := r.client.IssueRow(r.ctx, mnwRoot)
-	if err != nil || shown.Status != "in_progress" || shown.LastSeq <= reading.LastSeq {
-		t.Fatalf("Dispatch's %s after the close = %+v, %v; want it open, past %d by the settlement alone", mnwRoot, shown, err, reading.LastSeq)
-	}
-	settled := loggedEventsAfter(t, r.client, mnwRoot, reading.LastSeq)
-	if facts := issueFactsOf(settled); len(facts) != 0 || !slices.ContainsFunc(settled, func(event loggedEvent) bool { return event.kind == "ask.opened" }) {
-		t.Fatalf("the events after the close's reading = %+v, want the settlement's ask.opened and no status event", settled)
-	}
 	raw, err := r.client.EventsAfter(r.ctx, mnwRoot, reading.LastSeq)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if change, err := intake.FirstStatusChange(raw, true); err != nil || change != nil {
-		t.Fatalf("the daemon's status change after the close's reading = %+v, %v; want none", change, err)
+	if change, err := intake.FirstStatusChange(raw, true); err != nil || change == nil || change.Seq > first.written.LastSeq {
+		t.Fatalf("the daemon's status change after the close's reading = %+v, %v; want the close's done, through %d", change, err, first.written.LastSeq)
 	}
-	if pending, asks, open := scratchSettlementOf(t, database, artifact, mnwRoot); pending != 0 || asks != 1 || open != 1 {
-		t.Fatalf("after the close the document owes %d settlements and %s holds %d asks, %d open; want the document settled into its one open ask",
-			pending, mnwRoot, asks, open)
+	if shown, err := r.client.IssueRow(r.ctx, mnwRoot); err != nil || shown.Status != record.DoneStatus || shown.LastSeq != first.written.LastSeq {
+		t.Fatalf("Dispatch's %s after the close = %+v, %v; want it done at %d, as the close left it", mnwRoot, shown, err, first.written.LastSeq)
 	}
-
-	rows := []string{ownWriteRowText(reading.LastSeq, record.DoneStatus, "", "")}
-	setBack := []record.StatusWrite{record.ReassertStatusWrite("in_progress", record.DoneStatus, reading.LastSeq)}
-	reserved := func(when string) {
-		t.Helper()
-		if got := ownWriteRowsIn(t, r.pool, mnwRoot); !slices.Equal(got, rows) {
-			t.Fatalf("%s: the rows of %s = %q, want the close's own at its reading, %q", when, mnwRoot, got, rows)
-		}
-		if operation, landed := ownWriteOperationAt(t, r.pool, mnwRoot, reading.LastSeq); operation != first.write.Key || landed != 0 {
-			t.Fatalf("%s: the close's row = operation %q landed %d, want %q unsettled", when, operation, landed, first.write.Key)
-		}
-		if got := statusWritesOf(t, r.mnwRig, mnwRoot); !slices.Equal(got, setBack) {
-			t.Fatalf("%s: the status writes of %s = %+v, want the close's set-back alone, %+v", when, mnwRoot, got, setBack)
-		}
-	}
-	reserved("after KEY_COMMITTED")
-	admitted("after KEY_COMMITTED")
-
-	deliverLogged(t, r, settled)
-	reserved("after the consumer delivered what the close committed")
-	admitted("after the consumer delivered what the close committed")
-
-	// The close made again, at Dispatch's reading now.
-	answer = closeRoot()
-	if answer.Code != http.StatusOK {
-		t.Fatalf("the close made again = %d %s, want 200", answer.Code, answer.Body)
-	}
-	sent, _, _, _ = remote.outcome()
-	if len(sent) != 3 {
-		t.Fatalf("the requests after the close made again = %+v, want one more", sent)
-	}
-	again := sent[2]
-	if again.err != nil || again.write.Key == first.write.Key || again.write.Sequence != shown.LastSeq || again.write.Status != record.DoneStatus ||
-		again.written.Status != record.DoneStatus || again.written.LastSeq <= shown.LastSeq {
-		t.Fatalf("the close made again sent %+v, answered %+v, %v; want done at %d under a new key, landed", again.write, again.written, again.err, shown.LastSeq)
-	}
-	// This synchronous rig has no timer to pay the close's admission pass.
-	settleOwedPasses(t, r.pool, r.handlers...)
-	closed := r.issue(mnwRoot)
-	if closed.Phase != phase.Done || closed.Status != record.DoneStatus || !closed.Lingers() || r.slotted(mnwRoot) {
-		t.Fatalf("%s after the close made again stands in %s with %s, lingering %t, slotted %t; want the close taken: done, lingering, its slot freed",
-			mnwRoot, closed.Phase, closed.Status, closed.Lingers(), r.slotted(mnwRoot))
-	}
-	if writes := statusWritesOf(t, r.mnwRig, mnwRoot); len(writes) != 1 || writes[0].Kind != record.CloseStatusRow || writes[0].Status != record.DoneStatus {
-		t.Fatalf("the status writes of %s after the close = %+v, want the set-back dropped and the close's own row alone", mnwRoot, writes)
-	}
-	both := []string{rows[0], ownWriteRowText(shown.LastSeq, record.DoneStatus, "", "")}
-	if got := ownWriteRowsIn(t, r.pool, mnwRoot); !slices.Equal(got, both) {
-		t.Fatalf("the rows of %s before the done's event = %q, want both closes' own, %q", mnwRoot, got, both)
-	}
-	closing := loggedEventsAfter(t, r.client, mnwRoot, shown.LastSeq)
-	done := issueFactsOf(closing)
-	if len(done) != 1 || !done[0].DaemonActor || done[0].Requester != "" || done[0].Status != record.DoneStatus ||
-		done[0].Seq <= shown.LastSeq || done[0].Seq > again.written.LastSeq {
-		t.Fatalf("the status events of the close made again = %+v, want the daemon's one done through %d", done, again.written.LastSeq)
-	}
-	deliverLogged(t, r, closing)
-	if left := ownWriteRowsIn(t, r.pool, mnwRoot); len(left) != 0 {
-		t.Fatalf("the rows of %s after the done's event = %q, want none", mnwRoot, left)
-	}
-	if got := r.issue(mnwRoot); got.Phase != phase.Done || got.Status != record.DoneStatus || !got.Lingers() {
-		t.Fatalf("%s after the done's event stands in %s with %s, want it closed as the close left it", mnwRoot, got.Phase, got.Status)
-	}
-	if requests := r.requests(mnwRoot); len(requests) != 0 {
-		t.Fatalf("the requests of %s after the close = %+v, want none", mnwRoot, requests)
-	}
-	if all := issueFactsOf(loggedEventsAfter(t, r.client, mnwRoot, reading.LastSeq)); len(all) != 1 || all[0].Seq != done[0].Seq {
-		t.Fatalf("the status events after the first close's reading = %+v, want only the done of the close made again", all)
-	}
+	assertCloseTaken(t, r, reading.LastSeq, reading.LastSeq, first.written.LastSeq, first.write.Key)
 }
