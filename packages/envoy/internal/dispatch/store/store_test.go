@@ -1333,7 +1333,7 @@ var shipped struct {
 	err        error
 }
 
-func shippedMigrations(t *testing.T) []pgmigrate.Migration {
+func shippedMigrations(t testing.TB) []pgmigrate.Migration {
 	t.Helper()
 	shipped.once.Do(func() { shipped.migrations, shipped.err = pgmigrate.Load(migrationFiles, "migrations") })
 	if shipped.err != nil {

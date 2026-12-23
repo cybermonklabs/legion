@@ -3,7 +3,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "store",
-    srcs = glob(["*.go"], exclude = ["*_test.go"]),  # keep
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),  # keep
     # The migrations by the package's own //go:embed pattern (all:migrations: every file of the
     # directory), so a new migration needs no line here. `# keep`: Gazelle leaves the glob as it is.
     embedsrcs = glob(["migrations/**"]),  # keep
