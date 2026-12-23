@@ -292,9 +292,8 @@ begin dispatch
 # packages/dispatch/e2e/run-server.sh runs it the same way), and its first pass runs as the server
 # starts: the attribution case waits for a pass to re-judge two stored rows, and a run that waited
 # five minutes for one would be no proof a reader runs. DISPATCH_BIN may name a base build from
-# before the testhooks tag, which takes those settings only with the switch test_hooks_env gives
-# it; dispatchd-test takes the switch and ignores it.
-test_hooks_env=(DISPATCH_TEST_HOOKS=1)
+# before the testhooks tag, which takes those settings only with the DISPATCH_TEST_HOOKS=1 below;
+# dispatchd-test takes the switch and ignores it.
 agent_token=$(openssl rand -hex 24)
 app_pem=$(openssl genrsa 2048 2>/dev/null) || fail "could not generate the throwaway App key"
 # Its settings are this shell's and reach the server through the environment
@@ -317,7 +316,7 @@ verification_settings=(
   DISPATCH_INSECURE_COOKIE=1
   DISPATCH_LISTEN_HOST=127.0.0.1
   DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=2s
-  "${test_hooks_env[@]}"
+  DISPATCH_TEST_HOOKS=1
   DISPATCH_TEST_RECONCILE_AT_START=1
   DISPATCH_WEB_DIST="$work/web-dist"
   ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token"
