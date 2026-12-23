@@ -173,9 +173,9 @@ theorem competingReplacementMatchesDeparture (merge : OpaqueMerge.State) :
       ¬ SilenceDepartureAction (.replaceSilent 4 3) 4 3 ∧
       DutyOpen after key (.work 5) ∧
       (world after).daemon.nudged 5 = (world before).daemon.nudged 5 := by
-  obtain ⟨before, after, prefix, reader, _, _, _, step, ended, openAfter, noBefore, noAfter, _⟩ :=
+  obtain ⟨before, after, path, reader, _, _, _, step, ended, openAfter, noBefore, noAfter, _⟩ :=
     replacementForOtherDutyKeepsOpenSilenceDebt merge
-  refine ⟨before, after, prefix, step, ⟨reader.1, ?_⟩, Or.inr (Or.inr ⟨4, by decide, rfl⟩), ?_,
+  refine ⟨before, after, path, step, ⟨reader.1, ?_⟩, Or.inr (Or.inr ⟨4, by decide, rfl⟩), ?_,
     openAfter, noAfter.trans noBefore.symm⟩
   · intro still
     have wrong := ended.symm.trans still.2
