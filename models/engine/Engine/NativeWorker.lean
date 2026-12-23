@@ -9,6 +9,9 @@ structure State where
   exhausted : Table SessionId EscalationKey := fun _ => none
   due : Table (SessionId × Nat) EscalationKey := fun _ => none
 
+def State.recordExhaustion (s : State) (id : SessionId) (key : EscalationKey) : State :=
+  { s with exhausted := put s.exhausted id (some key) }
+
 inductive Event where
   | retain (obligation : Nat) (record : NativeTiming.RetentionRecord)
   | exhaust (attempt : SessionId)
@@ -41,7 +44,7 @@ inductive Step (limits : NativeTiming.Limits) (spent : SessionId → Nat)
       (running : (world f).daemon.attempts id = some ⟨key, .worker, .running⟩)
       (budgetReached : limits.workerBudget key.issue ≤ spent id) :
       Step limits spent sourceFor s f .daemon (.exhaust id)
-        { s with exhausted := put s.exhausted id (some key) } (endAttempt f id key)
+        (s.recordExhaustion id key) (endAttempt f id key)
   | heartbeat (s : State) (f : TimedFleet.State) (id : SessionId) (key : EscalationKey)
       (running : (world f).daemon.attempts id = some ⟨key, .worker, .running⟩) :
       Step limits spent sourceFor s f .agent (.heartbeat id) s f
@@ -84,7 +87,7 @@ theorem Step.exhaustExactly {limits spent sourceFor s f p id next t}
       (world t).daemon.attempts id = some ⟨key, .worker, .ended⟩ := by
   cases step
   rename_i key running reached
-  exact ⟨rfl, key, running, reached, rfl, by simp [put], rfl,
+  exact ⟨rfl, key, running, reached, rfl, by simp [State.recordExhaustion, put], rfl,
     by simp [world, endAttempt, NativeTiming.mapDaemon, put]⟩
 
 theorem Step.exhaustProjects {limits spent sourceFor s f p id next t}
@@ -107,7 +110,7 @@ theorem Step.exhaustFrames {limits spent sourceFor s f p id next t}
   cases step
   refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
   intro other different
-  simp [world, endAttempt, NativeTiming.mapDaemon, put, different]
+  simp [State.recordExhaustion, world, endAttempt, NativeTiming.mapDaemon, put, different]
 
 theorem Step.heartbeatExactly {limits spent sourceFor s f p id next t}
     (step : Step limits spent sourceFor s f p (.heartbeat id) next t) :

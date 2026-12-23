@@ -2,6 +2,8 @@ import Engine.RuleRunner
 
 namespace Engine.V7.RuleRunner.WorkerAuthoringControl
 
+noncomputable section
+
 open Engine.V6 TimedFleet
 open NativeDrain (Addr)
 open OpaqueModeDrain (Mode)
@@ -39,7 +41,10 @@ private def fenced (s : State) (row : Issue) (old target : Mode) : State :=
   let control : NativeDrain.Control := { phase := .draining old target, epoch := row.modeEpoch + 1 }
   { s with
     fleet := NativeDrain.reflect s.fleet 0 row old control.epoch
-    native := { s.native with drain := s.native.drain.setControl 0 control } }
+    native := { s.native with
+      drain := s.native.drain.setControl 0 control
+      dutyDrain := ({} : Rules).afterNativeDutyDrain s 0 (NativeDrain.reflect s.fleet 0 row old control.epoch)
+        (.fence 0 target) } }
 
 private def completed (s : State) : State :=
   let ledger := s.native.drain
@@ -50,7 +55,10 @@ private def switched (s : State) (row : Issue) (mode : Mode) : State :=
   let control : NativeDrain.Control := { phase := .active mode, epoch := row.modeEpoch }
   { s with
     fleet := NativeDrain.reflect s.fleet 0 row mode row.modeEpoch
-    native := { s.native with drain := s.native.drain.setControl 0 control } }
+    native := { s.native with
+      drain := s.native.drain.setControl 0 control
+      dutyDrain := ({} : Rules).afterNativeDutyDrain s 0 (NativeDrain.reflect s.fleet 0 row mode row.modeEpoch)
+        (.finishSwitch 0 row.modeEpoch mode) } }
 
 private def down (merge : OpaqueMerge.State) : State := fenced (before merge) issue .a2 .a1
 private def acknowledged (merge : OpaqueMerge.State) : State := completed (down merge)
@@ -79,7 +87,8 @@ private theorem switchEdge {s : State} (row : Issue) (old target : Mode)
     (phase : (s.native.drain.ledger s.fleet 0).phase = .draining old target)
     (epoch : (s.native.drain.ledger s.fleet 0).epoch = row.modeEpoch)
     (noHeld : ∀ id, ¬ NativeDrain.HeldPendingGrant s.fleet 0 id)
-    (covered : (s.native.drain.ledger s.fleet 0).covered) :
+    (covered : (s.native.drain.ledger s.fleet 0).covered)
+    (duties : ({} : Rules).permitsNativeDutyDrain s 0 (.finishSwitch 0 row.modeEpoch target)) :
     Step {} s .dispatch (.drain (.finishSwitch 0 row.modeEpoch target)) (switched s row target) := by
   let ledger := s.native.drain
   have same := ledger.handoverGrantsNoneHeld s.fleet 0 target row.modeEpoch noHeld
@@ -87,7 +96,7 @@ private theorem switchEdge {s : State} (row : Issue) (old target : Mode)
     found live phase epoch rfl (ledger.coveredAtSwitchOfNoneHeld _ _ _ covered noHeld)
   simpa only [switched, nogap, Option.map_none, same] using
     (Step.drain (rules := {}) s rfl actual
-      (by simp [State.keepsMode, unattached]) (Or.inr (Or.inr (by simp [unattached]))))
+      (by simp [State.keepsMode, unattached]) (Or.inr (Or.inr (by simp [unattached]))) duties)
 
 private theorem noPendingGrant (f : TimedFleet.State) (held : f.fleet.occupied = [reservation]) (id : Nat) :
     ¬ NativeDrain.HeldPendingGrant f 0 id := by
@@ -116,11 +125,18 @@ private theorem roundTrip (merge : OpaqueMerge.State) :
     Step {} (returning merge) .dispatch (.drain (.finishSwitch 0 2 .a2)) (returned merge) := by
   refine ⟨fenceEdge issue .a2 .a1 rfl rfl rfl (by intro h; cases h) rfl rfl rfl (by decide), ?_,
     switchEdge { issue with modeEpoch := 1 } .a2 .a1 rfl rfl rfl (by intro h; cases h) rfl rfl
-      (noPendingGrant _ rfl) (oldEffectCovered _ rfl rfl),
+      (noPendingGrant _ rfl) (oldEffectCovered _ rfl rfl)
+      (Or.inr (Or.inr (by
+        constructor
+        · intro duty _ absent
+          cases duty <;> cases absent
+        · intro _ _ absent
+          cases absent))),
     fenceEdge { issue with modeEpoch := 1, stepless := false } .a1 .a2 rfl rfl rfl
       (by intro h; cases h) rfl rfl rfl (by decide),
     switchEdge { issue with modeEpoch := 2, stepless := false } .a1 .a2 rfl rfl rfl
-      (by intro h; cases h) rfl rfl (noPendingGrant _ rfl) (oldEffectCovered _ rfl rfl)⟩
+      (by intro h; cases h) rfl rfl (noPendingGrant _ rfl) (oldEffectCovered _ rfl rfl)
+      (Or.inr (Or.inr trivial))⟩
   let s := down merge
   have draining : NativeDrain.InDrain s.native.drain s.fleet 0 := by
     refine ⟨?_, Mode.a2, Mode.a1, rfl⟩
@@ -247,5 +263,7 @@ theorem workerAuthorizationAfterRoundTrip (merge : OpaqueMerge.State) :
     authorFresh merge, ⟨rfl, rfl, rfl⟩, rfl⟩
 
 #print axioms workerAuthorizationAfterRoundTrip
+
+end
 
 end Engine.V7.RuleRunner.WorkerAuthoringControl
