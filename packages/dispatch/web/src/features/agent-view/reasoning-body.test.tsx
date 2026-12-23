@@ -10,7 +10,7 @@ import {
 import { act, cleanup, waitFor } from "@testing-library/react";
 import { createContext, type ReactNode, useContext, useLayoutEffect, useMemo } from "react";
 
-import { stepPageTasks } from "../../__tests__/page-tasks";
+import { type PageTasks, stepPageTasks } from "../../__tests__/page-tasks";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { type NearCards, nearCardsStore } from "../../lib/near-cards";
@@ -201,14 +201,17 @@ test("a held part whose formatted paint fails lets go of the reader's line", asy
     return () => events.push("release");
   };
   const view = render(<Thread cards={cards} holdLine={holdLine} />);
-  const clock = stepPageTasks();
   const failure = new Error("The formatted paint failed");
+  // The page's tasks are held only for the failing paint, so the worker's start and the first
+  // answer run on the real clock.
+  let clock: PageTasks | undefined;
   try {
-    await clock.land("the newest part's request", worker.waitForRequests(1));
+    await act(() => worker.waitForRequests(1));
     act(() => cards.cameNear("held"));
     expect(events).toEqual(["hold"]);
-    await clock.land("answer 0", worker.answer(0));
-    await clock.land("the held part's request", worker.waitForRequests(2));
+    await act(() => worker.answer(0));
+    await act(() => worker.waitForRequests(2));
+    clock = stepPageTasks();
 
     const body = view.container.querySelector<HTMLElement>("[data-markdown-source]");
     if (body === null) throw new Error("the held part shows no text of its own");
@@ -223,7 +226,7 @@ test("a held part whose formatted paint fails lets go of the reader's line", asy
     await act(async () => {});
     expect(events).toEqual(["hold", "release"]);
   } finally {
-    clock.restore();
+    clock?.restore();
     view.unmount();
   }
 });
@@ -261,19 +264,22 @@ test("a held part whose sliced first paint fails while a newer answer waits keep
     [...view.container.querySelectorAll(".dispatch-markdown")].some((body) =>
       formattedAs(body, lead)
     );
-  const clock = stepPageTasks();
   const failure = new Error("The sliced paint failed");
+  // The page's tasks are held only from the held part's sliced paint on, so the worker's start and
+  // the two answers that prime the cache run on the real clock.
+  let clock: PageTasks | undefined;
   try {
-    await clock.land("the newest part's request", worker.waitForRequests(1));
-    await clock.land("answer 0", worker.answer(0));
-    clock.stepUntil(() => formatted("Sliced."));
+    await act(() => worker.waitForRequests(1));
+    await act(() => worker.answer(0));
+    await waitFor(() => expect(formatted("Sliced.")).toBe(true));
     act(() => cards.cameNear("queued"));
-    await clock.land("the queued text's request", worker.waitForRequests(2));
-    await clock.land("answer 1", worker.answer(1));
-    clock.stepUntil(() => formatted("Queued."));
+    await act(() => worker.waitForRequests(2));
+    await act(() => worker.answer(1));
+    await waitFor(() => expect(formatted("Queued.")).toBe(true));
     await act(async () => {});
     expect(events).toEqual(["hold", "release"]);
     events.length = 0;
+    clock = stepPageTasks();
 
     act(() => cards.cameNear("held"));
     expect(events).toEqual(["hold"]);
@@ -312,7 +318,7 @@ test("a held part whose sliced first paint fails while a newer answer waits keep
     await act(async () => {});
     expect(events).toEqual(["hold", "release"]);
   } finally {
-    clock.restore();
+    clock?.restore();
     view.unmount();
   }
 });
