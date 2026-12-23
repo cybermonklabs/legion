@@ -100,7 +100,7 @@ The council studies the plan Legion runs, not a draft.
    For a list you confirm is empty, write `None`.
 
 7. **Write `goal-check.md`.**
-   Use the form in `assets/goal-check.md` and name the spec and plan versions the council read.
+   Use the form in `skill://legion-goal-check/assets/goal-check.md` and name the spec and plan versions the council read.
    Use `Plan: default task\` for a confirmed default task, or `Plan: unavailable\` if you could not read the plan.
    If the decision uses a newer spec, add `Decision spec version: <N>\` below `Spec version:`.
    Read `date -u` for `Checked at`.
