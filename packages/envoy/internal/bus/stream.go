@@ -642,11 +642,6 @@ var streamSubjects = []string{
 
 var listenerOwnStreamLanes = []string{KeptTopicPrefix + ">", SessionResumeSubjectPrefix + ">", TakeoverSubjectPrefix + ">"}
 
-// streamFilterLanes, the broker's wake and the notice lane, are in every consumer filter whether or
-// not the deployed stream captures them: nats-server takes a filter no stream subject captures
-// (CanFilterOn), and a lane taken into a filter only after its capture would lose the copies stored
-// between the two. No build carries them: a listener's start captures what it carries with no read
-// of the stream's consumers, and the capture is an operator's held update, made after that read.
 var streamFilterLanes = []string{native.BrokerWakePrefix + ">", native.NoticePrefix + ">"}
 
 // ListenerOwnLanes reports the lanes the stream carries for the listener itself
@@ -707,9 +702,6 @@ var readerOwnStreamLanes = []string{contracts.GithubRateTopicPrefix + ">"}
 
 var streamCarriedSubjects = slices.Concat(streamSubjects, listenerOwnStreamLanes, readerOwnStreamLanes)
 
-// The per-session forms are absent on purpose: they lie on lanes a session follows whole, such as
-// notifications.dispatch.>, and the relay withholds a form's copy from every session but the one
-// its subject names.
 var privateStreamSubjects = []string{
 	contracts.AgentTopicPrefix + ">",
 	contracts.LegionNoticeTopicPrefix + ">",

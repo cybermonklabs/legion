@@ -1,8 +1,5 @@
 //go:build natslive
 
-// The natslive tag is here because the contracts' checks name the envoy-go natslive run as their
-// proof.
-
 package native_test
 
 import (

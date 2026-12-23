@@ -180,9 +180,6 @@ func TestAPublishToALaneTheListenerOwnsIsRefused(t *testing.T) {
 		})
 	}
 
-	// The rig's stream captures both lanes, so no refusal of a topic the stream does not capture
-	// answers in place of the refusal by name. Each publish carries a dedupe_key in its lane
-	// writer's form, the id a stored copy would take.
 	const publisher, project = "ses_lane_publisher", "INFRA"
 	brokerWake, err := native.BrokerWakeSubject(publisher)
 	if err != nil {

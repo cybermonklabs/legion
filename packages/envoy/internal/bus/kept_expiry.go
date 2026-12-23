@@ -73,9 +73,6 @@ func KeepOf(subject string, header nats.Header) Keep {
 	return keep
 }
 
-// originHeaderTrusted holds for the three-token agent subject and the listener's own lanes, which
-// only listeners and Dispatch publish on once every other publisher is on its own subject. On any
-// other subject the header is its publisher's own claim.
 func originHeaderTrusted(subject string) bool {
 	if session, agent := strings.CutPrefix(subject, contracts.AgentTopicPrefix); agent {
 		return session != "" && !strings.Contains(session, ".")

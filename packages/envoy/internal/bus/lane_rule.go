@@ -35,7 +35,6 @@ func LaneMessageRefusal(stored StoredMessage) string {
 	var msgID []byte
 	directGet, msgIDSeen := false, false
 	rest := stored.HeaderBlock
-	// JetStream recognizes header keys only after CRLF and skips spaces, not tabs, before values.
 	for status := true; ; status = false {
 		end := bytes.IndexByte(rest, '\n')
 		if end < 0 {

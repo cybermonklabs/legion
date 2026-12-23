@@ -1846,8 +1846,6 @@ func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID string, msg bu
 	if underForm && formOf != sessionID {
 		return frameDrops(withheldAnotherSessionForm), roleFrameResult{}
 	}
-	// A probe (reserve set) sends again only a frame the loop sent, whose stored message the loop
-	// already judged by the lanes' rule.
 	if reserve == nil && bus.OnEnvoyLane(msg.Subject) {
 		if verdict := read.verdict(); verdict.action != framePass {
 			return verdict, roleFrameResult{}
@@ -1901,7 +1899,6 @@ func (m *sessionRelays) acknowledgeWithheld(sessionID, streamID string, msg bus.
 	m.endRefusal(sessionID, streamID, msg.StreamSeq, relayRefusalEndEdgeWithheld)
 	level := slog.LevelInfo
 	if reason == withheldAnotherSessionForm {
-		// A follower of a publisher's lane meets one for each copy addressed to another session.
 		level = slog.LevelDebug
 	}
 	m.logger.LogEvent(level, who+" withheld a frame from a session",

@@ -5,9 +5,6 @@ import { type ConsumerFrame, createConsumerDelivery } from "../consumer-delivery
 import { renderInbound } from "../delivery";
 import type { RelayMessage } from "../relay-frame";
 
-// The listener's TestEachPerSessionFormReachesOnlyTheSessionItNames (run 2) records the fixture.
-// This file uses only what the client of the release before the forms has, so it runs, with the
-// fixture, against that release's client too.
 interface RecordedFrame {
   readonly headers: Readonly<Record<string, string>>;
   readonly data: string;

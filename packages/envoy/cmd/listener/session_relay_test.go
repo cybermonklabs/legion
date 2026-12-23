@@ -2846,8 +2846,6 @@ func TestTheRelayWithholdsAnotherSessionsFormAndShowsItsOwnUnderItsAgentSubject(
 			t.Errorf("A's frame of the copy at %d carries %s, want the stored bytes %s", want.seq, frame.msg.Data, want.data)
 		}
 	}
-	// Each relay judges its session's frames in stream order, so a copy it withheld before the
-	// marker is counted by the time the marker's frame arrives.
 	standInA.noneBefore(t, markerA)
 	standInB.noneBefore(t, markerB)
 	recorder := httptest.NewRecorder()

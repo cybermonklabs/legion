@@ -26,10 +26,8 @@ import (
 )
 
 const (
-	// originWire is spelled out as another release's listener and relay read it.
-	originWire    = "Envoy-Origin-Subject"
-	originProject = "ORIGIN"
-	// originForged and originCaller name no subject a row's message was first published on.
+	originWire      = "Envoy-Origin-Subject"
+	originProject   = "ORIGIN"
 	originForged    = "notifications.github.forged"
 	originCaller    = "envoy.roles.v1.send.dispatch.ses_origin_caller"
 	originPrincipal = "system:serviceaccount:dispatch:origin-dispatch"
@@ -239,8 +237,6 @@ func TestEachListenerForwardNamesTheSubjectItsMessageWasFirstPublishedOn(t *test
 		subject, lane := contracts.RoleTopicPrefix+role, bus.KeptRoleSubject(role)
 		kept := publishOnLane(t, rig.lane, subject, subject, originForged, "a role message the role lane kept")
 		requireOrigin(t, "the role lane's kept copy", originsOf(t, rig.harness.client, lane, kept.EventID), subject)
-		// Dispatch's outbox keeps its copy under a message id and nothing else
-		// (internal/dispatch/outbox, roleForward.keep).
 		noOrigin := listenerTestEnvelope(subject, "dispatch-origin-drain")
 		if err := rig.harness.client.PublishStoredAs(rig.ctx, lane, noOrigin, bus.KeptMsgID(noOrigin.DedupeKey, role)); err != nil {
 			t.Fatalf("keep a copy with a header block and no origin: %v", err)
@@ -275,8 +271,6 @@ func TestEachListenerForwardNamesTheSubjectItsMessageWasFirstPublishedOn(t *test
 		}
 		item := publishOnLane(t, rig.lane, subject, subject, originForged, "a role message its holder had not read when it let the role go")
 		requireOrigin(t, "the role lane's forward to "+previous, originsOf(t, rig.harness.client, contracts.LegacyAgentSubject(previous), item.EventID), subject)
-		// A release writes no takeover record, so the relay, not a takeover pass, copies the frame
-		// once the previous holder is back.
 		releaseRoleThrough(t, rig.away, rig.harness.registry, previous, role, process)
 		startSessionStandIn(t, rig.url, previous, answerDone)
 		rig.register(rig.mux, previous, "epoch-2")
@@ -335,7 +329,6 @@ func TestEachListenerForwardNamesTheSubjectItsMessageWasFirstPublishedOn(t *test
 		if err != nil {
 			t.Fatal(err)
 		}
-		// The sends a session's grant is to gain: its project's role and agent subjects.
 		sessionGrant.Publish = append(sessionGrant.Publish, contracts.RoleTopicPrefix+originProject+".*", contracts.AgentTopicPrefix+originProject+".*")
 		server := testnats.StartGranted(t,
 			testnats.GrantedUser{Public: listenerPublic, Grant: grantOf(natsgrant.Listener(machine))},

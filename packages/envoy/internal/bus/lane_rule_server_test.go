@@ -35,10 +35,6 @@ func storedAnswerOn(t *testing.T, client *Client, subject string) StoredMessage 
 	})
 }
 
-// rawHeaderPublish speaks the NATS protocol over TCP itself: nats.go encodes a message's header
-// from its own map, so no client of it writes a block of the caller's choosing. The server takes
-// HPUB only from a client whose CONNECT asks for headers, and answers the closing PING once it has
-// processed the publish before it.
 func rawHeaderPublish(t *testing.T, uri, subject string, block, data []byte) {
 	t.Helper()
 	server, err := url.Parse(uri)

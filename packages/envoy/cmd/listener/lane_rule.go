@@ -1,8 +1,5 @@
 package main
 
-// The relay loop and the durable path read a lane message again by its sequence for its raw header
-// block, since nats.go keeps only its decode of the block of a message a consumer delivers.
-
 import (
 	"context"
 	"fmt"
@@ -44,8 +41,6 @@ type laneRead struct {
 	read   bool
 }
 
-// laneReadAt reads with STREAM.MSG.GET, never a direct get, whose answer carries the direct get's
-// headers past the stored block, which would refuse every writer's message.
 func laneReadAt(ctx context.Context, reader storedReader, subject string, seq uint64) laneRead {
 	stored, err := readStoredAt(ctx, reader, subject, seq)
 	if err == nil && stored.Subject != subject {

@@ -64,7 +64,6 @@ function roleLaneProject(rest: readonly string[]): string {
   return rest.length >= 2 ? projectOfToken(rest[0]) : roleProject(rest[0] ?? "");
 }
 
-/** A merge-state copy writes `_` and `_` in place of the owner and name: no repository. */
 function githubRepository([owner, repo]: readonly string[]): string {
   return owner === undefined || repo === undefined || (owner === "_" && repo === "_")
     ? ""
@@ -115,7 +114,6 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
     family: "notifications.legion.>",
     read: (rest) => ({ project: rest.length >= 2 ? projectOfLegionToken(rest[0]) : NO_PROJECT }),
   },
-  // Before GitHub's row, which would read a merge-state copy's `_` and `_` as its repository.
   {
     family: `${GITHUB_MERGE_STATE_PREFIX}>`,
     read: (rest) => ({ project: "", repo: githubRepository(rest.slice(1)) }),
@@ -201,10 +199,6 @@ export function subjectProject(subject: string): SubjectProject {
 /** The four forms that carry a copy for one session. */
 export type PerSessionFormKind = "dispatch" | "merge_state" | "broker_wake" | "notice";
 
-/**
- * Written from envoy-native-subjects.ts's constants, not by calling its parsers, so the barrel
- * carries no native codec (packages/contracts/ARCHITECTURE.md, Import rules).
- */
 const PER_SESSION_FORMS: readonly {
   readonly kind: PerSessionFormKind;
   readonly prefix: string;

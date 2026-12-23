@@ -473,7 +473,6 @@ func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frame
 	switch {
 	case laneRefusal(verdict.reason):
 		socket.sockets.laneRefused.Inc([2]string{"reason", verdict.reason}, [2]string{"path", laneRefusedSocketNotice})
-		// The notice's own Envoy-Subject does not name the lane the refused message is stored on.
 		subject = verdict.storedSubject
 		if msg.Header.Get(bus.RelayHeaderGap) == "true" {
 			reason := bus.RelayGapRetention

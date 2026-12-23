@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// The TypeScript declaration and fan-out run the same vectors.
 const laneMessageIDFixture = "../../../contracts/fixtures/envoy-native/lane-message-id.json"
 
 func writersBlock(lines ...string) []byte {

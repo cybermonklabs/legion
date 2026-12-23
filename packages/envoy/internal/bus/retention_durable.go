@@ -35,9 +35,6 @@ func retentionFilters(subjects []string) []string {
 	return filters
 }
 
-// compiledRetentionFilters come from the subjects the stream carries, not StreamSubjects: no build
-// updates a retention durable, so an envoy lane in its filters would settle how long the stream
-// keeps that lane's copies once a later generation captures it, which is that generation's choice.
 var compiledRetentionFilters = retentionFilters(streamCarriedSubjects)
 
 func RetentionDurableConfig() nats.ConsumerConfig {

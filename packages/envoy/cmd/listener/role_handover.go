@@ -272,8 +272,6 @@ func messageToSession(frame roleFrame, subject, session string) bool {
 	return err == nil && topic != "" && slices.Contains(contracts.TopicForms(topic), contracts.LegacyAgentSubject(session))
 }
 
-// The copy goes to successor's agent subject, never a per-session form: a listener user may
-// publish no form's lane.
 func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous, successor string, frame roleFrame, seq uint64, origin string) error {
 	item := frame.envelope()
 	handed := item

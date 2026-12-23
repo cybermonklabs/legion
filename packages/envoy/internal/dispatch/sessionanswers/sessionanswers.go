@@ -61,11 +61,6 @@ func destinationTest(since, topic, forms string) string {
 		  and (e.published_destinations @> array[` + topic + `::text] or e.published_destinations && ` + forms + `::text[])`
 }
 
-// destinationArms is query's S1 read of the window as one union of two arms, each read through
-// events_person_words_destinations: one on the session's own subject, the parameter topic, and one
-// on Dispatch's forms of its copy, the text[] parameter forms. The arms are apart because one array
-// of the session's every name, one search entry of the index for each project key, costs the
-// planner enough that on a window of production's shape it reads the window by time instead.
 func destinationArms(columns, since, topic, forms, extra string) string {
 	arm := func(test string) string {
 		return columns + `
@@ -79,10 +74,8 @@ func destinationArms(columns, since, topic, forms, extra string) string {
 		` + arm(`e.published_destinations && `+forms+`::text[]`)
 }
 
-// Imported history can predate its project's row; the immutable key is still a recorded name.
 const projectKeysQuery = `select key from public.projects order by key`
 
-// Dispatch's form names no session id outside the native path's, so such a session has none.
 func dispatchForms(session string, projects []string) []string {
 	forms := []string{}
 	for _, project := range append([]string{contracts.NoProject}, projects...) {
@@ -93,8 +86,6 @@ func dispatchForms(session string, projects []string) []string {
 	return forms
 }
 
-// The answers read takes the forms as one parameter rather than reading the project keys in its
-// statement, where the scan of projects would have no index condition.
 func readDispatchForms(ctx context.Context, q store.Queryer, session string) ([]string, error) {
 	rows, err := q.Query(ctx, projectKeysQuery)
 	if err != nil {

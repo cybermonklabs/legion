@@ -66,8 +66,6 @@ func roleLaneProject(rest []string) string {
 	return RoleProject(rest[0])
 }
 
-// A merge-state copy writes _ and _ in place of a GitHub name's owner and name, which name no
-// repository.
 func githubRepository(tokens []string) string {
 	if len(tokens) < 2 || (tokens[0] == "_" && tokens[1] == "_") {
 		return ""
@@ -110,7 +108,6 @@ func init() {
 			}
 			return NoProject, ""
 		}},
-		// Before GitHub's row, which would read a merge-state copy's _ and _ as its repository.
 		{family: native.GithubMergeStatePrefix + ">", read: func(rest []string) (string, string) { return "", githubRepository(rest[1:]) }},
 		{family: "notifications.github.>", read: func(rest []string) (string, string) { return "", githubRepository(rest) }},
 		{family: "notifications.slack.>", read: noProject},

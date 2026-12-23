@@ -200,9 +200,8 @@ type laneServer struct {
 	hostJS   natsgo.JetStreamContext
 	daemon   *natsgo.Conn
 	daemonJS natsgo.JetStreamContext
-	// refused holds each refusal the server sent the daemon's connection.
-	refused chan error
-	writer  natsgo.JetStreamContext
+	refused  chan error
+	writer   natsgo.JetStreamContext
 }
 
 func startLaneServer(t *testing.T) *laneServer {
@@ -230,8 +229,6 @@ func startLaneServer(t *testing.T) *laneServer {
 	}
 	srv.host = testnats.Connect(t, server.URL(), testnats.SeedOption(t, seeds[0]))
 	srv.hostJS = jetStream(srv.host, "the host's user")
-	// The daemon's grant holds no $JS.API.INFO, which testnats.Connect waits on to be answered, so
-	// its connection is made with no such wait.
 	daemon, err := testnats.ConnectSeed(t, server.URL(), seeds[1], natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
 		select {
 		case srv.refused <- err:
@@ -259,7 +256,6 @@ type laneStored struct {
 	stored                      bus.StoredMessage
 }
 
-// pad, past the edge socket's max payload, has the relay replace each frame with its notice.
 type laneStorer struct {
 	srv    *laneServer
 	client *bus.Client
@@ -369,8 +365,6 @@ type laneCase struct {
 	store func(t *testing.T, s *laneStorer, session string) []laneStored
 }
 
-// Each body is a well-formed envelope addressed to the session, its topic as its writer writes it,
-// so only the clause under test refuses it.
 func laneCases() []laneCase {
 	lanes := func(t *testing.T, session string) (wake, kept, catchup, agent string) {
 		return brokerWakeOf(t, session), noticeLaneOf(t, laneProject, session), noticeLaneOf(t, contracts.NoProject, session), contracts.LegacyAgentSubject(session)
@@ -417,8 +411,6 @@ func writers(stored []laneStored) []laneStored {
 	return own
 }
 
-// perPass is for the hand-over: each takeover pass over the replaced session's own subjects counts
-// each refusal it passes over, so a reason is counted a whole number of times per message.
 func requireLaneRefusals(t *testing.T, met *metrics.Registry, path string, stored []laneStored, perPass bool) {
 	t.Helper()
 	want := map[string]int64{}
@@ -458,7 +450,6 @@ func laneRelayRig(t *testing.T, srv *laneServer) *relayRig {
 	return rig
 }
 
-// The subscription is made before the durable, so its first delivery reaches the handler.
 func laneDurable(t *testing.T, client *bus.Client, handler natsgo.MsgHandler, session string) string {
 	t.Helper()
 	inbox := natsgo.NewInbox()
@@ -531,7 +522,6 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 			wakes := agentWakeProbe(t, harness)
 			consumer := laneDurable(t, client, jetStreamDeliveryHandler(cfg), session)
 			stored := c.store(t, &laneStorer{srv: srv, client: client}, session)
-			// The durable path never hands an envoy copy to a daemon (legionHandoff.mayHandOff).
 			own, woken := len(writers(stored)), 0
 			testwait.Until(t, fmt.Sprintf("a wake report naming %s for each of its %d writer's messages", session, own), func() (int, bool) {
 				for {
@@ -609,8 +599,6 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 			rig.crash(t, previous, old)
 			storer := &laneStorer{srv: srv, client: rig.harness.client}
 			wake, agent := brokerWakeOf(t, previous), contracts.LegacyAgentSubject(previous)
-			// The wake before the case keeps the replaced session's consumer floor below the case's
-			// messages, and the wake after it is the last message the hand-over copies.
 			stored := []laneStored{storer.underID(t, "the broker's wake before the case", wake, "", agent, writersID(t, native.BrokerWakeMessageID))}
 			stored = append(stored, c.store(t, storer, previous)...)
 			stored = append(stored, storer.underID(t, "the broker's wake after the case", wake, "", agent, writersID(t, native.BrokerWakeMessageID)))
@@ -644,7 +632,6 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 		storer := &laneStorer{srv: srv, client: rig.harness.client}
 		own := storer.underID(t, "the broker's wake under its id", wake, "", contracts.LegacyAgentSubject(session), writersID(t, native.BrokerWakeMessageID))
 		requireOwnFrames(t, standIn, session, []laneStored{own})
-		// The production window must outlast a replay aged beyond a short-window regression.
 		const replayAge = 250 * time.Millisecond
 		timer := time.NewTimer(max(0, replayAge-time.Since(own.stored.Time)))
 		defer timer.Stop()
@@ -840,8 +827,6 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 		requireFrames(t, standIn.receive(t, 1), e0)
 		awaitAcked(t, rig.consumers, session, e0Seq)
 
-		// The writer's message carries no dedupe key, so a host can drop a repeat of it only by its
-		// event id.
 		item := listenerTestEnvelope(agent, "")
 		item.Source = "envoy"
 		wake := natsgo.NewMsg(brokerWakeOf(t, session))
@@ -943,10 +928,6 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 	})
 }
 
-// rawHeaderPublish speaks the NATS protocol over TCP itself: nats.go encodes a message's header
-// from its own map, so no client of it writes a block of the caller's choosing. The server takes
-// HPUB only from a client whose CONNECT asks for headers, and answers the closing PING once it has
-// processed the publish before it.
 func rawHeaderPublish(t *testing.T, uri, subject string, block, data []byte) {
 	t.Helper()
 	server, err := url.Parse(uri)

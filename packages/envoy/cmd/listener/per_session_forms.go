@@ -21,7 +21,6 @@ func formSession(subject string) (session string, underForm bool) {
 	return form.Session, true
 }
 
-// Dispatch's keep-again forward on its form keeps a role's topic in the envelope.
 func formDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, session string) {
 	if strings.HasPrefix(item.Topic, contracts.RoleTopicPrefix) {
 		storedForwardDelivery(cfg, message, item, session)
@@ -42,7 +41,6 @@ var dispatchFamilies = func() []string {
 	return families
 }()
 
-// JetStream requires disjoint filters, so partial overlaps cannot cross from forms into public events.
 func appendFollowFilters(filters []string, topic string) []string {
 	rest, wildcardFamily := strings.CutPrefix(topic, bus.DispatchTopicPrefix+"*.")
 	if !wildcardFamily {
@@ -85,14 +83,10 @@ func firstOwnStored(session string, none uint64, read func(subject string) (bus.
 	return first, nil
 }
 
-// ownSubjectScan reads a session's own subjects in stream order, as one subject. A subject that
-// held nothing is read again only for a message past the end of the stream as the scan last read
-// it (horizon): a message stored there after that read lies past that end too, so the scan never
-// answers a message after one it passed over.
 type ownSubjectScan struct {
 	client   *bus.Client
 	subjects []string
-	last     uint64 // 0 bounds nothing
+	last     uint64
 	horizon  uint64
 	heads    []ownSubjectHead
 }
@@ -107,7 +101,6 @@ func newOwnSubjectScan(client *bus.Client, session string, last uint64) *ownSubj
 	return &ownSubjectScan{client: client, subjects: subjects, last: last, horizon: last, heads: make([]ownSubjectHead, len(subjects))}
 }
 
-// from never goes down between calls.
 func (s *ownSubjectScan) next(ctx context.Context, from uint64) (bus.StoredMessage, error) {
 	for i := range s.heads {
 		if err := s.read(ctx, i, from, false); err != nil {

@@ -12,14 +12,11 @@ func sessionsOwnForm(sessionID, subject string) bool {
 	return session == sessionID
 }
 
-// Dispatch stores a person's message to the session on its form as on its agent subject.
 func sessionsOwnDispatchForm(sessionID, subject string) bool {
 	form, ok := contracts.PerSessionFormOf(subject)
 	return ok && form.Kind == contracts.PerSessionFormDispatch && form.Session == sessionID
 }
 
-// Every deployed client takes a frame as its own only under the session's agent subject in its old
-// form, and answers any other done unrendered.
 func relayShownSubject(sessionID, subject string) string {
 	if sessionsOwnForm(sessionID, subject) {
 		return contracts.LegacyAgentSubject(sessionID)

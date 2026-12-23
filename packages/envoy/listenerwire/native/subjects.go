@@ -306,7 +306,6 @@ func validPullRequestNumber(n string) bool {
 	return n != "" && n[0] != '0' && strings.Trim(n, "0123456789") == ""
 }
 
-// githubSegment writes part as the GitHub producers write it (contracts.SanitizeSubjectSegment).
 func githubSegment(part string) (string, error) {
 	if !utf8.ValidString(part) {
 		return "", fmt.Errorf("native: repository part %q is not UTF-8", part)

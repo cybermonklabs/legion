@@ -11,10 +11,6 @@ import {
 } from "./envoy-native-lane-message-id";
 import { ENVOY_BROKER_WAKE_PREFIX, ENVOY_NOTICE_PREFIX } from "./envoy-native-subjects";
 
-// fixtures/envoy-native/lane-message-id.json, which the Go twin runs too
-// (packages/envoy/listenerwire/native/lane_message_id_vectors_test.go), so the two cannot drift
-// apart.
-
 const builders: Record<string, (nonce: string) => string> = {
   brokerWakeMessageId,
   noticeKeptMessageId,
@@ -33,7 +29,6 @@ const parseRows = vectors.parse as ({ name: string; msg_id: string } & (
   | { refused: true }
 ))[];
 
-// A read that finds a handful of rows, or none, passes while covering nothing.
 test("the shared vectors hold every section, each form accepted on its lane", () => {
   expect(vectors.builders.length).toBeGreaterThanOrEqual(4);
   expect(vectors.builders_refused.length).toBeGreaterThanOrEqual(19);

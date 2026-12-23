@@ -39,9 +39,6 @@ const (
 	formsPull    = "7"
 )
 
-// formFramesFixture holds run 2's frames for the envoy-client of the release before the forms
-// (packages/envoy-client/src/__tests__/relayed-per-session-form-frames.test.ts). `go test -count=1
-// -run '^TestEachPerSessionFormReachesOnlyTheSessionItNames$/^2$' ./cmd/listener -update` rewrites it.
 const formFramesFixture = "../../../contracts/fixtures/relayed-per-session-form-frames.json"
 
 var formFramesVolatile = []string{bus.RelayHeaderStreamSeq, bus.RelayHeaderStreamID, bus.RelayHeaderStoredAt, bus.RelayHeaderDelivered}
@@ -132,7 +129,6 @@ func (s *formServer) storeAll(t *testing.T, copies []formsCopy) []uint64 {
 	return seqs
 }
 
-// fixedIDs makes a copy the same bytes at every run, so run 2's frames hold to the fixture whole.
 func fixedIDs(item contracts.Envelope, eventID string) contracts.Envelope {
 	item.EventID, item.TraceID, item.IssuedAt = eventID, "trace-"+eventID, payloadCreated.UnixMilli()
 	return item
@@ -154,7 +150,6 @@ func dispatchFormCopy(t *testing.T, project, session string) formsCopy {
 	return newFormsCopy(t, formSubject(t, project, session), byDispatch, fixedIDs(item, "forms-dispatch-"+project), nil)
 }
 
-// The copy of no project is a Dispatch direct message, the one frame of no project an edge passes.
 func ownFormCopies(t *testing.T, session string) []formsCopy {
 	t.Helper()
 	direct := formsEnvelope(t, withTopic(t, edgeDispatchPayloadTo(t, session,
@@ -193,7 +188,6 @@ func ownFormCopies(t *testing.T, session string) []formsCopy {
 	}
 }
 
-// The listener's send route stores a Dispatch send on the agent subject, so a listener's user does.
 func agentSubjectCopy(t *testing.T, session string) formsCopy {
 	t.Helper()
 	item := contracts.AgentSendEnvelope(session, "forms-agent", contracts.Message{Source: "dispatch", Text: "approved, go ahead"})
@@ -243,7 +237,6 @@ func captureLanes(t *testing.T, js natsgo.JetStreamContext) {
 	addStreamSubject(t, js, native.NoticePrefix+">")
 }
 
-// The receipt wait never ends: the runs read exact frames.
 func formsRelayRig(t *testing.T, url string) *relayRig {
 	t.Helper()
 	rig := newRelayRigUnownedOnAs(t, relayRigClient(t, url), url, relayPauseFirst, relayPauseMax, nil)
@@ -272,8 +265,6 @@ func newFormsRig(t *testing.T, captured bool) *formsRig {
 	return forms
 }
 
-// A frame under another subject fails the run with t.Errorf, so run 2 still records it under
-// -update.
 func requireOwnCopies(t *testing.T, standIn *sessionStandIn, session string, copies []formsCopy, seqs []uint64) []relayedFrame {
 	t.Helper()
 	own := contracts.LegacyAgentSubject(session)
@@ -302,9 +293,6 @@ func requireEvents(t *testing.T, who string, frames []relayedFrame, want ...form
 	}
 }
 
-// Once the run has read its frames, the session's next frame must be the marker
-// (sessionStandIn.noneBefore). Stored before the frames are read, a frame missing from them is met
-// by the marker in its place, and the run fails at once.
 func storeMarker(t *testing.T, rig *relayRig, session string) contracts.Envelope {
 	t.Helper()
 	marker, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(session))

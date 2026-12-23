@@ -5,12 +5,6 @@ import (
 	"strings"
 )
 
-// ENVOY_NOTIFICATIONS stores a JetStream answer aimed at a lane subject with no grant able to
-// refuse it, so a reader of a lane takes an id only in a form bound to that lane. The writer's own
-// record holds the nonce before its first publish, so every repeat carries the first's id. The
-// TypeScript twin is packages/contracts/src/envoy-native-lane-message-id.ts, and
-// packages/contracts/fixtures/envoy-native/lane-message-id.json holds both to the same answers.
-
 // LaneMessageIDForm is a lane writer's form of message id, the part before the nonce.
 type LaneMessageIDForm string
 
