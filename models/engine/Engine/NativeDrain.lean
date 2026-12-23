@@ -272,11 +272,13 @@ def State.permitsAttached (s : State) (f : TimedFleet.State) (i : IssueId)
       variant = .uncheckedEpoch
   | _ => True
 
-def State.followAttached (s : State) (i : IssueId) (next : OpaqueModeDrain.State) :
-    OpaqueModeDrain.Event → State
-  | .fence _ | .finishSwitch .. | .abortSwitch _ | .crash | .boot =>
-      s.setControl i ⟨next.phase, next.epoch, next.process⟩
-  | _ => s
+def mirrorsControl : OpaqueModeDrain.Event → Bool
+  | .fence _ | .finishSwitch .. | .abortSwitch _ | .crash | .boot => true
+  | _ => false
+
+def State.followAttached (s : State) (i : IssueId) (next : OpaqueModeDrain.State)
+    (event : OpaqueModeDrain.Event) : State :=
+  if mirrorsControl event then s.setControl i ⟨next.phase, next.epoch, next.process⟩ else s
 
 /-- Reflection changes only Dispatch's issue-mode fields. During drain the
 old mode remains recorded but the new epoch and native phase fence its effects. -/
@@ -317,6 +319,10 @@ def Event.cutoverIssue : Event → Option IssueId
   | .fence i _ | .authorizeStartCancellation i _ | .cancelStart i _ | .cancel i _
   | .complete i _ | .transfer i _ _ | .finishSwitch i _ _ | .abortSwitch i _
   | .crash i | .boot i => some i
+
+def Event.writesControl : Event → Bool
+  | .fence .. | .finishSwitch .. | .abortSwitch .. | .crash _ | .boot _ => true
+  | _ => false
 
 def Event.fleetEvent : Event → Option TimedFleet.Event
   | .fleet e => some e

@@ -149,10 +149,19 @@ def Rules.permitsDrainGap (rules : Rules) (s : State) (event : GapControls.Event
     | .fleet actual => rules.permitsDrainFleet s actual after
     | _ => True
 
+def State.attachedControlAgrees (s : State) (issue : IssueId) : Prop :=
+  let native := s.native.drain.ledger s.fleet issue
+  native.phase = s.mode.phase ∧ native.epoch = s.mode.epoch ∧ native.process = s.mode.process
+
+def State.routesNativeDrain (s : State) (issue : IssueId) (event : NativeDrain.Event) : Prop :=
+  s.native.limits = none ∨ event.writesControl = false ∨ s.modeIssue ≠ some issue
+
 def Rules.permitsAttachedMode (rules : Rules) (s : State) (issue : IssueId) (event : OpaqueModeDrain.Event) : Prop :=
   match s.native.limits with
   | none => True
-  | some _ => s.native.drain.permitsAttached s.fleet issue rules.mode event
+  | some _ =>
+    s.native.drain.permitsAttached s.fleet issue rules.mode event ∧
+      (NativeDrain.mirrorsControl event = true → s.attachedControlAgrees issue)
 
 theorem originalPermitsFleetEvent {rules : Rules} (clean : rules.readsGitBeforeSend = false)
     (s : State) (e : TimedFleet.Event) : rules.permitsFleetEvent s e := by
@@ -522,7 +531,9 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
   | drain (s : State) {p e next fleet issue}
       (identified : e.cutoverIssue = some issue)
       (move : NativeDrain.Step s.native.drain s.fleet p e next fleet)
-      (keepsMode : s.keepsMode fleet) :
+      (keepsMode : s.keepsMode fleet)
+      (routed : s.routesNativeDrain issue e := by first | exact Or.inl rfl | exact Or.inr (Or.inl rfl) |
+        exact Or.inr (Or.inr (by decide))) :
       Step rules s p (.drain e) { s with
         fleet
         native := { s.native with drain := next }
@@ -732,6 +743,49 @@ theorem Step.preservesModeAttachment {rules : Rules} {s t : State} {p : Part} {e
   · exact ⟨rfl, id⟩
   · exact ⟨rfl, fun _ => by assumption⟩
   all_goals exact ⟨rfl, fun _ => by assumption⟩
+
+/-- In configured operation an attached issue has exactly the mirrored phase
+writer. Native per-effect edges still run for that issue. -/
+theorem Step.configuredNativeControlUnattached {rules : Rules} {s t : State} {p e i limits}
+    (step : Step rules s p (.drain e) t) (configured : s.native.limits = some limits)
+    (identifiedIssue : e.cutoverIssue = some i) (phaseEvent : e.writesControl = true) :
+    s.modeIssue ≠ some i := by
+  cases step
+  expose_names
+  have equal := Option.some.inj (identified.symm.trans identifiedIssue)
+  subst i
+  rcases routed with legacy | perEffect | unattached
+  · rw [configured] at legacy
+    cases legacy
+  · rw [phaseEvent] at perEffect
+    cases perEffect
+  · exact unattached
+
+/-- Each mirrored phase edge checks coherence before the copy; stale attached
+state cannot overwrite a different native phase or process. -/
+theorem Step.attachedControlAgreesAtPhaseEdge {rules : Rules} {s t : State} {p e i limits}
+    (step : Step rules s p (.mode e) t) (configured : s.native.limits = some limits)
+    (attached : s.modeIssue = some i) (phaseEvent : NativeDrain.mirrorsControl e = true) :
+    s.attachedControlAgrees i := by
+  cases step
+  expose_names
+  have equal := Option.some.inj (bound.symm.trans attached)
+  subst i
+  have guard : s.native.drain.permitsAttached s.fleet issue rules.mode e ∧
+      (NativeDrain.mirrorsControl e = true → s.attachedControlAgrees issue) := by
+    simpa only [Rules.permitsAttachedMode, configured] using drain
+  exact guard.2 phaseEvent
+
+theorem Step.attachedControlAgreesAfterPhaseEdge {rules : Rules} {s t : State} {p e i limits}
+    (step : Step rules s p (.mode e) t) (configured : s.native.limits = some limits)
+    (attached : s.modeIssue = some i) (phaseEvent : NativeDrain.mirrorsControl e = true) :
+    t.attachedControlAgrees i := by
+  cases step
+  expose_names
+  have equal := Option.some.inj (bound.symm.trans attached)
+  subst i
+  simp [State.attachedControlAgrees, NativeState.afterAttachedMode, configured, NativeDrain.State.followAttached,
+    NativeDrain.State.setControl, NativeDrain.State.ledger, phaseEvent, put]
 
 abbrev Path (rules : Rules) := Fleet.Path (Step rules)
 

@@ -12,7 +12,8 @@ private theorem liftDrain (merge : OpaqueMerge.State) {s next : NativeDrain.Stat
     {f t : TimedFleet.State} {p : Part} {event : NativeDrain.Event} {issue : IssueId}
     (scope : event.cutoverIssue = some issue) (move : NativeDrain.Step s f p event next t) :
     Step {} (drainRunner merge s f) p (.drain event) (drainRunner merge next t) :=
-  .drain _ scope move (by simp [drainRunner, State.keepsMode])
+  .drain (drainRunner merge s f) scope move (by simp [drainRunner, State.keepsMode])
+    (Or.inr (Or.inr (by intro impossible; cases impossible)))
 
 /-- The first issue is still draining after the second switches. Both use the
 same numeric wait address. The second issue's new obligation keeps deadline 42. -/
@@ -309,5 +310,96 @@ theorem admissionGrantOwners {s t : OpaqueModeDrain.State} (id epoch : Nat) (mod
 #print axioms admissionGrantOwners
 
 end GrantAddress
+
+namespace AttachedControl
+
+private def baseIssue : Issue := { row := ⟨.in_progress, true, ⟨0, 0⟩⟩ }
+private def baseFleet : TimedFleet.State :=
+  { fleet := { engine := { world := { dispatch := {
+    issues := put (fun _ => none) 0 (some baseIssue) } } } } }
+private def base (merge : OpaqueMerge.State) : State :=
+  { attachMode baseFleet merge 0 (OpaqueModeDrain.initial .a2) with native := { limits := some {} } }
+
+private def mirror (s : State) (mode : OpaqueModeDrain.State) (event : OpaqueModeDrain.Event) : State :=
+  { s with
+    fleet := reflectMode s.fleet 0 mode
+    mode
+    native := s.native.afterAttachedMode 0 mode event
+    gap := s.gap.map fun cursor => { cursor with published := cursor.published + 1 } }
+
+private def fenced (merge : OpaqueMerge.State) : State :=
+  mirror (base merge) ((base merge).mode.fence .a2 .a1) (.fence .a1)
+private def crashed (merge : OpaqueMerge.State) : State :=
+  mirror (fenced merge) { (fenced merge).mode with process := .crashed } .crash
+private def booted (merge : OpaqueMerge.State) : State :=
+  mirror (crashed merge) { (crashed merge).mode with process := .recovered } .boot
+private def finished (merge : OpaqueMerge.State) : State :=
+  mirror (booted merge) { (booted merge).mode with phase := .active .a1 } (.finishSwitch 1 .a1)
+
+private theorem fenceStep (merge : OpaqueMerge.State) :
+    Step {} (base merge) .dispatch (.mode (.fence .a1)) (fenced merge) :=
+  .mode (base merge) (.fence (base merge).mode .a2 .a1 (by intro h; cases h) rfl (by decide))
+    rfl ⟨_, rfl, rfl, rfl⟩
+    ⟨⟨.a2, rfl⟩, fun _ => ⟨rfl, rfl, rfl⟩⟩
+
+private theorem crashStep (merge : OpaqueMerge.State) :
+    Step {} (fenced merge) .dispatch (.mode .crash) (crashed merge) :=
+  .mode (fenced merge) (.crash (fenced merge).mode (by intro h; cases h))
+    rfl ⟨_, rfl, rfl, rfl⟩ ⟨trivial, fun _ => ⟨rfl, rfl, rfl⟩⟩
+
+private theorem bootStep (merge : OpaqueMerge.State) :
+    Step {} (crashed merge) .dispatch (.mode .boot) (booted merge) :=
+  .mode _ (.boot _ rfl) rfl ⟨_, rfl, rfl, rfl⟩ ⟨trivial, fun _ => ⟨rfl, rfl, rfl⟩⟩
+
+private theorem finishStep (merge : OpaqueMerge.State) :
+    Step {} (booted merge) .dispatch (.mode (.finishSwitch 1 .a1)) (finished merge) := by
+  have opaqueCovered : (booted merge).mode.covered := by
+    intro _ _ absent
+    cases absent
+  have nativeCovered : ((booted merge).native.drain.ledger (booted merge).fleet 0).covered := by
+    intro _ _ absent
+    cases absent
+  exact .mode (booted merge)
+    (.finishSwitch (booted merge).mode .a2 .a1 1 (by intro h; cases h) rfl rfl (Or.inl opaqueCovered)) rfl
+    ⟨_, rfl, rfl, rfl⟩ ⟨Or.inl nativeCovered, fun _ => ⟨rfl, rfl, rfl⟩⟩
+
+/-- A checked attached issue can fence, crash, recover, and finish coherently.
+The old native-only finish in the middle really can write an active phase:
+it is the composed route guard, not the absence of a native move, that refuses it. -/
+theorem attachedCutoverHasOnePhaseWriter (merge : OpaqueMerge.State) :
+    ∃ initial before down recovered final : State, ∃ ungatedFleet : TimedFleet.State, ∃ ungatedLedger,
+      Step {} initial .dispatch (.mode (.fence .a1)) before ∧
+      NativeDrain.Step before.native.drain before.fleet .dispatch (.finishSwitch 0 1 .a1)
+        ungatedLedger ungatedFleet ∧ before.keepsMode ungatedFleet ∧
+      (∀ after, ¬ Step {} before .dispatch (.drain (.finishSwitch 0 1 .a1)) after) ∧
+      Step {} before .dispatch (.mode .crash) down ∧
+      Step {} down .dispatch (.mode .boot) recovered ∧
+      recovered.attachedControlAgrees 0 ∧
+      Step {} recovered .dispatch (.mode (.finishSwitch 1 .a1)) final ∧
+      final.attachedControlAgrees 0 := by
+  let s := fenced merge
+  let row := { baseIssue with stepless := false, modeEpoch := 1 }
+  have covered : (s.native.drain.ledger s.fleet 0).covered := by
+    intro _ _ absent
+    cases absent
+  let ungatedFleet := NativeDrain.reflect s.fleet 0 row .a1 1
+  let ungatedLedger := s.native.drain.setControl 0 { phase := .active .a1, epoch := 1 }
+  have native : NativeDrain.Step s.native.drain s.fleet .dispatch (.finishSwitch 0 1 .a1)
+      ungatedLedger ungatedFleet :=
+    .finishSwitch s.native.drain s.fleet 0 row .a2 .a1 1 rfl (by intro h; cases h) rfl rfl rfl covered
+  have frame : s.keepsMode ungatedFleet := by
+    intro i attached
+    have same : i = 0 := (Option.some.inj attached).symm
+    subst i
+    exact ⟨row, rfl, rfl, rfl⟩
+  refine ⟨base merge, s, crashed merge, booted merge, finished merge, ungatedFleet, ungatedLedger,
+    fenceStep merge, native, frame, ?_, crashStep merge, bootStep merge, ⟨rfl, rfl, rfl⟩,
+    finishStep merge, ⟨rfl, rfl, rfl⟩⟩
+  intro after illicit
+  exact Step.configuredNativeControlUnattached illicit (show s.native.limits = some {} from rfl) rfl rfl rfl
+
+#print axioms attachedCutoverHasOnePhaseWriter
+
+end AttachedControl
 
 end Engine.V7.RuleRunner
