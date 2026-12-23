@@ -379,9 +379,21 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 	return true, commit, nil
 }
 
-// landMessage is the message of the squash commit that lands member m of s: none, so the
-// repository's squash setting writes it.
-func landMessage(Staging, Member) string { return "" }
+// landMessage is the message of the squash commit that lands member m of s, below the title the
+// repository's squash setting writes: the trailer pair the hand train's land.py ends its squash
+// message with, so a reader of main (main-bypass-check.sh, the release relay) reads the bot's
+// landings as it reads the train's. `Train-Run: <run>` names the run of ci.yaml that tested the
+// staging on its last push, whose result the staging ended on, and `Train-Member: #<number>
+// <head>` the member at the head that run tested, with no newline after. It names one run, where
+// land.py writes a line for each run it joins: main-bypass-check.sh's part 14 takes a squash that
+// carries exactly one Train-Run trailer and one Train-Member trailer. With no run found for the
+// last push it is empty, and the repository's setting writes the message.
+func landMessage(s Staging, m Member) string {
+	if len(s.Pushes) == 0 || s.Pushes[len(s.Pushes)-1].Run == 0 {
+		return ""
+	}
+	return fmt.Sprintf("Train-Run: %d\nTrain-Member: #%d %s", s.Pushes[len(s.Pushes)-1].Run, m.Number, m.Head)
+}
 
 // sameTree is whether main at head may stand for the staging's base, mainAt, before the group's
 // first merge: head holds the same tree. A later merge needs main at mainAt itself.
