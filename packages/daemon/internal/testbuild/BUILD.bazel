@@ -13,6 +13,7 @@ go_library(
 
 go_test(
     name = "testbuild_test",
+    size = "small",  # keep
     srcs = [
         "bazel_test.go",
         "prebuilt_test.go",
