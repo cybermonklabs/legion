@@ -112,7 +112,6 @@ func TestARowOfATesterStepReachesItsAgent(t *testing.T) {
 		t.Fatalf("ready key a's agent: %v", err)
 	}
 
-	// Key a's agent's ask names its claim, the worker on the tester's step.
 	ask := leasedOutboxRow(t, pool, records, mustOutboxRow(t, issue.Key, record.UpdateAsk{Role: claim.RoleTester, Claim: keyed, Round: "r1", Text: "Push your work."}, time.Now()))
 	if err := runner.execute(ctx, ask); err != nil {
 		t.Fatalf("the update ask: %v", err)
@@ -122,8 +121,6 @@ func TestARowOfATesterStepReachesItsAgent(t *testing.T) {
 		t.Fatalf("the update ask was published as %+v, want it on %s", published, topic)
 	}
 
-	// The tester's own claim of an earlier version of the plan records the round too, and its ask
-	// names no claim: it reaches that claim, not key a's agent, which the record gives the step.
 	if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: own, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 		Role: claim.RoleTester, State: supervise.StateQueued, UpdateRound: "r1"}, ""); err != nil {
 		t.Fatalf("create the earlier version's tester claim: %v", err)
@@ -138,7 +135,6 @@ func TestARowOfATesterStepReachesItsAgent(t *testing.T) {
 		t.Fatalf("the update ask of the tester's own claim was published as %+v, want it on %s", published, ownTopic)
 	}
 
-	// The step's stop names key a's agent, the claim the record gives the tester's step.
 	stop := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "step_stop", Tree: issue.Tree, Role: claim.RoleTester, Claim: keyed,
 		Generation: 1}, time.Now())
 	stop.ID = 58
@@ -160,8 +156,7 @@ func TestASuspendOfALeftTreeStopsTheClaimItReaches(t *testing.T) {
 	t.Parallel()
 	const oldTree = "LEGION-207"
 	for _, tc := range []struct {
-		name string
-		// names is whether the suspend row names key a's claim.
+		name  string
 		names bool
 	}{
 		{name: "a row naming the claim", names: true},
@@ -317,9 +312,8 @@ func TestAPhaseEndedMessageReachesTheClaimItNames(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		payload string
-		// step is the claim the tester's phases row names on its step when the row runs.
-		step claim.Token
-		want claim.Token
+		step    claim.Token
+		want    claim.Token
 	}{
 		{name: "a row naming the keyed agent", payload: `{"role":"tester","claim":"` + string(keyed) +
 			`","from":"testing","to":"awaiting_children","reason":"` + endedByTheWait.Reason + `"}`, step: later, want: keyed},

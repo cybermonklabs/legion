@@ -31,8 +31,6 @@ func TestAFirstChildRecordingAdoptsAQueuedRootWhoseAncestryHasNotChanged(t *test
 	w.handlers = []intake.Handler{w.engine, w.admission}
 	line.client.issues[child] = shownUnder(child, "backlog", tree, true)
 
-	// An earlier observation already read the same chain, but recorded no child. Preparing the
-	// todo must read that chain again without inventing a Reread entry for an unchanged chain.
 	event := intake.DispatchIssue{Key: child, Seq: 1, Type: "issue.updated", Status: "backlog", Title: child,
 		Parent: tree, Rank: "B", HandedOver: true, ResolvedRepo: "acme/widgets"}
 	before, err := w.prepareRepository(ctx, event)
@@ -63,7 +61,6 @@ func TestAFirstChildRecordingAdoptsAQueuedRootWhoseAncestryHasNotChanged(t *test
 	if prepared.Parent != tree || !slices.Equal(prepared.Ancestry, []string{tree}) || len(prepared.Reread) != 0 {
 		t.Fatalf("todo preparation = %#v, want the same parent and ancestry with no Reread", prepared)
 	}
-	// No owed-pass timer or rank reader runs: only this fact can adopt the queued root.
 	if result, err := intake.ApplyFact(ctx, w.pool, "dispatch", "first-child-todo", prepared, w.handlers...); err != nil || result.Refusal != nil {
 		t.Fatalf("apply the first todo event = %#v, %v", result, err)
 	}
@@ -92,8 +89,6 @@ func TestAFirstChildRecordingAdoptsAQueuedRootWhoseAncestryHasNotChanged(t *test
 	}
 }
 
-// childRecordingPassReads counts admission's whole-project reads through the real store, as
-// admit's passReads does. The daemon's preparation and workflow keep their ordinary key reads.
 type childRecordingPassReads struct {
 	record.Store
 	live int

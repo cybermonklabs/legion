@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// artifactShown is Dispatch's answer of GET /api/v1/artifacts/{id} for a primary document of
-// issue whose approval is approval.
 func artifactShown(issue string, approval map[string]any) string {
 	raw, err := json.Marshal(map[string]any{"issue_key": issue, "primary": true, "slug": "spec", "approval": approval})
 	if err != nil {
@@ -19,8 +17,6 @@ func artifactShown(issue string, approval map[string]any) string {
 	return string(raw)
 }
 
-// reviewShown is the approval of an artifact read that shows the review in state of version, at
-// latest version latest, by by, of kind, carrying carries (nil for none), at seq.
 func reviewShown(state string, version, latest int, by map[string]any, kind any, carries any, seq int64, at time.Time) map[string]any {
 	shown := map[string]any{"state": state, "version": version, "latest_version": latest, "seq": seq, "at": at.Format(time.RFC3339Nano),
 		"kind": kind, "carries_version": carries}
@@ -49,17 +45,12 @@ func TestAPendingBasisOpensOnlyOnAPersonsApprovalThroughTheBus(t *testing.T) {
 	r := newBusRig(t)
 	const basisVersion = 4
 	type row struct {
-		name string
-		// reviews is the events the fake stores of the ancestor's document, oldest first, of which
-		// the last is published; shown the read the fake serves once they are stored.
-		maker   map[string]any
-		kind    any
-		state   string
-		carries any
-		// refused names the kind of the rule's line, for a maker that is no person.
-		refused string
-		// opens and ends are what the released seed does; neither for a refused row, which queues
-		// none.
+		name        string
+		maker       map[string]any
+		kind        any
+		state       string
+		carries     any
+		refused     string
 		opens, ends bool
 	}
 	rows := []row{
@@ -101,8 +92,6 @@ func TestAPendingBasisOpensOnlyOnAPersonsApprovalThroughTheBus(t *testing.T) {
 	for i, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) {
 			root, ancestor, artifact := roots[i], ancestors[i], "spec-"+ancestors[i]
-			// A row ends with its held read released, so the seed a failing row queued runs and
-			// leaves the outbox's lane to the next row.
 			defer releases[i]()
 			typ, version := "artifact.approved", basisVersion
 			if tc.state == "changes_requested" {
@@ -113,8 +102,6 @@ func TestAPendingBasisOpensOnlyOnAPersonsApprovalThroughTheBus(t *testing.T) {
 				review = review.with(map[string]any{"reason": "name the rollback path"})
 			}
 			if tc.carries != nil {
-				// The person's approval of 4, then Dispatch's carry of it onto 5: only the carry's
-				// envelope is published.
 				r.store(review)
 				version = basisVersion + 1
 				review = r.event(ancestor, typ, 6, tc.maker, reviewPayload(artifact, version, tc.maker)).with(map[string]any{"carries_version": tc.carries,

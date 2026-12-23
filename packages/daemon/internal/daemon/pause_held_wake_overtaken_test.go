@@ -34,7 +34,6 @@ func TestANoticeOvertakenByAPauseHeldWakeDoesNotWarnOfAStuckResume(t *testing.T)
 	const stuck = `"msg":"wake: a released pod's resume stands open with no process behind it; this wake resumes it"`
 	const heldWake = `"msg":"wake: a released role's open resume is its pause's held wake; this wake resumes the role through the wake pacing"`
 	r := newPauseRig(t, claim.RoleArchitect)
-	// The record holds the architect as an idle release left it, as the machine below does.
 	if err := r.st.PutClaim(r.ctx, r.claim(claim.RoleArchitect, supervise.StateSuspended)); err != nil {
 		t.Fatalf("record the architect as released: %v", err)
 	}
@@ -56,8 +55,6 @@ func TestANoticeOvertakenByAPauseHeldWakeDoesNotWarnOfAStuckResume(t *testing.T)
 	notice := leasedOutboxRow(t, r.pool, runner.records, mustOutboxRow(t, pauseIssue,
 		record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, time.Now()))
 
-	// The other row's take, held open: the claim's row locked, and the pause's held wake taken
-	// and not yet committed.
 	ctx := testwait.Context(t)
 	other, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {

@@ -12,19 +12,11 @@ import (
 	"time"
 )
 
-// stepsPrinted is what `dispatch steps` printed of an issue in no experiment's group, which every
-// issue these proofs read is: its header's counts and one line per run, with no `Experiment …` line.
 type stepsPrinted struct {
 	steps, tasks int
 	lines        []stepLine
 }
 
-// stepLine is one run as `dispatch steps` prints it: `<task> <step> <kind> <role> <type|->
-// attempt <a> <agent|-> <model|-> <started_at|-> <ended_at|running> <result|running> set
-// <set model|-> answered <answers>`. The model is the one that answered last, and the answers
-// are `running`, `unknown`, `none`, or each model that answered as `<model>=<calls>(<share>%)`.
-// The role profile of its agent's launch, the commits of the run and the check a fix fixes may
-// follow (runLine); it holds the 16 words and the profile, "" where the line names none.
 type stepLine struct {
 	text                                 string
 	task, kind, role, typ                string
@@ -34,11 +26,6 @@ type stepLine struct {
 	profile                              string
 }
 
-// parseSteps reads the output of `dispatch steps --issue key` for an issue in no experiment's
-// group. That is the header `<key>: <n> steps in <m> tasks`, then exactly n lines of runs
-// (runFields). An `Experiment <experiment>: variant <variant>.` line between them is no run.
-// The line of a task of the issue's plan, `task <task> needs <needs>: …` with its needs as
-// `[a,b]`, `[]` or `-`, which comes before that task's runs, is no run and is passed over.
 func parseSteps(key, out string) (stepsPrinted, error) {
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	var printed stepsPrinted
@@ -77,11 +64,6 @@ func parseSteps(key, out string) (stepsPrinted, error) {
 	return printed, nil
 }
 
-// variantPlace answers nil where line stands in printed, the stdout of `dispatch steps --issue
-// key`, where the command prints the variant of the issue: right after the header and before the
-// first run. It checks that place alone. The rest of the answer, with the line taken out, must read
-// as parseSteps reads the command, with at least one run. It answers where the line stands
-// otherwise.
 func variantPlace(key, line, printed string) error {
 	lines := strings.Split(strings.TrimRight(printed, "\n"), "\n")
 	if at := slices.Index(lines, line); at != 1 {
@@ -100,8 +82,6 @@ func variantPlace(key, line, printed string) error {
 	return nil
 }
 
-// holdsTen says whether printed is the walk's read: exactly the ten runs of stepRecordsTen, under
-// the header `10 steps in 1 tasks`.
 func holdsTen(printed stepsPrinted) error {
 	if err := holdsLines(printed.lines, stepRecordsTen, true); err != nil {
 		return err
@@ -112,11 +92,6 @@ func holdsTen(printed stepsPrinted) error {
 	return nil
 }
 
-// holdsLines says whether lines hold each run of want, of the task default, ended (its end a
-// moment, printedMoment) with its result, with an agent, and each of kind step with the model that
-// answered it last. Each holds the set model and the answers the walk's stand-ins leave it
-// (printedModels), and the role profile its agent's launch ran (printedProfiles). With exact, they
-// hold no other run. The error names the first run that is missing or wrong as lineName spells it.
 func holdsLines(lines []stepLine, want []stepWant, exact bool) error {
 	for _, w := range want {
 		got, name, typ := findLine(lines, w), lineName(w), printedType(w)
@@ -142,13 +117,8 @@ func holdsLines(lines []stepLine, want []stepWant, exact bool) error {
 	return nil
 }
 
-// stepRecordsProfile is the role catalog every new launch records, with no project setting.
 const stepRecordsProfile = "rebuilt"
 
-// printedProfiles is each profile `dispatch steps` may print for w (stepLine.profile, "" for none):
-// that of its agent's launch, stepRecordsProfile. The merge's merger can still be starting when
-// GitHub's merge ends the run, before the write that records its launch adds the launch's row, and
-// a run no launch row stands for names none, so its line may print none.
 func printedProfiles(w stepWant) []string {
 	if w.kind == "merge" {
 		return []string{"", stepRecordsProfile}
@@ -156,15 +126,11 @@ func printedProfiles(w stepWant) []string {
 	return []string{stepRecordsProfile}
 }
 
-// printedMoment is whether s, a column of `dispatch steps`, is a moment as Dispatch writes one
-// (RFC 3339): an end is one, and `running`, which steps.ts prints for a run that has not ended, or
-// any other text, is none.
 func printedMoment(s string) bool {
 	_, err := time.Parse(time.RFC3339Nano, s)
 	return err == nil
 }
 
-// findLine is the line of w's kind, step and attempt, the zero line when lines hold none.
 func findLine(lines []stepLine, w stepWant) stepLine {
 	for _, line := range lines {
 		if line.kind == w.kind && line.step == w.step && line.attempt == w.attempt {
@@ -174,8 +140,6 @@ func findLine(lines []stepLine, w stepWant) stepLine {
 	return stepLine{}
 }
 
-// printedType is w's type as the command prints it: `-` for the retro and the merge, which have
-// none.
 func printedType(w stepWant) string {
 	if w.typ == "" {
 		return "-"
@@ -183,12 +147,6 @@ func printedType(w stepWant) string {
 	return w.typ
 }
 
-// printedModels is what `dispatch steps` must print of w's set model and of the models that
-// answered it, as the walk's stand-ins leave them. Each agent of the walk answers once in each of
-// its runs, on the one model its role was set to (stepRecordsModel). So a step or the retro prints
-// that model as its set model and its one call on it. The merger the merge launches never
-// registers, so no read of its calls is answered. The merge then prints no set model, and that its
-// counts are not known.
 func printedModels(w stepWant) (setModel, answered string) {
 	if w.kind == "merge" {
 		return "-", "unknown"
@@ -196,13 +154,10 @@ func printedModels(w stepWant) (setModel, answered string) {
 	return stepRecordsModel, stepRecordsModel + "=1(100%)"
 }
 
-// lineName spells w as the command prints its leading fields, then its result: `4 step reviewer
-// review attempt 1 … failed`.
 func lineName(w stepWant) string {
 	return fmt.Sprintf("%d %s %s %s attempt %d … %s", w.step, w.kind, w.role, printedType(w), w.attempt, w.result)
 }
 
-// holdsRebuiltProfileRun reads the one planning run made by current rebuilt-only launches.
 func holdsRebuiltProfileRun(lines []stepLine) error {
 	var runs []stepLine
 	for _, line := range lines {

@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// outboxWritten is how many outbox rows were written for the row's issue so far, the rows run and
-// deleted among them.
 func (r *replayRow) outboxWritten() int {
 	t := r.t()
 	t.Helper()
@@ -33,9 +31,6 @@ func (r *replayRow) outboxWritten() int {
 	return written
 }
 
-// replayKindRow is the row spec a kind of the matrix is kept for: its issue in merging for a
-// dequeue, so the dequeue writes the merge-queue read, and in reviewing with its reviewer's round
-// completed for every other.
 func replayKindRow(name, kind string) replayRowSpec {
 	if kind == "dequeue" {
 		return replayRowSpec{name: name, at: phase.Merging}
@@ -43,8 +38,6 @@ func replayKindRow(name, kind string) replayRowSpec {
 	return replayRowSpec{name: name, at: phase.Reviewing, reviewer: true}
 }
 
-// replayChanged says what kind's fact changed on the row's recorded pull request, or "" when it
-// changed it as it should.
 func replayChanged(rec replayRecord, kind string) string {
 	switch {
 	case kind == "synchronize" && rec.Head != "moved":
@@ -151,9 +144,6 @@ func TestAKeptFactReadsItsConditionInItsTransaction(t *testing.T) {
 			r.settle()
 		})
 	}
-	// A person's review is the one whose author's permission the daemon reads, and the review App's
-	// review, whose body the listener truncated, is read for nothing: the daemon reads no review's
-	// body, since no footer in a body decides anything. The subtest keeps one of each.
 	t.Run("a kept review reads nothing until it applies", func(t *testing.T) {
 		r := reads
 		r.runs(t)
@@ -205,9 +195,6 @@ func TestAKeptFactReadsItsConditionInItsTransaction(t *testing.T) {
 	t.Logf("the condition boot: boot %s: %s", b.bootTook.Round(time.Millisecond), replayRowTimes(b.rows))
 }
 
-// replayClock is the wall clock moved by an offset the test sets, so the daemon's own clock
-// (overrides.clock: the stamps the consumers keep facts at and the deletion pass's now) reads a
-// time the test chooses while every timer still runs on the wall clock.
 type replayClock struct{ offset atomic.Int64 }
 
 func (c *replayClock) Now() time.Time { return time.Now().Add(time.Duration(c.offset.Load())) }
@@ -224,10 +211,8 @@ func (c *replayClock) Sleep(ctx context.Context, d time.Duration) error {
 	return supervise.RealClock{}.Sleep(ctx, d)
 }
 
-// set moves the clock to at.
 func (c *replayClock) set(at time.Time) { c.offset.Store(int64(time.Until(at))) }
 
-// keptAt is when the kept fact of number with kind was kept, as the record stamps it.
 func (b *replayBoot) keptAt(t *testing.T, number int, kind string) time.Time {
 	t.Helper()
 	var at time.Time
@@ -237,7 +222,6 @@ func (b *replayBoot) keptAt(t *testing.T, number int, kind string) time.Time {
 	return at
 }
 
-// deletedCounts is the deleted count of each deletion line the daemon wrote, oldest first.
 func (b *replayBoot) deletedCounts() []float64 {
 	var counts []float64
 	for _, line := range strings.Split(b.logs.String(), "\n") {

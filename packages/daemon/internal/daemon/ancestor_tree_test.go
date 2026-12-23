@@ -33,12 +33,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// chainDispatch answers ListIssues with listed, IssueRow with each issue's row as Dispatch
-// shows it in issues, refusing a key it shows none of, or one failing names, with Dispatch's
-// trouble, and ParkedLabelled with the issues of issues it shows parked and labelled, as
-// Dispatch's listing filters them, in key order, refusing the read where failing names any issue
-// of the project. reads counts each key's IssueRow calls, and parkedReads each project's
-// ParkedLabelled calls.
 type chainDispatch struct {
 	outboxDispatch
 	listed      []dispatch.IssueSummary
@@ -85,7 +79,6 @@ func (d *chainDispatch) ParkedLabelled(_ context.Context, project string) ([]dis
 	return parked, nil
 }
 
-// shownUnder is key as Dispatch shows it at status under parent ("" for none), on acme/widgets.
 func shownUnder(key, status, parent string, handed bool) dispatch.Issue {
 	issue := dispatch.Issue{Key: key, Status: status, Title: key, Rank: "B", HandedOver: handed, ResolvedRepo: "acme/widgets", LastSeq: 1}
 	if parent != "" {
@@ -94,14 +87,11 @@ func shownUnder(key, status, parent string, handed bool) dispatch.Issue {
 	return issue
 }
 
-// recordedOn is a record of key in tree, on acme/widgets at main.
 func recordedOn(key, tree, status string) record.Issue {
 	return record.Issue{Key: key, Tree: tree, Project: "LEGION", Title: key, Phase: phase.Planning, Generation: 1, Status: status, Rank: "A",
 		HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 }
 
-// parkedIn is a record of key parked in tree under tree itself: a child its run finished, at
-// backlog.
 func parkedIn(key, tree string) record.Issue {
 	issue := recordedOn(key, tree, "backlog")
 	issue.Phase, issue.Parent, issue.HandedOver = phase.Done, &tree, false
@@ -159,8 +149,6 @@ func TestPrepareReadsTheDispatchChainAboveAParent(t *testing.T) {
 			shown: []dispatch.Issue{shownUnder(child, "todo", parent, true), shownUnder(parent, "backlog", tree, false), top}, failing: parent, fails: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// The preparation only reads, so the cases share one migrated database (a fresh one per
-			// case cost the package a second each) and each starts from no recorded issue.
 			if _, err := pool.Exec(context.Background(), "delete from issues"); err != nil {
 				t.Fatalf("clear the recorded issues: %v", err)
 			}
@@ -337,7 +325,6 @@ func TestATodoHeldUnderAnUnreleasedChildQueuesOnceItsParentLeavesTheLiveTree(t *
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(records, engine, 2, "LEGION", log)
 	w := &workflowRuntime{pool: pool, records: records, dispatch: client, repositories: repos, defaultBranches: branches, log: log}
-	// deliver is the consumer's handling of one Dispatch event: its preparation, then its fact.
 	deliver := func(event intake.DispatchIssue) {
 		t.Helper()
 		prepared, err := w.prepareRepository(ctx, event)
@@ -371,9 +358,6 @@ func TestATodoHeldUnderAnUnreleasedChildQueuesOnceItsParentLeavesTheLiveTree(t *
 	}
 }
 
-// ancestryLine is a running tree, recorded with its slot, under an admission of two slots, and the
-// consumer's handling of Dispatch's events against it, Dispatch showing client's issues: the tree
-// among them, at the top of its chain.
 type ancestryLine struct {
 	t       *testing.T
 	pool    *store.Pool
@@ -411,8 +395,6 @@ func newAncestryLine(t *testing.T, tree string, recorded ...record.Issue) *ances
 		w: &workflowRuntime{pool: pool, records: records, dispatch: client, repositories: repos, defaultBranches: branches, log: log}}
 }
 
-// deliver prepares event and applies it as its fact, as the consumer does, and is the prepared
-// fact.
 func (l *ancestryLine) deliver(event intake.DispatchIssue) intake.DispatchIssue {
 	l.t.Helper()
 	prepared, err := l.w.prepareRepository(context.Background(), event)
@@ -426,15 +408,12 @@ func (l *ancestryLine) deliver(event intake.DispatchIssue) intake.DispatchIssue 
 	return prepared
 }
 
-// queue delivers the todo event of key, labelled under parent, as Dispatch shows it, and is the
-// prepared fact.
 func (l *ancestryLine) queue(key, parent string) intake.DispatchIssue {
 	l.t.Helper()
 	l.client.issues[key] = shownUnder(key, "todo", parent, true)
 	return l.deliver(intake.DispatchIssue{Key: key, Seq: 2, Type: "issue.updated", Status: "todo", Title: key, Parent: parent, Rank: "B", HandedOver: true, ResolvedRepo: "acme/widgets"})
 }
 
-// slotted is whether key holds a slot, and its record.
 func (l *ancestryLine) slotted(key string) (bool, *record.Issue) {
 	l.t.Helper()
 	var slotted bool
@@ -453,7 +432,6 @@ func (l *ancestryLine) slotted(key string) (bool, *record.Issue) {
 	return slotted, issue
 }
 
-// waiting is whether key waits in admission's line (record.Waiting), held by no live root.
 func (l *ancestryLine) waiting(key string) bool {
 	l.t.Helper()
 	var waiting bool
@@ -668,7 +646,6 @@ func TestAChainEndsBeforeItsFirstAncestorOfAnotherProject(t *testing.T) {
 func TestARootMovedUnderAParentOfAnotherProjectKeepsWhatAMoveToNoParentKeeps(t *testing.T) {
 	t.Parallel()
 	const tree, full, queued, member, foreign = "LEGION-1", "LEGION-2", "LEGION-13", "LEGION-14", "OTHR-5"
-	// kept is what the test compares of one issue after the moves.
 	type kept struct {
 		Tree             string
 		Phase            phase.Phase
@@ -681,7 +658,6 @@ func TestARootMovedUnderAParentOfAnotherProjectKeepsWhatAMoveToNoParentKeeps(t *
 		running := recordedOn(member, tree, "in_progress")
 		running.Phase, running.Parent, running.HandedOver = phase.Implementing, record.ParentOf(tree), false
 		line := newAncestryLine(t, tree, running, recordedOn(full, full, "in_progress"))
-		// A second live tree holds the second slot, so the root queued below waits in the line.
 		if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), line.pool, func(ctx context.Context, tx pgx.Tx) error {
 			if err := line.records.PutSlot(ctx, tx, record.Slot{Issue: full, Index: 1, AdmittedAt: time.Now()}); err != nil {
 				return err

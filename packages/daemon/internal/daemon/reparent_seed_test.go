@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The re-parented root of these tests, which ran as a tree of its own, and its new parent, the root
-// of a live tree, with the parent's primary document.
 const (
 	reparentedRoot = "LEGION-500"
 	reparentParent = "LEGION-208"
@@ -27,8 +25,6 @@ const (
 	reparentRan    = "it ran as a tree of its own"
 )
 
-// reparentDispatch is outboxDispatch with each document version's typed blocks, by document id and
-// version.
 type reparentDispatch struct {
 	outboxDispatch
 	versions map[string][]dispatch.DocumentBlock
@@ -42,8 +38,6 @@ func (d *reparentDispatch) VersionBlocks(_ context.Context, artifactID string, v
 	return blocks, nil
 }
 
-// reparentRequirement is the one requirement block a parent's version marks where a case gives it
-// one, as Dispatch's block read lists it.
 var reparentRequirement = []dispatch.DocumentBlock{{ID: "r1", Type: dispatch.RequirementBlockType, Attributes: map[string]string{}, Text: "**R1.** The first requirement."}}
 
 // The re-parent seed reads the new parent of a root that ran as a tree of its own: its labels and
@@ -96,7 +90,6 @@ func TestTheReparentSeedNamesR1sPathOnlyWhereTheParentOpensIt(t *testing.T) {
 				Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "T", HandedOver: true, Repo: "acme/widgets",
 				DefaultBranch: "main", GitHubRepo: "acme/widgets"})
 			openTree(t, pool, "LEGION", reparentParent)
-			// The root as tellReparented left it: told under the parent, the seed queued.
 			putOutboxIssue(t, pool, records, record.Issue{Key: reparentedRoot, Tree: reparentedRoot, Project: "LEGION", Title: "a tree of its own",
 				Phase: phase.Done, Generation: 2, Status: "todo", DispatchStatus: "todo", Rank: "Z", HandedOver: true, TakenBack: true,
 				ToldParent: reparentParent, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
@@ -115,7 +108,6 @@ func TestTheReparentSeedNamesR1sPathOnlyWhereTheParentOpensIt(t *testing.T) {
 				t.Fatalf("the child-status notices to the tree of %s = %q, want one reading %q", reparentParent, notices, tc.want)
 			}
 
-			// The same row run again is the same fact, and tells nothing again.
 			if err := runner.execute(context.Background(), mustOutboxRow(t, reparentedRoot, seed, time.Now())); err != nil {
 				t.Fatalf("execute the re-parent seed again: %v", err)
 			}
@@ -126,7 +118,6 @@ func TestTheReparentSeedNamesR1sPathOnlyWhereTheParentOpensIt(t *testing.T) {
 	}
 }
 
-// reparentOutbox is the one text column query reads off the outbox rows of issue, in its order.
 func reparentOutbox(t *testing.T, pool *store.Pool, query, issue string) []string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), query, issue)

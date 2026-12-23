@@ -25,10 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// interleaving is the daemon's Dispatch client with one act of a person between the status row's
-// read of the issue and its write: the race the row's sequence fence exists for. It acts once, so
-// the read the row makes after Dispatch refuses the write sees the person's issue, not a third
-// state.
 type interleaving struct {
 	dispatch.Client
 	act  func()
@@ -68,8 +64,6 @@ func TestTheBootsStatusWriteLandsOnScratchDispatchAfterAnEventOvertakesItsRead(t
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
 	bootQueuesTheWrite(t, pool, issue, engine)
 
-	// A person leaves a comment while the row is between its read and its write; the status is
-	// untouched, but Dispatch has moved the issue's sequence on.
 	client := &interleaving{Client: dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)), act: func() {
 		dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{"body": "any news?"}, nil)
 	}}
@@ -90,10 +84,6 @@ func TestTheBootsStatusWriteLandsOnScratchDispatchAfterAnEventOvertakesItsRead(t
 	}
 }
 
-// detailRefusing is a transport that refuses, with an error, every read of issue's detail — any
-// GET /api/v1/issues/<issue>, and GET /api/v2/issues/<issue> with any query but exclude=artifacts —
-// and counts those reads and the reads of the issue's row, which it sends on through base, as it
-// sends every other request.
 type detailRefusing struct {
 	issue         string
 	base          http.RoundTripper
@@ -222,15 +212,6 @@ func TestABootStatusWriteDoesNotLandOverAPersonsMoveWithinTheWorkflow(t *testing
 	}
 }
 
-// seedPlanningRoot records key as a tree of its own that the older daemon left planning while
-// Dispatch still shows it todo: the state the boot corrects. The tree's lifecycle stands open
-// under the workflow, because the boot corrects an issue only while its tree runs, and what says
-// a tree runs is that lifecycle rather than a slot (record.TreeRuns): a slot counts one issue at
-// work now, and a running tree holds none of its own while its issues wait in the line. A root in
-// a phase whose tree never opened is a root waiting for its promotion, carrying the phase a
-// hand-over left it, and the correction leaves it alone so that `todo` keeps it in the waiting
-// line (correctStatuses). The slot is kept beside the lifecycle: this root is at work, so it
-// holds one.
 func seedPlanningRoot(t *testing.T, pool *store.Pool, records record.Store, key string) {
 	t.Helper()
 	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -255,8 +236,6 @@ func seedPlanningRoot(t *testing.T, pool *store.Pool, records record.Store, key 
 	}
 }
 
-// bootQueuesTheWrite applies the daemon's boot and holds it to the one status write it queues for
-// issue: in_progress, conditional on the todo the record holds.
 func bootQueuesTheWrite(t *testing.T, pool *store.Pool, issue string, engine *workflow.Engine) {
 	t.Helper()
 	if _, err := intake.ApplyFact(context.Background(), pool, "daemon", "boot", intake.DaemonBooted{}, engine); err != nil {
@@ -272,7 +251,6 @@ func bootQueuesTheWrite(t *testing.T, pool *store.Pool, issue string, engine *wo
 	}
 }
 
-// dispatchStatusOf is the status Dispatch itself shows for key.
 func dispatchStatusOf(t *testing.T, baseURL, token, key string) string {
 	t.Helper()
 	issue, err := dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)).IssueRow(context.Background(), key)
@@ -282,7 +260,6 @@ func dispatchStatusOf(t *testing.T, baseURL, token, key string) string {
 	return issue.Status
 }
 
-// recordOf is the daemon's own record of key.
 func recordOf(t *testing.T, pool *store.Pool, records record.Store, key string) record.Issue {
 	t.Helper()
 	var issue *record.Issue
@@ -299,7 +276,6 @@ func recordOf(t *testing.T, pool *store.Pool, records record.Store, key string) 
 	return *issue
 }
 
-// statusRowsOf is how many status writes of issue the outbox still holds.
 func statusRowsOf(t *testing.T, pool *store.Pool, issue string) int {
 	t.Helper()
 	var rows int

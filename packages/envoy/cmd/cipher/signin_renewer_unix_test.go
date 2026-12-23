@@ -1,13 +1,5 @@
 //go:build unix
 
-// packages/envoy/cmd/cipher/signin_renewer_unix_test.go
-//
-// The sign-in renewer's loop in this process, on a clock of the test's own (signInRenewer's after
-// and now) against a broker stand-in: where it stops without a broker answer it can read, how long
-// a grant with an end keeps it, a refusal for good, a sign-in leaving the machine, a request the
-// broker no longer holds, and the second look at the state that keeps a command's use from being
-// lost while the renewer stops. The renewer against the real broker, as the built binary, is
-// signin_renewer_linux_test.go's.
 package main
 
 import (

@@ -15,11 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// idleRigCheckWatch is the release's runtime with one thing added: it reads the state of the claim
-// whose shim is being asked, at the moment it is asked. Only a shim can read the workspace — it
-// runs the `jj` of the workspace it already works in — and a shim dies with its role's process,
-// so the one thing the check's place in the release has to hold is that the process is still
-// there when the check runs.
 type idleRigCheckWatch struct {
 	runtime.Runtime
 	reader   runtime.WorkspaceWorkReader
@@ -129,8 +124,6 @@ func TestTheEngineAndTheDaemonReadThePodTablesUnderOneProject(t *testing.T) {
 		t.Fatal("the project token and the project key are the same string, so this test proves nothing")
 	}
 	cfg := engineConfig(idleRigProjectConfig(), "legion-reviewer[bot]", nil)
-	// The engine is handed the store's own view of the project, which derives that one spelling
-	// (store.Store.PodRecordsOf): the engine carries no second project of its own.
 	if cfg.Pods, err = st.PodRecordsOf(cfg.Project); err != nil {
 		t.Fatal(err)
 	}
@@ -155,8 +148,6 @@ func TestTheEngineAndTheDaemonReadThePodTablesUnderOneProject(t *testing.T) {
 	}
 }
 
-// idleRigProjectConfig is the smallest configuration engineConfig reads: the project whose two
-// spellings this test is about.
 func idleRigProjectConfig() config.Config {
 	return config.Config{Project: "LEGION"}
 }

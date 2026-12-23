@@ -33,7 +33,7 @@ func Delivery(route delivery.Route, senderID string, body []byte) delivery.Deliv
 	if len(body) > delivery.InlineLimit {
 		identity, err := d.Identity()
 		if err != nil {
-			panic(err) // A fixture must describe an identity the receiver can store.
+			panic(err)
 		}
 		d.Object = delivery.ObjectName(identity, d.Attempt)
 	}

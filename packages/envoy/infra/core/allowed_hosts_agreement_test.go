@@ -9,18 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/config"
 )
 
-// refusedAllowedHosts and acceptedAllowedHosts are the entries the listener's own table holds
-// (packages/envoy/internal/config/config_test.go): each refused one carries a port, a scheme, a
-// path or a stray bracket, or is no host name or address at all, and each accepted one is a form
-// an operator writes. They are this package's allowed-host entries too, so the refusal table of
-// TestListenerConfigCheck and the rendering of TestListenerConfigEnv are the same entries the
-// agreement below runs through both rules.
-//
-// coreOnlyRefusedAllowedHosts holds the entries only this package refuses: the listener trims an
-// entry and skips an empty one before it applies the same shape rule (parseAllowedHosts,
-// packages/envoy/internal/config/config.go), so it accepts a padded or an empty entry where core
-// refuses it. Only the agreement below reads them, since they are no input a component may
-// render.
 var (
 	refusedAllowedHosts = []string{
 		"hub.internal.example:9020", "http://hub.internal.example", "hub.internal.example/v1",
@@ -32,18 +20,6 @@ var (
 	coreOnlyRefusedAllowedHosts = []string{" hub.internal.example ", ""}
 )
 
-// core carries its own copy of the listener's ENVOY_ALLOWED_HOSTS rule, since importing the
-// listener's config package would widen the plugin's release-cut path list. A copy can drift from
-// its original, and a listener deployed with an entry the listener itself refuses does not start
-// at all, so this holds the two to one rule, which runs one way: every entry the listener refuses
-// at boot, core refuses too.
-//
-// Core refuses more than that, deliberately, and the rows below pin it: the listener trims an
-// entry and skips an empty one before it applies the shape rule, while core applies that rule to
-// the entry as written, so core refuses a padded or an empty entry the listener would have
-// served. Env renders the list comma-joined into the hub unit's docker run argument, where a
-// space would split the argument and an empty entry would render a stray comma. Each row names
-// which side refuses it, so a change to either side that drops the asymmetry fails here.
 func TestCoreAndTheListenerAgreeOnAnAllowedHost(t *testing.T) {
 	// Not parallel: t.Setenv, since config.Load reads ENVOY_MACHINE_ID, NATS_URLS and ENVOY_ALLOWED_HOSTS from the process environment
 	type agreement struct {

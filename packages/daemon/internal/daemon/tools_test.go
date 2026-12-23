@@ -27,8 +27,6 @@ func executable(t *testing.T, dir, name string) string {
 	return path
 }
 
-// binary is an executable in dir that reads as a compiled program, as the real gh is: an ELF
-// header, no `#!` line.
 func binary(t *testing.T, dir, name string) string {
 	t.Helper()
 	path := filepath.Join(dir, name)
@@ -38,10 +36,8 @@ func binary(t *testing.T, dir, name string) string {
 	return path
 }
 
-// currentJJ is what the worker image's jj prints for `jj --version`.
 const currentJJ = "jj 0.46.0-sami.20261221-085801-47b1479f30b024a5d0e04f83d211bdd25ebe0515"
 
-// fakeJJ is an executable jj in dir whose `jj --version` prints version.
 func fakeJJ(t *testing.T, dir, version string) string {
 	t.Helper()
 	path := filepath.Join(dir, "jj")
@@ -85,8 +81,6 @@ func TestPinnedJJKeepsWhatEverySideOfAMergeCarries(t *testing.T) {
 			for i := 1; i <= tc.n; i++ {
 				bases = append(bases, s.commit(fmt.Sprintf("x%d", i), "f", "b\n", root))
 			}
-			// Each merge keeps its description, so the next `jj new` leaves it in place rather than
-			// abandoning it as an empty working-copy commit.
 			merges := make([]string, 2)
 			for i := range merges {
 				s.runJJ(slices.Concat([]string{"new"}, bases, []string{"-m", fmt.Sprintf("m%d", i+1)})...)
@@ -109,10 +103,6 @@ func TestPinnedJJKeepsWhatEverySideOfAMergeCarries(t *testing.T) {
 			}
 		})
 	}
-	// K1: a and b change f from the root's "o" to "a" and to "b", so m, their merge, holds a conflict
-	// at f. r1 and r2 are children of m: r1 resolves f to "R", and r2 adds g and leaves f as m holds
-	// it. m is the only merge base of r1 and r2, so m's conflict at f is the merge bases' own merge
-	// there, which r2 leaves as it is.
 	t.Run("K1", func(t *testing.T) {
 		t.Parallel()
 		s := newJJScratch(t, jj, git)
@@ -135,9 +125,6 @@ func TestPinnedJJKeepsWhatEverySideOfAMergeCarries(t *testing.T) {
 				"in sjawhar/jj#4's merge rules, where the merge bases' merge does not resolve and one side holds it, the merge takes the other side", version, s.describe("@"))
 		}
 	})
-	// K4: A and B change f from the root's "o" to "x" and to "y", and P1 and P2 are two merges of A
-	// and B, which resolve f to "x" and to "y". A and B are the merge bases of P1 and P2, their own
-	// merge at f is a conflict, and P1 and P2 each change that conflict, and change it differently.
 	t.Run("K4", func(t *testing.T) {
 		t.Parallel()
 		s := newJJScratch(t, jj, git)
@@ -153,17 +140,9 @@ func TestPinnedJJKeepsWhatEverySideOfAMergeCarries(t *testing.T) {
 				"and here both sides rewrite the same lines of it, so the merge is a conflict", version, s.show("@"))
 		}
 	})
-	// VB1: in R5 of dispatch://INFRA-4149/spec the virtual merge base that sjawhar/jj#4's merge
-	// builds, which holds the merge bases' sides between conflict marker lines as git writes them,
-	// is a term of a conflict and never a resolved file, whatever jj operation later merges that
-	// conflict, a rebase, an abandon and a squash among them. Each case builds a merge whose merge
-	// bases' own merge at f does not resolve, changes it, or its parents, with ordinary commands, and
-	// reads the commit those commands leave: f there is a conflict, or a text with no `<<<<<<<`
-	// line. jj 0.45.1-sami leaves each of them a conflict, or "y", a parent's text.
 	for _, tc := range []struct {
 		name string
-		// run builds a history, runs the commands and answers the revision whose f the case reads.
-		run func(s *jjScratch) string
+		run  func(s *jjScratch) string
 	}{
 		{"a resolution that edits a line of the hunk the merge bases disagree on, rebased onto P1", func(s *jjScratch) string {
 			h := s.block()
@@ -223,17 +202,12 @@ func TestPinnedJJKeepsWhatEverySideOfAMergeCarries(t *testing.T) {
 	}
 }
 
-// jjScratch is a colocated jj repository of a subtest's own, the jj and the git that run there, and
-// the runner their commands run under. Its methods build and read the repository's commits, each
-// running in that repository under that runner.
 type jjScratch struct {
 	t             *testing.T
 	jj, git, repo string
 	run           fixturegit.Runner
 }
 
-// newJJScratch is t's own jjScratch: a repository that jj makes, colocated, in a temporary
-// directory of t's, under a runner isolated in another.
 func newJJScratch(t *testing.T, jj, git string) *jjScratch {
 	t.Helper()
 	repo := t.TempDir()
@@ -242,15 +216,11 @@ func newJJScratch(t *testing.T, jj, git string) *jjScratch {
 	return s
 }
 
-// runJJ runs the scratch's jj with args in its repository under its runner, and fails the test
-// when jj fails.
 func (s *jjScratch) runJJ(args ...string) {
 	s.t.Helper()
 	s.run.Run(s.repo, append([]string{s.jj}, args...)...)
 }
 
-// write sets a file of the working copy, which the next jj command snapshots into the working-copy
-// commit.
 func (s *jjScratch) write(name, content string) {
 	s.t.Helper()
 	if err := os.WriteFile(filepath.Join(s.repo, name), []byte(content), 0o600); err != nil {
@@ -258,8 +228,6 @@ func (s *jjScratch) write(name, content string) {
 	}
 }
 
-// root sets f to content in the working-copy commit, commits it as "root", and names that commit,
-// the one each history of the test starts from.
 func (s *jjScratch) root(content string) string {
 	s.t.Helper()
 	s.write("f", content)
@@ -267,28 +235,21 @@ func (s *jjScratch) root(content string) string {
 	return s.commitID("@-")
 }
 
-// commitID names a commit by its commit id, which in a colocated repository is git's id of the
-// same commit, so git merge-base reads the ids jj prints.
 func (s *jjScratch) commitID(revision string) string {
 	s.t.Helper()
 	return s.run.Out(s.repo, s.jj, "log", "-r", revision, "--no-graph", "-T", "commit_id")
 }
 
-// show is what jj file show prints of f at revision.
 func (s *jjScratch) show(revision string) string {
 	s.t.Helper()
 	return s.run.Out(s.repo, s.jj, "file", "show", "-r", revision, "f")
 }
 
-// fConflicted is whether f holds a conflict at revision, as jj file list reads it: the template
-// prints "conflict" for a conflicted f and nothing for a clean one, and jj exits 0 either way.
 func (s *jjScratch) fConflicted(revision string) bool {
 	s.t.Helper()
 	return s.run.Out(s.repo, s.jj, "file", "list", "-r", revision, "-T", `if(conflict, "conflict")`, "f") == "conflict"
 }
 
-// describe is revision as the test's messages name it: a clean or a conflicted commit, by whether
-// f holds a conflict there, and what jj file show prints of f.
 func (s *jjScratch) describe(revision string) string {
 	s.t.Helper()
 	state := "clean"
@@ -298,9 +259,6 @@ func (s *jjScratch) describe(revision string) string {
 	return fmt.Sprintf("a %s commit holding %q in f", state, s.show(revision))
 }
 
-// commit starts a commit on parents described as description, sets name to content in it, and
-// names it. Reading its id snapshots the file into it, and the commit keeps its description, so
-// the next `jj new` leaves it in place rather than abandoning it as an empty working-copy commit.
 func (s *jjScratch) commit(description, name, content string, parents ...string) string {
 	s.t.Helper()
 	s.runJJ(slices.Concat([]string{"new"}, parents, []string{"-m", description})...)
@@ -308,19 +266,13 @@ func (s *jjScratch) commit(description, name, content string, parents ...string)
 	return s.commitID("@")
 }
 
-// mergeBases is the commits git merge-base --all lists for x and y, sorted.
 func (s *jjScratch) mergeBases(x, y string) []string {
 	s.t.Helper()
 	return slices.Sorted(slices.Values(strings.Fields(s.run.Out(s.repo, s.git, "merge-base", "--all", x, y))))
 }
 
-// crissCrossHistory is a root commit and four commits on it, each named by its commit id: A and B,
-// two children of the root, and P1 and P2, two merges of A and B, so A and B are the merge bases of
-// P1 and P2.
 type crissCrossHistory struct{ root, a, b, p1, p2 string }
 
-// crissCross builds a crissCrossHistory whose root holds o in f, whose A and P1 hold a, and whose B
-// and P2 hold b.
 func (s *jjScratch) crissCross(o, a, b string) crissCrossHistory {
 	s.t.Helper()
 	var h crissCrossHistory
@@ -332,21 +284,15 @@ func (s *jjScratch) crissCross(o, a, b string) crissCrossHistory {
 	return h
 }
 
-// vbHistory is a crissCrossHistory and d, a merge of P1 and P2, in which every commit but the root
-// is named by its change id.
 type vbHistory struct {
 	crissCrossHistory
 	d string
 }
 
-// vbBuild builds a crissCrossHistory of o, a and b, then d, a merge of P1 and P2 that holds d in f,
-// and then starts a commit described as "elsewhere" on the root.
 func (s *jjScratch) vbBuild(o, a, b, d string) vbHistory {
 	s.t.Helper()
 	h := vbHistory{crissCrossHistory: s.crissCross(o, a, b)}
 	h.d = s.commit("d", "f", d, h.p1, h.p2)
-	// The commands a case runs on the history rewrite commits and change their commit ids, so
-	// each is named by its change id from here on.
 	for _, id := range []*string{&h.a, &h.b, &h.p1, &h.p2, &h.d} {
 		*id = s.run.Out(s.repo, s.jj, "log", "-r", *id, "--no-graph", "-T", "change_id")
 	}
@@ -354,32 +300,21 @@ func (s *jjScratch) vbBuild(o, a, b, d string) vbHistory {
 	return h
 }
 
-// block is the block history: o holds 1 to 6 in f, A sets line 1 to "a", B sets lines 1 to 3 to
-// "b1 b2 b3", P1 and P2 are merges of A and B that keep A's text and B's, and d merges P1 and P2
-// and edits "b2", a line inside the hunk where A and B disagree, to "B2".
 func (s *jjScratch) block() vbHistory {
 	s.t.Helper()
 	return s.vbBuild("1\n2\n3\n4\n5\n6\n", "a\n2\n3\n4\n5\n6\n", "b1\nb2\nb3\n4\n5\n6\n", "b1\nB2\nb3\n4\n5\n6\n")
 }
 
-// k4Five is a K4 history with five more lines: o holds 1 to 6 in f, A sets line 1 to "x", B sets it
-// to "y", P1 and P2 are merges of A and B that keep "x" and "y", and d is a merge of P1 and P2
-// that keeps "y" and sets line 5, one of the five more lines, to "FIVE".
 func (s *jjScratch) k4Five() vbHistory {
 	s.t.Helper()
 	return s.vbBuild("1\n2\n3\n4\n5\n6\n", "x\n2\n3\n4\n5\n6\n", "y\n2\n3\n4\n5\n6\n", "y\n2\n3\n4\nFIVE\n6\n")
 }
 
-// k4 is a K4 history with no more lines: o holds "o" in f, A sets it to "x", B sets it to "y", P1
-// and P2 are merges of A and B that keep "x" and "y", and d is a merge of P1 and P2 that keeps "y".
 func (s *jjScratch) k4() vbHistory {
 	s.t.Helper()
 	return s.vbBuild("o\n", "x\n", "y\n", "y\n")
 }
 
-// resolve runs jj resolve with a built-in tool at revision, where a conflict at f is left to
-// resolve: at a revision that holds none, jj resolve fails for want of one, and there is nothing
-// to do.
 func (s *jjScratch) resolve(revision, tool string) {
 	s.t.Helper()
 	if out, err := s.run.Try(s.repo, s.jj, "resolve", "-r", revision, "--tool", tool); err != nil && s.fConflicted(revision) {
@@ -481,8 +416,6 @@ func TestResolveClaudeNamesEveryGap(t *testing.T) {
 	}
 }
 
-// textAttr is key=value as slog's text handler writes the pair: a value it must quote, such as a
-// path under a temporary directory whose name holds a space, quoted as the log quotes it.
 func textAttr(key, value string) string {
 	var b strings.Builder
 	pairOnly := func(_ []string, a slog.Attr) slog.Attr {
@@ -541,7 +474,6 @@ func TestTheDaemonsToolsArePastItsLauncherDirectory(t *testing.T) {
 	if err := os.MkdirAll(launcher, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// The wrappers as workerbin.Install writes them: scripts that run `legion <tool>`.
 	for _, tool := range []string{"gh", "git", "jj"} {
 		if err := execfile.Write(filepath.Join(launcher, tool), []byte("#!/bin/sh\nexec legion "+tool+" \"$@\"\n"), 0o755); err != nil {
 			t.Fatal(err)
@@ -563,8 +495,6 @@ func TestTheDaemonsToolsArePastItsLauncherDirectory(t *testing.T) {
 		}
 	}
 
-	// A script gh past the launcher directory is a wrapper of the machine's own, and is refused
-	// as it was before the directory was passed over.
 	shim := executable(t, t.TempDir(), "gh")
 	env["PATH"] = launcher + string(filepath.ListSeparator) + filepath.Dir(shim) + string(filepath.ListSeparator) + next
 	if _, err := resolveTools(lookup, stateDir); err == nil || !strings.Contains(err.Error(), "the first gh on PATH, "+shim+", is a script") {
@@ -586,8 +516,6 @@ func TestTheDaemonRunsTheTmuxLegionTmuxPathNames(t *testing.T) {
 	if err := os.MkdirAll(launcher, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// A tmux in the launcher directory is what workerbin would write there, never the real one:
-	// the resolution must pass over it and find the next.
 	onPath, named := t.TempDir(), t.TempDir()
 	executable(t, launcher, "tmux")
 	real := executable(t, onPath, "tmux")
@@ -689,7 +617,6 @@ func TestResolveToolsRefusesAJJOlderThanTheLayoutProvisioningReliesOn(t *testing
 // command the daemon starts does (runtime.WithoutNATSSeeds).
 func TestTheJJVersionCheckGetsNoNATSSeed(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process.
-	// Unique values, so that only a variable a seed reached can hold one (envlisting).
 	paneSeed, daemonSeed := envlisting.Unique("pane-seed-"), envlisting.Unique("daemon-seed-")
 	t.Setenv("NATS_NKEY_SEED", paneSeed)
 	t.Setenv("NATS_DAEMON_NKEY_SEED", daemonSeed)

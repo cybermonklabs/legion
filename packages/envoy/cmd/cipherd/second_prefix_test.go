@@ -1,9 +1,3 @@
-// cmd/cipherd/second_prefix_test.go
-// Rows against REAL compiled brokers on one Postgres, behind one public URL as the pods of one
-// Deployment are, while a deployment moves its store to another prefix: grants made by a broker
-// on the old prefix are released, reused and connected through a broker on the new one whose
-// BROKER_SECRETS_SECOND_PREFIX is the old one, which reads each value from the new store alone;
-// with the setting empty, the same grants end, as they did before it.
 package main
 
 import (

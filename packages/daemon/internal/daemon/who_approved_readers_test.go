@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The gated root and the parked root of the readers table, and their documents.
 const (
 	whoRoot      = "LEGION-900"
 	whoDoc       = "artifact-900"
@@ -34,9 +33,6 @@ const (
 	whoParkedDoc = "artifact-901"
 )
 
-// whoMaker is one column of the readers table: who made a review, as Dispatch records it (its
-// actor, its kind, nil where the record holds no `kind` key, and the version a carry carries, nil
-// for no carry), and whether the rule of who approved (dispatch.ByPerson) takes it as a person's.
 type whoMaker struct {
 	name    string
 	actor   dispatch.Actor
@@ -45,7 +41,6 @@ type whoMaker struct {
 	person  bool
 }
 
-// whoMakers is the readers table's columns.
 func whoMakers() []whoMaker {
 	smoke := dispatch.Actor{Kind: "user", ID: "smoke"}
 	return []whoMaker{
@@ -63,21 +58,16 @@ func whoMakers() []whoMaker {
 	}
 }
 
-// fact is the maker's approval of version of artifact on key as Dispatch's event decodes it, at
-// sequence 9.
 func (m whoMaker) fact(key, artifact string, version int) intake.DispatchArtifact {
 	return intake.DispatchArtifact{Key: key, ArtifactID: artifact, Kind: intake.DispatchArtifactApproved, Version: version, Actor: m.actor,
 		ReviewKind: m.kind, CarriesVersion: m.carries, CarryKnown: true, Mark: record.EventMark{Seq: 9, At: basisAt(9)}}
 }
 
-// approval is the maker's approval of version, at latest version latest, as Dispatch's artifact
-// read answers it.
 func (m whoMaker) approval(version, latest int) dispatch.Approval {
 	return dispatch.Approval{State: "approved", Version: new(version), LatestVersion: latest, By: m.actor, Kind: m.kind, CarriesVersion: m.carries,
 		CarryKnown: true, At: basisAt(9), Seq: 9, Primary: true}
 }
 
-// line is the rule's line that names the maker's review of version, as whoLines spells it.
 func (m whoMaker) line(version int) string {
 	kind := "<nil>"
 	if m.kind != nil {
@@ -86,7 +76,6 @@ func (m whoMaker) line(version int) string {
 	return fmt.Sprintf("v%d %s %s", version, m.actor.Name(), kind)
 }
 
-// whoLines is every line of the rule of who approved logs holds, as "v<version> <actor> <kind>".
 func whoLines(t *testing.T, logs *syncBuffer) []string {
 	t.Helper()
 	var lines []string
@@ -96,8 +85,6 @@ func whoLines(t *testing.T, logs *syncBuffer) []string {
 	return lines
 }
 
-// whoStore is a store of its own holding key, a root admitted in its own running tree, gated on
-// its spec at version 2 of artifact, with the workflow's engine over it writing to log.
 func whoStore(t *testing.T, log *slog.Logger, key, artifact string) (*store.Pool, record.Store, *workflow.Engine) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -112,7 +99,6 @@ func whoStore(t *testing.T, log *slog.Logger, key, artifact string) (*store.Pool
 	return pool, records, engine
 }
 
-// whoGate is key's spec step, open or closed.
 func whoGate(t *testing.T, pool *store.Pool, records record.Store, key string) string {
 	t.Helper()
 	var gate *record.DesignGate
@@ -129,14 +115,9 @@ func whoGate(t *testing.T, pool *store.Pool, records record.Store, key string) s
 	return "closed"
 }
 
-// whoSite is one row of the readers table: a site that reads who approved, driven through its
-// entry point for a maker, answering what it did and the rule's lines it wrote.
 type whoSite struct {
-	name string
-	// run drives the site for maker, with logs and log the daemon's log, and answers what the
-	// site did and the rule's lines it wrote (whoLines).
-	run func(t *testing.T, maker whoMaker, logs *syncBuffer, log *slog.Logger) (string, []string)
-	// want is what the site does for maker; version is the version the rule's line names.
+	name    string
+	run     func(t *testing.T, maker whoMaker, logs *syncBuffer, log *slog.Logger) (string, []string)
 	want    func(maker whoMaker) string
 	version int
 }
@@ -257,8 +238,6 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 		{name: "the pending-basis seed's reviews read of a person's carry", version: 5, want: opensFor("open", "open"),
 			run: func(t *testing.T, m whoMaker, _ *syncBuffer, _ *slog.Logger) (string, []string) {
 				carry6of4 := seedReview(6, "approved", basisSeedPerson, "person", 4, basisAt(9))
-				// The maker's approval of the basis version, by another person for a person's column,
-				// so the scan passes over it whoever made it.
 				maker := dispatch.Review{Version: 5, State: "approved", Actor: m.actor, At: basisAt(7), Kind: m.kind, CarriesVersion: m.carries, CarryKnown: true}
 				if maker.Actor.Kind == "user" && maker.Actor.ID != "" {
 					maker.Actor.ID = basisOtherPerson.ID
@@ -266,8 +245,6 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 				reviews := []dispatch.Review{carry6of4, maker, seedReview(5, "approved", basisSeedPerson, "person", 4, basisAt(5)),
 					seedReview(4, "approved", basisSeedPerson, "person", 0, basisAt(3))}
 				lines := runBasisSeedRow(t, basisSeedRow{waits: 5, approval: basisRead(carry6of4, 6), reviews: reviews, outcome: "open", reads: 1})
-				// The line names the review the scan passed over, which is another person's where the
-				// column's actor is the person's: the column's own name stands for it.
 				for i, line := range lines {
 					lines[i] = strings.Replace(line, ":"+basisOtherPerson.ID+" ", ":smoke ", 1)
 				}
@@ -282,9 +259,6 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 			},
 			run: func(t *testing.T, m whoMaker, _ *syncBuffer, _ *slog.Logger) (string, []string) {
 				carry6of4 := seedReview(6, "approved", basisSeedPerson, "person", 4, basisAt(9))
-				// The newest review agrees with the read's carry in its version, state,
-				// carries_version and time; its maker and kind are the column's, the person's own
-				// actor standing for a person's columns.
 				head := carry6of4
 				head.Actor, head.Kind = m.actor, m.kind
 				if head.Actor.Kind == "user" && head.Actor.ID != "" {
@@ -356,15 +330,10 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 	})
 }
 
-// headAgrees says whether the head the pending-basis seed's head-check row builds for maker is the
-// approval read's carry: the person's own actor of kind person.
 func headAgrees(m whoMaker) bool {
 	return m.actor.Kind == "user" && m.actor.ID != "" && m.kind != nil && *m.kind == "person"
 }
 
-// historyDispatch is changeSetDispatch with its review history read by the real client
-// (dispatch.HTTPClient.ApprovedVersionBefore) from a server of the test's own, so the rule of who
-// approved that the baseline takes is the client's.
 type historyDispatch struct {
 	*changeSetDispatch
 	history *dispatch.HTTPClient

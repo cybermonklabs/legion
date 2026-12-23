@@ -26,9 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// answeringBroker is POST /v1/oauth/exchange/pod-sessions answering every write at once, as the
-// registration stands after it. atWrite, when set, is called with the write's number (1 for the
-// first) as the write arrives, before it is answered.
 type answeringBroker struct {
 	pod     string
 	atWrite func(n int)
@@ -59,8 +56,6 @@ func (b *answeringBroker) taken() int {
 	return b.writes
 }
 
-// firedRenewals is the clock a registration renews by, fired by the test alone. Firing a timer
-// advances its clock to that timer's due moment so the client's limiter sees the renewal interval.
 type firedRenewals struct {
 	stillClock
 	mu      sync.Mutex
@@ -99,7 +94,6 @@ func (r *firedRenewals) after(d time.Duration, f func()) func() bool {
 	}
 }
 
-// fire advances the clock to the latest renewal still armed and runs it.
 func (r *firedRenewals) fire() {
 	r.mu.Lock()
 	var f func()
@@ -118,8 +112,6 @@ func (r *firedRenewals) fire() {
 	}
 }
 
-// renewingRegistrar is the daemon's Registrar over the agent-secrets client's own renewer, as
-// newRegistrar wires it, renewing on the test's fired renewals.
 type renewingRegistrar struct {
 	client   *cipher.Client
 	renewals *firedRenewals
@@ -158,17 +150,8 @@ func TestAStopDoesNotWaitOutTheRPCTimeoutWhileTheShimIsAskedForItsToken(t *testi
 		thumbprint = "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs"
 		bootToken  = "boot-stopwait"
 		rpc        = 5 * time.Second
-		// hold is how long the shim sits on the renewal's token request once the stopping decision
-		// holds the lock, before it answers: long enough that the pump is parked on the lock.
-		hold = 300 * time.Millisecond
+		hold       = 300 * time.Millisecond
 	)
-	// The pump's state, which the broker reads as the renewal's write (the second) arrives:
-	// waitingOnStep is when the pump called Handle with the first tool step, and leftStep when
-	// that call returned; later steps change neither. parkedAtRenewal is whether, as the
-	// renewal's write reached the broker, the pump had called Handle and not yet left it — so the
-	// write landed while the stop held the lock the pump waited on. The stop waits for that
-	// write's answer while it holds the lock, so the pump cannot have left; unlike the moment the
-	// test reads after the stop returns, which Handle's deferred unlock precedes.
 	var waitingOnStep, leftStep atomic.Int64
 	var renewalArrived, parkedAtRenewal atomic.Bool
 	broker := &answeringBroker{pod: pod, atWrite: func(n int) {
@@ -229,10 +212,6 @@ func TestAStopDoesNotWaitOutTheRPCTimeoutWhileTheShimIsAskedForItsToken(t *testi
 		t.Fatalf("spawn: %v", err)
 	}
 
-	// The pump: every stream event to the machine, through Handle itself, so a decision holding
-	// the machine's lock holds the pump too. It records waitingOnStep and leftStep (above).
-	// helloHandled closes once the pump has handed the machine the shim's hello, which the agent's
-	// registration follows, as it does on a pod.
 	helloHandled := make(chan struct{})
 	pumped := make(chan struct{})
 	go func() {
@@ -254,18 +233,12 @@ func TestAStopDoesNotWaitOutTheRPCTimeoutWhileTheShimIsAskedForItsToken(t *testi
 		}
 	}()
 
-	// The shim, over the real socket: its hello names the pod's identity; it answers the enrollment
-	// hand-off, and every token read at once until holdNext is set. The next token read it reports
-	// on held and answers only once answer closes, and only after the tool step frame, which the
-	// reader must hand on before it reads the answer.
 	conn, err := net.Dial("unix", strings.TrimPrefix(listener.Addr(), "unix://"))
 	if err != nil {
 		t.Fatalf("dial the worker stream: %v", err)
 	}
 	t.Cleanup(func() { conn.Close() })
 	writer, lines := shimwire.NewWriter(conn), bufio.NewReader(conn)
-	// send is called from the shim's goroutine, which may outlive a failed test, so it never
-	// touches t: the first write error is kept for the test goroutine to report.
 	var writeMu sync.Mutex
 	var sendErr error
 	send := func(frame shimwire.Frame) {
@@ -289,8 +262,6 @@ func TestAStopDoesNotWaitOutTheRPCTimeoutWhileTheShimIsAskedForItsToken(t *testi
 		t.Fatalf("the daemon answered the hello with %q (%v), want hello_ack", line, err)
 	}
 	var holdNext atomic.Bool
-	// answeredAt is when the shim wrote the held token's answer, which it does only once the pump
-	// has called Handle with the tool step it sent first, and so waits on the lock the stop holds.
 	var answeredAt atomic.Int64
 	held, answer := make(chan string, 1), make(chan struct{})
 	go func() {
@@ -314,8 +285,6 @@ func TestAStopDoesNotWaitOutTheRPCTimeoutWhileTheShimIsAskedForItsToken(t *testi
 					for deadline := time.Now().Add(rpc); waitingOnStep.Load() == 0 && time.Now().Before(deadline); {
 						time.Sleep(5 * time.Millisecond)
 					}
-					// A second frame behind the one the pump holds: the reader has it to hand on
-					// while the pump is parked, before it reads the token's answer.
 					send(shimwire.ToolExecutionEnd{ToolCallID: "call-1", ToolName: "bash"})
 					answeredAt.Store(time.Now().UnixNano())
 				}
@@ -341,7 +310,6 @@ func TestAStopDoesNotWaitOutTheRPCTimeoutWhileTheShimIsAskedForItsToken(t *testi
 		t.Fatalf("the broker took %d writes of %s once the agent registered, want its first", n, session)
 	}
 
-	// The renewal: its write asks the shim for the pod's token, and the shim holds the answer.
 	holdNext.Store(true)
 	go renewals.fire()
 	select {
@@ -350,9 +318,6 @@ func TestAStopDoesNotWaitOutTheRPCTimeoutWhileTheShimIsAskedForItsToken(t *testi
 		t.Fatalf("the renewal of %s never asked the shim for the pod's token", session)
 	}
 
-	// The stop: a decision that lets the process go, holding the machine's lock while it waits for
-	// the write in flight. The shim then sends a frame the pump must hand the machine — which
-	// waits on that lock — before the token's answer.
 	stopped := make(chan time.Duration, 1)
 	stopStart := time.Now()
 	go func() {
@@ -378,9 +343,6 @@ func TestAStopDoesNotWaitOutTheRPCTimeoutWhileTheShimIsAskedForItsToken(t *testi
 	if entered == 0 || entered > stopReturned.UnixNano() {
 		t.Fatalf("the pump never waited on the machine's lock with the tool step while the stop held it (entered %d, the stop returned %d): the test proves nothing", entered, stopReturned.UnixNano())
 	}
-	// Not leftStep against stopReturned: Handle's deferred unlock frees the lock before the stop's
-	// Handle returns, so the parked pump may legally leave first. Whether the write in flight
-	// landed while the pump was parked is read at the write itself.
 	if renewalArrived.Load() && !parkedAtRenewal.Load() {
 		t.Errorf("the renewal's write of %s reached the broker when the pump was not parked on the lock the stop held (it had not called Handle, or had left it): the stop did not hold the lock while its write was in flight", session)
 	}

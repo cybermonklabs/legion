@@ -62,9 +62,6 @@ func (k *WindowWatch) Watch(ctx context.Context, keys string, opts ...jetstream.
 	return k.hold(ctx, watcher)
 }
 
-// hold holds watcher, a watch whose consumer the server has made, until Release, and returns it
-// with its updates forwarded: those up to its scan's end at once, every later one only after
-// LetThrough. ctx is the watch's own, whose end ends its subscription, so forwarding ends with it.
 func (k *WindowWatch) hold(ctx context.Context, watcher jetstream.KeyWatcher) (jetstream.KeyWatcher, error) {
 	k.madeOnce.Do(func() { close(k.made) })
 	select {
@@ -95,7 +92,6 @@ func (k *WindowWatch) hold(ctx context.Context, watcher jetstream.KeyWatcher) (j
 	return &forwardedKeyWatcher{KeyWatcher: watcher, updates: updates}, nil
 }
 
-// forwardedKeyWatcher is a watcher whose updates are another channel's: the ones hold forwards.
 type forwardedKeyWatcher struct {
 	jetstream.KeyWatcher
 	updates chan jetstream.KeyValueEntry

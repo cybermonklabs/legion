@@ -35,32 +35,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// stopBound is how long run may take to return once its context is cancelled, given the stop's
-// budget: the budget, then the NATS close's, the stamp's, the store close's and the hold's
-// release's own bounds (stopBudget).
 func stopBound(budget time.Duration) time.Duration {
 	return budget + natsCloseTimeout + stampTimeout + storeCloseTimeout + lockReleaseTimeout
 }
 
-// stopHangGuard is the bound for a row whose claim is that the stop needed none of its budget,
-// which neededNoBudget reads from the log: there the elapsed time is a hang guard and not a
-// measurement, so it is far from the work's own duration. Held to stopBound instead, such a row
-// reds on a machine that spends a few milliseconds more than the budget on a stop that in fact
-// waited for nothing - 3.005826798 s against 3 s, which is what INFRA-985 was filed for.
 func stopHangGuard(budget time.Duration) time.Duration {
 	return stopBound(budget) + time.Minute
 }
 
-// stoppedWaiting is the line the stop logs when its budget runs out with work still running.
 const stoppedWaiting = "legion daemon stopped waiting for its work"
 
-// stallingRuntime is a fake runtime, except that once stalling is set every launch waits in the
-// runtime as an Agent Sandbox relaunch waits on a busy cluster — for the previous pod to go, for the
-// tree's other pods to finish workspace-init, for the new pod — far longer than a pod's grace. Once
-// stallsSuspend is set every suspension waits the same way, as a Sandbox suspension waits out its
-// pod's termination grace. Each wait ends with the call's context, as every Sandbox wait does,
-// unless ignoresContext makes it a call that answers to none; release, at the test's end, ends it
-// either way.
 type stallingRuntime struct {
 	*fake.Runtime
 	ignoresContext bool
@@ -107,8 +91,6 @@ func (r *stallingRuntime) Suspend(ctx context.Context, loc runtime.Locator) erro
 	return r.Runtime.Suspend(ctx, loc)
 }
 
-// stall is one call waiting in the runtime: it says which claim's call waits on entered, then waits
-// for the call's context, unless the runtime ignores it, or for the test's end.
 func (r *stallingRuntime) stall(ctx context.Context, call string, token claim.Token) error {
 	r.entered <- token
 	ended := ctx.Done()
@@ -123,9 +105,6 @@ func (r *stallingRuntime) stall(ctx context.Context, call string, token claim.To
 	}
 }
 
-// bootReconcileStall is the stalling runtime whose boot orphan reconciliation (grace zero) waits on
-// its context, as a Sandbox sweep waits on a cluster API that does not answer or a tmux reconcile on
-// a wedged server.
 type bootReconcileStall struct {
 	*stallingRuntime
 	reconciling chan struct{}
@@ -143,9 +122,6 @@ func (r *bootReconcileStall) ReconcileOrphans(ctx context.Context, known []runti
 	return ctx.Err()
 }
 
-// superviseMany starts a daemon over rt supervising 36 ready claims across 14 trees, the daemon
-// LEGION-650 records, then has the first worker of each of the first relaunching trees lose its
-// process, and returns once every one of their relaunches waits in the runtime.
 func superviseMany(t *testing.T, cfg config.Config, o overrides, rt *stallingRuntime, logs *syncBuffer, relaunching int) (*daemon, []claim.Token) {
 	t.Helper()
 	d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
@@ -170,8 +146,6 @@ func superviseMany(t *testing.T, cfg config.Config, o overrides, rt *stallingRun
 		readyClaim(t, d, rt.Runtime, token)
 	}
 
-	// Every locator is read before the first relaunch, through the listing, as the operator reads
-	// them.
 	relaunched := firstWorkers[:relaunching]
 	locators := make([]runtime.Locator, 0, relaunching)
 	for _, token := range relaunched {
@@ -195,8 +169,6 @@ func superviseMany(t *testing.T, cfg config.Config, o overrides, rt *stallingRun
 	return d, relaunched
 }
 
-// runLogging runs the daemon on cfg with its log written to the returned buffer, without waiting for
-// it to serve, and returns what stops it: cancel, as SIGTERM does, and the channel run returns on.
 func runLogging(t *testing.T, cfg config.Config, o overrides) (context.CancelFunc, chan error, *syncBuffer) {
 	t.Helper()
 	logs := &syncBuffer{}
@@ -204,8 +176,6 @@ func runLogging(t *testing.T, cfg config.Config, o overrides) (context.CancelFun
 	return cancel, done, logs
 }
 
-// runTo is runLogging with a supplied log buffer. It returns the daemon's context too, so a
-// test of a boot refusal can distinguish that refusal from the daemon being stopped.
 func runTo(t *testing.T, cfg config.Config, o overrides, logs *syncBuffer) (context.Context, context.CancelFunc, chan error) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -215,9 +185,6 @@ func runTo(t *testing.T, cfg config.Config, o overrides, logs *syncBuffer) (cont
 	return ctx, cancel, done
 }
 
-// stopRun cancels a daemon's context, as SIGTERM does, and waits up to bound for run to return on
-// done, failing the test with what the daemon logged meanwhile if it does not. It returns how long
-// the stop took and that log.
 func stopRun(t *testing.T, cancel context.CancelFunc, done <-chan error, logs *syncBuffer, bound time.Duration) (time.Duration, string) {
 	t.Helper()
 	mark := len(logs.String())
@@ -234,7 +201,6 @@ func stopRun(t *testing.T, cancel context.CancelFunc, done <-chan error, logs *s
 	return time.Since(began), logs.String()[mark:]
 }
 
-// stopWithin is stopRun for a daemon startDaemonLogging started.
 func stopWithin(t *testing.T, d *daemon, logs *syncBuffer, bound time.Duration) (time.Duration, string) {
 	t.Helper()
 	d.stopped.Store(true)
@@ -242,7 +208,6 @@ func stopWithin(t *testing.T, d *daemon, logs *syncBuffer, bound time.Duration) 
 	return stopRun(t, d.cancel, d.done, logs, bound)
 }
 
-// lastBootStopped is the stopped_at of the newest boot of cfg's project, nil while none is stamped.
 func lastBootStopped(t *testing.T, cfg config.Config) *time.Time {
 	t.Helper()
 	ctx := context.Background()
@@ -259,7 +224,6 @@ func lastBootStopped(t *testing.T, cfg config.Config) *time.Time {
 	return stoppedAt
 }
 
-// logLine is the last line of log whose message is msg, or "" when there is none.
 func logLine(log, msg string) string {
 	line := ""
 	for _, l := range strings.Split(log, "\n") {
@@ -270,8 +234,6 @@ func logLine(log, msg string) string {
 	return line
 }
 
-// logsStopping requires the stop's log to say the daemon is stopping before it says it stopped, and
-// returns the line that says it is stopping.
 func logsStopping(t *testing.T, stopLog string) string {
 	t.Helper()
 	stopping := strings.Index(stopLog, `"msg":"legion daemon stopping"`)
@@ -282,8 +244,6 @@ func logsStopping(t *testing.T, stopLog string) string {
 	return logLine(stopLog, "legion daemon stopping")
 }
 
-// namesDeciding requires line to name each claim as deciding an event of type event, the way the
-// stop's lines list the decisions in flight.
 func namesDeciding(t *testing.T, line, event string, tokens ...claim.Token) {
 	t.Helper()
 	for _, token := range tokens {
@@ -293,8 +253,6 @@ func namesDeciding(t *testing.T, line, event string, tokens ...claim.Token) {
 	}
 }
 
-// neededNoBudget requires the stop to have needed none of its budget: every decision in flight
-// ended with the stop's cancellation.
 func neededNoBudget(t *testing.T, stopLog string) {
 	t.Helper()
 	if logLine(stopLog, stoppedWaiting) != "" {
@@ -302,8 +260,6 @@ func neededNoBudget(t *testing.T, stopLog string) {
 	}
 }
 
-// leftDeciding requires the stop to have stopped waiting at its budget, naming each of tokens as
-// deciding an event of type event among the decisions it left running.
 func leftDeciding(t *testing.T, stopLog, event string, tokens ...claim.Token) {
 	t.Helper()
 	left := logLine(stopLog, stoppedWaiting)
@@ -313,8 +269,6 @@ func leftDeciding(t *testing.T, stopLog, event string, tokens ...claim.Token) {
 	namesDeciding(t, left, event, tokens...)
 }
 
-// neverStarted requires a daemon the stop caught mid-boot never to say it started: the signal cut
-// its boot short, and a started line after the stopping one would tell the operator otherwise.
 func neverStarted(t *testing.T, stopLog string) {
 	t.Helper()
 	if logLine(stopLog, "legion daemon started") != "" {
@@ -445,7 +399,6 @@ func TestRunStopsInsideAPodGraceWhileItRelaunchesAnUnfinishedLaunch(t *testing.T
 
 			bound := stopHangGuard(o.stopBudget)
 			if tc.ignoresContext {
-				// Here the budget is the measurement: the stop must wait it out and say so.
 				bound = stopBound(o.stopBudget)
 			}
 			took, stopLog := stopRun(t, cancel, done, logs, bound)
@@ -494,8 +447,6 @@ func TestRunStopsInsideAPodGraceWhileItsBootReconcilesOrphans(t *testing.T) {
 	}
 }
 
-// quietStop requires the stop to have logged nothing at WARN or ERROR: a rollout's stop cuts
-// decisions short by design, and the next boot takes their claims up.
 func quietStop(t *testing.T, stopLog string) {
 	t.Helper()
 	for _, line := range strings.Split(stopLog, "\n") {
@@ -505,10 +456,6 @@ func quietStop(t *testing.T, stopLog string) {
 	}
 }
 
-// drainListener is the Envoy listener a test's daemon is given when a suspension ends a live
-// process around the stop: it holds a registration of the session under test, so the clean stop
-// the suspension sends reads that registration and deletes it. The configuration's own listener
-// address has nothing behind it, and a stop sent there logs its failure at WARN.
 func drainListener(t *testing.T, cfg *config.Config, holdRead bool) *listenerRecorder {
 	t.Helper()
 	envoy := &listenerRecorder{
@@ -522,9 +469,6 @@ func drainListener(t *testing.T, cfg *config.Config, holdRead bool) *listenerRec
 	return envoy
 }
 
-// stoppedSessionOf checks that, by the time run returned, envoy had answered a delete of token's
-// session and that the delete removed its registration: the daemon's stop waits for the clean
-// stops sessionStopsInFlight counts.
 func stoppedSessionOf(t *testing.T, envoy *listenerRecorder, token claim.Token, stopLog string) {
 	t.Helper()
 	select {
@@ -540,9 +484,6 @@ func stoppedSessionOf(t *testing.T, envoy *listenerRecorder, token claim.Token, 
 	}
 }
 
-// bootSwept waits for the liveness sweep's first verdict, which a daemon with no controller
-// registered logs at WARN once per worker boot timeout: a test that requires a quiet stop calls it
-// before the stop marks its log, so the boot's line is never read as the stop's.
 func bootSwept(t *testing.T, logs *syncBuffer) {
 	t.Helper()
 	testwait.Eventually(t, "the liveness sweep's first verdict", func() bool {
@@ -550,7 +491,6 @@ func bootSwept(t *testing.T, logs *syncBuffer) {
 	})
 }
 
-// storedClaim is token's claim as the store holds it, as the next boot reads it.
 func storedClaim(t *testing.T, cfg config.Config, token claim.Token) supervise.Claim {
 	t.Helper()
 	ctx := context.Background()
@@ -569,8 +509,6 @@ func storedClaim(t *testing.T, cfg config.Config, token claim.Token) supervise.C
 	return c
 }
 
-// operatorRequest sends one operator request from a goroutine of its own and answers its status on
-// the returned channel, -1 when it got none.
 func operatorRequest(d *daemon, method, path string, body []byte) <-chan int {
 	answered := make(chan int, 1)
 	replies, cancel := replyContext(d.t)
@@ -633,9 +571,6 @@ func TestRunEndsAnOperatorSpawnInFlightWithTheDrainAndNamesIt(t *testing.T) {
 	}
 }
 
-// exitingSuspend is the fake runtime whose suspension has sent its shutdown frame and waits for the
-// process to exit, as tmux's stop does (awaitNotRunning): it says which claim's suspension waits on
-// stopping, and returns once the test lets the process exit, or with its context.
 type exitingSuspend struct {
 	*fake.Runtime
 	stopping chan claim.Token
@@ -682,7 +617,6 @@ func TestRunRecordsAnOperatorSuspensionWhoseProcessExitsWithinTheDrain(t *testin
 	testwait.Eventually(t, "the daemon to say it is stopping", func() bool {
 		return strings.Contains(logs.String()[mark:], `"msg":"legion daemon stopping"`)
 	})
-	// The halt runs in microseconds; the agent, already told to shut down, exits a moment after.
 	time.Sleep(100 * time.Millisecond)
 	close(rt.exit)
 	select {
@@ -718,12 +652,9 @@ func TestRunRecordsAnOperatorSuspensionWhoseProcessExitsWithinTheDrain(t *testin
 func TestRunWaitsForTheCleanStopOfASuspensionDecidedBeforeTheHalt(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
-	// The listener holds the stop's registry read until the test closes heldRead, after the halt.
 	envoy := drainListener(t, &cfg, true)
 	rt := fake.NewRuntime()
 	o := fakeRuntime(rt, &built{})
-	// The runtime is built on the machines' context (openSupervision), which is how the test sees
-	// the halt cancel it.
 	machines := make(chan context.Context, 1)
 	build := o.runtime
 	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, tokens appauth.Source, roleApps appauth.RoleApps,
@@ -758,8 +689,6 @@ func TestRunWaitsForTheCleanStopOfASuspensionDecidedBeforeTheHalt(t *testing.T) 
 	case <-time.After(10 * time.Second):
 		t.Fatalf("the halt never ended the machines' context; log:\n%s", logs.String()[mark:])
 	}
-	// A stop that waited for nothing returns well inside this; the clean stop's own budget, which
-	// the listener's held read would otherwise run out, is ten times longer.
 	returnedEarly := false
 	select {
 	case err := <-d.done:
@@ -801,9 +730,6 @@ func TestRunWaitsForTheCleanStopOfASuspensionDecidedBeforeTheHalt(t *testing.T) 
 	stoppedSessionOf(t, envoy, token, stopLog)
 }
 
-// runShim runs the real `legion worker-shim` for a launch whose boot token is bootToken against the
-// worker stream at address, wrapping a stand-in for Oh My Pi that writes one agent_start frame once
-// the file at say exists and then waits to be stopped. It returns the shim's log.
 func runShim(t *testing.T, address, bootToken, say string) *syncBuffer {
 	t.Helper()
 	network, path, err := workershim.ParseAddress(address)
@@ -831,7 +757,6 @@ exec sleep 600`},
 	return log
 }
 
-// awaitLog waits up to bound for log to hold want, failing the test with what it does hold.
 func awaitLog(t *testing.T, log *syncBuffer, want string, bound time.Duration, why string) {
 	t.Helper()
 	if !testwait.Holds(bound, testwait.Poll, func() bool { return strings.Contains(log.String(), want) }) {
@@ -880,7 +805,6 @@ func TestAFrameAShimWritesDuringTheDrainWaitsInItsBacklogForTheNextDaemon(t *tes
 	testwait.Eventually(t, "the daemon to say it is stopping", func() bool {
 		return strings.Contains(logs.String()[mark:], `"msg":"legion daemon stopping"`)
 	})
-	// Well inside the drain: the connection goes at the halt, not when the drain ends.
 	awaitLog(t, shimLog, "closed (", drainOf(stopBudget)/2, "the daemon kept the connection of a claim no route is deciding open through the drain")
 	if err := decided.conn.SetReadDeadline(time.Now().Add(300 * time.Millisecond)); err != nil {
 		t.Fatal(err)
@@ -907,7 +831,6 @@ func TestAFrameAShimWritesDuringTheDrainWaitsInItsBacklogForTheNextDaemon(t *tes
 	quietStop(t, logs.String()[mark:])
 	stoppedSessionOf(t, envoy, suspended, logs.String()[mark:])
 
-	// The next daemon, standing on the same socket: the shim's hello, then its backlog.
 	next, err := net.Listen("unix", strings.TrimPrefix(rec.address, "unix://"))
 	if err != nil {
 		t.Fatalf("listen where the next daemon would: %v", err)
@@ -949,10 +872,6 @@ func TestAFrameAShimWritesDuringTheDrainWaitsInItsBacklogForTheNextDaemon(t *tes
 	}
 }
 
-// closingRelease is the fake runtime whose release of the tree's root waits for the test to let the
-// root exit, as tmux's stop waits out a process its shutdown frame reached, and which records, at
-// every other claim's release, whether the claim still had its worker stream connection: tmux's
-// stop sends the shutdown frame over it, and kill-panes a process it has none for.
 type closingRelease struct {
 	*fake.Runtime
 	rec     *built
@@ -1020,7 +939,6 @@ func TestAnOperatorsTreeCloseInFlightAtTheStopStopsTheTreesClaimsOverTheirConnec
 	testwait.Eventually(t, "the daemon to say it is stopping", func() bool {
 		return strings.Contains(logs.String()[mark:], `"msg":"legion daemon stopping"`)
 	})
-	// The halt runs in microseconds; the root, already told to shut down, exits a moment after.
 	time.Sleep(100 * time.Millisecond)
 	close(rt.exit)
 	select {
@@ -1089,7 +1007,6 @@ func TestAHelloTheBootHoldsWhenTheStopComesClosesUnrefused(t *testing.T) {
 	if err := shimwire.NewWriter(conn).WriteFrame(shimwire.Hello2{BootToken: bootToken}); err != nil {
 		t.Fatal(err)
 	}
-	// The resolver reads the claim, then holds the hello until restoration is over.
 	time.Sleep(500 * time.Millisecond)
 
 	_, stopLog := stopRun(t, cancel, done, logs, stopBound(o.stopBudget))

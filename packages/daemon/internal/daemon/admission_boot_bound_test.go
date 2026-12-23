@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// admissionReconcileSleeping lists one issue and delays its insert inside PostgreSQL, rather
-// than the HTTP read, so the test exercises the reconcile's transaction bound.
 func admissionReconcileSleeping(t *testing.T, seconds int) (config.Config, *pgxpool.Pool) {
 	t.Helper()
 	cfg := workflowConfigOn(t, workflowNATS(t), func(t *testing.T, project string) string {
@@ -61,12 +59,14 @@ func admissionReconcileSleeping(t *testing.T, seconds int) (config.Config, *pgxp
 
 // Put the delay in the reconcile's PostgreSQL transaction, not in Dispatch's HTTP response:
 // an individual Dispatch request has its own, shorter deadline.
-func TestBootServesAfterAdmissionReconcileTakesMoreThanThirtySeconds(t *testing.T) {
+func TestBootServesAfterAdmissionReconcileOutlastsTheBootBudget(t *testing.T) {
 	t.Parallel()
-	cfg, pool := admissionReconcileSleeping(t, 32)
+	const budget = 4 * time.Second
+	cfg, pool := admissionReconcileSleeping(t, int((budget+time.Second)/time.Second))
 	ctx := testwait.Context(t)
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
+	o.bootTimeout = budget
 	startDaemon(t, cfg, o)
 
 	var status string

@@ -20,26 +20,19 @@ import (
 // symlink leads.
 func TestTheWorkspaceLayoutIsMadeNowhereAPaneUsersSymlinkLeadsTo(t *testing.T) {
 	t.Parallel()
-	// Each is the name under the state directory the pane user puts its symlink at.
 	for _, name := range []string{filepath.Join("workspaces", "acme"), filepath.Join("repos", "github.com")} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			// The pane user's group is this process's own: a process may give a path only to a
-			// group it is in, and this pod has one user.
 			modes := paneuser.ModesFor(paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"})
 			root := t.TempDir()
 			stateDir := filepath.Join(root, "state")
 			if err := paneuser.PrepareStateDir(stateDir, modes, tmux.StateDirLayout(stateDir), quietLogger()); err != nil {
 				t.Fatalf("the boot's PrepareStateDir: %v", err)
 			}
-			// A directory of the daemon's own, outside the state directory, as the daemon's home
-			// or the directory its legion.yaml stands in is: the daemon's alone, and empty.
 			daemons := filepath.Join(root, "daemons-own")
 			if err := os.Mkdir(daemons, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			// What the pane user does with a name in a directory it writes: the name the daemon
-			// made, gone, and a symlink of its own there in its place.
 			swapped := filepath.Join(stateDir, name)
 			if err := os.RemoveAll(swapped); err != nil {
 				t.Fatal(err)
@@ -48,7 +41,6 @@ func TestTheWorkspaceLayoutIsMadeNowhereAPaneUsersSymlinkLeadsTo(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			// Whether the provision refuses or goes on is the daemon's to decide.
 			_ = layoutAboveTheWorkspace(t, stateDir, modes)
 
 			left, err := os.ReadDir(daemons)
@@ -63,8 +55,6 @@ func TestTheWorkspaceLayoutIsMadeNowhereAPaneUsersSymlinkLeadsTo(t *testing.T) {
 	}
 }
 
-// layoutAboveTheWorkspace makes the layout above the issue's clone and workspace, as a provision
-// makes it before the helper runs (ensureLayout).
 func layoutAboveTheWorkspace(t *testing.T, stateDir string, modes paneuser.Modes) error {
 	t.Helper()
 	located, err := workspace.Location(stateDir, ghrepo.MustParse("acme/widgets"), "WIDGETS-42")

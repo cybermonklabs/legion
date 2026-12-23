@@ -15,18 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// rowEndBound is how long the end of a row that reads its role's claim under the fact lock, a
-// merge-forward ask's or a conflict notice's, may take while a Create waits on that lock
-// (v-merge-forward-lock). The end's transaction carries it as its idle bound, as the daemon's
-// carries the store's thirty seconds, so a wait between the end's statements ends there rather
-// than holding the test.
 const rowEndBound = 5 * time.Second
 
-// admitBehindTheFactLock is the rig's claim store with the daemon's own admission
-// (store.Store.AdmitClaim), which binds the claim to its tree's lifecycle under the fact lock, as a
-// daemon's supervisor admits a claim. It closes admitting as Create, holding the supervisor's
-// lock, calls it, before the admission takes the fact lock, and keeps the admitted claim in the
-// rig's store too, as the rig's own admission does (outboxClaimStore.AdmitClaim).
 type admitBehindTheFactLock struct {
 	supervise.Store
 	daemon    *store.Store
@@ -42,9 +32,6 @@ func (s *admitBehindTheFactLock) AdmitClaim(ctx context.Context, c supervise.Cla
 	return admitted, s.Store.PutClaim(ctx, admitted)
 }
 
-// endEntered is a record.Store that runs entered once, inside the transaction that ends the outbox
-// row whose id is row under its lease, as that end finishes the row (FinishLeasedOutbox): after the
-// end took the fact lock, and before it reads its role's claim under it.
 type endEntered struct {
 	record.Store
 	row     int64
@@ -59,16 +46,6 @@ func (s *endEntered) FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64
 	return s.Store.FinishLeasedOutbox(ctx, tx, id, leaseToken)
 }
 
-// createDuringEnd drains runner's outbox with its clock ahead (drainAt), and inside the
-// transaction that ends row, the outbox row that holds what, once that end holds the fact lock
-// (endEntered), bounds the transaction's idle time at rowEndBound and starts c's
-// supervisor.Create with the daemon's own admission (admitBehindTheFactLock). It waits until that
-// admission waits on the fact lock the end holds. It fails the test unless the end committed
-// within rowEndBound and left no outbox row of row's own issue and kind, so with no SQLSTATE
-// 25P03, and unless the Create then admitted c, bound to the open epoch of its tree, in the
-// daemon's store too. An end that read the claim through the supervisor's lock would wait on the
-// Create, which holds that lock while Store.AdmitClaim waits on the fact lock, until PostgreSQL
-// ended the end's idle transaction.
 func createDuringEnd(t *testing.T, runner *outbox, pool *store.Pool, row int64, c supervise.Claim, ahead time.Duration, what string) {
 	t.Helper()
 	ctx := context.Background()

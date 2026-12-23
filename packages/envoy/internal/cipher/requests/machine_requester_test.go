@@ -82,6 +82,7 @@ func TestAMachinesSessionIsItsFleetsAndNoPersons(t *testing.T) {
 
 // TestAMachineSubjectReadsBackAsItsAccount guards the one reading the authority above turns on:
 // the credential subject the exchange writes is what names the fleet's account.
+// If this test fails because it is brittle, delete it.
 func TestAMachineSubjectReadsBackAsItsAccount(t *testing.T) {
 	t.Parallel()
 	want := identity.Subject{Kind: identity.SubjectMachine, Account: identity.Account{Kind: google.Kind, Address: fixtureMachineAccount}, Principal: google.Principal(fixtureMachineAccount)}

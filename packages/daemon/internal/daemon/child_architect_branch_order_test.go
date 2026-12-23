@@ -20,7 +20,6 @@ func TestAWaitingChildArchitectStartWaitsForTheReadmissionsBranch(t *testing.T) 
 	token := mustClaimToken(t, doorChild, claim.RoleArchitect)
 	parkTheRootBeforeTheChildsRowsRun(rig)
 
-	// GitHub fails every create of a ref from now on, as an outage does, so the branch row retries.
 	gh := newBranchGitHub(t, nil, func() (int, string) { return http.StatusBadGateway, `{"message":"bad gateway"}` })
 	rig.runner.githubAPI = gh.url
 	reopenTheRoot(rig)

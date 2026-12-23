@@ -1,9 +1,3 @@
-// approve_capability_test.go drives the REAL compiled broker's approve capability end to end: a
-// profiles file whose dpop block is named DISPATCH_APPROVE_TOKEN turns it on, a person's sign-in is
-// traded for its placeholder, and a request through the proxy port with that placeholder reaches
-// the private destination as a token the broker minted, bound to its pod's own key, acting for
-// the person and for nothing but approve. The helpers are main_test.go's, token_exchange_test.go's
-// and person_signin_test.go's.
 package main
 
 import (

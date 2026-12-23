@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// commitsPut is one write of a step record's commits route as Dispatch received it: the record's
-// write, out of which the client sends the run's identity, and the commits.
 type commitsPut struct {
 	Issue   string
 	ID      string
@@ -27,10 +25,6 @@ type commitsPut struct {
 	Commits dispatch.StepCommits
 }
 
-// commitsDispatch is Dispatch as the record lane meets it (stepRecordDispatch) with the record's
-// commits route beside its step, rating and experiment routes: it keeps each write of the commits
-// route, and the order the four routes were written in. refuse is what the commits route answers;
-// nil is the commits Dispatch stored.
 type commitsDispatch struct {
 	*stepRecordDispatch
 	refuse  error
@@ -74,8 +68,6 @@ func (d *commitsDispatch) written() ([]string, []commitsPut) {
 	return slices.Clone(d.routes), slices.Clone(d.commits)
 }
 
-// newCommitsRig is the step record rig with rec queued and Dispatch's commits route beside its
-// other routes, answering refuse to every write of the commits.
 func newCommitsRig(t *testing.T, rec record.StepRecord, refuse error) (*stepRecordRig, *commitsDispatch) {
 	t.Helper()
 	rig := newStepRecordRigOf(t, rec, nil)
@@ -84,8 +76,6 @@ func newCommitsRig(t *testing.T, rec record.StepRecord, refuse error) (*stepReco
 	return rig, client
 }
 
-// inAnExperiment is rec as the record of an issue a draw put in an experiment: it names the
-// experiment and the variant, which go to Dispatch on the record's experiment route.
 func inAnExperiment(rec record.StepRecord) record.StepRecord {
 	rec.StepExperiment = &record.StepExperiment{Experiment: "planning", Variant: "b"}
 	return rec
