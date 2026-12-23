@@ -396,7 +396,6 @@ go_test(
         "guard_off_spellingjob_test.go",
         "guard_on_spellingjob_test.go",
         "guarded_markers_test.go",
-        "held_version_capture_test.go",
         "historical_identity_test.go",
         "history_fold_test.go",
         "insert_into_test.go",

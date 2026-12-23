@@ -257,17 +257,33 @@ func TestASpellingSlowedPastTheHoldBoundIsStoredAndOwesNoSettlement(t *testing.T
 	})
 
 	// A room holding a block no rendering of the hold path lets the reader take, a plan task of
-	// size zero: the settlement versions what the release before versions for the room, its bytes
-	// with no read-back (pmdoc.BaseBytes), counts its stop at the hold bound once, retries and
-	// defers nothing, and owes nothing after. A title whose second line opens a heading is one
+	// size zero (plantZeroSizedTask): a settlement, a snapshot and a named version each version what
+	// the release before versions for the room, its bytes with no read-back (pmdoc.BaseBytes), and
+	// count their stop at the hold bound once. A title whose second line opens a heading is one
 	// that release's bytes read back otherwise, which its upload refused (pmdoc.BaseOutcome) and
-	// its settlement versioned all the same.
+	// its versions versioned all the same. A settlement retries and defers nothing, keeps the room's
+	// tree and owes nothing after; a snapshot or a named version reads nothing beyond the hold
+	// path's readings, not even the losses of those bytes, so it logs no loss, and its stop names
+	// every top-level block.
+	alice := model.Actor{Kind: "user", ID: "alice"}
 	for _, row := range []struct {
-		name, title string
-		misread     bool
+		name, path, title string
+		misread           bool
+		// version writes a snapshot or a named version; nil settles the room.
+		version func(ctx context.Context, service *Service, artifactID string) error
 	}{
-		{name: "a settlement whose hold path finds no readable rendering", title: "a\nb"},
-		{name: "a settlement whose hold path finds no readable rendering and whose base bytes misread", title: "a\n# b", misread: true},
+		{name: "a settlement whose hold path finds no readable rendering", path: pathSettlement, title: "a\nb"},
+		{name: "a settlement whose hold path finds no readable rendering and whose base bytes misread", path: pathSettlement, title: "a\n# b", misread: true},
+		{name: "a snapshot whose hold path finds no readable rendering and whose base bytes misread", path: pathSnapshot, title: "a\n# b", misread: true,
+			version: func(ctx context.Context, service *Service, artifactID string) error {
+				_, err := service.SnapshotVersion(ctx, artifactID, alice)
+				return err
+			}},
+		{name: "a named version whose hold path finds no readable rendering and whose base bytes misread", path: pathNamedVersion, title: "a\n# b", misread: true,
+			version: func(ctx context.Context, service *Service, artifactID string) error {
+				_, err := service.NamedVersion(ctx, artifactID, "Named.", alice)
+				return err
+			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			service, artifactID, logs, registry := pastHold(t)
@@ -277,13 +293,7 @@ func TestASpellingSlowedPastTheHoldBoundIsStoredAndOwesNoSettlement(t *testing.T
 			}}}}
 			pmdoc.EnsureBlockIDs(doc)
 			seedRoom(t, service, artifactID, "Start.\n", doc)
-			if err := service.srv.Apply(context.Background(), artifactID, func(live *crdt.Doc, transact func(func(*crdt.Transaction))) {
-				fragment := live.GetXmlFragment(fragmentName)
-				transact(func(tx *crdt.Transaction) { writeSizedTask(tx, fragment, fragment.Len(), "zero-sized", 0) })
-			}); err != nil {
-				t.Fatalf("plant the zero-sized task: %v", err)
-			}
-			waitForLandedAppends(t, service, artifactID)
+			plantZeroSizedTask(t, service, artifactID)
 			written := liveTree(t, service, artifactID)
 			if _, err := pmdoc.BaseOutcome(written); (err != nil) != row.misread {
 				t.Fatalf("the release before's read-back of the room's tree answers %v, want a refusal: %t", err, row.misread)
@@ -292,25 +302,64 @@ func TestASpellingSlowedPastTheHoldBoundIsStoredAndOwesNoSettlement(t *testing.T
 			if err != nil {
 				t.Fatal(err)
 			}
+			number := latestVersionNumber(t, service, artifactID)
 			restore := sync.OnceFunc(pmdoc.SlowSpellingsForTest(slowed))
 			testcleanup.Add(t, restore)
+			readings, pastDeadline := pmdoc.ReadingsForTest(), pmdoc.ReadingsPastDeadlineForTest()
 
-			settleBrowserWrite(t, service, artifactID)
+			if row.version == nil {
+				settleBrowserWrite(t, service, artifactID)
+			} else if err := joinedWrite(service, func(ctx context.Context) error { return row.version(ctx, service, artifactID) }); err != nil {
+				t.Fatalf("the %s is refused: %v", row.path, err)
+			}
+			readings, pastDeadline = pmdoc.ReadingsForTest()-readings, pmdoc.ReadingsPastDeadlineForTest()-pastDeadline
 			restore()
 
-			requireOneHoldStop(t, logs, registry, pathSettlement)
-			if counts := spellingEventCounts(t, registry); counts[spellingEventRetry] != 0 || counts[spellingEventDeferral] != 0 {
-				t.Fatalf("the series counts %v, want no retry and no deferral", counts)
+			requireOneHoldStop(t, logs, registry, row.path)
+			if after := latestVersionNumber(t, service, artifactID); after <= number {
+				t.Fatalf("the %s left version %d as the latest, want a version of the room", row.path, after)
 			}
 			if stored := latestVersionMarkdown(t, service, artifactID); stored != base {
-				t.Fatalf("the settlement versioned %q, want the release before's bytes %q", stored, base)
+				t.Fatalf("the %s versioned %q, want the release before's bytes %q", row.path, stored, base)
 			}
-			if room := liveTree(t, service, artifactID); !room.Equal(written) {
-				t.Fatal("the settlement changed the room's tree, want it kept as written")
+			if row.version == nil {
+				if counts := spellingEventCounts(t, registry); counts[spellingEventRetry] != 0 || counts[spellingEventDeferral] != 0 {
+					t.Fatalf("the series counts %v, want no retry and no deferral", counts)
+				}
+				if room := liveTree(t, service, artifactID); !room.Equal(written) {
+					t.Fatal("the settlement changed the room's tree, want it kept as written")
+				}
+				requireOwesNothing(t, service, artifactID)
+				return
 			}
-			requireOwesNothing(t, service, artifactID)
+			line := linesHolding(logs.String(), holdBoundStopMessage)
+			if blocks := strings.Split(strings.Trim(lossField(line, "blocks"), `"`), ","); len(blocks) != len(written.Children) {
+				t.Fatalf("the hold-bound line names blocks %v, want every top-level block, %d", blocks, len(written.Children))
+			}
+			if readings != pastDeadline {
+				t.Errorf("the %s made %d readings, %d of them the hold path's, want the hold path's alone", row.path, readings, pastDeadline)
+			}
+			if lost := linesHolding(logs.String(), roundTripLossLine) + linesHolding(logs.String(), "its writer did not spell"); lost != "" {
+				t.Errorf("the %s logged losses no stop counted:\n%s", row.path, lost)
+			}
 		})
 	}
+}
+
+// plantZeroSizedTask appends to artifactID's room a plan task whose size is 0 minutes, written into
+// the room's document as a crafted client writes it (pmdoc.Update refuses it): a count a stored
+// document may keep but no write may set, which the hold path's parse, judging the stored bytes
+// against no document, refuses on every pass.
+func plantZeroSizedTask(t *testing.T, service *Service, artifactID string) {
+	t.Helper()
+	err := service.srv.Apply(context.Background(), artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
+		fragment := doc.GetXmlFragment(fragmentName)
+		transact(func(tx *crdt.Transaction) { writeSizedTask(tx, fragment, fragment.Len(), "zero-sized", 0) })
+	})
+	if err != nil {
+		t.Fatalf("plant the zero-sized task: %v", err)
+	}
+	waitForLandedAppends(t, service, artifactID)
 }
 
 // An edit request past H whose hold path finds no rendering the reader takes (every reading

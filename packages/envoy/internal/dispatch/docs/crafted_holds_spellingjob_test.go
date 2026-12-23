@@ -17,8 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reearth/ygo/crdt"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
@@ -286,22 +284,6 @@ func TestJobRowTheHoldPathTakesARefusedBlockToItsLastRungs(t *testing.T) {
 	}
 	printRow("hold-path/refused-first-choice", jobWrite{path: "room", took: took, holds: holds, spellings: spellings},
 		fmt.Sprintf("after_h_ms=%d passes=%s held_blocks=%d", (took-holdBound).Milliseconds(), passes, len(blocks)), countsField(counts))
-}
-
-// plantZeroSizedTask appends to artifactID's room a plan task whose size is 0 minutes, written into
-// the room's document as a crafted client writes it (pmdoc.Update refuses it): a count a stored
-// document may keep but no write may set, which the hold path's parse, judging the stored bytes
-// against no document, refuses on every pass.
-func plantZeroSizedTask(t *testing.T, service *Service, artifactID string) {
-	t.Helper()
-	err := service.srv.Apply(context.Background(), artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
-		fragment := doc.GetXmlFragment(fragmentName)
-		transact(func(tx *crdt.Transaction) { writeSizedTask(tx, fragment, fragment.Len(), "zero-sized", 0) })
-	})
-	if err != nil {
-		t.Fatalf("plant the zero-sized task: %v", err)
-	}
-	waitForLandedAppends(t, service, artifactID)
 }
 
 // A slowed write holding a block that no rendering of the hold path lets the reader take
