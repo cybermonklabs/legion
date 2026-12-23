@@ -244,6 +244,14 @@ var productionDeployCandidatesQuery = `select r.run_id, r.head_sha, r.run_attemp
 // row it writes, a new run's or a rerun's that moves its row, gets its deploy.written on each project
 // that names the deploy repository, in the same transaction (appendDeployWritten), published
 // through broker once it commits.
+//
+// It records nothing where delivery_settings no longer holds settings' deploy repository and
+// production rule (Production): a pass that read them before a change stored runs' jobs under the
+// old rule, and its candidates would judge rows stored under the new one by their job's
+// conclusion alone (Production.Conclusion). The next pass, under the new settings, records them.
+// The settings row is read FOR SHARE after the program's lock, so no settings write commits
+// between the check and the record. A write of delivery_settings must not take the program's
+// lock: it would wait on this transaction while this one waits on its row.
 func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *events.Broker, settings DeliverySettings) (int, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -253,6 +261,17 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *even
 	if err := lockDeployProgram(ctx, tx, settings.DeployRepo, "delivery"); err != nil {
 		return 0, err
 	}
+	production := settings.Production()
+	var current bool
+	if err := tx.QueryRow(ctx, `select coalesce((select deploy_repo = $1 and production_job_names = $2::text[]
+			and production_apply_step_name is not distinct from $3::text
+		from delivery_settings where singleton for share), false)`,
+		settings.DeployRepo, production.JobNames, production.ApplyStep).Scan(&current); err != nil {
+		return 0, err
+	}
+	if !current {
+		return 0, nil
+	}
 	if claimed, err := claimEffect(ctx, tx, effectDeployRecorded); err != nil || !claimed {
 		return 0, err
 	}
@@ -260,7 +279,6 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *even
 	if err := tx.QueryRow(ctx, `select not exists(select 1 from deploys where repo = $1 and source = 'delivery_run')`, settings.DeployRepo).Scan(&boot); err != nil {
 		return 0, err
 	}
-	production := settings.Production()
 	rows, err := tx.Query(ctx, productionDeployCandidatesQuery, settings.DeployRepo, production.JobNames, production.ApplyStep)
 	if err != nil {
 		return 0, err
