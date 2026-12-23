@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_test")
 
+# gazelle:build_tags natslive
+
 # keep
 go_test(
     name = "legacycap_test",
@@ -8,6 +10,7 @@ go_test(
     data = ["//bazel/tools:nats_server_2_10_29"],
     deadline = 60,
     env = {"TESTNATS_SERVER_2_10_29": "$(rlocationpath //bazel/tools:nats_server_2_10_29)"},
+    tagged = "natslive",
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         "//packages/envoy/internal/bus",
