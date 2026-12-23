@@ -220,4 +220,84 @@ theorem activeReleaseKeepsMode (r : Runner Original) (boot : Boots r) (n episode
 #print axioms activeReleasePersistsUntilFinish
 #print axioms activeReleaseHasActor
 
+/-- The active episode was actually opened by its recorded actor and has
+remained active at every sample since that begin edge. -/
+theorem activeReleaseHasBegin (r : Runner Original) (boot : Boots r) (n episode : Nat)
+    (active : (fleet (r.state n)).release = .active episode) :
+    ∃ m < n, ∃ actor, Seen r m (.beginRelease episode) ∧
+      (timed (r.state n)).releaseActor = some actor ∧
+      (∀ k, m < k → k ≤ n → (fleet (r.state k)).release = .active episode) := by
+  induction n with
+  | zero =>
+    obtain ⟨⟨_, _, _, empty⟩, _⟩ := boot
+    change (r.state 0).fleet.fleet.release = .active episode at active
+    rw [empty] at active
+    cases active
+  | succ n prior =>
+    rcases releaseAt r n with same | ⟨_, opened, actor, begin, _, _, running, owner⟩ | ⟨_, _, _, ready⟩
+    · obtain ⟨m, earlier, actor, begin, owner, kept⟩ := prior (same.1.symm.trans active)
+      refine ⟨m, by omega, actor, begin, same.2.trans owner, ?_⟩
+      intro k after through
+      by_cases before : k ≤ n
+      · exact kept k after before
+      · have last : k = n + 1 := by omega
+        subst k
+        exact active
+    · have exactEpisode := Fleet.Release.active.inj (running.symm.trans active)
+      subst opened
+      refine ⟨n, Nat.lt_succ_self _, actor, begin, owner, ?_⟩
+      intro k hi lo
+      have first : k = n + 1 := by omega
+      subst k
+      exact active
+    · cases active.symm.trans ready
+
+#print axioms activeReleaseHasBegin
+
+private def releaseNumber : Fleet.Release → Nat
+  | .active episode | .ready episode => episode
+
+private theorem releaseNumberStep (r : Runner Original) (n : Nat) :
+    releaseNumber (fleet (r.state n)).release ≤ releaseNumber (fleet (r.state (n+1))).release := by
+  rcases releaseAt r n with same | ⟨last, episode, _, _, ready, fresh, active, _⟩ | ⟨episode, _, active, ready⟩
+  · exact Nat.le_of_eq (congrArg releaseNumber same.1.symm)
+  · change (fleet (r.state n)).release = .ready last at ready
+    change (fleet (r.state (n+1))).release = .active episode at active
+    rw [ready, active]
+    exact Nat.le_of_lt fresh
+  · have beforeNumber : releaseNumber (fleet (r.state n)).release = episode := congrArg releaseNumber active
+    have afterNumber : releaseNumber (fleet (r.state (n+1))).release = episode := congrArg releaseNumber ready
+    exact Nat.le_of_eq (beforeNumber.trans afterNumber.symm)
+
+theorem laterReadyEpisodePositive (r : Runner Original) (n m first episode : Nat) (after : n ≤ m)
+    (initial : (fleet (r.state n)).release = .ready first) (positive : 0 < first)
+    (ready : (fleet (r.state m)).release = .ready episode) : 0 < episode := by
+  have monotone (d : Nat) :
+      releaseNumber (fleet (r.state n)).release ≤ releaseNumber (fleet (r.state (n+d))).release := by
+    induction d with
+    | zero => exact Nat.le_refl _
+    | succ d earlier => exact Nat.le_trans earlier (releaseNumberStep r (n+d))
+  obtain ⟨d, rfl⟩ := Nat.exists_eq_add_of_le after
+  have between := monotone d
+  rw [initial, ready] at between
+  exact Nat.lt_of_lt_of_le positive between
+
+theorem activeEpisodePositive (r : Runner Original) (boot : Boots r) (n episode : Nat)
+    (active : (fleet (r.state n)).release = .active episode) : 0 < episode := by
+  induction n with
+  | zero =>
+    obtain ⟨⟨_, _, _, empty⟩, _⟩ := boot
+    change (r.state 0).fleet.fleet.release = .active episode at active
+    rw [empty] at active
+    cases active
+  | succ n prior =>
+    rcases releaseAt r n with same | ⟨last, opened, _, _, _, fresh, running, _⟩ | ⟨_, _, _, ready⟩
+    · exact prior (same.1.symm.trans active)
+    · cases Fleet.Release.active.inj (running.symm.trans active)
+      exact Nat.zero_lt_of_lt fresh
+    · cases active.symm.trans ready
+
+#print axioms laterReadyEpisodePositive
+#print axioms activeEpisodePositive
+
 end Engine.V7.Contracts.Proofs.R9A
