@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// A subject under a form's prefix that names no session answers "" and true: it is no session's.
 func formSession(subject string) (session string, underForm bool) {
 	if !contracts.UnderPerSessionFormPrefix(subject) {
 		return "", false
@@ -43,16 +42,14 @@ var dispatchFamilies = func() []string {
 	return families
 }()
 
-// A follow of Dispatch's lane with a wildcard family token that overlaps sessionID's own Dispatch
-// form without containing it is followed as one filter for each family but the form's: the
-// consumer's reduction would merge the pair into a filter over all of Dispatch's lane.
-func appendFollowFilters(filters []string, sessionID, topic string) []string {
+// JetStream requires disjoint filters, so partial overlaps cannot cross from forms into public events.
+func appendFollowFilters(filters []string, topic string) []string {
 	rest, wildcardFamily := strings.CutPrefix(topic, bus.DispatchTopicPrefix+"*.")
 	if !wildcardFamily {
 		return append(filters, topic)
 	}
-	own := native.DispatchAgentPrefix + "*." + sessionID
-	if !bus.SubjectsOverlap(topic, own) || bus.SubjectContains(topic, own) {
+	lane := native.DispatchAgentPrefix + ">"
+	if !bus.SubjectsOverlap(topic, lane) || bus.SubjectContains(topic, lane) {
 		return append(filters, topic)
 	}
 	for _, family := range dispatchFamilies {
@@ -73,8 +70,8 @@ func lastOwnSequence(ctx context.Context, client *bus.Client, session string) (u
 	return last, nil
 }
 
-func firstOwnStored(session string, read func(subject string) (bus.StoredMessage, error)) (uint64, error) {
-	var first uint64
+func firstOwnStored(session string, none uint64, read func(subject string) (bus.StoredMessage, error)) (uint64, error) {
+	first := none
 	for _, subject := range bus.SessionOwnSubjects(session) {
 		stored, err := read(subject)
 		if errors.Is(err, nats.ErrMsgNotFound) {
@@ -83,12 +80,7 @@ func firstOwnStored(session string, read func(subject string) (bus.StoredMessage
 		if err != nil {
 			return 0, fmt.Errorf("read %s: %w", subject, err)
 		}
-		if first == 0 || stored.Sequence < first {
-			first = stored.Sequence
-		}
-	}
-	if first == 0 {
-		return 0, nats.ErrMsgNotFound
+		first = min(first, stored.Sequence)
 	}
 	return first, nil
 }

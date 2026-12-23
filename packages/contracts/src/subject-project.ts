@@ -1,3 +1,4 @@
+import { utf8Bytes } from "./dispatch-text-rules";
 import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
 import {
   AGENT_INPUT_CUT_SUBJECT,
@@ -29,6 +30,7 @@ import {
   DISPATCH_ISSUE_TOPIC_PREFIX,
   NO_PROJECT,
   ROLE_TOPIC_PREFIX,
+  SUBJECT_MAX_BYTES,
 } from "./subject";
 
 const NOTIFICATIONS = "notifications.";
@@ -250,7 +252,7 @@ export function perSessionForm(
   subject: string
 ): { kind: PerSessionFormKind; session: string } | undefined {
   const form = PER_SESSION_FORMS.find((candidate) => subject.startsWith(candidate.prefix));
-  if (form === undefined) return undefined;
+  if (form === undefined || utf8Bytes(subject) > SUBJECT_MAX_BYTES) return undefined;
   const session = form.session(subject.slice(form.prefix.length).split("."));
   return session !== undefined &&
     session.length <= ENVOY_NATIVE_SESSION_ID_MAX_BYTES &&

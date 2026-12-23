@@ -251,6 +251,10 @@ func TestNativeSubjectVectors(t *testing.T) {
 			}
 		}
 	}
+	vectors.Refused = append(vectors.Refused,
+		builderVector{Fn: "mergeStateSubject", Args: []any{"a\xffb", "widgets", "7", "ses_a"}},
+		builderVector{Fn: "mergeStateSubject", Args: []any{"acme", "a\xffb", "7", "ses_a"}},
+	)
 	for _, row := range vectors.Refused {
 		build, ok := subjectBuilders[row.Fn]
 		if !ok {
@@ -318,8 +322,6 @@ func TestNativeSubjectVectors(t *testing.T) {
 	}
 }
 
-// The rows are the shared parser vectors, whose merge-state rows the TypeScript
-// parseMergeStateSubject runs too.
 func TestEachPerSessionSubjectParserAnswersTheSharedParserVectors(t *testing.T) {
 	t.Parallel()
 	var vectors struct {
@@ -328,6 +330,12 @@ func TestEachPerSessionSubjectParserAnswersTheSharedParserVectors(t *testing.T) 
 			Subject string   `json:"subject"`
 			Want    []string `json:"want"`
 		} `json:"parsers"`
+		MergeStateBound []struct {
+			Fill   string `json:"fill"`
+			Repeat int    `json:"repeat"`
+			Bytes  int    `json:"bytes"`
+			Valid  bool   `json:"valid"`
+		} `json:"merge_state_bound"`
 	}
 	readVectors(t, "subjects", &vectors)
 	atLeast(t, "parser rows", len(vectors.Parsers), 48)
@@ -346,6 +354,21 @@ func TestEachPerSessionSubjectParserAnswersTheSharedParserVectors(t *testing.T) 
 		got, ok := parse(row.Subject)
 		if ok != (row.Want != nil) || (ok && !slices.Equal(got, row.Want)) {
 			t.Errorf("%s(%q) = %q, %t; want %q, %t", row.Fn, row.Subject, got, ok, row.Want, row.Want != nil)
+		}
+	}
+	for _, row := range vectors.MergeStateBound {
+		repo := strings.Repeat(row.Fill, row.Repeat)
+		subject := "notifications.github._._.merge_state.ses_a.acme." + repo + ".7"
+		if len(subject) != row.Bytes {
+			t.Fatalf("merge-state vector: %d bytes, want %d", len(subject), row.Bytes)
+		}
+		built, err := native.MergeStateSubject("acme", repo, "7", "ses_a")
+		if (err == nil) != row.Valid || (row.Valid && built != subject) {
+			t.Errorf("MergeStateSubject at %d bytes = %q, %v; valid = %t", row.Bytes, built, err, row.Valid)
+		}
+		got, ok := mergeState(subject)
+		if ok != row.Valid || (ok && !slices.Equal(got, []string{"acme", repo, "7", "ses_a"})) {
+			t.Errorf("ParseMergeStateSubject at %d bytes = %t; want %t with the builder's tokens", row.Bytes, ok, row.Valid)
 		}
 	}
 }

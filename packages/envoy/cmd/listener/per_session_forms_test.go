@@ -7,12 +7,14 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -141,6 +143,12 @@ func TestTheTakeoverPassCopiesTheFormsInStreamOrder(t *testing.T) {
 		keep(dispatch, contracts.AgentSubject("INFRA", replaced), "dispatch")
 		keep(wake, agent, "envoy")
 	}
+	malformed := listenerTestEnvelope(agent, contracts.AgentSendDedupeKey(replaced, id.New()))
+	malformed.Role = role
+	malformedSubject := native.DispatchAgentPrefix + "invalid-project." + replaced
+	if _, err := js.Publish(malformedSubject, marshalListenerEnvelope(t, malformed)); err != nil {
+		t.Fatalf("store the malformed role-marked form: %v", err)
+	}
 	rig.sessionClock.advance(session.LiveWindow + 30*time.Second)
 
 	taker := rig.startTaker(t, successor)
@@ -161,7 +169,86 @@ func TestTheTakeoverPassCopiesTheFormsInStreamOrder(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("%s's own subject holds the replaced session's copies %q, want each once in the order the stream stored them: %q", successor, got, want)
 	}
+	if copies := rig.handedOverCopies(t, successor, malformed.EventID); copies != 0 {
+		t.Errorf("the successor received %d copies of the malformed role-marked form, want none", copies)
+	}
+	if copies := rig.keptCopiesOf(t, role, malformed.EventID); copies != 0 {
+		t.Errorf("the takeover kept %d copies of the malformed role-marked form, want none", copies)
+	}
 	for _, each := range stored {
 		requireOrigin(t, "the copy of "+each.eventID+" handed over to "+successor, originsOf(t, rig.harness.client, handed, each.eventID), each.subject)
+	}
+}
+
+func TestAHandoverWithNoFloorKeepsCopiesStoredBetweenItsOwnSubjectReads(t *testing.T) {
+	t.Parallel()
+	const role, previous, successor = "forms-floor", "ses_forms_floor_old", "ses_forms_floor_new"
+	url := testnats.URL(t)
+	proxy := testnats.StartProxy(t, url)
+	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, proxy.URL()))
+	ctx := testwait.Context(t)
+	cfg := harness.config
+	cfg.known = openKnownSessionsOn(t, harness.client.Conn, time.Now)
+	registerScoped(t, cfg.known, "person:ada@example.com", nil, previous, successor)
+	if _, _, err := harness.registry.SetRole(successor, cfg.machineID, role, false); err != nil {
+		t.Fatalf("claim the role for the successor: %v", err)
+	}
+	subject := bus.HandoverSubject(role, previous, successor)
+	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: cfg.now().UnixMilli(), FloorMissed: true}
+	if err := harness.client.WriteHandoverRecord(ctx, subject, record); err != nil {
+		t.Fatalf("write the handover record: %v", err)
+	}
+	records, err := harness.client.TakeoverRecords(ctx, role)
+	if err != nil || len(records) != 1 {
+		t.Fatalf("read the handover record: %v, %v", records, err)
+	}
+	if floor, known, err := harness.client.SessionReadFloor(ctx, previous); err != nil || known {
+		t.Fatalf("the previous session's floor is %d, known=%v, error=%v; want no consumer or resume floor", floor, known, err)
+	}
+	read := proxy.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, `"next_by_subj":"`+native.DispatchAgentPrefix+"*."+previous+`"`)
+	t.Cleanup(read.Release)
+	type passResult struct {
+		result takeoverPassResult
+		err    error
+	}
+	returned := make(chan passResult, 1)
+	go func() {
+		result, err := runTakeoverPass(ctx, cfg, records[0])
+		returned <- passResult{result, err}
+	}()
+	testwait.Receive(t, "the Dispatch-form read after the empty agent-subject reads", read.Held())
+	direct, err := testnats.Connect(t, url).JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := contracts.LegacyAgentSubject(previous)
+	first := listenerTestEnvelope(agent, contracts.AgentSendDedupeKey(previous, id.New()))
+	second := listenerTestEnvelope(agent, contracts.AgentSendDedupeKey(previous, id.New()))
+	ack, err := direct.Publish(agent, marshalListenerEnvelope(t, first))
+	if err != nil {
+		t.Fatalf("store the earlier agent copy: %v", err)
+	}
+	next, err := direct.Publish(formSubject(t, "INFRA", previous), marshalListenerEnvelope(t, second))
+	if err != nil {
+		t.Fatalf("store the later Dispatch copy: %v", err)
+	}
+	if next.Sequence != ack.Sequence+1 {
+		t.Fatalf("the interleaved copies stored at %d and %d, want consecutive sequences", ack.Sequence, next.Sequence)
+	}
+	read.Release()
+	pass := testwait.Receive(t, "the handover pass to return", returned)
+	if pass.err != nil {
+		t.Fatalf("hand over the interleaved copies: %v", pass.err)
+	}
+	handed := storedEnvelopes(t, harness.client, contracts.LegacyAgentSubject(successor))
+	var got []string
+	for _, message := range handed {
+		got = append(got, message.item.EventID)
+	}
+	if want := []string{first.EventID, second.EventID}; !slices.Equal(got, want) {
+		t.Errorf("the pass handed over %q, want the earlier agent copy and later Dispatch copy in order: %q", got, want)
+	}
+	if pass.result.record.Record.Next != next.Sequence+1 {
+		t.Errorf("the pass persisted Next=%d, want %d", pass.result.record.Record.Next, next.Sequence+1)
 	}
 }

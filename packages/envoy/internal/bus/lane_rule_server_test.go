@@ -138,3 +138,58 @@ func TestALaneMessageWhoseHeaderBlockRunsPastItsEndIsRefused(t *testing.T) {
 		})
 	}
 }
+
+func TestALaneWriterIDMustAgreeWithTheServersHeaderSyntax(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	client, err := ConnectOwningStream([]string{uri})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	captureEnvoyLanes(t, client)
+	for i, row := range []struct {
+		name, prefix string
+		second       bool
+	}{
+		{"an id hidden behind a bare LF", "X: a\n", false},
+		{"conflicting ids separated by a bare LF", "X: a\n", true},
+		{"two canonical conflicting ids", "", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			first, err := native.BrokerWakeMessageID(id.New())
+			if err != nil {
+				t.Fatal(err)
+			}
+			second, err := native.BrokerWakeMessageID(id.New())
+			if err != nil {
+				t.Fatal(err)
+			}
+			lane := fmt.Sprintf("notifications.envoy.brokerwake.ses_wire_%d", i)
+			block := "NATS/1.0\r\n" + row.prefix + "Nats-Msg-Id: " + first + "\r\n"
+			if row.second {
+				block += "Nats-Msg-Id: " + second + "\r\n"
+			}
+			rawHeaderPublish(t, uri, lane, []byte(block+"\r\n"), []byte(`{"topic":"notifications.agent.ses_wire"}`))
+			stored := storedAnswerOn(t, client, lane)
+			decoded, err := nats.DecodeHeadersMsg(stored.HeaderBlock)
+			if err != nil || decoded.Get(nats.MsgIdHdr) != first {
+				t.Fatalf("nats.go decoded %q as %v (%v), want the first id %s", stored.HeaderBlock, decoded, err, first)
+			}
+			probeID, duplicate := first, row.second
+			if row.prefix != "" && row.second {
+				probeID = second
+			}
+			probe := nats.NewMsg(lane)
+			probe.Header.Set(nats.MsgIdHdr, probeID)
+			probe.Data = []byte("dedupe probe")
+			ack, err := client.JS().PublishMsg(probe)
+			if err != nil || ack.Duplicate != duplicate {
+				t.Fatalf("the server's duplicate probe for %s = %+v (%v), want duplicate %t", probeID, ack, err, duplicate)
+			}
+			if got := LaneMessageRefusal(stored); got != LaneRefusedHeaderBlock {
+				t.Fatalf("LaneMessageRefusal of raw HPUB %q = %q, want %q", stored.HeaderBlock, got, LaneRefusedHeaderBlock)
+			}
+		})
+	}
+}

@@ -9,21 +9,14 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// The reasons LaneMessageRefusal refuses a lane message under, in the order it judges them.
 const (
-	// LaneRefusedHeaderBlock is a raw header block with bytes past its first empty line.
 	LaneRefusedHeaderBlock = "lane_header_block"
-	// LaneRefusedDirectGet is a header block that holds a header of a direct get's answer.
-	LaneRefusedDirectGet = "lane_direct_get"
-	// LaneRefusedMessageID is a Nats-Msg-Id in no form a writer of the lane writes, or none.
-	LaneRefusedMessageID = "lane_message_id"
+	LaneRefusedDirectGet   = "lane_direct_get"
+	LaneRefusedMessageID   = "lane_message_id"
 )
 
-// directGetHeaders are the headers nats-server adds to a direct get's answer after the stored
-// message's own header block.
 var directGetHeaders = [...]string{nats.JSStream, nats.JSSubject, nats.JSSequence, nats.JSTimeStamp}
 
-// OnEnvoyLane reads a lane subject as native.LaneMessageIDAllowed reads one.
 func OnEnvoyLane(subject string) bool {
 	return underLane(subject, native.BrokerWakePrefix) || underLane(subject, native.NoticePrefix)
 }
@@ -32,55 +25,61 @@ func underLane(subject, prefix string) bool {
 	return len(subject) > len(prefix) && strings.HasPrefix(subject, prefix)
 }
 
-// LaneMessageRefusal is the lanes' readers' rule on stored: "" where a reader applies it, and
-// otherwise why it is refused. It judges by the subject a message is stored under, never by its
-// envelope's topic: the stream stores on a lane, through the server's own client and with no grant
-// able to refuse it, the answer of a JetStream API request whose reply subject is that lane, so a
-// reader applies there only its writer's own message.
-//
-// The block is judged as stored, never as nats.go decodes it: nats-server stores a block with bytes
-// past its first empty line, and appends a direct get's headers after them, where nats.go's
-// decoder, which stops at that line, never reads them.
 func LaneMessageRefusal(stored StoredMessage) string {
 	if !OnEnvoyLane(stored.Subject) {
 		return ""
 	}
-	if headerBlockRunsPastItsEnd(stored.HeaderBlock) {
-		return LaneRefusedHeaderBlock
-	}
 	if len(stored.HeaderBlock) == 0 {
 		return LaneRefusedMessageID
 	}
-	header, err := nats.DecodeHeadersMsg(stored.HeaderBlock)
-	if err != nil {
-		return LaneRefusedMessageID
-	}
-	for _, name := range directGetHeaders {
-		if _, held := header[name]; held {
-			return LaneRefusedDirectGet
-		}
-	}
-	if !native.LaneMessageIDAllowed(stored.Subject, header.Get(nats.MsgIdHdr)) {
-		return LaneRefusedMessageID
-	}
-	return ""
-}
-
-// headerBlockRunsPastItsEnd reads each line as nats.go's decoder reads one.
-func headerBlockRunsPastItsEnd(block []byte) bool {
-	rest := block
+	var msgID []byte
+	directGet, msgIDSeen := false, false
+	rest := stored.HeaderBlock
+	// JetStream recognizes header keys only after CRLF and skips spaces, not tabs, before values.
 	for status := true; ; status = false {
 		end := bytes.IndexByte(rest, '\n')
 		if end < 0 {
-			return false
+			return LaneRefusedMessageID
 		}
-		line := rest[:end]
-		if len(line) > 0 && line[len(line)-1] == '\r' {
-			line = line[:len(line)-1]
+		if end == 0 || rest[end-1] != '\r' || bytes.IndexByte(rest[:end-1], '\r') >= 0 {
+			return LaneRefusedHeaderBlock
 		}
+		line := rest[:end-1]
 		rest = rest[end+1:]
-		if !status && len(line) == 0 {
-			return len(rest) > 0
+		if status {
+			if !bytes.Equal(line, []byte("NATS/1.0")) {
+				return LaneRefusedMessageID
+			}
+			continue
+		}
+		if len(line) == 0 {
+			if len(rest) != 0 {
+				return LaneRefusedHeaderBlock
+			}
+			break
+		}
+		name, value, ok := bytes.Cut(line, []byte(":"))
+		if !ok {
+			return LaneRefusedMessageID
+		}
+		if bytes.Equal(name, []byte(nats.MsgIdHdr)) {
+			if msgIDSeen {
+				return LaneRefusedHeaderBlock
+			}
+			msgIDSeen = true
+			msgID = bytes.TrimLeft(value, " ")
+		}
+		for _, header := range directGetHeaders {
+			if bytes.Equal(name, []byte(header)) {
+				directGet = true
+			}
 		}
 	}
+	if directGet {
+		return LaneRefusedDirectGet
+	}
+	if !native.LaneMessageIDAllowed(stored.Subject, string(msgID)) {
+		return LaneRefusedMessageID
+	}
+	return ""
 }

@@ -191,7 +191,7 @@ func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T
 				t.Fatalf("the socket answered a held notice %v (%v), want nak", answer, err)
 			}
 		}
-		const held, verified = "listener: the relay socket held a notice", "listener: the relay socket verifies its session's notices"
+		const held, verified = "listener: the relay socket held a frame it could not verify against the message the stream holds", "listener: the relay socket verifies its session's stored frames again"
 		if lines := edgeSessionLogLines(logs.String(), "WARN", held, session); len(lines) != 1 || lines[0]["reason"] != withheldNoticeNotCanonical {
 			t.Fatalf("two held notices logged %v, want one WARN naming %s:\n%s", lines, withheldNoticeNotCanonical, logs.String())
 		}

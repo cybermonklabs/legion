@@ -591,15 +591,16 @@ func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, recor
 	if handover {
 		from = "its first message"
 	}
-	first, err := firstOwnStored(record.Previous, func(subject string) (bus.StoredMessage, error) {
+	_, last, err := cfg.client.StreamIDAndLastSequence(ctx)
+	if err != nil && !errors.Is(err, bus.ErrNoStreamID) {
+		return 0, false, fmt.Errorf("read the end of %s: %w", bus.Stream, err)
+	}
+	first, err := firstOwnStored(record.Previous, last+1, func(subject string) (bus.StoredMessage, error) {
 		if handover {
 			return cfg.client.NextStoredMessage(ctx, subject, 1)
 		}
 		return cfg.client.FirstStoredMessageSince(ctx, subject, since)
 	})
-	if errors.Is(err, nats.ErrMsgNotFound) {
-		return 0, false, nil
-	}
 	if err != nil {
 		return 0, false, fmt.Errorf("read %s's own subjects from %s: %w", record.Previous, from, err)
 	}

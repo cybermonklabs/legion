@@ -320,9 +320,9 @@ func storedOwners(authors string) string {
 	where owner.asserted`
 }
 
-// dispatchFormSession is null on a destination that is not Dispatch's form of a session's copy.
 func dispatchFormSession(destination string) string {
-	return `substring(` + destination + ` from '^` + regexp.QuoteMeta(native.DispatchAgentPrefix) + `[^.]+\.([^.]+)$')`
+	session := `substring(` + destination + ` from '^` + regexp.QuoteMeta(native.DispatchAgentPrefix) + `(?:_|[A-Z][A-Z0-9]{1,9})\.([-/_=A-Za-z0-9]+)$')`
+	return `case when octet_length(` + session + `) <= ` + strconv.Itoa(native.NativeSessionIDMaxBytes) + ` then ` + session + ` end`
 }
 
 // recordedSessions are the sessions a row of the store names or an event of the log has named,

@@ -28,11 +28,11 @@ import (
 // declined). The seed writes declines alone, so on a seeded database the two agree.
 const personWordsEvent = `e.actor->>'kind' = 'user' and e.type in ` + model.PersonWordsEventTypesSQL
 
-// sessionOf is null on a topic that names no session.
 func sessionOf(topic string) string {
+	session := `substring(` + topic + ` from '^` + regexp.QuoteMeta(native.DispatchAgentPrefix) + `(?:_|[A-Z][A-Z0-9]{1,9})\.([-/_=A-Za-z0-9]+)$')`
 	return `case
 	            when ` + topic + ` like '` + contracts.AgentTopicPrefix + `%' then substr(` + topic + `, length('` + contracts.AgentTopicPrefix + `') + 1)
-	            else substring(` + topic + ` from '^` + regexp.QuoteMeta(native.DispatchAgentPrefix) + `[^.]+\.([^.]+)$')
+	            when octet_length(` + session + `) <= ` + fmt.Sprint(native.NativeSessionIDMaxBytes) + ` then ` + session + `
 	        end`
 }
 

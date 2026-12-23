@@ -1509,7 +1509,7 @@ func sessionFilter(sessionID string, topics []string) ([]string, []filterLeftOut
 	expanded := make([]string, 0, len(filter))
 	for _, topic := range filter {
 		if !strings.HasPrefix(topic, contracts.GithubTopicPrefix) {
-			expanded = appendFollowFilters(expanded, sessionID, topic)
+			expanded = appendFollowFilters(expanded, topic)
 			continue
 		}
 		expanded = append(expanded, contracts.GithubSessionTopics(topic)...)

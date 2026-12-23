@@ -28,6 +28,7 @@ type takeoverReads struct {
 	previous, records, walks, walkBounds, readBacks int
 	consumers, consumerLists, claims, all           int
 	heads                                           map[string]int
+	nextSubjects                                    map[string]int
 }
 
 func watchTakeoverWire(t *testing.T, url string) *takeoverWire {
@@ -62,7 +63,7 @@ func (w *takeoverWire) countAfter(publishMark func() error) takeoverReads {
 		w.t.Fatalf("publish the wire mark: %v", err)
 	}
 	what := "the wire mark " + w.mark + ", published after the requests the count is of"
-	reads := takeoverReads{heads: map[string]int{}}
+	reads := takeoverReads{heads: map[string]int{}, nextSubjects: map[string]int{}}
 	for {
 		msg := testwait.Receive(w.t, what, w.messages)
 		if msg.Subject == w.mark {
@@ -91,6 +92,9 @@ func (w *takeoverWire) countAfter(publishMark func() error) takeoverReads {
 		}
 		if err := json.Unmarshal(msg.Data, &read); err != nil {
 			w.t.Fatalf("decode a stored-message read %q: %v", msg.Data, err)
+		}
+		if read.Next != "" {
+			reads.nextSubjects[read.Next]++
 		}
 		switch {
 		case read.Seq > 0 && strings.HasPrefix(read.Next, "notifications.agent."):
@@ -352,8 +356,11 @@ func TestAFirstExpiredSweepCopiesTheLastForwardWithoutReadingPastIt(t *testing.T
 			wire := watchTakeoverWire(t, url)
 			ctx := testwait.Context(t)
 			sweepOnce(ctx, cfg)
-			if reads := wire.count(cfg.client); reads.previous != 1 {
-				t.Errorf("the expired sweep read the agent subject from Next %d times, want one for the forward and no read past it", reads.previous)
+			reads := wire.count(cfg.client)
+			for _, subject := range bus.SessionOwnSubjects(previous) {
+				if got := reads.nextSubjects[subject]; got != 1 {
+					t.Errorf("the expired sweep read %s from Next %d times, want one read and none past the bound", subject, got)
+				}
 			}
 			if copies := rig.kept(role); len(copies) != 1 {
 				t.Errorf("the first sweep at claim+61m stored copies %v, want the forward from claim+50m", copies)

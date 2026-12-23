@@ -82,6 +82,7 @@ const subjects = vectors<{
   refused: { fn: string; args: Args }[];
   parsers: { fn: string; subject: string; want: string[] | null }[];
   sessionIds: { sid: string; native: boolean; legacy: boolean }[];
+  merge_state_bound: { fill: string; repeat: number; bytes: number; valid: boolean }[];
   wakes: { project: string; private: boolean; want?: string; refused?: boolean }[];
   session_id_bound: {
     native_max_bytes: number;
@@ -169,7 +170,11 @@ test("each native builder writes its vector's subject and refuses each refused a
     if (build === undefined) throw new Error(`the vectors name a builder, ${fn}, with no twin`);
     expect({ fn, args, got: build(args) }).toEqual({ fn, args, got: want });
   }
-  for (const { fn, args } of subjects.refused) {
+  for (const { fn, args } of [
+    ...subjects.refused,
+    { fn: "mergeStateSubject", args: ["a\ud800b", "widgets", "7", "ses_a"] },
+    { fn: "mergeStateSubject", args: ["acme", "a\ud800b", "7", "ses_a"] },
+  ]) {
     const build = builders[fn];
     if (build === undefined) throw new Error(`the vectors name a builder, ${fn}, with no twin`);
     expect(() => build(args), `${fn}(${JSON.stringify(args)})`).toThrow();
@@ -549,7 +554,6 @@ test("a project's wake goes through legionProjectToken, and a private one keeps 
   }
 });
 
-// The rows are the shared parser vectors, which native.ParseMergeStateSubject runs too.
 test("parseMergeStateSubject reads back mergeStateSubject's tokens and refuses every other subject", () => {
   const rows = subjects.parsers.filter((row) => row.fn === "parseMergeStateSubject");
   expect(rows.length).toBeGreaterThanOrEqual(17);
@@ -559,6 +563,20 @@ test("parseMergeStateSubject reads back mergeStateSubject's tokens and refuses e
       subject,
       got: want === null ? undefined : { owner, repo, pullRequest, sid },
     });
+  }
+  for (const row of subjects.merge_state_bound) {
+    const repo = row.fill.repeat(row.repeat);
+    const subject = `notifications.github._._.merge_state.ses_a.acme.${repo}.7`;
+    expect(utf8Bytes(subject)).toBe(row.bytes);
+    const build = () => mergeStateSubject("acme", repo, "7", "ses_a");
+    if (row.valid) {
+      expect(build()).toBe(subject);
+    } else {
+      expect(build).toThrow();
+    }
+    expect(parseMergeStateSubject(subject), `${row.fill}: ${row.bytes} bytes`).toEqual(
+      row.valid ? { owner: "acme", repo, pullRequest: "7", sid: "ses_a" } : undefined
+    );
   }
 });
 

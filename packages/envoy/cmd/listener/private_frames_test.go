@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -147,6 +149,10 @@ func TestPrivateProjectFramesOnAnAgentSubjectAreWithheld(t *testing.T) {
 		{"role forward", own, []byte(`{"topic":"notifications.role.PRIV.lead-reviewer"}`), frameDrop},
 		{"role-marked send", own, []byte(`{"topic":"` + own + `","role":"legion-priv-priv-1-tester"}`), frameDrop},
 		{"a lane forward marked with PRIV's role", own, []byte(`{"topic":"` + freeLane + `","role":"legion-priv-priv-1-tester"}`), frameDrop},
+		{"role-marked Dispatch copy on the session's own form", "notifications.dispatch.agent.INFRA." + payloadSession,
+			[]byte(strings.Replace(string(routed(t, issueEvent("INFRA", "comment.created", comment("INFRA-1", "public")), own, "")), `"topic":`, `"role":"legion-priv-priv-1-tester","topic":`, 1)), frameDrop},
+		{"ambiguous role mark on the session's own Dispatch form", "notifications.dispatch.agent.INFRA." + payloadSession,
+			[]byte(`{"topic":"` + own + `","role":"","Role":"legion-priv-priv-1-tester"}`), frameDrop},
 		{"forwarded issue", own, []byte(`{"topic":"notifications.dispatch.issue.PRIV.PRIV-1.comment.created"}`), frameDrop},
 		{"Dispatch issue", own, routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "private")), own, ""), frameDrop},
 		{"Dispatch issue on a lane naming no project", freeLane, routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "private")), freeLane, ""), frameDrop},
@@ -167,6 +173,69 @@ func TestPrivateProjectFramesOnAnAgentSubjectAreWithheld(t *testing.T) {
 			}
 			if verdict := m.privateWithholds("ses_service", msg); verdict.action != framePass {
 				t.Errorf("service control: action %v, want a pass", verdict.action)
+			}
+		})
+	}
+	t.Run("the origin is authoritative only on the listener's forward subjects", func(t *testing.T) {
+		for _, row := range []struct {
+			subject, origin string
+			want            frameAction
+		}{
+			{own, "notifications.envoy.notice.PRIV.ses_previous", frameDrop},
+			{own, "notifications.envoy.notice.INFRA.ses_previous", framePass},
+			{"notifications.dispatch.agent.PRIV." + payloadSession, "notifications.envoy.notice.INFRA.ses_previous", frameDrop},
+			{"notifications.dispatch.agent.INFRA." + payloadSession, "notifications.envoy.notice.PRIV.ses_previous", framePass},
+		} {
+			msg := bus.SessionMessage{Subject: row.subject, Header: natsgo.Header{native.HeaderOriginSubject: {row.origin}},
+				Data: []byte(`{"topic":"` + own + `","source":"envoy"}`)}
+			if verdict := m.privateWithholds(payloadSession, msg); verdict.action != row.want {
+				t.Errorf("stored subject %s, origin %s: action %v, want %v", row.subject, row.origin, verdict.action, row.want)
+			}
+		}
+	})
+}
+
+func TestASuccessorReceivesAPrivateNoticeOnlyWhenItsTokenNamesTheOriginProject(t *testing.T) {
+	t.Parallel()
+	for _, project := range []string{"INFRA", "PRIV"} {
+		t.Run(project, func(t *testing.T) {
+			t.Parallel()
+			rig := newGateRig(t)
+			private := newPrivateProjects(nil, nil)
+			private.view.Store(&privateProjectsView{projects: []string{"PRIV"}, readAt: private.now(), known: true})
+			rig.relays.private = private
+			rig.relays.privateWithheld = newPrivateWithheldCounter(rig.harness.metrics)
+			addStreamSubject(t, rig.harness.client.JS(), native.NoticePrefix+">")
+			old := startCopiesStandIn(t, rig.url, gateReplaced, copiesHolderAnswer)
+			rig.registerOn(t, rig.personPodToken(gateReplaced, gatePerson, "PRIV"), gateReplaced)
+			item := listenerTestEnvelope(contracts.LegacyAgentSubject(gateReplaced), "private-notice-handover")
+			item.Source = "envoy"
+			stored := natsgo.NewMsg(native.NoticePrefix + "PRIV." + gateReplaced)
+			stored.Header.Set(natsgo.MsgIdHdr, writersID(t, native.NoticeKeptMessageID))
+			stored.Data = marshalListenerEnvelope(t, item)
+			if _, err := rig.harness.client.JS().PublishMsg(stored); err != nil {
+				t.Fatalf("store the private notice: %v", err)
+			}
+			if got := receiveFrames(t, old, 1)[0].item.EventID; got != item.EventID {
+				t.Fatalf("the original session received %s, want %s", got, item.EventID)
+			}
+			rig.crash(t, gateReplaced, old)
+			rig.sessionClock.advance(session.LiveWindow + 30*time.Second)
+			taker := startCopiesStandIn(t, rig.url, gateClaimant, answerDone)
+			token := rig.personPodToken(gateClaimant, gatePerson, project)
+			rig.registerOn(t, token, gateClaimant)
+			for _, warning := range rig.claimOn(t, token) {
+				if !strings.HasPrefix(warning, gateRole+" is the old form of ") {
+					t.Fatalf("the same-principal claim warned %q, want only the old-form notice of its role's name", warning)
+				}
+			}
+			var want []string
+			if project == "PRIV" {
+				want = []string{item.EventID}
+			}
+			received := rig.watch(t, taker, gateClaimant, gateRole, want...)
+			if got := received[item.EventID]; (got > 0) != (project == "PRIV") {
+				t.Errorf("the %s successor received the private notice %d times, want delivery only for PRIV", project, got)
 			}
 		})
 	}

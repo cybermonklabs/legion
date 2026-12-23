@@ -511,6 +511,13 @@
     { "subject": "notifications.agent.ses_a", "prefix": false },
     { "subject": "notifications.agent.PRIV.ses_a", "prefix": false }
   ],
+  "perSessionFormBoundDescription": "Each row puts fill repeated repeat times in the repository token of notifications.github._._.merge_state.ses_a.acme.<repo>.7. bytes measures the whole subject in UTF-8. The subject stays under its form's prefix, but names a session only where kind and session are present.",
+  "perSessionFormBound": [
+    { "fill": "x", "repeat": 3982, "bytes": 4032, "kind": "merge_state", "session": "ses_a" },
+    { "fill": "x", "repeat": 3983, "bytes": 4033 },
+    { "fill": "é", "repeat": 1991, "bytes": 4032, "kind": "merge_state", "session": "ses_a" },
+    { "fill": "é", "repeat": 1992, "bytes": 4034 }
+  ],
   "canonicalTopic": [
     {
       "topic": "notifications.dispatch.issue.INFRA-12.>",

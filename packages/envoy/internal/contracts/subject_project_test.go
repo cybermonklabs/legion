@@ -36,6 +36,13 @@ type subjectProjectFixture struct {
 		Kind    PerSessionFormKind `json:"kind"`
 		Session string             `json:"session"`
 	} `json:"perSessionForm"`
+	PerSessionFormBound []struct {
+		Fill    string             `json:"fill"`
+		Repeat  int                `json:"repeat"`
+		Bytes   int                `json:"bytes"`
+		Kind    PerSessionFormKind `json:"kind"`
+		Session string             `json:"session"`
+	} `json:"perSessionFormBound"`
 	CanonicalTopic []struct {
 		Topic     string `json:"topic"`
 		Canonical string `json:"canonical"`

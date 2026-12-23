@@ -73,6 +73,7 @@ const (
 	deadLetterExpired      deadLetterReason = "expired"
 	deadLetterDeliveryMode deadLetterReason = "delivery_mode"
 	deadLetterKeyConflict  deadLetterReason = "key_conflict"
+	deadLetterTooLarge     deadLetterReason = "too_large"
 )
 
 const unconfirmedClaimSuffix = "_unconfirmed"
@@ -981,6 +982,25 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			}
 			continue
 		}
+		var tooLarge *bus.MessageTooLargeError
+		if errors.As(forwarded, &tooLarge) {
+			cfg.attemptCache.Clear(key, holder)
+			noticeErr := publishKeptTooLargeNotice(ctx, cfg, role, holder, stored, forward, tooLarge)
+			if noticeErr == nil {
+				result.forwarded++
+			}
+			if noticeErr == nil || forwardRefused(noticeErr) {
+				terminal := keptTooLargeVerdict(&cfg, role, stored, item, judged.at, claim.forwardUnconfirmed())
+				report := terminal.report
+				terminal.report = func() { owe(report) }
+				if err := endCopy(stored, terminal); err != nil {
+					result.end, err = roleKeepWriteFailed(err)
+					return result, err
+				}
+				continue
+			}
+			forwarded = noticeErr
+		}
 		if forwarded != nil {
 			cfg.attemptCache.Clear(key, holder)
 			var unconfirmed uint64
@@ -1083,6 +1103,7 @@ const (
 	keptCopyModeClaimed
 	keptCopyExpiryClaimed
 	keptCopyKeyConflictClaimed
+	keptCopyTooLargeClaimed
 )
 
 func (c keptCopyClaim) forwardUnconfirmed() bool {
@@ -1106,6 +1127,8 @@ func keptCopyClaimOf(cursor bus.KeptRoleCursor, seq uint64) keptCopyClaim {
 		return keptCopyClaim{kind: keptCopyExpiryClaimed, unconfirmed: unconfirmed}
 	case deadLetterKeyConflict:
 		return keptCopyClaim{kind: keptCopyKeyConflictClaimed, unconfirmed: unconfirmed}
+	case deadLetterTooLarge:
+		return keptCopyClaim{kind: keptCopyTooLargeClaimed, unconfirmed: unconfirmed}
 	}
 	return keptCopyClaim{kind: keptCopyExpiryClaimed}
 }
@@ -1154,6 +1177,9 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 	}
 	if claim.kind == keptCopyKeyConflictClaimed {
 		return keptKeyConflictVerdict(&cfg, role, stored, item, at, claim.forwardUnconfirmed())
+	}
+	if claim.kind == keptCopyTooLargeClaimed {
+		return keptTooLargeVerdict(&cfg, role, stored, item, at, claim.forwardUnconfirmed())
 	}
 	kind := bus.ClassifyKeptCopyFor(item, stored.Keep.For)
 	untold := unaccountedKeptCopy(kind, claim.forwardUnconfirmed())
@@ -1232,6 +1258,73 @@ func keptKeyConflictVerdict(cfg *listenerDeliveryHandlerConfig, role string, sto
 	return verdict
 }
 
+func keptTooLargeVerdict(cfg *listenerDeliveryHandlerConfig, role string, stored bus.StoredMessage, item contracts.Envelope, at time.Time, forwarded bool) keptCopyVerdict {
+	kind := bus.ClassifyKeptCopyFor(item, stored.Keep.For)
+	untold := unaccountedKeptCopy(kind, forwarded)
+	return keptCopyVerdict{
+		step: keptDropStep(kind),
+		item: item,
+		at:   at,
+		drop: keptRoleDrop{reason: deadLetterTooLarge, forwarded: forwarded},
+		report: func() {
+			cfg.messagesDelivered.Inc([2]string{"delivery_status", "failed"})
+			untold.count(*cfg)
+			cfg.logger.DeliveryLog(untold.level(slog.LevelWarn), "listener ended a kept role message too large to forward",
+				"", item.Topic, item.EventID, "failed",
+				append([]slog.Attr{slog.String("role", role), slog.Uint64("sequence", stored.Sequence)}, untold.attrs()...)...)
+		},
+	}
+}
+
+func publishKeptTooLargeNotice(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, holder string, stored bus.StoredMessage, forward contracts.Envelope, refusal *bus.MessageTooLargeError) error {
+	streamID, err := cfg.client.StreamID(ctx)
+	if err != nil {
+		return fmt.Errorf("read the stream identity for a kept message's too-large notice: %w", err)
+	}
+	eventID := keyedEventID("kept-too-large\x00" + streamID + "\x00" + strconv.FormatUint(stored.Sequence, 10))
+	key := "envoy.kept-too-large." + eventID
+	text := heldNoticeTexts(forward, stored.Subject, stored.Data).carried(forward.Topic)
+	payload := relayTooLargePayload{
+		Reason:         relayTooLargeReason,
+		EventID:        text.eventID,
+		OriginalTopic:  text.originalTopic,
+		StreamSeq:      stored.Sequence,
+		Size:           len(stored.Data),
+		FrameSize:      refusal.Size,
+		MaxPayload:     refusal.MaxPayload,
+		Source:         text.source,
+		SourceSession:  text.sourceSession,
+		PayloadSummary: text.payloadSummary,
+		Repo:           text.repo,
+	}
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("encode a kept message's too-large notice: %w", err)
+	}
+	notice := contracts.Envelope{
+		EventID:        eventID,
+		Source:         "envoy",
+		SourceEventID:  text.eventID,
+		Topic:          text.originalTopic,
+		DedupeKey:      key,
+		IssuedAt:       forward.IssuedAt,
+		KeptAt:         forward.KeptAt,
+		HolderEpoch:    forward.HolderEpoch,
+		Role:           role,
+		PayloadSummary: fmt.Sprintf("a message too large to deliver: %s on %s, %d bytes", text.eventID, noticeField(text.originalTopic), len(stored.Data)),
+		Payload:        string(data),
+		TraceID:        eventID,
+	}
+	subject := contracts.LegacyAgentSubject(holder)
+	_, err = cfg.forwardAndWait(ctx, subject, notice, bus.ForwardMsgID(key, subject), roleForwardBound(), bus.ForwardKeep(subject, bus.Keep{}))
+	if err == nil || forwardRefused(err) {
+		cfg.logger.Warn("listener ended an oversized kept role forward with its holder notice",
+			slog.String("role", role), slog.String("session_id", holder), slog.String("event_id", text.eventID),
+			slog.String("notice_event_id", eventID), slog.Uint64("sequence", stored.Sequence), slog.Any("error", err))
+	}
+	return err
+}
+
 func keptRoleDroppedReport(cfg listenerDeliveryHandlerConfig, role, holder string, stored bus.StoredMessage, item contracts.Envelope, kind bus.KeptCopyKind, age time.Duration, stale bool, untold keptCopyUntold) func() {
 	keptBy := keptCopyKeptBy(kind)
 	return func() {
@@ -1294,6 +1387,8 @@ func (d keptRoleDrop) claimReason() string {
 
 func (d keptRoleDrop) summary() string {
 	switch {
+	case d.reason == deadLetterTooLarge:
+		return "it is too large to forward to the role's holder"
 	case d.reason == deadLetterKeyConflict:
 		return "its key is already in use for another role"
 	case d.reason == deadLetterDeliveryMode && d.unreadable:
@@ -1310,6 +1405,13 @@ func (d keptRoleDrop) summary() string {
 
 func (d keptRoleDrop) explanation() string {
 	const readRole = "You can use envoy_role_get to see which session holds the role before you send the message again."
+	if d.reason == deadLetterTooLarge {
+		text := "Envoy could not send this copy because its forward is too large for the message bus."
+		if d.forwarded {
+			text += " An earlier forward attempt may have reached a holder."
+		}
+		return text
+	}
 	if d.reason == deadLetterKeyConflict {
 		reason := "Envoy could not send this copy because its key names a withdrawn forward for another role."
 		if d.forwarded {

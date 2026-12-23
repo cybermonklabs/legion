@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -107,6 +109,46 @@ func publishBody(t *testing.T, role, message string) string {
 
 func TestEachListenerForwardNamesTheSubjectItsMessageWasFirstPublishedOn(t *testing.T) {
 	t.Parallel()
+	t.Run("the stale role forward keeps its arrival subject after resolving again", func(t *testing.T) {
+		t.Parallel()
+		harness := newListenerDeliveryHarness(t)
+		const role, holder = "origin-stale-forward", "ses_origin_stale_holder"
+		const arrival = "notifications.role.ORIGIN.arrival"
+		claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
+		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "origin-stale-forward")
+		forward, ok := resolveRoleForward(harness.config, item, arrival)
+		if !ok {
+			t.Fatal("the role's live holder was not resolved")
+		}
+		forward.resolvedAt = harness.config.now().Add(-roles.ForwardFenceAge)
+		forwarder := newRoleForwarder(harness.config)
+		forwarder.enqueue(forward)
+		if !forwarder.wait(testwait.Context(t)) {
+			t.Fatal("the refreshed forward did not settle")
+		}
+		requireOrigin(t, "the refreshed role forward", originsOf(t, harness.client, contracts.LegacyAgentSubject(holder), item.EventID), arrival)
+	})
+
+	t.Run("the successor hand-over of a copy already forwarded once", func(t *testing.T) {
+		t.Parallel()
+		rig := newCopiesRig(t)
+		const role, previous, successor = "origin-forwarded-handover", "ses_origin_forwarded_previous", "ses_origin_forwarded_successor"
+		const origin = "notifications.envoy.notice.PRIV.ses_origin_first"
+		old := rig.startHolder(t, previous)
+		rig.claim(t, previous, role, false)
+		item := listenerTestEnvelope(contracts.LegacyAgentSubject(previous), "origin-forwarded-handover")
+		item.Source = "envoy"
+		if _, err := rig.harness.client.PublishStoredAckKeptFor(context.Background(), item.Topic, item, item.DedupeKey, bus.ForwardKeep(origin, bus.Keep{})); err != nil {
+			t.Fatalf("store the first forward: %v", err)
+		}
+		receiveFrames(t, old, 1)
+		rig.crash(t, previous, old)
+		rig.sessionClock.advance(session.LiveWindow + 30*time.Second)
+		taker := rig.startTaker(t, successor)
+		rig.claimReplacing(t, successor, role, previous, "")
+		rig.watch(t, taker, successor, role, item.EventID)
+		requireOrigin(t, "the successor's copy of the earlier forward", originsOf(t, rig.harness.client, contracts.LegacyAgentSubject(successor), item.EventID), origin)
+	})
 
 	t.Run("the role lane's forward of a message published on its role subject", func(t *testing.T) {
 		t.Parallel()

@@ -132,18 +132,18 @@ owed as (
     join comment_mentions m on m.comment_id = b.id
     where m.target ~ '^(session|role):.+$'
 ),
--- Dispatch's form of a session's copy addresses that session, as its own subject does.
 addressed as (
     select distinct b.id as comment_id,
            case
                when d.subject like 'notifications.agent.%' then 'session:' || substr(d.subject, 21)
                when d.subject like 'notifications.role.%' then 'role:' || substr(d.subject, 20)
-               else 'session:' || substring(d.subject from '^notifications\.dispatch\.agent\.[^.]+\.([^.]+)$')
+               else 'session:' || substring(d.subject from '^notifications\.dispatch\.agent\.(?:_|[A-Z][A-Z0-9]{1,9})\.([-/_=A-Za-z0-9]+)$')
            end as target
     from base b
     cross join lateral unnest(b.destinations) as d(subject)
     where d.subject like 'notifications.agent.%' or d.subject like 'notifications.role.%'
-       or d.subject ~ '^notifications\.dispatch\.agent\.[^.]+\.[^.]+$'
+       or (d.subject ~ '^notifications\.dispatch\.agent\.(?:_|[A-Z][A-Z0-9]{1,9})\.[-/_=A-Za-z0-9]+$'
+           and octet_length(substring(d.subject from '^notifications\.dispatch\.agent\.(?:_|[A-Z][A-Z0-9]{1,9})\.([-/_=A-Za-z0-9]+)$')) <= 1905)
 ),
 targets as (
     select o.comment_id, o.target, string_agg(distinct o.reason, ';' order by o.reason) as owed_reasons

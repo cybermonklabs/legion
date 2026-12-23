@@ -114,13 +114,14 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A per-session form, the subject a publisher stores a copy for one session on (Dispatch's `notifications.dispatch.agent.<project>.<sid>`, the merge-state copy, the broker's wake `notifications.envoy.brokerwake.<sid>` and the listener's notice `notifications.envoy.notice.<project>.<sid>`), reaches only the session it names, as that session's own subject: its consumer filters on it with no follow, the durable path routes it by its subject, and a successor's hand-over carries it.
   A follow that covers another session's form keeps every other event it covers, and the relay withholds the copy, judged by the stored subject.
-  The relay shows the named session its copy under the session's agent subject in `Envoy-Subject`, since every deployed client takes a frame as its own only there; that header gives no authority, since the relay judged the stored subject first.
+  The relay shows the named session its copy under the session's agent subject in `Envoy-Subject`, since every deployed client takes a frame as its own only there; that header gives no authority, since the relay judged the stored subject first, and an edge socket reads the stored message back before it judges a frame shown under that subject.
 
 - Each listener forward and keep names the subject its message was first published on in `Envoy-Origin-Subject` (`native.HeaderOriginSubject`), one value the listener sets and never takes from a route's caller.
   The listener reads that header back only on the three-token agent subject and its own kept, resume and takeover lanes, the subjects a listener writes it on, and takes the stored subject everywhere else, so a publisher's own header proves nothing.
   An edge listener's NATS user can publish on those subjects too (`natsgrant`), so the header proves where a message was first published only against publishers that are not listeners.
 
-- A message stored on the broker's lane or the notice lane reaches a session only under its writer's id form (`native.LaneMessageIDAllowed`), judged by the subject it is stored under and from its raw header block as stored, never as a direct get's answer: a block with bytes past its first empty line, or holding a direct get's headers, is refused.
+- A message stored on the broker's lane or the notice lane reaches a session only under its writer's id form (`native.LaneMessageIDAllowed`), read with JetStream's header syntax and judged by the subject it is stored under.
+  Its raw header block must have canonical CRLF lines and exactly one `Nats-Msg-Id`: bare CR or LF, bytes after the first empty line, duplicate id fields and direct-get headers are refused.
   `ENVOY_NOTIFICATIONS` keeps each `Nats-Msg-Id` for its whole retention, so the stream applies each key once and a replay aimed at a lane stores nothing.
   The id form checks shape, not the writer, since a listener's or a host's NATS user may still publish on the lanes until their grants close them.
 

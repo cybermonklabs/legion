@@ -79,7 +79,8 @@ func destinationArms(columns, since, topic, forms, extra string) string {
 		` + arm(`e.published_destinations && `+forms+`::text[]`)
 }
 
-const projectKeysQuery = `select key from projects order by key`
+// Imported history can predate its project's row; the immutable key is still a recorded name.
+const projectKeysQuery = `select key from public.projects order by key`
 
 // Dispatch's form names no session id outside the native path's, so such a session has none.
 func dispatchForms(session string, projects []string) []string {

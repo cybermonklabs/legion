@@ -5,10 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -131,10 +129,7 @@ func routedTo(answer *model.WriteEventDestinations, subject string) {
 		answer.Subjects = append(answer.Subjects, subject)
 		return
 	}
-	id, ok := dispatchFormSession(subject)
-	if !ok {
-		id, ok = strings.CutPrefix(subject, contracts.AgentTopicPrefix)
-	}
+	id, ok := sessionOfSubject(subject)
 	if ok {
 		answer.Items = append(answer.Items, model.WriteRecipient{Kind: "session", ID: id, State: "routed"})
 	}

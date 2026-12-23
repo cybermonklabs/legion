@@ -13,6 +13,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -21,6 +22,39 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
+
+func TestAnOrdinaryAgentFrameMustMatchItsStoredIdentity(t *testing.T) {
+	t.Parallel()
+	rig := newNoticeIsolationRig(t, testnats.URL(t), 16<<10, false)
+	const session = "ses_ordinary_stored_identity"
+	own := contracts.LegacyAgentSubject(session)
+	item := listenerTestEnvelope(own, "ordinary-stored-identity")
+	data := marshalListenerEnvelope(t, item)
+	ack, err := rig.owner.harness.client.JS().Publish(own, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := bus.RelayFrameHeader(own, ack.Sequence, rig.owner.streamID(t), 1, time.Now(), false, bus.RelayGapRetention)
+	socket := &relaySocket{sockets: rig.socket.sockets, repositories: rig.socket.sockets.repositories, session: session,
+		admitted: ciphertoken.Caller{Projects: []string{"PRIV"}}}
+	for _, row := range []struct {
+		name   string
+		header natsgo.Header
+		data   []byte
+		want   frameAction
+	}{
+		{"stored frame", header, data, framePass},
+		{"no stored identity", natsgo.Header{bus.RelayHeaderSubject: {own}}, data, frameHold},
+		{"different bytes under a real sequence", header, marshalListenerEnvelope(t, listenerTestEnvelope(own, "not-stored")), frameHold},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			verdict, cause := socket.frameVerdict(own, &natsgo.Msg{Header: row.header, Data: row.data})
+			if verdict.action != row.want {
+				t.Errorf("the socket judged action %v (%v), want %v", verdict.action, cause, row.want)
+			}
+		})
+	}
+}
 
 func TestAnEdgeSessionGetsTheTooLargeNoticeOfAGitHubEventOnlyForItsProjectsRepository(t *testing.T) {
 	t.Parallel()
@@ -189,6 +223,49 @@ func nextRelayed(t *testing.T, sub *natsgo.Subscription) *natsgo.Msg {
 		}
 		if _, probe := msg.Header[bus.ConnectionProbeHeader]; !probe {
 			return msg
+		}
+	}
+}
+
+func TestAnOrdinaryOwnFormFrameKeepsTheSocketsProjectScope(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"notice", "merge-state"} {
+		for _, project := range []string{"OTHER", "PRIV"} {
+			t.Run(kind+"/"+project, func(t *testing.T) {
+				t.Parallel()
+				rig := newNoticeIsolationRig(t, testnats.URL(t), 16<<10, false)
+				const session = "ses_ordinary_form_scope"
+				client := rig.open(t, session, project)
+				rig.register(t, session)
+				own := contracts.LegacyAgentSubject(session)
+				item := listenerTestEnvelope(own, "ordinary-form-"+id.New())
+				msg := natsgo.NewMsg(native.NoticePrefix + "PRIV." + session)
+				item.Source = "envoy"
+				msg.Header.Set(natsgo.MsgIdHdr, writersID(t, native.NoticeKeptMessageID))
+				if kind == "merge-state" {
+					msg.Subject = "notifications.github._._.merge_state." + session + ".acme.pub.1"
+					item.Source = "github"
+					item.Payload = `{"kind":"merge_state","repo":"acme/pub"}`
+				}
+				msg.Data = marshalListenerEnvelope(t, item)
+				ack, err := rig.owner.harness.client.JS().PublishMsg(msg)
+				if err != nil {
+					t.Fatalf("store %s: %v", kind, err)
+				}
+				if project == "PRIV" {
+					frame := client.next(listenerWaitBound(t))
+					var got contracts.Envelope
+					if frame.Op != "msg" || json.Unmarshal(frame.data(t), &got) != nil || got.EventID != item.EventID {
+						t.Fatalf("the authorized socket received %.300s, want %s", frame.raw, item.EventID)
+					}
+					if shown := frame.Headers[bus.RelayHeaderSubject]; !slices.Equal(shown, []string{own}) {
+						t.Errorf("the frame shows %v, want [%s]", shown, own)
+					}
+					client.pub(frame.Reply, relayReplyDone)
+				}
+				marker := rig.requireMarkerNext(t, client, session)
+				requireSettledBefore(t, rig.owner.consumers, session, ack.Sequence, marker)
+			})
 		}
 	}
 }
@@ -446,7 +523,7 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 					if floor := ackFloorOf(t, rig.owner.consumers, session); floor >= seq {
 						t.Errorf("after the socket held the altered replacement the consumer has everything through %d acknowledged, want the message at %d unacknowledged", floor, seq)
 					}
-					if lines := edgeSessionLogLines(rig.socket.logs.String(), "WARN", "listener: the relay socket held a notice", session); len(lines) != 1 || lines[0]["reason"] != withheldNoticeNotCanonical {
+					if lines := edgeSessionLogLines(rig.socket.logs.String(), "WARN", "listener: the relay socket held a frame", session); len(lines) != 1 || lines[0]["reason"] != withheldNoticeNotCanonical {
 						t.Errorf("the socket logged %v for the altered replacement, want one WARN naming %s", lines, withheldNoticeNotCanonical)
 					}
 					if after := withheld(); after != before {

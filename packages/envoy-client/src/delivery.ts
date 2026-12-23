@@ -1111,7 +1111,7 @@ export function renderInbound(
           !skipNothing &&
           quiet &&
           topic?.startsWith(DISPATCH_TOPIC_PREFIX) === true &&
-          perSessionForm(topic) === undefined
+          perSessionForm(topic)?.session !== sessionID
         ) {
           return { skip: true, content: "", envelope };
         }

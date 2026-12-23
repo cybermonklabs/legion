@@ -4,6 +4,7 @@ import {
   perSessionForm,
   topicForms,
   topicNamesGithubKind,
+  underPerSessionFormPrefix,
 } from "@legion/contracts";
 import { z } from "zod";
 import {
@@ -269,6 +270,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
 
   const followedAt = (subject: string): number | undefined => {
     if (ownsSubject(subject)) return Number.NEGATIVE_INFINITY;
+    if (underPerSessionFormPrefix(subject)) return undefined;
     const forms = topicForms(subject);
     const namedOnly = forms.map(githubNamedOnlyKind).find((kind) => kind !== undefined);
     let earliest: number | undefined;

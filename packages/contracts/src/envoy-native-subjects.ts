@@ -326,7 +326,9 @@ export interface MergeStateCopy {
 }
 
 export function parseMergeStateSubject(subject: string): MergeStateCopy | undefined {
-  if (!subject.startsWith(GITHUB_MERGE_STATE_PREFIX)) return undefined;
+  if (!subject.startsWith(GITHUB_MERGE_STATE_PREFIX) || utf8Bytes(subject) > SUBJECT_MAX_BYTES) {
+    return undefined;
+  }
   const [sid = "", owner = "", repo = "", pullRequest = "", ...extra] = subject
     .slice(GITHUB_MERGE_STATE_PREFIX.length)
     .split(".");

@@ -1,9 +1,5 @@
 package main
 
-// Every judgement of the relay reads the stored subject, so the subject a frame shows gives no
-// authority, and an edge listener's relay socket, which reads only the shown one, takes no form's
-// subject from a frame (relaySocket.frameVerdict).
-
 import (
 	"slices"
 	"strings"

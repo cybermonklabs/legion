@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -50,6 +51,10 @@ func TestTheSessionCensusReadsEachPublishedCopyAsTheOutboxNodesIt(t *testing.T) 
 		{contracts.AgentSubject("CENS", "ses_census_project"), "ses_census_project", "CENS.ses_census_project"},
 		{contracts.AgentSubject(contracts.NoProject, "ses_census_no_project"), "ses_census_no_project", "_.ses_census_no_project"},
 		{contracts.LegacyAgentSubject(subagent), subagent, subagent},
+		{"notifications.dispatch.agent.cens.ses_bad_project", "ses_bad_project", ""},
+		{"notifications.dispatch.agent.C.ses_short_project", "ses_short_project", ""},
+		{"notifications.dispatch.agent.CENS.bad~session", "ses_bad_session", ""},
+		{"notifications.dispatch.agent.CENS." + strings.Repeat("s", native.NativeSessionIDMaxBytes+1), "ses_long_session", ""},
 	}
 	var want []string
 	for _, held := range copies {
@@ -58,10 +63,21 @@ func TestTheSessionCensusReadsEachPublishedCopyAsTheOutboxNodesIt(t *testing.T) 
 		`, commentID, held.destination, created.ID, held.session); err != nil {
 			t.Fatalf("hold the copy on %s: %v", held.destination, err)
 		}
-		want = append(want, held.node)
+		if held.node != "" {
+			want = append(want, held.node)
+		}
+		var parsed *string
+		var reaches bool
+		if err := writes.database.Pool.QueryRow(ctx,
+			`select `+dispatchFormSession("$1::text")+`, `+reachesANode("$1::text"), held.destination).Scan(&parsed, &reaches); err != nil {
+			t.Fatalf("read the stored destination %q: %v", held.destination, err)
+		}
+		if held.node == "" && (parsed != nil || reaches) {
+			t.Errorf("malformed destination %q names session %v and reaches a node %t, want neither", held.destination, parsed, reaches)
+		}
 	}
 	runTheOutbox(t, writes.database, "publish the held copies",
-		`select count(*) = 6 from comment_fallback_copies where published and settled_at is not null`)
+		`select bool_and(published and settled_at is not null) from comment_fallback_copies`)
 
 	rows, err := writes.database.Pool.Query(ctx, `select id from graph_nodes where kind = $1 order by id`, graphstore.KindSession)
 	if err != nil {

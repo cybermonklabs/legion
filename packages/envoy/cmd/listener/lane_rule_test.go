@@ -143,6 +143,9 @@ func TestALaneReReadThatFailsHoldsTheMessage(t *testing.T) {
 			if reads := reader.reads.Load(); reads != 1 {
 				t.Fatalf("the durable path re-read the message %d times, want once", reads)
 			}
+			if got := counterValue(t, metricsBody(t, harness), nakedCounter); got != 1 {
+				t.Fatalf("%s = %d, want 1 for the failed lane re-read", nakedCounter, got)
+			}
 			if series := laneRefusals(t, harness.metrics); len(series) != 0 {
 				t.Fatalf("the durable path counted a lane message whose re-read failed as refused: %q", series)
 			}
@@ -641,6 +644,49 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 		storer := &laneStorer{srv: srv, client: rig.harness.client}
 		own := storer.underID(t, "the broker's wake under its id", wake, "", contracts.LegacyAgentSubject(session), writersID(t, native.BrokerWakeMessageID))
 		requireOwnFrames(t, standIn, session, []laneStored{own})
+		// The production window must outlast a replay aged beyond a short-window regression.
+		const replayAge = 250 * time.Millisecond
+		timer := time.NewTimer(max(0, replayAge-time.Since(own.stored.Time)))
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-testwait.Context(t).Done():
+			t.Fatal("the writer's message did not age before the test ended")
+		}
+		js := rig.harness.client.JS()
+		before, err := js.StreamInfo(bus.Stream, testnats.MaxWait(t))
+		if err != nil {
+			t.Fatalf("read the stream before probing its writer id: %v", err)
+		}
+		decoded, err := natsgo.DecodeHeadersMsg(own.stored.HeaderBlock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		probe := natsgo.NewMsg(wake)
+		probe.Header.Set(natsgo.MsgIdHdr, decoded.Get(natsgo.MsgIdHdr))
+		probe.Data = own.stored.Data
+		var retained bool
+		testwait.Until(t, "the stream's duplicate-id state to match the replay's age", func() (bool, bool) {
+			ack, err := js.PublishMsg(probe, natsgo.ExpectLastMsgId("never-published-"+session))
+			switch {
+			case err == nil && ack.Duplicate && ack.Sequence == own.stored.Sequence:
+				retained = true
+			case err != nil:
+				var api *natsgo.APIError
+				if !errors.As(err, &api) || api.ErrorCode != 10070 {
+					t.Fatalf("probe the writer id without storing a copy: %v", err)
+				}
+				retained = false
+			default:
+				t.Fatalf("the writer-id probe stored a copy: %+v, %v", ack, err)
+			}
+			return retained, retained == (before.Config.Duplicates > time.Since(own.stored.Time))
+		})
+		after, err := js.StreamInfo(bus.Stream, testnats.MaxWait(t))
+		if err != nil || after.State.LastSeq != before.State.LastSeq || after.State.Msgs != before.State.Msgs {
+			t.Fatalf("the writer-id probe changed the stream: before %+v, after %+v (%v)", before.State, after, err)
+		}
+		t.Logf("writer id retained=%t at replay age %s with duplicate window %s; probe stored nothing", retained, time.Since(own.stored.Time), before.Config.Duplicates)
 
 		const replay = "lane-replay"
 		if _, err := srv.daemonJS.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Durable: replay, AckPolicy: natsgo.AckNonePolicy, DeliverPolicy: natsgo.DeliverAllPolicy, FilterSubject: wake}); err != nil {
@@ -659,7 +705,12 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 			}
 			return info.Delivered.Consumer, info.Delivered.Consumer == 1
 		})
-		marker := rig.noneThroughMarker(t, standIn, session)
+		if !retained {
+			testwait.Until(t, "the replay of the forgotten id to reach the stream", func() (bus.StoredMessage, bool) {
+				replayed, err := rig.harness.client.NextStoredMessage(testwait.Context(t), wake, own.stored.Sequence+1)
+				return replayed, err == nil
+			})
+		}
 		info, err := rig.harness.client.JS().StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: wake}, testnats.MaxWait(t))
 		if err != nil {
 			t.Fatalf("read the stream's count of %s: %v", wake, err)
@@ -667,61 +718,108 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 		if held := info.State.Subjects[wake]; held != 1 {
 			t.Fatalf("the stream holds %d messages on %s after the replay, want the writer's one: the replay stored a copy", held, wake)
 		}
+		marker := rig.noneThroughMarker(t, standIn, session)
 		awaitAcked(t, rig.consumers, session, marker.seq)
 	})
 
-	t.Run("edge_socket_notice_2", func(t *testing.T) {
-		srv := startLaneServer(t)
-		rig := newNoticeIsolationRig(t, srv.admin, laneEdgeLimit, false)
-		rig.socket.sockets.laneRefused = newLaneRefusedCounter(rig.met)
-		session := "ses_lane_edge_socket_notice"
-		agent := contracts.LegacyAgentSubject(session)
-		client := rig.open(t, session, laneProject)
-		rig.register(t, session)
-		storer := &laneStorer{srv: srv, client: rig.owner.harness.client, pad: laneEdgeLimit + 1024}
-		answer := storer.directGetAnswer(t, noticeLaneOf(t, laneProject, session), agent, native.NoticeKeptMessageID)
-		rig.requireMarkerNext(t, client, session)
+	for _, c := range []struct {
+		name  string
+		store func(*testing.T, *laneStorer, string) laneStored
+	}{
+		{"direct_get", func(t *testing.T, s *laneStorer, session string) laneStored {
+			return s.directGetAnswer(t, noticeLaneOf(t, laneProject, session), contracts.LegacyAgentSubject(session), native.NoticeKeptMessageID)
+		}},
+		{"header_block", func(t *testing.T, s *laneStorer, session string) laneStored {
+			return s.plantedAnswer(t, noticeLaneOf(t, laneProject, session), contracts.LegacyAgentSubject(session), native.NoticeKeptMessageID)
+		}},
+		{"message_id", func(t *testing.T, s *laneStorer, session string) laneStored {
+			return s.underID(t, "a wake id on the notice lane", noticeLaneOf(t, laneProject, session), bus.LaneRefusedMessageID, contracts.LegacyAgentSubject(session), writersID(t, native.BrokerWakeMessageID))
+		}},
+		{"bare_lf", func(t *testing.T, s *laneStorer, session string) laneStored {
+			lane := noticeLaneOf(t, laneProject, session)
+			item, data := s.envelope(t, contracts.LegacyAgentSubject(session))
+			block := []byte("NATS/1.0\r\nX: a\nNats-Msg-Id: " + writersID(t, native.NoticeKeptMessageID) + "\r\n\r\n")
+			return s.store(t, "a writer id hidden behind a bare LF", lane, bus.LaneRefusedHeaderBlock, item.EventID, func() {
+				rawHeaderPublish(t, s.srv.admin, lane, block, data)
+			})
+		}},
+	} {
+		for _, gap := range []bool{false, true} {
+			t.Run(fmt.Sprintf("edge_socket_notice_%s_gap_%t", c.name, gap), func(t *testing.T) {
+				srv := startLaneServer(t)
+				rig := newNoticeIsolationRig(t, srv.admin, laneEdgeLimit, false)
+				rig.socket.sockets.laneRefused = newLaneRefusedCounter(rig.met)
+				session := "ses_lane_edge_socket_notice"
+				agent := contracts.LegacyAgentSubject(session)
+				client := rig.open(t, session, laneProject)
+				rig.register(t, session)
+				storer := &laneStorer{srv: srv, client: rig.owner.harness.client, pad: laneEdgeLimit + 1024}
+				answer := c.store(t, storer, session)
+				rig.requireMarkerNext(t, client, session)
 
-		streamID := rig.owner.streamID(t)
-		header := bus.RelayFrameHeader(agent, answer.stored.Sequence, streamID, 1, answer.stored.Time, false, bus.RelayGapRetention)
-		headerBytes := int64(bus.MessageBytes(&natsgo.Msg{Header: header}))
-		notice, _, err := relayTooLargeNotice(bus.SessionMessage{StreamSeq: answer.stored.Sequence, Subject: agent, Data: answer.stored.Data}, streamID,
-			int64(len(answer.stored.Data))+headerBytes, laneEdgeLimit, laneEdgeLimit-headerBytes, relayNoticeTestIssuedAt)
-		if err != nil {
-			t.Fatalf("build the notice of %s: %v", answer.what, err)
+				streamID := rig.owner.streamID(t)
+				header := bus.RelayFrameHeader(agent, answer.stored.Sequence, streamID, 1, answer.stored.Time, gap, bus.RelayGapRetention)
+				headerBytes := int64(bus.MessageBytes(&natsgo.Msg{Header: header}))
+				notice, _, err := relayTooLargeNotice(bus.SessionMessage{StreamSeq: answer.stored.Sequence, Subject: agent, Data: answer.stored.Data}, streamID,
+					int64(len(answer.stored.Data))+headerBytes, laneEdgeLimit, laneEdgeLimit-headerBytes, relayNoticeTestIssuedAt)
+				if err != nil {
+					t.Fatalf("build the notice of %s: %v", answer.what, err)
+				}
+				publisher := testnats.Connect(t, srv.admin)
+				reply := relayFrameReceipt(session)
+				answers, err := publisher.SubscribeSync(reply)
+				if err != nil {
+					t.Fatalf("watch the notice's receipt: %v", err)
+				}
+				if err := publisher.FlushWithContext(testwait.Context(t)); err != nil {
+					t.Fatalf("flush the receipt's watch: %v", err)
+				}
+				if err := publisher.PublishMsg(&natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: reply, Header: header, Data: notice}); err != nil {
+					t.Fatalf("publish the notice of %s on %s's relay subject: %v", answer.what, session, err)
+				}
+				withheld, err := answers.NextMsg(listenerWaitBound(t))
+				if err != nil {
+					t.Fatalf("read the socket's answer to the notice: %v", err)
+				}
+				if string(withheld.Data) != relayReplyDone || withheld.Header.Get(relayHeaderWithheld) != "true" {
+					t.Fatalf("the socket answered the notice of %s %q with %s %q, want done, withheld", answer.what, withheld.Data, relayHeaderWithheld, withheld.Header.Get(relayHeaderWithheld))
+				}
+				recorder := httptest.NewRecorder()
+				rig.met.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+				if got := counterValue(t, recorder.Body.String(), laneRefusedSeries(answer.reason, laneRefusedSocketNotice)); got != 1 {
+					t.Errorf("%s = %d, want 1", laneRefusedSeries(answer.reason, laneRefusedSocketNotice), got)
+				}
+				if got := withheldOn(t, rig.met, answer.reason); got != -1 {
+					t.Errorf("the edge's withheld counter counted the notice %d times under %s, want no series: a lane refusal counts on the lane counter alone", got, answer.reason)
+				}
+				lines := edgeSessionLogLines(rig.socket.logs.String(), "INFO", "listener: the relay socket withheld a frame from its session", session)
+				if len(lines) != 1 || lines[0]["subject"] != answer.lane || lines[0]["reason"] != answer.reason {
+					t.Errorf("the socket logged %v, want one INFO line naming %s, the subject the answer is stored under, and %s", lines, answer.lane, answer.reason)
+				}
+				marker, markerSeq := rig.owner.storeEvent(t, agent)
+				next := client.next(listenerWaitBound(t))
+				var nextItem contracts.Envelope
+				if next.Op != "msg" || json.Unmarshal(next.data(t), &nextItem) != nil || nextItem.EventID != marker.EventID {
+					t.Fatalf("the next deliverable frame = %s, want marker %s", next.raw, marker.EventID)
+				}
+				if got := natsgo.Header(next.Headers).Get(bus.RelayHeaderGap); (got == "true") != gap {
+					t.Fatalf("the next deliverable frame carries %s %q, want gap %t", bus.RelayHeaderGap, got, gap)
+				}
+				client.pub(next.Reply, relayReplyDone)
+				awaitAcked(t, rig.owner.consumers, session, markerSeq)
+				last, _ := rig.owner.storeEvent(t, agent)
+				final := client.next(listenerWaitBound(t))
+				var finalItem contracts.Envelope
+				if final.Op != "msg" || json.Unmarshal(final.data(t), &finalItem) != nil || finalItem.EventID != last.EventID {
+					t.Fatalf("the frame after the gap = %s, want marker %s", final.raw, last.EventID)
+				}
+				if got := natsgo.Header(final.Headers).Get(bus.RelayHeaderGap); got == "true" {
+					t.Fatal("the socket carried the refused notice's gap more than once")
+				}
+				client.pub(final.Reply, relayReplyDone)
+			})
 		}
-		publisher := testnats.Connect(t, srv.admin)
-		reply := relayFrameReceipt(session)
-		answers, err := publisher.SubscribeSync(reply)
-		if err != nil {
-			t.Fatalf("watch the notice's receipt: %v", err)
-		}
-		if err := publisher.FlushWithContext(testwait.Context(t)); err != nil {
-			t.Fatalf("flush the receipt's watch: %v", err)
-		}
-		if err := publisher.PublishMsg(&natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: reply, Header: header, Data: notice}); err != nil {
-			t.Fatalf("publish the notice of %s on %s's relay subject: %v", answer.what, session, err)
-		}
-		withheld, err := answers.NextMsgWithContext(testwait.Context(t))
-		if err != nil {
-			t.Fatalf("read the socket's answer to the notice: %v", err)
-		}
-		if string(withheld.Data) != relayReplyDone || withheld.Header.Get(relayHeaderWithheld) != "true" {
-			t.Fatalf("the socket answered the notice of %s %q with %s %q, want done, withheld", answer.what, withheld.Data, relayHeaderWithheld, withheld.Header.Get(relayHeaderWithheld))
-		}
-		recorder := httptest.NewRecorder()
-		rig.met.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-		if got := counterValue(t, recorder.Body.String(), laneRefusedSeries(bus.LaneRefusedDirectGet, laneRefusedSocketNotice)); got != 1 {
-			t.Errorf("%s = %d, want 1", laneRefusedSeries(bus.LaneRefusedDirectGet, laneRefusedSocketNotice), got)
-		}
-		if got := withheldOn(t, rig.met, bus.LaneRefusedDirectGet); got != -1 {
-			t.Errorf("the edge's withheld counter counted the notice %d times under %s, want no series: a lane refusal counts on the lane counter alone", got, bus.LaneRefusedDirectGet)
-		}
-		lines := edgeSessionLogLines(rig.socket.logs.String(), "INFO", "listener: the relay socket withheld a frame from its session", session)
-		if len(lines) != 1 || lines[0]["subject"] != answer.lane || lines[0]["reason"] != bus.LaneRefusedDirectGet {
-			t.Errorf("the socket logged %v, want one INFO line naming %s, the subject the answer is stored under, and %s", lines, answer.lane, bus.LaneRefusedDirectGet)
-		}
-	})
+	}
 
 	t.Run("repeat_7", func(t *testing.T) {
 		rig, fake := newRelayRigOnFakeClockWith(t, bus.WithKeepInterval(backgroundReadsHeld))

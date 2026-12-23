@@ -308,6 +308,9 @@ func validPullRequestNumber(n string) bool {
 
 // githubSegment writes part as the GitHub producers write it (contracts.SanitizeSubjectSegment).
 func githubSegment(part string) (string, error) {
+	if !utf8.ValidString(part) {
+		return "", fmt.Errorf("native: repository part %q is not UTF-8", part)
+	}
 	token := strings.Map(func(r rune) rune {
 		if strings.ContainsRune(subjectSegmentReplaced, r) {
 			return '_'
@@ -320,8 +323,6 @@ func githubSegment(part string) (string, error) {
 	return token, nil
 }
 
-// MergeStateSubject is the merge-state copy for session sid of pull request pullRequest of
-// owner/repo.
 func MergeStateSubject(owner, repo, pullRequest, sid string) (string, error) {
 	ownerToken, err := githubSegment(owner)
 	if err != nil {
@@ -342,7 +343,7 @@ func MergeStateSubject(owner, repo, pullRequest, sid string) (string, error) {
 
 func ParseMergeStateSubject(subject string) (owner, repo, pullRequest, sid string, ok bool) {
 	rest, ok := strings.CutPrefix(subject, GithubMergeStatePrefix)
-	if !ok {
+	if !ok || len(subject) > SubjectMaxBytes {
 		return "", "", "", "", false
 	}
 	tokens := strings.Split(rest, ".")

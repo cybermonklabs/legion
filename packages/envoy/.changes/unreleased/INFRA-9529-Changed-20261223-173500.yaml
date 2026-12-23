@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The event-store reader drops Dispatch and GitHub copies addressed to individual sessions,
+  keeping their owner-topic events. The AWS event-store component embeds that reader configuration
+  in EC2 user data. Applying this release replaces the event-store instance while keeping its
+  data volume and network interface, so the store is unavailable for the replacement's minutes.
+  The reader's NATS durables retain unread events during that interruption. Rolling back to the
+  previous configuration replaces the instance again and restores the previous reader behavior.
+time: 2026-12-23T17:35:00Z
+custom:
+    Issue: INFRA-9529

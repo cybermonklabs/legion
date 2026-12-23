@@ -263,7 +263,7 @@ func TestAnAfterReadCarriesACommentPublishedAfterTheCursor(t *testing.T) {
 	f.exec(`
 		update events set published_at = now(), published_destinations = array[$2, $3]
 		where type = 'comment.created' and payload->>'id' = $1
-	`, comment.ID, comment.owner.topicStem+"comment.created", agentTopic(answersReader))
+	`, comment.ID, comment.owner.topicStem+"comment.created", "notifications.dispatch.agent.AN.session-reader")
 	f.send()
 
 	change := f.changesSince(t, answersReader, cursor)

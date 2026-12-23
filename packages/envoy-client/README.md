@@ -143,7 +143,8 @@ holders, its plans and its step runs — before a host can steer or record them 
 well as events authored by the reader's own session. Dispatch's form of one session's agent
 subject, `notifications.dispatch.agent.<project>.<session id>`, is a per-session form
 (`perSessionForm`), not an owner topic: it carries that session's own copies, so the renderer shows
-their quiet events as it does on `notifications.agent.<session id>`. A Legion controller's
+their quiet events as it does on `notifications.agent.<session id>`; it skips a quiet event on
+another session's Dispatch form as on an owner topic. A Legion controller's
 renderer skips none of them. It does not skip on `notify`,
 which answers whether to wake the owner's route and is false for every event an agent wrote: a
 session that subscribed to an issue's topic subscribed for exactly that activity. A frame with no
@@ -169,7 +170,8 @@ reached somebody and `nak` when it did not, so a give-up nobody was told of wait
 for whoever takes the session next. A frame on the session's own subjects needs no follow: its
 agent subject in either form, and each per-session form whose `perSessionForm` names
 the session (Dispatch's form, the merge-state form, the broker's wake and the notice). A frame the
-ledger holds, one on a subject no followed topic matches, and one stored before its topic was
+ledger holds, one on a subject no followed topic matches, one on a per-session form that names
+another session or none, whatever the follows cover, and one stored before its topic was
 followed (`setFollowed`) are answered `done` and never handed over. A frame delivered
 before, or stored before the current epoch began, is `late`, and a host runs no side turn for it.
 `beginEpoch` starts a new epoch for each new NATS connection. `resumePoint` is the stream id and

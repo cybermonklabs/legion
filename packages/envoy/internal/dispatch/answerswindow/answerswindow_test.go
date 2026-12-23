@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -53,6 +54,27 @@ func TestTheWindowReadsADeliveryOnEitherFormOnceForItsSession(t *testing.T) {
 		{newest.Add(-5 * time.Hour), []string{owner, contracts.LegacyAgentSubject(other)}},
 		{newest.Add(-6 * time.Hour), []string{owner, contracts.AgentSubject("AN", other)}},
 		{newest.Add(-7 * time.Hour), []string{owner, contracts.LegacyAgentSubject(subagent)}},
+	}
+	for _, malformed := range []string{
+		"notifications.dispatch.agent.aN.session-reader",
+		"notifications.dispatch.agent.A.session-reader",
+		"notifications.dispatch.agent.ABCDEFGHIJK.session-reader",
+		"notifications.dispatch.agent.12.session-reader",
+		"notifications.dispatch.agent.AN.",
+		"notifications.dispatch.agent.AN.*",
+		"notifications.dispatch.agent.AN.>",
+		"notifications.dispatch.agent.AN.bad session",
+		"notifications.dispatch.agent.AN.bad~session",
+		"notifications.dispatch.agent.AN.é",
+		"notifications.dispatch.agent.AN." + strings.Repeat("s", native.NativeSessionIDMaxBytes+1),
+	} {
+		if _, _, ok := native.ParseDispatchAgentSubject(malformed); ok {
+			t.Fatalf("the Go parser accepts malformed subject %q", malformed)
+		}
+		deliveries = append(deliveries, struct {
+			at           time.Time
+			destinations []string
+		}{newest.Add(time.Hour), []string{owner, malformed}})
 	}
 	batch := &pgx.Batch{}
 	for _, delivery := range deliveries {

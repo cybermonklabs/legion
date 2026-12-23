@@ -1034,12 +1034,15 @@ func TestAResumedMentionsHeldCopyFollowsItsResend(t *testing.T) {
 		sessionTopic = "notifications.agent.s1"
 	)
 	for _, tc := range []struct {
-		name     string
-		resend   string
-		wantCopy bool
+		name        string
+		resend      string
+		destination string
+		wantCopy    bool
 	}{
-		{name: "the resend fails", resend: "failed", wantCopy: true},
-		{name: "the resend is sent", resend: "sent"},
+		{name: "the resend fails", resend: "failed", destination: sessionTopic, wantCopy: true},
+		{name: "the resend is sent", resend: "sent", destination: sessionTopic},
+		{name: "a Dispatch-form resend fails", resend: "failed", destination: "notifications.dispatch.agent.TT.s1", wantCopy: true},
+		{name: "a Dispatch-form resend is sent", resend: "sent", destination: "notifications.dispatch.agent.TT.s1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := poolguard.WithTransactionTracking(context.Background())
@@ -1072,6 +1075,11 @@ func TestAResumedMentionsHeldCopyFollowsItsResend(t *testing.T) {
 				t.Fatal("published_at is null after the scan left s1's copy to the resend")
 			}
 			destinationsBefore, attemptsBefore := publishedDestinations(t, database, event.ID)
+			if _, err := database.Pool.Exec(ctx, `
+				update comment_fallback_copies set destination = $2 where comment_id = $1
+			`, commentID, tc.destination); err != nil {
+				t.Fatalf("record the fallback destination: %v", err)
+			}
 
 			if _, err := database.Pool.Exec(ctx, `update comment_deliveries set state = $2 where comment_id = $1`,
 				commentID, tc.resend); err != nil {
@@ -1118,7 +1126,7 @@ func TestAResumedMentionsHeldCopyFollowsItsResend(t *testing.T) {
 			var settled, published bool
 			if err := database.Pool.QueryRow(ctx, `
 				select settled_at is not null, published from comment_fallback_copies where comment_id = $1 and destination = $2
-			`, commentID, sessionTopic).Scan(&settled, &published); err != nil {
+			`, commentID, tc.destination).Scan(&settled, &published); err != nil {
 				t.Fatalf("read the held copy: %v", err)
 			}
 			if !settled || published != tc.wantCopy {

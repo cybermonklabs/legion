@@ -259,6 +259,22 @@ func TestASessionsReducedFilterTakesItsOwnFormsAndKeepsEveryFollowExact(t *testi
 			want:     ownWithoutDispatchWith("notifications.dispatch.agent.>"),
 		},
 		{
+			name:   "disjoint Dispatch follows beside the own form",
+			topics: []string{"notifications.dispatch.agent.INFRA.>", "notifications.dispatch.*.OTHER.*.>"},
+			followed: []string{
+				"notifications.dispatch.agent.INFRA.>",
+				"notifications.dispatch.*.OTHER.*.>",
+			},
+			want: ownWithoutDispatchWith(
+				"notifications.dispatch.agent.>",
+				"notifications.dispatch.document.OTHER.*.>",
+				"notifications.dispatch.issue.OTHER.*.>",
+				"notifications.dispatch.project.OTHER.*.>",
+				"notifications.dispatch.record.OTHER.*.>",
+				"notifications.dispatch.server.OTHER.*.>",
+			),
+		},
+		{
 			name:     "another session's form under every project",
 			topics:   []string{otherWildcard},
 			followed: []string{otherWildcard},
@@ -281,4 +297,42 @@ func TestASessionsReducedFilterTakesItsOwnFormsAndKeepsEveryFollowExact(t *testi
 			}
 		})
 	}
+}
+
+func TestDisjointDispatchFollowsDeliverNoUnrelatedOwnerEvent(t *testing.T) {
+	t.Parallel()
+	const session = "ses_disjoint_dispatch_follows"
+	follows := []string{"notifications.dispatch.agent.INFRA.>", "notifications.dispatch.*.OTHER.*.>"}
+	filters := bus.SessionConsumerFilters(sessionConsumerFilter(session, follows))
+	for _, row := range []struct {
+		subject string
+		want    bool
+	}{
+		{"notifications.dispatch.issue.OTHER.OTHER-1.comment.created", true},
+		{"notifications.dispatch.document.OTHER.guide.updated", true},
+		{"notifications.dispatch.project.OTHER.members.changed", true},
+		{"notifications.dispatch.record.OTHER.item.updated", true},
+		{"notifications.dispatch.server.OTHER.instance.changed", true},
+		{"notifications.dispatch.issue.INFRA.INFRA-1.comment.created", false},
+		{"notifications.dispatch.issue.PUBLIC.PUBLIC-1.comment.created", false},
+		{"notifications.dispatch.document.PUBLIC.guide.updated", false},
+		{"notifications.dispatch.issue.OTHER.OTHER-1", false},
+	} {
+		got := slices.ContainsFunc(filters, func(filter string) bool { return bus.SubjectContains(filter, row.subject) })
+		if got != row.want {
+			t.Errorf("consumer filters %q cover %s: %v, want %v", filters, row.subject, got, row.want)
+		}
+	}
+	rig := newRelayRigPatient(t)
+	standIn := startSessionStandIn(t, rig.url, session, answerDone)
+	rig.subscribe(t, consumerRegistration(session, "epoch-1", follows...))
+	for _, subject := range []string{
+		"notifications.dispatch.issue.OTHER.OTHER-1.comment.created",
+		"notifications.dispatch.document.OTHER.guide.updated",
+	} {
+		item, _ := rig.storeEvent(t, subject)
+		requireFrames(t, standIn.receive(t, 1), item)
+	}
+	rig.storeEvent(t, "notifications.dispatch.issue.PUBLIC.PUBLIC-1.comment.created")
+	rig.noneThroughMarker(t, standIn, session)
 }

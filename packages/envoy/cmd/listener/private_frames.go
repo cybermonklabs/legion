@@ -82,7 +82,11 @@ func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []str
 	if err != nil {
 		return nil, frameKeyWithheld(err).reason
 	}
-	if strings.HasPrefix(msg.Subject, contracts.AgentTopicPrefix) {
+	dispatchForm := sessionsOwnDispatchForm(sessionID, msg.Subject)
+	if strings.HasPrefix(msg.Subject, contracts.AgentTopicPrefix) || dispatchForm {
+		if dispatchForm {
+			named = topicNamedProjects(msg.Subject)
+		}
 		if _, _, err := exactFrameField(msg.Data, "role"); err != nil {
 			return nil, frameKeyWithheld(err).reason
 		}
@@ -95,8 +99,8 @@ func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []str
 		if topicErr != nil || markErr != nil {
 			return nil, withheldFrameUnread
 		}
-		if !strings.HasPrefix(topic, contracts.AgentTopicPrefix) {
-			named = topicNamedProjects(topic)
+		if dispatchForm || !strings.HasPrefix(topic, contracts.AgentTopicPrefix) {
+			named = append(named, topicNamedProjects(topic)...)
 		}
 		roles := []string{frame.role}
 		if mark != "" {
@@ -109,6 +113,9 @@ func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []str
 		}
 	} else {
 		named = append(topicNamedProjects(msg.Subject), topicNamedProjects(topic)...)
+	}
+	if origin := bus.KeepOf(msg.Subject, msg.Header).Origin; origin != msg.Subject {
+		named = append(named, topicNamedProjects(origin)...)
 	}
 	source, _, err := exactFrameField(msg.Data, "source")
 	if err != nil {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -180,12 +181,26 @@ func TestASweepWhoseLaneDiscoveryFailsStillWalksTheDefaultLane(t *testing.T) {
 		t.Fatalf("read the takeover record: got %v, %v; want one record", records, err)
 	}
 
-	relay.Arm(1)
+	cfg := listener.cfg
+	publish := cfg.keepPublish
+	armed := make(chan struct{})
+	var arm sync.Once
+	cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
+		ack, err := publish(ctx, subject, item, msgID, keep)
+		if err == nil && subject == bus.KeptRoleSubject(role) {
+			arm.Do(func() {
+				relay.Arm(1)
+				close(armed)
+			})
+		}
+		return ack, err
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		handOverSweptRole(ctx, listener.cfg, role, records, []keptLane{{role: role, keepFor: keepFor}}, func() {})
+		handOverSweptRole(ctx, cfg, role, records, []keptLane{{role: role, keepFor: keepFor}}, func() {})
 	}()
+	testwait.Receive(t, "the takeover pass to store the default lane copy", armed)
 	testwait.Eventually(t, "the relay to drop the sweep's lane discovery request", func() bool { return relay.Sent() > 0 })
 	stored, err := client.LastStoredMessage(ctx, bus.KeptRoleSubject(role))
 	if err != nil {

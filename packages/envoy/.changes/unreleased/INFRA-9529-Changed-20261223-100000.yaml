@@ -5,7 +5,11 @@ body: |-
   them, and the publish route refuses a topic on either lane by name whatever the stream captures.
   `Envoy-Subject` names the session's agent subject for a copy on one of its own per-session
   forms, and the subject the message was stored on for every other frame; the edge relay socket
-  withholds a frame that shows a form's subject (`shown_form_subject`).
+  withholds a frame that shows a form's subject (`shown_form_subject`), and reads an ordinary
+  frame shown under the session's agent subject back from the stream to judge the subject it is
+  stored on. A kept role copy whose forward, under the listener's headers, is too large to store
+  reaches its next holder as a stored notice (`envoy.kept-too-large.<id>`) and its sender as a
+  `too_large` dead letter, or Dispatch as an expiry notice, instead of holding its lane.
 time: 2026-12-23T10:00:00Z
 custom:
     Issue: INFRA-9529

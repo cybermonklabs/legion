@@ -1485,18 +1485,29 @@ describe("follow filter", () => {
 
       expect(seqs(handed), subject).toEqual([1]);
     }
-    for (const subject of [
-      "notifications.dispatch.agent.PRIV.ses_other",
-      "notifications.dispatch.agent._.ses_other",
-      "notifications.github._._.merge_state.ses_other.acme.widgets.7",
-      "notifications.envoy.brokerwake.ses_other",
-      "notifications.envoy.notice.PRIV.ses_other",
-      "notifications.envoy.notice._.ses_other",
-    ]) {
-      const { delivery, handed } = setup();
-      delivery.receive(relay({ seq: 1, subject, storedAt: T0 - 60 * MINUTE }));
+    const wideFollows = [
+      "notifications.dispatch.>",
+      "notifications.github.>",
+      "notifications.envoy.>",
+    ];
+    for (const followed of [[], wideFollows]) {
+      for (const subject of [
+        "notifications.dispatch.agent.PRIV.ses_other",
+        "notifications.dispatch.agent._.ses_other",
+        "notifications.github._._.merge_state.ses_other.acme.widgets.7",
+        "notifications.envoy.brokerwake.ses_other",
+        "notifications.envoy.notice.PRIV.ses_other",
+        "notifications.envoy.notice._.ses_other",
+      ]) {
+        const { delivery, handed } = setup();
+        delivery.setFollowed(followed);
+        delivery.receive(relay({ seq: 1, subject, storedAt: T0 + MINUTE }));
+        delivery.receive(relay({ seq: 2, subject: ISSUE, storedAt: T0 + MINUTE }));
 
-      expect(seqs(handed), subject).toEqual([]);
+        expect(seqs(handed), `${subject} following [${followed.join(", ")}]`).toEqual(
+          followed.length === 0 ? [] : [2]
+        );
+      }
     }
   });
 

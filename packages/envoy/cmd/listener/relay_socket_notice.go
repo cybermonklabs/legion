@@ -29,7 +29,10 @@ func (socket *relaySocket) frameVerdict(subject string, msg *nats.Msg) (frameVer
 		return frameDrops(withheldShownFormSubject), nil
 	}
 	if !relayNoticeClaimed(msg.Data) {
-		return edgeFrameVerdict(socket.repositories, socket.session, socket.admitted.Projects, subject, msg.Data), nil
+		verdict := edgeFrameVerdict(socket.repositories, socket.session, socket.admitted.Projects, subject, msg.Data)
+		if verdict.action != framePass || subject != contracts.LegacyAgentSubject(socket.session) {
+			return verdict, nil
+		}
 	}
 	return socket.noticeVerdict(msg)
 }
@@ -64,7 +67,11 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg) (frameVerdict, error) {
 		return frameVerdict{action: frameDrop, reason: reason, storedSubject: original.Subject}, nil
 	}
 	if bytes.Equal(msg.Data, original.Data) {
+		socket.endNoticeHolds()
 		return edgeFrameVerdict(socket.repositories, socket.session, socket.admitted.Projects, original.Subject, msg.Data), nil
+	}
+	if !relayNoticeClaimed(msg.Data) {
+		return noticeHold(withheldNoticeNotCanonical), fmt.Errorf("the frame's bytes differ from the message the stream holds at sequence %d", seq)
 	}
 	verdict := edgeFrameVerdict(socket.repositories, socket.session, socket.admitted.Projects, original.Subject, original.Data)
 	if verdict.action != framePass {
@@ -129,7 +136,7 @@ func (socket *relaySocket) canonicalNotice(msg *nats.Msg, subject string, origin
 
 func (socket *relaySocket) logNoticeHold(msg *nats.Msg, subject, reason, answer string, cause error) {
 	if socket.noticeHolds.Add(1) == 1 {
-		socket.sockets.logger.Warn("listener: the relay socket held a notice of a message too large to relay that it could not verify against the message the stream holds; it answers each such notice nak, unlogged, until it verifies one, which is logged",
+		socket.sockets.logger.Warn("listener: the relay socket held a frame it could not verify against the message the stream holds; it answers each such frame nak, unlogged, until it verifies one, which is logged",
 			slog.String("session_id", socket.session), slog.String("subject", subject), slog.String("stream_seq", msg.Header.Get(bus.RelayHeaderStreamSeq)),
 			slog.String("reason", reason), slog.String("answer", answer), slog.String("error", fmt.Sprint(cause)))
 	}
@@ -137,7 +144,7 @@ func (socket *relaySocket) logNoticeHold(msg *nats.Msg, subject, reason, answer 
 
 func (socket *relaySocket) endNoticeHolds() {
 	if held := socket.noticeHolds.Swap(0); held > 0 {
-		socket.sockets.logger.Info("listener: the relay socket verifies its session's notices of messages too large to relay again",
+		socket.sockets.logger.Info("listener: the relay socket verifies its session's stored frames again",
 			slog.String("session_id", socket.session), slog.Int64("held", held))
 	}
 }

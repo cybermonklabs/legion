@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -49,6 +50,7 @@ func TestTheOutboxReadsDispatchsFormAsItsSessionAndEveryOtherFormAsBefore(t *tes
 			recorded: contracts.AgentSubject(contracts.NoProject, "s1"), node: "session _.s1", routed: []model.WriteRecipient{session("_.s1")}},
 		{subject: contracts.LegacyAgentSubject(subagent), key: contracts.LegacyAgentSubject(subagent), recorded: contracts.LegacyAgentSubject(subagent),
 			node: "session " + subagent, routed: []model.WriteRecipient{session(subagent)}},
+		{subject: contracts.AgentTopicPrefix, key: contracts.AgentTopicPrefix, recorded: contracts.AgentTopicPrefix},
 		{subject: topic, key: ownerTopicKey, recorded: topic},
 		{subject: contracts.RoleTopicPrefix + "reviewer", key: contracts.RoleTopicPrefix + "reviewer", recorded: contracts.RoleTopicPrefix + "reviewer",
 			node: "role reviewer"},
@@ -229,5 +231,72 @@ func TestTheCopyDecisionReadsDispatchsFormAsItsSession(t *testing.T) {
 				t.Fatalf("the copy on %s is decided %v, want %v", row.subject, state, row.want)
 			}
 		})
+	}
+}
+
+type fallbackBeforeRollback struct {
+	Publisher
+	bus.Sender
+	destination string
+	lose        func()
+	sent        bool
+}
+
+func (p *fallbackBeforeRollback) WindowUntil(func() time.Time) bus.Sender { return p }
+
+func (p *fallbackBeforeRollback) PublishAsync(item contracts.Envelope) <-chan error {
+	if item.Topic != "notifications.agent.s1" && item.Topic != p.destination {
+		return p.Sender.PublishAsync(item)
+	}
+	item.Topic = "notifications.agent.s1"
+	err := <-p.Sender.PublishStoredAsync(p.destination, item, item.DedupeKey+":notifications.agent.s1")
+	if err == nil {
+		p.sent = true
+		p.lose()
+	}
+	return answered(err)
+}
+
+func TestADispatchFormFallbackReclaimedAfterRollbackIsStoredOnce(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rig := newRoleRig(t)
+	deps := rig.deps()
+	commentID := seedHeldFallbackCopy(ctx, t, deps)
+	const destination = "notifications.dispatch.agent.TT.s1"
+	if _, err := rig.database.Pool.Exec(ctx, `
+			update comment_fallback_copies set destination = $2 where comment_id = $1
+		`, commentID, destination); err != nil {
+		t.Fatalf("record the future writer's fallback destination: %v", err)
+	}
+	next := uuid.New()
+	beforeRollback := &fallbackBeforeRollback{
+		Publisher: rig.client, Sender: rig.client.WindowUntil(nil), destination: destination,
+		lose: func() { holdRow(t, rig.database, next) },
+	}
+	deps.Publisher = beforeRollback
+	bareOutbox(deps, holdingProcess(t, rig.database)).publishFallbackCopies(ctx, unfenced{})
+	if !beforeRollback.sent {
+		t.Fatal("the writer stored no fallback before losing its hold")
+	}
+	if row := readHeldCopy(t, rig.database, commentID, destination); row.settled || row.published {
+		t.Fatalf("the lost hold settled its fallback row: %+v", row)
+	}
+	if _, err := rig.database.Pool.Exec(ctx, `
+			update comment_fallback_copies set next_attempt_at = now() - interval '1 second' where comment_id = $1
+		`, commentID); err != nil {
+		t.Fatalf("expire the lost fallback claim: %v", err)
+	}
+	deps.Publisher = rig.client
+	bareOutbox(deps, next).publishFallbackCopies(ctx, unfenced{})
+	bareOutbox(deps, next).publishFallbackCopies(ctx, unfenced{})
+	if row := readHeldCopy(t, rig.database, commentID, destination); !row.settled || !row.published {
+		t.Fatalf("the reclaimed fallback row was not settled published: %+v", row)
+	}
+	wantID := contracts.AgentSendDedupeKey("s1",
+		model.CommentMentionIdempotencyKey(commentID, "session:s1", "steer")) + ":notifications.agent.s1"
+	ids := append(storedMsgIDs(t, rig.conn, destination), storedMsgIDs(t, rig.conn, "notifications.agent.s1")...)
+	if !slices.Equal(ids, []string{wantID}) {
+		t.Fatalf("the rollback replay stored publication ids %v, want the legacy publication id once: %s", ids, wantID)
 	}
 }

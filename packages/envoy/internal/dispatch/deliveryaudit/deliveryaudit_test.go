@@ -880,8 +880,6 @@ func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testin
 	})
 }
 
-// The script spells the two prefixes out, and the forms here are built from them
-// (native.DispatchAgentSubject).
 func TestCommentsSQLReadsADeliveryOnDispatchsFormAsTheSessions(t *testing.T) {
 	r := newRig(t)
 	from := time.Now().Add(-time.Minute)
@@ -889,12 +887,27 @@ func TestCommentsSQLReadsADeliveryOnDispatchsFormAsTheSessions(t *testing.T) {
 	issue, _ := createIssue(t, r, "ACME", "Claimed", "A claimed issue.\n")
 	claim(t, r, issue, "s-claimant")
 	forms := map[string]string{}
+	valid := map[string]bool{}
 	for _, project := range []string{contracts.NoProject, "ACME"} {
 		form, err := native.DispatchAgentSubject(project, "s-claimant")
 		if err != nil {
 			t.Fatalf("build Dispatch's form under %s: %v", project, err)
 		}
 		forms[r.comment(t, "/api/v1/issues/"+issue+"/comments", "alice", "", map[string]any{"body": "Under " + project + "."})] = form
+		valid[form] = true
+	}
+	for _, malformed := range []string{
+		"notifications.dispatch.agent.acme.s-claimant",
+		"notifications.dispatch.agent.A.s-claimant",
+		"notifications.dispatch.agent.ABCDEFGHIJK.s-claimant",
+		"notifications.dispatch.agent.ACME.bad~session",
+		"notifications.dispatch.agent.ACME.*",
+		"notifications.dispatch.agent.ACME." + strings.Repeat("s", native.NativeSessionIDMaxBytes+1),
+	} {
+		if _, _, ok := native.ParseDispatchAgentSubject(malformed); ok {
+			t.Fatalf("the Go parser accepts malformed subject %q", malformed)
+		}
+		forms[r.comment(t, "/api/v1/issues/"+issue+"/comments", "alice", "", map[string]any{"body": "Malformed destination."})] = malformed
 	}
 	r.publishAll(t)
 	for comment, form := range forms {
@@ -911,7 +924,11 @@ func TestCommentsSQLReadsADeliveryOnDispatchsFormAsTheSessions(t *testing.T) {
 		if got := rowsFor(rows, comment); len(got) != 1 {
 			t.Fatalf("rows of the comment delivered on %s = %v, want one: the claimant", form, got)
 		}
-		expect(t, targetRow(t, rows, comment, agent("s-claimant")), map[string]string{"owed_reasons": "claimant", "addressed": "true"})
+		addressed := "false"
+		if valid[form] {
+			addressed = "true"
+		}
+		expect(t, targetRow(t, rows, comment, agent("s-claimant")), map[string]string{"owed_reasons": "claimant", "addressed": addressed})
 	}
 }
 

@@ -124,8 +124,14 @@ func dispatchFormSession(subject string) (string, bool) {
 	return form.Session, true
 }
 
-// recordedKey reads Dispatch's form of a session's copy as that session's agent subject, so a copy
-// recorded on either is one copy.
+func sessionOfSubject(subject string) (string, bool) {
+	if session, ok := dispatchFormSession(subject); ok {
+		return session, true
+	}
+	session, ok := strings.CutPrefix(subject, contracts.AgentTopicPrefix)
+	return session, ok && session != ""
+}
+
 func recordedKey(subject string) string {
 	if session, ok := dispatchFormSession(subject); ok {
 		return contracts.LegacyAgentSubject(session)

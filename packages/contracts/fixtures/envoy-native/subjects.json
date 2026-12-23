@@ -266,6 +266,11 @@
       "want": "notifications.github._._.merge_state.pr.acme.widget.7"
     },
     {
+      "fn": "mergeStateSubject",
+      "args": ["acme", "a\ufffdb", "7", "ses_a"],
+      "want": "notifications.github._._.merge_state.ses_a.acme.a\ufffdb.7"
+    },
+    {
       "fn": "dispatchAgentSubject",
       "args": ["PRIV", "ses_a"],
       "want": "notifications.dispatch.agent.PRIV.ses_a"
@@ -742,6 +747,13 @@
       "subject": "notifications.dispatch.issue.PRIV.PRIV-1.comment.created",
       "want": null
     }
+  ],
+  "merge_state_bound_description": "Each row puts fill repeated repeat times in the repository token of notifications.github._._.merge_state.ses_a.acme.<repo>.7. Both builders and parsers accept exactly the valid rows. bytes measures the whole subject in UTF-8, not characters.",
+  "merge_state_bound": [
+    { "fill": "x", "repeat": 3982, "bytes": 4032, "valid": true },
+    { "fill": "x", "repeat": 3983, "bytes": 4033, "valid": false },
+    { "fill": "é", "repeat": 1991, "bytes": 4032, "valid": true },
+    { "fill": "é", "repeat": 1992, "bytes": 4034, "valid": false }
   ],
   "sessionIds": [
     {

@@ -45,6 +45,12 @@ func TestTheLaneRuleAppliesOnlyAWritersMessageStoredUnderItsLane(t *testing.T) {
 		{"a block no decoder reads, with no empty line", wake, []byte("NATS/1.0\r\nNats-Msg-Id: " + wakeID + "\r\n"), LaneRefusedMessageID},
 		{"a block whose status line is not NATS's", wake, []byte("HTTP/1.1\r\nNats-Msg-Id: " + wakeID + "\r\n\r\n"), LaneRefusedMessageID},
 		{"a block past its end holding no direct get's header", wake, []byte("NATS/1.0\r\nNats-Msg-Id: " + wakeID + "\r\n\r\nX-Planted: after\r\n\r\n"), LaneRefusedHeaderBlock},
+		{"a writer's id hidden behind a bare LF", wake, []byte("NATS/1.0\r\nX: a\nNats-Msg-Id: " + wakeID + "\r\n\r\n"), LaneRefusedHeaderBlock},
+		{"a bare CR before a writer's id", wake, []byte("NATS/1.0\r\nX: a\rNats-Msg-Id: " + wakeID + "\r\n\r\n"), LaneRefusedHeaderBlock},
+		{"two conflicting writer ids", wake, writersBlock("Nats-Msg-Id: "+wakeID, "Nats-Msg-Id: brokerwake.abcdef0123456789abcdef0123456789"), LaneRefusedHeaderBlock},
+		{"the same writer id twice", wake, writersBlock("Nats-Msg-Id: "+wakeID, "Nats-Msg-Id: "+wakeID), LaneRefusedHeaderBlock},
+		{"an empty id before a writer's id", wake, writersBlock("Nats-Msg-Id: ", "Nats-Msg-Id: "+wakeID), LaneRefusedHeaderBlock},
+		{"a writer id after a tab the server keeps", wake, writersBlock("Nats-Msg-Id:\t" + wakeID), LaneRefusedMessageID},
 	}
 	for _, header := range []string{"Nats-Stream: KV_envoy_interests", "Nats-Subject: $KV.envoy_interests.host", "Nats-Sequence: 7", "Nats-Time-Stamp: 2026-12-23T10:00:00.000000000Z"} {
 		rows = append(rows,

@@ -6,7 +6,9 @@ body: |-
   `native.DispatchAgentSubject`, `native.ParseDispatchAgentSubject`, `native.MergeStateSubject`,
   `native.ParseMergeStateSubject`) and rows in `SUBJECT_PROJECT_ROWS`: Dispatch's form names the
   project of its first token, and the merge-state form the repository of its seventh and eighth
-  tokens, never `_/_`. `perSessionForm` and `underPerSessionFormPrefix`, with their Go twins
+  tokens, never `_/_`. The parsers and classifiers refuse a merge-state subject past the
+  builders' 4032 bytes, and the Go builder refuses owner or repository text that is not UTF-8.
+  `perSessionForm` and `underPerSessionFormPrefix`, with their Go twins
   `contracts.PerSessionFormOf` and `contracts.UnderPerSessionFormPrefix`, classify the four
   per-session forms (Dispatch's, the merge-state copy, the broker's wake and the listener's notice)
   and the session each names. The publisher-source table `publisherSourceAllowed`,

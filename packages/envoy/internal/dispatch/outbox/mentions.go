@@ -1656,7 +1656,7 @@ func decideFallbackCopy(
 	if err != nil {
 		return 0, fallbackSend{}, err
 	}
-	item.Topic = held.destination
+	item.Topic = recordedKey(held.destination)
 	if key, ok := keys[held.key]; ok {
 		item.DedupeKey = key
 	}

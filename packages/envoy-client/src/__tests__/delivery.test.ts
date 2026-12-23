@@ -2267,6 +2267,22 @@ describe("renderInbound dispatch events", () => {
     }
   });
 
+  test("skips a quiet Dispatch copy on another session's form, as on an owner topic", () => {
+    const raw = JSON.stringify({
+      ...JSON.parse(
+        dispatchEvent("message.created", { body: "A copy for another session" }, actor, {
+          notify: false,
+          quiet: true,
+        })
+      ),
+      topic: "notifications.agent.PRIV.ses_other",
+    });
+
+    expect(renderInbound(raw, reader, "notifications.dispatch.agent.PRIV.ses_other").skip).toBe(
+      true
+    );
+  });
+
   test("renders a non-notifying Dispatch event on a role subject", () => {
     const rendered = renderInbound(
       dispatchEvent("message.created", { body: "Role subject remains visible" }, actor, {

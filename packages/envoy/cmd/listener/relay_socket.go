@@ -252,6 +252,7 @@ type relaySocket struct {
 	strayLogged atomic.Bool
 	unknownNaks atomic.Int64
 	noticeHolds atomic.Int64
+	pendingGaps atomic.Uint32
 
 	endOnce sync.Once
 	done    chan struct{}
@@ -453,23 +454,38 @@ func (socket *relaySocket) forward(sid int64, msg *nats.Msg) {
 		socket.withhold(msg, subject, verdict, cause)
 		return
 	}
+	if gaps := socket.pendingGaps.Swap(0); gaps != 0 {
+		if msg.Header.Get(bus.RelayHeaderGap) == "true" && msg.Header.Get(bus.RelayHeaderGapReason) != bus.RelayGapRepositoryWithheld.Name() {
+			gaps |= 1 << bus.RelayGapRetention
+		}
+		msg.Header.Set(bus.RelayHeaderGap, "true")
+		if gaps&(1<<bus.RelayGapRetention) != 0 {
+			msg.Header.Del(bus.RelayHeaderGapReason)
+		} else {
+			msg.Header.Set(bus.RelayHeaderGapReason, bus.RelayGapRepositoryWithheld.Name())
+		}
+	}
 	socket.enqueue(sid, msg)
 }
 
 func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frameVerdict, cause error) {
 	answer := relayReplyDone
 	switch {
+	case laneRefusal(verdict.reason):
+		socket.sockets.laneRefused.Inc([2]string{"reason", verdict.reason}, [2]string{"path", laneRefusedSocketNotice})
+		// The notice's own Envoy-Subject does not name the lane the refused message is stored on.
+		subject = verdict.storedSubject
+		if msg.Header.Get(bus.RelayHeaderGap) == "true" {
+			reason := bus.RelayGapRetention
+			if msg.Header.Get(bus.RelayHeaderGapReason) == bus.RelayGapRepositoryWithheld.Name() {
+				reason = bus.RelayGapRepositoryWithheld
+			}
+			socket.pendingGaps.Or(1 << reason)
+		}
 	case verdict.action == frameAnswerUnknown, verdict.action == frameHold, msg.Header.Get(bus.RelayHeaderGap) == "true":
 		answer = relayReplyNak
-	default:
-		switch {
-		case laneRefusal(verdict.reason):
-			// The notice's own Envoy-Subject does not name the lane the refused message is stored on.
-			socket.sockets.laneRefused.Inc([2]string{"reason", verdict.reason}, [2]string{"path", laneRefusedSocketNotice})
-			subject = verdict.storedSubject
-		case socket.repositories != nil:
-			socket.repositories.withheld.Inc([2]string{"reason", verdict.reason})
-		}
+	case socket.repositories != nil:
+		socket.repositories.withheld.Inc([2]string{"reason", verdict.reason})
 	}
 	switch {
 	case verdict.action == frameHold:

@@ -27,7 +27,7 @@ const relayLaneReReadWait = 2 * time.Second
 
 func newLaneRefusedCounter(met *metrics.Registry) *metrics.Counter {
 	return met.NewCounter("envoy_lane_messages_refused_total",
-		"Messages stored on the broker's lane or the notice lane that the listener refused under the lanes' rule, by reason: lane_header_block, a header block with bytes past its first empty line; lane_direct_get, a header of a direct get's answer; lane_message_id, a Nats-Msg-Id in no form of a writer of the lane, or none; and by path: relay and durable, acknowledged undelivered, handover, passed over by a takeover pass, a role takeover's included, once for each pass that passes it over, and socket_notice, a notice of one an edge relay socket answered done")
+		"Messages stored on the broker's lane or the notice lane refused by reason and path. Reasons: lane_header_block for non-CRLF lines, repeated message IDs, or bytes after the header end; lane_direct_get for direct-get reply headers; lane_message_id for a missing ID or one outside the lane's writer forms. Paths: relay and durable for acknowledged refusals, handover for each pass that skips a refused message, and socket_notice for a notice answered done.")
 }
 
 func laneRefusal(reason string) bool {
@@ -104,6 +104,7 @@ func durableLaneRefused(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 	if read.err != nil {
 		cfg.logger.Warn("listener could not read a lane message again by its sequence; the stream delivers it again",
 			slog.String("session_id", session), slog.String("subject", message.subject), slog.String("error", read.err.Error()))
+		cfg.messagesNAKed.Inc()
 		message.finalize(true)
 		return true
 	}
@@ -116,9 +117,6 @@ func durableLaneRefused(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 	return true
 }
 
-// refuseLaneMessage logs for the durable path and the takeover pass, which write no line of their
-// own for a message they drop. The relay and an edge relay socket count their refusals where they
-// log them (acknowledgeWithheld, relaySocket.withhold).
 func refuseLaneMessage(refused *metrics.Counter, logger *logging.Logger, path, sessionID, subject, reason string) {
 	refused.Inc([2]string{"reason", reason}, [2]string{"path", path})
 	logger.Info("listener refused a message on a lane: the lanes' rule applies only its writer's own message",
