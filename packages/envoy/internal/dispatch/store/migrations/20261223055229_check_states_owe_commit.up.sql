@@ -1,4 +1,4 @@
--- 20261220031741_check_states_owe_commit.up.sql
+-- 20261223055229_check_states_owe_commit.up.sql
 --
 -- check_states_owe_commit(repo, sha) marks owed the check states of every issue that holds an open
 -- pull request at a commit, as Dispatch's CI record keys a head: repo, owner/name in any case, and

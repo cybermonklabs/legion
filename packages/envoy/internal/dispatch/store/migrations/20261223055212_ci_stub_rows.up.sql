@@ -1,4 +1,4 @@
--- 20261220011500_ci_stub_rows.up.sql
+-- 20261223055212_ci_stub_rows.up.sql
 --
 -- Stub rows of Dispatch's CI record, and the repair step's view of what the record owes a read.
 --

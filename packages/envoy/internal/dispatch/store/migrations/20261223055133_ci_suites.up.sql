@@ -1,4 +1,4 @@
--- 20261220005523_ci_suites.up.sql
+-- 20261223055133_ci_suites.up.sql
 --
 -- Dispatch's CI record of check suites, their workflow runs and workflow jobs. Only the CI-lane
 -- intake writes these tables

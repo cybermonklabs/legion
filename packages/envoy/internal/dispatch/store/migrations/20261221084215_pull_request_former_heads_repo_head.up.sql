@@ -2,7 +2,7 @@
 -- 20261221084215_pull_request_former_heads_repo_head.up.sql
 --
 -- The index behind the former-head probes of the CI repair's view (ci_repair_needs,
--- 20261220011500_ci_stub_rows): askable takes a head that is a former head of an open pull request,
+-- 20261223055212_ci_stub_rows): askable takes a head that is a former head of an open pull request,
 -- and quiet_heads leaves such a head out, so each asks whether this head of this repository is a
 -- former head. cievents.Read asks for one head at a time (headGaveUp), once for each place the view
 -- reads askable or quiet_heads. pull_request_former_heads has its primary key (repo, number,
