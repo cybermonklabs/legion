@@ -284,8 +284,9 @@
 // With DISPATCH_IDENTITY=iap it also uses 4001 and reason credential expired when the assertion
 // on the upgrade expires.
 // A broker-issued token's socket also closes with 4001 and reason credential expired when its
-// check has no broker answer one CredentialCheck past the verifier's kept answer
-// (callerStillResolves and ciphertoken.Verifier.LiveKeptUntil).
+// check has no broker answer one CredentialCheck past the verifier's kept answer, or past the
+// check's own start where that answer had ended before it (callerStillResolves and
+// ciphertoken.Verifier.LiveKeptUntil).
 // Any socket closes so too when a check has no answer within socketCheckBound
 // (errCheckPastBound), and when a check's identity reads answered too late to hand on
 // (identity.ErrStaleAnswer).

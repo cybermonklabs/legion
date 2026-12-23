@@ -79,8 +79,8 @@ type brokerSocketKeptKey struct{}
 // token. until is when the last kept answer ends: first the one the upgrade's verification read
 // (brokerTokenActor, ciphertoken.Verifier.VerifyKeptUntil), passed or not, then each check's.
 // whileCallerResolves wakes at that end rather than up to CredentialCheck after it, and at once
-// where it has passed, and each check bounds its wait at CredentialCheck past that end on the
-// server's clock.
+// where it has passed, and each check bounds its wait at CredentialCheck past that end, or past
+// its own start where that end has passed, on the server's clock.
 type brokerSocketKept struct {
 	mu    sync.Mutex
 	until time.Time
@@ -140,19 +140,22 @@ func (s *server) callerStillResolves(r *http.Request) error {
 // register sets server.brokerTokenCheck to it.
 //
 // The check bounds its wait on the server's clock at CredentialCheck after the verifier's last
-// kept answer ended (read from the socket's brokerSocketKept on r's context, falling back to
-// CredentialCheck from now when absent or zero, for instance on a direct call or a full verifier
-// cache). The first check's kept end is the one the upgrade's verification read
-// (brokerTokenActor), and whileCallerResolves asks this only once the upgrade has resolved its
-// caller, so no check's deadline ends the context the upgrade's verification waits on. A fresh
-// live answer by then updates the kept end and keeps the socket open; no answer by then
-// (ciphertoken.ErrBrokerUnreachable: slow or unreachable broker, or deadline elapsed even when
-// joined to another caller's singleflight) returns identity.ErrCredentialExpired, so
-// whileCallerResolves closes the socket with errCredentialExpired (reopen). LiveKeptUntil never
-// answers ciphertoken.ErrRateLimited: a check that joined a request's flight the address bucket
-// refused asks the broker again, spending nothing, within the same deadline
-// (ciphertoken.Verifier.known), so an emptied bucket closes no sound socket. Every other error is
-// the broker's answer and is returned as it is, which closes the socket as a revoke.
+// kept answer ends (read from the socket's brokerSocketKept on r's context), and at
+// CredentialCheck from now where that end has passed or there is none, for instance on a direct
+// call or a full verifier cache. The first check's kept end is the one the upgrade's verification
+// read (brokerTokenActor), which may have passed by the time the upgrade has resolved its caller,
+// as where the proof's spend outlasted it: that check, which comes at once, still waits a whole
+// CredentialCheck for the broker rather than end before it asks. whileCallerResolves asks this
+// only once the upgrade has resolved its caller, so no check's deadline ends the context the
+// upgrade's verification waits on. A fresh live answer by then updates the kept end and keeps the
+// socket open; no answer by then (ciphertoken.ErrBrokerUnreachable: slow or unreachable broker, or
+// deadline elapsed even when joined to another caller's singleflight) returns
+// identity.ErrCredentialExpired, so whileCallerResolves closes the socket with
+// errCredentialExpired (reopen). LiveKeptUntil never answers ciphertoken.ErrRateLimited: a check
+// that joined a request's flight the address bucket refused asks the broker again, spending
+// nothing, within the same deadline (ciphertoken.Verifier.known), so an emptied bucket closes no
+// sound socket. Every other error is the broker's answer and is returned as it is, which closes
+// the socket as a revoke.
 func (s *server) brokerTokenStillLive(r *http.Request) error {
 	if s.deps.BrokerTokens == nil {
 		return errNoBrokerConfigured()
@@ -166,8 +169,9 @@ func (s *server) brokerTokenStillLive(r *http.Request) error {
 	if kept != nil {
 		lastKept = kept.get()
 	}
-	deadline := s.clock().Now().Add(window)
-	if !lastKept.IsZero() {
+	now := s.clock().Now()
+	deadline := now.Add(window)
+	if lastKept.After(now) {
 		deadline = lastKept.Add(window)
 	}
 	checkCtx, cancel := s.clock().WithDeadline(r.Context(), deadline)
