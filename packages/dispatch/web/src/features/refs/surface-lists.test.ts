@@ -2185,16 +2185,16 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "text",
   },
   {
+    file: `${FEATURES}/agent-view/parts/question-form.tsx`,
+    holds:
+      "the words of a form that waits for the person in the session's own terminal, from the call's `question` view; Dispatch stores none of it",
+    written: "question.question",
+  },
+  {
     file: `${FEATURES}/agent-view/parts/terminal-block.tsx`,
     holds:
       "a run of a tool's or a person's `!command` output, as the session printed it; Dispatch stores none of it",
     written: "segment.text",
-  },
-  {
-    file: `${FEATURES}/agent-view/parts/tool-parts.tsx`,
-    holds:
-      "the words of a form that waits for the person in the session's own terminal, from the call's `question` view; Dispatch stores none of it",
-    written: "question.question",
   },
   {
     file: `${FEATURES}/agents/AgentsPage.tsx`,

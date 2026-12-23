@@ -4,7 +4,8 @@ The real Codex CLI session of [`envoy-session-delivery.sh --real-sessions`](../e
 Every name it defines starts with `real_codex_`, so none meets a name of [`lib/codex-host.sh`](./codex-host.md#libcodex-hostsh), which the same script sources under `--codex`.
 Sourced, never run: it defines functions and starts nothing of its own.
 
-`real_codex_fetch` downloads the platform package of the Codex release `.codex-pin` names from the npm registry's address for that tarball and holds it to its sha512 integrity, which `MODULE.bazel`'s `codex_linux_amd64` holds for linux-x64 and `.codex-pin`'s second word holds for linux-arm64, as `bazel/ci_tools.bzl`'s `npm_pinned_tarball` does.
+`real_codex_fetch` downloads the platform package of the Codex release `.codex-pin` names from the npm registry's address for that tarball and holds it to its sha512 integrity, which the `codex_linux_amd64` pin holds for linux-x64 and `.codex-pin`'s second word holds for linux-arm64, as `bazel/ci_tools.bzl`'s `npm_pinned_tarball` does.
+The pin stands in `MODULE.bazel` or a file it includes, so it reads all of them.
 `@openai/codex` itself is a launcher that finds that package's binary, so the binary is what runs, and it must report the pinned version.
 
 `real_codex_build_stages` builds codex-envoy as the release does (`scripts/build.ts --codex-out`, `bun pm pack`) once for each revision `--codex-plugins-from` names, from `git archive <rev> | tar -x` and that tree's `bun install`, and last from the plugins tree, all before anything starts.

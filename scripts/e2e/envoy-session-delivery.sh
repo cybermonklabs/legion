@@ -310,8 +310,9 @@
 #          CLAUDE_CODE_ENABLE_TASKS or CLAUDE_CODE_ENABLE_TODO_TOOLS, since the run clears every
 #          CLAUDE_* variable of its caller, so the model keeps its own to-do tools
 #   codex  the Codex CLI .codex-pin names: its platform package, downloaded from the npm registry
-#          and held to the sha512 integrity MODULE.bazel (linux-x64) or .codex-pin (linux-arm64)
-#          holds, as bazel/ci_tools.bzl's npm_pinned_tarball fetches it; codex-envoy built from the
+#          and held to the sha512 integrity that the codex_linux_amd64 pin, in MODULE.bazel or a
+#          file it includes (linux-x64), or .codex-pin (linux-arm64) holds, as
+#          bazel/ci_tools.bzl's npm_pinned_tarball fetches it; codex-envoy built from the
 #          plugins tree, packed as the release packs it and installed with `codex plugin add` from
 #          a marketplace of the run's own, its hooks trusted through Codex's app server, as a
 #          person trusts them, in a Codex home of its own under the evidence directory

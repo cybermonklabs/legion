@@ -1665,6 +1665,7 @@ test("from a fixture of user, assistant, queue-operation and queued-notice rows 
   try {
     await live.control(REFUSED_SESSION, watchRequest)
     await waitFor(async () => (await listed(CHILD_H))?.state === "completed", "the child's end")
+    await waitFor(async () => (await listed(GRANDCHILD_H)) !== undefined, "the grandchild's start")
     const grandchild = await listed(GRANDCHILD_H)
     expect(grandchild).toMatchObject({ state: "running", toolCallId: OWN_START_H })
     expect(grandchild?.endedAt).toBeUndefined()

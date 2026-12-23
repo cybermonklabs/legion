@@ -19,7 +19,6 @@ import {
 } from "@legion/contracts"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
-import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
@@ -2509,7 +2508,6 @@ test("a command echo and an unread prompt this session claimed stay hidden from 
 })
 
 test("a warm history page reads only the new tail, anchors and selected body during an append", async () => {
-  useRowGuard(120_000)
   const configDir = temp()
   const project = join(configDir, "projects", "-workspace")
   const path = join(project, `${SESSION}.jsonl`)

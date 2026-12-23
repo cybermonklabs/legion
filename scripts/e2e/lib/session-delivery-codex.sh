@@ -33,24 +33,26 @@ real_codex_problem=""
 
 # real_codex_fetch: the platform package of the Codex release .codex-pin names, as
 # bazel/ci_tools.bzl's npm_pinned_tarball fetches it: from the npm registry's address for that
-# tarball, held to its sha512 integrity, which MODULE.bazel's codex_linux_amd64 holds for linux-x64
-# and .codex-pin's second word for linux-arm64. @openai/codex itself is only a launcher that finds
-# this package's binary, so the binary is what runs. Sets real_codex_bin, real_codex_version,
+# tarball, held to its sha512 integrity, which the codex_linux_amd64 pin holds for linux-x64 and
+# .codex-pin's second word for linux-arm64. The pin stands in MODULE.bazel or a file it includes,
+# so all of them are read. @openai/codex itself is only a launcher that finds this package's
+# binary, so the binary is what runs. Sets real_codex_bin, real_codex_version,
 # real_codex_platform, real_codex_integrity and real_codex_reported.
 real_codex_fetch() {
-  local pin_integrity triple url archive digest release=$work/codex-release
+  local pin_integrity triple url archive digest release=$work/codex-release modules
   read -r real_codex_version pin_integrity _ <"$repo_root/.codex-pin" || refuse "could not read $repo_root/.codex-pin"
   [[ "$real_codex_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || refuse ".codex-pin names '$real_codex_version', not a version"
   case $(uname -m) in
   x86_64)
     real_codex_platform=linux-x64 triple=x86_64-unknown-linux-musl
-    real_codex_integrity=$(sed -n "/name = \"codex_linux_amd64\"/,/^)/s/.*\"${real_codex_version//./\\.}\": \"\\(sha512-[^\"]*\\)\".*/\\1/p" "$repo_root/MODULE.bazel")
+    mapfile -t modules < <(sed -n 's#^include("//\([^:"]*\):\([^"]*\)")$#\1/\2#p' "$repo_root/MODULE.bazel")
+    real_codex_integrity=$(sed -s -n "/name = \"codex_linux_amd64\"/,/^)/s/.*\"${real_codex_version//./\\.}\": \"\\(sha512-[^\"]*\\)\".*/\\1/p" "$repo_root/MODULE.bazel" "${modules[@]/#/$repo_root/}")
     ;;
   aarch64 | arm64) real_codex_platform=linux-arm64 triple=aarch64-unknown-linux-musl real_codex_integrity=$pin_integrity ;;
   *) refuse "Codex $real_codex_version publishes no Linux build for $(uname -m)" ;;
   esac
   [[ "$real_codex_integrity" == sha512-* ]] ||
-    refuse "no sha512 integrity for @openai/codex@$real_codex_version-$real_codex_platform: MODULE.bazel's codex_linux_amd64 holds linux-x64's, .codex-pin's second word linux-arm64's"
+    refuse "no sha512 integrity for @openai/codex@$real_codex_version-$real_codex_platform: the codex_linux_amd64 pin of MODULE.bazel or a file it includes holds linux-x64's, .codex-pin's second word linux-arm64's"
   url="https://registry.npmjs.org/@openai/codex/-/codex-$real_codex_version-$real_codex_platform.tgz"
   archive=$release/codex-$real_codex_version-$real_codex_platform.tgz
   mkdir -p "$release/home" "$release/codex-home" "$release/tmp"
