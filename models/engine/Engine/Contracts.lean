@@ -900,12 +900,16 @@ def WaitDeliveryDebt {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
   ∀ m ≥ n, ∀ attempt,
     (∀ k ≥ m, ∃ j ≥ k, DeliveryOpportunity r j key duty attempt) → DeliveryOutcome r b m key duty
 
+/-- This edge removes the currency of the same reader, regardless of
+whether another reader is already running afterwards. -/
+def ReaderDepartsAt (before after : RuleRunner.State) (key : EscalationKey) (attempt : SessionId) : Prop :=
+  (world before).currentArchitect key attempt ∧ ¬ (world after).currentArchitect key attempt
+
 /-- Actual loss of a live reader before its first read of this duty keeps
 the same debt and clock with its replacement or its admitted person wait. -/
 def DepartedDutyAt {rules : Rules} (r : Runner rules) (b : Boundary) (n m : Nat)
     (key : EscalationKey) (duty : DutyId) (attempt : SessionId) : Prop :=
-  (world (r.state m)).currentArchitect key attempt ∧
-    ¬ (world (r.state (m + 1))).currentArchitect key attempt ∧
+  ReaderDepartsAt (r.state m) (r.state (m + 1)) key attempt ∧
     (∀ h, n ≤ h → h ≤ m → ¬ ReadDuty r b h duty key attempt) ∧
     DutyOpen (r.state (m + 1)) key duty ∧ DutyClock (r.state (m + 1)) duty = DutyClock (r.state n) duty ∧
     (ArchitectOwed (r.state (m + 1)) key ∨
@@ -1069,8 +1073,10 @@ def WakeAnswerDrainExit {rules : Rules} (r : Runner rules) (k epoch : Nat) (key 
                   res ∈ (fleet (r.state t)).occupied) ∧
                 ((CutoverRunAt (r.state j) key (epoch + 2) res ∧ DutyOpen (r.state j) key (.work owed) ∧
                   ((r.state j).native.drain.ledger (timed (r.state j)) key.issue).epoch = epoch + 2 ∧
-                  (ArchitectOwed (r.state j) key ∨ ∃ attempt,
-                    (world (r.state j)).currentArchitect key attempt ∧ ActiveDeliveryReader (r.state j) key attempt)) ∨
+                  (ArchitectOwed (r.state j) key ∨
+                    (∃ attempt, (world (r.state j)).currentArchitect key attempt ∧ ActiveDeliveryReader (r.state j) key attempt) ∨
+                    ∃ wait, RegisteredWait (r.state j) key wait ∧
+                      (world (r.state j)).dispatch.personAnswers wait = none)) ∨
                   CutoverTerminalExit r j key (epoch + 2) res)))))
 
 /-- Explicit cancellation settles its exact ticket without losing the answer
@@ -1266,47 +1272,6 @@ def ArchitectCutoverExit {rules : Rules} (r : Runner rules) (n fence : Nat) (key
             (((fleet (r.state n)).engine.retries key).getD {}).nextAt
       else LegacyDeciderOwns r (m + 1) key)
 
-def ExecutableDuty {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
-    (key : EscalationKey) : Prop :=
-  let s := r.state n
-  PendingGrant r n key ∨
-  (ArchitectOwed s key ∧ ∃ m ≥ n, IssueReplaced r m key ∨ LiveRelease r m key ∨
-    (JointLaunchAvailability r b (.architect key) →
-      ∃ id ticket, SubmittedStart r b m id ticket ∧ ticket.key = key) ∨
-    (∃ ask, CurrentWait (r.state m) key ask ∧ (world (r.state m)).dispatch.personAnswers ask = none) ∨
-    ArchitectCutoverExit r n m key) ∨
-  (∃ id ticket, (timed s).starts id = some ticket ∧ ticket.key = key ∧ (timed s).results id = none ∧
-    (world s).daemon.attempts id = some ⟨key, ticket.role, .pending⟩ ∧
-    (SettlementDue r b n id ticket → ∃ m ≥ n, StartSettled r b m id ticket)) ∨
-  (∃ ask, RegisteredWait s key ask ∧ (world s).dispatch.personAnswers ask = some () ∧
-    (WakeResponsibilityEnds r n key ask ∨
-      (JointWakeAvailability r n key ask → ∃ m ≥ n, ExactNativeWake r n m key ask))) ∨
-  (∃ id req, (fleet s).finalRequests id = some req ∧ req.key = key ∧ (fleet s).finalReplies id = none ∧
-    ∃ m ≥ n, Seen r m (.base (.terminal (.answer id))) ∧
-      (fleet (r.state m)).finalRequests id = some req ∧ (fleet (r.state m)).finalReplies id = none ∧
-      (fleet (r.state (m + 1))).finalReplies id ≠ none) ∨
-  (∃ id req, (fleet s).workRequests id = some req ∧ (fleet s).workReplies id = none ∧
-    (match req with
-      | .deliver report => ∃ a, (world s).agents.reports report = some a ∧ a.key = key
-      | .commit _ decision => decision.key = key) ∧
-    ∃ m ≥ n, ∃ reply, Seen r m (.base (.work (.answer id))) ∧
-      (fleet (r.state m)).workRequests id = some req ∧ (fleet (r.state m)).workReplies id = none ∧
-      (fleet (r.state (m + 1))).workReplies id = some reply ∧
-      WorkReplyValid (world (r.state m)) (world (r.state (m + 1))) req reply) ∨
-  (∃ attempt, (world s).currentArchitect key attempt ∧
-    ((∃ id, DutyOpen s key id ∧ (DeliveryOutcome r b n key id ∨ DepartedDuty r b n key id attempt)) ∨
-      (b.awaitingChoice n key ∧
-      ∃ m ≥ n, b.choiceAction m key ∨ IssueReplaced r m key ∨
-        LiveRelease r m key ∨
-        (ArchitectOwed (r.state m) key ∧ (JointLaunchAvailability r b (.architect key) →
-          ∃ k ≥ m, ∃ id ticket, ticket.key = key ∧ id ≠ attempt ∧ SubmittedStart r b k id ticket)))) ∧
-    (timed s).current key) ∨
-  (∃ id, WorkerOwed s key id ∧ ∃ m ≥ n, IssueReplaced r m key ∨
-    (JointLaunchAvailability r b (.worker key id) →
-      ∃ ticket, Seen r m (.worker key id) ∧ SubmittedStart r b m id ticket ∧
-        ticket.key = key ∧ ticket.role = .worker)) ∨
-  PendingChoice r n key
-
 def ParentDue (s : RuleRunner.State) (b : Boundary) (k : ParentDutyKey) : Prop :=
   k.current (world s) ∧ (fleet s).hasAdmittedSlot k.parent ∧
   (fleet s).engine.firstOrRearmed k (timed s).now ∧
@@ -1411,10 +1376,17 @@ def SilentDutyCutover {rules : Rules} (r : Runner rules) (n : Nat) (key : Escala
                   (r.owner j = .dispatch ∧ (world (r.state (j + 1))).dispatch.decided id ≠ none) ∨
                   CutoverTerminalExit r j key installed res)))))
 
+/-- Ending this reader for another duty leaves the queried duty with the
+replacement. Same-duty silence replacement has its own clock guard. -/
+def SilenceDepartureAction (event : RuleRunner.Event) (id : Nat) (attempt : SessionId) : Prop :=
+  timedEvent event = some (.base (.engine (.engine (.attemptEnded attempt)))) ∨
+  timedEvent event = some (.base (.engine (.failedAttempt attempt))) ∨
+  ∃ other, other ≠ id ∧ event = .replaceSilent other attempt
+
 def ArchitectDepartedWithDebt {rules : Rules} (r : Runner rules) (b : Boundary) (n id : Nat)
     (owed : OwedRecord) (attempt : SessionId) : Prop :=
-  (Seen r n (.base (.engine (.engine (.attemptEnded attempt)))) ∨
-    Seen r n (.base (.engine (.failedAttempt attempt)))) ∧
+  SilenceDepartureAction (r.event n) id attempt ∧
+  ReaderDepartsAt (r.state n) (r.state (n + 1)) owed.key attempt ∧
   NativeSilentArchitect (r.state n) owed.key attempt ∧
   (world (r.state (n + 1))).daemon.attempts attempt = some ⟨owed.key, .architect, .ended⟩ ∧
   (world (r.state n)).dispatch.obligations id = some owed ∧
@@ -1517,9 +1489,34 @@ def LateDutyCutover {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
     | .a1 => ∃ row, (world (r.state (settled + 1))).dispatch.issues key.issue = some row ∧
         row.key key.issue = key ∧ row.modeEpoch = generation ∧ row.stepless = false
 
-/-- Dispatch opens this exact duty after the covered installation of its
-current legacy decider. Old duties in the native fence snapshot do not
-use this exclusion, nor do duties opened while the switch was draining. -/
+/-- A source born during the drain belongs to its installed legacy
+decider without a disposition under the old fence. A later native
+installation ends this exclusion. -/
+def LateSourceInstalledInLegacy {rules : Rules} (r : Runner rules) (source n : Nat)
+    (key : EscalationKey) (duty : DutyId) (debt : NativeDutyDrain.Debt) : Prop :=
+  ∃ fence settled old owner target abort res, fence < source ∧ source < settled ∧ settled < n ∧
+    IssueFenceAt r key.issue old fence owner target ∧ CutoverRunAt (r.state fence) key old res ∧
+    let address : NativeDutyDrain.Address := (key.issue, old, duty.native)
+    (∀ k, fence < k → k ≤ settled →
+      CutoverRunAt (r.state k) key (old + 1) res ∧ IssueDrainPhase (r.state k) key.issue owner target ∧
+      ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).epoch = old + 1 ∧
+      (r.state k).native.dutyDrain.snapshots address = none ∧
+      (r.state k).native.dutyDrain.proposals address = none ∧
+      (r.state k).native.dutyDrain.dispositions address = none) ∧
+    CutoverConclusion r settled key.issue (old + 1) owner target abort ∧
+    (if abort then owner else target) = .a1 ∧
+    CutoverRunAt (r.state (settled + 1)) key (if abort then old + 2 else old + 1) res ∧
+    NativeDutyDrain.source (timed (r.state (settled + 1))) duty.native = some debt ∧
+    (r.state (settled + 1)).native.dutyDrain.dispositions address = none ∧
+    (r.state (settled + 1)).native.dutyDrain.successors address = none ∧
+    (∀ k, settled < k → k ≤ n →
+      res ∈ (fleet (r.state k)).occupied ∧ (timed (r.state k)).current key ∧
+      ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).phase ≠ .active .a2) ∧
+    LegacyDeciderOwns r n key
+
+/-- Dispatch opens this exact duty under the current legacy decider or
+during a drain that installs it. A native fence snapshot uses its
+separate exact carry disposition instead. -/
 def LegacyDutySource {rules : Rules} (r : Runner rules) (n : Nat)
     (key : EscalationKey) (duty : DutyId) : Prop :=
   ∃ source < n, ∃ debt,
@@ -1527,12 +1524,33 @@ def LegacyDutySource {rules : Rules} (r : Runner rules) (n : Nat)
     NativeDutyDrain.source (timed (r.state source)) duty.native = none ∧
     NativeDutyDrain.source (timed (r.state (source + 1))) duty.native = some debt ∧
     DutyOpen (r.state n) key duty ∧ DutyClock (r.state n) duty = some (debt.since, debt.deadline) ∧
-    LegacyDeciderOwns r n key (some source)
+    (LegacyDeciderOwns r n key (some source) ∨ LateSourceInstalledInLegacy r source n key duty debt)
+
+/-- The exact duty carried into A1 stays on the same run and reservation
+through the reverse drain. Its conclusion either leaves it with A1 or
+restores native service for that duty and clock. -/
+def LegacyCarriedReverseDrain {rules : Rules} (r : Runner rules) (b : Boundary) (carried n : Nat)
+    (key : EscalationKey) (duty : DutyId) (res : Admission.Reservation) (debt : NativeDutyDrain.Debt) : Prop :=
+  ∃ fence settled old abort returned, carried < fence ∧ fence < n ∧ n ≤ settled ∧
+    IssueFenceAt r key.issue old fence .a1 .a2 ∧ CutoverRunAt (r.state fence) key old res ∧
+    (∀ k, fence < k → k ≤ settled →
+      CutoverRunAt (r.state k) key (old + 1) res ∧ IssueDrainPhase (r.state k) key.issue .a1 .a2 ∧
+      ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).epoch = old + 1) ∧
+    (∀ k, n ≤ k → k ≤ settled →
+      DutyOpen (r.state k) key duty ∧ DutyClock (r.state k) duty = some (debt.since, debt.deadline)) ∧
+    CutoverConclusion r settled key.issue (old + 1) .a1 .a2 abort ∧
+    CutoverRunAt (r.state (settled + 1)) key (if abort then old + 2 else old + 1) res ∧
+    DutyOpen (r.state (settled + 1)) key duty ∧
+    NativeDutyDrain.source (timed (r.state (settled + 1))) duty.native = some returned ∧
+    returned.key = key ∧ returned.since = debt.since ∧ returned.deadline = debt.deadline ∧
+    (∀ stamp, debt.nudged = some stamp → returned.nudged = some stamp) ∧
+    (if abort then LegacyDeciderOwns r (settled + 1) key
+      else InstalledNativeDutySettlement r b (settled + 1) key duty (old + 1) res returned)
 
 /-- The native fence had this open duty. The covered switch installed its
 recorded carry under A1 before the observation cut. Native responsibility
 has not resumed since then, even if this is the first executable cut. -/
-def LegacyCarriedDuty {rules : Rules} (r : Runner rules) (n : Nat)
+def LegacyCarriedDuty {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
     (key : EscalationKey) (duty : DutyId) : Prop :=
   ∃ fence settled old res snapshot debt, fence < settled ∧ settled < n ∧
     IssueFenceAt r key.issue old fence .a2 .a1 ∧ CutoverRunAt (r.state fence) key old res ∧
@@ -1551,17 +1569,61 @@ def LegacyCarriedDuty {rules : Rules} (r : Runner rules) (n : Nat)
     (∀ k, settled < k → k ≤ n →
       res ∈ (fleet (r.state k)).occupied ∧ (timed (r.state k)).current key ∧
       ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).phase ≠ .active .a2) ∧
-    DutyClock (r.state n) duty = some (debt.since, debt.deadline) ∧ LegacyDeciderOwns r n key
+    DutyClock (r.state n) duty = some (debt.since, debt.deadline) ∧
+    (LegacyDeciderOwns r n key ∨ LegacyCarriedReverseDrain r b settled n key duty res debt)
 
 def LiveDelivery {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   ∀ n key duty attempt, FirstExecutable r n key duty → (world (r.state n)).currentArchitect key attempt →
     ¬ LegacyDutySource r n key duty →
     DeliveryOutcome r b n key duty ∨ DepartedDuty r b n key duty attempt ∨ DutyModeDisposition r n key duty ∨
-      LateDutyCutover r b n key duty ∨ LegacyCarriedDuty r n key duty
+      LateDutyCutover r b n key duty ∨ LegacyCarriedDuty r b n key duty
 
 def r9A {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   StartProgress r b ∧ ReleaseGap r b ∧ ReadyFrameService r b ∧ WorkSubmission r ∧ OutboxProgress r ∧
   SourceAtomic r b ∧ ReportAtomic r ∧ LiveDelivery r b ∧ FreshDelivery r b
+
+def ExecutableDuty {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
+    (key : EscalationKey) : Prop :=
+  let s := r.state n
+  PendingGrant r n key ∨
+  (ArchitectOwed s key ∧ ∃ m ≥ n, IssueReplaced r m key ∨ LiveRelease r m key ∨
+    (JointLaunchAvailability r b (.architect key) →
+      ∃ id ticket, SubmittedStart r b m id ticket ∧ ticket.key = key) ∨
+    (∃ ask, CurrentWait (r.state m) key ask ∧ (world (r.state m)).dispatch.personAnswers ask = none) ∨
+    ArchitectCutoverExit r n m key) ∨
+  (∃ id ticket, (timed s).starts id = some ticket ∧ ticket.key = key ∧ (timed s).results id = none ∧
+    (world s).daemon.attempts id = some ⟨key, ticket.role, .pending⟩ ∧
+    (SettlementDue r b n id ticket → ∃ m ≥ n, StartSettled r b m id ticket)) ∨
+  (∃ ask, RegisteredWait s key ask ∧ (world s).dispatch.personAnswers ask = some () ∧
+    (WakeResponsibilityEnds r n key ask ∨
+      (JointWakeAvailability r n key ask → ∃ m ≥ n, ExactNativeWake r n m key ask))) ∨
+  (∃ id req, (fleet s).finalRequests id = some req ∧ req.key = key ∧ (fleet s).finalReplies id = none ∧
+    ∃ m ≥ n, Seen r m (.base (.terminal (.answer id))) ∧
+      (fleet (r.state m)).finalRequests id = some req ∧ (fleet (r.state m)).finalReplies id = none ∧
+      (fleet (r.state (m + 1))).finalReplies id ≠ none) ∨
+  (∃ id req, (fleet s).workRequests id = some req ∧ (fleet s).workReplies id = none ∧
+    (match req with
+      | .deliver report => ∃ a, (world s).agents.reports report = some a ∧ a.key = key
+      | .commit _ decision => decision.key = key) ∧
+    ∃ m ≥ n, ∃ reply, Seen r m (.base (.work (.answer id))) ∧
+      (fleet (r.state m)).workRequests id = some req ∧ (fleet (r.state m)).workReplies id = none ∧
+      (fleet (r.state (m + 1))).workReplies id = some reply ∧
+      WorkReplyValid (world (r.state m)) (world (r.state (m + 1))) req reply) ∨
+  (∃ attempt, (world s).currentArchitect key attempt ∧
+    ((∃ id, DutyOpen s key id ∧
+        (DeliveryOutcome r b n key id ∨ DepartedDuty r b n key id attempt ∨
+          DutyModeDisposition r n key id ∨ LateDutyCutover r b n key id ∨ LegacyCarriedDuty r b n key id)) ∨
+      (b.awaitingChoice n key ∧
+      ∃ m ≥ n, b.choiceAction m key ∨ IssueReplaced r m key ∨
+        LiveRelease r m key ∨
+        (ArchitectOwed (r.state m) key ∧ (JointLaunchAvailability r b (.architect key) →
+          ∃ k ≥ m, ∃ id ticket, ticket.key = key ∧ id ≠ attempt ∧ SubmittedStart r b k id ticket)))) ∧
+    (timed s).current key) ∨
+  (∃ id, WorkerOwed s key id ∧ ∃ m ≥ n, IssueReplaced r m key ∨
+    (JointLaunchAvailability r b (.worker key id) →
+      ∃ ticket, Seen r m (.worker key id) ∧ SubmittedStart r b m id ticket ∧
+        ticket.key = key ∧ ticket.role = .worker)) ∨
+  PendingChoice r n key
 
 def r9B {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   (∀ n key x, Working (r.state n) key → (world (r.state n)).dispatch.issues key.issue = some x →
@@ -3681,14 +3743,37 @@ def r12_19_obligationDecision (mutant : Rules) : Prop :=
       (world (r.state m)).dispatch.decided w.1 = none ∧
       ∀ req, (fleet (r.state m)).workRequests req = some (.commit w.1 w.2.2) →
         (fleet (r.state m)).workReplies req ≠ some .preconditionFailed)
+structure DecisionIntentProbe where
+  transport : Nat
+  obligation : Nat
+  clock : OwedRecord
+  decision : AuthoredDecision
+
+def DecisionIntentProbe.pending (w : DecisionIntentProbe) (s : RuleRunner.State) : Prop :=
+  (fleet s).workRequests w.transport = some (.commit w.obligation w.decision) ∧
+  (fleet s).workReplies w.transport = none ∧
+  (world s).dispatch.obligations w.obligation = some w.clock ∧ w.clock.key = w.decision.key ∧
+  (world s).agents.decisions w.obligation = some w.decision ∧
+  (world s).dispatch.decided w.obligation = none ∧
+  (world s).dispatch.work w.decision.key.issue w.decision.request = none
+
 def r12_19_decisionIntent (mutant : Rules) : Prop :=
   ExactControl mutant DurableLife true
-    (fun r b n (w : Nat × OwedRecord × ActionId) => AtReboot r n ∧
-      (world (r.state n)).dispatch.obligations w.1 = some w.2.1 ∧
-      (world (r.state n)).dispatch.decided w.1 ≠ none ∧ b.actionOf w.2.1.key.issue w.1 w.2.2 ∧
-      ∀ m < n, ¬ b.actionIntent m w.2.1.key.issue w.2.2)
-    (fun _ b n w => ∃ m ≥ n, b.actionIntent m w.2.1.key.issue w.2.2)
-    (fun r b n w => ∀ m ≥ n, ¬ IssueReplaced r m w.2.1.key ∧ ¬ b.actionIntent m w.2.1.key.issue w.2.2)
+    (fun r b n (w : DecisionIntentProbe) =>
+      (∃ reboot < n, AtReboot r reboot ∧ ∀ m, reboot ≤ m → m ≤ n → w.pending (r.state m)) ∧
+      (DispatchDuty.commit w.obligation w.decision).effect.ready (world (r.state n)) ∧
+      ∀ m < n, ¬ b.actionIntent m w.decision.key.issue (.worker w.decision.request))
+    (fun r b n w => Seen r n (.base (.work (.answer w.transport))) ∧
+      (world (r.state (n + 1))).dispatch.decided w.obligation = some w.decision.work ∧
+      (fleet (r.state (n + 1))).workReplies w.transport = some .committed ∧
+      b.actionIntent n w.decision.key.issue (.worker w.decision.request))
+    (fun r b n w => Seen r n (.base (.work (.answer w.transport))) ∧
+      (world (r.state (n + 1))).dispatch.decided w.obligation = some w.decision.work ∧
+      (fleet (r.state (n + 1))).workReplies w.transport = some .committed ∧
+      (world (r.state (n + 1))).dispatch.work w.decision.key.issue w.decision.request = none ∧
+      b.actionOf w.decision.key.issue w.obligation (.worker w.decision.request) ∧
+      ∀ m ≥ n, ¬ IssueReplaced r m w.decision.key ∧
+        ¬ b.actionIntent m w.decision.key.issue (.worker w.decision.request))
 /-- Positive scenario: a final refusal completes the old intent, not the issue. -/
 def RefusedCloseKeepsEpoch (r : Runner Original) (input : InputTrace) (n : Nat)
     (id : Nat) (key : EscalationKey) : Prop :=
