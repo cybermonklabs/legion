@@ -54,6 +54,8 @@ const outboxHoldRecheck = 100 * time.Millisecond
 
 var errOutboxRowHeld = errors.New("held by the outbox's test hold until it lets the row through")
 
+const corePointLaneTimer supervise.TimerKind = "core_point_lane"
+
 // timers is the clock the lanes' timers are armed on: the outbox's, or the wall clock for an outbox
 // a test built by hand without one.
 func (r *outbox) timers() supervise.Clock {
@@ -412,7 +414,12 @@ func (r *outbox) runGranted(ctx context.Context, lane *outboxLane, kinds []recor
 			drained = false
 		case ok:
 			later = true
-			*next = clock.AfterFunc(at.Sub(now), func() { r.wakeLaneTimer(lane) })
+			wake := func() { r.wakeLaneTimer(lane) }
+			if held, test := r.coreClock.(supervise.KindClock); test && lane.key.Lane == record.LaneCorePoint {
+				*next = held.AtKind(corePointLaneTimer, at, wake)
+			} else {
+				*next = clock.AfterFunc(at.Sub(now), wake)
+			}
 		}
 	}
 	return drained, later, false

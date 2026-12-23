@@ -2,9 +2,6 @@ package main
 
 import "testing"
 
-// This file holds the unit test of gitIsolated (git_commit.go), apart from git_isolated_test.go,
-// which names nothing the change adds and so compiles and runs at the base too.
-
 // gitIsolated answers for each value as git 2.47.3 reads it, measured with `git config --get` of a
 // key that only the file GIT_CONFIG_SYSTEM names sets, under GIT_CONFIG_NOSYSTEM=<value>: true
 // where git skips that file, and false where it reads it or dies on the value (`bad boolean

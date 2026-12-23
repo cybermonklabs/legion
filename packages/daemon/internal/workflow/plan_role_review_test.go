@@ -89,14 +89,11 @@ func TestAReviewStepOfARoleOfAPlanGetsTheCommitTheReviewBeforeItRead(t *testing.
 // range. A valid head for the current entry is the control.
 func TestAPlanRolesReviewStepMovesNoCommitOutsideItsFences(t *testing.T) {
 	t.Parallel()
-	// stepCommitZ is the commit the implementer pushes after the critic's second completion.
 	const stepCommitZ = "4444444444444444444444444444444444444444"
 	for _, tc := range []struct {
-		name   string
-		commit string
-		// zero has the critic's second completion carry entry 0, not the entry its row stands on.
-		zero bool
-		// taskless takes the entry's task off the critic's row before its second completion.
+		name     string
+		commit   string
+		zero     bool
 		taskless bool
 		want     string
 	}{

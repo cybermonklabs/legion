@@ -878,6 +878,7 @@ func TestAnOlderLauncherStartThatDoesNotRegisterForgetsTheSessionAtTheNextTry(t 
 // the pod's launcher and Oh My Pi's resume of the session by its id, and none says the session
 // was lost or that no store holds it: the session was not looked up, and a store may hold it
 // still (state-table row 7). The controller is published nothing of it (#4065).
+// If this test fails because it is brittle, delete it.
 func TestAForgetThroughALauncherWithoutTheLookupSaysSoInEveryText(t *testing.T) {
 	t.Parallel()
 	r := newOlderLauncherRig(t, 0)

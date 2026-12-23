@@ -73,14 +73,6 @@ func TestAReviewSubmissionTargetsThePullRequestOfTheEntryItsClaimServes(t *testi
 	}
 }
 
-// twoTasksOfOneClaim records LEGION-213 with a plan of two tasks, e and c, each one step of role
-// (testing for the tester, review for the reviewer) that role's claim works, and no attestation. For
-// the reviewer, each task also has its own branch and its own open pull request on acme/widgets, e's
-// #51 and c's #52, which each run names from its start. The issue is seeded in implementing, so the
-// seed's own run is the implementer's and the claim runs only the runs below. The claim's run of e's
-// step 1 started at entry 1, and the claim works that entry's task. Its run of c's step 1 started
-// later, at entry 2, and is open; no task of it reached the claim. With reentered, e's run of entry 1
-// has ended and e's step 1 was entered again at entry 3, whose run started after c's and ended too.
 func twoTasksOfOneClaim(t *testing.T, role claim.Role, reentered bool) (*harness, *factRecorder, liveClaim) {
 	t.Helper()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)

@@ -39,7 +39,6 @@ export function caretParagraph(state: EditorState): ResolvedPos | undefined {
   if (empty && $head.parent.type === state.schema.nodes.paragraph) return $head;
 }
 
-/** An empty paragraph, or a slash query with the caret at its end. */
 export function slashQuery({ parent, parentOffset }: ResolvedPos): string | undefined {
   const size = parent.content.size;
   if (size === 0) return "";
@@ -56,9 +55,7 @@ function paragraphForTable(state: EditorState) {
   const index = $head.index(depth);
   try {
     if ($head.node(depth).canReplaceWith(index, index + 1, table)) return $head;
-  } catch {
-    // A collaborative edit can leave a typed block off its content rule.
-  }
+  } catch {}
 }
 
 export function tableFitsAt(state: EditorState): boolean {
@@ -110,7 +107,6 @@ export function tableItems(state: EditorState): TableItem[] {
   return rect ? ITEMS.filter((item) => allowed(rect, item)) : [];
 }
 
-/** Promote a body row without changing the text, inline nodes or marks in its cells. */
 export function promotedHeader(
   body: ProseMirrorNode,
   priorHeader?: ProseMirrorNode
@@ -124,7 +120,6 @@ export function promotedHeader(
   return table_header_row.create(body.attrs, cells, body.marks);
 }
 
-/** The transaction `command` would dispatch in `state`, dispatching nothing. */
 export function capture(command: Command, state: EditorState): Transaction | undefined {
   let captured: Transaction | undefined;
   command(state, (tr) => {
@@ -141,7 +136,6 @@ function selectCell(tr: Transaction, tableStart: number, row: number, column: nu
 }
 
 function finishAtCell(tr: Transaction, cellPos: number): Transaction {
-  // The position in the cell's paragraph, past the cell and paragraph open tokens.
   tr.setSelection(TextSelection.create(tr.doc, cellPos + 2));
   // ProseMirror's own transaction flag: it shows the cell where the reader's pick put the caret.
   return closeHistory(tr).scrollIntoView();
@@ -198,7 +192,6 @@ export function tableItemTransaction(
   return tr && selectCell(tr, tableStart, row, column);
 }
 
-/** Dispatches `tr`, where there is one, as an undo step of its own. */
 export function run(view: EditorView, tr: Transaction | undefined): boolean {
   if (!tr) return false;
   dispatchAsOwnUndoStep(view, tr);

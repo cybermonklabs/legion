@@ -42,8 +42,6 @@ func TestTheBootWritesNoEntryOfAClose(t *testing.T) {
 	notClosedByItself(t, rig, waitRoot)
 }
 
-// storedEntry is key's stored entry and the generation it was stamped in, as the row's JSON holds
-// them.
 func storedEntry(t *testing.T, rig *waitRig, key string) (time.Time, uint64) {
 	t.Helper()
 	var stored struct {

@@ -45,9 +45,8 @@ func TestASettlementOfAChildTellsTheArchitectThatOwnsIt(t *testing.T) {
 		state  supervise.ClaimState
 		at     phase.Phase
 		status string
-		// owner is the issue whose architect is told; roles are the child's roles told after it.
-		owner string
-		roles []claim.Role
+		owner  string
+		roles  []claim.Role
 	}{
 		{"its architect working", supervise.StateWorking, phase.Testing, "testing", child, []claim.Role{claim.RoleTester, claim.RoleImplementer}},
 		{"its architect working, in accepting", supervise.StateWorking, phase.Accepting, "needs_review", child, []claim.Role{claim.RoleImplementer}},

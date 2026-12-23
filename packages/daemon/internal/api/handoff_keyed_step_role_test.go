@@ -44,8 +44,6 @@ func TestAKeyedClaimCompletesTheStepOfItsOtherRoleAsThatRole(t *testing.T) {
 	}
 }
 
-// retiredKeyedReviewer uses the handoff harness to record both tasks and their run entries, then
-// retires the tester claim's tester and reviewer deliveries through its live machine.
 func retiredKeyedReviewer(t *testing.T) (*harness, *factRecorder, liveClaim) {
 	t.Helper()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
@@ -121,8 +119,6 @@ func retiredKeyedReviewer(t *testing.T) (*harness, *factRecorder, liveClaim) {
 	if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: keyed.token}); err != nil {
 		t.Fatalf("retire the reviewer's entry 2: %v", err)
 	}
-	// Both the in-memory machine and a restarted reader have no pending delivery to hide a
-	// role-blind retired fallback behind.
 	for _, c := range []supervise.Claim{machine.Claim(), h.stored(keyed.token)} {
 		if c.Pending != nil || c.ServedEntry != 4 || c.RoleEntries[claim.RoleReviewer] != (supervise.RoleEntry{Given: 2, Served: 2}) {
 			t.Fatalf("after the reviewer task retired the claim holds %+v, own served entry %d, reviewer %+v; want no task, own 4, reviewer given 2 served 2",
@@ -161,8 +157,6 @@ func TestARetiredKeyedClaimsCompletionAndOwedReadTheStepEntry(t *testing.T) {
 		run.Claim != keyed.token || run.Role != claim.RoleReviewer || run.Entry.Entry != 2 {
 		t.Fatalf("the reviewer's entry run = %+v, want its stored run of task b step 2 at entry 2 under %s", run, keyed.token)
 	}
-	// The completion names the reviewer's entry, level with its run's, which the workflow core's
-	// entry rule takes; the claim's own served entry, the tester's 4, is not what it names.
 	if entry != run.Entry.Entry || c.ServedEntry == run.Entry.Entry {
 		t.Fatalf("the completion names entry %d against the run's %d, with the claim's own served entry %d; want the run's entry, not the claim's own",
 			entry, run.Entry.Entry, c.ServedEntry)

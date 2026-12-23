@@ -9,13 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// waitingLineState is a state whose admission line holds three members — a root a person has
-// answered, a root whose first phase has never started, and a member a Dispatch link blocks,
-// which stands in the line like any other — beside an issue holding a slot and a closed issue
-// the line does not name. Each member carries the place the projection gave it and the line's
-// own fields beside it: the answered root stands in the returned part, with the moment its work
-// came back and the row it kept through the wait, and the two roots that have never started
-// stand in the starting part, with the ranks that placed them there and no row at all.
 func waitingLineState() State {
 	admittedAt := time.Date(2026, 11, 8, 9, 0, 0, 0, time.UTC)
 	answeredAt := admittedAt.Add(-time.Hour)
@@ -50,11 +43,6 @@ func waitingLineState() State {
 	}
 }
 
-// waitingLinesServed is the place of every issue of a state body that carries one, by issue key.
-// The key is read by name (WaitingLineField) and an issue without it is in no entry, because
-// whether the key is on the wire at all is what the strip is read by: a reader below
-// waitingLineContract is to be served no such key, whether its own schema would refuse one it
-// does not name or quietly drop it.
 func waitingLinesServed(t *testing.T, body []byte) map[string]WaitingLineView {
 	t.Helper()
 	places := make(map[string]WaitingLineView)
@@ -68,11 +56,6 @@ func waitingLinesServed(t *testing.T, body []byte) map[string]WaitingLineView {
 	return places
 }
 
-// issueKeyServed is the raw JSON of one key of every issue of a state body that carries it, by
-// issue key: the one read behind every test of this package that asks what reached the wire
-// (waitingLinesServed above, waitingLineFieldsServed and whysServed). An issue without the key
-// is in no entry, because whether the key is on the wire at all is the question each of them
-// puts.
 func issueKeyServed(t *testing.T, body []byte, name string) map[string]json.RawMessage {
 	t.Helper()
 	var state struct {
@@ -126,11 +109,6 @@ func TestTheWaitingLinePlaceIsServedOnEachIssue(t *testing.T) {
 	}
 }
 
-// mergeWaitsServed is what every issue of a state body that carries a `mergeWait` waits on, by
-// issue key. The key is read by name (MergeWaitField) and an issue without it is in no entry,
-// because whether the key is on the wire at all is what the strip is read by: a reader below
-// mergeWaitContract is to be served no such key, whether its own schema would refuse one it does
-// not name or quietly drop it.
 func mergeWaitsServed(t *testing.T, body []byte) map[string]MergeWaitView {
 	t.Helper()
 	var state struct {
