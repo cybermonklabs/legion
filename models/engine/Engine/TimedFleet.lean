@@ -49,6 +49,9 @@ structure State where
   refusalDuties : Table RefusalAddress RefusalDuty := fun _ => none
   refusalDecisions : Table RefusalAddress RefusalDecision := fun _ => none
   drainReleaseStarts : Bool := true
+  /-- Fleet records immediately before the latest actual reboot. Only the
+  recovery controls inspect this snapshot. -/
+  recoverySnapshot : Option Fleet.State := none
 
 inductive Event where
   | base (event : Fleet.Action) | tick
@@ -163,15 +166,39 @@ private def workRefusalKey (next : Fleet.State) (key : EscalationKey) : Option E
     | none => none
   | _ => none
 
+private def State.recoveryAfter (s : State) : Fleet.Action → Option Fleet.State
+  | .engine (.engine .reboot) => some s.fleet
+  | _ => s.recoverySnapshot
+
 def State.afterBase (s : State) (e : Fleet.Action) (next : Fleet.State) : State :=
   match newRefusal e next with
   | some (address, key) =>
     { s with fleet := next
-             refusalDuties := put s.refusalDuties address (some ⟨key, s.now + s.startLimit⟩) }
-  | none => { s with fleet := next }
+             refusalDuties := put s.refusalDuties address (some ⟨key, s.now + s.startLimit⟩)
+             recoverySnapshot := s.recoveryAfter e }
+  | none => { s with fleet := next, recoverySnapshot := s.recoveryAfter e }
 
 theorem afterBaseFleet (s : State) (e : Fleet.Action) (next : Fleet.State) :
     (s.afterBase e next).fleet = next := by
+  unfold State.afterBase
+  split <;> rfl
+
+def State.eraseRecovery (s : State) : State :=
+  { s with recoverySnapshot := none }
+
+@[simp] theorem afterBaseRebootSnapshot (s : State) (next : Fleet.State) :
+    (s.afterBase (.engine (.engine .reboot)) next).recoverySnapshot = some s.fleet := rfl
+
+theorem afterBaseEngine (s : State) (action : V7.Action) (next : Fleet.State)
+    (notReboot : action ≠ .engine .reboot) :
+    s.afterBase (.engine action) next = { s with fleet := next } := by
+  cases action <;> try rfl
+  case engine e =>
+    cases e <;> first | rfl | exact (notReboot rfl).elim
+
+theorem eraseAfterBaseRebase (s : State) (snapshot : Option Fleet.State) (e : Fleet.Action) (next : Fleet.State) :
+    (State.afterBase {s with recoverySnapshot := snapshot} e next).eraseRecovery =
+      (s.afterBase e next).eraseRecovery := by
   unfold State.afterBase
   split <;> rfl
 
@@ -262,6 +289,43 @@ theorem projectsFleet {s t : State} {p : Part} {e : Event} (step : Step s p e t)
   | assumption
   | exact .clock _
   | exact failureProjects _ _ _ _ (by assumption)
+
+/-- No ordinary timed guard or result other than the snapshot depends on
+the input snapshot. The owner and event stay fixed. -/
+theorem Step.rebaseRecovery {s t : State} {p : Part} {e : Event} (move : Step s p e t)
+    (snapshot : Option Fleet.State) :
+    ∃ next, Step { s with recoverySnapshot := snapshot } p e next ∧ next.eraseRecovery = t.eraseRecovery := by
+  cases move
+  case base =>
+    exact ⟨_, .base _ _ _ _ (by assumption) (by assumption) (by assumption), eraseAfterBaseRebase _ snapshot _ _⟩
+  case tick => exact ⟨_, .tick _, rfl⟩
+  case start => exact ⟨_, .start _ _ _ _ (by assumption) (by assumption) (by assumption)
+    (by assumption) (by assumption), rfl⟩
+  case worker => exact ⟨_, .worker _ _ _ _ (by assumption) (by assumption) (by assumption), rfl⟩
+  case send => exact ⟨_, .send _ _ _ _ (by assumption) (by assumption), rfl⟩
+  case connected => exact ⟨_, .connected _ _ _ _ (by assumption) (by assumption) (by assumption), rfl⟩
+  case timeout => exact ⟨_, .timeout _ _ _ (by assumption) (by assumption), rfl⟩
+  case runtimeRefused => exact ⟨_, .runtimeRefused _ _ _ (by assumption) (by assumption), rfl⟩
+  case retire => exact ⟨_, .retire _ _ _ _ (by assumption) (by assumption) (by assumption), rfl⟩
+  case beginRelease => exact ⟨_, .beginRelease _ _ _ _ (by assumption) (by assumption), rfl⟩
+  case finishRelease => exact ⟨_, .finishRelease _ _ _ _ (by assumption) (by assumption), rfl⟩
+  case parentDelivered => exact ⟨_, .parentDelivered _ _ _ _ (by assumption) (by assumption) (by assumption), rfl⟩
+  case refusalDecided => exact ⟨_, .refusalDecided _ _ _ _ _ _ _ (by assumption) (by assumption)
+    (by assumption) (by assumption) (by assumption) (by assumption), rfl⟩
+
+theorem Step.recoveryEnabled {s : State} {p : Part} {e : Event} (snapshot : Option Fleet.State) :
+    (∃ next, Step { s with recoverySnapshot := snapshot } p e next) ↔ ∃ next, Step s p e next := by
+  constructor
+  · rintro ⟨_, move⟩
+    obtain ⟨next, step, _⟩ := move.rebaseRecovery s.recoverySnapshot
+    cases s
+    exact ⟨next, step⟩
+  · rintro ⟨_, move⟩
+    obtain ⟨next, step, _⟩ := move.rebaseRecovery snapshot
+    exact ⟨next, step⟩
+
+#print axioms Step.rebaseRecovery
+#print axioms Step.recoveryEnabled
 
 structure Run where
   state : Nat → State

@@ -119,12 +119,21 @@ theorem reportObligationControl :
       good.fleet.engine.world.dispatch.obligations 3 = some ⟨⟨0, 0⟩, 0, 1⟩ ∧
       bad.fleet.engine.world.dispatch.obligations 3 = none := by
   obtain ⟨enqueue, commit, _, owed⟩ := reportCommitWithNoArchitect
-  have mutant := TimedFleet.Audit.MoveWith.dropsReportObligation submitted accepted 5 4 report
-     rfl rfl rfl rfl commit
-  have reboot : TimedFleet.Step submitted .daemon (.base (.engine (.engine .reboot))) submitted :=
+  let recovered := { submitted with recoverySnapshot := some submitted.fleet }
+  have reboot : TimedFleet.Step submitted .daemon (.base (.engine (.engine .reboot))) recovered :=
     .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.reboot _) rfl) trivial trivial) trivial trivial
-  exact ⟨_, _, _, .next (.next (.next .initial (.native enqueue)) (.native reboot)) (.native commit),
-    .next (.next (.next .initial (.native enqueue)) (.native reboot)) mutant, rfl, rfl, owed, rfl⟩
+  obtain ⟨answered, actual, same⟩ := commit.rebaseRecovery (some submitted.fleet)
+  have fleetSame := congrArg TimedFleet.State.fleet same
+  change answered.fleet = accepted.fleet at fleetSame
+  have written : answered.fleet.engine.world.dispatch.recordedReports 4 = some report := by
+    rw [fleetSame]
+    rfl
+  have mutant := TimedFleet.Audit.MoveWith.dropsReportObligation recovered answered 5 4 report
+     rfl rfl rfl written actual
+  refine ⟨_, _, _, .next (.next (.next .initial (.native enqueue)) (.native reboot)) (.native actual),
+    .next (.next (.next .initial (.native enqueue)) (.native reboot)) mutant, written, written, ?_, rfl⟩
+  rw [fleetSame]
+  exact owed
 
 private def workerEnded : TimedFleet.State :=
   let world := submitted.fleet.engine.world

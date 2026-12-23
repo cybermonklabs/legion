@@ -104,9 +104,12 @@ private def root : EscalationKey := ⟨0, 0⟩
 private theorem worldStep {s : State} {p : Part} {e : V6.Event} {w : World}
     (move : Move s.fleet.engine.world p e w) (current : V7.Event.currentV7 e = true)
     (allowed : Fleet.allowCore (.engine e)) (gate : s.fleet.engineGate (.engine e))
-    (ordinary : regular (.engine (.engine e))) (guard : s.baseGuard (.engine (.engine e))) :
+    (ordinary : regular (.engine (.engine e))) (guard : s.baseGuard (.engine (.engine e)))
+    (notReboot : e ≠ .reboot := by intro h; cases h) :
     Step s p (.base (.engine (.engine e))) (withWorld s w) := by
-  cases e <;> exact .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ move current) allowed gate) ordinary guard
+  cases e <;> first
+  | exact .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ move current) allowed gate) ordinary guard
+  | exact (notReboot rfl).elim
 
 private def create (s : State) (i : IssueId) : State :=
   let w := s.fleet.engine.world
