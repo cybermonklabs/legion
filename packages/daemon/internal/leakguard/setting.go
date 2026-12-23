@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -67,7 +69,7 @@ const CheckerVar = "LEGION_LEAK_CHECKER_MANIFEST_SHA256"
 // from its module's source. In a role's environment it names the one pair the
 // role may run: a role's shim starts no agent unless the install holds that pair, built from the
 // install's own module (Installed), and the guard refuses a write whose check holds any other, and
-// copies the pair it read beside the four files it runs (Guard.sharedCheck, privateCopy), so the
+// copies the pair beside the manifest files it runs (Guard.sharedCheck, privateCopy), so the
 // check loads its code from that copy and compiles nothing. No runtime sets it: the pod's launcher
 // does, over whatever a start carried. Both runtimes refuse it in an operator's environment and as
 // a provider key (runtime/sandbox's and runtime/tmux's launcherOwned), the tmux runtime refuses it
@@ -79,21 +81,23 @@ const BytecodeCheckerVar = "LEGION_LEAK_CHECKER_BYTECODE_SHA256"
 // under a deployment that runs a shared leak check.
 func configured(env []string) bool { return value(env, CheckerVar) != "" }
 
-// ManifestFiles are the files the check's manifest digest covers, in the order it hashes them: the
-// set the check's own install procedure installs into a home and records a sha256 of each of
-// (`home_files` in its INSTALL.md). They are every file the guard runs or the check reads when it
-// runs — the launcher script, which execs the program; the program; and the must-pass lines its
-// self-test reads — and its README, which the procedure installs beside them.
-var ManifestFiles = []string{checkName, checkProgram, "README.md", "must-pass-lines.txt"}
+const gitleaksConfig = "gitleaks.toml"
 
-// Manifest is the manifest digest of the files read answers for ManifestFiles: for each file, in
-// that order, the line `sha256sum` prints of it — its sha256 in lowercase hex, two spaces, its
-// name, a newline — and the sha256, in lowercase hex, of those lines together. It is what
-// `(cd <dir> && sha256sum public-leak-check.sh public_leak_check.py README.md must-pass-lines.txt)
-// | sha256sum` prints of a directory holding the check, so an operator computes the setting's value
-// with that one line. A file read cannot answer is an error naming it.
-func Manifest(read func(name string) ([]byte, error)) (string, error) {
-	return manifestFromSHA256(func(name string) ([sha256.Size]byte, error) {
+// ManifestFiles returns the ordered home manifest of a shared check tag, as listed in
+// agent-infra's shared/leakcheck/install-files.txt. An empty tag uses the legacy manifest.
+func ManifestFiles(tag string) []string {
+	files := []string{checkName, checkProgram, "README.md", "must-pass-lines.txt", gitleaksConfig}
+	version, named := strings.CutPrefix(tag, "leak-check-v")
+	if n, err := strconv.ParseUint(version, 10, 64); named && err == nil && n >= 69 {
+		return files
+	}
+	return files[:4]
+}
+
+// Manifest hashes the sha256sum lines of the tag's home files in install order.
+// A file read cannot answer is an error naming it.
+func Manifest(tag string, read func(name string) ([]byte, error)) (string, error) {
+	return manifestFromSHA256(ManifestFiles(tag), func(name string) ([sha256.Size]byte, error) {
 		body, err := read(name)
 		if err != nil {
 			return [sha256.Size]byte{}, err
@@ -105,9 +109,9 @@ func Manifest(read func(name string) ([]byte, error)) (string, error) {
 // manifestFromSHA256 writes the sha256sum line of each named digest in ManifestFiles' order and
 // hashes those lines together. It keeps Manifest and the streamed digest of a served tarball on
 // the same formula without retaining a second copy of its files.
-func manifestFromSHA256(read func(name string) ([sha256.Size]byte, error)) (string, error) {
+func manifestFromSHA256(files []string, read func(name string) ([sha256.Size]byte, error)) (string, error) {
 	var lines strings.Builder
-	for _, name := range ManifestFiles {
+	for _, name := range files {
 		sum, err := read(name)
 		if err != nil {
 			return "", fmt.Errorf("%s: %w", name, err)
@@ -147,7 +151,7 @@ func readManifestFile(dir, name string) ([]byte, error) {
 	return rolefile.Read(filepath.Join(dir, name), manifestFileLimit)
 }
 
-// heldCheck is a check as one read of its four files took them (readHeldCheck): each file's bytes
+// heldCheck is a check as one read of its manifest files took them (readHeldCheck): each file's bytes
 // by its name, their manifest digest, and the directory they were read from. A guard under a
 // deployment's digest runs these bytes and no others (Guard.sharedCheck, privateCopy), and
 // `legion gh`'s checked-only read hashes its program from them (provenCheck), so nothing written
@@ -296,19 +300,27 @@ func readHeldBytecode(dir, spec string, program []byte) (*heldBytecode, error) {
 	return &heldBytecode{cacheTag: tag, pyc: pyc, sums: sums}, nil
 }
 
-// readHeldCheck reads the four files of the check that runs at check, in its directory
+// readHeldCheck reads the manifest files of the check that runs at check, in its directory
 // (runningCheckDir), each as readManifestFile reads it, and answers them with the manifest digest
 // of the very bytes it holds: the buffers Manifest hashed are the ones kept.
-func readHeldCheck(check string) (heldCheck, error) {
+func readHeldCheck(check, tag string) (heldCheck, error) {
 	dir, err := runningCheckDir(check)
 	if err != nil {
 		return heldCheck{}, err
 	}
-	held := heldCheck{files: make(map[string][]byte, len(ManifestFiles)), dir: dir}
-	held.digest, err = Manifest(func(name string) ([]byte, error) {
+	files := ManifestFiles(tag)
+	if tag == "" {
+		// A home install under tmux has no worker image tag. If it ships
+		// a scanner config, verify and copy it under the deployment's digest.
+		if _, err := os.Lstat(filepath.Join(dir, gitleaksConfig)); !errors.Is(err, os.ErrNotExist) {
+			files = append(files, gitleaksConfig)
+		}
+	}
+	held := heldCheck{files: make(map[string][]byte, len(files)), dir: dir}
+	held.digest, err = manifestFromSHA256(files, func(name string) ([sha256.Size]byte, error) {
 		body, err := readManifestFile(dir, name)
 		held.files[name] = body
-		return body, err
+		return sha256.Sum256(body), err
 	})
 	if err != nil {
 		return heldCheck{}, err

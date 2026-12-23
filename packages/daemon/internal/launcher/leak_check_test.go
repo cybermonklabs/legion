@@ -66,7 +66,7 @@ func packedLeakCheck(t *testing.T, launcher string) []byte {
 		leakguardtest.MustPassName: {Body: leakguardtest.MustPass, Mode: 0o644},
 		"fixtures/must-pass.bin":   {Body: string(fixture), Mode: 0o644},
 	})
-	body, _, err := leakguard.PackTarballManifest(bytes.NewReader(raw))
+	body, _, err := leakguard.PackTarballManifest(leakCheckPin, bytes.NewReader(raw))
 	if err != nil {
 		t.Fatalf("pack the test's tarball: %v", err)
 	}
@@ -203,7 +203,7 @@ func requireInstalledAt(t *testing.T, dir, pin string) {
 	if err != nil || string(recorded) != pin+"\n" {
 		t.Fatalf("the install's .installed-tag holds %q (%v), want %q", recorded, err, pin+"\n")
 	}
-	digest, err := leakguard.Manifest(func(name string) ([]byte, error) { return os.ReadFile(filepath.Join(dir, name)) })
+	digest, err := leakguard.Manifest(pin, func(name string) ([]byte, error) { return os.ReadFile(filepath.Join(dir, name)) })
 	if err != nil {
 		t.Fatalf("the install at %s holds no whole manifest: %v", dir, err)
 	}
@@ -517,7 +517,7 @@ func TestTheLeakCheckInstallRecordsItsBytecodePairForTheRolesItStarts(t *testing
 	if got := c.bytecodeChecker(); got != want {
 		t.Fatalf("the launcher recorded the pair %q, want %q", got, want)
 	}
-	digest, err := leakguard.Manifest(func(name string) ([]byte, error) { return os.ReadFile(filepath.Join(dir, name)) })
+	digest, err := leakguard.Manifest(leakCheckPin, func(name string) ([]byte, error) { return os.ReadFile(filepath.Join(dir, name)) })
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -122,7 +122,7 @@ const ghOwnManifest = "the check's own manifest digest"
 // ghManifestOf is the manifest digest (leakguard.Manifest) of the stand-in check at check.
 func ghManifestOf(t *testing.T, check string) string {
 	t.Helper()
-	digest, err := leakguard.Manifest(func(name string) ([]byte, error) {
+	digest, err := leakguard.Manifest("", func(name string) ([]byte, error) {
 		return os.ReadFile(filepath.Join(filepath.Dir(check), name))
 	})
 	if err != nil {
