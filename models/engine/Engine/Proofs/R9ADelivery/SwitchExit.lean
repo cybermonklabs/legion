@@ -1,0 +1,249 @@
+import Engine.Contracts
+
+namespace Engine.V7.Contracts.Proofs.R9ADelivery
+
+open Engine.V6
+
+private theorem dutyRecordEdge {rules : Rules} {s t : RuleRunner.State} {p issue old native record}
+    (step : RuleRunner.Step rules s p (.dutyDrain issue old native record) t) :
+    s.dutyDrainMayRecord issue old native record ∧
+    t.native.dutyDrain = s.native.dutyDrain.record issue old native record := by
+  cases step
+  exact ⟨by assumption, rfl⟩
+
+/-- A non-carry record is a final disposition on the exact admitted old epoch and address.
+It is not inferred from a fence, a proposal, or the installation of another owner. -/
+theorem directDutySwitchExit {rules : Rules} {r : Runner rules} {n m fence old : Nat}
+    {key : EscalationKey} {duty : DutyId} {record : NativeDutyDrain.Disposition}
+    (fenced : DutyFenceAt r key.issue old fence) (late : n ≤ m) (during : fence < m)
+    (taken : r.event m = .dutyDrain key.issue old duty.native record)
+    (same : record.debt.key = key)
+    (clock : DutyClock (r.state n) duty = some (record.debt.since, record.debt.deadline))
+    (final : record.conclusion ≠ .carry)
+    (noSuccessor : (r.state m).native.dutyDrain.successors (key.issue, old, duty.native) = none) :
+    DutyModeDispositionAt r n key duty old fence := by
+  obtain ⟨canRecord, recorded⟩ := dutyRecordEdge (r.nativeStepAt m _ taken (by intro _ h; cases h))
+  obtain ⟨_, _, epoch, clean, target, draining, _⟩ := canRecord
+  refine ⟨fenced, m, late, during, ⟨epoch, target, draining⟩, record, taken, same, clock,
+    Or.inl ⟨final, ⟨clean, ?_⟩, ?_⟩⟩
+  · rw [recorded]
+    cases shape : record.conclusion <;> simp_all [NativeDutyDrain.State.record, put]
+  · rw [recorded]
+    cases shape : record.conclusion <;> simp_all [NativeDutyDrain.State.record]
+
+/-- Writing a carry only records its proposal. The final disposition and installed successor
+are still absent when they were absent before that edge. -/
+theorem carryProposalIsNotInstallation {rules : Rules} {s t : RuleRunner.State} {p issue old native record}
+    (step : RuleRunner.Step rules s p (.dutyDrain issue old native record) t)
+    (carry : record.conclusion = .carry) :
+    t.native.dutyDrain.proposals (issue, old, native) = some record ∧
+    t.native.dutyDrain.dispositions = s.native.dutyDrain.dispositions ∧
+    t.native.dutyDrain.successors = s.native.dutyDrain.successors := by
+  rw [(dutyRecordEdge step).2]
+  simp [NativeDutyDrain.State.record, carry, put]
+
+#print axioms directDutySwitchExit
+#print axioms carryProposalIsNotInstallation
+
+private theorem nativeDrainWritesDutyLedger {rules : Rules} {s t : RuleRunner.State} {p issue event}
+    (step : RuleRunner.Step rules s p (.drain event) t) (boundAt : event.cutoverIssue = some issue) :
+    t.native.dutyDrain = rules.afterNativeDutyDrain s issue t.fleet event := by
+  cases step
+  expose_names
+  have eq := Option.some.inj (identified.symm.trans boundAt)
+  subst_vars
+  rfl
+
+private theorem attachedDrainWritesDutyLedger {rules : Rules} {s t : RuleRunner.State} {p issue event}
+    (step : RuleRunner.Step rules s p (.mode event) t) (boundAt : s.modeIssue = some issue) :
+    t.native.dutyDrain = rules.afterAttachedDutyDrain s issue event := by
+  cases step
+  expose_names
+  have same := Option.some.inj (bound.symm.trans boundAt)
+  subst_vars
+  rfl
+
+/-- An A2 fence takes its exact open debt from the old source table.
+This is the old typed-duty arm, not a late-source handoff. -/
+theorem nativeFenceSnapshotsExactDuty (r : Runner Original) {fence old : Nat}
+    {key : EscalationKey} {duty : DutyId} {limits : NativeTiming.Limits}
+    (configured : (r.state fence).native.limits = some limits)
+    (fenced : DutyFenceAt r key.issue old fence)
+    (current : (timed (r.state fence)).current key)
+    (owed : DutyOpen (r.state fence) key duty) :
+    ∃ debt, debt.key = key ∧ DutyClock (r.state fence) duty = some (debt.since, debt.deadline) ∧
+      (r.state (fence + 1)).native.dutyDrain.snapshots (key.issue, old, duty.native) = some debt := by
+  let before := r.state fence
+  obtain ⟨debt, keyEq, clock, stored⟩ :
+      ∃ debt, debt.key = key ∧ DutyClock before duty = some (debt.since, debt.deadline) ∧
+        NativeDutyDrain.source (timed before) duty.native = some debt := by
+    cases duty with
+    | work id =>
+      obtain ⟨d, found, exactKey, _⟩ := owed
+      refine ⟨⟨key, d.since, d.deadline, (world before).daemon.nudged id⟩, rfl, ?_, ?_⟩
+      · change ((world before).dispatch.obligations id).map _ = _
+        rw [found]
+        rfl
+      · change ((world before).dispatch.obligations id).map _ = _
+        rw [found]
+        change some (⟨d.key, d.since, d.deadline, (world before).daemon.nudged id⟩ : NativeDutyDrain.Debt) = _
+        rw [exactKey]
+    | refusal id =>
+      obtain ⟨d, found, exactKey, _⟩ := owed
+      refine ⟨⟨key, 0, d.nextBy, none⟩, rfl, ?_, ?_⟩
+      · change (before.fleet.refusalDuties id).map _ = _
+        rw [found]
+        rfl
+      · change (before.fleet.refusalDuties id).map _ = _
+        rw [found]
+        change some (⟨d.key, 0, d.nextBy, none⟩ : NativeDutyDrain.Debt) = _
+        rw [exactKey]
+    | parent parent =>
+      obtain ⟨exactKey, _, ⟨d, found⟩, _, _⟩ := owed
+      refine ⟨⟨key, d.owedSince, d.deadline, none⟩, rfl, ?_, ?_⟩
+      · change ((fleet before).engine.owed parent).map _ = _
+        rw [found]
+        rfl
+      · change ((fleet before).engine.owed parent).map _ = _
+        rw [found, exactKey]
+        rfl
+  have nativeOwed : NativeDuties.Open before.fleet debt.key duty.native := by
+    rw [keyEq]
+    cases duty <;> exact owed
+  have eligible : NativeDutyDrain.eligible before.fleet key.issue duty.native = some debt :=
+    NativeDutyDrain.eligibleOfSource stored (congrArg EscalationKey.issue keyEq)
+      (keyEq.symm ▸ current) nativeOwed
+  obtain ⟨phase, modeEpoch, target, event⟩ := fenced
+  have frame : (r.state (fence + 1)).native.dutyDrain =
+      before.native.dutyDrain.fence before.fleet key.issue .a2 old false := by
+    rcases event with taken | ⟨attachment, taken⟩
+    · have step := r.nativeStepAt fence _ taken (by intro _ h; cases h)
+      have uniform : r.policy fence = Original := by simp [Runner.policy]
+      rw [uniform] at step
+      rw [nativeDrainWritesDutyLedger step rfl]
+      change Original.afterDutyDrain before key.issue
+        (before.native.drain.ledger before.fleet key.issue).phase
+        (before.native.drain.ledger before.fleet key.issue).epoch (some none) = _
+      rw [phase, modeEpoch]
+      have beforeConfig : before.native.limits = some limits := configured
+      simp [RuleRunner.Rules.afterDutyDrain, beforeConfig]
+    · have step := r.nativeStepAt fence _ taken (by intro _ h; cases h)
+      have uniform : r.policy fence = Original := by simp [Runner.policy]
+      rw [uniform] at step
+      have agree := step.attachedControlAgreesAtPhaseEdge configured attachment rfl
+      rw [attachedDrainWritesDutyLedger step attachment]
+      change Original.afterDutyDrain before key.issue before.mode.phase before.mode.epoch (some none) = _
+      rw [← agree.1, ← agree.2.1, phase, modeEpoch]
+      have beforeConfig : before.native.limits = some limits := configured
+      simp [RuleRunner.Rules.afterDutyDrain, beforeConfig]
+  refine ⟨debt, keyEq, clock, ?_⟩
+  rw [frame]
+  simp [NativeDutyDrain.State.fence, eligible]
+
+#print axioms nativeFenceSnapshotsExactDuty
+
+private theorem a2ConclusionWritesExactDuties (r : Runner Original) {whereAt issue old : Nat}
+    {target : OpaqueModeDrain.Mode} {abort : Bool} {limits : NativeTiming.Limits}
+    (configured : (r.state whereAt).native.limits = some limits)
+    (cutover : CutoverConclusion r whereAt issue (old + 1) .a2 target abort) :
+    (r.state (whereAt + 1)).native.dutyDrain =
+      (r.state whereAt).native.dutyDrain.conclude (timed (r.state whereAt)) issue .a2 old
+        (if abort then .a2 else target) (if abort then old + 2 else old + 1) := by
+  obtain ⟨_, label, phase, stamp, _⟩ := cutover
+  unfold IssueDrainPhase at phase
+  have uniform : r.policy whereAt = Original := by simp [Runner.policy]
+  cases abort <;> rcases label with taken | ⟨attached, taken⟩
+  · have step := r.nativeStepAt whereAt _ taken (by intro _ h; cases h)
+    rw [uniform] at step
+    rw [nativeDrainWritesDutyLedger step rfl]
+    simp [RuleRunner.Rules.afterNativeDutyDrain, RuleRunner.Rules.afterDutyDrain, phase, stamp, configured]
+  · have step := r.nativeStepAt whereAt _ taken (by intro _ h; cases h)
+    rw [uniform] at step
+    have agree := step.attachedControlAgreesAtPhaseEdge configured attached rfl
+    rw [attachedDrainWritesDutyLedger step attached]
+    simp [RuleRunner.Rules.afterAttachedDutyDrain, RuleRunner.Rules.afterDutyDrain,
+      ← agree.1, ← agree.2.1, phase, stamp, configured]
+  · have step := r.nativeStepAt whereAt _ taken (by intro _ h; cases h)
+    rw [uniform] at step
+    rw [nativeDrainWritesDutyLedger step rfl]
+    simp [RuleRunner.Rules.afterNativeDutyDrain, RuleRunner.Rules.afterDutyDrain, phase, stamp, configured]
+  · have step := r.nativeStepAt whereAt _ taken (by intro _ h; cases h)
+    rw [uniform] at step
+    have agree := step.attachedControlAgreesAtPhaseEdge configured attached rfl
+    rw [attachedDrainWritesDutyLedger step attached]
+    simp [RuleRunner.Rules.afterAttachedDutyDrain, RuleRunner.Rules.afterDutyDrain,
+      ← agree.1, ← agree.2.1, phase, stamp, configured]
+
+/-- A carry proposal is credited only when a covered switch from the
+same drain records the final disposition and installs the same debt. -/
+theorem nativeCarrySettlesAtExactConclusion (r : Runner Original) {n fence proposed settled old : Nat}
+    {key : EscalationKey} {duty : DutyId} {debt : NativeDutyDrain.Debt}
+    {target : OpaqueModeDrain.Mode} {abort : Bool} {limits : NativeTiming.Limits}
+    (configured : (r.state settled).native.limits = some limits)
+    (fenced : DutyFenceAt r key.issue old fence) (later : n ≤ proposed) (during : fence < proposed)
+    (draining : DutyDrainAt (r.state proposed) key.issue old)
+    (selected : r.event proposed = .dutyDrain key.issue old duty.native ⟨debt, .carry⟩)
+    (fresh : (r.state proposed).native.dutyDrain.proposals (key.issue, old, duty.native) = none)
+    (clock : DutyClock (r.state n) duty = some (debt.since, debt.deadline)) (same : debt.key = key)
+    (concludesLater : proposed < settled)
+    (cutover : CutoverConclusion r settled key.issue (old + 1) .a2 target abort)
+    (unwritten : (r.state settled).native.dutyDrain.dispositions (key.issue, old, duty.native) = none)
+    (uninstalled : (r.state settled).native.dutyDrain.successors (key.issue, old, duty.native) = none)
+    (resolution : (r.state settled).native.dutyDrain.resolve (timed (r.state settled)) key.issue old duty.native =
+      some ⟨debt, .carry⟩)
+    (source : NativeDutyDrain.source (timed (r.state (settled + 1))) duty.native = some debt)
+    (installedRow : ∃ row, (world (r.state (settled + 1))).dispatch.issues key.issue = some row ∧
+      row.key key.issue = key ∧ row.modeEpoch = (if abort then old + 2 else old + 1) ∧
+      NativeDrain.issueMode row = (if abort then .a2 else target)) :
+    DutyModeDispositionAt r n key duty old fence := by
+  have edge := r.nativeStepAt proposed _ selected (by intro _ h; cases h)
+  obtain ⟨written, _⟩ := carryProposalIsNotInstallation edge rfl
+  have installed : DutyInstallAt r key.issue old settled (if abort then .a2 else target)
+      (if abort then old + 2 else old + 1) := by
+    obtain ⟨_, label, phase, stamp, _⟩ := cutover
+    cases abort
+    · exact ⟨⟨stamp, target, phase⟩, Or.inl ⟨rfl, label⟩⟩
+    · exact ⟨⟨stamp, target, phase⟩, Or.inr ⟨rfl, rfl, label⟩⟩
+  have actual := a2ConclusionWritesExactDuties r configured cutover
+  obtain ⟨recorded, successor⟩ := NativeDutyDrain.State.concludesTypedDuty
+    (owner := if abort then .a2 else target) (installed := if abort then old + 2 else old + 1)
+    unwritten uninstalled resolution
+  refine ⟨fenced, proposed, later, during, draining, ⟨debt, .carry⟩, selected, same, clock,
+    Or.inr ⟨rfl, fresh, written, settled, concludesLater, ⟨debt, .carry⟩, ⟨unwritten, ?_⟩,
+      same, rfl, rfl, (fun _ h => h), Or.inr ⟨rfl, _, _, installed, ?_, source, installedRow⟩⟩⟩
+  · rw [actual]
+    exact recorded
+  · rw [actual]
+    exact successor
+
+#print axioms nativeCarrySettlesAtExactConclusion
+
+/-- The actual quiet A2 drain can propose a still-open frozen debt
+without advancing its original clock. The proposal is not discharging
+delivery; only the separate covered conclusion can install it. -/
+theorem frozenDutyCarryOffered (s : RuleRunner.State) (i old : Nat) (duty : NativeDuties.Duty)
+    (before current : NativeDutyDrain.Debt)
+    (config : s.native.limits.isSome)
+    (live : (s.native.drain.ledger s.fleet i).process ≠ .crashed)
+    (quiet : s.native.pendingInput = none)
+    (drain : DutyDrainAt s i old)
+    (frozen : s.native.dutyDrain.cut s.fleet i .a2 old duty = some before)
+    (opened : NativeDutyDrain.eligible s.fleet i duty = some current)
+    (sameKey : before.key = current.key) (since : before.since = current.since)
+    (deadline : before.deadline = current.deadline)
+    (nudge : ∀ stamp, before.nudged = some stamp → current.nudged = some stamp)
+    (noProposal : s.native.dutyDrain.proposals (i, old, duty) = none)
+    (noDisposition : s.native.dutyDrain.dispositions (i, old, duty) = none) :
+    ∃ t, let action := RuleRunner.Event.dutyDrain i old duty ⟨current, .carry⟩
+      DutyDispositionSelects i old duty s action ∧ RuleRunner.Step Original s .dispatch action t ∧
+        RuleRunner.NativeUrgency.permits Original s action := by
+  obtain ⟨epoch, target, phase⟩ := drain
+  have allowed : s.dutyDrainMayRecord i old duty ⟨current, .carry⟩ :=
+    ⟨config, live, epoch, noDisposition, target, phase,
+      Or.inl ⟨noProposal, .carry before current frozen opened ⟨sameKey, since, deadline, nudge⟩⟩⟩
+  exact ⟨_, ⟨_, rfl, allowed⟩, .dutyDrain s i old duty _ allowed,
+    Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, quiet]))⟩
+
+#print axioms frozenDutyCarryOffered
+
+end Engine.V7.Contracts.Proofs.R9ADelivery
