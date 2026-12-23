@@ -7,6 +7,7 @@ load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load("//packages/envoy/scripts:defs.bzl", "dispatch_build_test", "dispatch_next_release_build", "dispatch_tree_build")  # keep
 load(":checkout_builds.bzl", "dispatch_checkout_builds")  # keep
 load(":planted_migration_builds.bzl", "dispatch_planted_migration_builds")  # keep
+load(":test_parts.bzl", "dispatch_test_parts")  # keep
 
 # gazelle:build_tags basebuild
 # gazelle:build_tags e2e
@@ -869,16 +870,7 @@ go_tagged_test(
 )
 
 # keep
-[
-    go_test_part(
-        args = [
-            "-test.run",
-            anchored(part.cases),
-        ] + getattr(part, "args", []),
-        **part.rule
-    )
-    for part in _DISPATCH_TEST_PARTS
-]
+dispatch_test_parts(_DISPATCH_TEST_PARTS)
 
 # keep
 go_test_part(
