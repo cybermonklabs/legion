@@ -244,6 +244,10 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	if problems.stop() {
 		return boot
 	}
+	boot.Decision = resolveDecisionModel(env, problems)
+	if problems.stop() {
+		return boot
+	}
 	boot.Writing = resolveWritingSettings(env, boot.TestHooksEnabled, problems)
 	signInHasNoReader(env, boot.Embedder.Place, boot.TestHooksEnabled, problems)
 	// The dev embedder's vectors mean nothing beyond the words a text and a query share, so a
