@@ -187,3 +187,47 @@ func tablesUnreadJudged(ctx context.Context, pool *pgxpool.Pool, key string) err
 	}
 	return nil
 }
+
+// tablesTwoProbe drops the plan's error, which the tree's census table leaves to tablesPlan
+// (Translation.Later).
+// corpus: judgecarry/later-call-held-over-two-statements
+func tablesTwoProbe(ctx context.Context, pool *pgxpool.Pool, move *tablesMove) error {
+	equal, err := tablesRead(ctx, pool, move)
+	if err != nil || !equal {
+		return nil
+	}
+	return laterMapper(errLaterContended)
+}
+
+// tablesTwoWrite runs the probe of a closing move, inserts the move into the table its plan reads
+// and settles it with a statement the census cannot read, then plans every move.
+// corpus+: judgecarry/later-call-held-over-two-statements
+func tablesTwoWrite(ctx context.Context, pool *pgxpool.Pool, move *tablesMove) error {
+	if move.key == "closing" {
+		if err := tablesTwoProbe(ctx, pool, move); err != nil {
+			return err
+		}
+		if _, err := pool.Exec(ctx, `insert into moves (key) values ($1)`, move.key); err != nil {
+			return err
+		}
+		tablesSettled(ctx, pool, "settle", move.key)
+	}
+	return tablesPlan(ctx, pool, move)
+}
+
+// tablesTwoJudged holds the plan's answer as heldJudged does, though the write sends both of those
+// statements between its probe and its plan.
+// corpus+: judgecarry/later-call-held-over-two-statements
+func tablesTwoJudged(ctx context.Context, pool *pgxpool.Pool, key string) error {
+	move := &tablesMove{key: key}
+	if key == "closing" {
+		if err := tablesTwoProbe(ctx, pool, move); err != nil {
+			return err
+		}
+	}
+	held := tablesPlan(ctx, pool, move)
+	if held != nil {
+		return held
+	}
+	return nil
+}

@@ -145,8 +145,8 @@ var carryTranslations = map[SiteKey]Translation{
 			"the function literal #1 in store.Pool.queryAtCut":        "0403150d542d70a2",
 		}},
 	{Function: "api.probeEqualMove", Form: "err != nil || !plan.Equal", Ordinal: 1}: {Reason: "a plan the probe cannot make leaves its answer to planBoardMove, " +
-		"which answers that error (refuseBoardRank). The write plans after the close's settlement, which sends a statement the census cannot read " +
-		"(laterAtCall names it), so the judge holds no answer of the plan's: right after the probe it calls closeMoveAtCall, which answers the plan " +
+		"which answers that error (refuseBoardRank). The write plans after statements the census cannot read " +
+		"(laterAtCall names them), so the judge holds no answer of the plan's: right after the probe it calls closeMoveAtCall, which answers the plan " +
 		"at-call for a close that moves the issue, and returns that at-call where the write plans, after a close's p0 and close-rights refusals, as " +
 		"writeIssueAttempt plans after refuseP0BeforeSettlement and refuseUnauthorizedCloseBeforeSettlement; a close that moves nothing plans nothing. " +
 		"That the write plans the move the probe read rests on the census's matching of calls by the variables their arguments name, and on no function " +

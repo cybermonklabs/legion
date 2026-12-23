@@ -45,6 +45,7 @@ func (s *server) handleForms(w http.ResponseWriter, r *http.Request) {
 		tablesWrite(r.Context(), nil, &tablesMove{key: r.Method}),
 		tablesSettleWrite(r.Context(), nil, &tablesMove{key: r.Method}),
 		tablesUnreadWrite(r.Context(), nil, &tablesMove{key: r.Method}),
+		tablesTwoWrite(r.Context(), nil, &tablesMove{key: r.Method}),
 	} {
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -151,6 +152,9 @@ func (s *server) judgeForms(input string) (*ruleAtCall, error) {
 		return nil, err
 	}
 	if err := tablesUnreadJudged(context.Background(), nil, input); err != nil {
+		return nil, err
+	}
+	if err := tablesTwoJudged(context.Background(), nil, input); err != nil {
 		return nil, err
 	}
 	if atCall, err := tablesAtCallJudged(context.Background(), nil, input); err != nil || atCall != nil {
