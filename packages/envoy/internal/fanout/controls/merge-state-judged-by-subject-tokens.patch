@@ -1,0 +1,20 @@
+Control merge-state-judged-by-subject-tokens of fanout-v-eligibility: the core judges a merge-state
+copy by the repository its subject's owner and name tokens write, not the one its event names, so
+acme/site.io's copy is judged as acme/site_io's.
+It must fail TestAMergeStateCopyIsJudgedByTheRepositoryItsEventNames:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAMergeStateCopyIsJudgedByTheRepositoryItsEventNames$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/authority.go
++++ b/packages/envoy/internal/fanout/protocol/authority.go
+@@ -122,6 +122,11 @@ func (r eventRepo) namedBy(repository string) bool {
+ // for one that names its payload or repository under keys its readers disagree on.
+ func eventRepository(src Source, cls Classification) (eventRepo, WithheldReason) {
+ 	owner, name, named, err := githubevent.Repository(src.Subject, src.Data)
++	// Control merge-state-judged-by-subject-tokens: a merge-state copy is judged by the repository
++	// its subject's owner and name tokens write.
++	if subjectOwner, subjectName, _, _, ok := native.ParseMergeStateSubject(src.Subject); ok && named {
++		owner, name = subjectOwner, subjectName
++	}
+ 	switch {
+ 	case errors.Is(err, githubevent.ErrPrototypeKey):
+ 		return eventRepo{}, WithheldPrototypeKey

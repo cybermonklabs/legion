@@ -1,0 +1,21 @@
+Control merge-state-subject-repository-tokens of fanout-v-eligibility: githubevent.SubjectRepository
+(the listener's githubSubjectRepository) reads a merge-state copy's repository from its third and
+fourth tokens, so it names _/_ for every merge-state copy.
+It must fail TestAMergeStateCopyNamesTheRepositoryOfItsOwnerAndNameTokens:
+  go -C packages/envoy test -count=1 -run '^TestAMergeStateCopyNamesTheRepositoryOfItsOwnerAndNameTokens$' ./internal/githubevent/
+
+--- a/packages/envoy/internal/githubevent/repository.go
++++ b/packages/envoy/internal/githubevent/repository.go
+@@ -100,8 +100,10 @@ func ciRepository(payload []byte) (string, bool, error) {
+ // repository: fewer tokens, a wildcard or an empty token in either place, or _ in both of a subject
+ // that is no merge-state copy.
+ func SubjectRepository(subject string) (owner, name string, ok bool) {
+-	if owner, name, _, _, ok := native.ParseMergeStateSubject(subject); ok {
+-		return owner, name, true
++	// Control merge-state-subject-repository-tokens: the reader takes a merge-state copy's third
++	// and fourth tokens.
++	if _, _, _, _, ok := native.ParseMergeStateSubject(subject); ok {
++		return "_", "_", true
+ 	}
+ 	rest, found := strings.CutPrefix(subject, contracts.GithubTopicPrefix)
+ 	if !found {

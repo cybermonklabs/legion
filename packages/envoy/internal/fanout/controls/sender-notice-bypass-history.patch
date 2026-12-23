@@ -5,7 +5,7 @@ It must fail TestSenderNoticesUseTheSharedDecoderAtCurrentAndHistoricalPositions
 
 --- a/packages/envoy/internal/fanout/protocol/heads.go
 +++ b/packages/envoy/internal/fanout/protocol/heads.go
-@@ -6,7 +6,6 @@
+@@ -6,7 +6,6 @@ import (
  	"maps"
  	"slices"
  
@@ -13,8 +13,8 @@ It must fail TestSenderNoticesUseTheSharedDecoderAtCurrentAndHistoricalPositions
  	"github.com/sjawhar/envoy/listenerwire"
  	"github.com/sjawhar/envoy/listenerwire/native"
  )
-@@ -281,12 +280,6 @@
- 	if cls.Class == ClassGitHub {
+@@ -282,12 +281,6 @@ func (p *Partition) DecideAt(src Source, later []Source) (Result, error) {
+ 	if cls.Class == ClassGitHub || cls.Class == ClassMergeState {
  		return Result{}, ErrDecidedByAuthority
  	}
 -	if cls.Class == ClassSenderNotice && p.sessionPartition(cls.Session) {
