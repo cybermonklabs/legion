@@ -1,0 +1,13 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "testnatsbuckets",
+    srcs = ["buckets.go"],
+    importpath = "github.com/sjawhar/envoy/testnatsbuckets",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)

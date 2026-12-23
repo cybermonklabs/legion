@@ -19,12 +19,10 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
-
-	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/testnatsbuckets"
 )
 
 func main() {
@@ -48,38 +46,13 @@ func run(args []string, stdout io.Writer) error {
 	if *url == "" || flags.NArg() > 0 {
 		return fmt.Errorf("usage: fixturebuckets -url nats://127.0.0.1:<port> [-replicas N], or FIXTUREBUCKETS_URL in place of -url")
 	}
-	if strings.Contains(*url, ",") {
-		return fmt.Errorf("the URL names a list of servers (it holds a ','), and nats.go would dial any of them: a fixture provisions one server, its own, so give it that server alone")
-	}
-	server, local := bus.LoopbackNATSServer(*url)
-	if !local {
-		return fmt.Errorf("the URL names no server on this machine's loopback that fixturebuckets can read (127.0.0.1, localhost or ::1): a fixture provisions only its own server")
-	}
-	options := []nats.Option{nats.Name("fixturebuckets")}
-	const seedFile = "FIXTUREBUCKETS_NKEY_SEED_FILE"
-	if file := os.Getenv(seedFile); file != "" {
-		option, err := nats.NkeyOptionFromSeed(file)
-		if err != nil {
-			return fmt.Errorf("%s must name a readable NATS user seed file", seedFile)
-		}
-		options = append(options, option)
-	}
-	conn, err := nats.Connect(*url, options...)
+	server, err := testnatsbuckets.Provision(*url, testnatsbuckets.Options{
+		Replicas:        *replicas,
+		PrivateProjects: *privateProjects,
+		NkeySeedFile:    os.Getenv("FIXTUREBUCKETS_NKEY_SEED_FILE"),
+	})
 	if err != nil {
 		return err
-	}
-	defer conn.Close()
-	if err := bustest.Provision(conn, *replicas); err != nil {
-		return err
-	}
-	if *privateProjects {
-		js, err := conn.JetStream()
-		if err != nil {
-			return err
-		}
-		if err := bustest.ProvisionPrivateProjects(js, *replicas); err != nil {
-			return err
-		}
 	}
 	_, err = fmt.Fprintf(stdout, "provisioned the server at %s: %v and %s\n", server, bus.CopiedBuckets(), bustest.MarkerStream)
 	return err
