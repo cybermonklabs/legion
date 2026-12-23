@@ -83,7 +83,7 @@ theorem settledClockEdge (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) :
       fleet := f
       gap := some cursor
       native := s.native.captureGap s.fleet (.fleet .tick) f } :=
-    .gap s tracked move mode (Or.inl rfl) ⟨trivial, trivial⟩ drain
+    .gap s tracked move mode (Or.inl rfl) (by cases faulty <;> exact ⟨trivial, trivial⟩) drain
   have equal : {
       s with
       fleet := f
