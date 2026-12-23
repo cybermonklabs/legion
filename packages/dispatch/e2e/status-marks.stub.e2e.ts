@@ -31,6 +31,7 @@ import {
   expectDesignAudits,
 } from "./design-audits";
 import { auditControlsWithFinger, auditControlsWithMouse } from "./design-audits-controls";
+import { issueDetailsRow, openIssueDetails } from "./issue-details";
 import { withIssuePage } from "./issue-page-option";
 import { stubbed } from "./stub/stub-test";
 
@@ -414,12 +415,14 @@ async function expectBarTones(page: Page, project: string, where: string): Promi
   );
 }
 
-// Triage fix 17 on the part this pull request owns: the issue page's priority "+" in Details
-// (`features/priorities/IssuePriorityLine.tsx`) is a ghost control at the design language's one
-// control height, which the pointer sets and not the window's width - 28 px with a mouse, in a
-// narrow window too, and 36 px with a finger, on a wide screen too - with no border and no fill
-// at rest, where `main` drew an outlined 22 px square among ghost controls. With a finger it takes
-// a press anywhere on its 44 px square (`ds-control`, `styles.css`), drawn by the real stylesheet.
+// Triage fix 17 on the part this pull request owns: the issue page's priority trigger in the
+// sidebar's Advances row (`features/priorities/IssuePriorityLine.tsx`) is a ghost control at the
+// design language's one control height, which the pointer sets and not the window's width - 28 px
+// with a mouse, in a narrow window too, and 36 px with a finger, on a wide screen too - with no
+// border and no fill at rest, where `main` drew an outlined 22 px square among ghost controls. With
+// a finger it takes a press anywhere on its 44 px square (`ds-control`, `styles.css`), drawn by the
+// real stylesheet. On an issue that advances none it says "Add a priority" (step 9's review,
+// fix 29), as the seed's issue does.
 async function expectGhostPlus(
   page: Page,
   issue: string,
@@ -427,15 +430,12 @@ async function expectGhostPlus(
   where: string
 ): Promise<void> {
   await page.goto(`/issues/${issue}`);
-  // Details keeps the reader's last choice in this browser (`issue.details`), so the row opens it
-  // only where it is closed, once the header draws it.
-  const opener = page.getByRole("button", { exact: true, name: "Details" });
-  await expect(opener).toBeVisible();
-  // The control is drawn, and it writes `aria-expanded` from the choice the browser kept in the
-  // same render, so one read tells whether Details is open.
-  if ((await opener.getAttribute("aria-expanded")) !== "true") await opener.click();
-  await expect(opener).toHaveAttribute("aria-expanded", "true");
-  const plus = page.getByTestId("issue-details").getByRole("button", { name: "Edit priorities" });
+  // The sidebar stands beside the body from 1280 px, folded under the header from 761 to
+  // 1279 px, where the helper opens its fold, and after the body below that.
+  await openIssueDetails(page);
+  const plus = issueDetailsRow(page, "advances").getByRole("button", {
+    name: `Add a priority to ${issue}`,
+  });
   await expect(plus).toBeVisible();
   const look = await plus.evaluate((button) => {
     const style = getComputedStyle(button);
@@ -450,14 +450,17 @@ async function expectGhostPlus(
       words: (button.textContent ?? "").trim(),
     };
   });
-  expect.soft(look, `${where}: the priority "+"`).toEqual({
+  expect.soft(look, `${where}: the priority trigger`).toEqual({
     border: ["0px", "0px", "0px", "0px"],
     height,
-    words: "+",
+    words: "Add a priority",
   });
   const ground = await drawnColour(plus, "backgroundColor");
   expect.soft(ground.a, `${where}: the priority "+" has no fill at rest (${said(ground)})`).toBe(0);
   if (height === CONTROL_HEIGHT.coarse) {
+    // At 390 px the sidebar stands after the body, below the first screen, and the audit reads
+    // only a control in view (a square around one out of view would read what covers it).
+    await plus.scrollIntoViewIfNeeded();
     await plus.evaluate((button) => button.setAttribute("data-audit-root", ""));
     expect
       .soft(

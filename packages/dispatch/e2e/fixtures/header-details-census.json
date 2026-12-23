@@ -1,0 +1,57 @@
+[
+  {
+    "controls": ["Edit priorities"],
+    "id": "advances",
+    "label": "Advances"
+  },
+  {
+    "controls": [],
+    "id": "opened-by",
+    "label": "Opened by"
+  },
+  {
+    "controls": ["Messages default to no route"],
+    "id": "route",
+    "label": "Message route"
+  },
+  {
+    "controls": ["Subscribers: 0"],
+    "id": "subscribers",
+    "label": "Subscribers"
+  },
+  {
+    "controls": ["Referenced by (2)"],
+    "id": "referenced-by",
+    "label": "Referenced by"
+  },
+  {
+    "controls": ["HSB-1", "Edit parent issue"],
+    "id": "parent",
+    "label": "Parent"
+  },
+  {
+    "controls": ["No repository"],
+    "id": "repository",
+    "label": "Repository"
+  },
+  {
+    "controls": ["Due date of {key}", "Clear the due date of {key}"],
+    "id": "due-date",
+    "label": "Due date"
+  },
+  {
+    "controls": ["Add one in Settings"],
+    "id": "components",
+    "label": "Components"
+  },
+  {
+    "controls": ["#1051sjawhar/legion"],
+    "id": "pull-requests",
+    "label": "Pull requests"
+  },
+  {
+    "controls": ["https://example.com/header-sidebar-notes"],
+    "id": "links",
+    "label": "Links"
+  }
+]

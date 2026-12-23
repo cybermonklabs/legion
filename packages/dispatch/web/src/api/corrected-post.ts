@@ -297,6 +297,8 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   handoffs: "an issue's phase handoffs, without their bodies",
   "issue-ancestors": "the parents of the issues a listing holds: keys and titles",
   "issue-map": "one issue tree's map: cards, their arrows and the outside issues they wait on",
+  "issue-tree-chain":
+    "the keys and titles of an issue's ancestors, which the header's tree draws (`features/issue/header-ancestors.ts`): no comment and no message",
   "issue-summary": "an issue's title and status for a link's card (census C.15)",
   issues: "issue lists: keys, titles, statuses and labels",
   "issues advances": "the issues advancing a priority",

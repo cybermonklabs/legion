@@ -48,6 +48,7 @@ import {
 } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
+import { answerWaitingReads } from "../../__tests__/waiting-reads";
 import { wholeText } from "../../__tests__/whole-text";
 import {
   ApiError,
@@ -84,9 +85,7 @@ import type {
 } from "../../api/types";
 import { focusableIn, focusLost, pressMadeIn } from "../../components/focus-place";
 import { credentialPendingQuery } from "../credentials/pending";
-import { IssueHeader } from "../issue/IssueHeader";
-import { stateForIssue } from "../issue/pins";
-import { idlePriorityWrite } from "../issue-page/shared-controls-fixture";
+import { HeaderWithSidebar } from "../issue/header-host-fixture";
 import { MarginProvider } from "../margin/margin-context";
 import { issue as issueFixture, specArtifact } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -14058,28 +14057,26 @@ describe("the approval mark", () => {
     });
     // The shell already knows the project gates both steps. The older issue read does not.
     client.setQueryData(projectsQuery().queryKey, projects);
+    // Today's header counts what waits on the reader from its own reads, and draws the approval
+    // chip in its sidebar's Review group (the design's Part 2, 11.1 row 6 and 11.2).
+    const waitingReads = answerWaitingReads(issue);
     const view = render(
       <MemoryRouter>
         <QueryClientProvider client={client}>
           <MarginProvider>
-            <IssueHeader
-              documentArtifact={spec}
-              isClosed={false}
-              issue={issue}
-              priorityWrite={idlePriorityWrite}
-              state={stateForIssue(undefined, issue.key)}
-            />
+            <HeaderWithSidebar documentArtifact={spec} issue={issue} />
           </MarginProvider>
         </QueryClientProvider>
       </MemoryRouter>
     );
     try {
-      const actions = within(await screen.findByTestId("issue-state-actions"));
-      expect(actions.getAllByRole("button", { name: "Awaiting approval" })).toHaveLength(1);
-      expect(actions.queryByTestId("issue-approval-steps")).toBeNull();
+      const review = within(await screen.findByTestId("issue-review"));
+      expect(await review.findAllByRole("button", { name: "Awaiting approval" })).toHaveLength(1);
+      expect(review.queryByTestId("issue-approval-steps")).toBeNull();
     } finally {
       view.unmount();
       client.clear();
+      waitingReads();
       readProjects.mockRestore();
       readSources.mockRestore();
     }

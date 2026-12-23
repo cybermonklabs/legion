@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
 import { usersQuery } from "../../api/queries";
+import { dsGhostControlStart } from "../../components/design-controls";
 import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import { usePageWords } from "../../components/tooltips";
@@ -18,6 +19,7 @@ import {
   badgeSelectTrigger,
   badgeSelectWrapper,
 } from "./badge-select";
+import { useSidebarRefusal } from "./IssueSidebar";
 import { useIssueAssignee } from "./useIssueAssignee";
 
 /** The option that stands for nobody: the issue goes back to having no assignee. */
@@ -51,7 +53,10 @@ export function assigneeControlName(issueKey: string): string {
  *
  * `variant="header"` draws the new issue page header's shape (the prototype's `.person`): the
  * person's initial in a filled circle beside their name in the ink, or Unassigned in the quiet
- * grey. The list under it is the same either way.
+ * grey. `variant="row"` draws the same person in today's sidebar row, as a design control of the
+ * one control height (28 px with a mouse, 36 px with a finger, with its 44 px press square;
+ * `dsGhostControlStart`), whose words start on the value's column. The list under it is the same
+ * either way.
  */
 export function AssigneeControl({
   assignee: host,
@@ -62,13 +67,15 @@ export function AssigneeControl({
   assignee: string | null;
   disabled?: boolean;
   issueKey: string;
-  variant?: "badge" | "header";
+  variant?: "badge" | "header" | "row";
 }): ReactNode {
   const page = usePageWords();
   const [wanted, setWanted] = useState(false);
   const users = useQuery({ ...usersQuery(), enabled: wanted });
   const [open, setOpen] = useState(false);
   const write = useIssueAssignee(issueKey, host);
+  const refusal = write.error ?? `Could not update the assignee of ${issueKey}.`;
+  useSidebarRefusal(write.failed && write.stopped === undefined ? refusal : null);
   /** The assignee as the badge and the list draw it (`IssueFieldWrite.shown`). */
   const assignee = write.shown;
   const logins = (users.data ?? []).map((user) => user.login);
@@ -91,10 +98,13 @@ export function AssigneeControl({
   // Inside `NoTooltips` the person is a value, so it keeps `max-w-full` and breaks anywhere, and
   // its wrapper and the trigger in it narrow to the line rather than keep their width. The header
   // variant is the new page's shape alone, so it wraps on every surface.
+  // The header and row variants draw the person, an initial and a name; the row's trigger is the
+  // design control itself, in the line, where the header's lies over a 24 px wrapper.
+  const person = variant === "header" || variant === "row";
   return (
     <>
       <span
-        className={`${variant === "header" ? badgeSelectHeaderWrapper : page === null ? badgeSelectWrapper : badgeSelectPageWrapper} ${disabled ? "opacity-50" : ""}`}
+        className={`${variant === "row" ? "inline-flex min-w-0 max-w-full" : variant === "header" ? badgeSelectHeaderWrapper : page === null ? badgeSelectWrapper : badgeSelectPageWrapper} ${disabled ? "opacity-50" : ""}`}
         {...badgeReachHandlers(() => setWanted(true))}
       >
         <MultiSelect
@@ -113,17 +123,19 @@ export function AssigneeControl({
           options={[UNASSIGNED, ...people]}
           searchLabel="Search people"
           triggerClassName={
-            variant === "header"
-              ? badgeSelectHeaderTrigger
-              : page === null
-                ? badgeSelectTrigger
-                : badgeSelectPageTrigger
+            variant === "row"
+              ? `${dsGhostControlStart} min-w-0 max-w-full`
+              : variant === "header"
+                ? badgeSelectHeaderTrigger
+                : page === null
+                  ? badgeSelectTrigger
+                  : badgeSelectPageTrigger
           }
           value={value}
         >
-          {variant === "header" ? (
+          {person ? (
             <span
-              className={`inline-flex min-w-0 max-w-full items-center gap-1.5 text-sm leading-5 [overflow-wrap:anywhere] ${
+              className={`inline-flex min-w-0 max-w-full items-center ${variant === "row" ? "gap-2" : "gap-1.5"} text-sm leading-5 [overflow-wrap:anywhere] ${
                 assignee === null ? pageQuietText : pageInkText
               }`}
               {...mark}
@@ -138,7 +150,11 @@ export function AssigneeControl({
                   data-initial={assignee.charAt(0).toUpperCase()}
                 />
               )}
-              <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
+              <span
+                className={`min-w-0 ${variant === "row" ? "truncate" : "[overflow-wrap:anywhere]"}`}
+              >
+                {label}
+              </span>
             </span>
           ) : (
             <span
@@ -151,11 +167,7 @@ export function AssigneeControl({
         </MultiSelect>
       </span>
       {write.failed ? (
-        <QueryError
-          message={write.error ?? `Could not update the assignee of ${issueKey}.`}
-          onRetry={write.retry}
-          retrying={write.pending}
-        />
+        <QueryError message={refusal} onRetry={write.retry} retrying={write.pending} />
       ) : null}
     </>
   );

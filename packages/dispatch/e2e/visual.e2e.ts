@@ -366,6 +366,14 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
         maxDiffPixels: 20,
       };
       const name = `${route.name}-${colorScheme}.png`;
+      if (touchViewport?.width === 390 && route.name === "issue-spec") {
+        const value = page
+          .locator('[data-sidebar-row="Repository"] button')
+          .getByText("No repository", { exact: true });
+        await expect(value).toBeVisible();
+        const widths = await value.evaluate((label) => [label.clientWidth, label.scrollWidth]);
+        expect.soft(widths[0], `No repository fits at 390 px in ${colorScheme}`).toBe(widths[1]);
+      }
       if (touchViewport === null) {
         if (route.name === "done") {
           const times = await page

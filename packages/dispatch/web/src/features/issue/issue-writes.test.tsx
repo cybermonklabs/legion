@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for blur, submit, focus, one edit inside a single act batch, and one pick repeated inside a single act batch
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -6,13 +6,14 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import { realClock } from "../../__tests__/fake-clock";
-import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
+import { openIssueDetails, sidebarRow } from "../../__tests__/issue-details";
 import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { panelOf, pickNamed, rows } from "../../__tests__/list-picks";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
+import { answerWaitingReads } from "../../__tests__/waiting-reads";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { projectIssuesQueryKey } from "../../api/queries";
 import type { Issue, IssueDetails, IssueSummary } from "../../api/types";
@@ -137,6 +138,9 @@ function stubIssueApi() {
     api,
     "listProjectArchitectureSources"
   ).mockResolvedValue([]);
+  // The header counts what waits on the reader from its own reads, the coverage above among
+  // them (`answerWaitingReads`); these rows are about the page's writes, so nothing waits.
+  const waitingReads = answerWaitingReads(issue);
   // The server answers a PATCH with the narrow `Issue`, not `IssueDetails`: no artifacts,
   // children, or open asks. The stub mirrors that so the page is exercised against the
   // real response shape.
@@ -156,6 +160,7 @@ function stubIssueApi() {
       getIssueCoverage.mockRestore();
       listProjectArchitectureSources.mockRestore();
       patchIssue.mockRestore();
+      waitingReads();
     },
   };
 }
@@ -169,10 +174,6 @@ async function openTitleEditor(): Promise<HTMLInputElement> {
   await user.click(await screen.findByRole("button", { name: "Edit title" }));
   return (await screen.findByLabelText("Issue title")) as HTMLInputElement;
 }
-
-// A row that reads alice's identity keeps Details open for her once it opens it; each row starts
-// with it closed.
-afterEach(() => window.localStorage.removeItem(ALICE_DETAILS_KEY));
 
 async function openRouteEditor(): Promise<HTMLInputElement> {
   const existing = screen.queryByLabelText("Message route");
@@ -1880,6 +1881,7 @@ test("IssuePage sends a route that waited behind a failed status write ahead of 
 });
 
 test("IssuePage mounts the header without reading who has signed in until the assignee control is reached for", async () => {
+  const user = userEvent.setup();
   const { restore } = stubIssueApi();
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([
     { login: "alice" },
@@ -1887,7 +1889,9 @@ test("IssuePage mounts the header without reading who has signed in until the as
   ]);
   const { unmount } = renderIssuePage();
   try {
-    const control = await screen.findByRole("button", { name: pickNamed("Assignee of CORE-1") });
+    // The assignee stands in the page's sidebar now (the design's Part 2, 11.2).
+    const sidebar = await openIssueDetails(user);
+    const control = within(sidebar).getByRole("button", { name: pickNamed("Assignee of CORE-1") });
     await screen.findByRole("heading", { level: 1 });
     expect(listUsers).not.toHaveBeenCalled();
     // Focus has no user-event form; the control is reached for, never pressed.
@@ -1907,6 +1911,34 @@ test("IssuePage mounts the header without reading who has signed in until the as
   }
 });
 
+test("IssuePage saves a parent from the sidebar's Parent row", async () => {
+  const user = userEvent.setup();
+  const { patchIssue, restore } = stubIssueApi();
+  const { unmount } = renderIssuePage();
+
+  try {
+    const sidebar = await openIssueDetails(user);
+    await user.click(await screen.findByRole("button", { name: "None, set parent issue" }));
+    const parent = (await screen.findByLabelText("Parent")) as HTMLInputElement;
+    await user.click(parent);
+    await user.paste("CORE-9");
+    await user.click(screen.getByRole("button", { name: "Save parent" }));
+
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { parent: "CORE-9" }, keyedAttempt)
+    );
+    // The header's breadcrumb also names the parent, so only the sidebar's Parent row can
+    // show that this editor's save drew its link.
+    const link = (await within(sidebarRow(sidebar, "Parent")).findByRole("link", {
+      name: /^CORE-9\b/,
+    })) as HTMLAnchorElement;
+    expect(link).toHaveAttribute("href", "/issues/CORE-9");
+  } finally {
+    unmount();
+    restore();
+  }
+});
+
 // The parent's draft the same way: a Cancel while its write is out puts back the parent that
 // write carries (decision 316), and the landing gives the draft the parent it lands with, so the
 // editor opens on that parent and a Save sends nothing more.
@@ -1918,7 +1950,7 @@ test("IssuePage gives a parent draft cancelled while its write is out the parent
   const { unmount } = renderIssuePage();
 
   try {
-    await openIssueDetails(user);
+    const sidebar = await openIssueDetails(user);
     await user.click(await screen.findByRole("button", { name: "None, set parent issue" }));
     let parent = (await screen.findByLabelText("Parent")) as HTMLInputElement;
     await user.click(parent);
@@ -1936,7 +1968,9 @@ test("IssuePage gives a parent draft cancelled while its write is out the parent
     await act(async () => {
       firstSave.resolve(narrowIssue({ ...issue, parent: "CORE-9" }));
     });
-    const link = await screen.findByRole("link", { name: "CORE-9" });
+    const link = await within(sidebarRow(sidebar, "Parent")).findByRole("link", {
+      name: /^CORE-9\b/,
+    });
     expect(link).toHaveAttribute("href", "/issues/CORE-9");
     await user.click(screen.getByRole("button", { name: "Edit parent issue" }));
     parent = (await screen.findByLabelText("Parent")) as HTMLInputElement;
@@ -2011,7 +2045,7 @@ test("IssuePage clears the parent with an empty editor save", async () => {
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { parent: null }, keyedAttempt)
     );
     await screen.findByRole("button", { name: "None, set parent issue" });
-    expect(screen.queryByRole("link", { name: "CORE-9" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /^CORE-9\b/ })).not.toBeInTheDocument();
   } finally {
     unmount();
     restore();
@@ -2039,7 +2073,9 @@ test("IssuePage renders the server's reason inline when a parent save is refused
     await user.paste("CORE-9");
     await user.click(screen.getByRole("button", { name: "Save parent" }));
 
-    await screen.findByText("would create a cycle: CORE-1 → CORE-9 → CORE-1");
+    // Named by its field, as the header says every refusal of a sidebar row (the design's
+    // 11.6).
+    await screen.findByText("Parent: would create a cycle: CORE-1 → CORE-9 → CORE-1");
     expect(screen.queryByText("Could not update this issue.")).not.toBeInTheDocument();
   } finally {
     unmount();
@@ -2109,10 +2145,12 @@ test("IssuePage says what saving the parent again does after a save the reader s
     await user.click(screen.getByRole("button", { name: "Save parent" }));
     await stopTheLateWrite(queryClient);
 
+    // The header says it named by its field, as it says every refusal of a sidebar row (the
+    // design's 11.6), with the field's own submit as its Retry.
     expect(document.getElementById("issue-parent-error")?.textContent).toBe(
-      stoppedWriteNote("the new parent", "saved", {
+      `Parent: ${stoppedWriteNote("the new parent", "saved", {
         anew: "Saving it again sends it as a new write.",
-      })
+      })}Retry`
     );
   } finally {
     unmount();
