@@ -39,8 +39,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// rollRoute is a test-owned L4 route to the cluster's rendered WSS listeners. Each dial is
-// forwarded to a healthy member, without terminating TLS or changing the client's SNI.
 type rollRoute struct {
 	listener net.Listener
 	mu       sync.Mutex
@@ -350,9 +348,6 @@ func registerRollSession(t *testing.T, port int, session string) {
 	require.Equal(t, http.StatusOK, response.StatusCode, "%s", answer)
 }
 
-// This uses the listener process from clusteredhub_listener_live_test.go and the session-consumer
-// protocol exercised by cmd/listener/session_relay_test.go. The TCP route is a local stand-in for
-// the deployment's internal L4 load balancer, not evidence about a deployed route or its DNS.
 func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
@@ -403,7 +398,6 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 		require.NoError(t, err)
 		return append(env, "ENVOY_API_ALLOW_UNAUTHENTICATED=1", "NATS_NKEY_SEED_FILE="+listenerSeedFile)
 	})
-	// /healthz answers 200 "starting" before /v1 opens; registration needs the durable held.
 	_, _, reads := awaitListenerStatus(t, listener, listenerPort, `"status":"healthy"`)
 	require.NotZero(t, reads, "no /healthz answer was read while waiting for the roll listener")
 	stream := testnats.AwaitStreamCopies(t, js, bus.Stream, 3)
@@ -483,7 +477,7 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 			}
 			if err := msg.Respond([]byte("done")); err != nil {
 				measurements.recordReplyFailure()
-				return // a connection lost here leaves the durable unacknowledged; it can redeliver
+				return
 			}
 			if err := conn.FlushTimeout(5 * time.Second); err != nil {
 				measurements.recordReplyFailure()
@@ -499,8 +493,6 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 		testnats.AwaitConsumerCopies(t, js, bus.Stream, name, 3)
 	}
 
-	// Control: an acknowledged stream publish is delivered to the listener's actual session
-	// durable but cannot advance its ack floor until the WSS session sends done.
 	control := sessions[0]
 	control.holdNext.Store(true)
 	item, data := rollEnvelope(control.id, 0)
@@ -632,8 +624,6 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 	require.Empty(t, measurements.bad)
 	require.Zero(t, measurements.dupeAcks, "each publish used a new message ID")
 	require.Zero(t, badDial.Load(), "a client attempted a non-configured reconnect name")
-	// The bound a sequential roll of N servers promises: a client displaced from one member can
-	// land on a member that rolls later, so it can reconnect once per member, never more.
 	var maxReconnects int64
 	var longestDown time.Duration
 	for _, session := range sessions {

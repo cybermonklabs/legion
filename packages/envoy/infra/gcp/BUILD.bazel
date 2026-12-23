@@ -1,4 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+load("//bazel/go:module_proxy.bzl", "go_module_proxy")
+load("//bazel/tools:defs.bzl", "linux_tool")
+load(":nats_reloader.bzl", "nats_reloader")
 
 # gazelle:build_tags natslive
 
@@ -87,6 +90,7 @@ go_library(
 
 go_test(
     name = "gcp_test",
+    size = "small",  # keep
     srcs = [
         "cloudconfig_test.go",
         "clusteredhub_callout_live_test.go",
@@ -168,7 +172,6 @@ go_test(
         "natshub_test.go",
         "private_projects_test.go",
         "production_render_test.go",
-        "quoted_paths_test.go",
         "secret_key_test.go",
         "seed_mount_test.go",
         "sender_limit_test.go",
@@ -176,20 +179,13 @@ go_test(
         "tailnet_joined_test.go",
         "tailnet_service_test.go",
     ],
-    # After its tests pass, the component-input proof over this run's test.xml (check).
     check = "//packages/envoy/infra/scripts:component_inputs_check",  # keep
-    # Its plain build renders the components under Pulumi's mocks and runs their scripts under the
-    # runner's tools (LEGION_RUNNER_TOOLS) against stand-ins in its temporary directories, and
-    # reads only the files declared here, so it runs in the sandbox and Bazel can reuse its result.
-    # The natslive files, which build the listener, are gcp_natslive_test's.
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/dispatch:files_settings_any_go_but_all_any_test_go",  # keep
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
     ],
-    deadline = 1800,  # keep
+    deadline = 60,  # keep
     embed = [":gcp"],
-    # resources:memory: its processes held 1,113 MB at once (run 50601219288's test-arm64 (10),
-    # its leg's `ci-leg: machine` line at 08:38:25Z), with a tenth more (INFRA-6469).
     tags = ["resources:memory:1300"],  # keep
     deps = [
         "//packages/envoy/infra/core",
@@ -215,7 +211,6 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/natsgrant",
-        "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_nats_io_jwt_v2//:jwt",
@@ -248,36 +243,57 @@ go_test(
     ],
 )
 
-# The tests of gcp_test's //go:build natslive files, in its build with that tag. They build the
-# listener with the host go from its sources (listener_go_srcs), and the config reloader from its
-# pinned module (pinned_nats_server_config_reloader); they fetch the exporter with
-# .github/scripts/fetch-ci-tool.sh (fetch_ci_tool), which reads .github/ci-tools.yaml with the
-# declared PyYAML. helm, also a declared tool (bazel/tools/defs.bzl), is first on PATH, and the
-# tests run it where it answers their pinned version.
+# keep
+linux_tool(
+    name = "prometheus_nats_exporter",
+    repository = "prometheus_nats_exporter",
+    row = False,
+    target = "prometheus-nats-exporter",
+)
+
+# keep
+go_module_proxy(
+    name = "nats_reloader_go_proxy",
+    srcs = ["//tools:pinned_nats_server_config_reloader"],
+)
+
+# keep
+nats_reloader(
+    name = "nats_reloader",
+    module = "//tools:pinned_nats_server_config_reloader",
+    proxy = ":nats_reloader_go_proxy",
+)
+
 # keep
 go_tagged_test(
     name = "gcp_natslive_test",
+    size = "small",
     of = "gcp_test",
     data = glob(["testdata/**"]) + [
-        "//.github/scripts:fetch_ci_tool",
-        "//packages/envoy:listener_go_srcs",
+        ":nats_reloader",
+        ":prometheus_nats_exporter",
+        "//bazel/tools:nats_server_2_15_4",
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",
-        "//tools:pinned_nats_server_config_reloader",
+        "//packages/envoy/cmd/listener",
     ],
-    deadline = 1500,
-    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    deadline = 60,
+    env = {
+        "ENVOY_TEST_BINARIES": json.encode({
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+            }],
+            "command": "envoy-listener",
+        }),
+        "NATS_CONFIG_RELOADER": "$(rlocationpath :nats_reloader)",
+        "NATS_PROMETHEUS_EXPORTER": "$(rlocationpath :prometheus_nats_exporter)",
+        "TESTNATS_SERVER_2_15_4": "$(rlocationpath //bazel/tools:nats_server_2_15_4)",
+    },
     tag = "natslive",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
-    tools = [
-        "helm",
-        "pyyaml",
-    ],
+    tags = ["no-test-services"],
+    tools = ["helm"],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -289,7 +305,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [

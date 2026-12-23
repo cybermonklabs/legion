@@ -77,8 +77,6 @@ func TestMergeBotGroupSizesRender(t *testing.T) {
 	}
 }
 
-// Group sizes are ints in DispatchArgs. The raw Construct boundary must also refuse a seed
-// supplied as a string value, without including it in the refusal.
 func TestMergeBotGroupSizesRefuseSeededConstructInputs(t *testing.T) {
 	t.Parallel()
 	seed, _ := testnats.User(t)

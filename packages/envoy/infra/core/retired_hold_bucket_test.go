@@ -8,12 +8,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// No grant a hub can hold names the retired hold bucket, KV_envoy_maintenance or its keys: neither
-// a static user's set this package renders nor a grant only the auth service answers (the
-// operator's, in each phase of the writer hold, and the hold probe's). The hold lives in the
-// secrets broker's Postgres, since any NATS user with a JetStream API grant can have the server
-// store an answer over a key of a bucket. natsgrant's own TestNoGrantNamesTheRetiredHoldBucket walks
-// every grant function by its declarations; this one walks what a hub renders.
 func TestNoGrantNamesTheRetiredHoldBucket(t *testing.T) {
 	t.Parallel()
 	static := map[string]Permissions{

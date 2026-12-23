@@ -14,26 +14,17 @@ import (
 )
 
 const (
-	// dispatchFrontDoorURL is the front door's name as an origin: Dispatch's canonical address on
-	// the tailnet, and a served one beside publicOrigin.
 	dispatchFrontDoorURL = "https://example-dispatch.example-tailnet.ts.net"
-	// dispatchServedOrigin is a second address Dispatch serves, on a host Google takes in a
-	// redirect URI, so it serves beside browser sign-in.
 	dispatchServedOrigin = "https://b.example.com"
-	// dispatchFormerOrigin is an address Dispatch served before, which needs no Google callback.
 	dispatchFormerOrigin = "https://old.example.test"
 )
 
-// dispatchFrontDoorPublicOriginArgs is the default fixture, the tailnet inputs and browser
-// sign-in, with publicOrigin beside them: the canonical address a load balancer of the
-// deployment's own serves, and the front door's name a served one.
 func dispatchFrontDoorPublicOriginArgs() *gcp.DispatchArgs {
 	args := dispatchArgs()
 	args.PublicOrigin = dispatchPublicOrigin
 	return args
 }
 
-// editedDispatchArgs is base's fixture with edit applied to it.
 func editedDispatchArgs(base func() *gcp.DispatchArgs, edit func(*gcp.DispatchArgs)) func() *gcp.DispatchArgs {
 	return func() *gcp.DispatchArgs {
 		args := base()
@@ -42,15 +33,10 @@ func editedDispatchArgs(base func() *gcp.DispatchArgs, edit func(*gcp.DispatchAr
 	}
 }
 
-// dispatchArgsWith edits the default Dispatch fixture.
 func dispatchArgsWith(edit func(*gcp.DispatchArgs)) func() *gcp.DispatchArgs {
 	return editedDispatchArgs(dispatchArgs, edit)
 }
 
-// appOriginEnv is the app's envoy-dispatch environment from DISPATCH_SERVER_URL up to
-// DISPATCH_LISTEN_HOST, which follows Dispatch's addresses and its proxy ranges where
-// parentStatusRuleProjects is not set, as in every fixture here, each variable as NAME=value, in the
-// order the pod template lists them.
 func appOriginEnv(t *testing.T, m *pulumitest.Mocks) []string {
 	t.Helper()
 	var lines []string
@@ -69,16 +55,6 @@ func appOriginEnv(t *testing.T, m *pulumitest.Mocks) []string {
 	return nil
 }
 
-// The app's environment names Dispatch's canonical address in DISPATCH_SERVER_URL, its other
-// served addresses in DISPATCH_SERVED_ORIGINS and its former ones in DISPATCH_FORMER_ORIGINS, the
-// two lists right after it, each comma-joined in the order given with one trailing slash trimmed,
-// and each only where it holds an address: the variables before DISPATCH_LISTEN_HOST are exactly
-// these. With the tailnet inputs the canonical address is the front door's name, and a second
-// served address beside it leaves it so; with publicOrigin beside them publicOrigin is canonical
-// and the front door's name the first served address; without the tailnet inputs publicOrigin is
-// canonical, and in the sandbox the app's own Service, each with the lists after it. Google's
-// redirect rule holds a served address only with browser sign-in on, so a tailnet Dispatch
-// without it serves a host Google would refuse.
 func TestDispatchRendersServedAndFormerOrigins(t *testing.T) {
 	t.Parallel()
 	bothLists := func(a *gcp.DispatchArgs) {
@@ -136,10 +112,6 @@ func TestDispatchRendersServedAndFormerOrigins(t *testing.T) {
 	}
 }
 
-// The url output a consumer reads is Dispatch's canonical address, the address DISPATCH_SERVER_URL
-// names in the same render, over the wire a consumer's SDK reads it on: the front door's name with
-// the tailnet inputs, a second served address beside it changing nothing; publicOrigin beside the
-// tailnet inputs and without them; and the app's own Service in the sandbox.
 func TestDispatchUrlIsTheCanonicalAddress(t *testing.T) {
 	t.Parallel()
 	withoutTheTailnet := func(inputs map[string]property.Value) {
@@ -188,12 +160,6 @@ func TestDispatchUrlIsTheCanonicalAddress(t *testing.T) {
 	}
 }
 
-// No two of Dispatch's addresses share a host, compared by name at any port, as Dispatch compares
-// them when it starts and refuses every such pair: the canonical address, the front door's name,
-// each served address and each former address. Each pair is refused before anything registers, as
-// a core.InputError naming the input taken later, in the order the front door's name,
-// publicOrigin, the sandbox's own Service, servedOrigins and formerOrigins. The same addresses,
-// each on a host of its own, resolve.
 func TestDispatchRefusesOverlappingOrigins(t *testing.T) {
 	t.Parallel()
 	const ownHost = ": each address of Dispatch's needs a host of its own"
@@ -261,14 +227,6 @@ func TestDispatchRefusesOverlappingOrigins(t *testing.T) {
 	}
 }
 
-// Each served and former address is an origin written as a browser writes it, since Dispatch
-// compares a request's Origin with it as a string and refuses to start on any other spelling:
-// weborigin.Parse's refusals are prefixed with the entry's path, named as the list, and none
-// echoes a user, which could carry a credential. With browser sign-in on, a served address must be
-// https, as publicOrigin must, and its host one Google takes in a redirect URI, since the Google
-// client lists its callback; a former address serves no sign-in, and neither does a served one
-// without browser sign-in or behind the IAP door, so those take http and a host Google would
-// refuse.
 func TestDispatchRefusesAServedOrFormerAddressItCannotServe(t *testing.T) {
 	t.Parallel()
 	notOrigin := func(entry string) string {
@@ -325,13 +283,6 @@ func TestDispatchRefusesAServedOrFormerAddressItCannotServe(t *testing.T) {
 	}
 }
 
-// With the tailnet inputs set, every object of the front door renders the same bytes with and
-// without publicOrigin and every new input, so a stack that sets them restarts no front-door pod:
-// each front-door resource the default declaration holds carries the same values, its secrets'
-// too; serve.json and the front door's pod are the base commit's goldens; the front door's and the
-// listener's Deployment specs are the same bytes; and the declaration is the golden one, no object
-// added or dropped. Control: the app's own Deployment, whose pods these inputs configure, differs,
-// so the comparison sees a change where there is one.
 func TestDispatchFrontDoorIsByteEqualWithAndWithoutTheNewInputs(t *testing.T) {
 	t.Parallel()
 	base, err := runDispatch(t, dispatchArgs(), true)
@@ -365,8 +316,6 @@ func TestDispatchFrontDoorIsByteEqualWithAndWithoutTheNewInputs(t *testing.T) {
 		"the app's own pods carry the new inputs")
 }
 
-// Sending the address lists and drain at their defaults renders the same pods as leaving them
-// unset. The Serve configuration and registrations also stay unchanged in both modes.
 func TestDispatchWithNoNewInputRendersTheBaseGoldens(t *testing.T) {
 	t.Parallel()
 	setDefaults := func(a *gcp.DispatchArgs) {
@@ -398,11 +347,6 @@ func TestDispatchWithNoNewInputRendersTheBaseGoldens(t *testing.T) {
 	}
 }
 
-// Every new input reaches the pod over the wire a consumer's SDK sends it on, through the
-// plugin's own Construct, in a preview: publicOrigin beside the tailnet inputs and the two lists
-// as plain strings and lists of strings, the proxy ranges, and the drain as
-// two integers, each decoded and rendered as the direct path renders it, with the url output the
-// canonical address.
 func TestConstructRendersTheNewInputsInAPreview(t *testing.T) {
 	t.Parallel()
 	inputs := dispatchConstructBaseInputs()

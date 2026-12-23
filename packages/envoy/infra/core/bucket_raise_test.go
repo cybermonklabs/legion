@@ -14,16 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// A start that finds a bucket with fewer copies than ENVOY_NATS_REPLICAS raises it with an update
-// of the bucket's stream (bus.EnsureKeyValue). On a three-server cluster enforcing the users this
-// module renders, a client holding ListenerPermissions raises the interest bucket from one copy to
-// three. The negative control is a client holding the same grant without the update of any
-// bucket's stream: the server refuses its raise, the start ends at once with the server's refusal
-// and names ENVOY_NATS_REPLICAS, and the bucket keeps its one copy. That client is a bus.Client,
-// as every production caller's connection is, so the refusal the server reports on the connection
-// is recorded and answers the raise (bus.ErrPublishDenied); a connection no client owns would read
-// the refusal as an update nothing answered and send it again until the start's hang guard.
-//
 //nolint:paralleltest // the took < 3*time.Second assertion with a 2 s JetStream MaxWait can fail on a loaded runner.
 func TestListenerPermissionsRaiseABucketOnACluster(t *testing.T) {
 	grant := core.ListenerPermissions("example-host-a")
@@ -41,14 +31,11 @@ func TestListenerPermissionsRaiseABucketOnACluster(t *testing.T) {
 	config, err := core.Authorization{Users: []core.User{
 		{Name: "example-listener", NKey: listenerKey, Publish: &grant.Publish, Subscribe: &grant.Subscribe, HasSeed: true},
 		{Name: "example-no-bucket-update", NKey: refusedKey, Publish: &withoutUpdate.Publish, Subscribe: &withoutUpdate.Subscribe, HasSeed: true},
-		// The cluster's readiness check and this test's reads of the bucket connect with no
-		// credential, as this user.
 		{Name: "example-admin", NKey: adminKey, Publish: &everything, Subscribe: &everything},
 	}, NoAuthUser: "example-admin"}.Render(nil)
 	require.NoError(t, err)
 	cluster := testnats.StartClusterConfig(t, 3, config)
 
-	// The admin's JetStream context (no credential: the no_auth_user) reads the bucket's copies.
 	adminJS := cluster.JetStream(t)
 	bucketStream := "KV_" + bus.InterestBucket
 
@@ -56,9 +43,6 @@ func TestListenerPermissionsRaiseABucketOnACluster(t *testing.T) {
 		return &natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Replicas: replicas}
 	}
 	listener, listenerJS, listenerErrs := connectGranted(t, cluster.URL(), listenerSeed, 10*time.Second)
-	// The listener's own grant creates the bucket, the request bus.EnsureKeyValue's create path
-	// sends; through the cluster, so the member each client below is on answers for the bucket
-	// before that client looks it up.
 	cluster.CreateKeyValue(t, listener, bucket(1))
 	testnats.AwaitStreamCopies(t, adminJS, bucketStream, 1)
 
@@ -89,16 +73,11 @@ func TestListenerPermissionsRaiseABucketOnACluster(t *testing.T) {
 	}
 }
 
-// connectGranted connects to uri as the nkey user whose seed is seed, with JetStream requests that
-// wait up to maxWait, and returns the connection, its JetStream context, and the asynchronous
-// errors the server sends it, a permissions violation among them.
 func connectGranted(t *testing.T, uri, seed string, maxWait time.Duration) (*natsgo.Conn, natsgo.JetStreamContext, <-chan error) {
 	t.Helper()
 	return connectGrantedWith(t, uri, seed, natsgo.MaxWait(maxWait))
 }
 
-// connectGrantedWith is connectGranted with its JetStream context made with wait, such as
-// testnats.MaxWait(t) for a test that measures no request's latency.
 func connectGrantedWith(t *testing.T, uri, seed string, wait natsgo.JSOpt) (*natsgo.Conn, natsgo.JetStreamContext, <-chan error) {
 	t.Helper()
 	errs := make(chan error, 16)

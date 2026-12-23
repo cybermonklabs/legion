@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// consumerNamesRenderings are the consumer-name settings a component takes, each with the
-// variable its creators' environments then hold: none when it is unset, where a creator runs
-// fixed. The name is written out here rather than taken from core, so a rename is seen in what the
-// creators read.
 var consumerNamesRenderings = []struct {
 	name, value string
 	want        []string
@@ -29,13 +25,8 @@ var consumerNamesRenderings = []struct {
 	{"fresh", "fresh", []string{"ENVOY_CONSUMER_NAMES=fresh"}},
 }
 
-// consumerNamesRefusals are settings every component refuses before it registers anything, since
-// a creator refuses each at its start: case and surrounding whitespace count, and a list is no
-// mode.
 var consumerNamesRefusals = []string{"Fresh", "fresh ", "on", "fixed,fresh"}
 
-// consumerNamesVars is the consumer-name variable a container's environment holds, NAME=value, or
-// none.
 func consumerNamesVars(env map[string]any) []string {
 	if value, ok := env["ENVOY_CONSUMER_NAMES"]; ok {
 		return []string{"ENVOY_CONSUMER_NAMES=" + value.(string)}
@@ -43,12 +34,6 @@ func consumerNamesVars(env map[string]any) []string {
 	return nil
 }
 
-// withoutCreatorsConsumerNames is objects, renderedObjects of a render with the setting, with
-// ENVOY_CONSUMER_NAMES taken out of the containers of the creators' Deployments, named creators,
-// and of no other object, so it compares with the render without the setting on everything else:
-// a variable that reached any other container, an init container of a creator's included, still
-// differs; a container with no environment is left as it is. It edits objects, which
-// renderedObjects builds afresh on each call.
 func withoutCreatorsConsumerNames(objects map[string]any, creators ...string) map[string]any {
 	for _, name := range creators {
 		deployment := objects[deploymentType+"::"+name].(map[string]any)
@@ -71,9 +56,6 @@ func withoutCreatorsConsumerNames(objects map[string]any, creators ...string) ma
 	return objects
 }
 
-// renderedObjects is every registration of m, its inputs with every output and secret wrapper off,
-// keyed by type and name, since the SDK registers from goroutines of its own and the order is not
-// the render's.
 func renderedObjects(m *pulumitest.Mocks) map[string]any {
 	objects := map[string]any{}
 	for _, r := range m.Registrations() {
@@ -82,10 +64,6 @@ func renderedObjects(m *pulumitest.Mocks) map[string]any {
 	return objects
 }
 
-// heldDeployment is a Deployment's rendered inputs as the writer hold's update rule changes them:
-// the annotation that keeps pulumi from waiting for its rollout on the Deployment's own metadata,
-// and the Recreate strategy, which carries no rollingUpdate block, in place of whatever it had.
-// Nothing else differs, its pod template least of all, so the change rolls no pod by itself.
 func heldDeployment(t *testing.T, rendered any) map[string]any {
 	t.Helper()
 	held := maps.Clone(rendered.(map[string]any))
@@ -99,9 +77,6 @@ func heldDeployment(t *testing.T, rendered any) map[string]any {
 	return held
 }
 
-// requireRecreatedWithNoRollingUpdate requires the Deployment key of rendered to update by
-// Recreate and to carry no rollingUpdate block at all, which the API server refuses beside
-// Recreate ("may not be specified when strategy type is 'Recreate'").
 func requireRecreatedWithNoRollingUpdate(t *testing.T, rendered map[string]any, key string) {
 	t.Helper()
 	strategy := rendered[key].(map[string]any)["spec"].(map[string]any)["strategy"].(map[string]any)
@@ -109,9 +84,6 @@ func requireRecreatedWithNoRollingUpdate(t *testing.T, rendered map[string]any, 
 	require.NotContains(t, strategy, "rollingUpdate", "%s renders no rollingUpdate under Recreate", key)
 }
 
-// creatorDeployments renders the Deployments of m named names, each without its pod template,
-// whose goldens requirePodGolden holds, as one indented JSON object keyed by name: what the writer
-// hold's update rule may change.
 func creatorDeployments(t *testing.T, m *pulumitest.Mocks, names ...string) string {
 	t.Helper()
 	deployments := map[string]any{}
@@ -127,9 +99,6 @@ func creatorDeployments(t *testing.T, m *pulumitest.Mocks, names ...string) stri
 	return string(b) + "\n"
 }
 
-// clusteredListenerPlaces are the two places gcp:ClusteredNatsHub's session listener is declared
-// at, each with the path its refusals name: inside the tailnet entry, and as the hub's own input,
-// which requires a credential of every caller (ownListener sets one).
 var clusteredListenerPlaces = []struct {
 	path string
 	at   func(*gcp.ClusteredNatsHubArgs) *gcp.ClusteredHubListenerArgs
@@ -138,13 +107,6 @@ var clusteredListenerPlaces = []struct {
 	{"listener", ownListener},
 }
 
-// gcp:ClusteredNatsHub renders its session listener's consumer-name setting into the listener
-// container's environment exactly as it is given, wherever the listener is declared, and changes
-// nothing else of any object the hub renders, the tailnet hosts' Deployment among them; unset, it
-// renders no variable, so the pod is what it was before the input existed
-// (clustered-hub-listener-pod.golden, and testdata/production-render.golden byte for byte). A
-// setting the creators refuse stops the constructor with the InputError naming the listener's
-// input, quoting the value, before anything registers.
 func TestClusteredNatsHubListenerConsumerNames(t *testing.T) {
 	t.Parallel()
 	for _, place := range clusteredListenerPlaces {
@@ -180,13 +142,6 @@ func TestClusteredNatsHubListenerConsumerNames(t *testing.T) {
 	}
 }
 
-// gcp:Dispatch renders its consumer-name setting into both creators' environments, the app's
-// envoy-dispatch and the listener's envoy-listener, exactly as it is given, and changes nothing
-// else of any object it renders, the front door's Deployment, which creates no consumer, among
-// them; unset, it renders no variable (dispatch-pod.golden, dispatch-listener-pod.golden, and
-// testdata/production-render.golden byte for byte). A setting the creators refuse stops the
-// constructor with the InputError naming the input, quoting the value, before anything but the
-// test's providers registers.
 func TestDispatchConsumerNames(t *testing.T) {
 	t.Parallel()
 	baseMocks, err := runDispatch(t, dispatchArgs(), true)
@@ -222,12 +177,6 @@ func TestDispatchConsumerNames(t *testing.T) {
 	}
 }
 
-// With replaceUnderHold, gcp:ClusteredNatsHub's session listener Deployment, which runs one pod
-// and otherwise surges the new pod in before the old one stops, is recreated, so the old pod stops
-// before the new one starts, and carries pulumi.com/skipAwait, so the apply does not wait for a
-// pod whose startup probe cannot pass while the hold refuses its NATS connection. Nothing else of
-// it changes, nor any other object the hub renders, the tailnet hosts' Deployment among them.
-// replaceUnderHold false renders every object as it renders with the input unset.
 func TestClusteredNatsHubListenerReplaceUnderHold(t *testing.T) {
 	t.Parallel()
 	listenerKey := deploymentType + "::" + clusteredListenerName
@@ -255,16 +204,6 @@ func TestClusteredNatsHubListenerReplaceUnderHold(t *testing.T) {
 	}
 }
 
-// With replaceUnderHold, gcp:Dispatch's two consumer creators, the app and the listener beside
-// it, are recreated and carry pulumi.com/skipAwait: the old pod stops before the new one starts,
-// and the apply does not wait for a pod whose readiness the hold's refusal of its NATS connection
-// can hold back. At one replica each, as both run by default, each is recreated already, so only
-// the annotation changes; above one, where each would otherwise roll and keep old pods serving
-// beside the new, each is recreated too. The app's Deployment keeps the Create and Update timeouts
-// it is registered with outside the hold, which skipAwait leaves unused, and neither it nor any pod
-// template carries a timeout annotation (requireAppAwaitCoversItsStart). The front door, which
-// creates no consumer, keeps its own strategy and waits as before, and nothing else of any object
-// changes. replaceUnderHold false renders every object as it renders with the input unset.
 func TestDispatchReplaceUnderHold(t *testing.T) {
 	t.Parallel()
 	creators := []string{deploymentType + "::example-dispatch", deploymentType + "::example-dispatch-listener"}
@@ -307,14 +246,6 @@ func TestDispatchReplaceUnderHold(t *testing.T) {
 	}
 }
 
-// The writer hold's update rule, pinned in goldens: the creators' Deployments, without their pod
-// templates. Without replaceUnderHold (unset or false, one Go value) they render as main rendered
-// them before the input existed, which dispatch-creators-at-2-replicas.golden and
-// clustered-hub-listener-deployment.golden hold, each written from main's render: Dispatch's app
-// and listener at two replicas each roll, and the hub's listener surges its one pod. With it each
-// is recreated, with no rollingUpdate block, and carries pulumi.com/skipAwait, whatever its
-// replica count. The two goldens of a component differ, so a render that ignored the input fails
-// one row.
 func TestTheWriterHoldsUpdateRuleMatchesItsGoldens(t *testing.T) {
 	t.Parallel()
 	dispatchAtTwo := func(held bool) string {
@@ -345,10 +276,6 @@ func TestTheWriterHoldsUpdateRuleMatchesItsGoldens(t *testing.T) {
 	}
 }
 
-// The two inputs reach the clustered hub's listener and Dispatch through the plugin's own
-// Construct, the path a consumer's program takes: production's shapes with replaceUnderHold false
-// and an empty consumerNames render production's document byte for byte, and with
-// replaceUnderHold true and consumerNames fresh they change it, so the comparison can see them.
 func TestProductionRenderTakesTheHoldInputsThroughConstruct(t *testing.T) {
 	t.Parallel()
 	base := prodRenderDocument(t, prodRenderShapes())

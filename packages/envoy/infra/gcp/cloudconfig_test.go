@@ -29,8 +29,6 @@ func TestCloudConfigWithoutListenerOrSessionUserMatchesTheGoldenByteForByte(t *t
 	require.Equal(t, readGolden(t, "cloud-config-without-listener-or-session-user.golden"), text)
 }
 
-// cloud-init reads the user data as a cloud-config only when its first line is #cloud-config,
-// and YAML reads that line as a comment, so the rest is the document itself.
 func TestCloudConfigParsesBackIntoTheSameDocument(t *testing.T) {
 	t.Parallel()
 	doc, _, err := gcp.CloudConfigOf(exampleArgs())
@@ -45,12 +43,6 @@ func TestCloudConfigParsesBackIntoTheSameDocument(t *testing.T) {
 	require.Equal(t, doc, parsed)
 }
 
-// The order matters: the mount point exists before the disk entry runs, which formats the disk
-// only when it is proven empty and then mounts it, and the directories the containers bind are
-// made on it; the key file exists, empty, before any container binds it; the units are written
-// before they are loaded and started, the key fetched before tailscaled starts, the host firewall
-// opened before NATS starts. The golden pins each entry's text; these are the relations between
-// them.
 func TestCloudConfigOrdersBootcmdFilesAndUnits(t *testing.T) {
 	t.Parallel()
 	doc, _, err := gcp.CloudConfigOf(exampleArgs())
@@ -90,7 +82,6 @@ func TestCloudConfigOrdersBootcmdFilesAndUnits(t *testing.T) {
 	}
 }
 
-// indexOf returns the index of the first entry of list that holds text.
 func indexOf(t *testing.T, list []string, text string) int {
 	t.Helper()
 	for i, entry := range list {
@@ -102,7 +93,6 @@ func indexOf(t *testing.T, list []string, text string) int {
 	return -1
 }
 
-// fileOf returns the content of the cloud-config's file at path.
 func fileOf(t *testing.T, doc gcp.CloudConfig, path string) string {
 	t.Helper()
 	for _, f := range doc.WriteFiles {
@@ -114,12 +104,6 @@ func fileOf(t *testing.T, doc gcp.CloudConfig, path string) string {
 	return ""
 }
 
-// Container-Optimized OS's host firewall accepts incoming connections for SSH alone
-// (https://cloud.google.com/container-optimized-os/docs/how-to/firewall), so before NATS starts the
-// VM opens the monitoring port to Google's health checks, the sources the VPC firewall rule admits,
-// and the client port to the tailnet's interface, each rule only when it is not there yet. COS
-// filters with nf_tables, so Tailscale's own accept rule, written with iptables-legacy, does not
-// admit 4222; the tailnet's rule names tailscale0, so 4222 stays closed on the VPC interface.
 func TestCloudConfigOpensTheHostFirewallToTheHealthChecksAndTheTailnet(t *testing.T) {
 	t.Parallel()
 	doc, _, err := gcp.CloudConfigOf(exampleArgs())
@@ -138,12 +122,6 @@ func TestCloudConfigOpensTheHostFirewallToTheHealthChecksAndTheTailnet(t *testin
 	require.Contains(t, nats, "\nAfter=docker.service network-online.target nats-firewall.service\n")
 }
 
-// The configuration file is core's rendering of the users: each is a keyed user with a seed. A
-// machine id gives the host's permission set, a listener machine id gives the listener-host set, a
-// Dispatch machine id gives its set, and explicit permissions are taken as they are. The
-// listener's user follows them, named after the hub, with the listener's set and a seed; then the
-// session user, with the session's set and no seed, which a client presenting no credential
-// becomes.
 func TestCloudConfigNatsConfigurationIsCoresRenderingOfTheUsers(t *testing.T) {
 	t.Parallel()
 	doc, _, err := gcp.CloudConfigOf(exampleArgs())
@@ -170,8 +148,6 @@ func TestCloudConfigNatsConfigurationIsCoresRenderingOfTheUsers(t *testing.T) {
 	require.Equal(t, want, fileOf(t, doc, "/etc/nats/nats-server.conf"))
 }
 
-// Without a listener or a session user the configuration holds users alone, and a client
-// presenting no credential is no user at all.
 func TestCloudConfigNatsConfigurationWithUsersAlone(t *testing.T) {
 	t.Parallel()
 	args := exampleArgs()
@@ -208,11 +184,6 @@ func TestCloudConfigUnitsFollowTheHostnameTagsAndImages(t *testing.T) {
 	require.Contains(t, listener, "\nExecStartPre=/etc/envoy/listener-seed-env /run/envoy/listener.env "+listenerSeed+"\n")
 }
 
-// The listener listens on the VM's loopback alone, where Tailscale Serve forwards the tailnet's
-// connections, reaches NATS there too, and needs no remote-NATS opt-in for it. It gets its seed
-// from the env file the unit writes before each start, never from its arguments, and starts
-// after NATS. Serve's configuration forwards the listener's port, sits in a directory of its own
-// that the Tailscale container mounts, and is the file TS_SERVE_CONFIG names.
 func TestCloudConfigRunsTheListenerBehindTailscaleServe(t *testing.T) {
 	t.Parallel()
 	doc, _, err := gcp.CloudConfigOf(exampleArgs())
@@ -235,12 +206,6 @@ func TestCloudConfigRunsTheListenerBehindTailscaleServe(t *testing.T) {
 	require.Contains(t, tailscaled, " -e TS_SERVE_CONFIG=/etc/tailscale-serve/serve.json ")
 }
 
-// Tailscale Serve answers at the hub's MagicDNS name, so that name is the address the listener
-// must serve for a client dialing the hub to be answered at all. The rendered entry is
-// core.TailnetHostName's, never a literal: a hostname and a tailnet name joined the other way
-// round, or without their dot, would read as plausibly in the golden and serve nobody. Every
-// further address the listener's allowedHosts names follows the hub's own, comma-joined and as
-// written.
 func TestCloudConfigServesTheHubsTailnetNameAndEveryFurtherAllowedHost(t *testing.T) {
 	t.Parallel()
 	args := exampleArgs()
@@ -257,13 +222,6 @@ func TestCloudConfigServesTheHubsTailnetNameAndEveryFurtherAllowedHost(t *testin
 		" -e ENVOY_ALLOWED_HOSTS="+own+",hub.example.com,192.0.2.7 ")
 }
 
-// The listener's broker check reaches the VM as three variables of the listener's docker run
-// command, in the order core renders them, with each value as written: the broker the listener
-// introspects a caller's token at, the audience of the VM's own Google identity token, which is
-// the identity each introspection presents, and the origin a DPoP proof's target URI is checked
-// against. A hub that sets none of the three renders what it always rendered, byte for byte, so
-// this input replaces no existing hub's VM: the rest of the document is the golden's, the three
-// variables cut out.
 func TestCloudConfigRendersTheListenersBrokerCheck(t *testing.T) {
 	t.Parallel()
 	args := exampleArgs()
@@ -288,13 +246,8 @@ func TestCloudConfigRendersTheListenersBrokerCheck(t *testing.T) {
 		"the broker check is all that is new in the document")
 }
 
-// brokerCheckVars are the three variables the listener's broker check renders, written out here
-// rather than taken from core, so a rename of one is seen in the cloud-config the VM boots on.
 var brokerCheckVars = []string{"ENVOY_AGENT_SECRETS_URL", "ENVOY_AGENT_SECRETS_GOOGLE_AUDIENCE", "ENVOY_PUBLIC_URL"}
 
-// A hub without a listener starts none and writes an empty Serve configuration. Tailscale keeps
-// its state on the data disk, so TS_SERVE_CONFIG must name that empty configuration to clear a
-// forward a prior listener rendered.
 func TestCloudConfigWithoutAListenerClearsTailscaleServe(t *testing.T) {
 	t.Parallel()
 	args := exampleArgs()

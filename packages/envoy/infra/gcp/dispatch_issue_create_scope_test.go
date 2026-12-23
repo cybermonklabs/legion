@@ -6,8 +6,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The default-off input must leave existing pods unchanged. When enabled it reaches only the
-// app, in every mode that runs Dispatch, beside the existing permission switch.
 func TestTheIssueCreateScopeInputRendersTheSetting(t *testing.T) {
 	t.Parallel()
 	for _, mode := range dispatchSwitchModes {
@@ -41,8 +39,6 @@ func TestTheIssueCreateScopeInputRendersTheSetting(t *testing.T) {
 	}
 }
 
-// parentStatusRuleProjectsOf is the parent-status rule's projects with the rule beside another
-// input (enabled), and none without it.
 func parentStatusRuleProjectsOf(enabled bool) []string {
 	if enabled {
 		return []string{"ACME"}

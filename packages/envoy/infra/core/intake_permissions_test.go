@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// Each intake program's static set is its natsgrant grant entry for entry, the golden in
-// testdata, and the allow lists the hub renders from it, so a change to either grant fails here
-// until its golden changes with it.
 func TestIntakePermissionsAreTheirGrantsAndGoldens(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
