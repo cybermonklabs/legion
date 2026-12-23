@@ -453,10 +453,11 @@ private theorem answerDecisionAuthored (merge : OpaqueMerge.State) :
           have stamped : (⟨8, .workDecision, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj wrote
           subst effect
           exact ⟨rfl, rfl, singleRow, rfl, (by intro no; cases no), rfl, rfl, rfl, rfl⟩
-        · simp [NativeDrain.captureQueue, NativeDrain.authors, decideLabel, show
-            (NativeDrain.world t.fleet).agents.decisions 8 = some answerDecision from rfl,
-            answerDecision, key, Ne.symm exactIssue] at wrote
-      · simp [NativeDrain.captureQueue, NativeDrain.authors, decideLabel, Ne.symm exactId] at wrote
+        · change (if decide (8 = 8 ∧ _) && (some answerDecision).any
+              (fun d => decide (d.key.issue = i)) then _ else none) = some effect at wrote
+          simp [answerDecision, key, Ne.symm exactIssue] at wrote
+      · change (if decide (8 = id ∧ _) && _ then _ else none) = some effect at wrote
+        simp [Ne.symm exactId] at wrote
     · rintro _ ⟨kind, _⟩ wrote; cases kind <;> cases wrote
   exact nativeCore (.decideWork _ 8 ⟨key, 0, 1⟩ singleRow answerDecision rfl rfl rfl
     ⟨rfl, rfl, rfl, rfl, ⟨rfl, rfl⟩⟩ rfl) rfl trivial trivial trivial trivial rfl rfl
@@ -482,9 +483,9 @@ private theorem nativeBase {s : RuleRunner.State} {act : Fleet.Action} {p next}
 
 private def enqueueAnswerWork (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := authoredAnswerWork merge
+  let w := (fleet s).work
   withFleetAction s (.work (.enqueue 21 workTicket))
-    ((fleet s).applyWork { (fleet s).work with requests :=
-      put (fleet s).workRequests 21 (some workTicket) })
+    ((fleet s).applyWork { w with requests := put w.requests 21 (some workTicket) })
 
 private theorem enqueuesAnswerWork (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (authoredAnswerWork merge) .daemon
@@ -492,9 +493,9 @@ private theorem enqueuesAnswerWork (merge : OpaqueMerge.State) :
   have ready : workTicket.effect.ready (world (authoredAnswerWork merge)) := by
     refine ⟨⟨key, 0, 1⟩, singleRow, _, rfl, rfl, rfl, rfl, ?_, rfl, rfl⟩
     exact ⟨rfl, rfl, rfl, rfl, Or.inl rfl, rfl, rfl, rfl, by intro _ _ _ impossible; cases impossible⟩
-  exact nativeBase (.work _ _ _ _ (.enqueue _ 21 workTicket ready rfl
-      (unique := by intro _ impossible; cases impossible)) trivial) trivial trivial
-    rfl rfl ⟨trivial, trivial⟩
+  exact nativeBase (s := authoredAnswerWork merge) (.work _ _ _ _
+    (.enqueue _ 21 workTicket ready rfl (unanswered := rfl) (unique := by
+      intro _ impossible; cases impossible)) trivial) trivial trivial rfl rfl ⟨trivial, trivial⟩
     (blankCapture (s := authoredAnswerWork merge) (t := enqueueAnswerWork merge)
       (event := .base (.work (.enqueue 21 workTicket))) rfl
       (fun _ ⟨kind, _⟩ => by cases kind <;> rfl) (fun _ ⟨kind, _⟩ => by cases kind <;> rfl))
@@ -520,7 +521,10 @@ private theorem commitsAnswerWork (merge : OpaqueMerge.State) :
   let t := committedAnswerWork merge
   have move : Move (world s) .dispatch (.workCommitted 8 answerDecision) (answeredWorkWorld s) :=
     .commitWork _ 8 answerDecision ⟨key, 0, 1⟩ singleRow _ rfl rfl rfl rfl
-      ⟨rfl, rfl, rfl, rfl, Or.inl rfl, rfl, rfl, rfl, by intro _ _ _ impossible; cases impossible⟩ rfl rfl
+      ⟨rfl, rfl, rfl, rfl, Or.inl rfl, rfl, rfl, rfl, by
+        intro _ _ _ impossible
+        change none = some _ at impossible
+        cases impossible⟩ rfl rfl
   have drain : Original.permitsDrainFleet s (.base (.work (.answer 21))) t.fleet := by
     refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
     · rintro _ ⟨kind, _⟩ _ wrote; cases kind <;> cases wrote
@@ -533,15 +537,15 @@ private theorem commitsAnswerWork (merge : OpaqueMerge.State) :
       have stamped : (⟨8, .workDecision, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj found
       subst effect
       exact ⟨singleRow, rfl, Or.inl ⟨(by intro no; cases no), rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
-  exact nativeBase (.work _ _ _ _ (.execute _ 21 workTicket _ rfl rfl move) trivial)
+  exact nativeBase (s := s) (.work _ _ _ _ (.execute _ 21 workTicket _ rfl rfl move) trivial)
     trivial trivial rfl rfl ⟨trivial, trivial⟩ drain
 
 private def deferredClose : TerminalRequest := .close key 0 0 3
 private def submitsCloseState (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := committedAnswerWork merge
+  let terminal := (fleet s).terminal
   withFleetAction s (.terminal (.submit 22))
-    ((fleet s).applyTerminal { (fleet s).terminal with outbox :=
-      put (fleet s).finalRequests 22 (some deferredClose) })
+    ((fleet s).applyTerminal { terminal with outbox := put terminal.outbox 22 (some deferredClose) })
 
 private theorem submitsUnreadyClose (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (committedAnswerWork merge) .agent (.fleet (.base (.terminal (.submit 22))))
@@ -559,11 +563,13 @@ private theorem submitsUnreadyClose (merge : OpaqueMerge.State) :
           have stamp : (⟨22, .terminalRequest, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj wrote
           subst effect
           exact ⟨rfl, rfl, singleRow, rfl, (by intro no; cases no), rfl, rfl, rfl, rfl⟩
-        · simp [NativeDrain.captureQueue, NativeDrain.authors, show (fleet t).finalRequests 22 = some deferredClose from rfl,
-            deferredClose, TerminalRequest.key, key, Ne.symm exactIssue] at wrote
-      · simp [NativeDrain.captureQueue, NativeDrain.authors, Ne.symm exactId] at wrote
+        · change (if decide (22 = 22 ∧ _) && (some deferredClose).any
+              (fun req => decide (req.key.issue = i)) then _ else none) = some effect at wrote
+          simp [deferredClose, TerminalRequest.key, key, Ne.symm exactIssue] at wrote
+      · change (if decide (22 = id ∧ _) && _ then _ else none) = some effect at wrote
+        simp [Ne.symm exactId] at wrote
     · rintro _ ⟨kind, _⟩ wrote; cases kind <;> cases wrote
-  exact nativeBase (.terminal _ _ _ _ (.submit _ 22 deferredClose rfl
+  exact nativeBase (s := s) (.terminal _ _ _ _ (.submit _ 22 deferredClose rfl
       ⟨singleRow, rfl, rfl, rfl, rfl, ⟨rfl, rfl⟩⟩) trivial)
     trivial trivial rfl rfl ⟨trivial, trivial⟩ drain
 
@@ -586,7 +592,8 @@ private theorem wakesWithClosePending (merge : OpaqueMerge.State) :
 
 private theorem closeNotReady (merge : OpaqueMerge.State) : ¬ deferredClose.ready (world (awakeWithClose merge)) := by
   rintro ⟨x, found, _, _, _, ⟨_, _, never, _⟩, _, _, _⟩
-  have eq : x = singleRow := Option.some.inj found.symm
+  have exactRow : (world (awakeWithClose merge)).dispatch.issues deferredClose.key.issue = some singleRow := rfl
+  have eq : x = singleRow := Option.some.inj (found.symm.trans exactRow)
   subst x
   cases never
 
@@ -600,7 +607,8 @@ private def refusedCloseState (merge : OpaqueMerge.State) : RuleRunner.State :=
 private theorem refusesSameClose (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (awakeWithClose merge) .dispatch (.fleet (.base (.terminal (.answer 22))))
       (refusedCloseState merge) := by
-  exact nativeBase (.terminal _ _ _ _ (.refuse _ 22 deferredClose rfl rfl (closeNotReady merge)) trivial)
+  exact nativeBase (s := awakeWithClose merge)
+    (.terminal _ _ _ _ (.refuse _ 22 deferredClose rfl rfl (closeNotReady merge)) trivial)
     trivial trivial rfl rfl ⟨trivial, trivial⟩
     (blankCapture (s := awakeWithClose merge) (t := refusedCloseState merge)
       (event := .base (.terminal (.answer 22))) rfl (fun _ ⟨kind, _⟩ => by cases kind <;> rfl)
@@ -649,8 +657,9 @@ theorem wakeCanLeavePendingTerminal (merge : OpaqueMerge.State) :
     RuleRunner.Step Original t .dispatch (.fleet (.base (.terminal (.answer 22)))) u ∧
     (fleet u).finalReplies 22 = some .refused ∧ (timed u).current key ∧
     DutyOpen u key (.refusal (.terminal 22)) := by
-  have reached := RuleRunner.Path.next (.next (.next (.next (singleAnswerReached merge)
-    (answerDecisionAuthored merge)) (enqueuesAnswerWork merge)) (commitsAnswerWork merge)) (submitsUnreadyClose merge)
+  have reached : RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) (submitsCloseState merge) :=
+    .next (.next (.next (.next (singleAnswerReached merge) (answerDecisionAuthored merge))
+      (enqueuesAnswerWork merge)) (commitsAnswerWork merge)) (submitsUnreadyClose merge)
   refine ⟨reached, ⟨oldAsk, rfl, rfl, rfl, rfl, ⟨singleRow, rfl, rfl, Or.inl rfl⟩⟩,
     rfl, rfl, wakesWithClosePending merge, rfl, rfl, rfl, rfl,
     ⟨singleRow, rfl, rfl, rfl, rfl, ⟨rfl, rfl⟩⟩, rfl, ?_, noOpenAtWake merge, ?_,
