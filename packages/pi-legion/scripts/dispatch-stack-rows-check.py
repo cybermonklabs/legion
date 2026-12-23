@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The check of //packages/pi-legion:bun_test (its `check`, bazel/bun/defs.bzl): the rows of
-extensions/controller-start-omp-records.test.ts and controller-start-omp-handover.test.ts that run on
-a real Dispatch server ran and passed.
+extensions/controller-start-omp-dispatch.test.ts and controller-start-omp-handover.test.ts that run
+on a real Dispatch server ran and passed.
 
 Those rows skip unless LEGION_E2E_DISPATCH_STACK is 1 (`dispatchStackEnabled`,
 packages/envoy-client/test/dispatch-stack.ts), and Bun passes a run whose rows skipped, so a run
@@ -36,22 +36,17 @@ import xml.etree.ElementTree as ElementTree
 
 # The rows that run only where dispatchStackEnabled is true: test.skipIf(skip ||
 # !dispatchStackEnabled), each as (file, title as the file writes it).
-RECORDS = "extensions/controller-start-omp-records.test.ts"
+DISPATCH = "extensions/controller-start-omp-dispatch.test.ts"
 HANDOVER = "extensions/controller-start-omp-handover.test.ts"
 ROWS = (
-    (RECORDS,
-     "a person's requests are labelled issues on a real Dispatch, and the first model request after "
-     "a compaction, a resume and a new session holds the open one and the ones closed since the last "
-     "read with their outcomes"),
+    (DISPATCH,
+     "a daemon-launched controller receives Dispatch requests, peer messages and side turns"),
     (HANDOVER,
      "a person's message that the listener hands from the controller's dead session to the session "
      "replacing it reaches the new session's model"),
     (HANDOVER,
      "a person's request waits in the relay while Dispatch cannot answer the read of its stored copy, "
      "and reaches the model after recovery"),
-    (HANDOVER,
-     "a re-read that Dispatch refuses says that the records could not be read, and the next request "
-     "reads them again"),
 )
 FILES = " and ".join(dict.fromkeys(file for file, _ in ROWS))
 USAGE = "usage: dispatch-stack-rows-check.py <Bun's JUnit report> | --list"

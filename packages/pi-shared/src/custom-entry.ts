@@ -9,8 +9,7 @@
  *  `getEntries`: a `pi.appendEntry` write is a `custom` entry holding its `data`), in the order
  *  written. An entry with no `data` is passed over. Each reader checks the data's shape itself:
  *  pi-envoy's replay ledger records (`missed-messages.ts`) and the answers messages a request sent
- *  (`session-answers-context.ts`), and the re-read messages of pi-legion's controller
- *  (`src/controller-open-records.ts`). */
+ *  (`session-answers-context.ts`). */
 export function customEntries(entries: readonly unknown[], customType: string): unknown[] {
   const found: unknown[] = [];
   for (const entry of entries) {

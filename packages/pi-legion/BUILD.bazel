@@ -103,16 +103,14 @@ _REPLAY_TESTS = [
     "scripts/skill-scenarios/replay-writes.test.ts",
 ]
 
-# The test files of `test:main` that build or run Go: the skill scenarios (the rig's Go programs,
-# label-texts.sh's test binaries, the daemon pane, Dispatch's parser), and the two
-# controller-start files whose rows run on a real Dispatch server (useControllerDispatchServer).
-# bun_test runs them, and no other lane's copy holds them.
+# The skill scenarios that build or run Go, and the two controller-start files that run a real
+# Dispatch server. Only bun_test runs them.
 _GO_TESTS = glob(
     ["scripts/skill-scenarios/**/*.test.ts"],
     exclude = ["scripts/skill-scenarios/score.test.ts"] + _JUDGE_DOCKER_TESTS + _CONTROLLER_P0_TESTS + _REPLAY_TESTS,
 ) + [
     "extensions/controller-start-omp-handover.test.ts",
-    "extensions/controller-start-omp-records.test.ts",
+    "extensions/controller-start-omp-dispatch.test.ts",
 ]
 
 # The test files of `test:main` that run no Go, but the skills' guard: the plugin's units and its
@@ -204,7 +202,7 @@ _RIG_ENV = dict(
 
 # Programs test:main's rows run as Bazel builds them from this checkout, rather than linking each
 # with go at test time (test/prebuilt.ts prebuiltProgram): the Dispatch server of the
-# controller-start records rows (test/controller-start-omp-records-support.ts), the legion of
+# controller-start message rows (test/controller-start-omp-dispatch-support.ts), the legion of
 # scripts/skill-scenarios/rebuild.test.ts's credentials rows, daemon-pane.go and its test
 # binary in this checkout's daemon module (:daemon_pane_programs, read by
 # scripts/skill-scenarios/daemon-pane.ts goInDaemonModule), which the rig's children keep
@@ -371,15 +369,9 @@ bun_test(
 # both Dispatch OpenAPI documents (packages/contracts/schemas/dispatch-openapi*.json), which the
 # install's postinstall assembles from the committed entries, so the copy holds them
 # (API_GENERATED); the commit leaves them out, as git ignores both.
-# It runs in the sandbox on its own servers: the nats service, as bun_test_plugin's; and the
-# postgres_bun service (its verifier at the 4,096 SCRAM iterations Bun's client needs), on which
-# the four rows of extensions/controller-start-omp-records.test.ts and
-# -handover.test.ts that run on a real Dispatch server, the one Bazel builds (_ROW_PROGRAMS), make
-# its database (DISPATCH_TEST_DATABASE_URL). Those four run only where LEGION_E2E_DISPATCH_STACK is
-# 1 (`dispatchStackEnabled`), which the target sets. Bun passes a run whose rows skipped, so the
-# check reads the run's report and fails, naming each, when one of the four is absent, failed or, in
-# CI, did not run (scripts/dispatch-stack-rows-check.py); it is spelt as _PACKAGE's glob spells it,
-# so data names the file once.
+# It runs in the sandbox on its own NATS and Postgres servers. The Dispatch message cases make a
+# database on DISPATCH_TEST_DATABASE_URL and use the Dispatch server Bazel builds (_ROW_PROGRAMS).
+# scripts/dispatch-stack-rows-check.py fails if any of those cases is absent, failed or skipped in CI.
 bun_test(
     name = "bun_test",
     timeout = "eternal",
