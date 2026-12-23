@@ -8,95 +8,56 @@ import (
 )
 
 type PullRequest struct {
-	Issue string
-
-	Task string
-
-	Linked bool
-	Repo   string
-	Number int
-	Branch string
-
-	Base      string
-	BaseMoved string
-	HeadSHA   string
-
-	HeadUpdatedAt time.Time
-
-	Draft bool
-
-	DraftAt time.Time
-
-	DraftChangedAt time.Time
-
-	CheckedHead string
-
-	Failing    []string
-	Cancelled  []string
-	CheckRuns  []AttemptRun
-	Generation int64
-	Snapshot   string
-
-	Statuses []CommitStatus
-
-	SettledHeads []Settlement
-
-	readBy string
-
-	Pushes []ClassifiedPush
-
-	Moves []Move
-
-	Run *HeadRun
-
-	ReviewSeen ReviewOrder
-
+	Issue              string
+	Task               string
+	Linked             bool
+	Repo               string
+	Number             int
+	Branch             string
+	Base               string
+	BaseMoved          string
+	HeadSHA            string
+	HeadUpdatedAt      time.Time
+	Draft              bool
+	DraftAt            time.Time
+	DraftChangedAt     time.Time
+	CheckedHead        string
+	Failing            []string
+	Cancelled          []string
+	CheckRuns          []AttemptRun
+	Generation         int64
+	Snapshot           string
+	Statuses           []CommitStatus
+	SettledHeads       []Settlement
+	readBy             string
+	Pushes             []ClassifiedPush
+	Moves              []Move
+	Run                *HeadRun
+	ReviewSeen         ReviewOrder
 	DismissedReviewIDs []int64
-
-	ReviewApplied ReviewOrder
-
-	ReviewAppliedHead string
-
-	ReviewFences map[string]ReviewOrder
-
-	DirectReview *DirectReview
-
-	ReviewDecision *ReviewDecision
-	State          PullRequestState
-
-	Mergeability Mergeability
-
-	MergeState MergeState
-
-	ReviewsRequested *int
-
-	HeadChecks HeadChecks
-
+	ReviewApplied      ReviewOrder
+	ReviewAppliedHead  string
+	ReviewFences       map[string]ReviewOrder
+	DirectReview       *DirectReview
+	ReviewDecision     *ReviewDecision
+	State              PullRequestState
+	Mergeability       Mergeability
+	MergeState         MergeState
+	ReviewsRequested   *int
+	HeadChecks         HeadChecks
 	NullMergeableReads int
 	NullMergeableSince time.Time
-
-	EvidenceReadAt time.Time
-
-	StateReadAt    time.Time
-	MergeReadFence time.Time
-
-	ConflictingHead string
-
-	ConflictRead *ConflictRead
-
-	MergeForward *MergeForward
-
-	ForwardRead *ForwardRead
-
-	ConflictNotice *ConflictNoticeState
-
-	MergeSHA string
-
-	MergedAt time.Time
-
-	MergedIntoIssueBase bool
-
-	MergedAsOwn bool
+	EvidenceReadAt     time.Time
+	StateReadAt        time.Time
+	MergeReadFence     time.Time
+	ConflictingHead    string
+	ConflictRead       *ConflictRead
+	MergeForward       *MergeForward
+	ForwardRead        *ForwardRead
+	ConflictNotice     *ConflictNoticeState
+	MergeSHA           string
+	MergedAt           time.Time
+	MergedAsOwn        bool
 }
 
 func (pr *PullRequest) ChangedAfter(other *PullRequest) bool {
@@ -127,15 +88,11 @@ const (
 )
 
 func LetsImplementationMove(pr *PullRequest) bool {
-	return pr != nil && slices.Contains(implementationMoveStates, pr.State) && !pr.MergedIntoIssueBase
+	return pr != nil && slices.Contains(implementationMoveStates, pr.State)
 }
 
 func IssueMerged(pr *PullRequest) bool {
-	return pr != nil && pr.State == PullRequestMerged && !pr.MergedIntoIssueBase
-}
-
-func MergedIntoIssueBranch(pr *PullRequest) bool {
-	return pr != nil && pr.State == PullRequestMerged && pr.MergedIntoIssueBase
+	return pr != nil && pr.State == PullRequestMerged
 }
 
 func MergedInMerging(pr *PullRequest, at phase.Phase) bool {
