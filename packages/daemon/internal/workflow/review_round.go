@@ -13,13 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
-// namingTheReviewRound leaves the review context at the end of the task so news can go
-// before it. The reviewer gets `none` outside reviewing or before its first credited
-// review. A plan-defined review step uses its own agent's range on this task and role;
-// another agent's head is only context and does not narrow the range.
-//
-// Stored tasks carry RoundNamed, so a resend preserves the original head even if a review
-// later moved it.
 func namingTheReviewRound(task string, role claim.Role, at phase.Phase, stored *record.StoredPlan, row record.PhaseRow, other string) string {
 	if role != claim.RoleReviewer {
 		typ := stepTypeOf(stored, row)
@@ -44,7 +37,6 @@ func namingReviewHead(task, head, other string) string {
 	return task
 }
 
-// reviewRunRow supplies run-owned metadata to history readers without storing an entry on phases.
 func reviewRunRow(row record.PhaseRow, run record.Run) record.PhaseRow {
 	if len(row.Reviews) != 0 {
 		row.ReviewedHead = row.Reviews[run.Claim].Head
@@ -53,9 +45,6 @@ func reviewRunRow(row record.PhaseRow, run record.Run) record.PhaseRow {
 	return row
 }
 
-// A retained head needs a complete, session-bearing historical review record. The builtin
-// reviewer's head from before the review history was proven by the footer of its decision's body,
-// which nothing reads now, so such a head stays uncredited.
 func reviewHistoryRow(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue, task string, row record.PhaseRow, runs []record.Run) (record.PhaseRow, error) {
 	if len(row.Reviews) != 0 || row.ReviewedHead == "" {
 		return row, nil
@@ -132,9 +121,6 @@ func reviewHistoryRow(ctx context.Context, tx pgx.Tx, store record.Store, issue 
 	return row, nil
 }
 
-// provenReview is the head run proved it reviewed: its end commit, where run is ended, was given
-// its entry's work, and is kept as a review step of its own claim and place, with a session, the
-// same end commit and a passed or failed result; else "".
 func provenReview(run record.Run) string {
 	if run.Entry.Task == "" || run.Entry.Entry <= 0 || run.Mark != record.RunEnded ||
 		run.Kept.Task != run.Ref.Task().String() || run.Kept.Kind != record.PlaceStep || run.Kept.Step != run.Ref.Position() ||
@@ -149,7 +135,6 @@ func provenReview(run record.Run) string {
 	return run.EndCommit
 }
 
-// reviewHistoryRows prepares only snapshots read by this task and role's history lookup.
 func reviewHistoryRows(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue, task string, role claim.Role, rows []record.PhaseRow, runs []record.Run) error {
 	for i, row := range rows {
 		if row.Issue != issue.Key || row.Role != role || row.StepTask != task && row.StepTask != "" ||
@@ -281,14 +266,10 @@ func (e *Engine) PrepareCarriedReviewHistory(ctx context.Context, tx pgx.Tx, iss
 	return nil
 }
 
-// taskReviewer reads this task's phase and reviewer report row. A review on another task does not
-// change the round or range this task receives.
 func taskReviewer(s TaskScope, rows []record.PhaseRow) (phase.Phase, record.PhaseRow) {
 	return s.at(), phaseRowIn(rows, s.issue, s.walk, claim.RoleReviewer)
 }
 
-// otherReviewForRound reads the other-agent head only for a custom review step. The builtin
-// reviewer receives only its own head or none, and other step types receive no review sentence.
 func otherReviewForRound(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue, at phase.Phase, stored *record.StoredPlan, rows []record.PhaseRow, row record.PhaseRow) (string, error) {
 	if !recordsSteps(issue) || row.Role == claim.RoleReviewer || !stepTypeNamesTheRound(row.Role, at) || stepTypeOf(stored, row) != plan.TypeReview ||
 		row.ReviewedHead != "" || row.StepTask == "" {
@@ -307,10 +288,6 @@ func otherReviewForRound(ctx context.Context, tx pgx.Tx, store record.Store, iss
 	return record.AnotherAgentsReview(project, rows, row)
 }
 
-// recordReview writes head as the commit the review of row's worker read: into the row's history
-// under that worker (record.RecordReview) and as the row's own commit. An issue whose key names no
-// claim (recordsSteps) has no worker to file it under, and no entry of it reads the history, so
-// it keeps only the row's own commit.
 func recordReview(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue, row *record.PhaseRow, run record.Run, head string) error {
 	if !recordsSteps(issue) {
 		row.ReviewedHead = head
@@ -332,18 +309,10 @@ func recordReview(ctx context.Context, tx pgx.Tx, store record.Store, issue reco
 	return nil
 }
 
-// stepTypeNamesTheRound says whether the type of the step a task of role runs decides the sentences
-// namingTheReviewRound adds to it while its issue stands in phase at: a role outside Legion's six,
-// at step, whose step of the type review is named its commit. The reviewer's
-// sentences, and the task of every other role and phase, read no type, so RoundTask reads the plan
-// in force only where this holds.
 func stepTypeNamesTheRound(role claim.Role, at phase.Phase) bool {
 	return at == phase.Step && claim.IsPlanRoleName(role)
 }
 
-// stepTypeOf is the type stored, the plan in force of an issue's run, gives the step row runs
-// (record.PhaseRow.StepTask and StepPlace). A row of no step, the retro's, the merge's and each row
-// of a run with no plan rows, has none, and nor does a row whose step stored does not hold.
 func stepTypeOf(stored *record.StoredPlan, row record.PhaseRow) plan.Type {
 	if stored == nil {
 		return ""

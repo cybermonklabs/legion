@@ -10,27 +10,13 @@ import (
 	"testing"
 )
 
-// The tests in this file are those of a command that jj expands, through an alias, an alias of an
-// alias or ui.default-command, run as a role runs it through one of the two forms of Legion's jj
-// (jj_push_test.go, and the fixture in jj_push_fixture_test.go), on a real jj repository with a
-// local bare remote. The pod's form expands the line in packages/daemon/docker/jj, and the tmux
-// form in `legion jj --after` (jj_expand.go). Like jj_push_test.go, this file names nothing the
-// change adds, so it compiles and runs at the base too; the tests that read the change's own Go
-// names are in jj_expand_read_test.go.
-
-// rolePushPodRefusalPrefix starts the line of the pod's wrapper's refusal of a line it cannot read
-// (packages/daemon/docker/jj's refuse), which it prints before it exits 2.
 const rolePushPodRefusalPrefix = "LEAK CHECK SETUP ERROR: the push: "
 
-// configure appends toml to the configuration of the repository, the file `jj config path --repo`
-// names: jj config set writes neither a table of an alias nor a [[--scope]].
 func (f *rolePushFixture) configure(toml string) {
 	f.t.Helper()
 	f.configureIn("--repo", toml)
 }
 
-// configureIn appends toml to the configuration file that `jj config path <scope>` names, scope
-// being --repo or --user (the user's, under the fixture's own HOME).
 func (f *rolePushFixture) configureIn(scope, toml string) {
 	f.t.Helper()
 	path := strings.TrimSpace(f.jj(rolePushImplementer, "config", "path", scope))
@@ -49,17 +35,12 @@ func (f *rolePushFixture) configureIn(scope, toml string) {
 	}
 }
 
-// isConfigRead is whether the call is a read of legion jj's: a `jj config list` that names no key,
-// its read of the aliases or its read of a push's configuration before the step, where each of the
-// pod's wrapper's reads names one (`aliases.<name>`, `ui.default-command`).
 func (c rolePushCall) isConfigRead() bool {
 	return c.pair() == [2]string{"config", "list"} && !slices.ContainsFunc(c.args, func(arg string) bool {
 		return strings.HasPrefix(arg, "aliases.") || arg == "ui.default-command"
 	})
 }
 
-// workAndB makes C, a commit the other role made and the implementer described with its own
-// trailer, on main, under the new bookmark b.
 func (f *rolePushFixture) workAndB() rolePushChange {
 	f.t.Helper()
 	c := f.commitOn(rolePushReviewer, rolePushImplementer, "main", rolePushMessage("work", "implementer"))
@@ -67,8 +48,6 @@ func (f *rolePushFixture) workAndB() rolePushChange {
 	return c
 }
 
-// rolePushBAbsent is what a command that sends nothing leaves of C: no b on origin, and C as it
-// was.
 func rolePushBAbsent(c rolePushChange) rolePushWant {
 	return rolePushWant{
 		refs: []rolePushRef{{ref: "refs/heads/b", absent: true}},
@@ -76,8 +55,6 @@ func rolePushBAbsent(c rolePushChange) rolePushWant {
 	}
 }
 
-// rolePushBAsItWas is what a push of b that runs no step leaves: b on origin at C as it was, with
-// the other role's author.
 func rolePushBAsItWas(c rolePushChange) rolePushWant {
 	return rolePushWant{
 		refs: []rolePushRef{{ref: "refs/heads/b", commits: []rolePushCommit{{change: c.change, author: rolePushReviewer, commit: c.commit}}}},
@@ -85,16 +62,11 @@ func rolePushBAsItWas(c rolePushChange) rolePushWant {
 	}
 }
 
-// rolePushExpandedRow is a row of a command that jj expands: setup makes the repository and its
-// configuration, and answers the role's words and what the push must leave.
 type rolePushExpandedRow struct {
 	name  string
 	setup func(f *rolePushFixture) (args []string, want rolePushWant)
 }
 
-// rolePushExpandsTo is a row whose configuration is toml, over C under b (workAndB), whose push of
-// args sends C as the step left it, the real push running expanded, the line jj expands args into,
-// with the step's words.
 func rolePushExpandsTo(toml string, args, expanded []string) func(f *rolePushFixture) ([]string, rolePushWant) {
 	return func(f *rolePushFixture) ([]string, rolePushWant) {
 		f.configure(toml)
@@ -105,8 +77,6 @@ func rolePushExpandsTo(toml string, args, expanded []string) func(f *rolePushFix
 	}
 }
 
-// rolePushChain is the configuration of a chain of n aliases, c01 to c<n>, each naming the next,
-// the last `git push -b b`.
 func rolePushChain(n int) string {
 	var toml strings.Builder
 	toml.WriteString("[aliases]\n")
@@ -117,22 +87,14 @@ func rolePushChain(n int) string {
 	return toml.String()
 }
 
-// rolePushExpandedRows are the commands that jj expands into a push of C under b, each pushed by
-// the implementer.
 func rolePushExpandedRows() []rolePushExpandedRow {
 	impl, rev := rolePushImplementer, rolePushReviewer
 	pushB := []string{"git", "push", "-b", "b"}
 	return []rolePushExpandedRow{
 		{name: "jj pp -b b, aliases.pp = ['p'] and aliases.p = ['git', 'push']", setup: rolePushExpandsTo("[aliases]\npp = [\"p\"]\np = [\"git\", \"push\"]", []string{"pp", "-b", "b"}, pushB)},
-		// An option clap does not know in front of the command word: jj puts the default
-		// command in front of the whole line.
 		{name: "jj -b b, ui.default-command = ['git', 'push']", setup: rolePushExpandsTo("[ui]\ndefault-command = [\"git\", \"push\"]", []string{"-b", "b"}, pushB)},
 		{name: "jj -b b, ui.default-command = 'p' and aliases.p = ['git', 'push']", setup: rolePushExpandsTo("[ui]\ndefault-command = \"p\"\n[aliases]\np = [\"git\", \"push\"]", []string{"-b", "b"}, pushB)},
 		{name: "jj --, ui.default-command = ['git', 'push', '-b', 'b']", setup: rolePushExpandsTo("[ui]\ndefault-command = [\"git\", \"push\", \"-b\", \"b\"]", []string{"--"}, []string{"git", "push", "-b", "b", "--"})},
-		// An argument in the alias's own words, held to its set (jj_push_revision_test.go): R,
-		// which the implementer made with the reviewer's trailer, under the tracked bookmark r,
-		// is all that mine() names, and none of it once the step has rewritten R, so the real
-		// push gets -r with the id of the commit that replaced R.
 		{name: "jj m, aliases.m = ['git', 'push', '-r', 'mine()'], the step rewriting a commit mine() names", setup: func(f *rolePushFixture) ([]string, rolePushWant) {
 			f.configure("[aliases]\nm = [\"git\", \"push\", \"-r\", \"mine()\"]")
 			f.track("r")
@@ -149,20 +111,10 @@ func rolePushExpandedRows() []rolePushExpandedRow {
 			}
 			return []string{"m"}, want
 		}},
-		// An enabled table-form alias, which jj 0.45.1-sami and 0.46.0 run and the pod's wrapper
-		// expands from its definition. jj 0.38.0 alone refuses it, and both forms push it with the
-		// step there too, a limit of the expansion (docs/deployment.md).
 		{name: "jj x -b b, [aliases.x] definition = ['git', 'push']", setup: rolePushExpandsTo("[aliases.x]\ndefinition = [\"git\", \"push\"]", []string{"x", "-b", "b"}, pushB)},
 		{name: "jj q q git push -b b, aliases.q = ['--quiet']", setup: rolePushQuietTwice("[aliases]\nq = [\"--quiet\"]", []string{"q", "q", "git", "push", "-b", "b"})},
-		// v's words hold a command word, q, whose own words are options alone: the second v comes
-		// from outside the words of the first v and of q, so jj 0.45.1-sami expands it again.
 		{name: "jj v v git push -b b, aliases.v = ['q'] and aliases.q = ['--quiet']", setup: rolePushQuietTwice("[aliases]\nv = [\"q\"]\nq = [\"--quiet\"]", []string{"v", "v", "git", "push", "-b", "b"})},
-		// An alias of options alone leaves no command word, and jj 0.45.1-sami puts the default
-		// command in front of the line, as the pod's wrapper does. jj 0.38.0 alone refuses the
-		// line (`'jj' requires a subcommand`), and both forms push it with the step there too, a
-		// limit of the expansion (docs/deployment.md).
 		{name: "jj q, aliases.q = ['--quiet'] and ui.default-command = ['git', 'push', '-b', 'b']", setup: rolePushExpandsTo("[aliases]\nq = [\"--quiet\"]\n[ui]\ndefault-command = [\"git\", \"push\", \"-b\", \"b\"]", []string{"q"}, []string{"git", "push", "-b", "b", "--quiet"})},
-		// The pod's wrapper follows 32 aliases at most, and refuses the line itself.
 		{name: "a chain of 34 aliases ending in ['git', 'push', '-b', 'b']", setup: func(f *rolePushFixture) ([]string, rolePushWant) {
 			if f.form == rolePushPod {
 				f.configure(rolePushChain(34))
@@ -175,13 +127,6 @@ func rolePushExpandedRows() []rolePushExpandedRow {
 	}
 }
 
-// rolePushQuietTwice is a row whose configuration is toml, over C under b (workAndB), whose push
-// of args jj 0.45.1-sami expands to `--quiet --quiet git push -b b` and pushes, and jj 0.38.0
-// refuses as a recursive alias. Under the tmux form the step runs and the real push runs that
-// line, which jj 0.45.1-sami takes and jj 0.38.0 refuses for its --quiet twice (`the argument
-// '--quiet' cannot be used multiple times`), after one metaedit, a limit of the expansion
-// (docs/deployment.md); the remote is then unchanged. The pod's wrapper follows a name once, and
-// refuses the line itself, exit 2, before anything runs.
 func rolePushQuietTwice(toml string, args []string) func(f *rolePushFixture) ([]string, rolePushWant) {
 	return func(f *rolePushFixture) ([]string, rolePushWant) {
 		f.configure(toml)
@@ -245,8 +190,6 @@ func TestAnExpandedPushRunsTheStepOnTheExpandedLine(t *testing.T) {
 	}
 }
 
-// ranAsWritten checks that the recording jj ran calls, reads `jj config list` reads first and then
-// the role's words, args, byte for byte, once, and nothing else: no command of the step.
 func (f *rolePushFixture) ranAsWritten(calls []rolePushCall, reads int, args []string) {
 	f.t.Helper()
 	if len(calls) != reads+1 || !slices.Equal(calls[len(calls)-1].args, args) || slices.ContainsFunc(calls[:len(calls)-1], func(c rolePushCall) bool { return !c.isConfigRead() }) {
@@ -254,7 +197,6 @@ func (f *rolePushFixture) ranAsWritten(calls []rolePushCall, reads int, args []s
 	}
 }
 
-// noStepLine checks that stderr holds no line of legion jj's.
 func (f *rolePushFixture) noStepLine(stderr string) {
 	f.t.Helper()
 	for line := range strings.SplitSeq(stderr, "\n") {
@@ -264,35 +206,19 @@ func (f *rolePushFixture) noStepLine(stderr string) {
 	}
 }
 
-// rolePushHelpDefault is a default command that is a push, which a word of help or version must
-// not run.
 const rolePushHelpDefault = "[ui]\ndefault-command = [\"git\", \"push\", \"-b\", \"b\"]"
 
-// rolePushAsWrittenRow is a command a role runs under the tmux form, with a recording jj ahead of
-// the real one: setup makes the repository and answers C, which b is on.
 type rolePushAsWrittenRow struct {
-	name string
-	args []string
-	// toml is the repository's configuration.
-	toml string
-	// reads is the number of `jj config list` reads the recording jj must see before the
-	// command.
-	reads int
-	// extra are variables after the role's environment.
-	extra []string
-	// elsewhere is whether the command runs from the directory above the repository, with -R
-	// naming it.
+	name      string
+	args      []string
+	toml      string
+	reads     int
+	extra     []string
 	elsewhere bool
-	// noTable is whether the role's process has no table.
-	noTable bool
-	// sends is whether jj alone sends b, at C as it was.
-	sends bool
+	noTable   bool
+	sends     bool
 }
 
-// rolePushAsWrittenRows are the commands that run as the role wrote them: an alias that is no push
-// and a built-in command, each with jj's own output; a push written as `git push`; help and version
-// with a push as the default command; shell completion; an alias that jj reads from no file in the
-// working directory's configuration; and a process with no table.
 var rolePushAsWrittenRows = []rolePushAsWrittenRow{
 	{name: "jj l, aliases.l = ['log', '-r', '@']", args: []string{"l"}, toml: "[aliases]\nl = [\"log\", \"-r\", \"@\"]", reads: 1},
 	{name: "jj log", args: []string{"log"}},
@@ -381,8 +307,6 @@ func TestACommandThatIsNoPushRunsAsTheRoleWroteIt(t *testing.T) {
 	})
 }
 
-// rolePushUnexpandableRows are the aliases that the pane cannot expand, each with the could-not
-// line it prints under the tmux form, and whether the pod's wrapper refuses it.
 var rolePushUnexpandableRows = []struct {
 	name, toml string
 	args       []string
@@ -476,9 +400,6 @@ func TestAScopedAliasIsReadAsThePodReadsIt(t *testing.T) {
 	})
 }
 
-// rolePushCapturedWarning is the warning that the jj under test prints of an alias named for a
-// built-in command, as testdata/jj-config-list/<release>/builtin.txt captured it from that release
-// (`log`), naming name in its place.
 func rolePushCapturedWarning(t *testing.T, real, name string) string {
 	t.Helper()
 	version, err := exec.Command(real, "--version").Output()
@@ -535,10 +456,6 @@ func TestACommandWordJJTakesForBuiltinIsNeverExpanded(t *testing.T) {
 	f.ranAsWritten(f.calls(), 1, args)
 }
 
-// rolePushHelpRows are lines that clap reads as help, each run over C under b with a push as the
-// default command: `jj -hV`, which the pane runs as written and the pod's wrapper hands legion jj
-// as `git push -b b -hV` (podPushHelp), and `git push` with a cluster of short flags that starts
-// with -h.
 var rolePushHelpRows = []struct {
 	name        string
 	args        []string

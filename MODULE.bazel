@@ -23,6 +23,7 @@ single_version_override(
         "//patches:rules_go-tool-gc-goopts.patch",
         "//patches:rules_go-nogo-list-analyzers.patch",
         "//patches:rules_go-test-archive-nogo.patch",
+        "//patches:rules_go-sdk-license.patch",
     ],
     version = "0.65.0",
 )
@@ -42,9 +43,15 @@ single_version_override(
 )
 
 bazel_dep(name = "rules_oci", version = "2.3.5")
+bazel_dep(name = "rules_pkg", version = "1.4.0")
+bazel_dep(name = "rules_distroless", version = "0.9.4")
 
-# The tar rule that makes the nats-hub image's layer (//bazel/images/nats-hub).
+# The bsdtar toolchain used to build the Envoy image layers.
 bazel_dep(name = "tar.bzl", version = "0.7.0")
+bazel_dep(name = "aspect_bazel_lib", version = "2.21.1")
+
+image_tar = use_extension("@tar.bzl//tar:extensions.bzl", "toolchains")
+use_repo(image_tar, "bsd_tar_toolchains")
 
 include("//bazel/images:images.MODULE.bazel")
 include("//bazel/tools:tools.MODULE.bazel")
@@ -55,6 +62,10 @@ include("//bazel/tools:tools.MODULE.bazel")
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
 go_sdk.from_file(go_work = "//:go.work")
 use_repo(go_sdk, "go_host_compatible_sdk_label")
+
+go_sdk_license = use_repo_rule("//bazel/images:sdk_license.bzl", "go_sdk_license")
+
+go_sdk_license(name = "image_go_sdk_license")
 
 go_sdk.nogo(
     includes = [
@@ -480,15 +491,12 @@ change_base(
     ],
 )
 
-# The list and seed at the change base that //packages/envoy/internal/lint/testsleep:testsleep_test
-# holds the head's list to.
-change_base(
-    name = "testsleep_base",
-    paths = [
-        "packages/envoy/internal/lint/testsleep/seed.txt",
-        "packages/envoy/internal/lint/testsleep/sleeps.txt",
-    ],
-)
+# The packages' lists, the seed and, where it still holds it, the repository's one list at the
+# change base, which //packages/envoy/internal/lint/testsleep:testsleep_test holds the head's to
+# (packages/envoy/internal/lint/testsleep/base.bzl).
+testsleep_base = use_repo_rule("//packages/envoy/internal/lint/testsleep:base.bzl", "testsleep_base")
+
+testsleep_base(name = "testsleep_base")
 
 # The maps of tools/moves/registry since the change base, in the order main's first-parent history
 # applies them, which the sleep lists' tests follow (packages/envoy/internal/lint/testsleep/moves.bzl).

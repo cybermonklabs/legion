@@ -109,9 +109,6 @@ func TestAPreventedByAppendedWhileItsCheckIsMarkedGoneIsNotLeftStanding(t *testi
 		t.Errorf("after the index pass marked %s gone, the risk %s is prevented by %v, a check no version holds "+
 			"(the append answered %d)", rig.otherIssueCheck, risk.Address, held, appended.Code)
 	}
-	// The route reads a check no current version holds as a far end that does not exist
-	// (pointerEnd, nodeNotFound), so the append that waited on the pass and then found its check
-	// gone is the 404 such a far end gets, naming the check by the address the append gave.
 	requireRefusedNaming(t, "the append to "+rig.otherIssueCheck+", a check the index pass marked gone", appended,
 		http.StatusNotFound, "NOT_FOUND", rig.otherIssueCheck, rig.issue)
 }

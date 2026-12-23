@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// snippetWordEmbedder embeds every text that holds word near the query word's own vector, and
-// every other text far from it, so the meaning arm finds exactly the texts that hold word.
 type snippetWordEmbedder struct {
 	fakeEmbedder
 	word string
@@ -29,8 +27,6 @@ func (e *snippetWordEmbedder) Embed(_ context.Context, texts []string, _ embed.I
 	return out, nil
 }
 
-// snippetOf answers the snippet of the hit of kind and id in a search's answer, keywords and
-// meaning both, and fails the test where the search holds no such hit.
 func snippetOf(t *testing.T, body displaymodel.SearchResponse, kind, id string) string {
 	t.Helper()
 	hits := make([]string, 0, len(body.Results))
@@ -60,7 +56,6 @@ func TestASnippetKeepsASourceTheSplitWouldReadAsATag(t *testing.T) {
 	embedWindowsAs(t, database, embedder, "message_block", "message/"+message, angledVector(0.9, 2))
 	processAllPending(t, database, embedder)
 	body := searchResponse(t, handler, url.Values{"q": {"search"}}.Encode())
-	// The snippet escapes the angles, as it does for any raw HTML of a body.
 	if got, want := snippetOf(t, body, "message", message), "Clone &lt;org/repo&gt; and read search.go now."; got != want {
 		t.Errorf("the message's snippet is %q; want %q", got, want)
 	}
@@ -123,8 +118,6 @@ func TestASnippetThatMarksAWordIsNotCutAgain(t *testing.T) {
 	if got, want := snippetOf(t, body, "comment", plain), "The lighthouse <mark>keeper</mark> logs the tide at dawn."; got != want {
 		t.Errorf("the plain comment's snippet is %q; want %q", got, want)
 	}
-	// The joined comment's own query: its first headline marks keeper, and the second, cut
-	// because its text joins a name, marks nothing of `keeper slub` outside that name.
 	if got, want := snippetOf(t, body, "comment", joined), "The <mark>keeper</mark> refits R:DS-wq-queue.slub-flushwq-fallible.1 tonight."; got != want {
 		t.Errorf("the joined comment's snippet for keeper alone is %q; want %q", got, want)
 	}

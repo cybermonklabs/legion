@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -14,18 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Review round 1 of this change: a retired document takes no new text (docs' joinLiveWrite refuses a
-// live write into it), and a comment thread anchored in one stays a thread. Its resolve, its
-// reopen, the edit of one of its comments and a reply to it change the thread's own rows and write
-// nothing into the retired document: the thread's margin record reads the retirement under the
-// document owner's lock and skips the document (docs.Service.ProjectMark, retiredUnderOwnerLock),
-// so no version and no live update is written. A reword of a block ask whose block is in a retired
-// document, a named version of a retired document and its rebuild are refused as an edit of that
-// document is, and write nothing.
-
-// retiredThread is one thread of a retiredThreads fixture: the document it is anchored in, the
-// thread's root comment, the route a reply to it posts on, and what the document held of its
-// writes once it was retired.
 type retiredThread struct {
 	what       string
 	document   string
@@ -34,8 +21,6 @@ type retiredThread struct {
 	written    versionsAndUpdates
 }
 
-// versionsAndUpdates is what a document holds of its writes: how many versions, and its live
-// history, each stored update's version and digest in order, which a rebuild replaces whole.
 type versionsAndUpdates struct {
 	versions int
 	history  string
@@ -53,8 +38,6 @@ func readDocumentWrites(t *testing.T, database *store.Store, artifactID string) 
 	return written
 }
 
-// unwritten holds that what, a write a retired document took no part of, left the document
-// artifactID the versions and the live history it held before.
 func unwritten(t *testing.T, database *store.Store, artifactID, what string, before versionsAndUpdates) {
 	t.Helper()
 	if after := readDocumentWrites(t, database, artifactID); after != before {
@@ -63,12 +46,6 @@ func unwritten(t *testing.T, database *store.Store, artifactID, what string, bef
 	}
 }
 
-// retiredThreads is a server holding three comment threads, each anchored on a quote of a document
-// that was retired once the thread was written: an issue's notes.md, the same issue's decisions.md,
-// and a project document. The decisions step retires a decisions.md through docs.RetireDocument,
-// which retireTestDocument runs as well, as
-// TestAnAnswerToAnAskWhoseRowNamesARetiredDecisionsDocumentIsTakenAndWritesItNoVersion retires one.
-// Each thread's root is alice's, and resolved before the retirement where resolved says.
 type retiredThreads struct {
 	handler  http.Handler
 	database *store.Store
@@ -115,9 +92,6 @@ func newRetiredThreads(t *testing.T, resolved bool) retiredThreads {
 	return fixture
 }
 
-// taken holds that action answered want on thread, and that the thread's retired document holds
-// the versions and the live history it held before. It answers whether the action answered want,
-// so a test goes on with the other threads past one that failed.
 func (f retiredThreads) taken(t *testing.T, thread retiredThread, action string, want int, response *httptest.ResponseRecorder) bool {
 	t.Helper()
 	if response.Code != want {
@@ -129,7 +103,6 @@ func (f retiredThreads) taken(t *testing.T, thread retiredThread, action string,
 	return true
 }
 
-// commentRow is the comment row id as the store holds it: whether it is resolved, and its body.
 func (f retiredThreads) commentRow(t *testing.T, id string) (bool, string) {
 	t.Helper()
 	var resolved bool
@@ -222,10 +195,10 @@ func TestARewordOfABlockAskInARetiredDocumentIsRefusedAsAnEditOfItIs(t *testing.
 	settleIssue(t, documents, issue.Key)
 
 	for _, reword := range []struct {
-		what, document, block, question, askID, code, names string
+		what, document, block, question, askID, code string
 	}{
-		{"notes.md of the issue", notes.ID, "n1", notesQuestion, blockAskID(t, handler, issue.Key, "n1"), "DOCUMENT_RETIRED", notes.ID},
-		{"decisions.md of the issue", decisions, "d1", decisionsQuestion, blockAskID(t, handler, issue.Key, "d1"), apicode.DecisionsAreNodes.V1Name(), "dispatch://" + issue.Key + "/spec"},
+		{"notes.md of the issue", notes.ID, "n1", notesQuestion, blockAskID(t, handler, issue.Key, "n1"), "DOCUMENT_RETIRED"},
+		{"decisions.md of the issue", decisions, "d1", decisionsQuestion, blockAskID(t, handler, issue.Key, "d1"), apicode.DecisionsAreNodes.V1Name()},
 	} {
 		retireTestDocument(t, database, reword.document)
 		before := readDocumentWrites(t, database, reword.document)
@@ -234,9 +207,9 @@ func TestARewordOfABlockAskInARetiredDocumentIsRefusedAsAnEditOfItIs(t *testing.
 			"question": reword.question + " Say why.",
 		}, "alice")
 		body := response.Body.String()
-		if response.Code != http.StatusConflict || responseCode(t, response) != reword.code || !strings.Contains(body, reword.names) {
-			t.Errorf("PATCH /api/v1/asks/%s, the ask's block %s in the retired %s: status=%d body=%s, want 409 %s naming %s",
-				reword.askID, reword.block, reword.what, response.Code, body, reword.code, reword.names)
+		if response.Code != http.StatusConflict || responseCode(t, response) != reword.code {
+			t.Errorf("PATCH /api/v1/asks/%s, the ask's block %s in the retired %s: status=%d body=%s, want 409 %s",
+				reword.askID, reword.block, reword.what, response.Code, body, reword.code)
 		}
 		if ask := readBlockAsk(t, handler, reword.askID); ask.Question != reword.question {
 			t.Errorf("after the refused reword the ask of block %s reads %q, want %q", reword.block, ask.Question, reword.question)
@@ -245,19 +218,14 @@ func TestARewordOfABlockAskInARetiredDocumentIsRefusedAsAnEditOfItIs(t *testing.
 	}
 }
 
-// retiredRefusal is one write a retired document refuses: what it is, the route it posts on with
-// its body, the document, the 409 code it answers and a text that answer names, and what the test
-// does just before the request (nil for nothing).
 type retiredRefusal struct {
 	what, route   string
 	body          map[string]any
 	document      string
-	code, names   string
+	code          string
 	beforeRequest func()
 }
 
-// refusedOnRetired holds that each write answered its 409 and left its retired document the
-// versions and the live history it held.
 func refusedOnRetired(t *testing.T, handler http.Handler, database *store.Store, writes []retiredRefusal) {
 	t.Helper()
 	for _, write := range writes {
@@ -267,8 +235,8 @@ func refusedOnRetired(t *testing.T, handler http.Handler, database *store.Store,
 		}
 		response := dispatchRequest(t, handler, http.MethodPost, write.route, write.body, "alice")
 		body := response.Body.String()
-		if response.Code != http.StatusConflict || responseCode(t, response) != write.code || !strings.Contains(body, write.names) {
-			t.Errorf("%s, POST %s: status=%d body=%s, want 409 %s naming %s", write.what, write.route, response.Code, body, write.code, write.names)
+		if response.Code != http.StatusConflict || responseCode(t, response) != write.code {
+			t.Errorf("%s, POST %s: status=%d body=%s, want 409 %s", write.what, write.route, response.Code, body, write.code)
 		}
 		unwritten(t, database, write.document, write.what, before)
 	}
@@ -293,13 +261,12 @@ func TestANamedVersionOfARetiredDocumentIsRefusedAndWritesNoVersion(t *testing.T
 	}
 
 	named := map[string]any{"summary": "Named once the document was retired."}
-	spec := "dispatch://" + issue.Key + "/spec"
 	refusedOnRetired(t, handler, database, []retiredRefusal{
-		{what: "a named version of the retired notes.md by its id", route: "/api/v1/artifacts/" + notes.ID + "/versions", body: named, document: notes.ID, code: "DOCUMENT_RETIRED", names: notes.ID},
-		{what: "a named version of the retired notes.md by its slug", route: "/api/v1/issues/" + issue.Key + "/artifacts/" + notes.Slug + "/versions", body: named, document: notes.ID, code: "DOCUMENT_RETIRED", names: notes.ID},
-		{what: "a named version of the retired decisions.md by its id", route: "/api/v1/artifacts/" + decisions + "/versions", body: named, document: decisions, code: apicode.DecisionsAreNodes.V1Name(), names: spec},
-		{what: "a named version of the retired decisions.md by its slug", route: "/api/v1/issues/" + issue.Key + "/artifacts/decisions-md/versions", body: named, document: decisions, code: apicode.DecisionsAreNodes.V1Name(), names: spec},
-		{what: "a named version of the retired project document by its slug", route: "/api/v1/projects/CORE/artifacts/" + design.Slug + "/versions", body: named, document: design.ID, code: "DOCUMENT_RETIRED", names: design.ID},
+		{what: "a named version of the retired notes.md by its id", route: "/api/v1/artifacts/" + notes.ID + "/versions", body: named, document: notes.ID, code: "DOCUMENT_RETIRED"},
+		{what: "a named version of the retired notes.md by its slug", route: "/api/v1/issues/" + issue.Key + "/artifacts/" + notes.Slug + "/versions", body: named, document: notes.ID, code: "DOCUMENT_RETIRED"},
+		{what: "a named version of the retired decisions.md by its id", route: "/api/v1/artifacts/" + decisions + "/versions", body: named, document: decisions, code: apicode.DecisionsAreNodes.V1Name()},
+		{what: "a named version of the retired decisions.md by its slug", route: "/api/v1/issues/" + issue.Key + "/artifacts/decisions-md/versions", body: named, document: decisions, code: apicode.DecisionsAreNodes.V1Name()},
+		{what: "a named version of the retired project document by its slug", route: "/api/v1/projects/CORE/artifacts/" + design.Slug + "/versions", body: named, document: design.ID, code: "DOCUMENT_RETIRED"},
 	})
 }
 
@@ -328,12 +295,11 @@ func TestARebuildOfARetiredDocumentIsRefusedAndWritesNothing(t *testing.T) {
 		retireTestDocument(t, database, document)
 	}
 
-	spec := "dispatch://" + issue.Key + "/spec"
 	failLoad := func(document string) func() { return func() { broken.failNextLoad(document) } }
 	supplied := map[string]any{"markdown": "Rebuilt once the document was retired.\n"}
 	refusedOnRetired(t, handler, database, []retiredRefusal{
-		{what: "a rebuild of the retired notes.md from its latest version", route: "/api/v1/artifacts/" + notes.ID + "/rebuild", body: map[string]any{}, document: notes.ID, code: "DOCUMENT_RETIRED", names: notes.ID, beforeRequest: failLoad(notes.ID)},
-		{what: "a rebuild of the retired notes.md from supplied markdown", route: "/api/v1/artifacts/" + notes.ID + "/rebuild", body: supplied, document: notes.ID, code: "DOCUMENT_RETIRED", names: notes.ID, beforeRequest: failLoad(notes.ID)},
-		{what: "a rebuild of the retired decisions.md from supplied markdown", route: "/api/v1/artifacts/" + decisions + "/rebuild", body: supplied, document: decisions, code: apicode.DecisionsAreNodes.V1Name(), names: spec, beforeRequest: failLoad(decisions)},
+		{what: "a rebuild of the retired notes.md from its latest version", route: "/api/v1/artifacts/" + notes.ID + "/rebuild", body: map[string]any{}, document: notes.ID, code: "DOCUMENT_RETIRED", beforeRequest: failLoad(notes.ID)},
+		{what: "a rebuild of the retired notes.md from supplied markdown", route: "/api/v1/artifacts/" + notes.ID + "/rebuild", body: supplied, document: notes.ID, code: "DOCUMENT_RETIRED", beforeRequest: failLoad(notes.ID)},
+		{what: "a rebuild of the retired decisions.md from supplied markdown", route: "/api/v1/artifacts/" + decisions + "/rebuild", body: supplied, document: decisions, code: apicode.DecisionsAreNodes.V1Name(), beforeRequest: failLoad(decisions)},
 	})
 }

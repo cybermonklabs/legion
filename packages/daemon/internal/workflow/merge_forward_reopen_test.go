@@ -16,14 +16,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// reopensAt is #42's reopen at head, d after the first conflicting read.
 func reopensAt(head string, d time.Duration) intake.PullRequestOpened {
 	return intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Base: "main", HeadSHA: head,
 		UpdatedAt: firstConflictRead.Add(d), Reopened: true}
 }
 
-// wantOwed checks which role, if any, owes the recorded pull request's merge forward at the phase
-// where the issue stands.
 func wantOwed(t *testing.T, pool *pgxpool.Pool, when string, want claim.Role) {
 	t.Helper()
 	issue := storedIssue(t, pool, "LEGION-208")
@@ -33,7 +30,6 @@ func wantOwed(t *testing.T, pool *pgxpool.Pool, when string, want claim.Role) {
 	}
 }
 
-// messagesOfStep returns the queued merge-forward messages of step in the order they were written.
 func messagesOfStep(t *testing.T, pool *pgxpool.Pool, step record.MergeForwardStep) []record.MergeForwardMessage {
 	t.Helper()
 	var messages []record.MergeForwardMessage
@@ -45,12 +41,10 @@ func messagesOfStep(t *testing.T, pool *pgxpool.Pool, step record.MergeForwardSt
 	return messages
 }
 
-// askSentAt is the retained implementer ask of conflictHead in testing, sent at launch.
 func askSentAt(launch uint64) record.MergeForwardMessage {
 	return sentAgain(implementerAsked(phase.Testing, record.ConflictRequiresCurrent), launch)
 }
 
-// wantToldThrough checks the last launch a row of the recorded ask reached, or 0 if none did.
 func wantToldThrough(t *testing.T, pool *pgxpool.Pool, when string, launch uint64) {
 	t.Helper()
 	if mf := recordedPR(t, pool, "LEGION-208").MergeForward; mf == nil || mf.SentLaunch != launch {
@@ -191,7 +185,6 @@ func TestAReSendAtANewLaunchIsToldOnceAcrossALaterClose(t *testing.T) {
 		applyRefusingNothing(t, pool, readsAfter(10*time.Minute), closedAt(conflictHead, firstConflictRead.Add(10*time.Minute)))
 		applyRefusingNothing(t, pool, readsAfter(20*time.Minute), reopensAt(conflictHead, 20*time.Minute))
 		wantToldThrough(t, pool, "after the reopen", 1)
-		// The row skips launch 1, which got the ask before the close, and ends undelivered.
 		askRowEnds(t, pool, readsAfter(21*time.Minute), false, 0, 1)
 		if got := messagesOfStep(t, pool, record.MergeForwardAsk); len(got) != 0 {
 			t.Fatalf("after ending the reopen's row at launch 1 the asks are %+v, want none", got)
@@ -270,9 +263,6 @@ func TestAReopenAtAHeadPushedWhileClosedLandsTheMergeForward(t *testing.T) {
 		t.Run(fmt.Sprintf("own plan=%t", planned), func(t *testing.T) {
 			t.Parallel()
 			var pool *pgxpool.Pool
-			// The read names the task of the pull request's row: a of the owner's plan, or the one
-			// task of today's plan (plan.DefaultTask), which the seed of an issue with no plan of its
-			// own writes.
 			task := plan.DefaultTask
 			if planned {
 				pool = plannedConflictIssue(t, phase.Merging, settledGreen("lint"), "implementer", "tester", "reviewer")

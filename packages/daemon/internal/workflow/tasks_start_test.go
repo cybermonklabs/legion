@@ -103,8 +103,6 @@ func TestEachTaskStartsWhenItsNeedsAreDone(t *testing.T) {
 	}
 }
 
-// stopTasks stops each of tasks of the plan of key at generation for its owner, as the store
-// writes a stop (record.Store.StopTask).
 func stopTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...string) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -118,16 +116,12 @@ func stopTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 	})
 }
 
-// laterVersion is register_plan's fact for key at its generation: version of the document the
-// plan seedTasks writes ("plan-artifact"), holding tasks, given by the architect of LEGION-208.
 func laterVersion(t *testing.T, key string, generation uint64, version int, tasks ...plan.Task) intake.PlanGiven {
 	t.Helper()
 	return intake.PlanGiven{Issue: key, Generation: generation, GivenBy: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect)),
 		Plan: plan.Plan{ArtifactID: "plan-artifact", Version: version, Tasks: tasks}}
 }
 
-// block is the plan_task block of task id as a version gives it: "Do <id>." with text added, the
-// steps of one implementer of key id, and needs.
 func block(id, text string, needs ...string) plan.Task {
 	return plan.Task{ID: id, Text: "Do " + id + "." + text, Needs: needs, Steps: []plan.Step{{Role: "implementer", Key: id}}}
 }
@@ -268,14 +262,9 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 					fixing := func(text string) plan.Task {
 						return keyed(t, fixingID, text, []string{"implementer:" + fixingID, "tester:" + fixingID}, "need")
 					}
-					// Every task's own tester attests its implementation, so each is done at its tester's pass.
 					need := keyed(t, "need", "", []string{"implementer:need", "tester:need"})
 					sibling := keyed(t, "sibling", "", []string{"implementer:sibling", "tester:sibling"}, "need")
-					// close, needing the fixing task and the sibling and never started, is the
-					// version's one task that no task needs, as intake requires (record.HoldPlanSinks);
-					// its own tester attests it, since the version adds it.
 					closing := keyed(t, "close", "", []string{"implementer:close", "tester:ct"}, fixingID, "sibling")
-					// The internal fact exercises needs without changing register_plan's public gate.
 					given := laterVersion(t, root.Key, root.Generation, 2, fixing(" Fix the retry."), need, sibling, closing)
 					mustTake(t, "version 2", apply("version-2", given))
 					fixText := given.Plan.Tasks[0].Text
@@ -295,8 +284,6 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 					tasks := identity(fixingID, "close", "need", "sibling")
 					assertTask(t, tasks, fixingID, record.TaskWaiting, record.TaskPlace{})
 					assertTask(t, tasks, "need", record.TaskRunning, stepPlace(1))
-					// The need is another task that starts in the same fact, after the restart carried the defect.
-					// Only the restarted task's own start takes that defect; the need's start names none of it.
 					needStarts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "need")
 					if len(needStarts) != 1 {
 						t.Fatalf("the need's implementer starts = %+v, want one", needStarts)
@@ -369,8 +356,6 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 							t.Fatalf("multi-task plan with an unbound child holds start %+v, want no child hold", issue.ChildrenWait)
 						}
 					}
-					// Each task's open run binds the pull request of its own branch. A
-					// task cannot finish implementation before that request exists.
 					taskPull := func(id string) record.PullRequest {
 						t.Helper()
 						read := func() *record.PullRequest {
@@ -670,8 +655,6 @@ func TestTheGatesOpeningStartsAPlanRoleThatIsATasksFirstStep(t *testing.T) {
 	}
 }
 
-// startClaims is the claim each start of role in key's outbox stands for (startClaim: a start of
-// a role's own claim names none), oldest first.
 func startClaims(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) []claim.Token {
 	t.Helper()
 	var claims []claim.Token

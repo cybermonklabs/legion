@@ -40,7 +40,6 @@ func TestNoAgentsStatusEndsTheCloseWaitOfAMergedChild(t *testing.T) {
 				ActorSession: tc.session}
 			writer := tc.session
 			if tc.controller {
-				// The controller's set_status, as its route applies it (intake.OwnStatusWrite).
 				written.DaemonActor, written.Requester, written.StatusMoveSeq = true, claim.RoleController, written.Seq
 				writer = "the controller"
 			}

@@ -25,21 +25,11 @@ import (
 // as a comment writes them.
 func TestBlockTextContentReadsEveryShape(t *testing.T) {
 	t.Parallel()
-	// kind is what a row's text is the block of, and how its content is read past its bytes.
 	type kind int
 	const (
-		// document is a document's block, whose content is read by its bytes alone.
 		document kind = iota
-		// item is an item's block, whose content reads as the item's own parse reads the block.
 		item
-		// quoteLimit is an item's block at columnsOff's limit for a quote whose `>` stands four
-		// columns or more into a list item: its content reads as the item does once each line of
-		// only spaces and tabs in a code block is emptied in both trees (emptyBlankCodeLines).
 		quoteLimit
-		// codeSpanLimit is an item's block at columnsOff's limit for a code span that crosses
-		// lines, one of whose ends a run written as spaces decides: its content reads as the item
-		// does once a span that differs from the item's only at its ends, by one space or line
-		// ending at each, either way, is given the item's text (alignSpanEnds).
 		codeSpanLimit
 	)
 	for _, row := range []struct {
@@ -76,10 +66,6 @@ func TestBlockTextContentReadsEveryShape(t *testing.T) {
 		{"a document's empty block", document, "",
 			":::requirement{#e1}\n\n:::",
 			""},
-		// The content never stands at its text's start, so a U+FEFF it opens with is its first
-		// character, which a read of the content as a whole text would drop at its first byte: the
-		// cut writes a line feed before it, so the character opens the content's first line, as it
-		// does in the block.
 		{"a document's block whose content opens with U+FEFF", document, "",
 			":::requirement{#m1}\n\ufeffMarked.\n:::",
 			"\n\ufeffMarked.\n"},
@@ -138,11 +124,6 @@ func TestBlockTextContentReadsEveryShape(t *testing.T) {
 		{"an item's empty block", item, "",
 			":::callout{}\n:::",
 			""},
-		// A comment's or a message's block is its body from the start of the line it starts on
-		// (itemblocks.Split), so the block of `Intro.\n\n  :::callout{}\n  Text.\n  :::` is stored
-		// from the callout's two spaces on, without the paragraph. An ask's part is the ask's
-		// question, an option or its answer whole, as written (refs.AskParts), so a question that
-		// is such a callout is a part of that same text.
 		{"an item's block whose opening line stands two spaces in, after a paragraph", item, "",
 			"  :::callout{}\n  Text.\n  :::",
 			"Text.\n"},
@@ -188,9 +169,6 @@ func TestBlockTextContentReadsEveryShape(t *testing.T) {
 		{"an item's block whose opening line stands two spaces in, over a list item whose marker two tabs follow", item, "",
 			"  :::callout{}\n  -\t\tCodeInItem.\n  :::",
 			"-     CodeInItem.\n"},
-		// Past a run five columns or more wide the walk reads markers still. Here the second `-`
-		// and its tab are code, which the item holds with the tab: columnsOff's limit for a tab
-		// the item keeps as text, so sameNodes compares that text run by run.
 		{"an item's block whose opening line stands two spaces in, over a list item whose marker two tabs follow, then in its code a second marker and a tab", item, "",
 			"  :::callout{}\n  -\t\t-\tx\n  :::",
 			"-     -   x\n"},
@@ -209,9 +187,6 @@ func TestBlockTextContentReadsEveryShape(t *testing.T) {
 		{"an item's block whose opening line stands one space in, over code in a quote in a quote whose second `>` stands four columns past the first, a line of those `>` and two tabs alone, and more of that code", item, "",
 			" :::callout{}\n >    >\t\tcode\n >    >\t\t\n >    >\t\tmore\n :::",
 			">    >     code\n>    >     \n>    >     more\n"},
-		// A `>` that columnsOff cannot be sure opens or continues a quote can be a paragraph's
-		// text, so its run to the line's end is kept as it stands: written as spaces, it would end
-		// the paragraph's line in a hard break.
 		{"an item's block whose opening line stands two spaces in, over a paragraph whose lazy line is a `>` six spaces in and two tabs", item, "",
 			"  :::callout{}\n  foo\n        >\t\t\n  bar\n  :::",
 			"foo\n      >\t\t\nbar\n"},
@@ -236,8 +211,6 @@ func TestBlockTextContentReadsEveryShape(t *testing.T) {
 		{"an item's block whose opening line stands two spaces in, over a code line six spaces in, a line of spaces and another code line", item, "",
 			"  :::callout{}\n      a\n        \n      b\n  :::",
 			"    a\n      \n    b\n"},
-		// The item keeps the tab in its code's text, and the cut writes it as spaces: columnsOff's
-		// limit for a tab the item keeps as text, so sameNodes compares that text run by run.
 		{"an item's block whose opening line stands two spaces in, over a fenced code line a tab past the fence", item, "",
 			"  :::callout{}\n  ```\n  \tcode\n  ```\n  :::",
 			"```\n  code\n```\n"},
@@ -276,7 +249,6 @@ func TestBlockTextContentReadsEveryShape(t *testing.T) {
 	}
 }
 
-// treeContent is the content of the node tree encodes: a document's blocks, or a block's own.
 func treeContent(t *testing.T, tree json.RawMessage) json.RawMessage {
 	t.Helper()
 	var node struct {
@@ -288,8 +260,6 @@ func treeContent(t *testing.T, tree json.RawMessage) json.RawMessage {
 	return node.Content
 }
 
-// heldByItsOneBlock is the tree of what the one block of whole holds, as the display read of
-// whole itself reads it: the reading the item's own parse gives that block's lines.
 func heldByItsOneBlock(t *testing.T, whole string) json.RawMessage {
 	t.Helper()
 	var blocks []json.RawMessage
@@ -300,7 +270,6 @@ func heldByItsOneBlock(t *testing.T, whole string) json.RawMessage {
 	return treeContent(t, blocks[0])
 }
 
-// decodedTree is tree, a node's content as the display read encodes it, decoded.
 func decodedTree(t *testing.T, tree json.RawMessage) any {
 	t.Helper()
 	var value any
@@ -310,13 +279,6 @@ func decodedTree(t *testing.T, tree json.RawMessage) any {
 	return value
 }
 
-// sameNodes walks content, the decoded tree a block's content reads as, and item, the decoded
-// tree the item's own parse gives what the block holds, together, and reports whether they are
-// the same node by node. Where a text node of item holds a tab, its text and the text of
-// content's node in its place are compared run by run (sameRuns), since there the content can
-// hold spaces where the item holds a tab (columnsOff). Everything else is compared exactly: every
-// other text, each node's type, attrs and marks, and the shape, each node's keys and each list's
-// count of nodes. byRuns reports whether a text was compared run by run.
 func sameNodes(content, item any) (same, byRuns bool) {
 	switch item := item.(type) {
 	case []any:
@@ -361,11 +323,6 @@ func sameNodes(content, item any) (same, byRuns bool) {
 	}
 }
 
-// sameRuns reports whether content, a text, reads as item, the text in its place that holds a
-// tab, run by run: split at their runs of spaces and tabs, the two hold the same words, and each
-// run of item is met by the same run in content or, where item's run holds a tab, by a run of
-// spaces alone as wide as columnsOff can write it, one column for each of its spaces and one to
-// four for each of its tabs.
 func sameRuns(content, item string) bool {
 	if !slices.Equal(whitespaceRuns.Split(content, -1), whitespaceRuns.Split(item, -1)) {
 		return false
@@ -381,12 +338,8 @@ func sameRuns(content, item string) bool {
 	return true
 }
 
-// whitespaceRuns is a run of spaces and tabs.
 var whitespaceRuns = regexp.MustCompile(`[ \t]+`)
 
-// emptyBlankCodeLines empties, in place, each line of only spaces and tabs in the text of every
-// code block of tree, a decoded tree as sameNodes takes it: what columnsOff's limit for a quote
-// whose `>` stands four columns or more into a list item lets differ.
 func emptyBlankCodeLines(tree any) {
 	switch tree := tree.(type) {
 	case []any:
@@ -416,12 +369,6 @@ func emptyBlankCodeLines(tree any) {
 	}
 }
 
-// alignSpanEnds walks content, the decoded tree a block's content reads as, and item, the decoded
-// tree the item's own parse gives what the block holds, together, and gives each code span of
-// content whose text differs from item's in its place only at its ends (differsAtSpanEnds) item's
-// text, in place: the difference columnsOff's limit for a code span that crosses lines lets
-// stand, so that sameNodes then compares every other node and run as it does without it. It
-// reports whether it gave any span item's text.
 func alignSpanEnds(content, item any) bool {
 	switch item := item.(type) {
 	case []any:
@@ -452,11 +399,6 @@ func alignSpanEnds(content, item any) bool {
 	return false
 }
 
-// differsAtSpanEnds reports whether written, a code span's text in a block's content, reads as
-// text, the item's span in its place, run by run (sameRuns) once it has one space or line ending
-// more or fewer at each end: given back the one text begins with and a space at the end, or
-// without the space or line ending it begins with and the space it ends with. Those are the ends
-// CommonMark strips from a span whose text begins and ends with a space and is not all spaces.
 func differsAtSpanEnds(written, text string) bool {
 	if text != "" && (text[0] == ' ' || text[0] == '\n') && sameRuns(text[:1]+written+" ", text) {
 		return true

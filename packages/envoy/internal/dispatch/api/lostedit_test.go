@@ -22,7 +22,6 @@ func TestAnEditReportsThatTheLiveDocumentKeptIt(t *testing.T) {
 		"Alpha paragraph.\n\nBravo paragraph.\n\nCharlie paragraph.\n\nDelta paragraph.\n")
 	blocks := decodeBody[[]model.ArtifactBlock](t, dispatchRequest(
 		t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
-	// The blocks come in document order, so the last paragraph is Delta's.
 	var delta string
 	for _, block := range blocks {
 		if block.Type == "paragraph" {
