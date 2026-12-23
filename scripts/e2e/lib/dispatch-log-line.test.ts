@@ -195,7 +195,8 @@ describe("dispatchJsonLogLine, for a reader of this tree's own server", () => {
 // Both copies must take and refuse the same lines and read a whole number alike (wholeNumber). Its
 // cloudLogFields takes the Cloud form alone.
 describe("packages/dispatch's copy of the reader", () => {
-  const quoted = 'time=2026-12-18T17:51:17Z level=WARN msg="a \\"quoted\\" word" path=/x';
+  const quoted =
+    'time=2026-12-18T17:51:17Z level=WARN msg="a \\"quoted\\" word msg=other path=/inside" path="/x path=/nested msg=ignored"';
   const nearMisses = [
     '{"time":"2026-12-18T17:51:17Z","message":"dispatch: request"}',
     '{"time":"2026-12-18T17:51:17Z","severity":"INFO"}',
@@ -223,6 +224,12 @@ describe("packages/dispatch's copy of the reader", () => {
     'time=2026-12-18T17:51:17Z level=INFO msg="dispatch: listening" addr="127.0.0.1:1"x',
     'time=2026-12-18T17:51:17Z level=WARN msg="a \\"quoted\\""x path=/x',
     'time=2026-12-18T17:51:17Z level=INFO msg="dispatch: listening addr=127.0.0.1:1',
+    'time=2026-12-18T17:51:17Z level=INFO msg=other addr=127.0.0.1:1 msg="dispatch: listening"',
+    'time=2026-12-18T17:51:17Z level=INFO msg="dispatch: listening" time=other',
+    'time=2026-12-18T17:51:17Z level=INFO msg="dispatch: listening" level=ERROR',
+    'time=2026-12-18T17:51:17Z level=INFO msg="dispatch: listening" trace_id=first trace_id=second',
+    'time=2026-12-18T17:51:17Z level=INFO msg="dispatch: listening" trace_id="" trace_id=""',
+    'time=2026-12-18T17:51:17Z level=INFO msg="dispatch: listening" __proto__=first __proto__=second',
     "",
   ];
   const asFields = (line: DispatchLogLine | undefined) =>
@@ -236,12 +243,17 @@ describe("packages/dispatch's copy of the reader", () => {
       expect(jsonLogFields(line), line).toEqual(asFields(dispatchJsonLogLine(line)));
     }
     expect(jsonLogFields(quoted)).toEqual({
-      message: 'a "quoted" word',
-      path: "/x",
+      message: 'a "quoted" word msg=other path=/inside',
+      path: "/x path=/nested msg=ignored",
       severity: "WARNING",
       time: "2026-12-18T17:51:17Z",
     });
-    for (const line of nearMisses) expect(jsonLogFields(line), line).toBeUndefined();
+    for (const line of nearMisses) {
+      expect(dispatchLogLine(line), line).toBeUndefined();
+      expect(dispatchJsonLogLine(line), line).toBeUndefined();
+      expect(logFields(line), line).toBeUndefined();
+      expect(jsonLogFields(line), line).toBeUndefined();
+    }
   });
 
   test("cloudLogFields takes the Cloud form alone", () => {

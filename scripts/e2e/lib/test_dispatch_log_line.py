@@ -51,6 +51,12 @@ NEAR_MISSES = [
     'time=2026-12-18T17:51:17Z level=INFO msg="dispatch: listening" addr="127.0.0.1:1"x',
     'time=2026-12-18T17:51:17Z level=WARN msg="a \\"quoted\\""x path=/x',
     'time=2026-12-18T17:51:17Z level=INFO msg="dispatch: listening addr=127.0.0.1:1',
+    'time=2026-12-18T17:51:17Z level=INFO msg=other addr=127.0.0.1:1 msg="dispatch: listening"',
+    'time=2026-12-18T17:51:17Z level=INFO msg="dispatch: listening" time=other',
+    'time=2026-12-18T17:51:17Z level=INFO msg="dispatch: listening" level=ERROR',
+    'time=2026-12-18T17:51:17Z level=INFO msg="dispatch: listening" trace_id=first trace_id=second',
+    'time=2026-12-18T17:51:17Z level=INFO msg="dispatch: listening" trace_id="" trace_id=""',
+    'time=2026-12-18T17:51:17Z level=INFO msg="dispatch: listening" __proto__=first __proto__=second',
     "",
 ]
 
@@ -113,8 +119,8 @@ class LineFieldsTest(unittest.TestCase):
         self.assertEqual(json_line_fields(SLOG_JSON[2]), json_line_fields(cloud_sign_in))
 
     def test_a_text_line_names_its_message_and_level_as_cloud_logging_does(self):
-        fields = line_fields('time=2026-12-18T17:51:17Z level=WARN msg="a \\"quoted\\" word" path=/x')
-        self.assertEqual(fields, {"time": "2026-12-18T17:51:17Z", "path": "/x", "message": 'a "quoted" word', "severity": "WARNING"})
+        fields = line_fields('time=2026-12-18T17:51:17Z level=WARN msg="a \\"quoted\\" word msg=other path=/inside" path="/x path=/nested msg=ignored"')
+        self.assertEqual(fields, {"time": "2026-12-18T17:51:17Z", "path": "/x path=/nested msg=ignored", "message": 'a "quoted" word msg=other path=/inside', "severity": "WARNING"})
 
     def test_the_near_misses_read_as_no_line(self):
         for line in NEAR_MISSES:
@@ -158,6 +164,7 @@ class EntryFieldsTest(unittest.TestCase):
             "dispatch: request",
             {"severity": "ERROR", "jsonPayload": {"level": "ERROR", "event_id": 4207}},
             {"severity": "INFO", "jsonPayload": {"msg": "dispatch: listening"}},
+            *[{"severity": "ERROR", "textPayload": line} for line in NEAR_MISSES if line.startswith("time=")],
         ]:
             self.assertIsNone(entry_fields(entry), entry)
 

@@ -26,13 +26,17 @@ export function dispatchJsonLogLine(line: string): DispatchLogLine | undefined {
  *  WARNING): a JSON object with a string `severity` and `message`, one with a string `level` and
  *  `msg`, or slog's text line, which opens with `time=`, `level=` and `msg=`. Undefined for any
  *  other line, another program's line that holds a `key=value`, a text line with a field slog does
- *  not write, a JSON value that is no object and a line still being written among them. */
+ *  not write, a text line that writes a key twice, a JSON value that is no object and a line still
+ *  being written among them. */
 export function dispatchLogLine(line: string): DispatchLogLine | undefined {
   if (line.startsWith("{")) return jsonLogLine(line);
   if (!SLOG_TEXT_LINE.test(line)) return undefined;
-  const fields: Record<string, string> = {};
+  // Go's dispatchlog.TextLine refuses a key written twice, so an attribute named msg cannot stand
+  // in for the message; a null prototype keeps `__proto__` an ordinary key that this check sees.
+  const fields: Record<string, string> = Object.create(null);
   for (const [, key, value] of line.matchAll(SLOG_TEXT_FIELD)) {
     if (key === undefined || value === undefined) continue;
+    if (Object.hasOwn(fields, key)) return undefined;
     fields[key] = value.startsWith('"') ? goQuoted(value) : value;
   }
   return slogLine(fields);

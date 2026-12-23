@@ -12,6 +12,7 @@ const elapsed = wholeNumber(stop?.fields.elapsed_ms); // a number, or undefined
 
 Each reads a line as its severity, its message and its other fields, in any of three forms: slog's text line (`time=… level=… msg="…" key=value`), slog's JSON object (`time`, `level`, `msg`, then each attribute) and the JSON object of `logging.NewCloudHandler` (`time`, `severity`, `message`, then each attribute).
 A line of slog's forms has its `msg` as the message and its `level` as the severity, with slog's `WARN` named `WARNING` as Cloud Logging names it; a text line's values are strings.
+A text line with a repeated field name is refused whole, including a repeated `msg`, so a later field cannot disguise another message as the line the reader wants.
 The server's default logger writes slog's text, and its writers with handlers of their own write slog's JSON.
 `wholeNumber` reads a field that holds a whole number in either kind of value: a JSON line's number or a text line's decimal digits, at most `Number.MAX_SAFE_INTEGER`.
 
