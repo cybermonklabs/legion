@@ -424,6 +424,9 @@ func TestAStopOfAClaimWhoseLaunchWaitsOnAProvisioningPodActsAtOnce(t *testing.T)
 	if ended() {
 		t.Fatalf("the launch ended %s into its wait while its pod still provisioned: %v", fc.Now().Sub(began), <-launched)
 	}
+	if failures := machine.View().Claim.Budgets.LaunchFailures; failures != 0 {
+		t.Fatalf("the claim was charged %d launch failures while its pod still provisioned, want none", failures)
+	}
 	// A resume, which cancels no start, waits behind the launch, and says so as it starts to.
 	resumed := make(chan error, 1)
 	go func() {
@@ -506,6 +509,9 @@ func TestAStopThatCannotActCancelsNoStart(t *testing.T) {
 			g.stepTo(fc, began.Add(g.r.bootTimeout+time.Second), ended)
 			if ended() {
 				t.Fatalf("the launch ended %s into its wait while its pod still provisioned: %v", fc.Now().Sub(began), <-launched)
+			}
+			if failures := machine.View().Claim.Budgets.LaunchFailures; failures != 0 {
+				t.Fatalf("the claim was charged %d launch failures while its pod still provisioned, want none", failures)
 			}
 
 			stopped := make(chan error, 1)
