@@ -64,9 +64,13 @@ theorem stopResumeMatchedRuns (merge : OpaqueMerge.State) :
   have gSender : goodTail.sender 0 = mailboxSettled := (gFollows.2 0).2.1
   have bSender : badTail.sender 0 = mailboxSettled := (bFollows.2 0).2.1
   have gLabels (n : Nat) : goodTail.owner n = .daemon ∧ goodTail.event n = .gap (.fleet .tick) ∧
-      goodTail.senderEvent n = none := (gFollows.2 n).2.2
+      goodTail.senderEvent n = none := by
+    obtain ⟨_, _, owner, label, sender, _⟩ := gFollows.2 n
+    exact ⟨owner, label, sender⟩
   have bLabels (n : Nat) : badTail.owner n = .daemon ∧ badTail.event n = .gap (.fleet .tick) ∧
-      badTail.senderEvent n = none := (bFollows.2 n).2.2
+      badTail.senderEvent n = none := by
+    obtain ⟨_, _, owner, label, sender, _⟩ := bFollows.2 n
+    exact ⟨owner, label, sender⟩
   let gPre := reconnectWithReceipts merge false
   let bPre := reconnectWithReceipts merge true
   let good := gPre.join goodTail gFollows.1 gFirst gSender
