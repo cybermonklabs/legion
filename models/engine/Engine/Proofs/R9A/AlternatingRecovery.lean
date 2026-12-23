@@ -2629,6 +2629,56 @@ theorem delayedTailAttemptsAreEnded (merge : OpaqueMerge.State) (n id : Nat) (at
     exact (Option.some.inj (by simpa only [put, ite_true] using known)).symm
   · simp [put, same] at known
 
+theorem delayedTailArchitectService (merge : OpaqueMerge.State) (key : EscalationKey) :
+    Services (backoffTail merge) .daemon (fun label => ∃ id, timedEvent label = some (.start key id)) := by
+  intro n recurring
+  obtain ⟨m, _, label, after, ⟨id, seen⟩, offer, _⟩ := recurring n (Nat.le_refl _)
+  have policy : (backoffTail merge).policy m = Original := by simp [Runner.policy]
+  rw [policy] at offer
+  let w := backoffWindows merge (m/5)
+  let phase := m%5
+  let s := (backoffTail merge).state m
+  obtain ⟨cursor, tracked⟩ := phaseGap w phase
+  have route : label = .gap (.fleet (.start key id)) := by
+    rcases architectStartRoute seen with rfl | trackedLabel
+    · cases offer <;>
+        (have absent : s.gap = none := by assumption
+         cases tracked.symm.trans absent)
+    · exact trackedLabel
+  subst label
+  have configured : ∃ limits, s.native.limits = some limits := by
+    have present : s.native.limits.isSome = true := by
+      change (phaseState w phase).native.limits.isSome = true
+      rcases phase with _ | _ | _ | _ | rest
+      · exact w.configured
+      · exact w.configured
+      · change (onlineState w).native.limits.isSome = true
+        rw [onlineLimits]
+        exact w.configured
+      · change (onlineState w).native.limits.isSome = true
+        rw [onlineLimits]
+        exact w.configured
+      · exact (nextOffline w).configured
+    cases known : s.native.limits with
+    | none => rw [known] at present; cases present
+    | some limits => exact ⟨limits, rfl⟩
+  obtain ⟨limits, hasLimits⟩ := configured
+  obtain ⟨online, live, row, found⟩ := trackedArchitectUsesJointWindow tracked hasLimits offer
+  have onlyRoot : key.issue = 0 := by
+    change (fleet s).engine.world.dispatch.issues key.issue = some row at found
+    rw [show fleet s = fleet (backoffReleased merge) from backoffTailFleet merge m] at found
+    by_cases rootIssue : key.issue = 0
+    · exact rootIssue
+    · change (put (put (fun _ => none) 0 _) 0 _) key.issue = some row at found
+      simp [put, rootIssue] at found
+  have allOnline : ∀ c, s.gap = some c → c.connected = true := by
+    intro c exactCursor
+    cases Option.some.inj (tracked.symm.trans exactCursor)
+    exact online
+  exact (phaseNoOverlap w phase ⟨allOnline, by rw [← onlyRoot]; exact live⟩).elim
+
+#print axioms delayedTailArchitectService
+
 #print axioms delayedTailHasNoPendingTicket
 #print axioms delayedTailAttemptsAreEnded
 
