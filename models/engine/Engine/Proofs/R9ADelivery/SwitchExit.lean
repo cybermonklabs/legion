@@ -249,4 +249,50 @@ theorem frozenDutyCarryOffered (s : RuleRunner.State) (i old : Nat) (duty : Nati
 
 #print axioms frozenDutyCarryOffered
 
+private theorem transferWritesClock {s t : NativeDrain.State} {f g : TimedFleet.State} {p issue address id}
+    (step : NativeDrain.Step s f p (.transfer issue address id) t g) :
+    ∃ effect owed, (s.rows issue).effects address = some effect ∧
+      (NativeDrain.world f).dispatch.obligations id = none ∧
+      (NativeDrain.world g).dispatch.obligations id = some owed ∧
+      owed.since = (s.transferTime f owed.key effect).since f.now ∧
+      (s.transferTime f owed.key effect).permits owed.deadline := by
+  cases step
+  expose_names
+  let owed : OwedRecord := ⟨x.key issue, (s.transferTime f (x.key issue) effect).since f.now, due⟩
+  exact ⟨effect, owed, openRow.1.1, fresh, by simp [NativeDrain.writeObligation, NativeDrain.world, put, owed],
+    rfl, clock⟩
+
+/-- Transfer creates the exact inherited source under the old fence
+address and preserves the time prescribed by that source's writer. -/
+theorem selectedTransferRecordsInheritedClock (r : Runner Original) {limits : NativeTiming.Limits}
+    (m issue old id : Nat) (address : NativeDrain.Addr)
+    (configured : (r.state m).native.limits = some limits)
+    (epoch : ((r.state m).native.drain.ledger (timed (r.state m)) issue).epoch = old + 1)
+    (selected : r.event m = .drain (.transfer issue address id)) :
+    ∃ effect owed debt,
+      ((r.state m).native.drain.rows issue).effects address = some effect ∧
+      (world (r.state m)).dispatch.obligations id = none ∧
+      (world (r.state (m + 1))).dispatch.obligations id = some owed ∧
+      owed.since = ((r.state m).native.drain.transferTime (timed (r.state m)) owed.key effect).since
+        (timed (r.state m)).now ∧
+      ((r.state m).native.drain.transferTime (timed (r.state m)) owed.key effect).permits owed.deadline ∧
+      NativeDutyDrain.source (timed (r.state (m + 1))) (.work id) = some debt ∧
+      (r.state (m + 1)).native.dutyDrain.inherited (issue, old, .work id) = some (address, debt) := by
+  have edge := r.nativeStepAt m _ selected (by intro _ h; cases h)
+  have uniform : r.policy m = Original := by simp [Runner.policy]
+  rw [uniform] at edge
+  obtain ⟨effect, owed, stamp, empty, record, since, due⟩ := transferWritesClock edge.drainEffect
+  let debt : NativeDutyDrain.Debt :=
+    ⟨owed.key, owed.since, owed.deadline, (world (r.state (m + 1))).daemon.nudged id⟩
+  have source : NativeDutyDrain.source (timed (r.state (m + 1))) (.work id) = some debt := by
+    change ((NativeDrain.world (r.state (m + 1)).fleet).dispatch.obligations id).map _ = _
+    rw [record]
+    rfl
+  have inherited : (r.state (m + 1)).native.dutyDrain.inherited (issue, old, .work id) = some (address, debt) := by
+    rw [nativeDrainWritesDutyLedger edge rfl]
+    simp [RuleRunner.Rules.afterNativeDutyDrain, configured, epoch, NativeDutyDrain.State.inherit, source, put]
+  exact ⟨effect, owed, debt, stamp, empty, record, since, due, source, inherited⟩
+
+#print axioms selectedTransferRecordsInheritedClock
+
 end Engine.V7.Contracts.Proofs.R9ADelivery
