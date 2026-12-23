@@ -212,6 +212,7 @@ func testWholeTreeExistingBase(t *testing.T) {
 		}},
 		{name: "moved_hunk_named", edit: func(group, base *mergebot.FailedTargetsFile) {
 			base.Targets[0].Records[0] = wholeTreeDesign + ": first\n+same line"
+			base.Targets[0].Records = append(base.Targets[0].Records, wholeTreeLauncher+": first\n+other line")
 			group.Targets[0].Records[0] = wholeTreeLauncher + ": first\n+same line"
 		}},
 		{name: "empty_records_not_same", edit: unread, noCompare: true},
@@ -219,12 +220,14 @@ func testWholeTreeExistingBase(t *testing.T) {
 			unread(group, base)
 			group.Reason = "Gazelle output contains a line before its first diff"
 		}, noCompare: true},
-		{name: "build_failure_not_left_out", noCompare: true, edit: func(group, base *mergebot.FailedTargetsFile) {
+		{name: "build_failure_not_left_out", edit: func(group, base *mergebot.FailedTargetsFile) {
 			for _, f := range []*mergebot.FailedTargetsFile{group, base} {
 				target := &f.Targets[0]
 				target.Status, target.Class, target.Exit, target.Log = "FAILED_TO_BUILD", "spawn.NON_ZERO_EXIT", 1, "compiler exited with an error"
 				target.NamedPaths = nil
 			}
+			group.Targets = append(group.Targets, mergebot.FailedTarget{Label: "//z:other_test", Status: "FAILED", Inputs: []string{"z/BUILD.bazel"}, Records: []string{"new failure"}})
+			base.Targets = append(base.Targets, mergebot.FailedTarget{Label: "//z:other_test", Status: "FAILED", Inputs: []string{"z/BUILD.bazel"}, Records: []string{"old failure"}})
 		}},
 		{name: "base_same_failure_drops_defect", file: wholeTreeMarkdown, lands: true},
 		{name: "leg_defect_still_incomplete", file: wholeTreeMarkdown, incomplete: true, edit: func(group, _ *mergebot.FailedTargetsFile) {
@@ -313,7 +316,11 @@ func testWholeTreeExistingBase(t *testing.T) {
 			default:
 				label := group.Targets[0].Label
 				requireLeft(t, r, mergebot.StagingLeaves, mergebot.LeftOwnFailure, label, 1)
-				requireWholeTreeRecord(t, r, mergebot.CauseLeaves, []string{label}, compared)
+				tests := []string{label}
+				if tc.name == "build_failure_not_left_out" {
+					tests = append(tests, "//z:other_test")
+				}
+				requireWholeTreeRecord(t, r, mergebot.CauseLeaves, tests, compared)
 			}
 		})
 	}
