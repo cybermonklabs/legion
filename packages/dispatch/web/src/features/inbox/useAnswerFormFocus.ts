@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef } from "react";
 import type { ApiError } from "../../api/client";
 import { focusLost } from "../../components/focus-place";
 import { ROW_SELECTOR } from "../../components/row-marker";
-import { useSendFormRef } from "./own-send-landing";
+import { formOwnsControl, useSendFormRef } from "./own-send-landing";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 
 /** The form's nearest focusable ancestor outside the ask's card, else null. The card itself - its
@@ -34,7 +34,7 @@ export function handOffPlace(form: HTMLElement): HTMLElement | null {
  *  suitable place (see `components/focus-place.ts`). */
 export function handOffFocus(form: HTMLElement, byReader = false): void {
   const lost = document.activeElement;
-  if (lost === null || !form.contains(lost)) return;
+  if (lost === null || !formOwnsControl(form, lost)) return;
   const place = byReader ? focusableAroundCard(form) : handOffPlace(form);
   if (place === null) return;
   if (byReader || !place.matches(PANE_SCROLLER_SELECTOR)) {
@@ -56,6 +56,7 @@ export function handOffFocus(form: HTMLElement, byReader = false): void {
 export type AnswerForm = [
   formRef: { current: HTMLFormElement | null },
   trackForm: (form: HTMLFormElement | null) => (() => void) | undefined,
+  landFocus: (form: HTMLFormElement) => void,
 ];
 
 interface AnswerFormFocusOptions {
@@ -112,7 +113,7 @@ export function useAnswerFormFocus({
   // form refuses a press (`refusing`, `useAskAnswerForm`), its controls are `aria-disabled`, not
   // `disabled`, so this moves no focus then. The control it took the focus from is kept for a
   // refusal of the form, below.
-  const [formRef, trackForm] = useSendFormRef({
+  const [formRef, trackForm, landFocus] = useSendFormRef({
     onAttach: onFormAttached,
     onOtherRemoval: (form) => handOffFocus(form, closedByReader.current),
   });
@@ -157,5 +158,5 @@ export function useAnswerFormFocus({
           );
     if (control?.matches(":disabled") === false) control.focus();
   }, [formRef, formRefusal, pending, takeFormRefusalFocus]);
-  return [formRef, trackForm];
+  return [formRef, trackForm, landFocus];
 }

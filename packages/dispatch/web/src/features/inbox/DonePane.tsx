@@ -19,23 +19,20 @@ import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   dangerText,
-  linkHoverText,
   linkText,
   textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
 import { ASK_CHANGE_ANSWER_SELECTOR } from "../ask-body/AskCompletionCard";
-import { CopyRefButton } from "../refs/CopyRefButton";
+import { issuePriority } from "../issue/issue-priority";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
-import type { DocumentOwner } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
-import { WorkspaceLink } from "../refs/WorkspaceLink";
-import { AskCard } from "./AskCard";
-import { AskOwnerLink } from "./AskOwnerLink";
-import { DismissControl } from "./DismissControl";
+import { ThreadHead } from "../threads/ThreadHead";
+import { ASK_CARD_FRAME, AskCard, type AskCardHead } from "./AskCard";
+import type { OwnedAsk } from "./ask-name";
 import {
   DoneActLine,
   type DoneView,
@@ -45,9 +42,8 @@ import {
 } from "./DoneControls";
 import { answeredThroughApproveToken, REQUEST_CHANGES } from "./done";
 import { DONE_WORDS } from "./done-words";
-import { type AnsweredAsk, answeredReferenceRoute } from "./list-row";
+import { type AnsweredAsk, answeredReferenceRoute, rowType } from "./list-row";
 import { PaneFrame } from "./PaneDocument";
-import { PaneHead } from "./reading-view-slots";
 import { ThreadBody } from "./ThreadBody";
 import { AskThreadPane } from "./ThreadPane";
 import { CardOpenLink, ThreadCardControls } from "./ThreadRowCard";
@@ -57,30 +53,57 @@ const WORDS = DONE_WORDS.record;
 /** What the reading column of an answered ask is of. */
 const PANE_LABEL = "Selected answered ask";
 
-/** The reading column's head for an answered ask: the issue or document it belongs to, whose
- *  link opens that issue or document itself, as the Answered by you page's did; **Open page** -
- *  the ask's own page, which `o` follows; **Copy ref**; Move to Inbox while its thread is
- *  dismissed; and the row's own act line without Change answer - Agree, and why the answer
- *  cannot change where it cannot - since the ask's card under the head draws its own Change
- *  answer. On a phone the head stands in the reading view's More (`PaneHead`). */
-function AnsweredPaneHead({ answered }: { answered: AnsweredAsk }): ReactNode {
+function PendingAnsweredCard({
+  answered,
+  children,
+  dismissInHead,
+}: {
+  answered: AnsweredAsk;
+  children: ReactNode;
+  dismissInHead: boolean;
+}): ReactNode {
   const [newest] = answered.entries;
-  const reference = answeredReferenceRoute(answered);
+  const { issue, priority } = answeredHead(answered, dismissInHead);
   return (
-    <PaneHead>
-      <AskOwnerLink className="min-w-0" elementTiming="inbox-content" owner={newest.owner} />
-      <WorkspaceLink
-        className={`text-sm ${linkText} ${linkHoverText}`}
-        data-inbox-owner=""
-        to={newest.ref}
-      >
-        Open page
-      </WorkspaceLink>
-      {reference === undefined ? null : <CopyRefButton route={reference} />}
-      {answered.thread === undefined ? null : <DismissControl shown thread={answered.thread} />}
-      <DoneActLine answered={answered} change={false} className="" />
-    </PaneHead>
+    <article className={ASK_CARD_FRAME}>
+      <ThreadHead
+        dismissThread={dismissInHead ? answered.thread : undefined}
+        issueStatus={issue?.status}
+        kind={rowType({ answered, kind: "answered" })}
+        openPage={newest.ref}
+        owner={newest.owner}
+        priority={priority === undefined ? undefined : issuePriority(priority)}
+        reference={answeredReferenceRoute(answered)}
+      />
+      <div className="px-4 pt-3 pb-4 max-md:px-3">{children}</div>
+    </article>
   );
+}
+
+/** The card head of an answered ask. It draws Move to Inbox for a dismissed thread only where
+ *  `dismissInHead` says so: the drawer's card draws it under the thread, with Open and Mark read
+ *  (`ThreadCardControls`), so its head draws none. */
+function answeredHead(answered: AnsweredAsk, dismissInHead: boolean): AskCardHead {
+  const thread = answered.thread;
+  const [newest] = answered.entries;
+  const marks = newest.issue_status === undefined ? thread : newest;
+  return {
+    issue: { ...newest.owner.issue, status: marks?.issue_status, elementTiming: "inbox-content" },
+    priority:
+      marks === undefined || newest.owner.issue === undefined
+        ? undefined
+        : {
+            priority: marks.priority ?? null,
+            priority_from: marks.priority_from ?? null,
+            resolved_priority: marks.resolved_priority ?? null,
+          },
+    actions: {
+      dismissThread: dismissInHead ? thread : undefined,
+      oneQuestion: true,
+      openPage: newest.ref,
+      snoozes: true,
+    },
+  };
 }
 
 /**
@@ -91,26 +114,42 @@ function AnsweredPaneHead({ answered }: { answered: AnsweredAsk }): ReactNode {
  * you page opened the same form under its row. A save closes the form, and the answers read puts
  * the new answer first.
  */
-function DoneAskCard({ answered }: { answered: AnsweredAsk }): ReactNode {
+function DoneAskCard({
+  answered,
+  dismissInHead,
+}: {
+  answered: AnsweredAsk;
+  dismissInHead: boolean;
+}): ReactNode {
   const view = useContext(DoneViewContext);
   const thread = useQuery(askThreadQuery(answered.id));
   const changing = view?.changing?.askId === answered.id ? view.changing : undefined;
-  if (thread.isPending) return <LoadingSkeleton label={WORDS.loadingAsk} />;
+  if (thread.isPending) {
+    return (
+      <PendingAnsweredCard answered={answered} dismissInHead={dismissInHead}>
+        <LoadingSkeleton label={WORDS.loadingAsk} />
+      </PendingAnsweredCard>
+    );
+  }
   if (thread.isError) {
     return (
-      <p className={`text-sm ${dangerText}`}>
-        {WORDS.askFailed} {thread.error.message}
-      </p>
+      <PendingAnsweredCard answered={answered} dismissInHead={dismissInHead}>
+        <p className={`text-sm ${dangerText}`}>
+          {WORDS.askFailed} {thread.error.message}
+        </p>
+      </PendingAnsweredCard>
     );
   }
   const owner = answered.entries[0].owner.document;
+  const head = answeredHead(answered, dismissInHead);
   return (
     <div data-answer-card={answered.id}>
       <PressedCard
         ask={thread.data}
+        head={head}
         changing={changing}
         key={`${answered.id}:${changing?.press ?? 0}`}
-        owner={owner === undefined ? undefined : { project: owner.project, slug: owner.slug }}
+        owner={owner}
       />
     </div>
   );
@@ -123,12 +162,14 @@ function DoneAskCard({ answered }: { answered: AnsweredAsk }): ReactNode {
  *  or the card goes (`DoneView.changeEnded`). */
 function PressedCard({
   ask,
+  head,
   changing,
   owner,
 }: {
   ask: AskRead;
+  head: AskCardHead;
   changing: DoneView["changing"];
-  owner: DocumentOwner | undefined;
+  owner: OwnedAsk["document"];
 }): ReactNode {
   const view = useContext(DoneViewContext);
   // Read once, as the card is first drawn: whether its press still owes a form.
@@ -145,11 +186,11 @@ function PressedCard({
   }, [changeEnded, changeOpened, press]);
   return (
     <AskCard
-      ask={ask.ask}
+      ask={owner === undefined ? ask.ask : { ...ask.ask, document: owner }}
+      head={head}
       initialThread={ask}
       mode={opens ? "change" : "answer"}
       onChangeEnd={press === undefined ? undefined : () => changeEnded?.(press)}
-      owner={owner}
       takeInitialChangeFocus={opens ? changing?.takeFocus : undefined}
       variant="full"
     />
@@ -344,23 +385,27 @@ function useKeepPlaceOnChange(answered: AnsweredAsk): (event: MouseEvent) => voi
 export function AnsweredPane({ answered }: { answered: AnsweredAsk }): ReactNode {
   const view = useContext(DoneViewContext);
   const keepPlace = useKeepPlaceOnChange(answered);
-  const head = <AnsweredPaneHead answered={answered} />;
-  const record = <DoneRecord answered={answered} />;
+  const record = (
+    <>
+      <DoneActLine answered={answered} change={false} className="" />
+      <DoneRecord answered={answered} />
+    </>
+  );
   const thread = answered.thread === undefined ? undefined : inboxThreadRow(answered.thread);
   const changeOn = view?.changing?.askId === answered.id && view.changing.open;
   // `contents`: the column's frame lays out as if the element that hears the press were not here.
   if (thread?.kind === "ask" && !changeOn) {
     return (
       <div className="contents" onClickCapture={keepPlace}>
-        <AskThreadPane frame={{ after: record, head, label: PANE_LABEL }} thread={thread} />
+        <AskThreadPane frame={{ after: record, label: PANE_LABEL }} thread={thread} />
       </div>
     );
   }
   return (
     <div className="contents" onClickCapture={keepPlace}>
-      <PaneFrame head={head} label={PANE_LABEL}>
+      <PaneFrame head={null} label={PANE_LABEL}>
         <div data-inbox-pane-body="answered">
-          <DoneAskCard answered={answered} />
+          <DoneAskCard answered={answered} dismissInHead />
           {record}
         </div>
       </PaneFrame>
@@ -375,7 +420,8 @@ export function AnsweredPane({ answered }: { answered: AnsweredAsk }): ReactNode
  * reader has its thread dismissed and no press of Change answer is on for it, that thread as a
  * thread's card draws it (`ThreadBody`), the ask's card in it; the record; and the card's
  * controls: **Open**, the ask's own page, and with a dismissed thread the thread card's own
- * three, Open, Mark read and Move to Inbox (`ThreadCardControls`).
+ * three, Open, Mark read and Move to Inbox (`ThreadCardControls`). The card's head draws no
+ * second Move to Inbox, and the controls keep theirs while the ask's card cannot be read.
  */
 export function AnsweredCard({ answered }: { answered: AnsweredAsk }): ReactNode {
   const view = useContext(DoneViewContext);
@@ -391,9 +437,9 @@ export function AnsweredCard({ answered }: { answered: AnsweredAsk }): ReactNode
     >
       <DoneActLine answered={answered} change={false} className="" />
       {thread === undefined || changeOn ? (
-        <DoneAskCard answered={answered} />
+        <DoneAskCard answered={answered} dismissInHead={false} />
       ) : (
-        <ThreadBody quote thread={thread} />
+        <ThreadBody askHead={answeredHead(answered, false)} quote thread={thread} />
       )}
       <DoneRecord answered={answered} />
       {thread === undefined ? (

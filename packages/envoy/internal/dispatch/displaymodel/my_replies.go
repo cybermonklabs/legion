@@ -23,6 +23,8 @@ type MyReplyRow struct {
 	Ref      string                 `json:"ref"`
 	Issue    *model.OpenAskIssue    `json:"issue,omitempty"`
 	Document *model.OpenAskDocument `json:"document,omitempty"`
+	// IssueStatus is the owning issue's status, absent on rows without an issue.
+	IssueStatus *string `json:"issue_status,omitempty"`
 	// ApprovalGate is present only for issue threads in the Inbox and Dismissed states.
 	ApprovalGate []ApprovalGateLine `json:"approval_gate,omitempty"`
 	// Priority is the owning issue's coarse priority, absent on a row with no issue or none set.

@@ -111,7 +111,7 @@ export function AskAsker({
   return (
     <PanelTrigger
       appearance={{
-        className: `flex min-w-0 items-center gap-1 ${tooltips ? textMutedHoverToSecondary : ON_PAGE.quietAct}`,
+        className: `flex min-w-0 items-center gap-1 text-start [overflow-wrap:normal] ${tooltips ? textMutedHoverToSecondary : ON_PAGE.quietAct}`,
         kind: "class",
       }}
       label={

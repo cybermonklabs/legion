@@ -125,6 +125,41 @@ test("the Inbox card draws an open ask's state label as text", () => {
   }
 });
 
+test("a block can leave its copy control to the shared menu without hiding its state or asker", () => {
+  const view = renderCard(<AskHeader ask={ask} place="block" showCopy={false} />);
+  try {
+    const head = header(view.container);
+    expect(labels(head)).toEqual(["Open"]);
+    expect(head.dataset.askAsker).toBe("Architect for CORE-1 (for sjawhar)");
+    expect(head.querySelector("time")?.dateTime).toBe(ask.created_at);
+    expect(head.dataset.askCopy).toBe("dispatch://CORE-1/ask/ask-1");
+    expect(within(head).queryByRole("button", { name: /Copy reference/ })).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a historical block can suppress its record provenance while retaining its answer", () => {
+  const view = renderCard(
+    <AskCompletionCard
+      artifactSlug={undefined}
+      ask={answeredAsk}
+      edits={[]}
+      frame="block"
+      showProvenance={false}
+    />
+  );
+  try {
+    const head = header(view.container);
+    expect(labels(head)).toEqual([]);
+    expect(head.querySelector("time")?.dateTime).toBe(answeredAsk.answer?.at);
+    expect(within(head).queryByRole("button", { name: /Copy reference/ })).toBeNull();
+    expect(within(head).getByText(/Answered by/)).toBeTruthy();
+  } finally {
+    view.unmount();
+  }
+});
+
 test("the card says when it was asked in one time, short under 32rem of body and long wider, and a record says it long", () => {
   const at = new Date(ask.created_at);
   const now = at.getTime() + 23 * 60 * 60_000;

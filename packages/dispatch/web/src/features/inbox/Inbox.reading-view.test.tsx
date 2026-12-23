@@ -61,6 +61,7 @@ import {
   narrowIssueOf,
   openSelectionActions,
   PHONE_LAYOUT_WIDTH,
+  pressHeadAssign,
   renderInbox,
   rowIds,
   selectedIds,
@@ -489,13 +490,6 @@ const SNOOZED_ROWS = [
   inboxIssue("ask-c", "CORE-3", "Which name?"),
 ];
 
-/** Opens the strip's More of the phone layout's reading view `view`, which holds the view head's
- *  controls - Snooze, Priority, Assign to me - and hands back where they are drawn. */
-async function viewMore(user: UserEvent, view: HTMLElement) {
-  await user.click(within(view).getByRole("button", { name: "More" }));
-  return screen;
-}
-
 /** happy-dom's own window at a phone's width, where every query a phone meets holds: the movable
  *  fixture answers only the Inbox's phone layout query. */
 function phoneViewport(): () => void {
@@ -548,8 +542,8 @@ function rootComment(id: string, issueKey: string): Comment {
 
 /** Serves three threads, the ones the bar's Dismiss cases list, with every Dismiss write held
  *  until `restore`, so no read the landed press asks for draws the dismissed thread again. Where
- *  `roots` says so, each thread's root exists, so an opened thread draws its reply box in the
- *  view's scroller, the next stop after the scroller itself. Otherwise its root is missing. */
+ *  `roots` says so, each thread's root read succeeds, so an opened thread draws a reply box
+ *  after its card head. Without a root, the card head's More is the last tab stop. */
 function serveThreads(roots = false): { restore: () => Promise<void> } {
   const threads = ["c1", "c2", "c3"].map((id) => replyRow(id));
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
@@ -696,7 +690,7 @@ test("at 390 px h focuses Snooze selected asks with More selection actions alrea
 });
 
 // At 390 px the selection bar stands in the reading strip's place while a row is marked, and holds
-// the open item's Previous item, Next item and More after its Back. The reader's `x` on a control
+// the open item's Previous item and Next item after its Back. The reader's `x` on a control
 // of the strip marks the open row, and the bar that comes takes the focus on the same control, now
 // in the bar; their `x` there unmarks it, and the strip that comes back takes the focus on that
 // control again. Each key arms the phone's hand-off between its bars (`Inbox`'s
@@ -721,7 +715,7 @@ test("at 390 px x on a control of the reading strip moves the focus to the same 
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
     await user.click(shortRow("ask-b"));
     await screen.findByTestId("inbox-reading-view");
-    for (const name of ["Next item", "Previous item", "More", "Back to the Inbox list"]) {
+    for (const name of ["Next item", "Previous item", "Back to the Inbox list"]) {
       const inStrip = within(strip()).getByRole("button", { name });
       act(() => inStrip.focus());
       await user.keyboard("x");
@@ -734,6 +728,24 @@ test("at 390 px x on a control of the reading strip moves the focus to the same 
       await waitFor(() => expect(bar()).toBeNull());
       await waitFor(() => expect(within(strip()).getByRole("button", { name })).toHaveFocus());
     }
+
+    // The card head owns its own More menu and stays mounted while the two bars swap.
+    const moreName = "More for CORE-2: Which format?";
+    const pane = within(screen.getByTestId("inbox-pane"));
+    const more = pane.getByRole("button", { name: moreName });
+    act(() => more.focus());
+    await user.keyboard("x");
+    await screen.findByText("1 selected");
+    expect(more).toHaveFocus();
+    await user.keyboard("x");
+    await waitFor(() => expect(bar()).toBeNull());
+    expect(more).toHaveFocus();
+    await user.keyboard("{Enter}");
+    const moreMenu = pane.getByRole("menu", { name: moreName });
+    expect(within(moreMenu).getByRole("menuitem", { name: "Open page" })).toBeVisible();
+    await user.keyboard("{Escape}");
+    expect(moreMenu).not.toBeVisible();
+    expect(more).toHaveFocus();
 
     const title = within(strip()).getByRole("link", { name: /CORE-2/ });
     act(() => title.focus());
@@ -1262,9 +1274,7 @@ test("below the split width Assign to me in the reading view's head PATCHes the 
     ).toBeNull();
     await user.click(shortRow("ask-orphan"));
     const view = await screen.findByTestId("inbox-reading-view");
-    await user.click(
-      (await viewMore(user, view)).getByRole("button", { name: "Assign CORE-3 to me" })
-    );
+    await pressHeadAssign(user, view, "CORE-3");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-3", { assignee: "alice" }, keyedAttempt)
     );
@@ -1547,6 +1557,9 @@ test("below the split width `h` on a focused ask row opens its view at the head'
     expect(address()).toBe("/?item=ask-b");
     await waitFor(() => expect(document.activeElement?.matches("[data-inbox-snooze]")).toBe(true));
     expect(view.contains(document.activeElement)).toBe(true);
+    // The Snooze stands in the card's head on the phone, not in a closed menu.
+    expect(document.activeElement?.closest("[hidden]")).toBeNull();
+    expect(document.activeElement?.closest("[data-ask-card-head]")).not.toBeNull();
 
     // `x` marks the row the view shows, and the bar says so; the view itself draws no checkbox.
     screen.getByTestId("inbox-pane-scroller").focus();
@@ -1723,8 +1736,11 @@ test("below the split width `1`-`9` and `y` on a focused ask row open it and act
     await user.keyboard("y");
     const next = await screen.findByTestId("inbox-reading-view");
     expect(address()).toBe("/?item=ask-b");
-    // The head's copy control was pressed: it says how the copy went.
-    expect(await within(next).findByText(/^(Copied|Copy failed - select the text)$/)).toBeTruthy();
+    // The head's copy control was pressed from its closed More: it says how the copy went where
+    // the reader can see it, outside the closed menu.
+    const status = await within(next).findByText(/^(Copied|Copy failed - select the text)$/);
+    expect(status.closest("[hidden]")).toBeNull();
+    expect(status.closest("[data-ask-copy-status]")).not.toBeNull();
   } finally {
     unmount();
     getAsk.mockRestore();
@@ -1778,9 +1794,12 @@ test("below the split width a pick whose option draws after a live update took a
     // The view draws its head and a skeleton while the block's document is read.
     await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-1"));
     expect(view.querySelector("[data-ask-option]")).toBeNull();
+    expect(within(view).getByRole("status", { name: "Opening the document" })).toBeVisible();
+    expect(viewMark()).not.toHaveFocus();
 
-    const unsnooze = (await viewMore(user, view)).getByRole("button", { name: /^Un-snooze / });
+    const unsnooze = within(view).getByRole("button", { name: /^Un-snooze / });
     act(() => unsnooze.focus());
+    expect(unsnooze).toHaveFocus();
     served = [open, { ...decision, snoozed_until: null }];
     await act(async () => {
       await queryClient.refetchQueries({ queryKey: ["inbox"] });
@@ -1823,9 +1842,7 @@ test("below the split width the reader's own Assign to me under Unassigned moves
     await waitFor(() => expect(rowIds()).toEqual(["ask-oa", "ask-ob"]));
     await user.click(shortRow("ask-oa"));
     const view = await screen.findByTestId("inbox-reading-view");
-    await user.click(
-      (await viewMore(user, view)).getByRole("button", { name: "Assign CORE-3 to me" })
-    );
+    await pressHeadAssign(user, view, "CORE-3");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-3", { assignee: "alice" }, keyedAttempt)
     );
@@ -1964,38 +1981,54 @@ test("a search typed over a row opened below the split width keeps its way back:
   }
 });
 
-test("below the split width Escape on the view head's Snooze goes back to the list, at the row", async () => {
-  const user = userEvent.setup();
-  const rows = [
-    inboxIssue("ask-a", "CORE-1", "Which approach?"),
-    inboxIssue("ask-b", "CORE-2", "Which format?"),
-  ];
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
-  const getAsk = mockAskReads(rows);
-  const getIssue = mockIssueReads();
-  const { unmount } = renderInbox();
+test.each(["closed", "open"] as const)(
+  "below the split width Escape from the view head's Snooze (picker %s) goes back to the list, at the row",
+  async (picker) => {
+    const user = userEvent.setup();
+    const rows = [
+      inboxIssue("ask-a", "CORE-1", "Which approach?"),
+      inboxIssue("ask-b", "CORE-2", "Which format?"),
+    ];
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+    const getAsk = mockAskReads(rows);
+    const getIssue = mockIssueReads();
+    const { unmount } = renderInbox();
 
-  try {
-    await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
-    shortRow("ask-b").focus();
-    await user.keyboard("h");
-    await screen.findByTestId("inbox-reading-view");
-    await waitFor(() => expect(document.activeElement?.matches("[data-inbox-snooze]")).toBe(true));
+    try {
+      await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
+      shortRow("ask-b").focus();
+      await user.keyboard("h");
+      const view = await screen.findByTestId("inbox-reading-view");
+      const snooze = await within(view).findByLabelText("Snooze CORE-2: Which format?");
+      expect(snooze).toHaveAttribute("data-inbox-snooze");
+      await waitFor(() => expect(snooze).toHaveFocus());
+      expect(snooze).toHaveAttribute("aria-expanded", "false");
 
-    // The view keeps its head's Snooze in its strip's More: Escape closes that first, then goes
-    // back to the list, at the row.
-    await user.keyboard("{Escape}");
-    await user.keyboard("{Escape}");
-    await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
-    expect(address()).toBe("/");
-    expect(shortRow("ask-b")).toHaveFocus();
-  } finally {
-    unmount();
-    getAsk.mockRestore();
-    getInbox.mockRestore();
-    getIssue.mockRestore();
+      if (picker === "open") {
+        await user.keyboard("{Enter}");
+        const search = await screen.findByRole("combobox", { name: "Search snooze times" });
+        expect(search).toHaveFocus();
+        await user.keyboard("{Escape}");
+        expect(snooze).toHaveAttribute("aria-expanded", "false");
+        expect(snooze).toHaveFocus();
+        expect(screen.getByTestId("inbox-reading-view")).toBe(view);
+      }
+
+      // Once the standalone picker is closed, Escape goes straight back to the row.
+      await user.keyboard("{Escape}");
+      await waitFor(() =>
+        expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument()
+      );
+      expect(address()).toBe("/");
+      expect(shortRow("ask-b")).toHaveFocus();
+    } finally {
+      unmount();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+      getIssue.mockRestore();
+    }
   }
-});
+);
 
 // The server takes the open question away with nothing of the reader's on it: the list comes back
 // at its place and says the row left, and the page moves no focus and scrolls nothing
@@ -2281,9 +2314,7 @@ test("below the split width an open row the reader's own Assign to me left in th
     await user.click(shortRow("ask-oa"));
     const view = await screen.findByTestId("inbox-reading-view");
     await user.unhover(shortRow("ask-oa"));
-    await user.click(
-      (await viewMore(user, view)).getByRole("button", { name: "Assign CORE-3 to me" })
-    );
+    await pressHeadAssign(user, view, "CORE-3");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-3", { assignee: "alice" }, keyedAttempt)
     );
@@ -2346,9 +2377,7 @@ test("below the split width an open row whose own Assign to me was refused, with
     await user.click(shortRow("ask-oa"));
     const view = await screen.findByTestId("inbox-reading-view");
     await user.unhover(shortRow("ask-oa"));
-    await user.click(
-      (await viewMore(user, view)).getByRole("button", { name: "Assign CORE-3 to me" })
-    );
+    await pressHeadAssign(user, view, "CORE-3");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-3", { assignee: "alice" }, keyedAttempt)
     );
@@ -2848,21 +2877,23 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
     expect(moves.focused.slice(from).map((move) => placeOf(move.target))).toEqual([]);
   });
 
-  // The open row is a row: a focus anywhere in the view is a focus in the open row. The reader's
-  // Shift+Tab takes the focus from the view's scroller onto Dismiss in the view head. When the
-  // key is read, the focus is still in the leaving row. The landing is owed again and is made
-  // on the next row's view's scroller.
-  test("the open row is a row: Shift+Tab from the view's scroller onto the view head's Dismiss leaves the focus in the open row, and the landing is made in the next row's view", async () => {
+  // The open row is a row: focus anywhere in the view is focus in the open row. Shift+Tab
+  // from the scroller enters the strip at its last navigation button and can walk back to
+  // Back without leaving the row, so the landing is still owed when the row goes.
+  test("the open row is a row: Shift+Tab from the view's scroller through its strip keeps the landing owed, and it is made in the next row's view", async () => {
     const user = userEvent.setup();
     const held = await owedOpenRow(user);
-    const view = screen.getByTestId("inbox-reading-view");
-    // The view head's Dismiss of the open row, which the phone view keeps in its More panel:
-    // the control before the scroller in the order of the view's own controls.
-    const dismiss = view.querySelector<HTMLElement>('[data-inbox-dismiss="reply:c2"]');
-    expect(dismiss).not.toBeNull();
-    await user.keyboard("{Shift>}{Tab}{/Shift}");
-    await act(afterTask);
-    expect(document.activeElement).toBe(dismiss);
+    const view = within(screen.getByTestId("inbox-reading-view"));
+    for (const stop of [
+      view.getByRole("button", { name: "Next item" }),
+      view.getByRole("button", { name: "Previous item" }),
+      view.getByRole("link", { name: "CORE-1 Core" }),
+      view.getByRole("button", { name: "Back to the Inbox list" }),
+    ]) {
+      await user.keyboard("{Shift>}{Tab}{/Shift}");
+      await act(afterTask);
+      expect(stop).toHaveFocus();
+    }
     const focus = recordFocus();
     restores.push(focus.stop);
     await held.letGo();
@@ -2873,9 +2904,7 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
   // Cancelled: the reader's own act ends what is owed, and is read once the page has answered it.
   // Where it leaves the focus in the open row - on the view's scroller, or on another control of
   // the view a key moved it to - or on the body because the control it was on went with the view,
-  // the landing stays owed, and is made on the next row's view's scroller. The Tab forward is
-  // read on a thread whose view draws its reply box after the scroller in the Tab order
-  // (`roots`), so the next control of the view is that box.
+  // the landing stays owed and is made on the next row's view's scroller.
   const stillOwed: readonly (readonly [string, ViewReader, boolean?])[] = [
     [
       "Tab from the view's scroller onto the next control of the view, a key with its own keyup",
@@ -2939,15 +2968,24 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
     });
   }
 
-  // The same Tab forward where the view draws no control after its scroller: a comment thread whose
-  // root the issue's comments do not hold draws no reply box. The Tab takes the focus out of the
-  // view - the scroller is its last stop - which is the reader's own doing and no place in the
-  // leaving row: it ends what is owed, and the open row's going pulls no focus back.
-  test("Cancelled: Tab from the view's scroller with no control after it takes the focus out of the view, ends what is owed, and nothing pulls the focus back once the open row goes", async () => {
+  // Tab walks the view's controls; leaving the view ends what is owed, so the open row's going
+  // cannot pull focus back.
+  test("Cancelled: Tab from the view's last control takes focus out of the view, ends what is owed, and nothing pulls focus back once the open row goes", async () => {
     const user = userEvent.setup();
     const held = await owedOpenRow(user);
-    await user.keyboard("{Tab}");
-    await act(afterTask);
+    const view = screen.getByTestId("inbox-reading-view");
+    const visited = new Set<Element>();
+    expect(held.mark).toHaveFocus();
+    for (
+      let active = document.activeElement;
+      active !== null && view.contains(active);
+      active = document.activeElement
+    ) {
+      if (visited.has(active)) throw new Error("Tab cycled without leaving the reading view");
+      visited.add(active);
+      await user.keyboard("{Tab}");
+      await act(afterTask);
+    }
     const moved = document.activeElement;
     expect(placeOf(moved).startsWith("the view of reply:c2")).toBe(false);
     await held.letGo();
@@ -3293,14 +3331,10 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
   }
 });
 
-// A load below the split width that opens a row's reading view hides the list, whose rows' ages
-// are the Inbox's first-screen target (`FIRST_SCREEN_TARGETS.inbox`). So the view's own text holds
-// the target: the owner that the pane's head names from 768 px, and the strip's title at 390 px,
-// where the head stands in the hidden More panel. Chromium reports a text's paint for the box that
-// holds the text, and `AskOwnerLink.tsx` says which box holds each owner's text (the
-// `elementTiming` of `AskOwnerLink` and of `ThreadOwnerLine`). The credential heading is a target
-// only when requests are the sole settled content. Failure lines are never targets. happy-dom lays
-// nothing out and reports no paint, so each row names the box Chromium would report, and paints it.
+// Below the split width the reading view's strip names its owner, and the list ages are hidden.
+// For a project document, Chromium reports the paint of the owner link on a fine pointer, and
+// its child span on a coarse pointer. happy-dom reports no paint; the tests emit the entry
+// Chromium would report. Credential content is a target only if no regular target is drawn.
 
 /** The rows a load opens in its reading view, and the owner text the view draws for each. */
 const OPENED = {
@@ -3309,6 +3343,13 @@ const OPENED = {
   "an Agent row": { item: "agent:message-1", owner: "Planner" },
   "an issue's ask": { item: "ask-a", owner: "CORE-1" },
 } as const;
+
+/** The visible owner is in the strip, not the hidden Inbox rows. */
+function readingOwner(view: HTMLElement): HTMLElement {
+  const owner = view.querySelector<HTMLElement>("[data-inbox-reading-title]");
+  if (owner === null) throw new Error("the view has drawn no owner");
+  return owner;
+}
 
 /** Serves the rows `OPENED` names, and what each one's pane reads. */
 function serveOpenedRows(): () => void {
@@ -3451,19 +3492,17 @@ test.each([
         `/?item=${OPENED[row].item}`,
         async () => {
           const view = await screen.findByTestId("inbox-reading-view");
-          // The element that holds the owner's text: the pane's head from 768 px, the strip at
-          // 390 px.
-          const text = await waitFor(() => {
-            // The phone layout's reading view names its owner in its strip at every width below
-            // the split width.
-            const owner = view.querySelector<HTMLElement>("[data-inbox-reading-title]");
-            if (owner === null) throw new Error("the view has drawn no owner");
-            return within(owner).getByText(OPENED[row].owner);
+          return waitFor(() => {
+            const owner = within(readingOwner(view));
+            if (row === "a document's ask") {
+              const target = owner.getByRole("link", { name: /^CORE .*Design notes/ });
+              const painted =
+                pointer === "fine" ? target : within(target).getByText(OPENED[row].owner);
+              return { painted, target };
+            }
+            const target = owner.getByText(OPENED[row].owner);
+            return { painted: target, target };
           });
-          const target = row === "a document's ask" ? text.closest("a") : text;
-          const painted = pointer === "coarse" ? text : target;
-          if (target === null || painted === null) throw new Error("the owner has no link");
-          return { painted, target };
         }
       );
     } finally {
@@ -3713,11 +3752,7 @@ test.each(["a list row", "an empty state", "an open reading pane"] as const)(
             target = await screen.findByText("Nothing needs you");
           } else if (content === "an open reading pane") {
             const view = await screen.findByTestId("inbox-reading-view");
-            target = await waitFor(() => {
-              const owner = view.querySelector<HTMLElement>("[data-inbox-reading-title]");
-              if (owner === null) throw new Error("the view has drawn no owner");
-              return within(owner).getByText("CORE-1");
-            });
+            target = await waitFor(() => within(readingOwner(view)).getByText("CORE-1"));
           } else {
             await waitFor(() => expect(rowIds()).toEqual(["ask-a"]));
             target = shortRow("ask-a").querySelector("time");
@@ -3770,9 +3805,7 @@ test("credential content supplies no target beside a held row", async () => {
         await user.click(shortRow("ask-a"));
         const view = await screen.findByTestId("inbox-reading-view");
         await user.unhover(shortRow("ask-a"));
-        await user.click(
-          (await viewMore(user, view)).getByRole("button", { name: "Assign CORE-1 to me" })
-        );
+        await pressHeadAssign(user, view, "CORE-1");
         await waitFor(() =>
           expect(patchIssue).toHaveBeenCalledWith("CORE-1", { assignee: "alice" }, keyedAttempt)
         );

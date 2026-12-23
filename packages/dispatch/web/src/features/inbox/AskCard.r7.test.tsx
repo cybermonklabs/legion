@@ -13,7 +13,7 @@ import type {
   CreateCommentInput,
   TextRewrite,
 } from "../../api/types";
-import { DashboardAskBody } from "../dashboard/DashboardAskBody";
+import { Body } from "../ask-body/ask-body-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
@@ -346,16 +346,17 @@ test("an approval request's menu is shorter: it is not rewritten and cannot be d
   }
 });
 
-test("the card draws no urgency label, no Asked-of label and no Decline button of its own", async () => {
+test("only the head names urgency, and the card has no Asked-of label or standalone Decline", async () => {
   const { view } = renderCard(
     keyedCard(openAsk({ asked_of: "alice", waiting_on_person: "alice" }))
   );
   try {
     await card().findByRole("radio", { name: /^Ship/ });
-    // The card's edge and its name keep the urgency (a decision block's header names it in
-    // words, `AskBlockCard.test.tsx`).
+    // The approved head names urgency once; it does not repeat the label by the question.
     expect(screen.getByRole("article", { name: "Urgency: Blocking" })).toBeTruthy();
-    expect(card().queryByText(/^blocking$/i)).not.toBeInTheDocument();
+    const [urgency, ...duplicates] = card().getAllByText(/^blocking$/i);
+    expect(urgency.closest("[data-ask-card-head]")).not.toBeNull();
+    expect(duplicates).toHaveLength(0);
     expect(card().queryByText(/Asked of/)).not.toBeInTheDocument();
     expect(card().queryByRole("button", { name: "Decline to answer" })).not.toBeInTheDocument();
     // The reader's own question is waiting on them wherever it is drawn, so the card says
@@ -621,7 +622,7 @@ test("an ask body with no card around it is in hand the same way, and Enter puts
   const ask = openAsk();
   const { view } = renderCard(
     <KeymapProvider>
-      <DashboardAskBody ask={ask} />
+      <Body ask={ask} kindWords />
     </KeymapProvider>
   );
   try {
