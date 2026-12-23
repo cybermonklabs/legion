@@ -79,16 +79,11 @@ bun_script_test(
     ],
 )
 
-# Chromium's browser tree also holds the ffmpeg Playwright uses for both projects.
-# The WebKit project launches from its own declared tree, with its own libraries and fonts.
-bun_script_test(
-    name = "consumer_browser",
-    size = "small",
-    command = [
-        "scripts/consumer-browser.sh",
-        "$(rlocationpath @playwright_webkit_linux_amd64//:fonts.conf)",
-    ],
-    data = glob(
+# The consumer page's production build, which each shard below serves (scripts/consumer-browser.sh),
+# made in this action rather than in a shard's own time.
+bun_build(
+    name = "consumer_page",
+    srcs = glob(
         [
             "consumer/**",
             "src/**",
@@ -96,28 +91,73 @@ bun_script_test(
         exclude = _UNIT_TESTS,
     ) + [
         "package.json",
-        "playwright.config.ts",
-        "scripts/consumer-browser.sh",
-        "scripts/row-lists.ts",
         "tsconfig.json",
-        "@playwright_webkit_linux_amd64//:browsers",
-        "@playwright_webkit_linux_amd64//:fonts.conf",
     ],
-    directory = "packages/design",
-    env_inherit = [
-        "LANG",
-        "LC_ALL",
+    command = [
+        "bun",
+        "x",
+        "vite",
+        "build",
+        "--config",
+        "consumer/vite.config.ts",
+        "--emptyOutDir",
+        "--outDir",
+        "../consumer_page",
     ],
-    tags = [
-        "browser",
-        "cpu:16",
-        "e2e-lane:design-consumer",
-        "e2e-shard:1",
-        "exclusive-if-local",
-        "x86_64",
-    ],
-    tools = ["playwright_chromium"],
+    # The page's one Vite build held 517 MiB at its peak.
+    memory = 2300,
+    out_dir = "consumer_page",
 )
+
+# The consumer page's browser rows, in Playwright's shards (`--shard <n>/_CONSUMER_SHARDS`): each
+# target holds a quarter of the rows, so its 60 s holds its own share of the Chromium and WebKit
+# work rather than the whole of it.
+_CONSUMER_SHARDS = 4
+
+# Chromium's browser tree also holds the ffmpeg Playwright uses for both projects.
+# The WebKit project launches from its own declared tree, with its own libraries and fonts.
+[
+    bun_script_test(
+        name = "consumer_browser_shard_%d" % shard,
+        size = "small",
+        command = [
+            "scripts/consumer-browser.sh",
+            "%d/%d" % (shard, _CONSUMER_SHARDS),
+            "$(rlocationpath @playwright_webkit_linux_amd64//:fonts.conf)",
+        ],
+        data = glob(
+            [
+                "consumer/**",
+                "src/**",
+            ],
+            exclude = _UNIT_TESTS,
+        ) + [
+            "package.json",
+            "playwright.config.ts",
+            "scripts/consumer-browser.sh",
+            "scripts/row-lists.ts",
+            "tsconfig.json",
+            ":consumer_page",
+            "@playwright_webkit_linux_amd64//:browsers",
+            "@playwright_webkit_linux_amd64//:fonts.conf",
+        ],
+        directory = "packages/design",
+        env_inherit = [
+            "LANG",
+            "LC_ALL",
+        ],
+        tags = [
+            "browser",
+            "cpu:16",
+            "e2e-lane:design-consumer",
+            "e2e-shard:%d" % shard,
+            "exclusive-if-local",
+            "x86_64",
+        ],
+        tools = ["playwright_chromium"],
+    )
+    for shard in range(1, _CONSUMER_SHARDS + 1)
+]
 
 # The sources a package that imports @legion/design reads: the checks, theme, controls, manifest
 # and tsconfig.json.
