@@ -56,7 +56,12 @@ private theorem fleetFrame {s t : Fleet.State} {p a} (step : Fleet.Step s p a t)
   case engine => exact wideFrame (by assumption)
   case admission =>
     expose_names
-    cases move <;> first | exact unchanged rfl rfl | exact allowed.elim
+    cases move <;> first | exact unchanged rfl rfl | exact False.elim allowed | skip
+    case answer =>
+      unfold Fleet.State.applyAdmission Admission.State.answer
+      split <;> try exact unchanged rfl rfl
+      split <;> try exact unchanged rfl rfl
+      split <;> exact unchanged rfl rfl
   case work => exact workFrame (by assumption) (by assumption)
   case terminal =>
     expose_names
@@ -106,8 +111,16 @@ private theorem runnerFrame {s t : RuleRunner.State} {p e} (step : RuleRunner.St
     · exact timedFrame native
     · cases observed <;> exact unchanged rfl rfl
   case gap => exact gapFrame (by assumption)
-  case acceptReady => exact moveFrame (by assumption)
-  case recoverReady => exact moveFrame (by assumption)
+  case acceptReady =>
+    expose_names
+    cases receives
+    unfold world NativeTiming.acceptReady
+    split <;> exact unchanged rfl rfl
+  case recoverReady =>
+    expose_names
+    cases receives
+    unfold world NativeTiming.acceptReady
+    split <;> exact unchanged rfl rfl
   case eligibility =>
     expose_names
     rcases applied with ⟨_, rfl⟩ | ⟨_, rfl⟩

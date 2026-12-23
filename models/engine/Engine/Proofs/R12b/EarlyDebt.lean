@@ -33,7 +33,7 @@ private def queued (merge : OpaqueMerge.State) (faulty : Bool) :=
 
 private def committedWorld (s : RuleRunner.State) : World :=
   { (world s) with dispatch := { (world s).dispatch with
-    work := fun i => if i = 0 then put (world s).dispatch.work 0 workerRequest (some work) else (world s).dispatch.work i
+    work := fun i => if i = 0 then put ((world s).dispatch.work 0) workerRequest (some work) else (world s).dispatch.work i
     decided := put (world s).dispatch.decided 4 (some work) } }
 
 def wakeDebtDecided (merge : OpaqueMerge.State) (faulty : Bool) : RuleRunner.State :=
@@ -51,9 +51,12 @@ private theorem authorStep (merge : OpaqueMerge.State) (faulty : Bool) :
       trivial trivial) trivial trivial
   have drains : (rules faulty).permitsDrainFleet s authorLabel t := by
     cases faulty <;> refine ⟨fun i row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+    all_goals rintro i ⟨kind, id⟩
     all_goals first
-      | (rintro _ ⟨kind, _⟩ fired; cases kind <;> cases fired)
-      | (rintro i ⟨kind, id⟩ effect written; cases kind <;> try cases written
+      | (intro fired
+         change NativeDrain.captureCommit s.fleet t authorLabel i (kind, id) = true at fired
+         cases kind <;> cases fired)
+      | (intro effect written; cases kind <;> try cases written
          by_cases hi : i = 0 <;> by_cases hd : id = 4
          · subst i; subst id
            have same : stamp = effect := Option.some.inj written
@@ -79,12 +82,15 @@ private theorem enqueueStep (merge : OpaqueMerge.State) (faulty : Bool) :
   let t := (queued merge faulty).fleet
   have edge : TimedFleet.Step s.fleet .daemon queueLabel t := by
     cases faulty <;> exact .base _ _ _ _ (.work _ _ _ _ (.enqueue _ 5 entry (readyDebt merge _) rfl rfl
-      (by intro _ _ impossible; cases impossible)) trivial) trivial trivial
+      (fun _ impossible => by cases impossible)) trivial) trivial trivial
   have drains : (rules faulty).permitsDrainFleet s queueLabel t := by
     cases faulty <;> refine ⟨fun i row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+    all_goals rintro i ⟨kind, id⟩
     all_goals first
-      | (rintro _ ⟨kind, _⟩ _ written; cases kind <;> cases written)
-      | (rintro _ ⟨kind, _⟩ fired; cases kind <;> cases fired)
+      | (intro effect written
+         change NativeDrain.captureQueue s.native.drain s.fleet t queueLabel i (kind, id) = some effect at written
+         cases kind <;> cases written)
+      | (intro fired; cases kind <;> cases fired)
   cases faulty <;> exact .fleet _ (.native edge) (by intro _ h; cases h) rfl trivial (Or.inl rfl)
     ⟨trivial, trivial⟩ drains
 
@@ -99,9 +105,12 @@ private theorem dispatchStep (merge : OpaqueMerge.State) (faulty : Bool) :
       trivial trivial
   have drains : (rules faulty).permitsDrainFleet s answerLabel t := by
     cases faulty <;> refine ⟨fun i row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+    all_goals rintro i ⟨kind, id⟩
     all_goals first
-      | (rintro _ ⟨kind, _⟩ _ wrote; cases kind <;> cases wrote)
-      | (rintro i ⟨kind, id⟩ wrote; cases kind <;> try cases wrote
+      | (intro effect written
+         change NativeDrain.captureQueue s.native.drain s.fleet t answerLabel i (kind, id) = some effect at written
+         cases kind <;> cases written)
+      | (intro wrote; cases kind <;> try cases wrote
          by_cases hi : i = 0 <;> by_cases hd : id = 4
          · subst i; subst id
            refine ⟨?_, fun _ => rfl⟩
