@@ -57,11 +57,7 @@ func (c Core) tested(ctx context.Context, tx pgx.Tx, issue record.Issue, s workf
 		if err != nil {
 			return nil, err
 		}
-		reached, err := c.store.StatesFenceReached(ctx, tx, issue.Key, want.serial)
-		if err != nil {
-			return nil, err
-		}
-		ts := workflow.TestedStates{Task: want.task, Repo: key, Head: want.head, FenceReached: reached, SetKnown: held.Checks != nil,
+		ts := workflow.TestedStates{Task: want.task, Repo: key, Head: want.head, FenceReached: true, SetKnown: held.Checks != nil,
 			Checks: slices.Clone(held.Checks)}
 		for check, state := range held.States {
 			ts.States = append(ts.States, workflow.CheckState{Check: check, State: state.State, Reason: state.Reason, CICase: state.CICase,

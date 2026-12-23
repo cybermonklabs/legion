@@ -184,7 +184,7 @@ func (st *stepping) decideTesting(ti int, cause string) bool {
 	ts, held := testedStatesOf(st.s.Tested, t.ID, head)
 	var move testingMove
 	switch {
-	case !held || !ts.FenceReached:
+	case !held:
 		move = testingMove{Head: head, WaitsFor: WaitsForFence, Serial: row.Serial, Record: row.Record}
 	case !ts.SetKnown:
 		move = testingMove{Head: head, WaitsFor: WaitsForSet}
