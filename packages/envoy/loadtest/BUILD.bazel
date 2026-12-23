@@ -12,6 +12,11 @@ POSTGRES = [
     "TestTheWindowEndReadingIsTakenAtTheWindowsEnd",
 ]
 
+# gazelle:build_tags bazel
+# gazelle:exclude loopseed_db_test.go
+# gazelle:exclude replay_seed_db_test.go
+# gazelle:exclude seed_db_fixture_test.go
+
 # gazelle:exclude accept_test.go
 # gazelle:exclude recovery_test.go
 # keep
@@ -214,7 +219,10 @@ go_test(
         "opendocs_lines_test.go",
         "opendocs_mix_test.go",
         "opendocs_monitoring_test.go",
+        "opendocs_series_test.go",
         "pgpoll_test.go",
+        "replay_bundle_requests_test.go",
+        "replay_request_sizes_test.go",
         "run_test.go",
         "seedfinish_test.go",
         "stubembed_test.go",
@@ -239,6 +247,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
@@ -247,6 +256,26 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
+
+# keep
+go_test(
+    name = "loadtest_seed_db_test",
+    size = "small",
+    srcs = [
+        "loopseed_db_test.go",
+        "replay_seed_db_test.go",
+        "seed_db_fixture_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    gotags = ["bazel"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
 

@@ -36,6 +36,10 @@ const MaxReleaseTimeout = holdRenew
 // take and release statements.
 var holdOptions = duty.HoldOptions{TTL: 15 * time.Second, Renew: holdRenew, Margin: 2 * time.Second}
 
+// ShortTestHoldRenewal is the interval used by subprocess failover tests with ShortTestHold.
+// Those tests can observe several renewals without waiting for the deployment's schedule.
+const ShortTestHoldRenewal = 2 * time.Second
+
 const (
 	// standbyRetry is the interval between attempts without a wake. A dead holder is replaced
 	// within holdOptions.TTL plus standbyRetry of its last renewal, assuming the store responds.
@@ -101,6 +105,9 @@ type Config struct {
 	// StandbyRetry sets the interval between a standby's tries for the hold, the ticker standBy
 	// runs on the fill's clock. Zero keeps standbyRetry (10 s).
 	StandbyRetry time.Duration
+	// ShortTestHold shortens the test's renewal interval and expiry, not the loss margin or
+	// the SQL that takes, renews, and fences the hold. Deployment callers leave it false.
+	ShortTestHold bool
 	// Logger is where the fill logs; nil is slog.Default.
 	Logger *slog.Logger
 	// ReleaseTimeout bounds the holder's release of its hold as Run stops (runner.end): zero, as
@@ -137,13 +144,23 @@ type Config struct {
 	sweepWritten    func(ctx context.Context, tx pgx.Tx, result sweepResult)
 }
 
-// releaseBound is how long the holder's release of its hold may take (runner.end): one renewal
-// interval, MaxReleaseTimeout, or c.ReleaseTimeout where that is set and shorter.
-func (c Config) releaseBound() time.Duration {
-	if c.ReleaseTimeout > 0 {
-		return min(c.ReleaseTimeout, MaxReleaseTimeout)
+func (c Config) holdOptions() duty.HoldOptions {
+	opts := holdOptions
+	if c.ShortTestHold {
+		opts.Renew = ShortTestHoldRenewal
+		opts.TTL = 3 * ShortTestHoldRenewal
 	}
-	return MaxReleaseTimeout
+	return opts
+}
+
+// releaseBound is how long the holder's release of its hold may take (runner.end): one renewal
+// interval, or c.ReleaseTimeout where that is set and shorter.
+func (c Config) releaseBound() time.Duration {
+	renew := c.holdOptions().Renew
+	if c.ReleaseTimeout > 0 {
+		return min(c.ReleaseTimeout, renew)
+	}
+	return renew
 }
 
 // Run fills search_text_versions under fillHoldName until ctx ends. It waits for cfg.Serving
@@ -317,9 +334,9 @@ func (r *runner) standBy(ctx context.Context) *duty.Hold {
 // fill's clock. The hold runs on that clock too (duty.HoldOptions.Clock): its renewals every
 // holdOptions.Renew and its loss deadline, which lost reads on the same clock.
 func (r *runner) tryHold(ctx context.Context) (*duty.Hold, error) {
-	bounded, cancel := r.fill.clock.WithTimeout(ctx, holdOptions.Renew)
+	opts := r.cfg.holdOptions()
+	bounded, cancel := r.fill.clock.WithTimeout(ctx, opts.Renew)
 	defer cancel()
-	opts := holdOptions
 	opts.Clock = r.fill.clock
 	return duty.TryHold(bounded, r.cfg.Leases, fillHoldName, r.fill.holder, opts)
 }
