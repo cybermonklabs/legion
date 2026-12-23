@@ -12,17 +12,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 )
 
-// signInCredentialFleet is the fleet the box of these rows belongs to, and signInCredentialHost
-// the host its credential records, as the exchange writes one.
 const (
 	signInCredentialFleet = "example-fleet"
 	signInCredentialHost  = "example-project/example-zone-a/example-vm-7"
 )
 
-// signInCredential writes the launcher credential a person's sign-in holds, exactly as the token
-// exchange mints one: keyed by google.PersonSubject (the person, the machine's Google account
-// and the box key), naming the fleet's service, bound to the box key and operated by the person.
-// It answers the credential's id.
 func (ts *testServer) signInCredential(t *testing.T, person, thumbprint, machine string) string {
 	t.Helper()
 	id := uuid.NewString()
@@ -36,11 +30,6 @@ func (ts *testServer) signInCredential(t *testing.T, person, thumbprint, machine
 	return id
 }
 
-// TestASignInsCredentialIsNoMachineLogin: the credential a person's sign-in holds is on neither
-// person's machine-logins list — not the person's own, whose sign-in it is, and not anyone
-// else's, though it names a service and every service's login is listed for everyone — and the
-// machine-logins revoke does not find it, so no caller can make the no-op revoke that left the
-// sign-in alive. A machine's own credential, which is a machine login, is listed as before.
 func TestASignInsCredentialIsNoMachineLogin(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -67,9 +56,6 @@ func TestASignInsCredentialIsNoMachineLogin(t *testing.T) {
 	}
 }
 
-// TestRevokingASignInEndsTheCredentialItHolds: the sign-ins route is the one that ends a sign-in
-// whole — the row, so the box's next trade is answered nothing, and the credential it held, so
-// the box reaches no secret in the meantime.
 func TestRevokingASignInEndsTheCredentialItHolds(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -93,11 +79,6 @@ func TestRevokingASignInEndsTheCredentialItHolds(t *testing.T) {
 	}
 }
 
-// TestASignInSessionPastItsCredentialsExpiryIsNotLive: a session enrolled under a person's
-// sign-in on a box whose account the broker lists renews while the sign-in's credential is live,
-// and once the expiry the person's last traded identity token gave it has passed, its renewal is
-// answered 401 ENROLLMENT_NOT_LIVE, the one code every renewer stops on, with the broker's words
-// saying the sign-in ended.
 // If this test fails because it is brittle, delete it.
 func TestASignInSessionPastItsCredentialsExpiryIsNotLive(t *testing.T) {
 	t.Parallel()
@@ -123,8 +104,6 @@ func TestASignInSessionPastItsCredentialsExpiryIsNotLive(t *testing.T) {
 	}
 }
 
-// credentialRevoked reads whether launcher credential id is revoked, straight from the store: no
-// route answers it for a credential neither list holds.
 func (ts *testServer) credentialRevoked(t *testing.T, id string) bool {
 	t.Helper()
 	var revoked bool

@@ -21,25 +21,16 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// outcomes counts connections the storm made, refused and admitted, from a moment the test marks.
 type outcomes struct {
 	admitted, refused atomic.Int64
 }
 
-// Postgres stopped refuses every client but the operator, and only while it is down. During a
-// storm of listener and session connections, the hold's Postgres goes away: every client that
-// connects while it is down is refused hold_unknown, the operator is admitted with released's
-// grant, its user expiring at most 10 minutes after the decision, and once the hold's own pool
-// reaches Postgres again every client is admitted.
-//
-// Run by hand, the control is a view that answers the last phase on an error: a listener is
-// admitted during the outage, and the test fails naming it.
 func TestAPostgresOutageRefusesOnlyWhileItLasts(t *testing.T) {
 	t.Parallel()
 	pool, direct, proxy, schema := proxiedHoldPool(t)
 	table := holdTable{pool: direct, signer: newHoldSigner(t)}
 	a := newSession(t, "ses_a", time.Hour)
-	var phase atomic.Int32 // 0 before the outage, 1 during it, 2 after it, 3 while no phase is counted
+	var phase atomic.Int32
 	stamped := func(err error) string { return time.Now().UTC().Format(time.RFC3339Nano) + " " + err.Error() }
 	var lastFailedRead [3]atomic.Value
 	read := func(ctx context.Context) (natshold.Reading, bool, error) {
@@ -149,7 +140,6 @@ func TestAPostgresOutageRefusesOnlyWhileItLasts(t *testing.T) {
 	require.Equal(t, "0", holdUnknownGauge(t, r.registry), "broker_nats_callout_hold_unknown after the outage")
 }
 
-// postgresAnswers connects to dsn on a connection of its own and pings it, within a second.
 func postgresAnswers(dsn string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
@@ -161,14 +151,6 @@ func postgresAnswers(dsn string) error {
 	return conn.Ping(ctx)
 }
 
-// holdPoolAnswers reports whether pool, the hold's own, reaches Postgres, within a second: it
-// acquires every connection the pool may hold, keeping each while it takes the next so the pool
-// must open each one, pings each, releases them all, and then reads schema's hold row with
-// natshold.Read, the view's own read, which must find the row. The view's pool opens a connection
-// only when a read needs one, inside that read's natshold.ReadDeadline, so a connection of the
-// caller's own that reaches Postgres does not show that the pool does. Every connection it
-// acquired is released before it answers, so a false holds back no connection from the pool's
-// other readers.
 func holdPoolAnswers(pool *pgxpool.Pool, schema string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
@@ -198,7 +180,6 @@ func holdPoolAnswers(pool *pgxpool.Pool, schema string) bool {
 	return err == nil && found
 }
 
-// connectSessionOnce connects to url as s with no reconnect, outside a test's goroutine.
 func connectSessionOnce(url string, s *session) (*nats.Conn, error) {
 	sign := func(nonce []byte) ([]byte, error) {
 		proof, err := cipherclient.ConnectionProof(s.key, s.token, string(nonce))
@@ -208,14 +189,6 @@ func connectSessionOnce(url string, s *session) (*nats.Conn, error) {
 		nats.Timeout(5*time.Second), nats.NoReconnect())
 }
 
-// The operator sets held; the test's admin deletes the row: a listener is then refused
-// hold_unknown, and the operator is admitted with released's grant. The operator restores the row
-// as held, at a gen above every logged one: the row is known again, and the operator is answered
-// with held's grant. The operator writes released, after which the listener is admitted. The
-// operator's writes are the signed rows the broker's routes store, written here by SQL.
-//
-// Run by hand, the control reads a missing row as released: the listener is admitted after the
-// delete, and the test fails naming it.
 func TestAMissingHoldRowFailsClosed(t *testing.T) {
 	t.Parallel()
 	pool, schema := holdPool(t)

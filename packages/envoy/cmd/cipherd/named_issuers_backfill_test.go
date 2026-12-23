@@ -14,21 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
-// TestARowFromBeforeTheIssuerColumnKeepsItsFirstIssuer: one database holds, each recording no
-// issuer as a broker from before migration 0058 writes it, the credential of a
-// BROKER_SERVICE_LOGINS account's token login made from A's token, the enrollment of a
-// BROKER_SERVICES account's pod made under that credential, and a Google machine's credential.
-// The broker boots with BROKER_K8S_OIDC_ISSUER=a=<A>,b=<B>: the credential and the enrollment then
-// record A's URL, the Google machine's credential records none, and the boot logs one line naming
-// A with the one credential and the one enrollment it wrote. The credential authenticates, as the
-// credential this broker made from A's token for a second account does. The broker restarts with
-// b=<B>,a=<A>, each account's entry naming no issuer and so taking B alone: the old credential is
-// then 401 LAUNCHER_INVALID, as the credential this broker made from A's token is, and the
-// credential and the enrollment still record A's URL.
-//
-// Control, run by hand: with the boot's write taken out of main, the old rows still record no
-// issuer after the first boot, and after the restart the old credential, read as B's, still
-// authenticates.
 func TestARowFromBeforeTheIssuerColumnKeepsItsFirstIssuer(t *testing.T) {
 	t.Parallel()
 	const (
@@ -127,7 +112,6 @@ func TestARowFromBeforeTheIssuerColumnKeepsItsFirstIssuer(t *testing.T) {
 	recordsIssuers("after a restart with B first, ")
 }
 
-// issuerOf is the issuer the row of table whose id is id records, nil for none, read through db.
 func issuerOf(t *testing.T, db *pgx.Conn, table, id string) *string {
 	t.Helper()
 	var issuer *string
@@ -137,7 +121,6 @@ func issuerOf(t *testing.T, db *pgx.Conn, table, id string) *string {
 	return issuer
 }
 
-// printedIssuer is issuer quoted, or none.
 func printedIssuer(issuer *string) string {
 	if issuer == nil {
 		return "no issuer"

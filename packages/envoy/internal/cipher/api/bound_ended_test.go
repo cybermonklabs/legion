@@ -21,14 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// testRequestBound stands in for cmd/cipherd's requestDeadline (wire.RequestDeadline, 45 s), armed
-// on a clocktest.Fake so the test moves the request past its bound once it has reached its stall.
 const testRequestBound = time.Second
 
-// boundedURL serves ts's handler behind a bound on each request's own context, armed on fake, as
-// cmd/cipherd's withRequestDeadline wraps answer.Middleware: the handler's context ends with
-// context.DeadlineExceeded when the bound passes on fake, while the caller still waits for the
-// answer.
 func (ts *testServer) boundedURL(t *testing.T, fake *clocktest.Fake, bound time.Duration) string {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -45,7 +39,6 @@ type boundAnswer struct {
 	err    error
 }
 
-// outcomesCounted is every outcome broker_answers_total counts for callerClass, with its count.
 func (ts *testServer) outcomesCounted(t *testing.T, callerClass string) map[string]string {
 	t.Helper()
 	w := httptest.NewRecorder()
@@ -82,9 +75,7 @@ func TestARequestThatPassesTheBrokersBoundIsAFailure(t *testing.T) {
 		// line is a word of the failure line the row must write once.
 		line        string
 		callerClass string
-		// prepare sets ts up so the row's request waits until its context ends and returns the
-		// goroutine-safe send function plus a non-blocking stall probe.
-		prepare func(t *testing.T, ts *testServer, bounded string) (send func(ctx context.Context) (int, error), stalled func() bool)
+		prepare     func(t *testing.T, ts *testServer, bounded string) (send func(ctx context.Context) (int, error), stalled func() bool)
 	}{
 		{"a release whose read of the stored value outlasts the bound", "read grant values", "session", func(t *testing.T, ts *testServer, bounded string) (func(context.Context) (int, error), func() bool) {
 			enrollmentID, key, grantID := ts.automaticGrant(t, "WORKER_TOKEN")
@@ -178,9 +169,6 @@ func TestARequestThatPassesTheBrokersBoundIsAFailure(t *testing.T) {
 	}
 }
 
-// boundRelease prepares the session's POST /v1/grants/{grantID}/values through bounded, its proof
-// signed on the test goroutine for ts's own URL, which the broker reads as its public URL, and
-// returns a goroutine-safe sender.
 func boundRelease(t *testing.T, ts *testServer, bounded string, key *ecdsa.PrivateKey, enrollmentID, grantID string) func(context.Context) (int, error) {
 	t.Helper()
 	path := "/v1/grants/" + grantID + "/values"
