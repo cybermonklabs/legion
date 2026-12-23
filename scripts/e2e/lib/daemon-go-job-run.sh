@@ -364,7 +364,7 @@ daemon_go_service_tests() {
   local lib
   lib=$(dirname "$0")/scripts/e2e/lib
   mkdir -p "$logs" || return 3
-  if env -u INPUT -u OUTPUT python3 -u "$lib/daemon-go-job-fixtures.py" --service-inputs \
+  if env -u INPUT -u OUTPUT "${comparison_env[@]}" python3 -u "$lib/daemon-go-job-fixtures.py" --service-inputs \
       "$cache" "$services" 2>&1 | tee "$logs/inputs.log" >&2; then
     daemon_go_run_tests "$logged" "$errors" "$@" \
       python3 "$lib/daemon-go-job-event-store.py" "$cache" "$services" "$scratch" "$logs" "${test_command[@]}" || return 3

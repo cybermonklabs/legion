@@ -178,7 +178,7 @@ sys.exit(${exitCode})
         [
           bash,
           "-c",
-          'source "$1"; daemon_go_fixtures "$2" /dev/null ""',
+          'source "$1"; daemon_go_fixtures "$2" /dev/null',
           join(root, "caller"),
           join(import.meta.dir, "daemon-go-job-run.sh"),
           evidence,
@@ -257,7 +257,7 @@ sys.stdin.read(1)
       [
         bash,
         "-c",
-        'source "$1"; daemon_go_fixtures "$2" /dev/null ""',
+        'source "$1"; daemon_go_fixtures "$2" /dev/null',
         join(root, "caller"),
         join(import.meta.dir, "daemon-go-job-run.sh"),
         evidence,
@@ -389,7 +389,7 @@ else:
       bash,
       "-c",
       `source "$1"
-      daemon_go_fixtures "$2" "$3" "" || exit $?
+      daemon_go_fixtures "$2" "$3" || exit $?
       shift 3
       for operation; do "$BAZEL" --batch "$operation" //:later; done`,
       join(import.meta.dir, "../../../caller"),
@@ -531,6 +531,7 @@ async function runJobSteps({
   mergeBase = ref,
   requestedBase,
   fixtureFailure = false,
+  withService = false,
 }: {
   routeDamage?: string;
   fixtureFault?: FixtureFault;
@@ -539,6 +540,7 @@ async function runJobSteps({
   mergeBase?: string | null;
   requestedBase?: string;
   fixtureFailure?: boolean;
+  withService?: boolean;
 }) {
   if (bash === null || python === null || jq === null) throw new Error("fixture tool missing");
   const root = stepsScratch();
@@ -552,7 +554,24 @@ async function runJobSteps({
   mkdirSync(lib, { recursive: true });
   mkdirSync(join(root, "packages/envoy/scripts"), { recursive: true });
   writeFileSync(join(root, "packages/envoy/scripts/database-skips.sh"), "");
-  symlinkSync(fixtureReader, join(lib, "daemon-go-job-fixtures.py"));
+  if (withService) {
+    writeFileSync(
+      join(lib, "daemon-go-job-fixtures.py"),
+      `
+import json, runpy, subprocess, sys
+from pathlib import Path
+if sys.argv[1] == '--service-inputs':
+    assert json.loads(sys.argv[3]) == ['//bazel/clickhouse:server']
+    subprocess.run(['bazel', 'service-inputs'], check=True)
+else:
+    program = Path(${JSON.stringify(fixtureReader)})
+    sys.path.insert(0, str(program.parent))
+    runpy.run_path(str(program), run_name='__main__')
+`
+    );
+  } else {
+    symlinkSync(fixtureReader, join(lib, "daemon-go-job-fixtures.py"));
+  }
   symlinkSync(
     join(import.meta.dir, "daemon_go_job_test_selection.py"),
     join(lib, "daemon_go_job_test_selection.py")
@@ -564,6 +583,16 @@ async function runJobSteps({
     mkdirSync(join(root, pkg));
     writeFileSync(join(root, pkg, "BUILD.bazel"), "");
     const attrs = [];
+    if (n === 1 && withService) {
+      writeFileSync(
+        join(root, pkg, "route_test.go"),
+        "package step1\n\nimport \"testing\"\n\nfunc TestStep1(t *testing.T) {}\n"
+      );
+      attrs.push(
+        { name: "srcs", stringListValue: [`//${pkg}:route_test.go`] },
+        { name: "services", stringListValue: ["//bazel/clickhouse:server"] }
+      );
+    }
     if (n === 2 && fixtureFault) {
       attrs.push({
         name: "env",
@@ -625,8 +654,8 @@ printf '%s\\n' "$TEST_MERGE_BASE"
     join(bin, "bazel"),
     `#!${bash}
 set -eu
-if [[ $1 == envoy ]]; then
-  printf 'envoy\\t%s\\t%s\\n' "\${LEGION_BASE_SHA-unset}" "\${CI_COMPARISON_KIND-unset}" >>"$TEST_ROOT/bazel-env"
+if [[ $1 == envoy || $1 == service-inputs ]]; then
+  printf '%s\\t%s\\t%s\\n' "$1" "\${LEGION_BASE_SHA-unset}" "\${CI_COMPARISON_KIND-unset}" >>"$TEST_ROOT/bazel-env"
   exit
 fi
 [[ $1 == --batch ]]
@@ -668,6 +697,12 @@ subprocess.run(['bazel', 'envoy'], check=True)
 print(json.dumps({'observed': Path(sys.argv[1]).name, 'tests': []}))
 `
   );
+  if (withService) {
+    writeFileSync(
+      join(lib, "daemon-go-job-event-store.py"),
+      "import subprocess, sys\nsys.exit(subprocess.run(sys.argv[5:]).returncode)\n"
+    );
+  }
   writeFileSync(
     config,
     JSON.stringify({
@@ -814,14 +849,22 @@ for (const [kind, mergeBase, requestedBase, expectedBase, expectedKind] of [
   ["branch", comparisonBase, undefined, comparisonBase, "unset"],
   ["explicit base", comparisonRef, comparisonBase, comparisonBase, "unset"],
 ] as const) {
-  stepGate.test(`passes the ${kind} comparison setting only to the two Bazel callers`, async () => {
-    const { exitCode, root } = await runJobSteps({ ref: comparisonRef, mergeBase, requestedBase });
-    expect(exitCode).toBe(0);
-    expect(readFileSync(join(root, "bazel-env"), "utf8")).toBe(
-      `fixtures\t${expectedBase}\t${expectedKind}\nenvoy\t${expectedBase}\t${expectedKind}\n`
-    );
-    expect(readFileSync(join(root, "go-env"), "utf8")).toBe("1\tunset\tunset\n");
-  });
+  stepGate.test(
+    `passes the ${kind} comparison setting to Bazel but not the service's Go invocation`,
+    async () => {
+      const { exitCode, root } = await runJobSteps({
+        ref: comparisonRef,
+        mergeBase,
+        requestedBase,
+        withService: true,
+      });
+      expect(exitCode).toBe(0);
+      expect(readFileSync(join(root, "bazel-env"), "utf8")).toBe(
+        `fixtures\t${expectedBase}\t${expectedKind}\nservice-inputs\t${expectedBase}\t${expectedKind}\nenvoy\t${expectedBase}\t${expectedKind}\n`
+      );
+      expect(readFileSync(join(root, "go-env"), "utf8")).toBe("1\tunset\tunset\n");
+    }
+  );
 }
 
 stepGate.test(
