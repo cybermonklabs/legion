@@ -189,7 +189,6 @@ func connectFirstInBackground(lines *callbackLines, name string, urls []string, 
 // authorization expired or was revoked.
 var authorizationRefusals = [...]error{nats.ErrAuthorization, nats.ErrAuthExpired, nats.ErrAuthRevoked, nats.ErrAccountAuthExpired}
 
-// whether err or any error it wraps is one of authorizationRefusals (errors.Is).
 func authorizationRefusal(err error) bool {
 	for _, refusal := range authorizationRefusals {
 		if errors.Is(err, refusal) {

@@ -841,7 +841,7 @@ func TestSubOKForTest_AfterSubscribe(t *testing.T) {
 	defer client.Close()
 
 	if client.SubOKForTest() {
-		t.Fatal("SubOK should be false without a subscription")
+		t.Fatal("the client reported a healthy subscription before subscribing")
 	}
 
 	_, err = subscribeAllNotifications(client, func(msg *natsgo.Msg) {
