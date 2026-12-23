@@ -71,7 +71,7 @@ transfer or nudge. The selected Dispatch edge writes this exact disposition
 and leaves application of an inherited nudge to its own daemon step. -/
 theorem recurringPreTicketCancellationDisposesWorker (r : Runner Original) (input : InputTrace)
     (service : DispatchService r) (origin start issue : Nat) (req : V3.RequestKey)
-    (source : NativeDrain.CommittedWorker) (later : origin ≤ start) (matches : source.decision.request = req)
+    (source : NativeDrain.CommittedWorker) (later : origin ≤ start) (exactRequest : source.decision.request = req)
     (registered : (world (r.state origin)).dispatch.work issue req = some source.decision.work)
     {limits : Limits} (configured : (r.state 0).native.limits = some limits)
     (recurs : ∀ k ≥ start, ∃ m ≥ k, ∃ event next,
@@ -83,7 +83,7 @@ theorem recurringPreTicketCancellationDisposesWorker (r : Runner Original) (inpu
   obtain ⟨m, after, _, successor, label, _⟩ :=
     dispositions.2.2.2 issue source.decision.work.worker source start recurs
   exact ⟨m, after, preTicketCancellationDisposesExactWorker r input origin m issue req source successor
-    (Nat.le_trans later after) matches registered label ((r.configurationIsImmutable m).trans configured)⟩
+    (Nat.le_trans later after) exactRequest registered label ((r.configurationIsImmutable m).trans configured)⟩
 
 #print axioms recurringPreTicketCancellationDisposesWorker
 
