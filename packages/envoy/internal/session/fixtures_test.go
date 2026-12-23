@@ -117,7 +117,7 @@ func givenUpRegistry(t *testing.T, client *bus.Client, options ...SessionRegistr
 // timer clock, which a test may hold, and whose writes then store nothing.
 func givenUpKnownOptions(t testing.TB) []KnownSessionsOption {
 	t.Helper()
-	return []KnownSessionsOption{WithKnownSessionOpenWait(untilGiveUp(t)), WithKnownSessionServeWait(untilGiveUp(t))}
+	return []KnownSessionsOption{WithKnownSessionOpenWait(untilGiveUp(t))}
 }
 
 // watcherOwner is a session registry or a known-session store, whose watcher rebuildWatcher
