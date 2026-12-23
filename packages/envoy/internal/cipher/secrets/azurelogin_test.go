@@ -52,8 +52,6 @@ func TestAzureLoginMintReleasesTheCurrentProjectedToken(t *testing.T) {
 		if len(got) != 4 || got["tenant_id"] != "tenant-id" || got["client_id"] != "client-id" || got["federated_token"] != token || got["expires_at"] != row.expiry {
 			t.Fatal("Mint did not return the stored identity, the current projected token and its JWT expiry")
 		}
-		// The minted expiry is the projected token's own, which is what the airlock's proxy
-		// mints again five minutes before.
 		if got := minted.Expires.UTC().Format(time.RFC3339); got != row.expiry {
 			t.Errorf("Mint's expiry = %s, want the projected token's own %s", got, row.expiry)
 		}

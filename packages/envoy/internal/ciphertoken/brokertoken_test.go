@@ -279,6 +279,10 @@ func TestAConsentedTokenCarriesOnlyReaderSupportedScopes(t *testing.T) {
 	issueCreatePerson.Scope = oauthwire.ScopeIssueCreate + " " + oauthwire.ScopePerson
 	issueCreateP0 := consented
 	issueCreateP0.Scope = oauthwire.ScopeIssueCreate + " " + oauthwire.ScopeP0
+	settings := consented
+	settings.Scope = oauthwire.ScopeSettings
+	settingsPerson := consented
+	settingsPerson.Scope = oauthwire.ScopePerson + " " + oauthwire.ScopeSettings
 	for name, tc := range map[string]struct {
 		answer ciphertoken.Introspection
 		want   ciphertoken.Caller
@@ -294,6 +298,10 @@ func TestAConsentedTokenCarriesOnlyReaderSupportedScopes(t *testing.T) {
 			Consented: []string{oauthwire.ScopeIssueCreate, oauthwire.ScopePerson}, SignIn: signIn}},
 		"issue-create and p0": {issueCreateP0, ciphertoken.Caller{Session: "ses_a1b2c3", Person: "sjawhar", ProjectScope: ciphertoken.ProjectScopePerson,
 			Consented: []string{oauthwire.ScopeIssueCreate, oauthwire.ScopeP0}, SignIn: signIn}},
+		"settings alone": {settings, ciphertoken.Caller{Session: "ses_a1b2c3", Person: "sjawhar", ProjectScope: ciphertoken.ProjectScopePerson,
+			Consented: []string{oauthwire.ScopeSettings}, SignIn: signIn}},
+		"person and settings": {settingsPerson, ciphertoken.Caller{Session: "ses_a1b2c3", Person: "sjawhar", ProjectScope: ciphertoken.ProjectScopePerson,
+			Consented: []string{oauthwire.ScopePerson, oauthwire.ScopeSettings}, SignIn: signIn}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			token := "consented-" + strings.ReplaceAll(name, " ", "-")

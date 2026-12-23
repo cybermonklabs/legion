@@ -340,7 +340,7 @@ func TestNoServingGrantReadsTheRevisionsStream(t *testing.T) {
 	t.Parallel()
 	binary := isolationBinary(t)
 	var services []isolationService
-	kinds := slices.Sorted(config.NATSServiceKinds())
+	kinds := config.NATSServiceKinds()
 	require.NotEmpty(t, kinds)
 	for _, kind := range kinds {
 		services = append(services, serviceOfKind(t, kind))

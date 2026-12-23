@@ -127,6 +127,7 @@ func init() {
 			return NoProject, ""
 		}},
 		{family: "notifications.envoy.resume.>", read: noProject},
+		{family: GithubRateTopicPrefix + ">", read: noProject},
 		{family: "notifications.envoy.takeover.>", read: func(rest []string) (string, string) {
 			if len(rest) == 4 {
 				return projectOfToken(rest[0]), ""

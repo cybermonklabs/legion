@@ -3,7 +3,6 @@ package config
 import (
 	"errors"
 	"fmt"
-	"iter"
 	"maps"
 	"slices"
 	"strings"
@@ -94,8 +93,8 @@ var natsServiceMachines = map[NATSServiceKind]bool{
 	NATSConsumerDrill: false, NATSCaptureRead: false,
 }
 
-// NATSServiceKinds returns the service kinds accepted by ParseNATSServices.
-func NATSServiceKinds() iter.Seq[NATSServiceKind] { return maps.Keys(natsServiceMachines) }
+// NATSServiceKinds returns the service kinds accepted by ParseNATSServices, in lexical order.
+func NATSServiceKinds() []NATSServiceKind { return slices.Sorted(maps.Keys(natsServiceMachines)) }
 
 // RequiresKubernetes reports whether the service takes only a Kubernetes identity.
 func (kind NATSServiceKind) RequiresKubernetes() bool {
