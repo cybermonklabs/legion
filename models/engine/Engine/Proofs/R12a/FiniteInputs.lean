@@ -5,16 +5,16 @@ namespace Engine.V7.Contracts.Proofs.R12a.FiniteInputs
 
 open Engine.V6 TimedFleet
 
-/-- The wire checks do not need to unfold the engine state carried by a
-prefix. Rows without person answers or release begins use this interface. -/
+/-- Fit wire labels without reducing the state carried by a prefix. Person
+answers additionally supply the registered ask at that sample. -/
 structure WirePoint (script : Nat → Option Input) (n : Nat) (part : Part) (label : RuleRunner.Event)
-    (sender : Option RuleRunner.SenderAction) : Prop where
+    (sender : Option RuleRunner.SenderAction) (person : Nat → Prop := fun _ => False) : Prop where
   intake : ∀ entry, nativeInputAt label = some entry → script n = some entry
   raw : ∀ entry, entry.isNativeIntake → script n = some entry → nativeInputAt label = some entry
   ready : ∀ id, script n = some (.ready id) ↔ label = .ingress (.ready id)
   stop : ∀ stop, script n = some (.stopFeed stop) ↔ label = .ingress (.stopFeed stop)
   connected : ∀ id, timedEvent label = some (.connected id) → ∃ k ≤ n, script k = some (.ready id)
-  noPerson : ∀ ask, timedEvent label ≠ some (.base (.engine (.engine (.answerAsk ask))))
+  noPerson : ∀ ask, timedEvent label = some (.base (.engine (.engine (.answerAsk ask)))) → person ask
   noBegin : ∀ episode, timedEvent label ≠ some (.beginRelease episode)
   releaseEnd : ∀ episode, script n = some (.releaseEnd episode) ↔ label = .releaseEndInput episode
   workLoss : ∀ id, label = .request (.lose id) → script n = some (.wireLoss id)
@@ -52,11 +52,13 @@ theorem tickPoint (script : Nat → Option Input) {n : Nat} (silent : script n =
     WirePoint script n .daemon (.fleet .tick) none := by
   constructor <;> simp [silent, nativeInputAt, timedEvent, RuleRunner.Event.capturedFleet]
 
-theorem maskedWireFits {rules : Rules} (r : Runner rules) (script : Nat → Option Input)
+theorem maskedWireFitsWithPerson {rules : Rules} (r : Runner rules) (script : Nat → Option Input)
     (takes : Nat → Bool) (limits : Limits) (configured : (r.state 0).native.limits = some limits)
     (mandatory : ∀ n entry, script n = some entry → ¬ ResponseInput entry → takes n = true)
     (point : ∀ n, WirePoint (fun j => if takes j then script j else none)
-      n (r.owner n) (r.event n) (r.senderEvent n)) :
+      n (r.owner n) (r.event n) (r.senderEvent n) (fun ask =>
+        ∃ a, (world (r.state n)).dispatch.personAsks ask = some a ∧
+          (if takes n then script n else none) = some (.personAnswer ask a.recipient))) :
     FitsInputs r (FairContinuation.sampleScript script takes limits) := by
   refine ⟨⟨?_, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
     FairContinuation.sampleScriptDelivers mandatory, FairContinuation.sampleScriptListed,
@@ -66,7 +68,8 @@ theorem maskedWireFits {rules : Rules} (r : Runner rules) (script : Nat → Opti
   · intro n; simpa only [FairContinuation.atSampleScript] using (point n).ready
   · intro n; simpa only [FairContinuation.atSampleScript] using (point n).stop
   · intro n; simpa only [FairContinuation.atSampleScript, Seen] using (point n).connected
-  · exact fun n ask observed => ((point n).noPerson ask observed).elim
+  · intro n ask observed
+    simpa only [FairContinuation.atSampleScript] using (point n).noPerson ask observed
   · exact fun n episode observed => ((point n).noBegin episode observed).elim
   · intro n; simpa only [FairContinuation.atSampleScript] using (point n).releaseEnd
   · intro n; simpa only [FairContinuation.atSampleScript] using (point n).workLoss
@@ -77,6 +80,21 @@ theorem maskedWireFits {rules : Rules} (r : Runner rules) (script : Nat → Opti
   · intro n; simpa only [FairContinuation.atSampleScript] using (point n).silence
   · intro n; simpa only [FairContinuation.atSampleScript] using (point n).controller
   · intro n; simpa only [FairContinuation.atSampleScript, Seen] using (point n).dispatch
+
+theorem maskedWireFits {rules : Rules} (r : Runner rules) (script : Nat → Option Input)
+    (takes : Nat → Bool) (limits : Limits) (configured : (r.state 0).native.limits = some limits)
+    (mandatory : ∀ n entry, script n = some entry → ¬ ResponseInput entry → takes n = true)
+    (point : ∀ n, WirePoint (fun j => if takes j then script j else none)
+      n (r.owner n) (r.event n) (r.senderEvent n)) :
+    FitsInputs r (FairContinuation.sampleScript script takes limits) := by
+  apply maskedWireFitsWithPerson r script takes limits configured mandatory
+  intro n
+  rcases point n with ⟨intake, raw, ready, stop, connected, noPerson, noBegin, releaseEnd,
+    workLoss, disconnect, agent, arrival, replyLoss, silence, controller, dispatch⟩
+  exact ⟨intake, raw, ready, stop, connected, fun _ seen => (noPerson _ seen).elim, noBegin, releaseEnd,
+    workLoss, disconnect, agent, arrival, replyLoss, silence, controller, dispatch⟩
+
+#print axioms maskedWireFitsWithPerson
 
 theorem wireFits {rules : Rules} (r : Runner rules) (script : Nat → Option Input) (limits : Limits)
     (configured : (r.state 0).native.limits = some limits)

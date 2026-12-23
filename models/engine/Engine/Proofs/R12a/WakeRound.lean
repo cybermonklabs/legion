@@ -280,4 +280,79 @@ private theorem backoffReady (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) 
 #print axioms restClock
 #print axioms backoffReady
 
+private theorem futureStarts (merge : OpaqueMerge.State) (bad : Bool) (n id : Nat) (future : retryId n ≤ id) :
+    (rest merge bad n).fleet.starts id = none := by
+  induction n with
+  | zero =>
+    have different : id ≠ 3 := by unfold retryId at future; omega
+    cases bad <;> change put (fun _ => none) 3 _ id = none
+    all_goals simp [put, different]
+  | succ n prior =>
+    have different : id ≠ retryId n := by unfold retryId at *; omega
+    have later : retryId n ≤ id := by unfold retryId at *; omega
+    cases bad <;>
+      change put (rest merge _ n).fleet.starts (retryId n) _ id = none
+    all_goals simpa only [put, ite_eq_right different] using prior later
+
+private theorem futureResults (merge : OpaqueMerge.State) (bad : Bool) (n id : Nat) (future : retryId n ≤ id) :
+    (rest merge bad n).fleet.results id = none := by
+  induction n with
+  | zero =>
+    have different : id ≠ 3 := by unfold retryId at future; omega
+    cases bad <;> change put (fun _ => none) 3 _ id = none
+    all_goals simp [put, different]
+  | succ n prior =>
+    have different : id ≠ retryId n := by unfold retryId at *; omega
+    have later : retryId n ≤ id := by unfold retryId at *; omega
+    cases bad <;>
+      change put (rest merge _ n).fleet.results (retryId n) _ id = none
+    all_goals simpa only [put, ite_eq_right different] using prior later
+
+private theorem nextStamp (s : RuleRunner.State) (bad : Bool) (id other : SessionId)
+    (different : id ≠ other) (configured : s.native.limits = some {}) :
+    ((finishRound bad s id).native.drain.rows 0).effects (.start, other) =
+      (s.native.drain.rows 0).effects (.start, other) := by
+  have left : NativeDrain.captureQueue s.native.drain s.fleet (queuedFleet s id) (.start key id)
+      0 (.start, other) = none := by simp [NativeDrain.captureQueue, different]
+  have quiet (f : TimedFleet.State) :
+      ∀ a, NativeDrain.captureQueue (queued s id).native.drain f f wakeLabel 0 a = none ∧
+        NativeDrain.captureCommit f f wakeLabel 0 a = false := by
+    rintro ⟨kind, tag⟩
+    cases kind <;> exact ⟨rfl, rfl⟩
+  have launch :
+      ((queued s id).native.drain.rows 0).effects (.start, other) =
+        (s.native.drain.rows 0).effects (.start, other) := by
+    simp [queued, NativeState.captureFleet, configured, NativeDrain.State.afterFleet, left]
+  cases bad
+  · exact launch
+  · let post := advance (expired (advance (queued s id)) id (ticket s))
+    have postConfig : post.native.limits = some {} := configured
+    have unchanged : (post.native.drain.afterFleet post.fleet wakeLabel post.fleet).rows 0 =
+        post.native.drain.rows 0 := by
+      apply NativeDrain.afterFleet_other
+      exact quiet post.fleet
+    change ((repeatedWake post).native.drain.rows 0).effects (.start, other) = _
+    simpa [repeatedWake, NativeState.captureFleet, postConfig, unchanged] using launch
+
+private theorem futureStamp (merge : OpaqueMerge.State) (bad : Bool) (n id : Nat) (future : retryId n ≤ id) :
+    ((rest merge bad n).native.drain.rows 0).effects (.start, id) = none := by
+  induction n with
+  | zero =>
+    have different : id ≠ 3 := by unfold retryId at future; omega
+    cases bad <;>
+      simpa [rest, wakeRetryPrefix, Nat.reduceLT, answeredPrefix, NativeDrain.State.afterFleet, put, different,
+        NativeDrain.captureQueue, NativeDrain.captureCommit] using (show (none : Option OpaqueModeDrain.Effect) = none from rfl)
+  | succ n prior =>
+    have different : retryId n ≠ id := by unfold retryId at *; omega
+    have later : retryId n ≤ id := by unfold retryId at *; omega
+    have configured : (rest merge bad n).native.limits = some {} := by
+      have := congrArg RuleRunner.NativeState.limits (restNative merge bad n)
+      cases bad <;> exact this
+    change ((finishRound bad (rest merge bad n) (retryId n)).native.drain.rows 0).effects (.start, id) = none
+    exact (nextStamp _ _ _ _ different configured).trans (prior later)
+
+#print axioms futureStarts
+#print axioms futureResults
+#print axioms futureStamp
+
 end Engine.V7.Contracts.Proofs.R12a.PersonWaitTape

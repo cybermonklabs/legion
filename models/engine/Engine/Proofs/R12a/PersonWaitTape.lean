@@ -848,8 +848,10 @@ local macro "normalize_wait_wire" : tactic =>
 local macro "check_wait_wire" : tactic =>
   `(tactic| simp [unansweredAt, UnansweredChoice.takes, unansweredScript, nativeInputAt, Input.isNativeIntake,
     timedEvent, RuleRunner.Event.capturedFleet, DispatchCommand, e, FiniteInputs.launchVerdictLabel] <;>
-    first | (intro entry typed same; subst entry <;> exact typed) |
-    exact ⟨6, by decide, by decide⟩ | exact ⟨18, by decide, by decide⟩)
+    first
+    | (intro entry typed same; subst entry <;> exact typed)
+    | (refine ⟨6, ?_, ?_⟩ <;> first | omega | rfl | (constructor <;> first | omega | rfl))
+    | (refine ⟨18, ?_, ?_⟩ <;> first | omega | rfl | (constructor <;> first | omega | rfl)))
 
 local macro "prove_wait_wire" : tactic =>
   `(tactic| (normalize_wait_wire; constructor <;> check_wait_wire))
@@ -1229,7 +1231,8 @@ theorem answeredRelaunchStep (merge : OpaqueMerge.State) (bad : Bool) :
     cases bad <;> exact Nat.zero_le _
   have ready : TimedFleet.Step s.fleet .daemon (.start key id) t.fleet := by
     refine .start _ _ _ _ (.engine _ _ _ _ (.retryArchitect _ key id row 0 ?_ rfl (Or.inl rfl)
-      (by cases bad <;> exact List.mem_cons_self ..) absent unblocked (by cases bad <;> decide)) trivial
+      (by cases bad <;> exact List.mem_cons_self ..) absent unblocked
+      (by cases bad <;> (change 0 ≤ 0; exact Nat.le_refl _))) trivial
       ⟨⟨0, by cases bad <;> rfl⟩, slot⟩) nowReady noIncumbent ?_ ?_
     all_goals cases bad <;> rfl
   have drain : (answeredProfile bad).rules.permitsDrainFleet s (.start key id) t.fleet := by
