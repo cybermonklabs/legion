@@ -58,17 +58,15 @@ export function useCachedReferenceNames(settled: boolean): ReferenceNameLookup |
   useLayoutEffect(() => {
     if (reads.size === 0) return;
     const cache = client.getQueryCache();
-    // A read that answered between this draw and its commit makes no event this subscription
-    // sees.
+    // A read that answered between this draw and its commit makes no event the listener sees.
     for (const [hash, read] of reads) {
       if (answeredAnew(read, cache.get(hash)?.state)) {
         drawAgain();
         return;
       }
     }
-    return cache.subscribe((event) => {
-      if (event.type !== "updated" || !reads.has(event.query.queryHash)) return;
-      if (answeredAnew(reads.get(event.query.queryHash), event.query.state)) drawAgain();
+    return listenToAnswers(client, reads.keys(), (hash, now) => {
+      if (answeredAnew(reads.get(hash), now)) drawAgain();
     });
   });
   return settled ? namesFrom(cacheReader(client, reads)) : undefined;
@@ -81,6 +79,50 @@ function answeredAnew(
   now: QueryState<unknown> | undefined
 ): boolean {
   return read?.data !== now?.data || read?.error !== now?.error;
+}
+
+type AnswerListener = (hash: string, now: QueryState<unknown>) => void;
+
+// One cache listener for every held turn of a client: each event of a page of 2,000 held turns
+// would otherwise call each turn's listener.
+const answerListeners = new WeakMap<
+  QueryClient,
+  { readonly byHash: Map<string, Set<AnswerListener>>; readonly stop: () => void }
+>();
+
+function listenToAnswers(
+  client: QueryClient,
+  hashes: Iterable<string>,
+  listener: AnswerListener
+): () => void {
+  let watch = answerListeners.get(client);
+  if (watch === undefined) {
+    const byHash = new Map<string, Set<AnswerListener>>();
+    const stop = client.getQueryCache().subscribe((event) => {
+      if (event.type !== "updated") return;
+      const { queryHash, state } = event.query;
+      for (const told of [...(byHash.get(queryHash) ?? [])]) told(queryHash, state);
+    });
+    watch = { byHash, stop };
+    answerListeners.set(client, watch);
+  }
+  const { byHash, stop } = watch;
+  const listened = [...hashes];
+  for (const hash of listened) {
+    const told = byHash.get(hash) ?? new Set<AnswerListener>();
+    told.add(listener);
+    byHash.set(hash, told);
+  }
+  return () => {
+    for (const hash of listened) {
+      const told = byHash.get(hash);
+      told?.delete(listener);
+      if (told?.size === 0) byHash.delete(hash);
+    }
+    if (byHash.size > 0) return;
+    stop();
+    answerListeners.delete(client);
+  };
 }
 
 type CacheReader = <TQueryFnData, TData = TQueryFnData>(

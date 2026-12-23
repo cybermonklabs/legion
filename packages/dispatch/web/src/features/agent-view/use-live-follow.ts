@@ -7,6 +7,7 @@ import {
   awaitingTurns,
   type HeldLine,
   holdTheLine,
+  jumpedTurn,
   LineHolds,
   lineThrough,
   measuredLine,
@@ -15,6 +16,7 @@ import {
   ROW_CHANGES,
   readingLineAt,
   relinedTurn,
+  rememberedAgain,
   rememberTurn,
   renderedIds,
   showsIds,
@@ -130,7 +132,7 @@ export function useLiveFollow({
   const reading = useRef<HeldLine | null>(null);
   const readingWidth = useRef(0);
   const widthHeld = useRef(false);
-  const jumped = useRef(false);
+  const linkFollowed = useRef(false);
   const landing = useRef<Landing>(NO_LANDING);
   const landingTop = useRef(0);
   const inFront = useRef(front);
@@ -167,7 +169,7 @@ export function useLiveFollow({
 
   const takeLine = useCallback(
     (element: HTMLElement) => {
-      line.current = holds.lineIn(element, jumped.current);
+      line.current = holds.lineIn(element, reading.current);
     },
     [holds]
   );
@@ -181,11 +183,13 @@ export function useLiveFollow({
     (element: HTMLElement) => {
       const kept = reading.current;
       const onPage = (point: HeldLine[number]) => onThePage(element, point);
-      if (kept === null || !kept.every(onPage)) {
+      const relined = kept === null || kept.every(onPage) ? kept : relinedTurn(element, kept);
+      // Relined to its turn alone, the line has lost the block the reader was reading.
+      if (relined === null || (relined !== kept && relined.length < 2)) {
         takeReading(element);
         return;
       }
-      reading.current = measuredLine(element, kept);
+      reading.current = measuredLine(element, relined);
       readingWidth.current = element.clientWidth;
     },
     [takeReading]
@@ -215,13 +219,13 @@ export function useLiveFollow({
       heldAt.current = null;
       reading.current = null;
       widthHeld.current = false;
-      jumped.current = false;
+      holds.jump(null);
       takeAsSeen();
       setAtEnd(true);
       setNewCount(0);
       setPlaced(true);
     },
-    [remember, setScrollFloor, takeAsSeen]
+    [holds, remember, setScrollFloor, takeAsSeen]
   );
 
   const countUnseen = useCallback(() => {
@@ -306,16 +310,23 @@ export function useLiveFollow({
         setAtEnd(false);
       }
       if (wasFollowing || (source === "scroll" && top !== heldAt.current)) {
-        if (source === "scroll") jumped.current = !theReaderIsScrolling();
-        remember(rememberTurn(element));
+        const jumped =
+          source === "scroll" && (linkFollowed.current || !theReaderIsScrolling())
+            ? jumpedTurn(element)
+            : null;
+        if (source === "scroll") {
+          holds.jump(jumped);
+          linkFollowed.current = false;
+        }
+        remember(rememberTurn(element, jumped));
         heldAt.current = element.scrollTop;
-        takeLine(element);
         takeReading(element);
+        takeLine(element);
         widthHeld.current = false;
       }
       return false;
     },
-    [follow, moveToLiveEnd, remember, setScrollFloor, takeLine, takeReading]
+    [follow, holds, moveToLiveEnd, remember, setScrollFloor, takeLine, takeReading]
   );
 
   const settleRebuild = useCallback(
@@ -336,9 +347,9 @@ export function useLiveFollow({
         return;
       }
       const retake = () => {
-        takeLine(element);
         if (element.clientWidth === readingWidth.current) keepReading(element);
         else if (reading.current === null) takeReading(element);
+        takeLine(element);
       };
       const viewportTop = element.getBoundingClientRect().top;
       const delta = turn.getBoundingClientRect().top - viewportTop - place.top;
@@ -412,7 +423,7 @@ export function useLiveFollow({
         return;
       }
       heldAt.current = element.scrollTop;
-      const now = rememberTurn(element);
+      const now = rememberedAgain(element, place) ?? rememberTurn(element);
       if (now?.id !== place.id || now.top !== place.top) remember(now);
     },
     [keepReading, remember]
@@ -424,10 +435,7 @@ export function useLiveFollow({
       const { first, only } = holds.take(swap);
       if (first && viewport !== null && inFront.current && !following.current) {
         if (only) holdPlace(viewport);
-        line.current =
-          swap && theReaderIsScrolling() && reading.current !== null
-            ? reading.current
-            : holds.lineIn(viewport, jumped.current);
+        line.current = holds.lineIn(viewport, reading.current);
       }
       let held = true;
       return () => {
@@ -558,6 +566,16 @@ export function useLiveFollow({
     };
     element.addEventListener("pointerdown", pressed, { capture: true, passive: true });
     element.addEventListener("keydown", pressed, { capture: true, passive: true });
+    // Enter on a link counts as the reader's own scroll (`readers-scroll.ts`), a click on it as
+    // none: the scroll a link makes, by either, lands in the next frame, ahead of its callbacks.
+    const followed = (event: Event) => {
+      if (!(event.target instanceof Element) || event.target.closest("a[href]") === null) return;
+      linkFollowed.current = true;
+      requestAnimationFrame(() => {
+        linkFollowed.current = false;
+      });
+    };
+    window.addEventListener("click", followed, { capture: true, passive: true });
     const stopWatching = watchTheReadersScroll(() => {
       holdPlace(element);
       if (!holds.out) line.current = null;
@@ -567,6 +585,7 @@ export function useLiveFollow({
       rows.disconnect();
       element.removeEventListener("pointerdown", pressed, true);
       element.removeEventListener("keydown", pressed, true);
+      window.removeEventListener("click", followed, true);
       stopWatching();
       resizeWatcher.current = null;
     };

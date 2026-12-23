@@ -3,7 +3,7 @@ import { waitFor } from "@testing-library/react";
 
 import { nextFrame } from "../../__tests__/frames";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
-import { heldLayouts } from "./held-layout";
+import { type HeldLayouts, heldLayouts } from "./held-layout";
 import { HELD_LAYOUT_ATTRIBUTE } from "./readers-line";
 
 afterEach(() => {
@@ -125,24 +125,57 @@ test("a held box whose estimate changes after it was laid out is laid out again,
   }
 });
 
+/** A page's clock, which only a layout of the thread moves, by `layoutMs` whichever boxes it
+ *  lays out. */
+interface LayoutClock {
+  layoutMs: number;
+  now: number;
+}
+
+function timedBoxes(layouts: HeldLayouts, clock: LayoutClock, from: number, count: number): void {
+  for (let index = from; index < from + count; index += 1) {
+    const held = box(`held-${index}`, 2_000 + index * 50);
+    const rect = held.getBoundingClientRect;
+    held.getBoundingClientRect = () => {
+      if (held.hasAttribute(HELD_LAYOUT_ATTRIBUTE)) clock.now += clock.layoutMs;
+      return rect();
+    };
+    layouts.add(held);
+  }
+}
+
 test("a thread whose own layout takes as long after one box as after many lays more boxes out each frame, not fewer", async () => {
   const layouts = heldLayouts();
   const watched = watchMarks();
-  let clock = 0;
-  const now = spyOn(performance, "now").mockImplementation(() => clock);
+  const clock: LayoutClock = { layoutMs: 30, now: 0 };
+  const now = spyOn(performance, "now").mockImplementation(() => clock.now);
   try {
-    for (let index = 0; index < 100; index += 1) {
-      const held = box(`held-${index}`, 2_000 + index * 50);
-      const rect = held.getBoundingClientRect;
-      held.getBoundingClientRect = () => {
-        if (held.hasAttribute(HELD_LAYOUT_ATTRIBUTE)) clock += 30;
-        return rect();
-      };
-      layouts.add(held);
-    }
+    timedBoxes(layouts, clock, 0, 100);
     layouts.inFront(true);
     for (let frame = 0; frame < 6; frame += 1) await nextFrame();
     expect(watched.marks().filter((mark) => mark.endsWith("+"))).toHaveLength(100);
+  } finally {
+    now.mockRestore();
+    layouts.inFront(false);
+    watched.stop();
+  }
+});
+
+test("a thread whose own layout costs more once a page of earlier turns joins it lays the page's boxes out as many a frame as before, not fewer", async () => {
+  const layouts = heldLayouts();
+  const watched = watchMarks();
+  const clock: LayoutClock = { layoutMs: 30, now: 0 };
+  const now = spyOn(performance, "now").mockImplementation(() => clock.now);
+  try {
+    timedBoxes(layouts, clock, 0, 100);
+    layouts.inFront(true);
+    for (let frame = 0; frame < 6; frame += 1) await nextFrame();
+    expect(watched.marks().filter((mark) => mark.endsWith("+"))).toHaveLength(100);
+
+    clock.layoutMs = 60;
+    timedBoxes(layouts, clock, 100, 400);
+    for (let frame = 0; frame < 9; frame += 1) await nextFrame();
+    expect(watched.marks().filter((mark) => mark.endsWith("+"))).toHaveLength(500);
   } finally {
     now.mockRestore();
     layouts.inFront(false);

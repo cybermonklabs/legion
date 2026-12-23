@@ -31,6 +31,8 @@ export function heldLayouts(): HeldLayouts {
   let ordered = true;
   let laidOut: HTMLElement[] = [];
   let perFrame = 4;
+  // The least a frame of the layout ahead took since boxes last joined the thread: the thread's
+  // own layout, which costs more with each page that joins it.
   let leastTook = Number.POSITIVE_INFINITY;
   let front = false;
   let frame: number | undefined;
@@ -97,6 +99,7 @@ export function heldLayouts(): HeldLayouts {
     add: (box) => {
       added.add(box);
       drawn.add(box);
+      leastTook = Number.POSITIVE_INFINITY;
       changes.observe(box, {
         attributeFilter: ["hidden", "style"],
         characterData: true,

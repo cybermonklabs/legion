@@ -705,7 +705,8 @@ html[data-issue-page-drawn] {
 @media (width < 80rem) {
   input,
   select,
-  textarea {
+  textarea,
+  [data-field-words] {
     font-size: 1rem;
   }
   /* The new issue page's header draws its status and its title's editor in its own type at

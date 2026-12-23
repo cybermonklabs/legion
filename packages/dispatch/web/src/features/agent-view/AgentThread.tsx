@@ -858,18 +858,23 @@ export function AgentThread({
                   ref={floorSpacer}
                 />
               </ThreadPrimitive.Viewport>
-              {follow.atEnd || reading ? null : (
-                <div className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-md shadow-lg">
-                  <Button
-                    data-testid="jump-to-latest"
-                    onClick={follow.jumpToEnd}
-                    ref={jumpRef}
-                    variant="primary"
-                  >
-                    {`Jump to latest${follow.newCount === 0 ? "" : ` · ${follow.newCount} new`}`}
-                  </Button>
-                </div>
-              )}
+              {/* Mounted at the live end too: a new positioned child of this column makes WebKit
+                  lay the whole column out again, scroller and turns, in the frame after a fling
+                  leaves the end. */}
+              <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2">
+                {follow.atEnd || reading ? null : (
+                  <div className="pointer-events-auto rounded-md shadow-lg">
+                    <Button
+                      data-testid="jump-to-latest"
+                      onClick={follow.jumpToEnd}
+                      ref={jumpRef}
+                      variant="primary"
+                    >
+                      {`Jump to latest${follow.newCount === 0 ? "" : ` · ${follow.newCount} new`}`}
+                    </Button>
+                  </div>
+                )}
+              </div>
               {openedSubagents.map((child, depth) => {
                 const under = openedSubagents[depth - 1];
                 const inFront = depth === openedSubagents.length - 1;
@@ -978,6 +983,7 @@ export function AgentThread({
                   <span
                     aria-hidden="true"
                     className={`pointer-events-none absolute inset-0 m-px truncate px-3 py-2 text-sm ${textMutedOnCanvas}`}
+                    data-field-words=""
                   >
                     {placeholder}
                   </span>

@@ -1734,6 +1734,57 @@ test("a held turn draws a reference by its read's new answer once the read answe
   }
 });
 
+test("held turns that draw references by the query cache add one listener to it, however many there are", async () => {
+  const viewport = installIntersectionObserver();
+  const cited = "Read dispatch://DEMO/artifact/oncall-handbook first.";
+  const listenersWith = async (count: number): Promise<number> => {
+    const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    cache.setQueryData(["doc-summary", "DEMO", "oncall-handbook"], {
+      id: "artifact-1",
+      kind: "doc",
+      latest_version: 2,
+      name: "On-call handbook",
+      slug: "oncall-handbook",
+    });
+    const citing = Array.from(
+      { length: count },
+      (_, index): KeyedMessage => ({
+        content: [{ text: cited, type: "text" }],
+        createdAt: new Date(10 + index),
+        id: `a${10 + index}`,
+        role: "assistant",
+        status: { reason: "stop", type: "complete" },
+      })
+    );
+    render(
+      <MemoryRouter>
+        <Harness messages={[...citing, ...laterTurns()]} />
+      </MemoryRouter>,
+      {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={cache}>{children}</QueryClientProvider>
+        ),
+      }
+    );
+    for (const { id } of citing) {
+      await waitFor(() =>
+        expect(turnById(id).querySelector("[data-markdown-pending]")?.textContent).toBe(
+          "Read On-call handbook first."
+        )
+      );
+    }
+    const listeners = (cache.getQueryCache() as unknown as { listeners: Set<unknown> }).listeners;
+    const size = listeners.size;
+    cleanup();
+    return size;
+  };
+  try {
+    expect(await listenersWith(6)).toBe(await listenersWith(2));
+  } finally {
+    viewport.restore();
+  }
+});
+
 for (const { front, title } of [
   {
     front: true,

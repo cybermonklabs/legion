@@ -39,9 +39,14 @@ function turnAt(element: HTMLElement, rect: DOMRect): HTMLElement | null {
   });
 }
 
-export function rememberTurn(element: HTMLElement): LivePlace | null {
+/** The place of the turn at the top of the viewport, or of turn `jumped`, which a jump put on the
+ *  screen, where it is drawn. */
+export function rememberTurn(element: HTMLElement, jumped: string | null = null): LivePlace | null {
   const rect = element.getBoundingClientRect();
-  const turn = turnAt(element, rect) ?? element.querySelector<HTMLElement>(TURN_SELECTOR);
+  const turn =
+    (jumped === null ? null : turnById(element, jumped)) ??
+    turnAt(element, rect) ??
+    element.querySelector<HTMLElement>(TURN_SELECTOR);
   const id = turn?.getAttribute(TURN_ID_ATTRIBUTE) ?? null;
   if (turn === null || id === null) return null;
   const top = turn.getBoundingClientRect().top - rect.top;
@@ -49,17 +54,37 @@ export function rememberTurn(element: HTMLElement): LivePlace | null {
   return dispatchTurn === null ? { id, top } : { dispatchTurn, id, top };
 }
 
+/** `place` measured again while its turn still crosses the top of the viewport: the place
+ *  `rememberTurn` would take there, without its hit tests. */
+export function rememberedAgain(element: HTMLElement, place: LivePlace): LivePlace | null {
+  const turn = turnById(element, place.id);
+  if (turn === null) return null;
+  const edge = element.getBoundingClientRect().top;
+  const { bottom, top } = turn.getBoundingClientRect();
+  return top <= edge && bottom > edge ? { ...place, top: top - edge } : null;
+}
+
+/** A place in a part's words: how many letters and digits stand before it, and the ones from it
+ *  on, by which it is found again where a part's words are drawn anew with other letters above
+ *  it (a reference's name for its address, a snippet). */
+interface TextPlace {
+  readonly index: number;
+  readonly run: string;
+}
+
 interface LinePoint {
   readonly element: Element;
-  readonly letter?: number;
+  readonly letter?: TextPlace;
 }
 
 export type HeldLine = readonly (LinePoint & { readonly top: number })[];
 
 const LETTER = /[\p{L}\p{N}]/gu;
+const NOT_LETTERS = /[^\p{L}\p{N}]+/gu;
+const RUN_LETTERS = 16;
 
-function lettersIn(text: string): number {
-  return text.match(LETTER)?.length ?? 0;
+function lettersOf(text: string): string {
+  return text.replace(NOT_LETTERS, "");
 }
 
 function shownTexts(root: Element): Text[] {
@@ -80,30 +105,71 @@ function shownTexts(root: Element): Text[] {
   return texts;
 }
 
-function letterBox(text: Text, index: number, length: number): DOMRect {
+function boxOf(text: Text, from: number, to: number): DOMRect | undefined {
   const range = document.createRange();
-  range.setStart(text, index);
-  range.setEnd(text, index + length);
-  return range.getBoundingClientRect();
+  range.setStart(text, from);
+  range.setEnd(text, to);
+  return range.getClientRects().length === 0 ? undefined : range.getBoundingClientRect();
 }
 
-function letterAt(part: Element, y: number): number | undefined {
-  const letters: { index: number; length: number; text: Text }[] = [];
-  for (const text of shownTexts(part)) {
-    for (const match of text.data.matchAll(LETTER)) {
-      letters.push({ index: match.index, length: match[0].length, text });
-    }
-  }
-  if (letters.length === 0) return undefined;
+/** The first index below `count` whose box ends below `y`, `count` where none does. An index with
+ *  no box (text in a closed details, a character that is no letter) is stepped over: the search
+ *  reads the nearest one with a box. */
+function firstBelow(
+  count: number,
+  y: number,
+  boxAt: (index: number) => DOMRect | undefined
+): number {
   let low = 0;
-  let high = letters.length - 1;
+  let high = count;
+  const nearest = (from: number): { at: number; drawn: DOMRect } | undefined => {
+    for (let step = 0; from - step >= low || from + step < high; step += 1) {
+      for (const at of step === 0 ? [from] : [from + step, from - step]) {
+        if (at < low || at >= high) continue;
+        const drawn = boxAt(at);
+        if (drawn !== undefined) return { at, drawn };
+      }
+    }
+    return undefined;
+  };
   while (low < high) {
-    const middle = (low + high) >>> 1;
-    const { index, length, text } = letters[middle];
-    if (letterBox(text, index, length).bottom <= y) low = middle + 1;
-    else high = middle;
+    const probe = nearest((low + high) >>> 1);
+    if (probe === undefined) return high;
+    if (probe.drawn.bottom <= y) low = probe.at + 1;
+    else high = probe.at;
   }
   return low;
+}
+
+const ONE_LETTER = /^[\p{L}\p{N}]$/u;
+
+function letterBoxAt(text: Text, offset: number): DOMRect | undefined {
+  const code = text.data.codePointAt(offset);
+  if (code === undefined) return undefined;
+  const letter = String.fromCodePoint(code);
+  return ONE_LETTER.test(letter) ? boxOf(text, offset, offset + letter.length) : undefined;
+}
+
+/** Reads the boxes of the words, not a caret from a point: the browser hit-tests a held box whose
+ *  contents `content-visibility` skips as the box itself. */
+function letterAt(part: Element, y: number): TextPlace | undefined {
+  const texts = shownTexts(part);
+  const first = firstBelow(texts.length, y, (at) => boxOf(texts[at], 0, texts[at].length));
+  for (let at = first; at < texts.length; at += 1) {
+    const text = texts[at];
+    if (boxOf(text, 0, text.length) === undefined) continue;
+    const offset = firstBelow(text.length, y, (each) => letterBoxAt(text, each));
+    if (offset === text.length) continue;
+    let index = lettersOf(text.data.slice(0, offset)).length;
+    for (const before of texts.slice(0, at)) index += lettersOf(before.data).length;
+    let run = lettersOf(text.data.slice(offset));
+    for (const after of texts.slice(at + 1)) {
+      if (run.length >= RUN_LETTERS) break;
+      run += lettersOf(after.data);
+    }
+    return { index, run: run.slice(0, RUN_LETTERS) };
+  }
+  return undefined;
 }
 
 function partAt(turn: Element, y: number): Element | undefined {
@@ -114,31 +180,43 @@ function partAt(turn: Element, y: number): Element | undefined {
   });
 }
 
-function letterTop(part: Element, letter: number): number | undefined {
+/** The place `held` stands at in `part`'s words as they are now: its run nearest where it stood,
+ *  with the top of its first letter that has a box; undefined where the words no longer hold it. */
+function located(part: Element, held: TextPlace): { place: TextPlace; top: number } | undefined {
+  const texts = shownTexts(part);
+  const letters = texts.map((text) => lettersOf(text.data));
+  const all = letters.join("");
+  const after = all.indexOf(held.run, held.index);
+  const before = held.index === 0 ? -1 : all.lastIndexOf(held.run, held.index - 1);
+  const index =
+    after < 0 ? before : before < 0 || after - held.index <= held.index - before ? after : before;
+  if (index < 0) return undefined;
   let count = 0;
-  for (const text of shownTexts(part)) {
-    const here = lettersIn(text.data);
-    if (count + here <= letter) {
-      count += here;
+  for (const [at, text] of texts.entries()) {
+    if (count + letters[at].length <= index) {
+      count += letters[at].length;
       continue;
     }
     for (const match of text.data.matchAll(LETTER)) {
-      if (count === letter) return letterBox(text, match.index, match[0].length).top;
-      count += 1;
+      const start = count;
+      count += match[0].length;
+      if (start < index) continue;
+      const drawn = boxOf(text, match.index, match.index + match[0].length);
+      if (drawn !== undefined) return { place: { index, run: held.run }, top: drawn.top };
     }
   }
   return undefined;
 }
 
 function pointTop({ element, letter }: LinePoint): number | undefined {
-  return letter === undefined ? element.getBoundingClientRect().top : letterTop(element, letter);
+  return letter === undefined ? element.getBoundingClientRect().top : located(element, letter)?.top;
 }
 
 export function onThePage(element: HTMLElement, point: LinePoint): boolean {
   return (
     point.element.isConnected &&
     element.contains(point.element) &&
-    (point.letter === undefined || letterTop(point.element, point.letter) !== undefined)
+    (point.letter === undefined || located(point.element, point.letter) !== undefined)
   );
 }
 
@@ -167,25 +245,27 @@ export function measuredLine(element: HTMLElement, line: readonly LinePoint[]): 
   const measured: (LinePoint & { top: number })[] = [];
   for (const { element: on, letter } of line) {
     if (!on.isConnected || !element.contains(on)) continue;
-    const top = pointTop({ element: on, letter });
-    if (top === undefined) continue;
-    measured.push(
-      letter === undefined
-        ? { element: on, top: top - edge }
-        : { element: on, letter, top: top - edge }
-    );
+    if (letter === undefined) {
+      measured.push({ element: on, top: on.getBoundingClientRect().top - edge });
+      continue;
+    }
+    const found = located(on, letter);
+    if (found !== undefined)
+      measured.push({ element: on, letter: found.place, top: found.top - edge });
   }
   return measured;
+}
+
+function turnById(element: HTMLElement, id: string): HTMLElement | null {
+  return element.querySelector<HTMLElement>(`[${TURN_ID_ATTRIBUTE}="${CSS.escape(id)}"]`);
 }
 
 export function relinedTurn(element: HTMLElement, line: HeldLine): HeldLine | null {
   const turn = line.at(-1);
   const id = turn?.element.getAttribute(TURN_ID_ATTRIBUTE);
   if (turn === undefined || id == null) return null;
-  const now = [...element.querySelectorAll(TURN_SELECTOR)].find(
-    (each) => each.getAttribute(TURN_ID_ATTRIBUTE) === id
-  );
-  if (now === undefined) return null;
+  const now = turnById(element, id);
+  if (now === null) return null;
   const inPart = ({ element: on }: HeldLine[number]) => on.hasAttribute(TURN_PART_ATTRIBUTE);
   const part = line.find((point) => point.letter === undefined && inPart(point));
   const index = part?.element.getAttribute(TURN_PART_ATTRIBUTE);
@@ -237,12 +317,39 @@ export function readingLineAt(element: HTMLElement): HeldLine | null {
   return under === null ? null : lineThrough(element, under.at, under.y);
 }
 
+/** The turn a jump none of the reader's inputs made brought to the screen: the one holding what it
+ *  went to (a find's selection, a focused element, a link's target) where that is on the screen,
+ *  else the turn at the top of the screen, where a link or `scrollIntoView` puts its target. */
+export function jumpedTurn(element: HTMLElement): string | null {
+  const rect = element.getBoundingClientRect();
+  const shown = (node: Node | null | undefined): HTMLElement | null => {
+    const at = node instanceof Element ? node : (node?.parentElement ?? null);
+    const turn = at?.closest<HTMLElement>(TURN_SELECTOR) ?? null;
+    if (at === null || turn === null || !element.contains(turn)) return null;
+    const { bottom, top } = at.getBoundingClientRect();
+    return bottom > rect.top && top < rect.bottom ? turn : null;
+  };
+  const turn =
+    shown(getSelection()?.focusNode) ??
+    shown(document.activeElement) ??
+    shown(document.querySelector(":target")) ??
+    turnAt(element, rect);
+  return turn?.getAttribute(TURN_ID_ATTRIBUTE) ?? null;
+}
+
 export class LineHolds {
   #all = 0;
   #swaps = 0;
+  #jumped: string | null = null;
 
   get out(): boolean {
     return this.#all > 0;
+  }
+
+  /** Notes the turn the last move of the page put on the screen, where a jump made it
+   *  (`jumpedTurn`); null where the reader's own scroll did. */
+  jump(turn: string | null): void {
+    this.#jumped = turn;
   }
 
   take(swap: boolean): { first: boolean; only: boolean } {
@@ -257,11 +364,22 @@ export class LineHolds {
     return this.#all === 0;
   }
 
-  lineIn(element: HTMLElement, jumped = false): HeldLine | typeof THE_TOP | null {
+  /**
+   * The line the holds out keep, `reading` the reading line where the reader's last scroll or the
+   * last hold left it:
+   * - a part formatting, with no swap: what stands under the middle of the viewport, or the top;
+   * - a swap after a jump: the jumped turn's top, where the jump put it;
+   * - a swap: the words at `reading`, since the turns the reader's scroll brought on screen may
+   *   have been laid out since, and a read of the page would lay out the held words the swap
+   *   replaces;
+   * - a swap before any reading line was taken: the words at the reading line.
+   */
+  lineIn(element: HTMLElement, reading: HeldLine | null): HeldLine | typeof THE_TOP | null {
     if (this.#all === 0) return null;
     if (this.#swaps === 0 || element.scrollTop <= 0) return lineAt(element);
-    const line = readingLineAt(element);
-    return jumped ? (line?.slice(-1) ?? null) : line;
+    const jumped = this.#jumped === null ? null : turnById(element, this.#jumped);
+    if (jumped !== null) return measuredLine(element, [{ element: jumped }]);
+    return reading ?? readingLineAt(element);
   }
 }
 
@@ -292,13 +410,13 @@ export function showsIds(element: HTMLElement, ids: readonly string[]): boolean 
 }
 
 export function placedTurn(element: HTMLElement, place: LivePlace): HTMLElement | undefined {
-  let fallback: HTMLElement | undefined;
-  for (const candidate of element.querySelectorAll<HTMLElement>(TURN_SELECTOR)) {
-    const id = candidate.getAttribute(TURN_ID_ATTRIBUTE);
-    if (id === place.id) return candidate;
-    if (id === place.dispatchTurn) fallback = candidate;
-  }
-  return fallback;
+  const turn = turnById(element, place.id);
+  if (turn !== null || place.dispatchTurn === undefined) return turn ?? undefined;
+  return [
+    ...element.querySelectorAll<HTMLElement>(
+      `[${TURN_ID_ATTRIBUTE}="${CSS.escape(place.dispatchTurn)}"]`
+    ),
+  ].at(-1);
 }
 
 export function awaitingTurns(element: HTMLElement, place: LivePlace | null): boolean {

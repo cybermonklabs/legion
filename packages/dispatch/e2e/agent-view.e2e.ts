@@ -2900,3 +2900,27 @@ test("a tool call's arguments that stream in past their box are a Tab stop with 
     await context.close();
   }
 });
+
+test("below 1280 px the words standing in for the composer's placeholder take the field's own font size, so they keep their size at the first key", async ({
+  browser,
+}) => {
+  await publishAgentStreamFrame(planner.session_id, replay, "replay");
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ height: 800, width: 1024 });
+    await page.goto(`/agents/${planner.session_id}/live`);
+    const composer = frontLiveView(page).getByTestId("agent-composer");
+    const field = composer.locator("textarea");
+    const hint = await field.getAttribute("aria-label");
+    if (hint === null) throw new Error("the composer's field has no name");
+    const words = composer.getByText(hint, { exact: true });
+    await expect(words).toBeVisible();
+    const fontSize = (element: Element) => getComputedStyle(element).fontSize;
+    expect(await words.evaluate(fontSize), "the stand-in's font size, against the field's").toBe(
+      await field.evaluate(fontSize)
+    );
+  } finally {
+    await context.close();
+  }
+});

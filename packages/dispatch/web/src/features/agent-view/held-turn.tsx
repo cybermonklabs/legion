@@ -1,5 +1,12 @@
 import { type ThreadMessage, useAuiState } from "@assistant-ui/react";
-import { type CSSProperties, memo, type ReactNode, useContext, useRef } from "react";
+import {
+  type CSSProperties,
+  memo,
+  type ReactNode,
+  type RefObject,
+  useContext,
+  useRef,
+} from "react";
 import { heldWords } from "../refs/held-text";
 import { useCachedReferenceNames } from "../refs/held-text-references";
 import type { ReferenceNameLookup } from "../refs/markdown-engine";
@@ -203,17 +210,14 @@ function HeldEventTurn({
   );
 }
 
-export const HeldTurn = memo(function HeldTurn({
-  kind,
-  turn,
-}: {
-  kind: TurnKind;
-  turn: string;
-}): ReactNode {
-  const root = useRef<HTMLDivElement>(null);
+/** A sibling after the held form, so a turn coming near draws only this again, not its held
+ *  words, and its effects run once the held box's ref is set. */
+function SwapWhenNear({ root, turn }: { root: RefObject<HTMLElement | null>; turn: string }): null {
   useSwapWhenNear(turn, root);
-  useLaidOutAhead(root);
-  const box: HeldBox = (height) => ({ className: HELD_BOX, ref: root, style: heldBox(height) });
+  return null;
+}
+
+function heldForm(kind: TurnKind, box: HeldBox, turn: string): ReactNode {
   switch (kind) {
     case "person":
       return <HeldPersonTurn box={box} turn={turn} />;
@@ -224,4 +228,22 @@ export const HeldTurn = memo(function HeldTurn({
     default:
       return <HeldEventTurn box={box} kind={kind} turn={turn} />;
   }
+}
+
+export const HeldTurn = memo(function HeldTurn({
+  kind,
+  turn,
+}: {
+  kind: TurnKind;
+  turn: string;
+}): ReactNode {
+  const root = useRef<HTMLDivElement>(null);
+  useLaidOutAhead(root);
+  const box: HeldBox = (height) => ({ className: HELD_BOX, ref: root, style: heldBox(height) });
+  return (
+    <>
+      {heldForm(kind, box, turn)}
+      <SwapWhenNear root={root} turn={turn} />
+    </>
+  );
 });

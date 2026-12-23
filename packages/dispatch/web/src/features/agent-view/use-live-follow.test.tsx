@@ -921,22 +921,59 @@ test("a press on no turn, or a key whose focus is off the screen, leaves the lin
 });
 
 const WORDS_LINE_PX = 20;
+const UNBOXED = "data-unboxed";
 
+function partTexts(part: Node): Text[] {
+  const walk = document.createTreeWalker(part, NodeFilter.SHOW_TEXT);
+  const texts: Text[] = [];
+  for (let node = walk.nextNode(); node !== null; node = walk.nextNode()) {
+    if (node instanceof Text) texts.push(node);
+  }
+  return texts;
+}
+
+function unboxed(text: Text): boolean {
+  return text.parentElement?.closest(`[${UNBOXED}]`) != null;
+}
+
+/** A part draws its words a line for each line break of the words before them, whatever text
+ *  nodes hold them; words with no box draw no line. */
 function charTop(text: Text, offset: number): number {
-  const part = text.parentElement;
-  if (part === null) throw new Error("the words stand in no part");
-  const breaks = text.data.slice(0, offset).split("\n").length - 1;
+  const part = text.parentElement?.closest(`[${TURN_PART_ATTRIBUTE}]`) ?? text.parentElement;
+  if (part == null) throw new Error("the words stand in no part");
+  let before = "";
+  for (const each of partTexts(part)) {
+    if (each === text) break;
+    if (!unboxed(each)) before += each.data;
+  }
+  const breaks = `${before}${text.data.slice(0, offset)}`.split("\n").length - 1;
   return part.getBoundingClientRect().top + breaks * WORDS_LINE_PX;
 }
 
+function wordsBox(range: Range): DOMRect | undefined {
+  const { endContainer, endOffset, startContainer, startOffset } = range;
+  if (!(startContainer instanceof Text) || !(endContainer instanceof Text)) return undefined;
+  if (unboxed(startContainer)) return undefined;
+  const top = charTop(startContainer, startOffset);
+  const bottom = charTop(endContainer, Math.max(0, endOffset - 1)) + WORDS_LINE_PX;
+  return box(top, Math.max(WORDS_LINE_PX, bottom - top));
+}
+
+/** The boxes of a range of a part's words, as a browser answers them: happy-dom answers none. */
 function installWords(): () => void {
-  const rects = spyOn(Range.prototype, "getBoundingClientRect").mockImplementation(function (
+  const rect = spyOn(Range.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Range
   ) {
-    const text = this.startContainer;
-    return text instanceof Text ? box(charTop(text, this.startOffset), WORDS_LINE_PX) : box(0, 0);
+    return wordsBox(this) ?? box(0, 0);
   });
-  return () => rects.mockRestore();
+  const rects = spyOn(Range.prototype, "getClientRects").mockImplementation(function (this: Range) {
+    const drawn = wordsBox(this);
+    return (drawn === undefined ? [] : [drawn]) as unknown as DOMRectList;
+  });
+  return () => {
+    rect.mockRestore();
+    rects.mockRestore();
+  };
 }
 
 function partOf(index: number, height: number, words = ""): HTMLElement {
@@ -948,8 +985,8 @@ function partOf(index: number, height: number, words = ""): HTMLElement {
 }
 
 function wordTop(live: LiveFollowHarness, part: Element, word: string): number {
-  const text = part.firstChild;
-  if (!(text instanceof Text)) throw new Error("the part holds no words");
+  const text = partTexts(part).find((each) => each.data.includes(word));
+  if (text === undefined) throw new Error(`the part holds no ${word}`);
   const range = document.createRange();
   range.setStart(text, text.data.indexOf(word));
   return range.getBoundingClientRect().top - live.viewport().getBoundingClientRect().top;
@@ -970,62 +1007,67 @@ async function wheelTo(
   await settle();
 }
 
-function swappedC(): HTMLElement {
+const ADDRESSED_LINES = ANSWER_LINES.map((line) => (line === "line 3" ? "line 3 LIN-4" : line));
+
+const NAMED_LINES = ANSWER_LINES.map((line) =>
+  line === "line 3" ? "line 3 Picking the transport" : line
+);
+
+function swappedC(lines: readonly string[] = ANSWER_LINES): HTMLElement {
   const full = document.createElement("div");
   full.setAttribute("data-message-id", "c");
-  full.append(partOf(0, 100), partOf(1, 800, ANSWER_LINES.join("\n\n")));
+  full.append(partOf(0, 100), partOf(1, 800, lines.join("\n\n")));
   return full;
 }
 
-test("a turn that swaps while the reading line the reader scrolled to stands deep in one of its tall parts keeps the words at that line where they stood, however its full form draws the words above them", async () => {
-  const frames = heldFrames();
-  const restoreWords = installWords();
-  const live = startHarness([...SIX]);
+test.each([
+  {
+    full: ANSWER_LINES,
+    held: ANSWER_LINES,
+    name: "its full form draws the words above them as its held form does",
+    skipped: false,
+  },
+  {
+    full: ANSWER_LINES,
+    held: ANSWER_LINES,
+    name: "the browser skips its contents as it comes on screen, so a hit test lands on its own box",
+    skipped: true,
+  },
+  {
+    full: NAMED_LINES,
+    held: ADDRESSED_LINES,
+    name: "its full form draws a name above them where its held form draws the address",
+    skipped: false,
+  },
+])(
+  "a turn that swaps while the reading line the reader scrolled to stands deep in one of its tall parts keeps the words at that line where they stood: $name",
+  async ({ full: fullLines, held: heldLines, skipped }) => {
+    const frames = heldFrames();
+    const restoreWords = installWords();
+    const live = startHarness([...SIX]);
 
-  try {
-    const held = drawnTurn(live, "c");
-    held.append(partOf(0, 60), partOf(1, 400, ANSWER_LINES.join("\n")));
-    await settle();
-    await wheelTo(live, frames, 405);
-    expect(wordTop(live, held.children[1], "line 12")).toBe(95);
+    try {
+      const held = drawnTurn(live, "c");
+      held.append(partOf(0, 60), partOf(1, 400, heldLines.join("\n")));
+      await settle();
+      await wheelTo(live, frames, 405);
+      expect(wordTop(live, held.children[1], "line 12")).toBe(95);
+      if (skipped) held.setAttribute("data-skipped", "");
 
-    live.holdLine("swap");
-    const full = swappedC();
-    held.replaceWith(full);
-    await settle();
-    expect(wordTop(live, full.children[1], "line 12")).toBe(95);
-  } finally {
-    live.stop();
-    restoreWords();
-    frames.restore();
+      live.holdLine("swap");
+      const full = swappedC(fullLines);
+      held.replaceWith(full);
+      await settle();
+      expect(wordTop(live, full.children[1], "line 12")).toBe(95);
+    } finally {
+      live.stop();
+      restoreWords();
+      frames.restore();
+    }
   }
-});
+);
 
-test("a turn whose contents the browser skips as it comes on screen, so a hit test lands on its own box, keeps the words at the reading line deep in its part where they stood across its swap", async () => {
-  const frames = heldFrames();
-  const restoreWords = installWords();
-  const live = startHarness([...SIX]);
-
-  try {
-    const held = drawnTurn(live, "c");
-    held.append(partOf(0, 60), partOf(1, 400, ANSWER_LINES.join("\n")));
-    await settle();
-    await wheelTo(live, frames, 405);
-    held.setAttribute("data-skipped", "");
-
-    live.holdLine("swap");
-    const full = swappedC();
-    held.replaceWith(full);
-    await settle();
-    expect(wordTop(live, full.children[1], "line 12")).toBe(95);
-  } finally {
-    live.stop();
-    restoreWords();
-    frames.restore();
-  }
-});
-
-test("a turn that swaps after a jump none of the reader's inputs made, as a link or a find, keeps the top of the turn at the reading line where the jump put it", async () => {
+test("a turn that swaps after a jump none of the reader's inputs made, as a link or a find, keeps the top of the turn at the top of the screen where the jump put it", async () => {
   const restoreWords = installWords();
   const live = startHarness([...SIX]);
 
@@ -1046,27 +1088,152 @@ test("a turn that swaps after a jump none of the reader's inputs made, as a link
   }
 });
 
-test("a part whose words format taller above the reader's line while a hold is out keeps the words at that line where they stood", async () => {
-  const restoreWords = installWords();
+/** Turn `id` in its full form, one part `height` px tall, holding `words`. */
+function fullTurn(id: string, height: number, words = ""): HTMLElement {
+  const full = document.createElement("div");
+  full.setAttribute("data-message-id", id);
+  full.append(partOf(0, height, words));
+  return full;
+}
+
+test("a jump that puts a short turn at the top of the screen, as a link does, keeps that turn's top where the jump put it as it swaps taller, not the turn under the reading line", async () => {
   const live = startHarness([...SIX]);
 
   try {
-    const answer = partOf(1, 400, ANSWER_LINES.join("\n"));
-    drawnTurn(live, "c").append(partOf(0, 60), answer);
-    await settle();
-    live.scroll({ scrollTop: 405 });
-    live.holdLine();
-    expect(wordTop(live, answer, "line 14")).toBe(135);
+    live.scroll({ scrollTop: 200 });
+    expect(offsetOf(live, "c")).toBe(0);
 
-    answer.setAttribute("data-height", "800");
-    answer.replaceChildren(ANSWER_LINES.join("\n\n"));
+    live.holdLine("swap");
+    drawnTurn(live, "c").replaceWith(fullTurn("c", 160));
     await settle();
-    expect(wordTop(live, answer, "line 14")).toBe(135);
+    expect(offsetOf(live, "c")).toBe(0);
   } finally {
     live.stop();
-    restoreWords();
   }
 });
+
+test("a find that selects a match in a short turn below the reading line keeps that turn's top where the find put it as the turns around it swap taller", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    const match = document.createTextNode("the match");
+    drawnTurn(live, "d").append(match);
+    getSelection()?.setBaseAndExtent(match, 0, match, 3);
+    live.scroll({ scrollTop: 120 });
+    expect(offsetOf(live, "d")).toBe(180);
+
+    live.holdLine("swap");
+    drawnTurn(live, "c").replaceWith(fullTurn("c", 160));
+    drawnTurn(live, "d").replaceWith(fullTurn("d", 160, "the match"));
+    await settle();
+    expect(offsetOf(live, "d")).toBe(180);
+  } finally {
+    getSelection()?.removeAllRanges();
+    live.stop();
+  }
+});
+
+test("a find that selects a match in a turn below the top of the screen keeps that turn where the find put it as a turn above it grows with no hold out, as a held box laid out ahead does", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    const match = document.createTextNode("the match");
+    drawnTurn(live, "d").append(match);
+    getSelection()?.setBaseAndExtent(match, 0, match, 3);
+    live.scroll({ scrollTop: 120 });
+    expect(offsetOf(live, "d")).toBe(180);
+
+    await formatIn(live, { c: 60 }, "c");
+    expect(offsetOf(live, "d")).toBe(180);
+  } finally {
+    getSelection()?.removeAllRanges();
+    live.stop();
+  }
+});
+
+test("a link followed with Enter is a jump as a clicked one is: the turn it puts at the top of the screen keeps its top as it swaps taller", async () => {
+  const frames = heldFrames();
+  const live = startHarness([...SIX]);
+
+  try {
+    const link = document.createElement("a");
+    link.href = "#c";
+    drawnTurn(live, "a").append(link);
+    link.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Enter" }));
+    link.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    live.scroll({ scrollTop: 200 });
+    expect(offsetOf(live, "c")).toBe(0);
+
+    live.holdLine("swap");
+    drawnTurn(live, "c").replaceWith(fullTurn("c", 160));
+    await settle();
+    frames.frame();
+    frames.frame();
+    frames.frame();
+    await settle();
+    expect(offsetOf(live, "c")).toBe(0);
+  } finally {
+    live.stop();
+    frames.restore();
+  }
+});
+
+const FIGURE = Array.from({ length: 100 }, (_, index) => `node${index}`).join(" ");
+
+/** `lines` as a part's words, a figure's source with no box standing after the line `boxless`. */
+function wordsOf(lines: readonly string[], gap: string, boxless?: number): Node[] {
+  if (boxless === undefined) return [document.createTextNode(lines.join(gap))];
+  const figure = document.createElement("span");
+  figure.setAttribute(UNBOXED, "");
+  figure.append(FIGURE);
+  return [
+    document.createTextNode(`${lines.slice(0, boxless).join(gap)}${gap}`),
+    figure,
+    document.createTextNode(lines.slice(boxless).join(gap)),
+  ];
+}
+
+test.each([
+  {
+    formatted: () => wordsOf(ANSWER_LINES, "\n\n"),
+    name: "its formatted words hold the letters its plain words do",
+    plain: () => wordsOf(ANSWER_LINES, "\n"),
+  },
+  {
+    formatted: () => wordsOf(NAMED_LINES, "\n\n"),
+    name: "a name is drawn above the line where its plain words show the address",
+    plain: () => wordsOf(ADDRESSED_LINES, "\n"),
+  },
+  {
+    formatted: () => wordsOf(ANSWER_LINES, "\n\n", 16),
+    name: "words below the line hold letters with no box, as a figure's source in a closed details does",
+    plain: () => wordsOf(ANSWER_LINES, "\n", 16),
+  },
+])(
+  "a part whose words format taller above the reader's line while a hold is out keeps the words at that line where they stood: $name",
+  async ({ formatted, plain }) => {
+    const restoreWords = installWords();
+    const live = startHarness([...SIX]);
+
+    try {
+      const answer = partOf(1, 400);
+      answer.append(...plain());
+      drawnTurn(live, "c").append(partOf(0, 60), answer);
+      await settle();
+      live.scroll({ scrollTop: 405 });
+      live.holdLine();
+      expect(wordTop(live, answer, "line 14")).toBe(135);
+
+      answer.setAttribute("data-height", "800");
+      answer.replaceChildren(...formatted());
+      await settle();
+      expect(wordTop(live, answer, "line 14")).toBe(135);
+    } finally {
+      live.stop();
+      restoreWords();
+    }
+  }
+);
 
 function blocksIn(
   live: LiveFollowHarness,

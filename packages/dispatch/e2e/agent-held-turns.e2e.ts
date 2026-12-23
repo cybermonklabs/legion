@@ -437,6 +437,14 @@ async function expectLaidOutAhead(thread: Locator): Promise<void> {
     .toBe(true);
 }
 
+/** The index of the frame the reader's scroll ended in, of frames read one a frame: WebKit
+ *  animates a scroll and can draw one frame that moves it nothing before it moves on, so the
+ *  scroll ends before two still frames, as the page ends it (`readers-scroll.ts`). */
+function scrollEnd(frames: readonly { scrollTop: number }[]): number {
+  const still = (index: number) => frames[index]?.scrollTop === frames[index - 1]?.scrollTop;
+  return frames.findIndex((_, index) => still(index + 1) && still(index + 2));
+}
+
 async function flingToLaterAnswer(
   page: Page,
   thread: Locator
@@ -541,11 +549,7 @@ async function flingToLaterAnswer(
     away = Math.max(away, Math.abs(move) - nearest);
     nearest = Math.min(nearest, Math.abs(move));
   }
-  // WebKit animates a scroll and can draw one frame that moves it nothing before it moves on, so
-  // the scroll ends before two still frames, as the page ends it (`readers-scroll.ts`).
-  const still = (index: number) =>
-    read.frames[index]?.scrollTop === read.frames[index - 1]?.scrollTop;
-  const ended = read.frames.findIndex((_, index) => still(index + 1) && still(index + 2));
+  const ended = scrollEnd(read.frames);
   return {
     away,
     delta,
@@ -746,11 +750,7 @@ test("a fling that lands the reading line deep in a held turn's long answer keep
     .toBe(true);
   const read = await page.evaluate(() => window.deepRead);
   if (read === undefined) throw new Error("the page records no deep fling");
-  // WebKit animates a scroll and can draw one frame that moves it nothing before it moves on, so
-  // the scroll ends before two still frames, as the page ends it (`readers-scroll.ts`).
-  const still = (index: number) =>
-    read.frames[index]?.scrollTop === read.frames[index - 1]?.scrollTop;
-  const ended = read.frames.findIndex((_, index) => still(index + 1) && still(index + 2));
+  const ended = scrollEnd(read.frames);
   const after = read.frames.slice(ended);
   const heldTop = after[0]?.top ?? Number.NaN;
   const farthest = Math.max(...after.map(({ top }) => Math.abs(top - heldTop)));
@@ -768,6 +768,82 @@ test("a fling that lands the reading line deep in a held turn's long answer keep
     farthest,
     "px the words at the reading line moved from where the held form drew them, against one line"
   ).toBeLessThanOrEqual(20);
+});
+
+interface LandingRead {
+  done: boolean;
+  readonly frames: { at: number; scrollTop: number }[];
+  readonly held: boolean;
+}
+
+declare global {
+  interface Window {
+    landingRead?: LandingRead;
+  }
+}
+
+/** From the frame this fling lands in to the next, in one pod: main's web (c1b4caa7) 161-302 ms
+ *  in WebKit and 33 ms in Chromium; this view 163-244 ms in WebKit while the Jump to latest
+ *  button's first mount laid the thread's column out again, 42-50 ms since. */
+const LANDING_GAP_MS: Record<string, number> = { chromium: 50, webkit: 150 };
+
+// SLOW(>=2s): a replay of 2,000 turns laid out ahead of the reader, a deep fling of the thread and
+// its frames read for 1.5 s.
+test("a deep fling into a held long answer above 2,000 turns draws the next frame after the one it lands in as soon as main's web does, in both engines @webkit", async ({
+  browserName,
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await countLaidAhead(page);
+  const at = Date.parse("2026-12-23T15:00:00Z");
+  const view = await openFrames(page, "01a0e0c1-0000-7000-8000-0000000a0e19", [
+    longAnswerTurn(at),
+    ...laterAnswers(1_999, 2, at),
+  ]);
+  const thread = view.getByTestId("agent-thread");
+  await expectSettledNear(thread);
+  await expectLaidOutAhead(thread);
+  const delta = await thread.evaluate((scroller) => {
+    const turn = scroller.querySelector('[data-message-id="a-long"]');
+    if (turn === null) throw new Error("the thread draws no long answer");
+    const box = scroller.getBoundingClientRect();
+    const read: LandingRead = {
+      done: false,
+      frames: [],
+      held: turn.hasAttribute("data-turn-held"),
+    };
+    window.landingRead = read;
+    const since = performance.now();
+    const sample = (time: number) => {
+      read.frames.push({ at: time, scrollTop: scroller.scrollTop });
+      if (time - since > 1_500) {
+        read.done = true;
+        return;
+      }
+      requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+    return Math.round(turn.getBoundingClientRect().top + 1_200 - (box.top + box.height / 3));
+  });
+  const box = await thread.boundingBox();
+  if (box === null) throw new Error("the thread is not drawn");
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, delta);
+  await expect
+    .poll(() => page.evaluate(() => window.landingRead?.done === true), { timeout: 15_000 })
+    .toBe(true);
+  const read = await page.evaluate(() => window.landingRead);
+  if (read === undefined) throw new Error("the page records no landing");
+  const landing = read.frames.findIndex(({ scrollTop }) => scrollTop !== read.frames[0]?.scrollTop);
+  const gap = (read.frames[landing + 1]?.at ?? Number.NaN) - (read.frames[landing]?.at ?? 0);
+  console.log(`landing of a deep fling: ${JSON.stringify({ delta, gap: Math.round(gap) })}`);
+  expect(read.held, "the long answer's turn is held as the fling begins").toBe(true);
+  expect(landing, "a frame the fling lands in").toBeGreaterThan(0);
+  expect(
+    gap,
+    "ms from the frame the fling lands in to the next, against main's web on the same fling"
+  ).toBeLessThanOrEqual(LANDING_GAP_MS[browserName] ?? 0);
 });
 
 interface JumpRead {
@@ -809,6 +885,10 @@ for (const { block, by, session } of [
       const id = target.getAttribute("data-message-id") ?? "";
       const read: JumpRead = { done: false, heldAtEnd: -1, moves: [], turn: id };
       window.jumpRead = read;
+      // A find selects the match it brings to the screen.
+      const match = document.createTreeWalker(target, NodeFilter.SHOW_TEXT).nextNode();
+      if (block === "center" && match !== null)
+        getSelection()?.setBaseAndExtent(match, 0, match, 1);
       target.scrollIntoView({ block });
       const at = target.getBoundingClientRect().top;
       const since = performance.now();
@@ -817,9 +897,16 @@ for (const { block, by, session } of [
         read.moves.push((now?.getBoundingClientRect().top ?? Number.NaN) - at);
         if (performance.now() - since > 2_000) {
           const box = scroller.getBoundingClientRect();
+          // The turn that holds a find's selection stays held while it holds it.
           read.heldAtEnd = turns().filter((turn) => {
             const { bottom, top } = turn.getBoundingClientRect();
-            return turn.hasAttribute("data-turn-held") && bottom > box.top && top < box.bottom;
+            const holdsTheMatch = block === "center" && turn === now;
+            return (
+              !holdsTheMatch &&
+              turn.hasAttribute("data-turn-held") &&
+              bottom > box.top &&
+              top < box.bottom
+            );
           }).length;
           read.done = true;
           return;
@@ -844,3 +931,117 @@ for (const { block, by, session } of [
     ).toBeLessThanOrEqual(20);
   });
 }
+
+const KESTREL_WORD = "Kestrelquill";
+
+function kestrelTurn(at: number): MessageFrame {
+  return messageFrame(61, "assistant", "a-kestrel", at, [
+    { text: `## ${KESTREL_WORD}\n\n- it hovers\n- it stoops\n- it eats on the wing`, type: "text" },
+  ]);
+}
+
+interface ShortJumpRead {
+  done: boolean;
+  heldAtEnd: number;
+  lineInTurn: boolean;
+  readonly moves: number[];
+  /** How much the turn the reading line fell in grew as it swapped. */
+  readingTurnGrew: number;
+}
+
+declare global {
+  interface Window {
+    shortJumpRead?: ShortJumpRead;
+  }
+}
+
+// SLOW(>=2s): 121 turns, a jump and its frames read for 2 s.
+test("a find that selects a word in a short held turn and brings it to the middle of the screen keeps that turn within one line of where it put it as the turns around it swap to their full forms, though the reading line falls in the taller turn above it @webkit", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 1440 });
+  const at = Date.parse("2026-12-23T14:00:00Z");
+  const view = await openFrames(page, "01a0e0c1-0000-7000-8000-0000000a0e18", [
+    ...swappingTurns(60, at),
+    kestrelTurn(at + 60 * 60_000 + 30_000),
+    ...swappingTurns(60, at, 61),
+  ]);
+  const thread = view.getByTestId("agent-thread");
+  await expectSettledNear(thread);
+  await thread.evaluate((scroller, word) => {
+    const turns = () =>
+      [...scroller.querySelectorAll<HTMLElement>("[data-message-id]")].filter(
+        (turn) => turn.parentElement?.closest("[data-message-id]") === null
+      );
+    const turnOf = (id: string) => turns().find((turn) => turn.dataset.messageId === id);
+    const target = turnOf("a-kestrel");
+    if (target === undefined || !target.hasAttribute("data-turn-held")) {
+      throw new Error("the short turn is not held");
+    }
+    const walk = document.createTreeWalker(target, NodeFilter.SHOW_TEXT);
+    let match: Node | null = walk.nextNode();
+    while (match !== null && !(match.textContent ?? "").includes(word)) match = walk.nextNode();
+    if (match === null) throw new Error("the short turn holds no match");
+    const start = (match.textContent ?? "").indexOf(word);
+    getSelection()?.setBaseAndExtent(match, start, match, start + word.length);
+    target.scrollIntoView({ block: "center" });
+    const box = scroller.getBoundingClientRect();
+    const reading = box.top + box.height / 3;
+    const { bottom, top } = target.getBoundingClientRect();
+    const readingTurn = turns().find((turn) => {
+      const drawn = turn.getBoundingClientRect();
+      return drawn.top <= reading && reading < drawn.bottom;
+    });
+    const readingId = readingTurn?.dataset.messageId ?? "";
+    const readingHeight = readingTurn?.getBoundingClientRect().height ?? Number.NaN;
+    const read: ShortJumpRead = {
+      done: false,
+      heldAtEnd: -1,
+      lineInTurn: top <= reading && reading < bottom,
+      moves: [],
+      readingTurnGrew: Number.NaN,
+    };
+    window.shortJumpRead = read;
+    const since = performance.now();
+    const sample = () => {
+      read.moves.push((turnOf("a-kestrel")?.getBoundingClientRect().top ?? Number.NaN) - top);
+      if (performance.now() - since > 2_000) {
+        read.readingTurnGrew =
+          (turnOf(readingId)?.getBoundingClientRect().height ?? Number.NaN) - readingHeight;
+        // The turn that holds the find's selection stays held while it holds it.
+        read.heldAtEnd = turns().filter((turn) => {
+          const drawn = turn.getBoundingClientRect();
+          return (
+            turn.dataset.messageId !== "a-kestrel" &&
+            turn.hasAttribute("data-turn-held") &&
+            drawn.bottom > box.top &&
+            drawn.top < box.bottom
+          );
+        }).length;
+        read.done = true;
+        return;
+      }
+      requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+  }, KESTREL_WORD);
+  await expect
+    .poll(() => page.evaluate(() => window.shortJumpRead?.done === true), { timeout: 15_000 })
+    .toBe(true);
+  const read = await page.evaluate(() => window.shortJumpRead);
+  if (read === undefined) throw new Error("the page records no jump");
+  const farthest = Math.max(...read.moves.map((move) => Math.abs(move)));
+  console.log(
+    `jump to a short turn by a find: ${JSON.stringify({ farthest, heldAtEnd: read.heldAtEnd, lineInTurn: read.lineInTurn, readingTurnGrew: read.readingTurnGrew })}`
+  );
+  expect(read.lineInTurn, "the reading line falls in the short turn").toBe(false);
+  expect(
+    read.readingTurnGrew,
+    "px the turn at the reading line grew as it swapped, against one line"
+  ).toBeGreaterThan(20);
+  expect(read.heldAtEnd, "the held turns around it on screen swapped to their full forms").toBe(0);
+  expect(
+    farthest,
+    "px the short turn moved from where the find put it, against one line"
+  ).toBeLessThanOrEqual(20);
+});
