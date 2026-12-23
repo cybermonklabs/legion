@@ -13,51 +13,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// A write to a live document is computed on its transaction's fork of the room, so a change a
-// browser makes while the write is in flight merges with it rather than blocking it. The document
-// outcome of that merge is correct CRDT behaviour: a human's deletion wins over an agent's edit
-// inside the deleted text. What is not correct is telling the agent its edit applied. The merge
-// annihilates the change - pmdoc.Update splices a paragraph's text in place, a browser's paragraph
-// delete is an element delete, and ygo's delete cascades over the element's children, so whichever
-// side merges first the inserted run ends up tombstoned or live under a tombstoned element - and
-// the write still committed, versioned and returned 200 (LEGION-269).
-//
-// lossCheck is what a write carries so it can tell. It records the text the write's own Yjs
-// update inserted, by the block each run landed in, and which operation wrote each of those
-// blocks. Read again after a merge, it answers whether every inserted run is still live inside an
-// element carrying the block id it was written into, and names the operations whose text is not.
-//
-// Two windows need the answer, both on the same write:
-//
-//   - Before the version is rendered, on a scratch merge of the transaction's fork with what the
-//     room committed since the transaction read it (mergedSinceRead), and on a scratch copy of
-//     that holding what the other processes' rooms have not stored yet (refuseLostWrite): the
-//     version records the fork itself, which takes nothing in after that read, but the write still
-//     has to survive the room it is published into. A loss there refuses the whole batch
-//     (ErrEditLost), and the transaction's rollback leaves no version, durable update, room update
-//     or broadcast behind.
-//   - After the committed write is published, on the document at its stored head once every
-//     process has stored its rooms' updates (recordPublishedLoss), where a deletion that landed
-//     between the version render and the publish shows up. Nothing can be undone by then, so the
-//     write reports the loss on its 200 instead (Ledger.LostOps).
 type lossCheck struct {
-	// client authors every item the write's transaction inserts (liveWrite.clientID), and since
-	// is the clock it had reached before this batch, so its own earlier writes are not read as
-	// this batch's insertions.
-	client crdt.ClientID
-	since  uint64
-	// blocks is, per operation index, the blocks whose own inline content that operation wrote.
-	blocks []map[string]struct{}
-	// inserted is the text this write's update inserted and left live, by the block holding it,
-	// restricted to the blocks some operation claims.
+	client     crdt.ClientID
+	since      uint64
+	blocks     []map[string]struct{}
 	inserted   pmdoc.AuthoredText
 	suggestion string
 	rejected   bool
 }
 
-// newLossCheck records what a write inserted. inserted is every run the write's update added, by
-// the block holding it; blocks says which operation wrote each of those blocks, so every run left
-// is one a lost verdict can name.
 func newLossCheck(client crdt.ClientID, since uint64, blocks []map[string]struct{}, inserted pmdoc.AuthoredText) *lossCheck {
 	claimed := pmdoc.AuthoredText{}
 	for _, written := range blocks {
@@ -73,10 +37,6 @@ func newLossCheck(client crdt.ClientID, since uint64, blocks []map[string]struct
 	return &lossCheck{client: client, since: since, blocks: blocks, inserted: claimed}
 }
 
-// authoredClock is the clock the calling transaction's write to artifactID has reached on doc,
-// which is the line between the text its next update inserts and everything it wrote before.
-// It reads the document's state vector, which takes the document lock, so callers take it before
-// they open their Yjs transaction.
 func authoredClock(ctx context.Context, artifactID string, doc *crdt.Doc) uint64 {
 	live := joinedLiveWrite(ctx, artifactID)
 	if live == nil || doc == nil {
@@ -85,18 +45,6 @@ func authoredClock(ctx context.Context, artifactID string, doc *crdt.Doc) uint64
 	return doc.StateVector()[live.clientID]
 }
 
-// recordInsertedText runs write, the Yjs update one batch of operations makes, and records on the
-// calling transaction's live write what that update inserted and where. since is the clock that
-// write had reached beforehand (authoredClock, taken outside the Yjs transaction). suggestion is
-// the mark id of the suggestion an accept or a reject decides, "" for a batch of operations, and
-// rejected says the write is that reject. Outside a transaction there is no fork and no window:
-// the mutation reaches the room inside its own apply, with no later merge to survive, so there is
-// nothing to record.
-//
-// The Yjs update decides which blocks are in play, and only then does blocks say which operation
-// wrote each of them - a batch that inserted nothing asks nothing of the tree at all. The walk is
-// lock-free, so the conditional edit path can call this from inside the Yjs transaction it holds
-// for the whole batch.
 func recordInsertedText(
 	ctx context.Context,
 	artifactID, suggestion string,
@@ -131,24 +79,6 @@ func recordInsertedText(
 	return nil
 }
 
-// refuseLostWrite refuses write, the calling transaction's write to room, when the room's
-// concurrent changes have already removed the text it inserted, before any version records it:
-// the lost write's first window. It reads a scratch merge of the write's fork with what the room
-// committed after the transaction read it (mergedSinceRead), and only when the room committed
-// something since: otherwise there is nothing the write could have lost here. A write that
-// inserted nothing has nothing to lose.
-//
-// A person on another envoy-dispatch process can make that change too, in a room this process
-// never holds, and while the write holds the document's advisory lock - from its fork read to its
-// end - that change cannot reach the store: its append waits for the lock. So every other process
-// is asked to share what its room holds that the store does not (a share query, room_query.go; the
-// member takes no lock to answer, so it cannot wait on this one), and the loss is judged again on
-// a scratch copy with those updates merged in. The copy serves the judgement alone, never the
-// version or the commit: those updates are not durable, and their credits live on the process that
-// holds them. A member's unstored updates depend only on stored rows and its own earlier updates,
-// and the write's fork stands at the stored head (readFork), so the copy is a state the document
-// held plus the write. The refusal names everyone connected to the document on every process who
-// answered, but the writer (lostWriteParticipants).
 func (s *Service) refuseLostWrite(ctx context.Context, room string, write *liveWrite, actor *model.Actor) error {
 	if write.loss == nil {
 		return nil
@@ -190,9 +120,6 @@ func (s *Service) refuseLostWrite(ctx context.Context, room string, write *liveW
 	return refusal
 }
 
-// lostWithSharedUpdates is check's lost operations on a scratch copy of base with the updates the
-// other processes shared merged in, nil when none shared any. An update that does not apply is
-// logged, to logger, the judging service's (logTo), and left out.
 func lostWithSharedUpdates(logger *slog.Logger, room string, check *lossCheck, base *crdt.Doc, answers []roomAnswer) ([]int, error) {
 	var scratch *crdt.Doc
 	for _, answer := range answers {
@@ -216,16 +143,6 @@ func lostWithSharedUpdates(logger *slog.Logger, room string, check *lossCheck, b
 	return check.lost(scratch)
 }
 
-// mergedSinceRead is write's fork merged, on a scratch copy, with the room document resident for
-// its document as it stands now: the document the room holds once the write is published, as far
-// as the room has gone. The fork itself takes nothing in after the transaction's read (forkLive),
-// so the version the write records is its own state; this copy is read for the lost-write check
-// and dropped. It is nil when no room holds the document, or when the room has committed nothing
-// since the read (committedSince): the fork is then that document already. A cold fork has no
-// read point, so any room that holds the document is merged. The room is asked for through the one
-// door (residentRoomAt), by the count the write's read found (liveWrite.deletes): a stale
-// instance - one a browser typed into while the document was deleted, which the write's fork,
-// read from the store, never held - is absent, and a valid edit is not refused as lost to it.
 func (s *Service) mergedSinceRead(write *liveWrite) (*crdt.Doc, error) {
 	live := s.residentRoomAt(write.artifactID, write.deletes)
 	if live == nil || !s.committedSince(write.artifactID, live, write.point) {
@@ -239,19 +156,12 @@ func (s *Service) mergedSinceRead(write *liveWrite) (*crdt.Doc, error) {
 	if err := crdt.ApplyUpdateV1(merged, state, nil); err != nil {
 		return nil, fmt.Errorf("read the room for the lost-write check: %w", err)
 	}
-	// What the fork holds and the room does not: the write's own updates, and for a fork read
-	// from the store, whatever the store held that this room never took.
 	if err := crdt.ApplyUpdateV1(merged, crdt.EncodeStateAsUpdateV1(write.fork, merged.StateVector()), nil); err != nil {
 		return nil, fmt.Errorf("merge the write with the room for the lost-write check: %w", err)
 	}
 	return merged, nil
 }
 
-// lost names the operations whose inserted text doc no longer holds in the block it was written
-// into: deleted, left under a deleted ancestor, or moved into a different block by a concurrent
-// browser move. It reads only the blocks the write inserted into, so an uncontended edit on a
-// large document pays for its own paragraph rather than for every one. A doc holding a tree past
-// the schema's depth bound is ErrDocSchema: what it holds cannot be read.
 func (c *lossCheck) lost(doc *crdt.Doc) ([]int, error) {
 	if c == nil || doc == nil {
 		return nil, nil
@@ -259,8 +169,6 @@ func (c *lossCheck) lost(doc *crdt.Doc) ([]int, error) {
 	return c.lostInFragment(doc.GetXmlFragment(fragmentName))
 }
 
-// lostInFragment is lost over a fragment the caller already holds, taking no document lock so it
-// runs inside crdt.Doc.View (lostAtStoredHead).
 func (c *lossCheck) lostInFragment(fragment *crdt.YXmlFragment) ([]int, error) {
 	if c == nil || fragment == nil {
 		return nil, nil
@@ -294,17 +202,9 @@ func (c *lossCheck) lostInFragment(fragment *crdt.YXmlFragment) ([]int, error) {
 // was rendered. The document outcome stands - the other change wins - so the refusal is the whole
 // batch: nothing of it is written, and the caller re-reads the document and decides again.
 type ErrEditLost struct {
-	// Ops are the operations whose text did not survive, by index in the request's batch.
-	Ops []int
-	// Suggestion names the suggestion, by its mark id, when the refused write is an accept or a
-	// reject of it, which has one implicit operation and no operation index.
-	Suggestion string
-	// Rejected says the refused write is a reject of Suggestion: the text it lost is kept
-	// text the reject's update reinserted while removing the suggested insert.
-	Rejected bool
-	// Participants are the document's other connected actors at the moment of the check, on
-	// this process and on every other one that answered (lostWriteParticipants). Rooms track a
-	// set, so a loss names everyone who could have caused it rather than a culprit.
+	Ops          []int
+	Suggestion   string
+	Rejected     bool
 	Participants []model.Actor
 }
 
@@ -347,9 +247,6 @@ func participantList(participants []model.Actor) string {
 	return " (the document's other participants: " + strings.Join(names, ", ") + ")"
 }
 
-// lostWriteParticipants is whom a lost write names: the union of the actors connected to room on
-// this process and those every other process answered with, each once, but the writer, actor (nil
-// for none).
 func (s *Service) lostWriteParticipants(room string, actor *model.Actor, answers []roomAnswer) []model.Actor {
 	participants := make(map[string]model.Actor)
 	for _, connected := range s.connectedActors(room) {

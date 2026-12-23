@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -99,17 +98,15 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 	}
 	testcleanup.Add(t, func() { bustest.Close(t, publisher) })
 	listener := stoppedAndLive(t)
-	handler, _, _, fake := newTakeOverWindowServer(t, testServerOptions{envoyURL: listener.url, agentPublisher: publisher})
+	handler, database, _ := newTakeOverWindowServer(t, testServerOptions{envoyURL: listener.url, agentPublisher: publisher})
 
-	created := answerAfterTakeoverWindow(t, fake, func() *httptest.ResponseRecorder {
-		return postAgentMessage(t, handler, "ghost", map[string]any{"body": "Anyone there?", "delivery": "steer"}, "alice")
-	})
+	created := postAgentMessage(t, handler, "ghost", map[string]any{"body": "Anyone there?", "delivery": "steer"}, "alice")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("direct message to an unknown session: status=%d body=%s", created.Code, created.Body.String())
 	}
 	message := decodeBody[model.Message](t, created)
-	if len(message.Deliveries) != 1 || message.Deliveries[0].State != "queued" {
-		t.Fatalf("the answer's deliveries = %#v, want one queued attempt", message.Deliveries)
+	if settled := queuedAttempt(t, database, message.ID); settled.State != "queued" {
+		t.Fatalf("the settled attempt = %#v, want one queued attempt", settled)
 	}
 	js, err := testnats.Connect(t, url).JetStream(testnats.MaxWait(t))
 	if err != nil {

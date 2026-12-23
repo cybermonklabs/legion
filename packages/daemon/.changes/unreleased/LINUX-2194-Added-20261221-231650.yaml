@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  Record on the project's worker event lane each message the listener takes on a role topic of an
+  issue, as a `notice` (its kind, a reason that quotes none of its text, the recipient role, and
+  the session where the listener named one), and the work sent back to an earlier phase after a
+  tester's fail, a review's request for changes, a worker's move back or an attestation's return,
+  as a `send_back` (the role that sent it, the two phases and the transition): the prompt that
+  starts that phase's worker again, or the owner-step that returns an issue to its owner's
+  acceptance. Both carry the SHA-256 of what the recipient is given, never the text: a notice's
+  text, or its structured payload with its instructions, a forwarded question's text, the prompt,
+  or the owner-step's task. A notice is recorded once for each message, however often its publish
+  is retried. Where its record fails, the message's outbox row is not finished until the record
+  commits: within one run of the daemon, the run that records it sends the message no second time;
+  after a restart, the row's first publish is sent again with the bytes and key the listener took,
+  as for any row whose finish failed, and the notice is recorded once from that answer.
+custom:
+  Issue: LINUX-2194
