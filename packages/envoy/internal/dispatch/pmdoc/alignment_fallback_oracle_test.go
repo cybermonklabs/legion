@@ -79,8 +79,7 @@ func oracleFallbackCarryFrom(live, next *Node, allowed, reservedLive, reservedNe
 	}
 
 	children := map[*Node][]oracleFallbackChild{}
-	var siblings func(*Node) []oracleFallbackChild
-	siblings = func(node *Node) []oracleFallbackChild {
+	siblings := func(node *Node) []oracleFallbackChild {
 		if result, known := children[node]; known {
 			return result
 		}

@@ -1447,6 +1447,12 @@ var standInRows = []standInRow{
 		upload: "Alpha.\n\n| Ay | Bee |\n| --- | --- |\n| Zero | One |\n\n| Ay | Bee |\n| --- | --- |\n| Zero | One |\n\n| Ay | Bee |\n| --- | --- |\n| One | Zero |\n\nBeta.\n",
 		stands: map[string]string{"0": "0", "3": "4"},
 	},
+	{
+		name:   "two equal items edited apart, each keeping its paragraph, which the loose readings trade at equal rank",
+		live:   "- x\n- x\n",
+		upload: "- x\n\n  y\n- x\n\n  z\n",
+		stands: map[string]string{"0": "0"},
+	},
 }
 
 func TestAnUploadedBlockStandsForALiveBlockOnlyWhereNoOtherCould(t *testing.T) {

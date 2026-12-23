@@ -29,6 +29,14 @@ type readingMoves struct {
 }
 
 func (r *readings) newReadingMoves(part *readingPart, share int, caps []readingCap) *readingMoves {
+	return r.readingMovesCounted(part, share, caps, nil, nil)
+}
+
+func (m *readingMoves) counting() *readingMoves {
+	return m.r.readingMovesCounted(m.part, m.left, m.caps, m.liveFree, m.nextFree)
+}
+
+func (r *readings) readingMovesCounted(part *readingPart, share int, caps []readingCap, liveFree, nextFree map[int]int) *readingMoves {
 	m := &readingMoves{r: r, part: part, left: share, caps: caps}
 	if !m.chargeProduct(len(caps), 2) || !m.charge(len(part.live)) || !m.charge(len(part.next)) {
 		return m
@@ -41,12 +49,16 @@ func (r *readings) newReadingMoves(part *readingPart, share int, caps []readingC
 		return m
 	}
 	m.unchanged, m.scale = readingValue(len(r.live.blocks)+1), 1
-	m.liveFree, m.nextFree = map[int]int{}, map[int]int{}
 	m.profiles = map[[2]int][]readingValue{}
 	m.partners, m.unheld, m.taken = map[int][]int{}, map[int]bool{}, map[int]bool{}
 	m.editedLive, m.editedNext = map[int]map[int]bool{}, map[int]map[int]bool{}
 	m.places = map[[2]int]*readingPlace{}
 	m.tables = map[*readingPlace]*readingChainTable{}
+	if liveFree != nil {
+		m.liveFree, m.nextFree = liveFree, nextFree
+		return m
+	}
+	m.liveFree, m.nextFree = make(map[int]int, len(part.live)), make(map[int]int, len(part.next))
 	for _, i := range part.live {
 		m.liveFree[r.live.key[i]]++
 	}
@@ -251,94 +263,152 @@ func (m *readingMoves) links(xs, ys []int) *readingPlace {
 	if !m.charge(len(xs)) || !m.charge(len(ys)) {
 		return nil
 	}
-	at := make(map[int]int, len(ys))
-	byKey, byKind := map[int][]int{}, map[int][]int{}
-	for index, y := range ys {
-		at[y] = index
-		if r.forcedBy[y] >= 0 {
-			continue
-		}
-		key := r.next.key[y]
-		byKey[key] = append(byKey[key], index)
-		if m.nextFree[key] > m.liveFree[key] {
-			byKind[r.next.kind[y]] = append(byKind[r.next.kind[y]], y)
-		}
-	}
-	states, ok := m.states()
+	candidates, ok := m.linkCandidates(xs, ys)
 	if !ok {
 		return nil
 	}
-	for _, x := range xs {
-		if r.forced[x] >= 0 {
-			if !m.charge(readingLinkCharge) {
-				return nil
-			}
-			continue
-		}
-		key := r.live.key[x]
-		if !r.live.idKey[x] && !m.chargeProduct(len(byKey[key]), r.live.end[x]-x, readingLinkCharge) {
-			return nil
-		}
-		if m.liveFree[key] > m.nextFree[key] && !m.chargeProduct(len(byKind[r.live.kind[x]]), states, readingLinkCharge, len(m.limits)+1) {
-			return nil
-		}
-	}
-	place := &readingPlace{}
+	place := &readingPlace{links: make([]readingLink, 0, len(candidates)), pairs: make([][2]int, 0, len(candidates)), uses: make([]int, 0, len(candidates)), inner: make([]int, 0, len(candidates))}
 	add := func(index, column, x, y int, weight readingValue, uses, inner int) {
 		place.links = append(place.links, readingLink{i: index, j: column, weight: weight})
 		place.pairs = append(place.pairs, [2]int{x, y})
 		place.uses = append(place.uses, uses)
 		place.inner = append(place.inner, inner)
 	}
-	for index, x := range xs {
-		if y := r.forced[x]; y >= 0 {
-			if column, inside := at[y]; inside {
-				add(index, column, x, y, m.unchanged*m.scale, 0, -1)
-			}
+	for _, candidate := range candidates {
+		index, column, x, y := candidate.index, candidate.column, candidate.x, candidate.y
+		if !candidate.edit {
+			add(index, column, x, y, candidate.weight, 0, -1)
 			continue
 		}
-		key := r.live.key[x]
-		if !r.live.idKey[x] {
-			for _, column := range byKey[key] {
-				if y := ys[column]; m.fits(x, y) {
-					weight := m.unchanged * m.scale
-					if m.held != nil {
-						weight -= m.held(x, y)
-					}
-					add(index, column, x, y, weight, 0, -1)
-				}
-			}
+		profile := m.pairProfile(x, y)
+		if m.spent {
+			return nil
 		}
-		if m.liveFree[key] <= m.nextFree[key] {
-			continue
-		}
-		for _, y := range byKind[r.live.kind[x]] {
-			if !r.editable(x, y) {
+		own := m.own([2]int{x, y})
+		nested := len(r.live.children[x]) > 0 || len(r.next.children[y]) > 0
+		for state, weight := range profile {
+			uses := m.limits.sum(own, state)
+			if weight <= 0 || uses < 0 {
 				continue
 			}
-			profile := m.pairProfile(x, y)
-			if m.spent {
-				return nil
+			inner := -1
+			if nested {
+				inner = state
 			}
-			own := m.own([2]int{x, y})
-			nested := len(r.live.children[x]) > 0 || len(r.next.children[y]) > 0
-			for state, weight := range profile {
-				uses := m.limits.sum(own, state)
-				if weight <= 0 || uses < 0 {
-					continue
-				}
-				inner := -1
-				if nested {
-					inner = state
-				}
-				add(index, at[y], x, y, weight, uses, inner)
-			}
+			add(index, column, x, y, weight, uses, inner)
 		}
 	}
 	if len(xs) > 0 && len(ys) > 0 {
 		m.places[key] = place
 	}
 	return place
+}
+
+type readingLinkCandidate struct {
+	index, column, x, y int
+	weight              readingValue
+	edit                bool
+}
+
+type readingLinkIndex struct {
+	call           int
+	stamp, balance []int
+	at             []int
+	byKey, byKind  [][]int
+	keys, kinds    []int
+	candidates     []readingLinkCandidate
+}
+
+func (m *readingMoves) linkCandidates(xs, ys []int) ([]readingLinkCandidate, bool) {
+	r := m.r
+	b := &r.linkIndex
+	b.call++
+	balance := func(key int) int {
+		if b.stamp[key] != b.call {
+			b.stamp[key], b.balance[key] = b.call, m.nextFree[key]-m.liveFree[key]
+		}
+		return b.balance[key]
+	}
+	defer func() {
+		for _, y := range ys {
+			b.at[y] = -1
+		}
+		for _, key := range b.keys {
+			b.byKey[key] = b.byKey[key][:0]
+		}
+		for _, kind := range b.kinds {
+			b.byKind[kind] = b.byKind[kind][:0]
+		}
+		b.keys, b.kinds = b.keys[:0], b.kinds[:0]
+	}()
+	for index, y := range ys {
+		b.at[y] = index
+		if r.forcedBy[y] >= 0 {
+			continue
+		}
+		key := r.next.key[y]
+		if len(b.byKey[key]) == 0 {
+			b.keys = append(b.keys, key)
+		}
+		b.byKey[key] = append(b.byKey[key], index)
+		if balance(key) > 0 {
+			kind := r.next.kind[y]
+			if len(b.byKind[kind]) == 0 {
+				b.kinds = append(b.kinds, kind)
+			}
+			b.byKind[kind] = append(b.byKind[kind], y)
+		}
+	}
+	states, ok := m.states()
+	if !ok {
+		return nil, false
+	}
+	for _, x := range xs {
+		if r.forced[x] >= 0 {
+			if !m.charge(readingLinkCharge) {
+				return nil, false
+			}
+			continue
+		}
+		key := r.live.key[x]
+		if !r.live.idKey[x] && !m.chargeProduct(len(b.byKey[key]), r.live.end[x]-x, readingLinkCharge) {
+			return nil, false
+		}
+		if balance(key) < 0 && !m.chargeProduct(len(b.byKind[r.live.kind[x]]), states, readingLinkCharge, len(m.limits)+1) {
+			return nil, false
+		}
+	}
+	candidates := b.candidates[:0]
+	for index, x := range xs {
+		if y := r.forced[x]; y >= 0 {
+			if b.at[y] >= 0 {
+				candidates = append(candidates, readingLinkCandidate{index: index, column: b.at[y], x: x, y: y, weight: m.unchanged * m.scale})
+			}
+			continue
+		}
+		key := r.live.key[x]
+		if !r.live.idKey[x] {
+			for _, column := range b.byKey[key] {
+				if y := ys[column]; m.fits(x, y) {
+					weight := m.unchanged * m.scale
+					if m.held != nil {
+						weight -= m.held(x, y)
+					}
+					candidates = append(candidates, readingLinkCandidate{index: index, column: column, x: x, y: y, weight: weight})
+				}
+			}
+		}
+		if balance(key) >= 0 {
+			continue
+		}
+		for _, y := range b.byKind[r.live.kind[x]] {
+			if r.editable(x, y) {
+				candidates = append(candidates, readingLinkCandidate{index: index, column: b.at[y], x: x, y: y, edit: true})
+			}
+		}
+	}
+	b.candidates = candidates[:0]
+	return slices.Clone(candidates), true
 }
 
 func (m *readingMoves) fits(x, y int) bool {
@@ -548,7 +618,7 @@ func (m *readingMoves) preset() []int {
 
 func (m *readingMoves) mostEdited(places [][2][]int, bounded func(x, y int) bool) int {
 	scale := readingValue(len(m.part.live) + 1)
-	counting := m.r.newReadingMoves(m.part, m.left, m.caps)
+	counting := m.counting()
 	if !counting.charge(len(places)) {
 		m.left, m.spent = counting.left, true
 		return len(m.part.live)
@@ -884,7 +954,7 @@ func (m *readingMoves) settleMatched(places [][2][]int, key int, liveCopies, nex
 
 func (m *readingMoves) fewestHeld(places [][2][]int, key int) (int, bool) {
 	scale := readingValue(len(m.part.live) + 1)
-	counting := m.r.newReadingMoves(m.part, m.left, m.caps)
+	counting := m.counting()
 	if !counting.charge(len(places)) {
 		m.left, m.spent = counting.left, true
 		return 0, false

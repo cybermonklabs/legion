@@ -19,6 +19,7 @@ type readingProbe struct {
 	part         func(r *readings, part *readingPart, strict *readingSet, degraded bool, share, spent int)
 	phase        func(r *readings, part *readingPart, phase string, complete bool, share, spent int)
 	preparation  func(complete bool, share, spent int)
+	loose        func(r *readings, part *readingPart, strict, loose *readingSet)
 }
 
 func (a *aligner) decideReadings(live, next *Node, probe ...readingProbe) *readings {
@@ -120,7 +121,7 @@ func (t *readingTree) siblingsOf(parent int) []int {
 type readings struct {
 	a                      *aligner
 	live, next             *readingTree
-	keys                   int
+	keys, kinds            int
 	forced, forcedBy       []int
 	chosen                 []int
 	standing               []bool
@@ -134,6 +135,7 @@ type readings struct {
 	liveRun, nextRun       []int
 	liveAnchor, nextAnchor []bool
 	anchors                [][2]int
+	linkIndex              readingLinkIndex
 }
 
 func (a *aligner) newReadings(live, next *Node, probe ...readingProbe) *readings {
@@ -143,7 +145,7 @@ func (a *aligner) newReadings(live, next *Node, probe ...readingProbe) *readings
 		r.probe = probe[0]
 	}
 	r.live, r.next = a.readReadingTree(live, true, names), a.readReadingTree(next, false, names)
-	r.keys = len(names.keys)
+	r.keys, r.kinds = len(names.keys), len(names.kinds)
 	r.forced, r.forcedBy = make([]int, len(r.live.blocks)), make([]int, len(r.next.blocks))
 	r.chosen = make([]int, len(r.live.blocks))
 	for at := range r.forced {
@@ -237,7 +239,7 @@ func (r *readings) prepareScopes() bool {
 		return true
 	}
 	left := r.a.budget
-	for _, term := range [][2]int{{32, len(r.live.blocks)}, {24, len(r.next.blocks)}, {2, r.keys}} {
+	for _, term := range [][2]int{{32, len(r.live.blocks)}, {25, len(r.next.blocks)}, {8, r.keys}, {1, r.kinds}} {
 		units, fits := readingProduct(left, term[0], term[1])
 		if !fits {
 			return r.a.spend(-1)
@@ -256,6 +258,12 @@ func (r *readings) prepareScopes() bool {
 		s.pooledAs[at] = readingUndecided
 	}
 	s.liveLeft, s.nextFree = make([]int, r.keys), make([]int, r.keys)
+	s.cross.open, s.cross.kept, s.cross.bound = make([]int, r.keys), make([]int, r.keys), make([]int, r.keys)
+	r.linkIndex.at, r.linkIndex.byKey, r.linkIndex.byKind = make([]int, len(r.next.blocks)), make([][]int, r.keys), make([][]int, r.kinds)
+	r.linkIndex.stamp, r.linkIndex.balance = make([]int, r.keys), make([]int, r.keys)
+	for y := range r.linkIndex.at {
+		r.linkIndex.at[y] = -1
+	}
 	r.liveRun, r.nextRun = make([]int, len(r.live.blocks)), make([]int, len(r.next.blocks))
 	r.liveAnchor, r.nextAnchor = make([]bool, len(r.live.blocks)), make([]bool, len(r.next.blocks))
 	liveGroups, nextGroups := map[[2]int]int{}, map[[2]int]int{}
@@ -319,7 +327,8 @@ func (r *readings) restoreSearch(part *readingPart) {
 		s.nextFree[r.next.key[j]] = 0
 	}
 	s.took, s.pooled = s.took[:0], s.pooled[:0]
-	s.pairable = 0
+	s.pairable, s.liveCount, s.nextCount = 0, 0, 0
+	s.cross.on = false
 }
 
 func (r *readings) decide() {
@@ -514,7 +523,7 @@ func (r *readings) decideFree(part *readingPart, strict *readingSet, left *int) 
 	setupDone(true)
 	if needEdited {
 		phaseShare := *left
-		edited, ok := r.searchWith(part, &readingFree{liveRun: liveRun, nextRun: nextRun, edits: true}, nil, left)
+		edited, ok := r.searchWith(part, &readingFree{liveRun: liveRun, nextRun: nextRun, edits: true, prefer: strict.chosen}, nil, left)
 		if r.probe.phase != nil {
 			r.probe.phase(r, part, "edited", ok && edited.found, phaseShare, phaseShare-*left)
 		}
@@ -526,13 +535,16 @@ func (r *readings) decideFree(part *readingPart, strict *readingSet, left *int) 
 	}
 	if needLoose {
 		phaseShare := *left
-		loose, ok := r.searchWith(part, &readingFree{liveRun: liveRun, nextRun: nextRun}, nil, left)
+		loose, ok := r.searchWith(part, &readingFree{liveRun: liveRun, nextRun: nextRun, prefer: strict.chosen}, nil, left)
 		if r.probe.phase != nil {
 			r.probe.phase(r, part, "loose", ok && loose.found, phaseShare, phaseShare-*left)
 		}
 		if !ok || !loose.found {
 			r.withhold(part, strict)
 			return true
+		}
+		if r.probe.loose != nil {
+			r.probe.loose(r, part, strict, loose)
 		}
 		r.agreeOn(part, strict, loose, nil)
 	}
@@ -558,6 +570,7 @@ func (r *readings) withhold(part *readingPart, strict *readingSet) {
 type readingFree struct {
 	liveRun, nextRun []int
 	edits            bool
+	prefer           []int
 }
 
 func (r *readings) runsFor(part *readingPart, anchors [][2]int) (liveRun, nextRun []int) {
@@ -591,8 +604,11 @@ type readingSearch struct {
 	match, inverse     []int
 	changed            []bool
 	liveLeft, nextFree []int
+	liveCount          int
+	nextCount          int
 	nextOf             map[int][]int
 	pairable           int
+	cross              readingCross
 	set                readingSet
 	candidates         []int
 	fixed              []bool
@@ -606,6 +622,13 @@ type readingSearch struct {
 	pooled             []int
 	pooledAs           []int
 	pool               readingPool
+	copies             [][]int
+	copyClass          []int
+	copyRoot           []int
+	copyTarget         []int
+	copyKept           []bool
+	copyTouched        []int
+	want               []int
 }
 
 const readingUndecided = -2
@@ -655,6 +678,9 @@ func (r *readings) searchFrom(part *readingPart, order *readingFree, candidates,
 		if unchanged, edits, ok = s.presetPairs(preset); !ok {
 			return nil, false
 		}
+	}
+	if !s.readCopies() || !s.readPreference() || !s.readCross() {
+		return nil, false
 	}
 	s.visit(0, unchanged, edits, 0)
 	if s.spent {
@@ -805,10 +831,15 @@ func (s *readingSearch) count(key, delta int, next bool) {
 	s.pairable -= min(s.liveLeft[key], s.nextFree[key])
 	if next {
 		s.nextFree[key] += delta
+		s.nextCount += delta
 	} else {
 		s.liveLeft[key] += delta
+		s.liveCount += delta
 	}
 	s.pairable += min(s.liveLeft[key], s.nextFree[key])
+	if s.cross.on {
+		s.crossRefresh(key)
+	}
 }
 
 func (s *readingSearch) invalidate(i int) {
@@ -823,7 +854,9 @@ func (s *readingSearch) invalidate(i int) {
 func (s *readingSearch) take(i, j int, changed bool) {
 	live, next := s.r.live, s.r.next
 	s.invalidate(i)
-	s.match[i], s.changed[i], s.inverse[j] = j, changed, i
+	s.settle(i, j)
+	s.changed[i], s.inverse[j] = changed, i
+	s.crossNext(j, -1)
 	s.count(live.key[i], -1, false)
 	s.count(next.key[j], -1, true)
 }
@@ -831,7 +864,9 @@ func (s *readingSearch) take(i, j int, changed bool) {
 func (s *readingSearch) drop(i, j int) {
 	live, next := s.r.live, s.r.next
 	s.invalidate(i)
-	s.match[i], s.changed[i], s.inverse[j] = readingUndecided, false, -1
+	s.settle(i, readingUndecided)
+	s.changed[i], s.inverse[j] = false, -1
+	s.crossNext(j, 1)
 	s.count(live.key[i], 1, false)
 	s.count(next.key[j], 1, true)
 }
@@ -860,22 +895,48 @@ func (s *readingSearch) visit(at, unchanged, edits, away int) {
 	}
 	if unchanged+s.pairable == s.set.unchanged && s.set.found && !s.r.probe.exhaustive {
 		moves, valid := s.moves(nil, true)
-		if !valid || moves > s.set.moves {
+		if !valid || moves+s.cross.total > s.set.moves {
 			return
 		}
-		if moves == s.set.moves && s.ranksEdits() && edits+len(free)-at+len(s.pooled) < s.set.edits {
+		if moves+s.cross.total == s.set.moves && s.ranksEdits() && edits+min(s.liveCount, s.nextCount)-s.pairable+len(s.pooled) < s.set.edits {
 			return
 		}
 	}
 	live, next := s.r.live, s.r.next
 	i := free[at]
 	size := live.end[i] - i
+	want := s.preferred(at)
+	if !s.spend(len(live.children[i])) {
+		return
+	}
+	need, needed := readingUndecided, false
+	for _, child := range live.children[i] {
+		if v := s.match[child]; v >= 0 && s.changed[child] {
+			if needed && need != next.parent[v] {
+				return
+			}
+			need, needed = next.parent[v], true
+		}
+	}
+	if needed && need < 0 {
+		return
+	}
 	if !live.idKey[i] {
-		if !s.spendProduct(len(s.nextOf[live.key[i]]), size) {
+		candidates := s.nextOf[live.key[i]]
+		if !s.spendProduct(len(candidates)+1, size) {
 			return
 		}
-		for _, j := range s.nextOf[live.key[i]] {
-			if next.end[j]-j != size || s.inverse[j] >= 0 {
+		for k := -1; k < len(candidates); k++ {
+			var j int
+			if k < 0 {
+				if want < 0 || !s.r.same(i, want) {
+					continue
+				}
+				j = want
+			} else if j = candidates[k]; j == want {
+				continue
+			}
+			if needed && j != need || next.end[j]-j != size || s.inverse[j] >= 0 {
 				continue
 			}
 			fits, taken := true, 0
@@ -896,7 +957,7 @@ func (s *readingSearch) visit(at, unchanged, edits, away int) {
 			if parent := live.parent[i]; s.r.scope[i] == s.part.id && (parent < 0 && next.parent[j] >= 0 || parent >= 0 && s.match[parent] != readingUndecided && next.parent[j] != s.match[parent]) {
 				moved = 1
 			}
-			if !s.spendProduct(8, size) {
+			if !s.spendProduct(s.cross.charge(8, 1), size) {
 				return
 			}
 			mark := len(s.took)
@@ -929,10 +990,25 @@ func (s *readingSearch) visit(at, unchanged, edits, away int) {
 	}
 	pooling := s.order != nil && s.order.edits && len(live.children[i]) == 0 && !s.r.probe.exhaustive
 	leftOutFirst := s.order != nil && (!s.order.edits || len(live.children[i]) == 0)
+	switch {
+	case want == -1:
+		leftOutFirst = true
+	case want >= 0 && !s.r.same(i, want):
+		leftOutFirst = false
+	}
 	for phase := range 2 {
 		if (phase == 0) != leftOutFirst {
-			for _, j := range siblings {
-				if s.inverse[j] >= 0 || !s.r.editable(i, j) || !s.ranksEdits() && len(live.children[i]) == 0 {
+			for k := -1; k < len(siblings); k++ {
+				var j int
+				if k < 0 {
+					if want < 0 || s.r.same(i, want) || !slices.Contains(siblings, want) {
+						continue
+					}
+					j = want
+				} else if j = siblings[k]; j == want {
+					continue
+				}
+				if needed && j != need || s.inverse[j] >= 0 || !s.r.editable(i, j) || !s.ranksEdits() && len(live.children[i]) == 0 {
 					continue
 				}
 				if pooling && len(next.children[j]) == 0 && s.order.liveRun[i] == s.order.nextRun[j] {
@@ -943,7 +1019,12 @@ func (s *readingSearch) visit(at, unchanged, edits, away int) {
 				} else if !fits {
 					continue
 				}
-				if !s.spend(8) {
+				if ordered, ok := s.copyOrdered(at, j); !ok {
+					return
+				} else if !ordered {
+					continue
+				}
+				if !s.spend(s.cross.charge(8, len(live.children[i]))) {
 					return
 				}
 				s.take(i, j, true)
@@ -955,11 +1036,14 @@ func (s *readingSearch) visit(at, unchanged, edits, away int) {
 			}
 			continue
 		}
-		if !s.spend(8) {
+		if needed {
+			continue
+		}
+		if !s.spend(s.cross.charge(8, len(live.children[i]))) {
 			return
 		}
 		s.invalidate(i)
-		s.match[i] = -1
+		s.settle(i, -1)
 		s.count(live.key[i], -1, false)
 		if pooling {
 			s.pooled = append(s.pooled, i)
@@ -970,11 +1054,191 @@ func (s *readingSearch) visit(at, unchanged, edits, away int) {
 		}
 		s.count(live.key[i], 1, false)
 		s.invalidate(i)
-		s.match[i] = readingUndecided
+		s.settle(i, readingUndecided)
 		if s.spent {
 			return
 		}
 	}
+}
+
+type readingCross struct {
+	on         bool
+	place      map[[2]int]int
+	live, next []int
+	open, kept []int
+	bound      []int
+	total      int
+}
+
+func (c *readingCross) charge(units, children int) int {
+	if !c.on {
+		return units
+	}
+	return 2*units + 8*children
+}
+
+func (s *readingSearch) readCross() bool {
+	c := &s.cross
+	c.on, c.total = false, 0
+	if s.r.probe.exhaustive {
+		return true
+	}
+	live, next := s.r.live, s.r.next
+	if !s.spendProduct(8, len(s.part.live)+len(s.part.next)+len(c.place)) {
+		return false
+	}
+	if c.place == nil {
+		c.place = map[[2]int]int{}
+	}
+	clear(c.place)
+	for _, j := range s.part.next {
+		place := [2]int{next.key[j], next.parent[j]}
+		if _, known := c.place[place]; !known {
+			c.place[place] = len(c.place)
+		}
+		c.open[next.key[j]], c.kept[next.key[j]], c.bound[next.key[j]] = 0, 0, 0
+	}
+	c.live, c.next = readingBuffer(c.live, len(c.place)), readingBuffer(c.next, len(c.place))
+	clear(c.live)
+	clear(c.next)
+	for _, i := range s.part.live {
+		c.open[live.key[i]], c.kept[live.key[i]], c.bound[live.key[i]] = 0, 0, 0
+	}
+	c.on = true
+	for _, j := range s.part.next {
+		if s.inverse[j] < 0 {
+			s.crossNext(j, 1)
+		}
+	}
+	for _, i := range s.part.live {
+		if s.match[i] == readingUndecided {
+			s.crossLive(i, 1)
+		}
+	}
+	for _, i := range s.part.live {
+		s.crossRefresh(live.key[i])
+	}
+	return true
+}
+
+func (s *readingSearch) settle(i, to int) {
+	children := s.r.live.children[i]
+	if s.cross.on {
+		for _, child := range children {
+			if s.match[child] == readingUndecided {
+				s.crossLive(child, -1)
+			}
+		}
+		if s.match[i] == readingUndecided {
+			s.crossLive(i, -1)
+		}
+	}
+	s.match[i] = to
+	if s.cross.on {
+		if to == readingUndecided {
+			s.crossLive(i, 1)
+		}
+		for _, child := range children {
+			if s.match[child] == readingUndecided {
+				s.crossLive(child, 1)
+			}
+		}
+	}
+}
+
+func (s *readingSearch) crossLive(i, delta int) {
+	c, live := &s.cross, s.r.live
+	key, want := live.key[i], -1
+	if parent := live.parent[i]; parent >= 0 {
+		switch to := s.match[parent]; {
+		case to == readingUndecided:
+			c.open[key] += delta
+			s.crossRefresh(key)
+			return
+		case to < 0:
+			return
+		default:
+			want = to
+		}
+	}
+	if place, known := c.place[[2]int{key, want}]; known {
+		c.kept[key] -= min(c.live[place], c.next[place])
+		c.live[place] += delta
+		c.kept[key] += min(c.live[place], c.next[place])
+		s.crossRefresh(key)
+	}
+}
+
+func (s *readingSearch) crossNext(j, delta int) {
+	c, next := &s.cross, s.r.next
+	if !c.on {
+		return
+	}
+	key := next.key[j]
+	if place, known := c.place[[2]int{key, next.parent[j]}]; known {
+		c.kept[key] -= min(c.live[place], c.next[place])
+		c.next[place] += delta
+		c.kept[key] += min(c.live[place], c.next[place])
+		s.crossRefresh(key)
+	}
+}
+
+func (s *readingSearch) crossRefresh(key int) {
+	c := &s.cross
+	bound := max(0, min(s.liveLeft[key], s.nextFree[key])-c.kept[key]-c.open[key])
+	c.total += bound - c.bound[key]
+	c.bound[key] = bound
+}
+
+func (s *readingSearch) readPreference() bool {
+	s.want = s.want[:0]
+	if s.order == nil || s.order.prefer == nil {
+		return true
+	}
+	live, next, free := s.r.live, s.r.next, s.part.live
+	if !s.spendProduct(4, len(free)) {
+		return false
+	}
+	s.want = readingBuffer(s.want, len(free))
+	target := func(block int) int {
+		if at, found := slices.BinarySearch(free, block); found {
+			return s.want[at]
+		}
+		return s.match[block]
+	}
+	for at, i := range free {
+		j := s.order.prefer[at]
+		if j >= 0 && !s.r.same(i, j) {
+			parent := live.parent[i]
+			switch {
+			case parent < 0 && next.parent[j] >= 0, parent >= 0 && target(parent) != next.parent[j]:
+				j = -1
+			case !s.ranksEdits() && len(live.children[i]) == 0:
+				j = -1
+			case !s.ranksEdits():
+				if !s.spendProduct(bits.Len(uint(len(free)))+1, live.end[i]-i) {
+					return false
+				}
+				kept := false
+				for block := i + 1; block < live.end[i] && !kept; block++ {
+					to := target(block)
+					kept = to > j && to < next.end[j] && s.r.same(block, to)
+				}
+				if !kept {
+					j = -1
+				}
+			}
+		}
+		s.want[at] = j
+	}
+	return true
+}
+
+func (s *readingSearch) preferred(at int) int {
+	if len(s.want) == 0 {
+		return readingUndecided
+	}
+	return s.want[at]
 }
 
 func (s *readingSearch) pinFits(i, j int) (fits, ok bool) {
@@ -985,12 +1249,16 @@ func (s *readingSearch) pinFits(i, j int) (fits, ok bool) {
 		return true, true
 	}
 	live, next := s.r.live, s.r.next
-	before := live.siblingsOf(live.parent[i])[:live.sibling[i]]
-	if !s.spend(len(before)) {
+	siblings := live.siblingsOf(live.parent[i])
+	if !s.spend(len(siblings)) {
 		return false, false
 	}
-	for _, u := range before {
-		if v := s.match[u]; v >= 0 && s.changed[u] && next.parent[v] == next.parent[j] && pinned(u, v) && next.sibling[v] > next.sibling[j] {
+	for _, u := range siblings {
+		v := s.match[u]
+		if u == i || v < 0 || !s.changed[u] || next.parent[v] != next.parent[j] || !pinned(u, v) {
+			continue
+		}
+		if (live.sibling[u] < live.sibling[i]) != (next.sibling[v] < next.sibling[j]) {
 			return false, true
 		}
 	}
@@ -1124,6 +1392,169 @@ func (p *readingPool) augment(row, bannedRow, bannedColumn int) bool {
 	return false
 }
 
+func (s *readingSearch) readCopies() bool {
+	s.copies, s.copyClass = s.copies[:0], s.copyClass[:0]
+	if s.order == nil || s.order.edits || s.r.probe.exhaustive {
+		return true
+	}
+	live, free := s.r.live, s.part.live
+	if !s.spendProduct(12, len(free)) {
+		return false
+	}
+	s.copyClass = readingBuffer(s.copyClass, len(free))
+	s.copyRoot = readingBuffer(s.copyRoot, len(free))
+	s.copyTarget = readingBuffer(s.copyTarget, len(free))
+	s.copyKept = slices.Grow(s.copyKept[:0], len(free))[:len(free)]
+	type place struct{ parent, run, key, size int }
+	classOf := make(map[place]int)
+	for at, i := range free {
+		s.copyClass[at], s.copyRoot[at] = -1, -1
+		size := live.end[i] - i
+		if len(live.children[i]) == 0 || at+size > len(free) || free[at+size-1] != i+size-1 {
+			continue
+		}
+		if !s.spend(size) {
+			return false
+		}
+		whole := true
+		for block := i; block < i+size && whole; block++ {
+			whole = s.match[block] == readingUndecided && !live.idKey[block] && !live.claimed[block]
+		}
+		if !whole {
+			continue
+		}
+		key := place{live.parent[i], s.order.liveRun[i], live.key[i], size}
+		class, known := classOf[key]
+		if !known {
+			class = len(s.copies)
+			classOf[key] = class
+			s.copies = append(s.copies, nil)
+		}
+		s.copies[class] = append(s.copies[class], at)
+	}
+	kept := s.copies[:0]
+	for _, members := range s.copies {
+		if len(members) < 2 {
+			continue
+		}
+		for _, at := range members {
+			s.copyClass[at] = len(kept)
+		}
+		kept = append(kept, members)
+	}
+	s.copies = kept
+	return true
+}
+
+func (s *readingSearch) tradable(i int) bool {
+	j := s.match[i]
+	return j == -1 || j >= 0 && s.changed[i] && s.order.liveRun[i] == s.order.nextRun[j]
+}
+
+func (s *readingSearch) copyOrdered(at, j int) (ordered, ok bool) {
+	if len(s.copyClass) == 0 || s.copyClass[at] < 0 || s.order.liveRun[s.part.live[at]] != s.order.nextRun[j] {
+		return true, true
+	}
+	members := s.copies[s.copyClass[at]]
+	if !s.spend(len(members)) {
+		return false, false
+	}
+	for _, other := range members {
+		if other >= at {
+			break
+		}
+		earlier := s.part.live[other]
+		if s.tradable(earlier) && (s.match[earlier] == -1 || s.match[earlier] > j) {
+			return false, true
+		}
+	}
+	return true, true
+}
+
+func (s *readingSearch) foldCopies() {
+	if len(s.copies) == 0 {
+		return
+	}
+	r, set, free := s.r, &s.set, s.part.live
+	find := func(at int) int {
+		for s.copyRoot[at] != at {
+			s.copyRoot[at] = s.copyRoot[s.copyRoot[at]]
+			at = s.copyRoot[at]
+		}
+		return at
+	}
+	s.copyTouched = s.copyTouched[:0]
+	for _, members := range s.copies {
+		if !s.spend(len(members)) {
+			return
+		}
+		first, trades := -1, 0
+		for _, at := range members {
+			if s.tradable(free[at]) {
+				trades++
+				if first < 0 {
+					first = at
+				}
+			}
+		}
+		if trades < 2 {
+			continue
+		}
+		size := r.live.end[free[first]] - free[first]
+		if !s.spendProduct(8, trades, size) {
+			return
+		}
+		for _, at := range members {
+			if !s.tradable(free[at]) {
+				continue
+			}
+			for offset := range size {
+				if s.copyRoot[at+offset] < 0 {
+					s.copyRoot[at+offset] = at + offset
+					s.copyTouched = append(s.copyTouched, at+offset)
+				}
+			}
+		}
+		for _, at := range members {
+			if at == first || !s.tradable(free[at]) {
+				continue
+			}
+			for offset := range size {
+				if x, y := find(first+offset), find(at+offset); x != y {
+					s.copyRoot[y] = x
+				}
+			}
+		}
+	}
+	if !s.spendProduct(4, len(s.copyTouched)) {
+		return
+	}
+	for _, at := range s.copyTouched {
+		s.copyTarget[at], s.copyKept[at] = readingUndecided, false
+	}
+	for _, at := range s.copyTouched {
+		root, i := find(at), free[at]
+		j := s.match[i]
+		switch target := s.copyTarget[root]; {
+		case target == readingUndecided:
+			s.copyTarget[root] = j
+		case target != j:
+			s.copyTarget[root] = readingDisagree
+		}
+		s.copyKept[root] = s.copyKept[root] || j >= 0 && r.same(i, j)
+	}
+	for _, at := range s.copyTouched {
+		root := find(at)
+		if s.copyTarget[root] == readingDisagree {
+			set.agreed[at] = readingDisagree
+		}
+		set.keptUnchanged[at] = set.keptUnchanged[at] || s.copyKept[root]
+	}
+	for _, at := range s.copyTouched {
+		s.copyRoot[at] = -1
+	}
+}
+
 func (s *readingSearch) keepsBelowEachEdit() bool {
 	live, next := s.r.live, s.r.next
 	for _, i := range s.part.live {
@@ -1215,6 +1646,9 @@ func (s *readingSearch) fold() {
 		}
 	}
 	if s.order != nil {
+		if !s.order.edits {
+			s.foldCopies()
+		}
 		return
 	}
 	if !s.spendProduct(4, len(s.part.live)) || !s.spend(len(s.candidates)) || !s.spend(len(s.groups)) {

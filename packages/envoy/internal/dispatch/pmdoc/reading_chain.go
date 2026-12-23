@@ -19,10 +19,6 @@ type readingBest struct {
 	from, fromColumn int
 }
 
-func (b readingBest) above(other readingBest) bool {
-	return b.value > other.value || b.value == other.value && b.from < other.from
-}
-
 func (b readingBest) join(other readingBest) readingBest {
 	switch {
 	case b.value > other.value:
