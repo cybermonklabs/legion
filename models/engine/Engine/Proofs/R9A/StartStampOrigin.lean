@@ -98,6 +98,34 @@ theorem nativeStartStampWasWritten (r : Runner Original) (input : InputTrace) {l
   exact ⟨row, found, stepless, projectedAttemptMode r input n id ticket row written found,
     queuedStartStamp ((r.configurationIsImmutable n).trans cfg) step label written.1 written.2.1 found stepless⟩
 
+theorem authoringPreservesIssueModeEpoch (r : Runner Original) {limits : Limits}
+    (cfg : (r.state 0).native.limits = some limits) (n id : Nat) (ticket : StartClock)
+    (written : StartWritten r n id ticket) (i : IssueId) (row : Issue)
+    (found : (world (r.state n)).dispatch.issues i = some row) :
+    ∃ next, (world (r.state (n+1))).dispatch.issues i = some next ∧ next.modeEpoch = row.modeEpoch := by
+  have label := startWrittenHasLabel r n id ticket written
+  have step := r.nativeStepAt n (r.event n) rfl (by
+    intro act no
+    have actual : timedEvent (r.event n) = some (.start ticket.key id) ∨
+        timedEvent (r.event n) = some (.worker ticket.key id) := label
+    rw [no] at actual
+    rcases actual with impossible | impossible <;> cases impossible)
+  have captured : ∃ actual, (r.event n).capturedFleet = some actual := by
+    rcases label with architect | worker
+    · rcases architectStartRoute architect with plain | gap
+      · exact ⟨_, by rw [plain]; rfl⟩
+      · exact ⟨_, by rw [gap]; rfl⟩
+    · rcases workerEventRoute worker with plain | gap
+      · exact ⟨_, by rw [plain]; rfl⟩
+      · exact ⟨_, by rw [gap]; rfl⟩
+  obtain ⟨event, receipt⟩ := captured
+  have configured : (r.state n).native.limits.isSome = true := by rw [(r.configurationIsImmutable n).trans cfg]; rfl
+  have permitted := (step.captureEdge configured receipt).1
+  obtain ⟨next, stored, epoch, _⟩ := permitted.1 i row found
+  exact ⟨next, stored, epoch⟩
+
+#print axioms authoringPreservesIssueModeEpoch
+
 #print axioms nativeStartStampWasWritten
 
 end Engine.V7.Contracts.Proofs.R9A

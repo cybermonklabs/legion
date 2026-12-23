@@ -25,6 +25,21 @@ private theorem writtenIsPendingUnsent (r : Runner Original) (boot : Boots r) (n
   rw [launchResultsUnchanged r n id ticket.key (startWrittenHasLabel r n id ticket written)]
   exact (unusedTicketHasNoAttemptOrResult r boot n id written.1).2
 
+theorem settledUnsentCannotRemainPending (r : Runner Original) (input : InputTrace) (n id : Nat)
+    (ticket : StartClock) (before : PendingStart (r.state n) id ticket)
+    (after : PendingStart (r.state (n+1)) id ticket)
+    (settled : StartSettled r (project r input) n id ticket) : False := by
+  rcases settled with connected | ⟨disposition, unsent⟩ | ⟨_, _, failed | refused⟩
+  · cases before.2.1.symm.trans connected.2.1
+  · rcases disposition with sent | ⟨_, obsolete⟩ | ⟨_, _, _, _, _, ended⟩
+    · exact unsent sent
+    · cases after.2.2.1.symm.trans obsolete
+    · cases congrArg Attempt.phase (Option.some.inj (ended.symm.trans after.2.2.2))
+  · cases before.2.1.symm.trans failed.2.1
+  · cases before.2.1.symm.trans refused.2.1
+
+#print axioms settledUnsentCannotRemainPending
+
 /-- If the unsent phase of the exact ticket ends, it either settles on
 that edge or sends on that edge and then settles by the sent-ticket service. -/
 theorem leavingUnsentQueueYieldsDispositionAndSettlement (r : Runner Original) (input : InputTrace)
