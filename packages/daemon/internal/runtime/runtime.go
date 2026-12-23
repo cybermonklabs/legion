@@ -186,6 +186,14 @@ type Runtime interface {
 	CleanupTree(ctx context.Context, tree string) error
 }
 
+// Freezer is an optional capability for runtimes that can pause a place without
+// ending its processes. The locator identifies the place through one of its live
+// processes. Thaw continues the same processes; it does not launch replacements.
+type Freezer interface {
+	Freeze(ctx context.Context, loc Locator) error
+	Thaw(ctx context.Context, loc Locator) error
+}
+
 // RepositoryCacheSweeper is implemented by runtimes that keep repository caches.
 // The daemon runs a pass after boot reconciliation and after each periodic orphan
 // reconciliation. A pass logs individual cache failures for retry at the next pass

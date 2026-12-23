@@ -98,6 +98,7 @@ go_test(
         "spawn_review_test.go",
         "spawn_test.go",
         "spendattrs_test.go",
+        "suite_test.go",
         "tmux_real_test.go",
         "tmuxpath_test.go",
         "verify_test.go",
@@ -122,6 +123,7 @@ go_test(
     # without it: under Bazel (testdb.RequireUnderBazel) and on GitHub Actions (testdb.ServerDSN).
     services = ["postgres"],  # keep
     tags = ["x86_64"],  # keep
+    tools = ["tmux"],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",
@@ -144,6 +146,7 @@ go_test(
         "//packages/daemon/internal/podsafety",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/fake",
+        "//packages/daemon/internal/runtime/runtimetest",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/runtime/workerbin",
         "//packages/daemon/internal/shimwire",
