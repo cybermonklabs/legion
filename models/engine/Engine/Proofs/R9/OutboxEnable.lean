@@ -178,6 +178,99 @@ private theorem grantCaptureMatches {s : RuleRunner.State} {t : TimedFleet.State
     have activeGen : row.modeEpoch = generation := by simpa [saved] using stamped
     exact ⟨row, rfl, by rw [activeGen], owner.symm⟩
 
+/-- A stale or otherwise rejected grant needs no fresh effect in the
+current mode. Dispatch still writes the canonical result to the same ID. -/
+theorem refusedGrantReplyEnabled (s : RuleRunner.State) (id : Nat) (res : Admission.Reservation)
+    (sent : (fleet s).grants id = some res) (route : res.route = .needsGrant)
+    (pending : (fleet s).grantReplies id = none) (quiet : s.native.pendingInput = none)
+    (mode : s.keepsMode s.fleet) (reason : Admission.Refusal)
+    (refusal : ((fleet s).admission.answer res).1 = .refused reason) :
+    ∃ e after, timedEvent e = some (grantEvent id) ∧ RuleRunner.Step Original s .dispatch e after ∧
+      RuleRunner.NativeUrgency.permits Original s e ∧
+      (fleet after).grantReplies id = some (.refused reason) := by
+  obtain ⟨e, after, label, taken, urgency, recorded⟩ :=
+    grantReplyEnabledAtOwnedStamp s id res sent route pending quiet mode (by
+      dsimp only
+      intro issue addr captured
+      obtain ⟨_, address, _⟩ := grantCaptureMatches sent captured
+      rw [address] at captured
+      have committed := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp
+        (Bool.and_eq_true_iff.mp captured).1).1).2
+      change (match put (fleet s).grantReplies id (some ((fleet s).admission.answer res).1) id with
+        | some (.committed _) => true | _ => false) = true at committed
+      simp [put, refusal] at committed)
+  exact ⟨e, after, label, taken, urgency, recorded.trans (congrArg some refusal)⟩
+
+private theorem unchangedWorldDoesNotCommitWork {s : RuleRunner.State} {t : TimedFleet.State} {id : Nat}
+    (same : NativeDrain.world t = world s) : CanConsume s t (workEvent id) := by
+  rintro i ⟨kind, number⟩ capture
+  cases kind <;> try cases capture
+  case reportAcceptance =>
+    have report := Bool.and_eq_true_iff.mp capture
+    have missing : (world s).dispatch.recordedReports number = none :=
+      of_decide_eq_true (Bool.and_eq_true_iff.mp report.1).2
+    have appeared := report.2
+    change ((NativeDrain.world t).dispatch.recordedReports number).any _ = true at appeared
+    rw [same, missing] at appeared
+    cases appeared
+  case workDecision =>
+    change (match (fleet s).workRequests id, (world s).agents.decisions number with
+      | some (.commit issue key), some d =>
+        decide (issue = i ∧ d.key.issue = i ∧ d.request = key ∧
+          (world s).dispatch.decided number = none ∧ (NativeDrain.world t).dispatch.decided number = some d.work)
+      | _, _ => false) = true at capture
+    rw [same] at capture
+    split at capture
+    · have facts := of_decide_eq_true capture
+      cases facts.2.2.2.1.symm.trans facts.2.2.2.2
+    · cases capture
+
+/-- A retained work result can be replayed, and invalid work can be
+refused, without consuming an obsolete author stamp. Neither path
+modifies the Dispatch decision or report tables. -/
+theorem settledWorkReplyEnabled (s : RuleRunner.State) (id : Nat) (duty : DispatchDuty)
+    (sent : (fleet s).workRequests id = some duty) (pending : (fleet s).workReplies id = none)
+    (quiet : s.native.pendingInput = none) (mode : s.keepsMode s.fleet)
+    (settled : duty.effect.completed (world s) ∨
+      (¬ duty.effect.ready (world s) ∧ ¬ duty.effect.completed (world s))) :
+    ∃ e after reply, timedEvent e = some (workEvent id) ∧ RuleRunner.Step Original s .dispatch e after ∧
+      RuleRunner.NativeUrgency.permits Original s e ∧ (fleet after).workReplies id = some reply ∧
+      WorkReplyValid (world s) (world after) duty reply := by
+  classical
+  let a := (fleet s).work
+  let result := if duty.effect.completed (world s) then WorkReply.committed else .preconditionFailed
+  have execute : WorkStep a .dispatch (.answer id) { a with replies := put a.replies id (some result) } := by
+    by_cases done : duty.effect.completed (world s)
+    · simpa [result, done] using WorkStep.replay a id duty sent pending done
+    · have invalid := settled.resolve_left done
+      simpa [result, done] using WorkStep.refuse a id duty sent pending invalid.1 invalid.2
+  let target := (fleet s).applyWork { a with replies := put a.replies id (some result) }
+  let t := s.fleet.afterBase (.work (.answer id)) target
+  have move : TimedFleet.Step s.fleet .dispatch (workEvent id) t :=
+    .base s.fleet .dispatch (.work (.answer id)) target
+      (.work (fleet s) .dispatch (.answer id) _ execute trivial) trivial trivial
+  have unchanged : NativeDrain.world t = world s := rfl
+  have rows : KeepsModes (world s) t.fleet.engine.world :=
+    fun i old found => ⟨old, found, rfl, rfl⟩
+  obtain ⟨e, after, label, taken, urgency, fleetEq⟩ :=
+    liftReply s t (.work id) move quiet mode rows (unchangedWorldDoesNotCommitWork unchanged)
+  have found : (fleet after).workReplies id = some result := by
+    change after.fleet.fleet.workReplies id = some result
+    rw [fleetEq, TimedFleet.afterBaseFleet]
+    simp [target, Fleet.State.applyWork, put]
+  have worldEq : world after = world s := by
+    change NativeDrain.world after.fleet = world s
+    rw [fleetEq]
+    exact unchanged
+  refine ⟨e, after, result, label, taken, urgency, found, ?_⟩
+  rw [worldEq]
+  by_cases done : duty.effect.completed (world s)
+  · simpa [result, done, WorkReplyValid] using done
+  · simpa [result, done, WorkReplyValid] using settled.resolve_left done
+
+#print axioms refusedGrantReplyEnabled
+#print axioms settledWorkReplyEnabled
+
 #print axioms workReplyEnabledAtOwnedStamp
 #print axioms grantReplyEnabledAtOwnedStamp
 

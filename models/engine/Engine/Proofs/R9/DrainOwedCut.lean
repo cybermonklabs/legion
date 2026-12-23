@@ -240,8 +240,9 @@ private theorem releaseChildStep (merge : OpaqueMerge.State) :
     (fun _ ⟨kind, _⟩ => by cases kind <;> rfl) (fun _ ⟨kind, _⟩ => by cases kind <;> rfl)
 
 private def completeGrant (s : RuleRunner.State) : RuleRunner.State :=
-  { s with native := { s.native with drain := s.native.drain.setRows 0
-      ((s.native.drain.rows 0).dispose oldGrant .completed) }
+  let drain := s.native.drain.setRows 0 ((s.native.drain.rows 0).dispose oldGrant .completed)
+  { s with
+    native := { s.native with drain }
     gap := s.gap.map fun cursor => { cursor with published := cursor.published + 1 } }
 
 private theorem completeGrantStep (s : RuleRunner.State)
@@ -320,7 +321,8 @@ private noncomputable def concludeGrant (s : RuleRunner.State) (abort : Bool) : 
   let mode := if abort then OpaqueModeDrain.Mode.a2 else .a1
   let drain := (s.native.drain.handoverGrants s.fleet 0 mode generation).setControl 0
     { phase := .active mode, epoch := generation }
-  { s with fleet := NativeDrain.reflect s.fleet 0 fencedChild mode generation
+  { s with
+    fleet := NativeDrain.reflect s.fleet 0 fencedChild mode generation
     native := { s.native with drain }
     gap := s.gap.map fun cursor => { cursor with published := cursor.published + 1 } }
 

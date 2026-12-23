@@ -231,7 +231,8 @@ private theorem parentReserveStep (merge : OpaqueMerge.State) :
   by_cases parent : j = 0
   · exact parent
   · have published := candidate.1.2.2
-    change put (fun _ => none) 0 (some ⟨todo.row.basis, true⟩) j = some ⟨row.row.basis, true⟩ at published
+    change put (fun _ => (none : Option Admission.Eligibility)) 0
+      (some ⟨todo.row.basis, true⟩) j = some ⟨row.row.basis, true⟩ at published
     simp [put, parent] at published
 
 private theorem parentAnswerStep (merge : OpaqueMerge.State) :
@@ -334,7 +335,8 @@ private theorem childReserveStep (merge : OpaqueMerge.State) :
       · subst j
         exact (candidate.2.2 parentRes (by change parentRes ∈ [parentRes]; simp) rfl).elim
       · have published := candidate.1.2.2
-        change put (put (fun _ => none) 0 (some ⟨todo.row.basis, true⟩)) 1 (some ⟨todo.row.basis, true⟩) j =
+        change put (put (fun _ => (none : Option Admission.Eligibility)) 0
+          (some ⟨todo.row.basis, true⟩)) 1 (some ⟨todo.row.basis, true⟩) j =
           some ⟨row.row.basis, true⟩ at published
         simp [put, parent, child] at published
 
