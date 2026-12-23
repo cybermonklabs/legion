@@ -233,7 +233,12 @@ export const ATTEMPT_HOSTS = ["claude", "codex", "pi"] as const;
 export type AttemptHost = (typeof ATTEMPT_HOSTS)[number];
 export const ATTEMPT_KINDS = ["plain", "command"] as const;
 export type AttemptKind = (typeof ATTEMPT_KINDS)[number];
-export const ATTEMPT_HANDOFF_MODES = ["bridge", "mod-prompt", "not-applicable"] as const;
+export const ATTEMPT_HANDOFF_MODES = [
+  "bridge",
+  "mod-prompt",
+  "released",
+  "not-applicable",
+] as const;
 export type AttemptHandoffMode = (typeof ATTEMPT_HANDOFF_MODES)[number];
 /** Each host's production handoff paths: Claude has two, and the other hosts one native path.
  *  The first is a host's default, so no list is empty. */
@@ -242,6 +247,23 @@ const HOST_HANDOFF_MODES = {
   codex: ["not-applicable"],
   pi: ["not-applicable"],
 } as const satisfies Record<AttemptHost, readonly [AttemptHandoffMode, ...AttemptHandoffMode[]]>;
+/** The handoff paths only named orders take (`labelledOrder`), which no cover enumerates: Claude
+ *  Code's released bridge, which takes no receipts and writes each Send's row under an id of its
+ *  own (`InboxRows` `message`), so only the row's words tie it to the Send. */
+const NAMED_HANDOFF_MODES = {
+  claude: ["released"],
+  codex: [],
+  pi: [],
+} as const satisfies Record<AttemptHost, readonly AttemptHandoffMode[]>;
+/** Claude Code's two panes, whose bridge holds a Send's line until Claude Code takes it. */
+function inPane(variant: OrderVariant): boolean {
+  return variant.mode === "bridge" || variant.mode === "released";
+}
+/** The handoffs that tie a Send's row to it by its words alone: the mod's, and the released
+ *  bridge's. */
+function byWords(variant: OrderVariant): boolean {
+  return variant.mode === "mod-prompt" || variant.mode === "released";
+}
 /** A host's production handoff paths (`HOST_HANDOFF_MODES`), its default first. */
 export function handoffModesFor(
   host: AttemptHost
@@ -1952,17 +1974,27 @@ export interface AttemptModel {
    * Envoy event once (`writeOnce`), only one under the event id of the frame that handed it over,
    * the broker's redelivery of that frame (`covered`), while a new delivery of the attempt
    * (`redeliver`), under an id of its own, asks nothing until the bound (`waitingDeliveries`). The
-   * first frame's answer decides it, and `none` follows. Past the bound no frame hands it over
-   * again (`pastBoundAfterUnseenWrite`): a frame of it asks nothing, beside the mod a frame under
-   * that event id first sets the wait for a row of the Send's words, and a pass posts its
-   * cannot-tell reply (`untold`); beside the mod a new delivery posts that reply at its recovery's
-   * answer (`new-delivery`). A Stop before a frame decides it withdraws nothing: it leaves the Send
+   * first frame's answer decides it, and `none` follows. Beside the released bridge, which guards
+   * nothing, no frame hands it over again, and each asks nothing until the bound (`unguarded`).
+   * Past the bound no frame hands it over again (`pastBoundAfterUnseenWrite`): a frame of it asks
+   * nothing, beside the mod a frame under that event id first sets the wait for a row of the Send's
+   * words, and a pass posts its cannot-tell reply (`untold`); beside the mod a new delivery, and
+   * beside the released bridge any frame, posts that reply at its recovery's answer
+   * (`new-delivery`). A Stop before a frame decides it withdraws nothing: it leaves the Send
    * unknown, and from then on a frame of it asks nothing and hands nothing over (`marked`). The
-   * mark's reply waits for the Send's bound, and beside the mod also for the end of the wait for a
-   * row of the Send's words, which a pass ends as it starts, so beside the mod no action begun
+   * mark's reply waits for the Send's bound, and where a row ties to the Send by its words also for
+   * the end of the wait for a row of them, which a pass ends as it starts, so there no action begun
    * before that pass posts it; once it may post (`due`), a pass posts it.
    */
-  restoredHanding: "none" | "covered" | "restored" | "untold" | "new-delivery" | "marked" | "due";
+  restoredHanding:
+    | "none"
+    | "covered"
+    | "restored"
+    | "unguarded"
+    | "untold"
+    | "new-delivery"
+    | "marked"
+    | "due";
   /** Beside the mod, the frames of new deliveries queued while the Send is `covered`, each of which
    *  asks nothing at its turn. */
   waitingDeliveries: number;
@@ -2186,6 +2218,7 @@ function returnedFrame(attempt: AttemptModel, variant: OrderVariant): boolean {
   if (variant.host === "pi")
     return attempt.command !== "none" || (attempt.withdrawn && !attempt.stopDue);
   const unknown =
+    attempt.restoredHanding === "unguarded" ||
     attempt.restoredHanding === "untold" ||
     attempt.restoredHanding === "marked" ||
     attempt.restoredHanding === "due";
@@ -2329,6 +2362,8 @@ function act(
     attempt.waitingDeliveries--;
     return false;
   }
+  // Beside the released bridge no frame hands such a Send over again before its bound.
+  if (entry === "frame" && attempt.restoredHanding === "unguarded") return false;
   if (
     entry === "frame" &&
     (attempt.restoredHanding === "untold" ||
@@ -2774,8 +2809,7 @@ export const IMPOSSIBLE_ORDERS: readonly ImpossibleOrder[] = [
       if (step.event !== "handoff-complete") return false;
       const held = heldAttempt(before);
       return (
-        !held.ready ||
-        (variant.mode === "bridge" && !held.withdrawn && !(held.written && held.confirmed))
+        !held.ready || (inPane(variant) && !held.withdrawn && !(held.written && held.confirmed))
       );
     },
   },
@@ -2868,7 +2902,7 @@ export function nextOrderSteps(
   if (state.savesRefused) candidates.push({ event: "saves-land", generation, occurrence: 1 });
   if (
     variant.host === "claude" &&
-    variant.mode === "bridge" &&
+    inPane(variant) &&
     variant.kind === "plain" &&
     heldAttempt(state) === state &&
     state.ready &&
@@ -2963,19 +2997,11 @@ function restartAttempt(attempt: AttemptModel, variant: OrderVariant, withinBoun
     !attempt.confirmed &&
     !attempt.refused &&
     attempt.stored === "none";
-  // Past the bound, which a restart passes unless it comes within it, a write the restart cut
-  // short reads unknown, and its Send gets the cannot-tell (`pastBoundAfterUnseenWrite`).
-  // A Stop's cover of a write the restart cut short leaves the Send unknown (`coverUnanswered`).
+  // A restart passes the bound unless it comes within it.
   attempt.restoredHanding = !handedUnanswered
     ? "none"
-    : attempt.stopCovered
-      ? "marked"
-      : !withinBound
-        ? "untold"
-        : variant.mode === "mod-prompt"
-          ? "covered"
-          : "restored";
-  if (attempt.restoredHanding === "untold" || attempt.restoredHanding === "marked")
+    : unknownHanding(attempt, variant, withinBound);
+  if (["untold", "new-delivery", "marked"].includes(attempt.restoredHanding))
     attempt.cannotTell = true;
   attempt.stopCovered = false;
   attempt.queue = [];
@@ -3009,6 +3035,21 @@ function restartAttempt(attempt: AttemptModel, variant: OrderVariant, withinBoun
     attempt.command = "unknown";
   attempt.restoredCommand = attempt.command !== "none" && !attempt.commandAnswered;
 }
+/** How a Send handed over with its write unknown stands: a Stop's cover of it leaves it unknown
+ *  (`marked`); within its bound a frame may hand it over again where the host guards a second
+ *  write (`covered`, `restored`), and beside the released bridge none does (`unguarded`); past it
+ *  it gets the cannot-tell, at its recovery's answer beside the released bridge (`new-delivery`).
+ *  `withinBound` says whether its bound is still to pass. */
+function unknownHanding(
+  attempt: AttemptModel,
+  variant: OrderVariant,
+  withinBound: boolean
+): AttemptModel["restoredHanding"] {
+  if (attempt.stopCovered) return "marked";
+  if (variant.mode === "released") return withinBound ? "unguarded" : "new-delivery";
+  if (!withinBound) return "untold";
+  return variant.mode === "mod-prompt" ? "covered" : "restored";
+}
 /** The host's clock passes the bound of every Send handed over so far: a Send handed over with its
  *  write unknown that no frame has decided gets the cannot-tell (`untold`, or `new-delivery` where
  *  a new delivery's frame waits queued), and beside the bridge a Stop's mark of one may post its
@@ -3016,12 +3057,19 @@ function restartAttempt(attempt: AttemptModel, variant: OrderVariant, withinBoun
 function passBound(state: OrderModelState, variant: OrderVariant): void {
   state.boundPassed = true;
   for (const attempt of attemptsOf(state)) {
-    if (attempt.restoredHanding === "covered" || attempt.restoredHanding === "restored") {
+    if (
+      attempt.restoredHanding === "covered" ||
+      attempt.restoredHanding === "restored" ||
+      attempt.restoredHanding === "unguarded"
+    ) {
       // A new delivery's frame still queued asks Dispatch, and posts the reply at its answer.
-      attempt.restoredHanding = attempt.waitingDeliveries > 0 ? "new-delivery" : "untold";
+      attempt.restoredHanding =
+        attempt.waitingDeliveries > 0 || attempt.restoredHanding === "unguarded"
+          ? "new-delivery"
+          : "untold";
       attempt.waitingDeliveries = 0;
       attempt.cannotTell = true;
-    } else if (attempt.restoredHanding === "marked" && variant.mode !== "mod-prompt")
+    } else if (attempt.restoredHanding === "marked" && !byWords(variant))
       attempt.restoredHanding = "due";
   }
 }
@@ -3076,7 +3124,7 @@ function stopSession(state: OrderModelState, variant: OrderVariant): void {
       variant.kind === "plain" &&
       attempt.ready;
     // The bridge's line out of the cancel's reach is withdrawn by nothing either.
-    const liveLine = variant.mode === "bridge" && attempt === state && state.lineUnreached;
+    const liveLine = inPane(variant) && attempt === state && state.lineUnreached;
     if (
       (livePrompt || liveLine) &&
       attempt.ready &&
@@ -3087,7 +3135,11 @@ function stopSession(state: OrderModelState, variant: OrderVariant): void {
       attempt.stopCovered = true;
     // A Send handed over before a restart within its bound that no frame has decided since may
     // have been written: the Stop leaves it unknown (`coverHanded`) and withdraws nothing.
-    if (attempt.restoredHanding === "covered" || attempt.restoredHanding === "restored") {
+    if (
+      attempt.restoredHanding === "covered" ||
+      attempt.restoredHanding === "restored" ||
+      attempt.restoredHanding === "unguarded"
+    ) {
       attempt.restoredHanding = "marked";
       attempt.cannotTell = true;
       continue;
@@ -3211,12 +3263,9 @@ export function advanceOrderState(
       state.unansweredWrites++;
       state.ready = false;
       state.frameHolds = false;
-      state.restoredHanding = state.boundPassed
-        ? "untold"
-        : variant.mode === "mod-prompt"
-          ? "covered"
-          : "restored";
-      if (state.restoredHanding === "untold") state.cannotTell = true;
+      state.restoredHanding = unknownHanding(state, variant, !state.boundPassed);
+      if (state.restoredHanding === "untold" || state.restoredHanding === "new-delivery")
+        state.cannotTell = true;
       break;
     case "stop":
       stopSession(state, variant);
@@ -3421,7 +3470,9 @@ function settledFor(state: OrderModelState, attempt: AttemptModel, variant: Orde
     (variant.host === "pi" && piWithdrawalOwed(attempt));
   // A Stop's mark whose bound no step passes waits for it past the order's end, with nothing more
   // for the host to do.
-  const waitsForBound = attempt.restoredHanding === "marked" && !state.boundPassed;
+  const waitsForBound =
+    (attempt.restoredHanding === "marked" || attempt.restoredHanding === "unguarded") &&
+    !state.boundPassed;
   return !walked && (waitsForBound || attemptSettled(attempt, variant));
 }
 /**
@@ -3469,7 +3520,7 @@ export function settleOrderStep(
     variant.kind === "plain" &&
     held.ready &&
     !held.hostHandoffComplete &&
-    (variant.mode !== "bridge" || held.withdrawn || (held.written && held.confirmed))
+    (!inPane(variant) || held.withdrawn || (held.written && held.confirmed))
   ) {
     const step: OrderStep = {
       event: "handoff-complete",
@@ -3513,6 +3564,7 @@ export function settleOrderStep(
   // A Send left unknown asks nothing at a frame of it, and settlement's heartbeat pass posts its
   // reply.
   const unknown =
+    attempt.restoredHanding === "unguarded" ||
     attempt.restoredHanding === "untold" ||
     attempt.restoredHanding === "marked" ||
     attempt.restoredHanding === "due";
@@ -4960,7 +5012,7 @@ function settledOutcome(attempt: Pick<AttemptModel, "stored" | "written" | "cann
 /** One stored outcome and exact post count per row; no first-match/default escape hatch. */
 export const ORDER_OUTCOMES: readonly OrderOutcome[] = ATTEMPT_HOSTS.flatMap((host) =>
   ATTEMPT_KINDS.flatMap((kind) =>
-    handoffModesFor(host).flatMap((mode) => [
+    [...handoffModesFor(host), ...NAMED_HANDOFF_MODES[host]].flatMap((mode) => [
       ...(
         [
           "none",
@@ -4978,7 +5030,9 @@ export const ORDER_OUTCOMES: readonly OrderOutcome[] = ATTEMPT_HOSTS.flatMap((ho
             ? stored === (kind === "plain" ? "none" : "refused")
             : kind === "plain"
               ? ["none", "withdrawn", "stop-error"].includes(stored) ||
-                (stored === "cannot-tell" && host === "claude" && mode === "mod-prompt")
+                (stored === "cannot-tell" &&
+                  host === "claude" &&
+                  (mode === "mod-prompt" || mode === "released"))
               : !["none", "refused", "cannot-tell"].includes(stored)
         )
         .flatMap((stored) =>
@@ -4993,7 +5047,9 @@ export const ORDER_OUTCOMES: readonly OrderOutcome[] = ATTEMPT_HOSTS.flatMap((ho
               return {
                 key: `${host}/${kind}/${mode}/${stored}/${replyPosts}`,
                 cells:
-                  stored === "stop-error" && host === "claude" && mode === "mod-prompt"
+                  stored === "stop-error" &&
+                  host === "claude" &&
+                  (mode === "mod-prompt" || mode === "released")
                     ? [...outcomeCells[stored], ...outcomeCells["cannot-tell"]]
                     : outcomeCells[stored],
                 hosts: [host],
@@ -5008,7 +5064,10 @@ export const ORDER_OUTCOMES: readonly OrderOutcome[] = ATTEMPT_HOSTS.flatMap((ho
             }
           )
         ),
-      ...RETRY_OUTCOMES[attemptVariantKey(host, kind, mode)].flatMap(([first, second, counts]) =>
+      ...(handoffModesFor(host).includes(mode)
+        ? RETRY_OUTCOMES[attemptVariantKey(host, kind, mode)]
+        : []
+      ).flatMap(([first, second, counts]) =>
         counts.map(([cards, replyPosts]) => {
           const sample = initialOrderState();
           settledSample(sample, kind, first);

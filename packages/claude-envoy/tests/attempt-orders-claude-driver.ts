@@ -14,6 +14,9 @@
  *     running turn and withdraws every line it holds untaken, answering each line withdrawn and
  *     naming it in its stopped answer. The router's handoff returns once the line is taken and its
  *     write receipt answered, so `handoff-complete` has no gate of its own to release in a pane.
+ *     The released bridge (`released`, named orders only) takes no receipts and writes the row
+ *     under an id of its own (rows `message`), holding the line's words, which the live view
+ *     hands the router: only those words tie the row to the Send.
  *   - Claude Code and its mod (mod-prompt variants). A person's Send reaches the mod as a prompt
  *     (`session.message`), which the mod holds while the person's own turn at the terminal runs:
  *     `handoff-complete` is the mod's `{ as: "prompt" }` answer, and `write` is the prompt's row
@@ -108,7 +111,7 @@ import {
   CLAUDE_ENVOY_USER_AGENT,
   createChannelDelivery,
 } from "../src/envoy-channel-server"
-import { InboxUnansweredError, inboxLineRows } from "../src/legion-inbox"
+import { type InboxRows, InboxUnansweredError, inboxLineRows } from "../src/legion-inbox"
 import { ModRequestUnansweredError } from "../src/mod-link"
 import { type ModSession, modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
@@ -126,11 +129,14 @@ import {
 
 export interface ClaudeOrderVariant {
   readonly kind: AttemptKind
-  readonly mode: Extract<AttemptHandoffMode, "bridge" | "mod-prompt">
+  readonly mode: Extract<AttemptHandoffMode, "bridge" | "mod-prompt" | "released">
 }
 
-/** Claude Code's four variants: each kind of Send through the bridge and through the mod. */
-export const CLAUDE_ORDER_VARIANTS: readonly ClaudeOrderVariant[] = [
+/** Claude Code's four variants the covers enumerate: each kind of Send through the bridge and
+ *  through the mod. */
+export const CLAUDE_ORDER_VARIANTS: readonly (ClaudeOrderVariant & {
+  readonly mode: "bridge" | "mod-prompt"
+})[] = [
   { kind: "plain", mode: "bridge" },
   { kind: "plain", mode: "mod-prompt" },
   { kind: "command", mode: "bridge" },
@@ -229,6 +235,8 @@ interface InboxLine {
   readonly messageId: string
   /** The row id the bridge writes the line under, as the server's inbox names it (`uuid`). */
   readonly uuid: string
+  /** The words the line carries, which the released bridge's row holds. */
+  readonly content: string
   /** The line is out of a Stop's reach (`lineUnreached`), so the bridge's cancel withdraws nothing
    *  of it. */
   unreached: boolean
@@ -627,6 +635,16 @@ export class ClaudeOrderDriver implements HostDriver {
     }
   }
 
+  /** Whether the session is a pane, whose bridge's inbox holds each person's line. */
+  get #inPane(): boolean {
+    return this.mode !== "mod-prompt"
+  }
+
+  /** The row ids the pane's bridge writes a line under (`InboxRows`). */
+  get #rows(): InboxRows {
+    return this.mode === "released" ? "message" : "attempt"
+  }
+
   get #live(): ClaudeProcess {
     const process = this.#processes.at(-1)
     if (process === undefined) throw new Error("the Claude Code session has not started")
@@ -673,7 +691,7 @@ export class ClaudeOrderDriver implements HostDriver {
     const readFails = this.#readFails
     this.#readFails = false
     const nativeRows =
-      this.mode === "bridge" && restoredNativeCandidates(restored).length > 0
+      this.#inPane && restoredNativeCandidates(restored).length > 0
         ? readFails
           ? { read }
           : await read()
@@ -719,19 +737,21 @@ export class ClaudeOrderDriver implements HostDriver {
       taken: async () => undefined,
       warn: (text) => warnings.push(text),
       log: (text) => warnings.push(text),
-      // The driver's bridge guards the attempt's own row id, which its fake transcript holds
-      // beside no row an earlier release wrote, so its guard never holds a line back.
-      ...(this.mode === "bridge"
+      // The driver's guarded bridge writes the line under the attempt's own row id, which its fake
+      // transcript holds beside no row an earlier release wrote, so its guard never holds a line
+      // back; the released bridge writes it under an id of its own (rows `message`).
+      ...(this.#inPane
         ? {
             inbox: {
-              rows: "attempt" as const,
+              rows: this.#rows,
               notification: (line: ChannelNotification): Promise<ChannelNotificationOutcome> => {
                 const call = new HeldCall<ChannelNotificationOutcome>()
                 this.nativeInputs.push(line.content)
                 lines.push({
                   call,
                   messageId: line.messageId ?? "",
-                  uuid: inboxLineRows(line, line.eventId ?? "", "attempt").uuid,
+                  uuid: inboxLineRows(line, line.eventId ?? "", this.#rows).uuid,
+                  content: line.content,
                   unreached: false,
                 })
                 return call.promise
@@ -764,7 +784,7 @@ export class ClaudeOrderDriver implements HostDriver {
       },
       reply: (target, result, recipient) => postReply(target, result, recipient, recipient),
       routing: () => ({ router, state }),
-      ...(this.mode === "bridge"
+      ...(this.#inPane
         ? { bridgeQueue: true }
         : { unreadPersonMessages: async () => (await session.stopState()).unread }),
       stderr: (line) => warnings.push(line),
@@ -836,7 +856,7 @@ export class ClaudeOrderDriver implements HostDriver {
   /** The person's Stop of the running turn, answered on the agent stream once it settles. */
   stop(): Promise<void> {
     const process = this.#live
-    const answering = this.mode === "bridge" ? this.#bridgeStop(process) : this.#tmuxStop(process)
+    const answering = this.#inPane ? this.#bridgeStop(process) : this.#tmuxStop(process)
     const stopping = answering
       .then(
         (answer) => {
@@ -910,7 +930,7 @@ export class ClaudeOrderDriver implements HostDriver {
   /** Claude Code takes the bridge's line into a step, or writes the prompt's row. */
   write(): Promise<void> {
     const process = this.#live
-    if (this.mode === "bridge") {
+    if (this.#inPane) {
       const line = process.lines.find((held) => !held.call.answered)
       if (line !== undefined) this.#take(line)
     } else {
@@ -925,7 +945,7 @@ export class ClaudeOrderDriver implements HostDriver {
    *  late, and the mod never writes it; each later request for the same Envoy event is late too. */
   writeUnanswered(): Promise<void> {
     const process = this.#live
-    if (this.mode === "bridge") {
+    if (this.#inPane) {
       const line = process.lines.find((held) => !held.call.answered)
       if (line === undefined) throw new Error("The bridge holds no line to leave unanswered")
       line.call.fail(
@@ -958,17 +978,29 @@ export class ClaudeOrderDriver implements HostDriver {
     await this.restart()
   }
 
-  /** Claude Code writes a person's row under `uuid` into its transcript: the native write. */
-  #writeRow(uuid: string): void {
-    appendFileSync(
-      this.#transcript,
-      `${JSON.stringify({ type: "user", uuid, message: { role: "user" } })}\n`,
-    )
+  /** Claude Code writes a person's row under `uuid` into its transcript, holding `words` where
+   *  given: the native write. */
+  #writeRow(uuid: string, words?: string): void {
+    const message = words === undefined ? { role: "user" } : { role: "user", content: words }
+    appendFileSync(this.#transcript, `${JSON.stringify({ type: "user", uuid, message })}\n`)
     this.#written += 1
   }
 
+  /** Claude Code takes the bridge's line, writing its row, and the bridge answers it taken. The
+   *  released bridge's row is under an id of its own and holds the line's words, which the live
+   *  view hands the router, as the mod's row is. */
   #take(line: InboxLine): void {
-    this.#writeRow(line.uuid)
+    if (this.mode === "released") {
+      const uuid = `row-released-${this.#written + 1}`
+      this.#writeRow(uuid, line.content)
+      this.#live.router.observe({
+        kind: "append",
+        uuid,
+        door: "prompt",
+        origin: { kind: "user" },
+        message: { type: "user", content: [{ type: "text", text: line.content }] },
+      })
+    } else this.#writeRow(line.uuid)
     line.call.answer("taken")
   }
 

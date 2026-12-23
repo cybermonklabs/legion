@@ -33,7 +33,7 @@ import {
  * enforces it (`.github/ci-notes/ci-job-test-arm64.md#the-attempt-order-targets` gives the readings).
  */
 const RANDOM_ORDERS: Readonly<
-  Record<ClaudeOrderVariant["mode"], Readonly<Record<AttemptKind, number>>>
+  Record<(typeof CLAUDE_ORDER_VARIANTS)[number]["mode"], Readonly<Record<AttemptKind, number>>>
 > = {
   bridge: { plain: 1100, command: 1100 },
   "mod-prompt": { plain: 1900, command: 1100 },

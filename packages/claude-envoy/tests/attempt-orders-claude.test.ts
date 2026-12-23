@@ -442,6 +442,48 @@ for (const [name, labels, observed] of [
   })
 }
 
+// In a pane whose released bridge writes each row under an id of its own, only the row's words tie
+// it to the Send. A Send the bridge answers taken takes the row of its words, and gets its write
+// receipt. A Send whose write may have run unseen, its line left unanswered or a restart cutting
+// it short, is handed over again by no frame, since that bridge guards no second write: within
+// the bound a frame of it asks nothing, and once the bound has passed a frame posts the
+// cannot-tell reply at its recovery's answer. Controls: a plugin that hands such a Send over again
+// within its bound beside the released bridge, and one whose bound never passes.
+for (const [name, labels, observed] of [
+  [
+    "a Send the bridge answered taken takes the row of its words",
+    ["write@0.1", "reply(0/written/1)"],
+    { written: 1, replyPosts: 0, dispatch: { writeReceipt: "written" } },
+  ],
+  [
+    "a Send whose line was left unanswered gets the cannot-tell reply at its bound",
+    ["write-unanswered@0.1", "redeliver@0.1", "clock@0.1"],
+    { written: 0, replyPosts: 1, dispatch: { writeReceipt: "none" } },
+  ],
+  [
+    "a Send a restart within its bound cut short gets the cannot-tell reply at its bound",
+    ["restart-within-bound@0.1", "redeliver@1.1", "clock@1.1"],
+    { written: 0, replyPosts: 1, dispatch: { writeReceipt: "none" } },
+  ],
+  [
+    "a Send a restart past its bound cut short gets the cannot-tell reply at its frame",
+    ["restart@0.1", "redeliver@1.1", "recover(1/recover/1)"],
+    { written: 0, replyPosts: 1, dispatch: { writeReceipt: "none" } },
+  ],
+] as const) {
+  test(`in a pane whose released bridge writes each row under an id of its own, ${name}`, async () => {
+    const variant = { kind: "plain", mode: "released" } as const
+    const order = labelledOrder({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "accept(0/accept/1)",
+      "answer(0/accept/1)",
+      ...labels,
+    ])
+    const result = await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
+    expect(result.observed).toMatchObject(observed)
+  })
+}
+
 for (const variant of CLAUDE_ORDER_VARIANTS) {
   test(`a Stop before any restarted frame withdraws the restored Send (${variant.kind}/${variant.mode})`, async () => {
     const order = labelledOrder({ host: "claude", ...variant }, [
