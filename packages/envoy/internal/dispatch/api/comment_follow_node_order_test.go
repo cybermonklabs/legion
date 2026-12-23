@@ -17,22 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestACommentInAnAskThreadTakesItsAuthorsNodesInAscendingOrder is this change's R17
-// over the comment path's two node writes. A comment by a session in an ask's thread makes two
-// nodes of the store: the session that wrote it, and - for a credential the secrets broker
-// scoped to a person - that person, whom the session is an alias of. The author's own write
-// takes the pair in one statement, in ascending (kind, id), person before session. The follow
-// of the ask writes the session alone, so a follow before that write would take the pair in the
-// other order, and a write of the same two nodes running beside it would hold the one it waits
-// for: a 40P01 on a new session whose owner the store holds no person of yet.
-//
-// The interleaving is arranged, not raced for. Another transaction writes the person's node and
-// stops there; the comment is started and waited on until its own backend has queued behind
-// that row; then that transaction writes the session's node. With the comment path's nodes
-// taken in one order the session's row is free, because the comment is waiting at the person's
-// row and has written no node after it. With the follow first, the comment holds the session
-// and waits for the person while that transaction waits for the session, and Postgres breaks
-// the cycle.
 func TestACommentInAnAskThreadTakesItsAuthorsNodesInAscendingOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

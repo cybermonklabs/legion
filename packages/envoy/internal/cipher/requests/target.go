@@ -1,6 +1,3 @@
-// packages/envoy/internal/cipher/requests/target.go
-// A request's target against the GitHub profile it narrows. Create, approval and release use
-// the same scope and refusal rules.
 package requests
 
 import (

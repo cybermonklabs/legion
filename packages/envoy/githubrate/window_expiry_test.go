@@ -6,7 +6,6 @@ import (
 	"time"
 )
 
-// Idle answers across three hours leave at most the live hour's calls in the own counts.
 func TestIdleAnswersCannotKeepWindowAliveAcrossHours(t *testing.T) {
 	start := time.Date(2026, 11, 30, 14, 35, 25, 0, time.UTC)
 	server, path := newWindowServer(t)

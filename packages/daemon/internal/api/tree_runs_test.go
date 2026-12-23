@@ -39,7 +39,6 @@ func (projectedState) State(ctx context.Context, tx pgx.Tx) (api.State, []superv
 	return state, nil, err
 }
 
-// Record is the state's record of one issue, answered as State answers the whole state.
 func (p projectedState) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (api.State, []supervise.Claim, error) {
 	return p.State(ctx, tx)
 }
@@ -50,22 +49,10 @@ func (projectedState) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, 
 	return observed, nil, err
 }
 
-// Claim answers no claim: the state this source answers holds none.
 func (projectedState) Claim(context.Context, pgx.Tx, claim.Token) (supervise.Claim, bool, error) {
 	return supervise.Claim{}, false, nil
 }
 
-// The served `treeRuns` is the daemon's own answer to whether a root's tree runs (record.TreeRuns,
-// dispatch://INFRA-3320, R4), on every root it records, read through the route a session reads
-// its record from, over the state the projection builds from a real store. Five roots, each a
-// case no other field of the record decides alone: a root whose tree runs, true; a root whose
-// tree finished and lingers, false, though its lifecycle still stands open; a root a person moved
-// to the backlog, which the leave left lingering at done (workflow's beginLinger) with Dispatch
-// showing backlog, false, though its lifecycle stands open too; a root a re-admission left at todo
-// waiting in the line for its tree to be opened again, false, though the lifecycle of the run that
-// ended stands open as well; and a root a person answered, which waits in the line for its
-// architect's resume, true, since its tree runs while it waits there. A child carries no such
-// key.
 func TestTreeRunsIsServedForEveryRootState(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

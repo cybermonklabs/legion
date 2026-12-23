@@ -94,12 +94,6 @@ func definitionReply(t *testing.T, id, body string) *http.Request {
 	return request
 }
 
-// Two sends of one side question can be out at once, the Define's own and the delivery sweep's
-// (resumeSideQuestion), and either can end first. Whichever does, the send that succeeded keeps
-// the side question with the writer and the question it handed the listener: a failure that ends
-// after the success clears nothing (recordSideQuestionNotSent), and a success that ends after a
-// failure cleared the side question writes it back (settleSideQuestion). The definition then
-// waits on the writer, and the writer's answer is taken.
 func TestASideQuestionSentOnceKeepsItsQuestionWhicheverSendEndsFirst(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"btw", "steer"})
@@ -160,10 +154,6 @@ func TestASideQuestionSentOnceKeepsItsQuestionWhicheverSendEndsFirst(t *testing.
 	}
 }
 
-// The delivery sweep reads an owed side question within its wait, and its send can wait its turn
-// behind the pass's other deliveries until that wait has ended. That send reads the wait again
-// and sends nothing (resumeSideQuestion), leaving the side question owed, and the next pass clears
-// it (settleLapsedSideQuestions): the definition reads none, not unanswered.
 func TestAnOwedSideQuestionWhoseWaitEndedBeforeItsSendIsNotSent(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"btw", "steer"})
@@ -192,14 +182,6 @@ func TestAnOwedSideQuestionWhoseWaitEndedBeforeItsSendIsNotSent(t *testing.T) {
 	}
 }
 
-// An answer's first read takes no lock, so a clear of its side question, the clear of a send
-// that failed or of a wait that ended, can commit after that read saw the side question and
-// before the answer's write. The write then finds no side question to answer, and the answer is
-// refused 403 REPLY_FORBIDDEN, as one to a definition that keeps no side question, with nothing
-// of it written: the definition keeps no answer, no writer and no question, and reads none. The
-// test holds the clear's row lock uncommitted until the answer's own backend
-// (oneConnectionHandler) queues behind it (storetest.WaitForQueuedBehind); the answer's read takes
-// no row lock, so what queues is its update.
 func TestAnAnswerWhoseWriteWaitedBehindAClearOfItsSideQuestionIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"btw", "steer"})
@@ -243,12 +225,6 @@ func TestAnAnswerWhoseWriteWaitedBehindAClearOfItsSideQuestionIsRefused(t *testi
 	}
 }
 
-// A send can settle while the delivery sweep clears side questions whose wait ended. The clear
-// reads its batch before it waits on the send's row lock, so it must read question_owed again
-// once the send commits (settleSideQuestion). The listener took the side question: the clear
-// leaves its writer and question, with the owed mark settled, and the definition reads unanswered
-// after its wait. The test holds the send's own update (settleSideQuestionSQL) until the clear's
-// backend (oneConnectionStore) queues behind it (storetest.WaitForQueuedBehind).
 func TestAClearWhoseWriteWaitedBehindASideQuestionSendKeepsTheSentQuestion(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"btw", "steer"})

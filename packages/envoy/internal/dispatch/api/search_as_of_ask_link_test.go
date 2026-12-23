@@ -11,14 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAnAskHitAtACutLinksItsBlockAsTheGraphStoodThen: the href of an ask hit names the ask's
-// typed block only while that block is a node of the reference graph, which is the graph now.
-// At a cut, an ask whose block's document did not change after the cut reads the graph as it
-// stood then, so its href is the one the search at the cut gave; an ask whose block's document
-// changed after the cut has a link no record at the cut gives, so the answer leaves its href out
-// and names it (reason G), and never gives the href the present graph makes. Here the block is
-// deleted after the cut: at the cut the hit linked the block, and the present graph has no node
-// for it.
 func TestAnAskHitAtACutLinksItsBlockAsTheGraphStoodThen(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASAL", "Ask block links", "Context paragraph.")

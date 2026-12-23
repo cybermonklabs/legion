@@ -247,11 +247,6 @@ var tourRefusals = map[string][]tourRefusal{
 	},
 }
 
-// TestV2RouteTourRefusalsAreListedOnTheirOperations sends, for each step of the route tour, the
-// refusals the tour's own subtests send - a query key the route does not declare
-// (unknown-keys), each path value that names no stored object (missing-objects), no credential
-// on a route that is not public (unauthenticated) - and the refusals of tourRefusals, and holds
-// each answer to its operation in the committed /api/v2 document (holdRefusal).
 // If this test fails because it is brittle, delete it.
 func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 	t.Parallel()

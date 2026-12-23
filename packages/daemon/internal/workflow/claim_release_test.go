@@ -19,18 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// Dispatch releases an issue's claim when the issue closes and at no other departure, so a park —
-// a root's tree lingering for backlog, icebox or triage, a root released for want of a slot, a
-// child parked alone — leaves the claim of the session the daemon just stopped standing on the
-// board. The one claim_release row each park queues is what clears it, and a close queues none:
-// the close released it already. The row carries nothing of the holder, which it reads with the
-// issue's own record when it runs.
-//
-// Each parking row asserts the whole set of rows the departure queued, not the release alone: the
-// park suspends every role of what it parks, and queues the suspension and, for a root, the
-// linger's close. That set is how the test shows the release was added to the park and replaced
-// nothing. No row disarms a pull request, since the daemon changes no merge setting of any
-// (dispatch://INFRA-714 R2).
 func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 	t.Parallel()
 	parkedTree := map[string]int{"supervise": 12, "issue_suspend": 2, "linger_close": 1}

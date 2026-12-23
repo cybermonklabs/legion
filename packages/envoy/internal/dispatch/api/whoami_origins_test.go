@@ -31,11 +31,6 @@ func decodedWhoamiOrigins(t *testing.T, what string, response *httptest.Response
 	return origins, true
 }
 
-// TestTheAPIWhoamiNamesTheOriginsAuthWhoamiNames (R10, D14): GET /api/v1/whoami writes the list
-// DepsInput.WhoamiOrigins holds (wired from the router's origin table in routes; held against GET
-// /auth/whoami by routes' TestTheAPIWhoamiMatchesAuthWhoamiThroughTheRouter) at every Host on both
-// its user and its agent forms, and no "origins" key where it is unset, as the router leaves it
-// with neither list set, so a server at one address answers as it always did.
 func TestTheAPIWhoamiNamesTheOriginsAuthWhoamiNames(t *testing.T) {
 	t.Parallel()
 	const (

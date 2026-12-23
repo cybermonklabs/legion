@@ -11,23 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// An operator's `legion claims stop` of a phase worker holds against admission's repair of a slot
-// whose worker has no task (resumeSlottedWorkers): the stop retires the claim, and the repair
-// passes over a retired claim, so no pass hands the operator back, a second later, the worker they
-// stopped. What the stop costs is read here too: the issue keeps its admission slot with nobody in
-// it, which the workflow's own starts — the held phase's retry, the tree's re-admission — are what
-// end.
-//
-// The fixture is one the repair would otherwise act on. The member holds a slot, stands in a worker
-// phase of a tree that runs, and owes no queued start, so every term of the repair's rule is met
-// but the claim's state. The claim holds the task of that phase and generation confirmed, which a
-// claim that is not working no longer works (supervise.Delivery.StillWorked), so what the repair
-// reads is not its older skip of a task the claim still has in hand.
-//
-// The contrast run is what says so. The same fixture with the claim suspended by the daemon rather
-// than retired — the one difference between the two runs — gets its start from the first pass. A
-// fixture the repair never reached would give that run no start either, and the retired run would
-// prove nothing.
 func TestARetiredWorkersSlotIsNotRepaired(t *testing.T) {
 	t.Parallel()
 	const root, member = "LEGION-240", "LEGION-241"

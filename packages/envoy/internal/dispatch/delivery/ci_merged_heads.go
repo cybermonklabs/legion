@@ -1,3 +1,5 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-3663
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-3663
 package delivery
 
 import (
@@ -71,18 +73,6 @@ func (in *Intake) keepMergedHeadCI(ctx context.Context, repo string, number int,
 	return nil
 }
 
-// RecordMergedHeadCI keeps the runs of record, the listener's record of pull request number of repo
-// at sha, in ci_merged_head_runs, in one transaction of its own, and keeps nothing unless
-// pull_request_heads holds the pull request merged at sha under any spelling of repo. source is the
-// writer, which the rows it changes record.
-//
-// Under an advisory lock of the head it reads the head's kept runs and folds record into them by
-// the settler's rule (cistore.MergeStates), and upserts each row the fold changed and deletes none.
-// So a run kept moves only to one that ranks higher, a write of what the rows hold already writes
-// nothing, and two writers of one head, the merge and a settlement, or either and a backfill, keep
-// what either alone would in any order. That fold is the write's idempotency: it takes no claim of
-// the delivery (claimEffect), so a delivery seen again folds in the record of its time, and a
-// writer with no delivery folds in the same way.
 func RecordMergedHeadCI(ctx context.Context, pool *store.Pool, repo string, number int, sha string, record cistore.State, source string) error {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -138,10 +128,6 @@ func RecordMergedHeadCI(ctx context.Context, pool *store.Pool, repo string, numb
 	return nil
 }
 
-// MergedHeadCI is the runs ci_merged_head_runs keeps of repo at sha, read under any spelling of
-// repo, as one State whose checks are keyed as the record keys them, and false where it keeps none.
-// The State names repo, as asked, and sha; no pull request, since the runs of a commit two pull
-// requests merged at are kept once.
 func MergedHeadCI(ctx context.Context, q store.Queryer, repo, sha string) (cistore.State, bool, error) {
 	rows, err := q.Query(ctx, `
 		select check_key, name, check_run_id, status, conclusion, url, app_id, observed_at

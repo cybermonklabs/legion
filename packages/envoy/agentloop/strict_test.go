@@ -9,10 +9,6 @@ import (
 	"testing"
 )
 
-// A Final schema outside the strict structured-output subset is a request the loop will not
-// make: the model call that would have carried a schema the provider cannot enforce is never
-// made, and the error names the JSON path of the node at fault and what is wrong with it, so the
-// caller fixes the schema.
 // If this test fails because it is brittle, delete it.
 func TestAFinalSchemaOutsideTheStrictSubsetIsRefused(t *testing.T) {
 	t.Parallel()
@@ -175,8 +171,6 @@ const (
 	strictRunAnswer = `{"kind":"answered","text":"plum","steps":[{"name":"read"}],"seen":{"at":"2026-11-07T00:00:00Z"}}`
 )
 
-// A Final schema inside the subset is a run like any other: the call is made, the schema rides to
-// the provider as it was written, and the reply comes back as the object.
 func TestAStrictFinalSchemaRuns(t *testing.T) {
 	t.Parallel()
 	s := newStandIn(t, anthropicStream("end_turn", anthropicUsage{Input: 9, Output: 12}, anthropicText(strictRunAnswer)))
@@ -211,10 +205,6 @@ func TestAStrictFinalSchemaRuns(t *testing.T) {
 	}
 }
 
-// Every shape the subset allows is accepted, including the ones no caller in this repository
-// writes yet: a definition reached through a $ref, a definition reached through two, a
-// definition below the root beside one of the same name at the root, a definition that names the
-// node whose $defs holds it, an empty object, and the annotations that constrain nothing.
 func TestTheStrictSubsetAcceptsWhatBothProvidersEnforce(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -300,11 +290,6 @@ func schemaNodes(t *testing.T, schema string) int {
 	return count(root)
 }
 
-// A chain of definitions each of which names the next twice is walked once for each definition,
-// not once for each way through it: the walk checks each node of the schema once, as many nodes as
-// the schema holds, for two links and for twenty-four, which a walk that went on at every $ref
-// each time would read 2^24 times over. Both get the verdict two links get, accepted, or refused
-// with the same error where a definition after the chain is out of the subset.
 func TestAChainOfDefinitionsIsWalkedOnceForEachDefinition(t *testing.T) {
 	t.Parallel()
 	if n := schemaNodes(t, chainSchema(2, "")); n != 9 {
@@ -349,11 +334,6 @@ func heldChainSchema(n int) string {
 			`"required":["to"],"additionalProperties":false}`) + `}}`
 }
 
-// A chain of definitions each of which names the next twice is walked once for each definition
-// also where its last link names a definition that names the node holding it: the walk checks
-// each node of the schema once, as many nodes as the schema holds, for two links and for
-// twenty-four, which a walk that read the chain again each time it came to it would read 2^24
-// times over, and accepts both.
 func TestAChainThatEndsAtADefinitionNamingItsHolderIsWalkedOnceForEachDefinition(t *testing.T) {
 	t.Parallel()
 	for _, n := range []int{2, 24} {
@@ -369,7 +349,6 @@ func TestAChainThatEndsAtADefinitionNamingItsHolderIsWalkedOnceForEachDefinition
 	}
 }
 
-// A schema that is no JSON object at all is refused before anything is read out of it.
 func TestAFinalThatIsNoSchemaIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {

@@ -1,4 +1,11 @@
-import type { KeyboardEvent, SyntheticEvent } from "react";
+import type { KeyboardEvent, RefObject, SyntheticEvent } from "react";
+
+import {
+  armHeldControl,
+  focusOnHeldControlLanding,
+  holdHandOff,
+  type WritePress,
+} from "../../components/focus-place";
 
 import { heldFromBrowser, MOVING_KEYS } from "./held-composer";
 import type { HeldSend } from "./held-sends";
@@ -15,9 +22,11 @@ export function heldThroughAnswer(
 
 interface HeldSendInput {
   readonly clearDraft: () => void;
+  readonly finishingRetry: RefObject<WritePress | null>;
+  readonly formRef: RefObject<HTMLFormElement | null>;
   readonly inline: boolean;
-  readonly onClose: () => void;
-  readonly onSent: (answer: unknown) => void;
+  readonly onClose: (byReader: boolean) => void;
+  readonly onSent: (answer: unknown) => unknown;
   readonly outgoing: ComposerSend;
   readonly outlined: boolean;
   readonly sending: boolean;
@@ -25,6 +34,8 @@ interface HeldSendInput {
 
 export function createHeldSend({
   clearDraft,
+  finishingRetry,
+  formRef,
   inline,
   onClose,
   onSent,
@@ -32,10 +43,21 @@ export function createHeldSend({
   outlined,
   sending,
 }: HeldSendInput) {
-  const landed = ({ edit: sentEdit }: SentRequest, answer: unknown) => {
+  const landed = ({ edit: sentEdit }: SentRequest, answer: unknown, press: WritePress) => {
+    const form = formRef.current;
+    const active = document.activeElement;
+    if (
+      form !== null &&
+      active !== null &&
+      form.contains(active) &&
+      focusOnHeldControlLanding(finishingRetry.current, form)
+    ) {
+      armHeldControl(active);
+    }
+    finishingRetry.current = null;
     clearDraft();
-    onSent(answer);
-    if (!inline && sentEdit === undefined && !outlined) onClose();
+    holdThrough(onSent(answer), press);
+    if (!inline && sentEdit === undefined && !outlined) onClose(false);
   };
   const stopHeldComposerInput = (event: SyntheticEvent) => {
     if (!sending && !outgoing.sendingNow()) return;
@@ -58,4 +80,10 @@ export function createHeldSend({
     onPasteCapture: stopHeldComposerInput,
   };
   return { heldFieldset, landed };
+}
+
+function holdThrough(read: unknown, press: WritePress): void {
+  if (!(read instanceof Promise)) return;
+  const release = holdHandOff(press);
+  read.then(release, release);
 }

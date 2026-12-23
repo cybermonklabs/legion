@@ -7,11 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A pass with nothing to build, while the fill is paused or once every partition has its graph,
-// reads that on a pooled connection and takes no build session: a session pins its connection and
-// closes it at the end, so each such pass would make the pool dial a new one, every minute in
-// every process. Between the two quiet stretches a pass builds LABL's graph, which shows the pass
-// still builds when a partition awaits one.
 func TestMeaningVectorIndexPassWithNothingToBuildDialsNoConnection(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
@@ -24,8 +19,6 @@ func TestMeaningVectorIndexPassWithNothingToBuildDialsNoConnection(t *testing.T)
 	}
 	quiet := func(stage string) {
 		t.Helper()
-		// A pooled read first, so an idle connection waits in the pool, as it does in a serving
-		// process, and a build session closed before this stage costs it no dial.
 		if _, err := db.Pool.Exec(ctx, `select 1`); err != nil {
 			t.Fatal(err)
 		}

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -94,31 +95,18 @@ func (e *Engine) noteRecorded(ctx context.Context, tx pgx.Tx, pr record.PullRequ
 	return intake.NoteRecorded(ctx, tx, e.PullRequestNames(pr.Repo), pr.Number)
 }
 
-// PullRequestNames is intake's ReviewResolver's: repo and the other name of its configured rename
-// pair, the names a pull request of repo can be kept under (intake.PullRequestNamesOf).
 func (e *Engine) PullRequestNames(repo string) []string {
 	return intake.PullRequestNamesOf(e.cfg.RepositoryRenames, repo)
 }
 
-// Logger is intake's ReviewResolver's: the engine's log, where a recording writes the give-up of a
-// kept review GitHub reports gone.
 func (e *Engine) Logger() *slog.Logger { return e.log }
 
-// Project is intake's ReviewResolver's: the project this engine records pull requests for, whose
-// kept reviews alone a recording reads before it applies them.
 func (e *Engine) Project() string { return e.cfg.Project }
 
-// GiveUpGoneReview is intake's ReviewResolver's: it gives up the kept review id GitHub reports gone
-// through the engine's records (record.Store.GiveUpGoneKeptReview), in the recording's transaction
-// tx, at the engine's clock, so the daemon's records wake the notice that counts it on commit.
 func (e *Engine) GiveUpGoneReview(ctx context.Context, tx pgx.Tx, id int64, lastError string) (record.IntakeFailure, bool, error) {
 	return e.store.GiveUpGoneKeptReview(ctx, tx, id, lastError, e.now())
 }
 
-// ResolveKeptReview is intake's ReviewResolver: a review kept while its pull request was not
-// recorded, with the reads its webhook would have taken had the pull request been recorded made
-// now, before the transaction that records the pull request applies it (Config.ResolveReview). With
-// no reader configured the review is answered as it was kept.
 func (e *Engine) ResolveKeptReview(ctx context.Context, review intake.PullRequestReview) (intake.PullRequestReview, error) {
 	if e.cfg.ResolveReview == nil {
 		return review, nil
@@ -126,10 +114,6 @@ func (e *Engine) ResolveKeptReview(ctx context.Context, review intake.PullReques
 	return e.cfg.ResolveReview(ctx, review)
 }
 
-// KeptFact is intake's Keeper: a close or a merge of a pull request the record holds no row of,
-// kept for the path that records it, still queues the read of the link that names it, as its
-// handler does for such a pull request (closed, merged, readUnrecordedLink). Every other kept fact
-// does nothing here.
 func (e *Engine) KeptFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) error {
 	switch f := fact.(type) {
 	case intake.PullRequestClosed:
@@ -348,7 +332,14 @@ func (e *Engine) ownOfTask(ctx context.Context, tx pgx.Tx, s TaskScope, pr recor
 	return e.samePullRequest(*own, pr), nil
 }
 
-func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact intake.PullRequestSynchronized) (intake.Result, error) {
+func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact intake.PullRequestSynchronized, askMergeState bool) (result intake.Result, err error) {
+	if askMergeState {
+		defer func() {
+			if askMergeState && err == nil && result.Refusal == nil {
+				err = e.askMergeState(ctx, tx, fact)
+			}
+		}()
+	}
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil || pr == nil || pr.State == record.PullRequestMerged {
 		return intake.Result{}, err
@@ -366,6 +357,17 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 			return intake.Result{}, nil
 		}
 		return intake.Result{}, e.putPullRequest(ctx, tx, *pr)
+	}
+	if classify.SynchronizeNeedsHeadRead(*pr, named) {
+		if askMergeState && e.cfg.ReadMergeState != nil {
+			read := keyOf(*pr)
+			read.RecheckClock = fact.UpdatedAt
+			pg.OnCommit(ctx, func() { e.cfg.ReadMergeState(read) })
+		}
+		if fact.UpdatedAt.Equal(pr.HeadUpdatedAt) {
+			askMergeState = false
+			return intake.Result{}, nil
+		}
 	}
 	if fact.Base != "" {
 		pr.Base = fact.Base
@@ -922,34 +924,11 @@ func (e *Engine) laterMergeOf(ctx context.Context, tx pgx.Tx, repo, branch strin
 	return next, nil
 }
 
-// IssueBase is a branch, not the issue's base, that a pull request merged into (OtherIssueBase):
-// the issue whose branch it is (pr's own issue for a join branch of its own key), and the first
-// pull request the record holds of another issue on it in every state, nil where it holds none, as
-// for a parent that has opened no pull request yet or for any join branch.
 type IssueBase struct {
 	Issue       string
 	PullRequest *record.PullRequest
 }
 
-// OtherIssueBase judges whether pr's base holds no merge of pr's issue: another Legion issue's
-// branch, or any join branch. The issue's own base is defaultBranch, the issue's default branch
-// (record.Issue.DefaultBranch), where Legion creates every issue's branch (record.IssueBranch),
-// and a merge into it is the issue's. Any other base is another issue's branch where the record
-// holds a pull request of another issue on it in the same repository, regardless of state and of
-// how the branch is spelled, so a merged or closed one counts as an open one does (the first in
-// every state, IssueBase.PullRequest); or, with no such pull request, where its name is a branch
-// Legion makes for an issue (claim.MadeBranchIssue: the issue's own branch, a task's branch, or the
-// join branch of either) that names an issue other than pr's, whether or not that issue has a pull
-// request yet and whether or not the record holds it: not closing keeps the work of the other tasks
-// and tells the architect, where closing would lose it. A join branch of pr's own issue holds no
-// merge of it either (claim.JoinedBranch): the daemon merges a join branch into the branch it was
-// made of only when that task joins its needs, before anything merges into the join, so the change
-// is not on the issue's base (stackedMergePath). A base of any other name, a Legion branch of pr's
-// own issue that is no join branch or no Legion branch, holds the issue's merge. It returns nil
-// where either branch name is unknown. It is the one judge of whether a merge holds no merge of the
-// issue: merged records its answer on the merged pull request
-// (record.PullRequest.MergedIntoIssueBase), which every later reader of that row reads, and the
-// daemon's merge read asks it of each merged candidate GitHub answers.
 func (e *Engine) OtherIssueBase(ctx context.Context, tx pgx.Tx, defaultBranch string, pr *record.PullRequest) (*IssueBase, error) {
 	if pr.Base == "" || defaultBranch == "" || pr.Base == defaultBranch {
 		return nil, nil
@@ -1091,8 +1070,6 @@ func (e *Engine) checkCanOpen(issue *record.Issue, project, repo string) bool {
 	return issue != nil && issue.Project == project && StackedWaitsCanOpen(*issue) && e.sameRepository(issue.GitHubRepo, repo)
 }
 
-// StackedWaitsCanOpen distinguishes a close from a park, which also leaves the phase at done.
-// It checks the issue, not whether any particular wait still stands.
 func StackedWaitsCanOpen(issue record.Issue) bool {
 	return issue.Phase == phase.Done && issue.Status == record.DoneStatus
 }
@@ -2001,22 +1978,6 @@ func (e *Engine) mergeQueueReadDone(ctx context.Context, tx pgx.Tx, fact intake.
 	return intake.Result{}, nil
 }
 
-// MergingAt reads in tx what the merging rule judges issue key by: the issue, whether its tree
-// lingers (record.TreeLingers) and the pull request whose merge is judged: the pull request of its
-// merge, the task that merges, which the merger merges and the merge queue holds, the one the
-// merger's run names where that task's place has a run, ended or not, and the one the record ranks
-// where it has none (record.Store.MergeRunPullRequestRow), and where that is not repo#number, a
-// linked pull request of the issue (PullRequestRowByNumber). repoOf names the repository of the
-// pull request number names, given the issue's own (record.Issue.GitHubRepo): the RepoOf of the
-// merge-queue row its caller writes or runs (record.MergeQueueRead.RepoOf,
-// MergeQueueRemoval.RepoOf). It returns the issue and that pull request, with why the workflow no
-// longer works the issue's merging phase at head of pull request number (leftMergingAt), "" while
-// it does. An issue the record does not hold is a nil issue, no pull request and no reason. The
-// facts that write the read and the merger's message (dequeued, mergeQueueReadDone) and the
-// daemon's outbox rows that read the pull request and deliver the message read the issue through
-// this one read, so all four judge it from the same records. It is exported for those outbox rows
-// (the daemon's mergingAt). The pull request is its row alone: no caller writes it back, and none
-// reads what it remembers of its settled heads.
 func MergingAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, repoOf func(issueRepo string) string, number int, head string) (*record.Issue, *record.PullRequest, string, error) {
 	issue, err := store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {

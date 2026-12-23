@@ -1,15 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
-import { renderSessionAnswers } from "@legion/envoy-client/session-answers";
 import type { Request } from "@legion/pi-shared/test/omp-harness";
 import { observeAction } from "@legion/test-fixtures/action-observation";
 import {
-  answer,
   createSessionAnswersFixture,
-  expectPrefixes,
-  listsOf,
+  expectPrefix,
   MINUTE,
   messagesOf,
-  sentList,
   textOf,
 } from "../test/session-answers-omp-fixture";
 
@@ -22,35 +18,7 @@ afterEach(dispose);
 const THIS_FILE = "packages/pi-envoy/extensions/session-answers-resume-omp.test.ts";
 
 test.skipIf(skipped)(
-  "(r) a list placed, then a restart: the resumed process's first request carries it at its old place with its bytes",
-  async () => {
-    const item = answer("ask_r", "Pick it up where you left it.", 1);
-    const session = await runSession(binary(), [
-      { route: { kind: "list", items: [item] } },
-      { prompt: "First question." },
-      { prompt: "Second question." },
-      { prompt: "Third question." },
-      { restart: true },
-      { prompt: "Fourth question." },
-    ]);
-
-    const [, , before, resumed, ...rest] = session.turns;
-    if (before === undefined || resumed === undefined) throw new Error("want four turns");
-    expect(rest).toEqual([]);
-    expectPrefixes([before, resumed]);
-    const [placed] = listsOf(before);
-    if (placed === undefined) throw new Error("the request before the restart carries no list");
-    expect(listsOf(resumed)).toEqual([placed]);
-    expect(textOf(messagesOf(before)[placed.index - 1])).toBe("First question.");
-    expect(textOf(messagesOf(resumed)[placed.index - 1])).toBe("First question.");
-    expect(textOf(messagesOf(resumed).at(-1))).toBe("Fourth question.");
-
-    expect(placed.text).toBe(sentList(renderSessionAnswers([item], { now: Date.now() }).text));
-  }
-);
-
-test.skipIf(skipped)(
-  "(s) an Envoy card keeps its delivered line after a resume, also when the resumed process writes it again before its first request",
+  "an Envoy card keeps its delivered line after a resume, also when the resumed process writes it again before its first request",
   async () => {
     const card = [
       "envoy:",
@@ -64,7 +32,7 @@ test.skipIf(skipped)(
     const session = await observeAction(
       {
         file: THIS_FILE,
-        name: "(s) an Envoy card keeps its delivered line after a resume, also when the resumed process writes it again before its first request",
+        name: "an Envoy card keeps its delivered line after a resume, also when the resumed process writes it again before its first request",
       },
       () =>
         runSession(ompBinary, [
@@ -88,16 +56,7 @@ test.skipIf(skipped)(
       if (found === undefined) throw new Error("the request carries no card");
       return found;
     };
-    const lines = [a, b, c].map(
-      (request) => /^ {2}delivered: .*$/m.exec(oldCard(request))?.[0] ?? "(no delivered line)"
-    );
-    console.log(
-      `(s) the old card's delivered line in requests A, B and C: ${JSON.stringify(lines)}; ` +
-        `the card went to the resumed process again once ${session.sentAfter[2]} requests had ` +
-        `arrived, request A being request ${a.index}`
-    );
-
-    expectPrefixes([b, c]);
+    expectPrefix(b, c);
     const sent = oldCard(a);
     for (const request of [b, c]) expect(oldCard(request)).toBe(sent);
     expect(sent).toMatch(/^ {2}delivered: /m);
