@@ -14,7 +14,7 @@
 # `<binary> -test.v=test2json -test.run <the case's pattern> >LOG 2>&1`, wrapper.sh's inner.log
 # (.txt, as the repository ignores *.log):
 #   database-skips-expected.txt  TestTheDeploymentsRelatedCheckAllowanceIsTheDocumentedBound
-#                                passed and TestSearchLatencyOnCorpus, an expected skip, skipped;
+#                                passed and TestCountedWorkOfOneWalkOfTheList, an expected skip, skipped;
 #   database-skips-planted.txt   the same, and TestPlantedSkip skipped;
 #   backend-count-every-store.txt  TestPlantedStoreForm passed on aws, gcp, memory and onepassword;
 #   backend-count-no-memory.txt  the same, with its memory subtest skipped;
@@ -43,7 +43,7 @@ root="$(cd "$here/../../.." && pwd)"
 logs="$here/fixtures/check-logs"
 api=github.com/sjawhar/envoy/internal/dispatch/api
 anchor=TestTheDeploymentsRelatedCheckAllowanceIsTheDocumentedBound
-expected=TestSearchLatencyOnCorpus
+expected=TestCountedWorkOfOneWalkOfTheList
 
 work="$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/go-test-checks.XXXXXX")"
 trap 'rm -rf "$work"' EXIT

@@ -178,49 +178,31 @@ To run the server on a database that keeps what you put in it, follow [Running i
 
 ## Tests
 
+Run Dispatch and API tests from the repository root. Bazel starts their declared PostgreSQL service:
+
 ```sh
-cd packages/envoy
-export DISPATCH_TEST_DATABASE_URL='postgres://postgres:dispatch@127.0.0.1:55432/dispatch?sslmode=disable'
-go test -timeout 20m ./internal/dispatch/api
-go test -timeout 20m $(go list ./internal/dispatch/... ./cmd/dispatch/... | grep -v '/internal/dispatch/api$')
-go vet ./...
+bazel test //packages/envoy/cmd/dispatch:dispatch_test //packages/envoy/internal/dispatch/api:api_test
 ```
 
-Run `internal/dispatch/api` separately with a 20-minute deadline, as the [Go testing guide](../../../../docs/testing/gos-package-deadline.md) recommends.
-
-`./scripts/dev-postgres.sh` prints the database URL to set ([Local Postgres](../../../../docs/site/src/content/docs/dispatch/server/local-postgres.md)).
-To run one API test, use `go test -run '^TestName$' ./internal/dispatch/api` with the test's name.
+To select one API case, add `--test_arg='-test.run=^(TestName)$'` with that case's name.
 `TestTheHistoricalApprovalReadKeepsItsAnswer` checks approval membership, versions and turn across cuts, including a later legacy writer that removes secondary membership.
 `TestTheHistoricalApprovalReadReadsOnlyMatchingAsks` measures shared blocks and event rows per call while unrelated approval histories grow.
 
-The pg_textsearch boot tests in `pg_textsearch_boot_test.go` use databases made from `template0`, so an inherited extension cannot hide a missing migration.
-Set `DISPATCH_TEST_DATABASE_URL` to a PostgreSQL 18 server with pgvector and preloaded pg_textsearch, using a superuser test login.
-Outside CI, the creation proof skips for a non-superuser because pg_textsearch is untrusted.
-On GitHub Actions (`GITHUB_ACTIONS=true`), it fails instead because CI must provide a superuser test login.
-Set `DISPATCH_TEST_NO_TEXTSEARCH_DATABASE_URL` to a separate PostgreSQL 18 server with pgvector but no pg_textsearch extension files.
-Set `DISPATCH_TEST_TEXTSEARCH_NOT_PRELOADED_DATABASE_URL` to a separate server with pgvector and pg_textsearch files, but without its library preloaded.
-Both failure fixtures need superuser test logins.
-Run these named checks from `packages/envoy`:
+The pg_textsearch boot tests use databases made from `template0`, so an inherited extension cannot hide a missing migration.
+The refusal test uses Bazel's declared PostgreSQL service for a database that cannot find the extension files.
+It also starts a separate cluster from the pinned PostgreSQL distribution without preloading the extension.
+Run both cases from the repository root; neither takes a database URL from the shell:
 
 ```sh
-go test -count=1 -v -run '^(TestABootCreatesPgTextsearchInADatabaseMadeFromTemplate0|TestABootOnAServerThatCannotLoadPgTextsearchSaysWhatItNeeds)$' ./cmd/dispatch
+bazel test //packages/envoy/cmd/dispatch:dispatch_textsearch_refusals_test
 ```
 
-The commands above do not run the opt-in memory, multiprocess and two-build suites.
-Use those suites for claims about real servers running together on one database.
-Each needs `DISPATCH_TEST_DATABASE_URL`.
+Select these targets for memory, multiple-process or release-pair coverage. They also start declared PostgreSQL services:
 
 ```sh
-go test -tags memory -count=1 -timeout 60m ./cmd/dispatch        # resident memory of real servers
-go test -tags multiprocess -count=1 -timeout 30m ./cmd/dispatch  # two servers, one database
-bash scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous"
-bash scripts/build-dispatch-build.sh --commit edb69e0d7588ec037847182e74a04a343a0664c9 --out "$TMPDIR/dispatch-first-rollout"
-bash scripts/build-dispatch-build.sh --commit 4cf2bd80d2bb68ead8850588867fa1cc707a0461 --out "$TMPDIR/dispatch-rank-first"
-bash scripts/build-dispatch-build.sh --commit 62dcd0c3176ca25911611e2bb32d07d3f7bd01de --out "$TMPDIR/dispatch-include-parent"
-DISPATCH_PREVIOUS_BUILD="$TMPDIR/dispatch-previous" DISPATCH_FIRST_ROLLOUT_BUILD="$TMPDIR/dispatch-first-rollout" \
-  DISPATCH_RANK_FIRST_BUILD="$TMPDIR/dispatch-rank-first" \
-  DISPATCH_INCLUDE_PARENT_BUILD="$TMPDIR/dispatch-include-parent" \
-  go test -tags twobuild -count=1 -timeout 30m ./cmd/dispatch   # this build beside earlier ones
+bazel test //packages/envoy/cmd/dispatch:dispatch_memory_test
+bazel test //packages/envoy/cmd/dispatch:dispatch_multiprocess_test
+bazel test //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test
 ```
 
 [Two builds at once](../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once) says what the two-build test runs and why it needs the first-rollout build.

@@ -2,7 +2,7 @@
 
 Each JSON file here is one plan that PostgreSQL printed for `explain (analyze, buffers, verbose,
 format json)` of one of search's statements. `TestTheSearchSplitFindsEveryArmOfACapturedPlan` and
-`TestTheRankingIsTheKeywordArmsLessTheRankFreeArms` (`../../search_split_test.go`) read them, and
+`TestTheRankingIsTheKeywordArmsLessTheRankFreeArms` (`../../search_split_fixtures_test.go`) read them, and
 the split's parser was written from them. Each file is the psql output of one run, as psql wrote
 it, with no change.
 
@@ -35,7 +35,8 @@ All eight files have these facts in common:
 
 ## The commands
 
-`split` and `split-scoped` are two directories under `$TMPDIR`, and `$URL` is the seeded database.
+`split` and `split-scoped` are directories under `$TMPDIR`. `$URL` is the seeded database.
+`$FIXTURE_URL` is a server login that can create and drop a disposable database to prepare statements.
 The seed leaves the embeddings `project_key` fill not done (`embeddings_project_key_backfill.done`
 is false), so the one-project form takes the joined meaning statement. The `split` capture is the
 pipeline of `packages/envoy/scripts/README.md`, "The split of search's buffer reads", run from the
@@ -43,10 +44,10 @@ repository root:
 
 ```bash
 OUT=$TMPDIR/split
-DISPATCH_SEARCH_SPLIT_OUT=$OUT go -C packages/envoy test -count=1 -run '^TestSearchReadSplitScript$' ./internal/dispatch/api/
+bazel run //packages/envoy/cmd/corpus-measure -- search-split-script --corpus "$OUT"
 psql "$URL" -X -q -At -v ON_ERROR_STOP=1 -f "$OUT/subjects.sql" -o "$OUT/subjects.json"
-DISPATCH_SEARCH_SPLIT_OUT=$OUT DISPATCH_BENCH_DATABASE_URL="$URL" DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
-  go -C packages/envoy test -count=1 -run '^TestSearchReadSplitScript$' -v ./internal/dispatch/api/
+bazel run //packages/envoy/cmd/corpus-measure -- search-split-script \
+  --corpus "$OUT" --database-url "$URL" --fixture-database-url "$FIXTURE_URL"
 psql "$URL" -X -q -v ON_ERROR_STOP=1 -f "$OUT/split.sql"
 ```
 
@@ -57,10 +58,10 @@ one-project form then takes the scoped meaning statement:
 ```bash
 psql "$URL" -X -q -c "update embeddings_project_key_backfill set done = true"
 OUT=$TMPDIR/split-scoped
-DISPATCH_SEARCH_SPLIT_OUT=$OUT go -C packages/envoy test -count=1 -run '^TestSearchReadSplitScript$' ./internal/dispatch/api/
+bazel run //packages/envoy/cmd/corpus-measure -- search-split-script --corpus "$OUT"
 psql "$URL" -X -q -At -v ON_ERROR_STOP=1 -f "$OUT/subjects.sql" -o "$OUT/subjects.json"
-DISPATCH_SEARCH_SPLIT_OUT=$OUT DISPATCH_BENCH_DATABASE_URL="$URL" DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
-  go -C packages/envoy test -count=1 -run '^TestSearchReadSplitScript$' -v ./internal/dispatch/api/
+bazel run //packages/envoy/cmd/corpus-measure -- search-split-script \
+  --corpus "$OUT" --database-url "$URL" --fixture-database-url "$FIXTURE_URL"
 psql "$URL" -X -q -v ON_ERROR_STOP=1 -f "$OUT/split.sql"
 ```
 

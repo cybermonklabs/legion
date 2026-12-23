@@ -174,6 +174,10 @@ type Runner struct {
 	subjects Subjects
 }
 
+func (r *Runner) forTest(t *testing.T) *Measurement {
+	return &Measurement{runner: r, ctx: context.Background(), logf: t.Logf}
+}
+
 // Open connects to the measurement database, records the server settings every number is read
 // beside, and binds the subjects. databaseURL is what DatabaseURLEnv names, read by the caller:
 // a non-test file of internal/dispatch may not read the process environment, which
@@ -186,33 +190,12 @@ func Open(t *testing.T, databaseURL string) *Runner {
 	if databaseURL == "" {
 		t.Skip(DatabaseURLEnv + " must name the seeded measurement database (cmd/dispatch-seed); CI leaves it unset")
 	}
-	// With the session settings every Dispatch connection carries (store.ConnConfig), so a
-	// statement is measured as Dispatch runs it.
-	config, err := store.ConnConfig(databaseURL)
+	m, err := openMeasurement(context.Background(), databaseURL, t.Logf)
 	if err != nil {
-		t.Fatalf("read %s: %v", DatabaseURLEnv, err)
+		t.Fatal(err)
 	}
-	// Every run re-plans. pgx's default mode names a prepared statement and caches it, and
-	// Postgres switches such a statement to a generic plan from its sixth execution, whose
-	// planning time is near zero and whose plan is not the one the measured call gets; the
-	// median of runs 2 to 12 would then be eleven readings of two different things.
-	config.DefaultQueryExecMode = pgx.QueryExecModeDescribeExec
-	// JIT off, as production runs: Cloud SQL does not support PostgreSQL's LLVM JIT, and under
-	// the default jit = on a measurement times compilation production never pays, which added 53
-	// to 64 ms to each run of main's closure statement at --scale 1. logSettings reads jit from
-	// pg_settings, which gives this session's value, so the settings line shows it.
-	config.RuntimeParams["jit"] = "off"
-	ctx := context.Background()
-	conn, err := pgx.ConnectConfig(ctx, config)
-	if err != nil {
-		t.Fatalf("connect to the measurement database: %v", err)
-	}
-	t.Cleanup(func() { _ = conn.Close(context.Background()) })
-	runner := &Runner{conn: conn}
-	runner.logSettings(t)
-	runner.subjects = bindSubjects(t, conn)
-	t.Logf("measurement subjects: %s", runner.subjects)
-	return runner
+	t.Cleanup(func() { _ = m.Close() })
+	return m.runner
 }
 
 // OpenStore opens a pool on the measurement database, for the work the one connection a Runner
@@ -281,7 +264,10 @@ type rule func(t *testing.T, name string, before, after time.Duration)
 func (r *Runner) pair(t *testing.T, name string, before, after []Statement, holds rule) {
 	t.Helper()
 	t.Run(name, func(t *testing.T) {
-		beforeMedian, afterMedian := r.bothSides(t, name, before, after)
+		beforeMedian, afterMedian, err := r.forTest(t).bothSides(name, before, after)
+		if err != nil {
+			t.Fatal(err)
+		}
 		holds(t, name, beforeMedian.took, afterMedian.took)
 	})
 }
@@ -289,9 +275,8 @@ func (r *Runner) pair(t *testing.T, name string, before, after []Statement, hold
 // requireBelow is the rule of Pair and PairSeries: the after median below the before median.
 func requireBelow(t *testing.T, name string, before, after time.Duration) {
 	t.Helper()
-	if after >= before {
-		t.Errorf("%s: the after text's median is %v, not below the before text's %v; %s",
-			name, after, before, plansLogged(name))
+	if err := below(name, before, after); err != nil {
+		t.Error(err)
 	}
 }
 
@@ -299,9 +284,8 @@ func requireBelow(t *testing.T, name string, before, after time.Duration) {
 // median.
 func requireWithin(t *testing.T, name string, before, after time.Duration) {
 	t.Helper()
-	if bound := withinBound(before); after > bound {
-		t.Errorf("%s: the after text's median is %v, above %v, the before text's %v times 1.10 plus %v; %s",
-			name, after, bound, before, withinSpread, plansLogged(name))
+	if err := within(name, before, after); err != nil {
+		t.Error(err)
 	}
 }
 
@@ -325,27 +309,10 @@ func plansLogged(name string) string {
 func (r *Runner) Report(t *testing.T, name string, before, after Statement) {
 	t.Helper()
 	t.Run(name, func(t *testing.T) {
-		r.bothSides(t, name, []Statement{before}, []Statement{after})
+		if err := r.forTest(t).Report(name, before, after); err != nil {
+			t.Fatal(err)
+		}
 	})
-}
-
-// bothSides runs the two sides alternately and answers their medians, each logged beside the name
-// of the side it was read from.
-func (r *Runner) bothSides(t *testing.T, name string, before, after []Statement) (reading, reading) {
-	t.Helper()
-	requireStatements(t, name, beforeSide, before)
-	requireStatements(t, name, afterSide, after)
-	beforeRuns := make([]reading, 0, runs)
-	afterRuns := make([]reading, 0, runs)
-	for range runs {
-		beforeRuns = append(beforeRuns, r.explain(t, beforeSide, before))
-		afterRuns = append(afterRuns, r.explain(t, afterSide, after))
-	}
-	beforeMedian := median(beforeRuns[discarded:])
-	afterMedian := median(afterRuns[discarded:])
-	logSide(t, name, beforeSide, beforeMedian, runs)
-	logSide(t, name, afterSide, afterMedian, runs)
-	return beforeMedian, afterMedian
 }
 
 // Before and After measure one side of a statement whose two sides no one schema holds, because
@@ -379,29 +346,19 @@ func (r *Runner) AfterSeries(t *testing.T, name string, after []Statement) {
 func (r *Runner) AfterOnce(t *testing.T, name string, after Statement) {
 	t.Helper()
 	t.Run(name, func(t *testing.T) {
-		logSide(t, name, afterSide, r.explain(t, afterSide, []Statement{after}), 1)
+		if err := r.forTest(t).AfterOnce(name, after); err != nil {
+			t.Fatal(err)
+		}
 	})
 }
 
 func (r *Runner) oneSide(t *testing.T, name, side string, series []Statement) {
 	t.Helper()
 	t.Run(name, func(t *testing.T) {
-		requireStatements(t, name, side, series)
-		readings := make([]reading, 0, runs)
-		for range runs {
-			readings = append(readings, r.explain(t, side, series))
+		if err := r.forTest(t).oneSide(name, side, series, runs); err != nil {
+			t.Fatal(err)
 		}
-		logSide(t, name, side, median(readings[discarded:]), runs)
 	})
-}
-
-// requireStatements fails the measurement name when its side is a series of no statement: a
-// run of it would explain nothing and take no time, the fastest reading there is.
-func requireStatements(t *testing.T, name, side string, series []Statement) {
-	t.Helper()
-	if len(series) == 0 {
-		t.Fatalf("%s: %s is a series of no statement, so there is nothing to measure", name, side)
-	}
 }
 
 // logSide is the one line every measurement is reported in, so that a reading can never reach a
@@ -409,13 +366,12 @@ func requireStatements(t *testing.T, name, side string, series []Statement) {
 // runs the measurement made: a reading of one run is that run's, and its line says one run and its
 // plan; a reading of more is their median with the first discarded of them left out (median), and
 // its line names the runs that median was taken over and its median run's plan.
-func logSide(t *testing.T, name, side string, taken reading, made int) {
-	t.Helper()
+func logSide(logf func(string, ...any), name, side string, taken reading, made int) {
 	runsRead, plan := fmt.Sprintf("median of runs %d to %d", discarded+1, made), "its median run's plan"
 	if made == 1 {
 		runsRead, plan = "one run", "its plan"
 	}
-	t.Logf("%s: %s, planning plus execution %v (%s), %s:\n%s", name, side, taken.took, runsRead, plan, taken.plan)
+	logf("%s: %s, planning plus execution %v (%s), %s:\n%s", name, side, taken.took, runsRead, plan, taken.plan)
 }
 
 // reading is one run of a side under EXPLAIN (ANALYZE, BUFFERS): planning plus execution as that
@@ -431,14 +387,12 @@ type reading struct {
 // several statements sends them in one transaction. The rollback is what lets the anchor reads
 // be measured at all: two of them end in `for share`, and the row locks an analysed run takes
 // are held until the transaction ends.
-func (r *Runner) explain(t *testing.T, side string, series []Statement) reading {
-	t.Helper()
-	ctx := context.Background()
+func (r *Runner) explain(ctx context.Context, side string, series []Statement) (reading, error) {
 	tx, err := r.conn.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin a measurement of %s: %v", side, err)
+		return reading{}, fmt.Errorf("begin a measurement of %s: %w", side, err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	plans := make([]string, 0, len(series))
 	for index, statement := range series {
 		measured := side
@@ -447,27 +401,27 @@ func (r *Runner) explain(t *testing.T, side string, series []Statement) reading 
 		}
 		for _, setting := range statement.Setup {
 			if _, err := tx.Exec(ctx, setting); err != nil {
-				t.Fatalf("%s before a measurement of %s: %v", setting, measured, err)
+				return reading{}, fmt.Errorf("%s before a measurement of %s: %w", setting, measured, err)
 			}
 		}
 		rows, err := tx.Query(ctx, "explain (analyze, buffers) "+statement.SQL, statement.Args...)
 		if err != nil {
-			t.Fatalf("explain %s: %v", measured, err)
+			return reading{}, fmt.Errorf("explain %s: %w", measured, err)
 		}
 		lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
 		if err != nil {
-			t.Fatalf("read the plan of %s: %v", measured, err)
+			return reading{}, fmt.Errorf("read the plan of %s: %w", measured, err)
 		}
 		plans = append(plans, strings.Join(lines, "\n"))
 	}
 	if err := tx.Rollback(ctx); err != nil {
-		t.Fatalf("roll back a measurement of %s: %v", side, err)
+		return reading{}, fmt.Errorf("roll back a measurement of %s: %w", side, err)
 	}
 	taken, err := runReading(plans)
 	if err != nil {
-		t.Fatalf("%s: %v", side, err)
+		return reading{}, fmt.Errorf("%s: %w", side, err)
 	}
-	return taken
+	return taken, nil
 }
 
 // runReading is the reading of one run from the plans of its statements, in the order it sent
@@ -548,13 +502,12 @@ var settingsRecorded = []string{
 	"max_parallel_workers_per_gather",
 }
 
-func (r *Runner) logSettings(t *testing.T) {
-	t.Helper()
-	rows, err := r.conn.Query(context.Background(),
+func (r *Runner) logSettings(ctx context.Context, logf func(string, ...any)) error {
+	rows, err := r.conn.Query(ctx,
 		`select name, setting, coalesce(unit, '') from pg_settings where name = any($1) order by name`,
 		settingsRecorded)
 	if err != nil {
-		t.Fatalf("read the server settings: %v", err)
+		return fmt.Errorf("read the server settings: %w", err)
 	}
 	settings, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
 		var name, setting, unit string
@@ -564,7 +517,8 @@ func (r *Runner) logSettings(t *testing.T) {
 		return name + "=" + setting + unit, nil
 	})
 	if err != nil {
-		t.Fatalf("read the server settings: %v", err)
+		return fmt.Errorf("read the server settings: %w", err)
 	}
-	t.Logf("measurement cluster: %s", strings.Join(settings, " "))
+	logf("measurement cluster: %s", strings.Join(settings, " "))
+	return nil
 }

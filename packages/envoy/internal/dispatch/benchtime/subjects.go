@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -110,37 +109,45 @@ func (s Subjects) String() string {
 // bindSubjects reads every subject. A subject the database does not hold fails the run with what
 // was asked for: a measurement bound to a row that is not there measures nothing, and the
 // failure must say which part of the seed is missing rather than surface later as an empty plan.
-func bindSubjects(t *testing.T, conn *pgx.Conn) Subjects {
-	t.Helper()
-	ctx := context.Background()
+func bindSubjects(ctx context.Context, conn *pgx.Conn) (Subjects, error) {
 	var subjects Subjects
-	subjects.Project = one[string](t, conn, "the project holding the most issues", `
+	var err error
+	subjects.Project, err = one[string](ctx, conn, "the project holding the most issues", `
 		select i.project_key from issues i group by i.project_key order by count(*) desc, i.project_key limit 1`)
+	if err != nil {
+		return Subjects{}, err
+	}
 	// Children and blockers together, which is how #2177 picked the subject its table measured.
-	subjects.Issue = one[string](t, conn, "the most heavily linked issue of "+subjects.Project, `
+	subjects.Issue, err = one[string](ctx, conn, "the most heavily linked issue of "+subjects.Project, `
 		select i.key from issues i
 		where i.project_key = $1
 		order by (select count(*) from issues c where c.parent_key = i.key)
 		       + (select count(*) from issue_links l where l.issue_key = i.key) desc, i.key
 		limit 1`, subjects.Project)
-	subjects.AnchoredDocument = one[string](t, conn, "the document carrying the most anchored comments", `
+	if err != nil {
+		return Subjects{}, err
+	}
+	subjects.AnchoredDocument, err = one[string](ctx, conn, "the document carrying the most anchored comments", `
 		select (c.anchor->>'artifact_id')::uuid::text
 		from comments c
 		where c.anchor is not null and c.anchor->>'artifact_id' is not null
 		group by 1 order by count(*) desc limit 1`)
+	if err != nil {
+		return Subjects{}, err
+	}
 	rows, err := conn.Query(ctx, `
 		select distinct e.actor->>'id'
 		from events e where e.actor->>'kind' = 'session'
 		order by 1 limit 5`)
 	if err != nil {
-		t.Fatalf("read the sessions the agents list reads: %v", err)
+		return Subjects{}, fmt.Errorf("read the sessions the agents list reads: %w", err)
 	}
 	subjects.Sessions, err = pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		t.Fatalf("read the sessions the agents list reads: %v", err)
+		return Subjects{}, fmt.Errorf("read the sessions the agents list reads: %w", err)
 	}
 	if len(subjects.Sessions) == 0 {
-		t.Fatal("the database holds no event written by a session, so the agents list has no subject")
+		return Subjects{}, errors.New("the database holds no event written by a session, so the agents list has no subject")
 	}
 	// The vector and its model come from the one embeddings row, read by its primary key, so the
 	// model is the one that embedded this vector rather than whichever row a scan met first.
@@ -150,36 +157,45 @@ func bindSubjects(t *testing.T, conn *pgx.Conn) Subjects {
 		where e.kind = 'issue' and e.id = $1 and e.embedding is not null and e.model is not null`,
 		subjects.Issue).Scan(&subjects.QueryVector, &subjects.EmbeddingModel); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			t.Fatalf("%s has no embedding, so no meaning arm has a query vector", subjects.Issue)
+			return Subjects{}, fmt.Errorf("%s has no embedding, so no meaning arm has a query vector", subjects.Issue)
 		}
-		t.Fatalf("read %s's embedding: %v", subjects.Issue, err)
+		return Subjects{}, fmt.Errorf("read %s's embedding: %w", subjects.Issue, err)
 	}
-	subjects.RareWord = word(t, conn, subjects.Project, "the rarest", `
+	subjects.RareWord, err = word(ctx, conn, subjects.Project, "the rarest", `
 		select s.lexeme from search_term_stats s
 		where s.project_key = $1 and s.ndoc >= $2 order by s.ndoc, s.lexeme limit 1`, rareWordFloor)
-	subjects.MediumWord = word(t, conn, subjects.Project, "a middling", `
+	if err != nil {
+		return Subjects{}, err
+	}
+	subjects.MediumWord, err = word(ctx, conn, subjects.Project, "a middling", `
 		select s.lexeme from search_term_stats s
 		where s.project_key = $1 and s.ndoc >= $2 order by s.ndoc, s.lexeme limit 1`, mediumWordFloor)
-	subjects.CommonWord = word(t, conn, subjects.Project, "the commonest", `
+	if err != nil {
+		return Subjects{}, err
+	}
+	subjects.CommonWord, err = word(ctx, conn, subjects.Project, "the commonest", `
 		select s.lexeme from search_term_stats s
 		where s.project_key = $1 and s.ndoc >= $2 order by s.ndoc desc, s.lexeme limit 1`, 0)
+	if err != nil {
+		return Subjects{}, err
+	}
 	probeRows, err := conn.Query(ctx, `
 		select s.lexeme from search_term_stats s
 		where s.project_key = $1 and s.ndoc >= $2 order by s.ndoc, s.lexeme limit $3`,
 		subjects.Project, rareWordFloor, probeLexemeCount)
 	if err != nil {
-		t.Fatalf("read %s's rarest words: %v", subjects.Project, err)
+		return Subjects{}, fmt.Errorf("read %s's rarest words: %w", subjects.Project, err)
 	}
 	subjects.ProbeLexemes, err = pgx.CollectRows(probeRows, pgx.RowTo[string])
 	if err != nil {
-		t.Fatalf("read %s's rarest words: %v", subjects.Project, err)
+		return Subjects{}, fmt.Errorf("read %s's rarest words: %w", subjects.Project, err)
 	}
 	if len(subjects.ProbeLexemes) < probeLexemeCount {
-		t.Fatalf("%s holds %d words in at least %d of its items, and the probe's subject is %d: the term statistics of this database are not the seed's",
+		return Subjects{}, fmt.Errorf("%s holds %d words in at least %d of its items, and the probe's subject is %d: the term statistics of this database are not the seed's",
 			subjects.Project, len(subjects.ProbeLexemes), rareWordFloor, probeLexemeCount)
 	}
-	subjects.AnswersSince, subjects.AnswerSessions = answerSubjects(t, conn)
-	return subjects
+	subjects.AnswersSince, subjects.AnswerSessions, err = answerSubjects(ctx, conn)
+	return subjects, err
 }
 
 // answerSubjects reads the agents' answers read's subjects by the rule the seed's report prints
@@ -187,14 +203,13 @@ func bindSubjects(t *testing.T, conn *pgx.Conn) Subjects {
 // holds no delivery, or too few sessions for the three, is one seeded before the seed wrote
 // deliveries, and the run fails, as for every other subject, rather than measure a read that
 // lists nothing.
-func answerSubjects(t *testing.T, conn *pgx.Conn) (time.Time, []AnswerSession) {
-	t.Helper()
-	answers, err := answerswindow.Read(context.Background(), conn)
+func answerSubjects(ctx context.Context, conn *pgx.Conn) (time.Time, []AnswerSession, error) {
+	answers, err := answerswindow.Read(ctx, conn)
 	if err != nil {
-		t.Fatalf("read the agents' answers read's window and sessions: %v", err)
+		return time.Time{}, nil, fmt.Errorf("read the agents' answers read's window and sessions: %w", err)
 	}
 	if answers.Since.IsZero() {
-		t.Fatal("the database holds no event that delivers a person's words to a session, so the agents' answers read has no window: " +
+		return time.Time{}, nil, errors.New("the database holds no event that delivers a person's words to a session, so the agents' answers read has no window: " +
 			"it was seeded before cmd/dispatch-seed wrote deliveries, or by another tool; seed it again with this checkout's cmd/dispatch-seed")
 	}
 	sessions := []AnswerSession{
@@ -204,33 +219,31 @@ func answerSubjects(t *testing.T, conn *pgx.Conn) (time.Time, []AnswerSession) {
 	}
 	for _, session := range sessions {
 		if session.Session == "" {
-			t.Fatalf("%s for the agents' answers read is missing: the database was seeded before cmd/dispatch-seed wrote deliveries, or at a scale too small for three sessions; seed it again with this checkout's cmd/dispatch-seed",
+			return time.Time{}, nil, fmt.Errorf("%s for the agents' answers read is missing: the database was seeded before cmd/dispatch-seed wrote deliveries, or at a scale too small for three sessions; seed it again with this checkout's cmd/dispatch-seed",
 				session.Name)
 		}
 	}
-	return answers.Since, sessions
+	return answers.Since, sessions, nil
 }
 
 // word reads one of the three frequencies. A project whose term statistics are not built has no
 // row at any floor, which is a seeded database the refresh never ran on: the measurement would
 // then search a word of its own choosing, so the run fails instead.
-func word(t *testing.T, conn *pgx.Conn, project, which, statement string, floor int) string {
-	t.Helper()
-	return one[string](t, conn,
+func word(ctx context.Context, conn *pgx.Conn, project, which, statement string, floor int) (string, error) {
+	return one[string](ctx, conn,
 		fmt.Sprintf("%s word of %s, one in at least %d of its items", which, project, floor),
 		statement, project, floor)
 }
 
 // one reads a subject that is exactly one value. A statement answering no row names the subject
 // it was looking for.
-func one[T any](t *testing.T, conn *pgx.Conn, what, statement string, args ...any) T {
-	t.Helper()
+func one[T any](ctx context.Context, conn *pgx.Conn, what, statement string, args ...any) (T, error) {
 	var value T
-	if err := conn.QueryRow(context.Background(), statement, args...).Scan(&value); err != nil {
+	if err := conn.QueryRow(ctx, statement, args...).Scan(&value); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			t.Fatalf("the database answers no row for %s; is it the database cmd/dispatch-seed filled?", what)
+			return value, fmt.Errorf("the database answers no row for %s; is it the database cmd/dispatch-seed filled?", what)
 		}
-		t.Fatalf("read %s: %v", what, err)
+		return value, fmt.Errorf("read %s: %w", what, err)
 	}
-	return value
+	return value, nil
 }

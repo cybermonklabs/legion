@@ -9,11 +9,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// --inbox-reader gives one login an Inbox of a heavy reader's size at every --scale, for the
-// server benchmark of the Inbox's one read (TestMeInboxNoSlowerOnSeededCorpus in package api,
-// INFRA-1152's plan, task A5). The sizes are the sources the plan names: about 600 Inbox threads
-// (user_threads_inbox rows), 1,000 dismissed threads (api/inbox_dismissed_scale_test.go) and 179
-// open asks (the performance research).
+// --inbox-reader gives one login a heavy reader's Inbox at every --scale for
+// the corpus-measure inbox-speed operation.
 const (
 	// inboxReaderAsksOfEachType open asks wait on the reader for each of the three ask types: a
 	// question, a decision (a document's ask block) and an approval request.

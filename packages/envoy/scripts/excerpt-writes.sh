@@ -10,13 +10,13 @@
 # the text of the first paragraph that cites an issue, so it changes that one mention's excerpt.
 # For each of the two it reads the document's mention rows of refs the version wrote (each row
 # whose xmin moved) and how far n_tup_upd, n_tup_hot_upd and n_dead_tup of refs moved
-# (pg_stat_user_tables). Once the base server has stopped it runs TestExcerptStatementPlans
-# (internal/dispatch/refs) from the head commit's tree on the same database, which, while the
+# (pg_stat_user_tables). Once the base server has stopped it runs `refs-measure --excerpt-plans`
+# from the head commit's tree on the same database, which, while the
 # database is still at the base schema, prints the before side: the plans of main's
 # MarkStaleExcerpts and of main's StoredExcerpts of the most cited issue. On the head server, once
 # its two versions are measured, it settles some of the seed's documents and writes a day of
 # versions to them through the same API (below). Once that server has stopped it runs
-# `analyze refs, artifact_versions`, and then the test again, which prints the after side: the
+# `analyze refs, artifact_versions`, and then the command again, which prints the after side: the
 # plans of MarkStaleExcerpts' list of the documents its walk owes, of its mark of one document and
 # of this build's StoredExcerpts of the most cited issue, and, run once, the plan of main's
 # MarkStaleExcerpts as the previous build runs it on that schema at a rollback.
@@ -68,6 +68,7 @@
 # ./cmd/dispatch-seed of the base commit, each from packages/envoy of its tree, with
 # GOTOOLCHAIN=auto. The seed is the base commit's, so it migrates the new database to the base
 # schema itself.
+# The excerpt plans use `bazel run` in the head tree, with `timeout` to bound the command.
 #
 # Each server runs with header identity (X-Dispatch-User, trusted), NATS disabled, a fixed agent
 # token that is no credential, DISPATCH_TEST_HOOKS=1 and DISPATCH_TEST_HOLD_DECISIONS_STEP=1 (the
@@ -168,11 +169,11 @@
 # exists, no reference_excerpt_owed row of it is above its freshness (reference_excerpt_freshness,
 # missing read as 0); then it waits for the counters to hold still, so each reading spans the write
 # and its drains. Its lines name the side base-large and head-large. It writes no day of versions,
-# and runs no `analyze` and no TestExcerptStatementPlans.
+# and runs no `analyze` and no excerpt plans.
 #
 # Every step prints what it does as an `excerpt-writes:` line. At the end the script prints the
 # result table again, under a line naming its columns, and exits 0 only when every step ran. A
-# failure of any step, a test failure among them, exits non-zero after printing the table as far
+# failure of any step exits non-zero after printing the table as far
 # as it got and naming the step that failed; the logs stay under the scratch disk.
 #
 # Repair mode (--repair) uses the same isolated PostgreSQL 18, durability/memory settings, BASE
@@ -194,8 +195,8 @@
 # the same insertion and exact event stamp while HEAD does fewer UPDATEs than BASE. Creation
 # must likewise lose its ready excerpt UPDATEs. BASE's N is the saving criterion's negative
 # control. This is no forecast of a production window.
-# Repair mode writes no day of versions and invokes only the explicit repair insertion-plan
-# branch of TestExcerptStatementPlans after both servers stop. Its SQL and fixtures roll back.
+# Repair mode writes no day of versions and invokes `refs-measure --repair-plans`
+# after both servers stop. Its SQL and fixtures roll back.
 set -euo pipefail
 
 usage() {
@@ -389,6 +390,11 @@ readonly list_items
 for tool in go git tar curl jq psql createdb pg_isready python3 legion-testpg comm; do
   command -v "$tool" >/dev/null || { printf 'excerpt-writes: %s is required\n' "$tool" >&2; exit 1; }
 done
+if ((!large || repair)); then
+  for tool in bazel timeout; do
+    command -v "$tool" >/dev/null || fail "$tool is required for excerpt plans"
+  done
+fi
 
 # The day of versions waits for its requests one at a time with wait -n -p, which bash has from 5.1.
 if ((BASH_VERSINFO[0] < 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] < 1))); then
@@ -1175,20 +1181,22 @@ day_of_versions() {
   settle "after the day of versions on the $server_side server"
 }
 
-# plans runs TestExcerptStatementPlans from the head tree on the database, its output to a file
-# and to the log, and fails unless it passed and printed a row of the side the schema holds.
+# plans runs refs-measure from the head tree and requires a reading of the expected side.
 plans() {
-  local side=$1 output="$scratch/plans-$1.log" status
-  step "run TestExcerptStatementPlans from the head tree on the database, the $side side"
-  # The test's own status, read from PIPESTATUS: tee's would say only that the file was written.
-  set +e
-  (cd "$head_tree/packages/envoy" && DISPATCH_BENCH_DATABASE_URL="$database_url" \
-    go test -count=1 -v -timeout 2h -run '^TestExcerptStatementPlans$' ./internal/dispatch/refs/) 2>&1 | tee "$output"
-  status=${PIPESTATUS[0]}
-  set -e
-  ((status == 0)) || fail "TestExcerptStatementPlans failed (status $status); $output holds its output"
+  local side=$1 output="$scratch/plans-$1.log"
+  local -a statuses
+  step "run refs-measure from the head tree on the database, the $side side"
+  if (cd "$head_tree" &&
+    bazel run --run_under="timeout 2h" //packages/envoy/cmd/refs-measure -- \
+      --database-url "$database_url" --excerpt-plans) 2>&1 | tee "$output"; then
+    statuses=("${PIPESTATUS[@]}")
+  else
+    statuses=("${PIPESTATUS[@]}")
+  fi
+  ((statuses[0] == 0 && statuses[1] == 0)) ||
+    fail "refs-measure or tee failed (statuses ${statuses[*]}); $output holds its output"
   grep -q "reference excerpts: .*: the $side text, " "$output" ||
-    fail "TestExcerptStatementPlans printed no row of the $side side; $output holds its output"
+    fail "refs-measure printed no row of the $side side; $output holds its output"
 }
 
 # Repair-only protocol controls run against real PostgreSQL and real HTTP servers. The empty
@@ -1578,12 +1586,12 @@ repair_compare() {
 }
 
 repair_plans() {
-  local output="$scratch/plans-repair.log" MEASUREMENT_DSN=$database_url
+  local output="$scratch/plans-repair.log"
   local -a statuses
   step "explain actual production generic/ready insertions with bound values and forced generic plans"
-  if (cd "$head_tree/packages/envoy" &&
-    DISPATCH_BENCH_DATABASE_URL="$MEASUREMENT_DSN" DISPATCH_EXCERPT_REPAIR_PLANS=1 \
-      go test -count=1 -v -run '^TestExcerptStatementPlans$' ./internal/dispatch/refs/) 2>&1 | tee "$output"; then
+  if (cd "$head_tree" &&
+    bazel run --run_under="timeout 10m" //packages/envoy/cmd/refs-measure -- \
+      --database-url "$database_url" --repair-plans) 2>&1 | tee "$output"; then
     statuses=("${PIPESTATUS[@]}")
   else
     statuses=("${PIPESTATUS[@]}")
@@ -1640,7 +1648,7 @@ measure base "$base_sha"
 step "stop the base server"
 stop_server
 if ((large)); then
-  printf 'excerpt-writes: --large runs no TestExcerptStatementPlans\n'
+  printf 'excerpt-writes: --large reads no before excerpt plans\n'
 else
   plans before
 fi
@@ -1666,14 +1674,14 @@ if ((large)); then
 fi
 measure head "$head_sha"
 if ((large)); then
-  printf 'excerpt-writes: --large writes no day of versions: it runs no TestExcerptStatementPlans, whose after side the day is for\n'
+  printf 'excerpt-writes: --large writes no day of versions: it reads no after excerpt plans\n'
 else
   day_of_versions
 fi
 step "stop the head server"
 stop_server
 if ((large)); then
-  printf 'excerpt-writes: --large runs no analyze and no TestExcerptStatementPlans\n'
+  printf 'excerpt-writes: --large runs no analyze and reads no after excerpt plans\n'
 else
   step "analyze refs and artifact_versions"
   # Production's autovacuum keeps the planner's statistics of refs and artifact_versions, which the

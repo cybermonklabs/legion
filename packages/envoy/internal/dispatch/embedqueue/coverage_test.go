@@ -29,13 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The identities the coverage tests configure: one place's, and another's a row may carry from
-// before a switch or from the other side of a rolling deploy.
-const (
-	configuredIdentity = "azure:example.services.ai.azure.com/embed-v-4-0"
-	foreignIdentity    = embed.BedrockModel
-)
-
 // placeEmbedder is a fake embedder of a chosen identity: every text embeds, and every call is
 // recorded, so a test can tell which identity a stored vector came from and count calls.
 type placeEmbedder struct {

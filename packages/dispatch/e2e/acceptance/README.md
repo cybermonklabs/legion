@@ -410,8 +410,8 @@ answer within 75 ms at p90, the lab's stand-in for production's 200 ms. It runs 
 Go, Bun and Playwright's Chromium are installed, a build Job, with `DISPATCH_TEST_DATABASE_URL`
 naming a loopback Postgres server, from `packages/dispatch`:
 
-1. `TestWriteTheListCorpusForABrowser` (`packages/envoy/internal/dispatch/api`) writes the corpus
-   and fills `priority_members` into a database of the run's own and leaves it there;
+1. With Bazel, `corpus-measure browser-list-corpus` writes the corpus and fills
+   `priority_members` in a database of the run's own and leaves it there;
 2. `e2e/harness-up.ts` serves it through `e2e/run-server.sh`, over the web app the script builds,
    with the server's access log in a file of the run, and the last open issue of `priority-01` in
    the server's order is given an assignee no other issue has;

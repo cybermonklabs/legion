@@ -8,7 +8,6 @@ cmd/dispatch/attribute_removal_test.go 1
 cmd/dispatch/awareness_flood_multiprocess_test.go 2
 cmd/dispatch/awareness_many_sockets_multiprocess_test.go 2
 cmd/dispatch/connection_budget_test.go 1
-cmd/dispatch/coverage_fill_scale_test.go 1
 cmd/dispatch/decision_census_test.go 3
 cmd/dispatch/defect_causes_test.go 1
 cmd/dispatch/document_gone_test.go 2

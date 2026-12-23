@@ -12,10 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -70,18 +67,6 @@ func (s documentSearchStatement) oracleArgs() []any {
 		return s.oracleArguments
 	}
 	return s.arguments
-}
-
-// documentSearchSeen is the acting credential, the caller's viewer and the snippet-origin flag and
-// cut every statement of this build binds after its own parameters (refs.VisibilityArg,
-// access.VisibilityArgument, appendSearchOrigins): these reads act for a credential that proves no
-// author, which is what a read of a corpus holding no author-private node answers for anyone, for
-// the server's viewer, which sees every project, and request no display trees. Search's own two
-// statements take them from searchQueryArguments; the related-item check's four are bound by hand
-// here, as the check binds them.
-func documentSearchSeen() []any {
-	return appendSearchOrigins(context.Background(),
-		[]any{refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(everyProjectViewer)}, false)
 }
 
 // documentSearchFixture is the corpus of R1's plan and equality tests: one project whose
@@ -209,7 +194,7 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 		{
 			name:      "search, keywords only",
 			statement: present.keyword,
-			oracle:    mainSearchQuery,
+			oracle:    oldSearchSQL().searchKeyword,
 			arguments: searchArguments,
 			// main's text takes the eight parameters it knew.
 			oracleArguments: mainSearchArguments,
@@ -234,7 +219,7 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 		{
 			name:            "the related-item check's keyword stage",
 			statement:       relatedKeywordQuery,
-			oracle:          mainRelatedKeywordQuery,
+			oracle:          oldSearchSQL().relatedKeyword,
 			arguments:       slices.Concat(relatedKeyword, documentSearchSeen()),
 			oracleArguments: relatedKeyword,
 			holds:           documents,
