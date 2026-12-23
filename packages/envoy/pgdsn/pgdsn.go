@@ -122,7 +122,6 @@ func Refusal(setting, dsn string) error {
 	return nil
 }
 
-// refusal is the shape Refusal refuses a DSN for, or kept.
 type refusal int
 
 const (
@@ -138,14 +137,6 @@ const (
 	databaseHoldsAt
 )
 
-// refusalOf is the shape Refusal refuses dsn for, or kept. A URL is a value that begins, at its
-// first byte, with a lower-case postgres:// or postgresql://, as pgx reads one (parseURLSettings),
-// read for an "@" past its user part and then, decoded (urlSettings), for its printed values; any
-// other value that begins, after leading space, with "postgres:" or "postgresql:" in any case is
-// a mistyped scheme; and any other value is a keyword DSN, read as pgx reads one
-// (keywordSettings), refused for a key that is no keyword's shape and then for its printed values.
-// A URL's query is refused, before its printed values, for a key that is no keyword's shape.
-// Both forms' printed values are held to the one rule set (printedRefusal).
 func refusalOf(dsn string) refusal {
 	if _, _, _, isURL := cutURL(dsn); isURL {
 		if atPastUserinfo(dsn) {
@@ -171,18 +162,6 @@ func refusalOf(dsn string) refusal {
 	return printedRefusal(settings)
 }
 
-// printedRefusal is the shape settings are refused for by the values pgx's connect error or the
-// server prints, or kept. A password (password, sslpassword) is read by no rule: pgx prints
-// neither, and ConnectError masks a password where one prints. The four values the connect error
-// names and the server echoes are each held to their own rules: the user, the database (dbname or
-// database, which pgx reads alike), the host and the hostaddr. One of them holding "://" anywhere
-// is a URL (valueHoldsURL); a user holding ":" stands a password after the user name
-// (userHoldsColon); a host or hostaddr that is no host list (hostList) stands a credential before
-// or in the host (hostHoldsCredential); a database holding "@" stands a user name and password
-// before a host (databaseHoldsAt). Every other key's value is refused only when it holds a URL with
-// a user name or a password (urlCredential, valueHoldsURLCredential): the server echoes a runtime
-// parameter's value it refuses, as a keyword or inside options, and a URL without one
-// (`application_name=https://ci.example/run/1`) loads.
 func printedRefusal(settings []keywordSetting) refusal {
 	for _, setting := range settings {
 		key, value := setting.key, setting.value
@@ -210,17 +189,8 @@ func printedRefusal(settings []keywordSetting) refusal {
 	return kept
 }
 
-// urlCredential is a URL with a user name or a password in a value: "://", then an "@" anywhere
-// after it. Nothing ends it: a password holding a "/", "?" or "#" ends url.Parse's authority
-// early, its tail read as the path, query or fragment, pgx decodes a password's %20 and %2F before
-// the value reaches the server, and a tab or a quoted or escaped space stands in a value as
-// written, so the "@" after any of them is still the URL's user info's.
 var urlCredential = regexp.MustCompile(`(?s)://.*@`)
 
-// hostList says whether value reads as a host list pgx dials and no credential stands in: no "@"
-// or "=" anywhere, and a ":" only in an entry (pgx splits the list at ",") that is a socket
-// directory, which begins with "/" (a Cloud SQL socket, `/cloudsql/acme-postgres:us-central1:db`),
-// or an IP address (an IPv6 one, `::1`, `fe80::1%eth0`).
 func hostList(value string) bool {
 	if strings.ContainsAny(value, "@=") {
 		return false
@@ -236,23 +206,10 @@ func hostList(value string) bool {
 	return true
 }
 
-// keywordShape is the shape of every libpq keyword and Postgres parameter name: ASCII letters,
-// digits, "_" and ".", and after the first character "$", which Postgres takes in a custom
-// setting's name (guc.c's valid_custom_variable_name). A name holding a letter outside ASCII
-// (`app.naïve`), which guc.c's own check admits, is refused as libpq refuses it, since libpq is
-// the rule every split of this repository's DSN readers holds to (pg-url.json).
 var keywordShape = regexp.MustCompile(`^[A-Za-z0-9_.][A-Za-z0-9_.$]*$`)
 
-// keywordSetting is one key=value pair of a DSN as pgx reads it: of a keyword DSN
-// (keywordSettings), or of a URL, its user info, host list, database and query each read as the
-// keyword it stands for (urlSettings).
 type keywordSetting struct{ key, value string }
 
-// keywordSettings reads dsn's key=value pairs as pgx does (parseKeywordValueSettings): leading
-// ASCII space dropped, each key the text up to the next "=" with ASCII space trimmed, each value
-// up to the next ASCII space, or single-quoted, with a backslash taking the next character
-// literally. Text with no "=" left is one more key, as the shape check reads it; pgx refuses it.
-// The read stops at a quoted value with no closing quote, which pgx refuses too.
 func keywordSettings(dsn string) []keywordSetting {
 	const space = " \t\n\r\v\f"
 	var settings []keywordSetting
@@ -297,12 +254,6 @@ func keywordSettings(dsn string) []keywordSetting {
 	return settings
 }
 
-// urlSettings reads the URL dsn's settings as pgx does (parseURLSettings), each percent-decoded:
-// the user and the password of its user info (cutURL's, split at its first ":"), its host list
-// (each entry up to a ":", "/", "?" or "," outside brackets, an IPv6 address in brackets, a port
-// after a ":" left out), the database its path names up to a "?", and every key=value pair of its
-// query, split at "&" and then at "=". A part that does not decode is read as written: pgx
-// refuses such a DSN, and ConnectError prints none of it.
 func urlSettings(dsn string) []keywordSetting {
 	userinfo, hasUserinfo, rest, _ := cutURL(dsn)
 	var settings []keywordSetting
@@ -345,9 +296,6 @@ func urlSettings(dsn string) []keywordSetting {
 		}
 	}
 	if query, ok := strings.CutPrefix(rest, "?"); ok && query != "" {
-		// pgx reads pairs until nothing is left after an "&", so one "&" at the end ends the query
-		// (`?sslmode=disable&`); two in a row, or one in the middle with nothing before the next,
-		// pgx refuses as a pair with no "=".
 		for _, pair := range strings.Split(strings.TrimSuffix(query, "&"), "&") {
 			key, value, _ := strings.Cut(pair, "=")
 			settings = append(settings, keywordSetting{urlDecoded(key), urlDecoded(value)})
@@ -356,9 +304,6 @@ func urlSettings(dsn string) []keywordSetting {
 	return settings
 }
 
-// urlDecoded is part, a URL DSN's, decoded as pgx's uriDecode decodes it: the spaces at its ends
-// dropped (`?x=1& user=…`, `?user =…` and `?host= ::1` name the user and the host), then
-// percent-decoded ("+" is no space), or as written, its ends dropped, where it does not decode.
 func urlDecoded(part string) string {
 	part = strings.Trim(part, " ")
 	if decoded, err := url.PathUnescape(part); err == nil {
@@ -367,31 +312,11 @@ func urlDecoded(part string) string {
 	return part
 }
 
-// atPastUserinfo reports whether dsn is a postgres:// or postgresql:// URL holding an unencoded "@"
-// after pgx's user part. pgx, like libpq, ends the userinfo at the first "@" before the first "/"
-// (parseURLSettings), and only a "/" stops that search. So a password holding an "@" leaves the
-// rest of itself after that first "@": in the host list (`postgres://u:<head>@<tail>@db/x`), in the
-// database (`postgres://u:<head>@<tail>/<more>@db/x`) or in the query (`…@<tail>?k=<more>@db/x`).
-// A password holding a "/" ends the search before its own "@", so pgx reads no userinfo at all,
-// the user name and the password's head as the host and the port, and the rest as the database or
-// the query (`postgres://u:4821/<tail>@db/x`). Either way an unencoded "@" stands after pgx's user
-// part, which is what this reads: every "@" after the userinfo pgx cuts, or every "@" when it cuts
-// none. A query value holding an "@" (`?user=sa@project.iam`) and a database name holding one are
-// refused too: the rule cannot tell them from a password's tail. %40 serves a query value, since
-// pgx decodes it; a database name holding an "@", written either way, is refused all the same
-// (databaseHoldsAt). A "?" or "#" in a password stands before its "@", which pgx reads as the
-// password's.
 func atPastUserinfo(dsn string) bool {
 	_, _, rest, isURL := cutURL(dsn)
 	return isURL && strings.Contains(rest, "@")
 }
 
-// cutURL is dsn cut as pgx cuts a URL (parseURLSettings): whether it is one, a value that begins
-// at its first byte with a lower-case postgres:// or postgresql://; its user info, the text after
-// the scheme up to the first "@" ahead of the first "/", and whether it has one (only a "/" stops
-// that search); and the rest, after that "@", or after the scheme when it has none. It is the one
-// cut refusalOf, atPastUserinfo, urlSettings, URLHasPassword and dsnSecrets read, so they cannot
-// disagree on where the user info ends.
 func cutURL(dsn string) (userinfo string, hasUserinfo bool, rest string, isURL bool) {
 	rest, isURL = strings.CutPrefix(dsn, "postgresql://")
 	if !isURL {
@@ -502,11 +427,8 @@ func ConnectError(setting, dsn string, err error) error {
 	return &connectError{text: fmt.Sprintf("connect to Postgres at %s: %s", address, redactPassword(err.Error(), append(dsnSecrets(dsn), password))), err: err}
 }
 
-// spilledAddress is how ConnectError names the Postgres of a DSN it cannot show without a
-// credential.
 const spilledAddress = "the configured Postgres"
 
-// connectError is ConnectError's error: its text, and the driver's error it stands for.
 type connectError struct {
 	text string
 	err  error
@@ -515,27 +437,6 @@ type connectError struct {
 func (e *connectError) Error() string { return e.text }
 func (e *connectError) Unwrap() error { return e.err }
 
-// redactPassword hides a password where a driver would print one. First it masks each of secrets,
-// the passwords the DSN carries as pgx read them (dsnSecrets, and the password pgx's parse found,
-// which PGPASSWORD may set), wherever one follows a password= (in any case, with space around the
-// "=" or not) or stands between the : and @ of a URL. Only in those positions: a password equal to
-// the user or the database name is the ordinary devbox DSN (user, password and database all
-// `legion`), and blanking every occurrence would hide the fields an operator reads to diagnose a
-// refusal. Then, after every password= left, it masks the value that follows, read by libpq's own
-// rules (passwordSetting), so a keyword DSN missing a space (`user=apppassword=<secret>`, a user
-// name pgx and the server print whole) shows none of it:
-//   - a value in single quotes, whole, to its closing quote, two single quotes in a row and a
-//     backslash each taking the next character (`password='<secret>'`), or to the end of the text
-//     when no quote closes it, and a value in double quotes alike;
-//   - an unquoted value, a backslash taking the next character, to the next space, quote or
-//     backtick (`password=<secret>`, as the server's `role "…password=<secret>"` and pgx's
-//     “ `user=…password=<secret>` “ end it);
-//   - and when more of the value follows that value, after one quote or more or a backtick
-//     (`password=zq'<secret>`, and two quotes in a row before it) or straight after a closing quote
-//     (`password='zq'<secret>`), everything after it, to the end of the text.
-//
-// A secret pgx read with an escaped space (`user=apppassword=zq\ <secret>`, printed as
-// `apppassword=zq <secret>`) is masked whole by the first step.
 func redactPassword(detail string, secrets []string) string {
 	for _, secret := range secrets {
 		if secret == "" {
@@ -548,17 +449,8 @@ func redactPassword(detail string, secrets []string) string {
 	return passwordSetting.ReplaceAllString(detail, "${1}xxxxx")
 }
 
-// passwordSetting is a password= and the value redactPassword masks after it, read by libpq's
-// rules: a single-quoted run (two single quotes in a row or a backslash taking the next
-// character), a double-quoted one alike, or an unquoted run, a backslash taking the next
-// character, to a space, quote or backtick; and, when more of the value follows the run (a value
-// character, after quotes or a backtick or none), the rest of the text.
 var passwordSetting = regexp.MustCompile(`(?i)(password\s*=\s*)(?:'(?:''|\\[\s\S]|[^'\\])*'?|"(?:""|\\[\s\S]|[^"\\])*"?|(?:\\[\s\S]|[^\s'"` + "`" + `\\])*)(?:['"` + "`" + `]*[^\s'"` + "`" + `][\s\S]*)?`)
 
-// dsnSecrets is every password dsn carries, as pgx reads it: its password and sslpassword (a
-// keyword DSN's values, or a URL's user info password and query values, decoded), and the rest of
-// any other value after a password= in it (`user=apppassword=<secret>`, a user missing the space
-// before password=), which pgx and the server print as part of the user or the database.
 func dsnSecrets(dsn string) []string {
 	settings := keywordSettings(dsn)
 	if _, _, _, isURL := cutURL(dsn); isURL {
@@ -576,19 +468,12 @@ func dsnSecrets(dsn string) []string {
 	return secrets
 }
 
-// isPasswordKey reports whether key names a Postgres DSN setting whose value holds a password.
 func isPasswordKey(key string) bool {
 	return key == "password" || key == "sslpassword"
 }
 
-// embeddedPassword is a password= inside another setting's value, as passwordSetting reads one.
 var embeddedPassword = regexp.MustCompile(`(?i)password\s*=\s*`)
 
-// target reads the address a DSN points at and the password it carries. pgx understands both the
-// URL and the keyword/value forms; url.Parse answers when pgx's parse fails here though the failure
-// ConnectError reports is another (a pool or a ping), so even then the operator learns the host.
-// Neither reads part of a password as the host: they differ only for a DSN Refusal refuses, which
-// ConnectError names before it asks target.
 func target(dsn string) (string, string) {
 	if config, err := pgconn.ParseConfig(dsn); err == nil && config.Host != "" {
 		return net.JoinHostPort(config.Host, strconv.Itoa(int(config.Port))), config.Password

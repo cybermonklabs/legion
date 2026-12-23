@@ -24,6 +24,7 @@ fixture_proof_test makes one entry script that judges committed fixtures a test:
 load("@dispatch_build_pins//:pins.bzl", "PINS")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load("//packages/envoy/scripts:defs.bzl", "dispatch_release_source")
+load(":composed-readers.bzl", "composed_readers")
 
 _DRIVER = "//packages/daemon/internal/daemon:rig_binary"
 _NATS_SERVER = "//bazel/tools:nats_server_2_15_4"
@@ -164,6 +165,17 @@ def live_proofs():
             envoy = _DAEMON_PROOF_ENVOY.get(script, []),
             tools = ["gh", "git", "tmux"],
         )
+    composed_readers()
+    daemon_proof_test(
+        script = "composed-workflows.sh",
+        size = "medium",
+        deadline = _DEADLINES["medium"],
+        envoy = ["LEGION_TEST_BUILD_DISPATCH"],
+        tools = ["gh", "git", "jq", "tmux"],
+        data = [":composed_previous"],
+        env = {"LEGION_E2E_COMPOSED_BUILD": _runfile(":composed_previous")},
+        cli = True,
+    )
     fixture_proof_test(
         script = "consumer-lag-judge-fixtures.sh",
         judges = ["consumer-lag-judge.sh", "consumer-lag-sample.sh"],
