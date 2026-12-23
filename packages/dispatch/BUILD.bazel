@@ -1114,7 +1114,7 @@ bun_script_test(
         "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
         "--",
         "e2e/layout-shard-run.sh",
-        "--shard=1/2",
+        "--shard=1/3",
         "--project=chromium-layout",
     ],
     data = _LAYOUT_DATA,
@@ -1146,7 +1146,7 @@ bun_script_test(
         "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
         "--",
         "e2e/layout-shard-run.sh",
-        "--shard=2/2",
+        "--shard=2/3",
         "--project=chromium-layout",
     ],
     data = _LAYOUT_DATA,
@@ -1165,11 +1165,44 @@ bun_script_test(
     tools = _HOST_BROWSER_TOOLS,
 )
 
+bun_script_test(
+    name = "e2e_layout_shard_3",
+    size = "medium",
+    before = _HOST_BROWSER_BEFORE,
+    command = [
+        "../../.github/scripts/dispatch-browser-run-identity.sh",
+        "../../.github/scripts/dispatch-browser-built-inputs.sh",
+        "--web-dist",
+        "$(rlocationpath :web_dist)",
+        "--binaries",
+        "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
+        "--",
+        "e2e/layout-shard-run.sh",
+        "--shard=3/3",
+        "--project=chromium-layout",
+    ],
+    data = _LAYOUT_DATA,
+    deadline = 285,
+    directory = "packages/dispatch",
+    env_inherit = _SEALED_BROWSER_ENV,
+    overlay = API_GENERATED,
+    tags = [
+        "browser",
+        "cpu:16",
+        "e2e-lane:layout",
+        "e2e-shard:3",
+        "exclusive-if-local",
+        "x86_64",
+    ],
+    tools = _HOST_BROWSER_TOOLS,
+)
+
 test_suite(
     name = "e2e_layout",
     tests = [
         ":e2e_layout_shard_1",
         ":e2e_layout_shard_2",
+        ":e2e_layout_shard_3",
     ],
 )
 
