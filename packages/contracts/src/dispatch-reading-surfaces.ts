@@ -64,7 +64,6 @@ export type DispatchReadingSurface =
   | "ask-thread-reply"
   | "define-agent-answer"
   | "inbox-ask-row"
-  | "inbox-reply-row"
   | "inbox-control-name"
   | "approval-ask-question"
   | "inbox-thread-turn"
@@ -836,13 +835,6 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     record: true,
     rendered: true,
     surface: "inbox-ask-row",
-  },
-  {
-    files: ["packages/dispatch/web/src/features/inbox/CompactInboxRow.tsx"],
-    reach: "/, an Inbox thread row's latest reply preview",
-    record: true,
-    rendered: true,
-    surface: "inbox-reply-row",
   },
   {
     files: [

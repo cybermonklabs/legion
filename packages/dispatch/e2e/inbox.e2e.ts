@@ -2084,16 +2084,13 @@ test("on a phone a question is asked back, another snoozed and a third declined 
 // @webkit: The Playwright configuration's focused-control-removal clause covers Un-snooze going
 // below; the doc of `components/focus-place.ts` states the hand-off rule.
 // SLOW(>=2s): seed an agent and a snoozed ask, receive its unsnooze, then show another tab's sidebar.
-test("a filter link opened in another tab does not hand focus on when the sidebar narrows the Inbox after a live update @webkit", async ({
+test("a chip clicked with nothing taken off hands no focus on when a narrowing from another tab takes the chip away after a live update left the focus on the body @webkit", async ({
   browser,
 }) => {
   const planner = listedSession(sessionIds.planner, `Planner ${"W".repeat(90)}`);
   await setLiveSessions([planner]);
   await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({
-    project: "CORE",
-    title: "Keep the panel link's focus in place",
-  });
+  const issue = await createIssue({ project: "CORE", title: "Keep the chip's click in its place" });
   const asker = {
     actor: {
       id: planner.session_id,
@@ -2111,38 +2108,45 @@ test("a filter link opened in another tab does not hand focus on when the sideba
     const preference = userPreferenceStorageKey("alice", "shell.sidebar");
     await other.evaluate((key) => localStorage.setItem(key, "hidden"), preference);
     const page = await alice.newPage();
-    await page.setViewportSize({ height: 900, width: 1500 });
+    await page.setViewportSize({ height: 900, width: 2400 });
     await page.goto(`/?agent=${planner.session_id}`);
     await page.getByRole("button", { name: /^Snoozed \(1\)/ }).click();
     await selectRow(page, first.id);
     await expect(page.getByRole("button", { name: "Show sidebar" })).toBeVisible();
     const bar = controlRow(page.getByTestId("main-content"));
-    const trigger = bar.getByRole("button", { name: /^Filter.*1$/ });
-    await trigger.click();
-    const panel = page.getByRole("dialog", { name: "Filter", exact: true });
-    const remove = panel.getByRole("button", { name: `Remove Asks from ${planner.title} filter` });
-    const live = panel.getByRole("link", {
+    const chip = bar.getByRole("button", { name: `Remove Asks from ${planner.title} filter` });
+    const live = bar.getByRole("link", {
       exact: true,
       name: `Open live conversation with ${planner.title}`,
     });
-    await expect(remove).toBeVisible();
+    await expect(chip).toBeVisible();
     await expect(live).toBeVisible();
-    const fit = await panel.evaluate((node) => {
-      const rect = node.getBoundingClientRect();
-      return (
-        rect.left >= 0 && rect.right <= window.innerWidth && node.scrollWidth <= node.clientWidth
-      );
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    const geometry = await live.evaluate((link) => {
+      const box = link.parentElement;
+      const room = box?.parentElement?.parentElement;
+      if (box === null || room === undefined || room === null) {
+        throw new Error("The live link has no chip box or strip room");
+      }
+      return {
+        chip: box.getBoundingClientRect().width,
+        room: room.getBoundingClientRect().width,
+      };
     });
-    expect(fit, "the long agent name must not push the Filter panel outside the window").toBe(true);
+    const width = Math.ceil(2400 - geometry.room + geometry.chip + 40);
+    expect(width, "the sidebar must be a column at the chosen viewport").toBeGreaterThanOrEqual(
+      1280
+    );
+    await page.setViewportSize({ height: 900, width });
+    await expect(chip).toBeVisible();
+    await expect(live).toBeVisible();
     const viewport = page.viewportSize();
     const barWidth = await bar.evaluate((node) => node.getBoundingClientRect().width);
     const opened = alice.waitForEvent("page");
     await live.click({ modifiers: ["ControlOrMeta"] });
     await (await opened).close();
-    await expect(trigger).toBeVisible();
+    await expect(chip).toBeVisible();
     await expect(page).toHaveURL(new RegExp(`agent=${planner.session_id}`));
-    if (await panel.isVisible()) await page.keyboard.press("Escape");
-    await expect(panel).toHaveCount(0);
 
     const unsnooze = inboxPane(page).getByRole("button", { name: /^Un-snooze / });
     await unsnooze.focus();
@@ -2151,7 +2155,7 @@ test("a filter link opened in another tab does not hand focus on when the sideba
     await unsnoozeAsk(first.id);
     await expect(unsnooze).toHaveCount(0);
     await expect.poll(() => onBody(page)).toBe(true);
-    await expect(panel).toHaveCount(0);
+    await expect(chip).toBeVisible();
     const offsets = await scrollOffsets(page);
     const before = await offsets();
 
@@ -2160,10 +2164,11 @@ test("a filter link opened in another tab does not hand focus on when the sideba
     await expect
       .poll(() => bar.evaluate((node) => node.getBoundingClientRect().width))
       .toBeLessThan(barWidth);
-    await expect(trigger).toBeVisible();
-    await expect(panel).toHaveCount(0);
+    await expect(chip).toHaveCount(0);
+    await expect(live).toHaveCount(0);
+    await expect(bar.getByRole("button", { name: "1 more filter" })).toBeVisible();
     expect(page.viewportSize()).toEqual(viewport);
-    await expectStillOnBody(page, offsets, before, "another tab's sidebar narrowed the Inbox");
+    await expectStillOnBody(page, offsets, before, "another tab's sidebar took the chip away");
   } finally {
     await alice.close();
   }

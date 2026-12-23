@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  Inbox rows are shorter and show the latest reply preview. Filter shows an applied count and keeps Clear filters in the panel. View lists sort, grouping, and thread order without opening their choices until requested. The phone controls stay on one line.
-time: 2026-12-22T10:42:05Z
-custom:
-  Issue: INFRA-6758
