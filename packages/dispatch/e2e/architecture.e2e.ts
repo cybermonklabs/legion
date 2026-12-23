@@ -17,6 +17,7 @@ import { expectStillOnBody, scrollOffsets } from "./frames";
 import { openIssueDetails } from "./issue-details";
 import { onBody } from "./keyboard-issue";
 import { expect, type Locator, type Page, test } from "./test";
+import { watchTableChunk } from "./traffic";
 import { asUser } from "./users";
 
 async function expectTouchTarget(locator: Locator): Promise<void> {
@@ -211,6 +212,41 @@ test("a project with a source opens on its Architecture: bars, drill-down, detai
     await context.close();
   }
 });
+
+for (const tab of ["Architecture", "Documents", "Issues Board"] as const) {
+  test(`Project ${tab} fetches the table only after opening Issues List`, async ({ browser }) => {
+    const { login } = await seedArchitecture();
+    const context = await asUser(browser, "alice");
+    const page = await context.newPage();
+    await page.addInitScript(() =>
+      localStorage.setItem("dispatch.project.issue-view:alice", "board")
+    );
+    const tableChunk = watchTableChunk(page);
+    try {
+      if (tab === "Architecture") {
+        await page.goto("/projects/CORE");
+        await expect(page.getByTestId("architecture-source")).toBeVisible();
+      } else if (tab === "Documents") {
+        await page.goto("/projects/CORE/documents");
+        await expect(page.getByRole("button", { name: "New document" })).toBeVisible();
+      } else {
+        await page.goto("/projects/CORE/issues");
+        await expect(page.getByTestId("board-column-header").first()).toBeVisible();
+      }
+      expect(tableChunk.requests, `${tab} requests for the table chunk`).toEqual([]);
+
+      if (tab !== "Issues Board") await page.getByRole("tab", { name: "Issues" }).click();
+      await tableChunk.clickList(page.getByRole("button", { name: "List", exact: true }));
+      const table = page.getByRole("table", { name: "Project issues table" });
+      await expect(
+        table.getByRole("link", { name: `${login.key} ${login.title}`, exact: true })
+      ).toBeVisible();
+      await tableChunk.expectAfterListClick();
+    } finally {
+      await context.close();
+    }
+  });
+}
 
 // The reason box is a multi-line input, so Enter writes a line in it and Ctrl/Cmd+Enter saves -
 // the rule every Dispatch-owned multi-line input keeps. This one sits in a form, so the key
