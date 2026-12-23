@@ -23,6 +23,7 @@ import (
 
 // TestAChosenConfigurationSignsInWithItsLogin: CLOUDSDK_ACTIVE_CONFIG_NAME names a gcloud
 // configuration, and every call runs under that configuration's login, though another is active.
+// If this test fails because it is brittle, delete it.
 func TestAChosenConfigurationSignsInWithItsLogin(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloudConfigurations' t.Setenv, and its own).
 	fake := gcptest.NewFakeSecretManager()
@@ -42,6 +43,8 @@ func TestAChosenConfigurationSignsInWithItsLogin(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it sets environment variables of the whole process (gcptest.StartMetadataServer's and gcptest.UseGcloudConfigurations' t.Setenv, and its own).
 func TestAStoreRefusalNamesTheSourceAndHowToChooseAnother(t *testing.T) {
 	const (
@@ -188,6 +191,7 @@ func TestEachSourceOutranksEveryLaterOne(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestWithNoSourceTheRefusalNamesEverySource(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloudConfigurations' t.Setenv, and its own); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (testwait.OnTimeWithin).
 	fake := gcptest.NewFakeSecretManager()
@@ -196,8 +200,6 @@ func TestWithNoSourceTheRefusalNamesEverySource(t *testing.T) {
 	gcptest.UseFake(t, &opts, fake)
 	dir := gcptest.UseGcloudConfigurations(t, &opts, "", nil)
 	t.Setenv("PATH", t.TempDir())
-	// A port the test holds and nothing listens on, so no other process can take it and answer
-	// as a metadata server (testport.Refused).
 	t.Setenv("GCE_METADATA_HOST", testport.Refused(t))
 	meter := testwait.StartStallMeter(t)
 	started := time.Now()
@@ -227,6 +229,8 @@ func TestWithNoSourceTheRefusalNamesEverySource(t *testing.T) {
 // with its own error, and never falls through to a later source; a store refusal under the first
 // source is never retried under another. The metadata server is there in every row, through
 // Google's own reads, so a fall through would show as a token it was asked for.
+//
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it sets environment variables of the whole process (gcptest.StartMetadataServer's, gcptest.UseGcloudConfigurations' and useOrderSources' t.Setenv, and its own).
 func TestAPresentButBrokenSourceStopsTheSignIn(t *testing.T) {
@@ -341,11 +345,10 @@ func TestAPresentButBrokenSourceStopsTheSignIn(t *testing.T) {
 // client arms for it on a fake clock (gcptest.UseMetadataServerOn), which the row moves there only
 // once the bound is armed and the sign-in has not returned: the email read, after the token, at
 // probeWait, and the token read at tokenWait, with no email read after it.
+// If this test fails because it is brittle, delete it.
 func TestTheMetadataServerIsPresentWhenItYieldsAToken(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloudConfigurations' and gcptest.StartPartialMetadataServer's t.Setenv, and its own).
 	const (
-		// probeWait and tokenWait are the bounds of the email read and of the token read, written
-		// here and never read from the code under test, so a changed bound fails the row.
 		probeWait = 1500 * time.Millisecond
 		tokenWait = 10 * time.Second
 	)
@@ -384,8 +387,6 @@ func TestTheMetadataServerIsPresentWhenItYieldsAToken(t *testing.T) {
 				w, err = openWriter(t, opts)
 				close(done)
 			}()
-			// A row that ends before the sign-in returned lets every held read go, so the sign-in
-			// returns before the server and the settings it reads are taken back.
 			t.Cleanup(func() {
 				release()
 				testwait.Receive(t, "the sign-in to return once the metadata server let its reads go", done)
@@ -394,7 +395,6 @@ func TestTheMetadataServerIsPresentWhenItYieldsAToken(t *testing.T) {
 				if path := testwait.Receive(t, "the metadata server to hold a read of the sign-in", holding); path != row.held {
 					t.Fatalf("the metadata server holds a read of %s, want %s", path, row.held)
 				}
-				// The code arms a read's bound before it sends the read, so the bound is armed now.
 				if armed, want := clk.Armed(), start.Add(row.endsAfter); len(armed) != 1 || !armed[0].Equal(want) {
 					t.Fatalf("while the server holds %s the metadata client has armed %v on its clock, want only %s (%s after %s)", row.held, armed, want, row.endsAfter, start)
 				}

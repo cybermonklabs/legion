@@ -99,11 +99,8 @@ type TmuxPlace struct {
 	WindowName  string `json:"window_name"`
 	PaneID      string `json:"pane_id"`
 	PaneIndex   int    `json:"pane_index"`
-	// Layout is tmux's window_layout string, which draws how the window is split. Empty when the
-	// client dropped it: a window split finely enough grows a layout past what a registration
-	// carries, and the other nine members are sent without it rather than the place being lost.
-	Layout string `json:"layout,omitempty"`
-	Zoomed bool   `json:"zoomed"`
+	Layout      string `json:"layout,omitempty"`
+	Zoomed      bool   `json:"zoomed"`
 }
 
 // APIError is the body of a /v1 error answer. Code, where an answer has one, names it beyond its
@@ -221,62 +218,27 @@ type EdgeRefusal struct {
 // MessageBody is the message a send or a publish carries, which the listener builds the envelope
 // it puts on the bus from. A sender that leaves Source out speaks as an agent.
 type MessageBody struct {
-	Source         string  `json:"source,omitempty"`
-	SourceSession  string  `json:"source_session,omitempty"`
-	Message        string  `json:"message,omitempty"`
-	Payload        *string `json:"payload,omitempty"`
-	IdempotencyKey string  `json:"idempotency_key,omitempty"`
-	DedupeKey      string  `json:"dedupe_key,omitempty"`
-	InReplyTo      *string `json:"in_reply_to,omitempty"`
-	Supersedes     *string `json:"supersedes,omitempty"`
-	Urgency        *string `json:"urgency,omitempty"`
-	// ExpectsReply arrives as the JSON literal false, "optional" or "required" (and, until no
-	// deployment pins a plugin build old enough to write it, the old string "none"), so it is
-	// read raw and parsed by ParseExpectsReply rather than decoded as one Go type.
-	ExpectsReply json.RawMessage `json:"expects_reply,omitempty"`
-	ExpiresAt    *int64          `json:"expires_at,omitempty"`
-	// Handoff false keeps the message from being handed to a stopped Legion agent's daemon (the
-	// listener's handOffToLegion): the daemon's own notices carry it, so a notice to a stopped
-	// agent is refused or kept as it would be with no hand-off. Absent normally has the same
-	// behavior as true. A listener in old-daemon compatibility mode does not hand off an
-	// otherwise keepable role publish that names no source session, no Dispatch post and no keep
-	// time unless it explicitly sets true.
-	Handoff *bool `json:"handoff,omitempty"`
+	Source         string          `json:"source,omitempty"`
+	SourceSession  string          `json:"source_session,omitempty"`
+	Message        string          `json:"message,omitempty"`
+	Payload        *string         `json:"payload,omitempty"`
+	IdempotencyKey string          `json:"idempotency_key,omitempty"`
+	DedupeKey      string          `json:"dedupe_key,omitempty"`
+	InReplyTo      *string         `json:"in_reply_to,omitempty"`
+	Supersedes     *string         `json:"supersedes,omitempty"`
+	Urgency        *string         `json:"urgency,omitempty"`
+	ExpectsReply   json.RawMessage `json:"expects_reply,omitempty"`
+	ExpiresAt      *int64          `json:"expires_at,omitempty"`
+	Handoff        *bool           `json:"handoff,omitempty"`
 }
 
 // SendRequest is the body of POST /v1/messages/send: a message for one session.
 type SendRequest struct {
 	MessageBody
 	TargetSession string `json:"target_session,omitempty"`
-	// ConnectedOnly asks for a stopped target to be refused rather than written to: Dispatch sets
-	// it on every send of a model or thinking switch (isSessionSwitch in internal/dispatch/api),
-	// because a switch that applied at an unknown later time is worse for its sender than no
-	// switch at all, and on every send of a message whose agents-route request set it. Absent,
-	// which is every other sender and every older client, nothing changes.
-	ConnectedOnly bool `json:"connected_only,omitempty"`
-	// Role marks a send Dispatch makes for a route to a role with that role, which the envelope
-	// then carries (Envelope.Role): the target is the session the role's claim named when
-	// Dispatch resolved the route. The listener takes it from Dispatch's own verified principal
-	// alone (its dispatchFieldRefusal), since the body's source is the caller's own word, and refuses
-	// every other caller carrying it 403 naming the field. A send that carries it takes the
-	// ordinary send path while the role's claim still names the target, normally a 200
-	// SendResponse. With KeepFor, a target that is not live instead takes the same path as
-	// a send with no live holder. Without ConnectedOnly, a send whose role moved to another
-	// live session is answered 202 KeptSendResponse. With no live holder, the listener hands it
-	// to the role's Legion daemon where one answers (200), otherwise keeps it (202) when it
-	// names a SourceSession or asks for KeepFor, and answers 404 with nothing kept when it names
-	// neither, as such a role publish is. Its RoleRefusal carries CodeRoleNotKept.
-	// ConnectedOnly refuses with 409 if the target no longer holds the role or, with KeepFor,
-	// is not live, without handing it off or keeping it. Absent, nothing changes.
-	Role string `json:"role,omitempty"`
-	// KeepFor asks the listener to keep a role-marked send for a Go duration in whole minutes
-	// from 1 minute to 3 hours. The listener first refuses it with 403 from any caller other
-	// than Dispatch's own verified principal or a Legion daemon's own broker token, including
-	// when no principal is configured. It then refuses an unmarked send with 400 (so a daemon's
-	// send, which may carry no role, is refused there), then a bad duration with 400 naming both
-	// bounds. A marked send with no live holder can be handed off or kept (202); ConnectedOnly
-	// instead refuses it with 409 and keeps nothing. An empty value keeps the default.
-	KeepFor string `json:"keep_for,omitempty"`
+	ConnectedOnly bool   `json:"connected_only,omitempty"`
+	Role          string `json:"role,omitempty"`
+	KeepFor       string `json:"keep_for,omitempty"`
 }
 
 // PublishRequest is the body of POST /v1/messages/publish. With no live role holder and no
@@ -291,37 +253,11 @@ type SendRequest struct {
 // dead letter to that session.
 type PublishRequest struct {
 	MessageBody
-	Topic string `json:"topic,omitempty"`
-	Keep  *bool  `json:"keep,omitempty"`
-	// ConnectedOnly asks for a role with no live holder to be refused (409), with nothing
-	// handed off or kept, as SendRequest.ConnectedOnly refuses a stopped target. Only a
-	// role publish can set it; absent, nothing changes.
-	ConnectedOnly bool `json:"connected_only,omitempty"`
-	// KeepFor asks the listener to keep a role publish for a Go duration in whole minutes from
-	// 1 minute to 3 hours, or to 1 hour, Envoy's keep, from a Legion daemon. The listener first
-	// refuses it with 403 from any caller other than Dispatch's own verified principal or a
-	// Legion daemon's own broker token, including when no principal is configured. It then
-	// refuses a publish to a non-role topic with 400, then a daemon's publish to a role of
-	// another project with 403, then a bad duration with 400 naming both bounds. With a live
-	// holder, a successful publish answers 200 and the frame carries Envoy-Keep-For and
-	// Envoy-Keep-Key, even with ConnectedOnly. With no live holder, ConnectedOnly refuses the
-	// publish with 409 and keeps nothing. Otherwise, Keep false still refuses it with 404 and
-	// keeps nothing if no hand-off takes it. A daemon's publish must name its own session as
-	// SourceSession, or it is refused 404 as any publish whose copy would tell no one. An empty
-	// value keeps the default.
-	KeepFor string `json:"keep_for,omitempty"`
-	// DispatchPost names the Dispatch post this publish is a delivery of: Dispatch's publish of a
-	// person's message or mention for a role no session holds, kept for the role's first holder
-	// (Dispatch's PublishToRole). The listener takes it from Dispatch's own verified principal
-	// alone, as it takes a send's role mark (SendRequest.Role), and refuses every other caller
-	// carrying it 403 naming the field, a listener that names no Dispatch principal included; it
-	// refuses 400, naming the field, a publish that carries it to a topic that is not a role's,
-	// whose source is not dispatch, that names a source_session, or whose post is no comment or
-	// message named by its UUID. A publish that carries it is kept for the role's next holder
-	// though it names no source session, and the end of its keep window is told to Dispatch, which
-	// settles the delivery's attempt undelivered. Absent, nothing changes: a listener of an
-	// earlier release ignores it and answers such a publish its 404.
-	DispatchPost *DispatchPost `json:"dispatch_post,omitempty"`
+	Topic         string        `json:"topic,omitempty"`
+	Keep          *bool         `json:"keep,omitempty"`
+	ConnectedOnly bool          `json:"connected_only,omitempty"`
+	KeepFor       string        `json:"keep_for,omitempty"`
+	DispatchPost  *DispatchPost `json:"dispatch_post,omitempty"`
 }
 
 // The kinds of Dispatch post a role publish delivers (DispatchPost.Kind): a comment's mention of a
@@ -373,44 +309,12 @@ type DispatchPost struct {
 // listener's answer reads as.
 type SendResponse struct {
 	Envelope
-	// ExpectsReply is this answer's expects_reply: the answered envelope's, written in the
-	// dialect the request spoke where the two agree (the listener's expectsReplyAnswer). It
-	// shadows the embedded envelope's own field: of two fields sharing one JSON name
-	// encoding/json writes the shallower, so these bytes are what the answer carries and every
-	// SendResponse the listener builds fills them.
-	ExpectsReply json.RawMessage `json:"expects_reply,omitempty"`
-	Recipient    string          `json:"recipient"`
-	// RecipientState is the state the recipient's record puts it in at the moment the send was
-	// accepted: live, or unresponsive for a session that has stopped answering and whose messages
-	// the listener still stores, and gone for a session the session registry holds no entry of
-	// within the gone horizon. Such a session is one the known-session store still knows, which
-	// State then answers stopped, or a stopped Legion agent whose daemon the send was handed to
-	// (the listener's handOffToLegion), which State leaves empty, whether the send named that
-	// session or carried the mark of a role whose newest session it is (SendRequest.Role). A
-	// sender that must know whether its message will be read soon reads it; one that only needs
-	// the message stored ignores it. It is left out when State is no_receiver, and only then: the
-	// session's entry may read live by its age, but no message reaches its conversation now, and
-	// an answer that said live would say it does. The field is left out rather than empty,
-	// because every released plugin refuses an empty string as no value of its closed list of
-	// three. A client reads an absent field as the empty SessionState.
-	RecipientState SessionState `json:"recipient_state,omitempty"`
-	// State is what the connection probe and the entry found the recipient to be when the message
-	// was stored: connected, stopped or no_receiver, by the rules the listener's sendHandler
-	// states. It is a field of its own rather than a fourth value of RecipientState, because every
-	// released plugin reads that one as a closed list of three and would fail to read an answer
-	// carrying a fourth; a client older than this field drops it, and one older than no_receiver
-	// reads that word as connected. Neither stopped nor no_receiver is ever a SessionState. A send
-	// handed to a stopped Legion agent's daemon (the listener's handOffToLegion) was stored for no
-	// session and probed none, so it carries none of those words: it is empty, which a client
-	// reads as connected, since that daemon answers it now from the agent's own conversation.
-	State string `json:"state"`
-	// LastSeen is that recipient's last registration (Unix ms), so an unresponsive recipient's
-	// sender can say how long it has been stalled: its entry's where it holds one, else the later
-	// of the final heartbeat the listener still remembers of it and its known-session record's
-	// last_seen, which the session reaper sets to the session's last heartbeat before it deletes
-	// the entry.
-	LastSeen  int64 `json:"last_seen,omitempty"`
-	Duplicate bool  `json:"duplicate,omitempty"`
+	ExpectsReply   json.RawMessage `json:"expects_reply,omitempty"`
+	Recipient      string          `json:"recipient"`
+	RecipientState SessionState    `json:"recipient_state,omitempty"`
+	State          string          `json:"state"`
+	LastSeen       int64           `json:"last_seen,omitempty"`
+	Duplicate      bool            `json:"duplicate,omitempty"`
 }
 
 // KeptSendResponse is the send route's 202 for a send marked with a role (SendRequest.Role) whose
@@ -426,20 +330,12 @@ type SendResponse struct {
 // same key (SendResponse).
 type KeptSendResponse struct {
 	Envelope
-	// ExpectsReply is this answer's expects_reply: the kept copy's, written in the dialect the
-	// request spoke where the two agree, shadowing the embedded envelope's own field exactly as
-	// SendResponse.ExpectsReply does.
 	ExpectsReply json.RawMessage `json:"expects_reply,omitempty"`
 	Recipient    string          `json:"recipient"`
 	Holder       string          `json:"holder,omitempty"`
 	Kept         bool            `json:"kept"`
-	// KeptUntil is the store time plus the copy's keep window, in Unix milliseconds. The
-	// window is keep_for when requested, or one hour otherwise.
-	KeptUntil int64 `json:"kept_until"`
-	// Duplicate reports that the kept copy is another request's, as PublishResponse.Duplicate
-	// reports it for the publish route's kept answer. Absent means false, which is what an older
-	// listener's answer reads as.
-	Duplicate bool `json:"duplicate,omitempty"`
+	KeptUntil    int64           `json:"kept_until"`
+	Duplicate    bool            `json:"duplicate,omitempty"`
 }
 
 // NoLiveSessionRefusal is the 404 of a send, or of a registry lookup, for a session the listener
@@ -453,15 +349,7 @@ type NoLiveSessionRefusal struct {
 	Error    string       `json:"error"`
 	State    SessionState `json:"state"`
 	LastSeen int64        `json:"last_seen,omitempty"`
-	// Handoff is true on the 404 of a registry lookup (GET /v1/registry/<session_id>) when a send
-	// to this session would now go to its Legion daemon rather than be refused, by the test the
-	// send itself applies (the listener's answeringAgent): the Legion agent registry names the
-	// session, its project last said that its daemon answers, and the session has no record
-	// within the gone horizon. The send route's own 404 leaves it out, since that send was offered
-	// to the daemon before it was refused, and so does view=registration's, which reads the session
-	// bucket alone. An edge listener, which hands nothing off, never sets
-	// it, and a listener that predates the field leaves it out, which reads as false.
-	Handoff bool `json:"handoff,omitempty"`
+	Handoff  bool         `json:"handoff,omitempty"`
 }
 
 // PublishResponse is the publish route's accepted answer. Holder and HolderState name the role
@@ -484,65 +372,18 @@ type NoLiveSessionRefusal struct {
 // held the message.
 type PublishResponse struct {
 	Envelope
-	// ExpectsReply is this answer's expects_reply: the answered envelope's, written in the
-	// dialect the request spoke where the two agree, shadowing the embedded envelope's own field
-	// exactly as SendResponse.ExpectsReply does.
-	ExpectsReply json.RawMessage `json:"expects_reply,omitempty"`
-	Holder       string          `json:"holder,omitempty"`
-	HolderState  SessionState    `json:"holder_state,omitempty"`
-	Kept         bool            `json:"kept,omitempty"`
-	// KeptReason is the state the resolution found, in the same wire words the 404's own reason
-	// carries (RoleRefusal.Reason): unclaimed for a role no claim holds, and holder_lapsed for a
-	// claim whose holder is not live, which the listener keeps for too (its roleKeepable).
-	KeptReason RoleState `json:"kept_reason,omitempty"`
-	// Recipient is the stopped Legion agent a role publish with no live holder was handed to (the
-	// listener's handOffToLegion), in place of the holder a delivered one names, and is absent
-	// from every other answer.
-	Recipient string `json:"recipient,omitempty"`
-	// KeptUntil is when the kept copy's window ends, in milliseconds since the epoch: the time
-	// the stream stored the copy plus keep_for when requested, or one hour otherwise, against
-	// which the walk measures its age. A repeat of a dedupe key whose copy is still on the
-	// lane inside its window stores nothing new and names that copy's end, beside that copy's
-	// envelope and event id.
-	KeptUntil int64 `json:"kept_until,omitempty"`
-	// LastSeen is when a lapsed holder last registered (roles.Resolution.LastSeen), as the 404
-	// holder_lapsed names it, and absent when nothing can date that holder.
-	LastSeen *int64 `json:"last_seen,omitempty"`
-	// Recipients and RecipientsConnected are the counts the listener made just before a stored
-	// publish was published: how many sessions other than the sender the topic is for, and how
-	// many of those are live now. They are pointers so that a count of zero is carried rather
-	// than omitted - "no other session subscribes" is the answer that matters most - and nil,
-	// left out, where there is no count to give: a listener whose known-session store does not
-	// answer, or whose interest copy cannot be served, sends neither, and so does one that takes
-	// the publish over core NATS, since whether the stream stores it is then unknown, and one
-	// whose count's read of a controller notice lane's claim did not answer (the listener's
-	// recipientCounts); one whose session registry copy cannot be served sends recipients alone;
-	// and a role send sends neither, its answer naming its holder. An older client reads neither
-	// field.
-	Recipients          *int `json:"recipients,omitempty"`
-	RecipientsConnected *int `json:"recipients_connected,omitempty"`
-	// Duplicate reports that the stream already held another request's copy of this message,
-	// under this one's message id, so it stored nothing new and the envelope comes from the copy it
-	// holds (the listener's publishHeld) as a send's does (SendResponse). An explicit
-	// idempotency_key uses the message id of the dedupe key, whatever the caller's key looks like
-	// (bus.PublishAckByKeyOn). Otherwise, the message id uses the topic and a dedupe key that
-	// names its event, a Legion daemon outbox key plus a hash of the payload_summary and payload
-	// (bus.MsgIDKey), or the envelope's event_id. On that default path, a delivery exception gets
-	// no message id. A repeat under the same message id can get this verdict within
-	// DELIVERY_DUPLICATE_WINDOW_MS. A role send's 200 carries it for a forward the stream already
-	// held for its holder (the listener's roleSend.deliveredHeld), and its 202 for a repeat whose
-	// kept copy is another request's (roleSend.kept).
-	// Beside Recipient it reports that the stream already held the hand-off of a role publish
-	// with no live holder, under the MsgId the listener builds from the envelope's dedupe key, a
-	// role publish repeated under one dedupe_key or idempotency_key, and the envelope comes from
-	// that hand-off's copy (the listener's answerHandedOff), as SendResponse.Duplicate does for a
-	// send. Absent means false, which is what an older listener's answer reads as.
-	Duplicate bool `json:"duplicate,omitempty"`
-	// Warnings names a role send's role when its topic named it in the old form, the role alone,
-	// with its new form, project first ("<old> is the old form of <new>; name <new>",
-	// store.Registry.ReadRole), as the subscribe and claim routes name an old form; it is left out
-	// when the topic named the role in the new form, and from every answer that is no role send.
-	Warnings []string `json:"warnings,omitempty"`
+	ExpectsReply        json.RawMessage `json:"expects_reply,omitempty"`
+	Holder              string          `json:"holder,omitempty"`
+	HolderState         SessionState    `json:"holder_state,omitempty"`
+	Kept                bool            `json:"kept,omitempty"`
+	KeptReason          RoleState       `json:"kept_reason,omitempty"`
+	Recipient           string          `json:"recipient,omitempty"`
+	KeptUntil           int64           `json:"kept_until,omitempty"`
+	LastSeen            *int64          `json:"last_seen,omitempty"`
+	Recipients          *int            `json:"recipients,omitempty"`
+	RecipientsConnected *int            `json:"recipients_connected,omitempty"`
+	Duplicate           bool            `json:"duplicate,omitempty"`
+	Warnings            []string        `json:"warnings,omitempty"`
 }
 
 // SessionInfo is the joined view of a session's interest record (topics, dir, machine) and its
@@ -552,56 +393,25 @@ type PublishResponse struct {
 // owner's to deliver: the listener its stored subscription names, else the one MachineID names.
 // Any other listener leaves inbox messages to the owner silently.
 type SessionInfo struct {
-	SessionID string `json:"session_id"`
-	// State is what the session's last registration says about it (session.StateOf): live, or
-	// unresponsive for one past the live window that is not gone. LastSeen below is that
-	// registration, so the two together say how long it has been stalled.
-	State     SessionState `json:"state"`
-	MachineID string       `json:"machine_id"`
-	Host      string       `json:"host"`
-	// MachineLabel is the machine a person finds the session under, as its registration named it
-	// (SubscribeRequest.MachineLabel): a list groups the session under it, else under Host. No
-	// delivery reads it. Absent for a session whose registration named none.
-	MachineLabel string `json:"machine_label,omitempty"`
-	// TmuxPlace is where the session's process sits in tmux, as its last registration reported
-	// it. Absent, rather than null, for a session in no pane: a cluster whose sessions run
-	// outside tmux adds no bytes to any row of this list.
-	TmuxPlace *TmuxPlace `json:"tmux_place,omitempty"`
-	Dir       string     `json:"dir"`
-	// Port is 0 for every entry the listener writes: it refuses a registration that names a
-	// serving port and delivers to no port. An entry an earlier listener stored with a port is
-	// answered with that port until it lapses (the session bucket's TTL). It is answered at all
-	// because every released client parses it (packages/envoy-client/src/transport.ts), and a
-	// client that does not tolerate its absence would break without it.
-	Port           int      `json:"port"`
-	Title          string   `json:"title"`
-	Capabilities   []string `json:"capabilities"`
-	SelfSubscribed bool     `json:"self_subscribed"`
-	Topics         []string `json:"topics"`
-	Roles          []string `json:"roles"`
-	UpdatedAt      int64    `json:"updated_at"`
-	LastSeen       int64    `json:"last_seen"`
-	// The plugin the session registered through and its build; absent for a session whose plugin
-	// predates the fields.
-	Plugin        string `json:"plugin,omitempty"`
-	PluginVersion string `json:"plugin_version,omitempty"`
-	// Delivery is how the listener delivers to the session: "consumer" (session.DeliveryConsumer)
-	// when its own session consumer holds its stored messages, empty for a session on the core
-	// path. Written always, never omitempty: the production reading of "0 sessions on core" has
-	// to tell a listener that does not report delivery at all - a build older than this field,
-	// which sends no such key - from a session the listener reports as on the core path. With
-	// omitempty both are a row with no "delivery" key and the two cannot be told apart, so the
-	// count of core sessions would read as zero on a fleet that never reported one.
-	Delivery string `json:"delivery"`
-	// ClientInstanceID names the client process whose registration this is
-	// (session.SessionEntry.ClientInstanceID): one Oh My Pi Envoy extension instance, one
-	// Claude Code channel-server process, each minting the id at its own start, so it tells
-	// one process's registration from its successor's under the same session id. It is left
-	// out where the entry carries none - a client predating it, or one that states no
-	// instance - as GET /v1/roles/<role> leaves its own client_instance_id out, so a client
-	// reads an absent field as "this registration names no process" rather than as the empty
-	// string.
-	ClientInstanceID string `json:"client_instance_id,omitempty"`
+	SessionID        string       `json:"session_id"`
+	State            SessionState `json:"state"`
+	MachineID        string       `json:"machine_id"`
+	Host             string       `json:"host"`
+	MachineLabel     string       `json:"machine_label,omitempty"`
+	TmuxPlace        *TmuxPlace   `json:"tmux_place,omitempty"`
+	Dir              string       `json:"dir"`
+	Port             int          `json:"port"`
+	Title            string       `json:"title"`
+	Capabilities     []string     `json:"capabilities"`
+	SelfSubscribed   bool         `json:"self_subscribed"`
+	Topics           []string     `json:"topics"`
+	Roles            []string     `json:"roles"`
+	UpdatedAt        int64        `json:"updated_at"`
+	LastSeen         int64        `json:"last_seen"`
+	Plugin           string       `json:"plugin,omitempty"`
+	PluginVersion    string       `json:"plugin_version,omitempty"`
+	Delivery         string       `json:"delivery"`
+	ClientInstanceID string       `json:"client_instance_id,omitempty"`
 }
 
 // StoppedSessionInfo is what GET /v1/registry/<session_id>?include=unresponsive,stopped answers
@@ -633,19 +443,11 @@ type StoppedSessionInfo struct {
 // it was written, and which client process wrote it. A listener that predates the view answers
 // the full SessionInfo instead, whose fields of these names mean the same.
 type SessionRegistration struct {
-	SessionID string       `json:"session_id"`
-	State     SessionState `json:"state"`
-	// LastSeen and UpdatedAt are both the registration's own write
-	// (session.SessionEntry.UpdatedAt), under the two names the full answer gives it, so a caller
-	// reads this view with the reader it already has for that one.
-	LastSeen  int64 `json:"last_seen"`
-	UpdatedAt int64 `json:"updated_at"`
-	// ClientInstanceID names the client process whose registration this is
-	// (session.SessionEntry.ClientInstanceID), and is what this view exists to answer. It is left
-	// out where the entry carries none - a client predating the field, or one that states no
-	// instance - as SessionInfo leaves it out, so a reader takes an absent field for "this
-	// registration names no process" rather than for the empty string.
-	ClientInstanceID string `json:"client_instance_id,omitempty"`
+	SessionID        string       `json:"session_id"`
+	State            SessionState `json:"state"`
+	LastSeen         int64        `json:"last_seen"`
+	UpdatedAt        int64        `json:"updated_at"`
+	ClientInstanceID string       `json:"client_instance_id,omitempty"`
 }
 
 // DeleteSessionResponse is what DELETE /v1/sessions/<session_id> answers a request that named a
@@ -670,32 +472,22 @@ type DeleteSessionResponse struct {
 // empty where Successors is. Dispatch reads it to let such a session answer a delivery attempt
 // the replaced session holds, on a credential that acts for that principal.
 type SessionSuccessors struct {
-	SessionID  string   `json:"session_id"`
-	Principal  string   `json:"principal"`
-	Successors []string `json:"successors"`
-	// ReadPending is reported to Dispatch when the known-session store cannot yet answer.
-	ReadPending bool `json:"read_pending,omitempty"`
+	SessionID   string   `json:"session_id"`
+	Principal   string   `json:"principal"`
+	Successors  []string `json:"successors"`
+	ReadPending bool     `json:"read_pending,omitempty"`
 }
 
 // Interest is one session's persisted Envoy topic subscriptions, as the listener's interest bucket
 // stores it (internal/store) and its interest routes answer it (InterestRow).
 // A row is the session's subscriptions for the session's life, not for one of its processes.
 type Interest struct {
-	SessionID string `json:"session_id"`
-	// MachineID is the listener the session last registered through, which fans its topics out
-	// and owns its delivery. A stopped row names none, so no listener routes its topics and every
-	// listener answers for its inbox, as for a session with no row at all.
+	SessionID string   `json:"session_id"`
 	MachineID string   `json:"machine_id"`
 	Dir       string   `json:"dir"`
 	Topics    []string `json:"topics"`
 	UpdatedAt int64    `json:"updated_at"`
-	// Stopped says the row's session was gone when the interest reaper found the row past its
-	// grace. The row keeps the session's subscriptions for its next registration, which clears
-	// the mark. Its UpdatedAt is the time the stop wrote, which its life is counted from: the
-	// later of the row's last write and the session's last heartbeat, or the stop's own time
-	// where the listener knew no heartbeat. A partial unsubscribe does not move that time. Left
-	// out of a row that is not stopped, so a live row encodes as it always has.
-	Stopped bool `json:"stopped,omitempty"`
+	Stopped   bool     `json:"stopped,omitempty"`
 }
 
 // InterestRow is one persisted interest as GET /v1/interests/ and GET /v1/interests/<session_id>
@@ -717,60 +509,21 @@ type InterestRow struct {
 // listener builds the session's entry fresh from it, so a field a registration leaves out is
 // written empty, clearing what a previous registration stored.
 type SubscribeRequest struct {
-	SessionID string `json:"session_id,omitempty"`
-	Dir       string `json:"dir,omitempty"`
-	// Topics are the topics the session follows. Absent and empty decode to different values, nil
-	// and the empty list, so the field is written whatever it holds and the listener reads the
-	// value the client had.
-	Topics []string `json:"topics"`
-	// Port is the session's own HTTP serving port, which the listener parses only to refuse a
-	// registration that names one above 0: it delivers nothing to a port, and a session receives
-	// from its own consumer and nothing else.
-	Port  int    `json:"port,omitempty"`
-	Title string `json:"title,omitempty"`
-	// Capabilities are what the session advertises (the delivery modes it takes among them),
-	// written whatever they hold for the reason Topics are.
-	Capabilities   []string `json:"capabilities"`
-	SelfSubscribed bool     `json:"self_subscribed,omitempty"`
-	// Host is envoy-client's machineID() (ENVOY_MACHINE_ID, then an agent box's AGENTBOX_HOST,
-	// falling back to the kernel hostname): where the session process runs, as opposed to the
-	// machine id the listener records, which is its own. No delivery reads it. Empty for a
-	// session whose plugin predates this field.
-	Host string `json:"host,omitempty"`
-	// MachineLabel is envoy-client's ENVOY_MACHINE_LABEL: the machine a person finds the session
-	// under where its launch names one that is neither Host nor the listener's machine id, such as
-	// one name for every session pod of one owner. No delivery reads it. Empty for a session whose
-	// launch names none, which a list groups under Host, and for a plugin that predates the field.
-	MachineLabel string `json:"machine_label,omitempty"`
-	// TmuxPlace is where the session's process sits in tmux, as its own client read it from the
-	// tmux server it is under (packages/envoy-client's readTmuxPlace). No delivery reads it.
-	// Absent for a session in no pane, and for one whose plugin predates the field.
-	TmuxPlace *TmuxPlace `json:"tmux_place,omitempty"`
-	// Plugin and PluginVersion name the plugin the session registers through (its npm package
-	// name) and that plugin's build. Empty for a session whose plugin predates the fields.
-	Plugin        string `json:"plugin,omitempty"`
-	PluginVersion string `json:"plugin_version,omitempty"`
-	// ClientInstanceID is the id the client instance mints at its own start (one Oh My Pi Envoy
-	// extension instance, one Claude Code channel-server process) and sends on every
-	// registration, so a soft claim naming a predecessor session can tell that predecessor's own
-	// instance from another instance's live session. Empty for a client whose plugin predates the
-	// field.
-	ClientInstanceID string `json:"client_instance_id,omitempty"`
-	// Delivery asks for consumer delivery. A registration that asks for none is refused 409 with
-	// reason not_requested, unless its client is @sjawhar/pi-envoy 14.1.0 or later, which reads
-	// its relay subject unasked: that one is given its consumer as if it had asked (the
-	// listener's readsUnaskedRelay).
-	Delivery *SubscribeDelivery `json:"delivery,omitempty"`
-	// HolderEpochs is the holder epoch this registration states for each role whose claim it
-	// renews, keyed by the role's name as POST /v1/roles/set takes it: the epoch of the claim its
-	// holder was granted (RoleHolder.HolderEpoch). A renewal of a role named here whose claim
-	// carries a later epoch writes nothing and is answered in RoleRefusals with reason
-	// superseded. A role stated as 0 or as null states no epoch, since no holder epoch is 0, and
-	// is handled as a role not named here. At an edge listener a stated epoch is weighed only
-	// against a claim of this session or of a holder the edge shows the caller; over any other
-	// claim the role is handled as a role not named here, so the answer tells nothing of an epoch
-	// no answer of the edge names.
-	HolderEpochs map[string]uint64 `json:"holder_epochs,omitempty"`
+	SessionID        string             `json:"session_id,omitempty"`
+	Dir              string             `json:"dir,omitempty"`
+	Topics           []string           `json:"topics"`
+	Port             int                `json:"port,omitempty"`
+	Title            string             `json:"title,omitempty"`
+	Capabilities     []string           `json:"capabilities"`
+	SelfSubscribed   bool               `json:"self_subscribed,omitempty"`
+	Host             string             `json:"host,omitempty"`
+	MachineLabel     string             `json:"machine_label,omitempty"`
+	TmuxPlace        *TmuxPlace         `json:"tmux_place,omitempty"`
+	Plugin           string             `json:"plugin,omitempty"`
+	PluginVersion    string             `json:"plugin_version,omitempty"`
+	ClientInstanceID string             `json:"client_instance_id,omitempty"`
+	Delivery         *SubscribeDelivery `json:"delivery,omitempty"`
+	HolderEpochs     map[string]uint64  `json:"holder_epochs,omitempty"`
 }
 
 // SubscribeDelivery is a registration's delivery object. Consumer asks the listener for the
@@ -801,13 +554,8 @@ type SubscribeResume struct {
 // too (UncapturedTopicWarning), as is a GitHub topic the listener has a note on.
 type SubscribeResponse struct {
 	Interest
-	Warnings []string `json:"warnings,omitempty"`
-	// Delivery is the session's delivery, present whenever the registration carried a delivery
-	// object.
-	Delivery *DeliveryAnswer `json:"delivery,omitempty"`
-	// RoleRefusals names each role of the request's HolderEpochs whose claim carries a later
-	// holder epoch than the one stated, and which this registration therefore did not renew.
-	// Absent where it refused none.
+	Warnings       []string            `json:"warnings,omitempty"`
+	Delivery       *DeliveryAnswer     `json:"delivery,omitempty"`
 	RoleRefusals   []RoleEffectRefusal `json:"role_refusals,omitempty"`
 	SubagentDirect bool                `json:"subagent_direct,omitempty"`
 }
@@ -818,9 +566,7 @@ type SubscribeResponse struct {
 // Nothing of that role was written: no renewal, no delete, no hand-back mark, and its lane topic
 // stays in the session's interest record.
 type RoleEffectRefusal struct {
-	Role string `json:"role"`
-	// Reason is RoleEffectSuperseded: the role's claim carries a later holder epoch than the
-	// one the request stated for it, so the request is a former holder's.
+	Role   string `json:"role"`
 	Reason string `json:"reason"`
 }
 
@@ -832,36 +578,10 @@ const RoleEffectSuperseded = "superseded"
 // listener answers at all carries one: the session's consumer is held and relayed, which is the
 // only way a message reaches a session.
 type DeliveryAnswer struct {
-	// Mode is consumer, the one mode a registration is answered.
-	Mode string `json:"mode"`
-	// Subject is the session's relay subject.
-	Subject string `json:"subject,omitempty"`
-	// StreamID is the stream's identity: the one a relay frame carries and the plugin's resume
-	// point names.
-	StreamID string `json:"stream_id,omitempty"`
-	// Gap is true when this registration created the consumer below the stream's first sequence
-	// (messages it would have delivered are gone), when the create clamped a start past the
-	// sequence after the stream's last to its first sequence, when the registration's resume
-	// point names StreamID with a seq above the stream's last sequence, or when that point names a
-	// non-empty stream_id other than StreamID. A resume point past the stream's end, or of another
-	// stream, is answered a gap wherever the consumer starts: created, lowered to the session's
-	// resume record, or found where it stands. The plugin tells its session each gap once: on a
-	// gap answered to a resume point of StreamID above ConsumerStart it lowers its point to
-	// ConsumerStart less one, so its next registration is not answered the same gap, and a gap
-	// answered to a point of another stream is the replacement it tells as a recreated stream
-	// (packages/envoy-client consumer-delivery.ts, answered). A heartbeat the listener answers on
-	// its unchanged path, one that changes nothing the listener keeps of the session
-	// (cmd/listener's registerUnchanged), reads no stream: a resume point of another stream than
-	// the one the kept answer names takes the full path and is answered this gap, but a point of
-	// StreamID past the stream's end is answered false there, since only a read of the stream can
-	// judge it and that path is there to make no such read. A full registration of the session,
-	// which a change of what it asks or of its consumer makes, answers that gap again.
-	Gap *bool `json:"gap,omitempty"`
-	// ConsumerStart is the stream sequence the session's consumer starts at, which the plugin
-	// keeps as the floor of its resume point: a session that has received nothing holds no point
-	// of its own, and with this floor it still asks to resume from where its consumer began
-	// rather than from the stream's end, where every message stored while it was away would be
-	// lost to it.
+	Mode          string `json:"mode"`
+	Subject       string `json:"subject,omitempty"`
+	StreamID      string `json:"stream_id,omitempty"`
+	Gap           *bool  `json:"gap,omitempty"`
 	ConsumerStart uint64 `json:"consumer_start,omitempty"`
 }
 
@@ -880,23 +600,10 @@ type DeliveryRefusal struct {
 
 // UnsubscribeRequest is the body of POST /v1/interests/unsubscribe: topics a session hands back.
 type UnsubscribeRequest struct {
-	SessionID string   `json:"session_id,omitempty"`
-	Topics    []string `json:"topics,omitempty"`
-	// ClientInstanceID is the process handing these interests back, which is what decides the
-	// role claims this release frees: the claims naming that same process and no others
-	// (store.RoleReleaseAuthority). A request that leaves it out states no process: it frees no
-	// claim, marks this session's claim of each role lane it names as handed back, whether that
-	// claim names a process or none, keeps that claim's lane topic in the record, and removes the
-	// session's other topics.
-	ClientInstanceID string `json:"client_instance_id,omitempty"`
-	// HolderEpochs is the holder epoch this request states for each role whose claim it
-	// releases or hands back, keyed by the role's name as POST /v1/roles/set takes it, as
-	// SubscribeRequest.HolderEpochs is. A role named here whose claim carries a later epoch is
-	// neither released nor marked, keeps its lane topic, and is answered in RoleRefusals. A
-	// role stated as 0 or as null states no epoch, since no holder epoch is 0, and is handled as
-	// a role not named here, as is, at an edge listener, a role whose claim's holder the edge does
-	// not show the caller (SubscribeRequest.HolderEpochs).
-	HolderEpochs map[string]uint64 `json:"holder_epochs,omitempty"`
+	SessionID        string            `json:"session_id,omitempty"`
+	Topics           []string          `json:"topics,omitempty"`
+	ClientInstanceID string            `json:"client_instance_id,omitempty"`
+	HolderEpochs     map[string]uint64 `json:"holder_epochs,omitempty"`
 }
 
 // UnsubscribeResponse is the answer to POST /v1/interests/unsubscribe: every topic the request
@@ -908,10 +615,7 @@ type UnsubscribeRequest struct {
 // the retry of an unsubscribe whose first attempt deleted the record and then answered 503 finds
 // no record, and answers 200 with the empty list.
 type UnsubscribeResponse struct {
-	Removed []string `json:"removed"`
-	// RoleRefusals names each role of the request's HolderEpochs whose claim carries a later
-	// holder epoch than the one stated, which this request did not release or mark, and whose
-	// lane topic is not in Removed. Absent where it refused none.
+	Removed      []string            `json:"removed"`
 	RoleRefusals []RoleEffectRefusal `json:"role_refusals,omitempty"`
 }
 
@@ -923,45 +627,20 @@ type UnsubscribeResponse struct {
 // map this answer was before it was a struct, so the answer's bytes did not change; a new field
 // keeps that order.
 type RoleHolder struct {
-	// Capabilities is the empty list, never null, for a holder that advertises none.
-	Capabilities []string `json:"capabilities"`
-	// ClaimRevision is the role bucket revision of the claim record the resolution read, which a
-	// scheduler hands back as POST /v1/roles/set's if_claim_revision, so its claim is refused if
-	// the role moved in between.
-	ClaimRevision uint64 `json:"claim_revision"`
-	// ClaimedAt is the moment of the grant that wrote the claim (store.RoleClaim.ClaimedAt), in
-	// milliseconds since 1970-01-01T00:00:00Z, the form of LastSeen: no renewal changes it, so a
-	// reader of two answers tells a grant from a renewal. It is left out for a claim whose record
-	// holds no grant time: a bare session id an earlier build stored, which a renewal rewrote with
-	// claimed_at 0, and which gets one at its next grant.
-	ClaimedAt int64 `json:"claimed_at,omitempty"`
-	// ClientInstanceID is the process the claim names as its holder (store.RoleClaim
-	// ClientInstanceID): it is how a client sees that a role is held under its own session id by
-	// another process. A claim that names no process - one an earlier build wrote, or one whose
-	// claimant stated none - leaves it out, and a client reads an absent field as "no other
-	// process holds this role" and an empty one as "another process does".
-	ClientInstanceID string `json:"client_instance_id,omitempty"`
-	Dir              string `json:"dir"`
-	// HandedBack is the hand-back mark the claim carries (store.RoleClaim.HandedBack): the holder
-	// gave this role back through a release that could not free the claim, so no registration
-	// renews it any more and the role claim reaper frees the role once that renewal has lapsed.
-	// It is left out where the claim carries no mark, so a client reads an absent field as "this
-	// claim is still its holder's".
-	HandedBack bool   `json:"handed_back,omitempty"`
-	Holder     string `json:"holder"`
-	// HolderEpoch is the holder epoch of the claim the resolution read
-	// (store.RoleClaim.HolderEpoch): only a change of the role's holder raises it. It is left out
-	// for a claim that carries none, one the build before the holder epoch granted and no renewal
-	// has bound an epoch to.
-	HolderEpoch uint64       `json:"holder_epoch,omitempty"`
-	HolderState SessionState `json:"holder_state"`
-	Host        string       `json:"host"`
-	// LastSeen is the holder's last registration (Unix ms). It is a pointer, which the listener
-	// always sets, so a reader tells an answer that names it from one that does not.
-	LastSeen  *int64 `json:"last_seen"`
-	MachineID string `json:"machine_id"`
-	Role      string `json:"role"`
-	Title     string `json:"title"`
+	Capabilities     []string     `json:"capabilities"`
+	ClaimRevision    uint64       `json:"claim_revision"`
+	ClaimedAt        int64        `json:"claimed_at,omitempty"`
+	ClientInstanceID string       `json:"client_instance_id,omitempty"`
+	Dir              string       `json:"dir"`
+	HandedBack       bool         `json:"handed_back,omitempty"`
+	Holder           string       `json:"holder"`
+	HolderEpoch      uint64       `json:"holder_epoch,omitempty"`
+	HolderState      SessionState `json:"holder_state"`
+	Host             string       `json:"host"`
+	LastSeen         *int64       `json:"last_seen"`
+	MachineID        string       `json:"machine_id"`
+	Role             string       `json:"role"`
+	Title            string       `json:"title"`
 }
 
 // RoleRefusal is the 404 of a role with no live holder, which GET /v1/roles/<role> answers, a
@@ -976,52 +655,19 @@ type RoleHolder struct {
 // is told plainly that the claim still stands. A listener of an earlier release leaves some of
 // the fields out, which decodes as their zero values.
 type RoleRefusal struct {
-	// Code is CodeRoleNotKept on the send route's 404 for a marked send that kept nothing, and
-	// absent from every other answer of this shape.
-	Code   string    `json:"code,omitempty"`
-	Error  string    `json:"error"`
-	Reason RoleState `json:"reason"`
-	Holder string    `json:"holder,omitempty"`
-	// HolderEpoch is the holder epoch of the claim the lapsed holder still holds
-	// (store.RoleClaim.HolderEpoch), as the 200 reports it beside the live holder. Absent for a
-	// role no claim stands for, and for a claim that carries no epoch.
-	HolderEpoch uint64       `json:"holder_epoch,omitempty"`
-	HolderState SessionState `json:"holder_state,omitempty"`
-	// ClientInstanceID is the process the lapsed holder's claim names
-	// (store.RoleClaim.ClientInstanceID), as the 200 reports it beside the live holder: it is
-	// how a client reading this answer sees that the role is held under its own session id by
-	// another process. Absent for a role no claim stands for, and for a claim that names no
-	// process - one an earlier build wrote, or one whose claimant stated none.
-	ClientInstanceID string `json:"client_instance_id,omitempty"`
-	// HandedBack is the hand-back mark the lapsed holder's claim carries
-	// (store.RoleClaim.HandedBack), as the 200 reports it beside the live holder: the holder
-	// gave this role back through a release that could not free the claim, so no registration
-	// renews it any more and the role claim reaper frees the role once that renewal has
-	// lapsed, a live window and up to one reap interval later.
-	// Absent for a role no claim stands for, and for a claim no such release reached.
-	HandedBack bool `json:"handed_back,omitempty"`
-	// ClaimRevision is the role's claim revision, as the 200 reports it: the revision of the
-	// claim a lapsed holder still holds, and zero for an unclaimed role, so a scheduler
-	// reading this 404 can claim the role with if_claim_revision and have that claim refused
-	// if the role moved in between.
-	ClaimRevision uint64 `json:"claim_revision"`
-	// ClaimedAt is the moment of the grant that wrote the claim the lapsed holder still holds
-	// (store.RoleClaim.ClaimedAt), in milliseconds since 1970-01-01T00:00:00Z, as the 200 reports
-	// it beside the live holder: no renewal changes it, so a reader of two answers tells a grant
-	// from a renewal. Absent for a role no claim stands for, and for a claim whose record holds no
-	// grant time (a bare session id an earlier build stored).
-	ClaimedAt int64 `json:"claimed_at,omitempty"`
-	// LastSeen is the lapsed holder's last registration in unix milliseconds, absent when the
-	// listener can no longer name one.
-	LastSeen      *int64 `json:"last_seen,omitempty"`
-	ClaimReleased *bool  `json:"claim_released,omitempty"`
-	// Answering is true on GET /v1/roles/<role>'s 404 when the role is a Legion role token whose
-	// project last said that its daemon answers for its stopped agents (the listener's
-	// legionProjectAnswers), the flag a role send's hand-off to that daemon reads first, whether
-	// or not the registry holds a session of the role. The publish and send routes' 404s leave it
-	// out. An edge listener, which hands nothing off, never sets it, and a listener that predates
-	// the field leaves it out, which reads as false.
-	Answering bool `json:"answering,omitempty"`
+	Code             string       `json:"code,omitempty"`
+	Error            string       `json:"error"`
+	Reason           RoleState    `json:"reason"`
+	Holder           string       `json:"holder,omitempty"`
+	HolderEpoch      uint64       `json:"holder_epoch,omitempty"`
+	HolderState      SessionState `json:"holder_state,omitempty"`
+	ClientInstanceID string       `json:"client_instance_id,omitempty"`
+	HandedBack       bool         `json:"handed_back,omitempty"`
+	ClaimRevision    uint64       `json:"claim_revision"`
+	ClaimedAt        int64        `json:"claimed_at,omitempty"`
+	LastSeen         *int64       `json:"last_seen,omitempty"`
+	ClaimReleased    *bool        `json:"claim_released,omitempty"`
+	Answering        bool         `json:"answering,omitempty"`
 }
 
 // RoleSendFailure is the 504 of a role send through POST /v1/messages/publish whose delivery
@@ -1053,31 +699,15 @@ type CapabilityRefusal struct {
 // /v1/legion/agents/sessions/<session_id>, and each entry of LegionAgentBatch). Readers ignore
 // fields they do not know, so a later writer may add some.
 type LegionAgentEntry struct {
-	// SessionID is the Oh My Pi or Claude Code session id.
-	SessionID string `json:"session_id"`
-	// LegionProject is the Legion project token the daemon's role tokens carry (claim.ProjectToken,
-	// legionProjectToken in packages/contracts): legion.yaml's project lowercased with every
-	// non-alphanumeric dropped. It is not the Dispatch project.
+	SessionID     string `json:"session_id"`
 	LegionProject string `json:"legion_project"`
-	// Issue is the Dispatch issue key the session works, upper case.
-	Issue string `json:"issue"`
-	// Role is one of the six workflow roles (legionclaim.Roles), a role the issue's plan defines in
-	// its settings or a role the issue's plan defines: a name of the role grammar
-	// ^[a-z][a-z0-9-]{0,31}$ but controller.
-	Role string `json:"role"`
-	// RoleToken is legion-<legion_project>-<issue lower-cased>-<role>, byte for byte what
-	// claim.NewToken and roleToken build.
-	RoleToken string `json:"role_token"`
-	// Title is the session's title as stamped (`Legion tester · ACME-71`).
-	Title string `json:"title"`
-	// Harness is omp or claude.
-	Harness string `json:"harness"`
-	// StartedAt is when the session started, RFC 3339 UTC.
-	StartedAt string `json:"started_at"`
-	// RecordedAt is when the listener first recorded the session, RFC 3339 UTC. The listener sets
-	// it on every entry it stores and answers; a writer's value is ignored, so a writer leaves it
-	// out.
-	RecordedAt string `json:"recorded_at,omitempty"`
+	Issue         string `json:"issue"`
+	Role          string `json:"role"`
+	RoleToken     string `json:"role_token"`
+	Title         string `json:"title"`
+	Harness       string `json:"harness"`
+	StartedAt     string `json:"started_at"`
+	RecordedAt    string `json:"recorded_at,omitempty"`
 }
 
 // LegionAgent is an entry with what a read derives from the other sessions of its role token,
@@ -1214,57 +844,23 @@ const (
 // of fields some answers carry at their zero values is an embedded pointer, set on every answer
 // that carries the group.
 type Health struct {
-	// Bucket names the selection bucket on a not_ready start answer or a stalled cutover marker
-	// read.
-	Bucket string `json:"bucket,omitempty"`
-	// CICache is not_applicable on a listener that mounts no GitHub webhook route, which keeps no
-	// CI cache.
-	CICache string `json:"ci_cache,omitempty"`
-	// ConsumerNames is the session consumer naming mode ("fixed", "fresh", or "UNKNOWN" when the
-	// durable consumer read failed and left the mode unconfirmed on the server).
-	ConsumerNames string `json:"consumer_names,omitempty"`
-	// ConsumerNamesUnknown explains why ConsumerNames is "UNKNOWN".
-	ConsumerNamesUnknown string `json:"consumer_names_unknown,omitempty"`
-	// Cutover is the selection sentinel's cutover marker on a not_ready start answer whose cutover
-	// is not done, including an empty string when the sentinel carries no cutover marker yet.
-	Cutover *string `json:"cutover,omitempty"`
-	// Error optionally names what a starting answer waits for, or what made the answer waiting,
-	// degraded, unhealthy or not_ready; a degraded answer carries each report after the one before
-	// it.
-	Error string `json:"error,omitempty"`
-	// Google is whether the listener has read the discovery document of Google's issuer, which its
-	// Google identity tokens are checked against: false until it has, when it answers each of them
-	// 503, true after, and null on a listener that takes no Google identity token.
-	Google *bool `json:"google"`
-	// Key names the selection bucket's sentinel key on a not_ready start answer or a stalled
-	// cutover marker read.
-	Key string `json:"key,omitempty"`
-	// MissingBuckets lists the copied KV buckets the listener found missing. A required bucket
-	// holds a start; a running listener reports missing buckets while it continues to serve.
-	MissingBuckets []string `json:"missing_buckets,omitempty"`
-	// DurableLag is the durable consumer's lag, on the healthy answer and every degraded one that
-	// keeps its fields.
+	Bucket               string   `json:"bucket,omitempty"`
+	CICache              string   `json:"ci_cache,omitempty"`
+	ConsumerNames        string   `json:"consumer_names,omitempty"`
+	ConsumerNamesUnknown string   `json:"consumer_names_unknown,omitempty"`
+	Cutover              *string  `json:"cutover,omitempty"`
+	Error                string   `json:"error,omitempty"`
+	Google               *bool    `json:"google"`
+	Key                  string   `json:"key,omitempty"`
+	MissingBuckets       []string `json:"missing_buckets,omitempty"`
 	*DurableLag
-	// OIDC is the same for the issuer of the ENVOY_OIDC_ISSUER pair, which the listener's projected
-	// service-account tokens are checked against: null on a listener that takes none.
-	OIDC *bool `json:"oidc"`
-	// OwnerPhases is, on fan-out's readiness body alone, each slot's owner phase as fan-out's owner
-	// of partition 0 read the owner keys for the state batch that stored the body.
-	OwnerPhases []FanoutOwnerPhase `json:"owner_phases,omitempty"`
-	// Partitions is, on fan-out's readiness body alone, fan-out's partition count P.
-	Partitions int `json:"partitions,omitempty"`
-	// Reason names why a fresh start's selection state is not_ready.
-	Reason string `json:"reason,omitempty"`
-	// RoleClaimRepair is the role claim copy's last whole read, on the healthy answer and every
-	// degraded one that keeps its fields.
-	RoleClaimRepair *RoleClaimRepair `json:"role_claim_repair,omitempty"`
-	// Service names the logical identity of the service whose readiness body this is, such as
-	// envoy-fanout; a served answer leaves it unset.
-	Service string `json:"service,omitempty"`
-	// SessionCache is the session cache's state, on the healthy answer and every degraded one that
-	// keeps its fields.
+	OIDC            *bool              `json:"oidc"`
+	OwnerPhases     []FanoutOwnerPhase `json:"owner_phases,omitempty"`
+	Partitions      int                `json:"partitions,omitempty"`
+	Reason          string             `json:"reason,omitempty"`
+	RoleClaimRepair *RoleClaimRepair   `json:"role_claim_repair,omitempty"`
+	Service         string             `json:"service,omitempty"`
 	*SessionCache
-	// Status is one of the Health constants.
 	Status string `json:"status"`
 }
 
@@ -1322,18 +918,11 @@ type DurableLag struct {
 
 // SessionCache is the session cache as GET /healthz reports it, read in memory with no bucket call.
 type SessionCache struct {
-	SessionCacheReady bool `json:"session_cache_ready"`
-	SessionCacheSize  int  `json:"session_cache_size"`
-	// SessionGoneHorizon is the gone horizon the registry judges a record by, beside the maximum
-	// age, so an operator can see whether a record stands long enough for the horizon to be
-	// reached. The listener warns at its start when the age is at or below the horizon.
+	SessionCacheReady  bool   `json:"session_cache_ready"`
+	SessionCacheSize   int    `json:"session_cache_size"`
 	SessionGoneHorizon string `json:"session_gone_horizon"`
-	// SessionMaxAge is the maximum age the session bucket carries, which the registry reads back
-	// after it writes the deployment's own: with the setting unset it is the age the bucket
-	// already had.
-	SessionMaxAge string `json:"session_max_age"`
-	// SessionWatchError is the session watcher's error, empty while it watches.
-	SessionWatchError string `json:"session_watch_error"`
+	SessionMaxAge      string `json:"session_max_age"`
+	SessionWatchError  string `json:"session_watch_error"`
 }
 
 // RoleClaimRepair is the role_claim_repair field of a GET /healthz answer: the role claim
@@ -1342,13 +931,9 @@ type SessionCache struct {
 // null until one has completed, so a reader never takes the zero time for a read; the counts are 0
 // then, as they are for the first read of an epoch, which fills the copy rather than repairing it.
 type RoleClaimRepair struct {
-	// CompletedAt is when the read completed, RFC 3339 in UTC.
-	CompletedAt *string `json:"completed_at"`
-	// AgeSeconds is how long before the answer the read completed, on the listener's clock.
-	AgeSeconds *float64 `json:"age_seconds"`
-	// BoundSeconds is the age past which the answer is degraded.
-	BoundSeconds float64 `json:"bound_seconds"`
-	// PutBack and TookOut are the claims the read put back into the copy and took out of it.
-	PutBack int `json:"put_back"`
-	TookOut int `json:"took_out"`
+	CompletedAt  *string  `json:"completed_at"`
+	AgeSeconds   *float64 `json:"age_seconds"`
+	BoundSeconds float64  `json:"bound_seconds"`
+	PutBack      int      `json:"put_back"`
+	TookOut      int      `json:"took_out"`
 }

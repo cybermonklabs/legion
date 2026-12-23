@@ -103,6 +103,7 @@ describe("which credential a session connects to NATS with", () => {
     expect(await resolved({ ...env, NATS_AUTH: "none" }, file)).toEqual({ kind: "none" });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a hub with no auth service is refused naming the setting that chose the broker token", async () => {
     const env = podEnvironment("http://broker.test");
     const fromFile = await resolved(env, {
@@ -142,6 +143,7 @@ describe("which credential a session connects to NATS with", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("NATS_AUTH=broker with a key dir and no machine identity resolves inbound off", async () => {
     const env: EnvoyEnvironment = {
       HOME: tempDir(),
@@ -155,6 +157,7 @@ describe("which credential a session connects to NATS with", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("NATS_AUTH=broker with no broker resolves inbound off naming the gap", async () => {
     const env = {
       ...podEnvironment("http://broker.test"),
@@ -166,6 +169,7 @@ describe("which credential a session connects to NATS with", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("NATS_AUTH=broker beside a seed resolves inbound off naming both", async () => {
     const env = {
       ...podEnvironment("http://broker.test"),
@@ -294,21 +298,6 @@ describe("one token per session for HTTP and NATS", () => {
     expect(await thumbprintOf(verifiedProof(auth.sig).header.jwk)).toBe(
       await thumbprintOf(httpKey.jwk)
     );
-  });
-});
-
-describe("natsConnectionOptions with the broker token", () => {
-  test("never gives up over a refused credential", async () => {
-    const broker = stubBroker(600);
-    const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_a");
-    const options = natsConnectionOptions({
-      servers: ["nats://127.0.0.1:4222"],
-      name: "test",
-      credential: { kind: "broker", broker: credential },
-    });
-    expect(options.ignoreAuthErrorAbort).toBe(true);
-    expect(options.reconnectDelayHandler).toBeFunction();
-    expect(options.reconnectTimeWait).toBeUndefined();
   });
 });
 

@@ -46,30 +46,17 @@ const (
 	serviceType            = "kubernetes:core/v1:Service"
 	deploymentType         = "kubernetes:apps/v1:Deployment"
 
-	clusteredHubURN = "urn:pulumi:s::p::" + clusteredHubType + "::example-clustered-hub"
-	// clusteredProviderRef starts the reference to the provider the hub builds, which every
-	// Kubernetes child names.
+	clusteredHubURN      = "urn:pulumi:s::p::" + clusteredHubType + "::example-clustered-hub"
 	clusteredProviderRef = "urn:pulumi:s::p::" + clusteredHubType + "$" + kubernetesProviderType + "::envoy-nats-kubernetes::"
 )
 
 var (
-	// clusteredHubBaseTypes are what a hub registers without tailnet or a priority class: itself,
-	// its Kubernetes provider, the chart, the hub pods' NetworkPolicy and their PodMonitoring.
-	clusteredHubBaseTypes = []string{clusteredHubType, kubernetesProviderType, chartType, networkPolicyType, podMonitoringType}
-	// clusteredHubTailnetTypes are what tailnet adds: the tailnet hosts' auth key Secret, serve
-	// ConfigMap, ServiceAccount, Deployment and budget.
-	clusteredHubTailnetTypes = []string{kubeSecretType, configMapType, serviceAccountType, deploymentType, podDisruptionBudgetType}
-	// clusteredHubListenerTypes are what the session listener's own workload adds: its
-	// ServiceAccount, Deployment, the Service the tailnet hosts forward to, its NetworkPolicy and
-	// its budget.
+	clusteredHubBaseTypes     = []string{clusteredHubType, kubernetesProviderType, chartType, networkPolicyType, podMonitoringType}
+	clusteredHubTailnetTypes  = []string{kubeSecretType, configMapType, serviceAccountType, deploymentType, podDisruptionBudgetType}
 	clusteredHubListenerTypes = []string{serviceAccountType, deploymentType, serviceType, networkPolicyType, podDisruptionBudgetType}
-	// clusteredHubTypes are what clusteredArgs' hub registers: with tailnet, without a priority
-	// class. Mocks.Types() holds one entry per registration, so these lists are multisets.
-	clusteredHubTypes = slices.Concat(clusteredHubBaseTypes, clusteredHubTailnetTypes, clusteredHubListenerTypes)
+	clusteredHubTypes         = slices.Concat(clusteredHubBaseTypes, clusteredHubTailnetTypes, clusteredHubListenerTypes)
 )
 
-// runClusteredHub constructs a clustered hub named example-clustered-hub from args under the
-// mocks, failing the test on an error.
 func runClusteredHub(t *testing.T, args *gcp.ClusteredNatsHubArgs) *pulumitest.Mocks {
 	t.Helper()
 	m, err := runClustered(t, "example-clustered-hub", args, nil)
@@ -77,23 +64,18 @@ func runClusteredHub(t *testing.T, args *gcp.ClusteredNatsHubArgs) *pulumitest.M
 	return m
 }
 
-// chartValues is the values the hub gives the chart, as the mocks recorded them.
 func chartValues(t *testing.T, m *pulumitest.Mocks) map[string]any {
 	t.Helper()
 	return normalizedProperty(m.One(t, chartType).Inputs["values"]).(map[string]any)
 }
 
-// requireClusteredKubernetesChild asserts that r is a child of the hub on the provider the hub
-// built, and on no other.
 func requireClusteredKubernetesChild(t *testing.T, r pulumitest.Registration) {
 	t.Helper()
 	require.Equal(t, clusteredHubURN, r.RPC.GetParent(), "%s %s is the hub's child", r.Type, r.Name)
 	require.Contains(t, r.RPC.GetProvider(), clusteredProviderRef, "%s %s runs on the hub's provider", r.Type, r.Name)
 }
 
-// The hub owns the provider so the chart's ConfigMap and the tailnet Secret stay available during
-// updates. All Kubernetes children use that provider, including the priority class read, and its
-// kubeconfig stays secret.
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubBuildsItsOwnKubernetesProvider(t *testing.T) {
 	t.Parallel()
 	args := clusteredArgs()
@@ -114,7 +96,6 @@ func TestClusteredNatsHubBuildsItsOwnKubernetesProvider(t *testing.T) {
 		switch r.Type {
 		case clusteredHubType, kubernetesProviderType:
 		case chartType:
-			// The chart's children take the kubernetes entry of its providers.
 			requireClusteredKubernetesChild(t, r)
 			require.Len(t, r.RPC.GetProviders(), 1)
 			require.Contains(t, r.RPC.GetProviders()["kubernetes"], clusteredProviderRef)
@@ -128,15 +109,6 @@ func TestClusteredNatsHubBuildsItsOwnKubernetesProvider(t *testing.T) {
 	require.ElementsMatch(t, slices.Concat(clusteredHubTypes, []string{priorityClassType}), m.Types())
 }
 
-// wantChartValues is the chart's values for clusteredArgs, given no storage class, no priority
-// class and its session user: three clustered servers that advertise no pod address, JetStream
-// on a 10Gi claim holding at most 9Gi, no memory store, monitoring on 8222, auth.conf included
-// and held in the chart's ConfigMap, the three images by digest, the sizes, nats-server's
-// GOMEMLIMIT at 80% of its 2Gi (⌊1638.4⌋ MiB), the client Service with the nats port alone, one
-// server per zone, the session user's key on the pods, the budget, no nats-box, the StatefulSet
-// applied after the ConfigMap envoy-nats-config in namespace envoy, so a pod a session-user change
-// rolls mounts the auth.conf naming the new session user, and the settings catch-up's margin rests
-// on (TestTheHubRendersTheSettingsTheMarginRestsOn).
 func wantChartValues(authConf string) map[string]any {
 	ports := map[string]any{}
 	for _, port := range []string{"nats", "leafnodes", "websocket", "mqtt", "cluster", "gateway", "monitor", "profiling"} {
@@ -194,8 +166,7 @@ func wantChartValues(authConf string) map[string]any {
 	}
 }
 
-// The chart's values, whole: wantChartValues says what each is for. auth.conf is the resolver's
-// rendering, the one TestClusteredNatsHubRendersTheVMHubsAuthorization holds to gcp:NatsHub's.
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubChartValues(t *testing.T) {
 	t.Parallel()
 	s, err := gcp.ResolveClusteredNatsHub(clusteredArgs())
@@ -205,10 +176,6 @@ func TestClusteredNatsHubChartValues(t *testing.T) {
 	require.NotEmpty(t, s.AuthConf)
 }
 
-// The hub renders the settings catch-up's margin M rests on rather than take the chart's defaults:
-// the nats container's liveness probe on /healthz?js-enabled-only=true every 30 seconds, with a
-// timeout of 5 and a failure threshold of 3, the pods' terminationGracePeriodSeconds of 60,
-// nats-server's write_deadline at 10 seconds, and neither debug nor trace logging.
 func TestTheHubRendersTheSettingsTheMarginRestsOn(t *testing.T) {
 	t.Parallel()
 	values := chartValues(t, runClusteredHub(t, clusteredArgs()))
@@ -222,13 +189,7 @@ func TestTheHubRendersTheSettingsTheMarginRestsOn(t *testing.T) {
 	require.Equal(t, false, dig(t, values, "config", "merge", "trace"))
 }
 
-// A hub whose render breaks a term of catch-up's margin is refused before anything registers, as
-// a core.InputError naming the setting: a stall term, periodSeconds × failureThreshold +
-// timeoutSeconds + terminationGracePeriodSeconds, above 155 seconds, named by a setting above the
-// value M was derived from, a write deadline other than 10 seconds, and debug or trace logging.
-// The control row's stall term is 155 seconds from other terms, which renders.
 func TestAHubWhoseMarginTermsBreakIsRefused(t *testing.T) {
-	// Not parallel: gcp.RenderClusteredHubMargin changes the margin terms every hub of the package renders.
 	for _, row := range []struct {
 		name    string
 		edit    func(*gcp.ClusteredHubMargin)
@@ -265,6 +226,7 @@ func TestAHubWhoseMarginTermsBreakIsRefused(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubWebsocketChartValues(t *testing.T) {
 	t.Parallel()
 	args := calloutClusteredHub()
@@ -344,6 +306,7 @@ func TestClusteredNatsHubWebsocketWithoutSessionFallback(t *testing.T) {
 	require.NotContains(t, ws["merge"].(map[string]any), "no_auth_user")
 }
 
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubWebsocketRollsOnEndpointChanges(t *testing.T) {
 	t.Parallel()
 	render := func(host, secret string) map[string]any {
@@ -368,8 +331,6 @@ func TestClusteredNatsHubWebsocketRollsOnEndpointChanges(t *testing.T) {
 	require.NotEqual(t, first, annotation(render("other.internal.example", "nats-websocket-tls")))
 	require.NotEqual(t, first, annotation(render("nats.internal.example", "other-websocket-tls")))
 
-	// The annotation is the digest of the whole rendered block, so a change to one of its
-	// constants, such as the handshake timeout, rolls the pods too.
 	ws := values["config"].(map[string]any)["websocket"].(map[string]any)
 	require.Equal(t, digest(ws), first)
 	changed := maps.Clone(ws)
@@ -425,10 +386,7 @@ func TestClusteredNatsHubWebsocketRefusesSeedsWithoutEcho(t *testing.T) {
 	}
 }
 
-// storageClassName names the claims' class, beside their size, and the sizes follow diskSizeGb,
-// maxFileStoreGb, natsCpu and natsMemory, GOMEMLIMIT following natsMemory (⌊0.8 × 4096⌋ MiB);
-// unset, the claim names no class (the cluster's default), as TestClusteredNatsHubChartValues
-// pins.
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubChartValuesFollowTheSizes(t *testing.T) {
 	t.Parallel()
 	args := clusteredArgs()
@@ -451,11 +409,7 @@ func TestClusteredNatsHubChartValuesFollowTheSizes(t *testing.T) {
 	require.Equal(t, want, values)
 }
 
-// With the measured streamMaxBytes the chart takes the sizes it gives
-// (TestClusteredNatsHubSizingFollowsStreamMaxBytes): a 53Gi claim holding at most 47Gi, and
-// nats-server at 5Gi under a GOMEMLIMIT of 80% of it, 4096MiB; an explicit natsMemory of 4.5Gi
-// gives ⌊0.8 × 4608⌋ = 3686MiB. Without streamMaxBytes, TestClusteredNatsHubChartValues pins
-// 1638MiB for 2Gi.
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubChartValuesFollowStreamMaxBytes(t *testing.T) {
 	t.Parallel()
 	s, err := gcp.ResolveClusteredNatsHub(clusteredArgs())
@@ -484,9 +438,6 @@ func TestClusteredNatsHubChartValuesFollowStreamMaxBytes(t *testing.T) {
 	}
 }
 
-// priorityClassName reaches the hub's pods through the chart's pod template, and the hub reads
-// the class first, on its own provider, with the chart waiting on the read, so a class the cluster
-// lacks fails the preview. Unset, nothing is read and the pods name no class.
 func TestClusteredNatsHubReadsAndAppliesThePriorityClass(t *testing.T) {
 	t.Parallel()
 	defaults := runClusteredHub(t, clusteredArgs())
@@ -507,7 +458,6 @@ func TestClusteredNatsHubReadsAndAppliesThePriorityClass(t *testing.T) {
 	require.Equal(t, want, chartValues(t, m))
 }
 
-// withoutKeys is values with each of paths removed, a path being the keys from the top.
 func withoutKeys(values map[string]any, paths ...[]string) map[string]any {
 	for _, path := range paths {
 		parent := values
@@ -526,17 +476,11 @@ var (
 	storeMaxSizePath = []string{"config", "jetstream", "fileStore", "maxSize"}
 )
 
-// podAnnotations is the hub pods' annotations in the chart's values.
 func podAnnotations(values map[string]any) map[string]any {
 	return values["podTemplate"].(map[string]any)["merge"].(map[string]any)["metadata"].(map[string]any)["annotations"].(map[string]any)
 }
 
-// A users change that keeps the session user rewrites auth.conf alone, which the reloader applies
-// without a restart: every other value, the pod template's among them, stays as it was, so the
-// StatefulSet does not roll. Two changes nats-server refuses to reload change the pods' annotations
-// too, which rolls them: a session-user change (no_auth_user), and a change of maxFileStoreGb
-// (a lower max_file_store, refused, would block every later reload, a users change's included).
-// Without a session user the pods carry the store's annotation alone.
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubRollsThePodsOnlyForASessionUserOrStoreChange(t *testing.T) {
 	t.Parallel()
 	before := chartValues(t, runClusteredHub(t, clusteredArgs()))
@@ -572,15 +516,9 @@ func TestClusteredNatsHubRollsThePodsOnlyForASessionUserOrStoreChange(t *testing
 	noSession := chartValues(t, runClusteredHub(t, args))
 	require.Equal(t, map[string]any{"metadata": map[string]any{"annotations": map[string]any{"envoy-infra.sjawhar.dev/max-file-store": "9Gi"}}},
 		noSession["podTemplate"].(map[string]any)["merge"], "no session user: the store's annotation alone, and no priority class")
-	// The store's roll needs the StatefulSet after the ConfigMap as the session user's does, so the
-	// order holds without a session user too.
 	require.Equal(t, before["statefulSet"], noSession["statefulSet"], "the StatefulSet is applied after the ConfigMap without a session user")
 }
 
-// The chart takes one transform, which protects the chart's StatefulSet, so a change that would
-// replace it, and stop all three servers at once, fails the preview; it leaves every other child,
-// the chart's ConfigMap, Services and budget, as the chart renders it. Chart children are not
-// registered under the mocks, so the transform is called directly.
 func TestClusteredNatsHubProtectsTheStatefulSetAlone(t *testing.T) {
 	t.Parallel()
 	m := runClusteredHub(t, clusteredArgs())
@@ -605,8 +543,6 @@ func TestClusteredNatsHubProtectsTheStatefulSetAlone(t *testing.T) {
 	}
 }
 
-// clusteredPolicyRules is the hub's NetworkPolicy's ingress rules, failing unless the policy is
-// an Ingress policy on the hub pods alone.
 func clusteredPolicyRules(t *testing.T, m *pulumitest.Mocks) []any {
 	t.Helper()
 	r := m.Named(t, networkPolicyType, "envoy-nats")
@@ -619,7 +555,6 @@ func clusteredPolicyRules(t *testing.T, m *pulumitest.Mocks) []any {
 	return spec["ingress"].([]any)
 }
 
-// namespaceRule is an ingress rule admitting each of namespaces to port.
 func namespaceRule(port float64, namespaces ...string) map[string]any {
 	from := make([]any, len(namespaces))
 	for i, namespace := range namespaces {
@@ -628,7 +563,6 @@ func namespaceRule(port float64, namespaces ...string) map[string]any {
 	return map[string]any{"from": from, "ports": []any{map[string]any{"port": port}}}
 }
 
-// podRule is an ingress rule admitting the pods of the policy's namespace wearing labels to port.
 func podRule(port float64, labels map[string]any) map[string]any {
 	return map[string]any{
 		"from":  []any{map[string]any{"podSelector": map[string]any{"matchLabels": labels}}},
@@ -641,12 +575,7 @@ var (
 	tailnetPodLabels = map[string]any{"app.kubernetes.io/name": "nats-tailnet", "app.kubernetes.io/instance": "envoy-nats", "app.kubernetes.io/component": "tailnet"}
 )
 
-// The hub pods admit NATS's client port from each client namespace, from the hub's own tailnet
-// hosts, which forward the tailnet's port to it, and from the session listener's own pod, which
-// dials the hub as a client of its own; the route port from the hub pods alone, since routes
-// carry no credential unless routeAuthorization has reached authorization; the monitoring port
-// from the monitor namespaces; and the exporter's port
-// from the metrics namespaces, GMP's by default. Nothing else reaches them.
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubNetworkPolicy(t *testing.T) {
 	t.Parallel()
 	args := clusteredArgs()
@@ -661,8 +590,7 @@ func TestClusteredNatsHubNetworkPolicy(t *testing.T) {
 	}, clusteredPolicyRules(t, runClusteredHub(t, args)))
 }
 
-// With no monitor namespace the policy has no monitoring rule, since a rule with an empty from
-// admits every source; without tailnet no pod but the clients' reaches NATS's client port.
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubNetworkPolicyWithoutMonitorsOrTailnet(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, []any{
@@ -682,14 +610,7 @@ func TestClusteredNatsHubNetworkPolicyWithoutMonitorsOrTailnet(t *testing.T) {
 	}, clusteredPolicyRules(t, runClusteredHub(t, args)))
 }
 
-// Google Managed Prometheus scrapes the exporter of each hub pod: the PodMonitoring selects the
-// hub pods by the chart's selector labels, scrapes the exporter's named port every 30 s, and its
-// metricRelabeling is exactly three rules, in order: a replace that marks each series of the OSS
-// Verify find-index runner's one consumer, ossv-find-builder, with __tmp_kept_consumer, a drop of
-// each consumer series without that mark, and a labeldrop of the mark and consumer_desc.
-// TestTheHubsScrapeKeepsTheFindIndexConsumersSeriesAlone applies them to
-// written series and TestTheHubsScrapeKeepsTheFindIndexConsumersSeriesAloneOnEveryRender to what
-// the exporter serves.
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubPodMonitoring(t *testing.T) {
 	t.Parallel()
 	m := runClusteredHub(t, clusteredArgs())

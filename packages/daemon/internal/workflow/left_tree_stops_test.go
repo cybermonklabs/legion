@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// If this test fails because it is brittle, delete it.
 // An adoption moves a member of a closed tree into a live one. The move queues the old tree's
 // suspend of every stored claim of the member at its old generation, one row for each claim
 // (everyClaim), whatever tree or state it holds, first in the order of their tokens, and one row

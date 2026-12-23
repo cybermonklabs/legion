@@ -29,8 +29,6 @@ func readJSON(t *testing.T, path string, into any) {
 
 const streamNames = "$JS.API.STREAM.NAMES"
 
-// mergeStatePurge is the listener's retirement of a merge-state record's earlier generations, which
-// Listener puts just before the session consumers' calls and no other set holds.
 const mergeStatePurge = "$JS.API.STREAM.PURGE.KV_envoy_merge_state"
 
 // Only a listener retires merge-state records, so only the listener sets hold the purge of that
@@ -79,7 +77,6 @@ func TestTheListenerWritesTheSelectionBucketAndCannotCreateIt(t *testing.T) {
 		}
 		require.Equal(t, want, held, "%s's entries on the selection bucket", name)
 	}
-	// Control: KVWrite, which every other bucket's writer holds, does carry the create.
 	require.Contains(t, natsgrant.KVWrite(consumernames.SessionBucket), "$JS.API.STREAM.CREATE."+stream)
 	for _, refused := range []string{"$JS.API.STREAM.CREATE." + stream, "$JS.API.STREAM.UPDATE." + stream} {
 		for name, grant := range map[string]natsgrant.Permissions{
@@ -158,14 +155,6 @@ func TestTheMeasurementGrantReadsASessionsRecordAndNothingElseOfTheBucket(t *tes
 	}
 }
 
-// subscribes reports whether grant lets a client hold a plain subscription, one with no queue
-// group, to subject, as nats-server 2.15.4 decides it (server/client.go, canSubscribeInternal,
-// which checks the subscription against each list as a filter, :3474-3507, and
-// loadMsgDenyFilterIfNeeded, :3525-3545): an allow entry covers it, and no deny entry overlaps it.
-// A deny entry that covers the subscription refuses it, and one that only overlaps it drops the
-// deliveries it names (checkDenySub, :3688-3703); this helper reads any overlap as a refusal, the
-// stricter answer. An entry with a queue group admits or denies that group alone, which this
-// helper does not model, so it fails the test on one rather than answer for it.
 func subscribes(t *testing.T, grant natsgrant.Permissions, subject string) bool {
 	t.Helper()
 	for _, entry := range slices.Concat(grant.Subscribe, grant.SubscribeDeny) {
@@ -178,8 +167,6 @@ func subscribes(t *testing.T, grant natsgrant.Permissions, subject string) bool 
 	return slices.ContainsFunc(grant.Subscribe, func(allow string) bool { return natsserver.SubjectMatchesFilter(subject, allow) })
 }
 
-// admits reports whether an entry of entries, a grant's allow list, covers subject
-// (bus.SubjectContains).
 func admits(entries []string, subject string) bool {
 	return slices.ContainsFunc(entries, func(entry string) bool { return bus.SubjectContains(entry, subject) })
 }
@@ -291,9 +278,6 @@ func TestProofFrontierGrantRefusesInvalidProjectLists(t *testing.T) {
 	}
 }
 
-// collisions is each publish entry of grant that collides with a subject of forbidden, by
-// nats-server's own rule for two subjects one literal subject could both match (SubjectsCollide),
-// with it.
 func collisions(grant natsgrant.Permissions, forbidden []string) []string {
 	var found []string
 	for _, entry := range grant.Publish {
@@ -306,9 +290,6 @@ func collisions(grant natsgrant.Permissions, forbidden []string) []string {
 	return found
 }
 
-// requireTheWholeJetStreamAPICollides is the control of a test that holds a grant's publish clear
-// of forbidden (collisions): a grant of the whole JetStream API collides with each subject of
-// forbidden that is a JetStream call, and with no other.
 func requireTheWholeJetStreamAPICollides(t *testing.T, forbidden []string) {
 	t.Helper()
 	t.Run("control: a grant of the whole JetStream API", func(t *testing.T) {
@@ -510,13 +491,6 @@ func TestOSSVFindConsumersSubscribesOnlyItsOwnInbox(t *testing.T) {
 	})
 }
 
-// topologyPublish is the publish list of the topology service's grant for the stores of
-// topology.Declared(), spelled here from each row: JetStream's account info; then, for each store,
-// the info, create and update by the exact stream name, using KV_ and OBJ_ for buckets;
-// and, after each store, for each declared consumer, the durable's info and
-// create by its exact name, and the create with a filter token after the name, the subject nats.go
-// v1.55.0 sends the create of a consumer of one filter subject on (jsm.go, the create subject with
-// the filter subject).
 func topologyPublish(t *testing.T) []string {
 	t.Helper()
 	publish := []string{"$JS.API.INFO"}
@@ -630,11 +604,9 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 	frontier, err := natsgrant.ProofFrontier([]string{"EXAMPLE"})
 	require.NoError(t, err)
 	rows := []struct {
-		name  string
-		grant natsgrant.Permissions
-		// prefix is the kind's inbox prefix under the root, empty while its client has not moved.
-		prefix string
-		// transitional are the inboxes a kind subscribes outside the root while its client moves.
+		name         string
+		grant        natsgrant.Permissions
+		prefix       string
 		transitional []string
 	}{
 		{"listener", natsgrant.Listener("m"), "", []string{"_INBOX.>"}},
@@ -644,45 +616,20 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"daemon", natsgrant.Daemon(), "", []string{"_INBOX.>"}},
 		{"session pattern", natsgrant.SessionPattern(), "", nil},
 		{"session", session, "", nil},
-		// The measurement job's prefix before its move shares the root's characters but not its
-		// token, so the root's export does not reach it; it goes when no job sets it.
 		{"measure", natsgrant.Measure(), natsgrant.MeasureInbox, []string{"_INBOX_envoy_measure.>"}},
-		// The JetStream reader's prefix is the one the deployment's static user names, outside the
-		// root. The reader only sends requests, and a request's reply comes back through the
-		// service import's response mapping, which needs no export (ReplyRoot).
 		{"jsread", natsgrant.JSRead(), "", []string{"_INBOX_legion_jsread.>"}},
 		{"proof-frontier", frontier, "", []string{"_INBOX_proof_frontier.>"}},
-		// The leader step-down service's prefix is the one the deployment's static user names; it
-		// shares the root's characters but not its token, so the root's export does not reach it.
-		// The service only sends requests, and a request's reply comes back through the service
-		// import's response mapping, which needs no export (ReplyRoot).
 		{"stepdown", natsgrant.StepDown(), "", []string{"_INBOX_envoy_stepdown.>"}},
-		// The OSS Verify find-index runner's prefix is the one the deployment's runner connects
-		// with, outside the root. The runner only sends requests, its pulls among them, and a
-		// request's reply comes back through the service import's response mapping, which needs no
-		// export (ReplyRoot).
 		{"ossv-find", natsgrant.OSSVFind(), "", []string{"_INBOX_ossv_find.>"}},
-		// The prefix of the Job that makes the runner's durable is the one the deployment's Job
-		// connects with, outside the root. The Job only sends requests, and a request's reply comes
-		// back through the service import's response mapping, which needs no export (ReplyRoot).
 		{"ossv-find-consumers", natsgrant.OSSVFindConsumers(), "", []string{"_INBOX_ossv_find_consumers.>"}},
-		// The topology service's prefix is under the root from its start.
 		{"topology", natsgrant.Topology(), natsgrant.TopologyInbox, nil},
 		{"operator", natsgrant.Operator(natsgrant.OperatorPhaseReleased), natsgrant.OperatorInbox, nil},
 		{"intake receiver", natsgrant.IntakeReceiver(), bus.IntakeReceiverInbox, nil},
-		// The consumer-age job's prefix is under the root from its start.
 		{"consumer-age", natsgrant.ConsumerAge(), natsgrant.ConsumerAgeInbox, nil},
 		{"consumer-drill", natsgrant.ConsumerDrill(), natsgrant.ConsumerDrillInbox, nil},
 		{"capture-read", natsgrant.CaptureRead(), natsgrant.CaptureReadInbox, nil},
-		// ClickHouse's reader, Redpanda Connect, takes no inbox prefix (ClickHouse's comment), so it
-		// subscribes nats.go's default root, as the listener does.
 		{"clickhouse", natsgrant.ClickHouse(), "", []string{"_INBOX.>"}},
-		// The edge listener's own machine's prefix shares the root's characters but not its token,
-		// so a render with JetStream in an account of its own exports it once per edge machine
-		// until the edge listener moves under the root.
 		{"edge", edge(t, "m", "PRIV"), "", []string{"_INBOX_envoy_edge_m.>"}},
-		// A dotted machine id (R18) is one token of that prefix, spelled as the listener spells it,
-		// so the prefix a render exports for it is the spelled one, outside the root as well.
 		{"edge with a dotted machine id", edge(t, "host.example.internal", "PRIV"), "", []string{"_INBOX_envoy_edge_host%2Eexample%2Einternal.>"}},
 	}
 	for _, row := range rows {
@@ -712,8 +659,6 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 	})
 }
 
-// outsideTheRoot returns each reply inbox grant subscribes, a subscribe whose first token begins
-// _INBOX, that is not under ReplyRoot and that transitional does not name.
 func outsideTheRoot(grant natsgrant.Permissions, transitional []string) []string {
 	var outside []string
 	for _, entry := range grant.Subscribe {
@@ -724,7 +669,6 @@ func outsideTheRoot(grant natsgrant.Permissions, transitional []string) []string
 	return outside
 }
 
-// edge is natsgrant.Edge(machineID, projects), which must take the list.
 func edge(t *testing.T, machineID string, projects ...string) natsgrant.Permissions {
 	t.Helper()
 	grant, err := natsgrant.Edge(machineID, projects)
@@ -1038,10 +982,6 @@ func TestNamesSystemSubject(t *testing.T) {
 	}
 }
 
-// grantTable is natsgrant.Grants for one session, three machine ids and one project: every grant
-// this package builds, keyed by the call that builds it. TestTheGrantTableNamesEveryGrant holds
-// Grants to the declarations of the package's non-test files, so a new grant function fails that
-// test until Grants lists it, and every test that walks the table walks the new grant too.
 func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 	t.Helper()
 	grants, err := natsgrant.Grants("ses_a", []string{"example-host-a", "example-dispatch", "example-hub"}, []string{"PRIV"})
@@ -1049,13 +989,6 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 	return grants
 }
 
-// undeclaredStreamChanges is each publish entry of grant that admits the create or the update of
-// a stream outside declared, the names of topology.Declared()'s streams: an entry that collides,
-// by nats-server's own rule for two subjects one literal subject could both match
-// (SubjectsCollide), with the create or the update of any stream, and is not the exact create or
-// update of a stream declared names. So a wildcard over the stream token counts, and so does the
-// name of a stream the table does not hold. An entry a deny entry of grant covers whole
-// (bus.SubjectContains) is refused by the server and does not count.
 func undeclaredStreamChanges(grant natsgrant.Permissions, declared []string) []string {
 	var found []string
 	for _, entry := range grant.Publish {
@@ -1072,9 +1005,6 @@ func undeclaredStreamChanges(grant natsgrant.Permissions, declared []string) []s
 	return found
 }
 
-// listenerStreamOwners are the rows of grantTable built on the listener grant that keep its stream
-// creates and updates, for each machine id grantTable names: Listener, ListenerHost,
-// WebhookListener, WebhookListenerHost and Dispatch. Host and Edge take those calls off.
 func listenerStreamOwners() []string {
 	var names []string
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
@@ -1150,12 +1080,8 @@ func TestEachGrantThatCanSourceTheRevisionsStreamNamesTheCutThatRemovesIt(t *tes
 	})
 }
 
-// The buckets envoy-infra buckets copies, whose infos the operator reads outside a hold and whose
-// streams it snapshots, makes, changes, removes and restores only inside one.
 var copiedBuckets = []string{"envoy_interests", "envoy_roles", "envoy_sessions", "envoy_known_sessions", "envoy_ci_state"}
 
-// operatorReleased is Operator(OperatorPhaseReleased)'s publish list: reads only, no snapshot and
-// no stream create, each of which writes a subject its requester chooses, and no purge.
 func operatorReleased() []string {
 	publish := []string{
 		"$JS.API.INFO",
@@ -1173,7 +1099,6 @@ func operatorReleased() []string {
 	)
 }
 
-// operatorPrepare is Operator(OperatorPhasePrepare)'s publish list as the plan writes it.
 func operatorPrepare() []string {
 	return append(operatorReleased(),
 		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*",
@@ -1183,9 +1108,6 @@ func operatorPrepare() []string {
 	)
 }
 
-// operatorHeld is Operator(OperatorPhaseHeld)'s publish list as the plan writes it, with every
-// snapshot and the create of ENVOY_MEASURE, which released held before, and the notification
-// stream's stored-message get and purge, which envoy-dispatch ci-purge sends under a writer hold.
 func operatorHeld() []string {
 	publish := append(operatorPrepare(),
 		"$JS.API.STREAM.CREATE.ENVOY_HOLD_BARRIER",

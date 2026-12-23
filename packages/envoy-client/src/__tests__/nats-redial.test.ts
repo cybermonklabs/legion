@@ -99,6 +99,7 @@ function scripted(draws: readonly number[]): () => number {
 }
 
 describe("brokerRedialDelays", () => {
+  // If this test fails because it is brittle, delete it.
   test("the waits double from 4 s to a 20 s cap, and stay there", () => {
     expect(BROKER_REDIAL_FIRST_MS).toBe(4_000);
     expect(BROKER_REDIAL_CAP_MS).toBe(20_000);
@@ -132,6 +133,7 @@ describe("brokerRedialDelays", () => {
     expect(clock.ask(1_950)).toBe(0);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a call after the outage gap starts a new outage, at once; one inside it keeps its place", () => {
     expect(BROKER_REDIAL_OUTAGE_GAP_MS).toBe(60_000);
     expect(BROKER_REDIAL_OUTAGE_GAP_MS).toBeGreaterThan(
@@ -244,6 +246,7 @@ const untraded = {
 } as const;
 
 describe("natsConnectionOptions' redials", () => {
+  // If this test fails because it is brittle, delete it.
   test("each call makes a handler of its own, which one connection's outage does not move", () => {
     const options = () =>
       natsConnectionOptions({

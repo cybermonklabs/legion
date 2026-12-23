@@ -53,8 +53,6 @@ go_test(
     ],
 )
 
-# The tests of listenerwire_test's //go:build natslive files, in its build with that tag. Each
-# starts its NATS server in the test process (internal/testnats), on localhost, and dials it.
 # keep
 go_tagged_test(
     name = "listenerwire_natslive_test",
@@ -67,8 +65,6 @@ go_tagged_test(
     ],
 )
 
-# The files gen-go.ts --check compares with its renders and the Bun tests of //packages/contracts
-# read, named in their data: src/envoy-catchup.test.ts runs the catch-up vectors.
 # keep
 filegroup(
     name = "reads_contracts",

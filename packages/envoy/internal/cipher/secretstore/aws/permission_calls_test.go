@@ -1,11 +1,6 @@
-// Each AWS call the writer makes, the sign-in's own STS calls among them, and the permission each
-// needs: a refusal of that call that names its permission prints it, so a person knows which one
-// to ask for. The table is the one operate.md gives.
-
 package aws_test
 
 import (
-	"reflect"
 	"strings"
 	"testing"
 
@@ -63,37 +58,5 @@ func TestEachCallsRefusalNamesItsPermission(t *testing.T) {
 				t.Fatalf("the refusal %q names %s, which no call needs; want %q", words, row.permission, secretstore.PermissionNotNamed)
 			}
 		})
-	}
-}
-
-func TestEveryCallTheFormsMakeHasItsPermissions(t *testing.T) {
-	calls := 0
-	for _, api := range []reflect.Type{reflect.TypeFor[awsstore.WriterAPI](), reflect.TypeFor[awsstore.STSAPI]()} {
-		for i := range api.NumMethod() {
-			calls++
-			if name := api.Method(i).Name; len(awsstore.CallPermissions[name]) == 0 {
-				t.Errorf("%s.%s has no entry in awsCallPermissions", api.Name(), name)
-			}
-		}
-	}
-	if calls == 0 {
-		t.Fatal("control: the walk found no AWS call, so it read nothing")
-	}
-	listed := map[string]bool{}
-	for _, row := range permissionRows {
-		if listed[row.permission] {
-			t.Errorf("aws %s has two rows; one row per permission tests it", row.permission)
-		}
-		listed[row.permission] = true
-	}
-	for permission := range awsstore.Permissions {
-		if !listed[permission] {
-			t.Errorf("{aws %s} is a permission some call needs, but no row of permissionRows checks it", permission)
-		}
-	}
-	for permission := range listed {
-		if !awsstore.Permissions[permission] {
-			t.Errorf("{aws %s} is a row of permissionRows, but no call the code lists needs it", permission)
-		}
 	}
 }

@@ -10,44 +10,9 @@ import (
 	"time"
 )
 
-// The keys of a session context's records in the envoy_context_records bucket, and of the session's
-// slot and read fence there, the topic digest that names a topic's text, the history digest a
-// challenge's binding names, and the codecs of the session's context operation: the commit answer
-// with its watermark, the challenge answer with its binding and the binding's retirement pair, and
-// the part request, the manifest, the part answer and the refusal answer of a change in parts. The
-// slot key and the read-fence key each start with a token of their own, so the head source's
-// filters, h.*.* and h.sync, take neither.
-// They are the twins of packages/contracts' src/envoy-native-context-records.ts, and
-// fixtures/envoy-native/context-records.json holds both languages to the same keys and bytes. The
-// values these keys hold, and their maxima, are the catch-up service's contracts, and none is read
-// here: the part request carries a topic's text and a staged authority part as opaque bytes, and the
-// manifest names topics by digest and authority parts by count. The head subject, the sync subject
-// and the retirement-request subject are in subjects.go (ContextSubject, ContextSyncSubject,
-// RetirementRequestSubject).
-//
-// The commit answer, the challenge answer and its binding, the manifest, the part answer and the
-// refusal answer are JSON in the rules of the context records: one object with no white space and
-// its fields in the order each encoder writes them, v first; digests as 64 lowercase hexadecimal
-// characters and the change id, 128 random bits, as 32; every number a whole number in decimal from
-// 0 to JSONSequenceMax; and a time as its canonical text (canonicalTime), but a binding's at and a
-// challenge answer's generation_seen, which have exactly nine fraction digits (bindingTimeLayout).
-// Each decoder refuses text CheckJSONText refuses, a v other than ContextChangeVersion, a missing or
-// unknown field, a value of another form and an encoding past its maximum, and each encoder refuses
-// what its decoder refuses. A decoder takes an object's fields in any order, and an encoder writes
-// them in its own, so a form's decoded value encodes to one text.
-//
-// The part request is binary, since an authority part is a byte range of UTF-8 text that may end
-// inside a character: the version byte ContextChangeVersion, the change id as its 32 ASCII
-// characters, then one or more items, each its kind's byte (its index in contextPartKinds plus one),
-// its part index and its length, each an unsigned 64-bit big-endian integer, and that many bytes. A
-// topic text's part index is 0, and a part index is at most JSONSequenceMax, as a key's is.
-
 const (
-	// contextPartRequestHeadBytes is a part request's version byte and change id, before its first
-	// item.
 	contextPartRequestHeadBytes = 1 + randomIDHexLength
-	// contextPartItemHeadBytes is an item's kind byte, part index and length, before its bytes.
-	contextPartItemHeadBytes = 1 + 8 + 8
+	contextPartItemHeadBytes    = 1 + 8 + 8
 )
 
 // TopicDigest is the topic digest: TextDigest of TopicDigestTag over the topic's UTF-8 bytes, so a
@@ -82,7 +47,6 @@ func ContextReadFenceKey(sid string) (string, error) {
 	return underSession(ContextReadFenceKeyToken, sid)
 }
 
-// underSession is a key of one session in envoy_context_records: its token and the session id.
 func underSession(token, sid string) (string, error) {
 	if err := checkNativeSessionID(sid); err != nil {
 		return "", err
@@ -103,8 +67,6 @@ func ContextTopicKey(sid, ctx, topic string) (string, error) {
 	return ckey + "." + ContextTopicKeyToken + "." + topic, nil
 }
 
-// contextPartToken is a part index as a key writes it: decimal with no leading zero, at most
-// JSONSequenceMax.
 func contextPartToken(part uint64) (string, error) {
 	if part > JSONSequenceMax {
 		return "", fmt.Errorf("native: part index %d is past %d", part, uint64(JSONSequenceMax))
@@ -181,12 +143,10 @@ func ContextStagedKeySubject(sid, ctx, change string, part uint64) (string, erro
 	return keySubject(ContextRecordsBucket, key, err)
 }
 
-// contextChange reads a form's change id.
 func (r *recordReader) contextChange() string {
 	return r.matching("change", isRandomID, "32 lowercase hexadecimal characters")
 }
 
-// recordSeq reads the sequence of a record in a stream, which is at least 1.
 func (r *recordReader) recordSeq(key string) uint64 {
 	seq := r.integer(key, JSONSequenceMax)
 	if r.failed() == nil && seq == 0 {
@@ -195,7 +155,6 @@ func (r *recordReader) recordSeq(key string) uint64 {
 	return seq
 }
 
-// word reads a string field that is one of words.
 func (r *recordReader) word(key string, words []string) string {
 	var value string
 	if r.decode(key, &value, "a string") && !slices.Contains(words, value) {
@@ -336,13 +295,11 @@ type ContextPartRequest struct {
 	Items  []ContextPartItem
 }
 
-// contextPartKindByte is the byte that names kind on the wire, and false for no kind.
 func contextPartKindByte(kind string) (byte, bool) {
 	at := slices.Index(contextPartKinds, kind)
 	return byte(at + 1), at >= 0
 }
 
-// errContextPartRequest refuses a part request, naming why.
 func errContextPartRequest(format string, args ...any) error {
 	return fmt.Errorf("native: context part request: "+format, args...)
 }
@@ -449,12 +406,10 @@ type ContextManifestTopic struct {
 // ContextChangeFollow, ContextChangeUnfollow or ContextChangeRetirement), each topic it touches and
 // the number of its authority parts.
 type ContextManifest struct {
-	Change string
-	Kind   string
-	Topics []ContextManifestTopic
-	Parts  uint64
-	// Acknowledges is, for a registration sent again after a challenge's report, the binding as the
-	// challenge carried it, and nil for none.
+	Change       string
+	Kind         string
+	Topics       []ContextManifestTopic
+	Parts        uint64
 	Acknowledges *ContextBinding
 }
 
@@ -671,8 +626,6 @@ func ContextHistory(currentStreamID string, restores []ContextHistoryRestore) (s
 	return TextDigest(ContextHistoryTag, texts...)
 }
 
-// bindingTimeLayout is a binding's time: RFC 3339 in UTC with exactly nine fraction digits, 30
-// characters, as a binding's at and a challenge answer's generation_seen are written.
 const bindingTimeLayout = "2006-01-02T15:04:05.000000000Z07:00"
 
 const bindingTimeForm = "an RFC 3339 time in UTC with nine fraction digits"
@@ -681,8 +634,6 @@ func formatBindingTime(t time.Time) string {
 	return t.UTC().Format(bindingTimeLayout)
 }
 
-// parseBindingTime reads text written by formatBindingTime, other than the zero time, and refuses
-// any other spelling of a time.
 func parseBindingTime(text string) (time.Time, bool) {
 	t, err := time.Parse(bindingTimeLayout, text)
 	if err != nil || formatBindingTime(t) != text || t.IsZero() {
@@ -691,7 +642,6 @@ func parseBindingTime(text string) (time.Time, bool) {
 	return t.UTC(), true
 }
 
-// bindingTime reads a time in a binding's form (parseBindingTime).
 func (r *recordReader) bindingTime(key string) time.Time {
 	var t time.Time
 	r.matching(key, func(value string) bool {
@@ -788,7 +738,6 @@ func (b ContextBinding) wire() (*contextBindingWire, error) {
 	return w, nil
 }
 
-// texts is b's text fields, which encodeRecord checks are UTF-8.
 func (b ContextBinding) texts() []string {
 	texts := []string{b.Context, b.Generation, b.State, b.History, b.Reason}
 	if b.Retirement != nil {
@@ -797,8 +746,6 @@ func (b ContextBinding) texts() []string {
 	return texts
 }
 
-// contextBinding reads the binding r holds, its fields in the encoder's order. A retired binding
-// names its retirement's pair and an unknown one names none.
 func (r *recordReader) contextBinding() ContextBinding {
 	r.keys([]string{"context", "generation", "revision", "state", "history", "reason", "at"}, "retirement")
 	b := ContextBinding{
@@ -842,7 +789,6 @@ func EncodeContextBinding(b ContextBinding) ([]byte, error) {
 	return raw, nil
 }
 
-// skipJSONSpace returns the index of the first byte at or after i that is no JSON white space.
 func skipJSONSpace(raw []byte, i int) int {
 	for i < len(raw) && (raw[i] == ' ' || raw[i] == '\t' || raw[i] == '\n' || raw[i] == '\r') {
 		i++
@@ -850,7 +796,6 @@ func skipJSONSpace(raw []byte, i int) int {
 	return i
 }
 
-// jsonStringEnd returns the index just past the JSON string that opens at i.
 func jsonStringEnd(raw []byte, i int) int {
 	for i++; raw[i] != '"'; i++ {
 		if raw[i] == '\\' {
@@ -860,17 +805,12 @@ func jsonStringEnd(raw []byte, i int) int {
 	return i + 1
 }
 
-// jsonName is the member name raw, one JSON string, holds, its escapes decoded.
 func jsonName(raw []byte) string {
 	var name string
 	_ = json.Unmarshal(raw, &name)
 	return name
 }
 
-// scanJSONValue scans the JSON value that starts at i in raw, text CheckJSONText and encoding/json
-// took: the index just past it, and the first member name, in the order of the text, that an
-// object in it names a second time, its escapes decoded, and whether there is one. The TypeScript
-// twin is scanJsonValue in src/envoy-native-context-records.ts.
 func scanJSONValue(raw []byte, i int) (end int, repeated string, found bool) {
 	switch raw[i] {
 	case '"':
@@ -914,14 +854,11 @@ func scanJSONValue(raw []byte, i int) (end int, repeated string, found bool) {
 	}
 }
 
-// jsonMember is one member of a JSON object: its name and its value's raw text.
 type jsonMember struct {
 	name  string
 	value []byte
 }
 
-// jsonMembers is each member of the JSON object raw holds, text CheckJSONText and encoding/json
-// took, in the order of the text.
 func jsonMembers(raw []byte) []jsonMember {
 	var members []jsonMember
 	i := skipJSONSpace(raw, skipJSONSpace(raw, 0)+1)
@@ -942,8 +879,6 @@ func jsonMembers(raw []byte) []jsonMember {
 	}
 }
 
-// refuseRepeatedMember refuses the record raw holds where an object in it, at any depth, names a
-// member twice: encoding/json keeps the last of a repeated name, and a binding is read strictly.
 func (r *recordReader) refuseRepeatedMember(raw []byte) {
 	if r.failed() != nil {
 		return
@@ -953,9 +888,6 @@ func (r *recordReader) refuseRepeatedMember(raw []byte) {
 	}
 }
 
-// nestedBinding is the binding the member name of the record raw holds, which DecodeContextBinding
-// reads from the member's own raw text, so a nested binding keeps the binding's bound and every
-// refusal of a binding on its own.
 func (r *recordReader) nestedBinding(raw []byte, name string) ContextBinding {
 	if r.failed() != nil {
 		return ContextBinding{}

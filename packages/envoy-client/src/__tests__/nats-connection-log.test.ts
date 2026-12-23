@@ -276,6 +276,7 @@ async function refusedBy(answer: (connect: string) => string, token: string): Pr
 }
 
 describe("a failed dial's line says why it failed", () => {
+  // If this test fails because it is brittle, delete it.
   test("a server that refuses the connection: connection refused", async () => {
     const error = await realFailure("nats://127.0.0.1:1");
     expect(failureLine(error)).toBe(
@@ -347,6 +348,7 @@ describe("a failed dial's line says why it failed", () => {
     expect(line).not.toContain(token);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("any other text a server sent: withheld, under each class nats.js gives it", () => {
     const echoed = canary();
     for (const refusal of [
@@ -386,6 +388,7 @@ describe("a failed dial's line says why it failed", () => {
     expect(own.cause).toBeUndefined();
   });
 
+  // If this test fails because it is brittle, delete it.
   test("an error of no kind it knows: its type, and its message withheld", () => {
     expect(natsFailureReason(new Error(`refused ${canary()}`))).toBe("Error (message withheld)");
     expect(natsFailureReason(new TypeError(`bad ${canary()}`))).toBe(
@@ -396,6 +399,7 @@ describe("a failed dial's line says why it failed", () => {
 });
 
 describe("natsServersForLog", () => {
+  // If this test fails because it is brittle, delete it.
   test("names the servers by their setting and how many it named", () => {
     expect(natsServersForLog("ENVOY_NATS_URL", 1)).toBe("the server ENVOY_NATS_URL names");
     expect(natsServersForLog("envoy.natsUrls in /home/u/envoy.json", 2)).toBe(

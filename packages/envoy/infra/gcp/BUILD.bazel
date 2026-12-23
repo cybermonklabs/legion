@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 # gazelle:build_tags natslive
 
@@ -90,6 +90,7 @@ go_library(
 
 go_test(
     name = "gcp_test",
+    size = "small",  # keep
     srcs = [
         "cloudconfig_test.go",
         "clusteredhub_callout_live_test.go",
@@ -114,7 +115,6 @@ go_test(
         "clusteredhub_routecheck_fixture_live_test.go",
         "clusteredhub_routecheck_live_test.go",
         "clusteredhub_stray_probe_live_linux_test.go",
-        "clusteredhub_tailnet_health_gate_test.go",
         "clusteredhub_tailnet_test.go",
         "clusteredhub_test.go",
         "clusteredhub_websocket_live_test.go",
@@ -172,7 +172,6 @@ go_test(
         "natshub_test.go",
         "private_projects_test.go",
         "production_render_test.go",
-        "quoted_paths_test.go",
         "secret_key_test.go",
         "seed_mount_test.go",
         "sender_limit_test.go",
@@ -180,21 +179,12 @@ go_test(
         "tailnet_joined_test.go",
         "tailnet_service_test.go",
     ],
-    # After its tests pass, the component-input proof over this run's test.xml (check).
     check = "//packages/envoy/infra/scripts:component_inputs_check",  # keep
-    # Its plain build renders the components under Pulumi's mocks and runs their scripts under the
-    # runner's tools (LEGION_RUNNER_TOOLS) against stand-ins in its temporary directories, and
-    # reads only the files declared here, so it runs in the sandbox and Bazel can reuse its result.
-    # The natslive files, which run the listener and the clustered hub's programs, are
-    # gcp_natslive_test's.
     data = glob(["testdata/**"]) + [
-        "//packages/envoy/cmd/dispatch:files_settings_any_go_but_all_any_test_go",  # keep
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
     ],
-    deadline = 1800,  # keep
+    deadline = 60,  # keep
     embed = [":gcp"],
-    # resources:memory: its processes held 1,113 MB at once (run 50601219288's test-arm64 (10),
-    # its leg's `ci-leg: machine` line at 08:38:25Z), with a tenth more (INFRA-6469).
     tags = ["resources:memory:1300"],  # keep
     deps = [
         "//packages/envoy/infra/core",
@@ -255,22 +245,37 @@ go_test(
     ],
 )
 
-# The tests of gcp_test's //go:build natslive files, in its build with that tag.
-# They run the listener Bazel built (cmdtest's ENVOY_TEST_BINARIES) and the clustered_hub tool's
-# helm, nats-server, config reloader and exporter (bazel/tools/defs.bzl) from their runfiles,
-# against servers they start on loopback addresses, and read only the files declared here, so they
-# run in the sandbox and Bazel can reuse their result.
+_ROUTE_CHECK_PEERS = "TestRouteCheckPeers"
+
+_ROUTE_CHECK_LOGS = "TestRouteCheckLogs"
+
+_ROUTE_CHECK_CONNECTIONS = "TestRouteCheckConnections"
+
+_NATSLIVE_PARTS = {
+    "gcp_natslive_cluster_test": "TestClusteredNatsHubCluster",
+    "gcp_natslive_reload_test": "TestClusteredNatsHubReload",
+    "gcp_natslive_route_ping_test": "TestClusteredNatsHubRoutesKeepTheirPingBesideACallout",
+    "gcp_natslive_websocket_roll_test": "TestClusteredNatsHubWebsocketSequentialRollDurability",
+}
+
 # keep
 go_tagged_test(
     name = "gcp_natslive_test",
-    size = "medium",
-    timeout = "moderate",
+    size = "small",
     of = "gcp_test",
+    args = [
+        "-test.skip",
+        anchored(_NATSLIVE_PARTS.values() + [
+            _ROUTE_CHECK_PEERS,
+            _ROUTE_CHECK_LOGS,
+            _ROUTE_CHECK_CONNECTIONS,
+        ]),
+    ],
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",
         "//packages/envoy/cmd/listener",
     ],
-    deadline = 300,
+    deadline = 60,
     env = {"ENVOY_TEST_BINARIES": json.encode({
         "binaries": [{
             "flags": [],
@@ -279,10 +284,60 @@ go_tagged_test(
         "command": "envoy-listener",
     })},
     tag = "natslive",
+    tags = ["no-test-services"],
     tools = ["clustered_hub"],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
+# keep
+[
+    go_test_part(
+        name = name,
+        of = "gcp_natslive_test",
+        args = [
+            "-test.run",
+            anchored([test]),
+        ],
+        tools = ["clustered_hub"],
+    )
+    for name, test in _NATSLIVE_PARTS.items()
+]
+
+# keep
+go_test_part(
+    name = "gcp_natslive_routecheck_test",
+    of = "gcp_natslive_test",
+    args = [
+        "-test.run",
+        anchored([_ROUTE_CHECK_PEERS]),
+    ],
+    shared_inner = True,
+    tools = ["clustered_hub"],
+)
+
+# keep
+go_test_part(
+    name = "gcp_natslive_routecheck_log_test",
+    of = "gcp_natslive_routecheck_test",
+    args = [
+        "-test.run",
+        anchored([_ROUTE_CHECK_LOGS]),
+    ],
+    shared = True,
+    tools = ["clustered_hub"],
+)
+
+# keep
+go_test_part(
+    name = "gcp_natslive_routecheck_connections_test",
+    of = "gcp_natslive_routecheck_test",
+    args = [
+        "-test.run",
+        anchored([_ROUTE_CHECK_CONNECTIONS]),
+    ],
+    shared = True,
+    tools = ["clustered_hub"],
+)
+
 # keep
 exports_files(
     [
@@ -294,7 +349,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [

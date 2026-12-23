@@ -1,6 +1,3 @@
-// The AWS SDK's own log: it writes WARN lines to the process's stderr itself, past every message
-// the writer words, so the clients loadClients builds must log nothing.
-
 package aws_test
 
 import (

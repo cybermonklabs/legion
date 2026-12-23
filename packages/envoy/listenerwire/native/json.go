@@ -7,10 +7,6 @@ import (
 	"unicode/utf8"
 )
 
-// The JSON text every decoder of this package reads, and the JSON string every hand-written encoder
-// writes: the twins of readNativeJson in packages/contracts' src/envoy-native-text.ts and of
-// ECMAScript's JSON.stringify.
-
 // CheckJSONText refuses JSON text that a TypeScript decoder reads as other text than
 // encoding/json does: bytes that are not UTF-8, which encoding/json reads as U+FFFD, and a \u escape
 // of a surrogate that is not one half of a pair, which encoding/json reads as U+FFFD where
@@ -27,8 +23,6 @@ func CheckJSONText(raw []byte) error {
 		unit, ok := escapedUnit(raw, i)
 		switch {
 		case !ok:
-			// Another escape, a backslash among them, whose escaped byte the loop passes over; or a
-			// malformed one, which the decoder refuses.
 			i++
 		case unit >= 0xd800 && unit <= 0xdbff:
 			if low, ok := escapedUnit(raw, i+6); !ok || low < 0xdc00 || low > 0xdfff {
@@ -44,8 +38,6 @@ func CheckJSONText(raw []byte) error {
 	return nil
 }
 
-// escapedUnit is the UTF-16 code unit of the \uXXXX escape at raw[at:], and false when none stands
-// there.
 func escapedUnit(raw []byte, at int) (rune, bool) {
 	if at+6 > len(raw) || raw[at] != '\\' || raw[at+1] != 'u' {
 		return 0, false
@@ -83,7 +75,6 @@ func WholeNumber(raw json.RawMessage, max uint64) (uint64, bool) {
 	return number, true
 }
 
-// jsonObject is raw as one JSON object's members, and false for any other JSON value.
 func jsonObject(raw json.RawMessage) (map[string]json.RawMessage, bool) {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(raw, &fields) != nil || fields == nil {
@@ -92,7 +83,6 @@ func jsonObject(raw json.RawMessage) (map[string]json.RawMessage, bool) {
 	return fields, true
 }
 
-// jsonString is raw as a JSON string's text, and false for any other JSON value.
 func jsonString(raw json.RawMessage) (string, bool) {
 	var text string
 	if IsJSONNull(raw) || json.Unmarshal(raw, &text) != nil {

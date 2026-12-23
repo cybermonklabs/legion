@@ -40,6 +40,7 @@ import type { SessionContext } from "../test/stand-in-host";
 useExtensionHarness();
 
 describe("envoy OMP extension", () => {
+  // If this test fails because it is brittle, delete it.
   test(
     "retries NATS in the background when the initial connection fails",
     inRow(async () => {
@@ -239,6 +240,7 @@ describe("envoy OMP extension", () => {
     })
   );
 
+  // If this test fails because it is brittle, delete it.
   test(
     "a session told it receives nothing is told once it receives again, in every part of the notice",
     inRow(async () => {
@@ -430,6 +432,7 @@ describe("envoy OMP extension", () => {
     })
   );
 
+  // If this test fails because it is brittle, delete it.
   test(
     "a live view control subject whose own resubscribe failed is opened again by the next heartbeat",
     inRow(async () => {
@@ -610,6 +613,7 @@ describe("envoy OMP extension", () => {
     })
   );
 
+  // If this test fails because it is brittle, delete it.
   test(
     "a registration sent once the connection closed with an error of its own names that error",
     inRow(async () => {
@@ -770,6 +774,7 @@ describe("envoy OMP extension", () => {
     })
   );
 
+  // If this test fails because it is brittle, delete it.
   test(
     "the connection name the server sees ends with the plugin's build",
     inRow(async () => {
@@ -851,6 +856,7 @@ describe("envoy OMP extension", () => {
       withheld: ["10.9.8.7", "MARKER-7f3a"],
     },
   ]) {
+    // If this test fails because it is brittle, delete it.
     test(
       `a session whose dial fails ${row}`,
       inRow(async () => {

@@ -46,14 +46,8 @@ const ClickHouseUser = "clickhouse"
 // token minted fresh on each read, so a later one is there to read well before then.
 const ServiceRenewBefore = 10 * time.Minute
 
-// servicePoll is how often a service's Keeper, once its token is due, asks its reader for a later
-// one and tries it, and checks that its reconnect has presented it.
 const servicePoll = time.Second
 
-// serviceProbeCutoff is how long before the presented token lapses a service's Keeper stops
-// trying to move its connection to a later one: past it, the connection keeps the user it has,
-// the server drops it when that user expires, and nats.go reconnects with whatever token the
-// reader answers then, retrying a refusal (IgnoreAuthErrorAbort).
 const serviceProbeCutoff = 30 * time.Second
 
 // TokenReader reads a service's platform identity token as it is now, for each CONNECT.
@@ -96,21 +90,15 @@ func ServiceAs(reader TokenReader, user string) (nats.Option, Keeper) {
 	return allOf(nats.UserInfoHandler(credential.userInfo), nats.IgnoreAuthErrorAbort()), credential
 }
 
-// serviceCredential is Service's and StepDown's state: the CONNECT user it presents, the reader
-// and the token the last CONNECT presented.
 type serviceCredential struct {
 	user   string
 	reader TokenReader
-	// clock is nil but in a test: the Keeper waits beside a connection to a real server, which no
-	// synctest bubble can hold, so its test moves a clocktest.Fake instead.
-	clock clock.Clock
+	clock  clock.Clock
 
 	mu        sync.Mutex
 	presented string
 }
 
-// userInfo is the CONNECT's user and password: the credential's user and the token reader
-// answers now.
 func (c *serviceCredential) userInfo() (string, string) {
 	token, err := c.reader.Read()
 	if err != nil {
@@ -150,8 +138,6 @@ func (c *serviceCredential) Keep(ctx context.Context, nc *nats.Conn) {
 			return
 		}
 		if err != nil || c.token() != presented {
-			// Nothing readable was presented yet, or a reconnect of nats.go's own presented
-			// another token while this waited: read the expiry again.
 			continue
 		}
 		admitted, live := c.admitLater(ctx, nc, presented, expiry)
@@ -161,8 +147,6 @@ func (c *serviceCredential) Keep(ctx context.Context, nc *nats.Conn) {
 		if admitted && nc.ForceReconnect() != nil {
 			return
 		}
-		// Wait for the connection to present another token: the reconnect just made, or, past
-		// the cutoff, the one nats.go makes once the server drops the connection at expiry.
 		for c.token() == presented {
 			if !c.sleep(ctx, servicePoll) || nc.IsClosed() {
 				return
@@ -171,10 +155,6 @@ func (c *serviceCredential) Keep(ctx context.Context, nc *nats.Conn) {
 	}
 }
 
-// admitLater waits, asking the reader every servicePoll, for a token that lapses after expiry
-// and that a probe is admitted with, and reports whether one was. It gives up, reporting false,
-// at serviceProbeCutoff before expiry, and when the connection presents a token other than
-// presented on a reconnect of nats.go's own. live is false when ctx ended or nc closed first.
 func (c *serviceCredential) admitLater(ctx context.Context, nc *nats.Conn, presented string, expiry time.Time) (admitted, live bool) {
 	cutoff := expiry.Add(-serviceProbeCutoff)
 	for c.clk().Now().Before(cutoff) && c.token() == presented {
@@ -190,25 +170,6 @@ func (c *serviceCredential) admitLater(ctx context.Context, nc *nats.Conn, prese
 	return false, true
 }
 
-// probe dials a throwaway connection where nc connects, presenting token as the password of user,
-// the credential's own, and closes it: nil when the server admitted it, which for a service means
-// the auth service answers and admits token now, for the entry user asks for.
-//
-// It reaches the server as nc does, through the fields of nc's options that say where and how:
-// its servers, name, TLS, dialer, websocket proxy path and headers, and timeout. It reads them as
-// they are when it runs, since by then they are final whatever applied them: internal/bus sets
-// the SOCKS5 proxy's dialer, its host lookup and a bounded timeout after the credential's option
-// (connect.go, connectWithContext), so a copy of the options taken when that option was applied
-// would dial the hub around the proxy. It reads no other field, and never copies nc.Opts whole:
-// nats.go writes a running connection's options only through its Set*Handler methods, under a
-// lock this package cannot take, and internal/bus calls two of them on a replacement connection
-// it discards (nats.go, ensureConnWithContext), so a whole copy would race with those writes and
-// these field reads do not.
-//
-// Everything else is nats.go's default, so the probe presents no other credential, never
-// reconnects, and has no callbacks: nc's ConnectedCB starts a Keeper beside the connection it
-// makes (internal/bus, keepAlongside), and its handlers would report the probe's connect and close
-// as nc's own.
 func probe(nc *nats.Conn, user, token string) error {
 	from := &nc.Opts
 	opts := nats.GetDefaultOptions()
@@ -230,7 +191,6 @@ func probe(nc *nats.Conn, user, token string) error {
 	return nil
 }
 
-// sleep waits d, reporting false when ctx ended first.
 func (c *serviceCredential) sleep(ctx context.Context, d time.Duration) bool {
 	if d <= 0 {
 		return ctx.Err() == nil
@@ -271,7 +231,6 @@ func (f serviceFile) Read() (string, error) {
 	return token, nil
 }
 
-// googleReadTimeout bounds one read of the metadata server.
 const googleReadTimeout = 10 * time.Second
 
 // ServiceGoogle is this VM's Google identity token for audience, minted by its metadata server at
@@ -297,8 +256,6 @@ func (g serviceGoogle) Read() (string, error) {
 	return token, nil
 }
 
-// describe names the token Read reads by the setting its audience came from, never
-// AGENT_SECRETS_MACHINE_AUDIENCE, the setting of agent-secrets' own Google identity.
 func (g serviceGoogle) describe() string {
 	audience := "the audience " + g.setting + " names"
 	if redact.Clean(g.audience) {
