@@ -649,6 +649,8 @@ go_guard_inputs(
 # keep
 go_test_part(
     name = "api_write_guards_test",
+    size = "small",
+    timeout = "short",
     of = "api_norace_test",
     args = [
         "-test.run",
@@ -670,7 +672,7 @@ go_test_part(
         "//packages/envoy:go_tree",
         "//packages/envoy:tree",
     ],
-    deadline = 900,
+    deadline = 60,
     env = _API_ENV | {
         "DISPATCH_GUARD_INPUTS": "$(rlocationpath :api_write_guard_inputs)",
     },
