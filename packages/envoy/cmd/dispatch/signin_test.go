@@ -12,11 +12,80 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func TestCookieRequestRecordsLastRequestOnlyWithoutAConfirmer(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	keys := auth.SingleSigningKey("test-cookie-key")
+	people := peoplestore.NewPgPeopleStore(database.Pool, keys, nil)
+	sessions := peoplestore.NewPgSessionStore(database.Pool)
+	const login = "push-request@example.test"
+	if err := people.SignIn(ctx, login, "test-refresh-token", ""); err != nil {
+		t.Fatal(err)
+	}
+	generation, err := sessions.EnsureSession(ctx, login)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(login, generation, keys, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(t *testing.T) *time.Time {
+		t.Helper()
+		var at *time.Time
+		if err := database.Pool.QueryRow(ctx, `select last_request_at from people where email = $1`, login).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "https://dispatch.example/", nil)
+	request.AddCookie(cookie)
+	withConfirmer := requestIdentityFor(bootConfig{SignInIssuer: "https://id.example"}, keys, people, sessions, &oidc.CodeFlow{}, nil)
+	if got, err := withConfirmer.Login(request); got != login || err != nil {
+		t.Fatalf("confirmed cookie login = %q, %v", got, err)
+	}
+	if at := read(t); at != nil {
+		t.Errorf("a cookie with a membership confirmer wrote last_request_at: %s", at)
+	}
+	cache := identity.NewCache(nil)
+	withoutConfirmer := requestIdentityFor(bootConfig{DevSignIn: true}, keys, people, sessions, nil, cache)
+	for _, repeat := range []bool{false, true} {
+		previous := read(t)
+		if got, err := withoutConfirmer.Login(request); got != login || err != nil {
+			t.Fatalf("cookie login = %q, %v", got, err)
+		}
+		if at := read(t); at == nil || repeat && (previous == nil || !at.Equal(*previous)) {
+			t.Errorf("last_request_at after a cookie request (repeat %t) = %v, previous = %v", repeat, at, previous)
+		}
+	}
+	var old time.Time
+	if err := database.Pool.QueryRow(ctx, `update people set last_request_at = now() - interval '2 hours' where email = $1 returning last_request_at`, login).Scan(&old); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := withConfirmer.Login(request); got != login || err != nil {
+		t.Fatalf("confirmed cookie login with an old request = %q, %v", got, err)
+	}
+	if at := read(t); at == nil || !at.Equal(old) {
+		t.Errorf("a cookie with a membership confirmer changed the old last_request_at: %v, want %s", at, old)
+	}
+	cache.ForgetLogin(login)
+	if got, err := withoutConfirmer.Login(request); got != login || err != nil {
+		t.Fatalf("cookie login with an old request = %q, %v", got, err)
+	}
+	if at := read(t); at == nil || !at.After(old.Add(time.Hour)) {
+		t.Errorf("an old last_request_at did not advance: %v, previous = %s", at, old)
+	}
+}
 
 func retirePlainRefreshTokensJob(t *testing.T) bootRepairJob {
 	t.Helper()

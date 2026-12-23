@@ -359,6 +359,9 @@ POINTER_INPUT 400 # #4193, invalid input to POST /api/v1/issues/{key}/nodes/{id}
 POST_DELETED 409 # #3512, the author of a comment or an issue message can correct or delete it
 PRIORITY_CHANGED 409 # #4316, a priority write refuses one whose expected title or description is no longer stored
 PROOF_STORE_UNAVAILABLE 503 # #6834, a broker token's proof that Dispatch's proof store could not record is refused 503 naming that store
+PUSH_ENDPOINT_REFUSED 400 # #11507, the endpoint is outside the push service allowlist
+PUSH_OFF 404 # #11507, push subscription registration is off
+PUSH_SUBSCRIPTION_NOT_FOUND 404 # #11507, the caller has no subscription with that ID
 QUEUED_ON_BUS 404 # #4088, a message to a session the listener knows nothing about is queued
 READER_WORDS_FORBIDDEN 403 # a person reads their own recorded words alone
 READ_ONLY_TOKEN 403 # #4113, mint a read-only Dispatch token and serve it on the read list alone

@@ -252,16 +252,15 @@ func (state *startupState) prepareServer() {
 		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
 	}()
 	waitCounts := func() { <-countsStopped }
-	// exitAfterIntakes ends a process that started its intakes, its keyword fill, its counts loop
-	// and its merge-group cancel worker and will not serve: it cancels ctx and waits for all four
-	// to stop, which releases the intakes' holds and the events the cancel worker left waiting.
-	// The deferred stop (stopIntakesOnExit) does not run on os.Exit.
+	waitPush := state.startPush()
+	// Cancel and wait for the workers to release their holds on boot refusal.
 	exitAfterIntakes := func() {
 		cancel()
 		waitIntakes()
 		waitFill()
 		waitCounts()
 		waitCancel()
+		waitPush()
 		state.exitBoot()
 	}
 	state.announcer = announcer
@@ -269,6 +268,7 @@ func (state *startupState) prepareServer() {
 	state.routesHandler = routesHandler
 	state.waitFill = waitFill
 	state.waitCounts = waitCounts
+	state.waitPush = waitPush
 	state.exitAfterIntakes = exitAfterIntakes
 }
 
@@ -325,6 +325,7 @@ func (state *startupState) serve() {
 				waitFill()
 				waitCounts()
 				waitCancel()
+				state.waitPush()
 				slog.Info("dispatch: stopped while waiting for admission to the registry of live server processes")
 				return
 			}
@@ -419,6 +420,7 @@ func (state *startupState) serve() {
 		waitFill()
 		waitCounts()
 		waitCancel()
+		state.waitPush()
 		<-deferredIndexesDone
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)

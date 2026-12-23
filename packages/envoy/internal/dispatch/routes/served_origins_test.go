@@ -122,16 +122,44 @@ func TestAFormerHostIsNotServed(t *testing.T) {
 		if cookie == nil {
 			t.Fatal("the sign-in issued no session cookie")
 		}
-		read := func(at string) (int, string) {
-			request := httptest.NewRequest(http.MethodGet, "https://"+at+"/auth/whoami", nil)
-			request.AddCookie(cookie)
-			response := httptest.NewRecorder()
-			rig.handler.ServeHTTP(response, request)
-			return response.Code, response.Body.String()
-		}
-		canonicalStatus, canonicalBody := read("a.example.test")
-		if status, body := read(host); status != http.StatusOK || status != canonicalStatus || body != canonicalBody {
-			t.Errorf("GET /auth/whoami with a session cookie at Host %s: %d %s, want the canonical Host's 200 %s", host, status, strings.TrimSpace(body), strings.TrimSpace(canonicalBody))
+		for _, row := range []struct {
+			at     string
+			former bool
+		}{{"a.example.test", false}, {"b.example.test", false}, {host, true}} {
+			for _, signedIn := range []bool{false, true} {
+				request := httptest.NewRequest(http.MethodGet, "https://"+row.at+"/auth/whoami", nil)
+				wantStatus := http.StatusUnauthorized
+				if signedIn {
+					request.AddCookie(cookie)
+					wantStatus = http.StatusOK
+				}
+				response := httptest.NewRecorder()
+				rig.handler.ServeHTTP(response, request)
+				var payload struct {
+					Former  *bool    `json:"former"`
+					Origins []string `json:"origins"`
+					Code    string   `json:"code"`
+					Login   string   `json:"login"`
+				}
+				if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil || response.Code != wantStatus {
+					t.Errorf("whoami at %s (signed in: %t) = %d %s (%v), want %d JSON", row.at, signedIn, response.Code, response.Body.String(), err, wantStatus)
+					continue
+				}
+				if row.former {
+					origins := []string{tableCanonical}
+					if signedIn {
+						origins = append(origins, tableServed, tableFormer)
+					}
+					if payload.Former == nil || !*payload.Former || !slices.Equal(payload.Origins, origins) {
+						t.Errorf("whoami at former host %s (signed in: %t) = %s, want former marker and origins %v", row.at, signedIn, response.Body.String(), origins)
+					}
+				} else if payload.Former != nil {
+					t.Errorf("whoami at active host %s unexpectedly reported former: %s", row.at, response.Body.String())
+				}
+				if signedIn && payload.Login != rigGoogleEmail || !signedIn && payload.Code != "NO_IDENTITY" {
+					t.Errorf("whoami at %s changed the identity result: %s", row.at, response.Body.String())
+				}
+			}
 		}
 		// A document socket can write on the cookie, so at a former host it is refused as every
 		// cookie write is, whatever Authorization header rides beside the cookie; at the served host
@@ -228,10 +256,9 @@ func rawWhoamiAt(t *testing.T, handler http.Handler, host, login string) (int, s
 	return response.Code, strings.TrimSuffix(response.Body.String(), "\n")
 }
 
-// TestWhoamiNamesTheServedAndFormerAddresses (R2): with either list set, GET /auth/whoami names the
-// canonical origin, each served and each former address, in that order, at every Host: the
-// canonical one, a served one, a former one and one the server names no origin at. With neither
-// list, its answer is byte for byte the one it was before either existed, with no origins key.
+// TestWhoamiNamesTheServedAndFormerAddresses (R2): at every Host, signed-in whoami lists
+// canonical, served and former addresses in order. Only a former host sets the former flag.
+// With neither list, the response has its original three keys.
 //
 //nolint:paralleltest // as the full suite's first storetest.Open caller, this test migrates the template (storetest.OpenFrom) before parallel tests resume.
 func TestWhoamiNamesTheServedAndFormerAddresses(t *testing.T) {
@@ -239,8 +266,12 @@ func TestWhoamiNamesTheServedAndFormerAddresses(t *testing.T) {
 	lists := whoamiRouter(t, func(options *AppContextOptions) {
 		options.ServerURL, options.ServedOrigins, options.FormerOrigins = tableCanonical, []string{tableServed}, []string{tableFormer}
 	})
-	want := answer + `,"origins":["` + tableCanonical + `","` + tableServed + `","` + tableFormer + `"]}`
+	origins := `,"origins":["` + tableCanonical + `","` + tableServed + `","` + tableFormer + `"]}`
 	for _, host := range []string{"a.example.test", "b.example.test", "old.example.test", "other.example.test"} {
+		want := answer + origins
+		if host == "old.example.test" {
+			want = `{"event_head":"0","former":true,"kind":"user","login":"alice@example.com"` + origins
+		}
 		if status, body := rawWhoamiAt(t, lists, host, "alice@example.com"); status != http.StatusOK || body != want {
 			t.Errorf("whoami at Host %s = %d %s, want %s", host, status, body, want)
 		}

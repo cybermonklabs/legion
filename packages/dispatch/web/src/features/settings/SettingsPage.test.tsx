@@ -8,6 +8,7 @@ import { api } from "../../api/client";
 import type { CredentialPendingResponse } from "../../api/types";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { ADD_SOURCE_PATH } from "../issue/IssueComponentsLine";
+import * as push from "../push/browser-push";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ARCHITECTURE_SOURCES_HEADING_ID } from "./ArchitectureSourcesSection";
 import { SettingsPage } from "./SettingsPage";
@@ -33,6 +34,7 @@ function renderPage() {
  *  grants reads each test sets, resolved with empty fixtures so the page settles past its own
  *  loading states. */
 function stubUnrelatedQueries() {
+  const deviceQuery = push.pushDeviceQuery;
   return {
     getCredentialCapabilities: spyOn(api, "getCredentialCapabilities").mockResolvedValue({
       dispatch_sign_in: false,
@@ -40,6 +42,11 @@ function stubUnrelatedQueries() {
     }),
     getDeliverySettings: spyOn(api, "getDeliverySettings").mockResolvedValue(null),
     getLegionDaemon: spyOn(api, "getLegionDaemon").mockResolvedValue(null),
+    getPushPublicKey: spyOn(api, "getPushPublicKey").mockResolvedValue({ public_key: null }),
+    pushDeviceQuery: spyOn(push, "pushDeviceQuery").mockImplementation((login) => ({
+      ...deviceQuery(login),
+      queryFn: async () => ({ subscription: null, on: false }),
+    })),
     getSignIns: spyOn(api, "getSignIns").mockResolvedValue({ signins: [] }),
     listAgentTokens: spyOn(api, "listAgentTokens").mockResolvedValue([]),
     listArchitectureSources: spyOn(api, "listArchitectureSources").mockResolvedValue([]),

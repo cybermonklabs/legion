@@ -109,6 +109,11 @@ func (startup *startupState) configureWakes() {
 	// its own on api.EventsChannel rather than reading the suggestion sweep's eventsWake.
 	textVersionsEventsWake := listenerHub.Wake(api.EventsChannel)
 	textVersionsReleasedWake := listenerHub.Wake(duty.HoldReleasedChannel)
+	var pushEvents, pushReleased <-chan struct{}
+	if startup.boot.Push.key != nil {
+		pushEvents = listenerHub.Wake(api.EventsChannel)
+		pushReleased = listenerHub.Wake(duty.HoldReleasedChannel)
+	}
 	// The kept backlink counts' worker (refs.KeptCounts): the marking triggers notify at each
 	// writer's commit that wrote a mark or a pending row.
 	keptCountsWake := listenerHub.Wake(refs.KeptCountsChannel)
@@ -134,6 +139,8 @@ func (startup *startupState) configureWakes() {
 		deployFanOut:         deployFanOutWake,
 		textVersionsEvents:   textVersionsEventsWake,
 		textVersionsReleased: textVersionsReleasedWake,
+		pushEvents:           pushEvents,
+		pushReleased:         pushReleased,
 		privateProjects:      privateProjectsWake,
 		keptCounts:           keptCountsWake,
 	}

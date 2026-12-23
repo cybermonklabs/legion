@@ -200,7 +200,7 @@ func TestRoutesTablePinsEveryRegisteredRoute(t *testing.T) {
 			t.Fatalf("route %q has no handler", key)
 		}
 		switch route.Auth {
-		case authPublic, authAny, authBearer:
+		case authPublic, authAny, authBearer, authBrowser:
 		default:
 			t.Fatalf("route %q has auth %q", key, route.Auth)
 		}
@@ -557,6 +557,15 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				expectRefused(t, route, "anonymous")
 				expectRefused(t, route, "cookie")
 				expectAdmitted(t, route, "bearer")
+			case authBrowser:
+				expectRefused(t, route, "anonymous")
+				expectAdmitted(t, route, "cookie")
+				for _, token := range []string{"bearer", withP0} {
+					response := probe(t, route, token)
+					if response.Code != http.StatusForbidden || decodeBody[refusalAnswer](t, response).Code != apicode.BrowserSignInRequired.Name() {
+						t.Errorf("token answered %d %s, want 403 BROWSER_SIGN_IN_REQUIRED", response.Code, response.Body)
+					}
+				}
 			}
 		})
 	}

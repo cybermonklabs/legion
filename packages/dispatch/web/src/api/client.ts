@@ -2041,8 +2041,8 @@ export class DispatchApiClient {
   }
 
   /** `GET /api/v1/inbox`: every open ask the caller's Inbox lists, unpaged. The Inbox page and its
-   *  drawer read it (`inboxQuery`) and no other surface does: a count reads the count reads
-   *  below. */
+   *  drawer keep this read current. The shell also refreshes this read on each count refresh while
+   *  it has ask notifications to close; surfaces that need only a total use the count reads below. */
   getInbox() {
     return this.read("/api/v1/inbox", {});
   }
@@ -3058,6 +3058,18 @@ export class DispatchApiClient {
   async whoAmIScopes(): Promise<string[]> {
     const whoami = await this.read("/api/v1/whoami", {});
     return whoami.scopes ?? [];
+  }
+
+  getPushPublicKey() {
+    return this.read("/api/v2/me/push", {});
+  }
+
+  postPushSubscription(input: Body<"/api/v2/me/push-subscriptions", "post">, bounds: WriteBounds) {
+    return this.post("/api/v2/me/push-subscriptions", {}, input, bounds);
+  }
+
+  deletePushSubscription(id: string, bounds: WriteBounds) {
+    return this.remove("/api/v2/me/push-subscriptions/{id}", { id }, bounds);
   }
 
   /** Ends this browser's session. `/auth/logout` sits outside Dispatch's keyed layer and is the

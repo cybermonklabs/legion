@@ -488,9 +488,11 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 105,
+        "seconds": 124,
         "specs": [
             "e2e/insert-menu-items.e2e.ts",
+            "e2e/push-device.e2e.ts",
+            "e2e/push-replay.e2e.ts",
             "e2e/scroll-box-names.e2e.ts",
         ],
     },

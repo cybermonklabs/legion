@@ -131,6 +131,7 @@ type startupState struct {
 	waitIntakes func()
 	waitFill    func()
 	waitCounts  func()
+	waitPush    func()
 	// waitCancel waits for the merge-group cancel's worker to stop (startGitHubLoops); only a
 	// cancelled ctx stops it.
 	waitCancel       func()
@@ -173,6 +174,7 @@ type startupLeases struct {
 	legionIntake            delivery.DurableLeases
 	ciIntake                delivery.DurableLeases
 	textVersions            *pgxpool.Pool
+	pushSender              *pgxpool.Pool
 }
 
 type startupWakes struct {
@@ -187,6 +189,7 @@ type startupWakes struct {
 	mergeGroupCancel                                  <-chan struct{}
 	deployFanOut                                      <-chan struct{}
 	textVersionsEvents, textVersionsReleased          <-chan struct{}
+	pushEvents, pushReleased                          <-chan struct{}
 	privateProjects                                   <-chan struct{}
 	keptCounts                                        <-chan struct{}
 }

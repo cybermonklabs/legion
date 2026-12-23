@@ -165,6 +165,7 @@ var versionTextRoutes = []versionTextRoute{
 	// Calls loadArtifact (discards artifact.Versions) and reads user_document_reads.
 	{route: "GET /api/v1/me/documents/{id}/read", class: versionMetadata, handler: "(*server).getDocumentRead"},
 	{route: "GET /api/v1/me/github-account", class: noVersion, handler: "(*server).getGitHubAccount"},
+	{route: "GET /api/v1/me/push", class: noVersion, handler: "(*server).getPush"},
 	{route: "GET /api/v1/me/replies", class: noVersion, handler: "(*server).listMyReplies"},
 	{route: "GET /api/v1/me/reviews", class: noVersion, handler: "(*server).listMyReviews"},
 	{route: "GET /api/v1/me/state", class: noVersion, handler: "(*server).getUserState"},
@@ -332,6 +333,7 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v2/me/inbox", class: noVersion, handler: "(*server).listMyInboxV2"},
 	{route: "GET /api/v2/me/marks", class: noVersion, handler: "(*server).listMarksV2"},
 	{route: "GET /api/v2/me/marks/{kind}/{id}", class: noVersion, handler: "(*server).getMarkV2"},
+	{route: "GET /api/v2/me/push", class: noVersion, handler: "(*server).getPush"},
 	{route: "GET /api/v2/me/signins", class: noVersion, handler: "(*server).listSignInsV2"},
 	{route: "GET /api/v2/me/threads", class: noVersion, handler: "(*server).listMyThreadsV2"},
 	{route: "GET /api/v2/merge-bot/groups", class: noVersion, handler: "(*server).getMergeBotGroups"},

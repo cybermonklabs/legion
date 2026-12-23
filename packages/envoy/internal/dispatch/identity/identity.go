@@ -49,6 +49,8 @@ type CookieIdentity struct {
 	// dev sign-in server, whose people never signed in through an issuer: a cookie server with no
 	// sign-in configured gets NoBrowserIdentity instead, never a CookieIdentity of its own.
 	Membership *Membership
+	// RecordRequest updates request activity on a successful cache miss when Membership is nil.
+	RecordRequest func(context.Context, string) error
 	// Cache is the process's identity cache, which keeps the generation a cookie resolved under
 	// and how long its confirmation stands; nil keeps nothing.
 	Cache *Cache
@@ -125,9 +127,20 @@ func (i CookieIdentity) readSession(ctx context.Context, session auth.Session, r
 		if stands, err = i.Membership.Confirm(ctx, session.Login); err != nil {
 			return err
 		}
+	} else if i.RecordRequest != nil {
+		if err := i.RecordRequest(ctx, session.Login); err != nil {
+			return err
+		}
 	}
 	i.Cache.KeepSession(session.Login, generation, read, stands)
 	return nil
+}
+
+// SessionMatchesGeneration prevents a browser request authorized just before a sign-out from
+// registering for pushes under the newer generation that ended its own session.
+func (i CookieIdentity) SessionMatchesGeneration(r *http.Request, login string, generation int64) bool {
+	session, ok := auth.SessionFromRequest(r, i.SigningKey)
+	return ok && session.Login == login && session.Generation == generation
 }
 
 // UserHeader is the one header HeaderIdentity reads a person from. It is fixed, not a setting, so
@@ -213,8 +226,19 @@ func Refusal(err error) (apicode.Code, string) {
 // code and message of Refusal, under the name and status /api/v1 answers that code with, which
 // are the /auth routes' and a document socket's too.
 func WriteError(w http.ResponseWriter, err error) {
+	WriteErrorWithFields(w, err, nil)
+}
+
+// WriteErrorWithFields includes route-specific fields in the identity error response.
+// It takes ownership of fields so the refusal can reuse the same JSON object.
+func WriteErrorWithFields(w http.ResponseWriter, err error, fields map[string]any) {
+	if fields == nil {
+		fields = make(map[string]any, 2)
+	}
 	code, message := Refusal(err)
+	fields["code"] = code.V1Name()
+	fields["error"] = message
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code.V1Status())
-	_ = json.NewEncoder(w).Encode(map[string]string{"code": code.V1Name(), "error": message})
+	_ = json.NewEncoder(w).Encode(fields)
 }

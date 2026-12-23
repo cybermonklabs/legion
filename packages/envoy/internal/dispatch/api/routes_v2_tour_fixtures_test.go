@@ -140,6 +140,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		identity:                 principals,
 		tracer:                   statements,
 		ciStamps:                 stampedCIStamps{},
+		pushPublicKey:            pushTestPublicKey,
 	})
 	// The database exists once the server does, and no request has been sent yet.
 	principals.header = headerIdentity(database)

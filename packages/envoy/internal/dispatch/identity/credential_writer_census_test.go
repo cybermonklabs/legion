@@ -56,8 +56,8 @@ const credentialCensusRule = "Every function that writes a credential is on the 
 // A function is listed for the statement it holds, not for the writes of the functions it calls:
 // the handlers that call revokeAgentTokenOf, and retirePlainBeforeSignIn and
 // RetirePlainRefreshTokens, which call retire, hold no credential write of their own and are not
-// listed. PgPeopleStore.Record is not listed either: it inserts an email alone, and the columns of
-// a sign-in are left null.
+// listed. PgPeopleStore.Record is not listed either: it records the email and request activity
+// without writing membership or session credentials.
 //
 // The reason beside each entry is for the reader. Nothing here compares it with the code.
 var credentialWriters = map[string]map[string]credentialWriter{

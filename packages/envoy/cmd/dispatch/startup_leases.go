@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/push"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 )
 
@@ -129,6 +130,10 @@ func (startup *startupState) reserveLeases() {
 	// its hold's renewal (textversions.ReserveLeases).
 	if leases.textVersions, err = textversions.ReserveLeases(leaseCallers); err != nil {
 		slog.Error("dispatch: reserve the lease pool for the keyword fill", "error", err)
+		startup.exitBoot()
+	}
+	if leases.pushSender, err = push.ReserveLeases(leaseCallers); err != nil {
+		slog.Error("dispatch: reserve the lease pool for the push sender", "error", err)
 		startup.exitBoot()
 	}
 	// Every caller of the lease pool has reserved its connection now, so the count is this

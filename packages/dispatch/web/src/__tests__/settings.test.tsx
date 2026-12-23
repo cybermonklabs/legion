@@ -49,6 +49,7 @@ test("a human creates a project from Settings and it appears in the project pick
     login: "alice",
   });
   const listIssues = spyOn(api, "listIssues").mockResolvedValue([]);
+  const getPushPublicKey = spyOn(api, "getPushPublicKey").mockResolvedValue({ public_key: null });
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
   const listAgentTokens = spyOn(api, "listAgentTokens").mockResolvedValue([]);
@@ -120,6 +121,7 @@ test("a human creates a project from Settings and it appears in the project pick
     queryClient.clear();
     whoAmI.mockRestore();
     listIssues.mockRestore();
+    getPushPublicKey.mockRestore();
     getInbox.mockRestore();
     getMyState.mockRestore();
     listAgentTokens.mockRestore();
@@ -150,6 +152,7 @@ test("creating a project with a taken key shows the server's error inline", asyn
     login: "alice",
   });
   const listIssues = spyOn(api, "listIssues").mockResolvedValue([]);
+  const getPushPublicKey = spyOn(api, "getPushPublicKey").mockResolvedValue({ public_key: null });
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
   const listAgentTokens = spyOn(api, "listAgentTokens").mockResolvedValue([]);
@@ -192,6 +195,7 @@ test("creating a project with a taken key shows the server's error inline", asyn
     queryClient.clear();
     whoAmI.mockRestore();
     listIssues.mockRestore();
+    getPushPublicKey.mockRestore();
     getInbox.mockRestore();
     getMyState.mockRestore();
     listAgentTokens.mockRestore();
@@ -251,6 +255,7 @@ function renderSettings(projects: string[]): {
   const stubs = [
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
     spyOn(api, "listIssues").mockResolvedValue([]),
+    spyOn(api, "getPushPublicKey").mockResolvedValue({ public_key: null }),
     spyOn(api, "getMyState").mockResolvedValue({}),
     spyOn(api, "getInbox").mockResolvedValue([]),
     spyOn(api, "listAgentTokens").mockResolvedValue([]),

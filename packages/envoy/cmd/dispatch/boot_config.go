@@ -381,6 +381,7 @@ type bootConfig struct {
 	// (brokerTokenVerifier, proofOrigins).
 	ServedOrigins []string
 	FormerOrigins []string
+	Push          pushSettings
 	// ConversationFrameOrigins is DISPATCH_CONVERSATION_FRAME_ORIGINS, the https origins that may
 	// frame an issue's conversation page, each as weborigin.Parse returns it; nil for none, which
 	// leaves that page with no frame protection (parseConversationFrameOrigins,

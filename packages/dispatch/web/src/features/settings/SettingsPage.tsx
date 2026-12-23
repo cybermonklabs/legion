@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useRef } from "react";
+import { lazy, type ReactNode, Suspense, useEffect, useRef } from "react";
 import { useLocation } from "react-router-dom";
 
 import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
@@ -16,6 +16,13 @@ import { settingsSectionGap } from "./classes";
 import { GitHubAccountSection } from "./GitHubAccountSection";
 import { LegionDaemonsSection } from "./LegionDaemonsSection";
 import { ProjectsSection } from "./ProjectsSection";
+
+const PhoneNotifications = lazy(() =>
+  import("../push/PhoneNotifications").then(
+    ({ PhoneNotifications }) => ({ default: PhoneNotifications }),
+    () => ({ default: () => null })
+  )
+);
 
 /** The id an address's `#` part names, or `undefined` for none and for a part that is no valid
  *  percent-encoding (`#%E0%A4%A`), which opens Settings at its top rather than throwing. */
@@ -41,6 +48,7 @@ function fragmentId(hash: string): string | undefined {
  * 6. Delivery timeline: its heading, its line, and its form (`DeliverySettingsForm`).
  * 7. The issue page (`IssuePagePreference`).
  * 8. Legion daemons (`LegionDaemonsSection`).
+ * 9. Phone notifications (`PhoneNotifications`), shown only when the server has a push key.
  *
  * Each section lays out its own rows; none sits beside another. An address that names a section
  * by its `#` part (`/settings#architecture-sources-heading`, which an issue's Components line
@@ -130,6 +138,9 @@ export function SettingsPage(): ReactNode {
         </section>
         <IssuePagePreference />
         <LegionDaemonsSection />
+        <Suspense fallback={null}>
+          <PhoneNotifications />
+        </Suspense>
       </div>
     </section>
   );
