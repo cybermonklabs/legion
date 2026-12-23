@@ -29,10 +29,16 @@
  *
  *  With `DISPATCH_E2E_PG_STALL_DIR` set, each provider builds e2e/fsync-stall.c into that
  *  directory and starts every server with it preloaded, at the same path, so a row can make the
- *  disk stop answering (e2e/disk-stall.ts). */
-import { execFile } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
+ *  disk stop answering (e2e/disk-stall.ts).
+ *
+ *  With `DISPATCH_E2E_PG_DIAG` naming a directory, the binaries provider starts each stack's
+ *  server with `diagnosticSettings`, writes that server's log into the directory as
+ *  `postgres-<i>.log` rather than under the run's own directory, which the pool removes, and
+ *  samples the server's activity into it (`sampleActivity`), so a run that passed keeps both. */
+import { type ChildProcess, execFile } from "node:child_process";
+import { once } from "node:events";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -40,7 +46,7 @@ import { goOutput } from "@legion/test-fixtures/go-command";
 
 import { buildStallLibrary, diskStallDir, stallEnvironment } from "./disk-stall";
 import { Interrupted } from "./local-instance-support";
-import { sqlAt } from "./psql";
+import { spawnPsqlAt, sqlAt } from "./psql";
 
 const execFileAsync = promisify(execFile);
 
@@ -51,6 +57,8 @@ export const pgBinVariable = "DISPATCH_E2E_PG_BIN";
 /** The connections a stack's server must allow beyond its superuser reserve, as
  *  `connectionsArgs` prints them, given by a caller that cannot run `go`. */
 export const pgConnectionsVariable = "DISPATCH_E2E_PG_CONNECTIONS";
+/** The directory a diagnosed run's stacks write their servers' logs and activity samples into. */
+export const pgDiagnosticsVariable = "DISPATCH_E2E_PG_DIAG";
 
 /** The database every stack's server holds, named the same in each: the stacks are separate
  *  clusters, and nothing outside a stack reads it. */
@@ -112,11 +120,11 @@ function positiveWholeNumber(text: string): number | undefined {
   const value = printed === undefined ? Number.NaN : Number(printed);
   return Number.isSafeInteger(value) ? value : undefined;
 }
-/** A stack's server. Its data dies with the run and its database is 46 MB with a working set of
- *  one scenario's rows, so each setting here but the first two gives up something only a database
- *  that outlives its run can use. What each costs if the database were real is on its own line.
- *  Measured in an issue pod over two stacks and 58 rows of `inbox` and `search`, none of them moves
- *  the reset's own median (51.5 ms before, 52.0 ms after): they take work off a stack's server that
+/** A stack's server. Its data dies with the run, so each setting here but the first two and the
+ *  buffer pool gives up something only a database that outlives its run can use. What each costs
+ *  if the database were real is on its own line. Measured in an issue pod over two stacks and 58
+ *  rows of `inbox` and `search` before the buffer pool was among them, none of them moves the
+ *  reset's own median (51.5 ms before, 52.0 ms after): they take work off a stack's server that
  *  this pod's two cores were not short of, and the runner's four are.
  *
  *  Dispatch's migrations need pg_textsearch preloaded: on a server that lacks it, the server may
@@ -146,10 +154,14 @@ const settings = [
   "fsync=off",
   "full_page_writes=off",
   "synchronous_commit=off",
-  // The buffer pool, against the image's 128MB. 64MB holds the whole 46 MB stack database, so
-  // nothing this cluster reads can be evicted, and four stacks' pools are 256MB smaller. A real
-  // database would read its working set back from the operating system on every eviction.
-  "shared_buffers=64MB",
+  // The buffer pool, against the image's 128MB. 1GB holds the whole database of the stack the
+  // c-open gate seeds with production's largest lists (e2e/inbox-open-press-seed.ts), about
+  // 600 to 660 MiB. At 64MB that stack's presses read one block in fifty to seventy from the
+  // operating system, and a block the page cache no longer held waited on the node's disk, which
+  // other Jobs share, so a press's time held another Job's disk load. A server takes a buffer's
+  // memory only once it holds a page there, so a stack whose database is small starts with about
+  // 43 MiB more shared memory.
+  "shared_buffers=1GB",
   // Expression JIT. Compiling an expression costs a tenth of a second of pure CPU and earns it
   // back only over a long scan; no table here is long enough, so a plan whose estimate passes
   // `jit_above_cost` is an estimate that is wrong. A real database loses that on its analytics.
@@ -164,17 +176,114 @@ const settings = [
   // on, and so needs `max_wal_senders=0`.
   "wal_level=minimal",
   "max_wal_senders=0",
-  // Checkpoints. A stack writes far too little WAL to reach `max_wal_size`, so its only
-  // checkpoints are the timed ones - one every five minutes per stack, each writing every dirty
-  // buffer - and a timer longer than any run leaves none. A real database would face a recovery
-  // that replays an hour of WAL, after a checkpoint that wrote all of it at once.
+  // Checkpoints. A stack of a scenario's rows writes far too little WAL to reach `max_wal_size`,
+  // so its only checkpoints would be the timed ones - one every five minutes per stack, each
+  // writing every dirty buffer - and a timer longer than any run leaves none. The c-open gate's
+  // production seed does reach it: its WAL requested three checkpoints in each of six runs, the
+  // last as the seed ended, which, paced against this timer, wrote the seed's dirty buffers
+  // through the presses. That gate takes a checkpoint of its own just before its first timed press
+  // (e2e/inbox-open-press.multiprocess.e2e.ts), and its presses write less WAL than the 2.1 GB
+  // (`max_wal_size` over one plus `checkpoint_completion_target`) that requests another. A real
+  // database would face a recovery that replays an hour of WAL, after a checkpoint that wrote all
+  // of it at once.
   "checkpoint_timeout=60min",
   "max_wal_size=4GB",
 ];
-/** Every setting a stack's server starts with: its connection limit, then `settings`. */
+/** What a diagnosed stack's server logs on top of `settings` (`DISPATCH_E2E_PG_DIAG`): each
+ *  statement that took 100 ms or more, each lock wait once it passes `deadlock_timeout` (50 ms
+ *  here, so a wait is logged while it still holds its statement up), every autovacuum and
+ *  autoanalyze with the I/O time `track_io_timing` gives it, and every checkpoint, each line
+ *  stamped in UTC as the Dispatch servers' own lines are. */
+const diagnosticSettings = [
+  "log_min_duration_statement=100",
+  "log_lock_waits=on",
+  "deadlock_timeout=50ms",
+  "log_autovacuum_min_duration=0",
+  "log_checkpoints=on",
+  "track_io_timing=on",
+  "log_timezone=UTC",
+];
+/** The directory `DISPATCH_E2E_PG_DIAG` names, as an absolute path, or undefined when it is unset
+ *  or empty. */
+function diagnosticsDir(env: NodeJS.ProcessEnv): string | undefined {
+  const dir = (env[pgDiagnosticsVariable] ?? "").trim();
+  return dir === "" ? undefined : resolve(dir);
+}
+/** Every setting a stack's server starts with: its connection limit, then `settings`, then
+ *  `diagnosticSettings` in a diagnosed run. */
 async function serverSettings(env: NodeJS.ProcessEnv): Promise<string[]> {
   maxConnections ??= readMaxConnections(env);
-  return [`max_connections=${await maxConnections}`, ...settings];
+  const diagnosed = diagnosticsDir(env) === undefined ? [] : diagnosticSettings;
+  return [`max_connections=${await maxConnections}`, ...settings, ...diagnosed];
+}
+/** The columns of one row of `activitySample`, which head its file. */
+const activityColumns = [
+  "at",
+  "pid",
+  "backend_type",
+  "application_name",
+  "state",
+  "wait_event_type",
+  "wait_event",
+  "backend_xid",
+  "backend_xmin",
+  "xact_start",
+  "query_start",
+  "blocked_by",
+  "query",
+];
+/** The script of a diagnosed stack's activity sampler: a sample every 20 ms until psql is
+ *  interrupted. The server's log names a lock wait and a statement that ran long, but not whether
+ *  a slow statement that waited on no lock spent its time on the CPU, on I/O or on a lightweight
+ *  lock, nor whether a slow request's time was the server's at all. Each sample is a row for every
+ *  backend that is not idle and every other server process not resting in its own main loop (an
+ *  `Activity` wait), with what it waits on and, for a lock, the backends that block it: a backend
+ *  `idle in transaction`, or waiting on `ClientRead` mid-statement, is time its client spent
+ *  elsewhere. The sampler's own row is in every sample, so a gap between its rows is a time the
+ *  sampler itself got no CPU. */
+const activitySample = `select to_char(clock_timestamp() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+  pid, backend_type, application_name, state, wait_event_type, wait_event, backend_xid, backend_xmin,
+  to_char(xact_start at time zone 'UTC', 'HH24:MI:SS.US'),
+  to_char(query_start at time zone 'UTC', 'HH24:MI:SS.US'),
+  case when wait_event_type = 'Lock' then pg_blocking_pids(pid)::text end,
+  case when pid = pg_backend_pid() then 'sampler'
+    else left(regexp_replace(query, '\\s+', ' ', 'g'), 200) end
+from pg_stat_activity
+where pid = pg_backend_pid()
+  or (state is distinct from 'idle' and wait_event_type is distinct from 'Activity')
+order by pid
+\\watch 0.02
+`;
+/** The name the sampler's psql runs under: not the harness's own, whose backends the reset ends
+ *  before it locks a table (e2e/seed.ts). */
+const samplerApplicationName = "dispatch-e2e-pg-activity";
+
+/** Starts the activity sampler of the stack whose database `url` names, running `script`
+ *  (`activitySample`) into `file` under a header of `activityColumns`. The stop it returns
+ *  interrupts the `\watch`, which ends psql at the end of its script, and waits for psql to exit;
+ *  a psql that ended on its own, with its server or a failed connection, has said why in `file`. */
+function sampleActivity(url: string, script: string, file: string): () => Promise<void> {
+  writeFileSync(file, `${activityColumns.join("\t")}\n`);
+  const output = openSync(file, "a");
+  let child: ChildProcess;
+  try {
+    child = spawnPsqlAt(
+      url,
+      ["-X", "-q", "-A", "-t", "-F", "\t", "-f", script],
+      samplerApplicationName,
+      output
+    );
+  } finally {
+    closeSync(output);
+  }
+  // A spawn that failed rejects `once` with its error, which the stop below then throws; the
+  // handler keeps that rejection from being reported as unhandled before the stop awaits it.
+  const exited = once(child, "exit");
+  exited.catch(() => {});
+  return async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGINT");
+    await exited;
+  };
 }
 /** How long a stack's server may take to answer `select 1`. */
 const readyMs = 120_000;
@@ -199,7 +308,8 @@ export interface StackDatabase {
    *  was interrupted, a SIGTERM during the start included; not when a SIGTERM stops stacks that
    *  are already up, whose run's outcome it does not know (`e2e/harness-pool.ts`).
    *  The binaries provider's log is a file under the run's directory (`postgres.log`), which the
-   *  pool keeps or loses with the rest. */
+   *  pool keeps or loses with the rest, or, in a diagnosed run, a file of the directory
+   *  `DISPATCH_E2E_PG_DIAG` names, which outlives the run. */
   stop(keepLog: boolean): Promise<void>;
 }
 
@@ -301,14 +411,15 @@ async function ready(
   }
 }
 
-/** Starts the cluster in `data`, with its log and its unix socket in `dir` and no TCP address
- *  (`listen_addresses` empty): its databases are `socketUrl(…, dir)`'s. Returns or throws with no
- *  postmaster of `data` left running. `server` is the environment pg_ctl, and so the postmaster,
- *  runs with. */
+/** Starts the cluster in `data`, with its unix socket in `dir`, its log in the file `log` and no
+ *  TCP address (`listen_addresses` empty): its databases are `socketUrl(…, dir)`'s. Returns or
+ *  throws with no postmaster of `data` left running. `server` is the environment pg_ctl, and so
+ *  the postmaster, runs with. */
 async function startCluster(
   bin: string,
   data: string,
   dir: string,
+  log: string,
   what: string,
   env: NodeJS.ProcessEnv,
   server: NodeJS.ProcessEnv
@@ -322,7 +433,7 @@ async function startCluster(
   try {
     await execFileAsync(
       join(bin, "pg_ctl"),
-      ["-D", data, "-l", join(dir, "postgres.log"), "-o", options.join(" "), "-w", "start"],
+      ["-D", data, "-l", log, "-o", options.join(" "), "-w", "start"],
       { env: server }
     );
   } catch (error) {
@@ -336,7 +447,7 @@ async function startCluster(
     );
     throw new Error(
       `The Dispatch e2e harness cannot start: ${what} did not start ` +
-        `(${join(dir, "postgres.log")}): ${error instanceof Error ? error.message : String(error)}`
+        `(${log}): ${error instanceof Error ? error.message : String(error)}`
     );
   }
 }
@@ -381,6 +492,14 @@ function binariesProvider(
   /** What pg_ctl, and so each postmaster, runs with. */
   const server: NodeJS.ProcessEnv =
     stall === undefined ? process.env : { ...process.env, ...stall.environment };
+  /** A diagnosed run's directory, with the sampler's script written into it once for every stack. */
+  let diagnosis: { readonly dir: string; readonly script: string } | undefined;
+  const diagnostics = diagnosticsDir(env);
+  if (diagnostics !== undefined) {
+    mkdirSync(diagnostics, { recursive: true });
+    diagnosis = { dir: diagnostics, script: join(diagnostics, "pg-activity.sql") };
+    writeFileSync(diagnosis.script, activitySample);
+  }
   /** The one `initdb` of the run, with the stack database and its pgvector extension, copied per
    *  stack. Started once however many stacks ask for it. It runs with TZ=UTC, as
    *  bazel/postgres/pg_server.sh runs it: with no TZ, initdb reads the machine's /etc/localtime to
@@ -397,7 +516,15 @@ function binariesProvider(
       { env: { ...process.env, TZ: "UTC" } }
     );
     await stall?.built();
-    await startCluster(bin, data, templateDir, "the stacks' Postgres template", env, server);
+    await startCluster(
+      bin,
+      data,
+      templateDir,
+      join(templateDir, "postgres.log"),
+      "the stacks' Postgres template",
+      env,
+      server
+    );
     try {
       const admin = socketUrl("postgres", "postgres", templateDir);
       await ready(admin, "the stacks' Postgres template", signal);
@@ -426,8 +553,12 @@ function binariesProvider(
         // `cp -a` keeps the 0700 a data directory's server refuses to start without.
         await execFileAsync("cp", ["-a", await template, data]);
         const what = `stack ${index}'s Postgres`;
-        await startCluster(bin, data, stackDir, what, env, server);
-        const stop = async (): Promise<void> => {
+        const log =
+          diagnosis === undefined
+            ? join(stackDir, "postgres.log")
+            : join(diagnosis.dir, `postgres-${index}.log`);
+        await startCluster(bin, data, stackDir, log, what, env, server);
+        const stopServer = async (): Promise<void> => {
           await execFileAsync(join(bin, "pg_ctl"), ["-D", data, "-m", "immediate", "-w", "stop"]);
         };
         const url = socketUrl("postgres", databaseName, stackDir);
@@ -439,9 +570,21 @@ function binariesProvider(
           // pool would delete this data directory under a server still serving. A stop that fails
           // here is a server that is already gone, which is why the failure the caller sees is the
           // wait's.
-          await stop().catch(() => {});
+          await stopServer().catch(() => {});
           throw error;
         }
+        const stopSampler =
+          diagnosis === undefined
+            ? undefined
+            : sampleActivity(
+                url,
+                diagnosis.script,
+                join(diagnosis.dir, `pg-activity-${index}.tsv`)
+              );
+        const stop = async (): Promise<void> => {
+          await stopSampler?.();
+          await stopServer();
+        };
         return { socketDirectory: stackDir, url, stop };
       }),
   };
@@ -602,7 +745,9 @@ function imageProvider(
 /** The provider this run starts its stacks' Postgres from, or undefined when the caller named
  *  none, which is a run against the `DATABASE_URL` it was given. A disk stall the run asked for
  *  goes to whichever provider it names; a run against a `DATABASE_URL` starts no server to give it
- *  to (e2e/disk-stall.ts). */
+ *  to (e2e/disk-stall.ts). A diagnosed run (`DISPATCH_E2E_PG_DIAG`) that names no
+ *  `DISPATCH_E2E_PG_BIN` is refused: only a server the binaries provider starts writes its log
+ *  where the run keeps it, and an image's server logs inside its container. */
 export function stackPostgres(options: {
   /** The run's own temporary directory, which it removes when it ends. */
   readonly dir: string;
@@ -618,6 +763,14 @@ export function stackPostgres(options: {
       `${pgImageVariable} and ${pgBinVariable} both name a Postgres for this run's stacks. Set ` +
         "one of them: the image is a `docker run` per stack, the directory a server per stack " +
         "from its initdb and pg_ctl."
+    );
+  }
+  if (diagnosticsDir(env) !== undefined && bin === "") {
+    throw new Error(
+      `${pgDiagnosticsVariable} keeps each stack's Postgres log and activity samples in the ` +
+        `directory it names, which only a server started from ${pgBinVariable} writes there: ` +
+        `name a Postgres installation's directory in ${pgBinVariable}, and unset ` +
+        `${pgImageVariable}.`
     );
   }
   const stall = stallOf(env);
