@@ -350,7 +350,7 @@ func (w *window) admit(heads []headJudgement) []Admission {
 	admissions = append(admissions, waiting...)
 	for _, c := range unread {
 		var f facts
-		w.addUnreadRanks(&f, c.sources)
+		w.addUnreadRanks(&f, c.sources, false)
 		w.judgeFree(heads[c.head], judgement{kind: NotJudged, unread: f})
 		admissions = w.admitted(admissions, heads[c.head], c, NotJudged, "not ranked: "+strings.Join(f.names, "; ")+" not read")
 	}

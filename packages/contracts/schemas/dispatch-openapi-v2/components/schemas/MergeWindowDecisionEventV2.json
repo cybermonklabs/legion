@@ -56,6 +56,10 @@
     "number": {
       "type": "integer"
     },
+    "peer_read_until": {
+      "format": "date-time",
+      "type": "string"
+    },
     "source": {
       "enum": [
         "github",

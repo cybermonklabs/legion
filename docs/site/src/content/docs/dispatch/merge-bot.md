@@ -469,6 +469,10 @@ fact that held it, which is told on its issue; it is no exclusion, so the member
 once it is ready. A member the window holds, or that its tree made a draft again, leaves the same
 way when the bot ends its staging for that.
 
+If the only missing facts belong to another pull request and are within the window's read bound, the bot keeps the completed run and rechecks its members on the next judgement.
+It neither puts a new member in a staging group nor merges a tested member on the previous verdict.
+A member whose own readiness fails still leaves; when the bound expires, an admission that remains missing ends the staging as `not_ready`.
+
 ## Cancelled-group and setup recovery
 
 [recoveryOf](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_recovery.go)

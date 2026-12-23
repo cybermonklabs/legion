@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 func TestStagingNonHoldReadinessIsJudgedAtConclusion(t *testing.T) {
@@ -175,6 +176,57 @@ func TestStagingConclusionWithoutAJudgedWindowWaitsAndResumes(t *testing.T) {
 	r.step(t)
 	if st := r.first(t); st.Verdict != mergebot.StagingPassed || len(st.Pushes) != 1 {
 		t.Fatalf("the saved conclusion did not resume after its judgement arrived: %+v", st)
+	}
+}
+
+func TestStagingConclusionKeepsCompletedRunDuringPeerRead(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+	r.step(t)
+	original := r.readiness
+	s := original.Snapshot
+	peer := readyPull(5, 1)
+	peer.Mergeable = mergewindow.MergeableUnknown
+	s.PullRequests = append(append([]mergewindow.PullRequest(nil), s.PullRequests...), peer)
+	s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{5: {Unread: "GitHub's mergeable answer of #5"}}}
+	answers := mergewindow.Answers{}
+	for i := range s.PullRequests {
+		s.PullRequests[i].StackKnown = true
+	}
+	for _, pr := range s.PullRequests[:len(s.PullRequests)-1] {
+		s.Bot.Takes[pr.Number] = mergewindow.BotTake{Take: true}
+		answer := conflicts.Answer{Verdict: conflicts.VerdictClean}
+		if pr.Number == 1 {
+			answer.Verdict = conflicts.VerdictConflict
+		}
+		answers[mergewindow.ConflictKey{Base: s.BaseSHA, Head: pr.Head, Protected: peer.Head}] = answer
+	}
+	a := mergewindow.Evaluate(s, answers)
+	found := false
+	for _, head := range a.Heads {
+		for i := range head.PullRequests {
+			v := &head.PullRequests[i]
+			if v.Number == 1 && v.Kind == mergewindow.NotJudged {
+				v.PeerReadUntil = time.Now().Add(mergewindow.GitHubReadBound)
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatal("the window did not report the subject as Not judged")
+	}
+	a.InputFingerprint = original.Evaluation.InputFingerprint
+	a.Judgement, a.PassAt = original.Evaluation.Judgement, original.Evaluation.PassAt
+	mergebot.StagingEvaluationForTest(r.b, stagingRepo, s, a)
+	r.g.jobs[100] = greenStagingJobs()
+	mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+	if st := r.first(t); st.Verdict != "" || !st.EndedAt.IsZero() || len(st.Pushes) != 1 || len(st.Cancels) != 0 {
+		t.Fatalf("the peer read removed a member or restarted a completed run: %+v", st)
+	}
+	r.step(t)
+	if st := r.first(t); st.Verdict != mergebot.StagingPassed || len(st.Pushes) != 1 {
+		t.Fatalf("the saved conclusion was not used once the window freed the members: %+v", st)
 	}
 }
 

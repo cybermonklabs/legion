@@ -2,11 +2,15 @@ package mergebot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
+
+var errPeerReadPending = errors.New("the window is waiting for another pull request's facts")
 
 func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated, member Member) error {
 	idx := slices.IndexFunc(seen.snapshot.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == member.Number })
@@ -18,6 +22,11 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 		return fmt.Errorf("member #%d head or checks changed", member.Number)
 	}
 	admission, found := memberAdmission(seen.evaluation, member.Number, member.Head)
+	peerRead := (!found || admission.Kind == mergewindow.NotJudged) && peerReadPending(seen.evaluation, member, time.Now())
+	if peerRead {
+		admission = mergewindow.Admission{Kind: mergewindow.Free}
+		found = true
+	}
 	if !found {
 		return fmt.Errorf("member #%d has no current window admission", member.Number)
 	}
@@ -30,6 +39,9 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 	}
 	if r := Ready(pr, admission, results, seen.snapshot.RequiredChecks, seen.snapshot.Rules.CheckApps, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck); !r.Ready {
 		return fmt.Errorf("member #%d is not ready: %s", member.Number, readinessFact(r))
+	}
+	if peerRead {
+		return errPeerReadPending
 	}
 	return nil
 }

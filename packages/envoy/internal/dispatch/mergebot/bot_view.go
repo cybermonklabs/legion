@@ -206,7 +206,7 @@ func takeOf(r Readiness, pr mergewindow.PullRequest) (bool, string) {
 	case r.Reason == LeftOutFactNotRead:
 		return false, fmt.Sprintf("the %s of #%d", factWords(r.Fact), pr.Number)
 	case r.Reason == LeftOutNotMergeable && pr.Mergeable == mergewindow.MergeableUnknown:
-		return false, fmt.Sprintf("GitHub's mergeable answer of #%d", pr.Number)
+		return false, mergewindow.PendingMergeability(pr.Number)
 	}
 	return false, ""
 }

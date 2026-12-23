@@ -236,6 +236,81 @@ func (r *verdictRig) endStaging(t *testing.T, id uuid.UUID, verdict mergebot.Sta
 	}
 }
 
+func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"unread_head", "pending_mergeable", "expired", "real_holder"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newVerdictRig(t)
+			r.issue("ACME-1", "ACME", 2, "0035")
+			r.issue("ACME-2", "ACME", 1, "0020")
+			subject := r.open(1, "ACME-1", true, "s.txt")
+			peer := r.open(2, "ACME-2", true, "other.txt")
+			r.pass(true)
+			before, ok := r.h.GitHub.LatestCheckRun(subject)
+			if !ok || before.Conclusion != "success" {
+				t.Fatalf("initial verdict: %+v, present %t", before, ok)
+			}
+
+			next := r.h.Commit(peer, "peer now edits the subject's file", map[string]string{"s.txt": "peer\n"})
+			if name == "unread_head" {
+				r.h.PushUnread(2, next)
+				r.pass(false)
+			} else {
+				r.h.Push(2, next)
+				r.h.Settle(2, next)
+				r.h.Approve(2, next)
+				r.h.GitHub.Edit(2, func(p *mergewindowtest.Pull) {
+					p.Mergeable = mergewindow.MergeableUnknown
+					if name == "real_holder" {
+						p.Mergeable = mergewindow.MergeableYes
+					}
+				})
+				r.pass(true)
+			}
+			if name == "expired" {
+				kept, _ := r.h.GitHub.LatestCheckRun(subject)
+				if kept.ID != before.ID {
+					t.Errorf("the check flipped before the bound: %+v", kept)
+				}
+				r.h.Clock.Advance(mergewindow.GitHubReadBound)
+				r.h.Exec(`update merge_window_repositories set read_at = $1`, r.h.Clock.Now())
+				r.pass(false)
+			}
+			e, _ := r.last(t)
+			if slices.ContainsFunc(e.Admissions, func(a mergewindow.Admission) bool {
+				return a.Number == 1 && a.Kind == mergewindow.Free
+			}) {
+				t.Fatal("the subject entered admission despite the conflicting peer")
+			}
+			after, ok := r.h.GitHub.LatestCheckRun(subject)
+			if !ok {
+				t.Fatal("the subject lost its published check")
+			}
+			switch name {
+			case "real_holder":
+				r.requireHeld(t, "read peer", 1, 2)
+				if after.Conclusion != "failure" {
+					t.Fatalf("confirmed hold did not replace success: %+v", after)
+				}
+			case "expired":
+				if after.Conclusion != "failure" || !strings.HasPrefix(after.Title, "Not judged:") {
+					t.Fatalf("expired peer read did not replace success: %+v", after)
+				}
+			default:
+				if after.Conclusion != before.Conclusion || after.Title != before.Title || after.Summary != before.Summary {
+					t.Fatalf("transient peer read replaced the verdict: before %+v; after %+v", before, after)
+				}
+				r.h.Settle(2, next)
+				r.h.Approve(2, next)
+				r.h.GitHub.Edit(2, func(p *mergewindowtest.Pull) { p.Mergeable = mergewindow.MergeableYes })
+				r.pass(true)
+				r.requireHeld(t, "peer recovered as a confirmed holder", 1, 2)
+			}
+		})
+	}
+}
+
 func TestMergeWindowReadsTheDesignGateForANonSelectedLegionPullRequest(t *testing.T) {
 	t.Parallel()
 	r := newVerdictRig(t)

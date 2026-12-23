@@ -317,10 +317,18 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 	if err != nil || input != seen.evaluation.InputFingerprint {
 		return false, "", err
 	}
+	wait := false
 	for _, m := range rest {
 		if err := l.b.landingMemberReady(ctx, l.s, seen, m); err != nil {
+			if errors.Is(err, errPeerReadPending) {
+				wait = true
+				continue
+			}
 			return false, "", l.failFor(ctx, m, err.Error())
 		}
+	}
+	if wait {
+		return false, "", nil
 	}
 	head, err := l.reads.BranchHead(ctx, l.s.Repo, seen.snapshot.DefaultBranch)
 	if err != nil {
