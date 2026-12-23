@@ -107,8 +107,8 @@ func (r *stagingBuildRig) gitInput(t *testing.T, dir string, input []byte, args 
 // Each member lands on the staging as one commit, on the one before it, at the oracle's tree, with
 // the subject `merge bot staging: <head> (#<number>)`. The head is the member's whole 40-hex head,
 // not a prefix: the staging chain has one parent per commit, so its subjects are where a reader of
-// the chain, such as the release relay of legion#12457, finds which head each commit staged, and
-// only the whole id names it exactly. The subject still ends with ` (#<number>)`, which
+// the chain, main-bypass-check.sh under legion#12457, finds which head each commit staged, and only
+// the whole id names it exactly. The subject still ends with ` (#<number>)`, which
 // merge-group-entries.sh reads.
 func TestMergeBotStagingAppliesEachMemberAsOneCommitInOrder(t *testing.T) {
 	r := newStagingBuildRig(t)
