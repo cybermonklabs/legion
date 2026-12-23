@@ -1,7 +1,3 @@
-// session_adoption_test.go is the carry's second half: the next enrollment of a session name
-// under the same principal takes what the box the session left still holds, and nothing else
-// takes anything (dispatch://INFRA-1167). The first half, what an end leaves standing, is
-// session_carry_test.go, whose fixtures these tests build on.
 package enroll
 
 import (
@@ -274,9 +270,6 @@ func TestTheWithheldNamesMoveAndANameBothRowsHoldIsKeptOnce(t *testing.T) {
 	svc := newService(t)
 	issuer, key := withPodVerifier(t, svc)
 	session := "withholds-move"
-	// Two boxes of one name, each withholding a name of its own and one they share. The second
-	// enrols while the first holds nothing, so it takes nothing then and both are predecessors of
-	// the third.
 	_, firstEnrollment := carryEnrollment(t, svc, issuer, key, "session", session)
 	_, secondEnrollment := movedTo(t, svc, issuer, key, "session", session, session+"-2")
 	withholdSecret(t, svc, firstEnrollment.ID, "SHARED_KEY")
@@ -432,8 +425,6 @@ func TestAnAdoptedPredecessorIsNoLongerDormantSoTheCarrySweepTakesNothing(t *tes
 		t.Fatalf("Revoke: %v", err)
 	}
 	_, moved := movedTo(t, svc, issuer, key, "session", session, session+"-2")
-	// A carry window of 0 (the Service's Carry unset) is the sweep's floor: it ends every dormant
-	// enrollment it finds, so what it does not end here is not a row whose window is still running.
 	ended, err := svc.EndCarried(ctx)
 	if err != nil {
 		t.Fatalf("EndCarried: %v", err)

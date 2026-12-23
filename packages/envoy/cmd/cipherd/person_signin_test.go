@@ -1,12 +1,3 @@
-// person_signin_test.go drives the REAL compiled broker's person half of the RFC 8693 token
-// exchange over HTTP, on a real Postgres, against a local OpenID issuer standing in for Google:
-// a person who signed in on a machine with `agent-secrets login` trades their own Google
-// identity token, with that machine's as the actor token, for a Dispatch access token naming
-// both; each way in that must not work is refused with a message of its own; and once the
-// person revokes that sign-in through the route Dispatch relays, that box trades nothing more
-// while the person's other box goes on trading. Nothing here is a unit test — the binary is the
-// one cmd/cipherd builds, the schema is a fresh one on the test server, and every request
-// crosses a socket.
 package main
 
 import (
@@ -59,8 +50,6 @@ func TestTheBinaryTakesAPersonsSignInOnAMachine(t *testing.T) {
 	clusterKey := cluster.PublishKey(t, "cluster-key")
 	googleKey := google.PublishKey(t, "google-key")
 
-	// Two boxes of the one person, each with a box key of its own, as two real machines have:
-	// a sign-in is told from the person's others by that key alone.
 	firstBox, secondBox := proofKey(t), proofKey(t)
 	firstJKT, err := proof.Thumbprint(&firstBox.PublicKey)
 	if err != nil {
@@ -82,8 +71,6 @@ func TestTheBinaryTakesAPersonsSignInOnAMachine(t *testing.T) {
 		}
 	})
 
-	// The machine both boxes run on: a listed fleet whose entry pins its Compute Engine project
-	// and instance name, so the actor token is held to that box as well as to that account.
 	machineToken := func() string {
 		return mintMachineToken(t, google, googleKey, pinnedFleetAccount, machineAudience, true, fleetCloudProject, fleetInstanceName)
 	}
@@ -122,7 +109,6 @@ func TestTheBinaryTakesAPersonsSignInOnAMachine(t *testing.T) {
 		}
 	})
 
-	// The negative controls on the sign-in grant, each the trade that works but for one thing.
 	said := map[string]string{}
 	for _, refusal := range []struct {
 		name   string

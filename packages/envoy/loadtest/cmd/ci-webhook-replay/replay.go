@@ -28,26 +28,14 @@ import (
 	"github.com/sjawhar/envoy/internal/verify"
 )
 
-// lateTolerance is how long after it came due a send may go out and still count as on time; a
-// later one is counted late (the report's late and max_late_ms). Every send goes out, however
-// late: a stall of the replay process holds up the sends that come due during it, and dropping
-// them would send a lighter load than the rates file names.
 const lateTolerance = 100 * time.Millisecond
 
-// maxLateness is the most a send may go out after it came due before the replay fails as unable
-// to hold its rates. A stall of a loaded node is a fraction of a second; a replay that cannot keep
-// up falls further behind with each second.
 const maxLateness = time.Second
 
-// requestTimeout bounds one request and its answer.
 const requestTimeout = 30 * time.Second
 
-// defaultConcurrency is the number of requests in flight at once when the rates file sets none.
 const defaultConcurrency = 512
 
-// sentLine is one line of the -sent file: one request the replay made and its answer. Status is 0
-// when no answer came (Error says why). Due is when the schedule asked for the send and Time when
-// it went out. BadSignature marks the one request -bad-signature-at signed wrongly.
 type sentLine struct {
 	GUID         string    `json:"guid"`
 	SHA256       string    `json:"sha256"`
@@ -62,15 +50,12 @@ type sentLine struct {
 	Error        string    `json:"error,omitempty"`
 }
 
-// ratesFile is the part of a rates file the replay reads (loadtest/cievents/README.md).
 type ratesFile struct {
 	Concurrency int     `json:"concurrency"`
 	HeadsEvery  int64   `json:"heads_every"`
 	Phases      []phase `json:"phases"`
 }
 
-// phase is one stretch of a run: the corpus at CorpusRate a second, and each class at its own rate,
-// for Duration.
 type phase struct {
 	Name       string      `json:"name"`
 	Duration   string      `json:"duration"`
@@ -78,9 +63,6 @@ type phase struct {
 	Classes    []rateClass `json:"classes"`
 }
 
-// rateClass is one stream of a phase: the bodies in Dir whose names match Glob, sent as Event at
-// Rate a second. Weights, when set, sends the bodies by the action each names in those proportions
-// (picker); without it the bodies go in name order.
 type rateClass struct {
 	Name    string         `json:"name"`
 	Event   string         `json:"event"`
@@ -90,7 +72,6 @@ type rateClass struct {
 	Weights map[string]int `json:"weights,omitempty"`
 }
 
-// delivery is one body to send, with the event it is sent as and the headers a corpus line gives.
 type delivery struct {
 	Event   string
 	Action  string
@@ -98,15 +79,12 @@ type delivery struct {
 	Headers map[string]string
 }
 
-// stream is what one goroutine of the replay schedules: rate sends a second, each taking the body
-// pick gives for its number, so each send starts in the order of its number.
 type stream struct {
 	name string
 	rate float64
 	pick func(n int) delivery
 }
 
-// classCount is one stream's schedule against what it sent.
 type classCount struct {
 	name                      string
 	rate                      float64
@@ -114,25 +92,10 @@ type classCount struct {
 	answered2xx, otherStatus  int
 	failed                    int
 	maxMS                     float64
-	late                      int           // sends that went out more than lateTolerance after they came due
-	maxLate                   time.Duration // the most a send went out after it came due
+	late                      int
+	maxLate                   time.Duration
 }
 
-// replay sends one phase of a rates file to a listener's GitHub webhook and writes each request's
-// sentLine to -sent:
-//
-//	ci-webhook-replay replay -url <listener>/webhook/github -secret-file <file> -rates <rates.json>
-//	    -phase <name> -sent <sent.jsonl> [-corpus <corpus dir or JSONL>] [-bad-signature-at <n>]
-//
-// Each send is a new delivery: a new X-GitHub-Delivery GUID, and an X-Hub-Signature-256 computed
-// over the body with the secret in -secret-file. -corpus is a webhook-corpus directory, whose
-// deliveries.jsonl names each body, or a JSONL of bodies sent in its order (readCorpus); it is
-// sent at the phase's corpus_rate. With the rates file's heads_every, check_run and check_suite
-// bodies take ids and heads of their own (heads.vary). -bad-signature-at n signs the n-th request
-// (from 1) with a wrong signature and marks its sentLine, a control of the listener's check.
-//
-// It prints each class's schedule and answers, and fails when a class missed a send or a request
-// was not answered 2xx.
 func replay(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("replay", flag.ContinueOnError)
 	url := fs.String("url", "", "the listener's GitHub webhook URL")
@@ -215,7 +178,6 @@ func replay(ctx context.Context, args []string) error {
 	return r.report(os.Stdout, streams)
 }
 
-// readPhase reads the rates file at path and its phase named name.
 func readPhase(path, name string) (ratesFile, phase, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -244,7 +206,6 @@ func readPhase(path, name string) (ratesFile, phase, error) {
 	return rates, rates.Phases[found], nil
 }
 
-// phaseStreams is the corpus stream and one stream for each class of p.
 func phaseStreams(p phase, corpus string) ([]stream, error) {
 	validRate := func(rate float64) bool { return rate > 0 && !math.IsInf(rate, 0) && !math.IsNaN(rate) }
 	var streams []stream
@@ -280,8 +241,6 @@ func phaseStreams(p phase, corpus string) ([]stream, error) {
 	return streams, nil
 }
 
-// readJSONL calls each with every line of path, and fails on an empty line or on each's error,
-// naming the line, so no line of evidence is skipped unread.
 func readJSONL(path string, each func([]byte) error) error {
 	f, err := os.Open(path)
 	if err != nil {
@@ -303,10 +262,6 @@ func readJSONL(path string, each func([]byte) error) error {
 	return nil
 }
 
-// readCorpus reads the GitHub deliveries of path in its order: a webhook-corpus directory, whose
-// deliveries.jsonl is read with its large deliveries and other routes left out, or a JSONL file of
-// the same lines, whose deliveries the replay starts in the file's order. A line's body is a path
-// relative to the file's directory, as the corpus writes it, or the body itself as a JSON object.
 func readCorpus(path string) ([]delivery, error) {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -367,8 +322,6 @@ func readCorpus(path string) ([]delivery, error) {
 	return deliveries, nil
 }
 
-// readClass reads c's bodies, in name order, each compacted as GitHub sends a body, with the action
-// it names.
 func readClass(c rateClass) ([]delivery, error) {
 	paths, err := filepath.Glob(filepath.Join(c.Dir, c.Glob))
 	if err != nil {
@@ -398,11 +351,6 @@ func readClass(c rateClass) ([]delivery, error) {
 	return bodies, nil
 }
 
-// newPicker is the order a class sends its bodies in. Without weights it is the bodies in turn.
-// With weights, each pick goes to an action by smooth weighted round robin, so each action's share
-// of any run of picks is its weight's share within one pick, evenly spread, and an action's bodies
-// go in turn. Every weighted action needs a body, and a body whose action has no weight is never
-// sent. A pick is called from one goroutine at a time.
 func newPicker(class string, bodies []delivery, weights map[string]int) (func(int) delivery, error) {
 	if len(weights) == 0 {
 		return func(n int) delivery { return bodies[n%len(bodies)] }, nil
@@ -443,18 +391,11 @@ func newPicker(class string, bodies []delivery, weights map[string]int) (func(in
 	}, nil
 }
 
-// heads gives check_run and check_suite bodies ids and head commits of their own (vary).
 type heads struct {
 	every     int64
 	checkRuns atomic.Int64
 }
 
-// vary gives the n-th check_run body sent the id of its pair of check runs, 90,000,000,000 + n/2,
-// so a created and the completed after it are one run; and every check_run and check_suite body
-// the head commit and suite id of the current head, a new one every `every` check runs, as a busy
-// repository's pushes give, with each pull request the body names on that head too. Without it
-// every check run the replay sends would be one run on one head, which no repository sends. Any
-// other delivery, or every 0, is returned as it is.
 func (h *heads) vary(d delivery) (delivery, error) {
 	if h.every <= 0 || d.Event != "check_run" && d.Event != "check_suite" {
 		return d, nil
@@ -508,7 +449,6 @@ func (h *heads) vary(d delivery) (delivery, error) {
 	return d, nil
 }
 
-// replayer sends a phase's streams to one listener and keeps each answer.
 type replayer struct {
 	url      string
 	secret   string
@@ -526,9 +466,6 @@ type replayer struct {
 	counts  map[string]*classCount
 }
 
-// schedule sends s's scheduled deliveries from start, the n-th (from 0) due at (n+1)/rate seconds,
-// each as soon as it comes due or, after a stall, at once. A send that finds every slot taken, or
-// whose body cannot be varied, is missed.
 func (r *replayer) schedule(ctx context.Context, start time.Time, s stream) {
 	count := r.counts[s.name]
 	for n := range count.scheduled {
@@ -559,7 +496,6 @@ func (r *replayer) schedule(ctx context.Context, start time.Time, s stream) {
 	}
 }
 
-// lateBy counts a send of count that goes out late after it came due.
 func (r *replayer) lateBy(count *classCount, late time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -569,7 +505,6 @@ func (r *replayer) lateBy(count *classCount, late time.Duration) {
 	count.maxLate = max(count.maxLate, late)
 }
 
-// miss counts one send of count that never went out.
 func (r *replayer) miss(count *classCount, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -579,7 +514,6 @@ func (r *replayer) miss(count *classCount, err error) {
 	}
 }
 
-// post sends d to the listener as a new delivery and answers its sentLine.
 func (r *replayer) post(ctx context.Context, class string, d delivery, due time.Time) sentLine {
 	id := uuid.NewString()
 	sum := sha256.Sum256(d.Body)
@@ -624,7 +558,6 @@ func (r *replayer) post(ctx context.Context, class string, d delivery, due time.
 	return line
 }
 
-// breakSignature is signature with its last hex digit changed, so it no longer matches the body.
 func breakSignature(signature string) string {
 	last := byte('0')
 	if signature[len(signature)-1] == '0' {
@@ -633,8 +566,6 @@ func breakSignature(signature string) string {
 	return signature[:len(signature)-1] + string(last)
 }
 
-// keep writes line to the -sent file, flushed so a reader of the file sees it at once, and counts
-// its answer under count.
 func (r *replayer) keep(count *classCount, line sentLine) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -656,9 +587,6 @@ func (r *replayer) keep(count *classCount, line sentLine) {
 	}
 }
 
-// report prints each stream's schedule and answers to w, and answers an error naming what fell
-// short: a missed send, a send more than maxLateness late, an answer that was not 2xx, a request
-// with no answer, or a failed write.
 func (r *replayer) report(w io.Writer, streams []stream) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()

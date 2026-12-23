@@ -1,15 +1,3 @@
-// Package wire is the broker's response shapes: the JSON bodies the routes Dispatch relays
-// answer with, each declared once here and exported so that Dispatch's OpenAPI emitter can name
-// the shapes its relay routes answer. Dispatch relays them with relayBrokerResponse
-// (packages/envoy/internal/dispatch/api/credential_requests.go), which writes the broker's bytes
-// unparsed, so the shape a generated client is given has to be named from the broker's own
-// declaration rather than read off the relay. It also holds how long the broker works on one
-// request (RequestDeadline, RequestWriteMargin), which cmd/cipherd serves by and a caller of the
-// broker can count on, so the two read one figure, and the shorter bounds of the routes whose
-// callers give up before RequestDeadline (ReleaseDeadline, RelayedDeadline, OAuthDeadline).
-//
-// It is a leaf: data and its doc comments, importing nothing of the broker's API package and
-// nothing holding a store, an OAuth client or a database.
 package wire
 
 import "time"

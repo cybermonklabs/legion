@@ -1,8 +1,3 @@
-// Package gcptest holds the GCP store's fake and the test helpers its tests and agent-secrets'
-// tests share: FakeSecretManager, which answers every Secret Manager call the GCP store and its
-// writer make, as the real service answers them; Start, which serves it to the broker's own
-// client; UseFake, which serves it to the writer; and the helpers that choose the writer's Google
-// sign-in and stand in for gcloud (use.go). Only tests import it.
 package gcptest
 
 import (

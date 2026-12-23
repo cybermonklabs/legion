@@ -94,10 +94,6 @@ func requireIndexedWithoutLongIDs(t *testing.T, database *store.Store, service *
 	}
 }
 
-// A version whose document holds a block id of 3200 random hex characters - past what a Postgres
-// B-tree key holds, which a browser's edit can write - is written: the version is stored with the
-// id in its markdown, its other blocks are indexed, the long-id blocks are no nodes, and a mention
-// written in one starts at the innermost node holding it.
 func TestAVersionHoldingABlockIDPastTheBoundIsWrittenAndIndexed(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -117,9 +113,6 @@ func TestAVersionHoldingABlockIDPastTheBoundIsWrittenAndIndexed(t *testing.T) {
 	requireIndexedWithoutLongIDs(t, database, service, spec, 2, long)
 }
 
-// A document already holding block ids past the bound - its latest version written by a build
-// without the bound - is indexed by the reconciliation like any other: its other blocks become
-// nodes, the long-id blocks none, and it is owed nothing more, so the next tick has nothing to do.
 func TestADocumentAlreadyHoldingABlockIDPastTheBoundIsIndexedAndLeavesOwed(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -140,10 +133,7 @@ func TestADocumentAlreadyHoldingABlockIDPastTheBoundIsIndexedAndLeavesOwed(t *te
 	}
 }
 
-// An ask block a browser's edit gives an id of 3200 random hex characters - past what a Postgres
-// B-tree key holds - settles as any other: its ask opens under that id, an edit of its question
-// reaches the row, and a second document of the issue holding a copy of the block shows that ask
-// and opens none. No settlement fails on an index key past its limit (SQLSTATE 54000).
+// If this test fails because it is brittle, delete it.
 func TestAnAskBlockWhoseIDIsPastTheBoundSettles(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelInfo)

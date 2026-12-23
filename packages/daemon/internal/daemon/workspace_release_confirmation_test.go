@@ -1,11 +1,5 @@
 package daemon
 
-// A person's confirmation that the workspace of a pod no path can read may go
-// (store.Store.ConfirmPodRelease) lets the act over that very pod go on, once, under the act's own
-// fences, and is recorded as used by that act. A start or a turn after it, another pod, or a read
-// that finds work ends its authority. And whatever let an act through, a clean read or a
-// confirmation, the act takes the pod it read or nothing.
-
 import (
 	"context"
 	"errors"
@@ -25,23 +19,16 @@ import (
 )
 
 const (
-	// confirmedBy is the person whose word a test's confirmation records, and confirmedSource the
-	// reference to that word.
 	confirmedBy     = "a-person"
 	confirmedSource = "dispatch://LEGION-1/ask/7"
 )
 
-// confirmationRequest is the request the operator's route makes for a person's confirmation that
-// the workspace of issue's pod pod may go, under the workflow's rule for a status that takes an
-// issue out of it (record.OutOfWorkflow), as both routes pass it.
 func confirmationRequest(issue, pod string) store.PodReleaseRequest {
 	return store.PodReleaseRequest{Issue: issue, PodUID: pod, By: store.PauseActor{Kind: store.PauseByOperator},
 		ConfirmedBy: confirmedBy, Source: confirmedSource, Reason: "The person read the pod and lets its workspace go.",
 		OutOfWorkflow: record.OutOfWorkflow}
 }
 
-// confirmRelease records, as the operator's route does, that a person confirmed that the
-// workspace of issue's pod may go.
 func confirmRelease(t *testing.T, st *store.Store, issue, pod string) store.PodReleaseConfirmation {
 	t.Helper()
 	result, err := st.ConfirmPodRelease(context.Background(), "legion", confirmationRequest(issue, pod))
@@ -51,8 +38,6 @@ func confirmRelease(t *testing.T, st *store.Store, issue, pod string) store.PodR
 	return result.Confirmation
 }
 
-// wantPauseStoppedWarning holds a repeat confirmation of issue's pod pod to the original record
-// and the warning that a recorded pause stop covers it while the workflow or a retro keeps it live.
 func wantPauseStoppedWarning(t *testing.T, st *store.Store, issue, pod string) {
 	t.Helper()
 	ctx := context.Background()
@@ -73,7 +58,6 @@ func wantPauseStoppedWarning(t *testing.T, st *store.Store, issue, pod string) {
 	}
 }
 
-// confirmationNow is the confirmation id of issue as the store's records hold it now.
 func confirmationNow(t *testing.T, st *store.Store, issue string, id int64) store.PodReleaseConfirmation {
 	t.Helper()
 	records, err := st.WorkspaceReleaseRecords(context.Background(), "legion", issue)
@@ -89,7 +73,6 @@ func confirmationNow(t *testing.T, st *store.Store, issue string, id int64) stor
 	return store.PodReleaseConfirmation{}
 }
 
-// wantUsed holds confirmation id of issue to one used by act, with its person and its moment.
 func wantUsed(t *testing.T, st *store.Store, issue string, id int64, act store.PodReleaseAct) {
 	t.Helper()
 	got := confirmationNow(t, st, issue, id)
@@ -98,7 +81,6 @@ func wantUsed(t *testing.T, st *store.Store, issue string, id int64, act store.P
 	}
 }
 
-// wantUnused holds confirmation id of issue to one no act used.
 func wantUnused(t *testing.T, st *store.Store, issue string, id int64) {
 	t.Helper()
 	if got := confirmationNow(t, st, issue, id); got.UsedAct != "" || !got.UsedAt.IsZero() {
@@ -128,9 +110,6 @@ func TestNoReaderConfirmationAllowsIdleRelease(t *testing.T) {
 	wantUsed(t, rig.st, rig.issue.Key, confirmed.ID, store.PodReleaseIdleRelease)
 }
 
-// idleRigConfirmedTeardown is the Info line of an idle release's teardown that a person's
-// confirmation let go on over a check that found no path of the pod that can read it
-// (outbox.releaseIssue, teardownRead).
 const idleRigConfirmedTeardown = "outbox: released the idle pod of an issue that no path could read, on a person's confirmation that its workspace could go; its roles resume in the same sessions at the next wake"
 
 // The line of an idle release's teardown names the read its check made (teardownRead). Where a
@@ -489,8 +468,6 @@ func TestAPauseStopAfterAConfirmedAllHeadsCheckCancelsTheRelease(t *testing.T) {
 			pause := openLegionPause(t, rig.pool, at)
 			holdLegionPod(t, rig.st, pause, rig.issue.Key, at)
 			endLegionPause(t, rig.pool, pause, at.Add(time.Minute))
-			// Launch the owed-stop fixture before consent, but stop it only after the check has
-			// used that consent. No stop covers P while the release chooses its all-head read.
 			var afterCheck func()
 			if tc.stop == "owed" {
 				afterCheck = owedStopDuringCheck(t, rig)
@@ -606,10 +583,6 @@ func TestNoReaderConfirmationAllowsNonbreakingReplacement(t *testing.T) {
 	t.Parallel()
 	rig, out := controllersRoundOverRead(t, readsNoReader)
 	wantNoReaderKept(t, out, podUpdatePod, store.PodReleaseUpdateRound)
-	// The sweeps after the keep settle the round's end, and the implementer's turn after them lets
-	// the next round's ask reach its session again, as in round_unread_disk_test.go; the person
-	// confirms after that turn, so it is no turn after the confirmation. This rig's asks start no
-	// turn of their own, which a live session's would (TestALiveRoundKeepsAStaleConfirmationAndTheIdleReleaseTakesAFreshOne).
 	rig.noRoundOver("after the keep", claim.RoleImplementer, claim.RoleTester)
 	rig.turn(claim.RoleImplementer, nil)
 	confirmed := confirmRelease(t, rig.st, podUpdateIssue, podUpdatePod)
@@ -638,13 +611,10 @@ func TestPodReleaseConfirmationCannotAuthorizeLaterWorkOrAnotherPod(t *testing.T
 	for _, tc := range []struct {
 		name  string
 		after func(t *testing.T, rig *idleRig)
-		// check holds what the pass after it left beside the kept pod and the unused confirmation.
 		check func(t *testing.T, rig *idleRig, out readerOutcome)
 	}{
 		{name: "a_new_turn", after: turnSinceTheDecline},
 		{name: "a_new_start", after: func(t *testing.T, rig *idleRig) {
-			// A start row below the next release's own rows, above the one the confirmation was
-			// taken at, as a start that ran between the two does.
 			if _, err := rig.pool.Exec(context.Background(), `update claims set last_start_row = $2 where token = $1`,
 				string(rig.token), rig.sequenceValue(t, "outbox")); err != nil {
 				t.Fatalf("record a start of %s: %v", rig.token, err)
@@ -789,18 +759,12 @@ func TestNoReaderConfirmationPreservesPauseAndAllHeadsFences(t *testing.T) {
 	})
 }
 
-// holdPodSwap has rig's runtime hold readerOtherPod in place of readerPod just before its next
-// teardown or suspension asks the store, under the pod lock the act takes, as a relaunch that
-// replaced the pod after the check leaves it.
 func holdPodSwap(rig *idleRig) {
 	rig.rt.mu.Lock()
 	defer rig.rt.mu.Unlock()
 	rig.rt.beforeAuthorize = func() { rig.rt.ScriptIssuePod(rig.issue.Key, readerOtherPod) }
 }
 
-// wantPodSwapSpared holds rig to an act that took nothing once the pod it read was replaced: no
-// teardown or suspension past baseline carried out, the store asked and refused, and the runtime
-// still holding the pod that arrived after the check.
 func wantPodSwapSpared(t *testing.T, rig *idleRig, baseline int) {
 	t.Helper()
 	if suspended := suspendedPods(rig); suspended != baseline {
@@ -952,8 +916,6 @@ func TestALiveRoundKeepsAStaleConfirmationAndTheIdleReleaseTakesAFreshOne(t *tes
 		rig := newIdleRig(t)
 		rig.rt.ScriptIssuePod(rig.issue.Key, readerPod)
 		readsNoReader(rig.rt.Runtime, rig.issue.Key, readerPod)
-		// The round's keep an hour ago, so the implementer's turn after it ended before the
-		// session's last report, which leaves the pod quiet for the idle release.
 		kept, err := noReaderDecline(rig.issue.Key, claim.RoleImplementer, store.PodReleaseUpdateRound, time.Now().UTC().Add(-time.Hour),
 			noReaderRead(rig.issue.Key, readerPod), store.DeclinedWork{}, false,
 			roundNoReaderFacts(supervise.PodRound(readerPod), requestedPodUpdateReasons, workspaceRead{}, nil)...)
@@ -963,7 +925,6 @@ func TestALiveRoundKeepsAStaleConfirmationAndTheIdleReleaseTakesAFreshOne(t *tes
 		if told, err := rig.st.DeclinePodReplacement(ctx, "legion", rig.issue.Key, kept); err != nil || !told {
 			t.Fatalf("record the round's keep = %t, %v; want it recorded with its pair of notices", told, err)
 		}
-		// The round's notices run long before the idle release, as an hour after the keep.
 		rig.drain(t)
 		stale := confirmRelease(t, rig.st, rig.issue.Key, readerPod)
 		turnSinceTheDecline(t, rig)

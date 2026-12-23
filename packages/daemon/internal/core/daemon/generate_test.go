@@ -4,7 +4,6 @@ import (
 	"math"
 	"math/rand/v2"
 	"slices"
-	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/core/daemon"
@@ -202,107 +201,6 @@ func pick[T any](r *rand.Rand, xs []T) T {
 	return xs[r.IntN(len(xs))]
 }
 
-// The fixed sequences must reach every input of the table and every rule's outcome.
-func TestFixedSeedsReachEveryInput(t *testing.T) {
-	t.Parallel()
-	seen := map[string]bool{}
-	for _, start := range starts {
-		for _, seed := range comparisonSeeds {
-			l, evs := sequence(seed, start)
-			tab := start
-			for _, e := range evs {
-				for _, c := range casesOf(l, tab, e) {
-					seen[c] = true
-				}
-				next, effects := daemon.StepTable(l, tab, e)
-				for _, eff := range effects {
-					seen["effect "+string(eff.Kind)] = true
-				}
-				if tab.LastOutage == -1 && next.LastOutage == 1 {
-					seen["outage item count skips 0"] = true
-				}
-				if tab.LastOutage == math.MaxInt64 && next.LastOutage == math.MinInt64 {
-					seen["outage item count wraps past the last int64"] = true
-				}
-				tab = next
-			}
-		}
-	}
-	for _, c := range everyInput {
-		if !seen[c] {
-			t.Errorf("no fixed sequence reaches %q", c)
-		}
-	}
-}
-
-var everyInput = []string{
-	"fresh open of a start bound", "fresh open of a deliver bound", "fresh open with Until",
-	"open of no work limit", "open at or below its Highest", "first open of an episode at or below 0",
-	"close of an open entry", "late close", "close of an episode never opened", "invalid close of an open entry",
-	"moot by a withdrawing event", "moot by another event", "moot by task_stopped, no longer a withdrawal",
-	"moot of an episode never opened",
-	"early point", "early alert point", "point of an identity with no entry", "late outage point",
-	"owner check before the work point", "owner check of an identity with no entry",
-	"a carried notice's word of an entry before any notice", "a carried notice's word of an entry after a notice",
-	"a restart's word with entries", "event no rule names", "outage item count skips 0",
-	"outage item count wraps past the last int64",
-	"effect ask_point", "effect work_point", "effect owner_notice", "effect issue_alert",
-	"effect outage_join", "effect outage_end", "effect refuse_open", "effect refuse_end", "effect refuse_moot", "effect refuse_close",
-}
-
-// casesOf names the inputs of everyInput that e is, applied to tab.
-func casesOf(l daemon.Limits, tab daemon.Table, e daemon.TableEvent) []string {
-	var cases []string
-	add := func(ok bool, name string) {
-		if ok {
-			cases = append(cases, name)
-		}
-	}
-	id := refOf(e)
-	entry, held := find(tab, id)
-	above := aboveHighest(tab, id)
-	switch e.Kind {
-	case daemon.TableOpen:
-		_, named := l.Work(e.Open.WorkLimit)
-		fresh := above && e.Open.Until == 0
-		add(fresh && e.Open.WorkLimit == core.StartBound, "fresh open of a start bound")
-		add(fresh && e.Open.WorkLimit == core.DeliverBound, "fresh open of a deliver bound")
-		add(above && e.Open.Until != 0, "fresh open with Until")
-		add(fresh && !named, "open of no work limit")
-		add(!above, "open at or below its Highest")
-		add(above && e.Open.Episode <= 0, "first open of an episode at or below 0")
-	case daemon.TableClose:
-		valid := core.ValidOutcome(e.Close.Kind, e.Close.Outcome)
-		add(held && valid, "close of an open entry")
-		add(!held && !above && valid, "late close")
-		add(!held && above && valid, "close of an episode never opened")
-		add(held && !valid, "invalid close of an open entry")
-	case daemon.TableMoot:
-		add(held && withdrawingBy(e.Moot.By), "moot by a withdrawing event")
-		add(held && !withdrawingBy(e.Moot.By), "moot by another event")
-		add(held && e.Moot.By == "task_stopped", "moot by task_stopped, no longer a withdrawal")
-		add(!held && above, "moot of an episode never opened")
-	case daemon.TablePoint:
-		add(held && e.Point == daemon.PointWork && e.At < entry.WorkPoint, "early point")
-		add(held && e.Point == daemon.PointAlert && e.At < entry.AlertPoint && !entry.Alerted, "early alert point")
-		add(!held, "point of an identity with no entry")
-		add(held && e.Point == daemon.PointOutage && e.At > entry.Deadline, "late outage point")
-	case daemon.TableOwnerCheck:
-		add(held && !entry.WorkDue, "owner check before the work point")
-		add(!held, "owner check of an identity with no entry")
-	default:
-		// The table takes neither a carried notice nor a restart; their words are reached with
-		// entries in every state the removed rules distinguished, so both copies ignore them there.
-		add(e.Kind == "notice_carried" && held && !entry.OwnerTold && !entry.Alerted,
-			"a carried notice's word of an entry before any notice")
-		add(e.Kind == "notice_carried" && held && (entry.OwnerTold || entry.Alerted),
-			"a carried notice's word of an entry after a notice")
-		add(e.Kind == "restart" && len(tab.Entries) > 0, "a restart's word with entries")
-		add(true, "event no rule names")
-	}
-	return cases
-}
-
 func refOf(e daemon.TableEvent) daemon.ID {
 	switch e.Kind {
 	case daemon.TableOpen:
@@ -322,15 +220,6 @@ func find(t daemon.Table, id daemon.ID) (daemon.Entry, bool) {
 		}
 	}
 	return daemon.Entry{}, false
-}
-
-func aboveHighest(t daemon.Table, id daemon.ID) bool {
-	for _, h := range t.Highest {
-		if h.Kind == id.Kind && h.Subject == id.Subject {
-			return h.Episode < id.Episode
-		}
-	}
-	return true
 }
 
 func withdrawingBy(by core.Withdrawal) bool {

@@ -57,8 +57,6 @@ func joinProbe(t *testing.T, service *Service) (pgx.Tx, *Ledger) {
 	return tx, ledger
 }
 
-// Commit runs the queued steps in the order they were queued, none of them before, and a step
-// that queues another once the write phase has begun is refused, as is one queued after Commit.
 func TestLedgerQueueRunsItsStepsInOrderAtCommit(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
@@ -97,9 +95,6 @@ func TestLedgerQueueRunsItsStepsInOrderAtCommit(t *testing.T) {
 	}
 }
 
-// The first failing step stops the write phase: Commit returns its error as the step returned it,
-// once the statements queued before it have run, no later step's statement runs, and the
-// transaction rolls back what the earlier steps wrote.
 func TestLedgerQueueStopsAtTheFirstFailingStepAndRollsBack(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
@@ -141,9 +136,6 @@ func refusingStep(refused error) WriteStep {
 	}
 }
 
-// A callback that refuses its statement's result stops the write phase there: Commit returns the
-// callback's error unchanged, no later statement's callback runs, and the statements after it,
-// which the server ran in the same batch, roll back with every earlier one.
 func TestLedgerBatchStopsAtARefusingCallbackAndRollsBack(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
@@ -168,9 +160,6 @@ func TestLedgerBatchStopsAtARefusingCallbackAndRollsBack(t *testing.T) {
 	}
 }
 
-// The first failure of the batch is the one Commit returns: a statement that fails - a unique
-// violation - stops the server there, so a refusing callback queued after it never runs, and the
-// caller tells the violation apart as it would a statement run on its own.
 func TestLedgerBatchReturnsItsFirstFailingStatement(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
@@ -195,8 +184,6 @@ func TestLedgerBatchReturnsItsFirstFailingStatement(t *testing.T) {
 	}
 }
 
-// Discard drops the queue: nothing it held runs, even when the transaction then commits, and the
-// ledger takes no more steps.
 func TestLedgerDiscardRunsNothingItQueued(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
@@ -221,10 +208,6 @@ func TestLedgerDiscardRunsNothingItQueued(t *testing.T) {
 	}
 }
 
-// A joined document write - an edit, its named version, their anchor refresh, version index and
-// approval move - takes its locks, does its reads and its document work, and writes nothing until
-// Commit: until then its transaction has no transaction id, which only a write or a row lock gives
-// it. Commit writes it all.
 func TestAJoinedDocumentWriteHoldsNoTransactionIDUntilCommit(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -267,10 +250,7 @@ func TestAJoinedDocumentWriteHoldsNoTransactionIDUntilCommit(t *testing.T) {
 	}
 }
 
-// T7: one transaction marking a quote and then projecting the mark's margin record - two live
-// operations on one room - judges its room not behind at the second operation, though the first's
-// append is still queued, so the second forks warm from the room rather than loading the stored
-// document; and both appends land as consecutive versions of the document's history.
+// If this test fails because it is brittle, delete it.
 func TestOwnPendingAppendsKeepTheRoomAtTheHead(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

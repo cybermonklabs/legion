@@ -23,7 +23,6 @@ import (
 // (googleidentity.MetadataHostVar), never of the metadata server's own name.
 func TestCredentialResolution(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv
-	// (googleidentity.MetadataHostVar).
 	t.Setenv(googleidentity.MetadataHostVar, testport.Refused(t))
 	seed, _ := testnats.User(t)
 	dir := t.TempDir()
@@ -37,11 +36,11 @@ func TestCredentialResolution(t *testing.T) {
 	for _, row := range []struct {
 		name      string
 		env       map[string]string
-		user      string // the CONNECT user the options give, ServiceUser for a service
+		user      string
 		nkey      bool
 		none      bool
 		refuses   []string
-		withholds []string // the names a refusal leaves out
+		withholds []string
 	}{
 		{name: "none", env: map[string]string{}, none: true},
 		{name: "a seed file", env: map[string]string{natscred.NkeySeedFileEnvVar: seedFile}, nkey: true},

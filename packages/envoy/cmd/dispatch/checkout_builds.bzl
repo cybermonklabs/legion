@@ -14,9 +14,6 @@ require. It runs the host's tar and git, which its key does not hold: the commit
 files, with a fixed author, committer, date and message, is fixed by git's object format, so the
 declared files are a sound key for it."""
 
-# The reservation of an action that runs go builds of envoy-dispatch. Before these builds became an
-# action, the test's Go processes held 5,216 MB at once in run 50601219288's test-arm64 (3),
-# 08:35:10Z. Reserve that peak with a tenth more and two CPUs.
 def checkout_builds_resources(_os, _inputs_size):
     return {"cpu": 2, "memory": 5800}
 

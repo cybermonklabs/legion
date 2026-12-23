@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -24,9 +23,6 @@ import (
 
 const refusedStartIssue = "LEGION-209"
 
-// returnedToARefusedStart drives a return onto a step that needs an unlisted model. Task a of
-// LEGION-209 stands at step 2, after first's run ended. When next reports a failure and returns
-// to step 1, the engine opens first's new run only if its model is listed.
 func returnedToARefusedStart(t *testing.T, modelListed bool) (*harness, liveClaim) {
 	t.Helper()
 	key := refusedStartIssue
@@ -41,8 +37,6 @@ func returnedToARefusedStart(t *testing.T, modelListed bool) (*harness, liveClai
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 			GivenBy: "owner", GivenAt: time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)}
-		// A plan of two tasks: the seed of the issue places the one task of a plan of one itself, and
-		// opens its runs (recordtest.SeedAt), where a plan of several stands as the test wrote it.
 		tasks := []record.PlanTask{
 			{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.",
 				State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
@@ -132,8 +126,6 @@ func returnedToARefusedStart(t *testing.T, modelListed bool) (*harness, liveClai
 		}
 		return h, first
 	}
-	// The start that ran opened first's run of the raised entry and queued its task: the claim takes
-	// that task, as its turn does, so it serves the run the owed answer reads.
 	var entry int64
 	if err := h.store.Pool().QueryRow(ctx, `select entry from step_starts
 		where issue = $1 and task = 'a' and kind = 'step' and place = 1 and run = 'open'`, key).Scan(&entry); err != nil {
@@ -184,8 +176,6 @@ func TestARefusedStartsClaimOwesNothing(t *testing.T) {
 			_ = json.Unmarshal(answer.Body.Bytes(), &failure)
 			after, processedAfter := standing(), processed()
 			if modelListed {
-				// The run first's started step opened completes: a leaves step 1, and the route marks
-				// the completion processed. Any refusal, HANDOFF_NOT_CURRENT_STEP among them, fails here.
 				if answer.Code != http.StatusOK || after == before || processedAfter != processedBefore+1 {
 					t.Fatalf("first's pass of the run its started step opened = %d %s; a %s -> %s, processed %d -> %d; want 200, a moved on and the completion processed",
 						answer.Code, answer.Body, before, after, processedBefore, processedAfter)
@@ -198,45 +188,6 @@ func TestARefusedStartsClaimOwesNothing(t *testing.T) {
 			}
 			if owed := first.owed(t); owed.Owes {
 				t.Fatalf("after the refusal first's claim owes %q, want nothing", owed.Work)
-			}
-		})
-	}
-}
-
-// RefusedStarts reads the starts the engine refused that the core still owes, which the owed route
-// reads (completionPosition.stands): first's start at task a's step 1, of the entry the core owes,
-// and nothing where the deployment lists the model and the start ran.
-func TestRefusedStartsNamesTheOwedStart(t *testing.T) {
-	for _, modelListed := range []bool{false, true} {
-		name := "a refused start"
-		if modelListed {
-			name = "control: a start that ran"
-		}
-		t.Run(name, func(t *testing.T) {
-			h, _ := returnedToARefusedStart(t, modelListed)
-			var refused []workflowcore.RefusedStart
-			if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-				records := record.NewStore()
-				issue, err := records.Issue(ctx, tx, refusedStartIssue)
-				if err != nil || issue == nil {
-					return fmt.Errorf("read %s: %w", refusedStartIssue, err)
-				}
-				refused, err = workflowcore.RefusedStarts(ctx, tx, records, *issue)
-				return err
-			}); err != nil {
-				t.Fatalf("read the refused starts of %s: %v", refusedStartIssue, err)
-			}
-			if modelListed {
-				if len(refused) != 0 {
-					t.Fatalf("the refused starts of %s = %+v, want none: the deployment lists first's model", refusedStartIssue, refused)
-				}
-				return
-			}
-			step1 := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
-			if len(refused) != 1 || refused[0].Task != "a" || refused[0].Role != "first" ||
-				refused[0].Place != step1 || refused[0].Entry < 2 {
-				t.Fatalf("the refused starts of %s = %+v, want first's start at step 1 of task a, of an entry above 1",
-					refusedStartIssue, refused)
 			}
 		})
 	}

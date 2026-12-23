@@ -1,22 +1,3 @@
-/**
- * `remarkTaskCheckOutsideItem` (src/task-check-outside-item.ts) reads a task box that opens no
- * list item's first block as the text it is, and changes nothing else GFM reads.
- *
- * The inputs are corpus files, read from the fixture table that holds their bytes
- * (`testdata/fixtures.json`), each distinct text once. Each is parsed by remark-gfm with the
- * extension after it, and the tree, its positions included, is held to a parse that does not
- * come from the extension:
- *
- * - A box that opens the paragraph right after an empty list item (the corpus's
- *   `task-after-empty-*` files that Go's reader reads as text, and `task-emptied-browser`) reads
- *   as CommonMark reads it, which has no task box: the paragraph's text opens with the box, from
- *   the box's own place in the source, and no node is a task. That place is read off the source.
- * - The controls of that family (a blank line between, the box alone on its line, an escaped box,
- *   a link, after an item that holds words, after a paragraph) read as remark-gfm alone reads them.
- * - A box that opens an item's first block reads as remark-gfm alone reads it, a task with its
- *   state, and so does every other `task-*` file.
- */
-
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import remarkGfm from "remark-gfm";
@@ -24,7 +5,6 @@ import remarkParse from "remark-parse";
 import { unified } from "unified";
 import { remarkTaskCheckOutsideItem } from "../src/task-check-outside-item.js";
 
-/** One corpus file, as the fixture table holds it. */
 interface Fixture {
   readonly name: string;
   readonly markdown: string;
@@ -37,16 +17,12 @@ const fixtures: Fixture[] = JSON.parse(
   )
 );
 
-/** The parse under test: remark-gfm, then the extension. */
 const corrected = unified().use(remarkParse).use(remarkGfm).use(remarkTaskCheckOutsideItem);
 
-/** remark-gfm alone, as every parse read before the extension. */
 const gfm = unified().use(remarkParse).use(remarkGfm);
 
-/** CommonMark, which has no task box, so a box is the text it is. */
 const commonMark = unified().use(remarkParse);
 
-/** The corpus files whose box opens the paragraph right after an empty list item. */
 const AFTER_EMPTY_ITEM = [
   "task-after-empty-browser-code",
   "task-after-empty-browser-heading",
@@ -61,7 +37,6 @@ const AFTER_EMPTY_ITEM = [
   "task-emptied-browser",
 ];
 
-/** The controls of that family. */
 const CONTROLS = [
   "task-after-empty-blank-line",
   "task-after-empty-box-only",
@@ -71,7 +46,6 @@ const CONTROLS = [
   "task-after-empty-paragraph",
 ];
 
-/** Each distinct text of the files `names`, with the names of the files that hold it. */
 function texts(names: readonly string[]): Map<string, string[]> {
   const byText = new Map<string, string[]>();
   for (const name of names) {
@@ -84,7 +58,6 @@ function texts(names: readonly string[]): Map<string, string[]> {
   return byText;
 }
 
-/** The part of an mdast node the rows read. */
 interface MdastNode {
   type: string;
   value?: string;
@@ -93,12 +66,10 @@ interface MdastNode {
   children?: MdastNode[];
 }
 
-/** Every node of `tree`, in document order. */
 function nodesOf(tree: MdastNode): MdastNode[] {
   return [tree, ...(tree.children ?? []).flatMap(nodesOf)];
 }
 
-/** The line, column and offset of `offset` in `source`, counted as micromark counts them. */
 function pointAt(source: string, offset: number) {
   const before = source.slice(0, offset);
   const lineStart = before.lastIndexOf("\n") + 1;
@@ -125,7 +96,6 @@ for (const [markdown, names] of texts(CONTROLS)) {
   });
 }
 
-/** The corpus files whose items open with a box that makes a task. */
 const TASKS = fixtures
   .map(({ name }) => name)
   .filter(

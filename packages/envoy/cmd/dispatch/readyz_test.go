@@ -196,7 +196,7 @@ func TestReadyzNamesEveryMissingPrerequisiteAtOnce(t *testing.T) {
 	requireStartingRoutes(t, p)
 }
 
-//nolint:paralleltest // its migrate wait --timeout releaseTestTimeout must exit 0 within those 1500 ms, and /readyz must answer within requireReadyz's one second: wall-clock bounds load could make a correct product miss.
+//nolint:paralleltest // requireReadyz must read /readyz within one second.
 func TestReadyzWaitsForThisProcessToJoinTheRegistry(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
@@ -206,7 +206,7 @@ func TestReadyzWaitsForThisProcessToJoinTheRegistry(t *testing.T) {
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, "registry")
 	requireStartingRoutes(t, p)
-	releaseResult(t, env, 0, "", "migrate", "wait", "--timeout", releaseTestTimeout)
+	releaseWaitSnapshot(t, env, 0, "")
 	requireReadyz(t, p.url(""), time.Second, "registry")
 	if !migrateRead[bool](t, db, `select content_sha256 is null from artifact_reviews`) {
 		t.Fatal("the review hash was filled before registration")
