@@ -33,17 +33,30 @@ import (
 )
 
 // The words only one list of the row holds, which its readers find: B's list item, which also
-// mentions a never-widened issue; C's list, which fits in one window of C; A's and D's lists,
-// which a repair drops; the list a later upload removes; and the never-widened document the
-// previous release uploads.
+// mentions a never-widened issue; C's list, which fits in one window of C; E's list; the first
+// list the edits route, an upload, a Markdown replace and a seed each give a fresh document; A's
+// and D's lists, which a repair drops; the list a later upload removes; and the never-widened
+// document the previous release uploads.
 const (
 	rollbackWord        = "zymurgyrollback"
 	windowWord          = "quillwortwindow"
+	untouchedWord       = "eyebrightuntouched"
+	editsRouteWord      = "tansyedits"
+	firstUploadWord     = "boragefirstupload"
+	replaceWord         = "chervilreplace"
+	seedWord            = "lovageseed"
 	restoreWord         = "amaranthrestore"
 	repairWord          = "dittanyrepair"
 	removedWord         = "rushremoved"
 	previousReleaseWord = "sorrelprevious"
 )
+
+// widenedDocument is a widened document the roll forward reads back: what the row calls it, its
+// id, the block its list is in, the word only that list holds, and the issue it is the spec of,
+// whose coverage reads that block, "" for a document other than a spec, which a search finds.
+type widenedDocument struct {
+	what, id, block, word, spec string
+}
 
 // rollbackEmbeddings is the deployment of the Azure embeddings fake both builds embed with.
 const rollbackEmbeddings = "rollback-embeddings"
@@ -176,16 +189,33 @@ func readBlockIndex(t *testing.T, database *store.Store, artifactID string) bloc
 	return read
 }
 
-// windowCovers is whether a window row of the document covers its block blockID.
-func windowCovers(t *testing.T, database *store.Store, artifactID, blockID string) bool {
+// blockHolds is whether the document's block index holds a row of its block blockID whose latest
+// text holds words.
+func blockHolds(t *testing.T, database *store.Store, artifactID, blockID, words string) bool {
 	t.Helper()
-	var covers bool
+	var holds bool
+	if err := database.Pool.QueryRow(context.Background(), `
+		select exists (select 1 from document_blocks where artifact_id = $1 and block_id = $2)
+		  and coalesce((select strpos(x.text, $3) > 0 from document_block_texts x
+		                where x.artifact_id = $1 and x.block_id = $2 order by x.version desc limit 1), false)`,
+		artifactID, blockID, words).Scan(&holds); err != nil {
+		t.Fatalf("read the block %s of %s: %v", blockID, artifactID, err)
+	}
+	return holds
+}
+
+// windowHolds is whether a window row of the document covers its block blockID and holds words in
+// the text it embeds (text_snapshot), with a vector of that text.
+func windowHolds(t *testing.T, database *store.Store, artifactID, blockID, words string) bool {
+	t.Helper()
+	var holds bool
 	if err := database.Pool.QueryRow(context.Background(), `
 		select exists (select 1 from embeddings e where e.kind = 'document_block' and split_part(e.id, '#', 1) = $1
-		  and $2 = any(e.covers))`, artifactID, blockID).Scan(&covers); err != nil {
+		  and $2 = any(e.covers) and strpos(e.text_snapshot, $3) > 0
+		  and e.embedding is not null and e.embedded_hash = e.content_hash)`, artifactID, blockID, words).Scan(&holds); err != nil {
 		t.Fatalf("read the windows of %s: %v", artifactID, err)
 	}
-	return covers
+	return holds
 }
 
 // mentionExcerpt is the excerpt the document's mention of issue key holds, and the version it is
@@ -498,16 +528,16 @@ func databaseNow(t *testing.T, database *store.Store) time.Time {
 	return now
 }
 
-// The rollback and the roll forward, server half (Verification's c-rollback), in eight steps on one
+// The rollback and the roll forward, server half (Verification's c-rollback), in nine steps on one
 // database the head migrated, each a subtest that runs only once the ones before it have passed.
 //
 // seed: through the head's writers, widened documents A, B, C, D and E - B's requirement holding a
 // list whose item mentions a never-widened issue, and served by a check; C alone in a project of
-// its own, its list in one window; E written by no later step - a document whose list was made,
-// settled and removed, and never-widened documents, each recorded; then a daemon that has declared
-// nothing named in legion_settings. The reference-excerpt, block-index and forms leases are held
-// from the first write until the head has stopped, so neither process's tick or woken excerpt pass
-// drains a debt the steps make before that.
+// its own, its list in one window; E written by no step before the roll forward - a document whose
+// list was made, settled and removed, and never-widened documents, each recorded; then a daemon
+// that has declared nothing named in legion_settings. The reference-excerpt, block-index and forms
+// leases are held from the first write until the head has stopped, so neither process's tick or
+// woken excerpt pass drains a debt the steps make before that.
 //
 // while both serve: beside a process of the previous release, a test client presenting this build's
 // numbers and an older client are admitted read-only on a never-widened document; the edits route,
@@ -531,9 +561,15 @@ func databaseNow(t *testing.T, database *store.Store) time.Time {
 // but A and D are admitted writable, each widened one in the decoded state last recorded, also
 // once the head's re-derivation has marked documents and its cursor has wrapped.
 //
-// roll forward derives again what the earlier build wrote without the lists: B's block rows, its
-// coverage and its mention's excerpt, C's windows under its blocks and C's meaning-search hit on
-// its requirement, while B's and C's stored rows stay as they were.
+// roll forward derives again what the earlier build wrote without the lists: each widened document
+// but A and D holds a block row of its list's block whose text holds the list's words, and a
+// window covering that block whose embedded text holds them, and its coverage or a search reads
+// them; B's requirement is served by its check and B's mention's excerpt is the list item's text,
+// C's meaning-search hit names its requirement, and B's and C's stored rows stay as they were.
+//
+// the widened documents take an edit: each widened document but A and D takes an edit inside its
+// list's block through the edits route, stored at once, and its derived state stands again at the
+// version that holds the edit.
 //
 // restore the dropped block: widened-losses lists A, D and the document whose list was removed and
 // no never-widened document; A's version before the repair, read at a cut and by number, holds the
@@ -563,9 +599,9 @@ func TestTheRollback(t *testing.T) {
 		removedID                       string
 		aBefore                         int
 		aCut                            time.Time
-		fresh                           []string
-		eID                             string
-		atStepFive                      = map[string]string{}
+		// widened is each widened document but A and D, which a repair leaves without its lists.
+		widened    []widenedDocument
+		atStepFive = map[string]string{}
 	)
 	bItem := "Listed for " + rollbackWord + ", citing dispatch://"
 
@@ -594,7 +630,7 @@ func TestTheRollback(t *testing.T) {
 
 		aKey, aID = d.document(t, head, "A, whose list a repair drops", widenedSeed("a-listed", "Listed for "+restoreWord+"."))
 		dKey, dID = d.document(t, head, "D, whose list a repair through the head drops", widenedSeed("d-listed", "Listed for "+repairWord+"."))
-		_, eID = d.document(t, head, "E, which no step writes after the seed", widenedSeed("e-listed", "Listed for E, which nothing writes again."))
+		eKey, eID := d.document(t, head, "E, which no step writes before the roll forward", widenedSeed("e-listed", "Listed for "+untouchedWord+"."))
 		bItem += neverKey + "."
 		bKey, bID = d.document(t, head, "B, whose list mentions an issue", "Earlier.\n\n"+requirementWithList("b-requirement", bItem))
 		if made, _ := uploadWrite(t, head, bKey, "verification.md", ":::check{#b-check serves=\"dispatch://"+bKey+"/spec#b-b-requirement\" surface=\"cli\" run=\"go test ./...\"}\nThe check that proves it.\n:::\n"); made.status != http.StatusCreated {
@@ -602,7 +638,8 @@ func TestTheRollback(t *testing.T) {
 		}
 		cProject = uniqueProjectKey(t, "ROLC")
 		head.createProject(t, cProject, "C's project")
-		_, cID = head.createIssueIn(t, cProject, "C, whose list fits in one window", "Before C's list.\n\n"+requirementWithList("c-requirement", "Windowed for "+windowWord+"."))
+		var cKey string
+		cKey, cID = head.createIssueIn(t, cProject, "C, whose list fits in one window", "Before C's list.\n\n"+requirementWithList("c-requirement", "Windowed for "+windowWord+"."))
 
 		var removedKey string
 		removedKey, removedID = d.document(t, head, "A document whose list was removed", widenedSeed("r-listed", "Listed for "+removedWord+"."))
@@ -627,6 +664,11 @@ func TestTheRollback(t *testing.T) {
 			t.Logf("seeded %s: versions %s; derived %s", id, record.versions, record.derived)
 			recorded[id] = record.state
 		}
+		widened = []widenedDocument{
+			{"B", bID, "b-requirement", rollbackWord, bKey},
+			{"C", cID, "c-requirement", windowWord, cKey},
+			{"E", eID, "e-listed", untouchedWord, eKey},
+		}
 		if excerpt, _ := mentionExcerpt(t, d.database, bID, neverKey); excerpt == nil || !strings.Contains(*excerpt, rollbackWord) {
 			t.Fatalf("B's mention of %s holds the excerpt %v, want the list item's text", neverKey, excerpt)
 		}
@@ -642,31 +684,38 @@ func TestTheRollback(t *testing.T) {
 		requireAdmitted(t, head, neverID, d.head, readOnlyScope, "a test client presenting this build's numbers on a never-widened document, with both builds live")
 		requireAdmitted(t, head, neverID, d.older, readOnlyScope, "an older client on a never-widened document, with both builds live")
 
-		_, editedID := d.document(t, head, "A first list through the edits route", deploySeed)
-		requireTaken(t, head, d.database, editsWrite(t, head, editedID, []map[string]any{{"op": "insert", "into": "block:requirement", "markdown": "- First list by the edits route."}}),
-			editedID, "First list by the edits route.", "the edits route's first list in a requirement")
+		editedKey, editedID := d.document(t, head, "A first list through the edits route", deploySeed)
+		requireTaken(t, head, d.database, editsWrite(t, head, editedID, []map[string]any{{"op": "insert", "into": "block:requirement", "markdown": "- First list by the edits route, " + editsRouteWord + "."}}),
+			editedID, editsRouteWord, "the edits route's first list in a requirement")
 		holderKey, _ := d.document(t, head, "The uploads' issue", deploySeed)
-		uploaded, uploadedID := uploadWrite(t, head, holderKey, "first-upload", widenedSeed("u-listed", "First list by an upload."))
-		requireTaken(t, head, d.database, uploaded, uploadedID, "First list by an upload.", "an upload's first list in a requirement")
+		uploaded, uploadedID := uploadWrite(t, head, holderKey, "first-upload", widenedSeed("u-listed", "First list by an upload, "+firstUploadWord+"."))
+		requireTaken(t, head, d.database, uploaded, uploadedID, firstUploadWord, "an upload's first list in a requirement")
 		if made, _ := uploadWrite(t, head, holderKey, "first-replace", deploySeed); made.status != http.StatusCreated {
 			t.Fatalf("the upload a Markdown replace replaces: %s", made)
 		}
-		replaced, replacedID := uploadWrite(t, head, holderKey, "first-replace", widenedSeed("m-listed", "First list by a replace."))
-		requireTaken(t, head, d.database, replaced, replacedID, "First list by a replace.", "a Markdown replace's first list in a requirement")
+		replaced, replacedID := uploadWrite(t, head, holderKey, "first-replace", widenedSeed("m-listed", "First list by a replace, "+replaceWord+"."))
+		requireTaken(t, head, d.database, replaced, replacedID, replaceWord, "a Markdown replace's first list in a requirement")
 		seededIssue := head.send(t, http.MethodPost, "/api/v1/issues", jsonBody(t, map[string]any{
-			"project": d.project, "title": "A first list through a seed", "spec": widenedSeed("s-listed", "First list by a seed."), "force": true, "actor": rollActor(),
+			"project": d.project, "title": "A first list through a seed", "spec": widenedSeed("s-listed", "First list by a seed, "+seedWord+"."), "force": true, "actor": rollActor(),
 		}), agentBearer())
 		var created struct {
+			Key               string `json:"key"`
 			PrimaryArtifactID string `json:"primary_artifact_id"`
 		}
 		if seededIssue.status == http.StatusCreated {
 			decodeAnswer(t, seededIssue, &created)
 		}
-		requireTaken(t, head, d.database, seededIssue, created.PrimaryArtifactID, "First list by a seed.", "a seed's first list in a requirement")
-		fresh = []string{editedID, uploadedID, replacedID, created.PrimaryArtifactID}
-		for _, id := range fresh {
-			recorded[id] = storedState(t, d.database, id)
+		requireTaken(t, head, d.database, seededIssue, created.PrimaryArtifactID, seedWord, "a seed's first list in a requirement")
+		fresh := []widenedDocument{
+			{"the edits route's first-list document", editedID, "requirement", editsRouteWord, editedKey},
+			{"the upload's first-list document", uploadedID, "u-listed", firstUploadWord, ""},
+			{"the Markdown replace's first-list document", replacedID, "m-listed", replaceWord, ""},
+			{"the seed's first-list document", created.PrimaryArtifactID, "s-listed", seedWord, created.Key},
 		}
+		for _, document := range fresh {
+			recorded[document.id] = storedState(t, d.database, document.id)
+		}
+		widened = append(widened, fresh...)
 
 		repaired := repairUpload(t, head, dKey, "spec.md", dID, deploySeed)
 		if repaired.status != http.StatusCreated {
@@ -789,17 +838,16 @@ func TestTheRollback(t *testing.T) {
 		stop(t, previous)
 		waitForThePreviousBuildToLeaveTheFleet(t, d.twoBuilds)
 		requireAdmitted(t, head, neverID, d.head, writableScope, "a test client on a never-widened document after the roll forward")
-		widened := append([]string{bID, cID, eID}, fresh...)
 		requireAsRecorded := func(when string) {
 			t.Helper()
-			for _, id := range widened {
-				if state := storedState(t, d.database, id); state != recorded[id] {
-					t.Errorf("%s, %s holds\n%s\nwant the state last recorded\n%s", when, id, state, recorded[id])
+			for _, document := range widened {
+				if state := storedState(t, d.database, document.id); state != recorded[document.id] {
+					t.Errorf("%s, %s (%s) holds\n%s\nwant the state last recorded\n%s", when, document.what, document.id, state, recorded[document.id])
 				}
 			}
 		}
-		for _, id := range widened {
-			requireAdmitted(t, head, id, d.head, writableScope, "a test client on the widened document "+id+" after the roll forward")
+		for _, document := range widened {
+			requireAdmitted(t, head, document.id, d.head, writableScope, "a test client on "+document.what+" after the roll forward")
 		}
 		requireAsRecorded("after the roll forward")
 
@@ -822,17 +870,39 @@ func TestTheRollback(t *testing.T) {
 	})
 
 	step("roll forward derives again what the earlier build wrote without the lists", func(t *testing.T) {
-		awaitWithin(t, r.bound+embedDrainBound, "the block index to owe nothing and C's new windows to hold vectors", func() (string, bool) {
-			b, c := readBlockIndex(t, d.database, bID), readBlockIndex(t, d.database, cID)
-			done := b.stands() && b.blocks > 0 && c.stands() && !c.windowsOwed && c.windows > 0 && c.vectors == c.windows
-			for _, id := range append([]string{eID}, fresh...) {
-				f := readBlockIndex(t, d.database, id)
-				done = done && f.stands() && !f.windowsOwed
+		awaitWithin(t, r.bound+embedDrainBound, "the block index to owe nothing and each widened document's new windows to hold vectors", func() (string, bool) {
+			var reads []string
+			done := true
+			for _, document := range widened {
+				read := readBlockIndex(t, d.database, document.id)
+				reads = append(reads, document.what+" "+read.String())
+				done = done && read.stands() && !read.windowsOwed && read.blocks > 0 && read.windows > 0 && read.vectors == read.windows
 			}
-			return fmt.Sprintf("B %s; C %s", b, c), done
+			return strings.Join(reads, "; "), done
 		})
-		if text, checks, held := coverageOf(t, head, bKey, "b-requirement"); !held || checks < 1 || !strings.Contains(text, rollbackWord) {
-			t.Errorf("the coverage of B's requirement reads %q with %d serving checks (named %t), want its list's words and its check", text, checks, held)
+		for _, document := range widened {
+			if !blockHolds(t, d.database, document.id, document.block, document.word) {
+				t.Errorf("%s holds no block row of %s whose text holds its list's %q", document.what, document.block, document.word)
+			}
+			if !windowHolds(t, d.database, document.id, document.block, document.word) {
+				t.Errorf("no window of %s covers %s with its list's %q in the text it embeds", document.what, document.block, document.word)
+			}
+			if document.spec != "" {
+				if text, _, held := coverageOf(t, head, document.spec, document.block); !held || !strings.Contains(text, document.word) {
+					t.Errorf("the coverage of %s names %s as %q (named %t), want its list's %q", document.what, document.block, text, held, document.word)
+				}
+				continue
+			}
+			block, held := untilWithin(t, embedDrainBound, "a search for the list of "+document.what+" to name its block", func() (string, bool) {
+				block, held := searchHit(t, head, document.word, d.project, document.id)
+				return block, held && block == document.block
+			})
+			if !held {
+				t.Errorf("a search for %q answers %s with the block %q, want %s", document.word, document.what, block, document.block)
+			}
+		}
+		if _, checks, _ := coverageOf(t, head, bKey, "b-requirement"); checks < 1 {
+			t.Errorf("the coverage of B's requirement names %d serving checks, want its check", checks)
 		}
 		if excerpt, _ := mentionExcerpt(t, d.database, bID, neverKey); excerpt == nil || !strings.Contains(*excerpt, rollbackWord) {
 			t.Errorf("B's mention of %s holds the excerpt %v, want the list item's text", neverKey, excerpt)
@@ -841,9 +911,6 @@ func TestTheRollback(t *testing.T) {
 			answer := head.send(t, http.MethodGet, "/api/v1/artifacts/"+bID+"/references", "", asReaderOfAsks(dispatchTestLogin))
 			return answer.String(), answer.status == http.StatusOK && strings.Contains(string(answer.body), neverKey)
 		})
-		if !windowCovers(t, d.database, cID, "c-requirement") {
-			t.Errorf("no window of C covers its requirement c-requirement")
-		}
 		block := testwait.Until(t, "a meaning search for C's list to name C's requirement", func() (string, bool) {
 			block, held := searchHit(t, head, windowWord, cProject, cID)
 			return block, held && block == "c-requirement"
@@ -854,6 +921,36 @@ func TestTheRollback(t *testing.T) {
 				t.Errorf("the re-derivation changed %s's stored rows:\nbefore %s\nafter  %s", what, atStepFive[id], now)
 			}
 		}
+	})
+
+	step("the widened documents take an edit", func(t *testing.T) {
+		edits := map[string]string{}
+		for _, document := range widened {
+			words := "Edited after the roll forward " + strings.ReplaceAll(document.id, "-", "")
+			edits[document.id] = words
+			requireTaken(t, head, d.database, editsWrite(t, head, document.id, []map[string]any{{"op": "insert", "into": "block:" + document.block, "markdown": "- " + words + "."}}),
+				document.id, words, "an edit inside the list's block of "+document.what)
+			if state := storedState(t, d.database, document.id); !strings.Contains(state, document.word) {
+				t.Errorf("after its edit %s holds %s, without its list's %q", document.what, state, document.word)
+			}
+		}
+		// The restore step counts the documents the re-derivation marks over a wrap, so each edit's
+		// version is indexed, windowed and excerpted before it starts.
+		awaitWithin(t, r.bound+embedDrainBound, "each edited document's derived state to stand at the version holding its edit", func() (string, bool) {
+			var reads []string
+			done := true
+			for _, document := range widened {
+				read := readBlockIndex(t, d.database, document.id)
+				edited := !settlementOwed(t, d.database, document.id) && strings.Contains(versionText(t, d.database, document.id, read.latest), edits[document.id])
+				reads = append(reads, fmt.Sprintf("%s edited in its latest version %t, %s", document.what, edited, read))
+				done = done && edited && read.stands() && !read.windowsOwed && read.vectors == read.windows
+			}
+			owed := excerptOwedVersion(t, d.database, bID)
+			excerpt, _ := mentionExcerpt(t, d.database, bID, neverKey)
+			listed := excerpt != nil && strings.Contains(*excerpt, rollbackWord)
+			reads = append(reads, fmt.Sprintf("B owes its excerpts at version %d, and its mention's excerpt is its list item's text %t", owed, listed))
+			return strings.Join(reads, "; "), done && owed == 0 && listed
+		})
 	})
 
 	step("restore the dropped block", func(t *testing.T) {
@@ -911,7 +1008,7 @@ func TestTheRollback(t *testing.T) {
 
 		awaitWithin(t, r.bound+embedDrainBound, "A's windows to stand for its restored blocks", func() (string, bool) {
 			a := readBlockIndex(t, d.database, aID)
-			return a.String(), a.stands() && !a.windowsOwed && a.vectors > 0 && a.vectors == a.windows && windowCovers(t, d.database, aID, "a-listed")
+			return a.String(), a.stands() && !a.windowsOwed && a.vectors > 0 && a.vectors == a.windows && windowHolds(t, d.database, aID, "a-listed", restoreWord)
 		})
 		from := len(head.Output.String())
 		watch := r.wrap() + 2*docs.BlockIndexReconcileInterval
