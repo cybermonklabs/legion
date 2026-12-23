@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+  Retrying virtual workspace provisioning no longer creates a local issue bookmark when the
+  issue has no branch on origin. An interrupted creation record and an unregistered partial
+  working copy remain recoverable. A branch deleted before the first workspace registration
+  no longer counts as unpublished work solely because jj omitted evolution records for the
+  clone's initial Git import; locally created side heads still hold the pod's release, even
+  when pruning operation history reparents a later import onto the initial workspace operation.
+time: 2026-12-22T00:45:00Z
+custom:
+    Issue: virtual-retry-bookmark

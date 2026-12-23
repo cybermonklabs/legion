@@ -27,6 +27,7 @@ type (
 	cliBinding        = CLIBinding
 	dataCheck         = DataCheck
 	delegationWrite   = DelegationWrite
+	scopeRule         = ScopeRule
 
 	routeIndexPosition = RouteIndexPosition
 	routeAnswer        = StatusBody
@@ -91,6 +92,8 @@ const (
 	projectPathSession        = ProjectPathSession
 	projectPathMarkedDocument = ProjectPathMarkedDocument
 
+	noScopeRule       = NoScopeRule
+	controllerRule    = ControllerRule
 	sightUnset        = SightUnset
 	sightPath         = SightPath
 	sightFiltered     = SightFiltered

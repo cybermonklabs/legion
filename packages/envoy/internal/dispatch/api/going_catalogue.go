@@ -25,12 +25,7 @@ package api
 // Nothing here decides anything: the catalogue says what an action is and what it takes, and
 // GoingCaller performs one an agent already chose. The loop that chooses is not in this package.
 //
-// The two versions name their own rows: goingToolRoutes the /api/v1 rows, which GET
-// /api/v1/going/catalogue serves, and goingToolRoutesV2 the /api/v2 rows that answer them. A v1
-// row a v2 route answers in a state body is a v2 row with the fixed part of that body
-// (goingToolRoute.Body), or two where the one v1 row moves to either of two states, as POST
-// /api/v1/asks/{id}/resolve resolves or retracts; and the v1 rows a v2 route replaced by one row
-// with an id, such as the document edits by slug, are that one row.
+// Each version names its own routes. The v2 bindings come from the shared tool registry.
 
 import (
 	"bytes"
@@ -47,6 +42,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -61,37 +57,6 @@ const (
 	goingActionsPath   = "/api/v2/going-actions"
 )
 
-// goingCallerSession stands, where a row's path binding names it, for the agent session the
-// caller acts as rather than for an argument of the tool: a follow records the calling session
-// as the ask's follower, and a tool argument names no session at all.
-const goingCallerSession = "@session"
-
-// goingToolRoute is one row of the server's table a tool writes: how a call fills the row's
-// path, the argument whose value picks the row where a tool writes two that differ by what it
-// was asked to do, and the graph relations the write makes.
-type goingToolRoute struct {
-	// Route is the route the row writes through, as its declaration answered it (RouteRef): the
-	// table resolves it to the method and pattern served at the row's version.
-	Route RouteRef
-	// Path binds each placeholder of the route's pattern to the tool argument that fills it, or to
-	// goingCallerSession. Every placeholder is bound and every binding is a placeholder, which
-	// buildGoingCatalogue holds the table to.
-	Path map[string]string
-	// WhenArgument and WhenValue pick this row among the tool's: a claim and its release are
-	// one tool and two rows, told apart by `release`. An empty WhenArgument is a row nothing
-	// guards.
-	WhenArgument string
-	WhenValue    any
-	// Relations are the graph relations this row's write makes, each a structural edge kind
-	// (model.GraphEdgeKinds) or a `block[]` attribute of a typed block (pmdoc.LinkKinds).
-	Relations []string
-	// Body is the fixed part of the body a call of this row sends beside the tool's arguments:
-	// the state a /api/v2 state route moves to, such as {"state": "resolved"} on PUT
-	// /api/v2/asks/{id}/state. No member of it is an argument of the tool, which
-	// buildGoingCatalogue holds the table to.
-	Body map[string]any
-}
-
 // goingToolsLeftOut is every dispatch tool that writes and that the catalogue leaves out on
 // purpose, each with its reason, in the order the descriptions name them: the loop that proposes
 // operations on Dispatch's graph must never propose any of them, so goingToolRoutes names no row
@@ -104,9 +69,7 @@ var goingToolsLeftOut = []struct{ Tool, Reason string }{
 	{"dispatch_settle", "dispatch_settle, written by a person's credential, records that the person settled a proposal, which is the person's own call"},
 	{"dispatch_state", "dispatch_state moves a node out of settled, which undoes a settle, or into gone, which is final"},
 	{"dispatch_premortem_convert", "dispatch_premortem_convert retires a document once and moves its address to the lens it writes in its place"},
-	{"dispatch_project_update", "dispatch_project_update turns a check of a project on or off (its proven-sessions setting)"},
-	{"dispatch_spec_source", "dispatch_spec_source names which repositories' approved spec a project holds (its spec sources)"},
-	{"dispatch_architecture_source", "dispatch_architecture_source names which repositories' architecture model a project holds (its architecture sources)"},
+	{"dispatch_config", "dispatch_config changes project and deployment settings"},
 	{"dispatch_artifact_rename", "dispatch_artifact_rename renames a document"},
 	{"dispatch_accept_suggestion", "dispatch_accept_suggestion accepts a suggestion"},
 	{"dispatch_reject_suggestion", "dispatch_reject_suggestion rejects a suggestion"},
@@ -126,13 +89,13 @@ func goingToolsLeftOutNames() string {
 }
 
 // goingToolsAwaitingV2 is the words the /api/v2 catalogue's description adds for each tool that
-// writes and whose /api/v2 rows await their routes (no row in goingToolRoutesV2), in the order of
+// writes and whose v2 rows await their routes, in the order of
 // toolspec.DispatchTools, since that catalogue serves no action for any of them
 // (buildGoingCatalogue); none where no tool awaits one.
 func goingToolsAwaitingV2() string {
 	var tools []string
 	for _, tool := range toolspec.DispatchTools {
-		if rows, writes := goingToolRoutesV2[tool.Name]; writes && len(rows) == 0 {
+		if rows, writes := goingtools.WritesV2()[tool.Name]; writes && len(rows) == 0 {
 			tools = append(tools, tool.Name)
 		}
 	}
@@ -150,6 +113,25 @@ func goingToolsLeftOutReasons() string {
 		reasons[index] = left.Reason
 	}
 	return strings.Join(reasons, ", ") + ", and the loop that proposes operations must never propose any of them"
+}
+
+// goingToolRoute is one row of the /api/v1 table a tool writes: the route it writes through, as
+// its declaration answered it (RouteRef), how a call fills the route's path, the argument whose
+// value picks the row where a tool writes two that differ by what it was asked to do, and the
+// graph relations the write makes. buildGoingCatalogue resolves the route to the method and
+// pattern the table serves at /api/v1 (resolveGoingToolRoutes).
+type goingToolRoute struct {
+	Route RouteRef
+	// Path binds each placeholder of the route's pattern to the tool argument that fills it, or to
+	// goingtools.CallerSession.
+	Path map[string]string
+	// WhenArgument and WhenValue pick this row among the tool's: a claim and its release are one
+	// tool and two rows, told apart by `release`. An empty WhenArgument is a row nothing guards.
+	WhenArgument string
+	WhenValue    any
+	// Relations are the graph relations this row's write makes, each a structural edge kind
+	// (model.GraphEdgeKinds) or a `block[]` attribute of a typed block (pmdoc.LinkKinds).
+	Relations []string
 }
 
 // goingToolRoutes is the rows of the server's table each dispatch tool writes, by the tool's own
@@ -229,23 +211,23 @@ var goingToolRoutes = map[string][]goingToolRoute{
 	"dispatch_follow": {
 		{
 			Route:     routePutV1AsksIdFollowersSessionId,
-			Path:      map[string]string{"id": "ask", "session_id": goingCallerSession},
+			Path:      map[string]string{"id": "ask", "session_id": goingtools.CallerSession},
 			Relations: []string{"followed_by"},
 		},
 		{
 			Route: routePutV1CommentsIdFollowersSessionId,
-			Path:  map[string]string{"id": "comment", "session_id": goingCallerSession},
+			Path:  map[string]string{"id": "comment", "session_id": goingtools.CallerSession},
 		},
 	},
 	"dispatch_unfollow": {
 		{
 			Route:     routeDeleteV1AsksIdFollowersSessionId,
-			Path:      map[string]string{"id": "ask", "session_id": goingCallerSession},
+			Path:      map[string]string{"id": "ask", "session_id": goingtools.CallerSession},
 			Relations: []string{"followed_by"},
 		},
 		{
 			Route: routeDeleteV1CommentsIdFollowersSessionId,
-			Path:  map[string]string{"id": "comment", "session_id": goingCallerSession},
+			Path:  map[string]string{"id": "comment", "session_id": goingtools.CallerSession},
 		},
 	},
 	"dispatch_comment": {
@@ -365,7 +347,7 @@ var goingToolRoutes = map[string][]goingToolRoute{
 		},
 		{
 			Route: routePostV1AgentsSessionIdArtifacts,
-			Path:  map[string]string{"session_id": goingCallerSession},
+			Path:  map[string]string{"session_id": goingtools.CallerSession},
 		},
 	},
 	// The removal of an untouched document and the restore, each by the document's id. The
@@ -426,219 +408,12 @@ var goingToolRoutes = map[string][]goingToolRoute{
 	// proposes operations must never propose either, for the reason the catalogue's header gives.
 }
 
-// goingToolRoutesV2 is goingToolRoutes at /api/v2: for each tool, the /api/v2 rows that answer
-// the /api/v1 rows it writes (each v1 row's successor), in the same order, which GET
-// /api/v2/going-actions serves and GoingCaller performs against /api/v2. Where the v2 route is a
-// state route its row carries the fixed part of its body: the ask's resolve and retract are one v2
-// route picked by the state, so they are two rows told apart by the tool's own `kind`. The
-// document-edit rows of /api/v1 are one, the document's own by id, since /api/v2 edits a document
-// by its id alone; a call naming a document by slug resolves it first, as a v1 call to the
-// document's own row does. And dispatch_issue_update's rows
-// are one, PATCH /api/v2/issues/{key}, whose body takes the status-change options.
-var goingToolRoutesV2 = map[string][]goingToolRoute{
-	"dispatch_issue": {{
-		Route: routePostIssues, Path: map[string]string{},
-		Relations: []string{"child_of", "blocked_by", "affects", "mentions"},
-	}},
-	"dispatch_issue_update": {{
-		Route:     routePatchIssuesKey,
-		Path:      map[string]string{"key": "issue"},
-		Relations: []string{"child_of", "affects"},
-	}},
-	"dispatch_claim": {
-		{
-			Route: routeDeleteIssuesKeyClaim,
-			Path:  map[string]string{"key": "issue"}, WhenArgument: "release", WhenValue: true,
-		},
-		{
-			Route: routePutIssuesKeyClaim,
-			Path:  map[string]string{"key": "issue"},
-		},
-	},
-	"dispatch_ask": {
-		{
-			Route:     routePostIssuesKeyAsks,
-			Path:      map[string]string{"key": "issue"},
-			Relations: []string{"owned_by", "anchored_to", "followed_by", "mentions"},
-		},
-		{
-			Route:     routePostArtifactsIdAsks,
-			Path:      map[string]string{"id": "artifact"},
-			Relations: []string{"owned_by", "anchored_to", "followed_by", "mentions"},
-		},
-	},
-	"dispatch_edit_ask": {{
-		Route: routePatchAsksId,
-		Path:  map[string]string{"id": "ask"}, Relations: []string{"mentions"},
-	}},
-	"dispatch_resolve_ask": {
-		{
-			Route: routePutAsksIdState,
-			Path:  map[string]string{"id": "ask"}, WhenArgument: "kind", WhenValue: "resolved",
-			Body: map[string]any{"state": "resolved"},
-		},
-		{
-			Route: routePutAsksIdState,
-			Path:  map[string]string{"id": "ask"}, WhenArgument: "kind", WhenValue: "retracted",
-			Body: map[string]any{"state": "retracted"},
-		},
-	},
-	"dispatch_resolve_comment": {{
-		Route: routePutCommentsIdState,
-		Path:  map[string]string{"id": "comment"}, Body: map[string]any{"state": "resolved"},
-	}},
-	// A follow and an unfollow of an ask, the successors of their /api/v1 ask rows. Their /api/v1
-	// comment thread rows await their /api/v2 routes (testdata/v1-awaiting-v2-routes.txt), so a
-	// call at /api/v2 that names a comment fills no row here.
-	"dispatch_follow": {{
-		Route:     routePutAsksIdFollowersSessionId,
-		Path:      map[string]string{"id": "ask", "session_id": goingCallerSession},
-		Relations: []string{"followed_by"},
-	}},
-	"dispatch_unfollow": {{
-		Route:     routeDeleteAsksIdFollowersSessionId,
-		Path:      map[string]string{"id": "ask", "session_id": goingCallerSession},
-		Relations: []string{"followed_by"},
-	}},
-	"dispatch_comment": {
-		{
-			Route:     routePostIssuesKeyComments,
-			Path:      map[string]string{"key": "issue"},
-			Relations: []string{"owned_by", "anchored_to", "answers", "replies_to", "mentions"},
-		},
-		{
-			Route:     routePostArtifactsIdComments,
-			Path:      map[string]string{"id": "artifact"},
-			Relations: []string{"owned_by", "anchored_to", "answers", "replies_to", "mentions"},
-		},
-	},
-	"dispatch_suggest": {
-		{
-			Route:     routePostIssuesKeyComments,
-			Path:      map[string]string{"key": "issue"},
-			Relations: []string{"owned_by", "anchored_to", "mentions"},
-		},
-		{
-			Route:     routePostArtifactsIdComments,
-			Path:      map[string]string{"id": "artifact"},
-			Relations: []string{"owned_by", "anchored_to", "mentions"},
-		},
-	},
-	// The corrections of a post, each at the /api/v2 route its /api/v1 row names.
-	"dispatch_edit_comment": {{
-		Route: routePatchCommentsId,
-		Path:  map[string]string{"id": "comment"}, Relations: []string{"mentions"},
-	}},
-	"dispatch_delete_comment": {{
-		Route: routeDeleteCommentsId,
-		Path:  map[string]string{"id": "comment"},
-	}},
-	"dispatch_message": {
-		{
-			Route:     routePostIssuesKeyMessages,
-			Path:      map[string]string{"key": "issue"},
-			Relations: []string{"replies_to", "mentions"},
-		},
-		{
-			Route:     routePostMessagesIdReplies,
-			Path:      map[string]string{"id": "in_reply_to"},
-			Relations: []string{"replies_to", "mentions"},
-		},
-	},
-	"dispatch_edit_message": {{
-		Route: routePatchMessagesId,
-		Path:  map[string]string{"id": "message"}, Relations: []string{"mentions"},
-	}},
-	"dispatch_delete_message": {{
-		Route: routeDeleteMessagesId,
-		Path:  map[string]string{"id": "message"},
-	}},
-	"dispatch_send_to_agent": {{
-		Route: routePostAgentsSessionIdMessages,
-		Path:  map[string]string{"session_id": "session"}, Relations: []string{"replies_to"},
-	}},
-	"dispatch_doc_edit": {{
-		Route:     routePostArtifactsIdEdits,
-		Path:      map[string]string{"id": "artifact"},
-		Relations: []string{"mentions", "needs", "serves"},
-	}},
-	"dispatch_request_approval": {{
-		Route: routePostArtifactsIdApprovalRequests,
-		Path:  map[string]string{"id": "artifact"}, Relations: []string{"owned_by"},
-	}},
-	"dispatch_plan_approve": {{
-		Route: routePostArtifactsIdPlanReviews,
-		Path:  map[string]string{"id": "artifact"},
-	}},
-	"dispatch_result": {
-		{
-			Route: routePutResultsIdState,
-			Path:  map[string]string{"id": "retract"}, Body: map[string]any{"state": "retracted"},
-		},
-		{
-			Route: routePostIssuesKeyResults,
-			Path:  map[string]string{"key": "issue"},
-		},
-	},
-	"dispatch_deploy": {{Route: routePostDeploys}},
-	"dispatch_artifact": {
-		{
-			Route:     routePostIssuesKeyArtifacts,
-			Path:      map[string]string{"key": "issue"},
-			Relations: []string{"attached_to", "mentions"},
-		},
-		{
-			Route:     routePostProjectsKeyArtifacts,
-			Path:      map[string]string{"key": "project"},
-			Relations: []string{"mentions"},
-		},
-		{
-			Route: routePostAgentsSessionIdArtifacts,
-			Path:  map[string]string{"session_id": goingCallerSession},
-		},
-	},
-	"dispatch_artifact_delete": {{
-		Route: routeDeleteArtifactsId,
-		Path:  map[string]string{"id": "artifact"},
-	}},
-	"dispatch_artifact_restore": {{
-		Route: routePostArtifactsIdRestores,
-		Path:  map[string]string{"id": "artifact"},
-	}},
-	"dispatch_project": {{
-		Route: routePostProjects, Path: map[string]string{},
-	}},
-	"dispatch_architecture_sync": {{
-		Route: routePostProjectsKeyArchitectureSyncs,
-		Path:  map[string]string{"key": "project"}, Relations: []string{"depends_on", "affects"},
-	}},
-	// The phase is a member of the v2 body rather than a segment of the path, so the tool's own
-	// phase argument is sent in the body with the handoff's text.
-	"dispatch_handoff_write": {{
-		Route: routePostIssuesKeyHandoffs,
-		Path:  map[string]string{"key": "issue"},
-	}},
-	"dispatch_lens": {{
-		Route:     routePostIssuesKeyLenses,
-		Path:      map[string]string{"key": "issue"},
-		Relations: []string{"part_of", "has_kind", "triggered_by", "authored_by"},
-	}},
-	// The remaining reasoning writes await their /api/v2 routes.
-	"dispatch_finding":    nil,
-	"dispatch_risk":       nil,
-	"dispatch_constraint": nil,
-	"dispatch_pointer":    nil,
-}
-
-// goingToolTables is each version's table of the rows its catalogue names.
-var goingToolTables = map[apiVersion]map[string][]goingToolRoute{apiV1: goingToolRoutes, apiV2: goingToolRoutesV2}
-
 // GoingRoute is one row of the server's table an action writes, as the catalogue serves it.
 type GoingRoute struct {
 	Method  string `json:"method"`
 	Pattern string `json:"pattern"`
 
-	// path and the guard are how a call reaches this row (goingToolRoute); they are the
+	// path and the guard are how a call reaches this row (goingtools.Route); they are the
 	// caller's business rather than the reader's, so neither is served. body is the row's fixed
 	// body part, which GET /api/v2/going-actions serves (goingActionV2) and GET
 	// /api/v1/going/catalogue does not.
@@ -746,21 +521,64 @@ func BuildGoingCatalogue() (GoingCatalogue, error) {
 }
 
 // buildGoingCatalogue is one entry per dispatch tool that writes, at the rows of version's own
-// table (goingToolTables), each row resolved from the route it names to the route the table serves
-// at that version, and an error naming every row the catalogue cannot hold: a row that names no
-// route this table serves at that version, a row the table does not class as a write, a
+// table (/api/v1's rows resolved from the routes they name, resolveGoingToolRoutes), and an
+// error naming every row the catalogue cannot hold: a row that names no route this table
+// serves at that version, or is no row of it, a row the table does not class as a write, a
 // placeholder no argument of the tool fills, a binding to no placeholder, a row picked by an
 // argument the tool does not take (WhenArgument), a fixed body member that is also an argument of
 // the tool, a relation in neither edge family, and a tool name no tool spec has. register refuses to
 // mount a table it answers an error for, so a catalogue entry can only ever name an action the
 // server serves.
 func buildGoingCatalogue(routes []apiRoute, version apiVersion) (GoingCatalogue, error) {
-	table := goingToolTables[version]
-	mutating := mutatingRoutes(routes, version)
+	if version == apiV2 {
+		return buildGoingCatalogueFrom(routes, version, goingtools.WritesV2())
+	}
+	table, refusals := resolveGoingToolRoutes(routes, version, goingToolRoutes)
+	return buildGoingCatalogueWith(routes, version, table, refusals)
+}
+
+// resolveGoingToolRoutes is table with each row's route resolved, from the value its declaration
+// answered (RouteRef), to the method and pattern routes serves at version, and a refusal for each
+// row that names no route served there.
+func resolveGoingToolRoutes(routes []apiRoute, version apiVersion, table map[string][]goingToolRoute) (map[string][]goingtools.Route, []string) {
 	served := make(map[RouteRef]apiRoute, len(routes))
 	for _, route := range routes {
 		if route.Version == version {
 			served[route.ref] = route
+		}
+	}
+	resolved := make(map[string][]goingtools.Route, len(table))
+	var refusals []string
+	for tool, rows := range table {
+		bound := make([]goingtools.Route, 0, len(rows))
+		for index, row := range rows {
+			route, held := served[row.Route]
+			if !held {
+				refusals = append(refusals, fmt.Sprintf("%s: its row %d names no route the table serves at %s", tool, index+1, versionPrefix(version)))
+				continue
+			}
+			bound = append(bound, goingtools.Route{
+				Method: route.Method, Pattern: route.Pattern, Path: row.Path,
+				WhenArgument: row.WhenArgument, WhenValue: row.WhenValue, Relations: row.Relations,
+			})
+		}
+		resolved[tool] = bound
+	}
+	return resolved, refusals
+}
+
+func buildGoingCatalogueFrom(routes []apiRoute, version apiVersion, table map[string][]goingtools.Route) (GoingCatalogue, error) {
+	return buildGoingCatalogueWith(routes, version, table, nil)
+}
+
+// buildGoingCatalogueWith builds the catalogue of table, beside the refusals already found for
+// it (resolveGoingToolRoutes).
+func buildGoingCatalogueWith(routes []apiRoute, version apiVersion, table map[string][]goingtools.Route, refusals []string) (GoingCatalogue, error) {
+	mutating := mutatingRoutes(routes, version)
+	served := make(map[string]bool, len(routes))
+	for _, route := range routes {
+		if route.Version == version {
+			served[route.Method+" "+route.Pattern] = true
 		}
 	}
 	families := edgeFamilies()
@@ -769,7 +587,6 @@ func buildGoingCatalogue(routes []apiRoute, version apiVersion) (GoingCatalogue,
 		byAction: make(map[string]int, len(table)),
 		version:  version,
 	}
-	var refusals []string
 	// awaiting holds each tool of this version's table that names no row, because its routes
 	// await this version (testdata/v1-awaiting-v2-routes.txt): an action with no route is one
 	// GoingCaller could never perform, so the catalogue serves none for it.
@@ -794,26 +611,24 @@ func buildGoingCatalogue(routes []apiRoute, version apiVersion) (GoingCatalogue,
 			Request:     tool.Arguments,
 			Example:     tool.Example,
 		}
-		for index, row := range rows {
-			route, held := served[row.Route]
-			if !held {
-				refusals = append(refusals, fmt.Sprintf("%s: its row %d names no route the table serves at %s", tool.Name, index+1, versionPrefix(version)))
-				continue
-			}
-			name := route.Method + " " + route.Pattern
-			if !mutating[name] {
+		for _, row := range rows {
+			name := row.Method + " " + row.Pattern
+			switch {
+			case !served[name]:
+				refusals = append(refusals, fmt.Sprintf("%s: %s is no row of the route table", tool.Name, name))
+			case !mutating[name]:
 				refusals = append(refusals, fmt.Sprintf("%s: %s is no write of the route table", tool.Name, name))
 			}
-			for _, placeholder := range goingPlaceholders(route.Pattern) {
+			for _, placeholder := range goingPlaceholders(row.Pattern) {
 				if _, bound := row.Path[placeholder]; !bound {
 					refusals = append(refusals, fmt.Sprintf("%s: %s binds nothing to {%s}", tool.Name, name, placeholder))
 				}
 			}
 			for placeholder, argument := range row.Path {
-				if !strings.Contains(route.Pattern, "{"+placeholder+"}") {
+				if !strings.Contains(row.Pattern, "{"+placeholder+"}") {
 					refusals = append(refusals, fmt.Sprintf("%s: %s has no placeholder {%s}", tool.Name, name, placeholder))
 				}
-				if argument != goingCallerSession && !takes[argument] {
+				if argument != goingtools.CallerSession && !takes[argument] {
 					refusals = append(refusals, fmt.Sprintf("%s: {%s} is bound to %q, which is no argument of the tool", tool.Name, placeholder, argument))
 				}
 			}
@@ -835,8 +650,8 @@ func buildGoingCatalogue(routes []apiRoute, version apiVersion) (GoingCatalogue,
 				}
 			}
 			entry.Routes = append(entry.Routes, GoingRoute{
-				Method:       route.Method,
-				Pattern:      route.Pattern,
+				Method:       row.Method,
+				Pattern:      row.Pattern,
 				path:         row.Path,
 				whenArgument: row.WhenArgument,
 				whenValue:    row.WhenValue,
@@ -1088,7 +903,7 @@ func chooseGoingRoute(entry GoingAction, arguments map[string]any, session strin
 		path, filled := route.Pattern, true
 		for placeholder, argument := range route.path {
 			value := session
-			if argument != goingCallerSession {
+			if argument != goingtools.CallerSession {
 				named, held := arguments[argument]
 				text, isText := named.(string)
 				if !held || !isText {
@@ -1117,7 +932,7 @@ func goingNoRouteReason(entry GoingAction) string {
 	for _, route := range entry.Routes {
 		named := make([]string, 0, len(route.path))
 		for _, argument := range route.path {
-			if argument == goingCallerSession {
+			if argument == goingtools.CallerSession {
 				argument = "the calling session"
 			}
 			named = append(named, argument)
