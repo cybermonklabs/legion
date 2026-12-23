@@ -29,13 +29,14 @@ import (
 // small input, and growthBound how many times the work of the read may grow over the step: work in
 // proportion to the input grows about growthScale times, and work for each pair of its units about
 // growthScale squared, 256. A large input outgrows the caches its small one fits in, so the rows'
-// reads grew past growthScale: 7.4 to 59.3 times on a native build runner and 14 to 33 times in a
-// gVisor pod. Each named revert, and a read of $q for each search, grew 137.2 to 281.4 times on
-// the runner and 144 to 287 times in the pod. growthBound is about 1.6 times the reads' highest and
-// 1.4 times below the reverts' lowest. growthRounds is the most rounds a step measures.
+// reads grew past growthScale: 5.8 to 83.9 times on a native build runner, the highest in a run of
+// the whole package, and 14 to 33 times in a gVisor pod. Each named revert, and a read of $q for
+// each search, grew 137.2 to 288.2 times on the runner and 144 to 287 times in the pod. growthBound
+// stands in the middle of the reads' highest and the reverts' lowest on a log scale, about 1.3
+// times from each. growthRounds is the most rounds a step measures.
 const (
 	growthScale  = 16
-	growthBound  = 96
+	growthBound  = 108
 	growthRounds = 3
 )
 
