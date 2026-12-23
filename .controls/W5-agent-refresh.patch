@@ -1,0 +1,13 @@
+--- a/packages/dispatch/web/src/features/conversation/held-sends.ts
++++ b/packages/dispatch/web/src/features/conversation/held-sends.ts
+@@ -217,9 +217,7 @@
+   const { anchor, owner } = request;
+   const inInbox = inboxThreadSentBy(mutationKey) !== undefined;
+   const keys: QueryKey[] = [];
+-  if (owner.kind === "session") {
+-    keys.push(agentMessagesQuery(owner.sessionId).queryKey);
+-  } else {
++  if (owner.kind !== "session") {
+     const comments = commentListKey(owner);
+     // Dispatch has answered an edit by now, so this read reads it, and the edit's own event,
+     // arriving while the read is out, writes its mark without giving the read up
