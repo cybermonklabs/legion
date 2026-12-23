@@ -223,7 +223,9 @@ private theorem quietDelayedTail (merge : OpaqueMerge.State) (n : Nat) :
   have quiet : QuietFleet base := ⟨(by rw [same]; exact delayedTailHasNoPendingTicket merge n),
     rfl, rfl, rfl, rfl, rfl, rfl, noParents, fun _ _ => rfl, fun _ => rfl, fun _ => rfl,
     fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl⟩
-  exact same ▸ quiet
+  change QuietFleet f
+  rw [← same]
+  exact quiet
 
 private theorem delayedTimedFamily (merge : OpaqueMerge.State) {part : Part} {selects : RuleRunner.Event → Prop}
     (matched : ∀ label, selects label → ∃ e, timedEvent label = some e ∧ ServiceTag e) :
