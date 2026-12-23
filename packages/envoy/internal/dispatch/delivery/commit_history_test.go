@@ -475,9 +475,9 @@ func TestAPullRequestThatNamesNoCountGivesNoCount(t *testing.T) {
 
 // TestAComparisonAtGitHubsCapThatNamesNoAheadByIsRefused: GitHub's counts of a history stop at
 // 10,000. For a branch 10,844 commits ahead of its base it answers the pull request's count as
-// 10,000 and its comparison's total as 10,000, and the comparison lists the newest 10,000 commits.
-// So a total of 10,000 is no count of a whole history, whatever the pull request counts. A pull
-// request GitHub counts at 10,000 is the process's load's to read, so a read with no results
+// 10,000 and its comparison's total as 10,000, and the comparison lists the first 10,000 of its
+// walk. So a total of 10,000 is no count of a whole history, whatever the pull request counts. A
+// pull request GitHub counts at 10,000 is the process's load's to read, so a read with no results
 // read's history deadline asks no page of its comparison and meets errPastCapNeedsResultsRead,
 // refused for good for that reader (historyRefusedForGood). A comparison whose total is 10,000
 // beside a smaller count, which names no ahead_by, is refused (errNoCountPastCap) after its page 1

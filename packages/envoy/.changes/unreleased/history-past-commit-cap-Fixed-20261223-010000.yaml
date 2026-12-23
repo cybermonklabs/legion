@@ -16,8 +16,8 @@ body: |-
   and token mints count under `commit_history`.
   Unfinished progress has a 32 MiB per-history bound, twice the bound on a whole history, inside
   the same memory budget. A later load reuses kept pages and dates and asks GitHub only for those
-  not kept: the ones never answered, the ones past the bound, and the ones the memory budget
-  dropped. A load interrupted by its deadline or server shutdown holds no failure unless it is
+  not kept: the ones never answered, the ones past the bound, the ones the memory budget dropped,
+  and every page of a comparison whose pages did not add up. A load interrupted by its deadline or server shutdown holds no failure unless it is
   lasting or a rate limit. Other failures are held for an hour. A failure the same read would
   meet again also drops progress, and is retried after the hour. A read holding the base and head
   meets the hold before any GitHub call; an intake head write holding only the head still reads

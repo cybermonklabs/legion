@@ -191,15 +191,15 @@ func (m *CommitHistories) answerAtCap(ctx context.Context, repoFull, base, head 
 }
 
 // historyAtCap answers the history of read, a pull request's history its count finds at GitHub's
-// cap, for a read on ctx: the one function every read of such a history reaches. It answers the
-// history m keeps; else the failure it holds of a load of it (holdPastCap); else, for a read on a
-// history deadline (WithHistoryDeadline), the answer of the load of it under way, or of one it
-// starts where the read fills the memo (fills, a writer's) and its deadline gives loads, waited for
-// within ctx (historyLoad.wait). A results read that may start none and finds none running is
-// answered loadNotStarted, and a read on no history deadline, which joins no load, meets
-// errPastCapNeedsResultsRead. It also answers the id of the load or hold it answered from, "" for
-// none. A nil m keeps and holds nothing: a writer's read on it starts a load of its own, which no
-// other read joins.
+// cap, for a read on ctx: the one function every read of such a history reaches that answerAtCap
+// does not answer first. It answers the history m keeps; else the failure it holds of a load of it
+// (holdPastCap); else, for a read on a history deadline (WithHistoryDeadline), the answer of the
+// load of it under way, or of one it starts where the read fills the memo (fills, a writer's) and
+// its deadline gives loads, waited for within ctx (historyLoad.wait). A results read that may start
+// none and finds none running is answered loadNotStarted, and a read on no history deadline, which
+// joins no load, meets errPastCapNeedsResultsRead. It also answers the id of the load or hold it
+// answered from, "" for none. A nil m keeps and holds nothing: a writer's read on it starts a load
+// of its own, which no other read joins.
 func (m *CommitHistories) historyAtCap(ctx context.Context, read comparisonRead, fills bool) ([]string, string, error) {
 	repoFull := read.owner + "/" + read.repo
 	deadline, _ := ctx.Value(historyDeadlineKey{}).(*historyDeadline)

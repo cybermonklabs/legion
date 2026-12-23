@@ -21,9 +21,10 @@ import (
 // cappedPull is pull request 62, open at pastHeadCommit on a branch whose title and messages name
 // no issue, as GitHub serves a history past its 10,000-commit cap: a chain of n commits on
 // cappedBase holding unheadedCommit, whose count and comparison total stop at 10,000, whose
-// comparison lists the newest 10,000 by committer date over 40 pages with the true count as
-// ahead_by, and whose commit list is the newest 250. The commits the comparison leaves out come
-// from comparisons of cappedBase with an edge, and their dates from GraphQL.
+// comparison lists the first 10,000 of its walk, here the newest by committer date, over 40 pages
+// with the true count as ahead_by, and whose commit list is the newest 250. The commits the
+// comparison leaves out come from comparisons of cappedBase with an edge, and their dates from
+// GraphQL.
 type cappedPull struct {
 	n       int
 	commits []map[string]any
@@ -228,7 +229,9 @@ func leaveOwnHeadUnproven(t *testing.T, rig *discoveryRig) {
 // so the next writer's read asks GitHub for no page of the comparison and answers the pass at that
 // pull request's commit as standing. That holds on both routes such a read takes: a result
 // commit's pull requests, read through, and the issue's own head, which the read refreshes
-// (resolveUnproven). Its control is a load run on the context of the read that started it.
+// (resolveUnproven). Its control is a load run on the context of the read that started it, which
+// fails the issue's own head; the read-through's fetch outlives its caller (prefetchCommitPulls),
+// so its load reads on under that control too.
 func TestACutWritersReadLeavesItsLoadOfAHistoryPastGitHubsCapReading(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

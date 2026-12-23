@@ -463,12 +463,12 @@ func (d *loadDeadlines) end() {
 }
 
 // TestAHistoryPastGitHubsCapIsReadWholeThroughItsGap: a pull request 10,844 commits past its base,
-// which GitHub counts as 10,000 and lists the newest 10,000 of, is read whole: the 844 commits the
-// comparison left out come from comparisons of the merge base with each edge of what was read,
-// dated through GraphQL, each naming an older merge base. A history of exactly 10,000 is read
-// through its gap too, whose dates show nothing left out. The history is laid out oldest first, as
-// an uncut comparison orders it, so the trailer of its 11th commit is there, first. Its control is
-// a read that stops at the window.
+// which GitHub counts as 10,000 and of which it lists the first 10,000 of its walk, is read whole:
+// the 844 commits the comparison left out come from comparisons of the merge base with each edge of
+// what was read, dated through GraphQL, each naming an older merge base. A history of exactly
+// 10,000 is read through its gap too, whose dates show nothing left out. The history is laid out
+// oldest first, as an uncut comparison orders it, so the trailer of its 11th commit is there,
+// first. Its control is a read that stops at the window.
 func TestAHistoryPastGitHubsCapIsReadWholeThroughItsGap(t *testing.T) {
 	t.Parallel()
 	for _, n := range []int{10_844, githubCommitCap} {

@@ -210,8 +210,8 @@ type CommitHistories struct {
 	readBound int64
 	// progressBound is what m keeps of the loads of one history (historyProgress): twice readBound,
 	// since a kept page holds each commit's parents and date beside its message, and a load's
-	// comparisons can list a commit more than once. A page past it is not kept, and the next load
-	// asks GitHub for it again.
+	// comparisons can list a commit more than once. A page or date past it is not kept, and the next
+	// load asks GitHub for it again.
 	progressBound int64
 	// loads is each load under way or waiting for its turn, turnTaken whether a load holds the
 	// turn, and turns the loads waiting for it, first in first out (takeTurn).
