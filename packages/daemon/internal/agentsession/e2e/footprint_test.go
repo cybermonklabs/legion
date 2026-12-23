@@ -159,8 +159,8 @@ func checkpointHistoryMemory(t *testing.T, m mode) {
 	for _, size := range []int{20, 50, 200} {
 		label := fmt.Sprintf("%dMiB", size)
 		var sessions [turns]uuid.UUID
-		sessions[0], _ = r.fixture(size)
-		r.cloneHistory(sessions[0], sessions[1:])
+		sessions[0], _ = r.fixture(size, "--compressible-prefix")
+		r.cloneHistory(sessions[0], sessions[1:], int64(size)<<20)
 		t.Run("resume_bytes/"+label, func(t *testing.T) {
 			const tolerance = 64 << 10
 			for i, sid := range sessions {
@@ -795,12 +795,13 @@ func (r *rig) sampleBusyMemory(p *proc) int64 {
 
 // fixture writes a session with size MiB of history with the historyfixture command, and answers
 // its id and the bytes of history it wrote.
-func (r *rig) fixture(size int) (uuid.UUID, int64) {
+func (r *rig) fixture(size int, extra ...string) (uuid.UUID, int64) {
 	t := r.t
 	t.Helper()
 	var stdout, stderr bytes.Buffer
-	cmd := exec.CommandContext(r.ctx, binary(t, "historyfixture"), "--dsn-file", r.dsnFile, "--mib", strconv.Itoa(size),
-		"--owner", rigOwnerActor, "--executor-id", executorID, "--dir", r.workDir)
+	args := []string{"--dsn-file", r.dsnFile, "--mib", strconv.Itoa(size),
+		"--owner", rigOwnerActor, "--executor-id", executorID, "--dir", r.workDir}
+	cmd := exec.CommandContext(r.ctx, binary(t, "historyfixture"), append(args, extra...)...)
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
 		t.Fatalf("historyfixture --mib %d: %v\n%s", size, err, stderr.String())
@@ -824,8 +825,8 @@ func (r *rig) fixture(size int) (uuid.UUID, int64) {
 	return sid, written
 }
 
-// This disposable database is not restarted. Skip write-ahead logging and compression for the
-// large fixture rows. The loader still reads the same tables, indexes and logical bytes.
+// Do not write WAL for fixture rows in this disposable database. The loader still reads the
+// same tables, indexes and logical bytes.
 func (r *rig) prepareHistoryStorage() {
 	t := r.t
 	t.Helper()
@@ -835,9 +836,7 @@ func (r *rig) prepareHistoryStorage() {
 	}
 	defer conn.Close(r.ctx)
 	if _, err := conn.Exec(r.ctx, `alter table events set unlogged;
-		alter table output_chunks set unlogged;
-		alter table events alter column body set storage external, alter column raw set storage external;
-		alter table output_chunks alter column bytes set storage external`); err != nil {
+		alter table output_chunks set unlogged`); err != nil {
 		t.Fatalf("set storage for history fixtures: %v", err)
 	}
 }
@@ -845,7 +844,7 @@ func (r *rig) prepareHistoryStorage() {
 // The measured operation is reading history, not writing it. Generate one history through the
 // log API, then copy its head, events and output chunks inside Postgres for the other held turns.
 // Each copy is a distinct root with the same checkpoint, tail and pre-checkpoint payload.
-func (r *rig) cloneHistory(source uuid.UUID, copies []uuid.UUID) {
+func (r *rig) cloneHistory(source uuid.UUID, copies []uuid.UUID, minBytes int64) {
 	t := r.t
 	t.Helper()
 	start := time.Now()
@@ -862,14 +861,16 @@ func (r *rig) cloneHistory(source uuid.UUID, copies []uuid.UUID) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(r.ctx)
-	var events, chunks int64
-	if err := tx.QueryRow(r.ctx, `select
-		(select count(*) from events where session_id = $1),
-		(select count(*) from output_chunks where session_id = $1)`, source).Scan(&events, &chunks); err != nil {
+	var events, chunks, logicalBytes int64
+	if err := tx.QueryRow(r.ctx, `select event_rows, chunk_rows, event_bytes + chunk_bytes
+		from (select count(*) as event_rows, coalesce(sum(octet_length(body::text) + coalesce(octet_length(raw), 0)), 0) as event_bytes
+			from events where session_id = $1) as events,
+			(select count(*) as chunk_rows, coalesce(sum(octet_length(bytes)), 0) as chunk_bytes
+			from output_chunks where session_id = $1) as chunks`, source).Scan(&events, &chunks, &logicalBytes); err != nil {
 		t.Fatal(err)
 	}
-	if events == 0 || chunks == 0 {
-		t.Fatalf("history fixture %s is incomplete: %d events, %d output chunks", source, events, chunks)
+	if events == 0 || chunks == 0 || logicalBytes < minBytes {
+		t.Fatalf("history fixture %s is incomplete: %d events, %d output chunks, %d logical bytes (want at least %d)", source, events, chunks, logicalBytes, minBytes)
 	}
 	for _, copy := range []struct {
 		table, sql string
@@ -900,6 +901,6 @@ func (r *rig) cloneHistory(source uuid.UUID, copies []uuid.UUID) {
 	if err := tx.Commit(r.ctx); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("cloned %s into %d distinct histories (%d event rows, %d output chunks each) in %s",
-		source, len(copies), events, chunks, time.Since(start).Round(time.Millisecond))
+	t.Logf("cloned %s into %d distinct histories (%d event rows, %d output chunks, %d logical bytes each) in %s",
+		source, len(copies), events, chunks, logicalBytes, time.Since(start).Round(time.Millisecond))
 }

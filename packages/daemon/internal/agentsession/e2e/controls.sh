@@ -8,6 +8,7 @@
 # With no control named it runs every patch under controls/. It needs Go and LEGION_TEST_PG_DSN,
 # as the tests do, writes only under a new directory in TMPDIR, and leaves the checkout as it
 # found it. Each control's work directory, with its test output, is named in what it prints.
+# The whole-history control also needs jq to match each failing subtest in Go's JSON output.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -23,7 +24,7 @@ declare -A runs=(
 	[driver-ignores-gone-executors]='^TestAnExecutorThatIsGoneEndsItsCalls$/^(restarted_without_records|replaced_by_a_new_id)$'
 	[driver-ignores-record]='^TestExecutorReconcile$/^(run|split)$/^a_running_tool_is_attached$'
 	[driver-keeps-history]='^TestDriverMemory'
-	[driver-loads-whole-history]='^TestDriverMemory'
+	[driver-loads-whole-history]='^TestDriverMemoryCheckpointHistory(Run|Split)$'
 	[driver-reads-whole-log]='^(TestDriverMemory.*|TestStepOverhead)$'
 	[executor-ignores-lost-records]='^TestAnExecutorThatIsGoneEndsItsCalls$/^records_removed_while_running$'
 	[fail-when-no-compaction-fits]='^TestAcceptedInputsStaySendable$/^(run|split)$/^no_compaction_fits_the_first_route$'
@@ -111,6 +112,30 @@ for control in "${controls[@]}"; do
 	case "$control" in
 		driver-loads-whole-history|loader-reads-and-discards-older) test_args=(-overlay "$work/overlay.json" .) ;;
 	esac
+	if [ "$control" = driver-loads-whole-history ]; then
+		# Require each topology's 200 MiB memory and read assertions, not any one
+		# failure in the package. A crash or a timeout is not a positive control.
+		status=0
+		(cd "$test_dir" && LEGION_HARNESS_E2E_LEGION=$work/legion LEGION_HARNESS_E2E_TOOLWRAP=$work/legion-toolwrap \
+			go test -json -count=1 -timeout 120m -run "$run" "${test_args[@]}") >"$work/test.log" 2>&1 || status=$?
+		if [ "$status" -ne 1 ] || ! jq -es --arg memory "${wanted[0]}" --arg bytes "${wanted[1]}" --arg floor "${wanted[2]}" '
+			def failed($case): any(.[]; .Test == $case and .Action == "fail");
+			def output($case): [.[] | select(.Test == $case and .Action == "output") | .Output] | join("");
+			. as $events | all(["Run", "Split"][]; ("TestDriverMemoryCheckpointHistory" + .) as $test |
+				$events | ($test + "/memory/200MiB") as $held | ($test + "/resume_bytes/200MiB") as $resume |
+				failed($held) and (output($held) | contains($memory)) and
+				failed($resume) and (output($resume) | contains($bytes) and contains($floor)))
+		' "$work/test.log"; then
+			echo "control $control: FAILED: did not catch 200 MiB held-turn and read growth in both modes ($work/test.log)"
+			failed=1
+			continue
+		fi
+		echo "control $control: caught 200 MiB held-turn and read growth in run and split ($work/test.log)"
+		jq -r --arg memory "${wanted[0]}" --arg bytes "${wanted[1]}" --arg floor "${wanted[2]}" \
+			'select(.Action == "output" and (.Test // "" | endswith("/200MiB")) and
+				(.Output | contains($memory) or contains($bytes) or contains($floor))) | .Test + ": " + .Output' "$work/test.log"
+		continue
+	fi
 	if (cd "$test_dir" && LEGION_HARNESS_E2E_LEGION=$work/legion LEGION_HARNESS_E2E_TOOLWRAP=$work/legion-toolwrap go test -count=1 -timeout 120m -run "$run" "${test_args[@]}") >"$work/test.log" 2>&1; then
 		echo "control $control: FAILED: $run passed against the mutant ($work/test.log)"
 		failed=1
