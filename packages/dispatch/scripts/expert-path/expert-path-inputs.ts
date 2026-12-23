@@ -473,8 +473,8 @@ function projectLogEntry(entry: unknown): LogRow | undefined {
   if (log.message === LISTENER_SEND) return listenerLog(log);
 }
 
-// A server line goes through the shared reader; the listener's slog JSON line and a Cloud Logging
-// entry, which it refuses for their lack of a string severity and message, are read as any JSON
+// A server line and the listener's slog JSON line go through the shared reader; a Cloud Logging
+// entry, which it refuses for its lack of a string message beside its severity, is read as any JSON
 // object.
 export function projectLogLine(source: string): LogRow | undefined {
   if (!source.startsWith("{")) return projectLogEntry(source);

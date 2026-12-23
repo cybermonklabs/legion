@@ -148,6 +148,9 @@ func readJSON(raw, levelKey, messageKey string, check func(map[string]jsontext.V
 			switch key {
 			case levelKey:
 				read.Level = text
+				if levelKey == "level" {
+					read.Level = cloudSeverity(text)
+				}
 			case messageKey:
 				read.Message = text
 			default:

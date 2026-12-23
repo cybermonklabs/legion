@@ -27,7 +27,7 @@ import {
 } from "../../../packages/contracts/src/agent-stream";
 import { deliverSubject } from "../../../packages/envoy-client/src/consumer-delivery";
 import { STOP_WITHDRAWN_ENTRY } from "../../../packages/pi-envoy/src/stop-withdrawn";
-import { dispatchJsonLogLine } from "./dispatch-log-line";
+import { dispatchJsonLogLine, wholeNumber } from "./dispatch-log-line";
 import {
   ClaudeHost,
   type ClaudeInputs,
@@ -1691,19 +1691,19 @@ async function logLines(proof: Proof): Promise<void> {
       withdrawn_skipped: 0,
       ...row,
     })) {
+      const value = observed?.fields[key];
       expect(
-        observed?.fields[key] === expected,
-        `wrong ${key} in the stop line for ${row.session_id}/${row.turn_id}: ${observed?.fields[key]}`
+        (typeof expected === "number" ? wholeNumber(value) : value) === expected,
+        `wrong ${key} in the stop line for ${row.session_id}/${row.turn_id}: ${value}`
       );
     }
     expect(
       observed?.severity === "INFO" &&
         observed.fields.acting_session === "" &&
         Boolean(observed.fields.session_plugin_version) &&
-        ["withdrawn_recorded", "withdrawn_skipped", "elapsed_ms"].every((field) => {
-          const value = observed.fields[field];
-          return typeof value === "number" && Number.isInteger(value) && value >= 0;
-        }),
+        ["withdrawn_recorded", "withdrawn_skipped", "elapsed_ms"].every(
+          (field) => wholeNumber(observed.fields[field]) !== undefined
+        ),
       `incomplete stop log fields: ${JSON.stringify(observed)}`
     );
     expect(

@@ -349,8 +349,8 @@ func (w lineWant) holding(name, part string) lineWant {
 	})
 }
 
-// at narrows want to the lines whose level, as the line's form writes it (logtest.Line's Level), is
-// severity: a warning is WARN in slog's forms and WARNING in the Cloud form.
+// at narrows want to the lines whose level, in Cloud Logging's words whatever the line's form
+// (logtest.Line's Level), is severity: a warning is WARNING.
 func (w lineWant) at(severity string) lineWant {
 	return w.where("severity "+severity, func(line logtest.Line) bool { return line.Level == severity })
 }

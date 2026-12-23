@@ -57,14 +57,17 @@ def slog_fields(fields):
 
 
 def entry_fields(entry):
-    """The fields of the line a Cloud Logging entry stores: its jsonPayload with the entry's own
-    severity, which Logging moves out of the line, or its textPayload read as line_fields reads a
-    text line. None for an entry that holds neither, a jsonPayload without a string message, and an
-    entry without a string severity."""
+    """The fields of the line a Cloud Logging entry stores: a jsonPayload of slog's JSON form (a
+    string level and msg) read as line_fields reads that line, by its own level; a jsonPayload of
+    the Cloud form (a string message) with the entry's own severity, which Logging moves out of the
+    line; or its textPayload read as line_fields reads a text line. None for an entry that holds
+    neither, a jsonPayload of neither form, and a Cloud payload's entry without a string severity."""
     if not isinstance(entry, dict):
         return None
     payload = entry.get("jsonPayload")
     if isinstance(payload, dict):
+        if isinstance(payload.get("level"), str) and isinstance(payload.get("msg"), str):
+            return slog_fields(dict(payload))
         if not isinstance(payload.get("message"), str) or not isinstance(entry.get("severity"), str):
             return None
         return {**payload, "severity": entry["severity"]}

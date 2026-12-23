@@ -195,6 +195,9 @@ func TestTextLineReadsTheLinesOfSlogsTextHandler(t *testing.T) {
 			t.Errorf("the Cloud form's line reads as text: %+v", line)
 		}
 	}
+	if warning, err := dispatchlog.TextLine(text[0]); err != nil || warning.Level != "WARNING" {
+		t.Errorf("slog's WARN line reads at level %q (%v), want Cloud Logging's WARNING: %s", warning.Level, err, text[0])
+	}
 
 	request := text[6]
 	line, err := dispatchlog.TextLine(request)
@@ -244,6 +247,10 @@ func TestSlogJSONLineReadsTheLineOfSlogsJSONHandler(t *testing.T) {
 			t.Errorf("the line of slog's JSON handler reads as %+v, %v: %s", line, err, raw)
 		}
 	}
+	slogWarning := lines(t, "slog-json.stderr")[1]
+	if warning, err := dispatchlog.SlogJSONLine(slogWarning); err != nil || warning.Level != "WARNING" {
+		t.Errorf("slog's WARN line reads at level %q (%v), want Cloud Logging's WARNING: %s", warning.Level, err, slogWarning)
+	}
 	whole := []string{"kind", "sequence"}
 	refuses(t, dispatchlog.SlogJSONLine, receipt, []nearMiss{
 		{"message beside msg", `"schema":`, `"message":"x","schema":`, "it has message", "github_native_cost_receipt", whole, nil},
@@ -275,7 +282,7 @@ func TestServerLinesReadsTheFormItsReaderTakes(t *testing.T) {
 	text, slogJSON, cloud := capture(t, "text.stderr"), capture(t, "slog-json.stderr"), capture(t, "json.stderr")
 	authenticated := map[string]string{"entry": "2", "address": "127.0.0.1", "user_agent": "curl/8.14.1", "path": "/api/v1/whoami"}
 	textLines := []wantLine{
-		{"WARN", "dispatch: meaning search unavailable", map[string]string{
+		{"WARNING", "dispatch: meaning search unavailable", map[string]string{
 			"error": "embed: needs an AWS region: set AWS_REGION, or a region in the shared AWS config",
 		}},
 		{"INFO", "github_native_cost_receipt", map[string]string{
@@ -297,7 +304,7 @@ func TestServerLinesReadsTheFormItsReaderTakes(t *testing.T) {
 			"method": "GET", "path": "/api/v1/whoami", "caller": "", "host": "127.0.0.1:17431",
 			"user_agent": "curl/8.14.1", "status": "200", "elapsed_ms": "0", "bytes": "123",
 		}},
-		{"WARN", "dispatch: request authenticated with a previous shared agent token", authenticated},
+		{"WARNING", "dispatch: request authenticated with a previous shared agent token", authenticated},
 	}
 	// slog-json.stderr holds text.stderr's two access lines, each written through slog's JSON
 	// handler, so each reads with the fields of its text line.
@@ -335,6 +342,10 @@ func TestServerLinesReadsTheFormItsReaderTakes(t *testing.T) {
 		return body[:last+(len(body)-last)/2]
 	}
 	elsewhere := strings.Replace(cloud, `"time":"2026-12-18T23:34:38.789902917Z"`, `"time":"2026-12-19T00:34:38.789902917+01:00"`, 1)
+	untimed := strings.Replace(slogJSON, `"time":"2026-12-18T17:50:21.814Z"`, `"time":"2026-12-18 17:50:21.814"`, 1)
+	if untimed == slogJSON {
+		t.Fatal("the captured slog JSON lines hold no time to write outside RFC 3339")
+	}
 	for _, row := range []struct {
 		name   string
 		read   func(string) []dispatchlog.Line
@@ -345,6 +356,7 @@ func TestServerLinesReadsTheFormItsReaderTakes(t *testing.T) {
 		{"the entry reads each line of slog's JSON handler", dispatchlog.ServerLines, slogJSON, slogLines},
 		{"the entry reads each line of logging.NewCloudHandler", dispatchlog.ServerLines, cloud, cloudLines},
 		{"the entry reads a line in the Cloud form's keys whose time is in another zone", dispatchlog.ServerLines, elsewhere, cloudLines},
+		{"the entry reads a line in slog's JSON keys whose time is no RFC 3339 time", dispatchlog.ServerLines, untimed, slogLines},
 		{"the entry skips a last text line with no newline", dispatchlog.ServerLines, cut(text), textLines[:len(textLines)-1]},
 		{"the entry skips a last slog JSON line with no newline", dispatchlog.ServerLines, cut(slogJSON), slogLines[:len(slogLines)-1]},
 		{"the entry skips a last Cloud JSON line with no newline", dispatchlog.ServerLines, cut(cloud), cloudLines[:len(cloudLines)-1]},
@@ -401,22 +413,27 @@ func TestServerLinesPassesOverALineThatNamesAMemberTwice(t *testing.T) {
 	}
 }
 
-func TestWithoutCloudLinesCutsTheServersLineOutOfAnotherWritersLine(t *testing.T) {
+func TestWithoutServerLinesCutsEachFormOutOfAnotherWritersLine(t *testing.T) {
 	t.Parallel()
-	listening := lines(t, "json.stderr")[3] + "\n"
+	text, slogJSON, cloud := lines(t, "text.stderr")[3], lines(t, "slog-json.stderr")[1], lines(t, "json.stderr")[3]
 	trace := "gc 52 @0.554s 28%: 0.18+6.1+0.004 ms clock, 0.56+0/9.1/0+0.013 ms cpu, 10->10->%s9 MB, 10 MB goal, 0 MB stacks, 0 MB globals, 3 P\n"
-	whole := strings.Replace(trace, "%s", "", 1)
+	inside := func(logged string) string { return strings.Replace(trace, "%s", logged, 1) }
+	whole := inside("")
 	for _, row := range []struct {
 		what, text, want string
 	}{
-		{"the listening line inside a collection's line", strings.Replace(trace, "%s", listening, 1), whole},
-		{"the listening line between two lines", whole + listening + whole, whole + whole},
-		{"the text form's listening line", strings.Replace(trace, "%s", lines(t, "text.stderr")[3]+"\n", 1), strings.Replace(trace, "%s", lines(t, "text.stderr")[3]+"\n", 1)},
-		{"the listening line with text after it", strings.Replace(trace, "%s", strings.TrimSuffix(listening, "\n")+" x\n", 1), strings.Replace(trace, "%s", strings.TrimSuffix(listening, "\n")+" x\n", 1)},
-		{"a last listening line with no newline", whole + strings.TrimSuffix(listening, "\n"), whole + strings.TrimSuffix(listening, "\n")},
+		{"slog's text line inside a collection's line", inside(text + "\n"), whole},
+		{"slog's JSON line inside a collection's line", inside(slogJSON + "\n"), whole},
+		{"the Cloud form's line inside a collection's line", inside(cloud + "\n"), whole},
+		{"a line of each form between two lines", whole + text + "\n" + slogJSON + "\n" + cloud + "\n" + whole, whole + whole},
+		{"slog's text line with a word that is no field after it", inside(text + " x\n"), inside(text + " x\n")},
+		{"slog's JSON line with text after its object", inside(slogJSON + " x\n"), inside(slogJSON + " x\n")},
+		{"the Cloud form's line with text after its object", inside(cloud + " x\n"), inside(cloud + " x\n")},
+		{"a last text line with no newline", whole + text, whole + text},
+		{"a last Cloud line with no newline", whole + cloud, whole + cloud},
 	} {
-		if got := dispatchlog.WithoutCloudLines(row.text); got != row.want {
-			t.Errorf("%s: WithoutCloudLines gives\n%q, want\n%q", row.what, got, row.want)
+		if got := dispatchlog.WithoutServerLines(row.text); got != row.want {
+			t.Errorf("%s: WithoutServerLines gives\n%q, want\n%q", row.what, got, row.want)
 		}
 	}
 }

@@ -66,17 +66,12 @@ var liveHeapServerEnv = []string{
 // mebibytes (the runtime writes "MB" for 1<<20 bytes).
 var gctraceLine = regexp.MustCompile(`gc (\d+) @[^\n]*? (\d+)->(\d+)->(\d+) MB, \d+ MB goal`)
 
-// slogLine is one line slog writes whole on the server's stderr: the default logger's text, from
-// its time= on (main's slog.NewTextHandler), or the JSON of a writer with a handler of its own,
-// from its time and level on. Either can land between the runtime's writes of a collection's
-// line, as can a line in logging.NewCloudHandler's form (dispatchlog.WithoutCloudLines), so
-// collections drops each before it reads that line.
-var slogLine = regexp.MustCompile(`(?:time=\d{4}-\d\d-\d\dT|\{"time":"\d{4}-\d\d-\d\dT[^"\n]*","level":)[^\n]*\n`)
-
-// collections are the collections output's trace lines report, in order.
+// collections are the collections output's trace lines report, in order. A line of the server's
+// log, in any of its forms, can land between the runtime's writes of a collection's line
+// (dispatchlog.WithoutServerLines), so collections cuts each out before it reads that line.
 func collections(output string) ([]collection, error) {
 	var found []collection
-	for _, match := range gctraceLine.FindAllStringSubmatch(slogLine.ReplaceAllString(dispatchlog.WithoutCloudLines(output), ""), -1) {
+	for _, match := range gctraceLine.FindAllStringSubmatch(dispatchlog.WithoutServerLines(output), -1) {
 		number, err := strconv.Atoi(match[1])
 		if err != nil {
 			return nil, fmt.Errorf("read collection %q: %w", match[1], err)

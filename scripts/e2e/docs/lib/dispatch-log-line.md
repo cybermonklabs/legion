@@ -3,15 +3,17 @@
 The one reader of the lines a Dispatch server writes to stderr, which the drivers under `scripts/e2e` and their libraries share.
 
 ```ts
-import { dispatchJsonLogLine, dispatchLogLine } from "./dispatch-log-line";
+import { dispatchJsonLogLine, dispatchLogLine, wholeNumber } from "./dispatch-log-line";
 
 const stop = dispatchJsonLogLine(line); // { severity, message, fields } or undefined
 const request = dispatchLogLine(line);
+const elapsed = wholeNumber(stop?.fields.elapsed_ms); // a number, or undefined
 ```
 
 Each reads a line as its severity, its message and its other fields, in any of three forms: slog's text line (`time=… level=… msg="…" key=value`), slog's JSON object (`time`, `level`, `msg`, then each attribute) and the JSON object of `logging.NewCloudHandler` (`time`, `severity`, `message`, then each attribute).
 A line of slog's forms has its `msg` as the message and its `level` as the severity, with slog's `WARN` named `WARNING` as Cloud Logging names it; a text line's values are strings.
 The server's default logger writes slog's text, and its writers with handlers of their own write slog's JSON.
+`wholeNumber` reads a field that holds a whole number in either kind of value: a JSON line's number or a text line's decimal digits, at most `Number.MAX_SAFE_INTEGER`.
 
 `dispatchJsonLogLine` is the reader of this checkout's own server, and reads every form as `dispatchLogLine` does:
 `dispatch-live-stop.ts` reads the stop lines of the three Dispatch processes of its rig, each this checkout's build.

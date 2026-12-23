@@ -226,4 +226,7 @@ func TestTheServerStartHandsEveryConnectionTheSeedItReadOnce(t *testing.T) {
 	for _, name := range []string{"dispatch", "dispatch-agent-stream", "dispatch-ci-intake", "dispatch-ci-record-watch", "dispatch-legion-intake"} {
 		process.awaitLog(t, logLine("envoy nats connected", "name", name))
 	}
+	// A connection started after the others can still block the start on a second read of the
+	// FIFO, so the start must also reach its listening line.
+	process.awaitLog(t, logLine("dispatch: listening"))
 }

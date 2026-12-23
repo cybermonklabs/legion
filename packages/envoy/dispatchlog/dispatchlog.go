@@ -12,9 +12,9 @@ import (
 
 // Line is one log line, read in one of the forms.
 type Line struct {
-	// Level is the line's level as its form writes it: the Cloud form's severity (DEBUG, INFO,
-	// WARNING, ERROR), slog's level (DEBUG, INFO, WARN, ERROR), and "" for a jsonPayload, whose
-	// severity is its entry's.
+	// Level is the line's level in Cloud Logging's words (DEBUG, INFO, WARNING, ERROR) whatever
+	// its form: slog's WARN reads as WARNING. It is "" for a jsonPayload, whose severity is its
+	// entry's.
 	Level string
 	// Message is the line's message: the Cloud form's message, slog's msg.
 	Message string
@@ -45,6 +45,15 @@ func (l Line) Field(name string) (string, bool) {
 		}
 		return string(encoded), true
 	}
+}
+
+// cloudSeverity is slog's level word as Cloud Logging names it, as logging.NewCloudHandler writes
+// it, so a reader compares one word whichever form a line takes.
+func cloudSeverity(slogLevel string) string {
+	if slogLevel == "WARN" {
+		return "WARNING"
+	}
+	return slogLevel
 }
 
 // MemberText is a member's value as text: a string as it is, any other value as its JSON, and ""

@@ -3,7 +3,8 @@ title: Access log
 ---
 ## Access log
 
-Dispatch writes one INFO access-log line when a covered request ends, with no setting to turn it off:
+Dispatch writes one INFO access-log line, `dispatch: request`, when a covered request ends, with no setting to turn it off.
+Each field after the message is an attribute of that line, shown here in slog's text form, as the server writes it:
 
 ```
 time=2026-10-25T05:55:15.446Z level=INFO msg="dispatch: request" method=POST route=/api/v1/issues path=/api/v1/issues caller_kind=session caller=session-0123456789abcdef host=a.example.test address=203.0.113.9 peer=192.0.2.1 user_agent=dispatch-cli/1.0 status=201 elapsed_ms=10 bytes=412 db_ms=6 db_calls=4 db_wait_ms=0 roster_wait_ms=0 github_calls=0 credential=shared-token
@@ -15,7 +16,7 @@ See “Field names in the order write emits them” in [`accesslog.go`](https://
 From `packages/envoy`, run `go doc ./internal/dispatch/accesslog` for the full coverage rules.
 
 A member of a read of several records (`GET /api/v1/reference-reads`, `GET /api/v2/reference-reads`) whose single read answers a server fault (`5xx`) writes a line of its own beside that request's line; the doc comment of `accesslog.Member` says which fields it carries and when it writes none.
-A member whose single read panics ends the read of several as a panicking handler ends its request: that request's line reads `500`, marked `aborted=true`.
+A member whose single read panics ends the read of several as a panicking handler ends its request: that request's line reads `500`, with `aborted` set to `true`.
 
 The live-stream relay also writes agent-stop and late-answer diagnostic lines.
 [`createAgentInterrupt`, `recordLateAgentStop` and `logAgentStop`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/agent_interrupts.go) define their timing, asynchronous registry lookup and withdrawal fields.

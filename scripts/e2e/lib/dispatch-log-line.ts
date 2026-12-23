@@ -59,6 +59,16 @@ function slogLine(line: Readonly<Record<string, unknown>>): DispatchLogLine | un
   return { fields, message: msg, severity: level === "WARN" ? "WARNING" : level };
 }
 
+/** The whole number a line's field holds, a JSON line's number or a text line's decimal digits, at
+ *  most Number.MAX_SAFE_INTEGER; undefined for any other value, a negative or fractional number
+ *  among them. */
+export function wholeNumber(value: unknown): number | undefined {
+  const number = typeof value === "string" && /^\d+$/u.test(value) ? Number(value) : value;
+  return typeof number === "number" && Number.isSafeInteger(number) && number >= 0
+    ? number
+    : undefined;
+}
+
 /** A value slog quoted as Go quotes it, unquoted; one with an escape JSON lacks keeps its text. */
 function goQuoted(value: string): string {
   try {

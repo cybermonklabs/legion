@@ -509,7 +509,7 @@ A pass counts a project from its items again where no pass of this build has cou
 a project created since the last pass, a project whose row another writer touched (`20261101182515`), and every project on the first pass after this release is deployed.
 A pass drains a project's whole queue, every row its own snapshot sees, before it moves `refreshed_at`;
 a change committed after that snapshot waits for the next pass, so no change is applied twice and none is lost.
-Each project a pass changes is logged on a line of its own, with `mode=step` or `mode=full` and how many items it applied.
+Each project a pass changes is logged on a line of its own, with `mode` as `step` or `full` and how many items it applied.
 A word written since the last pass is counted live, at most 50 per check, and a project with no statistics yet starts a refresh of its own in the background and has every word counted live meanwhile.
 
 The result, under `advice.suggestions` (for an ask block, in `advice.decision_block_checks`, one `{block_id, question, suggestions}` per block in document order), always says what the check did.

@@ -3,6 +3,7 @@ load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
+load(":text_reader_files.bzl", "text_reader_files")
 
 # Keep this on Linux: the proof checks which processes own the listening socket via /proc.
 # keep
@@ -200,6 +201,30 @@ bun_test(
         "//packages/test-fixtures:ARCHITECTURE.md",
     ],
     directory = "",
+    script = None,
+)
+
+# Job test-arm64: refuses a raw read of the Dispatch server's text form outside the shared readers
+# (`bun test scripts/text-readers.test.ts` from the root), in every script, test and document but
+# packages/envoy's Go files, which the code-rule analyzer textreaders holds to the same rule. Its
+# data is the files of the whole tree that can hold a reader (text_reader_files), source files alone,
+# and the census of the server's messages; the test imports nothing an install gives.
+text_reader_files(
+    name = "text_reader_files",
+    srcs = ["//:tree"],
+)
+
+bun_test(
+    name = "bun_test_text_readers",
+    srcs = ["text-readers.test.ts"],
+    bun_args = ["scripts/text-readers.test.ts"],
+    data = [
+        "text-readers.ts",
+        ":text_reader_files",
+        "//packages/envoy/internal/lint/textreaders:messages.txt",
+    ],
+    directory = "",
+    install = False,
     script = None,
 )
 

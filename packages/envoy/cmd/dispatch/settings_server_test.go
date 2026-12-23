@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -60,6 +61,17 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			if err == nil || !strings.Contains(err.Error(), name+"="+value) || !strings.Contains(err.Error(), "DISPATCH_LISTEN_FD="+descriptor) {
 				t.Errorf("%s=%s with the socket on %s: err = %v, want a refusal naming both", name, value, address, err)
 			}
+		}
+		// A port its integer rule refuses is judged as unset beside the socket, so the host is still
+		// compared: config check, which collects every refusal, names both settings.
+		problems := settingProblems{logger: slog.New(slog.DiscardHandler)}
+		collectBootConfig(bootEnvironment(map[string]string{"DISPATCH_LISTEN_FD": descriptor, "DISPATCH_PORT": "http", "DISPATCH_LISTEN_HOST": "127.0.0.2"}), &problems)
+		named := map[string]string{}
+		for _, problem := range problems.found {
+			named[problem.Name] = problem.Class
+		}
+		if named["DISPATCH_PORT"] != "invalid" || named["DISPATCH_LISTEN_HOST"] != "conflict" {
+			t.Errorf("DISPATCH_PORT=http beside DISPATCH_LISTEN_HOST=127.0.0.2 with the socket on %s: named %v, want DISPATCH_PORT invalid and DISPATCH_LISTEN_HOST conflict", address, named)
 		}
 		// Port 0, which never names a socket's port, is refused by the port's own bounds, the one
 		// integer rule, before any comparison.

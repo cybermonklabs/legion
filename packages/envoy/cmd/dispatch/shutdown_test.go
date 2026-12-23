@@ -1245,7 +1245,7 @@ func TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget(t *testin
 		t.Errorf("Dispatch did not say it exited because the database stopped answering")
 	}
 	for _, line := range process.serverLines() {
-		if line.Level == "WARN" || line.Level == "WARNING" {
+		if line.Level == "WARNING" {
 			t.Logf("Dispatch logged: %s", line.Raw)
 		}
 	}

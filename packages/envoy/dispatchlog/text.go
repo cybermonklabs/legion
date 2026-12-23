@@ -60,7 +60,7 @@ func TextLine(raw string) (Line, error) {
 		}
 		switch key {
 		case "level":
-			read.Level = value
+			read.Level = cloudSeverity(value)
 		case "msg":
 			read.Message = value
 		default:

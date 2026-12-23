@@ -12,8 +12,8 @@ func ServerLines(output string) []Line {
 	return dispatchlog.ServerLines(output)
 }
 
-// ServerLinesEitherForm reads the lines of a build other than this tree's, in every form, through
-// dispatchlog.ServerLinesEitherForm.
+// ServerLinesEitherForm reads the lines of a build other than this tree's through
+// dispatchlog.ServerLinesEitherForm, which reads every form a build of the server writes.
 func ServerLinesEitherForm(output string) []Line {
 	return dispatchlog.ServerLinesEitherForm(output)
 }

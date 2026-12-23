@@ -59,6 +59,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/storereads"
 	"github.com/sjawhar/envoy/internal/lint/storewriters"
 	"github.com/sjawhar/envoy/internal/lint/testsleep"
+	"github.com/sjawhar/envoy/internal/lint/textreaders"
 	"github.com/sjawhar/envoy/internal/lint/threadwrites"
 	"github.com/sjawhar/envoy/internal/lint/v2rawquery"
 )
@@ -115,6 +116,7 @@ var Analyzers = []*analysis.Analyzer{
 	storereads.Analyzer,
 	storewriters.Analyzer,
 	testsleep.Analyzer,
+	textreaders.Analyzer,
 	threadwrites.Analyzer,
 	v2rawquery.Analyzer,
 }

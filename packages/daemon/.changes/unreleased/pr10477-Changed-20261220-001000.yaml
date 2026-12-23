@@ -1,7 +1,8 @@
 kind: Changed
 body: >-
-  Scratch Dispatch checks read the server's log lines, its readiness and access lines among them,
-  in either form, slog's text or JSON, through the shared public Dispatch log reader.
+  The daemon's live test of role holders over real sessions reads Dispatch's request lines through
+  the public `dispatchlog` reader, which takes every form of a Dispatch server's line: slog's text,
+  slog's JSON and the Cloud form.
 time: 2026-12-20T00:10:00Z
 custom:
   Issue: pr10477
