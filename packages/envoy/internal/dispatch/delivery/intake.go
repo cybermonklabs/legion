@@ -1,5 +1,5 @@
 // Intake (LEGION-567): a Dispatch server consumer of the GitHub events Envoy already relays over
-// NATS (every kind of GitHub's lane but ci and stream, githubIntakeSubjects), for live updates
+// NATS (githubIntakeSubjects, including merge_conflict from Event Streams), for live updates
 // between the five-minute reconcile's passes.
 // Every write here goes through the same upsert functions reconcile uses (store.go), so a NATS
 // redelivery or a reconcile re-reading the same fact is a no-op, not a duplicate. A GitHub call
@@ -70,11 +70,11 @@ const IntakeCaller = "webhook_intake"
 // Intake handles the GitHub App's PR, workflow-run and branch-push envelopes. intakeKey decides
 // before decoding which subjects it wants: notifications.github.<owner>.<repo>.pr.<n>,
 // .pr.<n>.checks, .workflow.<file>.<action>, .push.branch.<branch> and a GitHub authority event's
-// subject (contracts.IsGitHubAuthorityKind) of every repository; .pr.<n>.review of a repository in
-// the merge window alone; and .merge_group of one in the window or in DISPATCH_MERGE_GROUP_CANCELS.
-// Other subjects, including jobs and tag pushes, are acknowledged without decode. A renamed
-// repository's duplicate envelope is dropped if its subject and payload name different
-// repositories.
+// subject (contracts.IsGitHubAuthorityKind) of every repository; .pr.<n>.review and
+// .stream.<n>.merge_conflict of a repository in the merge window alone; and .merge_group of one in
+// the window or in DISPATCH_MERGE_GROUP_CANCELS. Other subjects, including jobs and tag pushes,
+// are acknowledged without decode. The intake drops a renamed repository's duplicate envelope
+// if its subject and payload name different repositories.
 //
 // A PR runs under its subject's repository and number; a branch push runs under its subject's
 // repository; a workflow run uses its payload's repo and run_id. A key runs in delivery order
@@ -91,12 +91,11 @@ type Intake struct {
 	pool   *store.Pool
 	github *githubapp.Client
 	events *events.Broker
-	// windowRepos is the merge window's repositories, whose envelopes route also records for the
-	// window (recordWindowFields); StartIntakes sets it, and empty records none.
+	// windowRepos is the merge window's repositories. applyWindow records events for these
+	// repositories only. StartIntakes sets it; an empty list disables these writes.
 	windowRepos []string
-	// windowCI is the process's reader of the listener's CI record bucket, from which the merge
-	// window's journal takes a check run's completed_at (RecordWindowEvents); StartIntakes sets it
-	// beside windowRepos.
+	// windowCI reads completed_at for check runs from the listener's CI record bucket when
+	// applyWindow writes the journal. StartIntakes sets it beside windowRepos.
 	windowCI CIRecords
 	// cancels is the merge-group cancel's entries (DISPATCH_MERGE_GROUP_CANCELS), whose
 	// repositories' merge group events route records for the cancel (recordMergeGroupCancel);
@@ -154,7 +153,50 @@ func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, l
 	in.heldDurable.beforeTakeOver = func(ctx context.Context) error { return markOpenHeadsOwed(ctx, pool) }
 	in.heldDurable.fallback = deliveryFallbackConfig
 	in.heldDurable.bound = func() { in.records.start(in.hold) }
+	in.heldDurable.createdAtTip = in.recordTipCreateGap
+	in.heldDurable.missed = in.recordMissedGap
 	return in
+}
+
+// recordTipCreateGap records a gap of the merge window's events where a take-over creates the
+// durable at the stream's next message with no start of its own, while the window holds events it
+// applied (merge_window_event_positions): every event between the last the window applied and that
+// message may be lost to it, so each repository owes a cold start. With no window, or before the
+// window applied any event, as at a deployment's first bind, there is nothing to lose.
+func (in *Intake) recordTipCreateGap(ctx context.Context) error {
+	if len(in.windowRepos) == 0 {
+		return nil
+	}
+	_, err := in.pool.Exec(ctx, `
+		insert into merge_window_event_gaps (repo, reason, recorded_at)
+		select null, $1, clock_timestamp() where exists (select from merge_window_event_positions)`,
+		"the delivery durable was created at the stream's next message with no start of its own")
+	return err
+}
+
+// windowMissedGapWait bounds the write of a gap the delivery's NumPending showed
+// (recordMissedGap), which runs off the subscription's callback.
+const windowMissedGapWait = 10 * time.Second
+
+// recordMissedGap records a gap of the merge window's events where the delivery durable lost
+// missed messages between its deliveries at stream sequences after and at (intakeDelivery.
+// checkMissed): a purge, an expiry or a loss took messages its filters held before it delivered
+// them, which may be window events, so each repository owes a cold start. It writes on a goroutine
+// of its own, under windowMissedGapWait, so the subscription's callback does not wait on the
+// database, and logs the loss at ERROR whether or not the write succeeds: a write that fails
+// leaves the loss to the slow reconcile (windowColdReadAge). With no window it records nothing.
+func (in *Intake) recordMissedGap(missed, after, at uint64) {
+	if len(in.windowRepos) == 0 {
+		return
+	}
+	reason := fmt.Sprintf("the delivery durable lost %d messages its filters held between stream sequences %d and %d: a purge, an expiry or a loss", missed, after, at)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), windowMissedGapWait)
+		defer cancel()
+		err := recordWindowGap(ctx, in.pool, "", reason)
+		in.windowLog().Error("dispatch delivery: the delivery durable lost messages before delivering them; each merge window repository owes a cold start",
+			"missed", missed, "after", after, "at", at, "gap_recorded", err == nil, "error", err)
+	}()
 }
 
 // PushImports is what the intake hands a push of a branch to: the architecture importer
@@ -234,45 +276,43 @@ func (in *Intake) Run(ctx context.Context) {
 	in.records.running.Wait()
 }
 
-// route dispatches one envelope's payload by its kind field: a pull request to
+// route dispatches the payload's kind to the delivery timeline's handlers: a pull request to
 // handlePullRequestEnvelope, a workflow run to routeWorkflowEnvelope, a push to
-// handlePushEnvelope, a settlement of a pull request's checks to handleChecksEnvelope, and no
-// other kind to a handler of the delivery timeline. It is the whole filter but the durable's:
-// the durable is handed every GitHub notification on the bus but the copies of CI deliveries
-// (githubIntakeSubjects), CI settlements and comments among them, and an envelope with no payload,
-// which a NATS user granted the lane can still put there (the listener's publish route refuses
-// GitHub's lane by name). The
-// payload is decoded once, into its fields, which the handler and the merge window share. An
-// empty payload is discarded before any GitHub call or write; the handlers read only a payload's
-// string fields, as the flat string map they take (flatPayload). settings is what the settings
-// cache holds when the envelope arrives, nil while no delivery_settings row is saved: a pull
-// request is handed to its handler either way, since its head row reads no setting, and so is a
-// completed CI-results run of a repository a project defaults to, which the reader of CI-results
-// runs reads by no setting; every other workflow run is the delivery timeline's alone, so with no
-// settings it is discarded before any GitHub call (routeWorkflowEnvelope). handled reports whether
-// the kind is one route hands to a handler of the delivery timeline, whatever that handler then
-// decides, so deliver records the event's time for a pull request that was not merged or another
-// repository's run as well; with no settings it is false, since the event freshness is a column
-// of the delivery_settings row (RecordEventAt). A push is no delivery fact: route hands it to its
-// handler and answers it not handled, with the handler's error, so it records no issue.deployed and
-// does not move the Delivery page's event freshness. A settlement is none either: its handler marks
-// the issues holding the pull request, with or without settings, and route answers it not handled,
-// with the handler's error. A payload that is not a JSON object, and a kind that is not a string,
-// are errMalformedPayload.
+// handlePushEnvelope and a settlement of a pull request's checks to handleChecksEnvelope.
+// The generation 4 durable takes CI settlements and comments but not copies of CI deliveries.
+// Of GitHub's Event Streams subjects it takes only stream.<number>.merge_conflict
+// (githubIntakeSubjects). intakeKey filters what the durable delivers before route sees it.
+// The payload is decoded once here, into fields the handler and merge window share. An envelope
+// with no payload goes directly to applyWindow. The delivery handlers read only the payload's
+// string fields (flatPayload). settings is what the cache holds when the envelope arrives, nil
+// while no delivery_settings row is saved. A pull request goes to its handler either way, since its
+// head row needs no setting. The reader of CI-results runs also needs no setting for a completed
+// run of a repository a project defaults to. Every other workflow run is the delivery timeline's
+// alone, so with no settings it is discarded before any GitHub call (routeWorkflowEnvelope).
+// handled reports whether route handed the kind to a handler of the delivery timeline, whatever
+// the handler then decided. deliver therefore records the event's time for a pull request that
+// was not merged or a run from another repository. With no settings, handled is false, since
+// event freshness is a column of delivery_settings (RecordEventAt). A push is no delivery fact:
+// route sends it to its handler and returns not handled with the handler's error. It records no
+// issue.deployed and does not move the Delivery page's event freshness. For a settlement, the
+// handler marks the issues holding the pull request with or without settings, and route returns
+// not handled with the handler's error. A payload that is not a JSON object or a kind that is
+// not a string produces errMalformedPayload.
 //
-// Every envelope is then handed to the merge window (recordWindowFields), which records a pull
-// request's, a push's, a review's, a checks settlement's and a merge group's facts for its
-// repositories (windowRepos), with the approval check of the intake's Attributor
-// (WithApprovalCheck), whose run a settlement may ask the window's reconcile to read, and ignores
-// every other kind and repository. It comes after the handler, so the head row the window reads
-// is this event's. None of its facts is a delivery fact, so a review, a settlement and a merge
-// group are answered not handled. Most window write failures are logged without changing the
-// answer, and the reconcile repairs them. A failed base invalidation (errWindowBasePushNotRecorded)
-// is handed back because a reconcile read cannot recover it. The intake journals GitHub events
-// after writing their facts (RecordWindowEvents), so a pass the journal wakes can read them.
-// The journal takes the previous base branch (windowFormerBase) and, for a queue move, GitHub's
-// event time from the intake's App client. A journal write or read that fails is logged, and
-// nothing writes its rows again.
+// route calls applyWindow after any delivery handler returns, even if the handler did not write
+// the head row. The window handles pull requests, pushes, reviews, checks settlements and merge
+// groups for its configured repositories. It uses GitHub's body for pull requests, reviews and
+// pushes when present, and the payload when there is no supported body. A merge_conflict queues a
+// read of its pull request rather than recording a mergeability answer. A checks settlement can
+// also ask the reconcile to read the Attributor's approval check (WithApprovalCheck). These window
+// writes are not delivery timeline facts.
+//
+// applyWindowSource writes the facts, journal rows, repair requests and stream position with the
+// merge_window claim in one transaction. The intake does not write the journal separately. For a
+// queue move, it reads GitHub's time of the move before starting that transaction. deliver hands
+// back an errWindowNotRecorded until the retry cap, then attempts to park the event. A successful
+// park can commit the claim without applying the event's facts. A failed park is logged but does
+// not stop acknowledgement at the cap (windowNotRecorded).
 //
 // A merge group of a repository of the merge-group cancel's (cancels) is then recorded for the
 // cancel (recordMergeGroupCancel), under the envelope's dedupe key and delivery GUID, which is why
@@ -305,7 +345,7 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 	ctx = withDeliveryID(ctx, envelope.SourceEventID)
 	raw := envelope.Payload
 	if raw == "" {
-		return false, nil
+		return false, in.applyWindow(ctx, envelope, nil, nil)
 	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(raw), &fields); err != nil {
@@ -333,7 +373,7 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 		contracts.GitHubAuthorityKindInstallationRepositories, contracts.GitHubAuthorityKindAuthorization:
 		return false, in.applyGitHubAuthority(ctx, envelope, payload["repo"])
 	default:
-		return false, nil
+		return false, in.applyWindow(ctx, envelope, payload, fields)
 	}
 	if handle != nil {
 		var wrote bool
@@ -343,27 +383,14 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 		}
 		handled = settings != nil
 	}
-	if len(in.windowRepos) != 0 {
-		formerBase, baseErr := windowFormerBase(ctx, in.pool, in.windowRepos, payload)
-		if _, windowErr := recordWindowFields(ctx, in.pool, in.windowRepos, in.attributor.approvalCheck, payload, fields); windowErr != nil {
-			if errors.Is(windowErr, errWindowBasePushNotRecorded) {
-				err = errors.Join(err, windowErr)
-			} else {
-				in.tuning.log.Error("dispatch delivery: record the merge window's facts; the window's reconcile repairs them",
-					"kind", kind, "error", windowErr)
-			}
-		}
-		if journalErr := errors.Join(baseErr, RecordWindowEvents(ctx, in.pool, in.github, in.windowCI, in.windowRepos, payload, fields, formerBase)); journalErr != nil {
-			in.tuning.log.Error("dispatch delivery: journal the merge window's GitHub events", "kind", kind, "error", journalErr)
-		}
-	}
+	windowErr := in.applyWindow(ctx, envelope, payload, fields)
 	switch {
 	case kind == "merge_group" && len(in.cancels) != 0:
-		err = in.recordMergeGroupCancel(ctx, envelope, payload)
+		err = errors.Join(err, in.recordMergeGroupCancel(ctx, envelope, payload))
 	case kind == "workflow" && len(in.cancels) != 0:
 		in.recordMergeGroupCancelRun(ctx, payload)
 	}
-	return handled, err
+	return handled, errors.Join(err, windowErr)
 }
 
 // handlePushEnvelope takes a push of a branch: it leaves unread each open head row whose close or
@@ -520,14 +547,20 @@ func flatPayload(fields map[string]json.RawMessage) map[string]string {
 	return payload
 }
 
-// githubIntakeSubjects excludes raw CI copies and cipher's Event Streams, the kinds a reader
-// gets only by naming them. Dispatch reads neither; its settlements and webhook deliveries have
-// their own kinds. The subscription callback uses intakeKey to acknowledge unhandled subjects
-// without decoding them, including when the durable uses its generation 2 wildcard fallback.
+// githubIntakeSubjects are the durable's filter subjects: every GitHub event Envoy relays, of every
+// repository, but those of the kinds a reader gets only by naming them
+// (contracts.GithubFiltersWithoutNamedOnly): the copy of each CI delivery that GitHub's lane
+// carries whole under the ci kind, the busiest kinds of the lane, and GitHub's Event Streams
+// events under the stream kind, of which it names merge_conflict alone, for the merge window
+// (applyWindow; consumer generation 4). The subscription callback uses intakeKey to identify
+// wanted messages and acknowledges messages with unhandled subjects without decoding them. route
+// decides what to do with the rest.
 //
 // The durable uses multi-filter consumers. The server version requirement is natsversion's
 // (natsversion.FixedReleases).
-var githubIntakeSubjects = contracts.GithubFiltersWithoutNamedOnly(contracts.GithubTopicPrefix + "*.*")
+var githubIntakeSubjects = append(contracts.GithubFiltersWithoutNamedOnly(contracts.GithubTopicPrefix+"*.*"),
+	contracts.GithubTopicPrefix+"*.*.stream.*.merge_conflict",
+	contracts.GithubTopicPrefix+"*.*."+contracts.GithubReadinessKind)
 
 // intakeMessageTimeout bounds how long one envelope's own handling may take -- its GitHub calls
 // (a pull request plus its commit pages, or a workflow run plus its jobs pages, each with this
@@ -604,11 +637,9 @@ const deliveryFallbackGeneration = 2
 // creates the durable with it while the connection's grant refuses config (heldDurable.fallback),
 // as a grant from before generation 3 does: it admits only a create that names its filter in its
 // subject, and a consumer of several filter subjects is created on a subject naming none
-// (natsgrant.Dispatch). Under it the durable hears the kinds a reader gets only by naming them too,
-// the copies of CI deliveries and GitHub's Event Streams events, which the intake acknowledges
-// unread (intakeKey wants no ci or stream subject), as it did at generation 2, and a reader of the
-// durable's filters sees that it takes them. A build of generation 2 keeps such a
-// durable as its own.
+// (natsgrant.Dispatch). Under it the durable also receives the CI delivery copies and all of
+// GitHub's Event Streams events. intakeKey still wants only merge_conflict from Event Streams,
+// and only for a window repository. A build of generation 2 keeps this durable as its own.
 func deliveryFallbackConfig(config natsgo.ConsumerConfig) natsgo.ConsumerConfig {
 	config.FilterSubject = contracts.GithubTopicPrefix + ">"
 	config.FilterSubjects = nil
@@ -621,7 +652,7 @@ func deliveryFallbackConfig(config natsgo.ConsumerConfig) natsgo.ConsumerConfig 
 // consumerGenerationKey metadata. A take-over that finds a durable of a higher generation
 // creates it again, or keeps it, with the deployed config rather than this build's
 // (takeOverConfig), so while two builds run, the older one never reverts what the newer one set.
-const consumerConfigGeneration = 3
+const consumerConfigGeneration = 5
 
 // consumerGenerationKey is the consumer metadata key that holds the generation of its config. A
 // durable without it was last created by a build before generations: generation 0.
@@ -653,15 +684,15 @@ func consumerGenerationMetadata() map[string]string {
 // passed (intakeDelivery.handBack), as the stop's own hand-backs are, and the message is then
 // the next holder's take-over to hand over.
 //
-// The messages below are also handed back, for as many deliveries as the bound allows,
-// when their writes fail. One is a pull request's envelope whose head row could
+// The other messages it does not acknowledge, for as many deliveries as the bound below allows,
+// are two whose write nothing else makes. One is a pull request's envelope whose head row could
 // not be stored at all (ErrHeadNotStored, handlePullRequestEnvelope): no reconcile pass catches
 // that up, because the passes read only the rows a write left unread (ListStalePullRequestHeads),
 // so an acknowledged envelope loses that pull request's head, or the move of it, until its next
 // event, and with it every `before_merge` result measured against it. The write claims the
 // envelope's delivery in its own transaction before it writes anything (claimEffect,
 // effectPullRequestHead), so a redelivery of an envelope whose write had in fact landed writes
-// nothing, and one whose write did not land writes it whole. The next is a settlement of a pull
+// nothing, and one whose write did not land writes it whole. The other is a settlement of a pull
 // request's checks whose issues could not be marked owed (errCheckStatesNotMarked,
 // handleChecksEnvelope): no table stores an open head's CI run, so no other write marks the issues
 // when a run concludes, and an acknowledged settlement leaves the state of a check CI proves as it
@@ -680,10 +711,6 @@ func consumerGenerationMetadata() map[string]string {
 // sync covers unread for an hour, so an acknowledged push would leave its source's model behind
 // the branch for that hour. The importer recorded nothing for the push, and a redelivery runs the
 // push's check of lost closes again (Attributor.LeaveClosedHeadsUnread).
-//
-// A failed mark of a base branch rewrite, creation or deletion (errWindowBasePushNotRecorded)
-// is handed back under the same bound. A reconcile read cannot tell that a list became stale
-// while the pull request's head and base branch name stayed the same.
 //
 // A merge, or a settlement of a merged head, whose final head's CI runs the intake could not keep
 // (errMergedHeadCINotKept, keepMergedHeadCI) is handed back the same way, under the same bound:
@@ -737,9 +764,10 @@ func consumerGenerationMetadata() map[string]string {
 // made, and nothing else calls deliver.
 func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	msg, handling := message.msg, d.handling
-	// notStored requests a delayed hand-back for writes with the retry bound (notStoredHandBack),
-	// including a base branch invalidation (errWindowBasePushNotRecorded).
-	// Authority failures follow the uncapped WARN/ERROR rule above. Every other path acknowledges.
+	// notStored requests a delayed hand-back. Head and merge-group writes, a settlement's mark
+	// of its issues' check states, and a merged head's stored runs are capped (notStoredHandBack).
+	// At the merge window retry cap, windowNotRecorded attempts to park the event. A failed
+	// park is logged but does not stop acknowledgement. Authority failures are uncapped.
 	notStored := false
 	defer func() {
 		if handling.Err() != nil {
@@ -755,20 +783,29 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	}()
 	ctx, cancel := in.clock.WithTimeout(githubrate.WithCaller(handling, IntakeCaller), in.tuning.messageTimeout)
 	defer cancel()
+	if meta, err := msg.Metadata(); err == nil {
+		ctx = withStreamSeq(ctx, meta.Sequence.Stream)
+	}
 
 	envelope := message.envelope
 	if envelope == nil {
 		decoded, err := decodeEnvelope(msg.Data)
 		if err != nil {
 			in.tuning.log.Error("dispatch delivery: decode envelope", "subject", msg.Subject, "error", err)
+			notStored = in.windowUndecodable(ctx, msg.Subject, err)
 			return
 		}
 		envelope = &decoded
 	}
 	handled, err := in.route(ctx, in.settings.Load(), envelope)
+	if errors.Is(err, errWindowNotRecorded) {
+		notStored = in.windowNotRecorded(withDeliveryID(ctx, envelope.SourceEventID), msg, err)
+		return
+	}
 	switch {
 	case errors.Is(err, errMalformedPayload):
 		in.tuning.log.Error("dispatch delivery: decode envelope payload", "subject", msg.Subject, "error", err)
+		notStored = in.windowUndecodable(ctx, msg.Subject, err)
 		return
 	case errors.Is(err, ErrHeadNotStored):
 		notStored = in.notStoredHandBack(msg, err,
@@ -784,12 +821,6 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	case errors.Is(err, errGitHubAuthorityNotApplied):
 		notStored = true
 		in.logGitHubAuthorityHandBack(msg, err, envelope.SourceEventID)
-		return
-	case errors.Is(err, errWindowBasePushNotRecorded):
-		notStored = in.notStoredHandBack(msg, err,
-			"dispatch delivery: could not record the base branch move; the old file lists stay current until the head or base name changes or a later event invalidates them",
-			"dispatch delivery: base branch move was not recorded; handing the envelope back",
-			"delivery_guid", envelope.SourceEventID)
 		return
 	case errors.Is(err, errCheckStatesNotMarked):
 		notStored = in.notStoredHandBack(msg, err,
@@ -819,7 +850,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 
 // notStoredHandBack reports whether deliver hands msg back, an envelope whose write failed with
 // err (ErrHeadNotStored, errMergeGroupNotRecorded, errCheckStatesNotMarked, errPushNotHandedOver,
-// errMergedHeadCINotKept, errWindowBasePushNotRecorded). It returns false after the delivery bound
+// errMergedHeadCINotKept). It returns false after the delivery bound
 // (headWriteMaxDeliveries), logging ERROR, and true before then, logging WARN. In both lines,
 // fields follow the subject.
 func (in *Intake) notStoredHandBack(msg *natsgo.Msg, err error, spent, handBack string, fields ...any) bool {

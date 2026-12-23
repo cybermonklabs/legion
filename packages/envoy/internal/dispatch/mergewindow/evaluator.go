@@ -876,6 +876,7 @@ func fingerprintOf(build string, s Snapshot) string {
 	// read_at moves at every complete read, and hashing it would judge every repository again at
 	// each.
 	s.readAt = nil
+	s.GitHubReadinessCompleteAt = nil
 	if s.QueueCap == 0 {
 		s.Queue, s.QueueUnread = nil, ""
 	} else {
@@ -888,6 +889,8 @@ func fingerprintOf(build string, s Snapshot) string {
 	s.PullRequests = slices.Clone(s.PullRequests)
 	for k := range s.PullRequests {
 		s.PullRequests[k].Rank.Priority = nil
+		// The evaluator does not use the independently recorded readiness facts yet.
+		s.PullRequests[k].GitHubReadiness = nil
 	}
 	encoded, err := json.Marshal(struct {
 		Build         string

@@ -88,6 +88,11 @@ type intakeDelivery struct {
 	// tuning is the intake's own (heldDurable.tuning): its stop's waits, its calls' wait and the
 	// steps a test hooks.
 	tuning *intakeTuning
+	// missed reports messages the durable lost (heldDurable.missed, checkMissed), nil for none.
+	// Only the subscription's callback reads and writes lastStream and lastPending.
+	missed      func(missed, after, at uint64)
+	lastStream  uint64
+	lastPending uint64
 }
 
 // intakeMessage is one message on its way to its key's handler, with its envelope when keying
@@ -119,7 +124,7 @@ func (d *heldDurable) subscribe(deliverSubject string) (*natsgo.Subscription, er
 	handling, abandon := context.WithCancel(context.Background())
 	delivery := &intakeDelivery{
 		nats: d.nats, key: d.key, hold: d.hold, holdClock: d.holdClock, settled: d.settled, subject: deliverSubject,
-		handling: handling, abandon: abandon, clock: d.clock, sealedSignal: make(chan struct{}), tuning: d.tuning,
+		handling: handling, abandon: abandon, clock: d.clock, sealedSignal: make(chan struct{}), tuning: d.tuning, missed: d.missed,
 	}
 	delivery.keys = newKeyedRunner(func(message intakeMessage) {
 		if message.work != nil {
@@ -698,8 +703,9 @@ func (d *intakeDelivery) acknowledge(msg *natsgo.Msg) {
 // on the durable's messages, and the server redelivers them to the next holder, or, once that
 // deadline has passed, the next holder's take-over hands them over instead (handBack); a subject
 // the intake's key does not want is acknowledged; and any other message goes to its key's handler
-// (deliver).
+// (deliver). Each message is first checked for messages the durable lost (checkMissed).
 func (d *intakeDelivery) receive(msg *natsgo.Msg) {
+	d.checkMissed(msg)
 	if d.stopping.Load() || !d.holdCovers() {
 		d.giveBack(msg)
 		return
@@ -712,6 +718,23 @@ func (d *intakeDelivery) receive(msg *natsgo.Msg) {
 	if !d.keys.run(key, intakeMessage{msg: msg, envelope: envelope, key: key}) {
 		d.giveBack(msg)
 	}
+}
+
+// checkMissed reports each fall in NumPending greater than the one message delivered between
+// first deliveries in stream order. A purge, expiry, or loss can remove more than one message.
+// Redeliveries and messages without metadata do not count. The callback must not block.
+func (d *intakeDelivery) checkMissed(msg *natsgo.Msg) {
+	if d.missed == nil {
+		return
+	}
+	meta, err := msg.Metadata()
+	if err != nil || meta.NumDelivered != 1 || meta.Sequence.Stream <= d.lastStream {
+		return
+	}
+	if d.lastStream != 0 && meta.NumPending+1 < d.lastPending {
+		d.missed(d.lastPending-1-meta.NumPending, d.lastStream, meta.Sequence.Stream)
+	}
+	d.lastStream, d.lastPending = meta.Sequence.Stream, meta.NumPending
 }
 
 // holdCovers reports whether the hold this delivery delivers under has not passed its loss
@@ -767,17 +790,15 @@ func (d *intakeDelivery) mayAnswer() bool {
 // (contracts.GithubPushSubject); a GitHub authority event's, whose kind is the last segment
 // (contracts.IsGitHubAuthorityKind), keyed with its repository's subject, so one repository's
 // events are handled in order; for a repository of windowRepos (DISPATCH_MERGE_WINDOW_REPOS)
-// alone, the merge window's pull request review, pr.<n>.review; and, for a repository of
-// windowRepos or of cancels (DISPATCH_MERGE_GROUP_CANCELS), either list alone being enough, a
-// merge group's, merge_group, keyed by its repository. A settlement and a review are keyed with
-// the pull request, so one pull request's events are handled in order: the settlement's mark reads
-// the head row the pull request's own envelopes write, so it runs after the ones that arrived
-// before it and never beside them. Every other subject -- comments and mentions (pr.<n>.comment
-// and pr.<n>.mention carry other kinds, contracts' githubTopic), issues, a push of a tag
-// (push.tag.<tag>), job events, the window's review subjects of any other repository or with the
-// window off, and a merge group of a repository neither list names -- is not wanted, and is
-// decided with no decode at all, so it holds none of the intake's in-flight slots
-// (intakeMaxAckPending).
+// alone, the merge window's pull request review, pr.<n>.review, and GitHub's Event Streams
+// merge_conflict, stream.<n>.merge_conflict; and, for a repository of windowRepos or of cancels
+// (DISPATCH_MERGE_GROUP_CANCELS), a merge group's merge_group, keyed by its repository.
+// Settlements, reviews and merge_conflict share the pull request's key. A settlement reads the
+// head row the pull request's own envelopes write, so it runs after the ones that arrived before
+// it, not beside them. A merge_conflict queues a window repair instead of writing a mergeability
+// answer (applyWindow). Every other subject -- comments and mentions, issues, tag pushes, job
+// events, other Event Streams subjects, a window-only subject of a repository outside the window,
+// or a merge group of a repository neither list names -- is rejected without decoding.
 //
 // Every wanted message is decoded, and one whose subject names a repository other than the one
 // its payload names is not wanted. That message is the second copy the listener publishes of a
@@ -822,7 +843,9 @@ func intakeKey(msg *natsgo.Msg, windowRepos []string, cancels []cancel.Entry) (k
 	workflow := tokens[4] == "workflow" && len(tokens) == 7
 	branchPush := tokens[4] == "push" && len(tokens) == 7 && tokens[5] == "branch"
 	authority := len(tokens) == 5 && contracts.IsGitHubAuthorityKind(tokens[4])
-	if !pullRequest && !mergeGroup && !workflow && !branchPush && !authority {
+	mergeConflict := window && tokens[4] == "stream" && len(tokens) == 7 && tokens[6] == "merge_conflict"
+	readiness := window && len(tokens) == 5 && tokens[4] == contracts.GithubReadinessKind
+	if !pullRequest && !mergeGroup && !workflow && !branchPush && !authority && !mergeConflict && !readiness {
 		return "", nil, false
 	}
 	decoded, err := decodeEnvelope(msg.Data)
@@ -851,12 +874,14 @@ func intakeKey(msg *natsgo.Msg, windowRepos []string, cancels []cancel.Entry) (k
 // run. It is built where it is returned, so a message pays for the one key it is handled under.
 func subjectKey(subject string, tokens []string) string {
 	switch tokens[4] {
-	case "pr":
+	case "pr", "stream":
 		return "pr " + tokens[2] + "/" + tokens[3] + "#" + tokens[5]
 	case "push":
 		return "push " + tokens[2] + "/" + tokens[3]
 	case "merge_group":
 		return "merge_group " + tokens[2] + "/" + tokens[3]
+	case contracts.GithubReadinessKind:
+		return "readiness " + tokens[2] + "/" + tokens[3]
 	case contracts.GitHubAuthorityKindRepository, contracts.GitHubAuthorityKindInstallation,
 		contracts.GitHubAuthorityKindInstallationRepositories, contracts.GitHubAuthorityKindAuthorization:
 		return "github_authority " + tokens[2] + "/" + tokens[3]

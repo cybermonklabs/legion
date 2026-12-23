@@ -69,9 +69,21 @@ const windowQueueEntryUnnamed = "GitHub answered an entry of the merge queue wit
 // reads the queue, or until GitHub's own wait after a rate limit if that is later. A read that
 // answers takes that mark and cause off each row whose move an event recorded after the read
 // began: the move waits for the next read, and an earlier read's failure is no answer about it.
-func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *windowPassCost) (read windowQueue, err error) {
+func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *windowPassCost) (windowQueue, error) {
+	return r.readWindowQueue(ctx, repo, cost, true)
+}
+
+// readQueueForCoverage requires a complete read of the queue and its base but makes no
+// writes, including on failure. The ordinary reconcile owns queue state.
+func (r *WindowReconcile) readQueueForCoverage(ctx context.Context, repo windowRepo, cost *windowPassCost) (windowQueue, error) {
+	return r.readWindowQueue(ctx, repo, cost, false)
+}
+
+// readWindowQueue shares the queue traversal. In recording mode it also answers queued
+// moves and records the queue, or marks the old answers unread if the traversal failed.
+func (r *WindowReconcile) readWindowQueue(ctx context.Context, repo windowRepo, cost *windowPassCost, record bool) (read windowQueue, err error) {
 	defer func() {
-		if err == nil {
+		if err == nil || !record {
 			return
 		}
 		delay := WindowReconcileInterval
@@ -98,7 +110,7 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 		}
 		err = errors.Join(err, writeErr)
 	}()
-	queued := map[int]string{}
+	var queued map[int]string
 	groups := []string{}             // never nil: a nil slice is SQL null, which would prune no group
 	recorded := []windowQueueEntry{} // never nil: a nil slice is SQL null, which the column refuses
 	everyPull, everyHead := true, true
@@ -106,8 +118,11 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 	// it counts a move whose transaction has not committed yet, and that move's event reached
 	// Dispatch before the query below reaches GitHub.
 	var answered int64
-	if err := r.pool.QueryRow(ctx, `select case when is_called then last_value else 0 end from merge_window_queue_requests`).Scan(&answered); err != nil {
-		return read, err
+	if record {
+		queued = make(map[int]string)
+		if err := r.pool.QueryRow(ctx, `select case when is_called then last_value else 0 end from merge_window_queue_requests`).Scan(&answered); err != nil {
+			return read, err
+		}
 	}
 	var cursor *string
 	for {
@@ -161,21 +176,27 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 		}
 		entries := data.Repository.Queue.Entries
 		for _, entry := range entries.Nodes {
-			record := windowQueueEntry{Position: entry.Position, State: entry.State}
+			item := windowQueueEntry{Position: entry.Position, State: entry.State}
 			if entry.Pull != nil && entry.Pull.Head != "" {
-				queued[entry.Pull.Number] = entry.Pull.Head
-				record.Number, record.Head = entry.Pull.Number, entry.Pull.Head
+				item.Number, item.Head = entry.Pull.Number, entry.Pull.Head
+				if record {
+					queued[item.Number] = item.Head
+				}
 			} else {
 				everyPull = false
 				cost.queueEntriesUnread++
 			}
 			if entry.Head != nil {
-				groups = append(groups, entry.Head.OID)
-				record.Group = entry.Head.OID
-			} else if (entry.State != mergewindow.QueuedState && entry.State != "UNMERGEABLE") || record.Number == 0 {
+				item.Group = entry.Head.OID
+				if record {
+					groups = append(groups, item.Group)
+				}
+			} else if (entry.State != mergewindow.QueuedState && entry.State != "UNMERGEABLE") || item.Number == 0 {
 				everyHead = false
 			}
-			recorded = append(recorded, record)
+			if record {
+				recorded = append(recorded, item)
+			}
 		}
 		if !entries.PageInfo.HasNextPage {
 			break
@@ -183,6 +204,12 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 		if cursor, err = nextWindowCursor(cursor, entries.PageInfo); err != nil {
 			return read, err
 		}
+	}
+	if !record {
+		if !everyPull || !everyHead || read.branch == "" || read.base == "" {
+			return read, errors.New("the readiness sweep did not read the complete merge queue and its base")
+		}
+		return read, nil
 	}
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
