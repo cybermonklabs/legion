@@ -101,10 +101,16 @@ func (w *workflowRuntime) recordEngineReceipt(ctx context.Context, c supervise.C
 	if err := w.postEngineSessionFact(ctx, attempt, record.SessionRunning, "running"); err != nil {
 		return err
 	}
-	return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, _, err := record.RunSessionAttempt(ctx, tx, attempt.ID, c.Generation, c.Session, w.clockNow())
 		return err
-	})
+	}); err != nil {
+		return err
+	}
+	if attempt.RequestID != "" {
+		w.signalEngineWait()
+	}
+	return nil
 }
 
 func (w *workflowRuntime) recordEngineEnd(ctx context.Context, c supervise.Claim, state, cause string) error {
