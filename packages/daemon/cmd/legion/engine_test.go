@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -15,7 +13,7 @@ import (
 )
 
 func TestEngineEventsCommand(t *testing.T) {
-	t.Parallel()
+	// The command reads its machine identity from the process environment.
 	const valid = `{"event_id":"dispatch-9","event_seq":9,"type":"issue.status_changed","issue_key":"RIG-1","project":"RIG","revision":6,"run_epoch":2,"mode":"a2","mode_epoch":1,"committed_at":"2026-01-01T00:00:00Z","payload":{"old_status":"backlog","new_status":"todo","writer_kind":"person","reason":"direct","request_id":null,"previous_run_epoch":2}}`
 	for _, tc := range []struct {
 		name string
@@ -28,7 +26,7 @@ func TestEngineEventsCommand(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			served := make(chan struct{}, 2)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != "GET" || r.URL.Path != "/api/v2/engine/events" || r.URL.Query().Get("project") != "RIG" || r.URL.Query().Get("after") != "0" || r.Header.Get("Authorization") != "Bearer fixture-daemon" {
+				if r.Method != "GET" || r.URL.Path != "/api/v2/engine/events" || r.URL.Query().Get("project") != "DEMO" || r.URL.Query().Get("after") != "0" || r.Header.Get("Authorization") != "DPoP "+controllerBrokerToken || r.Header.Get("DPoP") == "" {
 					http.Error(w, "wrong event request", http.StatusBadRequest)
 					return
 				}
@@ -37,14 +35,18 @@ func TestEngineEventsCommand(t *testing.T) {
 				fmt.Fprintf(w, `{"events":[%s],"next_after":9}`, tc.wire)
 			}))
 			defer server.Close()
-			file := filepath.Join(t.TempDir(), "dispatch-token")
-			if err := os.WriteFile(file, []byte("fixture-daemon\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			broker := newStubBrokerFixingASession(t, "", "legion-daemon:DEMO")
+			(&operatorMachine{t: t, dir: t.TempDir()}).provesAnIdentity(broker)
+			t.Setenv("AGENT_SECRETS_KEY_DIR", "")
+			config, _ := workflowConfig(t, 1234, "")
+			rewrite(t, config, "https://dispatch.test", server.URL)
 			var stdout, stderr bytes.Buffer
-			code := run(t.Context(), []string{"legion", "engine", "events", "--project", "RIG", "--after", "0", "--dispatch-url", server.URL, "--dispatch-token-file", file}, &stdout, &stderr)
+			code := run(t.Context(), []string{"legion", "engine", "events", "--project", "DEMO", "--after", "0", "--config", config}, &stdout, &stderr)
 			if code != tc.code || len(served) != 1 {
 				t.Fatalf("exit %d, served %d; want %d and one Dispatch read; stdout %q stderr %q", code, len(served), tc.code, &stdout, &stderr)
+			}
+			if sessions := broker.tradedSessions(); len(sessions) != 1 || sessions[0] != "legion-daemon:DEMO" {
+				t.Fatalf("the engine read traded for sessions %v, want the DEMO daemon", sessions)
 			}
 			if tc.code != 0 {
 				if stdout.Len() != 0 || !strings.Contains(stderr.String(), "run_epoch") {
@@ -60,5 +62,16 @@ func TestEngineEventsCommand(t *testing.T) {
 				t.Fatalf("unexpected status event: %+v", event)
 			}
 		})
+	}
+}
+
+func TestEngineEventsDoesNotAcceptBearerOverrides(t *testing.T) {
+	t.Parallel()
+	for _, flag := range []string{"--dispatch-url", "--dispatch-token-file"} {
+		var stdout, stderr bytes.Buffer
+		if code := run(t.Context(), []string{"legion", "engine", "events", flag, "value"}, &stdout, &stderr); code != 2 ||
+			!strings.Contains(stderr.String(), "unknown flag: "+flag) {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q", flag, code, &stdout, &stderr)
+		}
 	}
 }

@@ -2,7 +2,7 @@
 # Needs one CASE argument naming a TestEngineContract subtest; Go, Git, Bun, awk
 # and Python 3; LEGION_TEST_PG_DSN naming loopback PostgreSQL with the Dispatch
 # extensions; network access to fetch the pinned listener and grants, or
-# LIVE_RIG_PREBUILT. See docs/engine-contract.md.
+# LIVE_RIG_PREBUILT. See scripts/e2e/docs/engine-contract.md.
 set -euo pipefail
 
 if [[ $# != 1 || ! $1 =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; then

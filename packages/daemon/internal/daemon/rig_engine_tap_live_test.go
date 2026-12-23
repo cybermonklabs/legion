@@ -136,7 +136,7 @@ func (r *engineContractRig) startTapAt(check bool, name string) *engineTapProces
 	t.Helper()
 	binary := os.Getenv(engineTapBinEnv)
 	if binary == "" {
-		t.Fatalf("%s is unset; run scripts/e2e/engine-contract.sh to prepare the tap", engineTapBinEnv)
+		t.Fatalf("%s is unset; run scripts/e2e/engine-cases.sh dispatch/CASE to prepare the tap", engineTapBinEnv)
 	}
 	path := filepath.Join(r.evidence, name)
 	args := []string{"-url", r.nats.url, "-seed-file", r.nats.engineMonitorSeedFile, "-output", path}

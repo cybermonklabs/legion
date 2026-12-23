@@ -23,7 +23,7 @@ legion config reference	--json bool
 legion controller
 legion controller start	--config string	--daemon-url string
 legion engine
-legion engine events	--after int64	--config string	--dispatch-token-file string	--dispatch-url string	--project string
+legion engine events	--after int64	--config string	--project string
 legion gh	hidden	words unread
 legion git	hidden	words unread
 legion git-credential	hidden	words unread

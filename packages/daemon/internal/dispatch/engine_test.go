@@ -3,6 +3,7 @@ package dispatch
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -66,6 +67,40 @@ func TestPostEngineRequests(t *testing.T) {
 						t.Fatalf("refused request did not keep its reason: %+v", got)
 					}
 				})
+			}
+		})
+	}
+}
+
+func TestPostEngineRequestRejectsUnrelatedAndUncommittedAnswers(t *testing.T) {
+	t.Parallel()
+	const id = "00000000-0000-4000-8000-000000000001"
+	const otherID = "00000000-0000-4000-8000-000000000002"
+	for _, tc := range []struct {
+		name, body string
+		status     int
+	}{
+		{"different request", fmt.Sprintf(`{"request_id":%q,"request_kind":"session_fact","answer":"committed"}`, otherID), http.StatusOK},
+		{"different kind", fmt.Sprintf(`{"request_id":%q,"request_kind":"obligation","answer":"committed"}`, id), http.StatusOK},
+		{"API refusal", `{"code":"FORBIDDEN","error":"wrong actor"}`, http.StatusForbidden},
+		{"committed with failing HTTP status", fmt.Sprintf(`{"request_id":%q,"request_kind":"session_fact","answer":"committed"}`, id), http.StatusConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			answer, err := New(server.URL, 1, nil).PostEngineSessionFact(t.Context(), "RIG-12", engineevent.EngineSessionFactRequest{RequestID: id})
+			if err == nil || answer.RequestID != "" {
+				t.Fatalf("unusable response produced %+v, %v", answer, err)
+			}
+			if tc.status != http.StatusOK {
+				var httpErr *Error
+				if !errors.As(err, &httpErr) {
+					t.Fatalf("HTTP %d produced %T, want *Error: %v", tc.status, err, err)
+				}
 			}
 		})
 	}

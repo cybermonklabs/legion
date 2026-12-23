@@ -102,7 +102,7 @@ const rateReadingKeyless = "github rate reading: the App is on token_command and
 // and wrote nothing from one that never ran.
 const rateReadingStarts = "github rate reading: reading the GitHub rate counters of each installation of each App the daemon holds a key for"
 
-// tlsTimeouts is the record the daemon writes to its standard error when a call meets `net/http:
+// tlsTimeouts records to standard error when a call meets `net/http:
 // TLS handshake timeout` (tlstimeout.Recorder.Record) through its GitHub REST client
 // (countingTokens), its agent-secrets login's client (secretsBrokerClient), or a client
 // cipherclient.HTTPClient makes once daemonBrokerClient has handed it to RecordBrokerTLSTimeouts:
