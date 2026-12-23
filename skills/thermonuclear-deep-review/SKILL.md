@@ -48,12 +48,6 @@ Report defects still present at the reviewed head from earlier commits of this P
 5. **Intended breakage.** A high-risk effect is not itself a defect when the PR body names it, says who it affects and explains how to undo it.
    Report the effect if the PR body omits any of these details. Also report an effect that removes a safeguard or feature gate.
 
-6. **PR body claims.** Test each safety or correctness claim in the PR body.
-
-   - **Order, not coverage.** After a sanitizer runs, can a later step in the pipeline create or recreate what it neutralized?
-
-   - **Escaping by another program.** If a safety claim relies on another program escaping an input, rate the finding without crediting that escaping.
-
 ## Security Guidelines
 
 Answer each row the change affects, even if it leaves the affected control unchanged.
@@ -85,9 +79,7 @@ Read the discussion only after your own audit and only if you have a Medium or H
 
 1. **Read the discussion.** Use `gh` or `glab` to read both PR comments and review comments, including bots' comments.
 
-2. **Check discussion findings in code.** Include valid findings you missed.
-
-3. **Mark the source.** Mark each finding you learned about from the discussion.
+2. **Mark the source.** Mark each finding you learned about from the discussion.
 
 ## Findings
 
@@ -96,8 +88,6 @@ Read the discussion only after your own audit and only if you have a Medium or H
 - Trace and rate each finding in that order. Give the failure trace, what the failure depends on and the consumer it breaks.
 
 - If you include an unrelated improvement, rate it Minor.
-  For a traced defect the change causes, use Minor only if the defect changes no behavior, hides no error and breaks no gate.
-  Rate other defects Medium unless the evidence supports High impact.
 
 - Put only fixes for Medium or High findings on the must-fix list.
 
