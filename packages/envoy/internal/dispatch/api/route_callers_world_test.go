@@ -351,22 +351,7 @@ func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssu
 	// A command-bar run of alice's own, stopped, as the seed's is P's: a run is read by its person
 	// alone.
 	drive.values["goingRun"] = stoppedGoingRun(t, drive.rig.handler, personalTokenOwnedBy(t, raw, "alice", model.ScopePerson))
-	// A plan of that run, of one row that retitles the drive's issue, which no worker of the world
-	// proposes, so the read of a run's plan has one to answer.
-	if tag, err := raw.Pool.Exec(context.Background(), `
-		with saved as (
-			insert into going_plans (run_id, plan, step, state, summary, version, proposal)
-			values ($1::uuid, 1, 1, 'waiting', 'The caller world''s plan', 'caller-world', '{}')
-			returning run_id, plan
-		)
-		insert into going_plan_rows (run_id, plan, row, change, needs, state, shown)
-		select run_id, plan, 0,
-			json_build_object('tool', 'dispatch_issue_update', 'class', 'field',
-				'arguments', json_build_object('issue', $2::text, 'title', 'A proposed title')),
-			'{}', 'waiting', json_build_object('item', $2::text, 'issue', $2::text)
-		from saved`, drive.values["goingRun"], drive.values["issue"]); err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("seed a plan of alice's run: %v (%v)", tag, err)
-	}
+	seedGoingPlan(t, raw, drive.values["goingRun"], drive.values["issue"])
 	if server.hooks {
 		// The read of a live write's pause waits for a write to park at a pause armed on the spec,
 		// which only the world's hooks read, and answers that none did once its wait is out.
@@ -754,4 +739,26 @@ func (w *callerWorld) projectsOf(t *testing.T) []string {
 		return nil
 	}
 	return slices.DeleteFunc(w.strings(t, `select key from projects order by key`), func(key string) bool { return key == callerOtherProject })
+}
+
+// seedGoingPlan stores a plan of the command-bar run run, of one row that retitles issue, which no
+// worker of a test server proposes, so the read of a run's plan has one to answer. Its proposed
+// title is never applied.
+func seedGoingPlan(t *testing.T, database *store.Store, run, issue string) {
+	t.Helper()
+	tag, err := database.Pool.Exec(context.Background(), `
+		with saved as (
+			insert into going_plans (run_id, plan, step, state, summary, version, proposal)
+			values ($1::uuid, 1, 1, 'waiting', 'A seeded plan', 'seeded', '{}')
+			returning run_id, plan
+		)
+		insert into going_plan_rows (run_id, plan, row, change, needs, state, shown)
+		select run_id, plan, 0,
+			json_build_object('tool', 'dispatch_issue_update', 'class', 'field',
+				'arguments', json_build_object('issue', $2::text, 'title', 'A proposed title')),
+			'{}', 'waiting', json_build_object('item', $2::text, 'issue', $2::text)
+		from saved`, run, issue)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("seed a plan of the run %s: %v (%v)", run, tag, err)
+	}
 }
