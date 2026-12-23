@@ -456,9 +456,19 @@ type ResolutionWrite struct {
 
 // WalkStop is a walk stop, why the census counts nothing in or beneath its function, and what
 // its reason claims of the refusals beneath it (Kind).
+//
+// UnreadWrites, set for a Drops stop whose reason names what it writes, pins by name the code of
+// each function whose item beneath the stop is "<function> writes unread" (Census.Held), a write
+// whose relation the census cannot read, as where a part of its text is built at run time: the
+// reason's word for what such a write writes rests on that code alone. Each pin is the hash of
+// the function's code and of the code that builds each statement its QueryRows build at run time
+// (builtCode.siteCode), or a literal's own code (checker.literalCode). A stop that sets it pins
+// each such function and no other, so an edit of one fails the stop until its reason is read
+// again against the code.
 type WalkStop struct {
-	Reason string
-	Kind   Kind
+	Reason       string
+	Kind         Kind
+	UnreadWrites map[string]string
 }
 
 // Kind is what the reason of a walk or a route stop claims of the refusals beneath it. Each walk
@@ -526,12 +536,14 @@ type ForeignKey struct {
 }
 
 // RouteStop is a stop of the census at a (route, entry) or (route, rule) pair, whose Kind says what
-// its reason claims, as a walk stop's does. Facts are the facts of the code and of the schema its
-// reason leans on. It names no function literal, whose code no pin of it holds (literalStops).
+// its reason claims, and whose UnreadWrites pins what a walk stop's does. Facts are the facts of the
+// code and of the schema its reason leans on. It names no function literal, whose code no pin of it
+// holds (literalStops).
 type RouteStop struct {
-	Reason string
-	Kind   Kind
-	Facts  Facts
+	Reason       string
+	Kind         Kind
+	Facts        Facts
+	UnreadWrites map[string]string
 }
 
 // Callback is an entry of Census.Callbacks: Arg, the index of the callback among the outside call's

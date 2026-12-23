@@ -65,7 +65,7 @@ func (w *writesWalk) edge(callee *node, site writeSite) {
 	if _, resolution := w.table.ResolutionCalls[callee.name]; resolution {
 		if w.judging || w.judged[site.caller] {
 			w.report(site.caller, site.at, "it calls "+callee.name+", which Census.ResolutionCalls admits only on the walk from the capability route's handler, the caller "+
-				"resolution's own: a judge reaches it here, so move the call out of the judge's path")
+				"resolution's own", "a judge reaches it here, so move the call out of the judge's path")
 		}
 		return
 	}
@@ -106,13 +106,18 @@ func (w *writesWalk) arrive(callee *node, site writeSite) {
 	}
 }
 
-// report is a finding of the walk at where in n; the walk beneath a Drops stop or an entry of
-// Census.ValueMethods makes none.
-func (w *writesWalk) report(n *node, where place, message string) {
-	if w.mode == dropsWalk || w.mode == valueWalk {
+// report is a finding of the walk at where in n, whose message is fault, what the walk meets there,
+// and then advice, what to change, after ": ", where it gives any; the tables walk reads the fault
+// alone (tablesOf). Only a walk that reports (walkMode.reports) makes one.
+func (w *writesWalk) report(n *node, where place, fault, advice string) {
+	if !w.mode.reports() {
 		return
 	}
-	w.findings = append(w.findings, finding{at: where.at, site: where.site, check: checkWrites, subject: n.function(), message: message})
+	message := fault
+	if advice != "" {
+		message += ": " + advice
+	}
+	w.findings = append(w.findings, writeFinding{finding: finding{at: where.at, site: where.site, check: checkWrites, subject: n.function(), message: message}, fault: fault})
 }
 
 // placeOf is where pos of n's summary is.
@@ -595,13 +600,14 @@ func (w *writesWalk) throughCall(n *node, at place, call writeSite, arity int) {
 	r := w.gate.run
 	c := writeCall(call)
 	if c == nil {
-		w.report(n, at, "it calls a func value at a call the census keeps no reading of, so the walk of the capability route's writes cannot follow it: "+
+		w.report(n, at, "it calls a func value at a call the census keeps no reading of, so the walk of the capability route's writes cannot follow it",
 			"call the function itself")
 		return
 	}
 	s := r.shapeOf(n, c)
+	// The census's walks word these whole, each its fault and its advice in one.
 	for _, message := range s.faults {
-		w.report(n, at, message)
+		w.report(n, at, message, "")
 	}
 	switch {
 	case s.quiet:
@@ -618,7 +624,7 @@ func (w *writesWalk) throughCall(n *node, at place, call writeSite, arity int) {
 		return
 	case !s.through:
 		w.report(n, at, "it calls "+callText(n, c)+", a func value that holds no function the program names, so the walk of the capability route's writes "+
-			"cannot follow it: call the function itself, or store only functions the program names in what it calls through")
+			"cannot follow it", "call the function itself, or store only functions the program names in what it calls through")
 		return
 	}
 	for _, fn := range append(slices.Clone(s.fns), s.stored...) {
@@ -659,7 +665,7 @@ func (w *writesWalk) unkeptValue(n *node, where place, name string) {
 	census := w.packageName(ref.Path) + "." + ref.Name
 	if !w.unkeptCalls(n, where, ref, census) {
 		w.report(n, where, "it calls a func value that can be "+census+", which no summary keeps or lists as not kept, so the walk of the capability route's writes "+
-			"cannot judge what it runs: call the function itself")
+			"cannot judge what it runs", "call the function itself")
 	}
 }
 
@@ -706,7 +712,7 @@ func (w *writesWalk) moduleInterface(n *node, at place, site *program.CallSite, 
 	c := writeCall(call)
 	if site == nil || c == nil || site.Call.Names.Interface == 0 {
 		w.report(n, at, "it calls "+name+", a method of an interface of the module at a call the program summary keeps no site of, so the walk of the "+
-			"capability route's writes cannot follow it: call a function the program holds")
+			"capability route's writes cannot follow it", "call a function the program holds")
 		return
 	}
 	held := site.Func.Package.Interfaces[site.Call.Names.Interface-1]
@@ -714,7 +720,8 @@ func (w *writesWalk) moduleInterface(n *node, at place, site *program.CallSite, 
 	method, unexported := id[strings.LastIndex(id, ".")+1:], unexportedMethod(held, site.Call.Names.Method)
 	fault := w.c.unlisted(c)
 	if fault != "" {
-		w.report(n, at, fault)
+		// unlisted words its fault and its advice in one, as the census's walks report it.
+		w.report(n, at, fault, "")
 	}
 	module, outside := w.interfaceTypes(held, id)
 	listed, named := w.c.implementers[held.Name]
@@ -723,11 +730,11 @@ func (w *writesWalk) moduleInterface(n *node, at place, site *program.CallSite, 
 	}
 	if missing := slices.DeleteFunc(slices.Clone(listed), w.c.holdsType); fault == "" && len(missing) > 0 {
 		w.report(n, at, "it calls "+name+", whose implementers in Census.Implementers include "+strings.Join(missing, ", ")+", which package api's program does not "+
-			"hold, so the walk cannot follow them: call a function the program holds, or make package api's program hold the type")
+			"hold, so the walk cannot follow them", "call a function the program holds, or make package api's program hold the type")
 	}
 	if len(module)+len(outside) == 0 && !named && !unexported {
 		w.report(n, at, "it calls "+name+", a method of an interface of the module the program makes no value of, which only main wires in, so the walk of the "+
-			"capability route's writes cannot tell what it runs: call a function the program holds, or name the interface in Census.Implementers with its types")
+			"capability route's writes cannot tell what it runs", "call a function the program holds, or name the interface in Census.Implementers with its types")
 	}
 	for _, key := range module {
 		ref := w.methodRef(key, method)
@@ -737,7 +744,7 @@ func (w *writesWalk) moduleInterface(n *node, at place, site *program.CallSite, 
 		census := w.packageName(ref.Path) + "." + ref.Name
 		if !w.unkeptCalls(n, at, ref, census) {
 			w.report(n, at, "it calls "+name+", which runs "+census+", a method no summary keeps or lists as not kept, so the walk of the capability "+
-				"route's writes cannot judge what it runs: call a function the program holds")
+				"route's writes cannot judge what it runs", "call a function the program holds")
 		}
 	}
 	for _, from := range outside {

@@ -205,10 +205,12 @@ const (
 	corpusDrops
 )
 
-// corpusStop is one walk or route stop.
+// corpusStop is one walk or route stop, with the code of each function beneath it that writes what
+// the census cannot read, where its reason names its writes (WalkStop.UnreadWrites).
 type corpusStop struct {
-	kind   corpusKind
-	reason string
+	kind         corpusKind
+	reason       string
+	unreadWrites map[string]string
 }
 
 // corpusCount is one site stop: the refusals of its code it counts, and, for a literal, the hash of
@@ -459,6 +461,24 @@ var corpusTables = map[string]corpusTable{
 			{"api.tablesViewProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to tablesViewPlan, which the judge runs " +
 				"next and holds to the write's position", later: "api.tablesViewPlan", code: "7c58d00e561438cb", holds: map[string]string{
 				"api.tablesViewWrite": "f415f0188f25531e"}},
+			{"api.tablesCopyProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to tablesPlan, which the judge runs " +
+				"next and holds to the write's position", later: "api.tablesPlan", code: "1e966d05876b7fae", holds: map[string]string{
+				"api.tablesCopyWrite": "77662d2d8c14c11e"}},
+			{"api.tablesIntoProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to tablesPlan, which the judge runs " +
+				"next and holds to the write's position", later: "api.tablesPlan", code: "18b716dadf9ec961", holds: map[string]string{
+				"api.tablesIntoWrite": "39eeec1598552a3e"}},
+			{"api.tablesShadowProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to tablesShadowPlan, which the judge " +
+				"runs next and holds to the write's position", later: "api.tablesShadowPlan", code: "a85fe737cdeb94f9", holds: map[string]string{
+				"api.tablesShadowWrite": "55047dd019917867"}},
+			{"api.tablesNestedProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to tablesNestedPlan, which the judge " +
+				"runs next and holds to the write's position", later: "api.tablesNestedPlan", code: "2efcaf26c3b7ab36", holds: map[string]string{
+				"api.tablesNestedJudged": "303426b78615432d", "api.tablesNestedWrite": "5acd4f167ff641b3"}},
+			{"api.tablesUnscannedProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to tablesPlan, which the judge " +
+				"runs next and holds to the write's position", later: "api.tablesPlan", code: "dbab4d17364c810a", holds: map[string]string{
+				"api.tablesUnscannedWrite": "839e41408881d53f"}},
+			{"api.tablesKeyedProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to tablesPlan, which the judge " +
+				"runs next and holds to the write's position", later: "api.tablesPlan", code: "8f4e318de09e6c64", holds: map[string]string{
+				"api.tablesKeyedWrite": "ddd3932529270c72"}},
 			{"api.tablesNeverProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to tablesPlan, which the write " +
 				"makes after a statement the census cannot read, so the judge answers it at call time right after the probe through tablesNeverAtCall, " +
 				"whose code, as its pin holds it, answers it at-call for each move with a key", later: "api.tablesPlan", code: "7b1dccc0d37edd07",
@@ -520,6 +540,14 @@ var corpusTables = map[string]corpusTable{
 				reason: "the display tree is a cache the next read builds again: the store drops its failure, and the write answers on"},
 			"api.server.markCommentsSeen": {kind: corpusDrops,
 				reason: "the seen mark is a hint the next read sets again: the mark drops its failure, and the write answers on"},
+			"api.server.markStepsSeen": {kind: corpusDrops,
+				reason: "the seen mark is a hint the next read sets again: the mark drops its failure, and the write answers on"},
+			"api.server.markStepsPinned": {kind: corpusDrops,
+				reason:       "the pinned mark is a hint the next read sets again: the mark drops its failure, and the write answers on; its write is the steps table's pinned column",
+				unreadWrites: map[string]string{"api.server.markStepsPinned": "9df0fac6d5640c26"}},
+			"api.server.markStepsMoved": {kind: corpusDrops,
+				reason:       "the moved mark is a hint the next read sets again: the mark drops its failure, and the write answers on; its write is the steps table's moved column",
+				unreadWrites: map[string]string{"api.server.markStepsMoved": "0123456789abcdef"}},
 			"api.server.gateCommentKey": {kind: corpusHolds,
 				reason: "the layer judges the request's Idempotency-Key, which no step sends"},
 			"api.server.answerCommentLate": {kind: corpusHolds,
@@ -548,6 +576,7 @@ var corpusTables = map[string]corpusTable{
 		},
 		resolution: []corpusWrite{
 			{site: corpusSite{"api.server.touchAgentToken", "Exec", 1}, table: "agent_tokens", columns: []string{"last_used_at"}},
+			{site: corpusSite{"api.server.touchQualifiedToken", "Exec", 1}, table: "public.agent_tokens", columns: []string{"last_used_at"}},
 			{site: corpusSite{"api.server.spendProof", "Exec", 1}, table: "dpop_proofs", columns: []string{"expires_at", "htu", "jti"}},
 			{site: corpusSite{"api.sendTokenWrite", "Exec", 1}, table: "agent_tokens", columns: []string{"last_used_at"}},
 			{site: corpusSite{"api.sendTokenLock", "Exec", 1}},

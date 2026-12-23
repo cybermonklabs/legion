@@ -61,6 +61,38 @@ func (s *server) markCommentsSeen(ctx context.Context, table, key string) {
 	_, _ = pool.Exec(ctx, "update "+table+" d set seen = true where d.key = $1", key)
 }
 
+// A Drops stop whose statement's text Postgres's scanner does not read, which names no write the
+// census knows: the census cannot tell what it writes, and the pins do not hold that.
+// corpus: writes/unscannable-text-beneath-a-stop
+func (s *server) markStepsSeen(ctx context.Context, key string) {
+	pool, err := s.readyPool()
+	if err != nil {
+		return
+	}
+	_, _ = pool.Exec(ctx, "select mark_steps_seen($1, 'seen)", key)
+}
+
+// A Drops stop whose reason names the table it writes, and whose statement's table its code builds
+// at run time: the stop pins the code of the function that writes what the census cannot read.
+// corpus: writes/admitted-unread-writer-pinned
+func (s *server) markStepsPinned(ctx context.Context, table, key string) {
+	pool, err := s.readyPool()
+	if err != nil {
+		return
+	}
+	_, _ = pool.Exec(ctx, "update "+table+" d set pinned = true where d.key = $1", key)
+}
+
+// The same stop, whose pin of that code is from before an edit of it.
+// corpus: writes/unread-writer-code-moved
+func (s *server) markStepsMoved(ctx context.Context, table, key string) {
+	pool, err := s.readyPool()
+	if err != nil {
+		return
+	}
+	_, _ = pool.Exec(ctx, "update "+table+" d set moved = true where d.key = $1", key)
+}
+
 // answerNoComment answers a comment's write that the layer let through.
 func answerNoComment(w http.ResponseWriter, r *http.Request) {}
 

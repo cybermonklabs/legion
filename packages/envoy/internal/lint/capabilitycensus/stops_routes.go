@@ -63,8 +63,8 @@ var routeStops = map[string]map[string]RouteStop{
 		"graphstore.QueueCaused": {Kind: Holds, Reason: "the retraction an unfollow states on the ask's node, over nodes the server builds from the path's ask and session"},
 	},
 	"POST /api/v2/projects/{key}/architecture-syncs": {
-		"api.server.importArchitectureSource": {Kind: Drops, Reason: architectureImportReason},
-		"api.server.importProjectSources":     {Kind: Drops, Reason: architectureImportReason},
+		"api.server.importArchitectureSource": {Kind: Drops, Reason: architectureImportReason, UnreadWrites: architectureImportUnread},
+		"api.server.importProjectSources":     {Kind: Drops, Reason: architectureImportReason, UnreadWrites: architectureImportUnread},
 	},
 	"POST /api/v2/artifacts/{id}/edits": {
 		"docs.Service.AcquireConditionalEdit": {Kind: Holds, Reason: "the bound of the conditional edits that wait on one document, which only the edits waiting at the call decide, " +
@@ -171,6 +171,20 @@ const architectureImportReason = "the import of the project's sources (architect
 	"(logUnrecordedImport) and answered 500, a failed write and no refusal; and a source it found gone the handler refuses itself, through sourceHeldRefusal, " +
 	"which the judge reaches (namedArchitectureSources), or with syncProjectSources' own 404. Its writes are the source's rows, its snapshots, the " +
 	"components, their dependencies and facts, and the owner locks, events and display trees that record them, whose failure it records or logs as above"
+
+// architectureImportUnread pins the code of each function beneath an architecture source's import
+// whose writes the census cannot read: the owner locks and events, and the display trees'
+// partitions, that architectureImportReason names (UnreadWrites).
+var architectureImportUnread = map[string]string{
+	"events.Broker.QueueAppendWithLogins":                           "ca8c1a5908990de8",
+	"events.lockEventOwner":                                         "1ab14c505aee1f65",
+	"store.QueueLockOwner":                                          "053033f591d7c935",
+	"store.WriteBatch.Send":                                         "435b3668b44eb24f",
+	"store.argumentReleaser.TraceRelease":                           "06521e0a66d4ac5c",
+	"the function literal #1 in store.ensureTextTreePartitionInTx":  "713b78e3604f9e7b",
+	"the function literal #1 in store.guardedDropTextTreePartition": "4e411d4f94744f66",
+	"the function literal #1 in store.withTextTreePartitionKey":     "63bdaf924fbb7bb1",
+}
 
 // runOnlyWrites are the run-only graph writes graphstore.PlanChangedForRun plans, directly or
 // through planCommentChangedForRun and planMessageChangedForRun: the zero write for a call made
