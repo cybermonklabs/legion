@@ -50,10 +50,10 @@ type ciIntakeTuning struct {
 	// beforeFetchRecord, when set, runs before each fetch's record of its messages as open
 	// (recordCIFetch); an error it answers is the record's, as a write that failed. Nil outside tests.
 	beforeFetchRecord atomic.Pointer[func() error]
-	// afterFetch, when set, runs as each fetch returns, told the delivery's context and how many
-	// messages the fetch brought, before the intake reads whether the delivery has ended: a wait in
-	// it holds the fetched batch. Nil outside tests.
-	afterFetch atomic.Pointer[func(ctx context.Context, n int)]
+	// afterFetch, when set, runs as each fetch returns, told the delivery's context, how many
+	// messages the fetch brought and its error, before the intake reads whether the delivery has
+	// ended: a wait in it holds the fetched batch. Nil outside tests.
+	afterFetch atomic.Pointer[func(ctx context.Context, n int, err error)]
 	// fetched, when set, runs after each fetch, told how many messages it brought, once the batch
 	// and the replay that follows it are done. Nil outside tests.
 	fetched atomic.Pointer[func(n int)]

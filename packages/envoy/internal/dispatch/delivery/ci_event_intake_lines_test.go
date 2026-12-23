@@ -25,12 +25,15 @@ import (
 // client sent it: ack for the acknowledgement of a message applied, parked for a missing handler or
 // refused as a copy of one applied or parked for a missing handler, and of a held message; give_up,
 // and no ack, for the acknowledgement of a message it will never apply, parked poison or undecodable
-// or refused for its subject; and nak for each hand-back, with a delay or without, held or not. Each
-// row runs an intake of its own and stops it before it reads the lines, so every answer the intake
-// sent has its line by then. Each message of a row is a clause of its own, and so is a line at a
-// sequence no answer of the row was sent for. Mutants, each failing its own message's clause: a held
-// message's answers write no line; a failed commit's hand-back writes none; the hand-back at the stop
-// writes none; the poison park writes ack; the refusal for its subject writes ack.
+// or refused for its subject; and nak for each hand-back, with a delay or without, held or not. A
+// copy of a held message, which the intake skips, and a message whose metadata does not parse get
+// no answer and so no line. Each row runs an intake of its own and stops it before it reads the
+// lines, so every answer the intake sent has its line by then. Each message of a row is a clause of
+// its own, and so is a line at a sequence no answer of the row was sent for. Mutants, each failing
+// its own message's clause: a held message's answers write no line; a failed commit's hand-back
+// writes none; the hand-back at the stop writes none; the poison park writes ack; the refusal for
+// its subject writes ack; the skipped copy of a held message writes nak; the message whose metadata
+// does not parse writes a line.
 //
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestTheCIIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
@@ -188,7 +191,7 @@ func TestTheCIIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
 		batch := r.publishBatch("stop", 2)
 		holding := make(chan struct{})
 		var held atomic.Bool
-		holdUntilTheStop := func(ctx context.Context, n int) {
+		holdUntilTheStop := func(ctx context.Context, n int, _ error) {
 			if n > 0 && held.CompareAndSwap(false, true) {
 				close(holding)
 				<-ctx.Done()
@@ -203,6 +206,80 @@ func TestTheCIIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
 			answers[i] = ciAnswers{fmt.Sprintf("the message of the fetched batch %d", i), seq, []string{"github nak 1"}}
 		}
 		assertCIAnswerLines(t, lines, answers)
+	})
+
+	// The held message's work acknowledges it once the intake has fetched and skipped the copy the
+	// server delivers again when the durable's ack wait has passed: the second fetch that brings a
+	// message, since the stream holds no other.
+	t.Run("a copy of a held message", func(t *testing.T) {
+		lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
+		skipped := make(chan struct{})
+		r := newCIRig(t, ciLinesRegistry(func(_ context.Context, _ pgx.Tx, msg cievents.Message) error {
+			msg.AfterCommit(func(h cievents.HeldMessage) {
+				<-skipped
+				if err := h.Ack(); err != nil {
+					t.Errorf("acknowledge the held message: %v", err)
+				}
+			})
+			return cievents.Held
+		}), ciRigOptions{ackWait: time.Second})
+		skip := sync.OnceFunc(func() { close(skipped) })
+		counted := r.tuning.fetched.Load()
+		var brought atomic.Int64
+		skipWithTheCopy := func(n int) {
+			(*counted)(n)
+			if n > 0 && brought.Add(1) == 2 {
+				skip()
+			}
+		}
+		r.tuning.fetched.Store(&skipWithTheCopy)
+		held := r.publishDelivery(ciTestKind, "held", `{}`)
+		_, stop := r.start()
+		t.Cleanup(skip)
+		testwait.Receive(t, "the intake to fetch the copy of the held message", skipped)
+		r.awaitAckFloor(held)
+		stop()
+		assertCIAnswerLines(t, lines, []ciAnswers{{"the held message, whose copy the intake skipped", held, []string{"github ack 1"}}})
+	})
+
+	// The test answers the intake's first pull with a message of its own that has no reply subject,
+	// and so no metadata: the fetch fails on it, and the intake has nothing to answer it on. That pull
+	// would take a message published while it waits, so a message is published only once a fetch
+	// sent after it has ended, and is answered as any is.
+	t.Run("a message whose metadata does not parse", func(t *testing.T) {
+		lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
+		r := newCIRig(t, ciLinesRegistry(nil), ciRigOptions{})
+		r.tuning.fetchWait = time.Second
+		var answered atomic.Bool
+		pulls, err := r.admin.Subscribe("$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+ciRigDurable, func(pull *natsgo.Msg) {
+			if answered.CompareAndSwap(false, true) {
+				if err := r.admin.Publish(pull.Reply, []byte("a message with no metadata")); err != nil {
+					t.Errorf("answer the intake's pull: %v", err)
+				}
+			}
+		})
+		if err != nil {
+			t.Fatalf("watch the intake's pulls: %v", err)
+		}
+		t.Cleanup(func() { _ = pulls.Unsubscribe() })
+		if err := r.admin.Flush(); err != nil {
+			t.Fatalf("flush the watch of the intake's pulls: %v", err)
+		}
+		failed := make(chan struct{})
+		fail := sync.OnceFunc(func() { close(failed) })
+		failOnTheMessage := func(_ context.Context, _ int, err error) {
+			if errors.Is(err, natsgo.ErrMsgNoReply) {
+				fail()
+			}
+		}
+		r.tuning.afterFetch.Store(&failOnTheMessage)
+		_, stop := r.start()
+		testwait.Receive(t, "the intake's fetch to fail on the message with no metadata", failed)
+		r.awaitFetches(2)
+		after := r.publishDelivery(ciTestKind, "after", `{}`)
+		r.awaitAckFloor(after)
+		stop()
+		assertCIAnswerLines(t, lines, []ciAnswers{{"the message published after the one with no metadata", after, []string{"github ack 1"}}})
 	})
 }
 

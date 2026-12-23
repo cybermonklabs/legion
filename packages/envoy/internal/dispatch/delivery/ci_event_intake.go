@@ -309,7 +309,7 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 	for delivering.Err() == nil && !c.gone.Load() {
 		messages, err := c.nats.FetchCI(delivering, c.durable, ciFetchMax, c.tuning.fetchWait)
 		if hook := c.tuning.afterFetch.Load(); hook != nil {
-			(*hook)(delivering, len(messages))
+			(*hook)(delivering, len(messages), err)
 		}
 		if delivering.Err() != nil {
 			c.handBack(messages)
@@ -367,19 +367,57 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 // handBack hands messages back for the durable to deliver again at once, where it still holds them.
 func (c *CIIntake) handBack(messages []bus.CIMessage) {
 	for _, msg := range messages {
-		_ = c.answered(msg, eventline.AckNak, msg.Nak())
+		_ = c.nak(msg)
 	}
 }
 
-// answered writes the envoy.durable_ack line of an answer the intake sent the durable for msg, once
-// the client sent it (sendErr nil), and answers sendErr.
-func (c *CIIntake) answered(msg bus.CIMessage, outcome eventline.AckOutcome, sendErr error) error {
-	if sendErr == nil {
-		eventline.NewDurableAck(c.durable, msg.Subject, &nats.MsgMetadata{
-			Sequence: nats.SequencePair{Stream: msg.StreamSeq, Consumer: msg.ConsumerSeq}, NumDelivered: msg.NumDelivered,
-		}, outcome).Write()
+// handBackOpen hands back messages the intake recorded open (ciOpenMessages.fetched), and settles
+// each as handed back.
+func (c *CIIntake) handBackOpen(messages []bus.CIMessage) {
+	for _, msg := range messages {
+		_ = c.nak(msg)
+		c.open.settled(msg.StreamSeq, settledHandedBack)
 	}
-	return sendErr
+}
+
+// ack acknowledges msg and, once the client sent the acknowledgement, writes its envoy.durable_ack
+// line, whose outcome says what the acknowledgement ends: eventline.AckAck, or eventline.AckGiveUp
+// for a message the intake will never apply (ciAckOutcome).
+func (c *CIIntake) ack(msg bus.CIMessage, outcome eventline.AckOutcome) error {
+	if err := msg.Ack(); err != nil {
+		return err
+	}
+	c.writeAnswer(msg, outcome)
+	return nil
+}
+
+// nak hands msg back for the durable to deliver again at once and, once the client sent it, writes
+// its envoy.durable_ack line.
+func (c *CIIntake) nak(msg bus.CIMessage) error {
+	if err := msg.Nak(); err != nil {
+		return err
+	}
+	c.writeAnswer(msg, eventline.AckNak)
+	return nil
+}
+
+// nakWithDelay hands msg back for the durable to deliver again after delay and, once the client
+// sent it, writes its envoy.durable_ack line.
+func (c *CIIntake) nakWithDelay(msg bus.CIMessage, delay time.Duration) error {
+	if err := msg.NakWithDelay(delay); err != nil {
+		return err
+	}
+	c.writeAnswer(msg, eventline.AckNak)
+	return nil
+}
+
+// writeAnswer writes the envoy.durable_ack line of an answer sent for msg. A bus.CIMessage does not
+// hand on its nats.Msg, only the metadata FetchCI read from it, so the line's metadata is made of
+// those fields.
+func (c *CIIntake) writeAnswer(msg bus.CIMessage, outcome eventline.AckOutcome) {
+	eventline.NewDurableAck(c.durable, msg.Subject, &nats.MsgMetadata{
+		Sequence: nats.SequencePair{Stream: msg.StreamSeq, Consumer: msg.ConsumerSeq}, NumDelivered: msg.NumDelivered,
+	}, outcome).Write()
 }
 
 // pause waits the current backoff after a failure, doubling it for the next.
@@ -474,14 +512,8 @@ func (c *CIIntake) handle(ctx context.Context, messages []bus.CIMessage) {
 	c.open.fetched(inFlight)
 	if err := c.recordFetch(ctx, epoch, newestSeq, newest, oldest); err != nil {
 		c.tuning.log.Error("dispatch ci intake: record the fetch", "error", err)
-		for _, msg := range batch {
-			_ = c.answered(msg, eventline.AckNak, msg.Nak())
-			c.open.settled(msg.StreamSeq, settledHandedBack)
-		}
-		for _, msg := range alone {
-			_ = c.answered(msg, eventline.AckNak, msg.Nak())
-			c.open.settled(msg.StreamSeq, settledHandedBack)
-		}
+		c.handBackOpen(batch)
+		c.handBackOpen(alone)
 		c.pause(ctx)
 		return
 	}
@@ -531,10 +563,7 @@ func (c *CIIntake) apply(ctx context.Context, epoch int64, messages []bus.CIMess
 		if ctx.Err() == nil {
 			c.tuning.log.Error("dispatch ci intake: a batch failed; it is handed back", "messages", len(messages), "error", err)
 		}
-		for _, msg := range messages {
-			_ = c.answered(msg, eventline.AckNak, msg.Nak())
-			c.open.settled(msg.StreamSeq, settledHandedBack)
-		}
+		c.handBackOpen(messages)
 		c.pause(ctx)
 		return
 	}
@@ -612,11 +641,11 @@ func (c *CIIntake) settle(msg bus.CIMessage, result cievents.Result, epoch int64
 		c.startHold(msg, result.Kind)
 	case cievents.HandBackLater:
 		c.forgetPending(msg.StreamSeq)
-		_ = c.answered(msg, eventline.AckNak, msg.NakWithDelay(c.tuning.retryLaterDelay))
+		_ = c.nakWithDelay(msg, c.tuning.retryLaterDelay)
 		c.open.settled(msg.StreamSeq, settledHandedBack)
 	default:
 		c.forgetPending(msg.StreamSeq)
-		_ = c.answered(msg, ciAckOutcome(result), msg.Ack())
+		_ = c.ack(msg, ciAckOutcome(result))
 		c.open.settled(msg.StreamSeq, settledAcknowledged)
 	}
 }
@@ -671,7 +700,7 @@ func (c *CIIntake) startHold(msg bus.CIMessage, kind string) {
 		Ack: func() error {
 			defer end()
 			c.open.released(msg.StreamSeq, false)
-			err := c.answered(msg, eventline.AckAck, msg.Ack())
+			err := c.ack(msg, eventline.AckAck)
 			if err == nil {
 				counted.Do(func() { c.metrics.applied.Inc([2]string{"kind", kind}) })
 			}
@@ -680,7 +709,7 @@ func (c *CIIntake) startHold(msg bus.CIMessage, kind string) {
 		NakWithDelay: func(delay time.Duration) error {
 			defer end()
 			c.open.released(msg.StreamSeq, true)
-			return c.answered(msg, eventline.AckNak, msg.NakWithDelay(delay))
+			return c.nakWithDelay(msg, delay)
 		},
 		InProgress: msg.InProgress,
 		StreamSeq:  msg.StreamSeq,
