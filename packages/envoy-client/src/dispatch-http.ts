@@ -144,6 +144,8 @@ import {
   IDEMPOTENCY_REPLAYED_HEADER,
   IDEMPOTENCY_RUN_LIMIT_MS,
   type IdempotencyLandedCode,
+  ISSUE_CHECKS_CHANGED,
+  ISSUE_CHECKS_UNREADABLE,
   jitteredDelay,
   NO_ROUTE_MESSAGE_PREFIX,
   NO_ROUTE_RETRY_DELAYS_MS,
@@ -1556,6 +1558,15 @@ function answerEvent(answer: WriteAnswer, canTellDeadToken: boolean): WriteEvent
     answer.error !== undefined && answer.response.headers.has(TEXT_REFUSAL_HEADER);
   if (!textRefusal && retriesUnderKey(status, answer.code)) {
     if (status === 409) return "in-flight";
+    // These keyed close refusals happen before the status write. Retry them without treating
+    // the attempt as a possible commit, but keep any uncertainty from earlier attempts.
+    if (
+      status === 503 &&
+      answer.echoed &&
+      answer.error !== undefined &&
+      (answer.code === ISSUE_CHECKS_CHANGED || answer.code === ISSUE_CHECKS_UNREADABLE)
+    )
+      return "try-later";
     return mayHaveReachedServer(status) ? "may-have-run" : "try-later";
   }
   // Every verdict of the keyed layer names the request's key back: an answer that names none, or

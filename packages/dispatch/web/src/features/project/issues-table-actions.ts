@@ -779,6 +779,20 @@ export function useIssueTableActions({
         apply([{ key, input: { title } }])
       );
   };
+  /** Check the source before any merge write. The current members can hold the close until they
+   * move, so the parent conflict is left to `refuseHeldClose` after the moves. */
+  const preflightMergeClose = async (source: string) => {
+    try {
+      await dryRunStatusChange(client, source, { status: "done" });
+    } catch (error) {
+      if (isParentStatusConflict(error)) return;
+      throw new Error(
+        `The source epic ${source} remains open: ${apiErrorMessage(error, "The page could not reach Dispatch.")}`,
+        { cause: error }
+      );
+    }
+  };
+
   /**
    * Refuses the close of a merge's source `source` while an issue the merge does not move is open
    * below it: the table reads its own project alone, and a child, or an issue below a closed
@@ -791,7 +805,7 @@ export function useIssueTableActions({
    * the source's project keeps the rule, and its `409 PARENT_STATUS_CONFLICT` names each open
    * issue below the source that holds the close: the refusal names each one with its project. A
    * dry run that is not answered refuses the close too. Either refusal comes before the merge's
-   * reason, with nothing written. Its one caller is `closeMerge`, before its first write.
+   * reason and the source's status write.
    */
   const refuseHeldClose = async (source: string, current: readonly IssueSummary[]) => {
     const row = current.find((issue) => issue.key === source);
@@ -892,6 +906,7 @@ export function useIssueTableActions({
     // reads the listing afresh and names any other issue it moves as it sends its write (`apply`).
     const sends = [...mergeMembers(issues, from), from];
     return perform(`Merged “${titleOf(from)}” into “${titleOf(into)}”.`, sends, async () => {
+      await preflightMergeClose(from);
       const descendants = await listAll();
       const members = mergeMembers(descendants, from);
       const record = recovery.begin({ kind: "merge", keys: members, source: from, target: into });
@@ -1067,11 +1082,18 @@ export function useIssueTableActions({
       if (!record) return undefined;
       const kind = kinds[record.kind];
       const resend = resendsStep(record);
-      // Where no refused write goes again, the first write Finish sends is resume's own, which
-      // resume's guard stands before. A kind with no guard reads no listing here.
-      if (kind.guard !== null && recovery.refused(record.id).some(resend)) {
-        const current = await listAll();
-        if (!held() || !kind.guard(record, current)) return undefined;
+      const resending = recovery.refused(record.id).some(resend);
+      const source = record.kind === "merge" ? record.source : undefined;
+      // A Finish of a merge checks the source before both the refused writes that go again
+      // and the new moves in resume. Waiting on writes already sent above is not a retry.
+      const beforeResends =
+        source !== undefined || (kind.guard !== null && resending) ? await listAll() : undefined;
+      if (!held()) return undefined;
+      if (beforeResends !== undefined) {
+        if (resending && kind.guard !== null && !kind.guard(record, beforeResends))
+          return undefined;
+        if (source !== undefined && !sourceClosed(beforeResends, source))
+          await preflightMergeClose(source);
       }
       const guarded = held();
       if (!guarded) return undefined;

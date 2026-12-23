@@ -93,7 +93,10 @@ import {
   IDEMPOTENCY_LEASE_MS,
   IDEMPOTENCY_REPLAYED_HEADER,
   IDEMPOTENCY_RUN_LIMIT_MS,
+  ISSUE_CHECKS_CHANGED,
+  ISSUE_CHECKS_UNREADABLE,
   ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS,
+  ISSUE_CLOSE_BASIS_CHANGED,
   ISSUE_LABEL_MAX,
   ISSUE_TITLE_MAX,
   JSON_REQUEST_MAX_BYTES,
@@ -1177,6 +1180,13 @@ const NoRouteRollingReleaseMessage = ${JSON.stringify(NO_ROUTE_ROLLING_RELEASE_M
 // handoff after a later settle. Generated from CHECK_STATES_UNSETTLED in packages/contracts so the
 // server's code and the clients' reading of it cannot drift apart.
 const CheckStatesUnsettled = ${JSON.stringify(CHECK_STATES_UNSETTLED)}
+
+// Close refusal codes shared by Dispatch and its clients.
+const (
+	IssueChecksChanged = ${JSON.stringify(ISSUE_CHECKS_CHANGED)}
+	IssueChecksUnreadable = ${JSON.stringify(ISSUE_CHECKS_UNREADABLE)}
+	IssueCloseBasisChanged = ${JSON.stringify(ISSUE_CLOSE_BASIS_CHANGED)}
+)
 
 // IdempotencyKeyTTL is how long Dispatch keeps a key's answer, and IdempotencyLease how long a
 // key's first request holds it before a repeat may run it again. Generated from

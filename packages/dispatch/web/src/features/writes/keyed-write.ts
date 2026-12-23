@@ -1,4 +1,8 @@
-import { IDEMPOTENCY_KEY_TTL_MS, retriesUnderKey } from "@legion/contracts/dispatch-api-constants";
+import {
+  IDEMPOTENCY_KEY_TTL_MS,
+  ISSUE_CHECKS_UNREADABLE,
+  retriesUnderKey,
+} from "@legion/contracts/dispatch-api-constants";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
 
 import {
@@ -343,7 +347,13 @@ function retryAfter(
     return { grows: true, ms: backoff, wakes: true };
   }
   if (isUnauthorized(error)) return { grows: true, ms: backoff, wakes: false };
-  if (!(error instanceof ApiError) || !retriesUnderKey(error.status, error.code)) return undefined;
+  if (
+    !(error instanceof ApiError) ||
+    (error.status === 503 && error.code === ISSUE_CHECKS_UNREADABLE) ||
+    !retriesUnderKey(error.status, error.code)
+  ) {
+    return undefined;
+  }
   // Dispatch said when to come back: the first request under the key is still running, it is
   // turning requests away for now (`429`), or it was too busy for this one (`503 DATABASE_BUSY`,
   // `503 REQUEST_TIMEOUT`, `busyRetryAfterMs`). Nothing the page learns elsewhere changes that,
@@ -441,9 +451,9 @@ function requestWords({ ifMatch, method, path }: WriteRequest): string {
  * is held to `KEYED_SEND_ATTEMPT_MS` of silence, and one that ends without Dispatch's verdict - the
  * connection failed (`NetworkError`), the attempt went silent (`RequestTimeoutError`), a 2xx was
  * not JSON (`UnreadableAnswerError`), the person's session lapsed (`401`, told to `unauthorized`),
- * or Dispatch answered a 5xx but `503 CHECK_STATES_UNSETTLED`, a 408, a 429 or `409 KEY_IN_FLIGHT`
- * (`retriesUnderKey`) - is made
- * again after 1 s, 2 s, 4 s … never more than 30 s apart, or after Dispatch's `Retry-After`. A
+ * or Dispatch answered a 5xx other than `503 CHECK_STATES_UNSETTLED` or
+ * `503 ISSUE_CHECKS_UNREADABLE`, a 408, a 429 or `409 KEY_IN_FLIGHT` - is made again after
+ * 1 s, 2 s, 4 s … never more than 30 s apart, or after Dispatch's `Retry-After`. A
  * `401` is a lapse only while the page's sign-in check does not contradict it: a second `401` in a
  * row, each after the check said the person is still signed in, is Dispatch's verdict and refuses
  * the write (the first may be a session that rotated between the two). Only the page learning

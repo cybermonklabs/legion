@@ -355,9 +355,22 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   }
   const issuesBefore =
     options.length === 0 ? undefined : await issuesBeforeStatusChange(client, before, options);
-  // A status change with an option is checked by its dry run before its reason is posted, so a
-  // close Dispatch refuses leaves no reason on the issue (`checkStatusChange`).
-  if (issuesBefore !== undefined && reason !== undefined) await checkStatusChange(context, options);
+  const linked = existingLinks.map((link) => link.url);
+  const newLinks = requestedLinks?.filter((url) => !linked.includes(url)) ?? [];
+  // A nonempty list adds links without losing the existing links' kinds; an empty list clears it.
+  const sentLinks =
+    remainingLinks ??
+    (requestedLinks === undefined
+      ? undefined
+      : requestedLinks.length === 0
+        ? []
+        : [...existingLinks, ...newLinks.map((url) => ({ url }))]);
+  const closeBasis = {
+    ...defined("external_links", sentLinks),
+    ...defined("repo", repo === "" ? null : repo),
+    ...defined("parent", parent === "" ? null : parent),
+  };
+  if (reason !== undefined) await checkStatusChange(context, options, closeBasis);
   let closingNote: ClosingNote | undefined;
   if (reason !== undefined) {
     try {
@@ -388,20 +401,6 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   if (issuesBefore !== undefined) {
     return statusChangeCommand(context, before, options, issuesBefore, closingNote);
   }
-  // The server replaces the whole link set. The common call is "link the pull request I just
-  // opened", so a non-empty list merges by URL and keeps every existing link (and its kind).
-  // An explicit empty list (only `--clear-external-links` sends one) is a genuine clear: it
-  // replaces the set with nothing rather than merging in zero new links, which would just
-  // re-send the issue's current links unchanged.
-  const linked = existingLinks.map((link) => link.url);
-  const newLinks = requestedLinks?.filter((url) => !linked.includes(url)) ?? [];
-  const sentLinks =
-    remainingLinks ??
-    (requestedLinks === undefined
-      ? undefined
-      : requestedLinks.length === 0
-        ? []
-        : [...existingLinks, ...newLinks.map((url) => ({ url }))]);
   // A rank with neither neighbour is not a no-op: the server ranks the issue last in its
   // project. So an ordinary update sends no rank key at all.
   const rank =
@@ -421,17 +420,12 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       ...(priority === undefined ? {} : { priority }),
       ...(assignee === undefined ? {} : { assignee }),
       ...(route === undefined ? {} : { route }),
-      // `--parent ''` clears as `--clear-parent` does: the server clears a parent on JSON null and
-      // refuses a blank one (400 PARENT_INPUT), so an empty value goes out as null. The tool's
-      // description names only null, since the going catalogue sends `""` as given.
-      ...(parent === undefined ? {} : { parent: parent === "" ? null : parent }),
+      ...closeBasis,
       ...advancesWrite,
       ...(components === undefined ? {} : { components }),
-      ...(repo === undefined ? {} : { repo: repo === "" ? null : repo }),
       // `--due-date ''` clears as `--clear-due-date` does, as an empty `--parent` does: the server
       // clears the day on JSON null and refuses a blank one (400 DUE_DATE_INPUT).
       ...(dueDate === undefined ? {} : { due_date: dueDate === "" ? null : dueDate }),
-      ...(sentLinks === undefined ? {} : { external_links: sentLinks }),
       ...(rank === undefined ? {} : { rank }),
       ...defined("expected_sequence", fence),
       actor,

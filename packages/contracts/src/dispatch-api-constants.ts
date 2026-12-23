@@ -509,6 +509,10 @@ export const DISPATCH_LOGIN_CHANGED = "LOGIN_CHANGED";
  */
 export const CHECK_STATES_UNSETTLED = "CHECK_STATES_UNSETTLED";
 
+export const ISSUE_CHECKS_CHANGED = "ISSUE_CHECKS_CHANGED";
+export const ISSUE_CHECKS_UNREADABLE = "ISSUE_CHECKS_UNREADABLE";
+export const ISSUE_CLOSE_BASIS_CHANGED = "ISSUE_CLOSE_BASIS_CHANGED";
+
 /**
  * Whether an attempt Dispatch answered with `status` (and `code`, its error body's) ended without
  * Dispatch's verdict on the key, so a client asks again under the same key: an outage (`outage`: a

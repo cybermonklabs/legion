@@ -1,4 +1,9 @@
-import { ISSUE_UPDATE_PATCH_FIELDS } from "@legion/contracts";
+import {
+  ISSUE_CHECKS_CHANGED,
+  ISSUE_CHECKS_UNREADABLE,
+  ISSUE_CLOSE_BASIS_CHANGED,
+  ISSUE_UPDATE_PATCH_FIELDS,
+} from "@legion/contracts";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
 import { commandLine } from "../dispatch-command";
 import {
@@ -337,6 +342,14 @@ export interface ClosingNote {
  *  reason is, and whether the close may have landed anyway, since a blind retry would post the
  *  reason a second time. A gateway's timeout or rate limit refused nothing there is to fix. */
 export function closeAccount(error: unknown, closingNote: ClosingNote): string {
+  if (
+    (dispatchAnswered(error, 409) &&
+      (error.code === "ISSUE_CHECKS_NOT_PASSING" || error.code === ISSUE_CLOSE_BASIS_CHANGED)) ||
+    (dispatchAnswered(error, 503) &&
+      (error.code === ISSUE_CHECKS_CHANGED || error.code === ISSUE_CHECKS_UNREADABLE))
+  ) {
+    return `the reason was posted; the issue stayed open. When retrying, refer to message ${closingNote.id} (${closingNote.ref})`;
+  }
   const posted = `the reason already landed as message ${closingNote.id} (${closingNote.ref})`;
   const fix =
     error instanceof DispatchGatewayError && error.transient

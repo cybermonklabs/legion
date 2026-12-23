@@ -29,6 +29,7 @@ interface Recorded {
   readonly path: string;
   readonly search: string;
   readonly body: unknown;
+  readonly key: string | null;
 }
 
 /** One answer of the route as the real server wrote it: its status and its body. */
@@ -204,7 +205,13 @@ const server = Bun.serve({
       if (asksWhoami(pathname)) return Response.json(WHOAMI_NO_CUT);
       const text = await request.text();
       const body = text === "" ? undefined : JSON.parse(text);
-      requests.push({ method: request.method, path: pathname, search, body });
+      requests.push({
+        method: request.method,
+        path: pathname,
+        search,
+        body,
+        key: request.headers.get("Idempotency-Key"),
+      });
       const answer = (sent: Answer): Response => Response.json(sent.body, { status: sent.status });
       if (pathname === "/api/v1/issues" && request.method === "GET") {
         const rows = listing.map(summary);
@@ -326,6 +333,115 @@ function sent(method: string, path: string): Recorded {
 function made(): string[] {
   return requests.map((request) => `${request.method} ${request.path}`);
 }
+
+describe("dispatch issue-update closes with a reason", () => {
+  const issuePath = "/api/v1/issues/ACME-4";
+  const dryRunPath = `${issuePath}/status-change`;
+  const close = ["issue-update", "--issue", "ACME-4", "--status", "done", "--reason", "Shipped."];
+
+  test.each([
+    [409, "ISSUE_CHECKS_NOT_PASSING"],
+    [503, "ISSUE_CHECKS_UNREADABLE"],
+  ] as const)(
+    "a close the dry run refuses with %i %s posts no reason and sends no close",
+    async (status, refusal) => {
+      const message = `Dispatch could not clear the release check (${status}).`;
+      statusDryRun = { status, body: { code: refusal, error: message } };
+
+      const { code, stdout } = await run(close);
+
+      expect(made()[0]).toBe(`GET ${issuePath}`);
+      const preflights = requests.slice(1);
+      expect(preflights.length).toBeGreaterThan(0);
+      for (const request of preflights) {
+        expect(request).toMatchObject({
+          method: "POST",
+          path: dryRunPath,
+          body: { dry_run: true, status: "done" },
+        });
+      }
+      expect(code, stdout).toBe(1);
+      expect(stdout).toContain(`${refusal}: ${message}`);
+      expect(stdout).toContain("the reason was not posted and the close was not sent");
+    },
+    30_000
+  );
+
+  test("a close whose link change the dry run refuses for its basis posts no reason and sends no close", async () => {
+    const message = "Save your pull request link, repository and parent before closing.";
+    const url = "https://github.com/acme/worker/pull/42";
+    statusDryRun = { status: 409, body: { code: "ISSUE_CLOSE_BASIS_CHANGED", error: message } };
+
+    const { code, stdout } = await run([
+      ...close,
+      "--external-link",
+      url,
+      "--repo",
+      "acme/worker",
+      "--clear-parent",
+    ]);
+
+    expect(made()).toEqual([`GET ${issuePath}`, `POST ${dryRunPath}`]);
+    expect(sent("POST", dryRunPath).body).toMatchObject({
+      dry_run: true,
+      status: "done",
+      external_links: [{ url }],
+      repo: "acme/worker",
+      parent: null,
+    });
+    expect(code, stdout).toBe(1);
+    expect(stdout).toContain(`ISSUE_CLOSE_BASIS_CHANGED: ${message}`);
+    expect(stdout).toContain("the reason was not posted and the close was not sent");
+  });
+
+  test.each(["passes", "answers PARENT_STATUS_CONFLICT"] as const)(
+    "a plain close whose dry run %s posts the reason, then closes",
+    async (answer) => {
+      if (answer !== "passes") statusDryRun = conflict;
+      patchAnswer = movedTo(dryRun, "done");
+
+      const { code, stdout } = await run(close);
+
+      expect(made()).toEqual([
+        `GET ${issuePath}`,
+        `POST ${dryRunPath}`,
+        `POST ${issuePath}/messages`,
+        `PATCH ${issuePath}`,
+      ]);
+      expect(sent("POST", dryRunPath).body).toMatchObject({ dry_run: true, status: "done" });
+      expect(code, stdout).toBe(0);
+    }
+  );
+
+  test("a close whose final PATCH Dispatch keeps answering 503 ISSUE_CHECKS_CHANGED says the reason was posted", async () => {
+    const message = "The inputs to the release check keep changing. Try the close again.";
+    patchAnswer = { status: 503, body: { code: "ISSUE_CHECKS_CHANGED", error: message } };
+
+    const { code, stdout } = await run(close);
+
+    expect(made().slice(0, 3)).toEqual([
+      `GET ${issuePath}`,
+      `POST ${dryRunPath}`,
+      `POST ${issuePath}/messages`,
+    ]);
+    const patches = requests.slice(3);
+    expect(patches.length).toBeGreaterThan(1);
+    const key = patches[0]?.key;
+    expect(key).toBeTruthy();
+    expect(patches).toEqual(
+      patches.map(() => ({
+        method: "PATCH",
+        path: issuePath,
+        search: "",
+        body: expect.anything(),
+        key,
+      }))
+    );
+    expect(code, stdout).toBe(1);
+    expect(stdout).toContain(`ISSUE_CHECKS_CHANGED: ${message}`);
+    expect(stdout).toContain("The reason was posted; the issue stayed open");
+  }, 30_000);
+});
 
 describe("dispatch issue-update with an option of the status change", () => {
   // The route answers a call with include_children the entries of its dry run, each with the

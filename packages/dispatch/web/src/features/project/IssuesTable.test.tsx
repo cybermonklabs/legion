@@ -1123,6 +1123,8 @@ test("a merge with a stopped move says the move may have been made and the sourc
 test("a merge with a stopped move and one whose key ran out says each move's own Retry", async () => {
   const user = userEvent.setup();
   const send = spyOn(api, "send").mockImplementation(async (request) => {
+    if (request.path.endsWith("/status-change"))
+      return { issue: savedIssue("CORE-1"), changed: [] } as never;
     throw request.path.endsWith("CORE-3") ? new SendStoppedError() : new SendExpiredError();
   });
   restores.push(() => send.mockRestore());
@@ -3601,7 +3603,9 @@ test("a resumed merge posts no second reason when the source already holds it", 
   ]);
   const recovery = await screen.findByRole("region", { name: "Interrupted table action" });
   await user.click(within(recovery).getByRole("button", { name: "Finish" }));
-  await waitFor(() => expect(paths).toEqual(["/api/v1/issues/CORE-1"]));
+  await waitFor(() =>
+    expect(paths).toEqual(["/api/v1/issues/CORE-1/status-change", "/api/v1/issues/CORE-1"])
+  );
   expect(paths.some((path) => path.endsWith("/messages"))).toBe(false);
 });
 
@@ -3658,7 +3662,9 @@ test("a resumed merge whose discarded reason never landed posts it before closin
   await user.click(within(recovery).getByRole("button", { name: "Finish" }));
   await waitFor(() =>
     expect(paths).toEqual([
+      "/api/v1/issues/CORE-1/status-change",
       "/api/v1/issues/CORE-1/messages",
+      "/api/v1/issues/CORE-1/status-change",
       "/api/v1/issues/CORE-1/messages",
       "/api/v1/issues/CORE-1",
     ])
@@ -5485,7 +5491,9 @@ test.each([
   ]);
   const recovery = await screen.findByRole("region", { name: "Interrupted table action" });
   await user.click(within(recovery).getByRole("button", { name: "Finish" }));
-  await waitFor(() => expect(paths).toEqual(["/api/v1/issues/CORE-1"]));
+  await waitFor(() =>
+    expect(paths).toEqual(["/api/v1/issues/CORE-1/status-change", "/api/v1/issues/CORE-1"])
+  );
   expect(paths.some((path) => path.endsWith("/messages"))).toBe(false);
 });
 
@@ -6125,6 +6133,7 @@ function answerEpicWrites(epics: readonly Issue[]): EpicWrite[] {
  *  option. */
 const reopenDryRun = { dry_run: true, status: "in_progress" };
 const reopen = { status: "in_progress" };
+const sourceDoneDryRun = { dry_run: true, status: "done" };
 
 /** Selects `key` and presses Move with the epic titled `epic` picked in the selection bar's list,
  *  which names each epic by its title. */
@@ -6178,8 +6187,7 @@ interface EpicActionCase {
   readonly sent: EpicWrite[];
 }
 
-/** Each epic action over an issue in progress under an open epic, which asks no reopen question
- *  and sends no status change, and the writes it makes. */
+/** Each epic action over an issue in progress under an open epic asks no reopen question. */
 const quietActions: (EpicActionCase & { readonly said: string })[] = [
   {
     action: "Move to epic",
@@ -6223,6 +6231,7 @@ const quietActions: (EpicActionCase & { readonly said: string })[] = [
     },
     said: "Merged “Source” into “Target”.",
     sent: [
+      ["status-change", "CORE-1", sourceDoneDryRun],
       ["PATCH", "CORE-3", { parent: "CORE-2" }],
       ["message", "CORE-1", { body: "Merged into CORE-2 (“Target”) from the issues table." }],
       ["PATCH", "CORE-1", { status: "done" }],
@@ -6231,7 +6240,7 @@ const quietActions: (EpicActionCase & { readonly said: string })[] = [
 ];
 
 test.each(quietActions)(
-  "$action over an issue in progress under an open epic asks no reopen question and sends no status change",
+  "$action over an issue in progress under an open epic asks no reopen question",
   async (action) => {
     const user = userEvent.setup();
     const sent = answerEpicWrites([
@@ -6470,7 +6479,7 @@ test("Finish of a merge whose target closed since refuses, as New epic's Finish 
     "The target epic CORE-2 is unavailable or closed. The source epic CORE-1 remains open, and its issues have not moved to it."
   );
   expect(screen.queryByRole("dialog")).toBeNull();
-  expect(sent).toEqual([]);
+  expect(sent).toEqual([["status-change", "CORE-1", sourceDoneDryRun]]);
   expect(screen.getByRole("region", { name: "Interrupted table action" })).toBeDefined();
 });
 
@@ -6492,6 +6501,7 @@ test("Finish of a merge whose target is on the backlog finishes it with no quest
   await noticeOnceDone("Finished the interrupted action.");
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(sent).toEqual([
+    ["status-change", "CORE-1", sourceDoneDryRun],
     ["PATCH", "CORE-3", { parent: "CORE-2" }],
     ["message", "CORE-1", { body: "Merged into CORE-2 (“Target”) from the issues table." }],
     ["PATCH", "CORE-1", { status: "done" }],
@@ -6513,13 +6523,17 @@ test("Finish of a merge whose issue's move was refused, its target on the backlo
     })
   );
   await screen.findByRole("alert");
-  expect(sent).toEqual([["PATCH", "CORE-3", { parent: "CORE-2" }]]);
+  expect(sent).toEqual([
+    ["status-change", "CORE-1", sourceDoneDryRun],
+    ["PATCH", "CORE-3", { parent: "CORE-2" }],
+  ]);
   expect(refusedWrites(client)).toEqual(["Update CORE-3 from the issues table"]);
   const before = sent.length;
   await pressFinish(user);
   await noticeOnceDone("Finished the interrupted action.");
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(sent.slice(before)).toEqual([
+    ["status-change", "CORE-1", sourceDoneDryRun],
     ["PATCH", "CORE-3", { parent: "CORE-2" }],
     ["message", "CORE-1", { body: "Merged into CORE-2 (“Target”) from the issues table." }],
     ["PATCH", "CORE-1", { status: "done" }],
@@ -6622,6 +6636,7 @@ test("Finish of a merge whose close of its source was refused closes the source 
   await noticeOnceDone("Finished the interrupted action.");
   // The reason was posted before the close was refused, so it is not posted again.
   expect(sent.slice(before)).toEqual([
+    ["status-change", "CORE-1", { status: "done", dry_run: true }],
     ["PATCH", "CORE-4", { parent: "CORE-2" }],
     ["PATCH", "CORE-1", { status: "done" }],
   ]);
@@ -6676,6 +6691,7 @@ test("Finish of a merge whose source closed since drops its refused reopen of th
   await screen.findByRole("alert");
   expect(sent).toEqual([
     ["status-change", "CORE-2", reopenDryRun],
+    ["status-change", "CORE-1", { status: "done", dry_run: true }],
     ["status-change", "CORE-2", reopen],
   ]);
   expect(refusedWrites(client)).toEqual(["Reopen CORE-2 from the issues table"]);
@@ -6972,9 +6988,6 @@ test("an epic group's Merge whose heading line goes with no heading line in sigh
   expect(handedOn.filter((element) => element.closest("thead") !== null)).toEqual([]);
 });
 
-/** The dry run of a merge's close of its source CORE-1. */
-const sourceDoneDryRun = { dry_run: true, status: "done" };
-
 // A child of a merge's source can be in another project, which this table does not list, so the
 // merge does not move it. Before the close, the listing read again still counts it under the
 // source, and Dispatch's dry run of the close names it: Dispatch answers that dry run as the rule
@@ -7006,19 +7019,22 @@ test("a merge whose source holds an open child in another project names the chil
   );
   expect((await screen.findByRole("alert")).textContent).toBe(said);
   expect(sent).toEqual([
+    ["status-change", "CORE-1", sourceDoneDryRun],
     ["PATCH", "CORE-3", { parent: "CORE-2" }],
     ["status-change", "CORE-1", sourceDoneDryRun],
   ]);
   expect(screen.getByRole("region", { name: "Interrupted table action" })).toBeDefined();
 
+  const checks: EpicWrite[] = [
+    ["status-change", "CORE-1", sourceDoneDryRun],
+    ["status-change", "CORE-1", sourceDoneDryRun],
+  ];
   let before = sent.length;
   await pressFinish(user);
-  await waitFor(() =>
-    expect(sent.slice(before)).toEqual([["status-change", "CORE-1", sourceDoneDryRun]])
-  );
+  await waitFor(() => expect(sent.slice(before)).toEqual(checks));
   await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(said));
   expect(await screen.findByRole("region", { name: "Interrupted table action" })).toBeDefined();
-  expect(sent.slice(before)).toEqual([["status-change", "CORE-1", sourceDoneDryRun]]);
+  expect(sent.slice(before)).toEqual(checks);
 
   // The reader moves ACME-5 out of CORE-1 in its own project.
   rewrite(rows, "CORE-1", { progress: { tasks: null, children: { done: 0, total: 0 } } });
@@ -7026,6 +7042,7 @@ test("a merge whose source holds an open child in another project names the chil
   await pressFinish(user);
   await noticeOnceDone("Finished the interrupted action.");
   expect(sent.slice(before)).toEqual([
+    ["status-change", "CORE-1", sourceDoneDryRun],
     ["message", "CORE-1", { body: "Merged into CORE-2 (“Target”) from the issues table." }],
     ["PATCH", "CORE-1", { status: "done" }],
   ]);
@@ -7076,6 +7093,7 @@ test("a merge whose source holds a closed child over an open issue in another pr
     "The source epic CORE-1 remains open: ACME-6 “Open grandchild” (project ACME) still needs to move."
   );
   expect(sent).toEqual([
+    ["status-change", "CORE-1", sourceDoneDryRun],
     ["PATCH", "CORE-3", { parent: "CORE-2" }],
     ["status-change", "CORE-1", sourceDoneDryRun],
   ]);
