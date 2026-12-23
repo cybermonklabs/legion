@@ -18,15 +18,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// testDecisionBlockCheck is one entry of an edit's advice.decision_block_checks.
 type testDecisionBlockCheck struct {
 	BlockID     string                    `json:"block_id"`
 	Question    string                    `json:"question"`
 	Suggestions *displaymodel.Suggestions `json:"suggestions"`
 }
 
-// decisionBlockChecksOf reads an edit response's advice.decision_block_checks, and whether the
-// advice holds the field at all.
 func decisionBlockChecksOf(t *testing.T, response *httptest.ResponseRecorder) ([]testDecisionBlockCheck, bool) {
 	t.Helper()
 	if response.Code != http.StatusOK {
@@ -49,7 +46,6 @@ func decisionBlockChecksOf(t *testing.T, response *httptest.ResponseRecorder) ([
 	return checks, true
 }
 
-// decisionBlockRow is one related_checks row of an ask block source.
 type decisionBlockRow struct {
 	IssueKey   *string
 	ArtifactID *string
@@ -82,7 +78,6 @@ func readDecisionBlockRows(t *testing.T, database *store.Store) []decisionBlockR
 	return found
 }
 
-// suggestedOwnerKeys is the issue each related item of suggestions stands for.
 func suggestedOwnerKeys(suggestions *displaymodel.Suggestions) []string {
 	if suggestions == nil {
 		return nil
@@ -230,7 +225,6 @@ func TestDecisionBlockCheckDoesNotHoldTheConditionalEditGate(t *testing.T) {
 	target := "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/edits"
 	firstDone := startJSONRequest(t, ctx, handler, http.MethodPost, target, first)
 	waitForDatabaseLocks(t, lockTx, 1)
-	// The check runs after commit. The second edit guards only the paragraph it rewrites.
 	if got := readDocumentPrecondition(t, handler, issue.PrimaryArtifactID).Markdown; !strings.Contains(got, question) {
 		t.Fatalf("document while the first check is blocked = %q, want the committed question %q", got, question)
 	}
@@ -260,7 +254,6 @@ func TestDecisionBlockCheckDoesNotHoldTheConditionalEditGate(t *testing.T) {
 	}
 }
 
-// startJSONRequest builds an authenticated request as alice before serving it on another goroutine.
 func startJSONRequest(t *testing.T, ctx context.Context, handler http.Handler, method, target string, body map[string]any) <-chan *httptest.ResponseRecorder {
 	t.Helper()
 	request := newDispatchRequest(t, method, target, body, "alice").WithContext(ctx)

@@ -370,6 +370,7 @@ func TestEveryConnectionOfAFreshDaemonDialsAsItsOwn(t *testing.T) {
 // at the row's end. The daemon's own connection's watchdog runs beside Run and is not started
 // here, so each warn the row reads is a generation's. The control, a daemon that watches its own
 // connection alone, warns for no generation.
+// If this test fails because it is brittle, delete it.
 func TestEachFreshGenerationsConnectionIsWatchedForItsReconnect(t *testing.T) {
 	t.Parallel()
 	daemonSeed, admin, js, _, uri := startDaemonGrantServer(t, testnats.Release, natsgrant.Daemon())
@@ -604,6 +605,12 @@ func awaitWaiting(t *testing.T, stream jetstream.Stream, name string, n uint64) 
 
 func startDaemonGrantServer(t *testing.T, release string, grant natsgrant.Permissions) (string, *nats.Conn, jetstream.JetStream, *testnats.ContainerServer, string) {
 	t.Helper()
+	if os.Getenv("TEST_SRCDIR") != "" {
+		binary := "TESTNATS_SERVER_" + strings.ReplaceAll(release, ".", "_")
+		if os.Getenv(binary) == "" {
+			t.Fatalf("Bazel grant tests need the declared nats_servers tool to set %s", binary)
+		}
+	}
 	daemonSeed, daemonPublic := testnkeys.User(t)
 	adminSeed, adminPublic := testnkeys.User(t)
 	// The server's configuration reads JSON, but not Go's HTML escaping of '>' as \u003e.

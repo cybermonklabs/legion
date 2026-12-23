@@ -41,8 +41,6 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
-// printer writes to w until a write fails; err holds that first failure, which run turns into exit
-// status 2.
 type printer struct {
 	w   io.Writer
 	err error
@@ -123,8 +121,6 @@ func measure(args []string, stdout, stderr *printer) (code int) {
 	return max(status, printReads(stdout, append(rigReads(g), continueOnErrorReads(g)...), *report))
 }
 
-// printReads prints each read as a PASS, REVIEW or FAIL line, and gives 1 where one fails and
-// --report is not set.
 func printReads(stdout *printer, reads []traced, report bool) int {
 	status := 0
 	for _, r := range reads {

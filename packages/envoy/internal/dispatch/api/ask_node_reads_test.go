@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// settleAskAsTheCatchUp writes change on the ask askID as the decisions step's catch-up states a
-// write a process of the release before made (docs' applyCaughtUpEvent): through the one writer of
-// an ask's answer state (asks.Settle), on the ask's node and its row, in a transaction of its own.
 func settleAskAsTheCatchUp(t *testing.T, database *store.Store, askID string, change asks.Change) {
 	t.Helper()
 	ctx := context.Background()
@@ -35,7 +32,6 @@ func settleAskAsTheCatchUp(t *testing.T, database *store.Store, askID string, ch
 	}
 }
 
-// describedAnswer is answer as JSON, for a failure to print.
 func describedAnswer(answer *model.AskAnswer) string {
 	encoded, _ := json.Marshal(answer)
 	return string(encoded)

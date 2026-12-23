@@ -13,6 +13,7 @@ go_library(
 
 go_test(
     name = "clock_test",
+    size = "small",  # keep
     srcs = [
         "clock_test.go",
         "ticker_test.go",
@@ -20,5 +21,6 @@ go_test(
     deps = [
         ":clock",
         "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/testwait",
     ],
 )

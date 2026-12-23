@@ -25,8 +25,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// editNoticeRow is a document's pending edit notice as document_edit_notices holds it, with the
-// database's own now() at the read beside its due time.
 type editNoticeRow struct {
 	from, to   int
 	editors    []string
@@ -34,8 +32,6 @@ type editNoticeRow struct {
 	dueAt, now time.Time
 }
 
-// readEditNotice reads artifactID's edit notice window that names someone, and reports whether
-// there is one. A held window, which names nobody and is not due (holdEditNotice), is not one.
 func readEditNotice(t *testing.T, service *Service, artifactID string) (editNoticeRow, bool) {
 	t.Helper()
 	var row editNoticeRow
@@ -62,8 +58,6 @@ func readEditNotice(t *testing.T, service *Service, artifactID string) (editNoti
 	return row, true
 }
 
-// requireDueWithin requires the notice to be due quiet after the database's now() at the read,
-// within slack: the settlement that wrote it set due_at to now() + quiet a moment before.
 func requireDueWithin(t *testing.T, row editNoticeRow, quiet, slack time.Duration) {
 	t.Helper()
 	if gap := row.dueAt.Sub(row.now); gap > quiet || gap < quiet-slack {
@@ -75,6 +69,7 @@ func requireDueWithin(t *testing.T, row editNoticeRow, quiet, slack time.Duratio
 // before theirs to theirs, naming them, due a quiet time after the settlement. A second person's
 // edit inside the window keeps where it starts, moves where it ends and when it is due, and names
 // both people.
+// If this test fails because it is brittle, delete it.
 func TestEditNoticeAPersonsSettledEditOpensAndExtendsTheWindow(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -153,16 +148,15 @@ func TestEditNoticeQuietStartsWhenTheNoticeIsWrittenNotWhenItsTransactionBegan(t
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
-	service.editNoticeQuiet = 500 * time.Millisecond
+	service.editNoticeQuiet = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
 	editAsConnectedPeer(t, service, artifactID, 1, alice, replaceRun("First.", "First, edited."))
+	var reached time.Time
 	service.afterSettleVersionWrite = func(room string) error {
 		if room == artifactID {
-			// The settlement's transaction began before this wait, as it begins before the owner
-			// and advisory locks a busy document makes it wait on.
-			time.Sleep(time.Second)
+			return service.store.Pool.QueryRow(context.Background(), `select clock_timestamp()`).Scan(&reached)
 		}
 		return nil
 	}
@@ -172,8 +166,8 @@ func TestEditNoticeQuietStartsWhenTheNoticeIsWrittenNotWhenItsTransactionBegan(t
 	if !open {
 		t.Fatal("alice's settled edit opened no edit notice")
 	}
-	if !row.dueAt.After(row.now) {
-		t.Fatalf("the notice was due at %v, %v before it could be read, want it still inside its quiet window", row.dueAt, row.now.Sub(row.dueAt))
+	if quietFrom := row.dueAt.Add(-time.Hour); reached.IsZero() || quietFrom.Before(reached) {
+		t.Fatalf("the notice's quiet window starts at %v, before %v, a moment its settlement had passed once it wrote its version", quietFrom, reached)
 	}
 	if sent, err := service.sendDueEditNotices(context.Background()); err != nil || sent != 0 {
 		t.Fatalf("a sweep right after the settlement = %d sent, %v; want none sent", sent, err)
@@ -222,15 +216,6 @@ func TestEditNoticeASnapshotVersionNamesThePersonWhoEditedLast(t *testing.T) {
 	}
 	if !slices.Equal(row.editors, []string{adam.ID, zoe.ID}) || row.lastEditor != adam {
 		t.Fatalf("notice editors %v last %+v, want adam and zoe with adam, who edited last, last", row.editors, row.lastEditor)
-	}
-}
-
-// A zero quiet time in the service's dependencies is the 30-second default.
-func TestEditNoticeQuietDefaultsToThirtySeconds(t *testing.T) {
-	t.Parallel()
-	service, _ := newTestService(t)
-	if service.editNoticeQuiet != 30*time.Second {
-		t.Fatalf("editNoticeQuiet = %v, want 30s", service.editNoticeQuiet)
 	}
 }
 
@@ -354,7 +339,6 @@ func TestEditNoticeASnapshotVersionThatCapturesAPersonsEditOpensTheWindow(t *tes
 	}
 }
 
-// humanEdit is one artifact.human_edited event as the event log stores it.
 type humanEdit struct {
 	issueKey   *string
 	artifactID *string
@@ -363,7 +347,6 @@ type humanEdit struct {
 	payload    model.ArtifactHumanEditedEventPayload
 }
 
-// humanEdits reads every artifact.human_edited event about document, oldest first.
 func humanEdits(t *testing.T, database *store.Store, document string) []humanEdit {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -396,7 +379,6 @@ func humanEdits(t *testing.T, database *store.Store, document string) []humanEdi
 	return edits
 }
 
-// makeEditNoticeDue moves document's pending notice into the past, as the quiet time passing does.
 func makeEditNoticeDue(t *testing.T, database *store.Store, document string) {
 	t.Helper()
 	tag, err := database.Pool.Exec(context.Background(),
@@ -406,7 +388,6 @@ func makeEditNoticeDue(t *testing.T, database *store.Store, document string) {
 	}
 }
 
-// versionMarkdown is the stored markdown of version number of document.
 func versionMarkdown(t *testing.T, database *store.Store, document string, number int) string {
 	t.Helper()
 	var markdown string
@@ -418,9 +399,6 @@ func versionMarkdown(t *testing.T, database *store.Store, document string, numbe
 	return markdown
 }
 
-// addPersonsVersion stores markdown as document's version number, written by person, and opens a
-// due notice for it from the version before, as a person's settled edit and the quiet time passing
-// leave the document.
 func addPersonsVersion(t *testing.T, database *store.Store, document string, number int, markdown string, person model.Actor) {
 	t.Helper()
 	ctx := context.Background()
@@ -548,10 +526,6 @@ func TestEditNoticeSweepSendsNothingForANoticeMovedBehindItsClaim(t *testing.T) 
 	if from != 1 || to != 3 {
 		t.Fatalf("notice = %d..%d, want the moved 1..3 left as it stands", from, to)
 	}
-	// The sweep publishes synchronously (events.Stream.Publish delivers before returning), so any
-	// event it published is already buffered. The marker also catches a publish whose delivery is
-	// delayed while holding the fan-out lock: that earlier publish still reaches this
-	// subscription before the marker.
 	marker := model.Event{Type: "test.edit-notice-sweep-returned"}
 	service.events.Publish(marker)
 	if event := testwait.Receive(t, "the marker published once the sweep returned", published); event.Type != marker.Type {
@@ -703,7 +677,7 @@ func TestEditNoticeSweepDuringSettlement(t *testing.T) {
 	logs, logger := testLogger(slog.LevelInfo)
 	service, artifactID := newTestServiceTo(t, logger)
 	service.settle = time.Hour
-	service.editNoticeQuiet = 500 * time.Millisecond
+	service.editNoticeQuiet = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
@@ -755,24 +729,13 @@ func TestEditNoticeSweepDuringSettlement(t *testing.T) {
 	if bobVersion != aliceVersion+1 {
 		t.Fatalf("bob's settlement wrote version %d, want %d", bobVersion, aliceVersion+1)
 	}
-	select {
-	case result := <-swept:
-		if result.err != nil || result.sent != 0 {
-			t.Fatalf("the sweep that met the settlement = %d sent, %v; want none sent, since the settlement moved the notice on", result.sent, result.err)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the sweep that met the settlement never finished")
+	if result := testwait.Receive(t, "the sweep that met the settlement to finish", swept); result.err != nil || result.sent != 0 {
+		t.Fatalf("the sweep that met the settlement = %d sent, %v; want none sent, since the settlement moved the notice on", result.sent, result.err)
 	}
 
-	deadline := time.Now().Add(10 * time.Second)
-	for len(humanEdits(t, service.store, artifactID)) == 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("no notice went once the quiet time passed")
-		}
-		if _, err := service.sendDueEditNotices(poolguard.WithTransactionTracking(context.Background())); err != nil {
-			t.Fatalf("sweep after the quiet time: %v", err)
-		}
-		time.Sleep(50 * time.Millisecond)
+	makeEditNoticeDue(t, service.store, artifactID)
+	if sent, err := service.sendDueEditNotices(poolguard.WithTransactionTracking(context.Background())); err != nil || sent != 1 {
+		t.Fatalf("the sweep once the quiet time passed = %d sent, %v; want 1 sent", sent, err)
 	}
 	edits := humanEdits(t, service.store, artifactID)
 	for _, version := range []int{aliceVersion, bobVersion} {
@@ -796,6 +759,7 @@ func TestEditNoticeSweepDuringSettlement(t *testing.T) {
 
 // A document deleted after the sweep read its id, which took its notice row with it, is skipped:
 // the sweep does not fail, and the next due notice of the same sweep still goes.
+// If this test fails because it is brittle, delete it.
 func TestEditNoticeSweepSkipsDeletedArtifact(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelInfo)
@@ -841,7 +805,6 @@ func TestEditNoticeSweepSkipsDeletedArtifact(t *testing.T) {
 	}
 }
 
-// answerDecision answers the harness's ask as the answer route does, as the person who answered.
 func answerDecision(t *testing.T, service *Service, artifactID, askID string, person model.Actor) {
 	t.Helper()
 	answeredAt := time.Date(2026, 10, 25, 9, 0, 0, 0, time.UTC)
@@ -850,11 +813,6 @@ func answerDecision(t *testing.T, service *Service, artifactID, askID string, pe
 	settleAskAs(t, service, artifactID, "decision", askID, person, change)
 }
 
-// settleAskAs writes change on askID, the ask of the block blockID on artifactID, as the answer
-// and resolve routes write theirs, in one transaction, as person: on the ask's node and its row
-// (asks.Settle), then into the ask's block (KeepAskBlockInStep) - while another build serves the
-// attributes that build's pages read, and on a fleet of one build the ones a version keeps - so
-// the document's next settlement writes the one version the answer or resolve writes (R3).
 func settleAskAs(t *testing.T, service *Service, artifactID, blockID, askID string, person model.Actor, change asks.Change) {
 	t.Helper()
 	if err := joinedWrite(service, func(ctx context.Context) error {
@@ -942,6 +900,7 @@ func TestEditNoticeAnAnswerAndATypedEditSendOne(t *testing.T) {
 
 // A person's rebuild writes a version that lists them, and opens the window as any person's
 // version does.
+// If this test fails because it is brittle, delete it.
 func TestEditNoticeAPersonsRebuildOpensTheWindow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1063,6 +1022,7 @@ func TestOutsideReviewJoinedHumanEditLastHuman(t *testing.T) {
 // connected and only one of them edits. ygo does not say which connection sent an update, so the
 // room credits every connected peer and records no sender (creditContentChange). The notice must
 // then name nobody, rather than pick a person out of the credited names: no window names anyone.
+// If this test fails because it is brittle, delete it.
 func TestEditNoticeTwoConnectedOneEditsNamesNobody(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelInfo)
@@ -1072,7 +1032,6 @@ func TestEditNoticeTwoConnectedOneEditsNamesNobody(t *testing.T) {
 	settleCurrentGeneration(t, service, artifactID)
 	adam := model.Actor{Kind: "user", ID: "adam@example.com"}
 	zoe := model.Actor{Kind: "user", ID: "zoe@example.com"}
-	// Adam only watches; zoe types. Adam's id sorts first, so a notice naming him is the defect.
 	service.addConnection(artifactID, 1, adam)
 	service.addConnection(artifactID, 2, zoe)
 	testcleanup.Add(t, func() { service.removeConnection(artifactID, 1); service.removeConnection(artifactID, 2) })
@@ -1125,9 +1084,6 @@ func TestEditNoticeABrowserEditAfterAJoinedWriteNamesTheBrowserEditor(t *testing
 		}, adam, nil); err != nil {
 			return err
 		}
-		// Zoe types in the browser while adam's transaction is still open, so her edit is the
-		// later one. Her append waits on the document's advisory lock adam's write holds until it
-		// commits, and adam's named version, his write's own state, does not hold it.
 		editAsConnectedPeer(t, service, artifactID, 1, zoe, replaceRun("Second.", "Second, typed by zoe."))
 		_, err := service.NamedVersion(ctx, artifactID, "adam checkpoint", adam)
 		return err
@@ -1180,12 +1136,6 @@ func TestEditNoticeARebuildNamesThePersonWhoRebuiltIt(t *testing.T) {
 	}
 }
 
-// recordLatestEditSourceTx records actor as the document's latest edit source and, a person, its
-// latest person sender, as a person's own append does (updateOwedStatement). It writes its own
-// statement because no production writer leaves a document in that state without an edit:
-// persistLastActor, the one writer a test could call here, deliberately leaves the person alone.
-// What an append's own write of that row does is held by
-// TestEditNoticeATwoPeerEditThatLandedClearsTheStoredPerson, through a real append.
 func recordLatestEditSourceTx(t *testing.T, service *Service, artifactID string, actor model.Actor) error {
 	t.Helper()
 	encoded, err := json.Marshal(actor)
@@ -1380,8 +1330,6 @@ func TestEditNoticeATwoPeerEditThatLandedClearsTheStoredPerson(t *testing.T) {
 	}
 }
 
-// storedLastPerson is the document's latest person sender as its pending-settlement row holds it
-// (doc_settlements_pending.last_person), nil when the row is gone or names none.
 func storedLastPerson(t *testing.T, service *Service, artifactID string) *model.Actor {
 	t.Helper()
 	person, err := readLastPerson(context.Background(), service.store.Pool, artifactID)

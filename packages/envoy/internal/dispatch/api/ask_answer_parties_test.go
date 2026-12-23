@@ -14,15 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// recordedParties is what one ask.answered event records of the parties its answer's text names:
-// the routes it holds, and whether its payload carries the field at all.
 type recordedParties struct {
 	targets []string
 	present bool
 }
 
-// answeredParties is what each ask.answered event of askID records of the parties its answer's
-// text names, oldest first.
 func answeredParties(t *testing.T, database *store.Store, askID string) []recordedParties {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -54,8 +50,6 @@ func answeredParties(t *testing.T, database *store.Store, askID string) []record
 	return recorded
 }
 
-// answerWithText answers askID as alice with the Ship option and text, and fails unless the route
-// takes it. replaces is the `at` of the answer a change replaces, nil for a first answer.
 func answerWithText(t *testing.T, handler http.Handler, askID, text string, replaces *string) model.Ask {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{

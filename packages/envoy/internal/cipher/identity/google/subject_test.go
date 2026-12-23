@@ -154,9 +154,7 @@ func TestReadSubjectReadsEveryShapeAsBefore(t *testing.T) {
 		{subject: "#tp", claimed: false},
 		{subject: "", claimed: false},
 		{subject: "system:serviceaccount:example-ns:example-worker", claimed: false},
-		// An address with "@" and no "/" after it is the account itself, as today.
 		{subject: "a@b#tp", want: machineRead("a@b"), claimed: true},
-		// "@" first leaves nothing before it, so the whole machine is the account, as today.
 		{subject: "@zone/1#tp", want: machineRead("@zone/1"), claimed: true},
 	} {
 		if got, claimed := p.ReadSubject(c.subject); got != c.want || claimed != c.claimed {

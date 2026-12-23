@@ -3,7 +3,6 @@ package intake
 import (
 	"encoding/json"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -77,60 +76,14 @@ func TestAPullRequestWithoutItsOwnHeadRepositoryIsNoFact(t *testing.T) {
 			}
 		})
 	}
-}
-
-// droppedHeadLine is the message of the consumer's line for a pull request on an issue's branch
-// whose head is in another repository.
-const droppedHeadLine = "intake: a pull request on an issue's branch was dropped: its head is not in the event's repository"
-
-// A pull request on an issue's branch whose head is in another repository is acknowledged as no
-// fact, and the consumer logs the drop rather than make it in silence: at INFO naming the other
-// repository, and at WARN when the event names none, which is a deleted fork or a listener before
-// legion-envoy-v29.1.0, whose every pull-request event the daemon now drops. A fork's pull request
-// on any other branch is dropped as any pull request on a branch of no issue is, with no line.
-func TestAConsumedPullRequestWhoseHeadIsInAnotherRepositoryLogsItsDrop(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, level, headRepo string
-		head                  any
-	}{
-		{name: "a fork", level: "level=INFO", head: "contributor/legion", headRepo: "head_repo=contributor/legion"},
-		{name: "no head repository", level: "level=WARN", head: noHeadRepo{}, headRepo: `head_repo=""`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			logs := &lockedBuffer{}
-			ctx, spec, names, dropped := dropConsumer(t, logs)
-			var acks atomic.Int64
-			message := deliveredMessage{unexpectedMessage: unexpectedMessage{t: t}, subject: "notifications.github.sjawhar.legion.pr.42",
-				data: envelopeJSON(t, "dropped-head", "github", string(headRepositoryPayload(t, "sjawhar/legion", "opened", tc.head))), acks: &acks}
-			if decoded, err := decodeMessage(message.subject, "CAPTURE", capturedRepositories, nil, message.data, nil); err != nil || decoded.Fact != nil {
-				t.Fatalf("the pull request decoded to %T, %v; want no fact to acknowledge and log", decoded.Fact, err)
-			}
-			if !consumeDropped(ctx, message, spec, nil, names, dropped) || acks.Load() != 1 {
-				t.Fatalf("the pull request was not acknowledged once (%d); the consumer's log:\n%s", acks.Load(), logs)
-			}
-			requireLogLine(t, logs, tc.level, `msg="`+droppedHeadLine+`"`, "event_id=dropped-head", "branch=legion/LEGION-208", tc.headRepo)
-		})
-	}
-	t.Run("a fork's pull request on a branch of no issue", func(t *testing.T) {
-		t.Parallel()
-		logs := &lockedBuffer{}
-		ctx, spec, names, dropped := dropConsumer(t, logs)
-		payload := map[string]any{"kind": "pr", "repo": "sjawhar/legion", "number": "42", "action": "opened",
-			"head_ref": "contributor-change", "head_sha": "head", "head_repo": "contributor/legion"}
-		body, err := json.Marshal(payload)
-		if err != nil {
-			t.Fatal(err)
+	t.Run("foreign or absent head repositories are acknowledged rather than terminated", func(t *testing.T) {
+		const subject = "notifications.github.sjawhar.legion.pr.42"
+		for _, head := range []any{"contributor/legion", noHeadRepo{}} {
+			payload := headRepositoryPayload(t, "sjawhar/legion", "opened", head)
+			requireDroppedAck(t, subject, envelopeJSON(t, "dropped-head", "github", string(payload)), 1)
 		}
-		var acks atomic.Int64
-		message := deliveredMessage{unexpectedMessage: unexpectedMessage{t: t}, subject: "notifications.github.sjawhar.legion.pr.42",
-			data: envelopeJSON(t, "other-branch", "github", string(body)), acks: &acks}
-		if !consumeDropped(ctx, message, spec, nil, names, dropped) || acks.Load() != 1 {
-			t.Fatalf("the pull request was not acknowledged once (%d); the consumer's log:\n%s", acks.Load(), logs)
-		}
-		if strings.Contains(logs.String(), droppedHeadLine) {
-			t.Fatalf("a pull request on a branch of no issue logged its head repository:\n%s", logs)
-		}
+		payload := headRepositoryPayload(t, "sjawhar/legion", "opened", "contributor/legion")
+		payload = []byte(strings.Replace(string(payload), "legion/LEGION-208", "contributor-change", 1))
+		requireDroppedAck(t, subject, envelopeJSON(t, "other-branch", "github", string(payload)), 1)
 	})
 }

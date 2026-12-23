@@ -55,8 +55,6 @@ func (r *PolicyRetry) Wait(ctx context.Context, after time.Duration, log *slog.L
 	if cause := context.Cause(ctx); cause != nil {
 		return cause
 	}
-	// Jitter in the upper half of each step prevents a fleet from retrying at once without
-	// allowing near-zero delays. Cap the step, not the wait the broker asked for.
 	r.step = min(max(2*r.step, 500*time.Millisecond), 8*time.Second)
 	half := r.step / 2
 	delay := max(after, half+time.Duration(rand.Int64N(int64(half))))

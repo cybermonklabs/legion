@@ -1,7 +1,3 @@
-// What SessionConsumers reads of the notification stream itself, its identity and sequences, read
-// once for every call waiting on a read, the identity Client.StreamID reads for Dispatch's outbox,
-// and the first sequence Client.FirstStoredSequence reads for the listener's kept-role sweep.
-
 package bus
 
 import (
@@ -14,15 +10,11 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// sessionStreamState is what SessionConsumers reads of the stream: its identity, the first sequence
-// it still holds and the last it stored.
 type sessionStreamState struct {
 	id                string
 	firstSeq, lastSeq uint64
 }
 
-// streamID is the stream's identity as s read it, and ErrNoStreamID for a stream that carries none:
-// the one answer of Client.StreamID and SessionConsumers.StreamID.
 func (s sessionStreamState) streamID() (string, error) {
 	if s.id == "" {
 		return "", ErrNoStreamID
@@ -30,51 +22,21 @@ func (s sessionStreamState) streamID() (string, error) {
 	return s.id, nil
 }
 
-// sessionStreamReadWait bounds one read of the stream's state (streamState) on a client that set no
-// WithRequestWait (streamReadWait).
 const sessionStreamReadWait = 5 * time.Second
 
-// sessionStreamReadOverlap is how long the stream read in flight holds the next one back
-// (readStreamStates): the next read starts when the one in flight answers or once it has been out
-// this long, whichever comes first. It trades two things. A burst of calls that join while a read
-// is out still shares one read, so the stream is sent at most one info per round trip, or per
-// sessionStreamReadOverlap while reads stall, rather than one per call: at most 20 over a read's
-// whole sessionStreamReadWait. And a read whose request or answer was lost - on a connection that
-// stays up, or before ErrRequestLostWithConnection ends it - delays every other call by at most
-// this bound rather than by its whole sessionStreamReadWait, which a registration, whose store
-// work has a budget of 3.5 s, cannot wait out.
-//
-// 250 ms sits between the two: a stream info is answered from the server's memory in one round
-// trip, a few ms on a pod's network and well under 100 ms on any link a listener runs over, so a
-// read that is merely slow answers inside the bound and the burst behind it never sends a second
-// one; and a lost read costs a registration behind it a small part of its budget.
 const sessionStreamReadOverlap = 250 * time.Millisecond
 
-// streamRead is one read of the stream's state, which every streamState call waiting on it shares.
 type streamRead struct {
-	// client is the client the read is sent on, whose connection names a wait that ends first
-	// (wait).
 	client *Client
-	// done is closed once state and err are set.
-	done  chan struct{}
-	state sessionStreamState
-	err   error
+	done   chan struct{}
+	state  sessionStreamState
+	err    error
 }
 
-// streamState reads the stream's identity and sequences with its info. Calls made at once share a
-// read: a call waits for the next read to begin, after the one in flight answers or has been out
-// sessionStreamReadOverlap, and every call waiting when it begins gets its answer. So no call gets
-// a state read before it was made; a burst of calls, such as the restarts of every session at a
-// listener's start, sends one stream info per round trip rather than one per call; and a read that
-// never answers holds the calls behind it for at most sessionStreamReadOverlap, not for its whole
-// sessionStreamReadWait. A call returns ctx's error if ctx ends first, named ErrReconnecting while
-// NATS is reconnecting (streamRead.wait).
 func (s *SessionConsumers) streamState(ctx context.Context) (sessionStreamState, error) {
 	return s.joinStreamRead().wait(ctx)
 }
 
-// joinStreamRead returns the next read of the stream's state to begin (streamState), starting the
-// goroutine that starts the reads when none runs.
 func (s *SessionConsumers) joinStreamRead() *streamRead {
 	s.streamMu.Lock()
 	read := s.streamNext
@@ -91,10 +53,6 @@ func (s *SessionConsumers) joinStreamRead() *streamRead {
 	return read
 }
 
-// wait returns what the read read, once it has answered, or ctx's error if ctx ends first. While
-// nats.go connects or reconnects the client's connection, that error is ErrReconnecting (namedOn),
-// as the read's own error would be: the read is then waiting for the connection
-// (Client.requestConfirmed), and a caller whose ctx ends first is told why.
 func (r *streamRead) wait(ctx context.Context) (sessionStreamState, error) {
 	select {
 	case <-r.done:
@@ -104,10 +62,6 @@ func (r *streamRead) wait(ctx context.Context) (sessionStreamState, error) {
 	}
 }
 
-// readStreamStates starts the stream reads streamState calls wait for, each in a goroutine of its
-// own and within the client's streamReadWait on its own clock (sendStreamRead), until none waits.
-// Each read starts once the one before it has answered or has been out sessionStreamReadOverlap, so
-// reads overlap only while one stalls, and then at most one starts per sessionStreamReadOverlap.
 func (s *SessionConsumers) readStreamStates() {
 	for {
 		s.streamMu.Lock()
@@ -129,9 +83,6 @@ func (s *SessionConsumers) readStreamStates() {
 	}
 }
 
-// sendStreamRead makes read, within the client's streamReadWait (WithRequestWait's, or
-// sessionStreamReadWait) on the connection's own clock (WithClock), shown to the calls under it as
-// the client's other own bounds are, and hands its answer to every call waiting on it.
 func (s *SessionConsumers) sendStreamRead(read *streamRead) {
 	ctx, cancel := clock.WithShownTimeout(s.client.ownClock(), context.Background(), s.client.streamReadWait())
 	defer cancel()
@@ -142,10 +93,6 @@ func (s *SessionConsumers) sendStreamRead(read *streamRead) {
 	close(read.done)
 }
 
-// trailed is state as a server whose copy of the stream trails by trailBy sequences answers it,
-// while a test has set trailUntil and it has not passed on the client's own clock, and state
-// otherwise. It holds a test's stream read to the answer a trailing copy gives, which a cluster
-// gives only now and then.
 func (s *SessionConsumers) trailed(state sessionStreamState) sessionStreamState {
 	s.streamMu.Lock()
 	until, by := s.trailUntil, s.trailBy
@@ -157,7 +104,6 @@ func (s *SessionConsumers) trailed(state sessionStreamState) sessionStreamState 
 	return state
 }
 
-// readStreamState reads the stream's identity and sequences with one stream info.
 func (c *Client) readStreamState(ctx context.Context) (sessionStreamState, error) {
 	reply, err := c.requestConfirmed(ctx, "$JS.API.STREAM.INFO."+Stream, nil)
 	if err != nil {

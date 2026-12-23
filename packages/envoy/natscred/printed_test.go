@@ -29,15 +29,10 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 )
 
-// leakRun is the shortest run of a credential's characters no printed text may hold: the run the
-// TypeScript clients' scrub withholds (@legion/contracts/held-secrets, SCRUB_RUN).
 const leakRun = 10
 
-// credential is a made-up credential, by the words a failure names it with.
 type credential struct{ name, value string }
 
-// requirePrintsNone fails t, naming the run, when text holds leakRun or more characters in a row of
-// any of credentials.
 func requirePrintsNone(t *testing.T, what, text string, credentials []credential) {
 	t.Helper()
 	for _, c := range credentials {
@@ -50,27 +45,21 @@ func requirePrintsNone(t *testing.T, what, text string, credentials []credential
 	}
 }
 
-// madeUpClaims are the fixed claims of the made-up platform token: daemonAccount's, issued an hour
-// before it lapses at the start of 2099.
 func madeUpClaims() map[string]any {
 	return map[string]any{"iss": "https://issuer.example", "aud": "envoy-nats", "sub": daemonAccount, "iat": 4070905200, "exp": 4070908800}
 }
 
-// madeUpToken is a JWT of claims with a made-up signature: natscred reads a platform token
-// unverified, and nothing here verifies it.
 func madeUpToken(claims map[string]any) string {
 	signature := sha256.Sum256([]byte("a made-up signature"))
 	return segment(map[string]string{"alg": "RS256", "kid": "made-up-key", "typ": "JWT"}) + "." + segment(claims) + "." +
 		base64.RawURLEncoding.EncodeToString(signature[:])
 }
 
-// segment is v as a JWT segment: its JSON, base64url-encoded.
 func segment(v any) string {
 	raw, _ := json.Marshal(v)
 	return base64.RawURLEncoding.EncodeToString(raw)
 }
 
-// without is claims less the claims named.
 func without(claims map[string]any, names ...string) map[string]any {
 	kept := maps.Clone(claims)
 	for _, name := range names {
@@ -79,9 +68,6 @@ func without(claims map[string]any, names ...string) map[string]any {
 	return kept
 }
 
-// madeUpKey is a P-256 DPoP key whose private scalar is a hash of fixed words, and that scalar in
-// each form a key is written in: a JWK's "d", a PKCS#8 PEM's body, and the hex and decimal of a
-// debug print (an ecdsa.PrivateKey's %v prints its D in decimal).
 func madeUpKey(t *testing.T) (*ecdsa.PrivateKey, []credential) {
 	t.Helper()
 	scalar := sha256.Sum256([]byte("a made-up DPoP key"))
@@ -98,8 +84,6 @@ func madeUpKey(t *testing.T) (*ecdsa.PrivateKey, []credential) {
 	}
 }
 
-// answeringBroker is a secrets broker whose token endpoint answers every trade with status and
-// body, and its base URL.
 func answeringBroker(t *testing.T, status int, body map[string]any) string {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -130,6 +114,7 @@ func answeringBroker(t *testing.T, status int, body map[string]any) string {
 // the setting their caller hands them, never agent-secrets' own AGENT_SECRETS_MACHINE_AUDIENCE,
 // with a plain URL audience whole beside it (the control: the check sees a value where one
 // prints). The row that reads an unreadable file skips under root, which reads a 0000 file.
+// If this test fails because it is brittle, delete it.
 func TestNatscredPrintsNoCredential(t *testing.T) {
 	token := madeUpToken(madeUpClaims())
 	parts := strings.Split(token, ".")
@@ -168,8 +153,6 @@ func TestNatscredPrintsNoCredential(t *testing.T) {
 		_, err = connect(t, plainServer, option)
 		return err
 	}
-	// cutting is a metadata server that closes every call it is sent, so a read fails as one that
-	// reached no answer, whose url.Error quotes the URL and the audience in its query.
 	cutting := func(t *testing.T) {
 		metadata := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
@@ -180,7 +163,6 @@ func TestNatscredPrintsNoCredential(t *testing.T) {
 		t.Setenv(googleidentity.MetadataHostVar, metadata.Listener.Addr().String())
 	}
 
-	// pastedPath is the row of a credential pasted where the service token file's path goes.
 	pastedPath := func(value string) func(t *testing.T) error {
 		return func(t *testing.T) error {
 			_, err := natscred.ServiceFile(value, "NATS_SERVICE_TOKEN_FILE").Read()

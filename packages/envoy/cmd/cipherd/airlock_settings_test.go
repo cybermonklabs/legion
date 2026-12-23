@@ -66,8 +66,6 @@ func TestMainServesAGitHubProfileWithoutTheAirlock(t *testing.T) {
 	]}`)
 	issuer := oidctest.New(t)
 	podKey := issuer.PublishKey(t, "signing-key")
-	// No BROKER_AIRLOCK_* setting but the stand-in GitHub, and KUBERNETES_SERVICE_HOST set: a
-	// broker that still required the airlock for any profiles file would refuse to start here.
 	broker := startBroker(t, brokerOptions{Env: []string{
 		"BROKER_DATABASE_URL=" + storetest.URL(t),
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
@@ -83,8 +81,6 @@ func TestMainServesAGitHubProfileWithoutTheAirlock(t *testing.T) {
 		"KUBERNETES_SERVICE_HOST=" + clusterServiceHost,
 	}})
 	requireHealthy(t, broker.Addr)
-	// The metrics port's line is logged after the proxy port's would be, so once it is in the log
-	// a proxy port the boot bound would be too.
 	broker.MetricsAddr(t)
 	if strings.Contains(broker.Log(), airlockProxyLine) {
 		t.Fatalf("a broker whose profiles file declares no kind bound a proxy port:\n%s", broker.Log())

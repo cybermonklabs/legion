@@ -338,8 +338,8 @@ type podWaitKey struct {
 // wait runs in a slot of another name than its role (runtime.OtherSlot) and was judged by the zero
 // podPlanRoles, which asks the plan nothing and reads that role as no role of the plan
 // (podPlanRoles.judged): a claim (awaitingPodClaims) or a start the idle release names
-// (unownedPodWaiters). Such a role can be one the issue's plan defines rather than the deployment,
-// so the notice does not say the deployment defined it.
+// (unownedPodWaiters). Such a role can be one the issue's plan defines, which that reading never
+// asked, so the notice does not say the issue's plan named it.
 type podWaiter struct {
 	role          claim.Role
 	slot          claim.Agent

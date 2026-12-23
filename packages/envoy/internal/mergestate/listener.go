@@ -25,10 +25,7 @@ import (
 // (notifications.github.> or pr.>) is a monitor, not a pull request's owner, and reading every open
 // pull request for it would spend GitHub's budget on no owner, so it does not count.
 type Subscribers interface {
-	// Sessions lists the sessions subscribed to p's topics by its number, sorted.
 	Sessions(p PullRequest) []string
-	// Subscriptions lists every pull request a session's interest names by its number, with its
-	// sessions.
 	Subscriptions() ([]Subscription, error)
 }
 
@@ -64,9 +61,6 @@ const (
 	ScanInterval    = 30 * time.Second
 )
 
-// headActions are the pull_request actions that bring a head to read: a new pull request, one
-// reopened, a push to its head, and one leaving draft. An edit owes a read only when it moves the
-// base (changes.base).
 var headActions = map[string]bool{"opened": true, "reopened": true, "synchronize": true, "ready_for_review": true}
 
 type webhookTrigger struct {
@@ -119,7 +113,6 @@ func (l *Listener) Observe(ctx context.Context, event string, body map[string]an
 	return l.headPushed(trigger.pull, trigger.base)
 }
 
-// headPushed retains a known trigger, and enables its read only while a session subscribes.
 func (l *Listener) headPushed(p PullRequest, base string) error {
 	interested := len(l.Subscribers.Sessions(p)) > 0
 	now := l.now()
@@ -137,7 +130,6 @@ func (l *Listener) headPushed(p PullRequest, base string) error {
 	return err
 }
 
-// closePushed blocks stale standing copies, without reading GitHub for an unsubscribed pull request.
 func (l *Listener) closePushed(p PullRequest, base string, merged bool) error {
 	interested := len(l.Subscribers.Sessions(p)) > 0
 	now := l.now()
@@ -158,8 +150,6 @@ func (l *Listener) closePushed(p PullRequest, base string, merged bool) error {
 	return err
 }
 
-// basePushed retains a trigger for each known, open pull request on this base. Without a
-// subscriber the interest lease expires immediately: its next session must refresh before copying.
 func (l *Listener) basePushed(ctx context.Context, owner, repo, branch string) error {
 	recs, err := records(ctx, l.Bucket, RepositoryKeys(owner, repo), l.log())
 	if err != nil {
@@ -283,8 +273,6 @@ func (l *Listener) pruneOne(p PullRequest, now time.Time) error {
 			return err
 		}
 		if !r.TopicOnly && !r.Merged {
-			// A closed pull request can reopen. Retire transient read state, never its
-			// sent identities; clearing ClosedAt makes this compaction idempotent.
 			compact := Record{PullRequest: r.PullRequest, OwedSeq: r.OwedSeq, Closed: true,
 				Told: r.Told, Delivered: r.Delivered, Queued: r.Queued}
 			value, err = json.Marshal(compact)
@@ -315,10 +303,6 @@ func (l *Listener) pruneOne(p PullRequest, now time.Time) error {
 	return fmt.Errorf("retire merge-state record %s: %d writers moved it first", key, updateAttempts)
 }
 
-// copyOne sends each of sessions that p's standing conflict never reached (it subscribed after the
-// event was published, or no session was subscribed then) a copy on its own topic, while no event
-// waits to be published and no trigger waits on a read, and records that it reached it. The copy's
-// dedupe key names the session and the head, so a copy sent again after a crash is stored once.
 func (l *Listener) copyOne(p PullRequest, sessions []string) error {
 	value, _, err := l.Bucket.Get(Key(p))
 	if errors.Is(err, nats.ErrKeyNotFound) {
@@ -340,7 +324,6 @@ func (l *Listener) copyOne(p PullRequest, sessions []string) error {
 	return l.publishQueued(r)
 }
 
-// scanOne gives p a record that owes a read, when it has none.
 func (l *Listener) scanOne(p PullRequest) error {
 	if l.retired[p] {
 		return nil
@@ -398,8 +381,6 @@ func (l *Listener) PublishPending(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// publishOne retains each target before sending its copy. A retry completes every retained
-// target, even if it no longer subscribes, under the same (pull request, head, session) stream key.
 func (l *Listener) publishOne(r Record) error {
 	event := *r.Pending
 	r, err := l.queueCopies(r.PullRequest, event, l.Subscribers.Sessions(r.PullRequest))

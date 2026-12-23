@@ -1,25 +1,5 @@
 package api
 
-// This file is the decision, field by field, about what the daemon's surfaces serve of the
-// three durable records a reader of this wire acts on: `supervise.Claim`, `record.Issue` and
-// `record.Assignment`. It is data and nothing else — no route, no view and no projection reads
-// it at run time — and its readers are the two tests named
-// TestEveryRecordFieldIsServedOrExcluded, one in internal/projection over the agent surfaces,
-// which reflects over all three records and fails naming a field that stands in none of the
-// three columns, and one in this package over `operatorView`, which fails naming a field of
-// the operator column that route serves nowhere.
-// A field added to any of the three records later is therefore decided rather than forgotten,
-// and a field moved between the columns is a decision a reviewer sees in the diff, because each
-// entry carries its reason as data (dispatch://INFRA-3083, R3 and R4).
-//
-// The columns are of the agent surfaces: `api.ClaimView`, which `read_record` and `read_state`
-// carry, `api.Issue`, and `api.AssignmentView`, one of which rides each issue's `assignments`
-// for every experiment answer that applies to it. ColumnAgents is served there; ColumnOperator
-// is the operator route's own and no agent's, with the reason it is not an agent's;
-// ColumnWithheld reaches no surface at all. What a column is not is a judgement of whether a
-// role finds the field useful: that is the reviewer's reading, and this table records only
-// where each field stands and why.
-
 // RecordColumn is one of the three places a field of a durable record stands in.
 type RecordColumn string
 
@@ -133,6 +113,10 @@ var ClaimRecordFields = []RecordFieldDecision{
 		Reason: "a secret: the hash the shim's hello and the agent's registration are resolved by"},
 	{Field: "CapabilityHash", Column: ColumnWithheld,
 		Reason: "a secret: the hash of what the agent's registration was issued"},
+	{Field: "TerminalCapabilityHash", Column: ColumnWithheld,
+		Reason: "a secret: proof of the last launch for terminal responses"},
+	{Field: "TerminalCapabilityGeneration", Column: ColumnWithheld,
+		Reason: "binds the retained credential to its launch"},
 	{Field: "UncertainStreak", Column: ColumnOperator, Keys: []string{"uncertainStreak"},
 		Reason: "the run of uncertain process reports, which an operator reads in the listing and no role acts on"},
 	{Field: "SuspendedBy", Column: ColumnOperator, Keys: []string{"suspendedBy"},
@@ -196,10 +180,6 @@ var ClaimRecordFields = []RecordFieldDecision{
 		Reason: "the run of provider-error turns, which bounds nothing; the daemon sends the provider-errors notice once at six (providerErrorRunReached says to whom), so this key is the only surface that shows the count before or after that notice"},
 	{Field: "Step", Column: ColumnAgents, Keys: []string{"step"},
 		Reason: "what the daemon last saw the claim's agent do, which says whether a worker mid-turn is still moving"},
-	// The session's own report of what it is doing, which the daemon's minute sweep reads off
-	// the live claim and no reader of these routes acts on: an agent reads what it is doing
-	// from its own process, and the operator's listing of a pod's activity is the idle view's
-	// (pods.IdleClaim), read from the store by a query of its own.
 	{Field: "ActivityAt", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "ActivityBackground", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "ActivityBackgroundSince", Column: ColumnWithheld, Reason: BookkeepingReason},

@@ -60,8 +60,6 @@ func RequireBun(t testing.TB) {
 	require(t, "bun", "bun is not on PATH, and on GitHub Actions the job installs Bun for this test", "bun is not on PATH: this test runs TypeScript in Bun")
 }
 
-// require skips the test with the message skip when program is not on PATH, and fails it with
-// the message fail instead on GitHub Actions.
 func require(t testing.TB, program, fail, skip string) {
 	t.Helper()
 	if _, err := exec.LookPath(program); err == nil {
