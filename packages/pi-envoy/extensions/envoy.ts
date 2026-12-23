@@ -2992,14 +2992,22 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return followed.delete(subject);
   };
   const settlePendingFollows = (visit: RegistrationVisit, carried: readonly string[]): void => {
+    let ended = false;
     for (const pending of pendingFollows) {
       if (pending.visit !== visit) continue;
       for (const subject of carried) {
-        pending.subjects.delete(subject);
-        pending.claimed.delete(subject);
+        if (pending.subjects.delete(subject)) ended = true;
+        if (pending.claimed.delete(subject)) ended = true;
       }
       if (pending.subjects.size === 0 && pending.claimed.size === 0) pendingFollows.delete(pending);
     }
+    if (!ended) return;
+    ledgerFollowedChanged().catch((error: unknown) => {
+      logger.warn(
+        "envoy: the topics a registration of this visit carried stay out of the ledger until it is written next",
+        { error: messageFor(error) }
+      );
+    });
   };
   const undoPendingFollows = (): void => {
     const notices = new Set(registrationState.pluginRoleSubjects());
@@ -3092,10 +3100,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   const followedSubjects = (): string[] => {
     if (sessionID === "") return [];
+    // A tagged topic stays out of the record until its visit accepts it, so returning to the
+    // session cannot restore a topic that the switch away undid.
     return replayFollowedSubjects(
       legacyAgentSubject(sessionID),
       followed,
-      registrationState.isRoleBound
+      (subject) =>
+        registrationState.isRoleBound(subject) ||
+        [...pendingFollows].some(
+          (pending) => pending.subjects.has(subject) || pending.claimed.has(subject)
+        )
     );
   };
 
@@ -6910,12 +6924,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               const subjects = followNew(topic);
               (subjects.length > 0 ? added : already).push(topic);
               for (const subject of subjects) pending.subjects.add(subject);
-              for (const subject of expandSubscriptionTopics([topic])) {
-                if (roleTopicFollows.roleOnly(subject)) pending.claimed.add(subject);
-              }
-              roleTopicFollows.claimOwn(topic);
+              for (const subject of roleTopicFollows.claimOwn(topic)) pending.claimed.add(subject);
             }
-            if (pending.subjects.size > 0 || pending.claimed.size > 0) pendingFollows.add(pending);
+            const claimed = pending.claimed.size > 0;
+            if (pending.subjects.size > 0 || claimed) pendingFollows.add(pending);
             let warnings: readonly string[] = [];
             let registrationError: string | undefined;
             const dropped: string[] = [];
@@ -6925,6 +6937,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                 send: (sent) => sendRegistration(registrationState.refreshRegistration, sent),
               });
               if (registrations.visit() !== visit) throw new RegistrationSessionChangedError(true);
+              pendingFollows.delete(pending);
               warnings = warningsForNamedTopics(answer, named);
             } catch (error) {
               registrationError = messageFor(error);
@@ -6938,7 +6951,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               expandSubscriptionTopics([topic]).some((subject) => dropped.includes(subject))
             );
             const kept = added.filter((topic) => !refused.includes(topic));
-            if (added.length > 0 || pending.claimed.size > 0) await ledgerFollowedChanged();
+            if (added.length > 0 || claimed) await ledgerFollowedChanged();
             return subscribedTopics(kept, already, refused, warnings, registrationError);
           };
           return await inTopicTurns(requested, subscribe);

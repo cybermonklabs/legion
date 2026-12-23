@@ -2,6 +2,7 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { LISTENER_CALL_ATTEMPTS, SESSION_HEARTBEAT_MS } from "@legion/contracts";
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
+import { rememberedTopics } from "@legion/envoy-client/stream-topics";
 import {
   OUTAGE_MS,
   outageRunEnd,
@@ -16,6 +17,7 @@ import {
 import { projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { resolveSubagentTopicRelay, type SubagentTopicTarget } from "../src/envoy-session";
+import { newestReplayState } from "../src/missed-messages";
 import { peer } from "../test/consumer-delivery-session";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
@@ -76,6 +78,7 @@ async function withOutageHost<T>(
     readonly firstID: string;
     readonly sessionFile?: string;
     readonly branch?: readonly unknown[];
+    readonly transcripts?: boolean;
     readonly startMs: number;
     readonly answer: (
       registration: Registration,
@@ -135,6 +138,11 @@ async function withOutageHost<T>(
     const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${options.query}`);
     const fixture = createPi();
     const notes: { atMs: number; message: string }[] = [];
+    const transcripts = new Map<string, unknown[]>();
+    const transcript = (): readonly unknown[] => [
+      { type: "custom", customType: "session-note", data: {} },
+      ...(transcripts.get(hostID) ?? []),
+    ];
     const base = sessionContext(options.firstID);
     const context: SessionContext = {
       ...base,
@@ -142,7 +150,8 @@ async function withOutageHost<T>(
         ...base.sessionManager,
         getSessionId: () => hostID,
         getSessionFile: () => options.sessionFile,
-        getBranch: () => options.branch ?? [],
+        getBranch: () => (options.transcripts === true ? transcript() : (options.branch ?? [])),
+        ...(options.transcripts === true ? { getEntries: transcript } : {}),
       },
       setInterval: (run, everyMs) => timeline.every(everyMs, run),
       setTimeout: (run, delayMs) => {
@@ -150,7 +159,20 @@ async function withOutageHost<T>(
       },
       ui: { ...base.ui, notify: (message) => notes.push({ atMs: timeline.now, message }) },
     };
-    await envoyExtension(fixture.pi);
+    await envoyExtension(
+      options.transcripts === true
+        ? {
+            ...fixture.pi,
+            appendEntry: (customType, data) => {
+              fixture.pi.appendEntry(customType, data);
+              transcripts.set(hostID, [
+                ...(transcripts.get(hostID) ?? []),
+                { type: "custom", customType, data },
+              ]);
+            },
+          }
+        : fixture.pi
+    );
     const host: OutageHost = {
       fixture,
       context,
@@ -228,11 +250,13 @@ interface ToolTopics {
   readonly reconnect: () => Promise<readonly Registration[]>;
   readonly frame: (topic: string, label: string) => Promise<number>;
   readonly notices: (topic: string) => number;
+  readonly remembered: () => readonly string[];
 }
 
 async function withToolTopics<T>(
   query: string,
-  body: (session: ToolTopics) => Promise<T>
+  body: (session: ToolTopics) => Promise<T>,
+  options: { readonly transcripts?: boolean } = {}
 ): Promise<T> {
   const id = `ses_${query.replaceAll("-", "_")}`;
   const received: Registration[] = [];
@@ -251,6 +275,7 @@ async function withToolTopics<T>(
         query,
         firstID: id,
         startMs: 0,
+        transcripts: options.transcripts,
         answer: async (registration) => {
           received.push(registration);
           const held = holds.find(
@@ -274,6 +299,18 @@ async function withToolTopics<T>(
           }
           if (url.pathname === "/v1/roles/set") {
             return claimGranted(String(request.session_id), String(request.role));
+          }
+          if (
+            options.transcripts === true &&
+            url.pathname.startsWith("/v1/interests/") &&
+            (init?.method ?? "GET") === "GET"
+          ) {
+            return response({
+              session_id: decodeURIComponent(url.pathname.slice("/v1/interests/".length)),
+              machine_id: "test",
+              dir: "/tmp",
+              topics: [],
+            });
           }
           return undefined;
         },
@@ -350,6 +387,7 @@ async function withToolTopics<T>(
                 each.content.includes("Envoy topics refused") &&
                 each.content.includes(topic)
             ).length,
+          remembered: () => rememberedTopics(newestReplayState(host.fixture.entries)?.topics),
         });
       }
     );
@@ -1643,6 +1681,37 @@ describe("envoy OMP extension", () => {
     );
 
     test(
+      "a new topic the tool adds is, once its registration is accepted, among the topics a resume remembers as the session's own",
+      inRow(() =>
+        withToolTopics("tool-topic-added-remembered", async (session) => {
+          const answered = await session.tool("envoy_subscribe", { topics: [FIRST] });
+          expect({
+            added: answered.details.added,
+            remembered: session.remembered().includes(FIRST),
+          }).toEqual({ added: [FIRST], remembered: true });
+        })
+      )
+    );
+
+    test(
+      "a role topic the tool only claims is, once its registration is accepted, among the topics a resume remembers as the session's own",
+      inRow(() =>
+        withRoleTopic(() =>
+          withToolTopics("tool-topic-claim-remembered", async (session) => {
+            await session.tool("envoy_role_set", { role: ROLE });
+            const rememberedBefore = session.remembered().includes(ROLE_TOPIC);
+            const claimed = await session.tool("envoy_subscribe", { topics: [ROLE_TOPIC] });
+            expect({
+              already: claimed.details.already,
+              rememberedBefore,
+              remembered: session.remembered().includes(ROLE_TOPIC),
+            }).toEqual({ already: [ROLE_TOPIC], rememberedBefore: false, remembered: true });
+          })
+        )
+      )
+    );
+
+    test(
       "a role topic the tool claimed stays followed after the role moves, and the next registration carries it",
       inRow(() =>
         withRoleTopic(() =>
@@ -1796,6 +1865,196 @@ describe("envoy OMP extension", () => {
             registeredOnReturn: true,
             carriedOnReturn: false,
           });
+        })
+      )
+    );
+
+    const awayAndBack = async (session: ToolTopics, other: string) => {
+      const id = session.host.context.sessionManager.getSessionId();
+      await session.host.switchTo(other, "new");
+      const before = session.received.length;
+      await session.host.switchTo(id, "resume");
+      await session.reconnect();
+      return session.received.slice(before).filter(({ sessionID }) => sessionID === id);
+    };
+
+    test(
+      "a topic whose tool's registration was accepted is in the session file's record, and a return to the session after a switch away carries it",
+      inRow(() =>
+        withToolTopics(
+          "tool-topic-accepted-return",
+          async (session) => {
+            const answered = await session.tool("envoy_subscribe", { topics: [FIRST] });
+            const remembered = session.remembered().includes(FIRST);
+            const onReturn = await awayAndBack(session, "ses_tool_topic_accepted_return_b");
+            expect({
+              added: answered.details.added,
+              remembered,
+              followed: (await session.followed()).includes(FIRST),
+              registeredOnReturn: onReturn.length > 0,
+              carriedOnReturn: onReturn.some(({ topics }) => topics.includes(FIRST)),
+            }).toEqual({
+              added: [FIRST],
+              remembered: true,
+              followed: true,
+              registeredOnReturn: true,
+              carriedOnReturn: true,
+            });
+          },
+          { transcripts: true }
+        )
+      )
+    );
+
+    test(
+      "a topic whose tool's registration met a 503 stays out of the session file's record, so a return to the session after a switch away does not carry it",
+      inRow(() =>
+        withToolTopics(
+          "tool-topic-failed-return",
+          async (session) => {
+            const answerAgain = session.answerAll(FIRST, "unavailable");
+            const answered = await session.tool("envoy_subscribe", { topics: [FIRST] });
+            answerAgain();
+            const remembered = session.remembered().includes(FIRST);
+            const onReturn = await awayAndBack(session, "ses_tool_topic_failed_return_b");
+            expect({
+              added: answered.details.added,
+              remembered,
+              followed: (await session.followed()).includes(FIRST),
+              registeredOnReturn: onReturn.length > 0,
+              carriedOnReturn: onReturn.some(({ topics }) => topics.includes(FIRST)),
+            }).toEqual({
+              added: [FIRST],
+              remembered: false,
+              followed: false,
+              registeredOnReturn: true,
+              carriedOnReturn: false,
+            });
+          },
+          { transcripts: true }
+        )
+      )
+    );
+
+    test(
+      "two topics asked for in one turn and both accepted before a switch away are in the session file's record, and a return to the session carries both",
+      inRow(() =>
+        withToolTopics(
+          "tool-topic-both-return",
+          async (session) => {
+            const first = session.hold(FIRST);
+            const askingFirst = session.tool("envoy_subscribe", { topics: [FIRST] });
+            await until(
+              "the first tool's registration at the listener",
+              rowProbe(() => first.at() >= 0)
+            );
+            const askingSecond = session.tool("envoy_subscribe", { topics: [SECOND] });
+            await settle();
+            first.release();
+            await Promise.all([askingFirst, askingSecond]);
+            const remembered = session.remembered();
+            const onReturn = await awayAndBack(session, "ses_tool_topic_both_return_b");
+            expect({
+              remembered: {
+                first: remembered.includes(FIRST),
+                second: remembered.includes(SECOND),
+              },
+              registeredOnReturn: onReturn.length > 0,
+              firstOnReturn: onReturn.some(({ topics }) => topics.includes(FIRST)),
+              secondOnReturn: onReturn.some(({ topics }) => topics.includes(SECOND)),
+            }).toEqual({
+              remembered: { first: true, second: true },
+              registeredOnReturn: true,
+              firstOnReturn: true,
+              secondOnReturn: true,
+            });
+          },
+          { transcripts: true }
+        )
+      )
+    );
+
+    test(
+      "of two topics asked for in one turn, the one whose registration still waits at a switch away stays out of the session file's record, so a return to the session does not carry it",
+      inRow(() =>
+        withToolTopics(
+          "tool-topic-pending-return",
+          async (session) => {
+            const id = session.host.context.sessionManager.getSessionId();
+            const first = session.hold(FIRST);
+            const askingFirst = session.tool("envoy_subscribe", { topics: [FIRST] });
+            await until(
+              "the first tool's registration at the listener",
+              rowProbe(() => first.at() >= 0)
+            );
+            const second = session.hold(SECOND);
+            const askingSecond = session.tool("envoy_subscribe", { topics: [SECOND] });
+            await settle();
+            first.release();
+            await askingFirst;
+            await until(
+              "the second tool's registration at the listener",
+              rowProbe(() => second.at() >= 0)
+            );
+            const remembered = session.remembered();
+            const left = session.host.switchTo("ses_tool_topic_pending_return_b", "new");
+            await settle();
+            second.release();
+            await left;
+            const answeredSecond = await askingSecond;
+            const before = session.received.length;
+            await session.host.switchTo(id, "resume");
+            await session.reconnect();
+            const onReturn = session.received
+              .slice(before)
+              .filter(({ sessionID }) => sessionID === id);
+            expect({
+              secondAdded: answeredSecond.details.added,
+              remembered: {
+                first: remembered.includes(FIRST),
+                second: remembered.includes(SECOND),
+              },
+              registeredOnReturn: onReturn.length > 0,
+              firstOnReturn: onReturn.some(({ topics }) => topics.includes(FIRST)),
+              secondOnReturn: onReturn.some(({ topics }) => topics.includes(SECOND)),
+            }).toEqual({
+              secondAdded: [],
+              remembered: { first: true, second: false },
+              registeredOnReturn: true,
+              firstOnReturn: true,
+              secondOnReturn: false,
+            });
+          },
+          { transcripts: true }
+        )
+      )
+    );
+
+    test(
+      "a topic a tool followed successfully is still followed when the session returns after a switch away",
+      inRow(() =>
+        withToolTopics("tool-topic-public-return", async (session) => {
+          const answered = await session.tool("envoy_subscribe", { topics: [FIRST] });
+          await awayAndBack(session, "ses_tool_topic_public_return_b");
+          expect({
+            added: answered.details.added,
+            followed: (await session.followed()).includes(FIRST),
+          }).toEqual({ added: [FIRST], followed: true });
+        })
+      )
+    );
+
+    test(
+      "a private stream subject a tool followed successfully is still followed when the session returns after a switch away",
+      inRow(() =>
+        withToolTopics("tool-topic-private-return", async (session) => {
+          const peerSubject = "notifications.agent.ses_tool_topic_peer";
+          const answered = await session.tool("envoy_subscribe", { topics: [peerSubject] });
+          await awayAndBack(session, "ses_tool_topic_private_return_b");
+          expect({
+            added: answered.details.added,
+            followed: (await session.followed()).includes(peerSubject),
+          }).toEqual({ added: [peerSubject], followed: true });
         })
       )
     );
