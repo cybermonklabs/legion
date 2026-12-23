@@ -28,16 +28,13 @@ const (
 	carriedHeldClosing   = " No worker works that phase, so the daemon starts none for it."
 	carriedMergedClosing = " Its pull request has merged, so the daemon starts no worker for that phase. The root moves into " +
 		"verifying, where it waits for its checks and the rest of its tree before the daemon closes it."
-	carriedStackedClosing = " Pull request #42 merged into `legion/LEGION-300`, so the daemon starts no worker for that phase. " +
-		"This merge closes nothing and moves no phase, so the root stays in merging. " +
-		"A person closes the root issue. `close_root` refuses it once its phase has started."
 	gateStandingClosing  = " Its own first phase starts only once its design gate opens."
 	readmittedClosing    = " Its own first phase starts only once its design gate opens again."
 	gateOpenInstructions = "Take it up in this turn, as your role says: claim it in Dispatch and take the tree up from where it stands."
 )
 
 var closings = []string{freshClosing, carriedClosing, carriedOwnClosing, carriedHeldClosing, carriedMergedClosing,
-	carriedStackedClosing, gateStandingClosing, readmittedClosing}
+	gateStandingClosing, readmittedClosing}
 
 func openGateClosing(t *testing.T, task string) string {
 	t.Helper()
@@ -636,13 +633,13 @@ func TestTheArchitectTaskOfACarriedRootInMergingReadsWhetherItsPullRequestMerged
 	for _, tc := range []struct {
 		name     string
 		state    record.PullRequestState
-		stacked  bool
+		base     string
 		finished bool
 		closing  string
 	}{
-		{"a pull request that has merged", record.PullRequestMerged, false, true, carriedMergedClosing},
-		{"a pull request that merged into another issue's branch", record.PullRequestMerged, true, true, carriedStackedClosing},
-		{"a pull request still open", record.PullRequestOpen, false, false, carriedClosing},
+		{"a pull request that has merged", record.PullRequestMerged, "main", true, carriedMergedClosing},
+		{"a pull request that merged into another issue's branch", record.PullRequestMerged, "legion/LEGION-300", true, carriedMergedClosing},
+		{"a pull request still open", record.PullRequestOpen, "main", false, carriedClosing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -654,10 +651,7 @@ func TestTheArchitectTaskOfACarriedRootInMergingReadsWhetherItsPullRequestMerged
 				return record.NewStore().PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: root.Key, Generation: root.Generation})
 			})
 			pr := record.PullRequest{State: tc.state, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
-				Branch: "legion/" + root.Key, HeadSHA: "head", Failing: []string{}}
-			if tc.stacked {
-				pr.Base, pr.MergedIntoIssueBase = "legion/LEGION-300", true
-			}
+				Branch: "legion/" + root.Key, Base: tc.base, HeadSHA: "head", Failing: []string{}}
 			seedPR(t, pool, pr)
 			stored := storedIssue(t, pool, root.Key)
 			var start ArchitectStart
@@ -675,10 +669,6 @@ func TestTheArchitectTaskOfACarriedRootInMergingReadsWhetherItsPullRequestMerged
 			task := ArchitectStartTask(start)
 			if !strings.HasSuffix(task, tc.closing) {
 				t.Fatalf("the architect's start task = %q, want it to end %q", task, tc.closing)
-			}
-			if tc.stacked && strings.Contains(task, "verifying") {
-				t.Fatalf("the architect's start task = %q; it says the root moves into verifying, which a merge into another issue's "+
-					"branch never moves it to", task)
 			}
 		})
 	}
