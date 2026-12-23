@@ -979,16 +979,16 @@ step_test(
         "LC_ALL",
     ],
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "leg-prepare:dispatch-host",
         "no-sandbox",
         "requires-network",
         "x86_64",
     ],
+    tools = ["postgresql_server"],
 )
 
-# The visual job (the full lane): "Browser-test dispatch dashboard against its baselines", with
-# Playwright in the pinned container (e2e/visual-run.sh).
 # keep in their bazel-bep artifact. Every merge group runs it, as it runs :e2e_multiprocess.
 bun_script_test(
     name = "e2e_verified_github",
