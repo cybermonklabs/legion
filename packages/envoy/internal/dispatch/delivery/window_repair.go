@@ -1,23 +1,5 @@
 package delivery
 
-// Run starts a bounded repair pass at startup and every WindowReconcileInterval. GitHub's events
-// supply the window's facts (window_apply.go). The pass reads the pull requests that owe a repair,
-// the merge queue (which also gives the default branch and its head), and the branch rules.
-//
-// A repository owes a complete read (WindowReconcile.readRepository) if it has never been read
-// whole, a stream gap was recorded since its last complete read began, or its base moved. A
-// complete read after a base move can leave unknown mergeability, which triggers a bounded number
-// of further complete reads at that base (windowColdStartOwed). The merge queue read can also
-// discover a base move that the window did not apply and turn that repair into a complete read.
-//
-// The window records a gap when the stream is recreated, when the delivery durable is recreated
-// at the stream's next message with no start of its own, or when the durable stays behind for
-// MaxAge minus windowGapAgeMargin (finishWindowEvents). Malformed or undecodable events and a
-// drop in pending messages larger than the delivery accounts for can also record a gap. The slow
-// reconcile makes a complete read due after an hour of repair periods or an hour on the database
-// clock. This covers losses that leave no recorded gap (windowColdStartOwed, windowColdReadPeriods,
-// windowColdReadAge).
-
 import (
 	"context"
 	"errors"
@@ -35,20 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// windowRepairReads bounds the pull requests one repair pass reads by name in a repository.
-// It reads the longest-owed repair rows first. If more pull requests were due than fit in the
-// batch, the repair does not advance read_at.
 const windowRepairReads = 40
 
-// windowGapAgeMargin is how much of the stream's MaxAge an outage of the window's events may last
-// before the repair pass records a gap: the oldest message the durable has not been handed could
-// age out of the stream in that margin.
 const windowGapAgeMargin = time.Hour
 
-// windowColdReadPeriods and windowColdReadAge bound how long an event lost without a trace (one no
-// gap records) can leave the window's state wrong: the slow reconcile reads a repository whole at
-// the repair pass that comes an hour of periods after its last complete read, or, where passes
-// were missed, at the first pass after an hour by the database's clock.
 const (
 	windowColdReadPeriods = int(time.Hour / WindowReconcileInterval)
 	windowColdReadAge     = time.Hour
@@ -78,7 +50,6 @@ type WindowEventFeed interface {
 	Consumer(ctx context.Context) (WindowConsumer, error)
 }
 
-// natsWindowFeed is the WindowEventFeed of a NATS client: one stream info, one consumer info.
 type natsWindowFeed struct{ client *bus.Client }
 
 // NewWindowEventFeed is the WindowEventFeed of client, a connection of Dispatch's NATS user, which
@@ -104,9 +75,6 @@ func (f natsWindowFeed) Consumer(ctx context.Context) (WindowConsumer, error) {
 		Pending: int(info.NumPending), AckPending: info.NumAckPending}, nil
 }
 
-// caughtUpWindowFeed is the WindowEventFeed of a test's window: a stream of one message that the
-// delivery durable's bound holder has acknowledged, so each repair pass reads the events applied
-// and stamps the repositories it read (CaughtUpWindowEventFeed).
 type caughtUpWindowFeed struct{}
 
 func (caughtUpWindowFeed) Stream(context.Context) (WindowStream, error) {
@@ -130,18 +98,11 @@ func (r *WindowReconcile) WithEventFeed(feed WindowEventFeed) *WindowReconcile {
 	return r
 }
 
-// windowEventsThrough is the repair pass's start time on the database's clock and the stream's
-// last sequence then. caughtUp compares the delivery durable with that sequence.
 type windowEventsThrough struct {
 	at  time.Time
 	seq uint64
 }
 
-// caughtUp reports whether the delivery durable is bound and either its acknowledgement floor
-// has reached the pass-start sequence or it has no undelivered or unacknowledged messages.
-// The floor can trail the stream's last sequence when the last message is outside the durable's
-// filters. Neither test proves that every event's facts were applied or that its repairs ended.
-// A missing feed or pass-start reading, or a failed read of the durable, returns false.
 func (r *WindowReconcile) caughtUp(ctx context.Context, through *windowEventsThrough) bool {
 	if through == nil || r.events == nil {
 		return false
@@ -161,26 +122,8 @@ func (r *WindowReconcile) Repair(ctx context.Context) error {
 	return r.sweep(ctx, r.events == nil)
 }
 
-// windowGapKeep is how long a gap stays recorded: a gap owes the repositories whose last complete
-// read began before it a cold start, and every repository reads whole at least hourly.
 const windowGapKeep = 7 * 24 * time.Hour
 
-// sweep reads each repository, then repairs stale mergeability with what time is left, within one
-// windowPassTimeout, so the first repository of a pass has the whole budget; the repair also runs
-// at each refresh. It gives the first turn to the repository whose last first turn was longest
-// ago, from a shared record, so a repository started near a deadline still gets a full first turn
-// after a lease handoff. An attempt is recorded before its read starts and is not a complete read.
-// Where the order cannot be read, the repositories are read in configuration order. The reads
-// remain sequential and share one GraphQL pace. A failure does not stop another unless the
-// deadline ends; a repository the deadline left unstarted is a failure of the pass, logged as not
-// started. Each repository logs its result and failed stage; every call is counted under the
-// window caller.
-//
-// With complete, the pass reads every repository whole. Otherwise it reads the stream at the
-// start and chooses a bounded repair or a complete read for each repository (windowColdStartOwed).
-// readRepository can also turn a repair into a complete read when the queue shows a base move.
-// After the repository reads, finishWindowEvents records whether the durable counts as caught up
-// or whether its outage calls for a gap. The pass forgets gaps older than windowGapKeep.
 func (r *WindowReconcile) sweep(ctx context.Context, complete bool) error {
 	if r == nil || len(r.repos) == 0 {
 		return nil
@@ -252,9 +195,6 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) error {
 			errs = append(errs, err)
 		}
 	}
-	// The pass's one file step, over every repository it read, a complete read or a repair, quiet
-	// or not: the files each pull request owes by their own state (passFileHeads), with time of
-	// their own past the pass's deadline.
 	errs = append(errs, r.readPassFiles(outer, start.Add(windowPassTimeout), files, &cost)...)
 	r.logUnread(&cost)
 	r.logger.Info("dispatch: merge window reconcile pass", "repositories", len(r.repos), "repair", !complete, "complete_reads", colds,
@@ -268,23 +208,8 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) error {
 	return errors.Join(errs...)
 }
 
-// windowUnknownReads bounds the complete reads in a row a repository gets at one base because its
-// last one left an open pull request with no mergeable answer, GitHub still computing the merges
-// after the base moved there: each costs the repository's list again, one query per 100 open pull
-// requests, so three bound one base move at four complete reads in the 15 minutes after it, where
-// the answers took longer than one pass to come. The run counts for its base
-// (merge_window_repositories.mergeable_unknown_base), so the next base move begins a run of its own.
 const windowUnknownReads = 3
 
-// windowColdStartOwed is whether full owes a complete read: no complete read of it is recorded, a
-// gap of the window's stream was recorded after its last complete read began, a push event moved
-// its base since (base_moved_at), so each mergeable answer it holds is the old base's, its last
-// complete read left an open pull request with no mergeable answer and fewer than
-// windowUnknownReads in a row have, or the slow reconcile is due, windowColdReadPeriods periods
-// (its repair passes, merge_window_repositories.repair_passes) or windowColdReadAge by the
-// database's clock after its last complete read began. Each disjunct answers true or false and
-// never null: a null would make the whole answer null, which the coalesce for a repository with no
-// row reads as a cold start.
 func (r *WindowReconcile) windowColdStartOwed(ctx context.Context, full string) (bool, error) {
 	var cold bool
 	err := r.pool.QueryRow(ctx, `
@@ -299,11 +224,6 @@ func (r *WindowReconcile) windowColdStartOwed(ctx context.Context, full string) 
 	return cold, err
 }
 
-// startWindowEvents reads, at the repair pass's start, the database's clock and then the stream
-// (WindowEventFeed.Stream), which it answers as the events the pass's repairs are stamped through,
-// and records a gap where the stream's identity differs from the one the last pass read: the
-// stream was created again, and what the old one held is gone. A stream with no identity is
-// compared with nothing. The pass goes on without what it could not read.
 func (r *WindowReconcile) startWindowEvents(ctx context.Context) (*windowEventsThrough, WindowStream, error) {
 	at, err := r.windowClock(ctx)
 	if err != nil {
@@ -334,11 +254,6 @@ func (r *WindowReconcile) startWindowEvents(ctx context.Context) (*windowEventsT
 	return &windowEventsThrough{at: at, seq: stream.LastSeq}, stream, nil
 }
 
-// finishWindowEvents checks the delivery durable after the repository reads. If it counts as
-// caught up (caughtUp), it records the pass's start as caught_up_at. If it has not caught up
-// since that last recorded time and MaxAge exceeds windowGapAgeMargin, it records a gap when
-// the elapsed time reaches MaxAge minus that margin. It then clears caught_up_at, so it records
-// another outage only after the durable catches up and falls behind again.
 func (r *WindowReconcile) finishWindowEvents(ctx context.Context, through *windowEventsThrough, stream WindowStream) (bool, error) {
 	if through == nil {
 		return false, nil
@@ -369,10 +284,6 @@ func (r *WindowReconcile) finishWindowEvents(ctx context.Context, through *windo
 	return caughtUp, tx.Commit(ctx)
 }
 
-// repairPullRequests reads up to windowRepairReads pull requests that owe a repair. It reports
-// completion if the selection fit and the reads returned no error. endWindowRepairs can leave a
-// repair owed, for example if GitHub still reports unknown mergeability. A rate limit or the end
-// of ctx ends the repository's read. The pass reads changed files in a separate step.
 func (r *WindowReconcile) repairPullRequests(ctx context.Context, repo windowRepo, checkMode bool, cost *windowPassCost) (bool, error) {
 	due, more, err := r.windowRepairsDue(ctx, repo, checkMode)
 	if err != nil || len(due) == 0 {
@@ -396,20 +307,6 @@ func (r *WindowReconcile) repairPullRequests(ctx context.Context, repo windowRep
 	return !more, nil
 }
 
-// windowRepairsDue is the open pull requests of repo that owe the repair pass a read, at most
-// windowRepairReads, those an event left owed (merge_window_repairs) first, the longest owed
-// first, then each other by number, and whether more were due than it answers:
-//
-//   - each merge_window_repairs row, including one left by a marker, a merge_conflict, an event at
-//     an unrecorded head, a parked event or a missing mergeability answer;
-//   - each open head row whose head differs from its facts;
-//   - in a repository WithEveryPullRequest names, each open head row with no facts;
-//   - each facts row whose state, reviews, stack or approval check is unread;
-//   - in check mode, a pull request whose last read found an approval run at another head or with
-//     another name, or whose head's checks name an approval run the last read does not match
-//     (windowCheckModeSelect).
-//
-// A pull request whose head row is not open is none of them.
 func (r *WindowReconcile) windowRepairsDue(ctx context.Context, repo windowRepo, checkMode bool) ([]int, bool, error) {
 	statement := `
 		with due as (
@@ -452,14 +349,6 @@ func (r *WindowReconcile) windowRepairsDue(ctx context.Context, repo windowRepo,
 	return due, false, nil
 }
 
-// endWindowRepairs ends what each of numbers owed (merge_window_repairs) as the repair pass's read
-// of it began at started, on the database's clock: only a debt recorded before started, and only
-// where a read written since started wrote the pull request's facts. writePull alone writes
-// mergeable_read_at, with its read's start, in the write an event fences off, so an event that
-// reached the row during the read, which writes updated_at and not mergeable_read_at, ends
-// nothing. A mergeable debt also needs the read to have answered at the facts' head: an UNKNOWN,
-// while GitHub computes, leaves it for the next pass. A read that failed or was refused leaves its
-// debt too.
 func (r *WindowReconcile) endWindowRepairs(ctx context.Context, repo string, numbers []int, started time.Time) error {
 	_, err := r.pool.Exec(ctx, `
 		delete from merge_window_repairs d
@@ -470,13 +359,6 @@ func (r *WindowReconcile) endWindowRepairs(ctx context.Context, repo string, num
 	return err
 }
 
-// markWindowLostBaseMove writes the uncertain force-push record of repo's default branch that a
-// base move with no push event applied owes (readRepository): its push may have been lost, or
-// parked past the delivery cap, and its record with it. It writes only while the stored base is
-// still prior on that branch, read under the base lock (windowBaseLockKey) and the repository
-// row's lock in the transaction of the write: a push event that committed since the pass read
-// prior has applied the move itself, with its own record where it was forced, and the repair writes
-// nothing over it. It answers whether it wrote.
 func markWindowLostBaseMove(ctx context.Context, pool *store.Pool, repo, branch, prior string) (bool, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -498,9 +380,6 @@ func markWindowLostBaseMove(ctx context.Context, pool *store.Pool, repo, branch,
 	return true, tx.Commit(ctx)
 }
 
-// markWindowOwedBaseMoves locks the repository's owed branch rows (merge_window_base_moves_owed).
-// In the same transaction it writes each uncertain force-push record under the repository's
-// base lock (markWindowBaseForcePush) and deletes the owed rows.
 func markWindowOwedBaseMoves(ctx context.Context, pool *store.Pool, repo string) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {

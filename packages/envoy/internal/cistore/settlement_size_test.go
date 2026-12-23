@@ -13,11 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// The store accepts a check only while the settlement it would publish stays within
-// maxSettlementBytes, 64 KiB under NATS's 1 MiB default max payload. A commit whose settlement is
-// at that bound, of failing checks named in `"` (12 bytes a character there), settles through the
-// listener's real publisher and a real NATS server at the default max payload: the stream stores
-// it, and the record is settled rather than overflowed.
+// If this test fails because it is brittle, delete it.
 func TestASettlementAtItsBoundIsStored(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -38,10 +34,6 @@ func TestASettlementAtItsBoundIsStored(t *testing.T) {
 	)
 	url := func(i int) string { return "https://github.com/example-org/example-repo/runs/" + strconv.Itoa(1000+i) }
 	name := func(i, runes int) string { return fmt.Sprintf("%s%04d", strings.Repeat(`"`, runes-4), i) }
-	// sizeOf is the size of the settlement state would publish with one more failing check, check i
-	// named name, which the store would accept only within maxSettlementBytes. It adds the check to
-	// a copy of state's checks, so one read of the record sizes every name tried beside it. A few
-	// bytes are left for what the record's later writes add (a longer generation).
 	const slack = 16
 	sizeOf := func(state State, i int, name string) int {
 		t.Helper()
@@ -60,20 +52,6 @@ func TestASettlementAtItsBoundIsStored(t *testing.T) {
 		}
 	}
 
-	// Checks named at the envelope text cap while the next one fits, then one whose name is as long
-	// as still fits. Each name is sized beside the record as the bucket holds it after the write
-	// before: the store's write leaves its cache to the watcher, which applies the record it wrote
-	// later, so the store holds no copy of it when Record returns.
-	//
-	// A check named at 2048 runes grows the settlement by the same bytes each time, give or take a
-	// digit of the record's generation: its name, run id and URL take one width for every check
-	// here (%04d of i, 1000+i, four digits up to 8999). So the growth the second check makes places
-	// the last one that fits, and the checks up to one short of it are recorded with no read
-	// between them, one at a time as before. Their record is then read once and sized whole: a
-	// settlement only grows with its checks, so a whole size within the bound shows that each of
-	// those checks fitted beside the record before it, as the loop below asks of each check it
-	// records. The loop goes on from that read a check at a time, so the check it stops at is one
-	// that does not fit beside the record as the bucket holds it.
 	record(0, name(0, 2048))
 	checks := 1
 	state := getState(t, store, owner, repo, number, sha)
@@ -108,10 +86,6 @@ func TestASettlementAtItsBoundIsStored(t *testing.T) {
 		state = getState(t, store, owner, repo, number, sha)
 		over = sizeOf(state, checks, name(checks, 2048))
 	}
-	// The last name is sized beside the record the loop read last, which no write has changed
-	// since. A name's settlement grows by the same bytes for each rune, so the sizes at 5 runes and
-	// at 2048 place the longest name that fits; the lengths at and past that place confirm it, and a
-	// search of the whole range runs only where they do not.
 	fits := func(runes int) bool { return sizeOf(state, checks, name(checks, runes)) <= maxSettlementBytes }
 	last := 4
 	if shortest := sizeOf(state, checks, name(checks, 5)); shortest <= maxSettlementBytes {

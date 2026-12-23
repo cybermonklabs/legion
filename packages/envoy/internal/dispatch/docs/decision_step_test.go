@@ -89,14 +89,6 @@ func storeGatedProject(t *testing.T, database *store.Store, key string) {
 	}
 }
 
-// The step's tick never stops for want of work: a process of another build can go live after a
-// tick found nothing to do - a rollback, or a process of the release before that starts late - and
-// only a tick that still runs catches up what it writes. /healthz goes on answering the last
-// tick's count (Owed).
-//
-// Run ticks on an empty database until its catch-up's final pass is behind it and its ticks find
-// nothing to do. It is still running after many such ticks, and once a project stores a list of
-// gated steps that holds `decisions`, with the event its write appends, a later tick counts it.
 func TestTheDecisionsStepKeepsTickingAfterATickWithNoWork(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -169,15 +161,6 @@ func specVersions(t *testing.T, database *store.Store, document string) int {
 	return count
 }
 
-// A tick runs no pass of phase 3 after a catch-up that failed:
-// the restore's finder reads an ask's answer from its node, which an answer of another build that
-// the catch-up did not state there leaves unanswered, so the restore waits for a tick whose
-// catch-up went through, as RunByHand refuses to run it after one that failed.
-//
-// An answered ask's block left issue DOC-1's spec, which phase 3 owes, and the previous build
-// answers an ask of another issue that this build marked, whose catch-up's one write of the asks
-// row fails once. The first tick's catch-up fails, and the tick writes no version of the spec; the
-// next tick's catch-up goes through, and its phase 3 restores the ask.
 func TestATickRunsNoRestoreAfterACatchUpThatFailed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -216,20 +199,6 @@ func TestATickRunsNoRestoreAfterACatchUpThatFailed(t *testing.T) {
 	}
 }
 
-// A booting process waits for the step's lock while phase 1 owes a row, so every process has
-// phase 1 behind it before it serves, and for nothing else of the step's (cmd/dispatch's boot):
-// a pass of phase 3 - every issue the restore and the conversion
-// owe, one transaction each - holds a lock of its own (decisionRestoreLock) and not the step's,
-// which a tick lets go of once phases 1 and 2 are behind it.
-//
-// newRestoreIssue writes issue DOC-1 and its spec as the release before left them, naming no
-// node, and phase 1's pass over documents takes each one's issue row (graphcensus'
-// lockObjectOwners), so phase 1 states them before the test's own transaction takes that row: a
-// tick would otherwise wait on it in phase 1, under the step's lock. A tick's pass of phase 3 then
-// queues behind the row. An ask of another issue then stands as the release before writes it, so
-// a second process's boot owes phase 1 and takes the step's lock. That boot answers within ten
-// seconds while the pass still waits, having marked the ask, and once the row is let go the pass
-// restores the issue's answered ask.
 func TestABootWaitsForNoPassOfTheThirdPhase(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -282,20 +251,6 @@ func TestABootWaitsForNoPassOfTheThirdPhase(t *testing.T) {
 	}
 }
 
-// A booting process waits for the step's lock only while phase 1 owes a row (cmd/dispatch's
-// boot). A tick holds that lock while it runs phases 1 and 2, and a
-// process stopped or stalled while its tick holds it keeps it for as long as its session stays
-// open. Where phase 1 owes nothing, such a holder keeps no boot waiting. Where phase 1 owes a row,
-// the boot waits for the lock, so every process has phase 1 behind it before it serves.
-//
-// A second connection takes the step's lock and keeps it, as a stalled tick would. With nothing
-// owed, a boot answers nil within ten seconds. An ask then stands as the release before writes it,
-// naming no node. A boot queues behind the holder and has not answered, and nothing it sent could
-// end its wait for the lock before its own context ends: no deadline earlier than that context's,
-// and no lock_timeout or statement_timeout on its session (waitBounds). A wait with nothing to end
-// it early cannot give up and run phase 1 without the lock, which holding the lock for a span of
-// the clock would only watch for. Once the lock is let go, the boot answers nil, the ask names its
-// node, and phase 1 owes nothing.
 func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -426,18 +381,6 @@ func readRetired(t *testing.T, database *store.Store, document string) bool {
 	return retired
 }
 
-// A pass of the third phase converts nothing once a process of another build goes live during it
-// (the spec's Design): that build reads the decisions documents the pass retires, and would meet
-// them half moved. Each issue's transaction reads the fleet again (restoreIssue), so the pass stops
-// at the issue after the process joined, with that issue's transaction rolled back, and answers
-// that it stopped (ErrAnotherBuildLive); a later pass, on a fleet of one build again, converts the
-// rest.
-//
-// DOC-1 and DOC-2 each hold a decisions document of one section that cites no ask. A process of
-// the release before registers the moment the step logs DOC-1 converted. The pass answers
-// ErrAnotherBuildLive with DOC-1 alone touched and its decisions document retired, while DOC-2's
-// decisions document stands at the one version it was written at and its spec gains no version.
-// Once that process leaves the fleet, the next pass converts DOC-2 and retires its document.
 // If this test fails because it is brittle, delete it.
 func TestAPassOfTheThirdPhaseStopsWhereAProcessOfAnotherBuildGoesLiveDuringIt(t *testing.T) {
 	t.Parallel()
@@ -496,22 +439,6 @@ func announceBuild(t *testing.T, database *store.Store, commit string) {
 	}
 }
 
-// The release before's answer on a row this build marked reaches the ask's node after a rollback
-// and a second roll forward (R3, the roll window), and so does the restore it owes, which leaves
-// what the step owes at 0 (decisions_step_owed). A rollback announces the release before again
-// under a new seq, after that answer, so the catch-up's window opens where the fleet last stood
-// whole on a build that marks no row before the asks rows' marker migration was applied
-// (catchUpWindowOpens), and not at the newest announcement of all: a window opened at the
-// rollback's announcement would open after the answer, and no process of this build would ever
-// state it on the node, which the Decisions read and the restore's finder read.
-//
-// The release before is announced, then this build: DOC-1's spec holds an open ask this build
-// marked, and a process of this build ticks on a fleet of its one build. A process of the release
-// before goes live and that process of this build ticks once more, its last. The release before
-// answers the ask on its row alone and its agent takes the ask's block out of the spec, and it is
-// announced whole; its process leaves, and this build is announced again. A new process of this
-// build ticks until its count reads nothing owed: the ask's node holds the answer under the
-// release before's ask.answered, the spec holds the ask's block again, and the count reads 0.
 func TestTheReleaseBeforesAnswerReachesTheNodeAfterARollBackAndAnotherRollForward(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -563,17 +490,6 @@ func TestTheReleaseBeforesAnswerReachesTheNodeAfterARollBackAndAnotherRollForwar
 	}
 }
 
-// A row the backfill's object pass cannot write, because the store holds its node in another
-// project (graphstore.ErrProjectMoved), is one no run cures, and it stops no boot: phase 1 runs
-// the asks and follower passes past it, as the backfill command runs its passes past such a row,
-// logs it, and owes nothing for it after, so the boot after it runs no phase 1 at all. Were the
-// row owed, or its refusal a failure, every process of this build would exit at boot
-// (cmd/dispatch) until a person repaired the store.
-//
-// The release before writes an ask on issue MOVED-1, a session's follow of it and a document of
-// the issue, none of them naming a node, and the store holds the document's address gone in
-// project ELSEWHERE. A boot answers nil, the ask and its follower row then name their node, phase
-// 1 owes nothing, and a second boot answers nil and leaves it so.
 func TestABootRunsTheAskPassesPastARowWhoseNodeStandsInAnotherProject(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

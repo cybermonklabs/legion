@@ -1,5 +1,3 @@
--- Rollback of 20261223120055_merge_window_events.up.sql, run by hand in one transaction
--- (internal/dispatch/store/README.md, "Migration guardrails").
 alter table pull_request_window_files
     drop column deletions,
     drop column additions,

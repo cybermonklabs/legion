@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// windowGitHubReads is what the fake GitHub has answered of the window: its list pages, its reads
-// of the merge queue and its direct reads of named pull requests.
 type windowGitHubReads struct{ lists, queues, direct int }
 
 func windowGitHubReadsOf(fake *windowTestGitHub) windowGitHubReads {
@@ -139,8 +137,6 @@ func TestALostEventIsCaughtByTheRepairPassWithinItsBound(t *testing.T) {
 	}
 }
 
-// windowRepairTestRig is a reconcile of acme/widgets with a caught-up event feed after its cold
-// start, and an intake that routes envelopes into the window as the delivery intake does.
 func windowRepairTestRig(t *testing.T) (*WindowReconcile, *windowTestGitHub, *Intake) {
 	t.Helper()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -153,8 +149,6 @@ func windowRepairTestRig(t *testing.T) (*WindowReconcile, *windowTestGitHub, *In
 	return r, fake, in
 }
 
-// windowMergeableOf is #number's mergeable answer as the facts hold it: the head GitHub answered it
-// MERGEABLE at, or "-".
 func windowMergeableOf(t *testing.T, r *WindowReconcile, number int) string {
 	t.Helper()
 	var head string
@@ -345,9 +339,6 @@ func TestARepairReadAnEventFencedOffKeepsItsDebt(t *testing.T) {
 	}
 }
 
-// codeOwnersRepairRig is a reconcile of acme/widgets against g, whose rules require a code owner's
-// review, with #7 and #8 open and approved, a caught-up event feed and its cold start made, which
-// read both pull requests' files once.
 func codeOwnersRepairRig(t *testing.T) (*WindowReconcile, *codeOwnersGitHub) {
 	t.Helper()
 	g := &codeOwnersGitHub{rules: []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})},
@@ -432,8 +423,6 @@ func TestAPromotedCompleteReadReadsTheFiles(t *testing.T) {
 	}
 }
 
-// moveSevenTo moves #7 of g and r to head with no event: GitHub's answers name the new head, and a
-// read through the App moved the head row, so the repair pass owes #7 a read (head_moved).
 func moveSevenTo(t *testing.T, r *WindowReconcile, g *codeOwnersGitHub, head string) {
 	t.Helper()
 	g.mu.Lock()
@@ -451,7 +440,6 @@ func moveSevenTo(t *testing.T, r *WindowReconcile, g *codeOwnersGitHub, head str
 	}
 }
 
-// fileReadsOf is how many times the fake read the changed files of each of numbers, in their order.
 func fileReadsOf(g *codeOwnersGitHub, numbers ...int) []int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -532,7 +520,6 @@ func TestAFilesRowWithNoCountsIsReadAgainOnceABodyGivesThem(t *testing.T) {
 		windowPullRequestBody("labeled", 7, "head-7", "2026-12-31T12:00:00Z", 3, 40, 2))); err != nil {
 		t.Fatalf("route #7's labeled: %v", err)
 	}
-	// The body may owe #7's mergeable answer a read; this case is the files alone, which no debt names.
 	if _, err := r.pool.Exec(ctx, `delete from merge_window_repairs where repo = 'acme/widgets'`); err != nil {
 		t.Fatal(err)
 	}
@@ -631,8 +618,6 @@ func TestAnAnswerTheListCannotGiveOwesNoRetry(t *testing.T) {
 		windowPullRequestBody("opened", 9, "head-9", "2026-12-31T12:00:00Z", 1, 1, 0))); err != nil {
 		t.Fatalf("route #9's opened: %v", err)
 	}
-	// #9's opening owes its mergeable answer a read by name; that read is not this case, which is
-	// what a complete read can answer.
 	if _, err := r.pool.Exec(ctx, `delete from merge_window_repairs where repo = 'acme/widgets'`); err != nil {
 		t.Fatal(err)
 	}

@@ -43,11 +43,11 @@ go_test(
     ],
 )
 
-# The backup and restore test starts ClickHouse on the rendered deployment configuration
-# and runs the backup script with GNU wget. Both binaries are declared inputs.
 # keep
 go_tagged_test(
     name = "eventstore_clickhouselive_test",
+    size = "medium",
+    timeout = "moderate",
     of = "eventstore_test",
     data = glob(["testdata/**"]) + [
         "//bazel/clickhouse",
@@ -59,7 +59,5 @@ go_tagged_test(
         "EVENTSTORE_CLICKHOUSE_RUNFILE": "$(rlocationpath //bazel/clickhouse)",
         "EVENTSTORE_WGET_RUNFILE": "$(rlocationpath //bazel/clickhouse:wget)",
     },
-    size = "medium",
     tag = "clickhouselive",
-    timeout = "moderate",
 )

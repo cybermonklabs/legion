@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-7179
 package mergewindowtest
 
 import (
@@ -1061,13 +1062,6 @@ func (h *Harness) Reconcile() {
 	}
 }
 
-// reconcile is the window reconcile of Repo against the fake GitHub and CIRecords, with an event
-// feed whose delivery durable has applied every event the stream holds (CaughtUpWindowEventFeed),
-// so each pass runs the path production runs, WindowReconcile.Repair, with its event rules, its
-// bounded reads and its read_at rule. Each pass has Repo owe a complete read, as a recorded gap or
-// the slow reconcile has in production (delivery.WindowReconcile.Repair): a harness test changes
-// the fake GitHub's answers with no event to report them, and reads whole what those answers
-// changed, as the complete pass did before.
 func (h *Harness) reconcile() *delivery.WindowReconcile {
 	h.t.Helper()
 	if _, err := h.Store.Pool.Exec(h.t.Context(), `update merge_window_repositories set complete_read_at = null where repo = $1`, Repo); err != nil {
