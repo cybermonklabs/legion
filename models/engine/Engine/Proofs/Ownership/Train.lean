@@ -22,8 +22,7 @@ private theorem nativeFinalizationFrame {rules : Rules} {s t : RuleRunner.State}
     case deliver delivery => exact Or.inl delivery.deliveryExactly.2.1
     all_goals exact Or.inl rfl
   case trainInput =>
-    rename_i move _
-    rcases move.effectOrUnchanged with actual | ⟨same, _⟩
+    rcases (‹NativeFinalization.Intake _ _ _ _ _ _›).effectOrUnchanged with actual | ⟨same, _⟩
     · exact Or.inr ⟨_, _, actual⟩
     · exact Or.inl same
   case duties =>

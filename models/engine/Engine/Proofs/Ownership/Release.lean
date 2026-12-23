@@ -22,7 +22,7 @@ private theorem releaseRoute {s t : RuleRunner.State} {p event e}
     · cases ‹AdmissionControls.DispatchObservation _ _ _› <;> contradiction
     all_goals contradiction
   case gap =>
-    cases ‹GapControls.Step _ _ _ _ _› <;> simp [timedEvent, RuleRunner.Event.capturedFleet] at seen
+    cases ‹GapControls.Step _ _ _ _ _› <;> simp at seen
     subst e
     assumption
   case parent =>
