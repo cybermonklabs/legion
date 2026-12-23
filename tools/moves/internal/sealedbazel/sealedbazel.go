@@ -12,15 +12,18 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Inputs are the declared inputs of a sealed nested Bazel, each a path the test reads.
 type Inputs struct {
 	Bazel, Buildozer, Buildifier string
 	RepositoryCache              string
+	DiskCache                    string
 	Modules                      string
 	CPUs                         string
 }
@@ -59,6 +62,16 @@ func Setup(t *testing.T, work string, in Inputs) string {
 		"BUILD.bazel": "alias(name = \"nogo\", actual = \"@@rules_go+//:default_nogo\", visibility = [\"//visibility:public\"])\n\nexports_files([\"scope.bzl\"], visibility = [\"//visibility:public\"])\n",
 		"scope.bzl":   "INCLUDES = []\nEXCLUDES = []\n",
 	})
+	if in.DiskCache != "" {
+		start := time.Now()
+		if out, err := exec.Command("cp", "-R", in.DiskCache, filepath.Join(work, "disk-cache")).CombinedOutput(); err != nil {
+			t.Fatalf("copy the declared disk cache: %v\n%s", err, out)
+		}
+		if out, err := exec.Command("chmod", "-R", "u+w", filepath.Join(work, "disk-cache")).CombinedOutput(); err != nil {
+			t.Fatalf("make the disk cache writable: %v\n%s", err, out)
+		}
+		t.Logf("measurement: copied the declared disk cache in %s", time.Since(start).Round(time.Millisecond))
+	}
 	home := filepath.Join(work, "home")
 	write(t, home, map[string]string{".bazelrc": strings.Join([]string{
 		"startup --host_jvm_args=-Xmx3g",

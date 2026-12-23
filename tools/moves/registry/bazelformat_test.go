@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
@@ -49,6 +50,9 @@ func TestDeclaredRegistryRegeneratesABazelFormatMapOnTheHeadsModuleGraph(t *test
 	const old, moved = "tools/formatfixture/internal/shape", "tools/formatfixture/shape"
 	const source = "package shape\n\n// N is the fixture package's one declaration.\nconst N = 1\n"
 	files := headTree(t, runfile(t, "LEGION_REGISTRY_BAZEL_TREE"))
+	if os.Getenv("REGISTRY_FIXTURE_PLANT") == "module" {
+		files["MODULE.bazel"] += "\nbazel_dep(name = \"planted_module\", version = \"1.0.0\")\n"
+	}
 	files[old+"/shape.go"] = source
 	files[old+"/BUILD.bazel"] = shapeBuild(old, "//tools/formatfixture:__subpackages__")
 	dir := testrepo.Init(t, files)
@@ -71,7 +75,9 @@ func TestDeclaredRegistryRegeneratesABazelFormatMapOnTheHeadsModuleGraph(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
+	compared := time.Now()
 	report, err := compareProjected(t, out, "head")
+	t.Logf("measurement: the declared comparison of the bazel_format map took %s", time.Since(compared).Round(time.Millisecond))
 	if err != nil || len(report.Problems) != 0 || !slices.Equal(report.Moves, []string{m.ID}) {
 		t.Fatalf("declared comparison of the bazel_format map = %+v, %v; want %s regenerated", report, err, m.ID)
 	}
@@ -121,4 +127,27 @@ func headTree(t *testing.T, archive string) map[string]string {
 		t.Fatalf("the head's tree %s holds no file", archive)
 	}
 	return files
+}
+
+func TestRegistryGazelleCacheFill(t *testing.T) {
+	out := os.Getenv("REGISTRY_GAZELLE_CACHE_OUT")
+	if out == "" {
+		t.Skip("the gazelle_cache action runs this")
+	}
+	testrepo.Isolate(t)
+	sealedBazel(t)
+	dir := testrepo.Init(t, headTree(t, runfile(t, "LEGION_REGISTRY_BAZEL_TREE")))
+	start := time.Now()
+	base := filepath.Join(t.TempDir(), "output-base")
+	cmd := exec.Command("bazel", "--output_base="+base, "build", "--disk_cache="+out, "//:gazelle")
+	cmd.Dir = dir
+	if log, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("bazel build //:gazelle: %v\n%s", err, log)
+	}
+	t.Logf("measurement: the nested build of //:gazelle filled the disk cache in %s", time.Since(start).Round(time.Millisecond))
+	cmd = exec.Command("bazel", "--output_base="+base, "clean", "--expunge")
+	cmd.Dir = dir
+	if log, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("bazel clean --expunge: %v\n%s", err, log)
+	}
 }

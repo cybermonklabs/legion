@@ -220,6 +220,7 @@ func sealedBazel(t *testing.T) string {
 	return sealedbazel.Setup(t, t.TempDir(), sealedbazel.Inputs{
 		Bazel: declared("LEGION_REGISTRY_BAZEL"), Buildozer: declared("LEGION_REGISTRY_BUILDOZER"), Buildifier: declared("LEGION_REGISTRY_BUILDIFIER"),
 		RepositoryCache: runfile(t, "LEGION_REGISTRY_REPOSITORY_CACHE"), Modules: runfile(t, "LEGION_REGISTRY_BAZEL_MODULES"), CPUs: registryCPUs,
+		DiskCache: declared("LEGION_REGISTRY_GAZELLE_CACHE"),
 	})
 }
 

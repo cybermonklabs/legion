@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 load("//bazel/go:module_proxy.bzl", "go_module_proxy")  # keep
+load(":gazelle_cache.bzl", "gazelle_cache")  # keep
 load(":inputs.bzl", "registry_test_files")
 
 registry_test_files(
@@ -15,6 +16,20 @@ go_module_proxy(
     name = "head_modules",
     srcs = ["@registry_head_bazel//:sums"],
     mode = "sums",
+)
+
+gazelle_cache(
+    name = "gazelle_cache",
+    testonly = True,
+    bazel = "@registry_head_bazel//:bazel",
+    buildifier = "@com_github_bazelbuild_buildtools//buildifier",
+    buildozer = "@com_github_bazelbuild_buildtools//buildozer",
+    git = "//bazel/tools:git",
+    modules = ":head_modules",
+    repository_cache = "@registry_head_bazel//:repository_cache",
+    repository_cache_listing = "@registry_head_bazel//:repository-cache.txt",
+    test = ":registry_test_inner",
+    tree = "@registry_head_bazel//:tree.tar",
 )
 
 _NATIVE_TESTS = [
@@ -77,6 +92,7 @@ go_test_part(
         anchored(["TestRegistryMoves"] + _NATIVE_TESTS),
     ],
     data = [
+        ":gazelle_cache",
         ":head_modules",
         "//tools/moves/internal/registryinputs:fixture_modules",
         "//tools/moves/internal/registryinputs:testdata/fold/base/go.sum",
@@ -102,6 +118,7 @@ go_test_part(
         "LEGION_REGISTRY_BUILDOZER": "$(rlocationpath @com_github_bazelbuild_buildtools//buildozer)",
         "LEGION_REGISTRY_BUN": "$(rlocationpath @registry_inputs//:bun)",
         "LEGION_REGISTRY_COMPARISON": "$(rlocationpath @registry_inputs//:comparison.json)",
+        "LEGION_REGISTRY_GAZELLE_CACHE": "$(rlocationpath :gazelle_cache)",
         "LEGION_REGISTRY_FIXTURE_MODULES": "$(rlocationpath //tools/moves/internal/registryinputs:fixture_modules)",
         "LEGION_REGISTRY_GO": "$(rlocationpath //bazel/tools:go)",
         "LEGION_REGISTRY_MODULES": "$(rlocationpath @registry_inputs//:modules)",

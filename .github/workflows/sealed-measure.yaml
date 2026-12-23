@@ -1,0 +1,70 @@
+name: INFRA-8350 nested Gazelle disk cache measurement
+on:
+  push:
+    branches:
+      - "legion/INFRA-8350-sealed-measure-*"
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+      - uses: ./.github/actions/setup-bazel
+        with:
+          restore-cache: "false"
+      - name: Measure
+        run: |
+          set -uo pipefail
+          out=$RUNNER_TEMP/measure
+          mkdir -p "$out"
+          git fetch -q --filter=blob:none origin main
+          export LEGION_BASE_SHA=$(git merge-base HEAD origin/main) REGISTRY_MODE=head REGISTRY_HEAD_SHA=$GITHUB_SHA
+          nproc > "$out/nproc.txt"
+          status=0
+          start=$(date +%s)
+          bazel build --config=ci --execution_log_json_file="$out/cache-exec.json" //tools/moves/registry:gazelle_cache > "$out/cache-build.log" 2>&1 || status=$?
+          echo "gazelle_cache build: exit $status, $(( $(date +%s) - start )) s wall" | tee -a "$out/summary.txt"
+          tail -20 "$out/cache-build.log"
+          python3 - "$out/cache-exec.json" <<'PY' | tee -a "$out/summary.txt" || true
+          import json, sys
+          raw = open(sys.argv[1]).read()
+          dec, i = json.JSONDecoder(), 0
+          while i < len(raw):
+              while i < len(raw) and raw[i].isspace():
+                  i += 1
+              if i >= len(raw):
+                  break
+              e, i = dec.raw_decode(raw, i)
+              if e.get("mnemonic") == "RegistryGazelleCache":
+                  print("spawn", e.get("targetLabel"), "walltime", e.get("walltime"), "metrics", json.dumps(e.get("metrics", {})))
+          PY
+          cache=$(bazel cquery --config=ci --output=files //tools/moves/registry:gazelle_cache 2>/dev/null)
+          echo "gazelle_cache output: $(du -sm "$cache" | cut -f1) MiB, $(find "$cache" -type f | wc -l) files" | tee -a "$out/summary.txt"
+          bazel build --config=ci //tools/moves/registry:registry_native_test > "$out/build.log" 2>&1 || { tail -40 "$out/build.log"; exit 1; }
+          fixture='--test_arg=-test.run=^TestDeclaredRegistryRegeneratesABazelFormatMapOnTheHeadsModuleGraph$'
+          for pass in cold warm; do
+            start=$(date +%s)
+            bazel test --config=ci --nocache_test_results --test_output=errors "$fixture" --build_event_json_file="$out/$pass.bep.json" \
+              //tools/moves/registry:registry_native_test > "$out/$pass.log" 2>&1 || status=$?
+            echo "registry_native_test (fixture only) $pass: $(( $(date +%s) - start )) s wall, $(grep -h -o '"testAttemptDurationMillis":"[0-9]*"' "$out/$pass.bep.json")" | tee -a "$out/summary.txt"
+            cp "$(bazel info --config=ci bazel-testlogs)/tools/moves/registry/registry_native_test/test.log" "$out/$pass-test.log" || true
+            grep -E -- '^\s*--- (PASS|FAIL|SKIP)|measurement:|downloaded nothing' "$out/$pass-test.log" | tee -a "$out/summary.txt" || true
+          done
+          bazel test --config=ci --nocache_test_results --test_output=errors "$fixture" --test_env=REGISTRY_FIXTURE_PLANT=module \
+            --build_event_json_file="$out/plant.bep.json" //tools/moves/registry:registry_native_test > "$out/plant.log" 2>&1
+          echo "planted module graph change: bazel test exit $? (want a failure)" | tee -a "$out/summary.txt"
+          cp "$(bazel info --config=ci bazel-testlogs)/tools/moves/registry/registry_native_test/test.log" "$out/plant-test.log" || true
+          grep -E -- '^\s*--- (PASS|FAIL|SKIP)|measurement:|planted_module' "$out/plant-test.log" | cut -c1-400 | head -20 | tee -a "$out/summary.txt" || true
+          exit $status
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: disk-cache-measure
+          path: ${{ runner.temp }}/measure
+          if-no-files-found: error
