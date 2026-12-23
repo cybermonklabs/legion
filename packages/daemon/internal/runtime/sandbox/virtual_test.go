@@ -330,7 +330,6 @@ func TestOnlyCheckoutIssuePodsWaitForTheRepositoryCache(t *testing.T) {
 	deleting := object.DeepCopy()
 	at := metav1.NewTime(*g.now.Load())
 	deleting.SetDeletionTimestamp(&at)
-	// The informer can see a foreground deletion before the controller removes the ready pod.
 	if err := g.r.sandboxes.GetStore().Update(deleting); err != nil {
 		t.Fatal(err)
 	}

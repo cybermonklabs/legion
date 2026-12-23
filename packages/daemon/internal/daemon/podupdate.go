@@ -40,10 +40,6 @@ const callerPodUpdate = "pod_update"
 // record, a contract below the floor, a pod made below the workspace-merged-heads entry whose
 // issue's record names a merged head (mergedHeadsDrift) — and for a start or a claim of a role
 // the pod was built without, which waits on the pod (runtime.DriftKind's StartWaits,
-// waitingStartDrift), the daemon opens a round. The bound limits the wait for role answers,
-// turns and background work (roundEnd.holding), not the wait for the replacement's cache:
-// ending the old pod cannot help when the new one would wait in workspace initialization.
-// Before the bound the replacement also waits for a claim
 // that a project's pause still keeps and that the round does not ask (unansweredClaims). A role's
 // own push is what keeps its work. Before every replacement the daemon reads the pod's workspace
 // through a process in the pod, or through the pod's launcher where none runs there
@@ -56,8 +52,6 @@ const callerPodUpdate = "pod_update"
 // A pod a project's pause holds unused, or one in which a project's pause stopped a role, is the
 // exception whatever the drift: its read is the launcher's read of every head of its disk, and
 // anything but a clean answer keeps it (roundClock.needsAllHeads).
-// Answers can make replacement due early (roundEnd.holding), but neither the answers nor the bound
-// lifts a suspension or readies a cache. A gone pod ends its round regardless (readReplacement).
 //
 // The round is the issue's, not the locator's: a suspended claim's locator is nil (supervise's
 // letGo), and before the bound no pod disk may be deleted before every worker the round asks has
@@ -1553,8 +1547,6 @@ func (s *supervision) roundTerms(group []supervise.Claim, round string) string {
 // weighed: a gone pod ends its round whatever the hold, and the hold keeps its place wherever the
 // pod is there.
 //
-// The controller is told of a late round once (tellLateRound). No process in the round's pod
-// holds the round past its bound only where the runtime replaces no pod by issue
 // (runtime.IssuePodReplacer). Where it does, the pod is replaced at the bound, and only a
 // replacement by issue that the runtime refuses holds the round, which is told as a refused
 // ReplacePod is (replaceIssuePodForRound). A pod the runtime cannot read is read so either before
@@ -4434,10 +4426,6 @@ func masked(read []supervise.Claim, deciding []int) []supervise.Claim {
 // tellLateRound tells the controller of a round that has outlived its bound (roundBound) and
 // still has not replaced its pod (tellUpdateStalled). It is the sweep's one writer of the
 // late-round notice. It tells nothing before the bound: a round waiting on its roles is no stall,
-// because the bound ends that wait by itself. Its callers tell of a round still held by a
-// suspension, a missing process, split or unreadable pods, an unready replacement cache, or a
-// refused replacement. why names the hold, including who suspended each agent where applicable.
-// The issue is written nothing: there is no instruction for its roles here, and
 // the controller, which can end what holds the round or ask the operator to, reads it in a
 // notice.
 //
@@ -4893,7 +4881,6 @@ type podOpeningStep struct {
 // Its first branch is the pause: no round opens over a pod a hold of a project's pause keeps
 // (roundClock.held; a hold over an unused pod keeps none), whoever asks for it, so the step posts
 // nothing and answers pauseHeld, which each caller words — the sweep in its log line, the
-// controller's request as api.PodUpdatePauseHeld.
 //
 // An opening of this daemon's own whose post no claim has recorded yet is posted again with the
 // reasons it opened with, so every claim records one set of them whichever post reaches it
@@ -4936,8 +4923,6 @@ func (s *supervision) openPodUpdateUnderLimits(ctx context.Context, sweep *podUp
 	return podOpeningStep{reasons: reasons, opened: opened}
 }
 
-// Use the current repository so a correction made during a round cannot send the replacement to
-// a cold cache merely because the old pod's cache is ready.
 func (s *supervision) podUpdateCacheWait(ctx context.Context, issue string, repo ghrepo.Repository, confirm bool) (wait, unread error) {
 	caches, ok := s.runtime.(runtime.RepositoryCacheGate)
 	if !ok {
@@ -5143,9 +5128,6 @@ func (s *supervision) markUpdateTold(ctx context.Context, group []supervise.Clai
 // each to the claim's own role on the issue, the architect's included, since every role whose
 // process runs in the pod loses it when the round replaces the pod (dispatch://INFRA-2981 R1).
 //
-// The text uses the round's recorded reasons, not today's drift, and says when the wait for
-// roles ends (supervise.UpdateTask). So every role of one round reads one text and the operator's
-// record names the same reasons
 // (dispatch://INFRA-2981 R9).
 //
 // It marks nothing. A claim is asked once an ask reached a session, and the outbox's row is what
@@ -6222,7 +6204,6 @@ func answeredClaims(group []supervise.Claim, round string, clock roundClock) []s
 // heldClaims is every agent the round asks (roundAsks) that a hold is over: a suspension of the
 // operator's or the controller's, each of which holds against every rule
 // (supervise's Claim.RuleHolds, SuspendSource.Holds), landed or held for the agent's turn to end;
-// supervise's Claim.Holder says whose. The role wait bound cannot lift a person's suspension.
 //
 // A claim that left the round's pod (supervise's Claim.LeftPodRound) holds nothing of it: its
 // process and its work are in another pod, and the round asks it nothing (roundAsks). The clock

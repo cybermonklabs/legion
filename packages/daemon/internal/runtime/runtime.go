@@ -135,10 +135,6 @@ type Runtime interface {
 	// each role of that place to do the steps of its update message (supervise.UpdateTask) and
 	// answer (api's claims/ready-for-update), and replaces the
 	// place (ReplacePod) once every asked role has answered, no turn runs and no claim's activity
-	// report holds it (internal/daemon's roundEnd.holding), or after the round's bound
-	// (pod_update_grace_minutes). A holding suspension or an unready cache the replacement needs
-	// can keep the pod past the bound. Drift that only drains and that no start waits on leaves
-	// the pod working until its release.
 	//
 	// ErrPodGone is the place the locator records not being there, or being ended for something
 	// other than this round's own replacement, which is neither drift nor a failure to ask:

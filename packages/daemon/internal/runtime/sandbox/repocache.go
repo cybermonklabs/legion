@@ -486,8 +486,6 @@ func (r *Runtime) cacheURL(name string) string {
 	return fmt.Sprintf("http://%s.%s.svc:%d", name, r.namespace, repocache.Port)
 }
 
-// cachePodNeedsReconcile is also used before an issue round replaces its pod, so provisioning
-// cannot accept a cache only to restart it after taking down the issue's old pod.
 func (r *Runtime) cachePodNeedsReconcile(s *sandbox, pod *corev1.Pod, owned bool, account string) bool {
 	if s.mode() == modeSuspended || templateResized(s, r.cacheConfig.Resources) ||
 		templateRebound(s, r.cacheConfig.Bucket, account) || templateMoved(s, r.scheduling) ||
@@ -763,7 +761,6 @@ func (r *Runtime) readRepositoryCache(repo ghrepo.Repository) (CacheStatus, *san
 	status := CacheStatus{Repo: held, Sandbox: name}
 	var pod *corev1.Pod
 	if s.mode() == modeSuspended {
-		// The controller has not necessarily removed the old Ready pod yet.
 		status.State = cacheStarting
 	} else {
 		pod = r.storedPod(name)
@@ -788,8 +785,6 @@ func (r *Runtime) usesRepositoryCache(issue string, repo ghrepo.Repository) bool
 	return !repo.IsZero() && !r.sandboxConfig.VirtualWorkspace(issue, repo.String())
 }
 
-// A replacement can reuse a kept checkout only if workspace-init completed for the same
-// repository. A repository correction uses a different checkout, even on that disk.
 func (r *Runtime) reusesCheckout(issue string, repo ghrepo.Repository) bool {
 	name, err := issueSandboxName(r.project, issue)
 	if err != nil {
@@ -840,8 +835,6 @@ func (r *Runtime) CheckIssueRepositoryCache(ctx context.Context, issue string, r
 	}
 	ctx, cancel := call(ctx)
 	defer cancel()
-	// Even a retained checkout runs provisioning. It can skip Pod readiness, but not the
-	// checks that avoid asking provisioning to use an invalid Sandbox or Service.
 	return r.recordCacheWait(repo, r.readCurrentCache(ctx, repo, !r.reusesCheckout(issue, repo)))
 }
 
@@ -880,7 +873,6 @@ func (r *Runtime) readCurrentCache(ctx context.Context, repo ghrepo.Repository, 
 	if r.cachePodNeedsReconcile(s, pod, owned, r.cachePodAccount()) {
 		return fmt.Errorf("the repository cache of %s needs a restart", repo)
 	}
-	// The daemon's role can list Services, but cannot get them by name.
 	services, err := r.kube.CoreV1().Services(r.namespace).List(ctx, metav1.ListOptions{FieldSelector: "metadata.name=" + name})
 	if err != nil {
 		return fmt.Errorf("read Service %s for the repository cache of %s: %w", name, repo, err)
@@ -902,8 +894,6 @@ func (r *Runtime) recordCacheWait(repo ghrepo.Repository, wait error) error {
 	if wait == nil {
 		return nil
 	}
-	// The daemon's next live-record refresh can replace the ordinary cache set.
-	// Keep this request here until the cache sweep can act on it.
 	key := strings.ToLower(repo.String())
 	r.mu.Lock()
 	if r.cacheRequests == nil {
@@ -1123,11 +1113,9 @@ type cacheSweepWork struct {
 	repo   ghrepo.Repository
 }
 
-// cacheSweepSet adds requests from pod replacements to the current live repository set.
-// Neither a refresh of that set nor an interrupted sweep discards an unattempted request.
 func (r *Runtime) cacheSweepSet() []ghrepo.Repository {
 	live := r.cacheRepositories()
-	cached := slices.Clip(live) // The daemon shares the live slice with other readers.
+	cached := slices.Clip(live)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, repo := range r.cacheRequests {
@@ -1219,8 +1207,6 @@ func (r *Runtime) SweepRepositoryCaches(ctx context.Context) error {
 		}
 		err := r.EnsureRepositoryCache(ctx, w.repo)
 		if ctx.Err() == nil {
-			// Even on an ordinary failure, the attempt consumes this request. A replacement
-			// still waiting will request it again; an abandoned replacement needs no retries.
 			r.mu.Lock()
 			if len(r.cacheRequests) != 0 {
 				delete(r.cacheRequests, strings.ToLower(w.repo.String()))

@@ -568,7 +568,6 @@ func (a *issueSandboxAPI) createPodLocked(name string, sandbox map[string]any) s
 	return podUID
 }
 
-// sandboxPodStatus models a pod once its init containers complete and its containers pass their readiness checks.
 func sandboxPodStatus(podSpec map[string]any) map[string]any {
 	status := map[string]any{"phase": "Running"}
 	var inits []any

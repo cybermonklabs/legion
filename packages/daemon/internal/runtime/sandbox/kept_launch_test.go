@@ -424,7 +424,6 @@ func TestARelaunchReplacesACoveredPodWhoseRoundEndsAndKeepsItOtherwise(t *testin
 				return g.r.CheckIssueRepositoryCache(ctx, testTree, repo) == nil, nil
 			}
 		}))
-		// The deployed daemon can list Services but cannot get one by name.
 		g.kube.PrependReactor("get", "services", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
 			return true, nil, errors.New("get services is forbidden")
 		})
