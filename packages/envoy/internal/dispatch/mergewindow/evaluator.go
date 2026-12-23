@@ -1024,14 +1024,17 @@ type verdictRow struct {
 // the cap (WaitsForCap). A create, a queue stay's patch, whatever the title of the run it keeps,
 // and a patch of a wait for a layer below it, which has no such numbers, are not.
 type change struct {
-	verdict  HeadVerdict
-	summary  string
-	create   bool
-	reason   string
-	capWait  bool
-	row      verdictRow
-	update   bool
-	group    bool
+	verdict HeadVerdict
+	summary string
+	create  bool
+	reason  string
+	capWait bool
+	row     verdictRow
+	update  bool
+	group   bool
+	// stay is whether c is the summary patch of a head with a queue stay (planPosts), which keeps
+	// the run GitHub's queue admitted and so reserves within the whole bound, as a create does.
+	stay     bool
 	revision int64
 	current  func(context.Context, store.Queryer) (bool, error)
 
@@ -1170,7 +1173,7 @@ func planPosts(verdicts []HeadVerdict, posted map[string]verdictRow, unread map[
 			}
 			stay := HeadVerdict{Head: v.Head, Conclusion: row.conclusion, Title: row.title, Summary: queueStaySummary(v, numbers)}
 			if sum := summarySHA(stay.Summary); sum != row.summary {
-				patches = append(patches, change{verdict: stay, summary: sum, row: row})
+				patches = append(patches, change{verdict: stay, summary: sum, row: row, stay: true})
 			}
 			continue
 		}
@@ -1414,9 +1417,14 @@ func (e *Evaluator) renew(p *publication) {
 }
 
 // post makes at most one write of c for repository p: a create, a conclusion update or an output
-// patch. It reserves within PostsPerMinute and PostsPerHour, or within CapWaitPostsPerMinute and
-// CapWaitPostsPerHour for a patch of a verdict that waits for the queue cap (change.capWait) and
-// for each new run of a named check outside a live merge group. A refused or failed reservation, a
+// patch. It reserves within PostsPerMinute and PostsPerHour for a create, a conclusion update and
+// a queue stay's patch (change.stay), and within CapWaitPostsPerMinute and CapWaitPostsPerHour for
+// every other patch, one that keeps a run's conclusion and changes only its title or summary, and
+// for each new run of a named check outside a live merge group. So ordinary patches never take
+// more than half of either bound, and the creates keep the other half: on 2026-12-23, from
+// 03:08:47Z to 04:08:47Z, title and summary patches and creates of theorem-labs/agent-infra spent
+// all 480 writes of the hour, and a corrected success waited 16 minutes for one (INFRA-7964). A
+// refused or failed reservation, a
 // failed journal of the intent, GitHub's rate limit, a token GitHub no longer takes, and, before a
 // named success is sent, a failed check of its decision or a failed restore of its journal end p's
 // posting (stop); a named success that is no longer current is skipped (superseded); any other
@@ -1434,7 +1442,7 @@ func (e *Evaluator) post(p *publication, c change) {
 		log = log.With("queue_position", p.groupPosition(c.verdict.Head))
 	}
 	perMinute, perHour := PostsPerMinute, PostsPerHour
-	if c.capWait || (j.named() && c.create && !group) {
+	if (!c.create && !c.update && !c.stay) || (j.named() && c.create && !group) {
 		perMinute, perHour = CapWaitPostsPerMinute, CapWaitPostsPerHour
 	}
 	reservedAt := e.clock().Now()
