@@ -140,8 +140,12 @@ func TestAnImplementationTaskReachesDoneOnlyWithAnIndependentAttestation(t *test
 					r.prepareLegacyTask(c, next, r.lasts["a"])
 					r.workStep(c, next)
 				case next.task == "c" && next.phase == string(phase.Step) && c.role == "input-check":
-					if pull := r.openPullOf(next.branch); pull != 0 {
-						t.Fatalf("c's custom reader got pull request #%d on %s; it reads a's commit directly", pull, next.branch)
+					taskBranch := claim.TaskBranch(r.key, "c")
+					if next.dir != r.issueDir() || next.branch != claim.IssueBranch(r.key) {
+						t.Fatalf("c's custom reader got %s on %s; it reads a's commit in the issue's working copy", next.dir, next.branch)
+					}
+					if pull := r.openPullOf(taskBranch); pull != 0 {
+						t.Fatalf("c's custom reader acquired pull request #%d on its own branch %s", pull, taskBranch)
 					}
 					head := r.lasts["a"]
 					if got := r.fileAt(head, "a.txt"); got != "the work of task a\n" {

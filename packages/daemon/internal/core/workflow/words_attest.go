@@ -24,6 +24,7 @@ const (
 		"If the pull request or any input commit is missing, ask the architect to have the built-in `implementer` prepare the pull request. " +
 		"Ask the architect to add that step if the plan lacks it. " +
 		"Do not change the branch."
+	readOnlyRecheckReason = "Read the newly pinned input again in the issue's working copy."
 )
 
 func failedTaskInvalidWords(id, task string) string {

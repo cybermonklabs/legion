@@ -79,6 +79,7 @@ func TestACustomCheckWaitsForAReopenedImplementationInput(t *testing.T) {
 			state: record.TaskWaiting},
 		planTask{id: "d", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"impl-d", "review-d"},
 			needs: []string{"c"}, state: record.TaskWaiting})
+	seedTaskBranch(t, pool, root.Key, "b", claim.TaskBranch(root.Key, "b"))
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		return engine.store.MarkRunStarted(t.Context(), tx, root.Key, root.Generation, root.Key, stepClock, true)
 	})
@@ -107,8 +108,16 @@ func TestACustomCheckWaitsForAReopenedImplementationInput(t *testing.T) {
 	if got, want := rows["c"].JoinedInputs, (map[string]string{"a": "repaired-a", "b": "head-b"}); !maps.Equal(got, want) {
 		t.Fatalf("C pinned %v; want %v after A's repair", got, want)
 	}
-	if starts := roleStartsOf(t, pool, root.Key, "checker"); len(starts) != 1 || starts[0].PlanTask != "c" {
-		t.Fatalf("checker starts = %+v; want just C's first start", starts)
+	c := taskStarts(t, pool, root.Key, "c")
+	if len(c) != 1 || c[0].Role != "checker" {
+		t.Fatalf("C starts = %+v; want just C's first checker start", c)
+	}
+	b := taskStarts(t, pool, root.Key, "b")
+	if len(b) != 1 || !strings.Contains(b[0].Task, "Use the issue's working copy for read-only inspection.") ||
+		!strings.Contains(b[0].Task, "a at `repaired-a`") ||
+		!strings.Contains(b[0].Task, "Reason: Read the newly pinned input again in the issue's working copy.") ||
+		strings.Contains(b[0].Task, "recorded pull request") {
+		t.Fatalf("B's recheck starts = %+v; want one read-only recheck at repaired-a that needs no pull request", b)
 	}
 }
 
