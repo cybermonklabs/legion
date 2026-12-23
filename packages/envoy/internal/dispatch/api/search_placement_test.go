@@ -218,6 +218,21 @@ func TestSearchAddsAnIssueAboveItsOwnDocument(t *testing.T) {
 		}
 	})
 
+	for _, mode := range []string{"true", "false"} {
+		t.Run("a broadened phrase adds no issue, keywords_only="+mode, func(t *testing.T) {
+			body := searchResponse(t, handler, url.Values{
+				"q": {`"` + tieWord + ` nonexistentphraseword"`}, "keywords_only": {mode},
+			}.Encode())
+			if !body.Query.Broadened || searchResultOf(body, "document", tieFirstPlan.ID) == nil {
+				t.Fatalf("the phrase must broaden and find the plan before the placement assertion: %+v\n%s",
+					body.Query, dumpPlacement(body.Results))
+			}
+			if searchResultOf(body, "issue", tieFirst) != nil || searchResultOf(body, "issue", tieSecond) != nil {
+				t.Fatalf("the broadened phrase added an issue that did not itself match:\n%s", dumpPlacement(body.Results))
+			}
+		})
+	}
+
 	// Two issues whose plans tie. Each issue stands directly above its own plan, in both modes, and
 	// in the keyword mode the two plans' ranks are equal, so the case decides the tie.
 	for _, mode := range []string{"true", "false"} {
