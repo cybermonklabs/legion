@@ -130,7 +130,7 @@ func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c superv
 	working, err := s.phaseForRetry(r.Context(), recorded, c.Role, c.Token)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read the steps of a phase worker to retry", "claim", token)
-		return http.StatusInternalServerError, fmt.Sprintf("could not read the plan steps of %s, so the retry was not made; send the same retry again, and if it fails again, escalate with this error: %v", c.Issue, err), nil, true
+		return http.StatusInternalServerError, fmt.Sprintf("could not read %s's steps: %v", c.Issue, err), nil, true
 	}
 	if working == "" {
 		return 0, "", nil, false

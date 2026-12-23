@@ -1815,12 +1815,11 @@ func (s *server) taskOfAgent(ctx context.Context, key string, token claim.Token)
 	return task, role, planned, err
 }
 
-// removedRetryRoute tells older plugins which recovery to ask for instead of retry_or_escalate.
+// removedRetryRoute answers an older plugin's call of retry_or_escalate's route, which this daemon
+// no longer serves (RemovedRoutes): it reads no body, applies no fact and answers 410
+// ROUTE_REMOVED, as removedChildRoute does.
 func (s *server) removedRetryRoute(w http.ResponseWriter, r *http.Request) {
-	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "POST /legion/v1/phase/retry (retry_or_escalate) is removed: when a worker fails, the daemon no longer "+
-		"puts its task on hold, so there is no held task to decide. To have the worker retried, call escalate with a reason that names "+
-		"the issue key, the worker's role and what failed; the controller retries the worker or starts a fresh session for it. "+
-		"An operator can retry the worker's claim with `legion claims retry`.")
+	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route (POST /legion/v1/phase/retry, retry_or_escalate) is removed.")
 }
 
 // signOff is the owning architect's sign-off of an issue in accepting. A sign-off that accepts the

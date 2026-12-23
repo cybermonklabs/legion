@@ -66,9 +66,7 @@ func TestRemovedHoldRetryDoesNotReadOrMutate(t *testing.T) {
 		t.Errorf("phase retry wrote to Dispatch: status writes %#v, other writes %v", statuses.writes, statuses.taken)
 	}
 	message := refused(t, response, http.StatusGone, "ROUTE_REMOVED")
-	for _, recovery := range []string{"escalate", "legion claims retry"} {
-		if !strings.Contains(message, recovery) {
-			t.Errorf("removal refusal %q does not name %q", message, recovery)
-		}
+	if !strings.Contains(message, "/legion/v1/phase/retry") {
+		t.Errorf("removal refusal %q does not name the removed route", message)
 	}
 }

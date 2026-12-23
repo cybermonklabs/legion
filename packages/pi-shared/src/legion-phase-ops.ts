@@ -493,12 +493,16 @@ function hostField(api: SchemaApi<z.ZodType>, name: string, declared: z.core.$Zo
 export const PHASE_OP_SENTENCES = {
   readRecord:
     "read_record returns the record of `issue` from the daemon's record route for that issue, your own issue when you leave `issue` out. " +
-    "A record from an earlier daemon can name the phase a hold interrupted (`heldFrom`) and why the issue was held (`holdReason`). " +
-    "An issue whose plan has two or more tasks and records no needs among them, and not one of them stands at its merge with every " +
-    "other done, is held from that phase (`heldFrom`) with `holdReason` `plan-sinks`, since no task of it would merge: a todo does not " +
-    "end that hold, and only a later version of its plan does. " +
-    "A failed claim carries `failure`: `cause`, the word for what failed it; `detail`, the sentence beside that word; `at`, when it failed; " +
-    "and `attempts`, the four counts it failed with. A failed worker does not hold its task. " +
+    "A held issue names in `heldFrom` the phase the hold took it out of, and in `holdReason` why it is held when its hold has a reason: " +
+    "`task-stopped` (its owner stopped its task with stop_task) or " +
+    "`plan-sinks` (its plan has two or more tasks and records no needs among them, and not one of them stands at its merge with " +
+    "every other done, so no task of it would merge). A failed claim carries `failure`: the " +
+    "`cause` word for what failed it, the `detail` sentence beside that word, `at`, when it failed, and " +
+    "`attempts`, the four counts it failed with. A todo written on a root held `task-stopped` starts its task again at its " +
+    "first step (a task that never started waits for its gate and its line, as any task does before its first step), and a root held " +
+    "`plan-sinks` stays held: a todo does not end that hold, " +
+    "and only a later version of its plan does, since every version intake takes records the needs of two or more tasks or holds one " +
+    "task. " +
     "`submittedReviews` lists, newest first, each review the daemon posted as the review App for a claim of the issue (`submit_review`): " +
     "the pull request (`repo`, `number`), `reviewId`, `event`, the `head` it read, the `claim` and `session` whose review it is, the round's `entry` and `submittedAt`. " +
     "Nothing else says that a review App review is a role's. ",

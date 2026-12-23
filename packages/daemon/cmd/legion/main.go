@@ -1549,7 +1549,7 @@ var strandedPhrases = map[api.StrandedMove]string{
 	api.StrandedSuspendedWorkers: "suspended workers, each brought back as its suspendedBy calls for (legion claims list --json)",
 	api.StrandedReleasedNoResume: "released, woken over ten minutes ago and the pod never came back",
 	api.StrandedRetry:            "failed, retry",
-	api.StrandedWorkflowStart:    "failed or retired, needs a workflow start: use legion claims retry for the current worker, or wait for the workflow to start the role",
+	api.StrandedWorkflowStart:    "failed or retired, needs a workflow start: legion claims retry for the current worker, a transition into the phase, or a tree close and re-admission",
 }
 
 // strandedSummary is the one line an operator reads for the claims nothing will wake: how many,
