@@ -332,4 +332,17 @@ theorem writtenWorkerRequestStartsCurrent (r : Runner Original) (input : InputTr
 
 #print axioms writtenWorkerRequestStartsCurrent
 
+/-- The projected intent itself supplies the exact committed worker row.
+Availability of its reserved attempt is a different question. -/
+theorem workerIntentHasExactCommittedRequest (r : Runner Original) (input : InputTrace)
+    (n issue : Nat) (req : V3.RequestKey)
+    (intent : (project r input).actionIntent n issue (.worker req)) :
+    ∃ work, (world (r.state (n+1))).dispatch.work issue req = some work := by
+  change _ ∧ (world (r.state (n+1))).dispatch.work issue req ≠ none at intent
+  cases stored : (world (r.state (n+1))).dispatch.work issue req with
+  | none => exact (intent.2 (by first | rfl | exact stored)).elim
+  | some work => exact ⟨work, by first | rfl | exact stored⟩
+
+#print axioms workerIntentHasExactCommittedRequest
+
 end Engine.V7.Contracts.Proofs.R9ARecovery
