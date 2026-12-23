@@ -47,7 +47,6 @@ func steppedAt(t *testing.T, pool *pgxpool.Pool, token claim.Token, at time.Time
 	}
 }
 
-// The activity fixture needs a live claim in the phase its worker serves.
 func seedPhaseWorker(t *testing.T, pool *pgxpool.Pool, key, rank string, stands phase.Phase, role claim.Role, lastStep time.Time) {
 	t.Helper()
 	working := seedQuietRoot(t, pool, key, rank, stands)

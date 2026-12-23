@@ -734,7 +734,6 @@ func TestASameSequenceViewOfAnUnlabelledTodoOwesAnotherPass(t *testing.T) {
 	}
 	before := mirrorVersion()
 
-	// An equal-sequence delivery is outdated, but a fresh view at that sequence still applies.
 	result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "dispatch", "redelivery", fact, mirror, engineStub{}, admission)
 	if err != nil || result.Duplicate || result.OutdatedBy != fact.Seq {
 		t.Fatalf("second event at sequence %d: %+v, %v; want an outdated event with a distinct ID", fact.Seq, result, err)

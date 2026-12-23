@@ -237,7 +237,6 @@ func TestAResumeEndsThePauseAndWhatItStillWaitedOn(t *testing.T) {
 		where kind = 'supervise' and issue = $1`, tester.Issue, pausedAt.Add(time.Hour)); err != nil {
 		t.Fatalf("lease the tester's stop row: %v", err)
 	}
-	// Resume marks the held architect notice, but not the controller row left by an older daemon.
 	held, err := record.NewOutboxRow("LEGION-208", record.Notice{Kind: "child-closed", Role: claim.RoleArchitect, Reason: "LEGION-210 is done"}, pausedAt)
 	if err != nil {
 		t.Fatal(err)

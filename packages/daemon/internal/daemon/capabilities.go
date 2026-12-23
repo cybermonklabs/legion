@@ -192,8 +192,6 @@ func reportsOfClaims(reports []capabilities.Report, claims []supervise.Claim) ma
 	return own
 }
 
-// reportCapabilities logs at boot and at the first reconciliation tick after the open set
-// changes. Repeating warnings on every tick would hide changes among unchanged gaps.
 func (s *supervision) reportCapabilities() []string {
 	d := s.deployment()
 	open := d.Open()

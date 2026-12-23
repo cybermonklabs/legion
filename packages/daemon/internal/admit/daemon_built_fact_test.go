@@ -71,7 +71,6 @@ func TestADaemonBuiltFactLeavesTheCopy(t *testing.T) {
 	// A queued root's adoption into the live tree its parent finished in moves every member of
 	// its own tree, and enters each todo member with that member's recorded values (Engine.Adopt,
 	// moveIntoTree): the setting of TestAQueuedRootUnderAFinishedChildOfALiveTreeJoinsTheTree, with
-	// one todo member M of the queued root's own tree, on a reconciliation tick.
 	// row checked is M's: no release read carries M, while the queued root's own row a release's
 	// read can write first.
 	t.Run("Adopt's entry of a queued root's todo members", func(t *testing.T) {

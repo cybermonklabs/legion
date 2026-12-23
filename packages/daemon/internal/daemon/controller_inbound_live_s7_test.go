@@ -25,8 +25,6 @@ func init() {
 }
 
 func controllerInboundS7(t *testing.T) {
-	// One death during a turn spends the death budget, not the launch budget. An
-	// architect at its own acceptance is restarted by the real failure handler.
 	r := prepareControllerInboundRig(t, controllerInboundScript, "INBOUNDS", nil, phase.Accepting)
 	firstMessagePauseRuntime(t, r.rig)
 	r.cfg.LaunchFailureLimit = 1
@@ -71,8 +69,6 @@ func controllerInboundS7(t *testing.T) {
 	r.s7DrainNotices(r.cfg.Project, unpaused)
 	r.s7Barrier(controller, marker+"-after-resume")
 
-	// All three actions and the positive barriers must have succeeded before any
-	// receipt can count as a failing control.
 	r.s7AssertControllerQuiet(controller, died, r.rootIssue)
 	r.s7AssertControllerQuiet(controller, paused, r.cfg.Project)
 	r.s7AssertControllerQuiet(controller, unpaused, r.cfg.Project)
@@ -125,8 +121,6 @@ func (r *controllerInboundRig) s7Publish(token claim.Token, marker string) {
 
 func (r *controllerInboundRig) s7SettleArchitectBoot(observer controllerInboundObserver) {
 	r.t.Helper()
-	// A registered, idle architect can still be waiting for its boot notices.
-	// Wait for both actual cards before treating an empty outbox as settled.
 	for _, kind := range []string{"catch-up", "owner-step"} {
 		var notices []rigNotice
 		r.await("the listener to store the architect's boot "+kind, paneReady, func() bool {
@@ -220,8 +214,6 @@ func (r *controllerInboundRig) s7ProjectAction(action string, body, response any
 
 func (r *controllerInboundRig) s7DrainNotices(issue, kind string) {
 	r.t.Helper()
-	// A later role message alone cannot fence a pending daemon outbox row. Wait
-	// for the rows to settle before sending that barrier, then read the recipients.
 	r.await("outbox to settle "+kind+" on "+issue, paneReady, func() bool {
 		var pending bool
 		ctx, cancel := context.WithTimeout(r.t.Context(), 5*time.Second)

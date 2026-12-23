@@ -141,9 +141,6 @@ type controllerNoticeWithdrawer interface {
 	Withdraw(context.Context, string, []string) error
 }
 
-// withdrawRetiredControllerNotices retries a failed batch at the next sweep. The
-// listener can reject a former deployment's credential or fail independently of
-// the daemon. Neither case prevents startup or delivery of ordinary messages.
 func (r *outbox) withdrawRetiredControllerNotices(ctx context.Context) {
 	sender, ok := r.notices.(controllerNoticeWithdrawer)
 	if !ok || !sender.CanWithdraw() || r.dispatchProject == "" || r.project == "" {
@@ -174,12 +171,10 @@ func (r *outbox) withdrawRetiredControllerNotices(ctx context.Context) {
 	}
 }
 
-// Converting held todos before the lanes start leaves no commit that can make an
-// unjudged placeholder publishable on rollback.
 func (r *outbox) settleHeldControllerTodos(ctx context.Context) error {
 	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		for {
-			row, _, err := record.HeldTodoWake(ctx, tx, r.dispatchProject)
+			row, err := record.HeldTodoWake(ctx, tx, r.dispatchProject)
 			if err != nil || row.ID == 0 {
 				return err
 			}
@@ -199,7 +194,7 @@ func (r *outbox) settleHeldControllerTodos(ctx context.Context) error {
 				return err
 			}
 			if !finished {
-				return fmt.Errorf("converted held controller todo row %d was not finished", row.ID)
+				return fmt.Errorf("held controller todo row %d was not finished", row.ID)
 			}
 		}
 	})
@@ -220,8 +215,6 @@ func (h controllerNoticeDeadLetters) Apply(ctx context.Context, tx pgx.Tx, fact 
 	if !ok {
 		return intake.Result{}, nil
 	}
-	// A dead letter contains text for the sender, not the notice. The full, time-bearing key
-	// must identify a publish of this project, since restored stores can reuse an outbox ID.
 	var issue string
 	var payload []byte
 	err := tx.QueryRow(ctx, `select issue, payload from published_controller_notices

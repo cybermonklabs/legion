@@ -473,7 +473,6 @@ func architectEnded(tree treeSnapshot, state supervise.ClaimState) string {
 	return ""
 }
 
-//
 func (r *outbox) noticeComing(ctx context.Context, tree treeSnapshot, token claim.Token, state supervise.ClaimState, notice record.Notice) (bool, error) {
 	if tree.root.Lingers() || !record.ClaimEnded(state) || r.pool == nil || r.records == nil {
 		return false, nil

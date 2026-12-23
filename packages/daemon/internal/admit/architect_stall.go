@@ -307,6 +307,10 @@ func RootArchitectRecoveryPending(ctx context.Context, tx pgx.Tx, records record
 	if err != nil {
 		return false, err
 	}
+	if root.AwaitingPerson() {
+		return run.Claim.Tree == root.Tree && !run.Claim.SuspendedBy.Holds() &&
+			root.Hold == nil && !root.Lingers() && lifecycles[root.Key].OpenUnderWorkflow(), nil
+	}
 	gates, err := record.ReadTreeGates(ctx, tx, records, roots, steps)
 	if err != nil || !canRecheckArchitect(root, run, record.LineFacts{Lifecycles: lifecycles, Gates: gates}) {
 		return false, err
@@ -323,7 +327,6 @@ func RootArchitectRecoveryPending(ctx context.Context, tx pgx.Tx, records record
 		return true, nil
 	case workflow.RelaunchNone:
 		if root.ReleasedForWaitAt == nil && !record.MainRule.InSlotlessPhase(root) {
-			// A root that needs a slot is outside the sweep until it takes one.
 			var slotted bool
 			if err := tx.QueryRow(ctx, `select exists (select 1 from slots where issue = $1)`, root.Key).Scan(&slotted); err != nil || !slotted {
 				return false, err
@@ -654,7 +657,6 @@ func firstQueued(held record.RoleClaim) time.Time {
 // a root out (workflow.ArchitectAtWork), and the answer to the wait queues the next one
 // (workflow.Engine.ResumeAwaitedRoot), which the outbox runs against a failed claim with a retry
 // and against a retired one with its workspace provisioned again and a retry. Until that answer
-//
 //
 // The reason of a claim says which case holds: the start of its run has run against it and left
 // it failed or retired, or no start of its run queued inside the bound waits to relaunch it. A

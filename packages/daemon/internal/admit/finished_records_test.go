@@ -277,7 +277,6 @@ func TestAFactReadsAsManyRowsWhateverNumberOfFinishedRecordsTheProjectKeeps(t *t
 		}
 	}
 
-	// Check that the larger fixture still exercised pull-request and blocker reads.
 	inTx(t, pool, func(tx pgx.Tx) {
 		pr, err := record.NewStore().PullRequestByNumber(context.Background(), tx, "acme/widgets", 7)
 		if err != nil || pr == nil || pr.HeadSHA != "a2" {

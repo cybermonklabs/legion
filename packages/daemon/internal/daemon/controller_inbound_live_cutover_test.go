@@ -47,8 +47,6 @@ func testControllerInboundLiveCutover(t *testing.T) {
 	if old == "" {
 		t.Fatalf("%s must name the pre-origin listener built from 43098de1", cutoverOldListenerEnv)
 	}
-	// Keep the URL in the daemon's proofs and the panes' environment fixed across the listener
-	// replacement. Both processes use the same JetStream; only one may drain it at a time.
 	var target atomic.Pointer[httputil.ReverseProxy]
 	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		p := target.Load()
@@ -103,8 +101,6 @@ func testControllerInboundLiveCutover(t *testing.T) {
 
 	cutoverBoardWakes(t, r, architect)
 	cutoverQueuedTick(t, r)
-	// The restart build does not have origin stamps or a withdrawal route. The assertions
-	// above must fail on what it sent, not on a request to a route it never had.
 	if t.Failed() {
 		return
 	}
@@ -157,8 +153,6 @@ func testControllerInboundLiveCutover(t *testing.T) {
 		}
 	}
 	r.d.stop()
-	// These rows describe publications by the older producer, not queued work. Restore them
-	// while the daemon is stopped so only its upgrade pass decides which keys to withdraw.
 	for _, notice := range []cutoverPublication{legacy, stamped, stalled, shared} {
 		if err := store.RetainControllerNotice(t.Context(), r.st.Pool(), r.cfg.Project, notice.rowID, r.cfg.Project, notice.payload, notice.at); err != nil {
 			t.Fatalf("restore publication %q: %v", notice.key, err)
@@ -187,8 +181,6 @@ func testControllerInboundLiveCutover(t *testing.T) {
 			}
 		}
 	})
-	// Boot health follows the first withdrawal pass even if no keys were withdrawn. Do not
-	// wait for a withdrawal mark here: the omit-withdrawal control must actually take the role.
 	cutoverAwaitUnclaimed(t, r, predecessor.session)
 	successor := cutoverStartSuccessor(t, r, predecessor.session)
 	positives := []cutoverFrame{legacy.cutoverFrame, stalled.cutoverFrame, shared.cutoverFrame, direct}
@@ -202,8 +194,6 @@ func testControllerInboundLiveCutover(t *testing.T) {
 			t.Fatalf("withdrawal of %q was not recorded: %v", notice.key, err)
 		}
 	}
-	// Check the kept copies of the deliverable notices. A withdrawn notice can end at
-	// takeover before it ever reaches the kept lane; its report above proves that path.
 	kept := r.nats.storedOn("notifications.envoy.kept.role." + string(r.controller))
 	for _, notice := range []cutoverPublication{legacy, stalled, shared} {
 		copy := cutoverFindFrame(t, kept, func(frame cutoverFrame) bool { return frame.eventID == notice.eventID })
@@ -252,8 +242,6 @@ func cutoverBoardWakes(t *testing.T, r *controllerInboundRig, architect string) 
 	}
 	patch(r.agent(architect), triage, map[string]any{"labels": []string{"legion"}}, "triage")
 	patch(r.person, todo, map[string]any{"status": "todo"}, "todo")
-	// The old todo producer delays its publication by 30 seconds. Wait for an applied
-	// interval tick after that due time, not for a quiet wall-clock interval in the inbox.
 	var after time.Time
 	if err := r.st.Pool().QueryRow(t.Context(), `select clock_timestamp() + interval '30 seconds'`).Scan(&after); err != nil {
 		t.Fatal(err)
@@ -348,8 +336,6 @@ func cutoverQueuedTick(t *testing.T, r *controllerInboundRig) {
 	cutoverAwaitUnclaimed(t, r, "")
 	successor := cutoverStartSuccessor(t, r, previous)
 	if waiting {
-		// The converter control must show the old row actually reaching a new model, not
-		// merely take a failure because a retry happened while the role was absent.
 		frame := cutoverAwaitStored(t, r, successor.session, func(frame cutoverFrame) bool { return strings.Contains(frame.payload, key) })
 		cutoverAwaitModel(t, r, successor, frame.eventID, "Cutover queued old tick.")
 		t.Errorf("queued-tick: row %d waited without a holder, then reached %s's model instead of finishing unsent", id, successor.session)
@@ -367,9 +353,6 @@ func cutoverQueuedTick(t *testing.T, r *controllerInboundRig) {
 	}
 }
 
-// A takeover can replace the known gone predecessor before the role reaper erases its claim.
-// The queued-row scenario instead requires an empty claim so it can prove both old and new
-// daemons reached their respective unsent outcomes before a holder existed.
 func cutoverAwaitUnclaimed(t *testing.T, r *controllerInboundRig, gone string) {
 	t.Helper()
 	r.await("the suspended controller's role to have no live holder", paneReady, func() bool {
@@ -396,8 +379,6 @@ func cutoverSuspendAndForget(t *testing.T, r *controllerInboundRig, previous str
 
 func cutoverStartSuccessor(t *testing.T, r *controllerInboundRig, previous string) controllerInboundObserver {
 	t.Helper()
-	// The operator already forgot the previous session. Resume starts a new one now
-	// rather than waiting for two keeper sweeps after retiring the claim.
 	controllerFeedOperator(t, r, "resume", nil)
 	var successor string
 	r.await("a new controller to claim the role after "+previous, paneReady, func() bool {
@@ -544,8 +525,6 @@ func cutoverPost(t *testing.T, r *controllerInboundRig, route string, present fu
 	if err != nil {
 		t.Fatalf("read %s response: %v", route, err)
 	}
-	// A paused pane cannot confirm a message. The listener's stored forward, not a
-	// positive HTTP receipt, is the next assertion in both publish and send.
 	var refusal struct{ Reason string }
 	_ = json.Unmarshal(raw, &refusal)
 	if res.StatusCode != http.StatusOK && !(res.StatusCode == http.StatusGatewayTimeout && refusal.Reason == notify.ReasonReceiptTimeout) {
@@ -598,8 +577,6 @@ func cutoverAwaitWithdrawal(t *testing.T, r *controllerInboundRig, observer cont
 	if returned != 1 {
 		t.Fatalf("published-tick: original publication %q produced %d withdrawal reports, want one", stamped.key, returned)
 	}
-	// The harness's ordered stream reader proves storage, not receipt by the daemon.
-	// Find the durable that consumes this project's report subject and read its ack floor.
 	stream, err := r.nats.js.Stream(t.Context(), "ENVOY_NOTIFICATIONS")
 	if err != nil {
 		t.Fatal(err)
@@ -619,5 +596,11 @@ func cutoverAwaitWithdrawal(t *testing.T, r *controllerInboundRig, observer cont
 		}
 		return acknowledged
 	})
-	t.Logf("published-tick: daemon acknowledged report at stream sequence %d for original key %q", reportSeq, stamped.key)
+	if matched := r.daemon.firstAfter(0, func(entry loggedRecord) bool {
+		return entry.Message == "controller delivery report matched a retired notice" &&
+			entry.Attrs["key"] == stamped.key && entry.Attrs["kind"] == "tick"
+	}); matched == nil {
+		t.Fatalf("published-tick: daemon acknowledged the report for %q without applying its typed withdrawal", stamped.key)
+	}
+	t.Logf("published-tick: daemon acknowledged report at stream sequence %d and applied its typed withdrawal for original key %q", reportSeq, stamped.key)
 }

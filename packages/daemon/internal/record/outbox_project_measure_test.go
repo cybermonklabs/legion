@@ -502,7 +502,7 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 			_, e := s.ControllerNoticesPending(ctx, tx, projectKey, TickNotice, []string{issue}, "")
 			return e
 		}, []outboxStatementPlan{project}},
-		{"HeldTodoWake", func(tx pgx.Tx) error { _, _, e := HeldTodoWake(ctx, tx, projectKey); return e }, []outboxStatementPlan{project}},
+		{"HeldTodoWake", func(tx pgx.Tx) error { _, e := HeldTodoWake(ctx, tx, projectKey); return e }, []outboxStatementPlan{project}},
 		{"OwedStarts", func(tx pgx.Tx) error {
 			rows, e := s.OwedStarts(ctx, tx, projectKey)
 			if e == nil && (len(rows) != 1 || rows[0].Issue != issue) {

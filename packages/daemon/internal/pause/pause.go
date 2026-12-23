@@ -125,8 +125,7 @@ type Effects interface {
 
 // Options is what a Service is built with.
 type Options struct {
-	Store *store.Store
-	// Records marks and reads the outbox rows the pause held so their wakes retain the pause ID.
+	Store   *store.Store
 	Records *record.Postgres
 	// Project is the project's Dispatch key ("LEGION"), the spelling of project_pauses and of the
 	// outbox (internal/store/pause.go). The project token is derived from it where one is read.

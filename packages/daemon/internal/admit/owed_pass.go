@@ -130,9 +130,6 @@ func (a *operation) beginPass() *passRun {
 	return a.fact.pass
 }
 
-// An owed pass rests from the last pass that committed, not the one the timer saw fire.
-// A newer pass can take the fact lock between the timer's firing and this fact.
-//
 // A pass that began after Since and whose commit's outcome the store could not say (unsettled)
 // is such a pass too, though neither admission nor the timer has its report: it may have committed
 // at any moment until this fact took the fact lock, which its transaction held until it ended, so

@@ -41,18 +41,20 @@ export const EnvelopeSchema = z.object({
   source_event_id: z.string().min(1),
   source_session: z.string().optional(),
   /**
-   * The original publication key of the message a report describes, set only by Envoy.
-   * The listener sends dead letters for withdrawn notices and kept copies no session took,
-   * and receipts when the holder's session acknowledges a delivery. For the Legion daemon,
-   * these reports go to `notifications.legion.<project>.reports`. `source_event_id` names the
-   * listener-assigned event ID; this field lets the daemon find the notice by its original key.
+   * The dedupe key a sender gave the message this one reports on, set only by Envoy on its reports
+   * to a sender that asked for receipts, a Legion daemon's role publish under its own session: the
+   * dead letter of a kept copy of the message no session took, and the receipt that a holder's
+   * session took it, sent when that session answered the frame done, for a frame the publish route
+   * forwarded at once and for one a kept lane forwarded alike. Both go on the daemon's report
+   * subject, `notifications.legion.<project>.reports`. `source_event_id` names that message's event,
+   * which the listener assigned; this names it by the key the sender chose, so the sender finds the
+   * message it published without reading the report's text. A Legion daemon's notice core maps
+   * each report to its notice by it.
    */
   source_dedupe_key: z.string().min(1).optional(),
   topic: z.custom<string>(isSubject, { message: "topic must be a non-empty subject" }),
   dedupe_key: z.string().min(1),
-  /** The accepted publish or send key, unchanged on listener copies. */
   origin_key: z.string().min(1).optional(),
-  /** The session proved by the original request's credential, not its source_session field. */
   origin_session: z.string().min(1).optional(),
   issued_at: z.number().int(),
   expires_at: z.number().int().optional(),

@@ -107,7 +107,6 @@ func subscribeNoticeExceptions(conn *nats.Conn, rehold func(data []byte)) (*nats
 // publish itself, and the notice executor re-holds from that answer (notice). Both run one policy,
 // reholdNotice. The subscription stays while a deployment may run an earlier listener.
 //
-//
 // The listener also reports a publish it refused before forwarding anything, because no live
 // session held the role (`unclaimed`, `holder_lapsed`), and the executor's own notice publishes
 // are among those. Such a report queues nothing and logs nothing above debug: the publish was
@@ -293,8 +292,6 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 	return fmt.Errorf("%w: %s holds no role for %s: %w", errNoticeWaits, architect, row.Issue, published)
 }
 
-// A failed root cannot read its own death notice until recovery. Other notices keep their
-// ordinary routing, and a new run must not get failure evidence from the old one.
 func (r *outbox) rootArchitectDeathDisposition(ctx context.Context, row record.OutboxRow, payload record.Notice,
 	architect claim.Token, held supervise.ClaimView,
 ) (finished bool, err error) {
@@ -316,7 +313,6 @@ func (r *outbox) rootArchitectDeathDisposition(ctx context.Context, row record.O
 		}
 		isRoot := root != nil && claim.IsTreeRoot(root.Key, root.Tree)
 		if run == "" {
-			// A notice from an older daemon still follows the ordinary architect route.
 			return nil
 		}
 		if !isRoot || run != workflow.RootArchitectDeathRun(*root) || !record.InWorkflow(*root) || root.Lingers() {

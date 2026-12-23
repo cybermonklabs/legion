@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// reportsBackgroundEvery writes consecutive session reports and returns the stored activity.
 func reportsBackgroundEvery(t *testing.T, pool *pgxpool.Pool, key string, first, stop time.Time) supervise.ActivityReport {
 	t.Helper()
 	ctx := context.Background()

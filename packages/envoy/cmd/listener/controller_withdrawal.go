@@ -3,8 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -18,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -29,7 +28,6 @@ func stampMessageOrigin(r *http.Request, item *contracts.Envelope) {
 	item.OriginKey = item.DedupeKey
 	item.OriginSession = ""
 	caller, proved := brokerCaller(r)
-	// A broker session with the reserved spelling but no Legion status is not a daemon.
 	if proved && (!strings.HasPrefix(caller.Session, ciphertoken.LegionDaemonSessionPrefix) || daemonCaller(r)) {
 		item.OriginSession = caller.Session
 	}
@@ -42,15 +40,7 @@ func openMessageWithdrawals(ctx context.Context, client *bus.Client, replicas in
 	if err != nil {
 		return bus.KeyValue{}, err
 	}
-	// The next listener to drain the role must see a withdrawal just acknowledged by this one.
 	return kv.ReadingFromLeader()
-}
-
-// The digest fits one NATS subject token even if the accepted publication key has punctuation.
-// The stored value keeps the original bytes so the digest alone does not authorize a withdrawal.
-func withdrawalKey(role, key string) string {
-	digest := sha256.Sum256([]byte(role + "\x00" + key))
-	return hex.EncodeToString(digest[:])
 }
 
 func withdrawalValue(session, key string) []byte {
@@ -67,10 +57,7 @@ func withdrawMessagesHandler(d *listenerDeps, logger *logging.Logger) http.Handl
 			writeJSONError(w, http.StatusForbidden, "only the project's proved Legion daemon may withdraw messages")
 			return
 		}
-		var request struct {
-			Role string   `json:"role"`
-			Keys []string `json:"keys"`
-		}
+		var request listenerwire.WithdrawalRequest
 		if !decodeAPIBody(w, r, &request) {
 			return
 		}
@@ -97,8 +84,7 @@ func withdrawMessagesHandler(d *listenerDeps, logger *logging.Logger) http.Handl
 		defer cancel()
 		kv := d.delivery.withdrawals
 		for _, key := range request.Keys {
-			// Create rather than update: a repeat must not extend an existing key's expiry.
-			address, value := withdrawalKey(request.Role, key), withdrawalValue(caller.Session, key)
+			address, value := listenerwire.WithdrawalMarkKey(request.Role, key), withdrawalValue(caller.Session, key)
 			_, err := kv.CreateWithin(ctx, address, value)
 			if bus.IsCASConflict(err) {
 				var entry nats.KeyValueEntry
@@ -118,8 +104,6 @@ func withdrawMessagesHandler(d *listenerDeps, logger *logging.Logger) http.Handl
 	}
 }
 
-// HTTP ingestion stamps the attribution. A stored frame without that attribution cannot match,
-// even when the transport key looks like a daemon key.
 func withdrawalProjectFor(role string, item contracts.Envelope) string {
 	project, daemon := strings.CutPrefix(item.OriginSession, ciphertoken.LegionDaemonSessionPrefix)
 	if item.OriginKey == "" || !daemon || project == "" || role != contracts.ControllerRoleToken(strings.ToLower(project)) {
@@ -132,7 +116,7 @@ func (cfg *listenerDeliveryHandlerConfig) messageWithdrawn(ctx context.Context, 
 	if withdrawalProjectFor(role, item) == "" || !cfg.withdrawals.Opened() {
 		return false
 	}
-	entry, err := cfg.withdrawals.GetFromLeader(ctx, withdrawalKey(role, item.OriginKey))
+	entry, err := cfg.withdrawals.GetFromLeader(ctx, listenerwire.WithdrawalMarkKey(role, item.OriginKey))
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return false
 	}

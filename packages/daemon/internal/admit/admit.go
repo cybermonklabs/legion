@@ -168,7 +168,6 @@ type Admission struct {
 	// every pass admits under the cap.
 	signalRead func(ctx context.Context, tx pgx.Tx, at time.Time) (signals.Snapshot, bool, error)
 
-	// Number linger reports so a later pass can supersede a commit hook that ran late.
 	lingerWake func(pass uint64, deadline time.Time)
 	passes     atomic.Uint64
 }
@@ -413,7 +412,6 @@ func (a *operation) endPass(ctx context.Context, tx pgx.Tx, tick, block bool) er
 		if _, err := a.store.QueueAdmissionBlock(ctx, tx, a.project, state); err != nil {
 			return err
 		}
-		// A linger can move its deadline without changing the published block.
 		if a.lingerWake != nil {
 			pass, deadline := a.passes.Add(1), record.NextLingerEnd(judged.issues, judged.judgedFacts.Roots, judged.judgedFacts.Now)
 			afterCommit(ctx, func() { a.lingerWake(pass, deadline) })
@@ -427,8 +425,6 @@ func (a *operation) endPass(ctx context.Context, tx pgx.Tx, tick, block bool) er
 			return err
 		}
 	}
-	// The pass can change the holders or line the rank decision was read for, and its own
-	// writes owe no later pass to refresh that decision.
 	if run := a.fact.pass; run != nil && run.admitted > 0 && (!judged.judgedFacts.RankCurrent || judged.judgedFacts.RankRefresh) {
 		a.askRank(ctx, rankAskOf(a.project, judged))
 	}
@@ -500,7 +496,6 @@ func (a *Admission) restoreSettledSlots(ctx context.Context, tx pgx.Tx) error {
 // in the line (record.Waiting, an owed start), and the fact's pass, which ran before the settle,
 // did not see it. Without the owe the issue would wait for whatever pass came next: a parent back
 // from its children, whose start the workflow core owes at the settle of the pass that brought it
-// back, for the next reconciliation tick. The owe is for a record admission reads (owe's wrote), and
 // is the fact's one owe with its apply's (factDebt). A ctx that carries no debt owes nothing here.
 func (a *Admission) oweSettledStarts(ctx context.Context, tx pgx.Tx) error {
 	started := workflow.SlotStartsAtSettle(ctx)
@@ -544,14 +539,12 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		}
 		return nil, a.promoteWritten(ctx, tx)
 	case intake.P0BoundChanged:
-		// Record the new bound before promoting so this very pass admits under it.
 		if err := a.recordP0BoundChange(ctx, tx, f.Change); err != nil {
 			return nil, err
 		}
 		_, err := a.promote(ctx, tx)
 		return nil, err
 	case intake.MergeRead:
-		// The workflow has already placed a child of a live tree; admission places the rest.
 		if err := a.applyMergeRead(ctx, tx, f); err != nil {
 			return nil, err
 		}
@@ -562,7 +555,6 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		_, err := a.promoteHolds(ctx, tx, true, signals.PassDeadline)
 		return nil, err
 	case intake.TaskConfirmed:
-		// The supervisor wrote the confirmation before this fact took the lock.
 		a.fact.owes = true
 		return nil, nil
 	}
@@ -601,8 +593,6 @@ func (a *operation) applyDispatchIssue(ctx context.Context, tx pgx.Tx, observati
 		}
 		return a.issuePass(ctx, tx, reparents)
 	}
-	// An older event for an unrecorded issue must not replace the boot listing's held summary
-	// or queue a handover after a later fact has already decided the issue.
 	if observation.OutdatedBy != 0 {
 		return a.issuePass(ctx, tx, reparents)
 	}
@@ -612,12 +602,8 @@ func (a *operation) applyDispatchIssue(ctx context.Context, tx pgx.Tx, observati
 		}
 	}
 	if observation.Status != "todo" || !observation.HandedOver {
-		// A newer observation can invalidate a held summary without putting the issue in
-		// admission. Its mirror row can still unblock a different root.
 		a.refreshHeldSummary(observation)
 		if observation.Status == "todo" && !reparents {
-			// An unchanged todo observation can still prompt reconciliation of work that
-			// moved outside Dispatch.
 			a.fact.owes, a.fact.wrote = true, record.RecordsWritten(ctx)
 			return nil
 		}
@@ -649,8 +635,6 @@ func (a *operation) applyDispatchIssue(ctx context.Context, tx pgx.Tx, observati
 	return a.issuePass(ctx, tx, reparents || observation.Parent != "")
 }
 
-// Reparenting must settle in the same transaction: a later event can move the parent again
-// before an owed pass would decide whether to adopt the root.
 func (a *operation) issuePass(ctx context.Context, tx pgx.Tx, reparents bool) error {
 	if reparents {
 		return a.promoteWritten(ctx, tx)
@@ -759,9 +743,6 @@ func (a *Admission) applyReread(ctx context.Context, tx pgx.Tx, reread map[strin
 	return nil
 }
 
-// wakeController queues at most one pending notice of a kind per project or, for notices
-// about a claim, per issue, role and named claim. The stalled-tree check marks a tree told
-// only if this transaction queues its notice.
 func (a *Admission) wakeController(ctx context.Context, tx pgx.Tx, notice record.ControllerNotice, issue string, dueAt time.Time) (bool, error) {
 	session, err := a.store.ControllerSession(ctx, tx, a.project)
 	if err != nil || session == "" {
@@ -793,8 +774,6 @@ func (a *Admission) queuePersonHandover(ctx context.Context, tx pgx.Tx, key, obs
 	return nil
 }
 
-// A failed SQL read aborts its transaction. Isolate the slots reading so a failed diagnostic
-// cannot roll back reconciliation; a failure to end the savepoint still aborts the fact.
 func (a *Admission) logSlotsReading(ctx context.Context, tx pgx.Tx, in blockers.SlotsInputs) error {
 	savepoint, err := tx.Begin(ctx)
 	if err != nil {
@@ -815,8 +794,6 @@ func (a *Admission) logSlotsReading(ctx context.Context, tx pgx.Tx, in blockers.
 	return nil
 }
 
-// Use the same holder and stranded-claim reads as the state route so a pending start or pod
-// wake is not reported as a stopped slot.
 func (a *Admission) slotsReading(ctx context.Context, tx pgx.Tx, in blockers.SlotsInputs) (record.SlotsReading, error) {
 	project, err := claim.ProjectToken(a.project)
 	if err != nil {
@@ -2139,8 +2116,6 @@ func (a *Admission) carriedGate(ctx context.Context, tx pgx.Tx, key string, gate
 // The root's own wait mark is gone already, since its leave cleared it (workflow's leave); its
 // members' are not.
 //
-// A member arriving from another tree keeps its row; only the tree's own root coming back
-// reaches this release.
 // Each release is logged with the slots the project holds after it, lowered in slot order, as
 // releaseSlots logs its own; the count is read here, where every caller of logSlot counts, and
 // only when something was released. The releases are a pass's moves of their own, so they also
@@ -2302,7 +2277,6 @@ func (a *Admission) releaseSlots(ctx context.Context, tx pgx.Tx, issues []record
 	return len(own) - inUse, nil
 }
 
-// An issue that gives back its slot for a wait keeps its place for when the wait ends.
 // The return from a declared wait takes its row whether or not one is free (capHold).
 // The cap counts the issues Legion is working on, and an issue waiting for another issue to
 // finish, or whose worker waits, is not one of them, so its row goes to the line and it stands
@@ -2782,7 +2756,6 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	}()
 	var moves passMoves
 	defer a.logPassMoves(ctx, &moves)
-	// Use one pause read for both the promotion guard and the floor of the stall readings.
 	floor, paused, err := a.readStallFloor(ctx, tx)
 	// A paused project asks for no rank read either: the resume's own pass finds the line with no
 	// current decision and asks then, and a pass the pause stops reads nothing of the project.
@@ -4529,9 +4502,6 @@ func (a *Admission) OwesEntryWork(ctx context.Context, tx pgx.Tx) (bool, error) 
 // moved it there told its architect, unless the resume's entry is still owed to it. So the
 // architects this names are exactly those the pass sends a start to, and the sweep's gate opens
 // for no root the pass would send nothing.
-//
-// Include roots without slots because a handed-over or resumed architect can owe entry work
-// even when the phase keeps no slot.
 //
 // The whole selection asks the same statements whatever number of slots the project holds,
 // which is what every pass of the project pays (the statements a fact's pass asks): the batched

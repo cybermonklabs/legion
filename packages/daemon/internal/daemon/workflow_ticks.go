@@ -11,13 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// firstReconcileTick is shorter than the ordinary interval so that a daemon that restarts
-// often still reconciles missing events. A test can replace it with controllerFirstWake.
 const firstReconcileTick = time.Minute
 
-// tickReconcile applies a ReconcileTick once shortly after the runtime starts and then
-// every controllerWake. Each fact's key includes the project, boot and tick time because
-// projects share processed_events. A test's controllerTicks replaces both timers.
 func (w *workflowRuntime) tickReconcile(ctx context.Context) {
 	if w.controllerTicks != nil {
 		for {
@@ -82,7 +77,6 @@ func entrySweepPeriod(override time.Duration) time.Duration {
 // rule names (admit's Admission.Apply), and a quiet project raises none. Each run's event id is
 // its own — the word, the project, this boot and the run's time — since processed_events is
 // shared by every project's daemon. A failed apply is logged, and the next run tries again, as
-// applyReconcileTick does.
 //
 // The same tick queues the reconcile of each tree's news of its approved design that
 // record.OwedNews owes and no queued row will reconcile (queueOwedDesignNews): the backstop for

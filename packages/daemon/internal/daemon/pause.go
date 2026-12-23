@@ -610,8 +610,6 @@ func (p *projectPause) resumeOwedSpawn(token claim.Token, pause int64) {
 // applyResumePass applies the resume's one admission pass as a fact of its own
 // (intake.ProjectResumed), keyed on the ended pause, through the workflow's handlers: admission's
 // pass rule runs the pass on it whatever it wrote (admit.Admission.Apply), and nothing else acts
-// on it. A failure is logged, and the next admission pass, including the periodic
-// reconciliation tick, can still promote the line.
 func (p *projectPause) applyResumePass(ctx context.Context, ended store.Pause) {
 	w := p.workflow
 	eventID := fmt.Sprintf("project-resumed:%s:%d", p.project, ended.ID)

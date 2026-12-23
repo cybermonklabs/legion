@@ -935,7 +935,6 @@ func (e *Engine) gateRequestFound(ctx context.Context, tx pgx.Tx, fact intake.Ga
 // (dispatch://INFRA-3320), take the event first, apart from everything below (basisArtifact):
 // whichever it is.
 //
-//
 // Only an approval Dispatch records as a person's opens anything: a person's own or Dispatch's
 // carry of it (intake.DispatchArtifact.OpensGate). An approval that is no
 // person's — a session's, an App's, Dispatch's own, one naming nobody or a `user` with no id, a
@@ -1819,7 +1818,6 @@ func gateClosedSentence(tree string, step record.DesignStep, document string, ve
 // opens it — and before this helper only the artifact path told anyone, so a merger could be left
 // merging under a document nobody had approved, or waiting for an opening it was never told of
 // (dispatch://INFRA-714/spec R5).
-//
 //
 // version and the row's own document are what the message names, so a reader is sent to the
 // document that moved rather than to the spec. An opening names the person's approval the row

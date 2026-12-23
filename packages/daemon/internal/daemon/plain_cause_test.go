@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// toldNotice is a failure notice read from the outbox with its structured evidence.
 type toldNotice struct {
 	outbox, kind string
 	failure      *record.NoticeFailure

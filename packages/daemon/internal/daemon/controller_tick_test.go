@@ -111,7 +111,6 @@ func TestTheReconcileTickComesShortlyAfterTheRuntimeStarts(t *testing.T) {
 	<-done
 }
 
-// bootedTickWorkflow opens the production workflow with a registered controller and a scratch board.
 func bootedTickWorkflow(t *testing.T, pool *store.Pool) *workflowRuntime {
 	t.Helper()
 	ctx := context.Background()

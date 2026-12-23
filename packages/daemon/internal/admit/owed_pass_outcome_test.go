@@ -108,7 +108,6 @@ func (r *outcomeRig) owe(t *testing.T, pool store.TxPool, seq int64) {
 		Seq: seq, Type: "issue.updated", Status: "todo", Title: fmt.Sprintf("renamed %d", seq), Rank: "A", HandedOver: handed}, engineStub{}, r.admission)
 }
 
-// tick applies the reconciliation tick, a listed fact that runs its own pass, on the faulted pool, as
 // these tests apply it.
 func (r *outcomeRig) tick(id string, handlers ...intake.Handler) <-chan error {
 	return applying(r.faulted, "controller", id, intake.ReconcileTick{}, append(handlers, engineStub{}, r.admission)...)

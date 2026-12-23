@@ -228,7 +228,6 @@ func (r *parentWaitsCloseLive) showAfterMergeCheck(pass bool) {
 	r.board.showResults(dispatch.IssueResults{Issue: r.child, VerificationArtifactID: check.ArtifactID, Checks: []dispatch.CheckBlock{check}})
 }
 
-// readControllerTurn sends a real tick: applyReconcileTick does the actual
 // listing and event-log HTTP reads before applying the mirror, workflow and admission handlers.
 func (r *parentWaitsCloseLive) readControllerTurn() {
 	r.t.Helper()

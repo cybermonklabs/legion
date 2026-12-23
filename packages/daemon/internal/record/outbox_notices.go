@@ -17,8 +17,8 @@ import (
 // review-stuck notice's summary names the fact that wrote it, and its topic is the reviewer's role
 // topic, which the architect asks for the decision.
 type Notice struct {
-	Kind NoticeKind `json:"kind"`
-	Role claim.Role `json:"role,omitempty"`
+	Kind       NoticeKind     `json:"kind"`
+	Role       claim.Role     `json:"role,omitempty"`
 	Claim      claim.Token    `json:"claim,omitempty"`
 	Phase      phase.Phase    `json:"phase,omitempty"`
 	Summary    string         `json:"summary,omitempty"`
@@ -121,8 +121,7 @@ type Notice struct {
 	// bookkeeping: the executor publishes the notice without it.
 	ResendOf int64 `json:"resend_of,omitempty"`
 	// CatchUp is a catch-up notice's account of the tree, and absent from every other kind.
-	CatchUp *CatchUp `json:"catch_up,omitempty"`
-	// Retained for decoding a queued or published tick from an older daemon.
+	CatchUp          *CatchUp `json:"catch_up,omitempty"`
 	OpenCapabilities []string `json:"openCapabilities,omitempty"`
 	// Question is an agent-question notice's account of the question the answer loop passed on,
 	// and absent from every other kind; the notice's Role is the agent's and its Reason why the
@@ -131,12 +130,10 @@ type Notice struct {
 	// AgentDecision is an agent-decision notice's account of the person's decision the answer loop
 	// passed on, and absent from every other kind; the notice's Role is the agent's.
 	AgentDecision *AgentDecision `json:"agent_decision,omitempty"`
-	// Retained with Held, Silent and Slots for the old tick payload.
-	Blocked []BlockedIssue `json:"blocked,omitempty"`
-	// Held uses the same shape as admission.held in legion state.
-	Held   []HeldIssue   `json:"held,omitempty"`
-	Silent []SilentIssue `json:"silent,omitempty"`
-	Slots  *SlotsReading `json:"slots,omitempty"`
+	Blocked       []BlockedIssue `json:"blocked,omitempty"`
+	Held          []HeldIssue    `json:"held,omitempty"`
+	Silent        []SilentIssue  `json:"silent,omitempty"`
+	Slots         *SlotsReading  `json:"slots,omitempty"`
 	// Actor is who made the spec decision a design-approved, design-changes-requested or
 	// carried-gate-opened notice reports, or the decision a parked-decision notice relays: the
 	// Dispatch actor as `<kind>:<id>`, a person `user:<login>`. Empty where no person decided:
@@ -176,9 +173,9 @@ type Notice struct {
 	Pause *ProjectPause `json:"pause,omitempty"`
 	// Volume is what a volume-near-full notice carries: one sweep of the issue pod's volume as
 	// the cache trimmer in that pod's launcher reported it. Only that kind carries one.
-	Volume *VolumeNearFull `json:"volume,omitempty"`
-	Count   int            `json:"count,omitempty"`
-	GiveUps []NoticeGiveUp `json:"giveUps,omitempty"`
+	Volume  *VolumeNearFull `json:"volume,omitempty"`
+	Count   int             `json:"count,omitempty"`
+	GiveUps []NoticeGiveUp  `json:"giveUps,omitempty"`
 	// OwnerStep is the run an owner-step notice tells (OwnerStepNotice): the place of the step and
 	// the count of starts that began its run. Every owner-step carries it, and no other kind does
 	// (validateOutboxPayload). The notice is delivered only while that run is open: a notice of a

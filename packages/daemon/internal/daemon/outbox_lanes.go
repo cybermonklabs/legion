@@ -204,7 +204,6 @@ func (r *outbox) Run(ctx context.Context) {
 	}
 	for {
 		r.sweep(ctx)
-		// Retry withdrawals separately: a slow listener must not delay recovered outbox rows.
 		nudge(withdrawal)
 		tick := clock.AfterFunc(r.sweepInterval(), func() { nudge(poke) })
 		select {

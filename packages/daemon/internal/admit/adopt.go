@@ -28,7 +28,6 @@ type adoption struct {
 // that queued in admission before a person made it a child of fact.Tree joins that tree with every
 // record of its own (workflow's Engine.Adopt), under the Dispatch parent the release read, and the
 // release owes the pass that promotes the line by the pass rule (Apply), as any other fact that
-// wrote records does, so a released child takes its slot and starts its first phase in the owed pass.
 // A child already recorded in fact.Tree needs nothing, and a member of another child's queued tree
 // joins with that child.
 //

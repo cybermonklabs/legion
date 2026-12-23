@@ -698,7 +698,6 @@ func TestATreeTakenBackIsNeitherHeldNorReportedBlockedOnALaterPass(t *testing.T)
 		Blockers: []string{blocker}}, engineStub{})
 	tick(t, pool, admission, "tick-1")
 
-	// It waits for capacity, not for its blocker.
 	assertSlots(t, pool, []record.Slot{{Issue: running, Index: 0, AdmittedAt: fixedNow}})
 	assertWaiting(t, pool, []string{root})
 	if got := blockedNow(t, pool, admission); len(got) != 0 {

@@ -201,7 +201,6 @@ const KeptRoleClaimWindow = 60 * time.Second
 type KeptRoleCursor struct {
 	Kept     uint64 `json:"kept"`
 	Claiming uint64 `json:"claiming"`
-	// DeadLetter names the terminal claim's reason: "delivery_mode", "expired", "key_conflict" or "withdrawn".
 	// The optional "_unconfirmed" suffix means an earlier forward may have reached a holder.
 	// An older listener treats an unknown reason as expiry. See keptRoleDrop.claimReason and
 	// keptCopyClaimOf in cmd/listener/role_keep.go.

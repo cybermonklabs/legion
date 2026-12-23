@@ -103,8 +103,7 @@ func HandlerLimitFor(ackWait time.Duration) (limit time.Duration, derived bool) 
 // and the repositories GitHub intake hears at boot (SetRepositories changes them at runtime);
 // intake owns only the fixed stream and consumer identities.
 type ConsumerSpec struct {
-	Project string
-	// ControllerReports adds this project's report subject without moving the wake cursor.
+	Project           string
 	ControllerReports bool
 	Repositories      []ghrepo.Repository
 	// RankWatch reports whether an issue of another project or one of its blockers matters
@@ -1113,8 +1112,6 @@ func (c *Consumers) firstStoredAfter(ctx context.Context, info *jetstream.Consum
 // its sequence; firstStoredAfter answers that message, never this error.
 var errFirstStoredFound = errors.New("the first stored message was found")
 
-// An existing durable does not rewind when a subject is added to its filter. Read retained
-// reports before consuming it. ApplyFact deduplicates the reports that also reach the durable.
 func (c *Consumers) replayControllerReports(ctx context.Context, handlers []Handler) error {
 	stream, err := c.js.Stream(ctx, notificationStream)
 	if err != nil {

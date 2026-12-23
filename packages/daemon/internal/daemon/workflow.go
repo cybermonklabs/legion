@@ -226,10 +226,8 @@ type workflowRuntime struct {
 	catchUpRetryDelay time.Duration
 	// holdPollInterval is pollHoldRelease's ticker period; zero means the production default. A
 	// test shortens it to bound how long a release takes to observe.
-	holdPollInterval time.Duration
-	// controllerWake is the reconciliation period (controller_wake_interval_seconds).
-	controllerWake time.Duration
-	// controllerFirstWake and controllerTicks replace the production timers in tests.
+	holdPollInterval      time.Duration
+	controllerWake        time.Duration
 	controllerFirstWake   time.Duration
 	controllerTicks       <-chan time.Time
 	reconcileCapabilities func()

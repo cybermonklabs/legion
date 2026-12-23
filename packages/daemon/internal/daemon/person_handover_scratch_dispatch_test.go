@@ -36,7 +36,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-
 // scratchIdentity is who a request to the scratch Dispatch is from: the person `smoke`, through the
 // trusted identity header the harness starts the server with, or a session, through the server's
 // agent bearer with the session named in the body's actor, as Dispatch requires of a bearer caller.
@@ -1205,7 +1204,6 @@ func (r *personHandoverRig) outboxRows(key string, kind record.OutboxKind, paylo
 	return count
 }
 
-// triageNotices counts old-style wakes so the handover proof can reject them after a label write.
 func (r *personHandoverRig) triageNotices(key string) int {
 	r.t.Helper()
 	return r.outboxRows(key, record.OutboxKindControllerNotice, string(record.TriageNotice))

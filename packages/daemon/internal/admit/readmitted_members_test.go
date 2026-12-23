@@ -204,7 +204,6 @@ func readmittedAdmission(t *testing.T, cap int) (*Admission, *strings.Builder) {
 	return newAdmission(t, cap, slog.New(slog.NewTextHandler(&lines, nil))), &lines
 }
 
-// assertNoMemberUnclassified applies a reconciliation tick, whose admission pass classifies each issue
 // it leaves behind, and fails if it logged any of members as an issue no held word is true of.
 func assertNoMemberUnclassified(t *testing.T, pool *pgxpool.Pool, admission *Admission, lines *strings.Builder, id string, members ...string) {
 	t.Helper()

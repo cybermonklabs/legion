@@ -38,7 +38,6 @@ func TestAWorkerLaunchFailureReachesOnlyTheArchitect(t *testing.T) {
 	cfg := workflowConfigOn(t, workflowNATS(t), runOutDispatch)
 	cfg.EnvoyURL = server.URL
 	cfg.LaunchFailureLimit = 1
-	// Drive recovery explicitly instead of relying on a periodic reconciliation pass.
 	cfg.ControllerWakeInterval = time.Hour
 	rt := fake.NewRuntime()
 	rt.ScriptSpawn(fake.SpawnResult{Err: errors.New("pane launch failed")}, fake.SpawnResult{Err: errors.New("pane launch failed")})
@@ -63,7 +62,6 @@ func TestAWorkerLaunchFailureReachesOnlyTheArchitect(t *testing.T) {
 	controllerTopic := notify.RoleTopicPrefix + string(claim.ControllerToken(token))
 	registerProjectControllerAs(t, cfg.PostgresDSN, token, "ses-controller")
 	listener.holds(string(claim.ControllerToken(token)), "ses-controller")
-	// A distinct controller notice does not count as a copy of the failure under test.
 	named := func(published []listenerPublish, messages ...string) []listenerPublish {
 		var matched []listenerPublish
 		for _, p := range published {
@@ -87,7 +85,6 @@ func TestAWorkerLaunchFailureReachesOnlyTheArchitect(t *testing.T) {
 	}
 	pool := store.NewPool(raw)
 	t.Cleanup(pool.Close)
-	// Commit the slot with the workflow lifecycle so admission never sees a slot for a tree it does not run.
 	runningTree := func(issue string) {
 		t.Helper()
 		if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -167,7 +164,6 @@ func TestAWorkerLaunchFailureReachesOnlyTheArchitect(t *testing.T) {
 			payload, payload.Failure, want, want.Failure)
 	}
 
-	// Drain admission's earlier work before failing the root so the test can drive its retry.
 	failed := cfg.Project + "-2"
 	owedAndPaid := func() (owed, paid uint64) {
 		passes.mu.Lock()
@@ -188,8 +184,6 @@ func TestAWorkerLaunchFailureReachesOnlyTheArchitect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The operator spawn endpoint would open an operator-owned tree. Use the daemon's
-	// supervisor to launch this workflow-owned claim without a failing start row in front of recovery.
 	machine, _, err := createPinnedForTest(t, sup, t.Context(), supervise.Claim{
 		Token: architectToken, Project: token, Tree: failed, Issue: failed, Role: claim.RoleArchitect,
 		State: supervise.StateQueued,
@@ -279,7 +273,6 @@ func TestAWorkerLaunchFailureReachesOnlyTheArchitect(t *testing.T) {
 	}
 }
 
-// runOutDispatch serves the issue and event reads the launch-failure fixture can make.
 func runOutDispatch(t *testing.T, project string) string {
 	t.Helper()
 	failed := project + "-2"

@@ -972,7 +972,6 @@ func populatedPodHolds(s *seeding) {
 //     at the next, 07:55 (ListPassedFailures, SweepPassedFailures);
 //   - a Dispatch message about LEGION-214 did not decode, and was given up at its first delivery
 //     (RecordUndecodable).
-//
 func populatedIntake(s *seeding) {
 	bound := record.IntakeMessage{Project: "LEGION", Consumer: "legion-go-LEGION-dispatch",
 		Subject: "notifications.dispatch.issue.LEGION-213.issue.updated", StreamSeq: 6044801, StoredAt: at(22, 6, 30, 0),

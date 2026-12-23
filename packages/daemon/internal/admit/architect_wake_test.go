@@ -337,10 +337,10 @@ func assertArchitectStallEffects(t *testing.T, pool *pgxpool.Pool, logged *bytes
 func TestEachArchitectStallArmActsOnceForARootAndRun(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		arm    record.ArchitectStallArm
-		change func(*architectWakeFixture)
-		why    string
+		name        string
+		arm         record.ArchitectStallArm
+		change      func(*architectWakeFixture)
+		why         string
 		says, never string
 	}{
 		{

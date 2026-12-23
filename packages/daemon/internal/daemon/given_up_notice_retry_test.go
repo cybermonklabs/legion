@@ -121,7 +121,7 @@ func TestAGivenUpEventFailedForwardRetriesItsExactClaim(t *testing.T) {
 func TestAGivenUpEventWaitsForItsExactClaimsPersistedRestart(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
+		name       string
 		startClaim claim.Token
 		wait       bool
 	}{

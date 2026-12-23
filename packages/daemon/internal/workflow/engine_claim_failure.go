@@ -27,14 +27,6 @@ import (
 // which names the phase the issue stands in beside the task's (issuePhase).
 const phaseHeldLine = "workflow: a phase is held"
 
-// claimFailed holds only the task whose running step lost its worker. A sibling task can
-// still run, so its issue need not be held. The hold is for the owning architect to retry
-// or escalate.
-//
-// The root's architect works no worker phase, so its failure holds nothing. Its own notice is
-// queued even for a lingering root, before the lingering-tree guard. An open acceptance still
-// needs that architect to complete it, so the same transaction applies its restart rules.
-//
 // A child's own architect works no phase but its child's acceptance (accepting), where no worker
 // runs: the daemon starts it with the child's first phase (StartFirstPhase). Its claim failing
 // holds nothing, even at accepting, since its branch below comes before any read of the phase, and

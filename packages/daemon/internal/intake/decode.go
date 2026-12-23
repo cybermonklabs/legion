@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/cicase"
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -182,10 +183,17 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, li
 			return decodedMessage{}, fmt.Errorf("the listener report subject has envelope source %q", envelope.Source)
 		}
 		role := claim.ControllerToken(strings.ToLower(project))
-		sequence, deadLetter := strings.CutPrefix(envelope.DedupeKey, "envoy.dead-letter."+string(role)+".")
-		if seq, err := strconv.ParseUint(sequence, 10, 64); deadLetter && err == nil && seq != 0 {
-			if _, _, valid := record.ParseOutboxKey(envelope.SourceDedupeKey); valid {
-				fact = ControllerNoticeDeadLetter{Key: envelope.SourceDedupeKey}
+		key := envelope.SourceDedupeKey
+		if _, _, valid := record.ParseOutboxKey(key); valid {
+			dedupe := envelope.DedupeKey
+			if strings.HasPrefix(dedupe, listenerwire.WithdrawalReportKeyPrefix) {
+				if dedupe == listenerwire.WithdrawalReportKey(string(role), key) {
+					fact = ControllerNoticeDeadLetter{Key: key}
+				}
+			} else if sequence, deadLetter := strings.CutPrefix(dedupe, "envoy.dead-letter."+string(role)+"."); deadLetter {
+				if seq, err := strconv.ParseUint(sequence, 10, 64); err == nil && seq != 0 {
+					fact = ControllerNoticeDeadLetter{Key: key}
+				}
 			}
 		}
 	case strings.HasPrefix(subject, subjectforms.IssueTopicPrefix):
@@ -227,7 +235,6 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, li
 	}
 	source := envelope.Source
 	if report {
-		// Reports must not share the processed mark namespace of the original delivery.
 		source = "envoy-controller-report"
 		eventID = project + ":" + eventID + ":" + envelope.SourceDedupeKey
 	}
@@ -294,7 +301,6 @@ func (e envoyEnvelope) factID() string {
 }
 
 // legionWakeSubject is the one subject the Envoy listener reports a wake of a released pod on,
-// and a filter of the wake durable (OpenConsumers). It is a leaf under
 // notifications.legion.>, which the stream already carries, so it needs no stream change and no
 // new grant. Every daemon consumes it: the listener does not know which daemon owns a session.
 // A role report names its project in its token, so a daemon decodes another project's role
