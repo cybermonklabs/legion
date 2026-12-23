@@ -4,8 +4,6 @@ import { type QueryClient, queryOptions, skipToken } from "@tanstack/react-query
 import { api } from "../../api/client";
 import type { HandoffBodies, HandoffBody } from "../../api/types";
 
-/** How long after an answer is drawn the ids it left, and the entries past one request's
- *  `HANDOFF_BODIES_MAX_IDS`, are asked for where the reader has not scrolled (R6). */
 const LEFT_WAIT_MS = 2_000;
 
 export function handoffBodyKey(id: string): readonly ["handoff-body", string] {
@@ -14,10 +12,6 @@ export function handoffBodyKey(id: string): readonly ["handoff-body", string] {
 
 export type HeldHandoffBody = HandoffBody & { readonly body: string };
 
-/** The query a handoff's body is held under: no read of its own, as only the loader sets its
- *  data (`HandoffBodyLoader`), and the cache's default time, 5 minutes after the last entry that
- *  drew it stopped observing it. An entry draws its body through this query, so a body stays while
- *  it is drawn, and the bodies held are those drawn lately, not every body the tab ever read. */
 export function handoffBodyQuery(id: string) {
   return queryOptions<HeldHandoffBody>({
     queryFn: skipToken,
@@ -34,33 +28,6 @@ const IDLE: HandoffBodyState = { failures: 0, reading: false };
 
 type Standing = "queued" | "out" | "waiting" | "requeued";
 
-/**
- * The reads of the bodies of the handoffs the issue's history draws (the plan's D13 and its table
- * B), with no DOM in it: the history tells it which handoff entries are within one screen of
- * Details' view (`band`), that the reader scrolled (`scrolled`), that an answer was drawn
- * (`drawn`), that the history landed (`landed`) and that a Retry was pressed (`retry`), and it
- * asks for the bodies by `api.getHandoffBodies`, one request out at a time, each for at most
- * `HANDOFF_BODIES_MAX_IDS` ids.
- *
- * It sends nothing before the history's own landing, which can name the handoff an address
- * follows: that id leads the first request. An entry that comes into the band is asked for at
- * once, or as the request out answers, with every other that came in meanwhile. The ids past one
- * request's limit, and the ids an answer left to keep within `HANDOFF_BODIES_MAX_BYTES`, are asked
- * for at the reader's next scroll, or `LEFT_WAIT_MS` after an answer is drawn, and only while
- * their entries are still in the observer's band and eligible in the current layout. Layout can
- * defer a waiting id without removing it from the band; a later scroll checks it again. An entry
- * the observer reports outside the band is dropped, and asked for at once when it comes back.
- * A failed request fails each id it asked for, and an answer's `null` fails its id; a Retry asks
- * again for every id of that failure still in the band, its own among them.
- *
- * A body is kept in the query cache under `handoffBodyKey` while an entry draws it and for the
- * cache's 5 minutes after (`handoffBodyQuery`), and a version never changes once written, so a
- * body held is not asked for again, by this loader or by the next one. The loader keeps nothing
- * of a body it has put there: whether one is held is read from the cache at each turn (`#held`),
- * so a body the cache let go is asked for again, as one never read, once its entry is drawn in
- * the band again. `close` ends it as Details shuts: it sends nothing more and clears its timer,
- * and an answer still out is kept when it comes.
- */
 export class HandoffBodyLoader {
   readonly #issueKey: string;
   readonly #client: QueryClient;
@@ -80,9 +47,6 @@ export class HandoffBodyLoader {
   readonly #states = new Map<string, HandoffBodyState>();
   readonly #listeners = new Set<() => void>();
 
-  /** `eligibleLeft` is a pure layout filter for previously waiting ids, evaluated only when
-   *  their request can send. It neither changes the observer's band nor starts a read. Ids it
-   *  excludes remain waiting for a later scroll or drawn-answer wait. */
   constructor(
     issueKey: string,
     client: QueryClient,
@@ -93,7 +57,6 @@ export class HandoffBodyLoader {
     this.#eligibleLeft = eligibleLeft;
   }
 
-  /** The handoffs whose entries are within one screen of Details' view, in the order drawn. */
   band(ids: readonly string[]): void {
     this.#band = ids;
     this.#inBand = new Set(ids);
@@ -128,8 +91,6 @@ export class HandoffBodyLoader {
     }, LEFT_WAIT_MS);
   }
 
-  /** The history has landed, on the handoff `first` where an address names one: the loader
-   *  starts, with that id first, once the band has been told. */
   landed(first?: string): void {
     if (this.#landed) return;
     this.#landed = true;
@@ -168,7 +129,6 @@ export class HandoffBodyLoader {
     return () => this.#listeners.delete(listener);
   }
 
-  /** What the entry of `id` draws of its body's read; the same object until it changes. */
   state(id: string): HandoffBodyState {
     return this.#states.get(id) ?? IDLE;
   }
@@ -243,7 +203,6 @@ export class HandoffBodyLoader {
         this.#failed.delete(entry.id);
       }
     }
-    // Each id the answer did not hold is left: `left` names them, in the order asked.
     for (const id of ids) {
       if (answeredIds.has(id)) continue;
       if (this.#inBand.has(id) && !this.#closed) this.#standing.set(id, "waiting");
@@ -270,9 +229,6 @@ export class HandoffBodyLoader {
     this.#failed.set(id, { count: (this.#failed.get(id)?.count ?? 0) + 1, failure });
   }
 
-  /** Holds `body` under its key: the query is made as `handoffBodyQuery` makes it, with no read
-   *  of its own, before the data is set, since `setQueryData` alone would make one with no
-   *  `queryFn`, which a refetch of every query would run while no entry observes it. */
   #keep(body: HeldHandoffBody): void {
     const query = handoffBodyQuery(body.id);
     this.#client.getQueryCache().build<HeldHandoffBody>(this.#client, query);

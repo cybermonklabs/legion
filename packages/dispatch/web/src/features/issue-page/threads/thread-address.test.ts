@@ -8,14 +8,7 @@ import messagesNoneBody from "./fixtures/messages-none.json";
 import { focusedEntry, messageRecord, recordChoice } from "./thread-address";
 import { threadRecords } from "./thread-records";
 
-/**
- * Where an address opens a record of Threads (dispatch://INFRA-5704/spec#b-r-addresses, R12),
- * over the server's answers captured at the stack base (`fixtures/README.md`): the choice a record
- * opens under, and the record `/messages/<id>` opens in Threads.
- */
-
 const PROJECT = "PDFD720CB";
-/** The issue's conversation as the outline reads it: every root with its replies. */
 const CONVERSATION = messagesBareBody as unknown as MessageRead[];
 const AGENTS_PAGE = messagesNoneBody as unknown as MessageThreadPage;
 const IN_PAGE = messagesInBody as unknown as MessageThreadPage;
@@ -26,12 +19,10 @@ function threadOf(test: (thread: MessageRead) => boolean, what: string): Message
   return thread;
 }
 
-/** The thread an agent began to another agent's session, which only agents wrote in. */
 const BETWEEN_AGENTS = threadOf(
   ({ message }) => message.author.kind === "session" && message.target !== null,
   "thread between agents"
 );
-/** The agent's note: a root with no target that no person answered. */
 const NOTE = threadOf(
   ({ message, replies }) =>
     message.author.kind === "session" &&
@@ -40,19 +31,15 @@ const NOTE = threadOf(
     (replies ?? []).length === 0,
   "agent's note"
 );
-/** The thread the Legion daemon began, which the reader replied in. */
 const DAEMON = threadOf(
   ({ message }) => message.author.id === `legion-daemon:${PROJECT}`,
   "thread the Legion daemon began"
 );
-/** A thread the reader began, which an agent answered. */
 const PERSON = threadOf(
   ({ message, replies }) => message.author.kind === "user" && (replies ?? []).length > 0,
   "thread a person began"
 );
 
-/** `thread` with a person's reply added: the reader's reply of `PERSON`, made an answer to
- *  `thread`'s root. */
 function answeredByPerson(thread: MessageRead): MessageRead {
   const reply = (PERSON.replies ?? []).find(({ author }) => author.kind === "user");
   if (reply === undefined) throw new Error("The thread a person began holds no person's reply.");

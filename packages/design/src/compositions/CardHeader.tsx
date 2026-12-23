@@ -87,7 +87,6 @@ export type CardHeaderPriorityWrite =
 
 export type CardHeaderUrgency = Omit<PriorityValue, "inheritedFrom"> & {
   readonly onPriorityChange: (level: PriorityLevel) => void;
-  /** The face still shows the effective level; an inherited priority selects Unset. */
   readonly source?: { readonly issueKey: string; readonly href?: string };
   readonly write?: CardHeaderPriorityWrite;
   readonly chevron?: boolean;
@@ -128,7 +127,6 @@ export interface CardHeaderStatus {
 
 export interface CardHeaderProps {
   readonly issue?: CardHeaderIssue;
-  /** The host sets phone-strip when it draws the issue in its own reading navigation. */
   readonly placement?: "head" | "phone-strip";
   readonly urgency?: CardHeaderUrgency;
   readonly kind?: CardHeaderKind;
@@ -192,7 +190,6 @@ function IssueTitle({ title }: { readonly title: string }) {
     </span>
   );
 }
-/** The host owns navigation, but the issue name uses the same word fit in either place. */
 export function CardHeaderIssueName({
   issue,
   onStrip = false,
@@ -366,7 +363,6 @@ function HeaderActions({ actions }: { readonly actions: readonly CardHeaderActio
       return <PlaceActions actions={[action]} key={key} />;
     const compact = action.compact;
     const refusal = action.refusal ?? (action.disabled ? "This action is unavailable." : undefined);
-    // A text face is already a touch target at 44 px; each neighboring square only needs 4 px.
     return (
       <span
         className={
@@ -666,7 +662,6 @@ export function CardHeader({
       for (const place of parts.children)
         controlsWidth += place.getBoundingClientRect().width + gap;
       controlsWidth = Math.max(0, controlsWidth - gap);
-      // Reserve half the outer line for a keyed title. Only shared rows spend room on controls.
       const remaining =
         key !== undefined
           ? width - outerWidth / 2 - key.width - headGap - (sameLine ? controlsWidth + headGap : 0)
@@ -692,7 +687,7 @@ export function CardHeader({
   const urgencyWord = urgency?.urgency;
   return (
     <>
-      {/* The card can be narrow even when its viewport uses desktop-sized controls. */}
+      {}
       <header className="@container/cardhead">
         <div
           className={`grid min-h-9 items-start gap-x-2 rounded-t-lg px-3 py-2 md:min-h-11 md:px-4 ${

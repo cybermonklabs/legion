@@ -29,26 +29,10 @@ import {
   statementRef,
 } from "./spec-fixtures";
 
-/**
- * What decided each statement of the Spec filter, read as the body draws it
- * (R5, R17, R35).
- *
- * Each case builds the tree the page would build and hands it to the Spec filter's own view
- * (`presetView`), so the model is read over the rows the filter really draws, with their parent
- * lines, and over the whole tree the checks and the asks sit in. The addressing is the page's
- * own (`treeContext`), so a `shaped` tie is resolved here exactly as the tree resolves one.
- */
-
-/** How this issue addresses a node, which is how a tie finds the statement it names. Only the
- *  context's addresses are read here. */
 const { nodeIdOf } = treeContext({ issue: issueDetails() });
 
-/** A page that has published no name, so `referenceStandIns` names a reference as its author
- *  wrote it. */
 const NO_NAMES = lineNamesOf(KEY);
 
-/** The Spec filter's body over `tree`, as the page reads it once the asks read holds its answer;
- *  `lineNames` is what a reference a plain line cites is named by (`useIssueNames`). */
 function bodyOf(
   tree: TreeNode,
   made: readonly Decision[] = [],
@@ -68,8 +52,6 @@ function bodyOf(
   }).groups;
 }
 
-// R5: the first sentence is word for word, and a sentence as long as the person wrote it: the
-// row's 100-character cut is R1's, and no cut of an answer.
 test("a first sentence ends at its first sentence end, and holds the whole text where there is none", () => {
   expect(firstSentenceOf("The node types are all. You have to click.")).toBe(
     "The node types are all."
@@ -80,15 +62,11 @@ test("a first sentence ends at its first sentence end, and holds the whole text 
   );
   expect(firstSentenceOf("No end at all")).toBe("No end at all");
   expect(firstSentenceOf("")).toBe("");
-  // A sentence of 140 characters is drawn whole: R5 sets no limit of characters.
   const long = `${"word ".repeat(30)}end.`;
   expect(firstSentenceOf(`${long} And more.`)).toBe(long);
-  // Line breaks inside the sentence are spaces, because the line it is drawn on is one line.
   expect(firstSentenceOf("One line\nand the next. Then more.")).toBe("One line and the next.");
 });
 
-// R5: the same decision stands once in the column beside the statements it shaped, however many
-// of them there are.
 test("one decision stands once beside the run of statements it shaped", () => {
   const groups = bodyOf(issueTree([statement("r1"), statement("r2"), decisionNode("d1")]), [
     decision({
@@ -107,8 +85,6 @@ test("one decision stands once beside the run of statements it shaped", () => {
   ]);
 });
 
-// A run is the statements one decision shaped, one after another: a statement another decision
-// shaped opens a run of its own, and the first decision opens a second run after it.
 test("a statement another decision shaped opens a run of its own", () => {
   const groups = bodyOf(
     issueTree([
@@ -139,8 +115,6 @@ test("a statement another decision shaped opens a run of its own", () => {
   ]);
 });
 
-// R5: a person's decision is drawn in their own answer's first sentence, word for word, with
-// the question it answers, who answered and when, and the options they chose.
 test("a person's decision quotes their answer's first sentence, with the question, who and when", () => {
   const ask = answeredAsk("ask-1", {
     selected: ["Changes needed"],
@@ -166,8 +140,6 @@ test("a person's decision quotes their answer's first sentence, with the questio
   expect(made?.type).toBe("ask");
 });
 
-// R5: where the person wrote nothing beside their choice, the option they chose is what the
-// column quotes, since there are no words of theirs to quote.
 test("an answer with no words of its own is quoted by the option the person chose", () => {
   const ask = answeredAsk("ask-1", { selected: ["1024 px"], text: "" });
   const groups = bodyOf(issueTree([ask, statement("r1")]), [
@@ -181,8 +153,6 @@ test("an answer with no words of its own is quoted by the option the person chos
   expect(groups[0]?.runs[0]?.decision?.quote).toBe("1024 px");
 });
 
-// R34: the reader's own words are theirs; another person's are a person's, and the page says so
-// rather than telling the reader they said something they did not.
 test("another person's answer is not drawn as the reader's own words", () => {
   const ask = answeredAsk("ask-1", {
     by: { id: "bob", kind: "user" },
@@ -199,10 +169,6 @@ test("another person's answer is not drawn as the reader's own words", () => {
   expect(groups[0]?.runs[0]?.decision?.said).toBe("person");
 });
 
-// R5: an agent's decision is drawn in its own text, with how sure it was and how it stands with
-// the reader. A text drawn with its own links stands in no link, so the cell draws its words
-// whole, as stored and as the server read them, and the line under a statement quotes their
-// first line.
 test("an agent's decision is quoted by its own words, with how sure it was and how it stands", () => {
   const text = "One batched read names every address. The page asks the server once for them all.";
   const tree = { content: [{ content: [{ text, type: "text" }], type: "paragraph" }], type: "doc" };
@@ -245,13 +211,6 @@ test("an agent's decision is quoted by its own words, with how sure it was and h
   expect(decided?.words).toEqual({ markdown: text, source, tree });
 });
 
-// R5: an agent's decision is quoted on the
-// because line by its first line, by R1's one-line rule, and that rule cuts a node's line from
-// its reading's first block (`lineWordsRaw`, as the page's every other one-line place reads). A
-// decision's reading opens with its own `##` heading, and the whole reading joins that heading
-// and the paragraph under it with one space, so a quote cut from it runs the two together into
-// a line nobody wrote (seen on a running build at 8caa4357: "Keep every address the old page
-// answered Chosen so that no link a person keeps breaks, as R5.").
 test("an agent's decision is quoted by its first block's line, never its heading run into its words", () => {
   const text = "## Keep it\n\nKeep the model pure. The page reads it.";
   const tree = {
@@ -274,11 +233,6 @@ test("an agent's decision is quoted by its first block's line, never its heading
   expect(quote).toBe("Keep it");
 });
 
-// R5 with the tester's F20: a reference the quote cites is named in plain words, and naming it
-// changes no sentence its author wrote. A statement's name is its own first words, which on a
-// spec that numbers its statements open with a label ("R2."), so a sentence end read after the
-// naming ends the quote inside the name (seen on a running build at 8caa4357: "... no link a
-// person keeps breaks, as R5.", where the author wrote "as dispatch://ACME-1/spec#b-r-home says.").
 test("a reference named in an agent's quote ends no sentence at its name's label", () => {
   const cited = statementRef("r2");
   const text = `Keep every address, as ${cited} says. Then more follows.`;
@@ -294,9 +248,6 @@ test("a reference named in an agent's quote ends no sentence at its name's label
   );
 });
 
-// R5 and R8: a reference the page published no name for - another issue's comment it has not
-// answered for, or answered is gone - is quoted as the words its author wrote, as the cell's own
-// words draw it, and never as its short form ("OTHER-1 comment").
 test("an agent's quote draws a reference the page published no name for as written, never as its short form", () => {
   const gone = "dispatch://OTHER-1/comment/0f8e2c3a-6b1d-4e5f-9a7c-2d3e4f5a6b7c";
   const text = `Keep it as ${gone} says. Then more follows.`;
@@ -308,9 +259,6 @@ test("an agent's quote draws a reference the page published no name for as writt
   expect(quote).not.toContain("OTHER-1 comment");
 });
 
-// R5: every decision after the first that shaped a statement is named after "informed by" on
-// its line by its own words, cut as a chip names its target, each reference in them named after
-// the cut and never an address.
 test("a statement informed by two decisions names the second by its words within 32 characters", () => {
   const cited = statementRef("r2");
   const words = `Name each tie by ${cited} and never by its address. Then say why.`;
@@ -334,17 +282,11 @@ test("a statement informed by two decisions names the second by its words within
   expect(informed[0]?.quote).toBe(
     "Name each tie by the second statement and never by its address."
   );
-  // The name does not fit in a chip's 32 characters. Each word of it is a token of its own, so
-  // the cut falls at the last space inside the chip's room, between two of the name's words, and
-  // never inside one: the line is cut with the reference unnamed, and named after the cut.
   const named = informed[0]?.chip ?? "";
   expect(named).toBe("Name each tie by the second…");
   expect(named.length).toBeLessThanOrEqual(CHIP_LIMIT);
 });
 
-// R5: the name a statement's line gives another decision is cut at a chip's length before the
-// references it cites are named, as every one-line place cuts one, so no cut falls inside a word
-// of a name: a first line whose name runs past the limit is cut at a word inside that name.
 test("the name of a decision that informed a statement is cut before its references are named", () => {
   const cited = statementRef("r2");
   const words = `See ${cited} as the reader reads it.`;
@@ -368,7 +310,6 @@ test("the name of a decision that informed a statement is cut before its referen
   expect(informed?.chip).toBe("See R2. Every address is drawn…");
 });
 
-// R5: a replaced decision draws no line, so the statement it shaped stands with none.
 test("a replaced decision shapes nothing", () => {
   const groups = bodyOf(issueTree([statement("r1")]), [
     decision({
@@ -381,12 +322,6 @@ test("a replaced decision shapes nothing", () => {
   expect(groups[0]?.runs[0]?.decision).toBeUndefined();
 });
 
-// R5: a statement's decisions are its ties in order, the first heads its run, and each other
-// one is named after "informed by". While the asks read is out, a person's decision is drawn
-// as nothing, but it is still the first of the statements it shaped. Found by the tester on a
-// running build at d9344476, with the asks read refused on the seeded issue: the person's
-// decision shaped three statements and an agent's decision informed the second and the third,
-// and the view drew those two each in a run of its own, headed "Because an agent decided".
 test("a person's decision that waits on the asks read still heads its run, and no decision that only informed a statement takes its place", () => {
   const tree = issueTree([
     statement("r1"),
@@ -425,8 +360,6 @@ test("a person's decision that waits on the asks read still heads its run, and n
   ).toBe(runOf("r1"));
 });
 
-// R5: a statement that hangs under an answered question carries that answer the same way, with
-// no tuple, since that decision is its parent.
 test("a statement under an answered question carries that answer with no tie", () => {
   const groups = bodyOf(
     issueTree([
@@ -448,8 +381,6 @@ test("a statement under an answered question carries that answer with no tie", (
   });
 });
 
-// R35: what makes a missing tie visible is the Spec filter, where a statement with no decision
-// beside it is drawn as such.
 test("a statement no decision shaped stands in a run with no decision", () => {
   const groups = bodyOf(issueTree([statement("r1")]));
   expect(groups[0]?.runs).toHaveLength(1);
@@ -457,8 +388,6 @@ test("a statement no decision shaped stands in a run with no decision", () => {
   expect(groups[0]?.runs[0]?.statements).toHaveLength(1);
 });
 
-// R5 draws "the decisions that informed it": the first heads the run, and every other one is
-// named on the statement's own line.
 test("every other decision that shaped a statement is named after the first", () => {
   const groups = bodyOf(issueTree([statement("r1"), decisionNode("d1"), decisionNode("d2")]), [
     decision({ block_id: "d1", kind: "agent", links: [shaped(statementRef("r1"))] }),
@@ -470,9 +399,6 @@ test("every other decision that shaped a statement is named after the first", ()
   ]);
 });
 
-// R5: "The line is drawn whether or not" other decisions apply: the answered question a
-// statement hangs under heads its run, and a decision whose tie names the statement is named
-// after it, not in its place.
 test("a statement under an answered question keeps that answer when a tie names it too", () => {
   const groups = bodyOf(
     issueTree([
@@ -487,8 +413,6 @@ test("a statement under an answered question keeps that answer when a tie names 
   ]);
 });
 
-// R5: the focus on the line draws the whole answer word for word, so the model carries it
-// beside the first sentence, and carries none where the first sentence is all the person wrote.
 test("a person's decision carries their whole answer where it says more than its first sentence", () => {
   const long = "Put the memo in the pane.\n\n  Not above the outline -  ever.";
   const groups = bodyOf(
@@ -501,21 +425,15 @@ test("a person's decision carries their whole answer where it says more than its
   expect(groups[1]?.runs[0]?.decision?.whole).toBeUndefined();
 });
 
-// R5: the focus draws the whole answer character for character. A quote names each reference in
-// words, so an answer of one sentence that cites a
-// block is not what its quote draws, and the stored text is carried beside it for the focus.
 test("a person's answer that cites a block carries its whole text for the focus, though it is one sentence", () => {
   const cited = statementRef("r2");
   const stored = `Keep it as ${cited} says.`;
   const tree = issueTree([
     answeredAsk("ask-1", { text: stored }, [statement("r1")]),
-    // The tree names the block by a chip of the batched read (`tree-drafts.ts`), which is the
-    // name the page gives a reference a plain line cites.
     decisionNode("d1", {
       chips: [{ answered: true, gone: false, reading: { words: "the one-line rule" }, ref: cited }],
     }),
   ]);
-  // The page publishes the chip's name to the names store, which `useIssueNames` reads.
   const names = renderHook(() => useIssueNames(KEY), {
     wrapper: publishingNames(new Map([[cited, "the one-line rule"]])),
   });
@@ -528,9 +446,6 @@ test("a person's answer that cites a block carries its whole text for the focus,
   }
 });
 
-// R9: no agent's words are drawn under a person's name. A section the server marks a person's
-// whose answered question this tree does not hold is the agent's record of that decision, so
-// it is drawn as an agent's words and never quoted as the person's.
 test("a person's decision whose question the tree does not hold is drawn as the agent's record", () => {
   const groups = bodyOf(issueTree([statement("r1"), decisionNode("d1")]), [
     decision({
@@ -543,11 +458,6 @@ test("a person's decision whose question the tree does not hold is drawn as the 
   expect(groups[0]?.runs[0]?.decision).toMatchObject({ said: "agent", type: "decision" });
 });
 
-// R17: the mark is how the statement stands in the Verification filter's own reading, so one
-// statement reads the same in both views: Met where every check of it passed, Not met where one
-// failed, Unknown otherwise, and no check where none serves it. Each check is read at the commit
-// the server names for it, so a pass the server reads at
-// another commit (`other_commit`, with no pass standing) is no Met.
 test("a statement's mark is how its checks stand at the commit the server names for each", () => {
   const passed = check({ block_id: "c1", results: [result({ id: "p1" })] });
   const failed = check({
@@ -575,8 +485,6 @@ test("a statement's mark is how its checks stand at the commit the server names 
       statement("r3", { children: [checkNode(elsewhere)] }),
       statement("r4", { children: [checkNode(unrun)] }),
       statement("r5", { counts: { checks: 0, planTasks: 0 }, gaps: ["no_check"] }),
-      // A check of a child issue serves it: the coverage read counts it and this issue's tree
-      // holds no node for it, so it is covered and the page cannot say how it stands.
       statement("r6", { counts: { checks: 1, planTasks: 0 } }),
     ]),
     [],
@@ -593,8 +501,6 @@ test("a statement's mark is how its checks stand at the commit the server names 
   ]);
 });
 
-// R20: a node an address names outranks the filter, whatever its kind. It is no statement: it
-// enters no run and carries no mark, and the body draws it by its kind and its words.
 test("a row the filter kept that is no statement is in no run", () => {
   const tree = issueTree([
     statement("r1"),
@@ -618,8 +524,6 @@ test("a row the filter kept that is no statement is in no run", () => {
   expect(read.others.map((one) => one.id)).toEqual(["comment-1"]);
 });
 
-// R2: a statement's parent is no row of the Spec filter, so it heads the group its statements
-// stand in, with who made it and when.
 test("statements under different parents stand in groups of their own", () => {
   const groups = bodyOf(
     issueTree([
@@ -647,9 +551,6 @@ test("statements under different parents stand in groups of their own", () => {
   });
 });
 
-// R4, review finding 4590606145: a group's heading is its parent's first line drawn by R1's
-// rule, so a line cut inside a sentence ends with an ellipsis, as every other first line of the
-// page does.
 test("a group's heading cut inside its parent's first sentence ends with an ellipsis", () => {
   const words = `This comment ${"runs on and on ".repeat(8)}until it ends.`;
   const groups = bodyOf(
@@ -663,9 +564,6 @@ test("a group's heading cut inside its parent's first sentence ends with an elli
   expect(words.startsWith(line.slice(0, -1))).toBe(true);
 });
 
-// R5, review finding 4590606153: a person's quote is their words, read from the stored markdown
-// to plain words before its first sentence is taken - a link as its words, a mark as nothing -
-// and never the syntax they were stored in; the focus still draws the answer as stored.
 test("a person's quote is the first sentence of their answer's plain words", () => {
   const stored = "Use [the one-line rule](dispatch://CORE-1/spec#b-r1). **Always** so.";
   const groups = bodyOf(
@@ -679,10 +577,6 @@ test("a person's quote is the first sentence of their answer's plain words", () 
   expect(groups[1]?.runs[0]?.decision?.quote).toBe("Keep snake_case as is.");
 });
 
-// R5, of the tester's finding 1's kind, found by the implementer in test round 2: a person's quote
-// draws a private-use character they wrote of their own - an icon from an icon font or a
-// terminal - as they wrote it, and never as the punctuation that a code span's characters are
-// held as while the marks are taken off.
 test("a private-use character in a person's answer is quoted as written, beside a code span", () => {
   const groups = bodyOf(
     issueTree([
@@ -692,20 +586,13 @@ test("a private-use character in a person's answer is quoted as written, beside 
   expect(groups[0]?.runs[0]?.decision?.quote).toBe("Keep \ue02a and \ue05f, and a*b too.");
 });
 
-// R5, review finding 4590606160: a leading label is no sentence end, so an answer that opens with
-// a numbered label is quoted with the sentence after it, never as the label alone.
 test("a first sentence that opens with a numbered label holds the sentence after it", () => {
   expect(firstSentenceOf("1. Keep the old page. 2. Then drop it.")).toBe("1. Keep the old page.");
   expect(firstSentenceOf("R1. stands as written.")).toBe("R1. stands as written.");
-  // A first word with no digit, or longer than five characters, is a sentence of its own.
   expect(firstSentenceOf("Done. Then more.")).toBe("Done.");
   expect(firstSentenceOf("R12345. Then more.")).toBe("R12345.");
 });
 
-// R5: a person's first sentence ends where the table of sentence ends (`SENTENCE_TABLE`) ends
-// each text's, read by the one function every reader splits words by, over the text as written.
-// A row whose first sentence depends on the blocks its text is stored as gives the function no
-// answer to meet, and is read by the quote alone.
 test("a first sentence ends where every row of the sentence table ends it", () => {
   for (const row of SENTENCE_TABLE) {
     if (row.first === undefined) continue;
@@ -713,10 +600,6 @@ test("a first sentence ends where every row of the sentence table ends it", () =
   }
 });
 
-// R5: a person's quote is the first sentence of the answer they stored, as the table states it
-// for a stored text, in a decision tied to one statement: the quote reads the answer's first
-// block alone, and an answer that opens with a list is quoted from its first item's own words,
-// whose marker markdown reads as no word of it.
 test("a person's quote of each row of the sentence table is the row's stored first sentence", () => {
   for (const row of SENTENCE_TABLE) {
     const groups = bodyOf(issueTree([answeredAsk("ask-1", { text: row.text }), statement("r1")]), [
@@ -731,12 +614,6 @@ test("a person's quote of each row of the sentence table is the row's stored fir
   }
 });
 
-// R5: a person's quote is their first sentence, word for word, so an abbreviation followed by a
-// number ends none of it. Review 5939401884's finding D measured "Use the old page (see p. 4)
-// for now." quoted as "Use the old page (see p."; on a running build at e28c9092 an answer
-// "Keep the memo, e.g. in the pane, and draw it whole (see p. 4). Then more words follow." was
-// drawn in its cell and its because line as "Keep the memo, e.g. in the pane, and draw it whole
-// (see p.".
 test("a first sentence runs past an abbreviation that a number follows", () => {
   expect(firstSentenceOf("Use the old page (see p. 4) for now. Then more.")).toBe(
     "Use the old page (see p. 4) for now."
@@ -746,12 +623,6 @@ test("a first sentence runs past an abbreviation that a number follows", () => {
   ).toBe("Keep the memo, e.g. in the pane, and draw it whole (see p. 4).");
 });
 
-// R5: a full stop before a number ends no sentence only after a listed abbreviation, and a number
-// after one opens no label, so "p. 1" and "fig. 1" stay inside their sentence. After any other
-// word the full stop ends the sentence, and a "1." after it is the next sentence's label, as a
-// "1." that opens the text is the first's. At ba0574f3 the rule cut "Draw it whole, as on p. 1.
-// Then more words follow." to "Draw it whole, as on p.", which a running build quoted so in a
-// person's because line, and "See fig. 1. It shows the cut." to "See fig.".
 test("a first sentence runs past an abbreviation that 1 follows, and a list of two items starts at its 1", () => {
   expect(firstSentenceOf("Draw it whole, as on p. 1. Then more words follow.")).toBe(
     "Draw it whole, as on p. 1."
@@ -761,11 +632,8 @@ test("a first sentence runs past an abbreviation that 1 follows, and a list of t
   expect(firstSentenceOf("1. Keep the old page. 2. Then drop it.")).toBe("1. Keep the old page.");
 });
 
-/** The page's name for the statement r2, which opens with its label ("R2."). */
 const LABELLED = lineNamesOf(KEY, { lines: new Map([[statementRef("r2"), "R2. Every address…"]]) });
 
-// R5 with the tester's F20: a person's quote is the first sentence they wrote, cut with each
-// reference in it still unnamed, so a name that opens with its label ends no sentence of theirs.
 test("a person's quote that cites a labelled statement ends where their sentence ends", () => {
   const stored = `Keep it as ${statementRef("r2")} says. Then more.`;
   const groups = bodyOf(
@@ -778,12 +646,6 @@ test("a person's quote that cites a labelled statement ends where their sentence
   expect(groups[0]?.runs[0]?.decision?.quote).toBe("Keep it as R2. Every address… says.");
 });
 
-// R5: an answer the person wrote as a numbered list on one line, "1. Keep the old page. 2. Then
-// drop it.", ends its first sentence at "page.": markdown reads its "1." as a list's marker, which
-// is no word, and a full stop before a number ends the sentence wherever no listed abbreviation
-// stands before it. On a running build at b0a0892f that answer was quoted "Keep the old page.
-// 2.": the quote was cut from the answer's plain words, where the list's "1." is no longer a
-// word, so the "2." after the first item read as no label.
 test("a person's answer written as a numbered list on one line is quoted to its first item", () => {
   const stored = "1. Keep the old page. 2. Then drop it.";
   const groups = bodyOf(issueTree([answeredAsk("ask-1", { text: stored }, [statement("r1")])]));
@@ -793,9 +655,6 @@ test("a person's answer written as a numbered list on one line is quoted to its 
   );
 });
 
-// R5: a person's answer written as a list is quoted from its first item alone, never from the
-// whole list run together, though the item ends at no full stop: "- keep it" over "- drop it" is
-// quoted "keep it".
 test("a person's answer written as a bulleted list is quoted by its first item alone", () => {
   const groups = bodyOf(
     issueTree([answeredAsk("ask-1", { text: "- keep it\n- drop it" }), statement("r1")]),
@@ -811,9 +670,6 @@ test("a person's answer written as a bulleted list is quoted by its first item a
   expect(groups[0]?.runs[0]?.decision?.quote).toBe("keep it");
 });
 
-// R1 and R5: the question is given by its first sentence, cut from its first block's words
-// (`lineWordsRaw`) with each reference unnamed: a second block never runs into it, and a name's
-// label ends none of it.
 test("a question line is its first block's line, cut before the reference in it is named", () => {
   const ask = {
     ...answeredAsk("ask-1", { text: "Keep it." }, [statement("r1")]),
@@ -823,10 +679,6 @@ test("a question line is its first block's line, cut before the reference in it 
   expect(groups[0]?.runs[0]?.decision?.question).toBe("Does R2. Every address… keep its address");
 });
 
-// R5: the question an answer answers is given by its first sentence whole, ending at its first
-// sentence end as the answer's quote does, with no limit of characters: R1's 100-character cut
-// is a row's first line, and no cut of the question the cell and the because line give, also
-// where the statement hangs under that question.
 test("a question is given by its first sentence whole, past 100 characters", () => {
   const first =
     "Should the Spec view draw every statement of the spec whole, with each of its words, rather than cut it at six lines?";
@@ -850,19 +702,11 @@ test("a question is given by its first sentence whole, past 100 characters", () 
   expect(groups.map((group) => group.runs[0]?.decision?.question)).toEqual([first, first]);
 });
 
-// R5: where a statement's words changed after the tie that names the decision its run is headed
-// by, it carries Changed since: the tie's own word for it in the decisions read
-// (`changed_since_tie`), which the server orders by events before times, so a tie whose times
-// read the other way still says it. A decision that names a statement in two of its blocks holds
-// two ties to it, and the statement changed since that decision only where both say so. Only
-// the head's tie decides it, never that of a decision that only informed the statement, and the
-// answered question a statement hangs under has no tie, so a run it heads never says it.
 test("a statement changed after the tie of the decision heading its run, and only that tie, carries Changed since", () => {
   const tie = (block: string, changed: boolean) => ({
     ...shaped(statementRef(block)),
     changed_since_tie: changed,
     created_at: "2026-11-14T10:00:00Z",
-    // The far end's text time is before the tie, which a clock read would take for no change.
     text_changed_at: "2026-11-14T09:00:00Z",
   });
   const groups = bodyOf(
@@ -878,18 +722,13 @@ test("a statement changed after the tie of the decision heading its run, and onl
         links: [
           tie("r1", true),
           tie("r2", false),
-          // Named in two of its blocks: changed since the first tie and not since the second.
           tie("r5", true),
           { ...tie("r5", false), from_block: "d1-again" },
           tie("r7", false),
         ],
       }),
-      // A decision that only informs r2, which changed since this decision's tie to it.
       decision({ block_id: "d2", kind: "agent", links: [tie("r2", true)] }),
-      // An agent's decision that only informs r6, which changed since its tie, under the
-      // answered question that heads r6's run.
       decision({ block_id: "d3", kind: "agent", links: [tie("r6", true)] }),
-      // The person's own decision for the question r6 hangs under, changed since its tie.
       decision({
         asks: ["ask-1"],
         block_id: "d4",
@@ -914,12 +753,6 @@ test("a statement changed after the tie of the decision heading its run, and onl
   });
 });
 
-// Review thread 4592007145: `presets.ts` cuts a parent's line by R1's rule with each reference
-// written as its short form (`lineWords`), so the heading is read from the parent node, where
-// each reference is named by the page's name after the cut and counted as the name it draws. 68
-// characters, the name's 18 and
-// " says." are 92: the first sentence is the heading. With the address's 27 it would be 101,
-// which cuts the line inside the sentence; named first, the label ends the sentence at "R2.".
 test("a group's heading counts a reference in its parent's line as its name, which ends no sentence", () => {
   const before = "The heading keeps every word its author wrote whole on one line, as ";
   const groups = bodyOf(
@@ -939,9 +772,6 @@ test("a group's heading counts a reference in its parent's line as its name, whi
   expect(groups[0]?.parent?.line).toBe(`${before}R2. Every address… says.`);
 });
 
-// R5 and R1: an agent's decision the tree holds no node for is quoted from its own reading, else
-// its stored text, by the first block that holds any words, as `lineWordsRaw` reads a node's: its
-// `##` heading never runs into the paragraph under it, and an image or a rule is passed over.
 test("an agent's decision with no node is quoted by the first block of its own words", () => {
   const text = "## Keep it\n\nKeep the model pure.";
   const tree = {
