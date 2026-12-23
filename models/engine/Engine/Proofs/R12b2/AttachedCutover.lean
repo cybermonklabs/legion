@@ -1322,6 +1322,245 @@ private theorem terminalSettledTail (v : Variant) (fault : Bool) (merge : Opaque
 
 #print axioms terminalSettledTail
 
+private def nativeScriptEntries : Nat → Option Input
+  | 0 => some (.dispatch create)
+  | 1 => some (.agent submitNative)
+  | 9 => some (.senderAccepted nativeRef)
+  | _ => none
+
+private def nativeScript : InputTrace := sampleScript nativeScriptEntries (fun _ => true) {}
+
+private def continuedNativeLabel (fault : Bool) (n : Nat) : RuleRunner.Event :=
+  if n < 11 then nativeRecoveryLabel fault n else .fleet .tick
+
+private def continuedNativeOwner (fault : Bool) (n : Nat) : Part :=
+  if n < 11 then nativeRecoveryOwner fault n else .daemon
+
+private theorem nativeInputCases {n input} (read : nativeScript.at n = some input) :
+    input = .dispatch create ∨ input = .agent submitNative ∨ (n = 9 ∧ input = .senderAccepted nativeRef) := by
+  simp only [nativeScript, atSampleScript, ite_true] at read
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
+  all_goals cases read
+  all_goals first | exact Or.inl rfl | exact Or.inr (Or.inl rfl) | exact Or.inr (Or.inr ⟨rfl, rfl⟩)
+
+private theorem nativeFitted {rules : Rules} (r : Runner rules) (fault : Bool) (merge : OpaqueMerge.State)
+    (events : ∀ n, r.event n = continuedNativeLabel fault n)
+    (owners : ∀ n, r.owner n = continuedNativeOwner fault n)
+    (senders : ∀ n, r.senderEvent n = nativeRecoverySenderLabel n)
+    (refused : r.state 8 = nativeRefused fault merge)
+    (configured : (r.state 0).native.limits = some {}) : CausalInputs r nativeScript := by
+  have notIngress (n : Nat) (ingress : RuleRunner.Ingress) : r.event n ≠ .ingress ingress := by
+    rw [events]
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;> cases fault <;> intro eq <;> cases eq
+  have noNative (n : Nat) : nativeInputAt (r.event n) = none := by
+    rw [events]
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;> cases fault <;> rfl
+  have noRequest (n : Nat) (event : RequestTransport.Event) : r.event n ≠ .request event := by
+    rw [events]
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;> cases fault <;> intro eq <;> cases eq
+  refine ⟨?_, fun n id h => (notIngress n (.ready id) h).elim,
+    fun n stop h => (notIngress n (.stopFeed stop) h).elim, ?_⟩
+  · refine ⟨⟨?_, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
+      sampleScriptDelivers (fun _ _ _ _ => rfl), sampleScriptListed, sampleScriptOrdered, configured⟩
+    · intro n entry found
+      rw [noNative n] at found
+      cases found
+    · intro n entry typed read
+      rcases nativeInputCases read with rfl | rfl | ⟨_, rfl⟩ <;> cases typed
+    · intro n id
+      constructor
+      · intro h
+        rcases nativeInputCases h with impossible | impossible | ⟨_, impossible⟩ <;> cases impossible
+      · exact fun h => (notIngress n _ h).elim
+    · intro n stop
+      constructor
+      · intro h
+        rcases nativeInputCases h with impossible | impossible | ⟨_, impossible⟩ <;> cases impossible
+      · exact fun h => (notIngress n _ h).elim
+    · intro n id h
+      unfold Seen at h
+      rw [events] at h
+      rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;> cases fault <;> cases h
+    · intro n id h
+      unfold Seen at h
+      rw [events] at h
+      rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;> cases fault <;> cases h
+    · intro n ep h
+      unfold Seen at h
+      rw [events] at h
+      rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;> cases fault <;> cases h
+    · intro n ep
+      constructor
+      · intro h
+        rcases nativeInputCases h with impossible | impossible | ⟨_, impossible⟩ <;> cases impossible
+      · rw [events]
+        rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;> cases fault <;> intro eq <;> cases eq
+    · exact fun n id h => (noRequest n (.lose id) h).elim
+    · intro n h
+      rw [events] at h
+      rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;> cases fault <;> cases h
+    · intro n e sender agent seen
+      rw [events] at seen
+      rw [senders] at sender
+      rw [owners] at agent
+      rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;> cases fault <;>
+        try cases sender <;> try cases agent <;> cases seen <;> rfl
+    · intro n req h
+      rw [senders] at h
+      rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;> cases h <;> rfl
+    · intro n id h
+      rw [senders] at h
+      rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;> cases h
+    · intro n id h
+      rw [senders] at h
+      rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;> cases h
+    · intro n e part _
+      rw [owners] at part
+      rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;> cases fault <;> cases part
+    · intro n e part seen command
+      unfold Seen at seen
+      rw [events] at seen
+      rw [owners] at part
+      rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;> cases fault <;>
+        try cases part <;> cases seen <;> first | rfl | cases command
+  · intro n req read
+    rcases nativeInputCases read with impossible | impossible | ⟨rfl, eq⟩
+    · cases impossible
+    · cases impossible
+    · have eqReq : req = nativeRef := by cases eq; rfl
+      subst req
+      refine ⟨8, by decide, ?_⟩
+      rw [refused]
+      cases fault <;> intro impossible <;> cases impossible
+
+/-- The original disposes the typed terminal effect before finishing; the
+mutant commits the switch at the shared crash cut with that effect unresolved.
+Both later process the same stale terminal request and transport reply. -/
+theorem exactNativeCrashDrain (merge : OpaqueMerge.State) : r12_26_nativeDrain recoveryFault := by
+  let pa : Prefix Original 11 :=
+    ⟨nativeRecoveryState false merge, nativeRecoverySender, nativeRecoveryOwner false, nativeRecoveryLabel false,
+      nativeRecoverySenderLabel, fun n early => (nativeIndexedEdges merge n early).1⟩
+  let pb : Prefix recoveryFault 11 :=
+    ⟨nativeRecoveryState true merge, nativeRecoverySender, nativeRecoveryOwner true, nativeRecoveryLabel true,
+      nativeRecoverySenderLabel, fun n early => (nativeIndexedEdges merge n early).2⟩
+  have inactive (fault : Bool) (n ep : Nat) (early : n < 11) :
+      (fleet (nativeRecoveryState fault merge n)).release ≠ .active ep := by
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
+    all_goals first | omega | (cases fault <;> intro h <;> cases h)
+  have ca : pa.ReleaseCarry := fun n early ep active _ => (inactive false n ep early active).elim
+  have cb : pb.ReleaseCarry := fun n early ep active _ => (inactive true n ep early active).elim
+  obtain ⟨a, b, fairA, fairB, _, fixed, states, labels, tail⟩ :=
+    Contracts.Proofs.R12b2.joinSettledPair pa pb
+      (terminalSettledTail .original false merge) (terminalSettledTail .uncheckedRecoveryDrain true merge)
+      ⟨rfl, rfl⟩ ⟨rfl, rfl⟩ ca cb
+  have eventA (n : Nat) : a.event n = continuedNativeLabel false n := by
+    unfold continuedNativeLabel
+    split
+    · exact (labels n (by assumption)).1
+    · have idx : n = 11 + (n - 11) := by omega
+      simpa only [← idx] using (tail (n - 11)).1
+  have eventB (n : Nat) : b.event n = continuedNativeLabel true n := by
+    unfold continuedNativeLabel
+    split
+    · exact (labels n (by assumption)).2.1
+    · have idx : n = 11 + (n - 11) := by omega
+      simpa only [← idx] using (tail (n - 11)).2.1
+  have ownerA (n : Nat) : a.owner n = continuedNativeOwner false n := by
+    unfold continuedNativeOwner
+    split
+    · exact (labels n (by assumption)).2.2.1
+    · have idx : n = 11 + (n - 11) := by omega
+      simpa only [← idx] using (tail (n - 11)).2.2.1
+  have ownerB (n : Nat) : b.owner n = continuedNativeOwner true n := by
+    unfold continuedNativeOwner
+    split
+    · exact (labels n (by assumption)).2.2.2.1
+    · have idx : n = 11 + (n - 11) := by omega
+      simpa only [← idx] using (tail (n - 11)).2.2.2.1
+  have senderA (n : Nat) : a.senderEvent n = nativeRecoverySenderLabel n := by
+    by_cases early : n < 11
+    · exact (labels n early).2.2.2.2.1
+    · have idx : n = 11 + (n - 11) := by omega
+      have quiet : nativeRecoverySenderLabel n = none := by
+        rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ <;> first | rfl | omega
+      rw [quiet]
+      simpa only [← idx] using (tail (n - 11)).2.2.2.2.1
+  have senderB (n : Nat) : b.senderEvent n = nativeRecoverySenderLabel n := by
+    by_cases early : n < 11
+    · exact (labels n early).2.2.2.2.2
+    · have idx : n = 11 + (n - 11) := by omega
+      have quiet : nativeRecoverySenderLabel n = none := by
+        rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ <;> first | rfl | omega
+      rw [quiet]
+      simpa only [← idx] using (tail (n - 11)).2.2.2.2.2
+  have bootA := opaqueBooted a merge (states 0 (by decide)).1 (states 0 (by decide)).2.2.1
+  have bootB := opaqueBooted b merge (states 0 (by decide)).2.1 (states 0 (by decide)).2.2.2
+  have configA : (a.state 0).native.limits = some {} := by rw [(states 0 (by decide)).1]; rfl
+  have fitA := nativeFitted a false merge eventA ownerA senderA (states 8 (by decide)).1 configA
+  have fitB := nativeFitted b true merge eventB ownerB senderB (states 8 (by decide)).2.1
+    (by rw [(states 0 (by decide)).2.1]; rfl)
+  have fromB : b.state 5 = nativeRecovered merge := (states 5 (by decide)).2.1
+  have toB : b.state 6 = nativeFinished true merge := (states 6 (by decide)).2.1
+  have doneB : b.event 5 = .mode (.finishSwitch 1 .a1) := eventB 5
+  have oldEffect : ((project b nativeScript).modeLedger 5 0).effects nativeAddress = some nativeEffect := by
+    change ((b.state 5).native.drain.rows 0).effects nativeAddress = some nativeEffect
+    rw [fromB]
+    rfl
+  have missing : ((project b nativeScript).modeLedger 6 0).nativeDispositions nativeAddress = none := by
+    change ((b.state 6).native.drain.rows 0).dispositions nativeAddress = none
+    rw [toB]
+    change (((nativeRecovered merge).native.drain.handoverGrants (nativeRecovered merge).fleet 0 .a1 1).rows 0)
+      .dispositions nativeAddress = none
+    rw [NativeDrain.State.handoverGrantsNoneHeld _ _ _ _ _ (noneHeld rfl)] <;> rfl
+  have rejects : ¬ ModeFence b (project b nativeScript) := by
+    apply Engine.V7.Proofs.R12b2.unfinishedNativeAttachedDrainRefutesModeFence
+      (addr := nativeAddress) (effect := nativeEffect) (n := 5)
+      (issue := 0) (epoch := 1) (target := .a1) _ doneB _ _ _ oldEffect (by decide)
+      (by intro _ impossible; cases impossible) missing
+    · rw [fromB]; rfl
+    · exact show (world (b.state 5)).dispatch.issues 0 = some { row := row, modeEpoch := 1 } from by rw [fromB]; rfl
+    · exact show (world (b.state 6)).dispatch.issues 0 = some { row := row, stepless := false, modeEpoch := 1 }
+        from by rw [toB]; rfl
+    · change ((b.state 6).native.drain.ledger (b.state 6).fleet 0).phase = .active .a1
+      rw [toB]; rfl
+  have cert : CertifiedOriginal Temporal ModeFence := by
+    intro r i boot causal _
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, configured⟩ := causal.1
+    exact Ownership.modeFence r i boot configured
+  refine ⟨?_, cert, a, b, nativeScript, nativeScript, 5, (0, nativeEffect, .a1), bootA, bootB, fitA, fitB, fixed,
+    sampleScriptMatches (fun _ _ => rfl) (fun _ _ _ _ => rfl), ?_, ?_, ?_, fairA, fairB,
+    ?_, ?_, ?_, ?_, Ownership.modeFence a nativeScript bootA configA, rejects⟩
+  · unfold SingleFault
+    refine Or.inr ⟨fun h => h rfl, Or.inr ⟨fun h => h rfl, Or.inl ⟨by decide, ?_⟩⟩⟩
+    intro q member
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at member
+    rcases member with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> exact fun differs => differs rfl
+  · exact ⟨fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl,
+      fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ _ => rfl, fun _ _ _ _ _ => rfl⟩
+  · intro n early
+    have saved := states n (by omega)
+    rcases n with _ | _ | _ | _ | _ | _ | n
+    all_goals first | exact ⟨saved.1.trans saved.2.1.symm, saved.2.2.1.trans saved.2.2.2.symm⟩ | omega
+  · intro n early
+    have saved := labels n (by omega)
+    rcases n with _ | _ | _ | _ | _ | n
+    all_goals first | exact ⟨saved.2.2.1.trans saved.2.2.2.1.symm, saved.1.trans saved.2.1.symm,
+      saved.2.2.2.2.1.trans saved.2.2.2.2.2.symm⟩ | omega
+  · dsimp only
+    rw [(states 5 (by decide)).1]
+    exact ⟨rfl, by decide, rfl, rfl, rfl⟩
+  · dsimp only
+    rw [fromB]
+    exact ⟨rfl, by decide, rfl, rfl, rfl⟩
+  · refine ⟨6, by decide, 1, eventA 6, ?_⟩
+    change ((a.state 6).native.drain.rows 0).dispositions nativeAddress ≠ none
+    rw [(states 6 (by decide)).1]
+    intro no; cases no
+  · dsimp only
+    exact ⟨(by rw [fromB]; exact doneB), missing⟩
+
+#print axioms exactNativeCrashDrain
+
 #print axioms bootedOpaqueStaleStart
 #print axioms bootedOpaqueCrashDrain
 
