@@ -141,15 +141,21 @@ func proveObsoleteHoldsPlan(t *testing.T, r *stepRecordsRig, f obsoleteHoldsFixt
 		}
 		r.finish(worker, "implement", api.HandoffCompleteRequest{Summary: "Old plan's change is ready", Commit: f.Head}, r.lastStepInto())
 		r.retro()
-		r.merge()
-		r.waitPhase(phase.Done)
+		if f.Form == "later-unattested" {
+			// The second plan's later version runs no tester or reviewer, so no independent pass
+			// stands for its change: the proof stops it in merging and merges nothing of it.
+			r.waitPhase(phase.Merging)
+		} else {
+			r.merge()
+			r.waitPhase(phase.Done)
+		}
 		var versions []int
 		if err := pool.QueryRow(t.Context(), `select array_agg(version order by version) from issue_plans
 			where issue = $1 and generation = $2`, f.Issue, f.Generation).Scan(&versions); err != nil || !slices.Equal(versions, wantVersions) {
-			t.Fatalf("v87 %s reached completion with plan versions %v, want %v: %v", f.Form, versions, wantVersions, err)
+			t.Fatalf("v87 %s ended its walk with plan versions %v, want %v: %v", f.Form, versions, wantVersions, err)
 		}
 		if now := v87UnattestedSteps(t, pool, f); !slices.Equal(now, steps) {
-			t.Fatalf("v87 %s reached done with the steps %v, want the stored steps %v", f.Form, now, steps)
+			t.Fatalf("v87 %s ended its walk with the steps %v, want the stored steps %v", f.Form, now, steps)
 		}
 		var attesters int
 		if err := pool.QueryRow(t.Context(), `select count(*) from step_starts where issue = $1 and generation = $2
@@ -162,7 +168,7 @@ func proveObsoleteHoldsPlan(t *testing.T, r *stepRecordsRig, f obsoleteHoldsFixt
 	}
 	var generation uint64
 	if err := r.st.Pool().QueryRow(t.Context(), `select generation from issues where key = $1`, f.Issue).Scan(&generation); err != nil || generation != f.Generation {
-		t.Fatalf("v87 %s reached done at generation %d, want its stored generation %d: %v", f.Form, generation, f.Generation, err)
+		t.Fatalf("v87 %s ended its walk at generation %d, want its stored generation %d: %v", f.Form, generation, f.Generation, err)
 	}
 }
 
