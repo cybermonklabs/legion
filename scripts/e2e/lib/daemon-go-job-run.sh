@@ -307,10 +307,10 @@ daemon_go_record_setup_error() {
 }
 
 daemon_go_select_tests() {
-  local routes=$1 names=$2
-  shift 2
+  local routes=$1 names=$2 scratch=$3
+  shift 3
   env -u OUTPUT -u INPUT python3 "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-fixtures.py" \
-    --select "$routes" "$@" <<<"$names"
+    --select "$routes" "$scratch" "$@" <<<"$names"
 }
 
 daemon_go_report_setup_errors() {
@@ -533,7 +533,7 @@ daemon_go_main() {
       names=$(jq -c '.names' <<<"$inventory")
     fi
     local route=$fixtures_dir/$n.routes
-    if ! selection=$(daemon_go_select_tests "$route" "$names" "${packages[@]}" 2>"$setup_error"); then
+    if ! selection=$(daemon_go_select_tests "$route" "$names" "$scratch" "${packages[@]}" 2>"$setup_error"); then
       daemon_go_record_setup_error "the Job could not use the test selection at $route." "$setup_error"
       continue
     fi
@@ -549,7 +549,6 @@ daemon_go_main() {
       services=$(jq -c '.declared_services' <<<"$group")
       filter=()
       if [ "$whole" = true ] && [ "$services" = '[]' ] && [ "$invocation_database" = "$step_database" ]; then
-        # A package's full inventory may not fit in one Linux argument.
         pattern=$(jq -r --slurpfile all <(printf '%s\n' "$names") '$all[0] - .tests | join("|")' <<<"$group")
         [ -z "$pattern" ] || filter=(-skip "^($pattern)\$")
       else

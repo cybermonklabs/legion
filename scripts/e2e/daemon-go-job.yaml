@@ -196,6 +196,8 @@ spec:
               valueFrom: {fieldRef: {fieldPath: "metadata.labels['job-name']"}}
             - name: POD_NAME
               valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - name: JOB_NODE_NAME
+              valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
           volumeMounts:
             - {name: scratch, mountPath: /scratch}
             - {name: role-private, mountPath: /var/run/legion/private}

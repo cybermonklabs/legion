@@ -194,7 +194,6 @@ class Run:
         self.processes.pop(process.pid, None)
 
     def reserve(self, *names):
-        # These services set SO_REUSEADDR, as the Bazel port holder expects.
         assigned = {}
         for name in names:
             sock = self.cleanup.enter_context(socket.socket())
@@ -278,7 +277,6 @@ class Run:
         bound = self.reserve("master", "master.grpc", "volume", "volume.grpc", "filer", "filer.grpc", "s3", "s3.grpc")
         args = [f"-{name.removesuffix('.grpc')}.port{'.grpc' if name.endswith('.grpc') else ''}={port}"
                 for name, port in bound.items()]
-        # Use four volumes (filer, bucket and two spares) because gVisor's statfs capacity overflows SeaweedFS's int32 auto-count.
         args.append("-volume.max=4")
         files = self.files(SEAWEEDFS)
         root = Path(self.inputs[SEAWEEDFS]["root"])

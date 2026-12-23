@@ -308,7 +308,8 @@ def prepare(directory, config):
 if __name__ == "__main__":
     try:
         if sys.argv[1] == "--select":
-            print(json.dumps(select(json.loads(Path(sys.argv[2]).read_text()), json.load(sys.stdin), sys.argv[3:])))
+            _, _, routes, scratch, *packages = sys.argv
+            print(json.dumps(select(json.loads(Path(routes).read_text()), json.load(sys.stdin), packages, Path(scratch))))
         elif sys.argv[1] == "--service-inputs":
             try:
                 service_inputs(Path(sys.argv[2]), json.loads(sys.argv[3]))

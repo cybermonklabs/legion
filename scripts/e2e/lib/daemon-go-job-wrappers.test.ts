@@ -533,6 +533,7 @@ async function runJobSteps({
   fixtureFailure = false,
   withService = false,
   partitionDatabases = false,
+  exchangeError,
 }: {
   routeDamage?: string;
   fixtureFault?: FixtureFault;
@@ -543,6 +544,7 @@ async function runJobSteps({
   fixtureFailure?: boolean;
   withService?: boolean;
   partitionDatabases?: boolean;
+  exchangeError?: "EINVAL" | "EACCES";
 }) {
   if (bash === null || python === null || jq === null) throw new Error("fixture tool missing");
   const root = stepsScratch();
@@ -561,6 +563,7 @@ async function runJobSteps({
       join(lib, "daemon-go-job-fixtures.py"),
       `
 import json, runpy, subprocess, sys
+import ctypes, errno
 from pathlib import Path
 if sys.argv[1] == '--service-inputs':
     assert json.loads(sys.argv[3]) == ['//bazel/clickhouse:server']
@@ -568,6 +571,25 @@ if sys.argv[1] == '--service-inputs':
 else:
     program = Path(${JSON.stringify(fixtureReader)})
     sys.path.insert(0, str(program.parent))
+    if sys.argv[1] == '--select':
+        load_library = ctypes.CDLL
+        library = load_library(None, use_errno=True)
+        def exchange(old_dir, old_path, new_dir, new_path, flags):
+            assert old_dir == new_dir == -100 and flags == 2
+            left, right = Path(old_path.decode()), Path(new_path.decode())
+            assert left.parent == right.parent
+            with Path('exchange-calls').open('a') as log:
+                log.write(str(left.parent) + '\\n')
+            error = ${JSON.stringify(exchangeError ?? "")}
+            if error:
+                ctypes.set_errno(getattr(errno, error))
+                return -1
+            before = left.read_bytes()
+            left.write_bytes(right.read_bytes())
+            right.write_bytes(before)
+            return 0
+        library.renameat2 = exchange
+        ctypes.CDLL = lambda name, **kw: library if name is None and kw.get('use_errno') else load_library(name, **kw)
     runpy.run_path(str(program), run_name='__main__')
 `
     );
@@ -588,7 +610,7 @@ else:
     if (n === 1 && withService) {
       writeFileSync(
         join(root, pkg, "route_test.go"),
-        "package step1\n\nimport \"testing\"\n\nfunc TestStep1(t *testing.T) {}\n"
+        'package step1\n\nimport "testing"\n\nfunc TestStep1(t *testing.T) {}\n'
       );
       attrs.push(
         { name: "srcs", stringListValue: [`//${pkg}:route_test.go`] },
@@ -792,6 +814,7 @@ esac
         ...pythonEnv,
         PATH: `${bin}:${dirname(jq)}:${dirname(python)}:${pythonEnv.PATH}`,
         TEST_ROOT: root,
+        JOB_NODE_NAME: "test-worker",
         TEST_MERGE_BASE: mergeBase ?? undefined,
         LEGION_BASE_SHA: requestedBase,
         ROUTE_DAMAGE: routeDamage,
@@ -892,6 +915,50 @@ stepGate.test(
     expect(readFileSync(join(root, "go-databases"), "utf8")).toBe("1\tpostgres\n2\tpostgres_bun\n");
   }
 );
+
+stepGate.test(
+  "lists ClickHouse as CI only when exchange returns EINVAL and runs the other group",
+  async () => {
+    const { exitCode, root, remote } = await runJobSteps({
+      withService: true,
+      partitionDatabases: true,
+      exchangeError: "EINVAL",
+    });
+    expect(exitCode).toBe(0);
+    expect(readFileSync(join(root, "go-databases"), "utf8")).toBe("2\tpostgres_bun\n");
+    expect(readFileSync(join(root, "exchange-calls"), "utf8")).toContain(join(root, "scratch"));
+    expect(readFileSync(join(root, "bazel-env"), "utf8")).not.toContain("service-inputs");
+    expect(readFileSync(join(remote, "verdict.tsv"), "utf8")).toBe(
+      "1\tTestStep1\tNOT_RUN\t./step1\n1\tTestStep2\tPASS\t./step2\n"
+    );
+    const report = Bun.spawnSync([
+      "jq",
+      "-r",
+      "--argjson",
+      "with_step",
+      "false",
+      "-f",
+      ciOnlyReport,
+      join(remote, "run.json"),
+    ]);
+    expect(report.exitCode).toBe(0);
+    expect(report.stdout.toString()).toBe(
+      "CI only, not run here: TestStep1 in ./step1. This worker's sandbox lacks renameat2 RENAME_EXCHANGE (node: test-worker).\n"
+    );
+  }
+);
+
+stepGate.test("reports a renameat2 permission error as a setup failure, not CI only", async () => {
+  const { exitCode, root, remote } = await runJobSteps({
+    withService: true,
+    exchangeError: "EACCES",
+  });
+  expect(exitCode).toBe(3);
+  expect(existsSync(join(root, "go-env"))).toBe(false);
+  expect(existsSync(join(remote, "verdict.tsv"))).toBe(false);
+  const report = readFileSync(join(remote, "artifacts/step-1.setup_failed"), "utf8");
+  expect(report).toContain("renameat2 RENAME_EXCHANGE: Permission denied");
+});
 
 stepGate.test(
   "uses no comparison base and reports why even if fixture preparation fails",

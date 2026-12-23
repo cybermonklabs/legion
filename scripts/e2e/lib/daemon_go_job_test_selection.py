@@ -1,6 +1,10 @@
 """Select Go tests that can run in the build Job without the CI leg's added capabilities."""
 
+import ctypes
+import errno
+import os
 import re
+import tempfile
 from collections import defaultdict
 from functools import cache
 from pathlib import Path
@@ -17,6 +21,7 @@ NATS_SERVICES = {"//bazel/nats:server", "//bazel/nats:server_jetstream", "//baze
 EVENT_NATS = "//bazel/nats:server_event_store"
 CLICKHOUSE = "//bazel/clickhouse:server"
 CLICKHOUSE_VOLUME = "//bazel/clickhouse:server_volume"
+CLICKHOUSE_SERVICES = {CLICKHOUSE, CLICKHOUSE_VOLUME}
 JOB_SERVICES = {
     CLICKHOUSE,
     CLICKHOUSE_VOLUME,
@@ -104,7 +109,27 @@ def validate_routes(routes, packages):
                 raise ValueError(f"{package}: malformed test selection rule: {rule!r}")
 
 
-def select(routes, names, packages):
+@cache
+def clickhouse_exchange_supported(scratch):
+    renameat2 = ctypes.CDLL(None, use_errno=True).renameat2
+    renameat2.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+    renameat2.restype = ctypes.c_int
+    with tempfile.TemporaryDirectory(prefix="clickhouse-exchange.", dir=scratch) as work:
+        left, right = Path(work) / "left", Path(work) / "right"
+        left.write_bytes(b"left")
+        right.write_bytes(b"right")
+        at_fdcwd, rename_exchange = -100, 2
+        if renameat2(at_fdcwd, os.fsencode(left), at_fdcwd, os.fsencode(right), rename_exchange) == 0:
+            if left.read_bytes() != b"right" or right.read_bytes() != b"left":
+                raise ValueError(f"renameat2 RENAME_EXCHANGE did not exchange files in {scratch}.")
+            return True
+        error = ctypes.get_errno()
+        if error in {errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP}:
+            return False
+        raise OSError(error, f"renameat2 RENAME_EXCHANGE: {os.strerror(error)}", str(scratch))
+
+
+def select(routes, names, packages, scratch):
     validate_routes(routes, packages)
     candidates = set(names)
     ordinary = defaultdict(list)
@@ -115,13 +140,22 @@ def select(routes, names, packages):
         for rule in rules or ():
             selected = candidates.intersection(rule["tests"])
             selected = select_go_names(selected, rule["run"], rule["skip"])
-            if any(rule["requires"].values()):
+            if not selected:
+                continue
+            requires = rule["requires"]
+            services = JOB_SERVICES.intersection(rule["declared_services"])
+            if (not any(requires.values()) and not CLICKHOUSE_SERVICES.isdisjoint(services)
+                    and not clickhouse_exchange_supported(scratch)):
+                requires = {**requires, "capabilities": [
+                    {"operation": "renameat2 RENAME_EXCHANGE", "worker": os.environ.get("JOB_NODE_NAME", "")},
+                ]}
+            if any(requires.values()):
                 for test in selected:
-                    denied[test].append({"label": rule["label"], "requires": rule["requires"]})
+                    denied[test].append({"label": rule["label"], "requires": requires})
             else:
-                services = tuple(sorted(JOB_SERVICES.intersection(rule["declared_services"])))
+                chosen = tuple(sorted(services))
                 for test in selected:
-                    runnable[test].append(services)
+                    runnable[test].append(chosen)
         blocked = denied.keys() - runnable.keys()
         for name in sorted(blocked):
             ci_only[name].append({"package": package, "targets": denied[name]})

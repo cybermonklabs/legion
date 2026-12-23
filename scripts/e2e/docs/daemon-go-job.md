@@ -103,10 +103,15 @@ The Job does not run a test if every selected Bazel target has a requirement the
 It checks the `requires-docker` and `requires-userns` tags and each target's Bazel service labels.
 The Job provides `postgres`, `postgres_pg_stat`, and `postgres_bun` through its PostgreSQL sidecars.
 `--no-nats` disables `nats`, `nats_jetstream`, `nats_jetstream_pool`, and `nats_event_store`.
-When a test needs `clickhouse`, `clickhouse_volume`, `nats_event_store`, or `seaweedfs`, the Job starts those services before the test and stops them afterward.
+For each Go invocation, the Job starts its required `clickhouse`, `clickhouse_volume`, `nats_event_store`, or `seaweedfs` services before the tests and stops them afterward.
 It builds the executables from Bazel targets in the code under test.
 It runs the service launch scripts from that checkout on the pod's local network address, `127.0.0.1`, with fresh data for each Go test invocation.
 The Job does not start the service configurations `clickhouse_claims` or `clickhouse_replicas`.
+Before building or starting ClickHouse, the Job checks whether the worker can swap the names of two files on the filesystem where ClickHouse stores its database.
+If the worker does not support `renameat2` with `RENAME_EXCHANGE`, tests that require ClickHouse stay in CI.
+The Job still runs tests whose requirements it can meet.
+The client names the worker and the missing operation.
+It exits 4 if the other tests pass.
 On older checkouts, `TestDaemonPermissionsOnRealServers` is also CI only when its Bazel target requires Docker.
 The client prints `CI only, not run here` with the test name and what the Job lacks, including for completed steps when a different step fails setup.
 If the Job cannot read the Bazel rules or write the test selection files, it runs no Go tests and the client exits 3.

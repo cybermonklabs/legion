@@ -32,15 +32,37 @@ function route(label: string, tests: string[], services: string[], missing: stri
   };
 }
 
-function select(routes: Record<string, Route[] | null>, names: string[]) {
+function select(routes: Record<string, Route[] | null>, names: string[], supportsExchange = true) {
   if (python === null) throw new Error("python3 is not on this host");
-  const file = join(scratch(), "routes.json");
+  const root = scratch();
+  const file = join(root, "routes.json");
   writeFileSync(file, JSON.stringify(routes));
   const program = join(import.meta.dir, "daemon-go-job-fixtures.py");
-  const result = Bun.spawnSync([python, program, "--select", file, ...Object.keys(routes)], {
-    stdin: Buffer.from(JSON.stringify(names)),
-    env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" },
-  });
+  const result = Bun.spawnSync(
+    [
+      python,
+      "-c",
+      `
+import runpy, sys
+from pathlib import Path
+from unittest.mock import patch
+sys.argv = sys.argv[1:]
+sys.path.insert(0, str(Path(sys.argv[0]).parent))
+runpy.run_path(sys.argv[0])
+with patch('daemon_go_job_test_selection.clickhouse_exchange_supported', return_value=${supportsExchange ? "True" : "False"}):
+    runpy.run_path(sys.argv[0], run_name='__main__')
+`,
+      program,
+      "--select",
+      file,
+      root,
+      ...Object.keys(routes),
+    ],
+    {
+      stdin: Buffer.from(JSON.stringify(names)),
+      env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" },
+    }
+  );
   expect(result.stderr.toString()).toBe("");
   expect(result.exitCode).toBe(0);
   return JSON.parse(result.stdout.toString());
@@ -102,6 +124,35 @@ gate.test("disabled NATS does not start ClickHouse for a blocked test", () => {
   expect(result.groups).toEqual([]);
   expect(result.ci_only.TestReal[0].targets[0].requires.services).toEqual([eventNats]);
 });
+
+gate.test(
+  "a ClickHouse capability failure leaves pure alternatives and other services runnable",
+  () => {
+    const result = select(
+      {
+        "./store": [
+          route(
+            "//store:volume",
+            ["TestVolume", "TestAlsoPure"],
+            ["//bazel/clickhouse:server_volume"]
+          ),
+          route("//store:pure", ["TestAlsoPure"], []),
+          route("//store:nats", ["TestNats"], [eventNats]),
+        ],
+      },
+      ["TestVolume", "TestAlsoPure", "TestNats"],
+      false
+    );
+    expect(result.groups).toEqual([
+      { packages: ["./store"], tests: ["TestNats"], declared_services: [eventNats] },
+      { packages: ["./store"], tests: ["TestAlsoPure"], declared_services: [] },
+    ]);
+    expect(Object.keys(result.ci_only)).toEqual(["TestVolume"]);
+    expect(result.ci_only.TestVolume[0].targets[0].requires.capabilities[0].operation).toBe(
+      "renameat2 RENAME_EXCHANGE"
+    );
+  }
+);
 
 function sampleMemory(statuses: string[], cgroupFiles: Record<string, number> = {}) {
   if (python === null) throw new Error("python3 is not on this host");
