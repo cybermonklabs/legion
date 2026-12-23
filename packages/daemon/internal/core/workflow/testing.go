@@ -150,8 +150,8 @@ func testingWaitOf(t Task, row Row, entry Run, head string) TestingWait {
 // work is already on main is not sent back: its failing checks move nothing, and the owner is told
 // once. Where the pull request stands at another head that no read answered after the report, and
 // the move reads CI checks, it asks for a read of the pull request at the report and at a head move.
-// A move that waits at the report asks for the bound of its wait and holds it pending (WaitBounds),
-// so that the owner hears of a wait that no event of Dispatch or GitHub ends. A wait tells the owner
+// A move that waits at the report asks for the bound of its wait (EffectWaitBound), so that the
+// owner hears of a wait that no event of Dispatch or GitHub ends. A wait tells the owner
 // at the report, at the end of the read where it still waits for the head, and at the bound where it
 // still waits for anything; nothing else tells. A report with no tested head asks for no bound: it
 // tells the owner at once, and that tell counts as the bound's (ToldTestingBound), since nothing can
@@ -235,10 +235,9 @@ func (st *stepping) decideTesting(ti int, cause string) bool {
 	return true
 }
 
-// askTestingBound asks the bound of the report w names and holds it pending (WaitBounds).
+// askTestingBound asks the bound of the report w names.
 func (st *stepping) askTestingBound(w TestingWait) {
 	st.emit(Effect{Kind: EffectWaitBound, Wait: w})
-	st.s.WaitBounds = append(slices.Clone(st.s.WaitBounds), w)
 }
 
 // testingWaits holds the task in testing for move, decided by cause, telling the owner of the
@@ -361,8 +360,7 @@ func (st *stepping) settleTesterEvidence(ti int, row Row, entry Run, fails bool)
 // the same record and serial; a later run of the step leaves the report as it is. A report stands
 // through its task's wait for its agent or its join, which no cause decides; its bound then tells
 // the owner once what the task waits for. It settles attestations only where a decision moved a
-// task. A wait's bound also drops that wait from the pending bounds, whatever it decided, since
-// its timer fired; no decision at a bound asks a bound, so the drop comes last.
+// task.
 func testingEvent(s State, at core.Time, e TestingEvent) (State, []Effect) {
 	st := &stepping{s: s, at: at}
 	moved := false
@@ -390,9 +388,6 @@ func testingEvent(s State, at core.Time, e TestingEvent) (State, []Effect) {
 	}
 	if moved {
 		st.settleAttestations()
-	}
-	if e.Cause == CauseWaitBound {
-		st.s.WaitBounds = slices.DeleteFunc(slices.Clone(st.s.WaitBounds), func(w TestingWait) bool { return w == e.Wait })
 	}
 	return st.s, st.effects
 }

@@ -86,8 +86,6 @@ go packages/daemon/internal/core/workflow ^TestTheRoutesRefusalsReadTheSameWords
 go packages/daemon/internal/corerun/workflowcore ^TestANoticeCarriesWhatTheCoreNames$ packages/daemon/internal/corerun/workflowcore/carriers_test.go packages/daemon/internal/corerun/workflowcore/verdict_way_back_test.go
 go packages/daemon/internal/corerun/workflowcore ^TestEveryFieldOfTheCompletionReachesTheReport$ packages/daemon/internal/corerun/workflowcore/report_test.go
 go packages/daemon/internal/corerun/workflowcore ^TestTheVerdictWayBackOwesAWaitingTesterItsStartAgain$ packages/daemon/internal/corerun/workflowcore/verdict_way_back_test.go
-go packages/daemon/internal/corerun/workflowcore ^TestTheLoaderHoldsAWaitsBoundUntilItsFactIsApplied$ packages/daemon/internal/corerun/workflowcore/wait_bounds_test.go packages/daemon/internal/corerun/workflowcore/verdict_way_back_test.go
-go packages/daemon/internal/corerun/workflowcore ^TestTheLoaderReadsNoPendingBoundForAnEventThatNeitherAsksNorDropsOne$ packages/daemon/internal/corerun/workflowcore/wait_bounds_test.go packages/daemon/internal/corerun/workflowcore/verdict_way_back_test.go
 go packages/daemon/internal/corerun/workflowcore ^TestTheTesterTheWayBackReopenedCompletesAgainAtTheSameHeadAndVerdict$ packages/daemon/internal/corerun/workflowcore/verdict_way_back_test.go
 go packages/daemon/internal/corerun/workflowcore ^TestTheHeldTesterTheWayBackReopenedCompletesAgainOnceItsHoldIsReleased$ packages/daemon/internal/corerun/workflowcore/verdict_way_back_test.go
 go packages/daemon/internal/corerun/workflowcore ^TestATesterTheStatesDecidedAtItsGateStaysCompletedAndItsSettleMovesOn$ packages/daemon/internal/corerun/workflowcore/verdict_way_back_test.go
@@ -104,7 +102,7 @@ go packages/daemon/internal/daemon ^TestATestersCompletionAtItsCleanupHeadWaitsF
 go packages/daemon/internal/daemon ^TestATestersCompletionAtAFormerHeadGoesBackOnItsQueuedRead$ packages/daemon/internal/daemon/testing_head_read_test.go packages/daemon/internal/daemon/check_states_wiring_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
 go packages/daemon/internal/daemon ^TestATestingWaitBoundRowAppliesItsFactOnce$ packages/daemon/internal/daemon/testing_head_read_test.go packages/daemon/internal/daemon/check_states_wiring_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
 go packages/daemon/internal/daemon ^TestTheRunnerDeliversTheTestingWaitBound$ packages/daemon/internal/daemon/testing_head_read_test.go packages/daemon/internal/daemon/check_states_wiring_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/daemon ^TestTheRunnersBoundFactLeavesItsWaitOutOfALaterLoad$ packages/daemon/internal/daemon/testing_head_read_test.go packages/daemon/internal/daemon/check_states_wiring_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
+go packages/daemon/internal/daemon ^TestTheRunnersBoundFactMarksItsRowProcessedAndLeavesItQueued$ packages/daemon/internal/daemon/testing_head_read_test.go packages/daemon/internal/daemon/check_states_wiring_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
 go packages/daemon/internal/daemon ^TestATestingHeadReadOfATaskInTestingReadsWhileAnotherTaskImplements$ packages/daemon/internal/daemon/testing_head_read_test.go packages/daemon/internal/daemon/check_states_wiring_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
 
 # The base's client reads no check states serial from Dispatch's answer to the write of a test
@@ -138,7 +136,6 @@ go packages/daemon/internal/record ^TestStoreRoundTripsEveryRecord$ packages/dae
 go packages/daemon/internal/record ^TestPhaseVerdictGoneMigrationStripsTheVerdictFromStoredNotices$ packages/daemon/internal/record/store_test.go
 go packages/daemon/internal/record ^TestTheReleaseBeforeReadsAndWritesThePhaseRowsOfThisRelease$ packages/daemon/internal/record/store_test.go
 go packages/daemon/internal/record ^TestANoticeTheReleaseBeforeQueuesAfterTheMigrationDecodesWithoutItsVerdict$ packages/daemon/internal/record/store_test.go
-go packages/daemon/internal/record ^TestThePendingTestingWaitBoundsAreTheIssuesUnappliedRowsInRowOrder$ packages/daemon/internal/record/testing_wait_bounds_test.go
 go packages/daemon/internal/record ^TestAPendingAttestationIsStoredAndItsDecisionUpdatesItsRow$ packages/daemon/internal/record/attestation_pending_test.go
 
 # The testing move's migrations (20261220145249, 20261220145250, 20261220145251 and

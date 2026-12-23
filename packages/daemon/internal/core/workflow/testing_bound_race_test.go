@@ -62,7 +62,7 @@ func testingBoundRaceSequences() []sequence {
 			steps: []step{
 				setReport,
 				{stateEvent(300), movedOn(with(setWaits, bringing(allYes)), 300, 3), statesPassed(3, passHandoff)},
-				{boundEvent(310, waitOf(3)), fired(movedOn(with(setWaits, bringing(allYes)), 300, 3)), nil},
+				{boundEvent(310, waitOf(3)), movedOn(with(setWaits, bringing(allYes)), 300, 3), nil},
 			},
 			changes: map[int]func(*State){1: bringing(allYes)},
 		},
@@ -94,7 +94,7 @@ func testingBoundRaceSequences() []sequence {
 			steps: []step{
 				lintReport,
 				{stateEvent(300), movedOn(with(lintWaits, bringing(allYes)), 300, 3), statesPassed(3, passHandoff)},
-				{boundEvent(310, waitOf(3)), fired(movedOn(with(lintWaits, bringing(allYes)), 300, 3)), nil},
+				{boundEvent(310, waitOf(3)), movedOn(with(lintWaits, bringing(allYes)), 300, 3), nil},
 			},
 			changes: map[int]func(*State){1: bringing(allYes)},
 		},
@@ -128,7 +128,7 @@ func testingBoundRaceSequences() []sequence {
 			steps: []step{
 				headReport,
 				{headRead(300), returnedTo(with(movedTaken, readAt(290)), 300, 2, 4), statesReturned(4, 2, passHandoff, movedWords, ciMovedFailed)},
-				{boundEvent(310, waitOf(3)), fired(returnedTo(with(movedTaken, readAt(290)), 300, 2, 4)), nil},
+				{boundEvent(310, waitOf(3)), returnedTo(with(movedTaken, readAt(290)), 300, 2, 4), nil},
 			},
 			changes: map[int]func(*State){1: readAt(290)},
 		},
@@ -154,7 +154,7 @@ func testingBoundRaceSequences() []sequence {
 				headReport,
 				{headMove(300), movedOn(with(movedTaken, pushed(ciEndedAs(stateYes, ""))), 300, 5),
 					append([]Effect{readTested(4, waitOf(3))}, statesPassed(5, passHandoff)...)},
-				{boundEvent(310, waitOf(3)), fired(movedOn(with(movedTaken, pushed(ciEndedAs(stateYes, ""))), 300, 5)), nil},
+				{boundEvent(310, waitOf(3)), movedOn(with(movedTaken, pushed(ciEndedAs(stateYes, ""))), 300, 5), nil},
 			},
 			changes: map[int]func(*State){1: pushed(ciEndedAs(stateYes, ""))},
 		},
@@ -177,7 +177,7 @@ func testingBoundRaceSequences() []sequence {
 			steps: []step{
 				headReport,
 				{stateEvent(300), movedOn(with(movedTaken, bringing(ciEndedAs(stateYes, ""))), 300, 4), statesPassed(4, passHandoff)},
-				{boundEvent(310, waitOf(3)), fired(movedOn(with(movedTaken, bringing(ciEndedAs(stateYes, ""))), 300, 4)), nil},
+				{boundEvent(310, waitOf(3)), movedOn(with(movedTaken, bringing(ciEndedAs(stateYes, ""))), 300, 4), nil},
 			},
 			changes: map[int]func(*State){1: bringing(ciEndedAs(stateYes, ""))},
 		},
@@ -200,7 +200,7 @@ func testingBoundRaceSequences() []sequence {
 			steps: []step{
 				setReport,
 				{headMove(300), movedOn(with(setWaits, pushed(allYes)), 300, 4), append([]Effect{readTested(3, waitOf(3))}, statesPassed(4, passHandoff)...)},
-				{boundEvent(310, waitOf(3)), fired(movedOn(with(setWaits, pushed(allYes)), 300, 4)), nil},
+				{boundEvent(310, waitOf(3)), movedOn(with(setWaits, pushed(allYes)), 300, 4), nil},
 			},
 			changes: map[int]func(*State){1: pushed(allYes)},
 		},
@@ -223,7 +223,7 @@ func testingBoundRaceSequences() []sequence {
 			steps: []step{
 				setReport,
 				{headRead(300), movedOn(with(setWaits, readAt(290, allYes)), 300, 3), statesPassed(3, passHandoff)},
-				{boundEvent(310, waitOf(3)), fired(movedOn(with(setWaits, readAt(290, allYes)), 300, 3)), nil},
+				{boundEvent(310, waitOf(3)), movedOn(with(setWaits, readAt(290, allYes)), 300, 3), nil},
 			},
 			changes: map[int]func(*State){1: readAt(290, allYes)},
 		},
@@ -245,7 +245,7 @@ func testingBoundRaceSequences() []sequence {
 			steps: []step{
 				lintReport,
 				{headMove(300), movedOn(with(lintWaits, pushed(allYes)), 300, 4), append([]Effect{readTested(3, waitOf(3))}, statesPassed(4, passHandoff)...)},
-				{boundEvent(310, waitOf(3)), fired(movedOn(with(lintWaits, pushed(allYes)), 300, 4)), nil},
+				{boundEvent(310, waitOf(3)), movedOn(with(lintWaits, pushed(allYes)), 300, 4), nil},
 			},
 			changes: map[int]func(*State){1: pushed(allYes)},
 		},
@@ -268,7 +268,7 @@ func testingBoundRaceSequences() []sequence {
 			steps: []step{
 				lintReport,
 				{headRead(300), movedOn(with(lintWaits, readAt(290, allYes)), 300, 3), statesPassed(3, passHandoff)},
-				{boundEvent(310, waitOf(3)), fired(movedOn(with(lintWaits, readAt(290, allYes)), 300, 3)), nil},
+				{boundEvent(310, waitOf(3)), movedOn(with(lintWaits, readAt(290, allYes)), 300, 3), nil},
 			},
 			changes: map[int]func(*State){1: readAt(290, allYes)},
 		},

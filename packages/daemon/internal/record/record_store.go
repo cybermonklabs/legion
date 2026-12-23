@@ -1927,8 +1927,4 @@ type Store interface {
 	// outbox's checkLookHolds), so a row queued before the issue's last run carries the generation
 	// before it. The boot reads it (workflow's RepairOpenChecks).
 	QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) ([]SuperviseRequest, error)
-	// PendingTestingWaitBounds is the wait of each testing_wait_bound row of issue whose bound the
-	// daemon has not applied (no processed event of the outbox names TestingWaitBoundEventID of the
-	// row), oldest first: the workflow core's pending bounds (workflow.State.WaitBounds).
-	PendingTestingWaitBounds(ctx context.Context, tx pgx.Tx, issue string) ([]TestingWait, error)
 }

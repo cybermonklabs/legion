@@ -107,7 +107,6 @@ go_test(
         "tested_test.go",
         "tree_fence_test.go",
         "verdict_way_back_test.go",
-        "wait_bounds_test.go",
         "wait_end_test.go",
         "workflowcore_test.go",
         "write_move_test.go",

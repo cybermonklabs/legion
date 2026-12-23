@@ -118,13 +118,6 @@ type State struct {
 	// That report replaces its step's row before the decision reads the states, so where both name
 	// one task and head, the entry holds the fence of the event's report's serial.
 	Tested []TestedStates
-	// WaitBounds are the bounds of testing moves' waits that are pending: the wait of each report
-	// whose move asked for its bound (EffectWaitBound) and whose bound event has not been applied, in
-	// the order they were asked. The loader reads them from the pending testing_wait_bound rows at a
-	// report or a testing event. The step adds a wait where it asks for its bound, and drops a wait
-	// when that wait's bound event arrives, whatever the event then decides: the timer fired, so no
-	// bound of that wait is pending any more.
-	WaitBounds []TestingWait
 }
 
 // TestedStates is what the record holds of an issue's check states at the head a tester's report

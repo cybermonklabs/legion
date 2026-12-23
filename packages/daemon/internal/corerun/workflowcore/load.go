@@ -196,17 +196,6 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if s.Tested, err = c.tested(ctx, tx, *issue, s, e); err != nil {
 		return workflow.State{}, err
 	}
-	// A report asks a bound and a testing event drops one; no other event touches the pending
-	// bounds, so no other load reads them.
-	if e.Kind == workflow.EventReport || e.Kind == workflow.EventTesting {
-		bounds, err := c.store.PendingTestingWaitBounds(ctx, tx, issue.Key)
-		if err != nil {
-			return workflow.State{}, err
-		}
-		for _, w := range bounds {
-			s.WaitBounds = append(s.WaitBounds, testingWait(w))
-		}
-	}
 	switch e.Kind {
 	case workflow.EventReport:
 		task := ""

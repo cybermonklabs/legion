@@ -251,10 +251,6 @@
 //     the states are read at (rule 17).
 //   - Of each task: PullReadAt, when GitHub last answered a read of its own pull request at the
 //     head the record holds (record.PullRequest.StateReadAt), which every move of that head clears.
-//   - WaitBounds, at a report or a testing event, the only events that ask or drop a bound: the
-//     wait of each testing_wait_bound row of the issue whose bound the daemon has not applied
-//     (record.Store.PendingTestingWaitBounds), in row order: the bounds the testing decision asked
-//     and that have not fired.
 //
 // No field lives only in memory.
 //
@@ -1073,9 +1069,9 @@
 //     report (its key, below), since no bound is asked of such a wait. Nothing else is emitted, and no
 //     later cause decides the report.
 //   - T waits for something of its own, its join: nothing is decided. At the report the decision
-//     emits wait_bound with the report's wait and adds it to WaitBounds, as a wait below does; at the
-//     first wait-bound of the report, notice (phase-finished) tells Owner, WaitsFor task-wait, what T
-//     waits for, in the bound's words, and Told marks it under "testing-wait-bound" for the report. No
+//     emits wait_bound with the report's wait, as a wait below does; at the first wait-bound of the
+//     report, notice (phase-finished) tells Owner, WaitsFor task-wait, what T waits for, in the
+//     bound's words, and Told marks it under "testing-wait-bound" for the report. No
 //     other cause tells. A wait for the agent reaches no report of its own: rule 9a refuses a report
 //     of a task that runs no step where it stands, which a wait for the agent leaves it.
 //   - Tested holds no entry of T at head, or its FenceReached is false: T waits for the fence.
@@ -1097,9 +1093,9 @@
 // head-move, read_tested_head names the report's wait (T, the Entry of the tester's run, the row's
 // Completed, Record and Serial, head, and T's PullRepo and PullNumber).
 //
-// A wait moves nothing. At the report it emits wait_bound with the report's wait, adds that wait to
-// WaitBounds, and notice (phase-finished) tells Owner what T waits for (WaitsFor fence, set, checks
-// or head), the checks it waits on and head. Later only these tell: at a head-unread, a wait for the
+// A wait moves nothing. At the report it emits wait_bound with the report's wait, and notice
+// (phase-finished) tells Owner what T waits for (WaitsFor fence, set, checks or head), the checks it
+// waits on and head. Later only these tell: at a head-unread, a wait for the
 // head, told as head-unread; and at the first wait-bound of the report, any wait, Told marking it
 // under "testing-wait-bound" for the report (its key, below), a wait for the fence told as
 // fence-unmet and any other told with its own WaitsFor in the bound's words. Any other cause tells
@@ -1125,12 +1121,9 @@
 //
 // A Testing event e at time t decides, in task order, each report that waits, for e's cause; a
 // head-unread or a wait-bound decides only the report its Wait names, while that report stands:
-// the same task, Completed, Record and Serial. Where a decision moved a
-// task, the attestations settle. A wait-bound also drops every entry of WaitBounds equal to its
-// Wait, whatever it decided and whether or not that report still stands: its timer fired, so that
-// bound is pending no more, and the bound of any other report stays; no decision at a wait-bound
-// asks a bound, so the drop is the event's last change. Otherwise the event changes nothing more,
-// and an event while no report waits changes nothing else.
+// the same task, Completed, Record and Serial. Where a decision moved a task, the attestations
+// settle. Otherwise the event changes nothing more, and an event while no report waits changes
+// nothing else.
 // # Placed
 //
 // Rule 9a refuses, unspent, a report of the phase its task T stands at that is not Placed: of an

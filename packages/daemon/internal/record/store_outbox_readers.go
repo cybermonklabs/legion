@@ -703,61 +703,9 @@ func (s *Postgres) QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string
 
 // TestingWaitBoundEventID is the event id under which the daemon applies the testing_wait_bound row
 // id of issue (intake.TestingWaitBound, source "outbox"), so that a retry of the row applies its
-// bound once and the loader can tell a row whose bound was applied (PendingTestingWaitBounds).
+// bound once.
 func TestingWaitBoundEventID(issue string, id int64) string {
 	return fmt.Sprintf("testing-wait-bound:%s:%d", issue, id)
-}
-
-// PendingTestingWaitBounds is Store.PendingTestingWaitBounds. A row the daemon applied stays until
-// its finish, so the read leaves out every row whose event the outbox source has processed; each
-// row left is decoded as strictly as the outbox decodes it (DecodeOutboxPayload).
-func (s *Postgres) PendingTestingWaitBounds(ctx context.Context, tx pgx.Tx, issue string) ([]TestingWait, error) {
-	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox where kind = $1 and issue = $2 order by id`,
-		string(OutboxKindTestingWaitBound), issue)
-	if err != nil {
-		return nil, fmt.Errorf("read the pending testing wait bounds of %s: %w", issue, err)
-	}
-	queued, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (OutboxRow, error) {
-		return scanOutbox(row)
-	})
-	if err != nil {
-		return nil, fmt.Errorf("read the pending testing wait bounds of %s: %w", issue, err)
-	}
-	ids := make([]string, len(queued))
-	for i, row := range queued {
-		ids[i] = TestingWaitBoundEventID(row.Issue, row.ID)
-	}
-	var applied map[string]bool
-	if len(ids) > 0 {
-		rows, err := tx.Query(ctx, `select event_id from processed_events where source = 'outbox' and event_id = any($1)`, ids)
-		if err != nil {
-			return nil, fmt.Errorf("read which testing wait bounds of %s were applied: %w", issue, err)
-		}
-		processed, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			return nil, fmt.Errorf("read which testing wait bounds of %s were applied: %w", issue, err)
-		}
-		applied = make(map[string]bool, len(processed))
-		for _, id := range processed {
-			applied[id] = true
-		}
-	}
-	waits := make([]TestingWait, 0, len(queued))
-	for i, row := range queued {
-		if applied[ids[i]] {
-			continue
-		}
-		decoded, err := DecodeOutboxPayload(row)
-		if err != nil {
-			return nil, err
-		}
-		bound, ok := decoded.(TestingWaitBound)
-		if !ok {
-			return nil, fmt.Errorf("outbox row %d of kind %s decodes to %T", row.ID, row.Kind, decoded)
-		}
-		waits = append(waits, bound.TestingWait)
-	}
-	return waits, nil
 }
 
 // PendingStatusWrites lists every Dispatch status write of project's issues the outbox has not
