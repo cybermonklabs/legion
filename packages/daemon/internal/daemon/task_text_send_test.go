@@ -286,7 +286,7 @@ func TestQueuedLegacyBranchBriefGetsCurrentWorkingCopyInstructions(t *testing.T)
 			}); err != nil {
 				t.Fatal(err)
 			}
-			openTree(t, pool, issue.Project, issue.Tree)
+			trees := outboxTreeStore(t, pool, issue.Tree)
 			holdSlot(t, pool, key)
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			token := mustClaimToken(t, key, tc.role)
@@ -307,6 +307,10 @@ func TestQueuedLegacyBranchBriefGetsCurrentWorkingCopyInstructions(t *testing.T)
 					" && jj workspace add \"$d\" --name legion-208.work --revision legion/LEGION-208.work --sparse-patterns full; }; })`.\n"
 			}
 			held := copy + legacyOffer + body
+			queuedBody := body
+			if tc.role == claim.RoleReviewer {
+				queuedBody += " Last reviewed commit: none."
+			}
 			if want := tc.at != phase.Merging; workflow.HoldsTaskText(held) != want {
 				t.Fatalf("queued brief owner part: want present = %t, got %q", want, held)
 			}
@@ -392,15 +396,15 @@ func TestQueuedLegacyBranchBriefGetsCurrentWorkingCopyInstructions(t *testing.T)
 				t.Fatal(err)
 			}
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
-				tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: func() time.Time { return at },
+				trees: trees, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: func() time.Time { return at },
 				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return at }}
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatal(err)
 			}
 			testwait.Returns(t, "the outbox delivery to reach the claim", machine.Wait)
 			worker := machine.Claim()
-			if worker.Pending == nil || worker.Pending.Task != held || worker.Pending.PlanTask != taskID {
-				t.Fatalf("pending delivery = %+v, want the unmodified queued brief for %s", worker.Pending, taskID)
+			if want := copy + legacyOffer + queuedBody; worker.Pending == nil || worker.Pending.Task != want || worker.Pending.PlanTask != taskID {
+				t.Fatalf("pending delivery = %+v, want the queued brief and its round decoration for %s", worker.Pending, taskID)
 			}
 			sender := &workflowRuntime{pool: pool, records: records}
 			d := *worker.Pending
@@ -436,10 +440,10 @@ func TestQueuedLegacyBranchBriefGetsCurrentWorkingCopyInstructions(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !strings.HasPrefix(got, copy+tc.want) || !strings.HasSuffix(got, body) {
+			if !strings.HasPrefix(got, copy+tc.want) || !strings.HasSuffix(got, queuedBody) {
 				t.Fatalf("sent brief = %q, want %q after the working copy line and the original brief after it", got, tc.want)
 			}
-			offer := strings.TrimSuffix(strings.TrimPrefix(got, copy), body)
+			offer := strings.TrimSuffix(strings.TrimPrefix(got, copy), queuedBody)
 			if tc.at == phase.Implementing && !strings.Contains(offer, "git ls-remote --exit-code origin refs/heads/main") {
 				t.Errorf("implementation offer did not name the assigned input: %q", offer)
 			}

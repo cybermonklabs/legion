@@ -22,11 +22,17 @@ func TestTaskPreparationMigrationKeepsAncestryReadsAndRecoverableWaits(t *testin
 		values ('LEGION-208', 'LEGION-208', 'LEGION', 'A waiting task', 'testing', 1, 'in_progress', 'A', 1)`)
 	exec(`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
 		values ('LEGION-208', 1, 1, 'owner', 'artifact', 'legion-legion-legion-208-architect', now())`)
-	exec(`insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position,
+	exec(`insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, state, running_kind, position,
 			step_wait, step_wait_since, join_attempt, join_unmerged, join_conflicts)
-		values ('LEGION-208', 1, 'review', 1, 'Review the inputs.', 'running', 'step', 1, 'join', now(), 3, true, array['input'])`)
+		values ('LEGION-208', 1, 'input', 1, 'The input changes.', '{}', 'done', 'step', 2, '', null, 0, false, '{}'),
+			('LEGION-208', 1, 'review', 1, 'Review the inputs.', array['input'], 'running', 'step', 1, 'join', now(), 3, true, array['input']),
+			('LEGION-208', 1, 'deliver', 1, 'Merge the issue.', array['review'], 'waiting', '', 0, '', null, 0, false, '{}')`)
 	exec(`insert into plan_steps (issue, generation, task, position, role, type)
-		values ('LEGION-208', 1, 'review', 1, 'critic', 'review')`)
+		values ('LEGION-208', 1, 'input', 1, 'implementer', 'implementation'),
+			('LEGION-208', 1, 'input', 2, 'reviewer', 'review'),
+			('LEGION-208', 1, 'review', 1, 'critic', 'review'),
+			('LEGION-208', 1, 'deliver', 1, 'implementer', 'implementation'),
+			('LEGION-208', 1, 'deliver', 2, 'reviewer', 'review')`)
 	exec(`insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, lease_until) values
 		('task_branch', 'LEGION-208', '{"generation":1,"task":"review","attempt":3,"heads":{"input":"0123456789abcdef0123456789abcdef01234567"}}', 2, now(), 'will retry', 'writer-lease', now() + interval '1 minute'),
 		('task_branch', 'LEGION-208', '{"generation":1,"task":"removed","attempt":2}', 0, now(), '', '', null),

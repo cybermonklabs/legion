@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -36,15 +37,9 @@ func nextChangeTask() RequestDeliver {
 // opensWith says whether sent opens with line.
 func opensWith(sent, line string) bool { return strings.HasPrefix(sent, line) }
 
-// Every phase task of a next change's generation opens with the line that starts its role's working
-// copy at the issue's branch, at every send and on every claim of the issue: the daemon moves no
-// working copy, and it cannot tell which of the generation's tasks a role's copy has seen, so each
-// carries the command, and a copy already at the branch is not moved again
-// (workspace.StartAtBranch). The implementer's task carries it, so does the tester's task of the
-// same generation after the implementer's turn ran, and so does a send of the implementer's task
-// again after a busy answer. A task that names no start, and a task of no phase, open with no such
-// line: the daemon adds none for them.
-func TestEveryTaskOfANextChangesGenerationOpensWithItsStartLine(t *testing.T) {
+// The implementer receives the next-change preparation command on every send. A reader's
+// carried delivery can still hold the old metadata, but that does not assign branch writes.
+func TestOnlyTheNextChangesImplementerGetsBranchPreparation(t *testing.T) {
 	implementer, tester := twoClaimsOfOneIssue(t)
 
 	implementer.conn.SetStreaming(true)
@@ -58,11 +53,25 @@ func TestEveryTaskOfANextChangesGenerationOpensWithItsStartLine(t *testing.T) {
 	implementer.must(StreamPromptResult{Claim: testToken, DeliveryID: sends[1].DeliveryID, AgentInvoked: true, Status: "completed"})
 
 	tester.must(RequestDeliver{Claim: testerToken, Task: "test the next change", Phase: phase.Testing, Generation: 6, StartAt: nextChangeAt})
+	if sent := tester.wantPrompts(1)[0].Message; sent != "test the next change" {
+		t.Errorf("the tester was sent %q, want its task without a branch preparation command", sent)
+	}
+	planner := Delivery{Phase: phase.Planning, Task: "plan the next change", StartAt: nextChangeAt}
+	if sent, _ := planner.message(Claim{Role: claim.RolePlanner}); sent != planner.Task {
+		t.Errorf("the planner was sent %q, want its task without a branch preparation command", sent)
+	}
+	custom := Delivery{Phase: phase.Step, Task: "implement the next change", StartAt: nextChangeAt}
+	if sent, _ := custom.message(Claim{Role: "coder"}); sent != custom.Task {
+		t.Errorf("the custom role was sent %q without a stored implementation mark", sent)
+	}
+	custom.StartAt.ImplementationRole = true
+	if sent, _ := custom.message(Claim{Role: "coder"}); !opensWith(sent, startLine) {
+		t.Errorf("the custom implementation role was sent %q, want the branch preparation command", sent)
+	}
 
 	for name, sent := range map[string]string{
 		"the implementer's first send":                     sends[0].Message,
 		"the implementer's send again after a busy answer": sends[1].Message,
-		"the tester's, after the implementer's turn ran":   tester.wantPrompts(1)[0].Message,
 	} {
 		if !opensWith(sent, startLine) || strings.Count(sent, "legion working-copy --branch") != 1 {
 			t.Fatalf("%s task of the next change was sent %q, want it to open with %q and one branch preparation command", name, sent, startLine)

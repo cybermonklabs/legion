@@ -910,8 +910,8 @@ func taskStepText(w Walk, words []string, place record.TaskPlace) string {
 const readInputsOpening = "Use the issue's working copy for read-only inspection."
 const missingInputRevisions = " Ask the architect for the missing input revisions before you continue."
 
-// Only the built-in implementer prepares the branch. Steps before it read the recorded inputs
-// in the issue's existing working copy even when the task will use a separate copy.
+// Implementation steps prepare the branch. Other steps before the built-in implementer
+// read the recorded inputs in the issue's existing working copy.
 func taskBranchStanding(issue record.Issue, workPhase phase.Phase, dir WorkspaceDir, w Walk, place record.TaskPlace, told planTold) (Standing, error) {
 	branch := w.Branch
 	if branch == "" {
@@ -922,7 +922,9 @@ func taskBranchStanding(issue record.Issue, workPhase phase.Phase, dir Workspace
 		return Standing{}, fmt.Errorf("its branch %q is of no task of %s", branch, issue.Key)
 	}
 	needs := w.Needs
-	if place.Kind == record.PlaceStep && place.Position < told.implementerAt {
+	step, hasStep := record.StepAt(w.Steps, place)
+	prepares := hasStep && step.Type == plan.TypeImplementation
+	if hasStep && !prepares && place.Position < told.implementerAt {
 		at := workingCopyOf(issue, workPhase, issue.Key, dir)
 		if name == issue.Key && len(needs) == 0 {
 			return at, nil
@@ -947,7 +949,7 @@ func taskBranchStanding(issue record.Issue, workPhase phase.Phase, dir Workspace
 	if !told.implements {
 		return at, nil
 	}
-	if place.Kind != record.PlaceStep || w.Steps[place.Position-1].Role != string(claim.RoleImplementer) {
+	if !prepares {
 		if name != issue.Key {
 			at.offer = preparedCopyOffer(branch, name)
 			at.offerKind = checkoutCopyOffer

@@ -495,9 +495,10 @@ func signOffStart(value SuperviseRequest) bool {
 // copies Issue.NextChangeStart.Head), and the start's caller then takes the head the start merge
 // names at its attempt, else reads it from GitHub (the daemon's startMergedHead).
 type StartAt struct {
-	Bookmark   string `json:"bookmark"`
-	Base       string `json:"base"`
-	MergedHead string `json:"mergedHead,omitempty"`
+	Bookmark           string `json:"bookmark"`
+	Base               string `json:"base"`
+	MergedHead         string `json:"mergedHead,omitempty"`
+	ImplementationRole bool   `json:"implementationRole,omitempty"`
 }
 
 func (SuperviseRequest) OutboxKind() OutboxKind { return OutboxKindSupervise }

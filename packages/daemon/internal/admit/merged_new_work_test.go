@@ -1618,7 +1618,7 @@ func TestAStrandedChildsWaitingRequestKeepsItsAskerAtALateMerge(t *testing.T) {
 }
 
 // Admission preserves the starting merge across root promotion, hand-over and first-phase
-// starts. A worker's launch uses that merge, not a later merge in the issue's history.
+// starts. An implementer prepares from that merge, but admission assigns no branch write to a planner.
 func TestEveryMergedContinuationKeepsItsStartMerge(t *testing.T) {
 	t.Parallel()
 	keptMerge := func(t *testing.T, pool *pgxpool.Pool, key string, want record.Merge) {
@@ -1629,7 +1629,7 @@ func TestEveryMergedContinuationKeepsItsStartMerge(t *testing.T) {
 				key, got.Generation, got.NextChange, got.NextChangeStart, want)
 		}
 	}
-	workerStart := func(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, generation uint64, want record.StartAt) {
+	workerStart := func(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, generation uint64, want *record.StartAt) {
 		t.Helper()
 		var matched []record.SuperviseRequest
 		for _, start := range taskedStarts(t, pool, key) {
@@ -1640,7 +1640,7 @@ func TestEveryMergedContinuationKeepsItsStartMerge(t *testing.T) {
 		if len(matched) != 1 {
 			t.Fatalf("%s's %s starts at generation %d = %+v, want one", key, role, generation, matched)
 		}
-		if got := matched[0].StartAt; got == nil || *got != want {
+		if got := matched[0].StartAt; !reflect.DeepEqual(got, want) {
 			t.Fatalf("%s's %s starts its working copy at %+v, want %+v", key, role, got, want)
 		}
 	}
@@ -1662,7 +1662,7 @@ func TestEveryMergedContinuationKeepsItsStartMerge(t *testing.T) {
 		mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person"))
 		tick(t, pool, admission, "mnw-start-pass")
 		keptMerge(t, pool, mnwRoot, startMerge)
-		workerStart(t, pool, mnwRoot, claim.RolePlanner, 2, record.StartAt{Bookmark: "legion/" + mnwRoot, Base: "release/v2", MergedHead: "head-12"})
+		workerStart(t, pool, mnwRoot, claim.RolePlanner, 2, nil)
 		if task := mnwArchitectTask(t, pool, mnwRoot); !strings.Contains(task, workflow.RequestInstructionLabel) {
 			t.Fatalf("the promoted architect's start task = %q, want the request's instruction", task)
 		}
@@ -1697,7 +1697,7 @@ func TestEveryMergedContinuationKeepsItsStartMerge(t *testing.T) {
 		tick(t, pool, admission, "mnw-start-pass")
 		tick(t, pool, admission, "mnw-start-pass-2")
 		keptMerge(t, pool, mnwChild, mnwStartMerge)
-		workerStart(t, pool, mnwChild, claim.RolePlanner, 2, record.StartAt{Bookmark: "legion/" + mnwChild, Base: "main", MergedHead: "head-11"})
+		workerStart(t, pool, mnwChild, claim.RolePlanner, 2, nil)
 	})
 	t.Run("a member on its own next change in the promotion's member loop", func(t *testing.T) {
 		pool := migratedPool(t)
@@ -1716,7 +1716,7 @@ func TestEveryMergedContinuationKeepsItsStartMerge(t *testing.T) {
 		mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person"))
 		tick(t, pool, admission, "mnw-start-pass")
 		keptMerge(t, pool, mnwMember, startMerge)
-		workerStart(t, pool, mnwMember, claim.RoleImplementer, 2, record.StartAt{Bookmark: "legion/" + mnwMember, Base: "release/v1", MergedHead: "head-10"})
+		workerStart(t, pool, mnwMember, claim.RoleImplementer, 2, &record.StartAt{Bookmark: "legion/" + mnwMember, Base: "release/v1", MergedHead: "head-10"})
 	})
 }
 

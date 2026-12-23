@@ -5156,7 +5156,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// merged nothing in the issue's own repository carries none (workflow's nextChangeStartAt).
 		carriesTask := payload.Task != "" || payload.Awaiting != nil || payload.News
 		var startAt supervise.StartAt
-		if at := payload.StartAt; at != nil && carriesTask {
+		if at := payload.StartAt; at != nil && carriesTask && supervise.RolePreparesNextChange(payload.Role, at.ImplementationRole) {
 			head, err := r.startMergedHead(ctx, issue, *at)
 			if err != nil {
 				return err
@@ -5167,7 +5167,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				}
 				return mergedHeadWait(issue, payload, at.Bookmark)
 			}
-			startAt = supervise.StartAt{Bookmark: at.Bookmark, Base: at.Base, MergedHead: head}
+			startAt = supervise.StartAt{Bookmark: at.Bookmark, Base: at.Base, MergedHead: head, ImplementationRole: at.ImplementationRole}
 		}
 		// A retro's start in a tree past its linger reopens the tree's lifecycle first, once the
 		// linger's cleanup is confirmed, so the claim it resumes, relaunches or creates below binds

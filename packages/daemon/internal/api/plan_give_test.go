@@ -108,6 +108,12 @@ func legacyReader(t *testing.T) (planWorld, dispatch.DocumentBlock, dispatch.Doc
 
 func TestALaterPlanKeepsACompletedLegacyPullRequestReader(t *testing.T) {
 	w, a, b := legacyReader(t)
+	w.firstStep(t)
+	var active string
+	if err := w.h.store.Pool().QueryRow(t.Context(), `select state from plan_tasks
+		where issue = 'LEGION-209' and generation = 1 and task = 'a'`).Scan(&active); err != nil || active != "running" {
+		t.Fatalf("the task to be reworded stands at %q, error %v; want running", active, err)
+	}
 	a.Text = "Make one more change."
 	w.h.handoffs.givePlan(childDoc, 2, a, b)
 	if added := w.registeredAdded(t, w.root, 2); len(added) != 0 {

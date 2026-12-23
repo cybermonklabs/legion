@@ -74,7 +74,7 @@ func (w *workflowRuntime) taskText(ctx context.Context, c supervise.Claim, d sup
 	entry := cmp.Or(d.Entry, d.PhaseAssignmentEntry)
 	retro := d.RetroRun != 0
 	phaseEntry := !retro && d.PlanTask != "" && entry > 0
-	refreshCopy := !d.StartAt.Set() && !d.NewsOnly && strings.HasPrefix(own, "Working copy: branch ") &&
+	refreshCopy := !d.HasBranchStart(c.Role) && !d.NewsOnly && strings.HasPrefix(own, "Working copy: branch ") &&
 		(retro || (phaseEntry && d.Phase != ""))
 	var target *taskTextDelivery
 	if phaseEntry || refreshCopy {
@@ -192,7 +192,7 @@ func withCurrentWorkerText(ctx context.Context, tx pgx.Tx, records record.Store,
 		if place, ok := branchBriefPlace(active, steps, run, target.phase); ok {
 			var own *record.PullRequest
 			branch := claim.IssueBranch(issue.Key)
-			if step, ok := record.StepAt(steps, place); ok && step.Role == string(claim.RoleImplementer) &&
+			if step, ok := record.StepAt(steps, place); ok && step.Type == stepplan.TypeImplementation &&
 				active.BranchOf(issue.Key) == branch && !record.OnNextChange(*issue) {
 				own, err = records.PullRequestRowOnBranch(ctx, tx, issue.Key, branch)
 				if err != nil {

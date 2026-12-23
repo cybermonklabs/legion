@@ -383,14 +383,9 @@ type Delivery struct {
 	// promptResulted), so a send refused before then records nothing, and a task the issue
 	// has left is dropped before it. A task of no step's agent — an operator's own, a resume — carries "".
 	Agent plan.AgentID
-	// StartAt is where the role this task goes to starts its working copy at the issue's branch
-	// before it changes a file: every phase task of a next change's generation, whose start row
-	// names the issue's branch, the base the branch moved to and the merged head
-	// (RequestDeliver.StartAt). Every send of the task opens with the command the role runs for it
-	// (workingCopyLine), and the send itself changes no working copy. The zero value is a task that
-	// starts nothing: every other task. It is the delivery's own column
-	// (pending_task_deliveries.start_at), so a restart between the queue and the send still carries
-	// the command.
+	// StartAt gives an implementation step the command to prepare the issue's branch for a
+	// next change. It is stored in pending_task_deliveries.start_at, so a restart preserves it.
+	// Older rows can name a start for a reader, but HasBranchStart does not give it the command.
 	StartAt StartAt
 }
 
@@ -403,16 +398,32 @@ type Delivery struct {
 // reaches once a fetch has moved the branch off it, is not named as work left behind
 // (workspace.StartAtBranch). A Bookmark of "" is no start.
 type StartAt struct {
-	Bookmark   string `json:"bookmark"`
-	Base       string `json:"base"`
-	MergedHead string `json:"mergedHead"`
+	Bookmark           string `json:"bookmark"`
+	Base               string `json:"base"`
+	MergedHead         string `json:"mergedHead"`
+	ImplementationRole bool   `json:"implementationRole,omitempty"`
+}
+
+// RolePreparesNextChange permits the built-in implementer and a recorded custom implementation
+// role. A saved delivery from before the role mark cannot give a reader the writer's command.
+func RolePreparesNextChange(role claim.Role, implementationRole bool) bool {
+	return role == claim.RoleImplementer || (implementationRole && claim.IsPlanRoleName(role))
+}
+
+// HasBranchStart reports whether this delivery gives its worker the next-change command.
+func (d Delivery) HasBranchStart(claimRole claim.Role) bool {
+	role := d.Role
+	if role == "" {
+		role = claimRole
+	}
+	return d.Phase != "" && d.StartAt.Set() && RolePreparesNextChange(role, d.StartAt.ImplementationRole)
 }
 
 // Set is whether s names a start at all.
 func (s StartAt) Set() bool { return s.Bookmark != "" }
 
-// workingCopyLine gives each phase role one command. Only a binary whose help lists --from
-// can prepare the branch on origin. The fallback can start only if origin needs no move.
+// workingCopyLine tells an implementation step how to open its copy on the issue's branch.
+// Only a binary whose help lists --from can prepare origin. The fallback cannot move origin.
 func workingCopyLine(d Delivery) string {
 	if d.Phase == "" || !d.StartAt.Set() {
 		return ""
@@ -679,7 +690,10 @@ func (d Delivery) message(c Claim) (string, sentences) {
 	if d.ProviderErrorNote != "" {
 		prefix += d.ProviderErrorNote + "\n\n"
 	}
-	return workingCopyLine(d) + prefix + text, carried
+	if d.HasBranchStart(c.Role) {
+		prefix = workingCopyLine(d) + prefix
+	}
+	return prefix + text, carried
 }
 
 // HashBootToken is the one hash a boot token is stored and looked up by. A launch mints the token
@@ -1651,7 +1665,9 @@ func unsentNews(d Delivery) bool { return len(d.News) > 0 && len(d.Carried) == 0
 // restart that left such a task pending sends it again under the same id, which the shim answers
 // without a second turn where an earlier daemon's prompt of it did reach the agent: of the two
 // faults, that is the one that loses nothing.
-func unsentStart(d Delivery) bool { return d.StartAt.Set() && d.DeliveredAt.IsZero() }
+func unsentStart(d Delivery, role claim.Role) bool {
+	return d.HasBranchStart(role) && d.DeliveredAt.IsZero()
+}
 
 // unacknowledgedLook says whether d is a production check look task that no prompt of its own
 // carried to an acknowledgement (DeliveredAt is zero). A restart that left such a task pending
@@ -1672,7 +1688,7 @@ func unacknowledgedLook(d Delivery) bool { return d.CheckLook.Look > 0 && d.Deli
 // turn for the task, which goes again: a resend loses nothing, and the shim answers one its prompt
 // already reached from its record.
 func (m *Machine) askFirstNeverTakes(ctx context.Context, d Delivery) bool {
-	if m.asksRoot(d) || unsentNews(d) || unsentStart(d) || unacknowledgedLook(d) {
+	if m.asksRoot(d) || unsentNews(d) || unsentStart(d, m.claim.Role) || unacknowledgedLook(d) {
 		return true
 	}
 	if d.Phase == "" || !d.DeliveredAt.IsZero() {

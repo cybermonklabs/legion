@@ -71,8 +71,8 @@ type factOfB struct {
 // stand after it as they stood before it, while b stands where the fact leaves it. Each pull request
 // fact names b's pull request #45 by its number or its branch. The rows are each kind of
 // Engine.apply that names a task so: a completion, a phase worker's and the owner's move back, a
-// sign-off, a retry and an escalation, a failed claim, the operator's restart of a claim, the end
-// of a join, each fact of a pull request, and a stop.
+// sign-off, a retry and an escalation, a failed claim, the operator's restart of a claim, a
+// retired preparation result and its independent recovery, each fact of a pull request, and a stop.
 //
 // The fault it catches is a handler that reads the issue's own standing, the phase its tasks derive,
 // rather than the task its fact names (its control: the review's handler reads the task that stands
@@ -142,7 +142,7 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 			fact: func(*testing.T, *pgxpool.Pool, *Engine) intake.Fact {
 				return intake.RestartPhase{Issue: "LEGION-208", Role: claim.RoleReviewer}
 			}, state: record.TaskRunning, place: stepPlace(2)},
-		{name: "the end of branch preparation", at: phase.Reviewing, a: aReviewing,
+		{name: "a retired preparation result and recovery of its saved wait", at: phase.Reviewing, a: aReviewing,
 			b: running("b", []string{"reviewer"}, []claim.Agent{"reviewer-2"}, 1),
 			prepare: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 				const key = "LEGION-208"
@@ -236,11 +236,16 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 			apply := applyFacts
 			_, isJoin := fact.(intake.TaskJoined)
 			if isJoin {
-				// A join fact must end its own wait, without the fixture completing it.
+				// The retired preparation result makes no start. The core owns this recovery.
 				apply = applyFactsRaw
 			}
 			if result := apply(t, pool, engine)("fact-of-b", fact); result.Refusal != nil || result.Unspent {
 				t.Fatalf("%s = %+v (refusal %+v), want it spent with no refusal", row.name, result, result.Refusal)
+			}
+			if isJoin {
+				assertWaits(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(1), record.StepWaitJoin)
+				assertNothingStarted(t, pool, root.Key, "b", stepPlace(1))
+				settleOnce(t, pool, engine, root.Key)
 			}
 			if after := keptOf(t, pool, engine, "a"); !reflect.DeepEqual(after, before) {
 				t.Fatalf("after %s, which names b, a stands %+v, want %+v: a fact of b moves b alone", row.name, after, before)

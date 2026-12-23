@@ -646,9 +646,9 @@ func MergingTaskOf(tasks []PlanTask) (string, bool) {
 	return merging, merging != ""
 }
 
-// Implements reports whether the task has an implementation step. The implementer opens its pull
-// request. Without an implementation step, the daemon prepares the branch and opens its pull
-// request if the branch is ahead of the base, and the task's owner does its retro (OwnersRetro).
+// Implements reports whether the task has an implementation step. The implementer prepares
+// its branch and opens its pull request. A task without implementation has an owner's retro
+// (OwnersRetro).
 func (p StoredPlan) Implements(id string) bool {
 	return implements(p.Steps[id])
 }

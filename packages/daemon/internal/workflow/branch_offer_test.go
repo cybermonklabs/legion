@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -46,6 +47,21 @@ func TestAFirstPlannerReadsItsImplementingTasksPinnedInputs(t *testing.T) {
 	holds(t, "planner", text, `git -C "$LEGION_WORKSPACE" show <revision>`)
 	lacks(t, "planner", text, "newer-head-a", "legion/LEGION-208.b", "legion working-copy",
 		"workspace add", "git/refs", "Merge each listed commit", "push the result")
+}
+
+func TestACustomImplementationStepCanPrepareItsTaskCopy(t *testing.T) {
+	issue := record.Issue{Key: joinTextKey, Title: "root", DefaultBranch: "main", Repo: "acme/widgets"}
+	stored := wordsPlan(t, map[string]string{"a": "implementer reviewer", "b": "coder implementer reviewer"},
+		textTask{id: "a"}, textTask{id: "b", needs: []string{"a"}})
+	stored.Version.Source = record.PlanSourceOwner
+	stored.Steps["b"][0].Type = plan.TypeImplementation
+	stored.Tasks[0].State = record.TaskPassed
+	stored.Tasks[1].JoinedInputs = map[string]string{"a": "head-a"}
+	text := branchOfferText(t, issue, stored, stepPlace(1))
+	taskAfterCopyOffer(t, "coder", text,
+		"Working copy: branch legion/LEGION-208.b, directory /work/LEGION-208.b.\n",
+		"`legion working-copy --branch legion/LEGION-208.b --from head-a`")
+	lacks(t, "coder", text, "read-only inspection")
 }
 
 func TestTheDefaultPlannerGetsNoBranchPreparationOffer(t *testing.T) {

@@ -289,7 +289,7 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 		marks.readmission = readmissionIn(ctx, s.issue.Key)
 	}
 	start := startRequest(s, role, worker, task, entry, marks)
-	start.StartAt = startAtOf(s)
+	start.StartAt = startAtOf(s, role)
 	return startOrOwe(ctx, tx, e.store, e.cfg.SlotRule, s.issue, start, e.now(), move, s.plan)
 }
 
@@ -321,26 +321,27 @@ func readmissionIn(ctx context.Context, issue string) *record.Readmission {
 	return nil
 }
 
-// startAtOf is where a start of s's step begins its worker's working copy (started's rule): the
-// issue's branch, which the merge it starts from moved (nextChangeStartAt), for every start of an
-// issue on a next change, and none otherwise, a change whose run before merged nothing in the
-// issue's own repository among them. The worker starts the working copy there itself, with the
-// `legion working-copy` line its task carries. A copy already on the branch does not move, so
-// every start of the generation can name it. The branch is
-// legion/<KEY>, the issue's own, and the merge is the newest merge of the run the change left in
-// that repository (record.Issue.NextChangeStart), never the merge snapshot, which can be a linked
-// merge of another repository. So only a start on the issue's own branch names it: a run with no
-// plan rows, which every next change is until a plan of its generation is registered, and a task of
-// a plan that holds the issue's branch (Walk.Branch). The start of a task on a branch of its own
-// starts that branch from its needs' work (record.TaskBranch), in a working copy of its own, and
-// names none, so the start at the branch and the head it fills
-// (record.Store.FillNextChangeStartHead) are the issue's working copy's alone.
-func startAtOf(s TaskScope) *record.StartAt {
+// startAtOf gives an implementation step on the issue's own branch the instruction
+// to prepare it. A separate task branch starts from its own inputs. The starting merge comes
+// from the issue's own repository (record.Issue.NextChangeStart), not from a linked repository.
+func startAtOf(s TaskScope, role claim.Role) *record.StartAt {
 	issue := s.issue
-	if s.walk.Branch != "" && s.walk.Branch != claim.IssueBranch(issue.Key) {
+	if !record.OnNextChange(issue) || (s.walk.Branch != "" && s.walk.Branch != claim.IssueBranch(issue.Key)) {
 		return nil
 	}
-	return nextChangeStartAt(issue)
+	var implementationRole bool
+	if role != claim.RoleImplementer {
+		step, ok := record.StepAt(s.walk.Steps, s.walk.Place)
+		implementationRole = ok && step.Role == string(role) && step.Type == plan.TypeImplementation
+		if !implementationRole {
+			return nil
+		}
+	}
+	at := nextChangeStartAt(issue)
+	if at != nil {
+		at.ImplementationRole = implementationRole
+	}
+	return at
 }
 
 // startRequest is the start of role's worker on s's step, at entry, with task and the marks of its

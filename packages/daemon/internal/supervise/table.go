@@ -1045,10 +1045,8 @@ type RequestDeliver struct {
 	// gives way to a task of an entry while no turn has taken it (Machine.supersedes), since the
 	// start of an entry carries the same news itself.
 	NewsOnly bool
-	// StartAt is where the role this task goes to starts its working copy at the issue's branch
-	// before it changes a file: the issue's branch, the base it moved to and the merged head, on
-	// every phase task of a next change's generation (record.SuperviseRequest.StartAt). Every other
-	// task names none (Delivery.StartAt, workingCopyLine).
+	// StartAt tells an implementation step to prepare the issue's branch for a next change
+	// (record.SuperviseRequest.StartAt). Other new requests leave it empty.
 	StartAt StartAt
 	// ResumesNothing marks the daemon's own task that carries no ID and is no operator's: the
 	// controller keeper's start message (internal/daemon's controllerKeeper.ready). A suspended
