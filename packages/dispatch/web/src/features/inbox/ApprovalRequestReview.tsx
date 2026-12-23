@@ -247,7 +247,7 @@ export function ApprovalRequestReview({
 }): ReactNode {
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
-  const refusalSurface = useRefusalSurface();
+  const refusalSurface = useRefusalSurface("request");
   const formRefusalKey = requestRefusalKey(ask.id);
   const versions = formRefusalVersionsOf(ask);
   const formRefusal = useFormRefusal(formRefusalKey, versions);

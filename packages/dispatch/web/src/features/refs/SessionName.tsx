@@ -4,7 +4,7 @@ import {
   sessionLabel,
   shortSessionId,
 } from "@legion/contracts/actor-label";
-import type { MouseEventHandler, ReactNode } from "react";
+import { type MouseEventHandler, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 import type { Actor } from "../../api/types";
 import { relativeTimeLabel } from "../../components/list/relative-time";
@@ -229,14 +229,94 @@ function AgentStateMark({
   );
 }
 
+/** Measure against uncut boxes, including the ellipsis in the run's own font. A hidden word
+ *  keeps its box, so narrowing and widening always measure the same text. */
+function WordCutName({ text }: { text: string }): ReactNode {
+  const runRef = useRef<HTMLSpanElement>(null);
+  const ellipsisRef = useRef<HTMLSpanElement>(null);
+  const [cut, setCut] = useState<{ end: number; width: number }>();
+
+  useLayoutEffect(() => {
+    if (text === "") return;
+    const run = runRef.current;
+    const ellipsis = ellipsisRef.current;
+    if (run === null || ellipsis === null) return;
+    const read = () => {
+      const { left, right, width } = run.getBoundingClientRect();
+      if (width === 0) return;
+      const last = run.lastElementChild;
+      if (last === null || last.getBoundingClientRect().right <= right) {
+        setCut(undefined);
+        return;
+      }
+      const edge = right - ellipsis.getBoundingClientRect().width;
+      let end = 0;
+      let drawnWidth = 0;
+      for (let word = ellipsis.nextElementSibling; word !== null; word = word.nextElementSibling) {
+        const wordEnd = word.getBoundingClientRect().right;
+        if (wordEnd > edge) break;
+        drawnWidth = wordEnd - left;
+        end++;
+      }
+      setCut((previous) =>
+        previous?.end === end && previous.width === drawnWidth
+          ? previous
+          : { end, width: drawnWidth }
+      );
+    };
+    read();
+    const sizes = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(read);
+    sizes?.observe(run);
+    document.fonts?.addEventListener("loadingdone", read);
+    return () => {
+      sizes?.disconnect();
+      document.fonts?.removeEventListener("loadingdone", read);
+    };
+  }, [text]);
+
+  return (
+    <span
+      className="relative min-w-0 overflow-hidden whitespace-nowrap"
+      data-name-cut=""
+      ref={runRef}
+    >
+      <span
+        aria-hidden="true"
+        className={`absolute top-0 before:content-['…'] ${cut === undefined ? "invisible" : ""}`}
+        ref={ellipsisRef}
+        style={{ left: cut?.width ?? 0 }}
+      />
+      {text.split(/(\s+)/u).map((part, index) =>
+        index % 2 === 1 || part === "" ? (
+          part
+        ) : (
+          <span
+            className={
+              cut !== undefined && index / 2 >= cut.end
+                ? "inline-block [clip-path:inset(50%)]"
+                : "inline-block"
+            }
+            // The run's parts are stateless boxes tied to positions in the title.
+            key={index}
+          >
+            {part}
+          </span>
+        )
+      )}
+    </span>
+  );
+}
+
 export function SessionAgentName({
   className,
+  cutNameByWords = false,
   inline,
   stateWords,
   subject,
   variant,
 }: {
   className: string | undefined;
+  cutNameByWords?: boolean;
   inline: boolean | undefined;
   stateWords?: AgentStateWords;
   subject: SessionRef;
@@ -259,6 +339,7 @@ export function SessionAgentName({
   const state = registry.state(sessionId);
   const linkClass = tooltips ? LINK_CLASS : PAGE_LINK_CLASS;
   const to = buildAgentLivePath({ left: sessionId, right: null });
+  const cutLink = cutNameByWords && variant.kind !== "control" && variant.kind !== "static";
 
   let named: ReactNode;
   let liveLink: ReactNode = null;
@@ -278,18 +359,18 @@ export function SessionAgentName({
   } else if (variant.kind === "static") {
     named = shownName;
   } else {
-    // No `aria-label`: the link is named by its visible name, and the attribution after it is
-    // read once, as text. Inside a sentence it is underlined, as every other inline link of the
-    // app is: the link blue alone does not reach 3:1 against the text around it in dark, so
-    // colour on its own would be the only thing marking it a link (axe's `link-in-text-block`).
+    // The link is named by its text unless its one-line run also draws the attribution.
+    // In a sentence, an underline distinguishes its link text from the words around it.
     named = (
       <WorkspaceLink
-        className={inline ? `${linkClass} dispatch-inline-link underline` : linkClass}
+        aria-description={cutLink && attribution !== "" ? attribution.trim() : undefined}
+        aria-label={cutLink ? name : undefined}
+        className={`${inline ? `${linkClass} dispatch-inline-link underline` : linkClass}${cutLink ? " inline-flex min-w-0 max-w-full" : ""}`}
         onClick={variant.onNavigate}
         replace={variant.replace === true}
         to={to}
       >
-        {shownName}
+        {cutLink ? <WordCutName text={`${name}${attribution}`} /> : shownName}
       </WorkspaceLink>
     );
   }
@@ -303,7 +384,7 @@ export function SessionAgentName({
   // agent nothing names, only what follows it carries the mark.
   return (
     <span
-      className={className === undefined ? AGENT_SPAN_CLASS : `${AGENT_SPAN_CLASS} ${className}`}
+      className={`${className === undefined ? AGENT_SPAN_CLASS : `${AGENT_SPAN_CLASS} ${className}`}${cutLink ? " inline-flex max-w-full items-center" : ""}`}
       data-agent-name={sessionId}
       data-agent-state={state}
       title={tooltips && name === shortSessionId(sessionId) ? sessionId : undefined}
@@ -311,7 +392,7 @@ export function SessionAgentName({
     >
       <AgentStateMark lastSeen={registry.lastSeen(sessionId)} state={state} words={stateWords} />
       {named}
-      {variant.kind === "control" && attribution !== "" ? (
+      {cutLink ? null : variant.kind === "control" && attribution !== "" ? (
         <span
           data-agent-attribution=""
           {...(fallbackMark === undefined ? undefined : page?.authorText)}

@@ -80,7 +80,7 @@ import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { heldSends } from "../conversation/held-sends";
 import { agentSend } from "../conversation/held-sends-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
-import { issueAsk, mockAskReads } from "../inbox/inbox-fixture";
+import { cardIssue, issueAsk, mockAskReads } from "../inbox/inbox-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
 import { useDialog } from "../shell/useDialog";
@@ -248,6 +248,7 @@ function mockDispatch({
     listAgentStates,
     spyOn(api, "listAgentMessages").mockImplementation(async () => messages()),
     spyOn(api, "getMyAgentState").mockResolvedValue(agentState),
+    spyOn(api, "getIssue").mockImplementation(async (key) => cardIssue(key)),
     spyOn(api, "listIssues").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
     putAgentState

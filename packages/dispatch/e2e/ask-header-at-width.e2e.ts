@@ -16,22 +16,16 @@ import {
   requestApproval,
   withOpenedAsk,
 } from "./api";
-import {
-  drawnField,
-  expectNarrowCard,
-  firstLine,
-  lastLine,
-  readAtHostWidth,
-} from "./ask-header-reader";
+import { drawnField, firstLine, lastLine, readAtHostWidth } from "./ask-header-reader";
 import {
   ANSWERED_BLOCK,
   ASK_BODY_WIDE,
   asker,
-  CARD_HEADER,
   planner,
   resetToPlanner,
   seedAnsweredBlock,
 } from "./ask-header-rows";
+import { recordClipboard } from "./clipboard";
 import { documentEditor, marginCard } from "./editor";
 import { askCard, dragDividerTo, headControls, inboxPane, selectRow } from "./inbox-pane";
 import { asSession, replyRowId } from "./inbox-threads";
@@ -48,10 +42,10 @@ import { asUser } from "./users";
  * 1280 px document, the Inbox card on an iPhone 13, a closed issue's answered block at 1280, 1024,
  * 768 and 390 px, and the same block in the Inbox's narrowest reading pane. Each holds there the
  * shared geometry checks that file's head names.
- * Card readings also hold its ordered groups, with a single-line asker/session group and time
- * on that group's line or its single next line. Where `Drawn.kindAboveQuestion` is set, they
- * also check the kind/question/bullet guard. Each row holds what that width draws: the layout
- * the row's width picks, the line each part stands on, and the block's height against `main`'s.
+ * The framed cards read their head, provenance and question or record separately. Copy reference
+ * lives in the framed head's More menu; the standalone read-only decision block keeps its own
+ * inline control and its measured line and height bounds.
+ * The four framed case names keep their original replay selectors despite that control move.
  * The one row that reads no header, "on a phone the empty
  * Request changes reason box and the empty answer box are each two of their lines tall", reads
  * the content height of the empty reason box and of the empty answer box on an iPhone 13, against
@@ -195,7 +189,7 @@ test("a read-only decision block's header is one wrapping row where its line fit
 test("a closed issue's answered block in the narrowest reading pane draws its time clear of its copy control, and the control inside its header", async ({
   browser,
 }) => {
-  const { blockAsk, issue } = await seedAnsweredBlock();
+  const { answeredAt, blockAsk, issue } = await seedAnsweredBlock();
   // The asker's reply under the reader's answer keeps the ask's thread in the reader's Inbox as
   // a Reply row after the close, and the pane opens a decision block's thread in its document.
   await createComment(issue.key, { ask_id: blockAsk.id, body: "Left it is." }, asker);
@@ -203,6 +197,7 @@ test("a closed issue's answered block in the narrowest reading pane draws its ti
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    const copied = await recordClipboard(page);
     // The pane is narrowest at the split width, where the list gives way first.
     await page.setViewportSize({ height: 900, width: SPLIT_WIDTH });
     await page.goto("/");
@@ -217,15 +212,39 @@ test("a closed issue's answered block in the narrowest reading pane draws its ti
       "aria-valuenow",
       (await divider.getAttribute("aria-valuemax")) ?? "no largest value"
     );
-    const header = inboxPane(page).locator(
-      '[data-dispatch-ask-block="decide"] header[data-ask-header]'
-    );
-    await expect(header.locator("[data-dispatch-ask-answered]")).toBeVisible();
-    await expect
-      .poll(() => blockLayout(header), {
-        message: "the block header in the narrowest reading pane",
-      })
-      .toMatchObject(BLOCK_HEADER_ROWS);
+    const card = inboxPane(page).locator(`[data-ask-card="${blockAsk.id}"]`);
+    const record = card.locator(`[data-ask-record="${blockAsk.id}"]`);
+    const answer = record.locator("[data-ask-record-row]");
+    await expect(answer).toContainText("Answered by alice");
+    const answeredTime = answer.locator("time");
+    await expect(answeredTime).toBeVisible();
+    await expect(answeredTime).toHaveAttribute("datetime", answeredAt);
+    const options = record.getByRole("list", { exact: true, name: "Options" });
+    await expect(options.getByRole("listitem")).toHaveCount(2);
+    await expect(options.getByText("Left", { exact: true })).toBeVisible();
+    await expect(options.getByText("Right", { exact: true })).toBeVisible();
+    await expect(
+      options
+        .getByRole("listitem")
+        .filter({ has: page.getByText("Left", { exact: true }) })
+        .getByRole("img", { exact: true, name: "Selected" })
+    ).toBeVisible();
+    const link = record.getByRole("link", { exact: true, name: "Open in document" });
+    await expect(link).toHaveAttribute("href", `/issues/${issue.key}/spec#b-decide`);
+    await expect(
+      record
+        .getByRole("textbox", { exact: true, name: "Document editor" })
+        .getByText("Which way?", { exact: true })
+    ).toBeVisible();
+    await cardCopyAtWidth(card, {
+      author: planner,
+      at: blockAsk.created_at,
+      body: record,
+      copied,
+      firstControl: record.getByRole("button", { exact: true, name: "Change answer" }),
+      kind: "decision",
+      reference: `dispatch://${issue.key}/ask/${blockAsk.id}`,
+    });
   } finally {
     await alice.close();
   }
@@ -300,58 +319,199 @@ async function expectTurnLine(
     await expect(line, `${name}: the card's turn line`).toContainText(turn);
     return;
   }
-  await expect(card.locator("[data-ask-header]").first()).toBeVisible();
+  await expect(card.locator("[data-ask-card-head]")).toBeVisible();
   await expect(line, `${name}: the card draws a turn line on the reader's own turn`).toHaveCount(0);
 }
 
-/** An ask card's header at the width its host draws it, read as every sweep reads it: the body
- *  width that picks its layout, the viewport's width, whether the copy control shares the
- *  label's line, and whether the asker's name is drawn whole. Below `ASK_BODY_WIDE`, the label
- *  and copy control stand on the first line and provenance on the second, with a one-line name.
- *  The time uses its long form from that width and its short form below it. */
-async function cardLine(card: Locator, name: string) {
-  await expect(card.locator("[data-ask-header] [data-copy-ref] button")).toBeVisible();
-  const viewport = card.page().viewportSize();
-  if (viewport === null) throw new Error("the page has no viewport");
-  const reading = await readAtHostWidth(card.locator("[data-ask-header]").first(), {
-    ...CARD_HEADER,
-    fields: { ...CARD_HEADER.fields, name: `[data-ask-card-asked] [title="${name}"]` },
+type CardBox = { x: number; y: number; width: number; height: number };
+
+/** Keep layout comparisons in card coordinates: pressing an off-screen menu may scroll a pane
+ *  without moving any of its contents relative to the card. */
+async function cardBoxes<Name extends string>(
+  card: Locator,
+  parts: Readonly<Record<Name, Locator>>
+): Promise<Readonly<Record<Name, CardBox>>> {
+  const frame = await card.boundingBox();
+  if (frame === null) throw new Error("the selected ask card is not drawn");
+  const boxes = await Promise.all(
+    (Object.keys(parts) as Name[]).map(async (name) => {
+      const box = await parts[name].boundingBox();
+      if (box === null) throw new Error(`the card does not draw ${name}`);
+      return [name, { ...box, x: box.x - frame.x, y: box.y - frame.y }] as const;
+    })
+  );
+  return Object.fromEntries(boxes) as Readonly<Record<Name, CardBox>>;
+}
+
+function expectUnmoved(
+  before: Readonly<Record<string, CardBox>>,
+  after: Readonly<Record<string, CardBox>>,
+  action: string
+): void {
+  for (const [name, was] of Object.entries(before)) {
+    const is = after[name];
+    if (is === undefined) throw new Error(`${action} hid ${name}`);
+    for (const edge of ["x", "y", "width", "height"] as const) {
+      expect(Math.abs(is[edge] - was[edge]), `${action}: ${name} ${edge}`).toBeLessThanOrEqual(1);
+    }
+  }
+}
+
+/** Check the drawn head, byline and body before opening More, and check their boxes again
+ *  while the menu is open and while its Copy reference confirmation is drawn. */
+async function cardCopyAtWidth(
+  card: Locator,
+  {
+    at,
+    author,
+    body,
+    copied,
+    firstControl,
+    kind,
+    reference,
+  }: {
+    at: string;
+    author: FakeSession;
+    body: Locator;
+    copied: () => Promise<string[]>;
+    firstControl: Locator;
+    kind: "question" | "decision";
+    reference: string;
+  }
+) {
+  const head = card.locator(":scope > div > [data-ask-card-head]");
+  const more = head
+    .locator("[data-ask-more]")
+    .and(head.getByRole("button", { name: /^More(?: for .+)?$/ }));
+  await expect(more).toBeVisible();
+  await expect(more).toHaveAttribute("aria-expanded", "false");
+  await expect(head.locator("[data-copy-ref] button").filter({ visible: true })).toHaveCount(0);
+  await expect(head.locator("[data-ask-kind]")).toHaveAttribute("data-ask-kind", kind);
+
+  const bodySlot = kind === "question" ? ":scope > div > [data-ask-body]" : ":scope > div";
+  const byline = card.locator(`${bodySlot} > [data-ask-byline]`);
+  const name = byline.locator("[data-ask-asker-name]");
+  await expect(name).toHaveText(author.title);
+  await expect(name).toHaveAttribute("title", `${author.title} · ${author.session_id}`);
+  const time = byline.locator("[data-byline-time] time");
+  await expect(time).toHaveAttribute("datetime", at);
+  await expect(time).toBeVisible();
+  await expect(body).toBeVisible();
+  await expect(firstControl).toBeVisible();
+
+  const headLayout = await readAtHostWidth(head, {
+    fields: {
+      kind: "[data-ask-kind]",
+      more: "[data-ask-more]",
+      priority: "[data-ask-head-priority] button",
+      status: "[data-ask-head-status]",
+      ...(kind === "question" ? { urgency: "[data-ask-head-urgency]" } : {}),
+    },
+    lines: [[0, 1, 2]],
+    row: "[data-ask-card-head]",
+    sized: "[data-ask-card]",
   });
-  const copy = drawnField(reading, "copy");
-  const label = drawnField(reading, "label");
-  const asker = drawnField(reading, "name");
-  if (reading.row === null) {
-    throw new Error(`the card draws no first line's end: ${reading.failures.join("; ")}`);
+  const provenance = await readAtHostWidth(byline, {
+    fields: {
+      asked: "[data-byline-asked]",
+      asker: "[data-ask-asker-name]",
+      avatar: "[data-ask-avatar]",
+      live: '[data-byline-name] a[aria-label^="Open live conversation"]',
+      time: "[data-byline-time] time",
+    },
+    row: "[data-byline-line]",
+  });
+  expect(headLayout.failures, "the head's parts fit without overlap").toEqual([]);
+  expect(provenance.failures, "the byline's parts fit without overlap").toEqual([]);
+  const kindField = drawnField(headLayout, "kind");
+  expect(firstLine(kindField), "kind is in the head's first row").toBe(0);
+  const moreField = drawnField(headLayout, "more");
+  expect(moreField.lines, "More stays on the status line").toEqual(
+    drawnField(headLayout, "status").lines
+  );
+  const asker = drawnField(provenance, "asker");
+  const live = drawnField(provenance, "live");
+  const asked = drawnField(provenance, "asked");
+  const when = drawnField(provenance, "time");
+  expect(firstLine(live), "the live control stays with the asker's name").toBe(firstLine(asker));
+  if (asked.span.top >= asker.span.bottom - 1) {
+    expect(firstLine(asked), "asked takes the next line after the name").toBe(lastLine(asker) + 1);
+    expect(
+      Math.abs(asked.span.left - asker.span.left),
+      "asked aligns with the name"
+    ).toBeLessThanOrEqual(1);
+  } else {
+    expect(asked.span.left, "asked follows the name and live control").toBeGreaterThanOrEqual(
+      Math.max(asker.span.right, live.span.right) - 1
+    );
   }
-  if (reading.width < ASK_BODY_WIDE) {
-    expectNarrowCard(reading, name);
-  }
-  return {
-    askerWhole: asker.drawn >= asker.whole - 0.5,
-    body: reading.width,
-    copyOnLabelLine: copy.lines.includes(firstLine(label)),
-    failures: reading.failures,
-    viewport: viewport.width,
-  };
+  expect(when.lines, "the time stays with asked").toEqual(asked.lines);
+  expect(when.textLines, "the time is not cut into two lines").toBe(1);
+  expect(when.span.left, "the time is clear of asked").toBeGreaterThanOrEqual(asked.span.right - 1);
+  expect(
+    Math.min(moreField.span.right, when.span.right) <=
+      Math.max(moreField.span.left, when.span.left) + 1 ||
+      when.span.top >= moreField.span.bottom - 1,
+    "the time is clear of More"
+  ).toBe(true);
+
+  const parts = { body, byline, firstControl, head, more, name, time };
+  const before = await cardBoxes(card, parts);
+  expect(provenance.head.top, "provenance follows the head").toBeGreaterThanOrEqual(
+    headLayout.head.bottom - 1
+  );
+  expect(before.body.y, "the question or record follows provenance").toBeGreaterThanOrEqual(
+    before.byline.y + before.byline.height - 1
+  );
+  expect(
+    Math.abs(before.body.width - before.byline.width),
+    "the body keeps its full width"
+  ).toBeLessThanOrEqual(1);
+  await expect(card.locator("[data-ask-bullet]")).toHaveCount(0);
+
+  const writes = await copied();
+  await more.click();
+  const menu = head.locator("[data-ask-more-menu]");
+  const copy = menu.getByRole("menuitem", { exact: true, name: `Copy reference ${reference}` });
+  await expect(copy).toBeVisible();
+  expectUnmoved(before, await cardBoxes(card, parts), "opening More");
+  expect(await copied(), "opening More writes nothing").toEqual(writes);
+  const beforeCopy = await cardBoxes(card, { ...parts, copy, menu });
+  await copy.click();
+  await expect.poll(copied).toEqual([...writes, reference]);
+  const feedback = menu.locator('[data-copy-status="copied"]');
+  await expect(feedback).toHaveText("Copied");
+  await expect(copy.locator("[data-copy-mark]")).toBeVisible();
+  expectUnmoved(beforeCopy, await cardBoxes(card, { ...parts, copy, menu }), "copying");
+  await expect(feedback).toHaveCount(1);
+  await card.page().keyboard.press("Escape");
+  await expect(more).toHaveAttribute("aria-expanded", "false");
+  return { askerWhole: asker.drawn >= asker.whole - 0.5, bodyWidth: before.byline.width };
 }
 
 test("the Inbox card's copy control is on the label's line at the end of its first line, whoever's turn it is", async ({
   browser,
 }) => {
-  const { turns } = await seedTurns();
+  const { issue, turns } = await seedTurns();
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    const copied = await recordClipboard(page);
+    await page.setViewportSize({ height: 900, width: 1280 });
     await page.goto("/");
     for (const entry of turns) {
-      const { ask, asker: author, name } = entry;
+      const { ask, asker: author } = entry;
       const card = await askCard(page, ask.id);
       await expectTurnLine(card, entry);
-      const line = await cardLine(card, `${author.title} · ${author.session_id}`);
-      expect(line.failures, `${name}: the Inbox card's header at its own width`).toEqual([]);
-      // The reading pane at 1280 px draws a narrow, two-line header above the question; the
-      // copy control keeps the label's first line at every width the sweeps read.
-      expect(line.copyOnLabelLine, `${name}: the copy control is on the label's line`).toBe(true);
+      await cardCopyAtWidth(card, {
+        author,
+        at: ask.created_at,
+        body: card.locator("[data-ask-card-words]"),
+        copied,
+        firstControl: card.locator("[data-ask-answer]"),
+        kind: "question",
+        reference: `dispatch://${issue.key}/ask/${ask.id}`,
+      });
     }
   } finally {
     await alice.close();
@@ -365,22 +525,26 @@ test("the margin card's copy control is on the label's line, above the question'
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    const copied = await recordClipboard(page);
+    await page.setViewportSize({ height: 900, width: 1280 });
     await page.goto(`/issues/${issue.key}`);
     await page.getByRole("tab", { name: "Spec" }).click();
     for (const entry of turns) {
       const { ask, asker: author, name } = entry;
-      const card = marginCard(page, ask.id);
+      const card = marginCard(page, ask.id).locator(`[data-ask-card="${ask.id}"]`);
       await expectTurnLine(card, entry);
-      const line = await cardLine(card, `${author.title} · ${author.session_id}`);
-      expect(line.failures, `${name}: the margin card's header at its own width`).toEqual([]);
-      // The margin: an ask body under `ASK_BODY_WIDE`, with provenance on the second line.
-      // The viewport check does not pick that layout; it says this row reads the margin as a
-      // desktop reader does, at `md` or wider.
-      expect(line.viewport, `${name}: the viewport is md or wider`).toBeGreaterThanOrEqual(768);
-      expect(line.body, `${name}: the margin card's body is under 32rem`).toBeLessThan(
+      const { bodyWidth } = await cardCopyAtWidth(card, {
+        author,
+        at: ask.created_at,
+        body: card.locator("[data-ask-card-words]"),
+        copied,
+        firstControl: card.locator("[data-ask-answer]"),
+        kind: "question",
+        reference: `dispatch://${issue.key}/ask/${ask.id}`,
+      });
+      expect(bodyWidth, `${name}: the margin card's body is under 32rem`).toBeLessThan(
         ASK_BODY_WIDE
       );
-      expect(line.copyOnLabelLine, `${name}: the copy control is on the label's line`).toBe(true);
     }
   } finally {
     await alice.close();
@@ -404,32 +568,32 @@ async function textBox(field: Locator): Promise<{ content: number; line: number 
 test("on a phone the Inbox card's copy control is on the label's line above the question's words, the asker's name is drawn whole and the answer box is two lines tall, whoever's turn it is @phone", async ({
   browser,
 }) => {
-  const { turns } = await seedTurns();
+  const { issue, turns } = await seedTurns();
   const alice = await asUser(browser, "alice", devices["iPhone 13"]);
   try {
     const page = await alice.newPage();
+    const copied = await recordClipboard(page);
     await page.goto("/");
     for (const entry of turns) {
       const { ask, asker: author, name } = entry;
       const card = await askCard(page, ask.id);
       await expectTurnLine(card, entry);
-      const title = `${author.title} · ${author.session_id}`;
-      const line = await cardLine(card, title);
-      expect(line.failures, `${name}: the phone card's header at its own width`).toEqual([]);
-      // A phone: an ask body under `ASK_BODY_WIDE`, with kind/state/copy on the first line and
-      // provenance on the second. The viewport check identifies a phone, under `md`, where the
-      // copy control and the live link are 44 px touch boxes.
-      expect(line.viewport, `${name}: the viewport is under md`).toBeLessThan(768);
-      expect(line.body, `${name}: the phone card's body is under 32rem`).toBeLessThan(
+      const { askerWhole, bodyWidth } = await cardCopyAtWidth(card, {
+        author,
+        at: ask.created_at,
+        body: card.locator("[data-ask-card-words]"),
+        copied,
+        firstControl: card.locator("[data-ask-answer]"),
+        kind: "question",
+        reference: `dispatch://${issue.key}/ask/${ask.id}`,
+      });
+      expect(bodyWidth, `${name}: the phone card's body is under 32rem`).toBeLessThan(
         ASK_BODY_WIDE
       );
-      expect(line.copyOnLabelLine, `${name}: the copy control is on the label's line`).toBe(true);
-      await expect(card.locator(`[data-ask-header] [title="${title}"]`)).toHaveText(author.title);
-      // A name that fits its line is drawn whole. The agent's own title does not fit a phone's
-      // line beside the live link and the time, so it truncates there whatever the copy control
-      // does, and its tooltip holds it whole.
-      if (author === ledger) continue;
-      expect(line.askerWhole, `${name}: the asker's name is not cut short`).toBe(true);
+      // The short name fits; the long name keeps its full text and tooltip even where it wraps.
+      if (author !== ledger) {
+        expect(askerWhole, `${name}: the asker's name is not cut short`).toBe(true);
+      }
     }
     // The answer box draws two of its lines, its placeholder's two at a phone's width: the touch
     // floor's 44 px (`web/src/styles.css`) is one line, which cut the placeholder mid-line.

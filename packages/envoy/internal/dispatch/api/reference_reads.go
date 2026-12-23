@@ -113,6 +113,7 @@ type referenceRead struct {
 	Status     int             `json:"status"`
 	Body       json.RawMessage `json:"body" required:"true"`
 	RetryAfter string          `json:"retry_after,omitempty"`
+	noStore    bool
 }
 
 // listReferenceReads answers GET /api/v2/reference-reads, and the same row at its /api/v1 path:
@@ -174,6 +175,13 @@ func (s *server) listReferenceReads(w http.ResponseWriter, r *http.Request) {
 	if err := r.Context().Err(); err != nil {
 		accesslog.ClosedByClient(w, err)
 	}
+	// A batch must not store an answer its single read forbids caching, such as a private ask mark.
+	for _, member := range answers {
+		if member.noStore {
+			w.Header().Set("Cache-Control", "private, no-store")
+			break
+		}
+	}
 	WriteJSON(w, http.StatusOK, newPage(answers, listed.Total, pageQuery{Limit: listed.Limit, Offset: listed.Offset}))
 }
 
@@ -210,6 +218,7 @@ func (s *server) referenceRead(ctx context.Context, w http.ResponseWriter, r *ht
 		Status:     answer.status,
 		Body:       bytes.TrimSpace(answer.body.Bytes()),
 		RetryAfter: answer.header.Get("Retry-After"),
+		noStore:    strings.Contains(answer.header.Get("Cache-Control"), "no-store"),
 	}
 }
 

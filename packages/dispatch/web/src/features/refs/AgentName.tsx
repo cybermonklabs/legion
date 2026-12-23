@@ -65,6 +65,8 @@ type AgentNameProps = AgentSubject &
     className?: string;
     /** Inside a sentence: the link keeps its line box (`.dispatch-inline-link`, `styles.css`). */
     inline?: boolean;
+    /** Cut a session link at word boundaries on one line, without shortening its accessible name. */
+    cutNameByWords?: boolean;
     /** The words the session's state mark says, where its host words them (`AgentStateWords`):
      *  the issue page's box, on its target line and in its picker's agent rows
      *  (`RefPickerWords.marks`). With none, the mark's own (`SessionName.tsx`'s `STATE_WORDS`). */
@@ -132,6 +134,7 @@ export function AgentName(props: AgentNameProps): ReactNode {
     return (
       <SessionAgentName
         className={props.className}
+        cutNameByWords={props.cutNameByWords}
         inline={props.inline}
         stateWords={props.stateWords}
         subject={{ sessionId: props.sessionId, storedTitle: props.storedTitle }}
@@ -151,6 +154,7 @@ export function AgentName(props: AgentNameProps): ReactNode {
   return (
     <SessionAgentName
       className={props.className}
+      cutNameByWords={props.cutNameByWords}
       inline={props.inline}
       stateWords={props.stateWords}
       subject={{ actor }}
@@ -412,7 +416,6 @@ export function AgentParts({
   text?: (part: string, index: number) => ReactNode;
 }): ReactNode {
   return parts.map((part, index) => (
-    // biome-ignore lint/suspicious/noArrayIndexKey: the parts are one fixed sentence, in order.
     <Fragment key={index}>
       {typeof part === "string" ? (
         text === undefined ? (

@@ -419,10 +419,8 @@ test("the reading-pane row for an approval request with replies on its ask: each
       .poll(async () => ((await getAsk(seed.askId)).replies ?? []).map((reply) => reply.body))
       .toEqual([PERSON_REPLY, AGENT_REPLY, READER_REPLY]);
 
-    // The head's controls and the version stand as they were.
-    await expect(
-      pane.locator("header").getByRole("button", { exact: true, name: "Approve" })
-    ).toBeVisible();
+    // The request's controls and the version stand as they were.
+    await expect(pane.getByRole("button", { exact: true, name: "Approve" })).toBeVisible();
     await expect(drawn).toBeVisible();
   } finally {
     await alice.close();

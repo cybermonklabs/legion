@@ -20,7 +20,7 @@ import { api, issueStateRequest } from "../../api/client";
 import { anyPendingMutation } from "../../api/pending-writes";
 import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import type { UserState } from "../../api/types";
+import type { IssueDetails, UserState } from "../../api/types";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
@@ -42,6 +42,7 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { placeInView, whatScrolls } from "../doc/readers-place";
+import type { AskCardHead } from "../inbox/AskCard";
 import { writePin } from "../issue/pin-write";
 import { isPinnedConversation, stateForIssue } from "../issue/pins";
 import { useCommentActionQueue } from "../margin/useCommentActionQueue";
@@ -87,14 +88,18 @@ import { TabAgents, TabValuesContext, useTabValuesStore } from "./tab-values";
 import { useFollowLatest } from "./use-follow-latest";
 import { threadRepliesSendKey, threadReplySendKey, usePhoneThread } from "./usePhoneThread";
 
+export type ConversationIssue = Pick<
+  IssueDetails,
+  "closed_at" | "key" | "priority" | "priority_from" | "resolved_priority" | "status" | "title"
+>;
+
 interface ConversationTabProps {
   /** Every artifact on the issue by id - uploads and images as well as documents, which is
    *  what `IssuePage` has - and where each stands. A comment's anchor names one of them, and its
    *  link is built from it. */
   issueArtifacts: ReadonlyMap<string, IssueDocumentAddress>;
   focusItemId?: string;
-  isClosed: boolean;
-  issueKey: string;
+  issue: ConversationIssue;
   /** Called once, when the tab first places the reader at the newest card (`useFollowLatest`'s
    *  `onFirstPlacement`), before the parent's layout effects of that commit run. */
   onFirstPlacement?: () => void;
@@ -129,20 +134,20 @@ const FILTERS: readonly { readonly label: string; readonly value: ConversationFi
  *    list with its own composer at the foot; the list stays mounted under it, inert, and Back
  *    returns to it as it was.
  *
- * Memoized: the issue page draws it again at each answer of the issue read, every event of the
- * issue brings one, and the tab draws every card's wrapper again each time it renders. An answer
- * of the issue changes its props only where it changes what the tab shows of the issue: its key,
- * whether it is closed, its documents' places.
+ * Memoized. Ask turns receive only the issue fields their heads draw: an update to a field
+ * elsewhere on the issue does not redraw the cards.
  */
 export const ConversationTab = memo(function ConversationTab({
   issueArtifacts,
   focusItemId,
-  isClosed,
-  issueKey,
+  issue,
   onFirstPlacement,
   state,
   visible,
 }: ConversationTabProps): ReactNode {
+  const { closed_at: closedAt, key: issueKey, priority, status, title } = issue;
+  const { priority_from: priorityFrom, resolved_priority: resolvedPriority } = issue;
+  const isClosed = closedAt !== null;
   const queryClient = useQueryClient();
   // Every composer this tab shows names its send with `sendKey`, or beneath it: the docked one
   // with the key itself, the phone thread's composer and a thread card's inline reply beneath it
@@ -158,6 +163,14 @@ export const ConversationTab = memo(function ConversationTab({
   // Comments whose card's own reply the store holds, out or refused.
   const heldCardReplies = useHeldSendsUnder(threadRepliesSendKey(sendKey));
   const viewer = useQuery(whoAmIQuery());
+  // The page already reads the issue. Its cards use that answer for the shared head.
+  const issueHead = useMemo<Pick<AskCardHead, "issue" | "priority">>(
+    () => ({
+      issue: { key: issueKey, status, title },
+      priority: { priority, priority_from: priorityFrom, resolved_priority: resolvedPriority },
+    }),
+    [issueKey, priority, priorityFrom, resolvedPriority, status, title]
+  );
   // The four reads the list is built from, each the issue's whole set once it has answered: a
   // conversation is listed however old it is, which no window of the event log could promise.
   // The asks are a read of this tab's own: this tab draws each ask's thread and asks the list
@@ -661,6 +674,7 @@ export const ConversationTab = memo(function ConversationTab({
         comment !== undefined && commentActions.actionFailure?.id === comment.root.id
           ? commentActions.actionFailure
           : undefined,
+      askHead: item.kind === "ask" ? issueHead : undefined,
       current,
       currentReplyId: current ? focus?.replyId : undefined,
       editingCommentId: comment === undefined ? undefined : editingIn.get(comment.root.id),

@@ -12,6 +12,7 @@ import {
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { askWaitingOnPerson } from "../inbox/list-row";
 import type { AskHandOnWrite } from "../inbox/useAskHandOn";
+import { AgentName } from "../refs/AgentName";
 import { HandOnOutcome } from "./AskHandOn";
 import { AskAgent } from "./ask-agent";
 import { ASK_HAND_ON_WORDS, ASK_LINE_WORDS } from "./ask-body-words";
@@ -57,13 +58,25 @@ export function AskTurnLine({
 }): ReactNode {
   const tooltips = useTooltips();
   const waitingOnPerson = askWaitingOnPerson(ask) ?? "";
+  const cutSession =
+    agentNames === "live" &&
+    !handOn.pending &&
+    turnHolder !== null &&
+    turnHolder !== "you" &&
+    turnHolder.kind === "session";
   const turnLabel: ReactNode =
     turnHolder === null ? null : handOn.pending ? (
       ASK_HAND_ON_WORDS.handing_on
     ) : turnHolder !== "you" ? (
       <>
-        {`${ASK_LINE_WORDS.waiting_on} `}
-        <AskAgent actor={turnHolder} agentNames={agentNames} inline marks={marks} />
+        <span className={cutSession ? "shrink-0 whitespace-pre" : undefined}>
+          {`${ASK_LINE_WORDS.waiting_on} `}
+        </span>
+        {cutSession ? (
+          <AgentName actor={turnHolder} cutNameByWords inline />
+        ) : (
+          <AskAgent actor={turnHolder} agentNames={agentNames} inline marks={marks} />
+        )}
       </>
     ) : waitingOnPerson === "" || waitingOnPerson === viewer ? null : (
       <>
@@ -85,7 +98,15 @@ export function AskTurnLine({
         >
           {turnLabel === null ? null : (
             <span
-              className={`${tooltips ? (turnHolder === "you" ? "shrink-0" : "min-w-0 truncate") : "min-w-0 [overflow-wrap:anywhere]"} font-semibold ${tooltips ? textSecondaryOnSurface : ON_PAGE.muted}`}
+              className={`${
+                cutSession
+                  ? "flex min-w-0 items-center whitespace-nowrap"
+                  : tooltips
+                    ? turnHolder === "you"
+                      ? "shrink-0"
+                      : "min-w-0 truncate"
+                    : "min-w-0 [overflow-wrap:anywhere]"
+              } font-semibold ${tooltips ? textSecondaryOnSurface : ON_PAGE.muted}`}
               data-testid={`turn-${ask.id}`}
               {...marks?.pageChrome}
             >

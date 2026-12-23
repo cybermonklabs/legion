@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import { hasReadingPane, isPhone } from "./reading-pane";
+import { hasReadingPane } from "./reading-pane";
 import { clickExpandedControl, expandedState, settledState } from "./settled";
 
 /**
@@ -142,33 +142,29 @@ export async function askCard(page: Page, askId: string): Promise<Locator> {
   return inboxPane(page).getByTestId(`ask-${askId}`);
 }
 
-/** The open row's head: the box holding its controls - a question's priority, "Assign to me",
- *  its Snooze and the owner link beside them, a thread's Open page, copy button and Dismiss. In
- *  the pane at either width; on a phone under the reading view's More, which this presses open
- *  when it is closed. The strip that holds More slides away while the item is scrolled down, so
- *  this scrolls the item up a little first, as a reader does to bring it back. */
-export async function headControls(page: Page): Promise<Locator> {
-  if (!isPhone(page)) return inboxPane(page).locator("header").first();
-  const more = readingView(page).getByRole("button", { exact: true, name: "More" });
-  if ((await expandedState("the reading view's More", more)) === "shut") {
-    const strip = readingView(page).locator("[data-inbox-reading-bar]");
-    const place = await settledState("the reading view's strip", [
-      ["away", readingView(page).locator("[data-inbox-reading-bar][data-inbox-strip-hidden]")],
-      [
-        "shown",
-        readingView(page).locator("[data-inbox-reading-bar]:not([data-inbox-strip-hidden])"),
-      ],
-    ]);
-    if (place === "away") {
-      await paneScroller(page).evaluate((scroller) => scroller.scrollBy(0, -8));
-      await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
-    }
-    await clickExpandedControl("the reading view's More", more, "open");
-  }
-  return readingView(page).locator("[data-inbox-more-menu] header");
+/** The open item's own card head, in the pane at every width. */
+export function cardHead(page: Page): Locator {
+  return inboxPane(page).locator("[data-ask-card-head]").first();
 }
 
-/** A question's own head (`headControls`), once its row is picked. */
+/** Opens the card head's More and returns its panel, whether it was already open or not. */
+export async function openCardHeadMore(page: Page): Promise<Locator> {
+  const head = cardHead(page);
+  const more = head.locator("[data-ask-more]");
+  if ((await expandedState("the card head's More", more)) === "shut") {
+    await clickExpandedControl("the card head's More", more, "open");
+  }
+  const menu = head.locator("[data-ask-more-menu]");
+  await expect(menu).toBeVisible();
+  return menu;
+}
+
+/** The open item's controls, including approval controls in the card body. */
+export async function headControls(page: Page): Promise<Locator> {
+  return inboxPane(page);
+}
+
+/** A question's pane controls (`headControls`), once its row is picked. */
 export async function askControls(page: Page, askId: string): Promise<Locator> {
   await selectRow(page, askId);
   return headControls(page);

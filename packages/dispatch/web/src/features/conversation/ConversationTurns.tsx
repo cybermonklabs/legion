@@ -2,7 +2,7 @@ import type { MutationKey } from "@tanstack/react-query";
 import { memo, type ReactNode, useEffect, useMemo } from "react";
 
 import { TurnFirstScreen } from "../../components/turn-first-screen";
-import { AskCard } from "../inbox/AskCard";
+import { AskCard, type AskCardHead } from "../inbox/AskCard";
 import type { CommentAction, CommentActionFailure } from "../margin/useCommentActionQueue";
 import type { DwellRef } from "../shell/useDwell";
 import {
@@ -78,6 +78,7 @@ export interface ConversationTurnProps {
   readonly expanded: boolean;
   readonly hideReplyComposer: boolean;
   readonly pendingAction: boolean;
+  readonly askHead: Pick<AskCardHead, "issue" | "priority"> | undefined;
 }
 
 interface DrawnTurnProps extends ConversationTurnProps {
@@ -116,6 +117,7 @@ const ConversationTurn = memo(function ConversationTurn(props: DrawnTurnProps): 
 
 function turnBody({
   actionFailure,
+  askHead,
   current,
   currentReplyId,
   editingCommentId,
@@ -223,6 +225,7 @@ function turnBody({
           <AskCard
             ask={item.ask}
             currentReplyId={currentReplyId}
+            head={askHead}
             initialThread={{ ask: item.ask, ...item.ask.thread }}
             initialThreadUpdatedAt={shared.readAskThreadSeedTime()}
             markRead

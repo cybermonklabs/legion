@@ -1,6 +1,5 @@
-import { type KeyboardEvent, type ReactNode, useState } from "react";
+import { type ReactNode, useState } from "react";
 
-import { roveFocus } from "../features/shell/roving";
 import { surfaceMutedHoverBg } from "../theme/classes";
 import {
   focusVisibleRing,
@@ -13,6 +12,7 @@ import { CONTROL, type ControlSize } from "./control-names";
 import { DisplayMenu, type DisplayMenuProps } from "./DisplayMenu";
 import { armHandOff } from "./focus-place";
 import { heldPress } from "./held-press";
+import { MenuSurface } from "./MenuSurface";
 import { PanelTrigger, type PanelTriggerAppearance } from "./PanelTrigger";
 
 /** An item of **More**: a row the menu's width, at the touch target the display menu's choices
@@ -22,20 +22,6 @@ const ITEM = `flex min-h-11 w-full items-center gap-2 rounded px-2 text-left tex
 /** An item that opens a panel of its own draws in every other item's look (`ITEM`): an action's
  *  panel (**Save view**) and the display menu. */
 const ITEM_APPEARANCE: PanelTriggerAppearance = { className: ITEM, kind: "class" };
-
-/** The items the arrow keys walk. */
-const ITEMS = '[role="menuitem"], [role="menuitemcheckbox"]';
-
-/** The arrow keys walk the items, as they walk the page's other lists (`shell/roving.ts`). A key
- *  pressed in a panel an item opened, which React hands up through the menu though the panel is
- *  drawn elsewhere in the page, is that panel's own. */
-function walk(event: KeyboardEvent<HTMLElement>): void {
-  const { currentTarget: menu, key, target } = event;
-  if (key !== "ArrowDown" && key !== "ArrowUp") return;
-  if (!(target instanceof HTMLElement) || !menu.contains(target)) return;
-  event.preventDefault();
-  roveFocus([...menu.querySelectorAll<HTMLElement>(ITEMS)], target, key === "ArrowDown" ? 1 : -1);
-}
 
 /** An item's label, and under it its refusal where it carries one. */
 function words({ label, refusal }: BarActionProps): ReactNode {
@@ -147,14 +133,14 @@ export function MoreMenu({ actions, display, size = "comfortable" }: MoreMenuPro
       size={size}
     >
       {(close) => (
-        <div aria-label="More" className="flex w-full flex-col" onKeyDown={walk} role="menu">
+        <MenuSurface aria-label="More" as="div" className="flex w-full flex-col">
           {display === undefined ? null : (
             <DisplayMenu {...display} appearance={ITEM_APPEARANCE} role="menuitem" size={size} />
           )}
           {actions.map((action) => (
             <Item action={action} close={close} key={action.label} />
           ))}
-        </div>
+        </MenuSurface>
       )}
     </PanelTrigger>
   );

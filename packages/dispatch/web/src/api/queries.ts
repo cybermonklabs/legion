@@ -267,12 +267,14 @@ export const userAgentStateQuery = () =>
  *  owner's unread set. One invalidation of it refreshes them all. */
 export const myRepliesKey = ["me", "replies"] as const;
 
+export const askThreadsKey = ["ask-thread"] as const;
+
 /** One Inbox thread's ask, with its replies and its answer: the row's body in the list and in
  *  the reading pane read the one copy under this key. It never goes stale on its own - an event
  *  refresh is what moves it (`api/event-refresh.ts`). */
 export const askThreadQuery = (threadId: string) =>
   queryOptions({
-    queryKey: ["ask-thread", threadId],
+    queryKey: [...askThreadsKey, threadId],
     queryFn: () => api.getAsk(threadId),
     staleTime: Number.POSITIVE_INFINITY,
   });

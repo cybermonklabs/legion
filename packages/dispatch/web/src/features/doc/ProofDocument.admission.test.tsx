@@ -27,9 +27,11 @@ import {
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
+import { issueQuery } from "../../api/queries";
 import type { ArtifactText, Ask, AskRead } from "../../api/types";
 import { DeletedDocument } from "../artifacts/DeletedDocument";
 import { AskCard } from "../inbox/AskCard";
+import { cardIssue } from "../inbox/inbox-fixture";
 import { MarginProvider } from "../margin/margin-context";
 import { anchoredAsk, comment } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -1260,6 +1262,7 @@ for (const opening of [
     client.setQueryData(["references", "questions", "ask", card.id], map);
     client.setQueryData(["references", "questions", "artifact", artifact.id], map);
     client.setQueryData(["whoami"], { kind: "user", login: "alice" });
+    client.setQueryData(issueQuery("CORE-1").queryKey, cardIssue("CORE-1"));
     const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
     let replies = ["First reply on the card."];
     const reads = spyOn(api, "getReferenceReads").mockImplementation(

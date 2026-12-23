@@ -26,7 +26,14 @@ import {
 import { nextFrames } from "./frames";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { hidePhoneOptions, showPhoneOptions } from "./inbox-filter";
-import { inboxList, inboxRow, readingViewOf, selectRow } from "./inbox-pane";
+import {
+  cardHead,
+  inboxList,
+  inboxRow,
+  openCardHeadMore,
+  readingViewOf,
+  selectRow,
+} from "./inbox-pane";
 import { isThreadRow, seedCommentThread } from "./inbox-threads";
 import { isPhone, SPLIT_WIDTH } from "./reading-pane";
 import { navigateInApp } from "./sends";
@@ -560,7 +567,7 @@ export async function expectPhoneInboxOneRow(
   // its edge and its name keep the urgency.
   await expect(strip).not.toContainText("HIGH");
   await expect(card).toHaveAccessibleName("Urgency: High");
-  const readingButtons = ["Next item", "Previous item", "Back to the Inbox list", "More"];
+  const readingButtons = ["Next item", "Previous item", "Back to the Inbox list"];
   for (const name of readingButtons) {
     await expect(strip.getByRole("button", { exact: true, name })).toBeVisible();
   }
@@ -581,10 +588,9 @@ export async function expectPhoneInboxOneRow(
     await expect(selectionButton(name)).toBeVisible();
   }
   await expectPhoneSelectionLine(selection, "1 selected", where);
-  const more = selectionButton("More");
-  const itemMenu = view.locator("[data-inbox-more-menu]");
-  await more.click();
-  await expect(itemMenu).toBeVisible();
+  const more = cardHead(page).locator("[data-ask-more]");
+  const itemMenu = await openCardHeadMore(page);
+  await expect(itemMenu.getByRole("menuitem", { exact: true, name: "Open page" })).toBeVisible();
   await more.click();
   await expect(itemMenu).toBeHidden();
 

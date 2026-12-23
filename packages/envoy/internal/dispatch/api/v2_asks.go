@@ -139,6 +139,15 @@ type askMarkV2 struct {
 	SnoozedUntil *string `json:"snoozed_until"`
 }
 
+func makeAskMark(id string, snoozedUntil *time.Time) *askMarkV2 {
+	mark := &askMarkV2{Kind: "ask", ID: id}
+	if snoozedUntil != nil {
+		stamp := timestampValue(*snoozedUntil)
+		mark.SnoozedUntil = &stamp
+	}
+	return mark
+}
+
 // askListV2Query is GET /api/v2/asks's query.
 type askListV2Query struct {
 	pageQuery
@@ -268,7 +277,7 @@ func (read askV2Read) clause() string {
 
 // askV2Columns are what a /api/v2 read of asks selects beyond askReadColumns, off askReadFrom's
 // joins and askScopeJoin's. It is a var, as askScopeColumn is.
-var askV2Columns = `, i.key, i.title, i.assignee, i.priority, ar.project_key, ar.slug, ar.name, ` + askScopeColumn
+var askV2Columns = `, i.key, i.title, i.status::text, i.assignee, i.priority, ar.project_key, ar.slug, ar.name, ` + askScopeColumn
 
 // askV2Rows reads the rows read lists, in its order, one page of them where page is given and
 // every one where it is nil. A row is the ask as askReadColumns reads it with what askV2Columns
@@ -314,9 +323,9 @@ func scanAskV2Rows(rows pgx.Rows, marked, scoped bool) ([]askV2, error) {
 	// Every target is set at each scan, a pointer to nil for a null, so one list serves every
 	// row; the row itself starts from zero, since a field below is set only where it applies.
 	var row askV2
-	var issueKey, issueTitle, issueAssignee, documentProject, documentSlug, documentName, scopeArtifact, askScope *string
+	var issueKey, issueTitle, issueStatus, issueAssignee, documentProject, documentSlug, documentName, scopeArtifact, askScope *string
 	var snoozedUntil *time.Time
-	extra := []any{&issueKey, &issueTitle, &issueAssignee, &row.Priority,
+	extra := []any{&issueKey, &issueTitle, &issueStatus, &issueAssignee, &row.Priority,
 		&documentProject, &documentSlug, &documentName, &scopeArtifact, &snoozedUntil}
 	if scoped {
 		extra = append(extra, &askScope)
@@ -332,17 +341,13 @@ func scanAskV2Rows(rows pgx.Rows, marked, scoped bool) ([]askV2, error) {
 		}
 		row.Ask, row.LastReply, row.ScopeArtifactID = ask, reply, deref(scopeArtifact)
 		if issueKey != nil {
-			row.Issue = &inboxIssue{Key: *issueKey, Title: *issueTitle, Assignee: issueAssignee}
+			row.Issue = &inboxIssue{Key: *issueKey, Title: *issueTitle, Status: issueStatus, Assignee: issueAssignee}
 		}
 		if documentProject != nil {
 			row.Document = &inboxDocument{Project: *documentProject, Slug: *documentSlug, Name: *documentName}
 		}
 		if marked {
-			row.Mark = &askMarkV2{Kind: "ask", ID: ask.ID}
-			if snoozedUntil != nil {
-				stamp := timestampValue(*snoozedUntil)
-				row.Mark.SnoozedUntil = &stamp
-			}
+			row.Mark = makeAskMark(ask.ID, snoozedUntil)
 		}
 		listed = append(listed, row)
 	}

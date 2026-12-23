@@ -10,7 +10,13 @@ import { newQueryClient, signedInAsReader } from "../../__tests__/draft-matrix-f
 import { api } from "../../api/client";
 import type { Artifact, Comment } from "../../api/types";
 import { KEY } from "../decision-card/decision-fixture";
-import { issueAsk, mockAskReads, selectWords, stateCardBox } from "../inbox/inbox-fixture";
+import {
+  cardIssue,
+  issueAsk,
+  mockAskReads,
+  selectWords,
+  stateCardBox,
+} from "../inbox/inbox-fixture";
 import { MarginSheet, type MarginSheetModel } from "../margin/MarginSheet";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -452,6 +458,7 @@ test("with words selected in a Details thread beside the outline, q quotes them 
     login: "alice",
   });
   const getAsk = mockAskReads([ask]);
+  const getIssue = spyOn(api, "getIssue").mockImplementation(async (key) => cardIssue(key));
   const view = renderOutline();
   try {
     const card = await threadCard();
@@ -465,6 +472,7 @@ test("with words selected in a Details thread beside the outline, q quotes them 
   } finally {
     view.unmount();
     getAsk.mockRestore();
+    getIssue.mockRestore();
     whoAmI.mockRestore();
   }
 });
@@ -480,6 +488,7 @@ test("with no words selected, q moves to the next open question and d defines no
     login: "alice",
   });
   const getAsk = mockAskReads([ask]);
+  const getIssue = spyOn(api, "getIssue").mockImplementation(async (key) => cardIssue(key));
   const defineWords = spyOn(api, "defineWords").mockImplementation(() => new Promise(() => {}));
   const view = renderOutline();
   try {
@@ -495,6 +504,7 @@ test("with no words selected, q moves to the next open question and d defines no
     view.unmount();
     defineWords.mockRestore();
     getAsk.mockRestore();
+    getIssue.mockRestore();
     whoAmI.mockRestore();
   }
 });

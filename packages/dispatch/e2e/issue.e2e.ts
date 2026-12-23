@@ -22,7 +22,6 @@ import { nextFrames } from "./frames";
 import {
   agentsFollowing,
   issueDetailsRow,
-  issueReferencedBy,
   issueSidebar,
   issueSidebarFold,
   openAgentsFollowing,
@@ -805,7 +804,9 @@ test("issue header keeps each group whole, its properties in the sidebar, and th
     // The State group keeps the status and the priority on one line; Close stands on the line
     // above it, with the pin and the "⋯" menu.
     const stateRow = await top(listTrigger(header, "Status"));
-    expect(await top(page.getByLabel(/^Priority of /))).toBe(stateRow);
+    const priority = header.getByLabel(new RegExp(`^Priority of ${issue.key}\\b`));
+    await expect(priority).toBeVisible();
+    expect(await top(priority)).toBe(stateRow);
     expect(await top(close)).toBeLessThan(stateRow);
     expect(await inView(indicator, 390)).toBe(true);
     expect(await inView(close, 390)).toBe(true);

@@ -117,10 +117,17 @@ export function approvalDocuments(
   ];
 }
 
+/** Request forms may replace one another. A document review that shows the same refusal
+ * cannot stand in for a removed request form, or vice versa. */
+interface RefusalSurface {
+  readonly id: number;
+  readonly kind: "document-review" | "request";
+}
+
 /** The surface and versions a refusal answers. A kept Retry carries its reader's press across
  *  remounts; a refusal with no captured press grants no focus (`pressOfKeptRetry`). */
 export interface FormRefusalPress {
-  readonly surface: number;
+  readonly surface: RefusalSurface;
   readonly at: number;
   /** Whether the press grants the focus, read once: when the press is made (`pressOn`), true, or
    *  when it is read back (`pressOfKeptRetry`), true only while the watch of the reader's captured
@@ -157,16 +164,22 @@ function endPressWatch(): void {
   watched = null;
 }
 
-/** This surface's number, in the order of draws and presses, for as long as it is in the page. */
-export function useRefusalSurface(): number {
-  const [surface] = useState(() => ++moments);
+/** Identifies a mounted surface and the kind of control that can replace it. */
+export function useRefusalSurface(kind: RefusalSurface["kind"]): RefusalSurface {
+  const [surface] = useState<RefusalSurface>(() => ({ id: ++moments, kind }));
   useEffect(() => {
-    drawn.add(surface);
+    drawn.add(surface.id);
     return () => {
-      drawn.delete(surface);
+      drawn.delete(surface.id);
     };
   }, [surface]);
   return surface;
+}
+
+function replacesSurface(surface: RefusalSurface, press: FormRefusalPress): boolean {
+  return (
+    surface.kind === press.surface.kind && surface.id > press.at && !drawn.has(press.surface.id)
+  );
 }
 
 /**
@@ -182,7 +195,7 @@ export function useRefusalSurface(): number {
  * refusal can read this press after its surface remounts (`pressOfKeptRetry`).
  */
 export function pressOn(
-  surface: number,
+  surface: RefusalSurface,
   versions: string | undefined,
   inSurface: (node: Node) => boolean,
   retryOf?: PressWatch["retryOf"]
@@ -210,13 +223,13 @@ export function pressOn(
 export function pressOfKeptRetry(
   queryClient: QueryClient,
   id: number,
-  surface: number,
+  surface: RefusalSurface,
   versions: string | undefined
 ): FormRefusalPress {
   const retry = watched?.retryOf;
   if (retry?.queryClient === queryClient && retry.id === id && watched !== null) {
     const { press } = watched;
-    if (surface === press.surface || (!drawn.has(press.surface) && surface > press.at)) {
+    if (surface === press.surface || replacesSurface(surface, press)) {
       return { ...press, byReader: !watched.moved, versions };
     }
   }
@@ -263,13 +276,16 @@ export function useFormRefusal(key: string, versions: string | undefined): ApiEr
  * gives the focus only while it is free for `root` (`focusIsFreeFor`), so a refusal never takes the
  * focus from where the reader moved it, the body a live update left it on included.
  */
-export function takeFormRefusalFocus(key: string, surface: number, root: Element | null): boolean {
+export function takeFormRefusalFocus(
+  key: string,
+  surface: RefusalSurface,
+  root: Element | null
+): boolean {
   const refusal = refusals.get(key);
   if (refusal === undefined || !refusal.focusOwed) return false;
   const { press } = refusal;
   const free = focusIsFreeFor(root, press);
-  const standsIn = !drawn.has(press.surface) && surface > press.at && free;
-  if (surface !== press.surface && !standsIn) return false;
+  if (surface !== press.surface && !(free && replacesSurface(surface, press))) return false;
   refusal.focusOwed = false;
   if (watched?.press.at === press.at) endPressWatch();
   return free;

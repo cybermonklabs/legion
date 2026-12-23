@@ -17,17 +17,11 @@ import {
   myRepliesCountQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import type {
-  InboxRow,
-  IssueDetails,
-  MyAnswersResponse,
-  MyRepliesResponse,
-  MyReplyRow,
-} from "../../api/types";
+import type { InboxRow, MyAnswersResponse, MyRepliesResponse, MyReplyRow } from "../../api/types";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { answersPage } from "./done-fixture";
 import { Inbox } from "./Inbox";
-import { mockCommentThreadReads } from "./inbox-fixture";
+import { cardIssue, mockCommentThreadReads } from "./inbox-fixture";
 
 /** The read mark every thread read of these files answers with. */
 export const AS_OF = "2026-10-12T02:00:00Z";
@@ -54,11 +48,9 @@ export function seedInbox(
     spyOn(api, "listMyAgreements").mockResolvedValue({ limit: 200, offset: 0, rows: [], total: 0 })
   );
   restores.push(spyOn(api, "getMyAgentState").mockResolvedValue({}));
-  // The reading column reads the issue, its subscribers and the selected thread's root.
+  // The selected thread reads its root and, for an issue, the issue and its subscribers.
   // These tests only exercise Dismiss, so no comment bodies are seeded.
-  restores.push(
-    spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails)
-  );
+  restores.push(spyOn(api, "getIssue").mockImplementation(async (key) => cardIssue(key)));
   restores.push(mockCommentThreadReads([]));
   restores.push(spyOn(api, "getIssueSubscribers").mockResolvedValue([]));
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });

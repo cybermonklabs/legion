@@ -31,7 +31,7 @@ import { borderDefault, dangerText, textPrimaryOnCanvas } from "../../theme/shel
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
 import type { IssueDocumentAddress } from "../conversation/ConversationCards";
-import { ConversationTab } from "../conversation/ConversationTab";
+import { type ConversationIssue, ConversationTab } from "../conversation/ConversationTab";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
 import { outsideAskCard } from "../inbox/ask-card";
@@ -325,22 +325,27 @@ function SpecDocument({
   );
 }
 
-/** The issue's documents as the Conversation reads them (`IssueDocumentAddress`), selected out of
- *  the issue read, whose answers are shared structurally. An answer that moves none of them - a
- *  new version of a document, the new sequence every event of the issue brings - hands back the
- *  list as it was, and the Conversation draws none of its cards again. */
-function documentAddressesOf(issue: IssueDetails): IssueDocumentAddress[] {
-  return (issue.artifacts ?? []).map(
-    ({ id, issue_key, kind, primary, project, session_id, slug }) => ({
-      id,
-      issue_key,
-      kind,
-      primary,
-      project,
-      session_id,
-      slug,
-    })
-  );
+/** The Conversation's part of the issue read, shared structurally. A new issue event changes
+ *  the sequence and time but keeps this projection, so the list need not draw again. */
+function conversationOf(issue: IssueDetails): {
+  issue: ConversationIssue;
+  documentAddresses: IssueDocumentAddress[];
+} {
+  const { closed_at, key, priority, priority_from, resolved_priority, status, title } = issue;
+  return {
+    issue: { closed_at, key, priority, priority_from, resolved_priority, status, title },
+    documentAddresses: (issue.artifacts ?? []).map(
+      ({ id, issue_key, kind, primary, project, session_id, slug }) => ({
+        id,
+        issue_key,
+        kind,
+        primary,
+        project,
+        session_id,
+        slug,
+      })
+    ),
+  };
 }
 
 function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
@@ -593,10 +598,11 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   if (!activatedTabs[activeTab]) {
     setActivatedTabs({ ...activatedTabs, [activeTab]: true });
   }
-  const documentAddresses = useQuery({
+  const conversation = useQuery({
     ...issueQuery(route.key),
-    select: documentAddressesOf,
+    select: conversationOf,
   }).data;
+  const documentAddresses = conversation?.documentAddresses;
   const issueArtifacts = useMemo(
     () => new Map((documentAddresses ?? []).map((address) => [address.id, address])),
     [documentAddresses]
@@ -665,6 +671,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const issueState = stateForIssue(state.data, issue.data.key);
   const isClosed = issue.data.closed_at !== null;
   const issueKey = issue.data.key;
+  const conversationIssue = conversation?.issue ?? issue.data;
   const selectDocumentVersion = (artifact: Artifact, version: number | null) =>
     navigate(buildReferencePath(documentRoute(artifact, version ?? undefined)));
 
@@ -823,8 +830,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
                 {...(conversationHandoffId === undefined
                   ? {}
                   : { focusItemId: conversationHandoffId })}
-                isClosed={isClosed}
-                issueKey={issueKey}
+                issue={conversationIssue}
                 onFirstPlacement={forgetConversationScroll}
                 state={state.data}
                 visible={activeTab === "conversation"}

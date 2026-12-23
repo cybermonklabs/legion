@@ -8,13 +8,15 @@ import { precedes } from "../../__tests__/document-order";
 import { pickNamed } from "../../__tests__/list-picks";
 import { answerAskHandOns, answerIssueComments } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
-import { whoAmIQuery } from "../../api/queries";
-import type { Ask, AskWithTrees } from "../../api/types";
+import { issueQuery, whoAmIQuery } from "../../api/queries";
+import type { Ask } from "../../api/types";
 import { type PageWords, PageWordsProvider } from "../../components/tooltips";
-import { DashboardAskBody } from "../dashboard/DashboardAskBody";
 import { AskCard } from "../inbox/AskCard";
 import { answeredAsk, renderCard, thread } from "../inbox/ask-card-fixture";
+import { cardIssue } from "../inbox/inbox-fixture";
+import { useAskAnswerForm } from "../inbox/useAskAnswerForm";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { AskBody, type AskBodyProps } from "./AskBody";
 import { AskHandOn } from "./AskHandOn";
 import { ASKER, Body, bodyOf, openAsk, refuse } from "./ask-body-fixture";
 import type { AskTextRenderer } from "./ask-text";
@@ -72,9 +74,309 @@ function draw(node: ReactNode) {
     kind: "user",
     login: "alice",
   });
-  const { view } = renderCard(node, queryClient);
-  return view;
+  queryClient.setQueryData(issueQuery("CORE-1").queryKey, cardIssue("CORE-1"));
+  queryClient.setQueryData(["subscribers", "CORE-1"], []);
+  const { rerender, view } = renderCard(node, queryClient);
+  return { ...view, rerender };
 }
+
+function FramedBody({
+  ask,
+  ...props
+}: { ask: Ask } & Pick<
+  AskBodyProps,
+  | "answerFirst"
+  | "approvalAwaits"
+  | "approvalState"
+  | "bylineIn"
+  | "documentPanel"
+  | "frame"
+  | "questionTestId"
+  | "snoozedUntil"
+  | "statusLine"
+  | "thread"
+  | "time"
+  | "who"
+>) {
+  const form = useAskAnswerForm({ ask, getAskThread: refuse, readThread: false });
+  return (
+    <AskBody
+      agentNames="live"
+      ask={ask}
+      documentLink
+      form={form}
+      framed
+      kindWords={false}
+      renderText={plainText}
+      rewrite={refuse}
+      {...props}
+    />
+  );
+}
+
+test("a framed body puts its asker and time above the question without the old kind, state, or bullet", async () => {
+  const view = draw(
+    <FramedBody
+      ask={openAsk()}
+      frame="card"
+      time={{ createdAt: "2026-10-06T12:00:00Z" }}
+      who={{ author: { id: "bob", kind: "user" } }}
+    />
+  );
+  try {
+    const body = bodyOf(view.container);
+    const byline = body.querySelector<HTMLElement>("[data-ask-byline]");
+    const question = await within(body).findByText("Which release path?");
+    if (byline === null) throw new Error("no byline");
+    expect(within(byline).getByText("bob")).toBeTruthy();
+    expect(within(byline).getByText("asked")).toBeTruthy();
+    expect(byline.querySelector("time")?.dateTime).toBe("2026-10-06T12:00:00Z");
+    expect(precedes(byline, question)).toBe(true);
+    expect(body.querySelector("[data-ask-bullet]")).toBeNull();
+    expect(body.querySelector("[data-ask-state-label]")).toBeNull();
+    expect(within(body).queryByText("question", { exact: true })).toBeNull();
+    expect(within(body).getByRole("radio", { name: "Ship" })).toBeTruthy();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the framed byline keeps a session's name and its copy handles", async () => {
+  const user = userEvent.setup();
+  const author = {
+    id: "01a086ad12345678",
+    kind: "session" as const,
+    origin: { session_title: "Release architect", tmux: "legion:1.2" },
+    owner: "sjawhar",
+  };
+  const view = draw(<FramedBody ask={openAsk({ author })} frame="card" />);
+  try {
+    const byline = view.container.querySelector<HTMLElement>("[data-ask-byline]");
+    if (byline === null) throw new Error("no byline");
+    const asker = within(byline).getByRole("button", { name: /Release architect/ });
+    expect(asker.querySelector("[data-ask-asker-name]")?.getAttribute("title")).toContain(
+      author.id
+    );
+    await user.click(asker);
+    const page = within(document.body);
+    expect(await page.findByRole("button", { name: `Copy session ID ${author.id}` })).toBeTruthy();
+    expect(page.getByRole("button", { name: "Copy session title Release architect" })).toBeTruthy();
+    expect(page.getByRole("button", { name: "Copy tmux target legion:1.2" })).toBeTruthy();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a hosted block places one byline in its header, waits for the target, and can return it inline", () => {
+  const ask = openAsk();
+  const target = document.createElement("div");
+  document.body.append(target);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { view, rerender } = renderCard(
+    <FramedBody ask={ask} bylineIn={null} frame="block" />,
+    client
+  );
+  try {
+    expect(view.container.querySelector("[data-ask-byline]")).toBeNull();
+    rerender(<FramedBody ask={ask} bylineIn={target} frame="block" />);
+    expect(target.querySelectorAll("[data-ask-byline]")).toHaveLength(1);
+    expect(view.container.querySelector("[data-ask-byline]")).toBeNull();
+    rerender(<FramedBody ask={ask} frame="block" />);
+    expect(target.querySelector("[data-ask-byline]")).toBeNull();
+    expect(view.container.querySelectorAll("[data-ask-byline]")).toHaveLength(1);
+  } finally {
+    view.unmount();
+    target.remove();
+  }
+});
+
+test("the framed byline keeps its status place while a write fails and Retry uses its callback", async () => {
+  const user = userEvent.setup();
+  const retry = mock(() => {});
+  const ask = approvalAsk();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { view, rerender } = renderCard(<FramedBody ask={ask} frame="card" />, client);
+  try {
+    const room = view.container.querySelector("[data-byline-badge-room]");
+    expect(room).not.toBeNull();
+    rerender(
+      <FramedBody ask={ask} frame="card" statusLine={{ state: "pending", message: "Saving" }} />
+    );
+    expect(view.container.querySelector("[data-byline-badge-room]")).toBe(room);
+    expect(
+      within(room as HTMLElement)
+        .getByRole("status")
+        .getAttribute("aria-label")
+    ).toBe("Saving");
+    rerender(
+      <FramedBody
+        ask={ask}
+        frame="card"
+        statusLine={{ state: "failed", message: "The server refused the write.", onRetry: retry }}
+      />
+    );
+    expect(view.container.querySelector("[data-byline-badge-room]")).toBe(room);
+    const failure = within(room as HTMLElement).getByRole("button", { name: "Write failed" });
+    expect(failure).toHaveAccessibleDescription("The server refused the write.");
+    await user.click(failure);
+    expect(within(room as HTMLElement).getByText("The server refused the write.")).toBeTruthy();
+    await user.click(within(room as HTMLElement).getByRole("button", { name: "Retry" }));
+    expect(retry).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a framed rewrite toggles the original wording without replacing its status place", async () => {
+  const user = userEvent.setup();
+  const ask = openAsk({
+    question: "Clearer question",
+    rewrite: {
+      at: "2026-10-08T00:05:00Z",
+      by: "person",
+      original: { body: "Original question" },
+      state: "rewritten",
+    },
+  });
+  const view = draw(<FramedBody ask={ask} frame="card" />);
+  try {
+    const root = bodyOf(view.container);
+    const body = within(root);
+    const room = root.querySelector("[data-byline-badge-room]");
+    expect(body.getByText("Clearer question")).toBeTruthy();
+    await user.click(body.getByRole("button", { name: "Rewritten" }));
+    expect(body.getByText("Original question")).toBeTruthy();
+    expect(root.querySelector("[data-byline-badge-room]")).toBe(room);
+    await user.click(body.getByRole("button", { name: "Original" }));
+    expect(body.getByText("Clearer question")).toBeTruthy();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a framed approval orders its state and replies, with no extra question when a document hosts it", async () => {
+  const props = {
+    approvalAwaits: false,
+    approvalState: <p>Already reviewed</p>,
+    ask: approvalAsk(),
+    frame: "card" as const,
+    questionTestId: "approval-question",
+    thread: <p>Thread replies</p>,
+  };
+  const view = draw(<FramedBody {...props} />);
+  try {
+    const body = within(bodyOf(view.container));
+    const question = await body.findByTestId("approval-question");
+    const state = body.getByText("Already reviewed");
+    const thread = body.getByText("Thread replies");
+    expect(precedes(question, state)).toBe(true);
+    expect(precedes(state, thread)).toBe(true);
+
+    view.rerender(<FramedBody {...props} documentPanel={<p>Review document</p>} />);
+    expect(body.queryByText(props.ask.question)).toBeNull();
+    const document = body.getByText("Review document");
+    expect(precedes(body.getByText("Already reviewed"), document)).toBe(true);
+    expect(precedes(document, body.getByText("Thread replies"))).toBe(true);
+    expect(body.queryByRole("radio", { name: "Approve" })).toBeNull();
+    expect(body.getByRole("textbox", { name: "Ask a question back" })).toBeTruthy();
+    expect(body.getByRole("button", { name: "Ask back" })).toBeTruthy();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a settled framed card keeps one byline and shows the approval state before its document", async () => {
+  const ask = {
+    ...approvalAsk(),
+    answer: { at: "2026-10-08T00:00:00Z", selected: ["Approve"], text: null, user: "alice" },
+    state: "answered" as const,
+  };
+  const props = {
+    approvalState: <p>Approved version 12</p>,
+    ask,
+    frame: "card" as const,
+    questionTestId: "settled-question",
+  };
+  const view = draw(<FramedBody {...props} />);
+  try {
+    const card = within(view.container);
+    const byline = view.container.querySelector("[data-ask-byline]");
+    const question = await card.findByTestId("settled-question");
+    const state = card.getByText("Approved version 12");
+    if (byline === null) throw new Error("no byline");
+    expect(view.container.querySelectorAll("[data-ask-byline]")).toHaveLength(1);
+    expect(precedes(byline, question)).toBe(true);
+    expect(precedes(question, state)).toBe(true);
+
+    view.rerender(<FramedBody {...props} documentPanel={<p>Review document</p>} />);
+    expect(card.queryByText(ask.question)).toBeNull();
+    expect(view.container.querySelectorAll("[data-ask-byline]")).toHaveLength(1);
+    expect(precedes(card.getByText("Approved version 12"), card.getByText("Review document"))).toBe(
+      true
+    );
+    expect(view.container.querySelector("[data-ask-state-label]")).toBeNull();
+    expect(card.getByText(/Answered by/)).toBeTruthy();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("framed options precede the document and thread and remain associated with the answer form", async () => {
+  const user = userEvent.setup();
+  const answerAsk = spyOn(api, "answerAsk").mockImplementation(() => new Promise<never>(() => {}));
+  const view = draw(
+    <FramedBody
+      ask={openAsk()}
+      documentPanel={<p>Decision document</p>}
+      frame="card"
+      thread={<p>Thread replies</p>}
+    />
+  );
+  try {
+    const root = bodyOf(view.container);
+    const body = within(root);
+    const option = await body.findByRole("radio", { name: "Ship" });
+    const document = body.getByText("Decision document");
+    const thread = body.getByText("Thread replies");
+    const form = root.querySelector<HTMLFormElement>("[data-ask-answer-form]");
+    if (form === null) throw new Error("no answer form");
+    expect(precedes(option, document)).toBe(true);
+    expect(precedes(document, thread)).toBe(true);
+    expect(form.contains(option)).toBe(false);
+    expect((option as HTMLInputElement).form).toBe(form);
+    await user.click(option);
+    expect(new FormData(form).has("ask-ask-1")).toBe(true);
+    await user.click(body.getByRole("button", { name: "Answer" }));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    expect(answerAsk.mock.calls[0]?.[1]).toEqual(expect.objectContaining({ selected: ["Ship"] }));
+  } finally {
+    view.unmount();
+    answerAsk.mockRestore();
+  }
+});
+
+test("the narrow snooze notice keeps its place whether the ask is snoozed or clear", () => {
+  const ask = openAsk();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { view, rerender } = renderCard(<FramedBody ask={ask} frame="card" />, client);
+  try {
+    const line = view.container.querySelector("[data-ask-snooze-room]");
+    expect(line).not.toBeNull();
+    expect(view.container.querySelector("[data-ask-snoozed]")).toBeNull();
+    rerender(<FramedBody ask={ask} frame="card" snoozedUntil="9999-12-31T00:00:00.000Z" />);
+    expect(view.container.querySelector("[data-ask-snooze-room]")).toBe(line);
+    expect(view.container.querySelector("[data-ask-snoozed]")?.textContent).toBe(
+      "Snoozed until you clear it"
+    );
+    rerender(<FramedBody ask={ask} frame="card" snoozedUntil="2026-10-06T12:00:00Z" />);
+    expect(view.container.querySelector("[data-ask-snooze-room]")).toBe(line);
+    expect(view.container.querySelector("[data-ask-snoozed] time")?.getAttribute("datetime")).toBe(
+      "2026-10-06T12:00:00Z"
+    );
+  } finally {
+    view.unmount();
+  }
+});
 
 /** Each table of the issue page's list, its words being their keys: a surface with no tooltips,
  *  for the body to be drawn on, which the body reads no word of. */
@@ -804,11 +1106,7 @@ async function menuOf(user: UserEvent, body: HTMLElement): Promise<string[][]> {
   return groups;
 }
 
-/** Each host of the ask body, drawing an ask as that host draws it: the six that draw it inside
- *  `AskCard` (`Inbox.tsx`, `ReadingPane.tsx`, `ThreadBody.tsx`, `ConversationTab.tsx`,
- *  `CommentsTab.tsx`, `AskBlockCard.tsx`) and the three that draw `DashboardAskBody`
- *  (`WaitingList.tsx`, `ThreadItem.tsx`, `ThreadRecord.tsx`, the last two inside the new page's
- *  `NoTooltips`). */
+/** Each host draws the shared card; page hosts use the page palette without tooltips. */
 const HOSTS: readonly { readonly name: string; readonly draw: (ask: Ask) => ReactNode }[] = [
   {
     draw: (ask) => <AskCard ask={ask} initialThread={thread(ask)} />,
@@ -845,13 +1143,13 @@ const HOSTS: readonly { readonly name: string; readonly draw: (ask: Ask) => Reac
     name: "a decision block",
   },
   {
-    draw: (ask) => <DashboardAskBody ask={ask as AskWithTrees} palette="main" />,
+    draw: (ask) => <AskCard ask={ask} initialThread={thread(ask)} palette="main" />,
     name: "Dashboard's waiting list",
   },
   {
     draw: (ask) => (
       <PageWordsProvider words={NO_TOOLTIPS}>
-        <DashboardAskBody ask={ask as AskWithTrees} palette="page" />
+        <AskCard ask={ask} initialThread={thread(ask)} palette="page" />
       </PageWordsProvider>
     ),
     name: "a Dashboard thread item",
@@ -859,7 +1157,7 @@ const HOSTS: readonly { readonly name: string; readonly draw: (ask: Ask) => Reac
   {
     draw: (ask) => (
       <PageWordsProvider words={NO_TOOLTIPS}>
-        <DashboardAskBody ask={ask as AskWithTrees} palette="page" />
+        <AskCard ask={ask} initialThread={thread(ask)} palette="page" />
       </PageWordsProvider>
     ),
     name: "the outline page's thread record",

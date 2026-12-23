@@ -17,6 +17,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskCard } from "./AskCard";
 import { AskReplyComposer } from "./AskThread";
 import { EMPTY_DRAFT_REFUSAL } from "./draft-store";
+import { cardIssue } from "./inbox-fixture";
 
 /** The ask's shared answer area stores a picked session as a reference in the text
  * that Ask back, Reply and Answer send. */
@@ -46,6 +47,7 @@ let whoAmI: Mock<typeof api.whoAmI>;
 let getReferences: Mock<typeof api.getReferences>;
 let listAgents: Mock<typeof api.listAgents>;
 let getIssueCollaborators: Mock<typeof api.getIssueCollaborators>;
+let getIssue: Mock<typeof api.getIssue>;
 let getIssueSubscribers: Mock<typeof api.getIssueSubscribers>;
 let listUsers: Mock<typeof api.listUsers>;
 
@@ -69,6 +71,7 @@ beforeEach(() => {
     legion_registry: "ok",
     people: [],
   });
+  getIssue = spyOn(api, "getIssue").mockImplementation(async (key) => cardIssue(key));
   getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   listUsers = spyOn(api, "listUsers").mockResolvedValue([]);
 });
@@ -79,6 +82,7 @@ afterEach(() => {
   getReferences.mockRestore();
   listAgents.mockRestore();
   getIssueCollaborators.mockRestore();
+  getIssue.mockRestore();
   getIssueSubscribers.mockRestore();
   listUsers.mockRestore();
 });

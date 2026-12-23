@@ -1,0 +1,17 @@
+{
+  "block": {
+    "artifactId": "27325396-9e53-48eb-83ef-843ac8f017cf",
+    "askId": "f3ea6489-e2c1-4bb9-82f6-c3609ff53a5f",
+    "issueKey": "DEMO-3"
+  },
+  "margin": {
+    "artifactId": "6c2d9872-032d-43d6-b7e9-6519fad97382",
+    "askId": "4ab10f23-5b12-4003-ad2c-76986eab1e41",
+    "issueKey": "DEMO-2"
+  },
+  "question": {
+    "artifactId": "fe1c2200-5a27-4f4e-86a9-c4d09cec5723",
+    "askId": "367ca699-29c0-46dd-a15a-88e066bb6977",
+    "issueKey": "DEMO-1"
+  }
+}

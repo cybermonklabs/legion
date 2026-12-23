@@ -73,14 +73,13 @@ export interface Reading {
   readonly width: number;
 }
 
-/** One header a page call reads (`readHeader`), as the page receives it: the header, what it
- *  draws there, whether it is a card's, and the widths it is read at, or null where it is read
- *  once, at the width its host draws it. */
+/** One header a page call reads, and the widths it reads, or null for its host width. A head
+ *  whose layout responds through a ResizeObserver must wait for the browser to draw it. */
 interface HeaderRead {
-  readonly card: boolean;
   readonly drawn: Drawn;
   readonly header: Element;
   readonly widths: readonly number[] | null;
+  readonly waitsForLayout: boolean;
 }
 
 /**
@@ -89,12 +88,10 @@ interface HeaderRead {
  * to that sweep's next width, and `measure` reads what each header draws there; a header with no
  * widths is read once, at the width its host draws it, and its style is left alone. A header's
  * layout reads its own box's width (`@container`) and nothing else, so headers sized together are
- * each read as a host of that width would draw it alone. A card (`card`), whose lines its
- * `ResizeObserver` chooses (`useCardLineFit`), is read once the first rendering step after it is
- * sized has ended (`drawnFrame`), and the page is given one such step more once the styles are
- * back, so its layout follows before the row goes on. Every other place is laid out by CSS alone,
- * which the reading's first layout read brings up to date, so a step that sizes no card waits for
- * no frame.
+ * each read as a host of that width would draw it alone. A layout that uses `ResizeObserver`
+ * (`AskFrameHead` or `useCardLineFit`) is read after the browser has had a rendering step at
+ * that size (`drawnFrame`). The page gets another such step after the sizes are restored.
+ * Headers laid out by CSS alone wait for no frame.
  */
 export async function readHeader(reads: readonly HeaderRead[]): Promise<Reading[][]> {
   /** The sub-pixel slack two boxes laid side by side meet within. */
@@ -128,10 +125,22 @@ export async function readHeader(reads: readonly HeaderRead[]): Promise<Reading[
     const boxOf = ({ bottom, left, right, top }: Box): Box => ({ bottom, left, right, top });
     // A `contents` box draws nothing of its own, so whether it is shown is whether its parent
     // is: `checkVisibility` answers false for any element with no box.
-    const shown = (element: Element): boolean =>
-      getComputedStyle(element).display === "contents"
-        ? element.parentElement === null || shown(element.parentElement)
-        : element.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+    const shown = (element: Element): boolean => {
+      const style = getComputedStyle(element);
+      if (style.display === "contents") {
+        return element.parentElement === null || shown(element.parentElement);
+      }
+      // Tailwind's sr-only word keeps its accessible text but paints no part of it.
+      if (
+        style.position === "absolute" &&
+        style.overflow === "hidden" &&
+        (style.clip !== "auto" || style.clipPath !== "none")
+      ) {
+        const box = element.getBoundingClientRect();
+        if (box.width <= 1 && box.height <= 1) return false;
+      }
+      return element.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+    };
     const drawnAtAll = (rect: Box) => rect.right - rect.left > 0.5 && rect.bottom - rect.top > 0.5;
     // The inset a `clip-path` cuts what a box draws to, as `[top, right, bottom, left]` in px of
     // its border box (`box`), or null where it has none. The header's clips are written as
@@ -458,7 +467,16 @@ export async function readHeader(reads: readonly HeaderRead[]): Promise<Reading[
         // the font the page draws it in, so runs of two sizes are read on one measure.
         const runs: { name: string; rect: Box; baseline: number }[] = [];
         for (const { parent, text } of shownTexts(row)) {
-          if (parent.closest("[data-copy-ref]") !== null || placed(parent)) continue;
+          // A glyph is centred in its box, not set on the surrounding words' baseline.
+          const liveArrow =
+            text.data === "↗" && parent.closest("a[aria-label^='Open live conversation']") !== null;
+          if (
+            parent.closest("[data-copy-ref], [data-ask-glyph]") !== null ||
+            liveArrow ||
+            placed(parent)
+          ) {
+            continue;
+          }
           const descent = descentOf(parent);
           const name = quoted(text.data.trim());
           for (const rect of textRects(text)) {
@@ -621,13 +639,9 @@ export async function readHeader(reads: readonly HeaderRead[]): Promise<Reading[
     return { measure, sizedBox };
   };
 
-  // A card's `ResizeObserver` runs in the first rendering step after its box changes size, and
-  // the card draws the lines it chose in that same step (`flushSync` in `useCardLineFit`). A task
-  // queued from that step's animation frame callback runs once the step has ended, so a reading
-  // made then reads what the step drew. With `page.clock` installed, the page's
-  // `requestAnimationFrame` and `setTimeout` follow the clock's callbacks, which need not span
-  // browser rendering (`nextFrames` in `frames.ts`); Playwright 1.64.1 keeps the native ones bound
-  // in `__pwClock.builtins`. `evaluate` sends this function alone, so the wait stays inside it.
+  // Read after the rendering step in which ResizeObserver sees the new size. Playwright 1.64.1
+  // may put requestAnimationFrame and setTimeout on its fake clock; in that case use the native
+  // functions it keeps in __pwClock.builtins. evaluate sends this function alone.
   const clock = Reflect.get(window, "__pwClock") as
     | {
         builtins?: {
@@ -639,7 +653,7 @@ export async function readHeader(reads: readonly HeaderRead[]): Promise<Reading[
   const nativeFrame = clock?.builtins?.requestAnimationFrame;
   const nativeTimeout = clock?.builtins?.setTimeout;
   if (
-    reads.some(({ card }) => card) &&
+    reads.some(({ waitsForLayout }) => waitsForLayout) &&
     (clock !== undefined || Reflect.get(Date, "isFake") === true) &&
     (typeof nativeFrame !== "function" || typeof nativeTimeout !== "function")
   ) {
@@ -657,10 +671,17 @@ export async function readHeader(reads: readonly HeaderRead[]): Promise<Reading[
 
   // Each header with its reader, its readings, and its sized box's own inline style, which the
   // reading puts back however it ends.
-  const sweeps = reads.map(({ card, drawn, header, widths }) => {
+  const sweeps = reads.map(({ waitsForLayout, drawn, header, widths }) => {
     const { measure, sizedBox } = readerOf(header, drawn);
     const readings: Reading[] = [];
-    return { card, measure, readings, sizedBox, style: sizedBox.getAttribute("style"), widths };
+    return {
+      measure,
+      readings,
+      sizedBox,
+      style: sizedBox.getAttribute("style"),
+      waitsForLayout,
+      widths,
+    };
   });
   const steps = Math.max(1, ...sweeps.map(({ widths }) => widths?.length ?? 1));
   try {
@@ -678,7 +699,7 @@ export async function readHeader(reads: readonly HeaderRead[]): Promise<Reading[
         sweep.sizedBox.style.minWidth = "0px";
         sweep.sizedBox.style.flex = "none";
       }
-      if (due.some(({ sweep }) => sweep.card)) await drawnFrame();
+      if (due.some(({ sweep }) => sweep.waitsForLayout)) await drawnFrame();
       for (const { sweep, width } of due) sweep.readings.push(sweep.measure(width));
     }
     return sweeps.map(({ readings }) => readings);
@@ -688,6 +709,6 @@ export async function readHeader(reads: readonly HeaderRead[]): Promise<Reading[
       if (style === null) sizedBox.removeAttribute("style");
       else sizedBox.setAttribute("style", style);
     }
-    if (sized.some(({ card }) => card)) await drawnFrame();
+    if (sized.some(({ waitsForLayout }) => waitsForLayout)) await drawnFrame();
   }
 }

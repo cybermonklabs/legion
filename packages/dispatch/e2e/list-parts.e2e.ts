@@ -18,10 +18,9 @@ import {
   resolveAsk,
 } from "./api";
 import { control, controlRow } from "./filters";
-import { drawer } from "./inbox-drawer";
+import { drawer, openDrawerRow } from "./inbox-drawer";
 import {
   backToList,
-  headControls,
   inboxList,
   inboxPane,
   readingView,
@@ -322,9 +321,14 @@ function inheritedWords(seeded: Seeded): string {
 /** The priority control of `side`'s issue inside `scope`: its trigger a button named the issue
  *  and its level, described by where an inherited level comes from, and the source drawn beside
  *  it, a link to the issue it comes from, with the description's words exposed as text. */
-async function expectPriorityControl(scope: Locator, seeded: Seeded, side: Side): Promise<void> {
+async function expectPriorityControl(
+  scope: Locator,
+  seeded: Seeded,
+  side: Side,
+  form: "control" | "design" = "control"
+): Promise<void> {
   const key = seeded.issues[side].key;
-  const control = listForm(scope, "priority", "control");
+  const control = listForm(scope, "priority", form);
   const trigger = control.locator("[data-issue-priority]");
   await expect(trigger).toHaveRole("button");
   if (side === "own") {
@@ -401,29 +405,37 @@ async function expectStatusPill(scope: Locator, words: string): Promise<void> {
   await expectDecorative(pill.locator("> span").first());
 }
 
-/** The ask card of `side` inside `scope`: the urgency accent on the card's own article, named by
- *  its urgency and drawn in high's accent. An open card draws no notch: its coloured edge and its
- *  name are its whole urgency mark (`AskCard`); only a record draws the notch. */
+/** A neutral frame with the High urgency word in its head, and no completed-record notch. */
 async function expectAskCard(scope: Locator, seeded: Seeded, side: Side): Promise<Locator> {
-  const card = listForm(scope, "urgency", "accent").and(
-    scope.locator(`[data-ask-card="${seeded.asks[side].id}"]`)
-  );
+  const card = scope.locator(`[data-ask-card="${seeded.asks[side].id}"]`);
+  await expect(card).toBeVisible();
   await expect(card).toHaveRole("article");
   await expect(card).toHaveAccessibleName("Urgency: High");
-  await expect(card).toHaveClass(/(^| )border-l-ink-disabled( |$)/);
+  await expect(card).toHaveClass(/(^| )border-page-line( |$)/);
+  await expect(card).toHaveCSS("border-left-width", "1px");
+  await expect(card).not.toHaveAttribute("data-list-form", "accent");
+  const head = card.locator("[data-ask-card-head]");
+  const urgency = listForm(head, "urgency", "head");
+  const exposed = head.getByRole("img", { exact: true, name: "Urgency: High" });
+  await expect(urgency).toHaveCount(1);
+  await expect(exposed).toHaveCount(1);
+  await expect(urgency.and(exposed)).toBeVisible();
+  await expect(urgency).toHaveText("High");
+  await expect(urgency).toHaveClass(/(^| )text-page-ink( |$)/);
   await expect(listForm(card, "urgency", "notch")).toHaveCount(0);
   return card;
 }
 
-/** `AskThreadBody` mounts `AskCard`; its completed branch draws `AskBody` -> `AskCompletionCard`
- *  -> `RecordAskHeader`. The header draws `UrgencyNotch` above the frame, or through `StripMark`
- *  into the phone reading strip. Expected values come from the seed, not the rendered header. */
+/** The shared card's byline dates the ask. Its record still draws the decorative notch, which
+ *  crosses the card's top edge or moves into the phone reading strip. */
 async function expectRecordNotch(
-  record: Locator,
+  card: Locator,
   seeded: SeededRecord,
   clock: number,
+  ageForm: "long" | "short",
   strip?: Locator
 ): Promise<void> {
+  const record = card.locator(`[data-ask-record="${seeded.ask.id}"]`);
   await expect(record).toHaveCount(1);
   await expect(record).toBeVisible();
   await expect(record).toHaveRole("article");
@@ -431,25 +443,20 @@ async function expectRecordNotch(
   const header = record.locator("[data-ask-header]");
   await expect(header).toHaveAttribute("data-ask-state", seeded.state);
   await expect(header).toHaveAttribute("data-ask-urgency", seeded.urgency);
-  // RecordAskHeader puts Asked before the answer's trailing time, without shortUnder.
-  await expectAge(
-    listForm(record.locator("[data-ask-record-row]"), "age", "relative").first(),
-    seeded.ask.created_at,
-    expectedAgeWords(seeded.ask.created_at, clock, "long"),
-    true
-  );
-  const notch = listForm(strip ?? record, "urgency", "notch");
+  // The record row now dates the answer. The byline still dates the original ask.
+  await expectAskBylineAge(card, seeded.ask.created_at, clock, ageForm);
+  const notch = listForm(strip ?? card, "urgency", "notch");
   await expect(notch).toHaveCount(1);
   await expect(notch).toHaveAttribute("data-ask-urgency-notch", "");
   await expect(notch).toHaveText(seeded.urgency === "blocking" ? "Blocking" : "High");
   await expectDecorative(notch);
   if (strip !== undefined) {
-    await expect(listForm(record, "urgency", "notch")).toHaveCount(0);
+    await expect(listForm(card, "urgency", "notch")).toHaveCount(0);
   } else {
     await expect
       .poll(() =>
         notch.evaluate((mark) => {
-          const frame = mark.closest("[data-ask-record]")?.getBoundingClientRect();
+          const frame = mark.closest("[data-ask-card]")?.getBoundingClientRect();
           const bounds = mark.getBoundingClientRect();
           return frame !== undefined && bounds.top < frame.top && bounds.bottom > frame.top;
         })
@@ -458,21 +465,16 @@ async function expectRecordNotch(
   }
 }
 
-/** The ask header's age inside `card`: the long or the short relative form, as the card's width
- *  draws it, of the time the ask was asked. */
-async function expectAskHeaderAge(
+/** The byline's age is the exact time the ask was asked. Its width chooses the relative words. */
+async function expectAskBylineAge(
   card: Locator,
-  seeded: Seeded,
-  side: Side,
+  at: string,
+  clock: number,
   form: "long" | "short"
 ): Promise<void> {
-  const at = seeded.asks[side].created_at;
-  await expectAge(
-    listForm(card.locator("[data-ask-card-asked]"), "age", "relative"),
-    at,
-    expectedAgeWords(at, seeded.clock, form),
-    true
-  );
+  const time = listForm(card.locator("[data-ask-byline] [data-byline-time]"), "age", "relative");
+  await expect(time).toBeVisible();
+  await expectAge(time, at, expectedAgeWords(at, clock, form), true);
 }
 
 /** The project's Issues tab, with the Updated column shown through the columns menu beside
@@ -655,7 +657,7 @@ test("Inbox short thread rows draw the priority tag and one relative native time
 });
 
 // SLOW(>=2s): seeds two claimed issues with asks and threads, then opens the Inbox drawer.
-test("Inbox drawer ask cards draw the priority control, the urgency badge and accent, and the ask header's age @phone", async ({
+test("Inbox drawer ask cards draw the priority and urgency in a neutral frame, and the byline age @phone", async ({
   browser,
 }) => {
   const seeded = await seedMatrix();
@@ -665,11 +667,12 @@ test("Inbox drawer ask cards draw the priority control, the urgency badge and ac
     const inbox = await openDrawer(page);
     for (const side of SIDES) {
       const row = rowFrame(inboxListFrame(inbox), seeded.asks[side].id);
-      await expectExposed(listForm(row, "urgency", "badge"), ["- text: High"]);
-      await expectPriorityControl(row, seeded, side);
+      await openDrawerRow(page, seeded.asks[side].id);
+      await expect(listForm(row, "urgency", "badge")).toHaveCount(0);
       const card = await expectAskCard(row, seeded, side);
-      // The drawer's ask body is under 32rem at both widths, so its header says the short form.
-      await expectAskHeaderAge(card, seeded, side, "short");
+      await expectPriorityControl(card.locator("[data-ask-card-head]"), seeded, side, "design");
+      // The drawer's byline is under 32rem at both widths, so it says the short form.
+      await expectAskBylineAge(card, seeded.asks[side].created_at, seeded.clock, "short");
       await expect(row.locator("time")).toHaveCount(1);
     }
   } finally {
@@ -688,6 +691,7 @@ test("Inbox drawer thread cards draw the priority tag and the relative ages @pho
     const inbox = await openDrawer(page);
     for (const side of SIDES) {
       const { reply, root } = seeded.threads[side];
+      await openDrawerRow(page, replyRowId(root.id));
       const card = rowFrame(inboxListFrame(inbox), replyRowId(root.id)).locator(
         "[data-inbox-thread-card]"
       );
@@ -718,23 +722,21 @@ test("Inbox reading pane and phone reading view draw each ask's priority control
     for (const side of SIDES) {
       const id = seeded.asks[side].id;
       await selectRow(page, id);
-      // The short age follows the card's width, not whether the pane is beside the list.
-      // A narrow split pane and the phone reading view both draw the short form.
+      // The shared byline uses a short age in the narrow split pane and the phone view.
       const card = await expectAskCard(inboxPane(page), seeded, side);
-      await expectAskHeaderAge(card, seeded, side, "short");
+      const at = seeded.asks[side].created_at;
+      await expectAskBylineAge(card, at, seeded.clock, "short");
       if (split) {
         await page.setViewportSize({ ...DESKTOP, width: 1920 });
-        await expectAskHeaderAge(card, seeded, side, "long");
+        await expectAskBylineAge(card, at, seeded.clock, "long");
         await page.setViewportSize({ ...DESKTOP, width: 1024 });
       } else {
         await expect(listForm(readingView(page), "urgency", "notch")).toHaveCount(0);
       }
-      // The head holds the priority control: the pane's own header, or on a phone the reading
-      // view's More panel.
-      await expectPriorityControl(await headControls(page), seeded, side);
+      // The card head holds the priority control at both widths.
+      await expectPriorityControl(card.locator("[data-ask-card-head]"), seeded, side, "design");
       await expect(listForm(inboxPane(page), "urgency", "badge")).toHaveCount(0);
       if (isPhone(page)) {
-        await page.keyboard.press("Escape");
         await backToList(page);
       }
     }
@@ -756,10 +758,12 @@ test("Inbox drawer completed high and blocking ask records draw decorative urgen
     for (const record of seeded.records) {
       const row = rowFrame(inboxListFrame(inbox), replyRowId(record.ask.id));
       await expect(row).toHaveCount(1);
+      await openDrawerRow(page, replyRowId(record.ask.id));
       await expectRecordNotch(
-        row.locator(`[data-inbox-thread-card] [data-ask-record="${record.ask.id}"]`),
+        row.locator(`[data-inbox-thread-card] [data-ask-card="${record.ask.id}"]`),
         record,
-        seeded.clock
+        seeded.clock,
+        "short"
       );
     }
   } finally {
@@ -782,14 +786,20 @@ test("Inbox reading pane and phone strip draw decorative urgency notches for com
       await expect(rowFrame(inboxListFrame(page), id)).toHaveCount(1);
       await selectRow(page, id);
       const frame = inboxPane(page).locator(
-        `[data-inbox-thread="${record.ask.id}"] [data-ask-record="${record.ask.id}"]`
+        `[data-inbox-thread="${record.ask.id}"] [data-ask-card="${record.ask.id}"]`
       );
       // The portal belongs to this selected Reply row, not to another ask's card.
       const strip = isPhone(page)
         ? readingViewOf(page, id).locator("[data-inbox-reading-bar]")
         : undefined;
       if (strip !== undefined) await expect(strip).toBeVisible();
-      await expectRecordNotch(frame, record, seeded.clock, strip);
+      await expectRecordNotch(
+        frame,
+        record,
+        seeded.clock,
+        strip === undefined ? "long" : "short",
+        strip
+      );
     }
   } finally {
     await alice.close();
@@ -847,10 +857,10 @@ test("Every view marks its control row and its rows with their list parts @phone
 });
 
 /**
- * The drawer's hold and release: the drawer bands by priority and draws each ask as its card in
- * the row (`InboxDrawer`, `pane={false}`), all under one keyed list. A reader picks Ship in OWN's
- * card and types an answer, and while the answer box has the focus another person moves OWN to
- * P0. The row stays in P1 under the reader's hand, with its draft, its pick and the focus. Once
+ * The drawer's hold and release: the drawer bands by priority and opens the reader's card in
+ * its row, under one keyed list. The reader picks Ship in OWN's card and types an answer. While
+ * the answer box has focus, another person moves OWN to P0. The row stays in P1 under the
+ * reader's hand, with its draft, its pick and the focus. Once
  * the pointer and the focus have both left it, it joins P0 and keeps the original answer field,
  * the draft and the pick. Draft text and option picks survive remounts through the shared answer
  * store, so this row also checks the original field's continued connection. No scroll position
@@ -870,6 +880,7 @@ test("Inbox drawer holds an editing card and keeps its answer field mounted afte
     await expect(inbox.locator('[data-inbox-row][data-inbox-group="P0"]')).toHaveCount(2);
     await expect(inbox.locator('[data-inbox-row][data-inbox-group="P1"]')).toHaveCount(2);
     await expect(row).toHaveAttribute("data-inbox-group", "P1");
+    await openDrawerRow(page, seeded.asks.own.id);
 
     const card = row.locator(`[data-ask-card="${seeded.asks.own.id}"]`);
     const ship = card.getByRole("radio", { exact: true, name: "Ship" });
@@ -887,7 +898,9 @@ test("Inbox drawer holds an editing card and keeps its answer field mounted afte
     await patchIssue(seeded.issues.own.key, { priority: 0 }, { login: "bob" });
     // The live update has reached the card: its priority control says P0.
     await expect(
-      listForm(row, "priority", "control").locator("[data-issue-priority]")
+      listForm(card.locator("[data-ask-card-head]"), "priority", "design").locator(
+        "[data-issue-priority]"
+      )
     ).toHaveAccessibleName(`Priority of ${seeded.issues.own.key} P0`);
     await expect(row).toHaveAttribute("data-inbox-group", "P1");
     await expect(answer).toHaveValue("Ship after the audit");

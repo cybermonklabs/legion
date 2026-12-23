@@ -45,7 +45,7 @@ import { clampColumnWidth, DEFAULT_COLUMN_WIDTH } from "./features/agent-view/wo
 import { legacyPinnedIds, useAgentPinWrite } from "./features/agents/pins";
 import { totalUnreadReplies, unreadRepliesLabel } from "./features/agents/unread";
 import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversation/unsent-drafts";
-import { TextAskBlockCard } from "./features/doc/AskBlockCard";
+import { TextAskBlockCard } from "./features/doc/LazyAskBlockCard";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
 import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
 import { InboxDrawer } from "./features/inbox/InboxDrawer";
@@ -1534,9 +1534,20 @@ export function AuthGate(): ReactNode {
   // the same person signing back in waits for the sign-in effect to replace any closed registry.
   // A background check that still names the same person leaves the shell mounted.
   const [shellFor, setShellFor] = useState<string>();
+  const previousLogin = useRef<string | undefined>(undefined);
   if (shellFor !== undefined && login !== shellFor) setShellFor(undefined);
   useEffect(() => {
     if (!known) return;
+    // Another tab can replace the login without this tab seeing a 401. Drop the previous
+    // reader's cached answers before mounting the new reader's shell.
+    if (
+      login !== undefined &&
+      previousLogin.current !== undefined &&
+      previousLogin.current !== login
+    ) {
+      queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
+    }
+    previousLogin.current = login;
     writesOf(queryClient).signedIn(login);
     liveViewsSignedIn(queryClient, login);
     draftStoresSignedIn(queryClient, login);

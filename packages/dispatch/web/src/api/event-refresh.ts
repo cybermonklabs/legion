@@ -12,6 +12,7 @@ import { pageReadRefreshTargets } from "./page-read-refresh";
 import {
   agentMessagesQuery,
   architectureSourcesQuery,
+  askThreadsKey,
   inboxQuery,
   inboxThreadsKey,
   myAsksKey,
@@ -42,6 +43,7 @@ import type {
   IssueReferencesAnswer,
   IssueSummary,
   MessageRead,
+  MyAnswersResponse,
   MyRepliesResponse,
   MyReplyRow,
   ReferenceQuestions,
@@ -464,7 +466,7 @@ function inboxThreadRowsWhere(matches: (row: MyReplyRow) => boolean): RefreshTar
 
 /** The Inbox's own thread reads (`inboxThreadsQuery` and `dismissedThreadsQuery`, so both the
  *  Inbox and Done), when one of their rows is a thread on issue `key`: a Reply row
- *  shows its issue's title and priority, and whether it is listed at all turns on who waits on
+ *  shows its issue's title, status and priority, and whether it is listed at all turns on who waits on
  *  the ask (`myRepliesOwner` in the server's replies.go leaves out an open ask on an open issue
  *  that waits on the reader, which the Inbox lists under Waiting on you instead), which an
  *  assignee move changes for every ask without an explicit recipient. Built like
@@ -1130,12 +1132,22 @@ function issueWriteTargets(
   if (!created && titleOrStatus) {
     targets.push(pinnedRow(key));
   }
-  // Thread rows show their issue's title, priority and approval gate. A parent move can
+  // Thread rows show their issue's title, status, priority and approval gate. A parent move can
   // put the issue into or out of its project's gate. The assignee move can change membership
   // for an ask without an explicit recipient; this also catches a listed row when an older event
   // omits the viewer from thread_logins.
-  if (!created && (moved("title") || priorityMoved || moved("assignee") || moved("parent"))) {
+  if (!created && (titleOrStatus || priorityMoved || moved("assignee") || moved("parent"))) {
     targets.push(inboxThreadRowsOf(key));
+  }
+  // Done gets the answered card's issue marks from its own answer page.
+  if (!created && (titleOrStatus || priorityMoved) && !moved("assignee")) {
+    targets.push({
+      queryKey: ["me", "answers"],
+      when: (data) =>
+        (data as { pages?: MyAnswersResponse[] } | undefined)?.pages?.some((page) =>
+          page.rows?.some((row) => row.owner.issue?.key === key)
+        ) === true,
+    });
   }
 
   // Ask rows show the same gate as well as the issue's title, status, priority and assignee.
@@ -1752,7 +1764,15 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       targets.push({ exact: true, queryKey: pinnedKey });
     }
     if (changed?.includes("snoozed") === true) {
-      targets.push(...INBOX_AND_ASK_COUNTS);
+      targets.push(...INBOX_AND_ASK_COUNTS, {
+        queryKey: askThreadsKey,
+        when: (data) => {
+          const read = data as AskRead | undefined;
+          if (read?.mark === undefined || read.ask.state !== "open") return false;
+          const project = threadAskProject(read.ask);
+          return event.project === undefined || project === undefined || project === event.project;
+        },
+      });
     }
     return targets;
   }

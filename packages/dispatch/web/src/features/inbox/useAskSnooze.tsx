@@ -1,5 +1,17 @@
-import { type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
-import { createContext, type ReactNode, useMemo, useState } from "react";
+import {
+  type QueryClient,
+  type QueryKey,
+  type UseQueryResult,
+  useQueryClient,
+} from "@tanstack/react-query";
+import {
+  createContext,
+  type ReactNode,
+  useCallback,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import {
   askSnoozeRequest,
@@ -7,15 +19,71 @@ import {
   type WriteMethod,
   type WriteRequest,
 } from "../../api/client";
-import { inboxQuery, myAsksKey } from "../../api/queries";
+import { askThreadQuery, inboxQuery, myAsksKey } from "../../api/queries";
 import { holdBackReads } from "../../api/query-client";
-import type { InboxRow } from "../../api/types";
+import type { AskRead, InboxRow } from "../../api/types";
 import { snoozeWritten } from "../../api/write-events";
 import type { KeptNote } from "../writes/KeptWriteNotice";
 import { refusedByDispatch, SendStoppedError } from "../writes/keyed-write";
 import { keptNote, stoppedNote } from "../writes/useKeyedWrite";
 import { plainWrite, useWrites } from "../writes/write-store";
 import { type AskRetryRefusals, useAskWrites, useInboxSubject, useInboxWrites } from "./ask-writes";
+
+export type AskSnoozeState =
+  | { readonly state: "loading" }
+  | { readonly state: "error"; readonly retry: () => void }
+  | { readonly state: "ready"; readonly until: string | null };
+
+const INBOX_KEY = inboxQuery().queryKey;
+
+/** Use the live Inbox or thread mark first. The host's snapshot fills in a missing mark without
+ *  replacing a cached thread or starting a read. `null` means the ask is not snoozed. */
+export function useAskSnoozeState(
+  askId: string,
+  enabled: boolean,
+  inboxUntil: string | null | undefined,
+  thread?: Pick<UseQueryResult<AskRead>, "data" | "isError" | "refetch">,
+  hostUntil?: string | null
+): AskSnoozeState {
+  const client = useQueryClient();
+  const readsCache = enabled && inboxUntil === undefined;
+  // A disabled QueryObserver can still replace the fetch options of the active Inbox read.
+  const subscribe = useCallback(
+    (changed: () => void) => {
+      if (!readsCache) return () => {};
+      return client.getQueryCache().subscribe(({ query, type }) => {
+        if (
+          (type === "added" || type === "updated" || type === "removed") &&
+          query.queryKey.length === INBOX_KEY.length &&
+          query.queryKey[0] === INBOX_KEY[0]
+        ) {
+          changed();
+        }
+      });
+    },
+    [client, readsCache]
+  );
+  const carried = useSyncExternalStore(subscribe, () =>
+    readsCache
+      ? client.getQueryData<InboxRow[]>(INBOX_KEY)?.find((row) => row.id === askId)?.snoozed_until
+      : undefined
+  );
+  if (!enabled || inboxUntil !== undefined) return { state: "ready", until: inboxUntil ?? null };
+  if (carried !== undefined) return { state: "ready", until: carried };
+  const until = thread?.data?.mark?.snoozed_until;
+  if (until !== undefined) return { state: "ready", until };
+  if (hostUntil !== undefined) return { state: "ready", until: hostUntil };
+  if (thread?.isError) return { state: "error", retry: () => void thread.refetch() };
+  return { state: "loading" };
+}
+
+function refreshThreadSnooze(queryClient: QueryClient, askId: string): void {
+  void queryClient.invalidateQueries({
+    exact: true,
+    predicate: ({ state }) => (state.data as AskRead | undefined)?.mark !== undefined,
+    queryKey: askThreadQuery(askId).queryKey,
+  });
+}
 
 export interface AskSnoozeWrite {
   /** The server's reason after a refused save, or what one the reader stopped may have done and
@@ -244,9 +312,10 @@ export function useAskSnoozeWrites(): AskSnoozeWrites {
     onError: (_error, press, previous) => {
       putSnoozesBack(queryClient, previous ?? [], new Set([press.askId]));
     },
-    onSettled: () => {
+    onSettled: (_data, _error, press) => {
       void queryClient.invalidateQueries({ queryKey: inboxKey });
       void queryClient.invalidateQueries({ queryKey: myAsksKey });
+      refreshThreadSnooze(queryClient, press.askId);
     },
     // A snooze is a `PUT`, and bringing the row back a `DELETE` (`snoozeMethod`).
     request: (press): WriteRequest =>
@@ -393,6 +462,9 @@ export function useAskSnoozeMany(): AskSnoozeManyWrite {
         release(refusals);
       }
       void queryClient.invalidateQueries({ queryKey: inboxKey });
+      for (const id of ids) {
+        refreshThreadSnooze(queryClient, id);
+      }
       void queryClient.invalidateQueries({ queryKey: myAsksKey });
       setPending((count) => count - 1);
       return { failed };
