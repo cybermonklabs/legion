@@ -114,6 +114,7 @@ go_test(
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     embed = [":proxy"],
     services = ["postgres"],
+    shards = 3,  # keep
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/alonetest",
