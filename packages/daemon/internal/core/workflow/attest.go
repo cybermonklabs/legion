@@ -122,7 +122,8 @@ type Tell struct {
 
 // LateReview carries all its carrier tells, since the step that emits it may join the reviewed
 // task again and clear the reviewer's row (rejoinedRow) before the carrier runs. It uses the rework
-// head because moving back within rework changes the return count.
+// head because moving back within rework changes the return count. Checks, for a return the check
+// states decided, is that decision in words, as FailedInput.Checks is.
 type LateReview struct {
 	Claim       string
 	Role        string
@@ -133,10 +134,14 @@ type LateReview struct {
 	ReviewBody  string
 	ReworkHead  string
 	ReworkPlace int64
+	Checks      string
 }
 
 // FailedInput is why an attesting step's failure returns an input's work to it: the attesting
 // Task and its step's Place, the failed Input at its passed Head, and the review's head and body.
+// Where the check states decided the failure, Checks is that decision in words (testingMove's
+// sentence): each check that does not pass at the tested head, and the head the pull request moved
+// to where that fails a check, which no verdict or review body of the attesting step says.
 // Where the settle returns a task whose own head's read lacks inputs, Lacking is each input that read
 // compared that the head does not contain, in key order (main's lackingInputs); where it returns a
 // task no read can serve, Unread says its step has no run in this generation; where it returns a task
@@ -150,6 +155,7 @@ type FailedInput struct {
 	Head       string
 	ReviewHead string
 	ReviewBody string
+	Checks     string
 	Lacking    []Input
 	Unread     bool
 	Moved      string
@@ -869,7 +875,7 @@ func (st *stepping) tellLateReview(ti int, entry int64, carried Handoff, row Row
 	for _, id := range failedInputs(st.s, t, t.At, entry) {
 		input, _ := taskOf(st.s.Tasks, id)
 		a, _ := evidenceOf(st.s.Evidence, id, t.ID, t.At)
-		if st.tellSharedReturn(input, a.SourceHead, t, row, carried) {
+		if st.tellSharedReturn(input, a.SourceHead, t, row, carried, "") {
 			continue
 		}
 		place := lastImplementation(input)
@@ -886,11 +892,14 @@ func (st *stepping) tellLateReview(ti int, entry int64, carried Handoff, row Row
 	}
 }
 
-func (st *stepping) tellSharedReturn(input Task, source string, attester Task, row Row, carried Handoff) bool {
+// tellSharedReturn, where input reworks source, the head the attester read (SharedReturnTarget),
+// tells the worker of that rework the attester's report carried and checks, the check states' words
+// of a failure they decided; it says whether input reworks that head.
+func (st *stepping) tellSharedReturn(input Task, source string, attester Task, row Row, carried Handoff, checks string) bool {
 	l, ok := SharedReturnTarget(st.s, input, source)
 	if ok && carried.Version != 0 {
 		l.Reviewed, l.Report = attester.ID, carried
-		l.ReviewHead, l.ReviewBody = row.Decision.Head, row.Decision.Body
+		l.ReviewHead, l.ReviewBody, l.Checks = row.Decision.Head, row.Decision.Body, checks
 		st.emit(Effect{Kind: EffectLateReview, Late: l})
 	}
 	return ok
@@ -955,12 +964,12 @@ func namedHead(rows []Row, t Task, step LineStep, row Row) string {
 
 // passHead is the head passAttested records of a pass: namedHead, and, last, at the owner's
 // acceptance of a task that implements nothing where it names none, the head the task joined, as
-// the engine's sign-off of such a task passes it (engine_transition.go's head block). A tester's
-// report the check states decided passes at the head whose states were judged (the row's
-// TestedHead), which is the report's commit where it named one and else the task's pull head when
-// the report was taken, not the pull head now.
+// the engine's sign-off of such a task passes it (engine_transition.go's head block). A report of a
+// step of the type testing that the check states decided passes at the head whose states were
+// judged (the row's TestedHead), which is the report's commit where it named one and else the
+// task's pull head when the report was taken, not the pull head now.
 func passHead(rows []Row, t Task, step LineStep, row Row) string {
-	if step.Phase == Testing && row.SerialKnown && row.TestedHead != "" {
+	if testingStep(step) && row.SerialKnown && row.TestedHead != "" {
 		return row.TestedHead
 	}
 	head := namedHead(rows, t, step, row)
@@ -1076,9 +1085,11 @@ func (st *stepping) waitAttestation(ti int) {
 
 // returnAttested returns true when the failure makes the attester wait for its inputs.
 // With no failed input for the step's entry, it returns false so the step returns as any other does.
+// Each input it returns, or tells of a return already under way, is told checks: where the check
+// states decided the failure, the words of that decision, which the attester's report does not say.
 //
 // A verifying task holds new returns, not delivery of reports for rework already under way.
-func (st *stepping) returnAttested(ti int, carried Handoff) bool {
+func (st *stepping) returnAttested(ti int, carried Handoff, checks string) bool {
 	t := st.s.Tasks[ti]
 	if !st.s.Attests || implements(t) || len(attestedInputs(st.s, t, t.At)) == 0 {
 		return false
@@ -1102,14 +1113,15 @@ func (st *stepping) returnAttested(ti int, carried Handoff) bool {
 		ii, _ := taskIndex(st.s.Tasks, id)
 		input := st.s.Tasks[ii]
 		a, _ := evidenceOf(st.s.Evidence, id, t.ID, t.At)
-		if st.tellSharedReturn(input, a.SourceHead, t, row, carried) {
+		if st.tellSharedReturn(input, a.SourceHead, t, row, carried, checks) {
 			continue
 		}
 		place := lastImplementation(input)
 		if !revocable(input) || place == 0 {
 			continue
 		}
-		why := FailedInput{Task: t.ID, Place: t.At, Input: id, Head: input.PassedHead, ReviewHead: row.Decision.Head, ReviewBody: row.Decision.Body}
+		why := FailedInput{Task: t.ID, Place: t.At, Input: id, Head: input.PassedHead, ReviewHead: row.Decision.Head, ReviewBody: row.Decision.Body,
+			Checks: checks}
 		st.returnInput(ii, place, why, carried)
 	}
 	return true

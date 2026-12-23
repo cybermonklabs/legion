@@ -28,10 +28,25 @@ const (
 	ToldTestingBound  = "testing-wait-bound"
 )
 
-// statesDecide says whether r, a report r's role sends of a step at testing, is decided by the
-// check states: a tester's report whose test record carries a serial.
-func statesDecide(r Report) bool {
-	return r.Role == Tester && r.SerialKnown
+// statesDecide says whether r, a report of the step at place on t whose own run ran at reported,
+// is decided by the check states: a report on a test record that carries a serial, of a step of
+// the type testing by that step's role. That is the tester's report at testing, or the report at
+// step of a role the plan defines whose step is of the type testing.
+func statesDecide(t Task, place int64, reported Phase, r Report) bool {
+	if !r.SerialKnown {
+		return false
+	}
+	if r.Role == Tester {
+		return reported == Testing
+	}
+	step, ok := stepAt(t, place)
+	return ok && reported == StepPhase && step.Role == r.Role && testingStep(step)
+}
+
+// testingStep says whether step is a step of the type testing: the tester's, at testing, or a step
+// of a role the plan defines whose type is testing.
+func testingStep(step LineStep) bool {
+	return step.Phase == Testing || step.Phase == StepPhase && step.Type == TypeTesting
 }
 
 // TestedHeadOf is the head the check states of r's step are read at: the commit r named, else the
@@ -104,26 +119,28 @@ func testedStatesOf(tested []TestedStates, task, head string) (TestedStates, boo
 }
 
 // formerHead is the head t's own pull request stands at where it is open at another head than
-// tested, and "" otherwise; observed says a GitHub read of that head was answered after the
-// tester's report (t.PullReadAt after row.Completed), so the pull request left the tested head. A
+// tested, and "" otherwise; observed says a GitHub read that answered that head was sent after the
+// tester's report (t.PullSentAt after row.Completed), so the pull request left the tested head. A
 // recorded head with no such read proves nothing: the tester's own cleanup push can have moved the
-// pull request before its synchronize arrived.
+// pull request before its synchronize arrived, and a read sent before the report can be answered
+// after it with the head before that push.
 func formerHead(t Task, row Row, tested string) (string, bool) {
 	if t.PullState != PullRequestOpen || t.PullHead == "" || t.PullHead == tested {
 		return "", false
 	}
-	return t.PullHead, t.PullReadAt > row.Completed
+	return t.PullHead, t.PullSentAt > row.Completed
 }
 
 // StandingTester is the tester's row and run of the step t stands at where its report waits on the
-// check states, whatever else t waits for: t runs at a step of testing, that step's row is completed
-// with a serial and no verdict, and t waits neither on its attestation, which a decided report holds
-// at its gate, nor on a verifying, which the return of a task's inputs holds it at in place of that
-// wait (returnLacking) and leaves only back to it. Its bound belongs to the report, so a report
-// stands through t's wait for its join, and the bound tells the owner even then.
+// check states, or the row and run of the plan role whose step that is, whatever else t waits for:
+// t runs at a step of the type testing (testingStep), that step's row is completed with a serial
+// and no verdict, and t waits neither on its attestation, which a decided report holds at its gate,
+// nor on a verifying, which the return of a task's inputs holds it at in place of that wait
+// (returnLacking) and leaves only back to it. Its bound belongs to the report, so a report stands
+// through t's wait for its join, and the bound tells the owner even then.
 func StandingTester(s State, t Task) (Row, Run, bool) {
 	step, ok := stepAt(t, t.At)
-	if !ok || t.State != TaskRunning || t.Wait == WaitAttestation || t.Wait == WaitVerifying || step.Phase != Testing {
+	if !ok || t.State != TaskRunning || t.Wait == WaitAttestation || t.Wait == WaitVerifying || !testingStep(step) {
 		return Row{}, Run{}, false
 	}
 	row, held := rowOf(s.Rows, t.ID, t.At, step.Role)
@@ -148,8 +165,9 @@ func testingWaitOf(t Task, row Row, entry Run, head string) TestingWait {
 // reads yes, and otherwise sends the work back naming each check that does not pass: to the step
 // the report named where the task's walk still takes it, else by the walk's default. A task whose
 // work is already on main is not sent back: its failing checks move nothing, and the owner is told
-// once. Where the pull request stands at another head that no read answered after the report, and
-// the move reads CI checks, it asks for a read of the pull request at the report and at a head move.
+// once. Where the pull request stands at another head that no read sent after the report answered,
+// and the move reads CI checks, it asks for a read of the pull request at the report and at a head
+// move.
 // A move that waits at the report asks for the bound of its wait (EffectWaitBound), so that the
 // owner hears of a wait that no event of Dispatch or GitHub ends. A wait tells the owner
 // at the report, at the end of the read where it still waits for the head, and at the bound where it
@@ -220,10 +238,11 @@ func (st *stepping) decideTesting(ti int, cause string) bool {
 		}
 	}
 	st.settleTesterEvidence(ti, row, entry, len(move.Failing) > 0)
-	word, _ := handoffOf(Testing)
+	stands := standing(t)
+	word, _ := handoffOf(stands)
 	carried := Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
 		Summary: row.Summary, Body: row.Report, Record: row.Record}
-	ended, worked := endingOf(st.s, st.s.Tasks[ti], Testing, row, entry)
+	ended, worked := endingOf(st.s, st.s.Tasks[ti], stands, row, entry)
 	st.s.MovedAt = st.at
 	if len(move.Failing) == 0 {
 		st.moveOn(ti, carried, ended, worked)
@@ -283,11 +302,12 @@ func testingReportKey(s State, t Task, row Row) string {
 	return fmt.Sprintf("%s:%d:%s:%d", s.Issue, s.Generation, t.ID, row.Completed)
 }
 
-// tellTestingWait tells the owner of move in the tester's phase-finished notice: the tester's
-// summary, the move's sentence as its reason, and its head, wait and waiting checks as fields.
+// tellTestingWait tells the owner of move in the phase-finished notice of the testing step t
+// stands at: its role's summary, the move's sentence as its reason, and its head, wait and waiting
+// checks as fields.
 func (st *stepping) tellTestingWait(t Task, row Row, move testingMove) {
 	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticePhaseFinished, Task: t.ID, Place: t.At, Role: row.Role,
-		Phase: Testing, Summary: row.Summary, Why: move.sentence(), Head: move.Head, WaitsFor: move.WaitsFor, Waiting: move.Waiting}})
+		Phase: standing(t), Summary: row.Summary, Why: move.sentence(), Head: move.Head, WaitsFor: move.WaitsFor, Waiting: move.Waiting}})
 }
 
 // failedOnMain says whether a fail of the check states would send back only work that is already
@@ -318,7 +338,7 @@ func (st *stepping) tellTestingOnMain(t Task, row Row, entry Run, move testingMo
 	}
 	st.s.Told = putTold(st.s.Told, told)
 	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticePhaseFinished, Task: t.ID, Place: t.At, Role: row.Role,
-		Phase: Testing, Summary: row.Summary, Why: testingOnMainWords(st.s.Issue, t.ID, failed, move), Head: move.Head, Failing: move.Failing}})
+		Phase: standing(t), Summary: row.Summary, Why: testingOnMainWords(st.s.Issue, t.ID, failed, move), Head: move.Head, Failing: move.Failing}})
 }
 
 // namedReturn is the step the tester's report named for a fail (row.ReturnTo) where t's walk still

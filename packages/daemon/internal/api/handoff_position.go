@@ -12,6 +12,7 @@ import (
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -442,6 +443,13 @@ func (p completionPosition) runStep() int {
 		return run.Place
 	}
 	return 0
+}
+
+// testingStep says whether the step the completion reports (runStep) is of the type testing in the
+// completing task's plan.
+func (p completionPosition) testingStep() bool {
+	step, ok := record.StepAt(p.steps, record.TaskPlace{Kind: record.PlaceStep, Position: p.runStep()})
+	return ok && step.Type == plan.TypeTesting
 }
 
 // completingTask is the task of stored whose step a completion is of. Where ran is true, it is the

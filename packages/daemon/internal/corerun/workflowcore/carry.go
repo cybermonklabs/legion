@@ -353,7 +353,8 @@ func unreported(o workflow.Owe) bool {
 // (Lacking) is told the inputs not contained, as key=head in sorted order, for its implementer to
 // merge; a task no read can serve (Unread), that its step has no run in this generation; a task
 // whose pass went stale (Moved), that a commit that is no merge of main moved its pull request off
-// the head of that pass.
+// the head of that pass. A failed attestation the check states decided names their words (Checks)
+// before the report, since the report holds no verdict that says why the input failed.
 func failedReason(f workflow.FailedInput, position int, report string) string {
 	switch {
 	case f.Unread:
@@ -374,6 +375,9 @@ func failedReason(f workflow.FailedInput, position int, report string) string {
 			"Merge those heads into the task's branch, keep your own commits, and hand off again.",
 			f.Task, f.Head, strings.Join(lacking, ", "))
 	default:
+		if f.Checks != "" {
+			report = f.Checks + "." + report
+		}
 		return fmt.Sprintf("task %s step %d failed input %s at %s: %s", f.Task, position, f.Input, f.Head, report)
 	}
 }
@@ -884,10 +888,11 @@ func (c Core) reportStep(ctx context.Context, tx pgx.Tx, subject string, s workf
 
 // notice queues n to the architect that owns the issue (the outbox's notice routing reads that
 // architect at delivery, record.OwningArchitect, the one n.To names at the step), with the role and
-// the phase n names, else those of the place it is of, its summary, reason and topic, and the
-// testing move's tested head, wait, waiting checks and failing checks the tester's notice names. The
-// stored notice keeps a step's verdict only for the step of a role the issue's plan defines
-// (StepVerdict): no tester's verdict is told.
+// the phase n names, else those of the place it is of, its summary, verdict, reason and topic, and
+// the testing move's tested head, wait, waiting checks and failing checks the tester's notice
+// names. No notice of a testing step is told a verdict: the tester's (record.Notice.CarriesVerdict)
+// and a role's of the type testing (line.testingRole); the core tells none on the awaiting-children
+// notice of such a step (its awaitChildren).
 func (c Core) notice(ctx context.Context, tx pgx.Tx, subject string, n workflow.Notice) error {
 	on, err := c.owedOn(ctx, tx, subject, n.Task, n.Place)
 	if err != nil {
@@ -904,15 +909,24 @@ func (c Core) notice(ctx context.Context, tx pgx.Tx, subject string, n workflow.
 	if told.Phase == "" && n.Place >= 1 && n.Place <= int64(len(on.line.phases)) {
 		told.Phase = on.line.phases[n.Place-1]
 	}
-	if told.CarriesStepVerdict() {
-		told.StepVerdict = n.Verdict
+	if told.CarriesVerdict() && !on.line.testingRole(told.Role) {
+		told.Verdict = n.Verdict
 	}
 	return c.flow.Enqueue(ctx, tx, subject, told)
 }
 
+// testingRole says whether role works a step of l's task of the plan type testing, as the engine's
+// Walk.testingRole reads it.
+func (l line) testingRole(role claim.Role) bool {
+	return slices.ContainsFunc(l.steps, func(step record.PlanStep) bool {
+		return claim.Role(step.Role) == role && string(step.Type) == workflow.TypeTesting
+	})
+}
+
 // lateReview sends l's worker the report l carries, as the engine tells a reviewer's row
-// (Engine.AttestationReport): the row of that report (carriedRow) and the review's head and body;
-// a report for an input under rework (l.ReworkHead) is shared with that rework (queueSharedReturn).
+// (Engine.AttestationReport): the row of that report (carriedRow) and the review's head and body,
+// after the check states' words where they decided the failure (l.Checks); a report for an input
+// under rework (l.ReworkHead) is shared with that rework (queueSharedReturn).
 // It reads no row back: the step that emitted l may have joined the reviewed task again since (the
 // core's rejoinAttester), which leaves the reviewer's row its completion alone (rejoinedRow), and
 // Save wrote that row.
@@ -924,6 +938,9 @@ func (c Core) lateReview(ctx context.Context, tx pgx.Tx, subject string, l workf
 	row := carriedRow(issue.Key, l.Report)
 	row.Decision = &record.ReviewDecision{State: workflow.DecisionChangesRequested, Head: l.ReviewHead, Body: l.ReviewBody}
 	report := c.flow.AttestationReport(issue, row)
+	if l.Checks != "" {
+		report = " Reason: " + l.Checks + "." + report
+	}
 	if l.ReworkHead != "" {
 		return c.queueSharedReturn(ctx, tx, issue, l, row, report)
 	}

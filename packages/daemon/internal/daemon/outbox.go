@@ -254,6 +254,10 @@ type outbox struct {
 	// leaves them nil, and the row then fails with an error that names the missing read.
 	readLinkedPullRequest func(ctx context.Context, issue, repo string, number int) (linkRead, error)
 	linkHead              func(repo string, number int, answered, branch string)
+	// readCheckStates is the read of an issue's check states that a check_states_read row runs
+	// (workflowRuntime.readCheckStatesOf, checkStatesRead), which the runtime's newOutbox sets; an
+	// outbox a test builds by hand without it fails such a row naming the missing read.
+	readCheckStates func(ctx context.Context, issue string) error
 	// openPullRequestsOn is the list of the open pull requests of a repository on a branch, with
 	// the implement App (workflowRuntime.openPullRequestsOn), and heardSpelling the spelling GitHub
 	// intake hears a recorded repository under (workflowRuntime.heardSpelling): what the
@@ -1800,6 +1804,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.testingHeadRead(ctx, row, value)
 	case record.TestingWaitBound:
 		return r.testingWaitBound(ctx, row, value)
+	case record.CheckStatesRead:
+		return r.checkStatesRead(ctx, row)
 	case record.MergeForwardMessage:
 		return r.mergeForwardMessage(ctx, row, value)
 	case record.PullRequestLinkRead:

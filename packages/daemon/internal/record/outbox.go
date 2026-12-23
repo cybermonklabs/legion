@@ -121,6 +121,9 @@ const (
 	OutboxKindTestingHeadRead OutboxKind = "testing_head_read"
 	// OutboxKindTestingWaitBound is the bound of a testing move's wait (TestingWaitBound).
 	OutboxKindTestingWaitBound OutboxKind = "testing_wait_bound"
+	// OutboxKindCheckStatesRead reads the state events of an issue's Dispatch event log after its
+	// cursor, for an issue no boot read (CheckStatesRead).
+	OutboxKindCheckStatesRead OutboxKind = "check_states_read"
 	// OutboxKindPlanRecord writes the plan one run of the issue carries out onto Dispatch
 	// (PlanRecord).
 	OutboxKindPlanRecord OutboxKind = "plan_record"
@@ -219,9 +222,12 @@ const (
 // write of the issue's Dispatch row, so it runs on the board lane among the issue's other writes,
 // ahead of the status write of its close.
 // It also runs forward_merge_read, a bounded Dispatch computation that records its answer and
-// starts no role or workflow move, and the read of whether the merge of an issue's task that
+// starts no role or workflow move, the read of whether the merge of an issue's task that
 // merges holds the change a done issue's production check waits for (stacked_carry_read), which
-// reads GitHub and applies what it read as a fact, as the merge read does, and speaks to no role.
+// reads GitHub and applies what it read as a fact, as the merge read does, and speaks to no role,
+// and the read of the state events of an issue's log that no boot read (check_states_read), which
+// reads Dispatch and applies each event as a fact: on the board lane it could wait behind a notice
+// while the testing move whose fence it fills waits for it.
 // The record lane runs the writes of the records of the issue's work — each step's record and the
 // rating a retro gave the plan (step_record), and the plan of each run (plan_record) — on a lane of
 // their own, so a Dispatch that is slow to take a record, or one that backs a record off until it
@@ -285,7 +291,7 @@ var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneBoard:        {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish, OutboxKindCoreOutage, OutboxKindTestingWaitBound},
 	LaneRoleMessage:  {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindTestingHeadRead, OutboxKindMergeForward, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindAgentMessage},
 	LaneClaim:        {OutboxKindClaimRelease},
-	LaneDocuments:    {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead, OutboxKindStackedCarryRead},
+	LaneDocuments:    {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead, OutboxKindStackedCarryRead, OutboxKindCheckStatesRead},
 	LaneRecord:       {OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord},
 	LaneState:        {OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot},
 	LaneWorker:       {OutboxKindWorkerEvent},
@@ -380,7 +386,8 @@ func OutboxLanes() []OutboxLane {
 // GitHub for an issue's pull requests, of one its issue links in Dispatch (pull_request_link_read),
 // of the open ones on each branch a task of it holds (pull_request_branch_read) and of whether a
 // merge into its default branch holds the change a done issue's production check waits for
-// (stacked_carry_read), each of which applies what it read as a fact, a supervise
+// (stacked_carry_read), each of which applies what it read as a fact, the read of the state events
+// of an issue's log that no boot read (check_states_read), which applies each as a fact, a supervise
 // row that stops a role (op `suspend`, `issue_close`, `tree_close`, a stopped task's `step_stop`,
 // and a project pause's `pause_stop`, which stops a live role and keeps its session, phase and
 // task, and stops nothing once its pause has ended), the retirement of the task of a phase the
@@ -994,50 +1001,27 @@ func DecodeOutboxPayload(row OutboxRow) (OutboxPayload, error) {
 	return payload, nil
 }
 
-// releasedNotice is a notice as a build of the release before can write it: a Notice that may
-// name a verdict under the key verdict, which Notice no longer has: the tester's, or the pass or
-// fail of a role the issue's plan defines on its phase-finished notice of the phase step, which
-// Notice names StepVerdict. Such a notice is one queued before the upgrade, which migration
-// 20261220145250_phase_verdict_gone rewrites; one a daemon of the release before queues on the
-// database the two share during a roll, after that migration ran; or one a listener reports failed
-// with the payload as it went out. Decoded into this, the key is read as that migration reads it
-// (notice): a step's pass or fail stands as StepVerdict and every other verdict is dropped, so each
-// such notice is sent with the rest of what it says, and every other key Notice does not have is
-// still refused.
-type releasedNotice struct {
-	Notice
-	Verdict json.RawMessage `json:"verdict"`
-}
-
-// notice is n as this release reads it: Notice, with the verdict of a phase-finished notice of the
-// phase step, pass or fail, as its StepVerdict where it names none.
-func (n releasedNotice) notice() Notice {
-	notice := n.Notice
-	var verdict string
-	if notice.StepVerdict == "" && notice.Kind == "phase-finished" && notice.Phase == phase.Step &&
-		json.Unmarshal(n.Verdict, &verdict) == nil && (verdict == "pass" || verdict == "fail") {
-		notice.StepVerdict = verdict
-	}
-	return notice
-}
-
 // DecodeNotice strictly decodes a notice's payload as the outbox decodes a queued one
-// (releasedNotice): the key verdict is read as a step's StepVerdict or dropped, and any other key
-// Notice does not have refuses it.
+// (decodeNotice).
 func DecodeNotice(payload []byte) (Notice, error) {
 	decoder := json.NewDecoder(bytes.NewReader(payload))
 	decoder.DisallowUnknownFields()
-	return decodeReleasedNotice(decoder)
+	return decodeNotice(decoder)
 }
 
-// decodeReleasedNotice decodes the next value of decoder as a releasedNotice, as this release
-// reads it (releasedNotice.notice).
-func decodeReleasedNotice(decoder *json.Decoder) (Notice, error) {
-	var value releasedNotice
-	if err := decoder.Decode(&value); err != nil {
+// decodeNotice decodes the next value of decoder as a Notice, with no verdict where the notice is
+// one that carries none (Notice.CarriesVerdict): a daemon of the release before, on the database
+// the two share during a roll, queues the tester's verdict on the tester's notices, and such a
+// notice is sent with the rest of what it says.
+func decodeNotice(decoder *json.Decoder) (Notice, error) {
+	var notice Notice
+	if err := decoder.Decode(&notice); err != nil {
 		return Notice{}, err
 	}
-	return value.notice(), nil
+	if !notice.CarriesVerdict() {
+		notice.Verdict = ""
+	}
+	return notice, nil
 }
 
 func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
@@ -1058,7 +1042,7 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		}
 		payload = value
 	case OutboxKindNotice:
-		notice, err := decodeReleasedNotice(decoder)
+		notice, err := decodeNotice(decoder)
 		if err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
@@ -1289,6 +1273,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		payload = value
 	case OutboxKindTestingWaitBound:
 		value := TestingWaitBound{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
+	case OutboxKindCheckStatesRead:
+		value := CheckStatesRead{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}

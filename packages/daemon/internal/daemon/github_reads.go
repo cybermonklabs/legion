@@ -45,7 +45,9 @@ func readEventID(kind, project, repo string, number int, observed ...string) str
 // person, App or team asked for a review not given yet (reviewsRequested); a list GitHub left out
 // or answered null decodes to nil. batch is set on a whole GraphQL answer (graphQLPull), from
 // a base's batch or the query that replaces a REST answer. It counts review requests and reads
-// the head's rollup in that same answer, so neither is rebuilt into the REST lists.
+// the head's rollup in that same answer, so neither is rebuilt into the REST lists. sentAt is when
+// the reader sent the request this answers, on its own clock, zero where it does not say; the fact
+// of the answer carries it (intake.PullRequestMergeability.SentAt).
 type githubPullRequest struct {
 	Number  int    `json:"number"`
 	State   string `json:"state"`
@@ -70,6 +72,7 @@ type githubPullRequest struct {
 	RequestedReviewers []struct{} `json:"requested_reviewers"`
 	RequestedTeams     []struct{} `json:"requested_teams"`
 	batch              *batchRead
+	sentAt             time.Time
 }
 
 // batchRead is what a base's GraphQL batch read of a pull request beside its merge state: the

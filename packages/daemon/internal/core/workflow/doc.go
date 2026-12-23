@@ -43,7 +43,7 @@
 //     task_attestations (record.Store.Attestations): the input Task, the Attester task and the
 //     Position of its step, the Entry and join Attempt it was read on, the input's SourceHead, the
 //     ReadHead the step read, its Verdict ("pass", "fail" or "read", a reviewer's completed read
-//     that only its round's approval makes a pass, or "", a tester's report on a serial record
+//     that only its round's approval makes a pass, or "", a testing step's report on a serial record
 //     whose testing decision has not decided it) and its Report, the handoff record.
 //   - Told, by (Kind, Key): each message the core sends once already sent, from
 //     processed_events (record.Store.MarkProcessed) under the source the Kind names: an input's head
@@ -238,7 +238,7 @@
 //
 //   - LeavesCI: the engine's Config.TestingLeavesCI, which the daemon wires off: the decision
 //     judges only the checks no CI job runs.
-//   - Tested, by Task: for each task whose tester's report waits on the check states, what the
+//   - Tested, by Task: for each task whose testing step's report waits on the check states, what the
 //     record holds at the head that report tested: its Repo, spelled as Dispatch keys its states,
 //     and Head; FenceReached, the record holds every check.state_changed event of the issue from
 //     serial 1 through the report's serial (record.Store.StatesFenceReached); SetKnown and Checks,
@@ -246,11 +246,11 @@
 //     each state held there: State yes, no or unknown, its Reason, CICase, the case of the CI job
 //     that runs the check ("" for none), and Ended, whether that job is known to have ended there.
 //     The loader computes FenceReached and Ended, so the step reads no table and no CI case word.
-//   - Of each row: Serial, where SerialKnown, the check states serial of a tester's test record,
-//     0 included; ReturnTo, the step that tester's report named for a fail; and TestedHead, the head
-//     the states are read at (rule 17).
-//   - Of each task: PullReadAt, when GitHub last answered a read of its own pull request at the
-//     head the record holds (record.PullRequest.StateReadAt), which every move of that head clears.
+//   - Of each row: Serial, where SerialKnown, the check states serial of the test record of a step
+//     of the type testing, 0 included; ReturnTo, the step that report named for a fail; and
+//     TestedHead, the head the states are read at (rule 17).
+//   - Of each task: PullSentAt, when the daemon sent the latest read of its own pull request that
+//     GitHub answered at the head the record holds (record.PullRequest.SentRead), 0 for none.
 //
 // No field lives only in memory.
 //
@@ -320,7 +320,8 @@
 //     otherwise, and the row's Version, Role, Session, Commit as Head, Verdict, Summary, Report as
 //     Body and Record; Reason, the move's reason the task names: a request for changes' Body; and,
 //     owed for an input an attestation returned, Failed: the attesting Task and the Place of its
-//     step, the Input and the Head it failed at, and the review's head and body.
+//     step, the Input and the Head it failed at, the review's head and body, and Checks, the
+//     decision's words where the check states decided the failure (The testing decision).
 //   - owe_entry: the task of the entry the reporting claim is behind, the run's own given task, is
 //     owed to that claim again: Owe names the run (Role, Task, Place, Phase, Entry, MovedBack) and
 //     carries no Report; Resent marks one Owed still holds, which opens no wait.
@@ -381,9 +382,10 @@
 //   - late_review: Late carries a report, its Record among it, to the worker of the input's last
 //     implementation step. ReworkHead is the input's passed head under rework, and ReworkPlace is
 //     that step's place. Together they attach the report to the task text sent for that rework. A
-//     late review of an input that is no longer reworking the head it read carries neither. The
-//     runner tells what Late carries and reads no row: the same step's settle may join the task
-//     again and clear that row.
+//     late review of an input that is no longer reworking the head it read carries neither. Checks
+//     is the decision's words where the check states decided the failure. The runner tells what
+//     Late carries and reads no row: the same step's settle may join the task again and clear that
+//     row.
 //   - read_attestations: Inputs asks the ancestry read of a passed task's head, which its
 //     attestation waits for: the Task, its join Attempt, and the Position and Entry of its step's
 //     latest run.
@@ -660,7 +662,9 @@
 //     (r.Key, r.Body); row takes r's Claim, Commit, Verdict, Summary, Record, Version, Body, Session
 //     and FailedTasks, Completed t, and the Rating and Reason where r ends the retro; MovedAt is t;
 //     and the wait of a task still owed for entry, the run r reports on, closes as advanced. Where
-//     r is the tester's and reported is testing, and r.SerialKnown (a report on a serial record), row
+//     r is a report of a step of the type testing by that step's role, reported is that step's phase
+//     (testing for the tester's, step for a role the plan defines whose step is of the type testing),
+//     and r.SerialKnown (a report on a serial record), row
 //     takes no Verdict, and keeps r.Serial, SerialKnown, r.ReturnTo and TestedHead: r.Commit, else
 //     the head of T's own pull request while it is open, else ""; every other report leaves row no
 //     Serial, SerialKnown, ReturnTo or TestedHead. Where current and Attests, the evidence rule 14c
@@ -683,8 +687,9 @@
 //     another head than r.Commit was refused at 14c), but where GitHubUnread and it is open at
 //     another head than r.Commit, T is held: notice (pull-request-missing) to Owner, and a pull
 //     request event moves it on;
-//     testing and step move on at pass and return at fail, but at testing a report on a serial
-//     record moves nothing itself: the testing decision decides it (below), for the cause report;
+//     testing and step move on at pass and return at fail, but a report on a serial record of a
+//     step of the type testing moves nothing itself: the testing decision decides it (below), for
+//     the cause report;
 //     reviewing settles the round (below);
 //     any other phase moves nothing.
 //     Current at reviewing, a technical read is owed where OutOfWorkflow is false, the PullRequest
@@ -754,11 +759,13 @@
 // "attestation-input-told" so it is told once). Then for each failed input in turn:
 //
 //   - An input reworking the head T read keeps that rework. The worker of its last implementation
-//     step gets the report (late_review), attached to the rework by its head and that step's place.
-//     This does not move or hold the input, even while a task verifies.
+//     step gets the report (late_review), attached to the rework by its head and that step's place,
+//     and the decision's words where the check states decided the failure. This does not move or
+//     hold the input, even while a task verifies.
 //   - Otherwise an input whose steps passed (passed, verifying or done) and whose work is not on
 //     main moves to its last implementation step, running, with Pass raised. Its moved-back entry
-//     carries the failure (owe_task), with no phase-finished notice. An input leaving its place
+//     carries the failure (owe_task), the decision's words among it where the check states decided
+//     it, with no phase-finished notice. An input leaving its place
 //     first moots any starts still owed there as no longer wanted. A done input is done again
 //     only when its attestation is complete again. While a task verifies, this return waits
 //     instead: a passed input waits for verifying, a done or verifying one stays as it was, and
@@ -1054,7 +1061,8 @@
 //
 // # The testing decision
 //
-// A tester's report of T stands on the check states where T runs at a step of testing and waits
+// A report of T's step of the type testing (the tester's at testing, or a step of that type of a
+// role the plan defines) stands on the check states where T runs at that step and waits
 // neither for its attestation nor for a verifying, which holds it in place of that wait while a
 // task of the state verifies, and that step's row is completed, SerialKnown and with no Verdict; it
 // waits on them where T, besides, waits on nothing (Wait ""). A decided report is never decided
@@ -1086,12 +1094,13 @@
 //     returns the work. Else every judged check passes.
 //
 // Before those clauses, where head is not "": former is the head of T's own pull request where it
-// is open at another head than head, and observed says PullReadAt is after the row's Completed, so
-// a read answered after the report shows the pull request left head; a recorded head alone proves
-// nothing, since the tester's own cleanup push can move it before its synchronize arrives. A read
-// is owed where former is set, observed is false and LeavesCI is false: at the report and at a
-// head-move, read_tested_head names the report's wait (T, the Entry of the tester's run, the row's
-// Completed, Record and Serial, head, and T's PullRepo and PullNumber).
+// is open at another head than head, and observed says PullSentAt is after the row's Completed, so
+// a read sent after the report shows the pull request left head; a recorded head alone proves
+// nothing, since the tester's own cleanup push can move it before its synchronize arrives, and
+// neither does a read sent before the report, whose answer can come after it with the head before
+// that push. A read is owed where former is set, observed is false and LeavesCI is false: at the
+// report and at a head-move, read_tested_head names the report's wait (T, the Entry of the
+// tester's run, the row's Completed, Record and Serial, head, and T's PullRepo and PullNumber).
 //
 // A wait moves nothing. At the report it emits wait_bound with the report's wait, and notice
 // (phase-finished) tells Owner what T waits for (WaitsFor fence, set, checks or head), the checks it
@@ -1110,7 +1119,9 @@
 // row's report with no verdict, its phase-finished notice naming none: a pass moves on (To move
 // on), and the ReturnTo the row names is not used; a return goes back (To return) to ReturnTo where
 // T's walk still takes it from T's place (rule 13), else by the walk's default, the decision's
-// words its reason and its notice's Why, the notice naming head and each failing check.
+// words its reason and its notice's Why, the notice naming head and each failing check. Where T's
+// step attests inputs, the return goes to the inputs instead (To return the inputs), each told the
+// decision's words (Failed.Checks, Late.Checks), since T's report holds no verdict that says why.
 //
 // No return takes work on main back. Where T's work is on main (onMain), or where T's step attests
 // inputs and every input the fail names (row's FailedTasks), or every input it attests where it

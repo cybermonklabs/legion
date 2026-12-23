@@ -90,6 +90,16 @@ import (
 // comes back from done, and a new root's publication for each unfinished member already recorded
 // under it: the merge bot reads that verdict, and only a change of the rows or of the tree moves
 // it. gateSteps is the deployment's gated steps that verdict is evaluated over.
+//
+// With readsCheckStates, PutStanding also queues the read of the issue's check states
+// (record.CheckStatesRead) when the write brings the issue into the set the boot's catch-up of
+// check states reads (statesCaughtUp): first recorded, or back from done or a linger. No boot read
+// that issue's log, so a state event Dispatch appended to it while the daemon was down, which the
+// live stream may no longer hold, would otherwise wait for the next boot, and a testing move's
+// fence with it. The row goes in the write's own transaction, so it stands exactly when the record
+// the write made does, and a crash before the read leaves the row to run again, reading on from
+// the cursor the events applied before it raised; the write that brought the issue in is the only
+// one that queues it, since every later write finds the issue already in the set.
 type projectRecords struct {
 	record.Store
 	project      string
@@ -98,6 +108,10 @@ type projectRecords struct {
 	catchUps     *catchUpPacing
 	gateSteps    []record.DesignStep
 	publishGates bool
+	// readsCheckStates is whether the write of an issue queues the read of its check states (the
+	// paragraph above): the workflow's records alone, since only a daemon with a workflow runs the
+	// outbox that reads them.
+	readsCheckStates bool
 	// log says when a row was written outside a commit scope, and when a write of a row keyed by
 	// another project's issue was refused; nil is the default logger.
 	log *slog.Logger
@@ -121,7 +135,7 @@ func (s projectRecords) PutStanding(ctx context.Context, tx pgx.Tx, issue record
 // read of the live records. PutStanding writes through it, so a caller of either method runs both.
 func (s projectRecords) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx, issue record.Issue, stands record.PhaseCopy) (string, error) {
 	var before *record.Issue
-	if s.publishGates {
+	if s.publishGates || s.readsCheckStates {
 		var err error
 		if before, err = s.Store.Issue(ctx, tx, issue.Key); err != nil {
 			return "", err
@@ -151,6 +165,15 @@ func (s projectRecords) PutStandingNotingGatewayClass(ctx context.Context, tx pg
 					return "", err
 				}
 			}
+		}
+	}
+	if s.readsCheckStates && issue.Project == s.project && entersStatesCatchUp(before, issue, stands) {
+		row, err := record.NewOutboxRow(issue.Key, record.CheckStatesRead{}, time.Now().UTC())
+		if err != nil {
+			return "", fmt.Errorf("put issue %s: build the read of its check states: %w", issue.Key, err)
+		}
+		if err := s.Enqueue(ctx, tx, row); err != nil {
+			return "", fmt.Errorf("put issue %s: queue the read of its check states: %w", issue.Key, err)
 		}
 	}
 	s.liveOnCommit(ctx)

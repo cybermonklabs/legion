@@ -525,7 +525,7 @@ func (e *Engine) holdBeforeRetro(ctx context.Context, tx pgx.Tx, s TaskScope, tr
 	issue, w := s.issue, s.walk
 	e.logOnCommit(ctx, "workflow: a parent is held before its retro", "issue", issue.Key, "tree", issue.Tree,
 		"task", w.Task, "hold", held.code, "holding", held.names)
-	for _, told := range endNotices(noticeFor(trigger, issue, from, to, handoff, reason, ended), w, from, reports) {
+	for _, told := range endNotices(noticeFor(trigger, issue, from, to, handoff, reason, ended, w), w, from, reports) {
 		if err := e.notice(ctx, tx, issue.Key, told); err != nil {
 			return err
 		}

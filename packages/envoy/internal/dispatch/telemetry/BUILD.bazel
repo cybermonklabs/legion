@@ -83,6 +83,10 @@ CONTAINER_PARTS = {
         "TestCheckResultsKeepTheRowIssueFactsKeeps",
         "TestEveryCheckRunHasItsStageRecord",
     ],
+    "telemetry_containers_testing_role_test": [
+        "TestATestHandOffIsOfTheStageOfTheStepRunThatNamesIt",
+        "TestTheMigrationMarksTheIssuesOfTestHandOffsStoredBeforeIt",
+    ],
     "telemetry_containers_timeline_volume_test": [
         "TestTheTimelineReadsOneIssueInUnderASecond",
     ],
@@ -320,6 +324,7 @@ go_test(
         "timeline_pull_requests_test.go",
         "timeline_stored_test.go",
         "timeline_test.go",
+        "timeline_testing_role_test.go",
         "timeline_unknown_test.go",
         "timeline_visit_records_test.go",
         "timeline_volume_test.go",

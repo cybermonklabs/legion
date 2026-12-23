@@ -394,8 +394,8 @@ func TestTheCheckStatesCatchUpReadsAnEventThatFailedAgainAtTheNextBoot(t *testin
 // A state event at a head of a SHA-256 repository is held as one at a SHA-1 repository's head is:
 // the catch-up reads both through the live decoder and the workflow's handler, the store holds the
 // state at each head, and the cursor passes both. Control: with the decoder taking 40 digits alone
-// as a head, it refuses the event at the SHA-256 head as poison, the catch-up passes it over for
-// good, and the test fails at its read of the state there.
+// as a head, it reads the event at the SHA-256 head as unreadable (intake.ErrUnreadableCheckState),
+// the catch-up holds no state of it, and the test fails at its read of the state there.
 func TestTheCheckStatesCatchUpHoldsAStateAtAHeadOfASHA256Repository(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

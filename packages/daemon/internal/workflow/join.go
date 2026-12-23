@@ -526,10 +526,11 @@ func moveReport(issue record.Issue, handoff record.PhaseRow, reports []record.Ph
 // endNotices is what a move of w's task out of from tells the architect of the step it ends: one,
 // the notice of that step's end (noticeFor), and, for the move of a join that tells one, reports
 // being its steps' phases rows in place order, a phase-finished for each step of the join in its
-// place, with that step's role, the phase its role runs as, its worker's summary and, from the
-// tester, its verdict. The last notice keeps the move's reason, including the pull requests named
-// at acceptance. noticeFor tells a phase-finished or nothing, so the kind of each is that constant,
-// which the walk of the senders of a person's decision reads
+// place, with that step's role, the phase its role runs as, its worker's summary and its verdict,
+// unless the step is a testing step, the tester's or one of the type testing (Walk.testingRole),
+// whose verdict no notice carries. The last notice keeps the move's reason, including the pull
+// requests named at acceptance. noticeFor tells a phase-finished or nothing, so the kind of each is
+// that constant, which the walk of the senders of a person's decision reads
 // (TestDecisionSendersAskWhetherTheReviewIsStillThePersonsWord).
 func endNotices(one record.Notice, w Walk, from phase.Phase, reports []record.PhaseRow) []record.Notice {
 	if reports == nil || one.Kind == "" {
@@ -547,8 +548,8 @@ func endNotices(one record.Notice, w Walk, from phase.Phase, reports []record.Ph
 			ran = w.steps()[places[i]-1]
 		}
 		notices[i] = record.Notice{Kind: "phase-finished", Role: row.Role, Phase: ran, Summary: row.Summary}
-		if notices[i].CarriesStepVerdict() {
-			notices[i].StepVerdict = row.Verdict
+		if notices[i].CarriesVerdict() && !w.testingRole(row.Role) {
+			notices[i].Verdict = row.Verdict
 		}
 		if i == len(reports)-1 {
 			notices[i].Reason = one.Reason

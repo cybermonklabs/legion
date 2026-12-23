@@ -125,11 +125,13 @@ func (w *workflowRuntime) readLeftPullRequest(ctx context.Context, pull pullRead
 // merging (readIssuesAtStart, ladderAtStart), which a handoff's read does not.
 func (w *workflowRuntime) readRecordedPullRequest(ctx context.Context, pr record.PullRequest) (pullRequestRead, error) {
 	read, cancel := context.WithTimeout(ctx, issueRead)
+	sentAt := time.Now().UTC()
 	github, pull, err := w.readPullRequest(read, pr)
 	cancel()
 	if err != nil {
 		return pullRequestRead{}, fmt.Errorf("read pull request %s#%d and its mergeability: %w", pr.Repo, pr.Number, err)
 	}
+	pull.sentAt = sentAt
 	answer := pullRequestRead{held: pr, updatedAt: pull.UpdatedAt}
 	// The moment GitHub's answer was in hand, taken before the head follow below: that follow can
 	// make more GitHub calls and wait on the fact lock, and the stamp is the age of this answer, not

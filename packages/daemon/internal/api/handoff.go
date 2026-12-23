@@ -14,7 +14,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -149,13 +148,13 @@ type CompletionNotice struct {
 	Message string `json:"message"`
 }
 
-// verdictNotTakenCode names the notice of a tester's completion whose test record carries a check
-// states serial (verdictNotTaken).
+// verdictNotTakenCode names the notice of a testing step's completion whose test record carries a
+// check states serial (verdictNotTaken).
 const verdictNotTakenCode = "VERDICT_NOT_TAKEN"
 
-// verdictNotTaken is the notice of a tester's completion taken with record, the test record of
-// issue that Dispatch stored check states serial on: Dispatch's check states at the tested head
-// decide the testing move, so the verdict the completion carried moves nothing and the tester's row
+// verdictNotTaken is the notice of a testing step's completion taken with record, the test record
+// of issue that Dispatch stored check states serial on: Dispatch's check states at the tested head
+// decide the testing move, so the verdict the completion carried moves nothing and the step's row
 // holds none. The core judges the completion by that verdict, so the serial only ever adds this
 // notice, never a refusal.
 func verdictNotTaken(issue, record string, serial int64, verdict string) *CompletionNotice {
@@ -425,17 +424,6 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, http.StatusBadRequest, "TESTER_VERDICT_REQUIRED", "tester verdict must be pass or fail")
 		return
 	}
-	// On a test record that carries a check states serial, a taken report's commit is the head whose
-	// states decide the testing move, and a state names a whole commit id alone, so any other
-	// spelling would hold the move until its bound. The serial is known only once the record is
-	// written, so every report is held to this before that write. The core refuses a completion with
-	// no report whatever its commit, by its rule 15 if no earlier rule refuses it.
-	if role == claim.RoleTester && req.Report != "" && req.Commit != "" && !commitid.Valid(req.Commit) {
-		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_COMMIT", fmt.Sprintf(
-			"commit %q is not a whole commit id, %s: name the head you tested in full and send the completion again; nothing was recorded",
-			req.Commit, commitid.Words))
-		return
-	}
 	if planRole && req.Verdict != "pass" && req.Verdict != "fail" {
 		s.writeFailure(w, r, http.StatusBadRequest, "STEP_VERDICT_REQUIRED", fmt.Sprintf("a step of the role %s reports the verdict pass or fail; nothing was recorded", role))
 		return
@@ -519,8 +507,18 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	}
 	word, writer, handoffPhase := phase.Handoff(of)
 	recordBacked := works && handoffPhase && writer == role && req.Report != ""
-	if recordBacked {
-		if refusal := reportInvalid(req.Report); refusal != nil {
+	// A step of the type testing of a role the issue's plan defines is decided as the tester's
+	// step is, by the check states its test record's serial names, so the daemon writes that
+	// record too. The role sends no report (the core's HANDOFF_REPORT_UNEXPECTED), so the record's
+	// body is the completion itself (planTestingBody), and the fact carries no report.
+	planTesting := works && planRole && of == phase.Step && position.testingStep()
+	writes, body := recordBacked, req.Report
+	if planTesting {
+		word, _, _ = phase.Handoff(phase.Testing)
+		writes, body = true, planTestingBody(req)
+	}
+	if writes {
+		if refusal := reportInvalid(body); refusal != nil {
 			s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 			return
 		}
@@ -663,13 +661,6 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
-	// A stop of the task ended the step's run, and the workflow core takes no report of a stopped
-	// task, so its report is refused here, past the key a retry of a report taken before the stop is
-	// answered by, and before the record is written.
-	if refusal := stoppedTaskReport(position, role, of); refusal != nil {
-		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
-		return
-	}
 	var proof *intake.AttestationRead
 	githubUnread := false
 	if works {
@@ -705,10 +696,10 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// workflow core (s.completions nil) judges nothing and writes the record first; every daemon
 	// that runs the workflow has one (daemon_api.go).
 	//
-	// A later input that rule 14c reads and the judgment cannot see, such as a tester's states
+	// A later input that rule 14c reads and the judgment cannot see, such as a test record's states
 	// serial, may change only what a taken report does, never whether it is taken or refused:
 	// otherwise the judgment refuses and writes nothing while the apply takes it.
-	judged := recordBacked && s.completions != nil
+	judged := writes && s.completions != nil
 	ctx := r.Context()
 	if judged {
 		ctx = s.readOnce(ctx, fact)
@@ -725,8 +716,8 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 			return
 		}
 	}
-	if recordBacked {
-		written, refusal := s.writeHandoffRecord(r, issue.Key, word, c.Session, req.Report, eventID)
+	if writes {
+		written, refusal := s.writeHandoffRecord(r, issue.Key, word, c.Session, body, eventID)
 		if refusal != nil {
 			s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 			return
@@ -737,9 +728,9 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// Dispatch's answer to the write of a test record carries the check states serial it stored on
 	// that record, so the serial exists only here, after every refusal of this route and the core's
 	// judgment. It rides the fact beside the verdict as sent, which the core judges either way and
-	// then holds off the tester's row where the serial lets the check states decide, and the answer
-	// to a completion the core takes says the verdict was not taken.
-	if role == claim.RoleTester && wrote.CheckStatesSerial != nil {
+	// then holds off the testing step's row where the serial lets the check states decide, and the
+	// answer to a completion the core takes says the verdict was not taken.
+	if (role == claim.RoleTester || planTesting) && wrote.CheckStatesSerial != nil {
 		fact.StatesSerial = wrote.CheckStatesSerial
 		applying.notice = verdictNotTaken(issue.Key, wrote.ID, *wrote.CheckStatesSerial, req.Verdict)
 	}
@@ -891,6 +882,18 @@ func reportInvalid(report string) *intake.Refusal {
 		return &intake.Refusal{Status: http.StatusBadRequest, Code: "HANDOFF_REPORT_INVALID", Message: "the report is not one JSON object: send the handoff as one JSON object written as text and complete again; nothing was recorded"}
 	}
 	return nil
+}
+
+// planTestingBody is the body of the test record the daemon writes for req, a completion of a step
+// of the type testing of a role the issue's plan defines, which carries no report: one JSON object
+// of the head the completion names, as a tester's report names it, its verdict and its summary.
+func planTestingBody(req HandoffCompleteRequest) string {
+	body, _ := json.Marshal(struct {
+		Head    string `json:"head"`
+		Verdict string `json:"verdict"`
+		Summary string `json:"summary"`
+	}{Head: req.Commit, Verdict: req.Verdict, Summary: req.Summary})
+	return string(body)
 }
 
 // ownClaim says token is role's own claim of issue (claim.NewToken), not a numbered agent's: the
@@ -1800,22 +1803,6 @@ func finishedTaskCompletion(role claim.Role, issue, task string, state record.Ta
 	}
 	return &intake.Refusal{Status: http.StatusConflict, Code: "HANDOFF_NOT_CURRENT_PHASE", Message: fmt.Sprintf(
 		"task %s of %s %s, so the %s runs no phase of it; this completion changed nothing", task, issue, stands, role)}
-}
-
-// stoppedTaskReport is the 409 TASK_STOPPED refusal of role's completion of the step a stop of its
-// task ended (intake.LateReportOfStoppedTask): the completing task stands stopped at a step of its
-// plan, held from of, the phase the completion is of, and that step is role's. It is nil for every
-// other completion, a report of another step of a stopped task among them.
-func stoppedTaskReport(p completionPosition, role claim.Role, of phase.Phase) *intake.Refusal {
-	if p.taskState != record.TaskStopped || !record.HeldForOf(p.phase, p.hold, record.HoldTaskStopped) || p.hold.From != of {
-		return nil
-	}
-	step, found := record.StepAt(p.steps, p.at)
-	if !found || claim.Role(step.Role) != role {
-		return nil
-	}
-	task, _ := p.plan.TaskOf(p.task)
-	return intake.LateReportOfStoppedTask(p.issue.Key, p.task, task.StoppedReason, p.at.Position, step.Role)
 }
 
 // agentRole is the name of the agent agent's claim token ends in (claim.Token.Cut), as a refusal

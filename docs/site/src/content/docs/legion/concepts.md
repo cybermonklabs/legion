@@ -714,9 +714,9 @@ in Legion compares the head that merges with it: a repository that wants a later
 says so in its own rulesets, and GitHub holds the merge to them.
 
 A tester completes testing with the verdict `pass` or `fail` every time
-(`TESTER_VERDICT_REQUIRED`), and the daemon refuses a tester's report whose commit is not a whole
-commit id, 40 lowercase hex characters or 64 for a SHA-256 repository (`INVALID_COMMIT`), recording
-nothing; the `legion` tool sends a report's `head` as the commit only where it is one.
+(`TESTER_VERDICT_REQUIRED`). The `legion` tool sends a report's `head` as the commit only where it
+is a whole commit id, 40 lowercase hex characters or 64 for a SHA-256 repository, since Dispatch's
+check states name a head by its whole commit id.
 Where Dispatch's answer to the daemon's write of the tester's `test` record carries a check states
 serial, Dispatch's check states at the tested head decide the testing move, not the verdict: the
 daemon takes the completion, and its answer carries `notice` with the code `VERDICT_NOT_TAKEN`.

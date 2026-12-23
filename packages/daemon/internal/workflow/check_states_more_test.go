@@ -22,11 +22,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// An unreadable event whose identity reads holds only serial 3, so the test record decides
-// whether it names 3 or a later serial. If the report is already waiting for 3, the unreadable
-// event decides it as soon as it is applied. An otherwise readable event with an unknown state word
-// leaves the gap, so the same passing states do not move the issue.
-func TestAnUnreadableStateEventStrandsNoTestingMove(t *testing.T) {
+// The event of serial 3 carries k2 no from a head that is no commit id, so its identity reads but
+// its payload does not (intake.ErrUnreadableCheckState); another carries k2 in a state word this
+// release does not know (intake.ErrUnknownCheckStateWord). Neither is a fact, so neither changes
+// the held set or states, nor holds serial 3. A test record naming 3 or a later serial then waits
+// for the fence on the same passing states, whether the report came before the event or after it.
+func TestAnUnreadableStateEventLeavesTheTestingMoveWaiting(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
 	for _, tc := range []struct {
@@ -34,11 +35,11 @@ func TestAnUnreadableStateEventStrandsNoTestingMove(t *testing.T) {
 		head    string
 		state   string
 		through int64
-		want    phase.Phase
+		want    error
 	}{
-		{"a later record", "not-a-commit", "no", 4, phase.Reviewing},
-		{"a record already waiting for the unreadable serial", "not-a-commit", "no", 3, phase.Reviewing},
-		{"a new state word", headOne, "pending", 4, phase.Testing},
+		{"a later record", "not-a-commit", "no", 4, intake.ErrUnreadableCheckState},
+		{"a record already waiting for the unreadable serial", "not-a-commit", "no", 3, intake.ErrUnreadableCheckState},
+		{"a new state word", headOne, "pending", 4, intake.ErrUnknownCheckStateWord},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newStatesRig(t, phase.Testing)
@@ -46,7 +47,7 @@ func TestAnUnreadableStateEventStrandsNoTestingMove(t *testing.T) {
 			before := r.held(headOne)
 			if tc.through == 3 {
 				r.complete(headOne, tc.through)
-				assertPhase(t, r.pool, phase.Testing)
+				r.waitsFor(headOne, coreworkflow.WaitsForFence)
 			}
 
 			seq := checkstatetest.Seq(3)
@@ -54,10 +55,6 @@ func TestAnUnreadableStateEventStrandsNoTestingMove(t *testing.T) {
 			state.Serial = 3
 			event := checkstatetest.Event(t, issue, statesRepo, tc.head, seq, state)
 			fact, _, decodeErr := intake.DecodeDispatchEvent("LEGION", issue, event)
-			laterWord := tc.state == "pending"
-			if decodeErr != nil && !(laterWord && errors.Is(decodeErr, intake.ErrUnknownCheckStateWord)) {
-				t.Fatalf("decode the event at serial 3: %v", decodeErr)
-			}
 			if decodeErr == nil {
 				r.apply("dispatch", checkstatetest.EventID(issue, seq), fact)
 			}
@@ -69,17 +66,9 @@ func TestAnUnreadableStateEventStrandsNoTestingMove(t *testing.T) {
 				r.states(headOne, 4, ofSet(passOf("k1", "tester"), "k1", "k2"))
 				r.complete(headOne, tc.through)
 			}
-			assertPhase(t, r.pool, tc.want)
-
-			const warn = "workflow: only the serial of an unreadable check state event is held"
-			lines := r.lines(warn)
-			if laterWord {
-				if !errors.Is(decodeErr, intake.ErrUnknownCheckStateWord) || len(lines) != 0 {
-					t.Fatalf("the new state word decoded with %v and logged %v; want ErrUnknownCheckStateWord and no workflow warning", decodeErr, lines)
-				}
-			} else if len(lines) != 1 || lines[0]["level"] != "WARN" || lines[0]["issue"] != issue ||
-				lines[0]["serial"] != float64(3) || !strings.Contains(fmt.Sprint(lines[0]["reason"]), tc.head) {
-				t.Fatalf("the unreadable event logged %v; want one warning naming %s, serial 3 and the invalid head %q", lines, issue, tc.head)
+			r.waitsFor(headOne, coreworkflow.WaitsForFence)
+			if !errors.Is(decodeErr, tc.want) || fact != nil {
+				t.Fatalf("the event at serial 3 decoded to %#v, %v; want %v and no fact", fact, decodeErr, tc.want)
 			}
 		})
 	}
@@ -277,12 +266,14 @@ func TestTheFirstEventsOfAHeadGiveItsSet(t *testing.T) {
 	assertPhase(t, r.pool, phase.Reviewing)
 }
 
-// An event whose `checks` is absent or null tells no set of its head: k1 yes from the tester in
-// such an event is held, but the head holds no set, so the tester's report waits for the set
-// rather than going to reviewing as for a head with no check. The set-form event that names k1
-// then moves the issue on k1's held state.
-func TestAStateEventWithNoSetLeavesTheMoveWaitingForTheSet(t *testing.T) {
+// An event whose `checks` is absent or null tells no set of its head, which no event of the
+// contract does: k1 yes from the tester in such an event is no fact (intake.ErrUnreadableCheckState),
+// so the daemon holds neither its state nor its serial, and the tester's report naming serial 1
+// waits for the fence rather than for the set. The same event with its set, as a release that reads
+// it applies it at its boot's catch-up, then moves the issue on k1's state.
+func TestAStateEventWithNoSetLeavesAGapTheMoveWaitsOn(t *testing.T) {
 	t.Parallel()
+	const issue = "LEGION-208"
 	for _, tc := range []struct {
 		name   string
 		checks json.RawMessage // nil: the payload has no checks
@@ -292,30 +283,36 @@ func TestAStateEventWithNoSetLeavesTheMoveWaitingForTheSet(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newStatesRig(t, phase.Testing)
-			state := passOf("k1", "tester")
+			state := ofSet(passOf("k1", "tester"), "k1")
 			state.Serial = 1
 			seq := checkstatetest.Seq(1)
-			event := eventWithSet(t, checkstatetest.Event(t, "LEGION-208", statesRepo, headOne, seq, state), tc.checks)
-			fact, _, err := intake.DecodeDispatchEvent("LEGION", "LEGION-208", event)
-			if err != nil {
-				t.Fatalf("decode the event with %s: %v", tc.name, err)
+			whole := checkstatetest.Event(t, issue, statesRepo, headOne, seq, state)
+			fact, _, err := intake.DecodeDispatchEvent("LEGION", issue, eventWithField(t, whole, "checks", tc.checks))
+			if err == nil {
+				r.apply("dispatch", checkstatetest.EventID(issue, seq), fact)
 			}
-			r.apply("dispatch", checkstatetest.EventID("LEGION-208", seq), fact)
 
 			r.complete(headOne, 1)
-			r.waitsFor(headOne, coreworkflow.WaitsForSet)
-			if held := r.held(headOne); held.Checks != nil || held.States["k1"].State != "yes" {
-				t.Fatalf("the daemon holds %+v at %s, want no set and k1 yes", held, headOne)
+			r.waitsFor(headOne, coreworkflow.WaitsForFence)
+			if !errors.Is(err, intake.ErrUnreadableCheckState) || fact != nil {
+				t.Fatalf("the event with %s decoded to %#v, %v; want intake.ErrUnreadableCheckState and no fact", tc.name, fact, err)
+			}
+			if held := r.held(headOne); held.Checks != nil || len(held.States) != 0 {
+				t.Fatalf("the daemon holds %+v at %s, want no set and no state", held, headOne)
 			}
 
-			r.states(headOne, 2, intake.DispatchCheckState{Checks: []string{"k1"}})
+			read, _, err := intake.DecodeDispatchEvent("LEGION", issue, whole)
+			if err != nil {
+				t.Fatalf("decode the event with its set: %v", err)
+			}
+			r.apply("daemon", fmt.Sprintf("check-states-catch-up:%s:%d:boot-2", issue, seq), read)
 			assertPhase(t, r.pool, phase.Reviewing)
 		})
 	}
 }
 
-// eventWithSet is event with its payload's checks set to checks, or taken out where checks is nil.
-func eventWithSet(t *testing.T, event []byte, checks json.RawMessage) []byte {
+// eventWithField is event with its payload's field set to value, or taken out where value is nil.
+func eventWithField(t *testing.T, event []byte, field string, value json.RawMessage) []byte {
 	t.Helper()
 	var fields, payload map[string]json.RawMessage
 	if err := json.Unmarshal(event, &fields); err != nil {
@@ -324,10 +321,10 @@ func eventWithSet(t *testing.T, event []byte, checks json.RawMessage) []byte {
 	if err := json.Unmarshal(fields["payload"], &payload); err != nil {
 		t.Fatalf("decode the event's payload: %v", err)
 	}
-	if checks == nil {
-		delete(payload, "checks")
+	if value == nil {
+		delete(payload, field)
 	} else {
-		payload["checks"] = checks
+		payload[field] = value
 	}
 	var err error
 	if fields["payload"], err = json.Marshal(payload); err != nil {
@@ -494,7 +491,7 @@ func TestTheTestingMoveDecidesEachTaskOnItsOwnHead(t *testing.T) {
 			t.Fatalf("after the synchronize of a's pull request the outbox holds %d reads of a pull request, want one", reads)
 		}
 		mustTake(t, "the read of a's pull request", apply("a-read", intake.PullRequestMergeability{Repo: statesRepo, Number: 44, HeadSHA: movedA,
-			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, ReadAt: engine.now().Add(time.Second)}))
+			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, ReadAt: engine.now().Add(time.Second), SentAt: engine.now().Add(time.Second)}))
 		standAt(t, pool, engine, 1, 2)
 		starts := started(t, pool, "implementer of a")
 		if task := starts[0].Task; !carriesWord(task, "k3") || !strings.Contains(task, headA) || !strings.Contains(task, movedA) {

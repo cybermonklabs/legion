@@ -3,14 +3,10 @@
 -- at, kept with the completion until Dispatch's check states, or the tester's verdict on a test
 -- record with no serial, decide the testing step.
 --
--- Every daemon of one database moves to this release, and back from it, together. Migration
--- 20261220145250_phase_verdict_gone rewrites every project's queued phase-finished step notices
--- from `verdict` to `step_verdict`, a form the release before refuses (its outbox decoder sets
--- DisallowUnknownFields and has no `step_verdict` field), and the ways back drop
--- `phases.states_serial`, `phases.return_to`, `phases.failed_tasks` and `phases.tested_head`, which
--- this release reads for every project. So this is not a rolling upgrade: stop every daemon of the
--- database before the migration, and start the earlier release only after the full set of ways back
--- has run.
+-- The release before names every phases column it reads and writes, so it neither reads nor
+-- writes these three, and a daemon of it keeps running on the migrated database until its own
+-- project moves to this release. The way back drops them, and every daemon of this release reads
+-- them, so every daemon of this release on the database stops before it runs.
 --
 -- phases.return_to is the place in the issue's running task of the step a completion of the phase
 -- named (record.PhaseRow.ReturnTo, 1 for the task's first step), and 0 where it named none. On the

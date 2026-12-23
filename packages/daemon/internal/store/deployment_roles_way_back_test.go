@@ -335,11 +335,8 @@ func deploymentRolesWayBackRows(project string) []deploymentRolesQueued {
 			Reason: "The start of checker on " + issue + " waits for its pod, which was built before the deployment defined checker."}),
 		keeps("a held notice to the controller", issue, record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning,
 			Reason: "escalated"}),
-		// The step's pass or fail is left out: this release names it step_verdict, which the release
-		// before does not read, and the way back of 20261220145250_phase_verdict_gone, which a rollback
-		// runs before this one, writes it back as that release's verdict (migration_20261220145250_test.go).
 		keeps("a phase-finished notice of a role of the deployment's step", issue, record.Notice{Kind: "phase-finished", Role: checker,
-			Phase: phase.Step, Summary: "The check found nothing the change breaks."}),
+			Phase: phase.Step, Summary: "The check found nothing the change breaks.", Verdict: "pass"}),
 		keeps("a provider-errors notice to the controller of a role of the deployment", issue, record.ControllerNotice{
 			Kind: record.ProviderErrorsNotice, Role: checker,
 			Reason: "the turns of checker on " + issue + " ended six times in a row in an error the model's provider returned"}),

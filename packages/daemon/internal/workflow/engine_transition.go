@@ -3,11 +3,13 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -325,7 +327,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	starting := w.endingRole(row.To)
 	// The notice that hands the architect its acceptance names each open pull request of the
 	// issue's set (acceptancePart); the release of a held parent enters no acceptance.
-	notice := noticeFor(trigger, issue, from, row.To, handoff, reason, ended)
+	notice := noticeFor(trigger, issue, from, row.To, handoff, reason, ended, w)
 	if row.To == phase.Accepting && notice.Kind != "" {
 		pulls, err := e.acceptancePart(ctx, tx, issue, pr)
 		if err != nil {
@@ -519,14 +521,16 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 // summary and no verdict and cannot tell it from a worker that finished its phase.
 //
 // ended is the role whose step the move ends, read on the moved task's walk before the move
-// (Walk.endingRole).
-func noticeFor(trigger TriggerKind, issue record.Issue, from, to phase.Phase, handoff record.PhaseRow, reason string, ended claim.Role) record.Notice {
+// (Walk.endingRole), and w a walk of that task, whose steps say whether ended's step is a testing
+// step, whose verdict no notice carries (Walk.testingRole), as none carries the tester's.
+func noticeFor(trigger TriggerKind, issue record.Issue, from, to phase.Phase, handoff record.PhaseRow, reason string, ended claim.Role,
+	w Walk) record.Notice {
 	switch trigger {
 	case TriggerGateOpened:
 		if !claim.IsTreeRoot(issue.Key, issue.Tree) {
 			return record.Notice{}
 		}
-		return record.Notice{Kind: "phase-finished", Phase: from, Summary: handoff.Summary}
+		return record.Notice{Kind: "phase-finished", Phase: from, Summary: handoff.Summary, Verdict: handoff.Verdict}
 	case TriggerBackward:
 		return record.Notice{Kind: "phase-finished", Role: ended, Phase: from,
 			Reason: fmt.Sprintf("moved back to %s by the %s: %s", to, ended, reason)}
@@ -534,8 +538,16 @@ func noticeFor(trigger TriggerKind, issue record.Issue, from, to phase.Phase, ha
 		return record.Notice{}
 	}
 	notice := record.Notice{Kind: "phase-finished", Role: ended, Phase: from, Summary: handoff.Summary}
-	if notice.CarriesStepVerdict() {
-		notice.StepVerdict = handoff.Verdict
+	if notice.CarriesVerdict() && !w.testingRole(ended) {
+		notice.Verdict = handoff.Verdict
 	}
 	return notice
+}
+
+// testingRole says whether role works a step of w's task of the plan type testing. A role the
+// issue's plan defines has one type, which each of its steps takes, so any step of role says it.
+func (w Walk) testingRole(role claim.Role) bool {
+	return slices.ContainsFunc(w.Steps, func(step record.PlanStep) bool {
+		return claim.Role(step.Role) == role && step.Type == plan.TypeTesting
+	})
 }

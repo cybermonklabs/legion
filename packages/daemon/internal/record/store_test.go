@@ -708,6 +708,9 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		// the daemon tells a head read a minute ago from one nothing has read for a day by is
 		// carried by the write and the read rather than lost between them.
 		StateReadAt: updatedAt.Add(3 * time.Minute),
+		// The read sent latest of the head, a jsonb column of its own, read back with its head and
+		// its moment as written.
+		SentRead: &SentRead{Head: "a0b1c2", At: updatedAt.Add(2*time.Minute + 30*time.Second)},
 		// What the pull request remembers of each settled head reads back whole, in its order - each
 		// head's runs, failing and cancelled checks, numbering and commit statuses - and so does what
 		// the head run was anchored with, both from pull_request_settled_heads and through each of
@@ -1288,7 +1291,7 @@ func samePullRequest(got, want PullRequest) bool {
 		got.NullMergeableReads == want.NullMergeableReads && got.NullMergeableSince.Equal(want.NullMergeableSince) &&
 		got.EvidenceReadAt.Equal(want.EvidenceReadAt) &&
 		got.ConflictingHead == want.ConflictingHead &&
-		got.StateReadAt.Equal(want.StateReadAt) &&
+		got.StateReadAt.Equal(want.StateReadAt) && sameSentRead(got.SentRead, want.SentRead) &&
 		reflect.DeepEqual(got.ConflictRead, want.ConflictRead) && reflect.DeepEqual(got.MergeForward, want.MergeForward) &&
 		reflect.DeepEqual(got.ForwardRead, want.ForwardRead) &&
 		reflect.DeepEqual(got.ConflictNotice, want.ConflictNotice) &&
@@ -1298,6 +1301,15 @@ func samePullRequest(got, want PullRequest) bool {
 		got.ReviewAppliedHead == want.ReviewAppliedHead && reflect.DeepEqual(got.DirectReview, want.DirectReview) &&
 		sameFences(got.ReviewFences, want.ReviewFences) &&
 		reflect.DeepEqual(got.SettledHeads, want.SettledHeads)
+}
+
+// sameSentRead says whether got and want are both nil or name the same head sent at the same
+// moment.
+func sameSentRead(got, want *SentRead) bool {
+	if got == nil || want == nil {
+		return got == want
+	}
+	return got.Head == want.Head && got.At.Equal(want.At)
 }
 
 // A production check is one record per issue and opening, every field read back as written — the role
@@ -3450,16 +3462,17 @@ func TestResidentRolesMigrationDropsOnlyTheQueuedPhaseEndSuspends(t *testing.T) 
 }
 
 // phaseVerdictGoneVersion is the migration that takes the tester's verdict out of the daemon's
-// record: it adds phases.states_serial, moves the verdict of a queued phase-finished notice of the
-// phase step to step_verdict, and strips the key verdict from every other queued notice.
+// record: it adds phases.states_serial and strips the key verdict from each queued notice of the
+// tester's.
 const phaseVerdictGoneVersion = 20261220145250
 
-// A phase-finished notice the release before queued names the tester's verdict, which the notice
-// no longer has, or a plan role's pass or fail of its step, which the notice names StepVerdict.
-// The migration strips the tester's key from each stored notice: the release before's
-// notice with the verdict pass and the same notice with none both decode after it, the first
-// holding no verdict, and each keeps its kind, role, phase, summary and version. The step's notice
-// decodes with its fail as its StepVerdict, and no stored notice holds the key verdict any more.
+// The outbox holds the phase-finished notices the release before queued, as its writer made them:
+// the tester's of a pass with its verdict, the same with none, and those of two roles the issue's
+// plan defines, checker of the type testing and critic of the type review, each with its verdict
+// pass. The migration strips the key verdict from the tester's stored notices alone: no stored
+// notice of the tester's holds it after, and each plan role's keeps its verdict as that release
+// wrote it, checker's too, since that release decided its step by that verdict. Each notice still
+// decodes strictly with its kind, role, phase and summary.
 func TestPhaseVerdictGoneMigrationStripsTheVerdictFromStoredNotices(t *testing.T) {
 	ctx := context.Background()
 	st := emptyStore(t)
@@ -3487,12 +3500,29 @@ func TestPhaseVerdictGoneMigrationStripsTheVerdictFromStoredNotices(t *testing.T
 			}())
 		})
 	}
+	// The payloads main's writer queues for these notices (workflow's noticeFor, then NewOutboxRow,
+	// at e6d6f707), captured from a run of that writer at that commit (build Job daemon-go-znzrn)
+	// and kept here byte for byte.
 	queued := map[string]string{
-		"with a verdict": `{"kind": "phase-finished", "role": "tester", "phase": "testing", "summary": "Every check passes.", "verdict": "pass", "version": 3}`,
-		"with none":      `{"kind": "phase-finished", "role": "tester", "phase": "testing", "summary": "Every check passes.", "version": 3}`,
-		"of a step":      `{"kind": "phase-finished", "role": "checker", "phase": "step", "summary": "Check failed", "verdict": "fail"}`,
+		"the tester's with a verdict": `{"kind":"phase-finished","role":"tester","phase":"testing","summary":"Every check passes.","verdict":"pass"}`,
+		"the tester's with none":      `{"kind":"phase-finished","role":"tester","phase":"testing","summary":"Every check passes."}`,
+		"checker's":                   `{"kind":"phase-finished","role":"checker","phase":"step","summary":"Check passed.","verdict":"pass"}`,
+		"critic's":                    `{"kind":"phase-finished","role":"critic","phase":"step","summary":"Review passed.","verdict":"pass"}`,
 	}
 	inTx(t, st, func(tx pgx.Tx) {
+		for _, statement := range []string{
+			`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+				values ('LEGION-208', 'LEGION-208', 'LEGION', 'root', 'implementing', 1, 'in_progress', 'A', 1)`,
+			`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+				values ('LEGION-208', 1, 1, 'owner', 'plan', 'owner', now())`,
+			`insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position)
+				values ('LEGION-208', 1, 'a', 1, 'a', 'running', 'step', 2)`,
+			`insert into plan_steps (issue, generation, task, position, role, type) values ('LEGION-208', 1, 'a', 1, 'implementer', 'implementation'),
+				('LEGION-208', 1, 'a', 2, 'checker', 'testing'), ('LEGION-208', 1, 'a', 3, 'critic', 'review')`,
+		} {
+			_, err := tx.Exec(ctx, statement)
+			must(t, err)
+		}
 		for name, payload := range queued {
 			_, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ('notice', 'LEGION-208', $1, 0, now(), $2)`, payload, name)
 			must(t, err)
@@ -3502,25 +3532,33 @@ func TestPhaseVerdictGoneMigrationStripsTheVerdictFromStoredNotices(t *testing.T
 	_, err = st.Migrate(ctx)
 	must(t, err)
 	inTx(t, st, func(tx pgx.Tx) {
+		var testers int
+		must(t, tx.QueryRow(ctx, `select count(*) from outbox where kind = 'notice' and payload->>'role' = 'tester' and payload ? 'verdict'`).Scan(&testers))
+		if testers != 0 {
+			t.Fatalf("%d stored notices of the tester still hold the key verdict after the migration, want none", testers)
+		}
 		rows, err := NewStore().DueRows(ctx, tx, "LEGION", "", nil, time.Now().Add(time.Hour))
 		must(t, err)
-		kept := map[string]Notice{}
+		kept := map[string]map[string]any{}
 		for _, row := range rows {
-			payload, err := DecodeOutboxPayload(row)
-			if err != nil {
+			if _, err := DecodeOutboxPayload(row); err != nil {
 				t.Fatalf("the notice %s after the migration does not decode: %v", row.LastError, err)
 			}
-			kept[row.LastError] = payload.(Notice)
+			var keys map[string]any
+			must(t, json.Unmarshal(row.Payload, &keys))
+			kept[row.LastError] = keys
 		}
-		notice := Notice{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing, Summary: "Every check passes.", Version: 3}
-		step := Notice{Kind: "phase-finished", Role: "checker", Phase: phase.Step, Summary: "Check failed", StepVerdict: "fail"}
-		if want := map[string]Notice{"with a verdict": notice, "with none": notice, "of a step": step}; !reflect.DeepEqual(kept, want) {
-			t.Fatalf("notices after the migration = %+v, want %+v: each kept, with its kind, role, phase, summary and version", kept, want)
+		want := map[string]map[string]any{}
+		for name, payload := range queued {
+			var keys map[string]any
+			must(t, json.Unmarshal([]byte(payload), &keys))
+			if keys["role"] == "tester" {
+				delete(keys, "verdict")
+			}
+			want[name] = keys
 		}
-		var verdicts int
-		must(t, tx.QueryRow(ctx, `select count(*) from outbox where kind = 'notice' and payload ? 'verdict'`).Scan(&verdicts))
-		if verdicts != 0 {
-			t.Fatalf("%d stored notices still hold the key verdict after the migration, want none", verdicts)
+		if !reflect.DeepEqual(kept, want) {
+			t.Fatalf("notices after the migration = %v, want %v: the tester's without its verdict and each plan role's as the release before stored it", kept, want)
 		}
 	})
 }
@@ -3653,10 +3691,10 @@ func TestTheReleaseBeforeReadsAndWritesThePhaseRowsOfThisRelease(t *testing.T) {
 }
 
 // During a roll a daemon of the release before runs on the database this release migrated, after
-// the migration stripped the verdict from every queued notice, and it still queues a phase-finished
-// notice naming the tester's verdict. This release's outbox, which decodes each row strictly, takes
-// that notice with the verdict dropped and the rest of what it says kept; a key no release ever
-// wrote is still refused.
+// the migration stripped the tester's verdict from every queued notice, and it still queues a
+// phase-finished notice naming the tester's verdict. This release's outbox, which decodes each row
+// strictly, takes that notice with the verdict dropped and the rest of what it says kept; a key no
+// release ever wrote is still refused.
 func TestANoticeTheReleaseBeforeQueuesAfterTheMigrationDecodesWithoutItsVerdict(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)

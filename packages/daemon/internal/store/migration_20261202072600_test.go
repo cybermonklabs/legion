@@ -32,7 +32,8 @@ func laneKindsThroughOutboxKinds() []record.OutboxKind {
 		record.OutboxKindPullRequestLinkRead, record.OutboxKindPullRequestBranchRead,
 		record.OutboxKindForwardMergeRead, record.OutboxKindCoreOutage, record.OutboxKindCorePoint,
 		record.OutboxKindGatewayClass, record.OutboxKindWorkerEvent, record.OutboxKindAttestationRecord,
-		record.OutboxKindStackedCarryRead, record.OutboxKindTestingHeadRead, record.OutboxKindTestingWaitBound}
+		record.OutboxKindStackedCarryRead, record.OutboxKindTestingHeadRead, record.OutboxKindTestingWaitBound,
+		record.OutboxKindCheckStatesRead}
 	var kinds []record.OutboxKind
 	for _, lane := range record.OutboxLanes() {
 		for _, kind := range record.LaneKinds(lane) {

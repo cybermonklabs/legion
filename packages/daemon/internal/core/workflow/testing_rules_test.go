@@ -209,12 +209,12 @@ func statesReturned(id core.EffectID, place int64, carried Handoff, why string, 
 	}
 }
 
-// atHead is s with task a's own pull request, and the issue's, open at head, read at readAt (0 for
-// no read at that head).
-func atHead(s State, head string, readAt core.Time) State {
+// atHead is s with task a's own pull request, and the issue's, open at head, with a read of it
+// sent at sentAt (0 for no read sent at that head).
+func atHead(s State, head string, sentAt core.Time) State {
 	return with(s, func(s *State) {
 		s.PullRequest.Head = head
-		s.Tasks[0].PullHead, s.Tasks[0].PullReadAt = head, readAt
+		s.Tasks[0].PullHead, s.Tasks[0].PullSentAt = head, sentAt
 	})
 }
 
@@ -278,11 +278,11 @@ func cHandoff(summary, body string) Handoff {
 }
 
 // inputReturned is input's implementation step owed again from effect id on entry, moved back with
-// c's report, for c's failure of it at head.
-func inputReturned(id core.EffectID, input, claim, head string, entry int64, carried Handoff) []Effect {
+// c's report, for c's failure of it at head, which the check states decided in checks.
+func inputReturned(id core.EffectID, input, claim, head string, entry int64, carried Handoff, checks string) []Effect {
 	return []Effect{
 		{ID: id, Kind: EffectOweTask, Owe: Owe{Claim: claim, Role: Implementer, Task: input, Place: 1, Phase: Implementing, Entry: entry, MovedBack: true,
-			Report: carried, Failed: FailedInput{Task: "c", Place: 1, Input: input, Head: head}}},
+			Report: carried, Failed: FailedInput{Task: "c", Place: 1, Input: input, Head: head, Checks: checks}}},
 		openStep(id+1, fmt.Sprintf("LEG-7/%s/1/implementer/%d", input, entry), int64(id)),
 	}
 }
@@ -512,6 +512,7 @@ func testingHeadSequences() []sequence {
 	movedLintMissing := atHead(statesTesting(statesHeld("a", "h2", true, []string{"ci", "lint", "unit"}, ciNotEnded("ci"), yes("unit"))), "h3", 0)
 	readAfter := waitingOn(atHead(statesTesting(ciWaits), "h3", 250), r3, "h2", 3)
 	readBefore := waitingOn(atHead(statesTesting(ciWaits), "h3", 150), r3, "h2", 3)
+	readAtReport := waitingOn(atHead(statesTesting(ciWaits), "h3", 200), r3, "h2", 3)
 	noCommit := statesReport(3, func(r *Report) { r.Commit = "" })
 	noPull := with(statesTesting(allYes), func(s *State) {
 		s.Tasks[0].PullState, s.Tasks[0].PullHead = "", ""
@@ -523,7 +524,7 @@ func testingHeadSequences() []sequence {
 	passesAtH3 := atHead(statesTesting(unitFails, statesHeld("a", "h3", true, []string{"unit"}, yes("unit"))), "h3", 0)
 	return []sequence{
 		{
-			name: "a pull request at another head that no read answered after the report owes a read and waits for the head; the read's end " +
+			name: "a pull request at another head that no read sent after the report answered owes a read and waits for the head; the read's end " +
 				"tells once, a stale end and a state event tell nothing, a head move asks the read again, and the bound tells in its words",
 			control: "the move asks no read of a pull request at another head; or it waits for the checks, not the head; or the read's end tells " +
 				"nothing, or acts on a report that no longer stands; or a state event tells; or a head move asks no read; or the bound tells nothing",
@@ -549,18 +550,25 @@ func testingHeadSequences() []sequence {
 			},
 		},
 		{
-			name: "once a read answered after the report shows the pull request at another head, the not-ended CI check fails, " +
+			name: "once a read sent after the report shows the pull request at another head, the not-ended CI check fails, " +
 				"naming the head it moved to",
-			control: "formerHead never counts a read answered after the report, so the CI check waits on",
+			control: "formerHead never counts a read sent after the report, so the CI check waits on",
 			start:   readAfter,
 			steps: []step{{NewTesting(300, CauseHeadRead, TestingWait{}), returnedTo(readAfter, 300, 2, 4),
 				statesReturned(4, 2, passHandoff, movedWords, ciMovedFailed)}},
 		},
 		{
-			name:    "a read answered before the report proves nothing: the move still waits for the head and a read tells nothing",
-			control: "formerHead counts a read answered before the report, so the CI check fails",
+			name:    "a read sent before the report proves nothing, whenever it was answered: the move still waits for the head and a read tells nothing",
+			control: "formerHead counts a read sent before the report, so the CI check fails",
 			start:   readBefore,
 			steps:   []step{{NewTesting(300, CauseHeadRead, TestingWait{}), readBefore, nil}},
+		},
+		{
+			name: "a read sent in the report's own millisecond proves nothing: the core times both to the millisecond, and only a later one " +
+				"is after the report, so the move still waits for the head",
+			control: "formerHead counts a read sent in the report's own millisecond, so the CI check fails",
+			start:   readAtReport,
+			steps:   []step{{NewTesting(300, CauseHeadRead, TestingWait{}), readAtReport, nil}},
 		},
 		{
 			name:    "a report that names no commit reads the states at the head of the task's own open pull request",
@@ -777,6 +785,7 @@ func testingAttesterSequences() []sequence {
 	cFenceWait := TestingWait{Task: "c", Entry: 1, Completed: 200, Record: "rec-c", Serial: 2, Tested: "c1"}
 	cAllYes := statesHeld("c", "c1", true, []string{"unit"}, yes("unit"))
 	cUnitFails := statesHeld("c", "c1", true, []string{"unit"}, no("unit", "failed"))
+	const cUnitFailedWords = "these checks do not pass at c1: unit: no (failed)"
 	cFailA := statesC(func(r *Report) { cFail(r); r.FailedTasks = []string{"a"} })
 	cPassed := with(cWaiting(cPass, 2, cAllYes), func(s *State) {
 		s.MovedAt = 300
@@ -823,7 +832,8 @@ func testingAttesterSequences() []sequence {
 			control: "settleTesterEvidence fails every input whatever the report named",
 			start:   with(attesting(), func(s *State) { s.Tested = []TestedStates{cUnitFails} }),
 			steps: []step{
-				{NewReport(200, cFailA), cFailedA, append(inputReturned(1, "a", cImplA, "a1", 3, cHandoff("tests fail", failBody)), cEnd(3, ResultFailed))},
+				{NewReport(200, cFailA), cFailedA, append(inputReturned(1, "a", cImplA, "a1", 3, cHandoff("tests fail", failBody), cUnitFailedWords),
+					cEnd(3, ResultFailed))},
 			},
 		},
 		{
@@ -849,8 +859,8 @@ func testingAttesterSequences() []sequence {
 					s.Runs[1], {Task: "b", Place: 1, Role: Implementer, Claim: cImplB, Entry: 4, MovedBack: true, Given: true}, s.Runs[2]}
 				s.Owed = []Owed{{Effect: 1, Claim: cImplA, Task: "a", Place: 1, Role: Implementer, Entry: 3},
 					{Effect: 3, Claim: cImplB, Task: "b", Place: 1, Role: Implementer, Entry: 4}}
-			}), append(append(inputReturned(1, "a", cImplA, "a1", 3, cHandoff("tests pass", testBody)),
-				inputReturned(3, "b", cImplB, "b1", 4, cHandoff("tests pass", testBody))...), cEnd(5, ResultFailed))}},
+			}), append(append(inputReturned(1, "a", cImplA, "a1", 3, cHandoff("tests pass", testBody), cUnitFailedWords),
+				inputReturned(3, "b", cImplB, "b1", 4, cHandoff("tests pass", testBody), cUnitFailedWords)...), cEnd(5, ResultFailed))}},
 		},
 	}
 }

@@ -353,8 +353,9 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 // plan removed (task_copy_remove) run: none of them starts or prompts a role. So do the open or
 // close of the project's outage issue on Dispatch (core_outage) and a point of an obligation the
 // workflow core keeps (core_point), which start or prompt no role themselves, and a testing move's
-// read of its pull request (testing_head_read) and the bound of its wait (testing_wait_bound),
-// each of which applies a fact. The time of a worker's declared wait (wait_due) waits: its fact
+// read of its pull request (testing_head_read), the bound of its wait (testing_wait_bound) and the
+// read of the state events of an issue's log that no boot read (check_states_read), each of which
+// applies a fact. The time of a worker's declared wait (wait_due) waits: its fact
 // hands the worker the task of its wait's time or wakes its released pod for it.
 func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T) {
 	t.Parallel()
@@ -455,6 +456,8 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 			record.TestingHeadRead{}, false}},
 		record.OutboxKindTestingWaitBound: {{"the bound of a testing move's wait, which applies a fact and starts no role itself",
 			record.TestingWaitBound{}, false}},
+		record.OutboxKindCheckStatesRead: {{"the read of the state events of an issue's log that no boot read, which applies each as a fact",
+			record.CheckStatesRead{}, false}},
 	}
 	for _, lane := range record.OutboxLanes() {
 		for _, kind := range record.LaneKinds(lane) {

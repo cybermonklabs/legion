@@ -174,11 +174,11 @@ func movedBackNaming(t *testing.T, pool *store.Pool, movedTo string) {
 }
 
 // A tester reported CAPTURE-1's testing at headReadTested, where k3, a CI check, has not ended,
-// while the record holds the pull request at code, and no read of the pull request was answered
-// after the report: the move waits, and the report wrote the testing head read
+// while the record holds the pull request at code, and no read of the pull request was sent after
+// the report: the move waits, and the report wrote the testing head read
 // (record.TestingHeadRead) that makes sure such a read is made. Its row reads GitHub once and the
-// workflow core decides on the answer: code, answered after the report, sends the task back. A read
-// already answered after the report finishes the row with no call. A failed read is read again
+// workflow core decides on the answer: code, sent after the report, sends the task back. A read
+// already sent after the report finishes the row with no call. A failed read is read again
 // after the runtime's wait, five attempts in all; after the fifth the row tells the architect, once,
 // that the move could not read the pull request, keeps the task in testing and hands the pull
 // request to the merge-state reads. A row a stopped daemon left is read by the next one.
@@ -218,7 +218,9 @@ func TestATestingHeadReadRowReadsGitHubUntilItDecidesOrItsBound(t *testing.T) {
 	t.Run("a read already made finishes the row with no call", func(t *testing.T) {
 		t.Parallel()
 		rig, tester, at := completes(t, func(int32) pullAnswer { return cleanPull })
-		recordCapture(t, rig.pool, func(pr *record.PullRequest) { pr.StateReadAt = tester.CompletedAt.Add(time.Second) })
+		recordCapture(t, rig.pool, func(pr *record.PullRequest) {
+			pr.SentRead = &record.SentRead{Head: "code", At: tester.CompletedAt.Add(time.Second)}
+		})
 		if ran := runTestingHeadReads(t, rig.runner, at); ran != 1 {
 			t.Fatalf("%d testing head reads ran, want one", ran)
 		}
@@ -230,7 +232,7 @@ func TestATestingHeadReadRowReadsGitHubUntilItDecidesOrItsBound(t *testing.T) {
 		}
 		skipped := rig.lines(t, headReadSkipped)
 		if len(skipped) != 1 || !strings.Contains(fmt.Sprint(skipped[0]["why"]), "after the tester's completion") {
-			t.Fatalf("the row logged %v, want one line naming the read answered after the completion", skipped)
+			t.Fatalf("the row logged %v, want one line naming the read sent after the completion", skipped)
 		}
 		if lines := rig.lines(t, headReadLine); len(lines) != 0 {
 			t.Fatalf("the row logged reads %v, want none", lines)
@@ -450,12 +452,19 @@ func TestATestersCompletionAtAFormerHeadGoesBackOnItsQueuedRead(t *testing.T) {
 	}
 }
 
-// seedTwoTaskCapture is a readRig's seed: CAPTURE-1 on a plan of two running tasks, a at its
-// implementer's step and b at its tester's step, so the issue stands in implementing from a while b
-// stands in testing, and b's pull request 86 open at head code on b's own branch. A third task, m,
-// needs both and waits: an issue merges from the one task of its plan that no task needs, so the
-// loader holds a plan of two such tasks.
-func seedTwoTaskCapture(t *testing.T, pool *store.Pool) {
+// twoTaskCapture is a readRig's seed: CAPTURE-1 on a plan of two running tasks, a at its
+// implementer's step and b at its second step, of type testing, whose role is testRole, so the issue
+// stands in implementing from a while b stands at its testing step, and b's pull request 86 open at
+// head code on b's own branch. A third task, m, needs both and waits: an issue merges from the one
+// task of its plan that no task needs, so the loader holds a plan of two such tasks.
+func twoTaskCapture(testRole string) func(*testing.T, *store.Pool) {
+	return func(t *testing.T, pool *store.Pool) {
+		t.Helper()
+		seedTwoTaskCapture(t, pool, testRole)
+	}
+}
+
+func seedTwoTaskCapture(t *testing.T, pool *store.Pool, testRole string) {
 	t.Helper()
 	records := record.NewStore()
 	issue := record.Issue{Key: "CAPTURE-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -473,7 +482,7 @@ func seedTwoTaskCapture(t *testing.T, pool *store.Pool) {
 	steps := []record.PlanStep{
 		{Issue: issue.Key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
 		{Issue: issue.Key, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
-		{Issue: issue.Key, Generation: 1, Task: "b", Position: 2, Role: "tester", Type: "testing", Agent: "tester"},
+		{Issue: issue.Key, Generation: 1, Task: "b", Position: 2, Role: testRole, Type: "testing", Agent: claim.Agent(testRole)},
 		{Issue: issue.Key, Generation: 1, Task: "m", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
 	}
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -499,46 +508,60 @@ func seedTwoTaskCapture(t *testing.T, pool *store.Pool) {
 }
 
 // A testing head read is judged by where its pull request's own task stands, not by the issue's
-// own phase: on a plan of two tasks task b stands in testing, its tester having tested
+// own phase: on a plan of two tasks task b stands at its testing step, its tester having tested
 // headReadTested while the record holds b's pull request at code, and task a keeps the issue in
 // implementing. The read reads GitHub once and applies the answer; it does not finish with the
-// issue's implementing as its reason.
+// issue's implementing as its reason. The testing step is the built-in tester's, which stands in
+// testing, or a role the plan defines with the type testing, which stands at phase step: the row
+// reads for both (planTestingStep). The case reads only the row's own judgement and read, so it seeds
+// no tester's report for the core to decide on.
 func TestATestingHeadReadOfATaskInTestingReadsWhileAnotherTaskImplements(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	rig := newReadRig(t, seedTwoTaskCapture, func(int32) pullAnswer { return cleanPull })
-	if at, _ := capturePhase(t, rig.pool); at != phase.Implementing {
-		t.Fatalf("CAPTURE-1 stands in %s, want implementing from task a: the case's own premise", at)
-	}
-	var standing phase.Phase
-	if err := store.TransactWith(ctx, rig.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		records := record.NewStore()
-		pr, err := records.PullRequestRowByNumber(ctx, tx, "acme/widgets", 86)
-		if err != nil || pr == nil {
-			return fmt.Errorf("read pull request 86: %v (recorded %t)", err, pr != nil)
-		}
-		standing, _, _, _, _, err = workflow.StandingOfPullRequest(ctx, records, tx, *pr)
-		return err
-	}); err != nil {
-		t.Fatalf("read where pull request 86's task stands: %v", err)
-	}
-	if standing != phase.Testing {
-		t.Fatalf("pull request 86's task stands in %s, want testing from task b: the case's own premise", standing)
-	}
+	for _, tc := range []struct {
+		role     string
+		standing phase.Phase
+	}{
+		{role: "tester", standing: phase.Testing},
+		{role: "checker", standing: phase.Step},
+	} {
+		t.Run(tc.role, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			rig := newReadRig(t, twoTaskCapture(tc.role), func(int32) pullAnswer { return cleanPull })
+			if at, _ := capturePhase(t, rig.pool); at != phase.Implementing {
+				t.Fatalf("CAPTURE-1 stands in %s, want implementing from task a: the case's own premise", at)
+			}
+			var standing phase.Phase
+			if err := store.TransactWith(ctx, rig.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+				records := record.NewStore()
+				pr, err := records.PullRequestRowByNumber(ctx, tx, "acme/widgets", 86)
+				if err != nil || pr == nil {
+					return fmt.Errorf("read pull request 86: %v (recorded %t)", err, pr != nil)
+				}
+				standing, _, _, _, _, err = workflow.StandingOfPullRequest(ctx, records, tx, *pr)
+				return err
+			}); err != nil {
+				t.Fatalf("read where pull request 86's task stands: %v", err)
+			}
+			if standing != tc.standing {
+				t.Fatalf("pull request 86's task stands in %s, want %s from task b's step of %s: the case's own premise", standing, tc.standing, tc.role)
+			}
 
-	payload := record.TestingHeadRead{TestingWait: record.TestingWait{Task: "b", Entry: 1, CompletedAt: captureHeadUpdated.Add(time.Minute),
-		Record: "test-CAPTURE-1", Serial: 3, Tested: headReadTested, Repo: "acme/widgets", Number: 86}}
-	if err := rig.runner.testingHeadRead(ctx, record.OutboxRow{ID: 1, Issue: "CAPTURE-1"}, payload); err != nil {
-		t.Fatalf("run task b's testing head read: %v", err)
-	}
-	if skipped := rig.lines(t, headReadSkipped); len(skipped) != 0 {
-		t.Fatalf("the row finished without a read, why %q, want a read: task b stands in testing", fmt.Sprint(skipped[0]["why"]))
-	}
-	if got := rig.reads.Load(); got != 1 {
-		t.Fatalf("GitHub was read %d times, want once", got)
-	}
-	if answered := rig.lines(t, headReadAnswered); len(answered) != 1 || answered[0]["readHead"] != "code" {
-		t.Fatalf("the row logged answers %v, want one at head code", answered)
+			payload := record.TestingHeadRead{TestingWait: record.TestingWait{Task: "b", Entry: 1, CompletedAt: captureHeadUpdated.Add(time.Minute),
+				Record: "test-CAPTURE-1", Serial: 3, Tested: headReadTested, Repo: "acme/widgets", Number: 86}}
+			if err := rig.runner.testingHeadRead(ctx, record.OutboxRow{ID: 1, Issue: "CAPTURE-1"}, payload); err != nil {
+				t.Fatalf("run task b's testing head read: %v", err)
+			}
+			if skipped := rig.lines(t, headReadSkipped); len(skipped) != 0 {
+				t.Fatalf("the row finished without a read, why %q, want a read: task b stands at its testing step", fmt.Sprint(skipped[0]["why"]))
+			}
+			if got := rig.reads.Load(); got != 1 {
+				t.Fatalf("GitHub was read %d times, want once", got)
+			}
+			if answered := rig.lines(t, headReadAnswered); len(answered) != 1 || answered[0]["readHead"] != "code" {
+				t.Fatalf("the row logged answers %v, want one at head code", answered)
+			}
+		})
 	}
 }
 

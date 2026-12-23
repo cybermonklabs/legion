@@ -254,6 +254,11 @@ const MergeStateReadLine = "workflow: GitHub's merge state of a pull request was
 // two reads of a conflict are timed by the same read time, and by the engine's clock for a fact
 // that carries none.
 //
+// The moment the read was sent (intake.PullRequestMergeability.SentAt) is what
+// record.PullRequest.SentRead is written from: the latest send among the reads of the record's head
+// that say when they were sent. A read that says none, or that was sent before the one held, leaves
+// it as it is.
+//
 // Whatever the read decides, it is also the judgement a confirmed conflict is read from
 // (record.PullRequest.ConflictingHead): a confirmed conflict holds the pull request's
 // own head conflicting, a MERGEABLE read of that same head releases it, and an UNKNOWN read,
@@ -347,6 +352,10 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	if !fact.ReadAt.IsZero() {
 		stateReadAt = fact.ReadAt
 	}
+	sent := pr.SentRead
+	if !fact.SentAt.IsZero() && (sent == nil || sent.Head != pr.HeadSHA || fact.SentAt.After(sent.At)) {
+		sent = &record.SentRead{Head: pr.HeadSHA, At: fact.SentAt}
+	}
 	// Every read of the head that answers `mergeable` null counts on from the last, whatever merge
 	// state it gives beside it (`blocked`, `unknown`): GitHub has not computed whether the head
 	// merges until it answers MERGEABLE or CONFLICTING, and a count that a null `unknown` read set
@@ -368,10 +377,11 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	if pr.Mergeability != fact.Mergeable || pr.MergeState != fact.MergeState || !classify.SameCount(pr.ReviewsRequested, fact.ReviewsRequested) ||
 		pr.HeadChecks != fact.HeadChecks || pr.NullMergeableReads != nulls || !pr.NullMergeableSince.Equal(since) ||
 		!pr.EvidenceReadAt.Equal(stateReadAt) || pr.Base != base || pr.BaseMoved != "" || pr.ConflictingHead != conflicting ||
-		pr.ConflictRead != first || !stateReadAt.Equal(pr.StateReadAt) {
+		pr.ConflictRead != first || !stateReadAt.Equal(pr.StateReadAt) || sent != pr.SentRead {
 		pr.Mergeability, pr.MergeState, pr.ReviewsRequested, pr.HeadChecks = fact.Mergeable, fact.MergeState, fact.ReviewsRequested, fact.HeadChecks
 		pr.NullMergeableReads, pr.NullMergeableSince, pr.EvidenceReadAt = nulls, since, stateReadAt
 		pr.Base, pr.BaseMoved, pr.ConflictingHead, pr.ConflictRead, pr.StateReadAt = base, "", conflicting, first, stateReadAt
+		pr.SentRead = sent
 		if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 			return intake.Result{}, err
 		}
@@ -420,8 +430,9 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 		}
 	}
 	// A read of the head the record holds is the workflow core's to read for the testing move: one
-	// answered after the tester's report says whether the pull request left the tested head. A read
-	// dropped above, of another head or answered before the record's own, decides nothing.
+	// sent after the tester's report (record.PullRequest.SentRead) says whether the pull request left
+	// the tested head. A read dropped above, of another head or answered before the record's own,
+	// decides nothing.
 	if err := e.testingHeadRead(ctx, tx, s, *pr, readAt); err != nil {
 		return intake.Result{}, err
 	}

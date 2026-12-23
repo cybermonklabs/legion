@@ -286,9 +286,9 @@ test("a report naming no head, or one of another shape, leaves those three witho
   }
 });
 
-// The daemon takes a tester's commit of either length (commitid.Valid) and refuses any other
-// shape (INVALID_COMMIT), so the tester's completion sends the head its report names exactly where
-// it is a whole commit id, and sends no commit for a head that is not one.
+// Dispatch's check states name a head only by its whole commit id, of either length
+// (COMMIT_ID_PATTERN), so the tester's completion sends the head its report names exactly where it
+// is a whole commit id, and sends no commit for a head that is not one.
 test("a tester's report sends its head as the commit exactly where it is a whole commit id", async () => {
   const tester = { phase: "testing", completionPhase: "testing", role: "tester", env } as const;
   for (const head of [HEAD, SHA256_HEAD]) {

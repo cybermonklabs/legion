@@ -325,7 +325,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	if pr != nil {
 		t.PullState, t.PullHead, t.PullMergeForward = string(pr.State), pr.HeadSHA, mergeForwardOf(pr.MergeForward)
 		t.PullMergedIntoIssueBase, t.PullRepo, t.PullNumber = pr.MergedIntoIssueBase, pr.Repo, int64(pr.Number)
-		t.PullReadAt = TimeOf(pr.StateReadAt)
+		t.PullSentAt = PullSentAt(*pr)
 		t.Forward = forwardOf(pr.ForwardRead)
 	}
 	held := t.State == workflow.TaskHeldForChildren
@@ -916,6 +916,18 @@ func headsOf(inputs []workflow.Input) map[string]string {
 		heads[input.Key] = input.Head
 	}
 	return heads
+}
+
+// PullSentAt is when the daemon sent the latest read of pr that GitHub answered at the head the
+// record holds (record.PullRequest.SentRead), as runner time, 0 where the record holds none. The
+// core takes a read sent after the tester's report as the proof that pr left the tested head
+// (workflow.Task.PullSentAt), and the testing head read (internal/daemon) finishes without a read
+// on the same time, so the two compare the same milliseconds.
+func PullSentAt(pr record.PullRequest) core.Time {
+	if pr.SentRead == nil || pr.SentRead.Head != pr.HeadSHA {
+		return 0
+	}
+	return TimeOf(pr.SentRead.At)
 }
 
 // TimeOf is t as runner time, 0 for the zero time. The daemon gives an event the moment its source

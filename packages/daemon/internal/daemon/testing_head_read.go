@@ -8,8 +8,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -18,17 +20,18 @@ import (
 // testingHeadRead makes sure the testing move of the workflow core gets the read of the pull
 // request it waits on (record.TestingHeadRead): the tester tested payload.Tested while the record
 // held the pull request open at another head, and the move sends the work back for that other head
-// only on a GitHub read of the pull request answered after the tester's report. The core asks for
+// only on a GitHub read of the pull request sent after the tester's report. The core asks for
 // this row at the report or at a move of the head, due a little later, so the read the report or the
 // head move asks for of its own decides first as a rule.
 //
 // Each attempt first reads, in one read-only transaction, the issue, the row of the pull request
 // the payload names by its repository and number, a row of another issue read as none, and where
 // that pull request's own task stands (workflow.StandingOfPullRequest): in a plan of several tasks
-// the issue's own phase can be another task's. It finishes the row without reading GitHub, with
-// one line naming why, once that task no longer stands in testing, the pull request is not open, it
-// stands at the tested head, or a read of it was answered after the report
-// (record.PullRequest.StateReadAt): the move has what it waits for, or waits for nothing this read
+// the issue's own phase can be another task's. A task stands in a testing step in testing, or at a
+// plan step whose type is testing (planTestingStep). It finishes the row without reading GitHub, with
+// one line naming why, once that task no longer stands in a testing step, the pull request is not open, it
+// stands at the tested head, or a read of it was sent after the report (record.PullRequest.SentRead,
+// judged as the core judges it): the move has what it waits for, or waits for nothing this read
 // can give. Otherwise it reads the pull request once, bounded by issueRead
 // (boundedPullRequestRead): a merged answer records the merge and ends the read; an open newer head
 // is followed (followHead) before the answer is applied (applyMergeabilityAnswer), whose read the
@@ -48,10 +51,15 @@ func (r *outbox) testingHeadRead(ctx context.Context, row record.OutboxRow, payl
 		return errors.New("testing head read executor has no read of a pull request from GitHub")
 	}
 	var standing phase.Phase
+	var testingStep bool
 	issue, pr, err := r.issuePullRequestRow(ctx, row.Issue, func(string) string { return payload.Repo }, payload.Number,
 		func(ctx context.Context, tx pgx.Tx, pr record.PullRequest) error {
 			var err error
-			standing, _, _, _, _, err = workflow.StandingOfPullRequest(ctx, r.records, tx, pr)
+			if standing, _, _, _, _, err = workflow.StandingOfPullRequest(ctx, r.records, tx, pr); err != nil || standing != phase.Step {
+				testingStep = standing == phase.Testing
+				return err
+			}
+			testingStep, err = r.planTestingStep(ctx, tx, pr)
 			return err
 		})
 	if err != nil {
@@ -59,7 +67,7 @@ func (r *outbox) testingHeadRead(ctx context.Context, row record.OutboxRow, payl
 	}
 	attributes := []any{"row", row.ID, "issue", row.Issue, "repo", payload.Repo, "pullRequest", payload.Number, "tested", payload.Tested,
 		"completedAt", payload.CompletedAt}
-	if left := testingHeadReadLeft(issue, pr, standing, payload); left != "" {
+	if left := testingHeadReadLeft(issue, pr, standing, testingStep, payload); left != "" {
 		r.log.Info("outbox testing head read finished without a read", append(attributes, "why", left)...)
 		return nil
 	}
@@ -111,27 +119,49 @@ func (r *outbox) testingHeadRead(ctx context.Context, row record.OutboxRow, payl
 }
 
 // testingHeadReadLeft says why the testing head read of payload reads nothing, "" while it reads:
-// the record holds the issue and its pull request payload.Number, whose own task stands in testing
-// (standing), open at a head other than the tested one, with no read of it answered after the
-// tester's report. Both times come back from jsonb and from the record to the microsecond the
-// record keeps.
-func testingHeadReadLeft(issue *record.Issue, pr *record.PullRequest, standing phase.Phase, payload record.TestingHeadRead) string {
+// the record holds the issue and its pull request payload.Number, whose own task stands in a testing
+// step (testingStep; standing names where it stands), open at a head other than the tested one, with
+// no read of it sent after the tester's report. It times the read and the report as the workflow
+// core does, to the millisecond (workflowcore.PullSentAt, workflowcore.TimeOf), and a read sent in
+// the report's own millisecond is no read after it, so the row never finishes on a read the core
+// does not count.
+func testingHeadReadLeft(issue *record.Issue, pr *record.PullRequest, standing phase.Phase, testingStep bool, payload record.TestingHeadRead) string {
 	switch {
 	case issue == nil:
 		return "the issue is not recorded"
 	case pr == nil:
 		return fmt.Sprintf("the record holds no pull request #%d for the issue", payload.Number)
-	case standing != phase.Testing:
-		return fmt.Sprintf("the pull request's task stands in %s", standing)
+	case !testingStep:
+		return fmt.Sprintf("the pull request's task stands in %s, at no testing step", standing)
 	case pr.State != record.PullRequestOpen:
 		return fmt.Sprintf("the pull request is %s", pr.State)
 	case pr.HeadSHA == payload.Tested:
 		return "the pull request stands at the tested head"
-	case pr.StateReadAt.After(payload.CompletedAt):
-		return fmt.Sprintf("a read answered at %s, after the tester's completion at %s, decides the move",
-			pr.StateReadAt.UTC().Format(time.RFC3339Nano), payload.CompletedAt.UTC().Format(time.RFC3339Nano))
+	case workflowcore.PullSentAt(*pr) > workflowcore.TimeOf(payload.CompletedAt):
+		return fmt.Sprintf("a read sent at %s, after the tester's completion at %s, decides the move",
+			pr.SentRead.At.UTC().Format(time.RFC3339Nano), payload.CompletedAt.UTC().Format(time.RFC3339Nano))
 	}
 	return ""
+}
+
+// planTestingStep says whether pr's own task stands at a step of its plan whose type is testing
+// (stepplan.TypeTesting), which a role the plan defines runs at phase step: the step of the task's
+// place (record.StepAt), as the plan of pr's issue at its generation holds it.
+func (r *outbox) planTestingStep(ctx context.Context, tx pgx.Tx, pr record.PullRequest) (bool, error) {
+	issue, err := r.records.Issue(ctx, tx, pr.Issue)
+	if err != nil || issue == nil {
+		return false, err
+	}
+	stored, err := r.records.Plan(ctx, tx, pr.Issue, issue.Generation)
+	if err != nil || stored == nil {
+		return false, err
+	}
+	task, ok := stored.TaskOf(pr.Task)
+	if !ok {
+		return false, nil
+	}
+	step, ok := record.StepAt(stored.Steps[pr.Task], task.Place)
+	return ok && step.Type == stepplan.TypeTesting, nil
 }
 
 // testingWaitBound runs the bound of a testing move's wait (record.TestingWaitBound): its one act is

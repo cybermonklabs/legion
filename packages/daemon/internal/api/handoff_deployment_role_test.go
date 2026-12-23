@@ -166,7 +166,8 @@ func TestAHeldStepTaskBacksOnlyTheRunningStepsRole(t *testing.T) {
 }
 
 // A keyed implementer claim can run a custom step. Its completion follows the stored run's
-// custom role for every configured type: commit and pass/fail verdict, with no handoff record.
+// custom role for every configured type: commit and pass/fail verdict, and no report. Only a step
+// of the type testing has the daemon write a handoff record, the step's test record.
 func TestAKeyedClaimReportsTheStoredCustomRoleRegardlessOfItsType(t *testing.T) {
 	const key = "LEGION-208"
 	for _, kind := range []plan.Type{plan.TypeTesting, plan.TypeReview, plan.TypeImplementation} {
@@ -228,8 +229,8 @@ func TestAKeyedClaimReportsTheStoredCustomRoleRegardlessOfItsType(t *testing.T) 
 			completion(t, h.complete(HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "checked", Commit: headSHA, Verdict: "pass"}))
 			taken := lastCompletion(t, facts)
 			if taken.Role != "checker" || taken.Claim != worker.token || taken.Task != "a" || taken.Entry != 2 ||
-				taken.Commit != headSHA || taken.Verdict != "pass" || taken.HandoffRecord != "" {
-				t.Fatalf("the implementer claim's custom completion = %+v, want checker's task a entry 2 with commit and verdict and no record", taken)
+				taken.Commit != headSHA || taken.Verdict != "pass" || (taken.HandoffRecord != "") != (kind == plan.TypeTesting) {
+				t.Fatalf("the implementer claim's custom completion = %+v, want checker's task a entry 2 with commit and verdict, and a record only at a testing step", taken)
 			}
 		})
 	}

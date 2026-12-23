@@ -99,13 +99,14 @@ func (r *statesProof) claimOf(token claim.Token) api.OperatorClaim {
 	return api.OperatorClaim{}
 }
 
-// statesPlayed is the driver registered as an issue's tester: the session it registered, the
-// secret the daemon minted for that registration, which every grant needs, and its connection to
-// the daemon's worker stream, which answers each task in a turn that ends at once.
+// statesPlayed is the driver registered as an issue's tester: the session it registered and that
+// session's file, the secret the daemon minted for that registration, which every grant needs,
+// and its connection to the daemon's worker stream, which answers each task in a turn that ends
+// at once.
 type statesPlayed struct {
-	token           claim.Token
-	session, secret string
-	sh              *shim
+	token                        claim.Token
+	session, sessionFile, secret string
+	sh                           *shim
 }
 
 // playTester waits for the daemon's launch of issue's tester, a placeholder process
@@ -130,14 +131,14 @@ func (r *statesProof) playTester(issue *statesIssue) *statesPlayed {
 	})
 	p := &statesPlayed{token: token, session: "ses_tester_" + strings.ToLower(issue.key) + "_" + randomSuffix(t)[:6]}
 	// A session file that exists, so a relaunch that resumes it is not refused for a missing one.
-	sessionFile := filepath.Join(r.pane.work, "played-sessions", p.session+".jsonl")
-	if err := os.MkdirAll(filepath.Dir(sessionFile), 0o700); err != nil {
+	p.sessionFile = filepath.Join(r.pane.work, "played-sessions", p.session+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(p.sessionFile), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	writeProofFile(t, sessionFile, "")
+	writeProofFile(t, p.sessionFile, "")
 	p.sh = dialShim(t, r.pane.runtime.stream, spec.BootToken)
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
-		BootToken: spec.BootToken, SessionID: p.session, OmpSessionFile: sessionFile, AgentID: p.session, PluginContract: api.DaemonAPIVersion(),
+		BootToken: spec.BootToken, SessionID: p.session, OmpSessionFile: p.sessionFile, AgentID: p.session, PluginContract: api.DaemonAPIVersion(),
 	}, false)
 	if status != http.StatusOK {
 		r.fail("tester", "register %s = %d %s, want 200", token, status, body)
@@ -353,8 +354,10 @@ func (r *statesProof) testRecords(issue *statesIssue) []handoffRecord {
 
 // testerNotices is every phase-finished notice of the tester the daemon published to the role
 // topic of issue's architect, each as the JSON object the outbox published, so a key no field of
-// record.Notice names is read too.
-func (r *statesProof) testerNotices(issue *statesIssue) []map[string]any {
+// record.Notice names is read too. Every publish of the daemon carries a JSON document
+// (notify.HTTPPublisher.Publish), so a payload on that topic that decodes to no object fails the
+// row at assertion: it may be the tester's notice, and passing over it would read it as none.
+func (r *statesProof) testerNotices(issue *statesIssue, assertion string) []map[string]any {
 	r.t.Helper()
 	architect, err := claim.NewToken(r.project, issue.key, claim.RoleArchitect)
 	if err != nil {
@@ -363,8 +366,8 @@ func (r *statesProof) testerNotices(issue *statesIssue) []map[string]any {
 	var notices []map[string]any
 	for _, published := range r.notices.acceptedOn(notify.RoleTopicPrefix + string(architect)) {
 		var notice map[string]any
-		if json.Unmarshal([]byte(published.Payload), &notice) != nil {
-			continue
+		if err := json.Unmarshal([]byte(published.Payload), &notice); err != nil || notice == nil {
+			r.fail(assertion, "the daemon published %q to %s's architect with a payload that is no JSON object (%v): %q", published.Message, issue.key, err, published.Payload)
 		}
 		if notice["kind"] == "phase-finished" && notice["role"] == string(claim.RoleTester) {
 			notices = append(notices, notice)
@@ -373,15 +376,24 @@ func (r *statesProof) testerNotices(issue *statesIssue) []map[string]any {
 	return notices
 }
 
-// noVerdictKey holds that no phase-finished notice of issue's tester its architect was told holds
-// the key verdict, and says how many it read.
-func (r *statesProof) noVerdictKey(issue *statesIssue) {
+// noVerdictKey holds that issue's architect was told one phase-finished notice of its tester, the
+// one of the completion taken at from, which carries that completion's summary (statesSummary),
+// and that it holds no key verdict. It answers the notices it read. It waits up to statesLate from
+// from for the notice, so a notice the daemon never publishes fails here rather than leaving
+// nothing to read the key in.
+func (r *statesProof) noVerdictKey(issue *statesIssue, from time.Time) []map[string]any {
 	r.t.Helper()
-	notices := r.testerNotices(issue)
-	for _, notice := range notices {
-		if _, held := notice["verdict"]; held {
-			r.fail("no-verdict", "the tester's phase-finished notice of %s holds the key verdict: %v", issue.key, notice)
-		}
+	var notices []map[string]any
+	r.until("no-verdict", "the phase-finished notice of "+issue.key+"'s tester", time.Until(from.Add(statesLate)), func() bool {
+		notices = r.testerNotices(issue, "no-verdict")
+		return len(notices) > 0
+	})
+	if len(notices) != 1 || notices[0]["summary"] != statesSummary {
+		r.fail("no-verdict", "%s's architect was told the phase-finished notices %v of its tester, want the one of its completion, whose summary is %q", issue.key, notices, statesSummary)
 	}
-	r.note("read back: none of the %d phase-finished notices of %s's tester holds the key verdict", len(notices), issue.key)
+	if _, held := notices[0]["verdict"]; held {
+		r.fail("no-verdict", "the tester's phase-finished notice of %s holds the key verdict: %v", issue.key, notices[0])
+	}
+	r.note("read back: %s's architect was told one phase-finished notice of its tester, with the completion's summary %q, and it holds no key verdict", issue.key, statesSummary)
+	return notices
 }

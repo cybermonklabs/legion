@@ -13,26 +13,25 @@ import (
 )
 
 // Notice is a role-facing workflow observation. A phase-finished notice carries the finishing
-// worker's own summary; that of a role the issue's plan defines also carries the pass or fail of
-// its step (StepVerdict). From the tester's phase its reason names each check that does not pass at
-// the tested head, or what the move waits for, since the record keeps no tester verdict, and the
-// notice carries what its reason names as fields too (Head, WaitsFor, Waiting, Failing). A
-// review-stuck notice's summary names the fact that wrote it, and its topic is the reviewer's role
-// topic, which the architect asks for the decision.
+// worker's own summary and, beside it, the verdict it gave, except a testing step's (CarriesVerdict).
+// From the tester's phase its reason names each check that does not pass at the tested head, or
+// what the move waits for, and the notice carries what its reason names as fields too (Head,
+// WaitsFor, Waiting, Failing). A review-stuck notice's summary names the fact that wrote it, and
+// its topic is the reviewer's role topic, which the architect asks for the decision.
 type Notice struct {
 	Kind NoticeKind `json:"kind"`
 	Role claim.Role `json:"role,omitempty"`
 	// Claim identifies the worker's stored run where it uses a claim other than the role's own.
-	Claim      claim.Token    `json:"claim,omitempty"`
-	Phase      phase.Phase    `json:"phase,omitempty"`
-	Summary    string         `json:"summary,omitempty"`
+	Claim   claim.Token `json:"claim,omitempty"`
+	Phase   phase.Phase `json:"phase,omitempty"`
+	Summary string      `json:"summary,omitempty"`
+	// Verdict is the pass or fail of the step whose end the notice tells, on every notice but one
+	// of a testing step's (CarriesVerdict).
+	Verdict    string         `json:"verdict,omitempty"`
 	Version    int            `json:"version,omitempty"`
 	Reason     string         `json:"reason,omitempty"`
 	Topic      string         `json:"topic,omitempty"`
 	Obligation *ObligationRef `json:"obligation,omitempty"`
-	// StepVerdict is the pass or fail of the completed step of a role the issue's plan defines, never
-	// a tester's verdict.
-	StepVerdict string `json:"step_verdict,omitempty"`
 	// Head, WaitsFor, Waiting and Failing are what the tester's phase-finished notice of the
 	// testing move names in its Reason, as fields, and no other notice carries them
 	// (validateOutboxPayload): the tested head; on a wait, what the move waits for and the checks
@@ -244,11 +243,17 @@ type Notice struct {
 	OwnerStep *NoticeStep `json:"ownerStep,omitempty"`
 }
 
-// CarriesStepVerdict says whether n is a notice that carries its step's verdict (StepVerdict): the
-// phase-finished notice of the phase step of a role the issue's plan defines. validateOutboxPayload
-// refuses a StepVerdict on every other notice.
-func (n Notice) CarriesStepVerdict() bool {
-	return n.Kind == "phase-finished" && n.Phase == phase.Step && claim.IsPlanRoleName(n.Role)
+// CarriesVerdict says whether n may carry the verdict of the step it tells of (Verdict): every
+// notice but one of the tester's role or of its phase, testing, whose verdict no stored notice
+// holds, since on a test record with a serial the check states decide that step in its place.
+// validateOutboxPayload refuses a Verdict on such a notice, and the outbox drops one that a daemon
+// of the release before queued (decodeNotice). A notice of the step of a role the issue's plan
+// defines with the type testing carries none either, but the notice names no step and so no type:
+// its writers leave the verdict off from the step's type (the workflow's Walk.testingRole, the
+// core adapter's line.testingRole and the core's awaitChildren), and neither this nor the decoder
+// can.
+func (n Notice) CarriesVerdict() bool {
+	return n.Role != claim.RoleTester && n.Phase != phase.Testing
 }
 
 // validateObligation refuses a notice of issue whose obligation is incomplete, a core obligation

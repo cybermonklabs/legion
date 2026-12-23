@@ -6,11 +6,17 @@ A serial is either absent or a number, and the daemon keeps it as Dispatch sent 
 A serial 0, which a Dispatch that stores serials writes on a test record of an issue with no state event yet, is still a serial: the check states decide that report, and the wait for state events passes at once.
 A tester's completion whose `test` record carries no serial is decided by the tester's verdict, as in the release before; the Dispatch built from the same commit stores no serial on any test record, so against it every tester's verdict still decides.
 A tester may name the implementation inputs that failed and the step its task returns to, which the daemon keeps on the tester's row until the states or that verdict decide.
-Stored notices keep no verdict of a tester's, and a role the issue's plan defines names its step's pass or fail under `step_verdict` on its phase-finished notice.
+The notices this release writes keep no verdict of a testing step: neither the tester's nor that of a role the issue's plan defines with the type testing.
+Every other role's notice keeps its step's `verdict` as the release before stores it.
+`20261220145250_phase_verdict_gone` takes the `verdict` off the tester's notices the release before queued, and leaves every other queued notice as that release wrote it, a plan role's of the type testing among them, since that release decided such a step by its verdict.
+A notice the release before already tried to publish keeps the copy of its first publish as that release sent it, verdict and all, because a retry of a publish sends the same message again.
 
-**Every daemon of one database moves to this release, and back from it, together.**
-The release before decodes a queued notice strictly and has no `step_verdict`, `head`, `waits_for`, `waiting` or `failing` key, and the ways back drop phase columns this release reads for every project.
-So this is not a rolling upgrade: stop every daemon of the database before this release's migrations run, and start the earlier release only after the full set of ways back has run.
+**The daemons of one database move to this release one project at a time, and back from it together.**
+The release before names every `phases` column it reads and writes, so it neither reads nor writes the columns this release adds; it names neither table of check states nor `daemon_boot.holds_state_serials`; it writes no pending attestation, so the widened check of `task_attestations` admits every row it writes; and its strict decoder reads every notice these migrations leave, since they take only the tester's `verdict` off the tester's queued notices.
+Each boot of the release before raises the catch-up cursor of each issue of its project (`issues.check_states_seq`) past the state events it reads, and holds no serial of them.
+This release undoes that by itself: each of its boots, after it records its `daemon_boot` row and before its catch-up, finds whether the project's newest earlier boot is one of this release, which marks its own row (`holds_state_serials`); where it is not, it sets the project's cursors back to 0, so that boot reads each event log from the start and holds every serial.
+No operator step is owed for it.
+The ways back drop columns and tables that every daemon of this release reads, so every daemon of this release on the database stops before they run.
 
 **Dispatch and the daemon deploy in either order.**
 Against a Dispatch that publishes no check states, the `test` records carry no serial and each tester's verdict moves its issue.
@@ -28,8 +34,8 @@ The way back of `20261220145250_phase_verdict_gone` reopens each completed teste
 Every other row keeps its handoff: a row with no serial, which the tester's verdict decided, and a row whose task no longer stands at that tester's step.
 A tester whose task waits at that step for its attestation or for a verifying is left as it is: the check states decided its report, and the task's gate opens only for a completed row.
 The way back also raises the entry of each reopened tester's open run above every entry the issue's tester holds, so the earlier release sends that tester its start again, and its retest at the same head with the same verdict takes a completion key that was never spent instead of being answered `HANDOFF_ALREADY_RECORDED`.
-It takes the testing move's keys off each queued notice and gives a plan role's `step_verdict` back as that release's `verdict`.
-The way back of `20261223131850_check_state_serials_fence` drops its four triggers; it runs before the way back of `20261222035058_tree_fence`, whose function the triggers call, and before that of `20261220145249_check_state_serials`, which drops both tables, as the guide prints them newest first.
+It takes the testing move's keys off each queued notice.
+The way back of `20261223131850_check_state_serials_fence` drops its four triggers; it runs before the way back of `20261222035058_tree_fence`, whose function the triggers call, and before that of `20261220145249_check_state_serials`, which drops both tables and `daemon_boot.holds_state_serials`, as the guide prints them newest first.
 After a roll forward, a completed tester whose named return step the rollback dropped goes back on failure to the first implementation step before it, and its failure fails every input of its attestation.
 
 The migration headers are the authoritative executable ways back; this page keeps no SQL copy.

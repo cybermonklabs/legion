@@ -72,11 +72,12 @@ func (w *workflowRuntime) enqueueOutbox(ctx context.Context, issue string, paylo
 // core-point lane that lists and claims it reads the same clock, a test's moved clock included
 // (outbox.coreNow). Every other lane reads the wall clock, as the store writes those rows due at
 // the database's now(), and so do its timers (outbox.timers), since a test's clock fires none of
-// its own.
+// its own. A check_states_read row runs this runtime's read of an issue's check states
+// (readCheckStatesOf).
 func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, trees outboxTrees, steps []record.DesignStep, controllerLaunched bool) *outbox {
 	runner := newOutbox(w.pool, w.records, w.dispatch, publisher, sup, trees, w.tokens, w.handlers, w.owedTaskDelivered, w.deliverCorePoint, w.clockNow,
 		steps, w.projectID, w.dispatchProject, w.stateDir, w.githubAPI, w.repositories, w.acts, controllerLaunched, w.log)
-	runner.closeReadClock = w.clockNow
+	runner.closeReadClock, runner.readCheckStates = w.clockNow, w.readCheckStatesOf
 	runner.putProjectController, runner.controllerP0 = w.putProjectController, w.controllerP0
 	if w.stateRun != "" {
 		runner.queueWorkerEvent = w.queueWorkerEvent

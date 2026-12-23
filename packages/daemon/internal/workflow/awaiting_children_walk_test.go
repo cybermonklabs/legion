@@ -2,6 +2,8 @@ package workflow
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -289,6 +291,77 @@ func TestAParentAtADeploymentStepWaitsForAnOpenChild(t *testing.T) {
 	}
 	if starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer); len(starts) != 0 {
 		t.Fatalf("the reviewer's starts during the wait = %+v, want none", starts)
+	}
+}
+
+// The awaiting-children notice of a step that an open child holds the next start of carries what
+// the phase-finished notice it takes the place of would have: the step's summary and, for a step
+// that is no testing step, its pass or fail under the key verdict, as the release before queues
+// it. A testing step's carries no verdict: the tester's, and that of a role the issue's plan
+// defines with the type testing (checker, testRoleTypes). Each plan role's step ends once by the
+// engine's own move and once by its completion, which the workflow core moves (awaitChildren) and
+// its adapter tells. The held start's cause names the step's completion, as that release's does. A
+// notice that dropped critic's verdict, kept it under another key, or kept a testing step's fails
+// the first check; a cause that names the verdict in place of the completion fails the second.
+func TestTheAwaitingChildrenNoticeTellsTheVerdictOfEveryStepButATestingStep(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		role     claim.Role
+		trigger  TriggerKind
+		from     phase.Phase
+		complete bool
+		verdict  any
+	}{
+		{name: "critic, by the engine's move", role: "critic", trigger: TriggerStepPassed, from: phase.Step, verdict: "pass"},
+		{name: "critic, by its completion", role: "critic", from: phase.Step, complete: true, verdict: "pass"},
+		{name: "checker, by the engine's move", role: "checker", trigger: TriggerStepPassed, from: phase.Step},
+		{name: "checker, by its completion", role: "checker", from: phase.Step, complete: true},
+		{name: "the tester, by the engine's move", role: claim.RoleTester, trigger: TriggerTesterPassed, from: phase.Testing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := returnEngine()
+			root := stepRoot(t, pool, phase.Admitted)
+			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", string(tc.role), "reviewer")
+			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			if tc.complete {
+				stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
+			} else {
+				move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+			}
+			if at := issueOf(t, pool, engine, root.Key).Phase; at != tc.from {
+				t.Fatalf("%s after the implementer's completion stands in %s, want %s", root.Key, at, tc.from)
+			}
+			mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
+
+			if tc.complete {
+				stepVerdict(t, pool, engine, root.Key, tc.role, "pass", "All clear.")
+			} else {
+				move(t, pool, engine, root.Key, tc.trigger, record.TaskPlace{}, record.PhaseRow{Issue: root.Key, Role: tc.role, Summary: "All clear.", Verdict: "pass"})
+			}
+
+			var told []map[string]any
+			for _, row := range issueOutboxOf(t, pool, root.Key, string(record.OutboxKindNotice)) {
+				var keys map[string]any
+				if err := json.Unmarshal(row.payload, &keys); err != nil {
+					t.Fatalf("decode notice %s: %v", row.payload, err)
+				}
+				if keys["kind"] == string(AwaitingChildrenNoticeKind) {
+					told = append(told, keys)
+				}
+			}
+			if len(told) != 1 {
+				t.Fatalf("awaiting-children notices of %s = %v, want one", root.Key, told)
+			}
+			if notice := told[0]; notice["phase"] != string(tc.from) || notice["summary"] != "All clear." || notice["verdict"] != tc.verdict || notice["step_verdict"] != nil {
+				t.Fatalf("the awaiting-children notice = %v, want the %s's step, its summary and the verdict %v under the key verdict", notice, tc.role, tc.verdict)
+			}
+			cause := fmt.Sprintf("the %s completed %s, while", tc.role, tc.from)
+			if waiting := issueOf(t, pool, engine, root.Key); waiting.ChildrenWait == nil || !strings.HasPrefix(waiting.ChildrenWait.Reason, cause) {
+				t.Fatalf("the held start of %s = %+v, want it for the %s's completion of %s", root.Key, waiting.ChildrenWait, tc.role, tc.from)
+			}
+		})
 	}
 }
 

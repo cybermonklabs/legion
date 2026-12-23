@@ -34,7 +34,7 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
   `listenerwire/native` imports the standard library alone, so it gets its own generated copy of a bound it shares with `contracts`, such as `SubjectMaxBytes`.
 
 - A commit id is one rule, `COMMIT_ID_PATTERN` in `src/dispatch-tools-constants.ts` (40 lowercase hex characters, or 64 for a SHA-256 repository), which `COMMIT_ID_RULE_WORDS` says in words; `gen-go.ts` writes both into Go as `contracts.CommitIDPattern` and `contracts.CommitIDRule`, which envoy's `commitid` reads.
-  Dispatch's routes and pi-shared's read of a handoff report's `head` hold to it, and the daemon refuses a tester's handoff commit that breaks it (`INVALID_COMMIT`), since the check states that decide the testing move name their head by a whole commit id.
+  Dispatch's routes and pi-shared's read of a handoff report's `head` hold to it; pi-shared sends a tester's head as its commit only where it holds, since the check states that decide the testing move name their head by a whole commit id.
 
 - A delivery mode goes into `DELIVERY_CAPABILITIES` before any server, adapter or UI accepts it.
   The shared schemas derive from it; the `dispatch_send_to_agent` spec, the listener's `isDeliveryMode`, the Dispatch server's `validDelivery` and the delivery checks of the server's tables spell the set by hand, so a new mode changes each of them too.

@@ -1,0 +1,26 @@
+-- 20261223191225_pull_request_sent_read.up.sql — the read of a pull request sent latest whose
+-- answer named the head the row stands at, and when the reader sent it (record.PullRequest.SentRead,
+-- whose doc says who writes it).
+--
+-- state_read_at (20261112070503) is when an answer arrived, and an answer that arrives after a
+-- moment can be to a request sent before it, so it cannot prove where the pull request stood after
+-- that moment. The testing move proves that the pull request left the head a tester tested only by a
+-- read sent after the tester's report, which this column holds: a jsonb of the head the answer
+-- named and the moment the request was sent, null for no such read. It names its head, so a move of
+-- the head needs no write of it: a read of another head is no read of the head the row stands at.
+--
+-- Every existing row takes null: no read before this release kept when it was sent. Adding a column
+-- that may be null needs no daemon stopped: a release before this one names each column its pull
+-- request reads and its insert touch, so it reads and writes its rows as before, and leaves this
+-- column as it stands; the column names its head, so a head such a release records later reads as
+-- a head with no read sent.
+--
+-- The way back drops the column and deletes this migration's row; the release before names neither,
+-- so it can run while daemons of that release run. Run it once no daemon of this release runs, since
+-- this release reads and writes the column. It runs twice with no error.
+--
+-- begin;
+-- alter table pull_requests drop column if exists sent_read;
+-- delete from schema_version where version = 20261223191225;
+-- commit;
+alter table pull_requests add column sent_read jsonb;

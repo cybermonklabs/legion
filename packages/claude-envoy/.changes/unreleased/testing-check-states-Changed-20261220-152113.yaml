@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-    The `legion` tool's `handoff_complete` answers the daemon's `notice`. A tester still completes testing with pass or fail. Where Dispatch stored a check states serial on the test record, the completion is taken, the check states decide the move, and the answer's notice names `VERDICT_NOT_TAKEN`. The notice is no refusal, so the tester does not complete again. The tool's description says so, and also that the daemon refuses a tester's report whose commit is not a whole commit id (`INVALID_COMMIT`). The tool now sends a report's head as the commit when the head is a whole commit id of 40 or 64 lowercase hex characters, so a SHA-256 repository's head reaches the daemon; before, it sent only a head of 40.
+    The `legion` tool's `handoff_complete` answers the daemon's `notice`. A tester still completes testing with pass or fail. Where Dispatch stored a check states serial on the test record, the completion is taken, the check states decide the move, and the answer's notice names `VERDICT_NOT_TAKEN`. The notice is no refusal, so the tester does not complete again. The tool's description says so. The tool now sends a report's head as the commit when the head is a whole commit id of 40 or 64 lowercase hex characters, so a SHA-256 repository's head reaches the daemon; before, it sent only a head of 40.
 time: 2026-12-20T15:21:13Z
 custom:
     Issue: pr11250

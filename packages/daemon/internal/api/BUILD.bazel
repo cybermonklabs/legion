@@ -367,7 +367,6 @@ go_test(
         "handoff_retro_test.go",
         "handoff_return_late_test.go",
         "handoff_return_test.go",
-        "handoff_stopped_task_test.go",
         "handoff_task_key_test.go",
         "handoff_tasks_test.go",
         "handoff_test.go",

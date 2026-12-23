@@ -15,9 +15,9 @@ const (
 	WaitsForSet = "set"
 	// WaitsForChecks is the states of the checks the judgement waits for.
 	WaitsForChecks = "checks"
-	// WaitsForHead is a GitHub read of the pull request answered after the tester's report, which
-	// says whether it left the tested head: each check the move waits for is a CI check such a read
-	// would fail.
+	// WaitsForHead is a GitHub read of the pull request sent after the tester's report, which says
+	// whether it left the tested head: each check the move waits for is a CI check such a read would
+	// fail.
 	WaitsForHead = "head"
 	// WaitsForHeadUnread is WaitsForHead once the read the move asked for ended at its bound with
 	// no read GitHub answered.

@@ -702,9 +702,10 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	// The database is shared by every project's daemon: the workflow reads this project's issues.
 	// The rows the workflow writes through these records wake the outbox's lanes (projectRecords),
 	// through the runtime, since the outbox itself is built later (attach), and each write that can
-	// change the live records asks the refresher to read them again at its commit (wakeLive). The
-	// record store is kept beside the scoped records for the switch that turns its state events on
-	// (publishRecordStates).
+	// change the live records asks the refresher to read them again at its commit (wakeLive). A
+	// write that brings an issue into the set the boot's catch-up of check states reads queues the
+	// read of its log that no boot made (readsCheckStates). The record store is kept beside the
+	// scoped records for the switch that turns its state events on (publishRecordStates).
 	w.catchUps = &catchUpPacing{ctx: ctx, pool: st.Pool(), pacer: pacer, now: clock, wake: w.wakeOutbox, log: log}
 	if cfg.BlockerMergeEndsWait {
 		w.blockerEvidence = client.BlockerEvidence
@@ -713,7 +714,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		w.recordStore = record.NewStore()
 	}
 	w.records = projectRecords{Store: w.recordStore, project: cfg.Project, wake: w.wakeOutbox, live: w.wakeLive, log: log, catchUps: w.catchUps,
-		gateSteps: cfg.Gates.Steps(), publishGates: true}
+		gateSteps: cfg.Gates.Steps(), publishGates: true, readsCheckStates: true}
 	w.pool = st.Pool()
 	w.startFailures = newStartFailureQueue(func(ctx context.Context, token claim.Token, identity supervise.StartObligation, launch uint64, text string) (bool, error) {
 		if identity.Project != w.dispatchProject {
@@ -801,6 +802,9 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 			w.stampRecordedBoot()
 		}
 	}()
+	if err := w.resetCheckStatesCursors(ctx); err != nil {
+		return nil, err
+	}
 	// The boot writes through the bare records, so it asks for no follow of a record it fills:
 	// backfillRepositories says why.
 	left, err := backfillRepositories(ctx, repositoryBackfill{

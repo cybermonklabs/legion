@@ -55,11 +55,14 @@ func (r *outbox) issuePullRequestRow(ctx context.Context, key string, repoOf fun
 
 // boundedPullRequestRead reads pr from GitHub once, bounded by issueRead as the per-issue read
 // bounds its own: the row's context has no deadline, so a read GitHub never answers would hold the
-// row's lane. readAt is when the read ended, on the outbox's clock.
+// row's lane. readAt is when the read ended, and the answer's sentAt when it was sent, both on the
+// outbox's clock.
 func (r *outbox) boundedPullRequestRead(ctx context.Context, pr record.PullRequest) (github githubrest.Client, pull githubPullRequest, readAt time.Time, failed error) {
 	bounded, cancel := context.WithTimeout(ctx, issueRead)
+	sentAt := r.now().UTC()
 	github, pull, failed = r.readPullRequest(bounded, pr)
 	cancel()
+	pull.sentAt = sentAt
 	return github, pull, r.now().UTC(), failed
 }
 

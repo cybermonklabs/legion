@@ -157,11 +157,12 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if err := validAgentDecision(value.Kind, value.AgentDecision); err != nil {
 			return err
 		}
-		if move := value.Head != "" || value.WaitsFor != "" || len(value.Waiting) > 0 || len(value.Failing) > 0; move && (value.Kind != "phase-finished" || value.Role != claim.RoleTester || value.Phase != phase.Testing) {
-			return fmt.Errorf("a %s notice carries the testing move's head, wait or checks; only the tester's phase-finished notice of testing does", value.Kind)
+		if move := value.Head != "" || value.WaitsFor != "" || len(value.Waiting) > 0 || len(value.Failing) > 0; move && (value.Kind != "phase-finished" ||
+			!(value.Role == claim.RoleTester && value.Phase == phase.Testing || value.Phase == phase.Step && claim.IsPlanRoleName(value.Role))) {
+			return fmt.Errorf("a %s notice carries the testing move's head, wait or checks; only the tester's phase-finished notice of testing does, and that of step of a role the issue's plan defines", value.Kind)
 		}
-		if value.StepVerdict != "" && (!value.CarriesStepVerdict() || (value.StepVerdict != "pass" && value.StepVerdict != "fail")) {
-			return fmt.Errorf("only the phase-finished notice of step of a role the issue's plan defines carries step_verdict pass or fail")
+		if value.Verdict != "" && !value.CarriesVerdict() {
+			return fmt.Errorf("a %s notice of the %s at %s carries a verdict; no notice carries the tester's verdict", value.Kind, value.Role, value.Phase)
 		}
 		decision, spec := SpecDecision(value.Kind)
 		if !spec && !basisNoticeKind(value.Kind) && (value.Actor != "" || value.Ref != "") {
@@ -591,6 +592,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if err := validateTestingWait("testing wait bound", value.TestingWait); err != nil {
 			return err
 		}
+	case CheckStatesRead:
+		// The row names nothing but its issue, which every row's key holds.
 	case ForwardMergeRead:
 		if value.ID == "" || value.Number < 1 || value.Generation == 0 || value.Head == "" {
 			return fmt.Errorf("a forward-merge read names its identity, generation, pull request and new head; it names %q, %d, #%d at %q",

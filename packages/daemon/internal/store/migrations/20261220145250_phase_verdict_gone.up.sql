@@ -3,13 +3,12 @@
 -- decide the testing phase, the record keeps no verdict of that tester's, and the tester's row
 -- keeps the serial.
 --
--- Every daemon of one database moves to this release, and back from it, together. This migration
--- rewrites every project's queued phase-finished step notices from `verdict` to `step_verdict`, a
--- form the release before refuses (its outbox decoder sets DisallowUnknownFields and has no
--- `step_verdict` field), and its ways back and those of 20261220145251_phase_return_to drop
--- `phases.states_serial`, `phases.return_to` and `phases.failed_tasks`, which this release reads
--- for every project. So this is not a rolling upgrade: stop every daemon of the database before
--- the migration, and start the earlier release only after the full set of ways back has run.
+-- The release before names every phases column it reads and writes, so it neither reads nor
+-- writes states_serial, and its strict notice decoder reads every notice this migration leaves,
+-- since the migration only takes the tester's verdict off the tester's queued notices. So a daemon
+-- of that release keeps running on the migrated database until its own project moves to this
+-- release. The way back drops states_serial, which every daemon of this release reads, so every
+-- daemon of this release on the database stops before it runs.
 --
 -- phases.verdict stays, as the release before keeps it: a tester always sends pass or fail, and on
 -- a test record that carries no check states serial its verdict decides the testing move and its
@@ -26,13 +25,16 @@
 -- (record.Postgres.PutPhase), a null where the row holds no serial. Its check refuses a negative
 -- serial.
 --
--- A role the issue's plan defines, the only kind of role that runs as step, names its step's pass
--- or fail on its phase-finished notice under the key step_verdict, and the release before names it
--- under verdict. So the migration moves the verdict of each queued phase-finished notice of the
--- phase step, pass or fail, to step_verdict, and removes the old verdict key from every other
--- queued notice: the tester's, which this release keeps none of, and the awaiting-children notice
--- of a held step, whose reason still names the step's completion. The strict notice decoder reads
--- the old key the same way for a notice replayed after a failure (record's releasedNotice).
+-- The release before names the verdict of a step that ended on that step's phase-finished notice
+-- and on the awaiting-children notice that takes its place where an open child holds the next
+-- start. This release names a verdict there under the same key for every step but a testing step:
+-- the tester's (record.Notice.CarriesVerdict) and that of a role the issue's plan defines with the
+-- type testing, which its writers leave off from the step's type. So the migration takes the key
+-- verdict off each queued notice of the tester's role or of its phase, testing, and leaves every
+-- other notice as that release queued it, a plan role's of the type testing among them: that
+-- release decided such a step by its verdict, and a notice it queued names no step to read the
+-- type of. The outbox drops the tester's verdict from a notice that a daemon of that release queues
+-- after the migration (record's decodeNotice).
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last
@@ -79,9 +81,8 @@
 -- checks it names (record.Notice's Head, WaitsFor, Waiting and Failing), and the release before
 -- decodes a notice strictly and has no field for any of them, so a queued notice that kept one would
 -- retry for ever under that release. No notice of the release before carries any of the four keys,
--- and the notice keeps its reason, which names the same head and checks. It translates step_verdict
--- back to the release before's verdict key. Last, it deletes this migration's row, so the
--- roll-forward's Migrate runs this file again. It runs twice with no error.
+-- and the notice keeps its reason, which names the same head and checks. Last, it deletes this
+-- migration's row, so the roll-forward's Migrate runs this file again. It runs twice with no error.
 --
 -- begin;
 -- do $$
@@ -117,12 +118,8 @@
 -- $$;
 -- alter table phases drop column if exists states_serial;
 -- update outbox set payload = payload - 'head' - 'waits_for' - 'waiting' - 'failing' where kind = 'notice';
--- update outbox set payload = (payload - 'step_verdict') || jsonb_build_object('verdict', payload->'step_verdict')
---   where kind = 'notice' and payload ? 'step_verdict';
 -- delete from schema_version where version = 20261220145250;
 -- commit;
 alter table phases add column states_serial bigint check (states_serial >= 0);
-update outbox set payload = (payload - 'verdict') || jsonb_build_object('step_verdict', payload->'verdict')
-  where kind = 'notice' and payload->>'kind' = 'phase-finished' and payload->>'phase' = 'step'
-  and payload->>'verdict' in ('pass', 'fail');
-update outbox set payload = payload - 'verdict' where kind = 'notice' and payload ? 'verdict';
+update outbox set payload = payload - 'verdict'
+  where kind = 'notice' and payload ? 'verdict' and (payload->>'role' = 'tester' or payload->>'phase' = 'testing');

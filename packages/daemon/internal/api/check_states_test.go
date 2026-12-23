@@ -297,12 +297,14 @@ func TestATestersMoveFollowsTheStatesOfItsCompletion(t *testing.T) {
 // Dispatch, through whichever method of the client it makes it. It answers the write of a handoff
 // record (POST /api/v1/issues/{key}/handoffs/{phase}) as Dispatch's keyed layer does, as version 1
 // of that phase, written by the daemon's own session for the step session the write names, with
-// serial as its check_states_serial on a test record, and every other request as Dispatch's router
-// answers a route it does not serve, 404 NOT_FOUND.
+// serial as its check_states_serial on a test record, none where noSerial, as a Dispatch that
+// stores no serial answers, and every other request as Dispatch's router answers a route it does
+// not serve, 404 NOT_FOUND.
 type dispatchWire struct {
-	serial int64
-	mu     sync.Mutex
-	routes []string
+	serial   int64
+	noSerial bool
+	mu       sync.Mutex
+	routes   []string
 }
 
 // RoundTrip logs request and answers it.
@@ -327,7 +329,7 @@ func (d *dispatchWire) RoundTrip(request *http.Request) (*http.Response, error) 
 		issue, word := parts[0], parts[2]
 		record := map[string]any{"id": "handoff-" + issue + "-" + word + "-v1", "issue_key": issue, "phase": word, "version": 1,
 			"author": map[string]string{"kind": "session", "id": dispatch.DaemonSession(issue)}, "step_session": sent.StepSession}
-		if word == "test" {
+		if word == "test" && !d.noSerial {
 			record["check_states_serial"] = d.serial
 		}
 		status, answer = http.StatusCreated, record

@@ -40,15 +40,13 @@ func (e *Engine) QueueTestingWait(ctx context.Context, tx pgx.Tx, issue string, 
 
 // checkState holds one of Dispatch's check.state_changed events of an issue, recorded or not, in
 // the fact's own transaction, so the state, the head's set and the serial commit together with the
-// event's record as processed, and never apart from it. A readable event holds the head's set
-// (record.Store.PutCheckSet) and the state of the check it names (PutCheckState), each behind the
-// store's guard that a lower Dispatch sequence changes nothing; an event that tells no set (a nil
-// Checks) keeps the set held, so a head no event told a set of keeps the testing move waiting for
-// it rather than passing as a head with no check. An unreadable event holds only its serial. Both
-// serials count toward the testing move's fence (PutCheckStateSerial). It logs a changed set or
-// state, or warns that it held only the serial and why. An event of an issue the workflow does not
+// event's record as processed, and never apart from it: the head's set (record.Store.PutCheckSet)
+// and the state of the check it names (PutCheckState), each behind the store's guard that a lower
+// Dispatch sequence changes nothing, and the serial, which counts toward the testing move's fence
+// (PutCheckStateSerial). It logs a changed set or state. An event of an issue the workflow does not
 // record yet is held the same way, and the states the issue is recorded with are the ones its first
-// testing move reads.
+// testing move reads. An event whose payload does not read whole is no fact
+// (intake.ErrUnreadableCheckState), so its serial stays unheld and the fence waits for it.
 //
 // So each issue of the project costs rows whether or not the workflow ever records it: one
 // check_state_sets row for each repository and head a set was told at, one check_states row for
@@ -65,31 +63,25 @@ func (e *Engine) checkState(ctx context.Context, tx pgx.Tx, fact intake.Dispatch
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if fact.Unreadable == "" {
-		changed, err := e.store.PutCheckSet(ctx, tx, fact.Key, fact.Repo, fact.Head, fact.Checks, fact.Mark.Seq)
+	changed, err := e.store.PutCheckSet(ctx, tx, fact.Key, fact.Repo, fact.Head, fact.Checks, fact.Mark.Seq)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if fact.Check != "" {
+		state := record.HeldCheckState{Issue: fact.Key, Repo: fact.Repo, Head: fact.Head, Check: fact.Check,
+			State: fact.State, Reason: fact.Reason, CICase: fact.CICase, Roles: fact.Roles, Seq: fact.Mark.Seq}
+		stateChanged, err := e.store.PutCheckState(ctx, tx, state)
 		if err != nil {
 			return intake.Result{}, err
 		}
-		if fact.Check != "" {
-			state := record.HeldCheckState{Issue: fact.Key, Repo: fact.Repo, Head: fact.Head, Check: fact.Check,
-				State: fact.State, Reason: fact.Reason, CICase: fact.CICase, Roles: fact.Roles, Seq: fact.Mark.Seq}
-			stateChanged, err := e.store.PutCheckState(ctx, tx, state)
-			if err != nil {
-				return intake.Result{}, err
-			}
-			changed = changed || stateChanged
-		}
-		if changed {
-			e.logOnCommit(ctx, "workflow: a check state is held", "issue", fact.Key, "check", fact.Check, "repo", fact.Repo, "head", fact.Head,
-				"state", fact.State, "reason", fact.Reason)
-		}
+		changed = changed || stateChanged
+	}
+	if changed {
+		e.logOnCommit(ctx, "workflow: a check state is held", "issue", fact.Key, "check", fact.Check, "repo", fact.Repo, "head", fact.Head,
+			"state", fact.State, "reason", fact.Reason)
 	}
 	if err := e.store.PutCheckStateSerial(ctx, tx, fact.Key, fact.Serial); err != nil {
 		return intake.Result{}, err
-	}
-	if fact.Unreadable != "" {
-		e.warnOnCommit(ctx, "workflow: only the serial of an unreadable check state event is held", "issue", fact.Key, "serial", fact.Serial,
-			"reason", fact.Unreadable)
 	}
 	if issue == nil {
 		return intake.Result{}, nil
@@ -102,23 +94,24 @@ func (e *Engine) checkState(ctx context.Context, tx pgx.Tx, fact intake.Dispatch
 	return intake.Result{}, e.coreEvents.Testing(ctx, tx, issue.Key, key, coreworkflow.CauseState, record.TestingWait{})
 }
 
-// standsInTesting says whether a task of issue stands in testing, the one phase whose move the core
-// decides on the check states and the pull request's head: an issue with none has no testing move
-// for an event to decide again.
+// standsInTesting says whether a task of issue stands at a step of the type testing, in testing or
+// at a plan role's step of that type (atPlanTestingStep), whose move the core decides on the check
+// states and the pull request's head: an issue with none has no testing move for an event to decide
+// again.
 func (e *Engine) standsInTesting(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return false, err
 	}
-	return slices.ContainsFunc(scopesOn(issue, stored), func(s TaskScope) bool { return s.at() == phase.Testing }), nil
+	return slices.ContainsFunc(scopesOn(issue, stored), func(s TaskScope) bool { return s.at() == phase.Testing || s.atPlanTestingStep() }), nil
 }
 
 // testingHeadMoved raises the core's testing event of a move of pr's head (workflow.CauseHeadMove)
-// where pr is the own pull request of s's task and that task stands in testing: kind is the fact
-// that moved it, before the head it left, and at GitHub's clock of that fact, which with pr's head
-// name the event's key.
+// where pr is the own pull request of s's task and that task stands at a step of the type testing
+// (standsInTesting): kind is the fact that moved it, before the head it left, and at GitHub's clock
+// of that fact, which with pr's head name the event's key.
 func (e *Engine) testingHeadMoved(ctx context.Context, tx pgx.Tx, s TaskScope, kind string, pr record.PullRequest, before string, at time.Time) error {
-	if s.at() != phase.Testing {
+	if s.at() != phase.Testing && !s.atPlanTestingStep() {
 		return nil
 	}
 	own, err := e.ownOfTask(ctx, tx, s, pr)
@@ -132,10 +125,10 @@ func (e *Engine) testingHeadMoved(ctx context.Context, tx pgx.Tx, s TaskScope, k
 
 // testingHeadRead raises the core's testing event of a GitHub read of pr at the head the record
 // holds (workflow.CauseHeadRead), answered at readAt, where pr is the own pull request of s's task
-// and that task stands in testing: a read answered after the tester's report says whether the pull
-// request left the tested head.
+// and that task stands at a step of the type testing (standsInTesting): a read sent after the step's
+// report (record.PullRequest.SentRead) says whether the pull request left the tested head.
 func (e *Engine) testingHeadRead(ctx context.Context, tx pgx.Tx, s TaskScope, pr record.PullRequest, readAt time.Time) error {
-	if s.at() != phase.Testing {
+	if s.at() != phase.Testing && !s.atPlanTestingStep() {
 		return nil
 	}
 	own, err := e.ownOfTask(ctx, tx, s, pr)

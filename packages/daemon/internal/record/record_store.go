@@ -298,8 +298,8 @@ type Store interface {
 	PutCheckState(ctx context.Context, tx pgx.Tx, state HeldCheckState) (bool, error)
 	// PutCheckSet keeps checks as the set of checks of issue at head of repo, behind the same
 	// guard as PutCheckState, and answers whether it changed the row. An empty set is a head with
-	// no check. A nil set is an event that told no set (intake.DispatchCheckState.Checks): it writes
-	// nothing, so the set held stays, and a head with none held still reads as none (HeadStates).
+	// no check. A nil set writes nothing, so the set held stays, and a head with none held still
+	// reads as none (HeadStates); the decoder never gives one.
 	PutCheckSet(ctx context.Context, tx pgx.Tx, issue, repo, head string, checks []string, seq int64) (bool, error)
 	// HeadStates is what the store holds of issue's checks at head of repo: the head's set, nil
 	// where none is held, and the newest state of each check it holds a state of.
@@ -313,7 +313,8 @@ type Store interface {
 	// store holds: true where serial is 0, a handoff written while the issue had no state event, or
 	// where the daemon holds every serial of the issue from 1 through serial. A serial it never
 	// applied keeps the fence below it, the first serials of an issue the workflow recorded only
-	// after them among them, and so does an otherwise readable event with an unknown state word.
+	// after them among them, and so does an event whose payload does not read whole or whose
+	// state word this release does not know.
 	StatesFenceReached(ctx context.Context, tx pgx.Tx, issue string, serial int64) (bool, error)
 	// MovePhaseToStep writes the step task and place on role's row of no step on issue (StepTask
 	// ""), the row a new generation cleared or the release before wrote, so the step's entry

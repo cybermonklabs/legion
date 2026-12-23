@@ -1064,8 +1064,7 @@ func (f DispatchClaim) namedIssue() (string, bool) { return f.Key, true }
 // payload (Dispatch's model.CheckStateChangedEventPayload): the state of Check, one of the issue's
 // `before_merge` checks at its version CheckVersion, at Head of Repo, an open head or one an open
 // pull request has left, with the head's whole set of checks (Checks): empty for a head with no
-// check, and nil where the payload told no set (no `checks`, or null), which says nothing of the
-// head's set.
+// check.
 // In the set form, which tells a head's set of checks where no check's own event tells it (a head
 // with no check, a check removed), Check and State are "" and CheckVersion is 0. State is `yes`,
 // `no` or `unknown`; Reason is why it is not yes (`fail`, `no_result`, `pass_and_fail`,
@@ -1080,8 +1079,6 @@ func (f DispatchClaim) namedIssue() (string, bool) { return f.Key, true }
 // in the issue's Dispatch event log: the store keeps the state of the newest sequence
 // (record.Store.PutCheckState), and the tester's move waits for every serial through its
 // handoff's (record.Store.StatesFenceReached).
-// If only the identity reads, Unreadable says why there is no state or set, and only Key, Mark
-// and Serial are set alongside it. The serial still counts toward the tester's fence.
 type DispatchCheckState struct {
 	Key             string
 	Mark            record.EventMark
@@ -1097,7 +1094,6 @@ type DispatchCheckState struct {
 	Results         []string
 	CICase          string
 	Serial          int64
-	Unreadable      string
 }
 
 func (f DispatchCheckState) namedIssue() (string, bool) { return f.Key, true }
@@ -1568,6 +1564,12 @@ func (PullRequestChecks) namedIssue() (string, bool) { return "", false }
 // a verdict rather than reading one - leaves it zero, and the engine then writes no stamp, erases
 // none and drops nothing for it.
 //
+// SentAt is the moment the reader sent the request this answers, on the clock ReadAt is read from,
+// zero where the reader does not say. GitHub answers at some moment no earlier, so a read sent
+// after a moment shows the pull request at HeadSHA after it, which ReadAt cannot show: an answer
+// that arrives after a moment can be to a request sent before it. It is what
+// record.PullRequest.SentRead is written from.
+//
 // Rules is what the daemon read of the base branch's rules for its required status checks
 // (record.BaseRules), which a confirmed conflict is decided on (workflow's mergeability,
 // classify.ConflictNeedsMerge). It is set only on a read whose Mergeable is
@@ -1588,6 +1590,7 @@ type PullRequestMergeability struct {
 	ReviewsRequested *int
 	HeadChecks       record.HeadChecks
 	ReadAt           time.Time
+	SentAt           time.Time
 	Rules            *record.BaseRules
 }
 
@@ -3716,20 +3719,6 @@ func TaskOfNoPlan(issue, task string) *Refusal {
 func RetryOfStoppedTask(issue, task, reason string) *Refusal {
 	return &Refusal{Status: 409, Code: "TASK_STOPPED", Message: fmt.Sprintf(
 		"%s; a later version of the plan that changes the task starts it again at its first step (register_plan), and a task that never started waits for its gate and its line first. This retry changed nothing.", stoppedSentence(issue, task, reason))}
-}
-
-// LateReportOfStoppedTask is the 409 TASK_STOPPED refusal of a report of step, run by role, of task
-// of issue, which was stopped at that step for reason, the stop reason the task stores
-// (record.PlanTask.StoppedReason): the stop ended the step's run, and the report moves nothing.
-// The completion route answers it before it writes the report's handoff record, since the
-// workflow core takes no report of a stopped task (api's stoppedTaskReport), so nothing is
-// recorded. Its first sentence is the stored reason (stoppedSentence). The task's row holds no stop
-// time, so the text names none, and it names no result, because the daemon holds no record of how
-// that run ended: the step record in Dispatch does (dispatch steps).
-func LateReportOfStoppedTask(issue, task, reason string, step int, role string) *Refusal {
-	return &Refusal{Status: 409, Code: "TASK_STOPPED", Message: fmt.Sprintf(
-		"%s. Step %d (%s) has ended. This report moved nothing. dispatch steps --issue %s shows how that run ended.",
-		stoppedSentence(issue, task, reason), step, role, issue)}
 }
 
 // RetryOfPlanSinksHold is the refusal of the operator's restart of a role (RestartPhase, which

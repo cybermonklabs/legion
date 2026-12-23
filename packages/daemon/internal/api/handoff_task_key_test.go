@@ -79,9 +79,9 @@ func holdForTheStop(t *testing.T, h *harness, key string) {
 
 // The completion of an issue with plan rows names the task of its plan in its key, and its pass is
 // that task's count of returns, never the implementer's phases row's: a new task at pass 0 takes no
-// key an earlier task of the issue used. The case writes its plan rows first and seeds the issue
-// over them (recordtest.SeedAt). A completion of the step a stop of its task ended is refused
-// before it is keyed (TestAReportOfTheStepAStopEndedIsRefusedTaskStopped).
+// key an earlier task of the issue used. The task is the plan's one task whatever its state
+// (record.StoredPlan.Task), a stopped one among them, whose issue is held for the stop. Each case
+// writes its plan rows first and seeds the issue over them (recordtest.SeedAt).
 func TestTheCompletionKeyNamesTheTaskOfAnIssueWithPlanRows(t *testing.T) {
 	h, _ := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	for _, tc := range []struct {
@@ -103,6 +103,18 @@ func TestTheCompletionKeyNamesTheTaskOfAnIssueWithPlanRows(t *testing.T) {
 				seedIssueAt(t, h, "LEGION-208", phase.Testing)
 			},
 			want: "handoff:LEGION-208:1:1:1:tester:testing:a:2:0::pass",
+		},
+		{
+			name:  "the plan's one task, stopped by its owner, its issue held for the stop",
+			issue: "LEGION-210",
+			seed: func(t *testing.T) {
+				seedTaskPlan(t, h, "LEGION-210", taskStanding{task: "a", state: record.TaskStopped, place: 2, pass: 4})
+				holdForTheStop(t, h, "LEGION-210")
+			},
+			// The issue is held for the stop, and the key names the phase the completion is of, the
+			// tester's run's testing, so the same report sent again names the same key wherever the
+			// issue stands.
+			want: "handoff:LEGION-210:1:1:1:tester:testing:a:4:0::pass",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

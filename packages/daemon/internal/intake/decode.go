@@ -1021,6 +1021,13 @@ var contractWord = regexp.MustCompile(`^[a-z_]{1,32}$`)
 // release that reads the word applies it (daemon's catchUpIssueStates).
 var ErrUnknownCheckStateWord = errors.New("a check state word this release does not know")
 
+// ErrUnreadableCheckState is a check.state_changed whose issue and serial read but whose payload
+// does not read whole (decodeCheckState). It is held as ErrUnknownCheckStateWord is: the live
+// consumer terminates the event as poison and its serial is held nowhere, so the tester's fence
+// waits for it rather than passing on states it may have changed, and the boot's catch-up keeps its
+// cursor below the event, so the first boot of a release that reads the payload applies it.
+var ErrUnreadableCheckState = errors.New("a check state payload this release cannot read")
+
 // checkStateReasons is the closed list the event's schema accepts for why a check's state is not
 // yes (packages/contracts' CheckStateChangedEventPayloadSchema): "" for yes, and four of the
 // reasons Dispatch gives a pass.
@@ -1033,29 +1040,27 @@ var checkStateReasons = []string{"", dispatch.PassStandsReasonFail, dispatch.Pas
 // check artifact and check version are "" and 0. A head is a full commit id (commitid.Valid):
 // 40 lowercase hex digits of a SHA-1 repository, or 64 of a SHA-256 one, as Dispatch stores a pull
 // request's head from GitHub's. If the payload does not read as JSON, names another issue or has
-// no serial from 1 up, the live consumer terminates the event as poison: the decoder cannot tie a
-// serial to the issue. If only the rest of the payload is unreadable, a field of another JSON type
-// or a head that is no full commit id among it, the fact holds the issue, event mark, serial and
-// reason, and the reason is named in unread. The serial counts toward the tester's fence, but the
-// event supplies no set or state. An unknown state word returns ErrUnknownCheckStateWord only if
-// the rest reads: when another part is unreadable, no release that learns the word could apply
-// that payload as a state.
+// no serial from 1 up, the live consumer terminates the event as poison and the boot's catch-up
+// passes over it for good: the decoder cannot tie a serial to the issue, so no serial is held
+// either, and a fence through the serial Dispatch gave it is never reached.
 //
-// A reason outside the closed list the event's schema accepts (checkStateReasons) is such an
-// unreadable part, even where it is a word of the contract's form: the list is four of the
-// reasons Dispatch gives a pass, so another of them, such as not_placed, is no reason of a state
-// rather than one a later contract added.
+// If only the rest of the payload is unreadable, it returns ErrUnreadableCheckState naming the
+// serial and why, and no fact: a field of another JSON type, a head that is no full commit id, no
+// repository, no set of checks (`checks` absent or null, which the contract never writes: every
+// event carries its head's whole set, `[]` for a head with no check), a reason outside the closed
+// list the event's schema accepts (checkStateReasons), a CI case that is not a word of the
+// contract's form, a state that is not one either, or a check with no state or a state of no
+// check. Holding the serial alone would let the tester's fence pass while the set or the state the
+// event told is not held. A reason of the contract's form outside the list is such a part: the
+// list is four of the reasons Dispatch gives a pass, so another of them, such as not_placed, is no
+// reason of a state rather than one a later contract added. An unknown state word returns
+// ErrUnknownCheckStateWord only if the rest reads.
 //
 // A CI case outside the closed list (cicase.Known) that is a word of the contract's form is a case
 // a later contract added, and the state is kept with it as Dispatch wrote it, named in unread: the
 // state, the check, the head and the serial read whole, and the case marks the check as one a CI
 // job runs, which the testing move reads as a job not known to have ended, so the unknown case
 // turns no state that names no result into a fail and passes no check that does not read yes.
-//
-// A payload with no `checks`, or `checks` null, tells no set of its head, which no event of the
-// contract does: Checks stays nil, apart from the empty set of `[]`, a head with no check, and
-// the missing set is named in unread. The rest of the fact reads as it is, so a state it names
-// is kept while the head's set stays whatever an earlier event told (record.Store.PutCheckSet).
 func decodeCheckState(event dispatchEvent, unread *[]string) (Fact, error) {
 	type identity struct {
 		Issue  string `json:"issue"`
@@ -1081,7 +1086,7 @@ func decodeCheckState(event dispatchEvent, unread *[]string) (Fact, error) {
 		if _, ok := decodeErr.(*json.UnmarshalTypeError); !ok {
 			return nil, fmt.Errorf("decode Dispatch check.state_changed payload: %w", decodeErr)
 		}
-		// One type error can hide another. Read the identity alone before counting the serial.
+		// One type error can hide another, so the issue and the serial are read alone.
 		if err := json.Unmarshal(event.Payload, &payload.identity); err != nil {
 			return nil, fmt.Errorf("decode Dispatch check.state_changed payload identity: %w", err)
 		}
@@ -1092,11 +1097,8 @@ func decodeCheckState(event dispatchEvent, unread *[]string) (Fact, error) {
 	case payload.Serial < 1:
 		return nil, fmt.Errorf("Dispatch check.state_changed payload has no serial from 1 up (serial %d)", payload.Serial)
 	}
-	fact := DispatchCheckState{Key: event.IssueKey, Mark: event.mark(), Serial: payload.Serial}
 	unreadable := func(reason string) (Fact, error) {
-		*unread = append(*unread, reason)
-		fact.Unreadable = reason
-		return fact, nil
+		return nil, fmt.Errorf("Dispatch check.state_changed of %s at serial %d: %s: %w", event.IssueKey, payload.Serial, reason, ErrUnreadableCheckState)
 	}
 	switch {
 	case decodeErr != nil:
@@ -1105,6 +1107,8 @@ func decodeCheckState(event dispatchEvent, unread *[]string) (Fact, error) {
 		return unreadable("payload has no repo")
 	case !commitid.Valid(payload.Head):
 		return unreadable(fmt.Sprintf("payload head %q is not a whole commit id: %s", payload.Head, commitid.Words))
+	case payload.Checks == nil:
+		return unreadable("payload has no checks, so it tells no set of the head")
 	case !slices.Contains(checkStateReasons, payload.Reason):
 		return unreadable(fmt.Sprintf("payload reason %q is no reason the event's schema accepts", payload.Reason))
 	case !cicase.Known(payload.CICase) && !contractWord.MatchString(payload.CICase):
@@ -1114,6 +1118,9 @@ func decodeCheckState(event dispatchEvent, unread *[]string) (Fact, error) {
 	case payload.Check != nil && payload.State == nil:
 		return unreadable(fmt.Sprintf("payload has no state of check %q", *payload.Check))
 	}
+	fact := DispatchCheckState{Key: event.IssueKey, Mark: event.mark(), Repo: payload.Repo, Head: payload.Head,
+		PullRequests: payload.PullRequests, Checks: payload.Checks, Reason: payload.Reason, Roles: payload.Roles,
+		Results: payload.Results, CICase: payload.CICase, Serial: payload.Serial}
 	if payload.State != nil {
 		known, err := dispatchCheckStateWord(*payload.State)
 		if err != nil {
@@ -1124,16 +1131,11 @@ func decodeCheckState(event dispatchEvent, unread *[]string) (Fact, error) {
 		}
 		fact.Check, fact.State = *payload.Check, *payload.State
 	}
-	fact.Repo, fact.Head, fact.PullRequests, fact.Checks = payload.Repo, payload.Head, payload.PullRequests, payload.Checks
-	fact.Reason, fact.Roles, fact.Results, fact.CICase = payload.Reason, payload.Roles, payload.Results, payload.CICase
 	if payload.CheckArtifactID != nil {
 		fact.CheckArtifactID = *payload.CheckArtifactID
 	}
 	if payload.CheckVersion != nil {
 		fact.CheckVersion = *payload.CheckVersion
-	}
-	if payload.Checks == nil {
-		*unread = append(*unread, "payload has no checks, so it tells no set of the head")
 	}
 	noteUnknownCICase(payload.CICase, unread)
 	return fact, nil

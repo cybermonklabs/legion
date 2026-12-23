@@ -122,6 +122,7 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 			Head: "head", Failing: []FailingCheck{{Check: "k1", State: "no", Reason: "fail"}, {Check: "k2", State: "unknown"}}},
 		Notice{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing, Summary: "Tests passed", Reason: "the move waits for the states of k1 at head",
 			Head: "head", WaitsFor: "checks", Waiting: []string{"k1"}},
+		Notice{Kind: "phase-finished", Role: "checker", Phase: phase.Step, Summary: "Check failed", Verdict: "fail"},
 		ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Reason: "escalated"},
 		Notice{Kind: "worker-died", Role: claim.RoleImplementer, Phase: phase.Implementing, Failure: &NoticeFailure{
 			Cause: "died", Detail: "the implementer's process died while its task was outstanding",
@@ -539,7 +540,7 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 		OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRoleMessage, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk,
 		OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindClaimRelease, OutboxKindDesignGatesPublish,
 		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
-		OutboxKindConflictConfirm, OutboxKindTestingHeadRead, OutboxKindTestingWaitBound, OutboxKindMergeForward,
+		OutboxKindConflictConfirm, OutboxKindTestingHeadRead, OutboxKindTestingWaitBound, OutboxKindCheckStatesRead, OutboxKindMergeForward,
 		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindStackedCarryRead,
 		OutboxKindAgentMessage, OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead,
 		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue, OutboxKindCoreOutage,
@@ -663,6 +664,10 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		// The bound of a testing move's wait applies a fact, whose notice to the architect is a row of
 		// its own, and starts no turn.
 		OutboxKindTestingWaitBound: "",
+		// The read of the state events of an issue's log that no boot read reads Dispatch and applies
+		// each as a fact, and starts no turn: a move its facts decide starts a role only through a
+		// supervise start, which the pause holds.
+		OutboxKindCheckStatesRead: "",
 		// The read of a pull request an issue links reads it from GitHub in its own repository and
 		// applies what it read as a fact, as the conflict's second read does, and starts no turn.
 		OutboxKindPullRequestLinkRead: "",
@@ -2692,8 +2697,8 @@ func TestOwedStartCarriesItsOriginalObligation(t *testing.T) {
 // DecodeNotice decodes a notice's payload as the outbox decodes a queued one: a notice the release
 // before wrote naming the tester's verdict decodes with the key dropped and the rest of what it
 // says kept, one it wrote of the pass or fail of a step of a role the issue's plan defines decodes
-// with that verdict as its StepVerdict, the tester's notice of the testing move decodes with its
-// head and failing checks, and a key no release wrote is refused by name.
+// with that verdict, the tester's notice of the testing move decodes with its head and failing
+// checks, and a key no release wrote is refused by name.
 func TestDecodeNoticeDropsTheVerdictAndRefusesAnUnknownKey(t *testing.T) {
 	for _, tc := range []struct {
 		name, payload string
@@ -2704,10 +2709,7 @@ func TestDecodeNoticeDropsTheVerdictAndRefusesAnUnknownKey(t *testing.T) {
 			want:    Notice{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing, Summary: "Every check passes.", Version: 3}},
 		{name: "the release before's notice of a plan role's step with a verdict",
 			payload: `{"kind": "phase-finished", "role": "checker", "phase": "step", "summary": "Check failed", "verdict": "fail"}`,
-			want:    Notice{Kind: "phase-finished", Role: "checker", Phase: phase.Step, Summary: "Check failed", StepVerdict: "fail"}},
-		{name: "a plan role's step notice with step_verdict",
-			payload: `{"kind": "phase-finished", "role": "checker", "phase": "step", "summary": "Check passed", "step_verdict": "pass"}`,
-			want:    Notice{Kind: "phase-finished", Role: "checker", Phase: phase.Step, Summary: "Check passed", StepVerdict: "pass"}},
+			want:    Notice{Kind: "phase-finished", Role: "checker", Phase: phase.Step, Summary: "Check failed", Verdict: "fail"}},
 		{name: "the tester's notice of a move back",
 			payload: `{"kind": "phase-finished", "role": "tester", "phase": "testing", "reason": "k1 does not pass", "head": "h1", "failing": [{"check": "k1", "state": "no", "reason": "fail"}]}`,
 			want: Notice{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing, Reason: "k1 does not pass", Head: "h1",
@@ -2723,35 +2725,81 @@ func TestDecodeNoticeDropsTheVerdictAndRefusesAnUnknownKey(t *testing.T) {
 	}
 }
 
-// A step_verdict belongs to the phase-finished notice of a step of a role the issue's plan defines,
-// and names pass or fail there. The outbox takes it on such a notice, queued or read back, and
-// refuses it on any other notice, the tester's included, so a tester's verdict cannot come back
-// under the new key.
-func TestOnlyAPlanRoleStepsNoticeCarriesAStepVerdict(t *testing.T) {
+// No notice of the tester's role or of its phase, testing, carries a verdict, and every other notice
+// carries the verdict of its step as the release before queues it. The outbox queues a plan role's
+// phase-finished notice and the awaiting-children notice that takes its place with their verdict,
+// and reads each back as it was, and refuses to queue a verdict on the tester's phase-finished
+// notice, on the awaiting-children notice of the tester's step, and on any other notice of the
+// tester's.
+func TestNoNoticeCarriesTheTestersVerdict(t *testing.T) {
 	at := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
-	taken := Notice{Kind: "phase-finished", Role: "checker", Phase: phase.Step, Summary: "All clear.", StepVerdict: "pass"}
-	row, err := NewOutboxRow("LEG-1", taken, at)
-	must(t, err)
-	if decoded, err := DecodeOutboxPayload(OutboxRow{ID: 90, Kind: OutboxKindNotice, Payload: row.Payload}); err != nil || !reflect.DeepEqual(decoded, taken) {
-		t.Fatalf("DecodeOutboxPayload of a plan role's step notice = %+v, %v; want %+v", decoded, err, taken)
+	for _, taken := range []Notice{
+		{Kind: "phase-finished", Role: "checker", Phase: phase.Step, Summary: "All clear.", Verdict: "pass"},
+		{Kind: "awaiting-children", Role: claim.RoleArchitect, Phase: phase.Step, Summary: "All clear.", Verdict: "pass", Reason: "LEG-1 is in awaiting_children"},
+	} {
+		row, err := NewOutboxRow("LEG-1", taken, at)
+		if err != nil {
+			t.Errorf("NewOutboxRow of %+v = %v, want it queued", taken, err)
+			continue
+		}
+		if decoded, err := DecodeOutboxPayload(OutboxRow{ID: 90, Kind: OutboxKindNotice, Payload: row.Payload}); err != nil || !reflect.DeepEqual(decoded, taken) {
+			t.Errorf("DecodeOutboxPayload of %s = %+v, %v; want %+v", row.Payload, decoded, err, taken)
+		}
 	}
-	const reason = "only the phase-finished notice of step of a role the issue's plan defines carries step_verdict pass or fail"
+	const reason = "no notice carries the tester's verdict"
 	for _, tc := range []struct {
 		name   string
 		notice Notice
 	}{
-		{name: "the tester's notice", notice: Notice{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing, StepVerdict: "pass"}},
-		{name: "a built-in role's notice of step", notice: Notice{Kind: "phase-finished", Role: claim.RoleReviewer, Phase: phase.Step, StepVerdict: "pass"}},
-		{name: "a plan role's notice of another kind", notice: Notice{Kind: "held", Role: "checker", Phase: phase.Step, StepVerdict: "fail"}},
-		{name: "a word that is neither pass nor fail", notice: Notice{Kind: "phase-finished", Role: "checker", Phase: phase.Step, StepVerdict: "pending"}},
+		{name: "the tester's phase-finished notice", notice: Notice{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing, Verdict: "pass"}},
+		{name: "the awaiting-children notice of the tester's step", notice: Notice{Kind: "awaiting-children", Role: claim.RoleArchitect, Phase: phase.Testing,
+			Verdict: "fail", Reason: "LEG-1 is in awaiting_children"}},
+		{name: "another notice of the tester's", notice: Notice{Kind: "held", Role: claim.RoleTester, Verdict: "fail"}},
 	} {
 		if _, err := NewOutboxRow("LEG-1", tc.notice, at); err == nil || !strings.Contains(err.Error(), reason) {
-			t.Errorf("NewOutboxRow of %s with step_verdict %q = %v, want a refusal naming %q", tc.name, tc.notice.StepVerdict, err, reason)
+			t.Errorf("NewOutboxRow of %s with the verdict %q = %v, want a refusal naming %q", tc.name, tc.notice.Verdict, err, reason)
 		}
-		payload, err := json.Marshal(tc.notice)
-		must(t, err)
-		if _, err := DecodeOutboxPayload(OutboxRow{ID: 91, Kind: OutboxKindNotice, Payload: payload}); err == nil || !strings.Contains(err.Error(), reason) {
-			t.Errorf("DecodeOutboxPayload of %s with step_verdict %q = %v, want a refusal naming %q", tc.name, tc.notice.StepVerdict, err, reason)
+	}
+}
+
+// A notice the release before queued names the verdict of the step it tells of, the tester's or a
+// plan role's, on the step's phase-finished notice and on the awaiting-children notice that takes
+// its place. Read back and queued again by this release, each keeps every key as that release wrote
+// it but the tester's verdict: a plan role's pass or fail stays under verdict, the key that release
+// reads, and the tester's is dropped from both of the tester's notices.
+func TestANoticeTheReleaseBeforeQueuedKeepsEveryVerdictButTheTesters(t *testing.T) {
+	at := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct{ name, queued, kept string }{
+		{name: "a plan role's phase-finished notice of its step",
+			queued: `{"kind": "phase-finished", "role": "checker", "phase": "step", "summary": "Check failed", "verdict": "fail"}`},
+		{name: "the awaiting-children notice of a plan role's step",
+			queued: `{"kind": "awaiting-children", "role": "architect", "phase": "step", "summary": "Check passed", "verdict": "pass", "reason": "LEG-1 is in awaiting_children"}`},
+		{name: "the tester's phase-finished notice",
+			queued: `{"kind": "phase-finished", "role": "tester", "phase": "testing", "summary": "Every check passes.", "verdict": "pass"}`,
+			kept:   `{"kind": "phase-finished", "role": "tester", "phase": "testing", "summary": "Every check passes."}`},
+		{name: "the awaiting-children notice of the tester's step",
+			queued: `{"kind": "awaiting-children", "role": "architect", "phase": "testing", "summary": "A check fails.", "verdict": "fail", "reason": "LEG-1 is in awaiting_children"}`,
+			kept:   `{"kind": "awaiting-children", "role": "architect", "phase": "testing", "summary": "A check fails.", "reason": "LEG-1 is in awaiting_children"}`},
+	} {
+		want := tc.kept
+		if want == "" {
+			want = tc.queued
+		}
+		decoded, err := DecodeOutboxPayload(OutboxRow{ID: 92, Issue: "LEG-1", Kind: OutboxKindNotice, Payload: json.RawMessage(tc.queued)})
+		if err != nil {
+			t.Errorf("DecodeOutboxPayload of %s = %v, want it read", tc.name, err)
+			continue
+		}
+		row, err := NewOutboxRow("LEG-1", decoded, at)
+		if err != nil {
+			t.Errorf("NewOutboxRow of %s as read back = %v, want it queued again", tc.name, err)
+			continue
+		}
+		var got, wanted map[string]any
+		must(t, json.Unmarshal(row.Payload, &got))
+		must(t, json.Unmarshal([]byte(want), &wanted))
+		if !reflect.DeepEqual(got, wanted) {
+			t.Errorf("%s queued again = %s, want %s", tc.name, row.Payload, want)
 		}
 	}
 }

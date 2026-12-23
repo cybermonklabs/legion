@@ -494,8 +494,7 @@ func (e *Engine) ChildrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 // names it (its heldCause: a move back's own notice words first, as the engine's heldCause read
 // the notice the move replaced, and for a move the check states decided, the failing checks at the
 // tested head, since no tester's verdict says them); "" names it as the engine's own move would
-// have, a plan role's pass or fail at its step among them (heldCause). The core tells
-// the awaiting-children notice itself, so this tells none.
+// have. The core tells the awaiting-children notice itself, so this tells none.
 func (e *Engine) AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, start, from phase.Phase, handoff record.PhaseRow,
 	movedBack bool, reason, cause string,
 ) error {
@@ -522,12 +521,8 @@ func (e *Engine) AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issu
 			trigger = TriggerReviewRejected
 		}
 	}
-	var replaced record.Notice
-	if from == phase.Step && claim.IsPlanRoleName(handoff.Role) {
-		replaced.Role, replaced.StepVerdict = handoff.Role, handoff.Verdict
-	}
 	return e.holdChildrenWait(ctx, tx, s, from, childrenHold{Start: start, Task: task(s.issue, at, handoff, reason), TaskPull: pull.snapshot(),
-		Cause: cmp.Or(cause, heldCause(trigger, from, handoff.Role, replaced, "")), Open: open, Summary: handoff.Summary,
+		Cause: cmp.Or(cause, heldCause(trigger, from, handoff.Role, record.Notice{}, "")), Open: open, Summary: handoff.Summary,
 		Readmission: readmissionIn(ctx, issue.Key)}, false)
 }
 

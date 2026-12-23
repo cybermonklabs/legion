@@ -132,9 +132,11 @@ var leaveDecisions = map[record.OutboxKind]leaveDecision{
 	record.OutboxKindGatewayClass: keptByLeave,
 	// Each of the rest is still owed after the leave, or ends at its own run on a fence or a bound.
 	// A testing move's read and bound end at their own run too: each acts only while the tester's
-	// report it names still stands.
+	// report it names still stands. So does the read of the state events of an issue's log that no
+	// boot read: its run reads nothing of an issue that is done or lingers.
 	record.OutboxKindTestingHeadRead:       keptByLeave,
 	record.OutboxKindTestingWaitBound:      keptByLeave,
+	record.OutboxKindCheckStatesRead:       keptByLeave,
 	record.OutboxKindSupervise:             keptByLeave,
 	record.OutboxKindIssueSuspend:          keptByLeave,
 	record.OutboxKindIssueBundle:           keptByLeave,
@@ -298,6 +300,7 @@ func waitingPayloads(t *testing.T, now time.Time) map[record.OutboxKind]record.O
 		record.TestingHeadRead{TestingWait: record.TestingWait{Task: "t1", Entry: 1, CompletedAt: now, Record: "test-208", Serial: 1, Tested: headOne,
 			Repo: waitRepo, Number: waitRootNumber}},
 		record.TestingWaitBound{TestingWait: record.TestingWait{Task: "t1", Entry: 1, CompletedAt: now, Record: "test-208", Serial: 1, Tested: headOne}},
+		record.CheckStatesRead{},
 	}
 	byKind := make(map[record.OutboxKind]record.OutboxPayload, len(payloads))
 	for _, payload := range payloads {

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	engine "github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -136,8 +137,8 @@ func TestAPostARoleMessageAndATellReachTheirRows(t *testing.T) {
 	}
 }
 
-// A notice carries the role, the phase, the summary and the topic the core names, and a plan
-// role's step verdict as step_verdict; a tester's verdict is never stored.
+// A notice carries the role, the phase, the summary and the topic the core names, and the verdict
+// of a step that is no testing step: the auditor's, but not the tester's.
 func TestANoticeCarriesWhatTheCoreNames(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Reviewing, nil)
@@ -148,9 +149,52 @@ func TestANoticeCarriesWhatTheCoreNames(t *testing.T) {
 			Role: "auditor", Phase: workflow.StepPhase, Summary: "audited", Verdict: "fail", Topic: "notifications.role.a"}})
 	want := []record.Notice{
 		{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing, Summary: "tests pass", Topic: "notifications.role.t"},
-		{Kind: "phase-finished", Role: "auditor", Phase: phase.Step, Summary: "audited", StepVerdict: "fail", Topic: "notifications.role.a"}}
+		{Kind: "phase-finished", Role: "auditor", Phase: phase.Step, Summary: "audited", Verdict: "fail", Topic: "notifications.role.a"}}
 	if got := payloads[record.Notice](r, "notice"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the issue's notices = %+v, want %+v", got, want)
+	}
+}
+
+// The adapter stores the verdict the core names on a notice of a step's end as the release before
+// stores it, under the key verdict, for every step but a testing step: the phase-finished notice
+// of critic, a role of the issue's plan of the type review, and the awaiting-children notice of
+// the phase step, whose verdict the core gives only where the step it replaces is no testing step
+// (its awaitChildren), keep it; the tester's two notices and the phase-finished notice of checker,
+// a role of the plan of the type testing, keep none. Each payload is read as stored, key by key.
+func TestTheCoreTellsTheVerdictOfEveryStepButATestingStep(t *testing.T) {
+	t.Parallel()
+	// Admitted, so the seed writes no default plan beside this test's one task: a second task with
+	// no needs holds the issue (plan-sinks) and the carry tells no notice of a step's end.
+	r := newRig(t, phase.Admitted, nil)
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		version := record.PlanVersion{Issue: issueKey, Generation: 7, Version: 1, Source: record.PlanSourceDefault, GivenAt: epoch.Add(-time.Hour)}
+		task := record.PlanTask{Issue: issueKey, Generation: 7, Task: "a", PlanVersion: 1, BlockText: "Do a.", State: record.TaskWaiting}
+		steps := []record.PlanStep{
+			{Issue: issueKey, Generation: 7, Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation},
+			{Issue: issueKey, Generation: 7, Task: "a", Position: 2, Role: "checker", Type: plan.TypeTesting},
+			{Issue: issueKey, Generation: 7, Task: "a", Position: 3, Role: "critic", Type: plan.TypeReview},
+		}
+		return record.NewStore().PutPlan(ctx, tx, version, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps))
+	})
+	notice := func(kind, role string, at workflow.Phase, verdict string) workflow.Effect {
+		return workflow.Effect{Kind: workflow.EffectNotice, Notice: workflow.Notice{Kind: kind, Task: "a", Place: 3,
+			Role: role, Phase: at, Summary: "done", Verdict: verdict, Why: "held"}}
+	}
+	r.carry("verdicts", nil,
+		notice(workflow.NoticePhaseFinished, "tester", workflow.Testing, "pass"),
+		notice(workflow.NoticeAwaitingChildren, workflow.Architect, workflow.Testing, "fail"),
+		notice(workflow.NoticePhaseFinished, "checker", workflow.StepPhase, "pass"),
+		notice(workflow.NoticePhaseFinished, "critic", workflow.StepPhase, "fail"),
+		notice(workflow.NoticeAwaitingChildren, workflow.Architect, workflow.StepPhase, "pass"))
+	want := []map[string]any{
+		{"kind": "phase-finished", "role": "tester", "phase": "testing", "summary": "done", "reason": "held"},
+		{"kind": "awaiting-children", "role": "architect", "phase": "testing", "summary": "done", "reason": "held"},
+		{"kind": "phase-finished", "role": "checker", "phase": "step", "summary": "done", "reason": "held"},
+		{"kind": "phase-finished", "role": "critic", "phase": "step", "summary": "done", "reason": "held", "verdict": "fail"},
+		{"kind": "awaiting-children", "role": "architect", "phase": "step", "summary": "done", "reason": "held", "verdict": "pass"},
+	}
+	if got := payloads[map[string]any](r, "notice"); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the issue's notices as stored = %v, want %v", got, want)
 	}
 }
 

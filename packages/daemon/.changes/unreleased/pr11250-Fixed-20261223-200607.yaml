@@ -1,0 +1,5 @@
+kind: Fixed
+body: An issue the daemon first records after its boot, or brings back from done or a linger, reads the check state events of its Dispatch log once, as the boot does, so a state event Dispatch published while the daemon was down no longer waits for the next restart.
+time: 2026-12-23T20:06:07Z
+custom:
+    Issue: pr11250

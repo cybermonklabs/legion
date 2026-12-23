@@ -166,7 +166,8 @@ func openChildHolds(p Phase) bool {
 // reason (Owe.Reason), which the held task names, and that cause (Notice.Why), which names the
 // record's wait, as main's engine did for its own held move (holdForChildren). A move the check
 // states decided names its own cause (ended.Why: the failing checks at the tested head), which the
-// held start and the task it comes back with carry, since no tester's verdict says it.
+// held start and the task it comes back with carry, since no tester's verdict says it. No notice
+// tells the verdict of a testing step (testingRole), so the wait's tells none of the ended step's.
 func (st *stepping) awaitChildren(ti int, t Task, movedBack bool, carried Handoff, reason string, ended Notice) {
 	s := st.s
 	step := t.Line[t.At-1]
@@ -191,9 +192,19 @@ func (st *stepping) awaitChildren(ti int, t Task, movedBack bool, carried Handof
 	}
 	st.emit(Effect{Kind: EffectAwaitChildren, Owe: Owe{Claim: claimOf(st.s, t, t.At), Role: step.Role, Task: t.ID, Place: t.At,
 		Phase: step.Phase, MovedBack: movedBack, Report: carried, Reason: reason}, Notice: Notice{Why: cause}})
+	verdict := carried.Verdict
+	if testingRole(t, ended.Role) {
+		verdict = ""
+	}
 	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: s.Owner, Kind: NoticeAwaitingChildren, Task: t.ID, Place: t.At,
-		Role: Architect, Phase: from, Summary: carried.Summary, Verdict: carried.Verdict,
+		Role: Architect, Phase: from, Summary: carried.Summary, Verdict: verdict,
 		Why: awaitingChildrenWords(s.Issue, t, cause, s.OpenChildren)}})
+}
+
+// testingRole says whether role works a step of t's line of the plan type testing, the tester's
+// among them where the line names its type.
+func testingRole(t Task, role string) bool {
+	return role != "" && slices.ContainsFunc(t.Line, func(step LineStep) bool { return step.Role == role && step.Type == TypeTesting })
 }
 
 // childrenReturnPlace is the place the return out of the wait takes the start held at t's place

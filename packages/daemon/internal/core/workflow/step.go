@@ -192,9 +192,10 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	row.Claim, row.Commit, row.Verdict, row.Summary = r.Claim, r.Commit, r.Verdict, r.Summary
 	row.Record, row.Version, row.Report, row.Session = r.Record, r.Version, r.Body, r.Session
 	row.Completed, row.FailedTasks = at, slices.Clone(r.FailedTasks)
-	// A tester's report whose test record carries a serial holds no verdict: the check states at
-	// the tested head decide its step (decideTesting). Its evidence waits for that decision.
-	statesRecord := statesDecide(r) && reported == Testing
+	// A report of a step of the type testing whose test record carries a serial holds no verdict:
+	// the check states at the tested head decide its step (decideTesting). Its evidence waits for
+	// that decision.
+	statesRecord := statesDecide(t, place, reported, r)
 	row.Serial, row.SerialKnown, row.ReturnTo, row.TestedHead = 0, false, 0, ""
 	if statesRecord {
 		row.Verdict = ""
@@ -262,7 +263,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 			st.s.Rows = putRow(st.s.Rows, reviewedHead(row, entry, r))
 		}
 		switch {
-		case stands == Testing && statesRecord:
+		case statesRecord:
 			st.decideTesting(ti, causeReport)
 		case r.Verdict == VerdictPass:
 			st.moveOn(ti, carried, ended, worked)
@@ -338,8 +339,10 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 // reason for its task, telling the owner the step it left finished (ended), and ends that step's run
 // failed, returning to that place (worked). A task that attests inputs returns the inputs its
 // failure failed instead (returnAttested), its run ending failed, returning nowhere, where it was not
-// already waiting for attestation. That comes before returnPlace. The core counts no review round:
-// the record's counts are the engine's.
+// already waiting for attestation. That comes before returnPlace. Each such input is told the check
+// states' words of a failure they decided (ended.Why): a review's body already reaches it through the
+// reviewer's row, and a verdict's failure has none. The core counts no review round: the record's
+// counts are the engine's.
 //
 // returnPlace always names a place, t.At or one before it, since a fail is a report of a step its
 // task stands at; returnWork keeps target != 0 as a precondition it does not reach. A return to
@@ -348,7 +351,7 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 // withdraws the start owed there as any entry does.
 func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason string, ended Notice, worked StepRecord) {
 	waited := st.s.Tasks[ti].Wait == WaitAttestation
-	if st.returnAttested(ti, carried) {
+	if st.returnAttested(ti, carried, ended.Why) {
 		if !waited {
 			worked.Result = ResultFailed
 			st.emit(Effect{Kind: EffectEndStep, Step: worked})

@@ -189,11 +189,11 @@ func (r *statesRig) afterCompletion(d time.Duration) time.Time {
 }
 
 // read applies a GitHub read of pull request #42 that found it at head, mergeable and clean, as
-// answered at at, through the mergeability fact both of the daemon's readers apply.
+// sent and answered at at, through the mergeability fact both of the daemon's readers apply.
 func (r *statesRig) read(head string, at time.Time) {
 	r.t.Helper()
 	r.apply("github", fmt.Sprintf("read-%s-%s", head, at.Format(time.RFC3339Nano)), intake.PullRequestMergeability{Repo: statesRepo, Number: 42,
-		HeadSHA: head, Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, ReadAt: at})
+		HeadSHA: head, Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, ReadAt: at, SentAt: at})
 }
 
 // synchronize applies GitHub's synchronize of pull request #42 from before to after.
@@ -243,11 +243,16 @@ func testingRows[P record.OutboxPayload](t *testing.T, pool *pgxpool.Pool, kind 
 	return rows
 }
 
-// seedHeadAt records pull request #42 open at head, read at readAt (zero for no read).
+// seedHeadAt records pull request #42 open at head, read at readAt by a read sent then (zero for no
+// read).
 func (r *statesRig) seedHeadAt(head string, readAt time.Time) {
 	r.t.Helper()
+	var sent *record.SentRead
+	if !readAt.IsZero() {
+		sent = &record.SentRead{Head: head, At: readAt}
+	}
 	seedPR(r.t, r.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: statesRepo, Number: 42, Branch: "legion/LEGION-208",
-		HeadSHA: head, CheckedHead: head, Failing: []string{}, StateReadAt: readAt})
+		HeadSHA: head, CheckedHead: head, Failing: []string{}, StateReadAt: readAt, SentRead: sent})
 }
 
 // waitsFor fails unless the issue is still in testing, with no worker started and one

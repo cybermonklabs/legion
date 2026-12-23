@@ -341,9 +341,9 @@ const STANDING = ["log", "-r", "@-", "--no-graph", "-T", "commit_id"] as const;
 
 /** The head a handoff report names, the commit the work it reports was done against, or
  * `undefined` when it is no JSON object, carries no `head`, or carries one that is no whole commit
- * id (COMMIT_ID_PATTERN, the rule the daemon holds a tester's commit to). A report this cannot
- * read throws nothing: what a completion whose report names no readable head sends is the module
- * doc's to say. */
+ * id (COMMIT_ID_PATTERN, the only form in which Dispatch's check states name a tested head). A
+ * report this cannot read throws nothing: what a completion whose report names no readable head
+ * sends is the module doc's to say. */
 function reportHead(report: string): string | undefined {
   let parsed: unknown;
   try {

@@ -69,7 +69,7 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
   A tool call written as text still gets its correction during the wait, with no completion ask, and the architect's notice names that cause rather than an unanswered completion.
 
 - `handoff_complete` hands the daemon's answer to the agent whole, so a taken completion's `notice` reaches it: `VERDICT_NOT_TAKEN` tells a tester that Dispatch's check states at the head it tested decide the testing move and its verdict was not taken, and the tool's description tells the tester that this notice is no refusal and not to complete again.
-  A handoff report's `head` goes as the completion's `commit` only where it is a whole commit id (`COMMIT_ID_PATTERN` of `@legion/contracts/dispatch-tools-constants`), the rule the daemon holds a tester's commit to (`INVALID_COMMIT`): a planner's, tester's or reviewer's report whose head has another shape goes with no commit, and an implementer's is refused before it goes.
+  A handoff report's `head` goes as the completion's `commit` only where it is a whole commit id (`COMMIT_ID_PATTERN` of `@legion/contracts/dispatch-tools-constants`), the only form in which Dispatch's check states name the head a tester tested: a planner's, tester's or reviewer's report whose head has another shape goes with no commit, and an implementer's is refused before it goes.
 
 ## Build and deploy
 

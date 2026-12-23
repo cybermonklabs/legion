@@ -156,8 +156,8 @@ type TestingWait struct {
 
 // TestingHeadRead is the daemon's read from GitHub of the pull request a testing move waits on: the
 // tester tested TestingWait.Tested while the record held the pull request open at another head that
-// no read answered after the report (PullRequest.StateReadAt), and the move sends the work back for
-// that other head only on such a read. The step that decides the move at the report, or on a move
+// no read sent after the report answered (PullRequest.SentRead), and the move sends the work back
+// for that other head only on such a read. The step that decides the move at the report, or on a move
 // of the pull request's head, writes it due 30 seconds later (workflow's testingHeadReadAfter), so
 // the read the report or the head move already asks for decides first as a rule, and the row then
 // finishes with no read. A read that fails is made again a bounded number of times, and at the

@@ -168,9 +168,8 @@ func TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead(t *testing.T) {
 	}
 }
 
-// A nil set is a set the event did not tell (intake.DispatchCheckState.Checks), and PutCheckSet
-// writes nothing for it, whatever its sequence: a head with no set held still reads as none, not
-// as a head with no check, and a held set, empty or not, stays as it was.
+// A nil set writes nothing, whatever its sequence, so the set held stays, and a head with none held
+// still reads as none, not as a head with no check; the decoder never gives one.
 func TestANilSetIsNoSetOfTheHead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -256,11 +255,11 @@ func TestTheCheckStatesCursorIsRaisedAndNeverLowered(t *testing.T) {
 	}
 }
 
-// The boot's catch-up of check states reads only the issues the store records, so the cursor is
-// kept on the issue's row alone: a raise of a key the store records no row of is no error and writes
+// The catch-up of check states reads only the issues the store records, so the cursor is kept on
+// the issue's row alone: a raise of a key the store records no row of is no error and writes
 // nothing, the read names no cursor of that key, and once the store records the issue its cursor is
-// 0, so the next boot reads its log from the start. Control: with SetCheckStatesSeq refusing a key
-// it matches no row of, the first raise fails.
+// 0, so the read the daemon queues with that first record reads its log from the start. Control:
+// with SetCheckStatesSeq refusing a key it matches no row of, the first raise fails.
 func TestTheCheckStatesCursorOfAnIssueWithNoRowIsNotKept(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

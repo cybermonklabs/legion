@@ -8,25 +8,25 @@ func testingBoundRaceSequences() []sequence {
 	lintFails := statesHeld("a", "h2", true, []string{"lint", "unit"}, no("lint", "failed"), yes("unit"))
 	lintFailed := FailingCheck{Check: "lint", State: "no", Reason: "failed"}
 	const lintFailedWords = "these checks do not pass at h2: lint: no (failed)"
-	// readAt is the change a read of task a's own pull request brings, answered at at, after the
-	// report, at the head the record holds, with the record then holding tested where any is given:
-	// a read brings no state, so it decides on the states the record holds when it comes.
+	// readAt is the change a read of task a's own pull request brings, sent at at, after the report,
+	// and answered at the head the record holds, with the record then holding tested where any is
+	// given: a read brings no state, so it decides on the states the record holds when it comes.
 	readAt := func(at core.Time, tested ...TestedStates) func(*State) {
 		return func(s *State) {
-			s.Tasks[0].PullReadAt = at
+			s.Tasks[0].PullSentAt = at
 			if tested != nil {
 				s.Tested = tested
 			}
 		}
 	}
-	// pushed is the change before a head move: a push of task a's own pull request to h4, which
-	// clears the read of its head, with the record then holding tested. The push alone decides
+	// pushed is the change before a head move: a push of task a's own pull request to h4, at which
+	// the record holds no read sent, with the record then holding tested. The push alone decides
 	// nothing, since no read proves the pull request left h2: the head move decides on the states
 	// the record holds when it comes.
 	pushed := func(tested ...TestedStates) func(*State) {
 		return func(s *State) {
 			s.PullRequest.Head = "h4"
-			s.Tasks[0].PullHead, s.Tasks[0].PullReadAt = "h4", 0
+			s.Tasks[0].PullHead, s.Tasks[0].PullSentAt = "h4", 0
 			s.Tested = tested
 		}
 	}

@@ -1,13 +1,12 @@
 -- 20261220145249_check_state_serials.up.sql — the serials of the check.state_changed events the
 -- daemon applied, which the move of a tested issue waits on.
 --
--- Every daemon of one database moves to this release, and back from it, together. Migration
--- 20261220145250_phase_verdict_gone rewrites every project's queued phase-finished step notices
--- from `verdict` to `step_verdict`, a form the release before refuses (its outbox decoder sets
--- DisallowUnknownFields and has no `step_verdict` field), and its ways back drop
--- `phases.states_serial`, `phases.return_to` and `phases.failed_tasks`, which this release reads
--- for every project. So this is not a rolling upgrade: stop every daemon of the database before
--- the migration, and start the earlier release only after the full set of ways back has run.
+-- A daemon of the release before keeps running on the migrated database until its own project
+-- moves to this release: it names neither table nor daemon_boot.holds_state_serials. Each of its
+-- boots raises the cursor of each issue of its project past the state events it reads and holds
+-- no serial of them, and this release's next boot of that project sets those cursors back to 0
+-- before its catch-up reads them (below). The ways back drop tables and columns that every daemon
+-- of this release reads, so every daemon of this release on the database stops before they run.
 --
 -- Dispatch counts each issue's check.state_changed events from 1, one counter across all its heads
 -- (intake.DispatchCheckState.Serial), and a test record carries the serial through which Dispatch
@@ -33,33 +32,45 @@
 -- serial of an event an earlier boot read: a test record whose states came before the upgrade
 -- would then wait for serials that no read after the cursor finds. With it, this release's first
 -- boot reads from the start the event log of each issue the catch-up reads, and holds the serial
--- of every state event in it. The catch-up reads only the issues the workflow records that are
--- neither done nor lingering, before the durable consumers start, so the cursor is kept on the
--- issues row alone (record.Store.CheckStatesSeqs, SetCheckStatesSeq); an issue the workflow
--- records later starts at 0 and is read from the start at the boot after that. It applies each
--- state again, which takes no state back, since a state and a head's set are kept only over a
--- lower sequence (record.Store.PutCheckState, PutCheckSet), and it costs that boot one fact
--- transaction for each state event of each issue it reads. A null cursor already reads as 0
--- (record.Postgres.CheckStatesSeqs).
+-- of every state event in it. That boot applies each state again, which takes no state back, since
+-- a state and a head's set are kept only over a lower sequence (record.Store.PutCheckState,
+-- PutCheckSet), and it costs the boot one fact transaction for each state event of each issue it
+-- reads. The catch-up reads only the issues the workflow records that are neither done nor
+-- lingering, before the durable consumers start, so the cursor is kept on the issues row alone
+-- (record.Store.CheckStatesSeqs, SetCheckStatesSeq); an issue the workflow records later starts at
+-- 0, and the write that records it queues a check_states_read row that reads its log from there
+-- (record.CheckStatesRead). A null cursor already reads as 0 (record.Postgres.CheckStatesSeqs).
+--
+-- daemon_boot.holds_state_serials is true on a boot of this release with the workflow, and null on
+-- every other boot: one of the release before, which names no such column, one of this release
+-- without the workflow, and one that failed before it marked itself. Each boot of this release
+-- with the workflow, after it records its row and before its catch-up, reads the project's newest
+-- earlier boot, sets the cursors of the project's issues back to 0 where that boot is not marked,
+-- and marks its own row, in one transaction (the daemon's resetCheckStatesCursors). So a boot of
+-- the release before after this migration, whose catch-up raised the cursors again, is followed by
+-- a read of each log from the start, as the update below gives the first boot of this release.
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last
 -- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
 -- release before starts, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v
 -- ON_ERROR_STOP=1. The release before names neither table, and decodes no outbox row of the
--- kinds testing_head_read and testing_wait_bound, which its outbox would retry for ever, so the
--- way back deletes each such row: the read and the bound only ever tell a testing move that the
--- release before does not make. The drops and the delete of this migration's row go together, and
+-- kinds testing_head_read, testing_wait_bound and check_states_read, which its outbox would retry
+-- for ever, so the way back deletes each such row: the read and the bound only ever tell a testing
+-- move that the release before does not make, and the release before reads an issue's state
+-- events at its own boot alone. The drops and the delete of this migration's row go together, and
 -- are owed to the roll-forward rather than to the release before,
--- which needs none of them: with the tables gone and the row deleted, store.apply finds no row of
--- this version and runs this file again, which creates both tables empty and sets every cursor back
--- to 0 again, so the roll-forward's first boot holds every serial again, those of the events the
--- release before read among them. It runs twice with no error.
+-- which needs none of them: with the tables and the column gone and the row deleted, store.apply
+-- finds no row of this version and runs this file again, which creates both tables empty, adds the
+-- column null on every boot and sets every cursor back to 0 again, so the roll-forward's first
+-- boot holds every serial again, those of the events the release before read among them. It runs
+-- twice with no error.
 --
 -- begin;
 -- drop table if exists check_state_serials;
 -- drop table if exists check_state_through;
--- delete from outbox where kind in ('testing_head_read', 'testing_wait_bound');
+-- alter table daemon_boot drop column if exists holds_state_serials;
+-- delete from outbox where kind in ('testing_head_read', 'testing_wait_bound', 'check_states_read');
 -- delete from schema_version where version = 20261220145249;
 -- commit;
 create table check_state_through (issue text primary key, through bigint not null check (through >= 0));
@@ -68,3 +79,4 @@ create table check_state_serials (
   serial bigint not null check (serial > 0),
   primary key (issue, serial));
 update issues set check_states_seq = 0 where check_states_seq > 0;
+alter table daemon_boot add column holds_state_serials boolean;

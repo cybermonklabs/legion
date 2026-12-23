@@ -261,9 +261,10 @@ type Task struct {
 	// (takeMerge) and the one whose close's holds that move tells (EffectTellCloseHolds).
 	PullRepo   string
 	PullNumber int64
-	// PullReadAt is when GitHub last answered a read of the task's own pull request at the head the
-	// record holds (record.PullRequest.StateReadAt): every move of that head clears it.
-	PullReadAt core.Time
+	// PullSentAt is when the daemon sent the latest read of the task's own pull request that GitHub
+	// answered at the head the record holds (record.PullRequest.SentRead), 0 for none. A read is sent
+	// before it is answered, so one sent after a moment shows the pull request after that moment.
+	PullSentAt core.Time
 	// Forward is the loader's answer, of the task's own pull request, to whether only merges of main
 	// lead from one head to another (record.PullRequest.ForwardRead): the answer to the read a pass
 	// of the task asked (EffectReadForward), From "" where none is.

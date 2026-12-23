@@ -88,13 +88,12 @@ func (s *Postgres) HeadStates(ctx context.Context, tx pgx.Tx, issue, repo, head 
 	return held, nil
 }
 
-// PutCheckStateSerial records that the daemon applied the issue's state event of serial, even if
-// the payload supplied no readable set or state. The issue's row of check_state_through holds
-// through, the highest serial with every serial from 1 to it held, and check_state_serials holds
-// each serial held above it, so an issue whose events come in order keeps no serial row. A serial
-// at or below through writes nothing. The serial after through raises through past every held
-// serial that then joins it and deletes their rows. A higher serial waits as a row until the
-// serials below it are held.
+// PutCheckStateSerial records that the daemon applied the issue's state event of serial. The
+// issue's row of check_state_through holds through, the highest serial with every serial from 1 to
+// it held, and check_state_serials holds each serial held above it, so an issue whose events come
+// in order keeps no serial row. A serial at or below through writes nothing. The serial after
+// through raises through past every held serial that then joins it and deletes their rows. A
+// higher serial waits as a row until the serials below it are held.
 //
 // The first statement takes the lock of the issue's row of check_state_through, creating the row
 // where the issue has none, and only the statements after it read check_state_serials. A put of
@@ -143,9 +142,8 @@ func (s *Postgres) PutCheckStateSerial(ctx context.Context, tx pgx.Tx, issue str
 // from 1 through serial, which is where serial is at or below the issue's through
 // (PutCheckStateSerial): the serial after through is never held, since the put of it raises
 // through. A serial is held once the daemon applied its event, from the live consumer or from the
-// catch-up's read of the issue's event log. An event with a readable identity counts even if its
-// set or state cannot be read. An otherwise readable event with an unknown state word does not
-// count until a release that reads the word applies it.
+// catch-up's read of the issue's event log. An event whose payload does not read whole, or whose
+// state word this release does not know, does not count until a release that reads it applies it.
 func (s *Postgres) StatesFenceReached(ctx context.Context, tx pgx.Tx, issue string, serial int64) (bool, error) {
 	if serial <= 0 {
 		return true, nil

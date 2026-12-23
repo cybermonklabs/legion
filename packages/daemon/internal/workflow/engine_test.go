@@ -348,9 +348,10 @@ func phaseFinishedPayload(t *testing.T, pool *pgxpool.Pool, key string) (map[str
 // The architect learns what a phase produced from its phase-finished notice: the worker's own
 // summary, and, for the tester's move back by the check states, the tested head and each check
 // that does not pass there, as fields of the notice. The record keeps no tester's verdict, so no
-// tester's notice carries one, whether its verdict or the states decided the step. The control is a
-// role the issue's plan defines, whose notice of its step carries that step's pass beside its
-// summary (step_verdict): the stored notice still carries a verdict where the record keeps one.
+// tester's notice carries one, whether its verdict or the states decided the step, and no notice
+// carries the verdict of a role the issue's plan defines with the type testing (checker) either.
+// The control is such a role of another type (critic), whose notice of its step carries that
+// step's pass beside its summary, under the key verdict as the release before queues it.
 func TestAPhaseFinishedNoticeCarriesTheWorkersSummaryAndNoTestersVerdict(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -380,22 +381,32 @@ func TestAPhaseFinishedNoticeCarriesTheWorkersSummaryAndNoTestersVerdict(t *test
 			if _, ok := keys["verdict"]; ok {
 				t.Fatalf("the tester's phase-finished notice %v carries a verdict, want none", keys)
 			}
-			if sent.Role != claim.RoleTester || sent.Phase != phase.Testing || sent.Summary != tc.summary || sent.StepVerdict != "" ||
+			if sent.Role != claim.RoleTester || sent.Phase != phase.Testing || sent.Summary != tc.summary || sent.Verdict != "" ||
 				sent.Head != tc.head || !slices.Equal(sent.Failing, tc.failing) {
-				t.Fatalf("phase-finished notice = %+v, want the tester's summary %q, no step verdict, the head %q and failing %+v", sent, tc.summary, tc.head, tc.failing)
+				t.Fatalf("phase-finished notice = %+v, want the tester's summary %q, no verdict, the head %q and failing %+v", sent, tc.summary, tc.head, tc.failing)
 			}
 		})
 	}
-	t.Run("the control: a plan role's step", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := returnEngine()
-		root := checkerAtStep2(t, pool)
-		stepVerdict(t, pool, engine, root.Key, "checker", "pass", "All clear.")
-		keys, sent := phaseFinishedPayload(t, pool, root.Key)
-		if keys["step_verdict"] != "pass" || sent.Role != "checker" || sent.Phase != phase.Step || sent.Summary != "All clear." || sent.StepVerdict != "pass" {
-			t.Fatalf("the checker's phase-finished notice = %v, want its summary and step_verdict pass", keys)
-		}
-	})
+	for _, tc := range []struct {
+		role, typ string
+		verdict   any
+	}{
+		{role: "checker", typ: "testing"},
+		{role: "critic", typ: "review", verdict: "pass"},
+	} {
+		t.Run("a plan role's step of the type "+tc.typ, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := returnEngine()
+			root := stepRoot(t, pool, phase.Step)
+			seedStepsAt(t, pool, root.Key, root.Generation, 2, map[string]string{tc.role: tc.typ}, "implementer", tc.role)
+			stepVerdict(t, pool, engine, root.Key, claim.Role(tc.role), "pass", "All clear.")
+			keys, sent := phaseFinishedPayload(t, pool, root.Key)
+			if keys["verdict"] != tc.verdict || keys["step_verdict"] != nil || sent.Role != claim.Role(tc.role) || sent.Phase != phase.Step ||
+				sent.Summary != "All clear." {
+				t.Fatalf("the %s's phase-finished notice = %v, want its summary and the verdict %v under the key verdict", tc.role, keys, tc.verdict)
+			}
+		})
+	}
 }
 
 // A root's merge while a child runs records the merge and waits in verifying, so the close is the

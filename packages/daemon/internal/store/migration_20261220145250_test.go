@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"reflect"
 	"testing"
 
@@ -18,15 +19,15 @@ const phaseVerdictGoneRelease = "the release whose record keeps no verdict of th
 
 // 20261220145250 keeps phases.verdict without a default, and adds phases.states_serial with no
 // default, null on every row the release before wrote, since that release decided each by its
-// verdict. It moves the verdict of a phase-finished notice of the phase step that the release
-// before queued, a plan role's pass or fail, to step_verdict, and strips the
-// tester's: without the move the checker's notice loses its fail, and without the strip the
-// tester's keeps the key. The way back its header gives (migrations.WayBack), run as an operator
-// runs it through psql, keeps every verdict, reopens each tester that waits on the check states
-// (the next test holds which), drops states_serial, strips the new testing fields and translates
-// step_verdict for the earlier decoder, and deletes the migration's row. The earlier release's
-// write naming a verdict still takes, and the roll-forward's Migrate then applies the migration
-// again, and only it.
+// verdict. It strips the tester's verdict from the phase-finished notice the release before
+// queued, and keeps a plan role's pass or fail of its step under the key verdict: without the
+// strip the tester's keeps the key, and a rewrite of the checker's leaves a notice that release
+// does not read. The way back its header gives (migrations.WayBack), run as an operator runs it
+// through psql, keeps every verdict, reopens each tester that waits on the check states (the next
+// test holds which), drops states_serial, strips the new testing fields and leaves a plan role's
+// verdict as it stands, and deletes the migration's row. The earlier release's write naming a
+// verdict still takes, and the roll-forward's Migrate then applies the migration again, and only
+// it.
 func TestThePhaseVerdictGoneMigrationAndItsWayBack(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -54,9 +55,9 @@ func TestThePhaseVerdictGoneMigrationAndItsWayBack(t *testing.T) {
 	const notices = `select payload::text from outbox where kind = 'notice' order by id`
 	if got, want := rowsAsText(t, store, notices), []string{
 		`{"kind": "phase-finished", "role": "tester", "phase": "testing"}`,
-		`{"kind": "phase-finished", "role": "checker", "phase": "step", "step_verdict": "fail"}`,
+		`{"kind": "phase-finished", "role": "checker", "phase": "step", "verdict": "fail"}`,
 	}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the queued notices after the migration = %v, want %v: the tester's verdict stripped and the step's moved to step_verdict", got, want)
+		t.Fatalf("the queued notices after the migration = %v, want %v: the tester's verdict stripped and the step's kept", got, want)
 	}
 	const columns = `select column_name::text from information_schema.columns where table_schema = current_schema()
 		and table_name = 'phases' and column_name in ('verdict', 'states_serial') order by column_name`
@@ -82,12 +83,13 @@ func TestThePhaseVerdictGoneMigrationAndItsWayBack(t *testing.T) {
 	}
 	exec(`update phases set states_serial = 7 where role = 'tester'`)
 	// This release's tester's notices of a move back and of a wait carry the testing move's head,
-	// wait and checks as fields, and a notice of another kind carries none of them.
+	// wait and checks as fields, a notice of another kind carries none of them, and a plan role's
+	// phase-finished notice carries its verdict as the release before queues it.
 	exec(`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
 		('notice', 'ACME-1', '{"kind": "phase-finished", "role": "tester", "phase": "testing", "reason": "k2 does not pass", "head": "h1", "failing": [{"check": "k2", "state": "no", "reason": "fail"}]}', 0, now(), ''),
 		('notice', 'ACME-1', '{"kind": "phase-finished", "role": "tester", "phase": "testing", "reason": "the move waits for k1", "head": "h1", "waits_for": "checks", "waiting": ["k1"]}', 0, now(), ''),
 		('notice', 'ACME-1', '{"kind": "held", "role": "tester", "reason": "escalated"}', 0, now(), ''),
-		('notice', 'ACME-1', '{"kind": "phase-finished", "role": "checker", "phase": "step", "step_verdict": "pass"}', 0, now(), '')`)
+		('notice', 'ACME-1', '{"kind": "phase-finished", "role": "checker", "phase": "step", "verdict": "pass"}', 0, now(), '')`)
 
 	exec(wayBackOf(t, phaseVerdictGoneVersion, phaseVerdictGoneRelease))
 	if got, want := rowsAsText(t, store, columns), []string{"verdict"}; !reflect.DeepEqual(got, want) {
@@ -104,7 +106,7 @@ func TestThePhaseVerdictGoneMigrationAndItsWayBack(t *testing.T) {
 		`{"kind": "held", "role": "tester", "reason": "escalated"}`,
 		`{"kind": "phase-finished", "role": "checker", "phase": "step", "verdict": "pass"}`,
 	}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the queued notices after the way back = %v, want %v: testing fields stripped and the plan role's verdict translated", got, want)
+		t.Fatalf("the queued notices after the way back = %v, want %v: testing fields stripped and the plan role's verdict kept", got, want)
 	}
 	// The release before's write after the way back takes, naming the verdict.
 	exec(`update phases set verdict = 'fail' where issue = 'ACME-1' and role = 'tester'`)
@@ -121,6 +123,63 @@ func TestThePhaseVerdictGoneMigrationAndItsWayBack(t *testing.T) {
 	}
 	if got, want := rowsAsText(t, store, `select row(role, states_serial)::text from phases order by role`), []string{"(checker,)", "(reviewer,)", "(tester,)"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the phase rows after the roll-forward (role, states_serial) = %v, want %v: the column again, null on every row", got, want)
+	}
+}
+
+// The release before queues the verdict of a step that ended on two notices: the step's
+// phase-finished notice and the awaiting-children notice that takes its place where an open child
+// holds the next start. 20261220145250 takes the tester's verdict off both of the tester's and
+// leaves every other queued notice as that release queued it, a plan role's verdict under the key
+// verdict among them, so a daemon of that release still running on the migrated database reads
+// each notice it queued as it wrote it. Without the strip the tester's notices keep their verdict;
+// with a rewrite of the plan role's, that release's strict decoder refuses them.
+func TestThePhaseVerdictGoneMigrationTakesOnlyTheTestersVerdictOffTheQueuedNotices(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := emptyStore(t)
+	migrateThrough(t, store, phaseVerdictGoneVersion-1)
+	queued := []struct{ name, payload, kept string }{
+		{name: "the tester's phase-finished",
+			payload: `{"kind": "phase-finished", "role": "tester", "phase": "testing", "summary": "tested", "verdict": "fail"}`,
+			kept:    `{"kind": "phase-finished", "role": "tester", "phase": "testing", "summary": "tested"}`},
+		{name: "the awaiting-children notice of the tester's step",
+			payload: `{"kind": "awaiting-children", "role": "architect", "phase": "testing", "summary": "tested", "verdict": "pass", "reason": "held"}`,
+			kept:    `{"kind": "awaiting-children", "role": "architect", "phase": "testing", "summary": "tested", "reason": "held"}`},
+		{name: "a plan role's phase-finished",
+			payload: `{"kind": "phase-finished", "role": "checker", "phase": "step", "summary": "checked", "verdict": "fail"}`},
+		{name: "the awaiting-children notice of a plan role's step",
+			payload: `{"kind": "awaiting-children", "role": "architect", "phase": "step", "summary": "checked", "verdict": "pass", "reason": "held"}`},
+		{name: "a held notice",
+			payload: `{"kind": "held", "role": "tester", "reason": "escalated"}`},
+	}
+	for _, notice := range queued {
+		if _, err := store.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ('notice', 'ACME-1', $1::jsonb, 0, now(), '')`,
+			notice.payload); err != nil {
+			t.Fatalf("queue %s: %v", notice.name, err)
+		}
+	}
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate through the phase verdict's removal: %v", err)
+	}
+	stored := rowsAsText(t, store, `select payload::text from outbox where kind = 'notice' order by id`)
+	if len(stored) != len(queued) {
+		t.Fatalf("the queued notices after the migration = %v, want the %d queued", stored, len(queued))
+	}
+	for i, notice := range queued {
+		want := notice.kept
+		if want == "" {
+			want = notice.payload
+		}
+		var got, wanted map[string]any
+		if err := json.Unmarshal([]byte(stored[i]), &got); err != nil {
+			t.Fatalf("read the queued %s %s: %v", notice.name, stored[i], err)
+		}
+		if err := json.Unmarshal([]byte(want), &wanted); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, wanted) {
+			t.Errorf("the queued %s after the migration = %s, want %s", notice.name, stored[i], want)
+		}
 	}
 }
 

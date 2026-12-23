@@ -250,8 +250,8 @@ func TestAnOpenChildHoldsNoStartOutsideTheRule(t *testing.T) {
 
 // The notice that replaces the start's own names the parent, the start it holds, each open child
 // with its Dispatch status, a child whose own blocked_by link names the parent above it, and what
-// ends the wait, and carries what the notice it replaces carried: the worker's summary and the
-// tester's verdict, or the words of a move back.
+// ends the wait, and carries what the notice it replaces carried: the worker's summary, with no
+// verdict of the tester's, or the words of a move back.
 func TestTheAwaitingChildrenNoticeNamesTheWaitAndCarriesWhatItReplaces(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -284,7 +284,7 @@ func TestTheAwaitingChildrenNoticeNamesTheWaitAndCarriesWhatItReplaces(t *testin
 				t.Fatalf("awaiting-children notices = %+v, want one", told)
 			}
 			notice := told[0]
-			if notice.Role != claim.RoleArchitect || notice.Phase != tc.from || notice.Summary != tc.handoff.Summary || notice.StepVerdict != "" {
+			if notice.Role != claim.RoleArchitect || notice.Phase != tc.from || notice.Summary != tc.handoff.Summary || notice.Verdict != "" {
 				t.Fatalf("the notice = %+v, want it to the architect, of %s, carrying summary %q and no verdict", notice, tc.from, tc.handoff.Summary)
 			}
 			for _, want := range append([]string{

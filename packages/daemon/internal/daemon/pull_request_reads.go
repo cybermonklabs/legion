@@ -226,15 +226,16 @@ func (w *workflowRuntime) applyMergeability(ctx context.Context, github githubre
 // this runs outside the record's transaction, so a push can land between GitHub's answer and the
 // apply. Its read time is the moment the answer it carries arrived: readAt for the REST answer,
 // the GraphQL answer's own when that replaced it, so a batch answer that landed between the two
-// calls is not taken for newer. It answers the fact it applied, so a reader can tell an answer it
-// must read again (classify.MergeAnswerIncomplete, answerIncomplete), and decide on that fact.
+// calls is not taken for newer. Its send time is the answer's own (githubPullRequest.sentAt). It
+// answers the fact it applied, so a reader can tell an answer it must read again
+// (classify.MergeAnswerIncomplete, answerIncomplete), and decide on that fact.
 // An apply that fails is returned, not logged: each caller logs it once, in its own words, with
 // what it does next. The per-issue read and the merge-state reads go on, and their next read of
 // the pull request applies it again; an outbox row fails its attempt and is retried.
 func (w *workflowRuntime) applyMergeabilityAnswer(ctx context.Context, github githubrest.Client, pr record.PullRequest, pull githubPullRequest, readAt time.Time, eventID string) (intake.PullRequestMergeability, error) {
 	base, mergeable, state := pull.Base.Ref, pull.mergeability(), pull.mergeState()
 	fact := intake.PullRequestMergeability{Repo: pr.Repo, Number: pr.Number, Base: base, BaseSHA: pull.Base.SHA, HeadSHA: pull.Head.SHA,
-		Mergeable: mergeable, MergeState: state, ReviewsRequested: pull.reviewsRequested(), ReadAt: readAt}
+		Mergeable: mergeable, MergeState: state, ReviewsRequested: pull.reviewsRequested(), ReadAt: readAt, SentAt: pull.sentAt}
 	if pull.batch != nil {
 		fact.HeadChecks = pull.batch.checks
 	}
@@ -309,7 +310,8 @@ func (w *workflowRuntime) conflictReadsHeadChecks(ctx context.Context, pr record
 // REST gives no head rollup. The batch reads it beside the merge state and review count, and on
 // a blocked, mergeable head resolves running counts against the contexts of that exact commit.
 // A failed query, no pull request or a non-merged answer for another head leaves both the review
-// count and the checks unread. A merged answer is authoritative even at another head.
+// count and the checks unread. A merged answer is authoritative even at another head. The answer
+// keeps the REST request's send time: the query was sent after it.
 func (w *workflowRuntime) readWholeAnswer(ctx context.Context, pr record.PullRequest, rest githubPullRequest, readAt time.Time) (githubPullRequest, time.Time) {
 	unread := rest
 	unread.RequestedReviewers, unread.RequestedTeams = nil, nil
@@ -329,6 +331,7 @@ func (w *workflowRuntime) readWholeAnswer(ctx context.Context, pr record.PullReq
 			"repo", pr.Repo, "pullRequest", pr.Number, "head", rest.Head.SHA, "answeredHead", answer.Head.SHA, "unanswered", got.unanswered[pr.Number])
 		return unread, readAt
 	}
+	answer.sentAt = rest.sentAt
 	return answer, got.readAt
 }
 

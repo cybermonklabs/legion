@@ -261,6 +261,19 @@ type PullRequest struct {
 	// predates it; beside MergeState's "" the record holds no read of its head at all. Neither says
 	// when GitHub was last asked.
 	StateReadAt time.Time
+	// SentRead is the read of the pull request sent latest whose answer named the head this record
+	// stands at, by the moment the reader sent it, nil where no read that says when it was sent has
+	// answered for this head. GitHub answers a request at some moment after it is sent, so a read sent
+	// after a moment shows where the pull request stood after it; StateReadAt cannot show that, since
+	// an answer that comes after a moment can be to a request sent before it. The testing move takes
+	// it as the proof that the pull request left the head the tester tested (workflowcore.PullSentAt).
+	//
+	// Who writes it: the mergeability fact (workflow's mergeability), from its SentAt, where the read
+	// is not dropped and its send is later than the one held for this head; a fact with no send time
+	// leaves it as it is. It names its head, so a move of the head needs to clear nothing: a SentRead
+	// of another head than HeadSHA is no read of this one. Stored as the jsonb of
+	// pull_requests.sent_read (migration 20261223191225), null for nil.
+	SentRead *SentRead
 	// ConflictingHead is the head the daemon last judged conflicting with its base, written only
 	// when a conflict is confirmed: a second CONFLICTING read of this head and the same base branch,
 	// made at least a minute after the first read (ConflictRead below), in workflow's
@@ -445,6 +458,13 @@ func CompareMergeTimes(a, b *PullRequest) int {
 // each empty where the row names none.
 func (p PullRequest) MergeSnapshot() Merge {
 	return Merge{Number: p.Number, Head: p.HeadSHA, SHA: p.MergeSHA, Base: p.Base, Repo: p.Repo, MergedAt: p.MergedAt}
+}
+
+// SentRead is a read of a pull request by when it was sent: GitHub answered Head as the pull
+// request's head to a request the daemon sent at At (PullRequest.SentRead).
+type SentRead struct {
+	Head string    `json:"head"`
+	At   time.Time `json:"at"`
 }
 
 // PullRequestState is whether a pull request is open, merged, or closed unmerged.
