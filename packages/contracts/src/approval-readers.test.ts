@@ -21,27 +21,16 @@ import * as contract from "./dispatch-api";
  *   (`held`, each `[file, name]`), and the tests the change that alters its shape adds (`later`,
  *   named so that change knows what it owes). Where a later change deleted the reader, or a part
  *   of it, the entry keeps its id and says what went and the pull request that took it
- *   (`removed`); an entry whose whole reader went anchors, holds and owes nothing. The tests read
- *   an entry's `id` and its `anchors`, but D1-D6's anchors, and `REPLAYS` below holds each
- *   contract parser's replays under the id of its entry. `reads`, `mode`, `held`, `later` and
- *   `removed` are the inventory's
- *   record: no test reads them.
+ *   (`removed`); an entry whose whole reader went anchors, holds and owes nothing.
  * - `shape_parsers`: each exported contract schema that reaches the three shapes: the approval,
  *   the artifact that nests it, the version, or a field of the review payload or of the version.
- *   A test below holds it to this package's exports, and the deployed scans look for these names.
- * - `deployed_sources`: the deployed TypeScript trees scanned for each package by
- *   `deployedApprovalReaders` in `packages/envoy-client/test/approval-readers.ts`.
  *
- * A source read guards the exported parser inventory: a new parser that reaches these shapes
- * fails here until the inventory names it. The deployed scan reports a file that starts parsing
- * the shapes with a contract schema until an entry anchors it.
  * In the envoy module, the code-rule analyzer `approvalreaders`
  * (`packages/envoy/internal/lint/approvalreaders`)
  * refuses a declaration that starts holding `model.ArtifactReview` until the text of an entry's
  * anchor stands inside it, and a non-test file whose strings start naming `artifact_reviews` until
  * the text of an entry's anchor stands in the file. It reads its own copy of this file's envoy
- * anchors (`approvalreaders.Anchors`). The analyzer and its tests check envoy anchors. The deployed
- * scan (`deadAnchors`) reports missing files and empty or unmatched anchor text in the trees it reads.
+ * anchors (`approvalreaders.Anchors`).
  * Real parser replay proves each parse mode: the captured answers under `fixtures/approval-readers`
  * are what this build's routes answered (`TestTheApprovalReaderFixturesAreThisBuildsAnswers` in
  * `packages/envoy/internal/dispatch/api`), and each replay reads the captured value it names

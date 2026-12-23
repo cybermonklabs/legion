@@ -15,7 +15,7 @@ import (
 )
 
 func (s *Postgres) Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, error) {
-	issue, err := scanIssue(ctx, tx.QueryRow(ctx, string(issueByKeySQL), key))
+	issue, err := scanIssue(tx.QueryRow(ctx, string(issueByKeySQL), key))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -30,6 +30,19 @@ func (s *Postgres) Issues(ctx context.Context, tx pgx.Tx) ([]Issue, error) {
 		return nil, err
 	}
 	issues, err := queryIssues(ctx, tx, string(issuesSQL))
+	if err != nil {
+		return nil, fmt.Errorf("list issues: %w", err)
+	}
+	return issues, nil
+}
+
+// ProjectIssues is every record of project, by key, done ones too. The filter is in the query, so
+// the read decodes no record of another project that shares the database.
+func (s *Postgres) ProjectIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
+	issues, err := queryIssues(ctx, tx, string(projectIssuesSQL), project)
 	if err != nil {
 		return nil, fmt.Errorf("list issues: %w", err)
 	}
@@ -136,7 +149,7 @@ func queryIssues(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]I
 	defer rows.Close()
 	issues := []Issue{}
 	for rows.Next() {
-		issue, err := scanIssue(ctx, rows)
+		issue, err := scanIssue(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -164,7 +177,7 @@ func (s *Postgres) SlottedIssues(ctx context.Context, tx pgx.Tx, project string)
 	defer rows.Close()
 	issues := []Issue{}
 	for rows.Next() {
-		issue, err := scanIssue(ctx, rows)
+		issue, err := scanIssue(rows)
 		if err != nil {
 			return nil, fmt.Errorf("read a slotted issue of project %s: %w", project, err)
 		}
@@ -227,7 +240,7 @@ func (s *Postgres) HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, 
 		var one handedOffRow
 		after := append(taskScan.targets(), &one.Run.kind, &one.Run.place, &one.Run.starts,
 			&one.prRepo, &one.prNumber, &one.Commit, &roles, &keys)
-		issue, err := scanIssue(ctx, scanThen{row: rows, after: after})
+		issue, err := scanIssue(scanThen{row: rows, after: after})
 		if err != nil {
 			return nil, fmt.Errorf("list the issues of %s %s: %w", project, what, err)
 		}
@@ -315,7 +328,7 @@ func (s *Postgres) TreeIssues(ctx context.Context, tx pgx.Tx, tree string) ([]Is
 	defer rows.Close()
 	issues := []Issue{}
 	for rows.Next() {
-		issue, err := scanIssue(ctx, rows)
+		issue, err := scanIssue(rows)
 		if err != nil {
 			return nil, fmt.Errorf("list the issues of %s: %w", tree, err)
 		}

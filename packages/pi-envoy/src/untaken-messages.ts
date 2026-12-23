@@ -1,7 +1,9 @@
 import { messageKey } from "@legion/pi-shared/context-request";
-import { customEntries } from "@legion/pi-shared/custom-entry";
+import { customData } from "@legion/pi-shared/custom-entry";
+import { grownWalk } from "@legion/pi-shared/grown-fold";
 import { messageTag } from "@legion/pi-shared/injected-user-turns";
 import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
+import { storedFacts } from "@legion/pi-shared/read-once";
 
 /**
  * Which of the people's targeted Dispatch messages (a Send, an Aside, a BTW, a direct message,
@@ -102,47 +104,62 @@ function namedMessage(message: unknown): string | undefined {
   );
 }
 
+/** The message of `entry` when it is a user or custom message, the only kinds that name a Dispatch
+ *  message: a `custom_message` entry is its own message. It reads only the entry's type and the
+ *  message's role, which Oh My Pi keeps in memory for an older entry. */
+function writtenCandidate(entry: unknown): object | undefined {
+  if (typeof entry !== "object" || entry === null || !("type" in entry)) return undefined;
+  if (entry.type === "custom_message") return entry;
+  if (entry.type !== "message" || !("message" in entry)) return undefined;
+  const message = entry.message;
+  if (typeof message !== "object" || message === null || !("role" in message)) return undefined;
+  return message.role === "user" || message.role === "custom" ? message : undefined;
+}
+
 /** Read only written conversation messages. A local command-report card names its command for
  *  display, but can precede its final reply POST; it supplies only a new-input identity, not a
- *  take. The server's explicit final outcome or a post-reply take entry supplies that proof. */
-function writtenMessage(entry: unknown): string | undefined {
-  if (typeof entry !== "object" || entry === null || !("type" in entry)) return undefined;
-  const message =
-    entry.type === "message" && "message" in entry
-      ? entry.message
-      : entry.type === "custom_message"
-        ? entry
-        : undefined;
-  if (typeof message !== "object" || message === null) return undefined;
-  const custom =
-    entry.type === "custom_message" || ("role" in message && message.role === "custom");
-  if (!custom && (!("role" in message) || message.role !== "user")) return undefined;
-  const tag = messageTag(message);
+ *  take. The server's explicit final outcome or a post-reply take entry supplies that proof.
+ *  `message` is what `writtenCandidate` gives: a user or custom message, or a `custom_message`
+ *  entry. Its tag and details come from `storedFacts`, which reads each once per process. */
+function writtenMessageOf(message: object): string | undefined {
+  const { details, tag } = storedFacts(message);
   if (tag !== undefined) return tag;
-  if (!custom || !("details" in message)) return undefined;
-  const details = message.details;
-  if (
-    typeof details === "object" &&
-    details !== null &&
-    "localNotice" in details &&
-    details.localNotice === LOCAL_ENVOY_NOTICE.localNotice
-  ) {
-    return undefined;
-  }
+  if (details?.localNotice === LOCAL_ENVOY_NOTICE.localNotice) return undefined;
   return cardMessage(details);
+}
+
+/** The Dispatch message `entry` names as a message the host wrote. */
+function writtenMessage(entry: unknown): string | undefined {
+  const message = writtenCandidate(entry);
+  return message === undefined ? undefined : writtenMessageOf(message);
+}
+
+/** The Dispatch messages the host wrote, of each entry that names one (`writtenMessage`), walked
+ *  once as the session's entries grow. */
+const writtenMessages = grownWalk(writtenMessage);
+
+/** The take records the session's entries hold, walked once as they grow. */
+const takeRecords = grownWalk((entry) => {
+  const data = customData(entry, MESSAGE_TAKEN_ENTRY);
+  return isMessageTaken(data) ? data : undefined;
+});
+
+/** Walks what the session's entries gained into the walks `sessionTakes` reads, a slice of the
+ *  event loop at a time (`GrownFold.advance`), so that a request's `sessionTakes` reads nothing back
+ *  from the session store in one block: the first request of a process that resumed a long session
+ *  would otherwise read every card's details and every user turn's tag at once. */
+export async function readTakesAhead(entries: readonly unknown[]): Promise<void> {
+  await writtenMessages.advance(entries);
+  await takeRecords.advance(entries);
 }
 
 /** What `entries`, a session's every entry, prove `session` took: each Dispatch message a message
  *  the host wrote names, and each take entry (`MESSAGE_TAKEN_ENTRY`) recorded for `session`. */
 export function sessionTakes(entries: readonly unknown[], session: string): SessionTakes {
-  const taken = new Set<string>();
+  const taken = new Set<string>(writtenMessages(entries));
   const byMessage = new Map<string, Set<string>>();
-  for (const entry of entries) {
-    const id = writtenMessage(entry);
-    if (id !== undefined) taken.add(id);
-  }
-  for (const data of customEntries(entries, MESSAGE_TAKEN_ENTRY)) {
-    if (!isMessageTaken(data) || data.session_id !== session) continue;
+  for (const data of takeRecords(entries)) {
+    if (data.session_id !== session) continue;
     taken.add(data.message_id);
     if (data.message_key !== undefined) {
       const ids = byMessage.get(data.message_key) ?? new Set<string>();

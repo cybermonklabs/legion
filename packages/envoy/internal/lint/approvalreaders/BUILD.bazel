@@ -14,14 +14,19 @@ go_library(
 
 go_analysis_test(
     name = "approvalreaders_test",
-    srcs = ["approvalreaders_test.go"],
+    srcs = [
+        "approval_reader_inventory_test.go",
+        "approvalreaders_test.go",
+    ],
     # The census tests, which stat each file or package directory of the module the analyzer's
     # data names: they run on this test's binary with the module's paths alone (go_analysis_test).
     census = [
         "TestEveryAnchorNamesAFileOfTheModule",
         "TestEveryExcludedPackageIsAPackageOfTheModule",
     ],  # keep
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "//packages/contracts:testdata/approval-readers.json",  # keep
+    ],
     embed = [":approvalreaders"],
     deps = [
         "//packages/envoy/internal/lint/internal/linttest",

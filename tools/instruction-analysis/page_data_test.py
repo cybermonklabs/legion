@@ -1,11 +1,12 @@
 from datetime import date
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
 from kinds import Codebook, Kind
 from labels import Label
-from sources import write_rows
+from sources import SourceError, write_rows
 
 START, END = '2026-01-05T00:00:00Z', '2026-01-12T00:00:00Z'
 LOGIN = 'reviewer@example.invalid'
@@ -25,18 +26,95 @@ def proposal(i):
                         'reason': 'The output is not a pass.', 'lines': [2]}]}
 
 
-def review(i, *, author=LOGIN, revision=None, source='tailscale', at=START, verdict='disagree'):
-    return Label(f'case{i}', author, source, verdict, at, sample_commit=revision or f'rev{i}')
+def review(i, *, author=LOGIN, revision=None, source='tailscale', at=START, verdict='disagree', dataset='fixture-week'):
+    return Label(f'case{i}', author, source, verdict, at, sample_commit=revision or f'rev{i}', dataset=dataset)
 
+
+# The review datasets the batch receipts list, each with the cases exported into it.
+REVIEWS = {'fixture-week': frozenset((f'case{i}', f'rev{i}') for i in range(31))}
 
 class PageDataTest(unittest.TestCase):
+    def test_only_labels_of_cases_exported_for_review_count(self):
+        # The startup dataset can carry the case ID and revision of a real exported proposal. Its
+        # label is no review, nor is the self-check's; both go to their own row, not to the owner,
+        # stale and other counts. A label counts only on a case its own review dataset exported.
+        import labels
+        results = [proposal(i) for i in range(3)]
+        exported = {'fixture-week': frozenset({('case0', 'rev0'), ('case1', 'rev1')}),
+                    'other-week': frozenset({('case2', 'rev2')})}
+        edits = [review(0, dataset='planted-check'),
+                 review(0, author='labeler-selfcheck', verdict='approve', dataset='planted-check'),
+                 review(1), review(2)]
+        changes = labels.review_effects(results, edits, LOGIN, review_cases=exported)
+        self.assertEqual([label.case_id for label in changes.accepted], ['case1'])
+        self.assertEqual(changes.dismissed, frozenset({('case1', 'rev1')}))
+        self.assertEqual((changes.non_review, changes.other_or_unsigned, changes.stale), (2, 0, 1))
+        nothing = labels.review_effects(results, edits[:2], LOGIN, review_cases=exported)
+        self.assertEqual((nothing.accepted, nothing.non_review, nothing.other_or_unsigned, nothing.stale), ((), 2, 0, 0))
+
+    def test_stored_labels_keep_their_dataset(self):
+        import labels
+        with TemporaryDirectory() as tmp:
+            for name, dataset in (('a.json', 'planted-check'), ('b.json', 'fixture-week')):
+                (Path(tmp) / name).write_text(json.dumps({
+                    'dataset': dataset, 'case_id': 'case0', 'sample_commit': 'rev0', 'labeler': LOGIN,
+                    'identity_source': 'tailscale', 'verdict': 'agree', 'at': START}))
+            stored = labels.read_labels(tmp)
+        self.assertEqual(sorted(label.dataset for label in stored), ['fixture-week', 'planted-check'])
+
+    def test_review_batch_receipts_list_their_exported_cases(self):
+        import labels
+        with TemporaryDirectory() as tmp:
+            receipts = {'a.json': {'dataset': 'fixture-week', 'week_start': '2026-01-05', 'seed': 7},
+                        'b.json': {'dataset': 'fixture-week', 'cases': [{'case_id': 'case1', 'sample_commit': 'rev1'}]},
+                        'c.json': {'dataset': 'other-week', 'cases': []}}
+            for name, receipt in receipts.items():
+                (Path(tmp) / name).write_text(json.dumps(receipt))
+            self.assertEqual(labels.read_review_cases(tmp),
+                             {'fixture-week': frozenset({('case1', 'rev1')}), 'other-week': frozenset()})
+            (Path(tmp) / 'd.json').write_text(json.dumps({'cases': []}))
+            with self.assertRaises(SourceError):
+                labels.read_review_cases(tmp)
+        self.assertEqual(labels.read_review_cases(None), {})
+
+    def test_export_receipt_lists_each_exported_case(self):
+        from export import build_packet, review_receipt
+        packet = build_packet([(episode(1), proposal(1)), (episode(2), proposal(2))], 'fixture-week')
+        self.assertEqual(review_receipt(packet, date(2026, 1, 5), 7), {
+            'dataset': 'fixture-week', 'week_start': '2026-01-05', 'seed': 7,
+            'cases': [{'case_id': 'case1', 'sample_commit': 'rev1'}, {'case_id': 'case2', 'sample_commit': 'rev2'}]})
+
+    def test_export_checks_the_receipt_path_before_it_writes_the_packet(self):
+        from argparse import Namespace
+        from unittest.mock import patch
+        import export
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_rows(root / 'episodes.jsonl', [episode(i) for i in range(2)])
+            write_rows(root / 'labels.jsonl', [proposal(i) for i in range(2)])
+            (root / 'dangling.json').symlink_to(root / 'nowhere.json')
+            for receipt, output in ((root / 'dangling.json', root / 'a.eval'), (root / 'same.eval', root / 'same.eval'),
+                                    (root / 'receipt', root / 'c.eval')):
+                args = Namespace(input=root, output=output, receipt=receipt, dataset='fixture-week',
+                                 week_start=date(2026, 1, 5), seed=7)
+                with self.subTest(receipt=receipt.name), patch('export.write_packet') as write:
+                    self.assertEqual(export.run(args), 2)
+                    write.assert_not_called()
+            args = Namespace(input=root, output=root / 'b.eval', receipt=root / 'b.json', dataset='fixture-week',
+                             week_start=date(2026, 1, 5), seed=7)
+            with patch('export.write_packet') as write:
+                self.assertEqual(export.run(args), 0)
+            write.assert_called_once()
+            self.assertEqual((root / 'b.json').stat().st_mode & 0o777, 0o600)
+            self.assertEqual(len(json.loads((root / 'b.json').read_text())['cases']), 2)
+
     def test_only_current_signed_disagreements_change_counts(self):
         import labels
         import report
         episodes = [episode(i) for i in range(4)]
         results = [proposal(i) for i in range(4)]
         changes = labels.review_effects(results, [review(0), review(1, author='other@example.invalid'),
-            review(2, revision='stale'), review(3, source='typed')], LOGIN)
+            review(2, revision='stale'), review(3, source='typed')], LOGIN, review_cases=REVIEWS)
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             write_rows(root / 'episodes.jsonl', episodes)
@@ -63,19 +141,22 @@ class PageDataTest(unittest.TestCase):
         import report
         frozen = {**proposal(0), 'named_predictions': ['bad_count', 'wrong_scope'], 'unresolved_kinds': [],
                   'missing_citations': ['wrong_scope']}
-        changes = labels.review_effects([frozen], [review(0)], LOGIN)
+        changes = labels.review_effects([frozen], [review(0)], LOGIN, review_cases=REVIEWS)
         self.assertEqual(report._counted_kinds(frozen, None), {'bad_count', 'wrong_scope'})
         self.assertEqual(report._counted_kinds(frozen, changes), {'wrong_scope'})
-        self.assertEqual(report._counted_kinds(frozen, labels.review_effects([frozen], [review(0)], 'x@example.invalid')),
+        self.assertEqual(report._counted_kinds(frozen, labels.review_effects([frozen], [review(0)], 'x@example.invalid',
+                                                                             review_cases=REVIEWS)),
                          {'bad_count', 'wrong_scope'})
 
     def test_two_distinct_disagreements_reopen_one_definition_in_the_same_week(self):
         import labels
         results = [proposal(i) for i in range(3)]
-        self.assertEqual(labels.review_effects(results, [review(0), review(1)], LOGIN).reopened,
+        self.assertEqual(labels.review_effects(results, [review(0), review(1)], LOGIN, review_cases=REVIEWS).reopened,
                          {('2026-01-05', 'bad_count'): ('case0', 'case1')})
-        self.assertFalse(labels.review_effects(results, [review(0), review(0), review(1, at=END)], LOGIN).reopened)
-        self.assertFalse(labels.review_effects(results, [review(0), review(1), review(1, at=END, verdict='agree')], LOGIN).reopened)
+        self.assertFalse(labels.review_effects(results, [review(0), review(0), review(1, at=END)], LOGIN,
+                                               review_cases=REVIEWS).reopened)
+        self.assertFalse(labels.review_effects(results, [review(0), review(1), review(1, at=END, verdict='agree')], LOGIN,
+                                               review_cases=REVIEWS).reopened)
 
     def test_weekly_sample_is_stable_and_contains_twenty_distinct_episodes(self):
         import labels

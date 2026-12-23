@@ -55,7 +55,7 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 	grantRoleClaim(t, rig.mux, target, heldRole, "", false)
 	const lapsedRole = "inventory-lapsed"
 	for _, role := range []string{lapsedRole, "inventory-lapsed-no-keep"} {
-		if _, err := rig.deps.registry.SetRole("ses_inventory_lapsed", "test-machine", role, false); err != nil {
+		if _, _, err := rig.deps.registry.SetRole("ses_inventory_lapsed", "test-machine", role, false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -903,7 +903,7 @@ func TestARoleSendWhoseEarlierForwardMayBeStoredIsMaybeStoredAheadOfALaterSizeRe
 		forwarded = append(forwarded, subject)
 		if !moved {
 			moved = true
-			if _, err := rig.deps.registry.SetRole(longer, "test-machine", role, false); err != nil {
+			if _, _, err := rig.deps.registry.SetRole(longer, "test-machine", role, false); err != nil {
 				t.Errorf("give role %s to %s: %v", role, longer, err)
 			}
 		}
@@ -991,7 +991,7 @@ func TestARoleSendKeepsAnInProcessForwardsUncertaintyPastALaterUnsentOne(t *test
 		}
 		forwarded = append(forwarded, subject)
 		move := func(to string) {
-			if _, err := rig.deps.registry.SetRole(to, "test-machine", role, false); err != nil {
+			if _, _, err := rig.deps.registry.SetRole(to, "test-machine", role, false); err != nil {
 				t.Errorf("give role %s to %s: %v", role, to, err)
 			}
 		}

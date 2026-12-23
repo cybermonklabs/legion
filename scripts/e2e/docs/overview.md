@@ -21,6 +21,8 @@ standalone helpers they run, and the files they source, which `shellcheck` follo
 
 - [`lib/tmux-deployment.sh`](./lib/tmux-deployment.md#libtmux-deploymentsh)
 
+- [`lib/tmux-proof.sh`](./lib/tmux-proof.md#libtmux-proofsh)
+
 - [`lib/github-apps.sh`](./lib/github-apps.md#libgithub-appssh)
 
 - [`lib/claude-transcript.sh`](./lib/claude-transcript.md#libclaude-transcriptsh)

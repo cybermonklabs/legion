@@ -337,6 +337,10 @@ func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner o
 		conditions = append(conditions, "e.id = any("+argument(read.ids)+")")
 	}
 	where := strings.Join(conditions, " and ")
+	if owner.IssueKey != nil {
+		visible, bound := childEventVisibility(ctx, arguments)
+		where, arguments = where+visible, bound
+	}
 	var total int
 	if err := s.deps.Store.Pool.QueryRow(ctx, `select count(*) from events e where `+where, arguments...).Scan(&total); err != nil {
 		return page[model.Event]{}, fmt.Errorf("count the owner's events: %w", err)
@@ -357,7 +361,7 @@ const eventFeedV2Route = http.MethodGet + " /api/v2/issues/{key}/events"
 // eventFeedV2ETag is eventFeedETag for the /api/v2 feed: the issue, its newest event sequence and
 // the query that pages it, read as read names it, under a line naming the version, so no
 // validator one version gave matches the other's answer.
-func (s *server) eventFeedV2ETag(lastSeq int, createdAt time.Time, read ownerEventsRead, trees bool) string {
+func (s *server) eventFeedV2ETag(lastSeq int, createdAt time.Time, read ownerEventsRead, sight string, trees bool) string {
 	position := func(value *int64) string {
 		if value == nil {
 			return "none"
@@ -367,6 +371,9 @@ func (s *server) eventFeedV2ETag(lastSeq int, createdAt time.Time, read ownerEve
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "version=v2\ncreated=%d\nlast_seq=%d\nafter=%s\nbefore=%s\ndescending=%t\nlimit=%d\noffset=%d\n",
 		createdAt.UnixMicro(), lastSeq, position(read.after), position(read.before), read.sort.Descending, read.page.Limit, read.page.Offset)
+	if sight != "" {
+		_, _ = fmt.Fprintf(hash, "sight=%s\n", sight)
+	}
 	for _, id := range read.ids {
 		_, _ = fmt.Fprintf(hash, "id=%d\n", id)
 	}
@@ -396,11 +403,11 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := wantsDisplayTrees(r)
-	etag := s.eventFeedV2ETag(lastSeq, createdAt, read, trees)
-	if answerNotModified(w, r, etag) {
+	kept := listAnswerKeyFor(r, eventFeedV2Route, key, "")
+	kept.etag = s.eventFeedV2ETag(lastSeq, createdAt, read, kept.sight, trees)
+	if answerNotModified(w, r, kept.etag) {
 		return
 	}
-	kept := listAnswerKeyFor(r, eventFeedV2Route, key, etag)
 	if s.listAnswers.answer(w, kept) {
 		return
 	}
@@ -565,17 +572,12 @@ func (s *server) listMyThreadsV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if after != nil {
-		if err := s.dismissedAfterWritten(r.Context(), caller, *query.After, after); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
 	limit := query.Limit
 	response, err := s.readMyReplies(r, caller, myRepliesRead{
 		reply: reply, agent: agent, state: query.State,
 		limit: &limit, offset: query.Offset, from: from, after: after, issue: issue, artifact: artifact,
-		trees: wantsDisplayTrees(r),
+		trees:    wantsDisplayTrees(r),
+		afterRaw: deref(query.After),
 	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -616,11 +618,10 @@ func dismissedThreadPosition(name, raw string) (*myRepliesCursor, error) {
 // dismissedAfterWritten refuses an after above the last position the caller's dismissed threads
 // hold, 400 POSITION_INVALID naming after and the two fields (R5): no thread has been dismissed at
 // or after it, so it names no row this log has written.
-func (s *server) dismissedAfterWritten(ctx context.Context, caller model.Actor, raw string, after *myRepliesCursor) error {
+func dismissedAfterWritten(ctx context.Context, tx pgx.Tx, login, raw string, after *myRepliesCursor, visibility []byte) error {
 	var reached bool
-	if err := s.deps.Store.Pool.QueryRow(ctx, myDismissedReachesQuery,
-		model.CanonicalLogin(caller.ID), after.at, after.thread).Scan(&reached); err != nil {
-		return fmt.Errorf("read the newest dismissal of %s: %w", caller.ID, err)
+	if err := tx.QueryRow(ctx, myDismissedReachesQuery, login, after.at, after.thread, visibility).Scan(&reached); err != nil {
+		return fmt.Errorf("read the newest dismissal of %s: %w", login, err)
 	}
 	if !reached {
 		return errorf(apicode.PositionInvalid,
