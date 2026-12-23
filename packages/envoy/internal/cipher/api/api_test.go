@@ -1626,8 +1626,9 @@ func TestCancelNamesTheSessionThatMadeTheRequest(t *testing.T) {
 		t.Fatalf("session B's cancel = %d %s, want 403 NOT_YOURS", status, body)
 	}
 	status, body = ts.session(t, key, enrollment, http.MethodPost, path, map[string]string{"session_id": "invalid session"})
-	if status != http.StatusBadRequest || decode[wireError](t, body).Code != "SESSION_ID_INPUT" {
-		t.Fatalf("invalid session on shared enrollment: cancel = %d %s, want 400 SESSION_ID_INPUT", status, body)
+	if refusal := decode[wireError](t, body); status != http.StatusBadRequest || refusal.Code != "SESSION_ID_INPUT" ||
+		!strings.Contains(string(body), "no whitespace or control character") || strings.Contains(string(body), "pod/") {
+		t.Fatalf("invalid session on shared enrollment: cancel = %d %s, want 400 SESSION_ID_INPUT describing the action rule", status, body)
 	}
 	status, body = ts.session(t, key, enrollment, http.MethodPost, path, map[string]string{"session_id": "session-a"})
 	if status != http.StatusOK || decode[stateBody](t, body).State != "cancelled" {
@@ -1751,8 +1752,9 @@ func TestGrantRevokeNamesTheSessionThatRequestedIt(t *testing.T) {
 		t.Fatalf("session B's revoke = %d %s, want 403 NOT_YOURS", status, body)
 	}
 	status, body = ts.session(t, key, enrollment, http.MethodPost, path, map[string]string{"session_id": "invalid session"})
-	if status != http.StatusBadRequest || decode[wireError](t, body).Code != "SESSION_ID_INPUT" {
-		t.Fatalf("invalid session on shared enrollment: revoke = %d %s, want 400 SESSION_ID_INPUT", status, body)
+	if refusal := decode[wireError](t, body); status != http.StatusBadRequest || refusal.Code != "SESSION_ID_INPUT" ||
+		!strings.Contains(string(body), "no whitespace or control character") || strings.Contains(string(body), "pod/") {
+		t.Fatalf("invalid session on shared enrollment: revoke = %d %s, want 400 SESSION_ID_INPUT describing the action rule", status, body)
 	}
 	status, body = ts.session(t, key, enrollment, http.MethodPost, path, map[string]string{"session_id": "session-a"})
 	if status != http.StatusOK {

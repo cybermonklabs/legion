@@ -34,11 +34,13 @@ type podPersonRig struct {
 	groups  *groupstest.Directory
 }
 
+var podPersonTestKey issuerTestKey
+
 func newPodPersonRig(t *testing.T) podPersonRig {
 	t.Helper()
 	svc := newService(t)
 	issuer := oidctest.New(t)
-	key := issuer.PublishKey(t, "central-key")
+	key := podPersonTestKey.publish(t, issuer, "central-key")
 	svc.Issuers = []oidc.NamedIssuer{{Name: podPersonIssuer, URL: issuer.URL()}}
 	pods, err := kubernetes.New(kubernetes.Config{Issuers: svc.Issuers})
 	if err != nil {
@@ -281,6 +283,24 @@ func TestNoCallerStatesAPersonsPodsSessionName(t *testing.T) {
 	pod := r.start(t, adaPerson, "agent-0", "pod-uid-one")
 	if got := r.sessionOf(t, pod.enr.ID); got != "pod/pod-uid-one" {
 		t.Fatalf("the pod enrolled under session %q, want pod/pod-uid-one", got)
+	}
+	if _, err := r.svc.Create(ctx, box, Enrollment{Kind: "session", RuntimeID: "box-1", Thumbprint: "tp-box-1", SessionID: str("ada-devbox")}); err != nil {
+		t.Fatalf("Create(ada's box, stating ada-devbox) = %v, want it enrolled", err)
+	}
+}
+
+// TestAnEnrolmentStatingAnUnusableSessionNameIsRefused: an enrolment refuses, ErrSessionInvalid,
+// a session name the token exchange refuses (exchange.ValidSession): one holding U+202E, a format
+// character that writes nothing visible, one holding whitespace and one holding a wildcard. The
+// control: the same box states a usable name and enrols.
+func TestAnEnrolmentStatingAnUnusableSessionNameIsRefused(t *testing.T) {
+	r := newPodPersonRig(t)
+	ctx := context.Background()
+	box := mintCredential(t, r.svc, str(adaPerson), nil, "devbox")
+	for _, name := range []string{"session\u202eb", "ada devbox", "ada-*"} {
+		if _, err := r.svc.Create(ctx, box, Enrollment{Kind: "session", RuntimeID: "box-1", Thumbprint: "tp-box-1", SessionID: str(name)}); !errors.Is(err, ErrSessionInvalid) {
+			t.Errorf("Create(ada's box, stating %q) = %v, want ErrSessionInvalid", name, err)
+		}
 	}
 	if _, err := r.svc.Create(ctx, box, Enrollment{Kind: "session", RuntimeID: "box-1", Thumbprint: "tp-box-1", SessionID: str("ada-devbox")}); err != nil {
 		t.Fatalf("Create(ada's box, stating ada-devbox) = %v, want it enrolled", err)
