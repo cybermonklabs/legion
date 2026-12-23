@@ -150,6 +150,7 @@ func (state *startupState) prepareServer() {
 				Events:         textVersionsEventsWake,
 				Released:       textVersionsReleasedWake,
 				StandbyRetry:   boot.SearchFillStandbyRetry,
+				ShortTestHold:  boot.SearchFillShortHold,
 				ReleaseTimeout: boot.SearchFillReleaseTimeout,
 			}); err != nil {
 				slog.Error("dispatch: start the keyword fill", "error", err)
@@ -289,6 +290,9 @@ func (state *startupState) serve() {
 			if err := database.MigrateDeferredIndexes(ctx); err != nil && ctx.Err() == nil {
 				slog.Error("dispatch: apply deferred index migrations", "error", err)
 			}
+			if boot.TestHooksEnabled {
+				slog.Info(deferredIndexBuildDoneLine)
+			}
 		}()
 	}
 	waitBackground := func() {
@@ -338,6 +342,8 @@ func listenDispatch(boot bootConfig) (net.Listener, error) {
 const announcerStartLine = "dispatch: starting the build announcer"
 
 const deferredIndexBuildLine = "dispatch: applying the deferred index migrations"
+
+const deferredIndexBuildDoneLine = "dispatch: deferred index migration pass ended"
 
 func (state *startupState) startAnnouncer() {
 	slog.Info(announcerStartLine)

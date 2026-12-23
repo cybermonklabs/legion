@@ -28,6 +28,8 @@ type expiringToken struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
+const personalTokenTestLifetime = 12 * time.Second
+
 func TestAPersonalTokensExpiryOnTheRunningServer(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -47,8 +49,8 @@ func TestAPersonalTokensExpiryOnTheRunningServer(t *testing.T) {
 		return token
 	}
 
-	expiry := expiryDatabaseNow(t, database).Add(30 * time.Second)
-	soon := minted(t, mint(t, map[string]any{"name": "expires in 30 seconds", "scopes": []string{model.ScopePerson}, "expires_at": expiry.Format(time.RFC3339Nano)}))
+	expiry := expiryDatabaseNow(t, database).Add(personalTokenTestLifetime)
+	soon := minted(t, mint(t, map[string]any{"name": "expires during the test", "scopes": []string{model.ScopePerson}, "expires_at": expiry.Format(time.RFC3339Nano)}))
 	if !soon.ExpiresAt.Equal(expiry) {
 		t.Errorf("the mint answered expires_at %s, want the %s it named", soon.ExpiresAt.Format(time.RFC3339Nano), expiry.Format(time.RFC3339Nano))
 	}

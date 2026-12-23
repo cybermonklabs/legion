@@ -13,20 +13,12 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The expiry notice's subject for the role these rows use, and the filter every notice matches,
-// spelled out rather than read from bus: these rows are the grant's preservation rows, which run at
-// a tree that has no expiry notice yet as well as at one that has, so they use only what both have
-// - natsgrant's sets, a raw subject, a plain publish and the stored-message read. The head's own
-// rows hold these strings to bus's (TestTheGrantRowsNameTheExpirySubjectBusWrites), so they cannot
-// drift from the subject the listener writes.
 const (
 	expiryNoticeRole     = "expiry-grant"
 	expiryNoticeSubject  = "notifications.envoy.kept.expired." + expiryNoticeRole
 	expiryNoticeSubjects = "notifications.envoy.kept.expired.>"
 )
 
-// seedEnvironment is a bus environment that names seed as the connection's nkey seed and nothing
-// else, so a bus client connects as that nkey user.
 func seedEnvironment(seed string) bus.ConnectOption {
 	return bus.WithEnvironment(func(name string) (string, bool) {
 		if name == bus.NkeySeedEnvVar {
@@ -36,8 +28,6 @@ func seedEnvironment(seed string) bus.ConnectOption {
 	})
 }
 
-// expiryGrantHub is a hub on the hub's image whose users hold the sets the expiry notice's grant
-// rows test, each by its nkey seed, with the stream a listener's user owns.
 type expiryGrantHub struct {
 	uri                                               string
 	owner                                             *bus.Client
@@ -45,11 +35,6 @@ type expiryGrantHub struct {
 	listenerHost, host, reader                        string
 }
 
-// startExpiryGrantHub starts an expiryGrantHub: the listener's (natsgrant.Listener), Dispatch's
-// (natsgrant.Dispatch), one session's (natsgrant.Session), the users every session on a host shares
-// (natsgrant.SessionPattern), the Legion daemon's (natsgrant.Daemon), an edge listener's
-// (natsgrant.Edge), a listener host's (natsgrant.ListenerHost) and a host's (natsgrant.Host), and a
-// reader of every notification topic of the test's own.
 func startExpiryGrantHub(t *testing.T) expiryGrantHub {
 	t.Helper()
 	var hub expiryGrantHub
@@ -132,8 +117,6 @@ func TestOnlyUsersOnTheListenersGrantWriteOrReadAnExpiryNotice(t *testing.T) {
 	})
 
 	t.Run("only the listener's, Dispatch's, a listener host's and a host's users publish on the subject", func(t *testing.T) {
-		// Subscribed after the first row, whose stored message the reader would otherwise count
-		// as a publish of this row's.
 		received, err := reader.SubscribeSync("notifications.>")
 		require.NoError(t, err)
 		require.NoError(t, reader.FlushWithContext(ctx))
@@ -144,10 +127,6 @@ func TestOnlyUsersOnTheListenersGrantWriteOrReadAnExpiryNotice(t *testing.T) {
 			require.Empty(t, refused, "the %s's user was refused its publish of %s", writer.name, subject)
 			require.Equal(t, []string{subject}, accepted, "the reader did not receive the %s's publish", writer.name)
 		}
-		// A session's and the daemon's users publish no notification topic at all, so the
-		// sentinel publishOutcome sends would be refused too: each refusal is read off its own
-		// connection instead, and the listener's publish afterwards is the first message the
-		// reader takes, which shows none of the refused ones reached it.
 		for _, other := range []struct{ name, seed string }{
 			{"a session", hub.session}, {"the sessions sharing a host", hub.shared}, {"the Legion daemon", hub.daemon}, {"an edge listener", hub.edge},
 		} {

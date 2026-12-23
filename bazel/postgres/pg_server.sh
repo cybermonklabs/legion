@@ -87,19 +87,6 @@ timing initdb "$began"
 started=$(now_us)
 printf '%s %s\n' "$server" "$started" >"$data.started"
 
-if [ "${1:-}" = --without-textsearch ]; then
-  shift
-  share="$TEST_TMPDIR/pg-$PORT-extension-files"
-  mkdir -p "$share/extension"
-  for control in "$bin"/../share/extension/*; do
-    name=${control##*/}
-    case "$name" in pg_textsearch.control|pg_textsearch--*) continue ;; esac
-    ln -s "$control" "$share/extension/$name"
-  done
-  test -r "$share/extension/vector.control"
-  set -- -c shared_preload_libraries= -c "extension_control_path=$share" "$@"
-fi
-
 exec "$bin/postgres" -D "$data" -p "$PORT" \
   -c listen_addresses=127.0.0.1 -c unix_socket_directories= \
   -c fsync=off -c full_page_writes=off -c synchronous_commit=off \

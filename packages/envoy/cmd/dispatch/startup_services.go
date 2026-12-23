@@ -203,6 +203,7 @@ func newDocumentService(boot bootConfig, serverURL string, built docs.Deps) (*do
 
 func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps {
 	built.Settle = boot.SettleDelay
+	built.SettlementResumePeriod = boot.SettlementResumePeriod
 	built.MarkWait = boot.MarkWait
 	built.UnrecordedMarkTTL = boot.UnrecordedMarkTTL
 	built.RoomQueryDeadline = boot.RoomQueryDeadline

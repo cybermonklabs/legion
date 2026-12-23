@@ -1906,17 +1906,6 @@ read in `dispatch`), plus `jq`, `curl` and `base64`; at a second reading, `gh` (
 cybermonklabs/legion), read of the hub StatefulSet and of the ConfigMaps its pods mount in `envoy`,
 with `--broker` read of that Deployment in its namespace, and what `daemon-release-gate.sh` needs.
 
-`legacy-subjects-gate.test.sh` proves every verdict behind a fake `kubectl`, a fake `curl`, a fake
-`gh` and a fake `daemon-release-gate.sh`, with each Job's log written in its own format, runs the
-Job's own script under `sh` behind a fake `nats`, and holds the old-form rule row by row. Each run
-of the test runs one group of its cases, `readings`, `facts`, `publishers` or `rules`, with the same
-command shape as `daemon-release-gate.test.sh` (`<group>`, `--groups`, exit 2 for none or an unknown
-one, and for any run while a `group_<name>` function of the file is one the list does not name),
-and the loop that runs every group, each alone, is
-`failed=0; for g in $(bash scripts/legacy-subjects-gate.test.sh --groups); do bash scripts/legacy-subjects-gate.test.sh "$g" || failed=1; done; [ "$failed" = 0 ]`.
-CI runs it as `//packages/envoy/scripts:legacy_subjects_gate_test` in a `test-x86_64` leg of
-`.github/workflows/ci.yaml`, with one shard for each group.
-
 ## Measuring search on a copy of the corpus
 
 Measure search against a copy of the production corpus in a `builds` Job as the evaluation account.
@@ -2176,7 +2165,6 @@ cross-build test. The Go two-build tests described below use Bazel outputs inste
 ```bash
 packages/envoy/scripts/dispatch-build-prepare.sh resolve <build>
 packages/envoy/scripts/dispatch-build-prepare.sh prepare <build> <dir>
-packages/envoy/scripts/dispatch-build-prepare.sh builder <build>
 ```
 
 `<build>` is `previous` (the commit `TWO_BUILDS_PREVIOUS` names, else the newest `legion-envoy-v*`

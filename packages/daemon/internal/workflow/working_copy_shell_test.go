@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// workingCopyShellArgs runs the rendered command with a shell function in place of jj. Its
-// NUL-separated output preserves every argument boundary and byte; no repository command runs.
 func workingCopyShellArgs(t *testing.T, command, workspace string) []string {
 	t.Helper()
 	cmd := exec.CommandContext(testwait.Context(t), "sh", "-c", `jj() { printf '%s\000' "$@"; }; `+command)
@@ -161,8 +159,6 @@ func TestJoinRepairSelectsRemoteBranchesNotTheirTags(t *testing.T) {
 	}{
 		{"first repair", branch, planTold{conflicts: conflicts}, true, 0, []string{branch, needC, needA}},
 		{"repair the join branch", branch, planTold{join: join, conflicts: conflicts}, true, 0, []string{join, needC, needA}},
-		// The task is still at the common base, so heads must choose the repaired join alone.
-		// The old command also succeeds here, but chooses the tag at main instead.
 		{"start from the repaired head", "main", planTold{join: join, conflicts: conflicts}, true, 1, []string{join}},
 		{"merge the join branch", branch, planTold{join: join, unmerged: true}, true, 0, []string{branch, join}},
 		{"first repair without tags", branch, planTold{conflicts: conflicts}, false, 0, []string{branch, needC, needA}},
@@ -171,7 +167,6 @@ func TestJoinRepairSelectsRemoteBranchesNotTheirTags(t *testing.T) {
 			t.Parallel()
 			run, clone, heads, _ := fixturegit.RemoteBranchFixture(t, tc.withTags, branch, join, needC, needA)
 			if tc.told.join == "" {
-				// Give @- its own sibling commit, so each parent must survive the repair.
 				run.Run(clone, "jj", "new", heads[branch])
 			}
 			text := joinToRepair("LEGION-208", tc.branch, clone, []string{"c", "a"}, tc.told)

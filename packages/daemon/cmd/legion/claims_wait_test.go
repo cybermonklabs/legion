@@ -1,9 +1,5 @@
 package main
 
-// Every `legion claims` command answers within its --wait bound: dispatch://INFRA-714 R10. A
-// suspend and a retry of a starting worker did not answer in 120 s and 300 s, and an operator with
-// no answer at all cannot tell a daemon that is working from one that is wedged.
-
 import (
 	"bytes"
 	"context"
@@ -19,8 +15,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// slowDaemon never answers the claims routes: it holds every request until the test ends, as a
-// daemon whose decision is behind a launch that takes minutes does.
 func slowDaemon(t *testing.T) string {
 	t.Helper()
 	held := make(chan struct{})
@@ -38,16 +32,11 @@ func slowDaemon(t *testing.T) string {
 	return parsed.Port()
 }
 
-// claimsAnswer is what one run of the legion command answered: its exit code and its streams.
 type claimsAnswer struct {
 	code      int
 	out, errb string
 }
 
-// answerOf runs args as the legion command and waits for it to exit with testwait.Receive. A
-// command its --wait never ends fails by what, and one a loaded machine makes slow passes: that
-// the call returns at all, refused with a reason naming its --wait bound, which it prints only
-// once that bound has run out, is what shows the --wait ended it.
 func answerOf(t *testing.T, what string, args []string) claimsAnswer {
 	t.Helper()
 	done := make(chan claimsAnswer, 1)

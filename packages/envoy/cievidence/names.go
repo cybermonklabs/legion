@@ -34,17 +34,8 @@ const (
 	DispatchDurable = "dispatch-ci-revisions"
 )
 
-// askKeyPrefix begins the key of each read request in BucketName.
 const askKeyPrefix = "ci.ask."
 
-// segmentSpelling writes one segment of a key or a subject: every key and subject the contract
-// builds joins its segments with '.', and a token must not be empty, so a '.' in a segment is
-// written '='. A GitHub repository name may begin with a dot, end with one or hold two in a row
-// (`sjawhar/.github`), and no GitHub owner, name, number or sha holds '=', so the spelling is
-// lossless: `foo.bar` and `foo_bar` keep distinct segments, and a segment without a dot is written
-// as it is. The rest guards against stray wildcard, space and slash characters, which no GitHub
-// name holds. GitHub's own subjects (contracts.SanitizeSubjectSegment) write '.' as '_', which
-// would give `foo.bar` and `foo_bar` one subject.
 var segmentSpelling = strings.NewReplacer(".", "=", "*", "_", ">", "_", " ", "_", "/", "_")
 
 // Segment is s as one segment of a key or a subject of the contract (segmentSpelling).
@@ -65,7 +56,6 @@ func AskKey(head Head) string {
 	return askKeyPrefix + head.segments()
 }
 
-// segments is head's owner, repository and SHA, each a Segment, joined by '.'.
 func (h Head) segments() string {
 	return Segment(h.Owner) + "." + Segment(h.Repo) + "." + Segment(h.SHA)
 }

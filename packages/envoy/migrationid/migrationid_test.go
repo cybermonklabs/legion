@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// set reads migration files named as a store's are, each file's version its leading digits, into
-// the map a loader hands Check.
 func set(t *testing.T, names ...string) map[int]string {
 	t.Helper()
 	versions := make(map[int]string, len(names))
@@ -53,8 +51,6 @@ func TestCheckRefusesAnIdentifierThatBreaksTheRule(t *testing.T) {
 			want:     "migration 0003_next.up.sql takes version 3: the numbered migrations ended at 2",
 		},
 		{
-			// 13 digits is a number, not a timestamp, so it is read as one of the sequence, and
-			// in a set whose numbers closed at 2 it is a number taken past the series.
 			name:     "a timestamp of thirteen digits",
 			versions: set(t, "0001_a.up.sql", "0002_b.up.sql", "2026103012000_short.up.sql"),
 			closedAt: 2,

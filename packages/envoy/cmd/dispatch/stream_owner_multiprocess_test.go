@@ -35,6 +35,7 @@ func TestADispatchServerChangesNoSettingOfAProvisionedStream(t *testing.T) {
 		t.Fatalf("private-projects stream before Dispatch starts: %v, want missing", err)
 	}
 	const shortWindow = time.Minute
+	const keeperPeriod = 2 * time.Second
 	original := bustest.SetStreamDuplicateWindow(t, js, shortWindow)
 	before := logStreamWitnessConfig(t, js, "before Dispatch starts")
 	if before.Config.Duplicates != shortWindow || original.Duplicates <= shortWindow {
@@ -44,7 +45,10 @@ func TestADispatchServerChangesNoSettingOfAProvisionedStream(t *testing.T) {
 	proxy := testnats.StartProxy(t, url)
 	first := testnats.WatchStreamWrites(t, url)
 	p := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{
-		NATSURL: proxy.URL(), SkipProvision: true, Env: map[string]string{"ENVOY_STREAM_MAX_BYTES": "1048576"},
+		NATSURL: proxy.URL(), SkipProvision: true, Env: map[string]string{
+			"ENVOY_STREAM_MAX_BYTES":           "1048576",
+			"DISPATCH_TEST_STREAM_KEEP_PERIOD": keeperPeriod.String(),
+		},
 	})
 	p.waitHealthy(t)
 	project := uniqueProjectKey(t, "STR")
@@ -69,6 +73,7 @@ func TestADispatchServerChangesNoSettingOfAProvisionedStream(t *testing.T) {
 	p.waitForHealth(t, 30*time.Second, "nats true after the proxy is restored", func(health healthBody) bool {
 		return health.OK && health.NATS != nil && *health.NATS
 	})
+	time.Sleep(2*keeperPeriod + time.Second)
 
 	keyB, _ := p.createIssueIn(t, project, "Issue B", "Written after NATS restarts.")
 	seqB := waitForStreamWitnessIssue(t, js, seqA, keyB)

@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// heldRoot is LEGION-208 held from implementing for its task a, which its owner stopped before
-// its implementer began a turn, with no pull request: the shape of the root of
-// dispatch://INFRA-3570, whose person answered "Close it". The implementer's claim stands,
-// launched and never in a turn; the
-// tree's architect, whose turns are the architect's and no worker's, has had one.
 func heldRoot(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -37,9 +32,6 @@ func heldRoot(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 	return pool, engine, held
 }
 
-// seedClaimTurn records the claim of role on issue, launched and ready, and where column names
-// one of the two stamps of a turn's start (claims.last_turn_start, claims.turn_started_at), a turn
-// of its agent began at stepClock.
 func seedClaimTurn(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role, column string) {
 	t.Helper()
 	token := treeRoleToken(t, issue, role)
@@ -57,8 +49,6 @@ func seedClaimTurn(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Ro
 	}
 }
 
-// branchesRead is the close_root route's read of GitHub where each of branches holds no commit
-// main lacks and no open pull request.
 func branchesRead(branches ...string) *intake.HeldRead {
 	read := &intake.HeldRead{}
 	for _, branch := range branches {

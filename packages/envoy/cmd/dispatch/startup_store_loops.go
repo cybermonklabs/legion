@@ -58,11 +58,7 @@ func (startup *startupState) startStoreLoops() {
 	go api.RunPriorityMembersFieldsFill(ctx, database)
 	go api.RunPriorityMembersOrderFill(ctx, database)
 	go mergewindow.RunJournalPrune(ctx, database.Pool, slog.Default())
-	if interval := boot.SettlementResumeInterval; interval > 0 {
-		go documentService.RunSettlementResumptionEvery(ctx, settlementResumptionLeases, interval)
-	} else {
-		go documentService.RunSettlementResumption(ctx, settlementResumptionLeases)
-	}
+	go documentService.RunSettlementResumption(ctx, settlementResumptionLeases)
 	runRoomSync := documentService.RegisterRoomSync(listenerHub)
 	go runRoomSync(ctx)
 	go documentService.RunSchemaAdmission(ctx)

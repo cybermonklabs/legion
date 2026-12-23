@@ -10,6 +10,7 @@ load(":planted_migration_builds.bzl", "dispatch_planted_migration_builds")  # ke
 load(":test_parts.bzl", "dispatch_test_parts")  # keep
 
 # gazelle:build_tags basebuild
+# gazelle:build_tags bazel
 # gazelle:build_tags e2e
 # gazelle:build_tags memory
 # gazelle:build_tags multiprocess
@@ -20,8 +21,7 @@ load(":test_parts.bzl", "dispatch_test_parts")  # keep
 
 # keep
 EVENT_STORE = [
-    "TestDispatchAppliesTheEventStoreAtBoot",
-    "TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository",
+    "TestDispatchEventStore",
 ]
 
 # keep
@@ -480,14 +480,19 @@ _DISPATCH_TEST_PARTS = [
             size = "small",
             timeout = "short",
             of = "dispatch_test",
-            data = [":dispatch_test_plain"],
-            deadline = 60,
-            env = {"ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY])},
-            services = [
-                "postgres_without_textsearch",
-                "postgres_without_textsearch_preload",
+            data = [
+                ":dispatch_test_plain",
+                "//bazel/postgres",
+                "//bazel/postgres:bin_postgres",
             ],
-            shared = True,
+            deadline = 60,
+            env = {
+                "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+                "DISPATCH_TEST_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
+                "ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY]),
+            },
+            gotags = ["bazel"],
+            services = ["postgres"],
         ),
     ),
     dict(

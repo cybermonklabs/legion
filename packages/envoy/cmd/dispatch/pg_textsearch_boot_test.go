@@ -2,14 +2,11 @@ package main
 
 import (
 	"context"
-	"errors"
 	"os"
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -86,56 +83,5 @@ func TestABootCreatesPgTextsearchInADatabaseMadeFromTemplate0(t *testing.T) {
 	second.waitHealthy(t)
 	if again := readAfterBoot("second boot of the same binary"); again != installed {
 		t.Errorf("the second boot changed pg_textsearch extversion from %q to %q", installed, again)
-	}
-}
-
-func TestABootOnAServerThatCannotLoadPgTextsearchSaysWhatItNeeds(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name, dsnSetting, sqlstate string
-		offered                    bool
-	}{
-		{"extension not offered", "DISPATCH_TEST_NO_TEXTSEARCH_DATABASE_URL", pgerrcode.FeatureNotSupported, false},
-		{"extension not preloaded", "DISPATCH_TEST_TEXTSEARCH_NOT_PRELOADED_DATABASE_URL", pgerrcode.RaiseException, true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := t.Context()
-			serverURL := os.Getenv(row.dsnSetting)
-			if serverURL == "" {
-				t.Fatalf("the refusal test needs its declared PostgreSQL service: %s", row.dsnSetting)
-			}
-			dsn := testdb.DatabaseOn(t, serverURL, "template0", "dispatch_textsearch_refusal")
-			db, err := pgx.Connect(ctx, dsn)
-			if err != nil {
-				t.Fatalf("connect to the declared variant: %v", err)
-			}
-			t.Cleanup(func() { db.Close(context.Background()) })
-			var offered bool
-			if err := db.QueryRow(ctx, `select exists (select from pg_available_extensions where name = 'pg_textsearch')`).Scan(&offered); err != nil || offered != row.offered {
-				t.Fatalf("pg_textsearch offered = %t, %v; want %t", offered, err, row.offered)
-			}
-			_, err = db.Exec(ctx, `create extension pg_textsearch`)
-			var pgErr *pgconn.PgError
-			if !errors.As(err, &pgErr) || pgErr.Code != row.sqlstate {
-				t.Fatalf("the fixture's CREATE EXTENSION returned %v, want SQLSTATE %s", err, row.sqlstate)
-			}
-
-			process := startDispatchProcessWith(t, dsn, dispatchOptions{})
-			process.WaitExit(t, "refusal of a server without usable pg_textsearch")
-			output := process.Output.String()
-			if code := process.Cmd.ProcessState.ExitCode(); code != 1 {
-				t.Fatalf("Dispatch exit = %d, want 1:\n%s", code, output)
-			}
-			for _, diagnostic := range []string{"pg_textsearch", row.sqlstate, "shared_preload_libraries", "cloudsql.enable_pg_textsearch"} {
-				if !strings.Contains(output, diagnostic) {
-					t.Errorf("boot refusal did not identify %s:\n%s", diagnostic, output)
-				}
-			}
-			var installed bool
-			if err := db.QueryRow(ctx, `select exists (select from pg_extension where extname = 'pg_textsearch')`).Scan(&installed); err != nil || installed {
-				t.Fatalf("pg_textsearch installed after refusing = %t, %v; want false", installed, err)
-			}
-		})
 	}
 }

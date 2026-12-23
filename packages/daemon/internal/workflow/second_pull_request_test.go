@@ -17,10 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The replay of an incident, in a neutral repository: replayIssue is a root of acme/deploy on the
-// default plan, the plan of one task the step runs' upgrade gives a run with no plan rows (seedAt).
-// GitHub held acme/deploy#3654 from replayBranch onto main, then the draft acme/deploy#3955 from that
-// branch onto a scratch base.
 const (
 	replayIssue  = "LEGION-1276"
 	replayRepo   = "acme/deploy"
@@ -51,8 +47,6 @@ func replayLinks(seq int64, status string, numbers ...int) intake.DispatchIssue 
 		Links: links, LinksKnown: true}
 }
 
-// pullRequestSetOf is each pull request of key's set as the record reads it
-// (record.Store.PullRequestSetsOf), as owner/name#number, in its order.
 func pullRequestSetOf(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	t.Helper()
 	var sets map[string][]record.PullRequest
@@ -67,8 +61,6 @@ func pullRequestSetOf(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	return names
 }
 
-// storedPullRequest is pull request number of repo as the record reads it by its repository and
-// number, nil where it holds no row of it.
 func storedPullRequest(t *testing.T, pool *pgxpool.Pool, repo string, number int) *record.PullRequest {
 	t.Helper()
 	var pr *record.PullRequest
@@ -79,7 +71,6 @@ func storedPullRequest(t *testing.T, pool *pgxpool.Pool, repo string, number int
 	return pr
 }
 
-// mergeOf is the pull request of key's merge (record.Store.MergePullRequest).
 func mergeOf(t *testing.T, pool *pgxpool.Pool, key string) *record.PullRequest {
 	t.Helper()
 	var merge *record.PullRequest

@@ -60,17 +60,12 @@ var _ = declareRoute(routeDecl{
 		contracts.IssueTitleMax, contracts.MaxIssueAdvances, parentDepthCap,
 		routeDescriptionNumbers.Sprintf("%d", pmdoc.MaxDocumentElements), pmdoc.MaxDocumentBytes>>20,
 	),
-	Handler:   (*server).createIssue,
-	Successor: successorIs(http.MethodPost, "/issues"),
-	// The issue create is the one write of a project's own objects whose project its address
-	// does not name: createIssue reads it from the body and makes the check itself.
+	Handler:    (*server).createIssue,
+	Successor:  successorIs(http.MethodPost, "/issues"),
 	WriteClass: scopeProjectInBody,
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: model.Issue{}, Request: createIssueInput{}, Advice: writeAdvice{},
-		// A ref whose external issue already has a Dispatch issue answers that issue, 200.
 		Also: []routeAnswer{{Status: http.StatusOK, Body: model.Issue{}}},
-		// A 409 is a possible duplicate, or a create under a closed parent that a closed issue of a
-		// project DISPATCH_PARENT_STATUS_RULE_PROJECTS lists holds (parent_status_rule.go).
 		Refusals: []routeAnswer{
 			{Status: http.StatusConflict, Body: issueDuplicateError{}},
 			{Status: http.StatusConflict, Body: parentStatusConflictBody{}},

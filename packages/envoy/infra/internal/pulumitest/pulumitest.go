@@ -37,12 +37,9 @@ const localRun = "From the repository root, build the listener image, then the h
 	"  ENVOY_SMOKE_HELD_PORT_IMAGE=legion-envoy-smoke-heldport:local " +
 	"ENVOY_INFRA_DOCKER_PLUGIN=/tmp/" + dockerPluginTarball + " " +
 	"go test -count=1 -tags pulumilive -v -timeout 15m ./host/\n" +
-	"-count=1 because go's test cache cannot see the image behind a fixed tag, and would " +
-	"replay a cached PASS against an image that had since changed. In CI, a test-x86_64 leg of " +
-	".github/workflows/ci.yaml builds both images (//packages/envoy:smoke_image and " +
-	"//packages/envoy/infra/host/heldportwrapper:heldport_image), fetches the plugin " +
-	"(.github/actions/install-docker-plugin) and runs the tests as " +
-	"//packages/envoy/infra/host:host_pulumilive_test"
+	"-count=1 because go's test cache cannot see the image behind a fixed tag. " +
+	"Under Bazel, //packages/envoy/infra/host:host_pulumilive_test loads its own image and runs " +
+	"the declared Go SDK, Pulumi CLI and provider plugins."
 
 // DockerPluginVersion is the docker provider plugin the live programs pin, and so the version of
 // the tarball DockerPluginEnv names. The `pulumi-docker` row of .github/ci-tools.yaml carries that
@@ -66,9 +63,8 @@ func HeldPortImage(t testing.TB) string {
 	return image
 }
 
-// DockerPluginEnv names the docker provider plugin tarball, DockerPluginVersion for this machine's
-// platform, that the test binary installs into its own PULUMI_HOME. The live programs pin that
-// version, so the CLI loads it from there and never downloads a plugin itself.
+// DockerPluginEnv names the Docker provider input the tests install in their own PULUMI_HOME.
+// Bazel passes the binary's runfile path. For direct go test, pass the release tarball.
 const DockerPluginEnv = "ENVOY_INFRA_DOCKER_PLUGIN"
 
 var (
@@ -121,23 +117,29 @@ func pulumiHome(t testing.TB) string {
 }
 
 func newHome() (string, error) {
-	tarball := os.Getenv(DockerPluginEnv)
-	if tarball == "" {
-		return "", errors.New(DockerPluginEnv + " is unset: it names the docker provider plugin " +
-			"tarball the tests install, so the pulumi CLI never downloads one unchecked.\n" + localRun)
+	source := os.Getenv(DockerPluginEnv)
+	if source == "" {
+		return "", errors.New(DockerPluginEnv + " is unset: it names the pinned Docker provider " +
+			"that the tests install.\n" + localRun)
 	}
-	if !strings.Contains(filepath.Base(tarball), "-v"+DockerPluginVersion+"-") {
-		return "", fmt.Errorf("%s=%s is not the docker provider plugin v%s the live programs pin, so the "+
-			"pulumi CLI would download that one unchecked.\n%s", DockerPluginEnv, tarball, DockerPluginVersion, localRun)
+	versionedName := filepath.Base(source)
+	if runfiles := os.Getenv("TEST_SRCDIR"); runfiles != "" && !filepath.IsAbs(source) {
+		// The repository rule extracts the binary into a versioned directory.
+		source = filepath.Join(runfiles, source)
+		versionedName = filepath.Base(filepath.Dir(source))
+	}
+	if !strings.Contains(versionedName, "-v"+DockerPluginVersion+"-") {
+		return "", fmt.Errorf("%s=%s is not the Docker provider v%s the live programs pin.\n%s",
+			DockerPluginEnv, source, DockerPluginVersion, localRun)
 	}
 	dir, err := os.MkdirTemp("", "envoy-infra-pulumi-home-")
 	if err != nil {
 		return "", fmt.Errorf("make the tests' PULUMI_HOME: %w", err)
 	}
-	install := exec.Command("pulumi", "plugin", "install", "resource", "docker", "v"+DockerPluginVersion, "--file", tarball)
+	install := exec.Command("pulumi", "plugin", "install", "resource", "docker", "v"+DockerPluginVersion, "--file", source)
 	install.Env = append(os.Environ(), "PULUMI_HOME="+dir, "PULUMI_SKIP_UPDATE_CHECK=true")
 	if out, err := install.CombinedOutput(); err != nil {
-		return dir, fmt.Errorf("install the docker plugin from %s=%s: %v\n%s", DockerPluginEnv, tarball, err, out)
+		return dir, fmt.Errorf("install the Docker provider from %s=%s: %v\n%s", DockerPluginEnv, source, err, out)
 	}
 	return dir, nil
 }

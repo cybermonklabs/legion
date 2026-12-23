@@ -62,7 +62,8 @@ type bootConfig struct {
 	BlockIndexTestWake         bool
 	CursorFillBatchSize        int
 	SettleDelay                time.Duration
-	SettlementResumeInterval   time.Duration
+	SettlementResumePeriod     time.Duration
+	StreamKeepPeriod           time.Duration
 	MarkWait                   time.Duration
 	UnrecordedMarkTTL          time.Duration
 	RoomQueryDeadline          clock.Deadline
@@ -79,6 +80,7 @@ type bootConfig struct {
 	CIReconcileAtStart         bool
 	CIReconcilePassDeadline    clock.Deadline
 	IntakeTakeDeadline         clock.Deadline
+	DeliveryShortHolds         bool
 	RedeliveryInterval         time.Duration
 	DeliveryReconcileInterval  time.Duration
 	ParentPullRequestReadEvery time.Duration
@@ -94,6 +96,7 @@ type bootConfig struct {
 	SearchFillLockTimeout      time.Duration
 	BootRepairRetry            time.Duration
 	SearchFillStandbyRetry     time.Duration
+	SearchFillShortHold        bool
 	SearchIndexBackground      bool
 	SearchIndexRetry           time.Duration
 	HTTPDrain                  time.Duration
