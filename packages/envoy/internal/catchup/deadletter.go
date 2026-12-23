@@ -3,8 +3,6 @@ package catchup
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,13 +24,14 @@ import (
 // no Nats-Msg-Id, conditional on the subject's last sequence (storeDeadLetter), and holds the
 // notice's subject and a 128-bit nonce before the notice is first published. The notice is a
 // write of an envelope on the sender's direct subject, conditional on that subject's last sequence,
-// whose Nats-Msg-Id is the nonce the stored record holds, read from that record for every publish
-// (publishNotice), so however many times a refusal is sent, on any replica, the sender holds one
-// notice; and since the nonce is drawn at random and kept in a subject no session publishes on, no
-// session can take the notice's id first. Both writes go on the replica's pinned connection, each
-// goes through the guard (createIfAbsent) where its subject holds no value, and each is refused
-// before it is sent where it encodes past its declared maximum
-// (listenerwire.CatchupDeadLetterRecordMaxBytes, CatchupDeadLetterNoticeEnvelopeMaxBytes).
+// whose Nats-Msg-Id and envelope event_id are the nonce the stored record holds, read from that
+// record for every publish (publishNotice), so however many times a refusal is sent, on any
+// replica, the sender holds one notice; and since the nonce is drawn at random and kept in a
+// subject no session publishes on, no session can take either of the notice's ids first. Both
+// writes go on the replica's pinned connection, each goes through the guard (createIfAbsent) where
+// its subject holds no value, and each is refused before it is sent where it encodes past its
+// declared maximum (listenerwire.CatchupDeadLetterRecordMaxBytes,
+// CatchupDeadLetterNoticeEnvelopeMaxBytes).
 
 const (
 	// deadLetterOperationWait bounds one dead letter's request, its reads, writes and notice
@@ -442,15 +441,17 @@ func (s *Service) noticeAt(ctx context.Context, seq uint64, letter listenerwire.
 // (cmd/listener, keptRoleDeadLetter): an envelope from source
 // listenerwire.CatchupDeadLetterNoticeSource on record's notice subject, with no source_session of
 // its own, under the dedupe key listenerwire.CatchupDeadLetterDedupeKey of the recipient's
-// session and context and the copy's publication digest, whose event id is derived from that key,
-// so every publish of it names one event. Its source_event_id names the refused message's
-// envelope, eventID, where that is at most listenerwire.CatchupDeadLetterSourceEventIDMaxBytes,
-// and the copy's digest where the copy names none, a longer one or one of white space alone, which
-// Validate refuses as a source_event_id though the envelope schema admits it as an event_id, so
-// the largest legal notice encodes at listenerwire.CatchupDeadLetterNoticeEnvelopeMaxBytes and
-// every notice validates; its payload is the record's listenerwire.CatchupDeadLetterNotice: the
-// refused message's identity, its recipient and why, and no copy of its payload. issued_at is now,
-// the service's clock at the publish.
+// session and context and the copy's publication digest. Its event_id is the record's nonce, the
+// Nats-Msg-Id every publish of the notice is sent under, so the sender's host takes every publish
+// of it, one the stream stores again after a restore among them, as one event, and no session can
+// take that id first, as it could one derived from what the notice names. Its source_event_id
+// names the refused message's envelope, eventID, where that is at most
+// listenerwire.CatchupDeadLetterSourceEventIDMaxBytes, and the copy's digest where the copy names
+// none, a longer one or one of white space alone, which Validate refuses as a source_event_id
+// though the envelope schema admits it as an event_id, so the largest legal notice encodes at
+// listenerwire.CatchupDeadLetterNoticeEnvelopeMaxBytes and every notice validates; its payload is
+// the record's listenerwire.CatchupDeadLetterNotice: the refused message's identity, its recipient
+// and why, and no copy of its payload. issued_at is now, the service's clock at the publish.
 func noticeEnvelope(record listenerwire.CatchupDeadLetterRecord, eventID string, now time.Time) (listenerwire.Envelope, error) {
 	key, err := listenerwire.CatchupDeadLetterDedupeKey(record.RecipientSessionID, record.RecipientContextID, record.PublicationDigest)
 	if err != nil {
@@ -469,12 +470,11 @@ func noticeEnvelope(record listenerwire.CatchupDeadLetterRecord, eventID string,
 	if err != nil {
 		return listenerwire.Envelope{}, fmt.Errorf("encode the dead letter's notice on %s: %w", record.NoticeSubject, err)
 	}
-	keyed := sha256.Sum256([]byte(key))
 	if len(eventID) > listenerwire.CatchupDeadLetterSourceEventIDMaxBytes || strings.TrimSpace(eventID) == "" {
 		eventID = record.PublicationDigest
 	}
 	letter := listenerwire.Envelope{
-		EventID:        hex.EncodeToString(keyed[:16]),
+		EventID:        record.NoticeNonce,
 		Source:         listenerwire.CatchupDeadLetterNoticeSource,
 		SourceEventID:  eventID,
 		Topic:          record.NoticeSubject,

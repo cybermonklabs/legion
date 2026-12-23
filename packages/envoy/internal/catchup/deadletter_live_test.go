@@ -218,7 +218,8 @@ func (c *contextClient) letterKey(digest string) string {
 }
 
 // oneNotice fails the test unless subject holds exactly one notice of the context's dead letter
-// letter, published under the nonce that letter holds, and returns it.
+// letter, published under the nonce that letter holds as its Nats-Msg-Id and its envelope's
+// event_id, and returns it.
 func (c *contextClient) oneNotice(what, subject string, letter storedLetter) notice {
 	c.t.Helper()
 	notices := c.r.notices(subject, c.letterKey(letter.record.PublicationDigest))
@@ -227,6 +228,9 @@ func (c *contextClient) oneNotice(what, subject string, letter storedLetter) not
 	}
 	if got := notices[0]; got.msgID != letter.record.NoticeNonce {
 		c.t.Errorf("%s: the notice at %d was published under the Nats-Msg-Id %q, want the nonce %q its stored record at %d holds", what, got.seq, got.msgID, letter.record.NoticeNonce, letter.seq)
+	}
+	if got := notices[0]; got.envelope.EventID != letter.record.NoticeNonce {
+		c.t.Errorf("%s: the notice at %d carries the event_id %q, want the nonce %q its stored record at %d holds", what, got.seq, got.envelope.EventID, letter.record.NoticeNonce, letter.seq)
 	}
 	return notices[0]
 }
@@ -673,6 +677,46 @@ func TestTheSenderHoldsOneNoticeAfterDroppedAcknowledgementsAndARestart(t *testi
 		t.Errorf("the refusal sent to the restarted service was answered %d, want the stored record's %d", recordSeq, letter.seq)
 	}
 	c.oneNotice("after the restart", letterNotice, oneLetter("after the restart"))
+}
+
+// A notice the stream stores again carries the stored record's nonce as its event_id, as its first
+// publish does, so the sender's host takes the two as one event: ENVOY_NOTIFICATIONS is archived
+// once the dead letter is durable, before its notice is sent, and the notice then lands under the
+// record's nonce. A restore from that archive keeps the record and loses the notice, and with it
+// the stream's record of its Nats-Msg-Id; the refusal sent again to a replica started after the
+// restore answers the restored record, and the notice is stored again under the nonce read from it.
+func TestANoticeStoredAgainAfterARestoreCarriesItsRecordsNonceAsItsEventID(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	held := newNoticeHold()
+	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{NoticePublishing: held.hook}})
+	c := r.contextOf(1, rigSession, 0)
+	seq, digest := r.letterCopy(c.ctx, "", "a refused message")
+	answers := askAsync[listenerwire.CatchupDeadLetterAnswer](c, listenerwire.CatchupVerbDeadLetter, encode(t, refusal(seq)))
+	testwait.Receive(t, "the dead letter's notice to come due", held.arrived)
+	archive := notificationsArchive(t, r)
+	close(held.proceeds)
+	got := testwait.Receive(t, "the dead letter's answer", answers)
+	if got.err != nil {
+		t.Fatalf("the dead letter's answer: %v", got.err)
+	}
+	recordSeq := stored(t, "the dead letter", got.answer.Result, got.answer.Refusal)
+	letters := lettersOf(c.deadLetters(), digest)
+	if len(letters) != 1 || letters[0].seq != recordSeq {
+		t.Fatalf("the dead letters of the copy are at %v, want one at the answered %d", letterSeqs(letters), recordSeq)
+	}
+	letter := letters[0]
+	c.oneNotice("the notice's first publish", letterNotice, letter)
+
+	stopReplica(t, a)
+	restoreNotificationsFrom(t, r, archive, 1)
+	if kept := r.notices(letterNotice, c.letterKey(digest)); len(kept) != 0 {
+		t.Fatalf("the restore from the archive taken before the notice was sent left %d notices on %s, want none", len(kept), letterNotice)
+	}
+	r.start("b", 1, replicaConfig{})
+	if again := c.deadLettered(refusal(seq)); again != letter.seq {
+		t.Errorf("the refusal sent again after the restore was answered %d, want the restored record's %d", again, letter.seq)
+	}
+	c.oneNotice("the notice stored again after the restore", letterNotice, letter)
 }
 
 // A notice whose nonce another message took first is stored under a new record's nonce: before the
