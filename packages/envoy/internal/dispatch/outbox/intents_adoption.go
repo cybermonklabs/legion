@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // owedAttempt is one pending attempt a build before the delivery intents left with no intent of
@@ -17,7 +18,8 @@ import (
 // the mention's own mode, which keys every send of a mention (empty for a message), and
 // eventOwner is the ordering owner key of the post's event, "" where that event names no owner
 // or was not found (an ownerless event's intents are ordered under agent:<addressee>, as the
-// writers order them).
+// writers order them). listIssue and listDocument name a mention's comment list, the comment's
+// issue or document, and neither for a message.
 type owedAttempt struct {
 	postKind      string
 	postID        string
@@ -29,6 +31,8 @@ type owedAttempt struct {
 	eventID       *int64
 	eventSeq      *int64
 	eventOwner    *string
+	listIssue     *string
+	listDocument  *string
 }
 
 // intent is the delivery_intents row the attempt owes: its post, target and attempt, the
@@ -119,7 +123,7 @@ func (o *Outbox) adoptOldBuildAttempts(ctx context.Context, hold fence) (done ad
 				"instance", o.instance, "post", attempt.postID, "attempt", attempt.attempt, "error", err)
 			continue
 		}
-		mine, took, err := o.adoptAttempt(ctx, intent)
+		mine, took, err := o.adoptAttempt(ctx, intent, store.OwnerOf(attempt.listIssue, attempt.listDocument))
 		if err != nil {
 			return done, false, err
 		}
@@ -152,7 +156,7 @@ func (o *Outbox) readOwedAttempts(ctx context.Context) ([]owedAttempt, error) {
 	rows, err := o.deps.intentStore().Pool.Query(ctx, `
 		(
 			select 'comment', d.comment_id::text, d.target, d.attempt, d.delivery, m.delivery,
-			       false, ev.id, ev.seq, ev.owner, d.created_at
+			       false, ev.id, ev.seq, ev.owner, c.issue_key, c.artifact_id::text, d.created_at
 			from comment_deliveries d
 			join comment_mentions m on m.comment_id = d.comment_id and m.target = d.target
 			join comments c on c.id = d.comment_id
@@ -181,7 +185,7 @@ func (o *Outbox) readOwedAttempts(ctx context.Context) ([]owedAttempt, error) {
 		(
 			select case when m.broadcast_id is null then 'message' else 'broadcast' end,
 			       m.id::text, m.target, d.attempt, d.delivery, '',
-			       `+model.ConnectedOnlySQL+`, ev.id, ev.seq, ev.owner, d.created_at
+			       `+model.ConnectedOnlySQL+`, ev.id, ev.seq, ev.owner, null::text, null::text, d.created_at
 			from message_deliveries d
 			join messages m on m.id = d.message_id
 			left join lateral (
@@ -200,7 +204,7 @@ func (o *Outbox) readOwedAttempts(ctx context.Context) ([]owedAttempt, error) {
 			order by d.created_at
 			limit $2
 		)
-		order by 11
+		order by 13
 		limit $2
 	`, contracts.DeliveryDuplicateWindow.Seconds(), batchSize)
 	if err != nil {
@@ -210,7 +214,7 @@ func (o *Outbox) readOwedAttempts(ctx context.Context) ([]owedAttempt, error) {
 		var owed owedAttempt
 		var created time.Time
 		err := row.Scan(&owed.postKind, &owed.postID, &owed.target, &owed.attempt, &owed.delivery, &owed.mode,
-			&owed.connectedOnly, &owed.eventID, &owed.eventSeq, &owed.eventOwner, &created)
+			&owed.connectedOnly, &owed.eventID, &owed.eventSeq, &owed.eventOwner, &owed.listIssue, &owed.listDocument, &created)
 		return owed, err
 	})
 }
@@ -238,17 +242,30 @@ var owedMessageAttemptSQL = model.OwedMessageAttemptSQL("d", "$1")
 // and every sender of an older build reads the attempt as held. It writes nothing when the
 // attempt is no longer owed, when another pass adopted it first, or when the hold is no longer
 // this process's, which mine = false reports; took says whether this call wrote the intent.
-func (o *Outbox) adoptAttempt(ctx context.Context, intent model.DeliveryIntent) (mine, took bool, err error) {
+//
+// It waits for no row inside its transaction. It takes the attempt row skip locked, so a row
+// another sender holds now is adopted by a later pass. A mention's claim raises its list's
+// watermark row at the commit (comment_list_mark), so a mention of list is adopted in a
+// transaction that holds the list's owner and watermark row from before it begins, as the relay's
+// writers of a list's attempts hold them (renewHeldCommentList); a message's attempt fires no such
+// trigger, and its statement runs alone. list is nil for a message.
+func (o *Outbox) adoptAttempt(ctx context.Context, intent model.DeliveryIntent, list *store.Owner) (mine, took bool, err error) {
 	where, claimed := `d.comment_id = $4 and d.target = $5 and d.attempt = $6`, `comment_deliveries`
 	if intent.PostKind != model.IntentPostComment {
 		where, claimed = `d.message_id = $4 and d.attempt = $6`, `message_deliveries`
 	}
 	var adopted bool
-	err = o.deps.intentStore().Pool.QueryRow(ctx, `
+	adopt := func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
 		with hold as (
 			select exists (
 				select 1 from duty_holds where name = $1 and holder = $2 and expires_at > now()
 			) as mine
+		),
+		free as (
+			select 1 from `+claimed+` d
+			where `+where+` and d.state = 'pending'
+			for no key update of d skip locked
 		),
 		claim as (
 			update `+claimed+` d
@@ -257,6 +274,7 @@ func (o *Outbox) adoptAttempt(ctx context.Context, intent model.DeliveryIntent) 
 			  and d.state = 'pending'
 			  and `+model.DeliveryClaimFreeRowSQL("d")+`
 			  and (select mine from hold)
+			  and exists (select 1 from free)
 			  and not exists (
 			      select 1 from delivery_intents i
 			      where i.post_kind = $3 and i.post_id = $4 and i.target = $5 and i.attempt = $6
@@ -272,11 +290,28 @@ func (o *Outbox) adoptAttempt(ctx context.Context, intent model.DeliveryIntent) 
 		)
 		select (select mine from hold), exists (select 1 from adopted)
 	`,
-		publisherHold, o.instance,
-		intent.PostKind, intent.PostID, intent.Target, intent.Attempt,
-		intent.EventID, intent.EventOwner, intent.EventSeq,
-		intent.Addressee, intent.Reason, intent.Delivery, intent.ConnectedOnly, intent.DedupeID,
-	).Scan(&mine, &adopted)
+			publisherHold, o.instance,
+			intent.PostKind, intent.PostID, intent.Target, intent.Attempt,
+			intent.EventID, intent.EventOwner, intent.EventSeq,
+			intent.Addressee, intent.Reason, intent.Delivery, intent.ConnectedOnly, intent.DedupeID,
+		).Scan(&mine, &adopted)
+	}
+	pool := o.deps.intentStore().Pool
+	if list == nil {
+		err = adopt(pool)
+	} else {
+		named, name := o.testHookNamed(ctx, AdoptionApplicationName)
+		err = pool.RunHolding(named, pgx.TxOptions{}, []store.HoldStep{store.HoldOwners(*list).AwaitingCommentWatermarks(*list)},
+			func(tx pgx.Tx) error {
+				if err := nameTransaction(ctx, tx, name); err != nil {
+					return err
+				}
+				if err := store.LockOwners(ctx, tx, *list); err != nil {
+					return err
+				}
+				return adopt(tx)
+			})
+	}
 	if err != nil {
 		return false, false, fmt.Errorf("adopt the delivery attempt %s %s/%d an older build left: %w",
 			intent.PostKind, intent.PostID, intent.Attempt, err)

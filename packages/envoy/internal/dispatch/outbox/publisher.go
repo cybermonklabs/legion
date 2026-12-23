@@ -129,6 +129,12 @@ type Deps struct {
 	// caller there would have a renewal wait behind a batch's statement. Nil reads on Store, as
 	// this package's tests do, whose two stores are one pool.
 	IntentStore *store.Store
+	// TestHooksEnabled and TestBootID are the API server's (api.Deps): under the test hooks each
+	// transaction of the claim renewal and of the adoption names itself its prefix's invocation
+	// (RenewalApplicationName, AdoptionApplicationName, store.TestHookName), as the relay's own
+	// writers do, so a test tells their waits apart.
+	TestHooksEnabled bool
+	TestBootID       string
 	// PublishFailures counts a destination of a publish attempt that did not reach it, by
 	// reason (countPublishFailure), and RoleForwardsHeld a role forward its holder's resolution
 	// held pending, an event's or an expired copy's, by that holder's state

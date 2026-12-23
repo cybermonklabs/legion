@@ -170,6 +170,8 @@
         "graphcensus.StateStaleLensesGone",
         "graphcensus.writeCommentBatch",
         "graphcensus.writeObjectBatch",
+        "outbox.Outbox.adoptAttempt",
+        "outbox.Outbox.renewHeldCommentList",
         "outbox.mentionComment.settleAbandoned",
         "outbox.recordCannotKeep",
         "outbox.recordKeptExpiry",
@@ -648,7 +650,9 @@
         "api.recordCommentIntentResolution",
         "api.settleRelayIntent",
         "api.undoStoppedMentionResolution",
-        "api.writeHoldingCommentOwners"
+        "api.writeHoldingCommentOwners",
+        "outbox.Outbox.adoptAttempt",
+        "outbox.Outbox.renewHeldCommentList"
       ]
     },
     {
@@ -697,7 +701,9 @@
         "api.commentRelay.inspectAndClaim",
         "api.recordCommentIntentResolution",
         "api.settleRelayIntent",
-        "api.undoStoppedMentionResolution"
+        "api.undoStoppedMentionResolution",
+        "outbox.Outbox.adoptAttempt",
+        "outbox.Outbox.renewHeldCommentList"
       ]
     },
     {
