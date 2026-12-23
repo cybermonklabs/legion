@@ -416,34 +416,6 @@ func TestAClientAtAnAddressSendsEveryStatementThere(t *testing.T) {
 	}
 }
 
-// readerFile is the part of the reader's configuration the deployment and the store's tests rely
-// on.
-type readerFile struct {
-	Input struct {
-		Broker struct {
-			Inputs []struct {
-				NATS struct {
-					Stream  string `yaml:"stream"`
-					Durable string `yaml:"durable"`
-					Bind    bool   `yaml:"bind"`
-				} `yaml:"nats_jetstream"`
-				Processors []struct {
-					Mapping string `yaml:"mapping"`
-				} `yaml:"processors"`
-			} `yaml:"inputs"`
-		} `yaml:"broker"`
-	} `yaml:"input"`
-	Output struct {
-		SQLInsert struct {
-			Driver      string   `yaml:"driver"`
-			DSN         string   `yaml:"dsn"`
-			Table       string   `yaml:"table"`
-			Columns     []string `yaml:"columns"`
-			MaxInFlight int      `yaml:"max_in_flight"`
-		} `yaml:"sql_insert"`
-	} `yaml:"output"`
-}
-
 // readerVariables are the environment variables each form of the reader's configuration reads, as
 // its header, REFERENCE.md and the deployment name them.
 var readerVariables = map[string][]string{
