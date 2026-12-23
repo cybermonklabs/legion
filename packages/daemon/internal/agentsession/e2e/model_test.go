@@ -35,7 +35,7 @@ func startMockModel(t *testing.T, dir string, record bool) *mockModel {
 		t.Fatal(err)
 	}
 	// The Foundry SDK permits plain HTTP only for localhost and literal 127.0.0.1.
-	args := []string{"--scenario", scenario, "--listen", "127.0.0.1:0"}
+	args := []string{"--scenario", scenario, "--listen", "127.0.0.1:0", "--hold-dir", filepath.Join(dir, "model-holds")}
 	if record {
 		m.record = filepath.Join(dir, "model-requests.jsonl")
 		args = append(args, "--record", m.record)

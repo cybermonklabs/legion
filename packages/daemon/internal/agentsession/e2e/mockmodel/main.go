@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -30,14 +31,15 @@ func main() {
 	scenarioPath := flag.String("scenario", "", "the scenario file (YAML or JSON); none quotes each prompt back")
 	listen := flag.String("listen", "127.0.0.1:0", "the address to listen on")
 	recordPath := flag.String("record", "", "append each request to this file as one JSON line")
+	holdDir := flag.String("hold-dir", "", "coordinate held-model replies with the test at this directory")
 	flag.Parse()
-	if err := run(*scenarioPath, *listen, *recordPath); err != nil {
+	if err := run(*scenarioPath, *listen, *recordPath, *holdDir); err != nil {
 		fmt.Fprintln(os.Stderr, "mockmodel:", err)
 		os.Exit(1)
 	}
 }
 
-func run(scenarioPath, listen, recordPath string) error {
+func run(scenarioPath, listen, recordPath, holdDir string) error {
 	scenario, err := loadScenario(scenarioPath)
 	if err != nil {
 		return err
@@ -55,7 +57,7 @@ func run(scenarioPath, listen, recordPath string) error {
 	if err != nil {
 		return err
 	}
-	server := &http.Server{Handler: &mock{scenario: scenario, rec: rec}, ReadHeaderTimeout: 10 * time.Second}
+	server := &http.Server{Handler: &mock{scenario: scenario, rec: rec, holdDir: holdDir}, ReadHeaderTimeout: 10 * time.Second}
 	fmt.Printf("http://%s\n", ln.Addr())
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -74,6 +76,7 @@ func run(scenarioPath, listen, recordPath string) error {
 type mock struct {
 	scenario Scenario
 	rec      *recorder
+	holdDir  string
 }
 
 func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -106,6 +109,16 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	tooManyBytes := m.scenario.RequestBytes[req.Model] > 0 && len(body) > m.scenario.RequestBytes[req.Model]
 	var delay time.Duration
+	if a.Rule == "busy-model" && requestFault == "" && !tooManyBytes {
+		start := time.Now()
+		if err := holdReply(r.Context(), m.holdDir, prompt); err != nil {
+			if r.Context().Err() == nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+			}
+			return
+		}
+		delay = time.Since(start)
+	}
 	if a.Do.DelayMS > 0 {
 		start := time.Now()
 		select {
@@ -136,6 +149,42 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Prompt: prompt, Step: step, Rule: a.Rule, Fail: a.Do.Fail, Calls: callNames(a.Do), Request: body,
 		Delay: delay,
 	})
+}
+
+// Mark the exact request as held until the test releases its phase.
+func holdReply(ctx context.Context, dir, prompt string) error {
+	id, ok := strings.CutPrefix(prompt, "e2e-busy-model: ")
+	phase, session, split := strings.Cut(id, "/")
+	if dir == "" || !ok || !split || (phase != "1" && phase != "2") || len(session) != 36 ||
+		strings.IndexFunc(session, func(r rune) bool {
+			return !strings.ContainsRune("0123456789abcdef-", r)
+		}) >= 0 {
+		return fmt.Errorf("busy-model: expected a hold directory and a phase/session ID")
+	}
+	ready := filepath.Join(dir, "ready-"+phase+"-"+session)
+	f, err := os.OpenFile(ready, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(ready)
+	if err := f.Close(); err != nil {
+		return err
+	}
+	release := filepath.Join(dir, "release-"+phase)
+	poll := time.NewTicker(20 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		if _, err := os.Stat(release); err == nil {
+			return nil
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-poll.C:
+		}
+	}
 }
 
 func callNames(st Step) []string {

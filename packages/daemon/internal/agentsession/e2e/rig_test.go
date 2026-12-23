@@ -157,6 +157,7 @@ type rig struct {
 	driverArgs        []string
 	callerTokens      map[string]string
 	noAutoCompaction  bool
+	idlePressure      bool
 
 	mu       sync.Mutex
 	procs    map[string]*proc
@@ -164,14 +165,36 @@ type rig struct {
 	sessions []uuid.UUID
 }
 
-func newRig(t *testing.T, m mode, spans ...testwait.Span) *rig {
-	t.Helper()
-	return newRigWithModel(t, m, nil, spans...)
+const memoryTeardown = 3 * time.Second
+
+type rigOptions struct {
+	memoryTest   bool
+	memorySpan   time.Duration
+	idlePressure bool
+	wrapModel    func(string) string
 }
 
-func newRigWithModel(t *testing.T, m mode, wrap func(string) string, spans ...testwait.Span) *rig {
+func newRig(t *testing.T, m mode) *rig {
 	t.Helper()
-	r := &rig{t: t, ctx: testwait.Context(t, spans...), mode: m, dir: t.TempDir(), procs: map[string]*proc{}}
+	return newConfiguredRig(t, m, rigOptions{})
+}
+
+func newConfiguredRig(t *testing.T, m mode, opts rigOptions) *rig {
+	t.Helper()
+	var ctx context.Context
+	if opts.memoryTest {
+		// The 60-second Bazel wrapper already leaves time for teardown.
+		span := opts.memorySpan
+		if span == 0 {
+			span = 5 * time.Minute
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), testwait.Bounded(t, span, memoryTeardown))
+		t.Cleanup(cancel)
+	} else {
+		ctx = testwait.Context(t)
+	}
+	r := &rig{t: t, ctx: ctx, mode: m, idlePressure: opts.idlePressure, dir: t.TempDir(), procs: map[string]*proc{}}
 	r.dsn = testdb.PlainDatabase(t, "harness_e2e")
 	r.dsnFile = r.file("dsn", r.dsn+"\n")
 	proxyDSN, dbRead := testdb.Counted(t, r.dsn)
@@ -187,10 +210,10 @@ func newRigWithModel(t *testing.T, m mode, wrap func(string) string, spans ...te
 	}
 	t.Cleanup(log.Close)
 	r.log = log
-	r.model = startMockModel(t, r.dir, wrap == nil)
+	r.model = startMockModel(t, r.dir, !opts.memoryTest)
 	modelURL, modelSpec := r.model.url, "vision: true"
-	if wrap != nil {
-		modelURL = wrap(modelURL)
+	if opts.wrapModel != nil {
+		modelURL = opts.wrapModel(modelURL)
 		modelSpec += ", context_window: 100000000"
 		r.noAutoCompaction = true
 	}
@@ -391,11 +414,14 @@ func (r *rig) spawnCommand(name, workDir string, args []string) *proc {
 	cmd.Dir = workDir
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + filepath.Join(r.dir, "home"), "TMPDIR=" + os.TempDir()}
 	cmd.Stdout, cmd.Stderr = out, out
+	p := &proc{role: name, cmd: cmd, log: logPath, exited: make(chan struct{})}
+	if r.idlePressure {
+		cmd.Env = append(cmd.Env, "GOGC=off", "GOMEMLIMIT=256MiB")
+	}
 	if err := cmd.Start(); err != nil {
 		_ = out.Close()
 		r.t.Fatal(err)
 	}
-	p := &proc{role: name, cmd: cmd, log: logPath, exited: make(chan struct{})}
 	go func() {
 		p.err = cmd.Wait()
 		_ = out.Close()
@@ -633,22 +659,6 @@ func resultText(res event.ToolResult) string {
 		parts = append(parts, c.Text)
 	}
 	return strings.Join(parts, "\n")
-}
-
-// heldLeases is the number of the rig's sessions whose lease a holder has not released or let
-// expire, by the database's clock.
-func (r *rig) heldLeases() int {
-	r.t.Helper()
-	conn, err := pgxConnect(r.ctx, r.dsn)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	defer conn.Close(r.ctx)
-	var n int
-	if err := conn.QueryRow(r.ctx, `select count(*) from sessions where lease_owner is not null and lease_expires_at > clock_timestamp()`).Scan(&n); err != nil {
-		r.t.Fatal(err)
-	}
-	return n
 }
 
 // anonMemory is the anonymous memory a process holds resident, RssAnon of /proc/<pid>/status, in

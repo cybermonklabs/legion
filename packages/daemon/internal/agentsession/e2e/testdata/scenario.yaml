@@ -281,27 +281,25 @@ rules:
             input: {command: "echo start >> e2e-lost.marks; sleep 300"}
       - text: e2e-lost done
 
-  # Footprint: an idle session's turn leaves 64 KiB of tool output behind; a busy turn holds a
-  # model call (the mock holds its answer) or a tool for seconds; a resume answers at once; a long
-  # turn makes many quick steps.
+  # Footprint: an idle turn leaves 64 KiB of tool output. A busy turn waits for a
+  # model answer or holds a bash command until the test releases it.
   - name: idle
     match: e2e-idle
     steps:
       - calls:
           - name: bash
-            input: {command: "head -c 65536 /dev/zero | tr '\\0' x"}
+            input: {command: "printf '%065536d' 0"}
       - text: e2e-idle done
   - name: busy-model
     match: e2e-busy-model
     steps:
       - text: e2e-busy-model done
-        delay_ms: 10000
   - name: busy
     match: e2e-busy
     steps:
       - calls:
           - name: bash
-            input: {command: "sleep 8"}
+            input: {command: "while [ ! -f e2e-release-busy-tools ]; do sleep .25; done"}
       - text: e2e-busy done
   - name: resume
     match: e2e-resume

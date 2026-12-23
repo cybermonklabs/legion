@@ -11,6 +11,8 @@
 // newest checkpoint one more turn. Every checkpoint has the same summary, and the core state it
 // holds covers the same number of turns, so sessions of any size resume from a checkpoint and
 // tail of the same size.
+// With --compressible-prefix, only the payloads before the newest checkpoint use repeated
+// bytes. The logical size and the checkpoint format are unchanged.
 //
 // It writes the log's events through the log's own writes, under a lease it takes, with the
 // core's Step deciding each write from the events before it, so the core state of each checkpoint
@@ -47,6 +49,7 @@ func main() {
 	flag.StringVar(&o.agent, "agent", "worker", "the agent definition the session runs")
 	every := flag.Int("checkpoint-mib", 2, "write a soft checkpoint after each this many MiB of history")
 	flag.Uint64Var(&o.seed, "seed", 1, "the seed of the text and bytes written")
+	flag.BoolVar(&o.compressiblePrefix, "compressible-prefix", false, "use repeated bytes before the newest checkpoint; keep a random tail")
 	executorID := flag.String("executor-id", "", "the executor of the session's workspace; with none the session has no workspace")
 	dir := flag.String("dir", "", "the session's workspace directory on --executor-id")
 	flag.Parse()
@@ -69,6 +72,7 @@ type options struct {
 	workspace             *event.WorkspaceRef
 	target, every         int64
 	seed                  uint64
+	compressiblePrefix    bool
 }
 
 func run(ctx context.Context, o options) (uuid.UUID, error) {
@@ -110,6 +114,14 @@ func run(ctx context.Context, o options) (uuid.UUID, error) {
 	}
 	w := &writer{ctx: ctx, log: log, sid: sid, owner: owner, epoch: epoch, rng: rand.New(rand.NewPCG(o.seed, o.seed^0x9e3779b97f4a7c15))}
 	w.fillPools()
+	if o.compressiblePrefix {
+		// Preserve the payload lengths while making their physical database copies cheap.
+		for _, pool := range [][]byte{w.text, w.raw} {
+			for filled := 64; filled < len(pool); {
+				filled += copy(pool[filled:], pool[:filled])
+			}
+		}
+	}
 	w.state, _ = core.Step(core.State{}, core.Opened{})
 	started := time.Now()
 	var sinceCheckpoint int64
@@ -127,6 +139,11 @@ func run(ctx context.Context, o options) (uuid.UUID, error) {
 			checkpoints++
 			sinceCheckpoint = 0
 		}
+	}
+	if o.compressiblePrefix {
+		// Give every size the same ordinary payloads after its checkpoint.
+		w.rng = rand.New(rand.NewPCG(o.seed, o.seed^0x9e3779b97f4a7c15))
+		w.fillPools()
 	}
 	if err := w.turn(); err != nil {
 		return uuid.Nil, err
@@ -169,8 +186,10 @@ type writer struct {
 
 func (w *writer) fillPools() {
 	letters := []byte("abcdefghijklmnopqrstuvwxyz      .\n")
-	w.text = make([]byte, poolSize)
-	w.raw = make([]byte, poolSize)
+	if w.text == nil {
+		w.text = make([]byte, poolSize)
+		w.raw = make([]byte, poolSize)
+	}
 	for i := range w.text {
 		w.text[i] = letters[w.rng.IntN(len(letters))]
 		w.raw[i] = byte(w.rng.Uint32())
