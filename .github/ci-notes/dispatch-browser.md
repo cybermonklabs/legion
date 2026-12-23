@@ -204,12 +204,11 @@ Four targets build it.
 This tree's web app is `//packages/dispatch:web_dist`, `bun run build:web` on the pinned Bun (`bazel/bun/defs.bzl#bun_build`).
 The Go programs are `//packages/envoy:dispatch_e2e_binaries`: the server, the sign-in issuer, the broker, the request seeder, natsd and `connections`, in one directory (`bazel/go/static_binaries.bzl`).
 The verified GitHub job's target also takes `//packages/envoy:dispatch_e2e_verified_github_binaries`: the webhook listener, its fixturebuckets and cmd/dispatch's test binary, the test-only IAP server, built the same way ([its binaries](#verified-github-binaries)).
-The full lane's shards also take the historical web app, `//packages/dispatch:legacy_web_dist`, the build of the commit `packages/dispatch/e2e/legacy-web-dist.ts` pins (`packages/dispatch/web_build.bzl`).
+The full-lane group that runs `live-socket.e2e.ts` also takes the historical web app, the checked-in `packages/dispatch/legacy-web-dist.tgz`: the build of the commit `packages/dispatch/e2e/legacy-web-dist.ts` pins, which that file unpacks (its digest and rebuild script are `packages/dispatch/legacy-web-dist.sha256.txt` and `packages/dispatch/scripts/build-legacy-web-dist.sh`).
 Each build is data of the targets that read it. Real-stack commands use `.github/scripts/dispatch-browser-built-inputs.sh`; stub targets resolve the web build directly.
 
 One tree builds one set of these bytes, and each leg's key holds their digests as it holds those of its other data.
 The web app's entry chunk carries the constant stamp `bazel` (DISPATCH_BUILD, `packages/dispatch/BUILD.bazel#web_dist`) and not the run's commit: a stamp of the commit would make each commit's bundle other bytes, and with it each leg's key.
-The historical web app is the build of one pinned commit.
 A change that rebuilds one of them to the same bytes leaves the legs' keys as they were, since a test's key holds its inputs' digests and not the actions that made them: the build runs again and no leg runs again for it (early cutoff).
 The remote cache keeps each build, so a job reads one from it where an earlier job wrote it; jobs that start together before any of them wrote it each build it. No job uploads or downloads any of them as an artifact of the run.
 

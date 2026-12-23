@@ -2132,7 +2132,7 @@ Point `DISPATCH_PREVIOUS_BUILD` at `<dir>` to run the two-build test.
 `--repo <git-dir>` needs `--web-only`: it reads `--commit` from that repository instead of this
 checkout, and makes neither check that reads this checkout's history (an ancestor of `HEAD`, the
 floor release), for a caller that pins the commit and fetches it alone into a scratch repository
-first (`packages/dispatch/web_build.bzl`). A full build from `--repo` would skip the floor-release
+first (`packages/dispatch/scripts/build-legacy-web-dist.sh`). A full build from `--repo` would skip the floor-release
 check, so the script refuses it as a usage error. `--archive <tar>` reads the commit's tree from
 that tar (`git archive`'s output) instead of a repository, for a build with no git at all:
 `--commit` then gives the sha `COMMIT` records, and the history checks are skipped as with `--repo`.

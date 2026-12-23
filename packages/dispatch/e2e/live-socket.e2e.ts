@@ -1034,18 +1034,14 @@ test.describe("page names its build", () => {
   });
 });
 
-// SLOW(>=2s): provisions (when uncached) and serves the pinned historical web bundle, primes a real
+// SLOW(>=2s): unpacks and serves the pinned historical web bundle, primes a real
 // question-map read, advances through the 120 s refusal window, and verifies unsent work and zero
 // automatic reloads or post-refusal question-map reads.
 test("old bundle keeps unsent work when its upgrade is refused", async ({
   context: alice,
 }, testInfo) => {
-  // Covers a cold historical SPA build on a shallow checkout when DISPATCH_E2E_LEGACY_WEB_DIST is
-  // unset; a warm cache or explicit DISPATCH_E2E_LEGACY_WEB_DIST finishes in seconds.
-  test.setTimeout(300_000);
-
   // Playwright closes its context when the row times out or is cancelled.
-  // Use that same cancellation to stop provisioning, including the builder's descendants.
+  // Use that same cancellation to stop provisioning.
   const provisioning = new AbortController();
   const cancelProvisioning = () =>
     provisioning.abort(new Error("The browser row ended during legacy web provisioning"));
