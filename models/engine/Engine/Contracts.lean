@@ -923,11 +923,58 @@ def SilentReplacement {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :
             (ArchitectOwed (r.state (k + 1)) key ∨
               ∃ next ticket, next ≠ attempt ∧ ticket.key = key ∧ SubmittedStart r b k next ticket)))
 
+/-- A real Dispatch compare-and-set ends the exact issue's drain. The
+covered old effects and held-grant handover are checked at that edge. -/
+def CutoverConclusion {rules : Rules} (r : Runner rules) (m issue epoch : Nat)
+    (old target : OpaqueModeDrain.Mode) (abort : Bool) : Prop :=
+  let s := r.state m
+  let next := r.state (m + 1)
+  let ledger := s.native.drain.ledger s.fleet issue
+  let generation := if abort then epoch + 1 else epoch
+  let decider := if abort then old else target
+  let native := if abort then NativeDrain.Event.abortSwitch issue epoch
+    else .finishSwitch issue epoch target
+  let attached := if abort then OpaqueModeDrain.Event.abortSwitch epoch
+    else .finishSwitch epoch target
+  r.owner m = .dispatch ∧
+  (r.event m = .drain native ∨ (s.modeIssue = some issue ∧ r.event m = .mode attached)) ∧
+  ledger.phase = .draining old target ∧ ledger.epoch = epoch ∧
+  s.native.drain.coveredAtSwitch s.fleet issue generation ∧
+  (next.native.drain.ledger next.fleet issue).phase = .active decider ∧
+  (next.native.drain.ledger next.fleet issue).epoch = generation ∧
+  (fleet next).occupied = (fleet s).occupied ∧ (fleet next).grants = (fleet s).grants
+
+/-- An unresolved issue can wait for its exact drain while holding its slot.
+This exit is a Dispatch event, not a runtime start. An abort restores the
+old decider at a fresh epoch and subsequent cuts use that decider's scope. -/
+def CutoverOwed {rules : Rules} (r : Runner rules) (n : Nat) (key : EscalationKey) : Prop :=
+  let s := r.state n
+  let ledger := s.native.drain.ledger s.fleet key.issue
+  ∃ row old target res, (world s).dispatch.issues key.issue = some row ∧ row.key key.issue = key ∧
+    res ∈ (fleet s).occupied ∧ res.key = key ∧
+    ledger.phase = .draining old target ∧ ledger.epoch = row.modeEpoch ∧
+    ∃ m ≥ n, ∃ abort, CutoverConclusion r m key.issue row.modeEpoch old target abort
+
+/-- A covered switch to the legacy decider (including abort back to it) is
+outside native start responsibility. The historical edge must account for
+the old typed effects; a bare issue mode or stale generation is not enough. -/
+def LegacyDeciderOwns {rules : Rules} (r : Runner rules) (n : Nat) (key : EscalationKey) : Prop :=
+  let s := r.state n
+  let ledger := s.native.drain.ledger s.fleet key.issue
+  ∃ row res, (world s).dispatch.issues key.issue = some row ∧ row.key key.issue = key ∧
+    row.stepless = false ∧ res ∈ (fleet s).occupied ∧ res.key = key ∧
+    ledger.phase = .active .a1 ∧ ledger.epoch = row.modeEpoch ∧
+    ∃ m < n, ∃ epoch old target abort,
+      CutoverConclusion r m key.issue epoch old target abort ∧
+      (if abort then old else target) = .a1 ∧
+      (if abort then epoch + 1 else epoch) = row.modeEpoch
+
 def r9B {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   (∀ n key x, Working (r.state n) key → (world (r.state n)).dispatch.issues key.issue = some x →
     x.key key.issue = key → x.row.status ≠ .done → (∀ stop, x.stopped = some stop → stop.stopped ≠ key) →
     ExecutableDuty r b n key ∨ LiveRelease r n key ∨
-      ∃ ask, CurrentWait (r.state n) key ask ∧ (world (r.state n)).dispatch.personAnswers ask = none) ∧
+      (∃ ask, CurrentWait (r.state n) key ask ∧ (world (r.state n)).dispatch.personAnswers ask = none) ∨
+      CutoverOwed r n key ∨ LegacyDeciderOwns r n key) ∧
   KeepPersonWait r b ∧ WakeProgress r b ∧ ParentProgress r b ∧ SilentReplacement r b ∧ WorkerRetention r b
 
 def FinalClose {rules : Rules} (r : Runner rules) (n : Nat) (key : EscalationKey) : Prop :=
