@@ -84,15 +84,16 @@ function isFixtureDirectory(name: string): boolean {
 
 /**
  * History, which says what was true when it was written and which no role rewrites, so a line of it
- * reads no build's output: the directories AGENTS.md names, and the changelogs and their fragments.
+ * reads no build's output: the directories AGENTS.md names, by their path from the root, and the
+ * changelogs and their fragments' directories, by their name anywhere.
  */
+export const HISTORY_DIRECTORIES = ["docs/plans/", "docs/solutions/", "docs/superpowers/"];
+export const HISTORY_NAMES = ["CHANGELOG.md", ".changes"];
+
 function isHistory(path: string): boolean {
   return (
-    ["docs/plans/", "docs/solutions/", "docs/superpowers/"].some((directory) =>
-      path.startsWith(directory)
-    ) ||
-    path.endsWith("CHANGELOG.md") ||
-    path.split("/").includes(".changes")
+    HISTORY_DIRECTORIES.some((directory) => path.startsWith(directory)) ||
+    path.split("/").some((name) => HISTORY_NAMES.includes(name))
   );
 }
 
@@ -221,7 +222,7 @@ export const TEXT_READERS: Record<string, Record<string, Entry>> = {
     },
   },
   "packages/dispatch/e2e/tools/reference/prof.py": {
-    'msg="dispatch: request" method=(\\S+) route=(\\S+)': {
+    'msg="dispatch: request" method=(\\S+) route=(\\S+) .*? status=(\\d+)': {
       class: CLASSES.olderBuilds,
       evidence:
         "it reads the captured request lines of the reference run's build, kept as written so the port can be checked against them; packages/dispatch/e2e/README.md says the reference scripts read the request line in slog's text form alone, as that build wrote it, while lane-cost.ts reads both forms",
@@ -389,9 +390,10 @@ function rawReadOf(messages: readonly string[]): RegExp {
 /**
  * The start of an attribute of the access line: not after -, ., a word character, {, a comma, [ or
  * +, where the same key is a flag (--method=), a JSON member (jsonPayload.route=), a metric's label
- * ({method=) or a query parameter, none of them the text line's.
+ * ({method=) or a query parameter, none of them the text line's; but after a pattern's boundary
+ * escape, \b, \B or \A, as msg= is.
  */
-const ATTRIBUTE_START = String.raw`(?:^|[^-.\w{,\[+])`;
+const ATTRIBUTE_START = String.raw`(?:^|[^-.\w{,\[+]|\\[bBA])`;
 /**
  * The start of a route= or path= value that only the server's access line holds: one under a root
  * of the server's own routes (/api/, /ws/, /auth/, /debug/), one of its probes and its metrics
@@ -410,11 +412,13 @@ const ACCESS_ROUTE = new RegExp(
   "g"
 );
 /**
- * The access line's method= with an HTTP method and status= with a code: the daemon's own lines
- * hold such keys too, so they read the request line only on a line that names it (ACCESS_LINE).
+ * The access line's method= with an HTTP method, and status= with a code or a pattern's stand-in
+ * for one (a class, a group, a dot or a class escape: status=[45], status=\d{3}), never a shell's
+ * $? or a format's verb: the daemon's own lines hold such keys too, so they read the request line
+ * only on a line that names it (ACCESS_LINE).
  */
 const ACCESS_ATTRIBUTE = new RegExp(
-  `${ATTRIBUTE_START}(?:method=(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\\b|status=\\d)`,
+  `${ATTRIBUTE_START}(?:method=(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\\b|status=(?:[\\d[(.]|\\\\+[dDsSwW]))`,
   "g"
 );
 /** The access line's message, in any form. */
