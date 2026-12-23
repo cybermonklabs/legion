@@ -101,7 +101,7 @@ func TestTheLauncherServesTheTestDatabaseBeforeAnyRoleAndKeepsAsking(t *testing.
 	// The ticker goroutine is waited for before the cleanup above restores the interval, so no
 	// read of it outlives this test.
 	done := serveTestPG(ctx, Config{RolesDir: rolesDir, TestPostgres: true}, &roleLog{stdout: &log, stderr: &log}, &pidGuard{})
-	t.Cleanup(func() { cancel(); <-done })
+	t.Cleanup(func() { cancel(); testwait.Receive(t, "serveTestPG's loop to return", done) })
 	first, err := os.ReadFile(calls)
 	if err != nil {
 		t.Fatalf("serveTestPG returned before its first ensure ran: %v", err)
@@ -141,7 +141,7 @@ func TestATestDatabaseLogIsKeptAndOneThatCannotBeMadeOnlyLogs(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		done := serveTestPG(ctx, Config{RolesDir: rolesDir, TestPostgres: true}, &roleLog{stdout: log, stderr: log}, &pidGuard{})
 		cancel()
-		<-done
+		testwait.Receive(t, "serveTestPG's loop to return", done)
 		return log.String()
 	}
 	rolesDir := t.TempDir()
@@ -193,7 +193,7 @@ func TestATestDatabaseThatCannotStartOnlyLogs(t *testing.T) {
 	log := &lockedBuffer{}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := serveTestPG(ctx, Config{RolesDir: t.TempDir(), TestPostgres: true}, &roleLog{stdout: log, stderr: log}, &pidGuard{})
-	t.Cleanup(func() { cancel(); <-done })
+	t.Cleanup(func() { cancel(); testwait.Receive(t, "serveTestPG's loop to return", done) })
 	if !strings.Contains(log.String(), "launcher: test database:") {
 		t.Errorf("the container log holds %q, want the refusal named", log.String())
 	}

@@ -282,7 +282,7 @@ func (h *hub) startCallout(t *testing.T, omitTopology bool) {
 }
 
 // monitor reads a member's loopback-only HTTP monitoring endpoint without an environment proxy.
-func (h *hub) monitor(i int, path string, into any) error {
+func (h *hub) monitor(i int, path string, into any) (err error) {
 	request, err := http.NewRequestWithContext(h.ctx, http.MethodGet, h.monitors[i]+path, nil)
 	if err != nil {
 		return err
@@ -291,7 +291,7 @@ func (h *hub) monitor(i int, path string, into any) error {
 	if err != nil {
 		return err
 	}
-	defer response.Body.Close()
+	defer func() { err = errors.Join(err, response.Body.Close()) }()
 	if response.StatusCode != http.StatusOK {
 		return fmt.Errorf("monitor returned %s", response.Status)
 	}
@@ -712,7 +712,11 @@ func (p *probe) refused(t *testing.T, subject string, value any) {
 	replies := make(chan *nats.Msg, 1)
 	sub, err := p.conn.ChanSubscribe(inbox, replies)
 	require.NoError(t, err)
-	defer sub.Unsubscribe()
+	defer func() {
+		if err := sub.Unsubscribe(); err != nil {
+			t.Errorf("unsubscribe the probe's inbox %s: %v", inbox, err)
+		}
+	}()
 	require.NoError(t, p.conn.FlushWithContext(testnats.Context(t)))
 	data := body(t, value)
 	t.Logf("$ NATS request as %s, inbox %s: %s %s", p.id, p.inbox, subject, data)
