@@ -352,7 +352,7 @@ private theorem readmission (v : Variant) : Path v start newViewed := by
       have eq : resumedRow = x := Option.some.inj candidate.1.1
       subst x
       cases route
-      · exact Or.inr ⟨rfl, Or.inr ⟨rfl, Nat.le_refl _⟩⟩
+      · exact Admission.State.precedesSelf _ _ _
       · rcases candidate.2.1 with h | h | h | h <;> cases h
     · simp [eq] at found
   have reserve : TimedFleet.Step eligibleFleet .daemon (.base (.admission (.reserve 4))) reservedFleet :=

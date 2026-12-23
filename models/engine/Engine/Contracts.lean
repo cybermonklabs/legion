@@ -1513,7 +1513,9 @@ noncomputable def project {rules : Rules} (r : Runner rules) (input : InputTrace
   exact {
     blockers := fun n i => (eligibility n i).map Prod.fst
     verdictSource := fun n i => (eligibility n i).map Prod.snd
-    creationOrder := fun i => (selectObserved fun n => Seen r n (.base (.engine (.engine (.create i))))).getD 0
+    creationOrder := fun i => (selectObserved fun ordinal => ∃ n,
+      Seen r n (.base (.engine (.engine (.create i)))) ∧
+      (world (r.state (n + 1))).dispatch.creationOrdinals i = some ordinal).getD 0
     runtimeReady := fun n id => r.event n = .ingress (.ready id)
     deliveryReceipts := fun n duty attempt =>
       r.event n = .dutyInput duty.native attempt ∧

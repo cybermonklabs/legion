@@ -866,9 +866,7 @@ theorem staleBlockerVerdictControl :
   · simp [same] at found
 
 private def secondTodo : State := withWorld (start reserved) { reserved.engine.world with
-  dispatch := { reserved.engine.world.dispatch with
-    issues := put reserved.engine.world.dispatch.issues 1 (some todoIssue)
-    parents := put reserved.engine.world.dispatch.parents 1 none } }
+  dispatch := reserved.engine.world.dispatch.createIssue 1 none todoIssue.row }
 private def secondEligible : State := { secondTodo with fleet := { secondTodo.fleet with
   eligibility := put secondTodo.fleet.eligibility 1 (some ⟨todoIssue.row.basis, true⟩) } }
 
@@ -903,7 +901,7 @@ theorem lastSlotCannotBeSpentTwiceControl :
       have same : todoIssue = x := Option.some.inj found
       subst x
       cases route
-      · exact Or.inr ⟨rfl, Or.inr ⟨rfl, Nat.le_refl _⟩⟩
+      · exact Admission.State.precedesSelf _ _ _
       · rcases competing.2.1 with h | h | h | h <;> cases h
     · by_cases zero : j = 0
       · subst j

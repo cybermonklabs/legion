@@ -492,8 +492,7 @@ private theorem engineStep {s : State} {engine : V7.State} {owner : Part} {actio
 
 private def create (s : State) (i : IssueId) (parent : Option IssueId) : State :=
   let w := s.fleet.engine.world
-  withWorld s { w with dispatch := { w.dispatch with
-    issues := put w.dispatch.issues i (some todo), parents := put w.dispatch.parents i parent } }
+  withWorld s { w with dispatch := w.dispatch.createIssue i parent todo.row }
 
 private theorem createStep (s : State) (i : IssueId) (parent : Option IssueId)
     (fresh : s.fleet.engine.world.dispatch.issues i = none) :
@@ -518,30 +517,14 @@ private def reserve (s : State) (i id : Nat) : State :=
     occupied := slot i id :: s.fleet.occupied
     grants := put s.fleet.grants id (some (slot i id)) } }
 
-private theorem todoRoute {route : Admission.Route} (h : Admission.Issue.route todo route) :
-    route = .needsGrant := by
-  cases route with
-  | needsGrant => rfl
-  | alreadyWorking => rcases h with h | h | h | h <;> cases h
-
-/-- With no committed rank, the lowest-numbered candidate goes first. -/
+/-- With no committed rank, compete only on Dispatch's stored creation order. -/
 private theorem firstUnranked {a : Admission.State} {i : IssueId}
     (unranked : ∀ j, a.world.dispatch.rank j = none)
-    (self : a.world.dispatch.issues i = some todo)
-    (later : ∀ j y other, a.candidate j y other → j ≠ i → i < j) :
+    (first : ∀ j y other, a.candidate j y other →
+      a.world.dispatch.creationOrdinal i ≤ a.world.dispatch.creationOrdinal j) :
     ∀ j y other, a.candidate j y other → a.precedesOrTies i .needsGrant j other := by
-  intro j y other c
-  by_cases same : j = i
-  · subst same
-    have eq : todo = y := Option.some.inj (self.symm.trans c.1.1)
-    subst eq
-    have route := todoRoute c.2.1
-    subst route
-    exact Or.inr ⟨rfl, Or.inr ⟨rfl, Nat.le_refl _⟩⟩
-  · refine Or.inl ?_
-    show (a.world.dispatch.rank i).getD i < (a.world.dispatch.rank j).getD j
-    rw [unranked, unranked]
-    exact later j y other c same
+  intro j y other candidate
+  simpa [Admission.State.precedesOrTies, unranked] using first j y other candidate
 
 private theorem reserveStep (s : State) (i id : Nat)
     (found : s.fleet.engine.world.dispatch.issues i = some todo)
@@ -549,11 +532,12 @@ private theorem reserveStep (s : State) (i id : Nat)
     (unheld : ∀ r ∈ s.fleet.occupied, r.key.issue ≠ i)
     (free : s.fleet.occupied.length < s.fleet.engine.capacity) (fresh : s.fleet.grants id = none)
     (unranked : ∀ j, s.fleet.engine.world.dispatch.rank j = none)
-    (later : ∀ j y other, s.fleet.admission.candidate j y other → j ≠ i → i < j)
+    (first : ∀ j y other, s.fleet.admission.candidate j y other →
+      s.fleet.engine.world.dispatch.creationOrdinal i ≤ s.fleet.engine.world.dispatch.creationOrdinal j)
     (openRelease : s.fleet.startsOpen) :
     KeptStep s .daemon (.base (.admission (.reserve id))) (reserve s i id) :=
   kept (.base _ _ _ _ (.admission _ _ _ _ (.reserve _ i id todo .needsGrant ⟨⟨found, rfl, published⟩, rfl, unheld⟩
-    free fresh (firstUnranked unranked found later)) trivial openRelease) trivial trivial) (fun h => h)
+    free fresh (firstUnranked unranked first)) trivial openRelease) trivial trivial) (fun h => h)
 
 private def grant (s : State) (r : Admission.Reservation) : State :=
   { s with fleet := { s.fleet with
@@ -799,7 +783,7 @@ private theorem prefixPath : Fleet.Path KeptStep init due := by
   have p1 := publishStep created 0 todo rfl
   have p2 := publishStep (publish created 0 todo) 1 todo rfl
   have r := reserveStep published 0 3 rfl rfl (fun _ h => by cases h) (by decide) rfl (fun _ => rfl)
-    (fun j _ _ _ different => Nat.pos_of_ne_zero different) ⟨0, rfl⟩
+    (fun _ _ _ _ => Nat.zero_le _) ⟨0, rfl⟩
   have g := grantStep reserved (slot 0 3) rfl rfl rfl
   have st := startStep granted parentKey 8 working rfl rfl (Or.inl rfl) (by decide) rfl noPersonWait
     (Nat.zero_le _) ⟨slot 0 3, List.mem_cons_self .., rfl, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩ ⟨0, rfl⟩ noLiveParent rfl rfl
@@ -933,10 +917,13 @@ private def direct (s : State) (i : IssueId) : State :=
 def init : State := empty 1
 private def created : State := create (create (create init 2 none) 0 (some 2)) 1 (some 0)
 private def moved : State := direct created 2
-private def published : State := publish (publish (publish moved 0 todo) 1 todo) 2 working
+private def published : State := publish (publish moved 0 todo) 1 todo
 private def reserved : State := reserve published 0 3
 private def granted : State := grant reserved (slot 0 3)
-private def staged : State := stage granted holderKey 8
+-- The older direct-working issue becomes eligible only after the holder
+-- reserves its slot. Both are competitors by the time the child is overdue.
+private def competing : State := publish granted 2 working
+private def staged : State := stage competing holderKey 8
 private def requested : State := sent staged holderKey 8
 private def running : State := connect requested holderKey 8
 private def waiting : State := accept (declare running childWait) childWait 0
@@ -963,11 +950,16 @@ private theorem front : Fleet.Path KeptStep init created :=
 private theorem back : Fleet.Path KeptStep moved due := by
   have p0 := publishStep moved 0 todo rfl
   have p1 := publishStep (publish moved 0 todo) 1 todo rfl
-  have p2 := publishStep (publish (publish moved 0 todo) 1 todo) 2 working rfl
   have r := reserveStep published 0 3 rfl rfl (fun _ h => by cases h) (by decide) rfl (fun _ => rfl)
-    (fun j _ _ _ different => Nat.pos_of_ne_zero different) ⟨0, rfl⟩
+    (fun j _ _ candidate => by
+      rcases j with _ | _ | j
+      · decide
+      · decide
+      · have present := candidate.1.2.2
+        cases present) ⟨0, rfl⟩
   have g := grantStep reserved (slot 0 3) rfl rfl rfl
-  have st := startStep granted holderKey 8 working rfl rfl (Or.inl rfl) (by decide) rfl noPersonWait
+  have p2 := publishStep granted 2 working rfl
+  have st := startStep competing holderKey 8 working rfl rfl (Or.inl rfl) (by decide) rfl noPersonWait
     (Nat.zero_le _) ⟨slot 0 3, List.mem_cons_self .., rfl, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩ ⟨0, rfl⟩ noLiveHolder rfl rfl
   have se := sendStep staged holderKey 8 working _ rfl rfl rfl rfl rfl ⟨0, rfl⟩
   have co := connectStep requested holderKey 8 working _ rfl rfl rfl rfl rfl rfl rfl ⟨0, rfl⟩
@@ -975,7 +967,7 @@ private theorem back : Fleet.Path KeptStep moved due := by
   have ac := acceptStep (declare running childWait) childWait working 0 rfl rfl rfl (fun h => by cases h)
   have el := markEligibleStep waiting childKey 0 rfl rfl rfl
   exact .next (.next (.next (.next (.next (.next (.next (.next (.next (.next (.next (.next
-    (.next .initial p0) p1) p2) r) g) st) se) co) de) ac) el) (tickStep eligible)) (tickStep (tick eligible))
+    (.next .initial p0) p1) r) g) p2) st) se) co) de) ac) el) (tickStep eligible)) (tickStep (tick eligible))
 
 private theorem prefixPath (v : Variant) : Fleet.Path (MoveWith v) init due :=
   append (.next (liftPath front) (.observed directed)) (liftPath back)
@@ -1104,7 +1096,7 @@ private theorem prefixPath : Fleet.Path KeptStep init due := by
   have p1 := publishStep (publish created 0 todo) 1 todo rfl
   have p2 := publishStep (publish (publish created 0 todo) 1 todo) 2 todo rfl
   have r0 := reserveStep published 0 3 rfl rfl (fun _ h => by cases h) (by decide) rfl (fun _ => rfl)
-    (fun j _ _ _ different => Nat.pos_of_ne_zero different) ⟨0, rfl⟩
+    (fun _ _ _ _ => Nat.zero_le _) ⟨0, rfl⟩
   have g0 := grantStep parentReserved (slot 0 3) rfl rfl rfl
   have r1 := reserveStep parentGranted 1 4 rfl rfl
     (fun r member => by
@@ -1113,11 +1105,13 @@ private theorem prefixPath : Fleet.Path KeptStep init due := by
       subst member
       decide)
     (by decide) rfl (fun _ => rfl)
-    (fun j _ _ c different => by
-      rcases j with _ | _ | j
+    (fun j _ _ c => by
+      rcases j with _ | _ | _ | j
       · exact (c.2.2 _ (List.mem_cons_self ..) rfl).elim
-      · exact (different rfl).elim
-      · omega)
+      · decide
+      · decide
+      · have present := c.1.2.2
+        cases present)
     ⟨0, rfl⟩
   have g1 := grantStep holderReserved (slot 1 4) rfl rfl rfl
   have ps := startStep holderGranted parentKey 8 working rfl rfl (Or.inl rfl) (by decide) rfl

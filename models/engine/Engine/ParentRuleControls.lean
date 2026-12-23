@@ -133,7 +133,7 @@ private theorem childFirst : ∀ i row route, beforeReserve.fleet.admission.cand
     have rowEq : child = row := Option.some.inj found.1.1
     subst row
     cases route with
-    | needsGrant => exact Or.inr ⟨rfl, Or.inr ⟨rfl, Nat.le_refl _⟩⟩
+    | needsGrant => exact Admission.State.precedesSelf _ _ _
     | alreadyWorking => rcases found.2.1 with h | h | h | h <;> cases h
   · simp [same] at verdict
 

@@ -99,8 +99,7 @@ private theorem worldStep {s : State} {p : Part} {e : V6.Event} {w : World}
 
 private def create (s : State) (i : IssueId) : State :=
   let w := s.fleet.engine.world
-  withWorld s { w with dispatch := { w.dispatch with
-    issues := put w.dispatch.issues i (some todo), parents := put w.dispatch.parents i none } }
+  withWorld s { w with dispatch := w.dispatch.createIssue i none todo.row }
 
 private theorem createStep (s : State) (i : IssueId)
     (fresh : s.fleet.engine.world.dispatch.issues i = none) :
@@ -143,7 +142,7 @@ private theorem reserveStep (s : State) (i id : Nat) (x : Issue) (route : Admiss
 
 private theorem selfRank (s : State) (i : Nat) (route : Admission.Route) :
     s.fleet.admission.precedesOrTies i route i route :=
-  Or.inr ⟨rfl, Or.inr ⟨rfl, Nat.le_refl i⟩⟩
+  Admission.State.precedesSelf _ _ _
 
 private theorem todoRoute {route : Admission.Route} (h : Admission.Issue.route todo route) :
     route = .needsGrant := by
@@ -220,7 +219,7 @@ theorem protectedDeliveryRankBypassControl :
       · subst j; rfl
       · simp [delivered, ranked, blocked, r1, r0, working, created, initial, snapshot, withIssue,
           withWorld, publish, commitRank, proposeRank, create, Fleet.AdmissionFixture.created,
-          Fleet.AdmissionFixture.empty, put, one, zero]
+          Fleet.AdmissionFixture.empty, Dispatch.createIssue, put, one, zero]
   have firstHigh : ∀ j x route, current.fleet.admission.candidate j x route →
       current.fleet.admission.precedesOrTies 0 .needsGrant j route := by
     intro j x route candidate

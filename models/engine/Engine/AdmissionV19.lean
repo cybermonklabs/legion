@@ -55,9 +55,39 @@ def Route.tie : Route → Nat
   | .needsGrant => 1
 
 def State.precedesOrTies (s : State) (i : IssueId) (route : Route) (j : IssueId) (other : Route) : Prop :=
-  let rankI := (s.world.dispatch.rank i).getD i
-  let rankJ := (s.world.dispatch.rank j).getD j
-  rankI < rankJ ∨ (rankI = rankJ ∧ (route.tie < other.tie ∨ (route.tie = other.tie ∧ i ≤ j)))
+  let d := s.world.dispatch
+  match d.rank i, d.rank j with
+  | some rank, some competing => rank < competing ∨ (rank = competing ∧
+      (route.tie < other.tie ∨ route.tie = other.tie ∧ d.creationOrdinal i ≤ d.creationOrdinal j))
+  | some _, none => True
+  | none, some _ => False
+  | none, none => d.creationOrdinal i ≤ d.creationOrdinal j
+
+theorem State.precedesSelf (s : State) (i : IssueId) (route : Route) :
+    s.precedesOrTies i route i route := by
+  cases h : s.world.dispatch.rank i <;> simp [State.precedesOrTies, h]
+
+/-- The older unranked issue has the higher numeric ID and is on the
+grant route. Neither the ID nor the other issue's route can outrank it. -/
+theorem creationOrderComparison :
+    let row : V3.IssueRow := ⟨.todo, true, ⟨1, 0⟩⟩
+    let first := ({} : Dispatch).createIssue 40 none row
+    let both := first.createIssue 2 none row
+    let unranked : State := { world := { dispatch := both }, capacity := 1 }
+    let one : State := { unranked with world := { dispatch := { both with rank := put both.rank 2 (some 99) } } }
+    let tied : State := { one with world := { dispatch := { one.world.dispatch with
+      rank := put one.world.dispatch.rank 40 (some 99) } } }
+    both.creationOrdinals 40 = some 0 ∧ both.creationOrdinals 2 = some 1 ∧
+    unranked.precedesOrTies 40 .needsGrant 2 .alreadyWorking ∧
+    ¬ unranked.precedesOrTies 2 .alreadyWorking 40 .needsGrant ∧
+    one.precedesOrTies 2 .needsGrant 40 .alreadyWorking ∧
+    ¬ one.precedesOrTies 40 .alreadyWorking 2 .needsGrant ∧
+    tied.precedesOrTies 2 .alreadyWorking 40 .needsGrant := by
+  refine ⟨rfl, rfl, ?_, ?_, trivial, ?_, ?_⟩
+  · exact Nat.zero_le 1
+  · exact (by decide : ¬ 1 ≤ 0)
+  · exact id
+  · exact Or.inr ⟨rfl, Or.inl (by decide : 0 < 1)⟩
 
 def State.wanted (s : State) (key : EscalationKey) : Prop :=
   ∃ x r, r ∈ s.occupied ∧ r.key = key ∧
@@ -245,7 +275,7 @@ private theorem oneCandidate (x : Issue) (route : Route) (localRoute : Issue.rou
           simp [Issue.route, Issue.active] at localRoute different
           simp_all
       subst other
-      exact Or.inr ⟨rfl, Or.inr ⟨rfl, Nat.le_refl _⟩⟩
+      exact State.precedesSelf _ _ _
     · simp [equal] at current
   exact .reserve (single x true) 0 4 x route ⟨⟨rfl, managed, rfl⟩, localRoute, by simp [single]⟩
     (by decide : 0 < 1) rfl only

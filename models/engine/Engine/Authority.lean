@@ -83,6 +83,18 @@ structure Dispatch where
   personAsks : Table Nat PersonAsk := fun _ => none
   personAnswers : Table Nat Unit := fun _ => none
   acceptedLate : Table Nat AuthoredReport := fun _ => none
+  creationOrdinals : Table IssueId Nat := fun _ => none
+  nextCreationOrdinal : Nat := 0
+
+def Dispatch.createIssue (s : Dispatch) (i : IssueId) (parent : Option IssueId) (row : V3.IssueRow) : Dispatch :=
+  { s with
+    issues := put s.issues i (some { row := row })
+    parents := put s.parents i parent
+    creationOrdinals := put s.creationOrdinals i (some s.nextCreationOrdinal)
+    nextCreationOrdinal := s.nextCreationOrdinal + 1 }
+
+def Dispatch.creationOrdinal (s : Dispatch) (i : IssueId) : Nat :=
+  (s.creationOrdinals i).getD 0
 
 structure Daemon where
   slots : List IssueId := []
@@ -163,11 +175,12 @@ inductive Fact where
   | decisionRecord | nudge
   | personAsk | personAnswer | personWait | personAskIntent | personWaitIntent
   | lateReportApproval | architectAuthority
+  | creationOrder
   deriving DecidableEq, Repr
 
 def Fact.owner : Fact → Part
   | .issue | .parent | .committedRank | .reportRecord | .obligation | .workRecord | .decisionRecord
-  | .personAsk | .personAnswer | .lateReportApproval => .dispatch
+  | .personAsk | .personAnswer | .lateReportApproval | .creationOrder => .dispatch
   | .slot | .attempt | .acceptedWait | .clock | .deadlockNotice | .replacementNotice | .runtimeOutbox | .nudge
   | .personWait | .architectAuthority => .daemon
   | .authoredReport | .workDecision | .waitDeclaration | .personAskIntent | .personWaitIntent => .agent
@@ -195,6 +208,7 @@ def Fact.Value : Fact → Type
   | .personWait | .personWaitIntent => Table IssueId Nat
   | .lateReportApproval => Table Nat AuthoredReport
   | .architectAuthority => Table EscalationKey SessionId
+  | .creationOrder => Table IssueId Nat × Nat
 
 def World.read (s : World) : (f : Fact) → f.Value
   | .issue => s.dispatch.issues
@@ -223,6 +237,7 @@ def World.read (s : World) : (f : Fact) → f.Value
   | .personWaitIntent => s.agents.personWaitIntents
   | .lateReportApproval => s.dispatch.acceptedLate
   | .architectAuthority => s.daemon.architectAuthority
+  | .creationOrder => (s.dispatch.creationOrdinals, s.dispatch.nextCreationOrdinal)
 
 def World.blocked (s : World) (capacity : Nat) : Bool :=
   !s.daemon.slots.isEmpty && decide (capacity ≤ s.daemon.slots.length) &&
@@ -258,9 +273,7 @@ inductive Event where
 inductive Move : World → Part → Event → World → Prop where
   | create (s : World) (i : IssueId) (parent : Option IssueId) (row : V3.IssueRow)
       (new : s.dispatch.issues i = none) (todo : row.status = .todo) :
-      Move s .dispatch (.create i) { s with dispatch := { s.dispatch with
-        issues := put s.dispatch.issues i (some { row := row })
-        parents := put s.dispatch.parents i parent } }
+      Move s .dispatch (.create i) { s with dispatch := s.dispatch.createIssue i parent row }
   | reserve (s : World) (i : IssueId) (x : Issue) (capacity : Nat)
       (found : s.dispatch.issues i = some x) (todo : x.row.status = .todo)
       (unheld : i ∉ s.daemon.slots) (free : s.daemon.slots.length < capacity) :

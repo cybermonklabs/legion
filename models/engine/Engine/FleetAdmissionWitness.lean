@@ -11,9 +11,7 @@ private def todo : Issue := { row := ⟨.todo, true, ⟨1, 0⟩⟩ }
 private def key : EscalationKey := ⟨0, 0⟩
 private def slot : Admission.Reservation := ⟨3, key, todo.row.basis, .needsGrant⟩
 def created : State := { empty with engine := { empty.engine with world := {
-  dispatch := {
-    issues := put empty.engine.world.dispatch.issues 0 (some todo)
-    parents := put empty.engine.world.dispatch.parents 0 none } } } }
+  dispatch := empty.engine.world.dispatch.createIssue 0 none todo.row } } }
 def eligible : State := { created with eligibility := put created.eligibility 0 (some ⟨todo.row.basis, true⟩) }
 def reserved : State := { eligible with
   engine := { eligible.engine with world := { eligible.engine.world with daemon := { slots := [0] } } }
@@ -39,7 +37,7 @@ private theorem rankIsFirst : ∀ j x route, eligible.admission.candidate j x ro
     have xIsTodo : todo = x := Option.some.inj identified
     subst x
     cases route with
-    | needsGrant => exact Or.inr ⟨rfl, Or.inr ⟨rfl, Nat.le_refl _⟩⟩
+    | needsGrant => exact Admission.State.precedesSelf _ _ _
     | alreadyWorking =>
       have impossible := found.2.1
       rcases impossible with active | active | active | active <;> cases active
