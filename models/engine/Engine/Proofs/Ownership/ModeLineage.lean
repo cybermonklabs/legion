@@ -114,8 +114,9 @@ theorem cancelledStartHasExactDisposition (r : Runner Original) (input : InputTr
   obtain ⟨attempt, existsAttempt, inIssue⟩ := belongs
   have same := Option.some.inj (waiting.2.2.symm.trans existsAttempt)
   subst attempt
+  change ticket.key.issue = issue at inIssue
   have equal : owner = issue := exactOwner.symm.trans inIssue
-  subst owner
+  rw [equal] at openRow settled
   obtain ⟨m, earlier, wrote⟩ := Proofs.R9A.startTicketOrigin r boot n id ticket waiting.1
   have stamped_cfg (k : Nat) : (r.state k).native.limits.isSome = true := by
     rw [r.configurationIsImmutable, configured]
