@@ -141,6 +141,26 @@ func requirePerRowCopyEnabled(t *testing.T, database *store.Store) {
 	}
 }
 
+// requireUpkeepTriggersEnabled fails unless each search upkeep trigger of embeddings and
+// embedding_queue, which every item batch turns off and on, stands enabled after the seed.
+func requireUpkeepTriggersEnabled(t *testing.T, database *store.Store) {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `select c.relname || '.' || t.tgname || ' ' || t.tgenabled
+		from pg_trigger t join pg_class c on c.oid = t.tgrelid
+		where c.relname in ('embeddings', 'embedding_queue') and t.tgname ~ '^search_upkeep_(embeddings|embedding_queue)_'
+		order by 1`)
+	if err != nil {
+		t.Fatalf("read the search upkeep triggers: %v", err)
+	}
+	states, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the search upkeep triggers: %v", err)
+	}
+	if len(states) != 8 || slices.ContainsFunc(states, func(state string) bool { return !strings.HasSuffix(state, " O") }) {
+		t.Fatalf("after the seed the search upkeep triggers stand %q; want all eight enabled, as their migrations made them", states)
+	}
+}
+
 func vectorsAndCopies(t *testing.T, database *store.Store) (vectors, copies int) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `select
@@ -324,12 +344,12 @@ func TestSeedCopiesItsVectorsAsThePerRowCopyDoes(t *testing.T) {
 	t.Logf("%d lines of meaning_vectors and its owner repairs are the per-row copy's", len(want))
 }
 
-// A batch that fails rolls back with its turn-off of the trigger, so the trigger stands enabled
-// after a seed that failed in its vector step, and every vector the seed committed before the
-// failure has its copy. The failure is a check of the test's own on meaning_vectors that refuses
-// a message window's copy. The message windows are embedded last (embeddedRows), and at copyScale
-// more than embeddingBatch vectors come before the first of them, so the first batch commits and a
-// later one fails.
+// A batch that fails rolls back with its turn-off of the triggers, so the per-row copy's and the
+// search upkeep's triggers stand enabled after a seed that failed in its vector step, and every
+// vector the seed committed before the failure has its copy. The failure is a check of the test's
+// own on meaning_vectors that refuses a message window's copy. The message windows are embedded
+// last (embeddedRows), and at copyScale more than embeddingBatch vectors come before the first of
+// them, so the first batch commits and a later one fails.
 func TestSeedThatFailsInItsVectorsLeavesThePerRowCopyEnabled(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -343,6 +363,7 @@ func TestSeedThatFailsInItsVectorsLeavesThePerRowCopyEnabled(t *testing.T) {
 		t.Fatalf("the seed answered %v; want its vector step refused by %s", err, check)
 	}
 	requirePerRowCopyEnabled(t, database)
+	requireUpkeepTriggersEnabled(t, database)
 	vectors, copies := vectorsAndCopies(t, database)
 	if vectors < embeddingBatch || copies != vectors {
 		t.Fatalf("after the failed batch: %d vectors and %d copies; want the first batch's %d or more, each with its copy", vectors, copies, embeddingBatch)

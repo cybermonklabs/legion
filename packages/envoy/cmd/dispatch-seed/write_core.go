@@ -123,7 +123,7 @@ func (r *seedRun) drawIssueTitle() string {
 
 func (r *seedRun) writeIssues(ctx context.Context) error {
 	issues := r.plan.issues
-	return r.inBatches(ctx, "issues", len(issues), batchRows, func(ctx context.Context, tx pgx.Tx, from, to int) error {
+	return r.inItemBatches(ctx, "issues", len(issues), batchRows, func(ctx context.Context, tx pgx.Tx, from, to int) error {
 		rows := make([][]any, 0, to-from)
 		nodes := make([]graphstore.Node, 0, to-from)
 		for index := from; index < to; index++ {

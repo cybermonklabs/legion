@@ -47,7 +47,7 @@ func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 	// have been dropped. Read the final version of each primary spec, not its write marks.
 	// Keep the synthetic text time, but make the job due now, like a seeded window.
 	issueKeys := make([]string, min(batchRows, len(r.plan.issues)))
-	if err := r.inBatches(ctx, "issue embedding inputs", len(r.plan.issues), batchRows,
+	if err := r.inItemBatches(ctx, "issue embedding inputs", len(r.plan.issues), batchRows,
 		func(ctx context.Context, tx pgx.Tx, from, to int) error {
 			keys := issueKeys[:to-from]
 			for i := range keys {
@@ -73,7 +73,7 @@ func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 	}
 	random := rand.New(rand.NewPCG(randomSeed+2, randomSeed^0xd1b54a32d192ed03))
 	literal := make([]string, 0, embeddingBatch)
-	if err := r.inBatches(ctx, "embeddings", len(ids), embeddingBatch,
+	if err := r.inItemBatches(ctx, "embeddings", len(ids), embeddingBatch,
 		func(ctx context.Context, tx pgx.Tx, from, to int) error {
 			literal = literal[:0]
 			for index := from; index < to; index++ {
@@ -144,9 +144,52 @@ func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 	if _, err := r.database.Pool.Exec(ctx, `delete from search_upkeep_marks where source = any($1)`, upkeep.OwnSources); err != nil {
 		return fmt.Errorf("clear the seed's search upkeep marks: %w", err)
 	}
+	if err := r.rebuildWindowAges(ctx); err != nil {
+		return err
+	}
 	r.subject.Model = embeddingModel
 	r.subject.QueryVectorRow = fmt.Sprintf("%s %s", kinds[0], ids[0])
 	return nil
+}
+
+// windowAgeBatch is how many rows of embeddings rebuildWindowAges reads at a time.
+const windowAgeBatch = 10_000
+
+// rebuildWindowAges writes the window ages that the search upkeep triggers keep, and that each item
+// batch turned off, with the activation's own repair (upkeep.RefreshWindowAges) over every window.
+// A loadtest replay reads the ages table of a database made from a seed (replay.sh's reset analyzes
+// it, and the comparison's counters read it) before its server need have activated, so the seed
+// leaves the ages as the triggers would have.
+func (r *seedRun) rebuildWindowAges(ctx context.Context) error {
+	if r.upkeepTriggers.off == nil {
+		return nil
+	}
+	lastKind, lastID := "", ""
+	for {
+		var nextKind, nextID *string
+		var kinds, ids []string
+		if err := r.database.Pool.QueryRow(ctx, `
+			with page as materialized (
+				select kind, id from embeddings where (kind, id) > ($1, $2) order by kind, id limit $3
+			)
+			select (select kind from page order by kind desc, id desc limit 1),
+			       (select id from page order by kind desc, id desc limit 1),
+			       coalesce(array_agg(kind) filter (where kind in `+refs.WindowKinds+`), '{}'),
+			       coalesce(array_agg(id) filter (where kind in `+refs.WindowKinds+`), '{}')
+			  from page
+		`, lastKind, lastID, windowAgeBatch).Scan(&nextKind, &nextID, &kinds, &ids); err != nil {
+			return fmt.Errorf("read the windows whose ages the seed rebuilds: %w", err)
+		}
+		if nextKind == nil {
+			return nil
+		}
+		if len(ids) > 0 {
+			if _, err := r.database.Pool.Exec(ctx, upkeep.RefreshWindowAges, kinds, ids); err != nil {
+				return fmt.Errorf("rebuild the window ages: %w", err)
+			}
+		}
+		lastKind, lastID = *nextKind, *nextID
+	}
 }
 
 type hnswIndex struct{ name, create string }

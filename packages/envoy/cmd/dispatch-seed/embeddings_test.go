@@ -54,6 +54,12 @@ func TestTheSeedLeavesEveryItemsEmbeddingState(t *testing.T) {
 			run, err := seed(ctx, db, newSizes(embeddingStateScale), &output)
 			seedRequire(t, err)
 			checkSeedMarks(t, db)
+			requireUpkeepTriggersEnabled(t, db)
+			// The batches turned off the triggers that keep the window ages, so the seed
+			// rebuilt them: before any activation they stand as the source names them.
+			if windows, _ := upkeepDrift(t, db); len(windows) != 0 {
+				t.Fatalf("before activation %d windows' ages stand apart from their source, first %+v", len(windows), windows[0])
+			}
 			var notDue int
 			seedRequire(t, db.Pool.QueryRow(ctx, `select count(*) from embedding_queue where next_attempt_at > now()`).Scan(&notDue))
 			if notDue != 0 {
@@ -155,6 +161,9 @@ func TestTheSeedLeavesEveryItemsEmbeddingState(t *testing.T) {
 			if len(actual) != len(counts) {
 				t.Errorf("coverage returned %d kinds, source has %d", len(actual), len(counts))
 			}
+			if windows, deltas := upkeepDrift(t, db); len(windows) != 0 || len(deltas) != 0 {
+				t.Errorf("after activation the upkeep base stands apart from its source: windows %v, counts %v", windows, deltas)
+			}
 			checkSeedMarks(t, db)
 		})
 	}
@@ -170,6 +179,20 @@ func checkSeedMarks(t *testing.T, db *store.Store) {
 	if owned != 0 || keywords != 1 {
 		t.Fatalf("seed left %d own marks and %d keyword marks; want 0 and 1", owned, keywords)
 	}
+}
+
+// upkeepDrift reads where the upkeep base stands apart from the source (upkeep.MeasureDrift): the
+// windows whose stored age is not the one their rows name, and each class whose count differs.
+func upkeepDrift(t *testing.T, db *store.Store) ([]upkeep.WindowKey, map[upkeep.Class]int64) {
+	t.Helper()
+	deltas := map[upkeep.Class]int64{}
+	var windows []upkeep.WindowKey
+	seedRequire(t, pgx.BeginFunc(t.Context(), db.Pool, func(tx pgx.Tx) error {
+		var err error
+		windows, err = upkeep.MeasureDrift(t.Context(), tx, deltas)
+		return err
+	}))
+	return windows, deltas
 }
 
 func checkSeedEmbeddingReport(t *testing.T, output string, source []seededEmbedding, counts map[string]model.SearchCoverageCounts) {
