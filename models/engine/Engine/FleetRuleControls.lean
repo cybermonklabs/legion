@@ -24,6 +24,7 @@ inductive Variant where
   | releasesSlotOnRegisteredWait
   | skipsReleaseDrain
   | staleParentEffect
+  | creditsRejectedDelivery | creditsOutsideDelivery | creditsOldDelivery | dropsFinalizationRecord
   deriving DecidableEq, Repr
 
 inductive CloseEvidenceWith : Variant → CloseBasis → CloseBasis → Prop where

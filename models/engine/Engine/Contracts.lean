@@ -1742,10 +1742,10 @@ theorem projectedNativeSource {rules : Rules} (r : Runner rules) (input : InputT
     ∀ source key id, NativeDuties.sourceCommit e (r.state (n + 1)).native.duties =
       some (source, key, id) →
       ∃ owed, (world (r.state (n + 1))).dispatch.obligations id = some owed ∧ owed.key = key := by
-  have move := (r.nativeStepAt n _ label (by intro a bad; cases bad)).dutyEffect
+  have move := r.nativeStepAt n _ label (by intro a bad; cases bad)
   refine ⟨by simp only [project, label], ?_⟩
   intro src key id commit
-  exact move.sourceAtomic commit
+  exact move.dutySourceAtomic commit
 
 theorem projectedPersonAnswer {rules : Rules} (r : Runner rules) (input : InputTrace)
     (n ask person : Nat) :
@@ -1755,11 +1755,11 @@ theorem projectedPersonAnswer {rules : Rules} (r : Runner rules) (input : InputT
         Move (world (r.state n)) .dispatch (.answerAsk ask) (world (r.state (n + 1))) := by
   constructor
   · rintro ⟨owed, intent, label, found, recipient, _⟩
-    have step := (r.nativeStepAt n _ label (by intro a bad; cases bad)).dutyEffect
+    have step := (r.nativeStepAt n _ label (by intro a bad; cases bad)).dutyEffect (Or.inr rfl)
     obtain ⟨_, _, _, _, _, answer⟩ := step.answerExactly
     exact ⟨owed, intent, label, found, recipient, answer⟩
   · rintro ⟨owed, intent, label, found, recipient, _⟩
-    have step := (r.nativeStepAt n _ label (by intro a bad; cases bad)).dutyEffect
+    have step := (r.nativeStepAt n _ label (by intro a bad; cases bad)).dutyEffect (Or.inr rfl)
     exact ⟨owed, intent, label, found, recipient, step.answerExactly.2.2.1⟩
 
 theorem projectedQueueFailureSequence {rules : Rules} (r : Runner rules) (input : InputTrace)
@@ -1800,10 +1800,9 @@ theorem projectedFinalizationRecord {rules : Rules} (r : Runner rules) (input : 
   cases key
   change (∃ owed, r.event n = .duties (.finalized _ result.native owed) ∧ _) ↔ _
   constructor
-  · rintro ⟨owed, label, _⟩
-    have move := (r.nativeStepAt n _ label (by intro a bad; cases bad)).dutyEffect
-    obtain ⟨_, _, t, _, finalized, _⟩ := move.finalizationExactly
-    exact ⟨owed, label, t, finalized⟩
+  · rintro ⟨owed, label, recorded⟩
+    have move := r.nativeStepAt n _ label (by intro a bad; cases bad)
+    exact ⟨owed, label, move.finalizedEffect recorded⟩
   · rintro ⟨owed, label, _, recorded⟩
     exact ⟨owed, label, (recorded.recordedAt_iff _ _).mpr rfl⟩
 

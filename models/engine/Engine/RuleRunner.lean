@@ -377,6 +377,13 @@ def Rules.losesVerdict (rules : Rules) (verdict : EligibilityVerdict) : Prop :=
   rules.admission = .missesProtectedVerdict ∧
   ∃ blocker pr, verdict.source = .protectedDelivery blocker pr
 
+def Rules.creditsWrongDelivery (rules : Rules) (s : State)
+    (key : NativeFinalization.DeliveryKey) (result : NativeFinalization.Result) : Prop :=
+  (rules.fleet = .creditsRejectedDelivery ∧ result = .rejected ∧ s.native.finalization.Selected key) ∨
+  (rules.fleet = .creditsOutsideDelivery ∧ result = .landedOutsideProtected ∧ s.native.finalization.Selected key) ∨
+  (rules.fleet = .creditsOldDelivery ∧ result = .landedProtected ∧
+    ∃ revision, s.native.finalization.selected (key.issue, key.pr) = some revision ∧ revision ≠ key.revision)
+
 inductive Event where
   | fleet (event : TimedFleet.Event)
   | merge (event : OpaqueMerge.Event)
@@ -634,6 +641,22 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
         fleet := next
         gap := s.gap.map fun cursor => { cursor with published := cursor.published + 1 }
         native := s.native.captureFleet s.fleet verdict.event next }
+  | creditWrongDelivery (s : State) (key : NativeFinalization.DeliveryKey)
+      (result : NativeFinalization.Result) (owed : Nat) {next fleet finalization} (issue : Issue)
+      (fault : rules.creditsWrongDelivery s key result)
+      (move : NativeDuties.Step s.native.duties s.fleet s.native.finalization .dispatch
+        (.finalized key result owed) next fleet finalization)
+      (found : NativeFinalization.issueAt fleet key.issue = some issue)
+      (keepsMode : s.keepsMode (NativeFinalization.withDelivery fleet key issue (some .landedProtected))) :
+      Step rules s .dispatch (.duties (.finalized key result owed)) { s with
+        fleet := NativeFinalization.withDelivery fleet key issue (some .landedProtected)
+        native := { s.native with duties := next, finalization } }
+  | dropFinalization (s : State) (key : NativeFinalization.DeliveryKey)
+      (result : NativeFinalization.Result) (owed : Nat) {next fleet finalization}
+      (fault : rules.fleet = .dropsFinalizationRecord)
+      (enabled : NativeDuties.Step s.native.duties s.fleet s.native.finalization .dispatch
+        (.finalized key result owed) next fleet finalization) :
+      Step rules s .dispatch (.duties (.finalized key result owed)) s
 
 theorem Step.dutyInputEffect {rules : Rules} {s t : State} {p duty attempt}
     (step : Step rules s p (.dutyInput duty attempt) t) :
@@ -643,11 +666,46 @@ theorem Step.dutyInputEffect {rules : Rules} {s t : State} {p duty attempt}
   assumption
 
 theorem Step.dutyEffect {rules : Rules} {s t : State} {p event}
-    (step : Step rules s p (.duties event) t) :
+    (step : Step rules s p (.duties event) t)
+    (original : rules.fleet = .original ∨ event.finalizationEvent = none := by exact Or.inl rfl) :
     NativeDuties.Step s.native.duties s.fleet s.native.finalization p event
       t.native.duties t.fleet t.native.finalization := by
   cases step
-  assumption
+  · assumption
+  · rcases original with original | notFinalized
+    · have fault : rules.creditsWrongDelivery _ _ _ := by assumption
+      simp [Rules.creditsWrongDelivery, original] at fault
+    · cases notFinalized
+  · rcases original with original | notFinalized
+    · have fault : rules.fleet = .dropsFinalizationRecord := by assumption
+      rw [original] at fault
+      cases fault
+    · cases notFinalized
+
+theorem Step.dutySourceAtomic {rules : Rules} {s t : State} {p e src key owed}
+    (step : Step rules s p (.duties e) t)
+    (source : NativeDuties.sourceCommit e t.native.duties = some (src, key, owed)) :
+    ∃ d, t.fleet.fleet.engine.world.dispatch.obligations owed = some d ∧ d.key = key := by
+  cases step
+  · exact (show NativeDuties.Step _ _ _ _ _ _ _ _ from by assumption).sourceAtomic source
+  · exact (show NativeDuties.Step _ _ _ _ _ _ _ _ from by assumption).sourceAtomic source
+  · cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
+    have fresh : NativeDuties.FreshOwed _ _ _ := by assumption
+    simp [NativeDuties.sourceCommit, NativeDuties.Event.source, fresh.1] at source
+
+theorem Step.finalizedEffect {rules : Rules} {s t : State} {p key result owed}
+    (step : Step rules s p (.duties (.finalized key result owed)) t)
+    (recorded : NativeFinalization.RecordedAt s.native.finalization t.native.finalization key result) :
+    ∃ committed, NativeFinalization.Step s.native.finalization s.fleet .dispatch (.record key result)
+      t.native.finalization committed := by
+  cases step
+  · obtain ⟨_, _, committed, _, record, _⟩ :=
+      (show NativeDuties.Step _ _ _ _ _ _ _ _ from by assumption).finalizationExactly
+    exact ⟨committed, record⟩
+  · obtain ⟨_, _, committed, _, record, _⟩ :=
+      (show NativeDuties.Step _ _ _ _ _ _ _ _ from by assumption).finalizationExactly
+    exact ⟨committed, record⟩
+  · cases (recorded.1.symm.trans recorded.2)
 
 theorem Step.trainIntakeEffect {rules : Rules} {s t : State} {p event}
     (step : Step rules s p (.trainInput event) t) :
@@ -818,6 +876,7 @@ theorem Step.preservesModeAttachment {rules : Rules} {s t : State} {p : Part} {e
   · exact ⟨rfl, fun _ => by assumption⟩
   case releaseEndInput => exact ⟨rfl, id⟩
   case queueRelease => exact ⟨rfl, id⟩
+  case dropFinalization => exact ⟨rfl, id⟩
   all_goals exact ⟨rfl, fun _ => by assumption⟩
 
 abbrev Path (rules : Rules) := Fleet.Path (Step rules)
