@@ -65,9 +65,6 @@ func (r *podUpdateRig) wantNoRound(what string) {
 	}
 }
 
-// A pod whose drift is of one kind that drains opens no round, whichever kind it is of those no
-// start waits on (kindsThat): the kinds that drain are iterated as data, so a decision that opens a
-// round for any one of them fails here for that kind.
 func TestADrainingDriftOpensNoRound(t *testing.T) {
 	t.Parallel()
 	for _, kind := range kindsThat(true) {
@@ -81,10 +78,6 @@ func TestADrainingDriftOpensNoRound(t *testing.T) {
 	}
 }
 
-// A pod whose drift is of one kind that breaks opens a round at the first sweep, whichever kind it
-// is, the floor included, and the round records that kind's phrase as its reasons, starting with
-// the marker runtime.BreakingDrift: the kinds that break are iterated as data, so a decision that
-// skips any one of them, or records its reason with no marker, fails here for that kind.
 func TestABreakingDriftOpensARoundAtOnce(t *testing.T) {
 	t.Parallel()
 	for _, kind := range kindsThat(false) {
@@ -104,10 +97,6 @@ func TestABreakingDriftOpensARoundAtOnce(t *testing.T) {
 	}
 }
 
-// A pod drifted on its image, which drains, and on its account, which breaks, opens a round whose
-// reasons hold both phrases, the account's first and starting with the marker and the image's
-// carrying none (runtime.RoundReasons: the record opens on the mark exactly where a reason breaks),
-// and the line that opens it names both kinds.
 func TestAMixedDriftOpensARoundWithEveryReason(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
@@ -137,11 +126,6 @@ func TestAMixedDriftOpensARoundWithEveryReason(t *testing.T) {
 	}
 }
 
-// A round an older daemon opened with its reasons as text, still open at this daemon's boot, ends
-// with no replacement at the first sweep that reads its pod's drift when that drift only drains:
-// each claim that answered it gets the task the round held back, and the pod keeps working. A
-// round whose claims record no pod ends the same way, its drift read by the issue. A round over a
-// pod whose drift holds a kind that breaks goes on.
 func TestARoundOpenAtBootOverDrainingDriftEnds(t *testing.T) {
 	t.Parallel()
 	inRound := func(role podUpdateRole) podUpdateRole {
@@ -310,12 +294,6 @@ func TestARoleOfABootRoundItsOwnRecordHoldsIsAskedWithNoKeepPromise(t *testing.T
 	rig.wantNoKeepPromise("a second walk that held the issue")
 }
 
-// A round open at the boot over drift that drains is not ended while the repository the issue's
-// record holds cannot be read: the issue may have left the pod's repository, a drift that breaks
-// the pod (runtime.DriftRepository), so the reading, by claim or by issue, decides nothing of the
-// round, and nothing replaces the pod. Once the record reads again and names the pod's repository,
-// the next sweep ends the round with no replacement. The control is the same round with the record
-// read: it ends at the first sweep (TestARoundOpenAtBootOverDrainingDriftEnds).
 func TestABootRoundIsNotEndedWhileTheRecordCannotBeRead(t *testing.T) {
 	t.Parallel()
 	inRound := func(role podUpdateRole) podUpdateRole {
@@ -366,9 +344,6 @@ func TestABootRoundIsNotEndedWhileTheRecordCannotBeRead(t *testing.T) {
 	}
 }
 
-// An Oh My Pi claim on another plugin contract, in a pod whose only drift is its image and with no
-// round over it, is relaunched onto the daemon's plugins by the stale-plugin lane at the end of its
-// turn (it is ready), and no round opens over the pod through the sweeps of the case.
 func TestTheStalePluginLaneRelaunchesAClaimInAPodOnAnOlderImage(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t,
@@ -403,9 +378,6 @@ func TestTheStalePluginLaneRelaunchesAClaimInAPodOnAnOlderImage(t *testing.T) {
 	}
 }
 
-// A Claude Code claim on another contract than the daemon keeps its pod and its plugin: no install
-// can move it, the lane posts it nothing, and no round opens over its pod through the sweeps of the
-// case, though the pod is also on an older image. The idle release takes such a pod in the end.
 func TestAClaudeCodeClaimOnAnotherContractKeepsItsPod(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t,
@@ -429,8 +401,6 @@ func TestAClaudeCodeClaimOnAnotherContractKeepsItsPod(t *testing.T) {
 	}
 }
 
-// Pods drifted on their image alone open no round however old they grow: at a sweep an hour, 25
-// hours and 30 days after the pods were launched.
 func TestAnOldPodWithDrainingDriftOpensNoRoundAtAnyAge(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
@@ -442,8 +412,6 @@ func TestAnOldPodWithDrainingDriftOpensNoRoundAtAnyAge(t *testing.T) {
 	}
 }
 
-// A daemon that restarts at 30 days opens no round for those pods either, at its first sweep or
-// at the sweeps after it.
 func TestAnOldPodWithDrainingDriftOpensNoRoundAfterARestart(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
@@ -456,9 +424,6 @@ func TestAnOldPodWithDrainingDriftOpensNoRoundAfterARestart(t *testing.T) {
 	next.wantNoRound("the sweeps of a daemon that restarted 30 days after the pods were launched")
 }
 
-// The floor kind breaks: three pods below the floor open rounds at once, paced by the round keys,
-// so under pod_update_rounds_per_minute 1 a sweep within 50 seconds of the first opens no second
-// round, and each round's reasons name the floor.
 func TestAFloorKindOpensAPacedRoundAtOnce(t *testing.T) {
 	t.Parallel()
 	keys := []string{"LEGION-1", "LEGION-2", "LEGION-3"}
@@ -487,11 +452,6 @@ func TestAFloorKindOpensAPacedRoundAtOnce(t *testing.T) {
 	rig.awaitRounds("a sweep a minute after the first", keys[:2]...)
 }
 
-// A role's start at a daemon's boot, before the boot's first sweep has read the pod's drift, keeps
-// the pod of a round an older daemon left open with no role process in it, though nothing else
-// holds the pod: that reading may end the round with no replacement, and no start of a role
-// replaces a pod whose drift only drains (R1, R4). The first sweep then ends the round with no
-// replacement, and the role goes on working in the pod.
 func TestALaunchBeforeTheBootsFirstReadingKeepsTheRoundsPod(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, answeredThenSuspended(claim.RoleImplementer))
@@ -519,11 +479,6 @@ func TestALaunchBeforeTheBootsFirstReadingKeepsTheRoundsPod(t *testing.T) {
 	}
 }
 
-// A round whose claims record no pod, open at the boot over drift that breaks the pod, goes on,
-// and the replacement by issue that the same sweep decides names the reasons written again at that
-// first reading, each breaking one with the marker, not the older daemon's unmarked text, so a
-// reader of the replacement's reasons sees the marker. The sweep's own decision is read here, since
-// a later sweep reads the restated reasons from the claims whatever this one passed on.
 func TestAPodlessRoundGoingOnAtTheBootIsReplacedWithTheMarkedReasons(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, answeredThenSuspended(claim.RoleTester),
@@ -543,13 +498,6 @@ func TestAPodlessRoundGoingOnAtTheBootIsReplacedWithTheMarkedReasons(t *testing.
 	}
 }
 
-// A round whose claims record no pod, found open at the boot, over a pod built from a repository
-// the issue's record has since left, goes on, though the runtime's own drift of the pod only
-// drains: the reading by the issue adds the repository drift the daemon decides itself, from the
-// repository the round recorded its pod was built from (bootIssuePodDrift), as the reading by claim
-// adds it (groupDrift), and that kind breaks. The replacement by issue names that reason with the
-// marker. Without the repository in the reading by the issue, the round would end as one over
-// drift that drains.
 func TestAPodlessBootRoundOverALeftRepositoryGoesOn(t *testing.T) {
 	t.Parallel()
 	tester := answeredThenSuspended(claim.RoleTester)
@@ -575,11 +523,6 @@ func TestAPodlessBootRoundOverALeftRepositoryGoesOn(t *testing.T) {
 	}
 }
 
-// A round this release opened, over drift that breaks the pod, goes on after a restart however its
-// pod's drift reads then: its recorded reasons open on the marker, so it keeps its terms at the boot
-// (keepsItsTermsAtBoot), and no reading after the boot ends it, though the breaking drift was
-// mended before the restart and only drift that drains is left. TestPodUpdateTheControllerAsksFor
-// SurvivesARestartAndIsCarriedWithNoDrift holds the same of a round the controller asked for.
 func TestARoundThisReleaseOpenedGoesOnAfterARestartOverMendedDrift(t *testing.T) {
 	t.Parallel()
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
@@ -600,10 +543,6 @@ func TestARoundThisReleaseOpenedGoesOnAfterARestartOverMendedDrift(t *testing.T)
 	}
 }
 
-// A failed read by the issue of a round whose claims record no pod, open at the boot, decides
-// nothing: the round is neither ended nor replaced at that sweep, since nobody read whether its
-// drift drains. The next sweep that reads it decides, and over drift that drains ends the round
-// with no replacement.
 func TestAFailedBootReadOfAPodlessRoundDecidesNothing(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, answeredThenSuspended(claim.RoleTester),
@@ -630,11 +569,6 @@ func TestAFailedBootReadOfAPodlessRoundDecidesNothing(t *testing.T) {
 	}
 }
 
-// A round this daemon opened is never one found open at its boot, however long its post takes to
-// reach the claims. The round's post waits in a machine held inside a relaunch; meanwhile the pod's
-// breaking drift is mended and only drift that drains is left. Once the machine takes the post, the
-// round is the one this daemon opened, its terms fixed at its open, and it goes on: a sweep never
-// reads it as a boot round and ends it with no replacement.
 func TestARoundThisDaemonOpenedIsNeverABootRound(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-1"
@@ -685,10 +619,6 @@ func TestARoundThisDaemonOpenedIsNeverABootRound(t *testing.T) {
 	}
 }
 
-// A sweep can end a round found open at the boot, over drift its pod's roles keep working under,
-// while a member's launch into that pod is held inside its decision: the member's machine takes the
-// end only once that launch is over. The launch then still finds the round on its own claim, and
-// keeps the pod, since the sweep has ended the round with no replacement (R4).
 func TestALaunchHeldWhileTheSweepEndsTheBootRoundKeepsThePod(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, answeredThenSuspended(claim.RoleImplementer))
@@ -721,9 +651,6 @@ func TestALaunchHeldWhileTheSweepEndsTheBootRoundKeepsThePod(t *testing.T) {
 	rig.awaitClaim(claim.RoleImplementer, "its machine to take the end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 }
 
-// A round found open at the boot whose claims record no pod, and whose read by the issue keeps
-// failing, decides nothing; past its bound the operator's side is told of it once, as a round whose
-// pod a sweep cannot read is told.
 func TestAPodlessBootRoundWhoseReadKeepsFailingIsToldPastItsBound(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, answeredThenSuspended(claim.RoleTester),
@@ -744,15 +671,6 @@ func TestAPodlessBootRoundWhoseReadKeepsFailingIsToldPastItsBound(t *testing.T) 
 	}
 }
 
-// A launch before the boot's first sweep into the pod of a round found open at the boot, over drift
-// that breaks the pod, writes the round's reasons again with the marker before it goes on to the
-// rule of a launch into a round's pod: a member of the round that is not launching records the
-// marked reasons, so the round's end names them. The launch decides by those marked terms too
-// (roundTerms), though its own claim still records the older text while its machine is inside the
-// launch: a round over a drift that breaks the pod replaces it whatever the read of the workspace
-// finds, a commit no branch holds or a read that cannot be made included. The control is the same
-// launch in a round that does not break the pod, the controller's, over the unpushed commit: it
-// keeps the pod. Read by the older, unmarked text, the breaking round would keep it too.
 func TestALaunchBeforeTheFirstSweepWritesABreakingRoundsReasonsAgain(t *testing.T) {
 	t.Parallel()
 	want := recordedReasons(podUpdateDrift)
@@ -818,11 +736,6 @@ func (h *pausingHandler) WithGroup(name string) slog.Handler {
 	return &pausingHandler{Handler: h.Handler.WithGroup(name), msg: h.msg, reached: h.reached, release: h.release, once: h.once}
 }
 
-// A launch that runs while a sweep is ending a round found open at the boot, over drift that
-// drains, keeps the pod at every moment of that end: the sweep records the end before it drops the
-// round's boot mark, and the launch reads the boot mark before the end, so it sees one or the
-// other. The sweep is held inside the end, at the line it writes before it posts the end, while the
-// launch runs.
 func TestALaunchDuringTheBootRoundsEndKeepsThePod(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, answeredThenSuspended(claim.RoleImplementer))

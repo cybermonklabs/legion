@@ -53,14 +53,6 @@ func (h heldWork) stand(t *testing.T, pool *pgxpool.Pool, issue record.Issue) re
 	return issue
 }
 
-// A stopped task and a parent held for its children stand in held, and each path that
-// brings an issue back to work picks the role it gives work to by the role of the issue's phase,
-// which held has none of (record.Issue.RunWorkerAt, OpenStepsOf). So none of these paths gives either one
-// work: the ready of a claim (readyWorkerTask), the boot's resume by rule (booted, through
-// suspendedPhaseOwners), the silence repair (workerSilent, through phaseWorkerRecord), and the CI
-// settlement's wake of a released pod (wakeOnSettlement). The fifth path, a re-admission's
-// promotion, is admission's (admit's TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion). Each
-// path's twins, issues on today's plan in the same phases, are resumed as today.
 func TestAStoppedTaskAndAHeldParentGetNoWork(t *testing.T) {
 	t.Parallel()
 	t.Run("the ready of a claim", func(t *testing.T) {
@@ -164,14 +156,6 @@ func TestAStoppedTaskAndAHeldParentGetNoWork(t *testing.T) {
 	})
 }
 
-// No release of a hold resumes a hold of an owner's plan: the architect's retry_or_escalate, both
-// of its decisions (and the operator's retry of a held claim, which `legion claims retry` sends as
-// the architect's, api's restartWorkedPhase), refuse a stopped task 409 TASK_STOPPED and a parent
-// held for its children 409 HELD_FOR_CHILDREN, each naming why and what starts the work again, and
-// change nothing: the hold stays with its reason, no role starts and no notice is written. An
-// escalation is refused the same way, since it would overwrite the reason. Each case has a
-// control with a stored failed-claim hold and no reason: retry restores the phase and starts
-// its role, and escalation records `escalated` and tells the controller.
 func TestARetryOfAStoppedTaskOrAHeldParentIsRefused(t *testing.T) {
 	t.Parallel()
 	const beneath = heldBeneath

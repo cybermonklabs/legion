@@ -25,7 +25,7 @@ if [ ! -f "$legion" ] || [ ! -x "$legion" ]; then
   exit 2
 fi
 export LEGION_E2E_LEGION_BINARY=$legion
-export LEGION_E2E_CHECKOUT_ROOT=${LEGION_TEST_CHECKOUT:?the source_tree tool sets LEGION_TEST_CHECKOUT}
+export LEGION_E2E_CHECKOUT_ROOT=$TEST_SRCDIR/_main
 export HOME=${TEST_TMPDIR:?Bazel sets TEST_TMPDIR for a test}/home
 export XDG_CACHE_HOME=$HOME/.cache
 mkdir -p "$HOME"

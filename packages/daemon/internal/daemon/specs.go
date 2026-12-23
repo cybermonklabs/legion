@@ -83,23 +83,6 @@ func (s specs) ownersOf(app appauth.AppRole, role claim.Role) []string {
 	return s.appOwners(app, role)
 }
 
-// SpawnSpec is the launch's secrets (launchSecrets: the Envoy bearer, the deployment's private-name
-// rule file and the NATS nkey seed, each when the daemon has one), its prompt — the role prompt
-// parts, the addressing sentence, an owner's plan guidance (OwnsPlan), the deployment instructions
-// and the instructions of each arm the claim's unit was drawn into, each file read again first
-// (copies), so a launch carries what the operator's files hold now — and its repository with that
-// repository's default branch, whose workspace is on the daemon's host by then when the runtime
-// leaves workspaces to the daemon (ensureWorkspace). The controller's launch (controllerSpawnSpec)
-// is its own. Both resolve the claim's role once (resolveClaimRole), which names the backend the
-// role runs on and the App it acts as. Each then reads its repository's role file
-// (repositoryRole), whose mode decides which of Legion's role text the launch keeps
-// (rolePromptPaths, ControllerPromptPaths), and composes its text after that. Both are told the
-// backend's prompt part after the role's parts (backendPart).
-// Plugins carries the plugin pair a stale-plugin relaunch installs (stalePluginInstall), set the
-// same way for both — the controller the daemon launches (`controller: daemon`) is covered like
-// any claim.
-// Env carries the stall limits the daemon's own environment holds, merged after the fork
-// (stallLimitVariables), so the controller's launch is told them exactly as a worker's is.
 func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
 	s.copies.refresh(ctx)
 	var spec runtime.SpawnSpec
@@ -165,13 +148,6 @@ func (s specs) resolveRole(ctx context.Context, c supervise.Claim) (claimRole, e
 	return resolved, nil
 }
 
-// OwnsPlan is whether the claim's launch is an owner's, which claim.OwnsPlan decides from its
-// role. It is the one test of an owner's launch: three things reach an owner's prompt and no
-// other, the roles a step of its plan may name (DeploymentRolesFragment), the models a role of its
-// plan may name (ModelsFragment) and the deployment's plan guidance. A release whose owner is no
-// longer told by its role alone (an owner that takes a step
-// of its own plan keeps its owner's claim) changes this body; a release that changes which role
-// owns a plan changes claim.OwnsPlan, whose comment names everything that reads it.
 func OwnsPlan(c supervise.Claim) bool {
 	return claim.OwnsPlan(c.Role)
 }
@@ -605,10 +581,6 @@ func (s specs) controllerSpawnSpec(ctx context.Context, c supervise.Claim) (runt
 	}, nil
 }
 
-// ControllerPromptPaths is the controller's role text for its launch, headless the daemon's own
-// and otherwise the operator's in a terminal, as its repository role file's mode says: Legion's
-// whole text under prompts.Overlay, and under prompts.Replace only its Working with Legion
-// section, which the file takes the rest's place of. `legion controller start` reads it too.
 func ControllerPromptPaths(composer *prompts.Composer, headless bool, mode prompts.RepositoryRoleMode) ([]string, error) {
 	if mode == prompts.Replace {
 		return composer.ControllerWorkingWithLegion(headless)
@@ -654,14 +626,6 @@ func (s specs) overridden(c supervise.Claim, compose func() ([]string, error)) (
 	return compose()
 }
 
-// AddressingFragment is addressingFragment for a claim whose owner is its tree's architect, a pane
-// on its tree's root: it names the tree's architect, spelled from project and c.Tree. It is
-// exported for the rigs under packages/pi-legion/scripts, which tell a worker what a pane is told.
-// Its last parameter became the owners the role's App reaches with INFRA-2543, where it was a view
-// of the project's repositories before, so a label checked out before that change does not build
-// against a rig that passes owners. It names no correction of the issue's repository: a
-// correction is read from the record, and it reaches only a launch the daemon builds
-// (workerSpawnSpec), which calls addressingFragment with what its one read of the record found.
 func AddressingFragment(project string, c supervise.Claim, repo ghrepo.Repository, defaultBranch string, owners []string) (string, error) {
 	architect, err := claim.NewToken(project, c.Tree, claim.RoleArchitect)
 	if err != nil {
@@ -741,24 +705,11 @@ func addressingFragment(project string, c supervise.Claim, architect claim.Token
 	return fragment + " The daemon does not apply GitHub events of those pull requests to this issue."
 }
 
-// RepositoryCorrection is what a correction of an issue's repository left on its record
-// (record.Issue.RepoCorrection: the repository the issue left and the moment the daemon applied
-// that correction) and the pull requests that correction left open on a repository the issue has
-// left (PullRequests), where the record holds any. A caller holds a correction or nil, and nil is
-// an issue no correction has reached.
 type RepositoryCorrection struct {
 	record.RepositoryCorrection
 	PullRequests []LeftPullRequest
 }
 
-// LeftPullRequest is an issue's open pull request on a repository the issue has left: the
-// repository the record holds for it (record.PullRequest.Repo) and its number. A correction
-// moves the issue's record alone, so the pull request's row keeps the repository it was opened
-// on, and the daemon matches every GitHub fact to an issue by the repository the record names
-// now (workflow's ownPullRequest and issueForBranch): no fact of this pull request reaches the
-// issue any more. It is in neither the issue's set nor its merge, so the state serves none of it
-// (it shows the correction, api.Issue.RepoBefore), and a role reads it from the next task
-// (addressingFragment) rather than losing it unseen.
 type LeftPullRequest struct {
 	Repo   string
 	Number int
@@ -770,7 +721,6 @@ type launchRepository struct {
 	Corrected     *RepositoryCorrection
 }
 
-// RepositoriesClause tells a role which installed accounts its GitHub tokens reach.
 func RepositoriesClause(owners []string) string {
 	if len(owners) == 0 {
 		return "your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."
@@ -781,25 +731,11 @@ func RepositoriesClause(owners []string) string {
 	return "your role's GitHub App is installed on the owners " + strings.Join(owners, ", ") + ", and its token reaches every repository its installation holds there."
 }
 
-// RepositoriesSentence is RepositoriesClause as a sentence of its own, for the controller's
-// addressing, which follows the design gate steps' sentence. The controller works Dispatch and
-// no checkout, so it is told the reach without an issue's repository before it.
 func RepositoriesSentence(owners []string) string {
 	clause := RepositoriesClause(owners)
 	return strings.ToUpper(clause[:1]) + clause[1:]
 }
 
-// DesignGateFragment is the sentence a tree's root architect is told after its addressing, and
-// the controller as its launch addressing: the design-gate steps this deployment gates, in the
-// order it gates them, each in backticks, which is the "Design gate steps" line the shared role
-// prompts read. A deployment that gates no step is told so by name, since a line that named
-// nothing would read as a line the daemon failed to fill. What each step asks of the architect,
-// and which document each records, is in the root architect's role prompt.
-//
-// The steps the line names are the ones every root must register. A deployment that gates spec
-// and not criteria holds a root on criteria too once its architect registers the Verification
-// document as that step (record.TreeSteps), so its line says that as a sentence of its own: a
-// step no root must register, and that holds the root that registers it.
 func DesignGateFragment(steps []record.DesignStep) string {
 	if len(steps) == 0 {
 		return "Design gate steps: none."
@@ -815,16 +751,6 @@ func DesignGateFragment(steps []record.DesignStep) string {
 	return line
 }
 
-// ProductionCheckFragment is the sentence every architect, the root's and a sub-architect's alike,
-// is told last in its addressing: the project's `production_check` (check) as the file writes it
-// (config.Project.ProductionCheckWord), the role that works the production check a merge closing
-// one of the project's issues opens, or `off` for the empty role. It is the "Production check" line
-// the architect prompt reads: where it names a role, the architect writes one `after_merge`
-// check for that check in each Verification document it writes, while the issue is open, since a
-// closed issue takes no new document; where it reads `off`, it writes none (dispatch://INFRA-175
-// R7). A root architect is told it after the design gate steps, and a sub-architect, which is
-// told no steps, after its addressing. The controller writes no Verification document and is
-// told nothing of it.
 func ProductionCheckFragment(check claim.Role) string {
 	return "Production check: " + config.Project{ProductionCheck: check}.ProductionCheckWord() + "."
 }
@@ -843,13 +769,6 @@ func (s specs) ownersRepositoryRoles(ctx context.Context, c supervise.Claim, rep
 	return slices.DeleteFunc(roles, func(role stepplan.PlanRole) bool { return !judged.Lists(role.Model) })
 }
 
-// DeploymentRolesFragment is the sentence an owner is told after its addressing (OwnsPlan): the roles
-// a step of its plan may name beside the roles its plan defines, each with the type of its step —
-// Legion's five in the order of the line (BuiltinRolesInOrder), `<name> (<type>)` — that a role
-// file of the issue's repository defines a role of its own (api.Options.RepositoryRoles), and each
-// role those files define now (repository, ownersRepositoryRoles) in the same form, followed by
-// ` with the model <model>` where the file names one. It is exported for the rigs under
-// packages/pi-legion, which restate it, as AddressingFragment is.
 func DeploymentRolesFragment(repository []stepplan.PlanRole) string {
 	builtin := stepplan.BuiltinRolesInOrder()
 	entries := make([]string, 0, len(builtin))
@@ -872,11 +791,6 @@ func DeploymentRolesFragment(repository []stepplan.PlanRole) string {
 	return told + " The issue's repository defines: " + strings.Join(defined, ", ") + "."
 }
 
-// ModelsFragment is the sentence an owner is told after its step roles (DeploymentRolesFragment)
-// and before the design gate and production check
-// (workerSpawnSpec): the models a role of its plan can name, the deployment's listed models
-// (config.Config.ListedModels) in their order, or, where it lists none, that a role of its plan
-// names none and starts on the default model.
 func ModelsFragment(models []string) string {
 	if len(models) == 0 {
 		return "This deployment lists no model, so a role of your plan names none and starts on the default model."
@@ -884,10 +798,6 @@ func ModelsFragment(models []string) string {
 	return "The models of this deployment, which a role of your plan can name: " + strings.Join(models, ", ") + "."
 }
 
-// SlackChannelsFragment names the project's Slack channels, the list the controller answers
-// mentions from: its plugin subscribes to each one's mention topic itself, while the session holds
-// the controller role, so the model subscribes to nothing. The controller prompt says which
-// requests to act on.
 func SlackChannelsFragment(channels []string) string {
 	named := make([]string, 0, len(channels))
 	for _, channel := range channels {

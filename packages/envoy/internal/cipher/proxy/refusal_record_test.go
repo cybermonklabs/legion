@@ -1,11 +1,3 @@
-// packages/envoy/internal/cipher/proxy/refusal_record_test.go
-//
-// The airlock's half of the refusal record (internal/cipher/api's refusal_record_test.go is the
-// API port's half): a refusal driven through each place the proxy port refuses a call, on the
-// real proxy of the rig, reading the one record refuse writes under answer.RefusalMessage, the
-// answer id the answer carries in its X-Broker-Answer-Id header and at the end of its text body,
-// and the answer's count on broker_answers_total. Then the answers that are no refusal: each
-// carries its id, writes no record, and is counted.
 package proxy
 
 import (

@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipher/requests/judge_tag_end_test.go
-// What a later change of a key's judge tag does to a grant the model judge already made of it.
 package requests
 
 import (
