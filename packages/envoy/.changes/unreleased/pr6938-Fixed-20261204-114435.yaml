@@ -10,6 +10,9 @@ body: |-
   tree from an issue to the issues that take its priority (a write's events, the open P0 reads of
   delivery) or its `advances` entries read each walked issue's children by its key, where on a
   large table Postgres read every issue on each level of the walk.
+  Dispatch's architecture model assigns the router and dashboard to application assembly, keeps
+  reusable routing primitives in platform, and records the store's listener metrics dependency.
+  The module lint no longer needs the router's obsolete platform-order exceptions.
 time: 2026-12-04T11:44:35Z
 custom:
     Issue: pr6938
