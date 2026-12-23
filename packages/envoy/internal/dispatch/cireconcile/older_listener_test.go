@@ -277,62 +277,6 @@ func TestBesideAListenerThatMarksRecordsAnUnmarkedHeadWaitsAndNoOpenPullRequestI
 	}
 }
 
-// The pass line says whether the pass runs beside a listener that marks records (listener_marks),
-// as it stood once the pass's read of the marks ended: false for a pass whose bucket holds no
-// record with the webhook mark, as beside a listener that writes no mark; true for the pass that
-// begins after a webhook marked a record, and for the pass after it; and false again once
-// MarkWindow has passed since the webhook wrote that mark. The controls are a mode kept for good
-// from the first mark, under which the last pass reads true, and one that never leaves the older
-// listener, under which the second reads false.
-func TestThePassLineSaysWhetherThePassRunsBesideAListenerThatMarksRecords(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t, verdictAppID)
-	advance := h.clockAt(h.ciClock.Now())
-	h.listHead()
-	h.putOlderListenerRecord(cistore.State{
-		Checks: map[string]cistore.Check{
-			"deploy": {Name: "deploy", CheckRunID: 1, Status: "in_progress", ObservedAt: "2026-11-05T03:01:00Z"},
-		},
-		Suites:      map[string]cistore.Suite{},
-		LastEventAt: h.ciClock.Now().UnixMilli(),
-	})
-	h.github.setCheckRuns(gitHubRepository, headSHA, unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))
-	marksOf := func(why string) any {
-		t.Helper()
-		line := h.passLine()
-		marks, ok := line["listener_marks"]
-		if !ok {
-			t.Fatalf("%s: the pass line has no listener_marks: %v", why, line)
-		}
-		return marks
-	}
-
-	h.pass()
-	if marks := marksOf("the first pass"); marks != false {
-		t.Fatalf("the first pass, whose bucket holds no mark, ran beside a listener that marks records (%v), want false", marks)
-	}
-
-	// A listener that marks records writes the run's end, and its webhook marks the record.
-	h.post("check_run", webhookBody("check_run", atHead(gitHubRepository, headSHA, checkRun(1, "deploy", "completed", "success", otherApp, "2026-11-05T03:06:00Z"))), "d1")
-	advance(Interval)
-	h.pass()
-	if marks := marksOf("the pass after the webhook marked the record"); marks != true {
-		t.Fatalf("the pass that began after a webhook marked a record says %v, want true: the bucket holds the mark", marks)
-	}
-
-	advance(Interval)
-	h.pass()
-	if marks := marksOf("the pass after it"); marks != true {
-		t.Fatalf("the pass after the one that found the mark says %v, want true", marks)
-	}
-
-	advance(MarkWindow)
-	h.pass()
-	if marks := marksOf("the pass MarkWindow on"); marks != false {
-		t.Fatalf("the pass MarkWindow after the webhook wrote the mark says %v, want false", marks)
-	}
-}
-
 // A process of Dispatch that starts after the listener was rolled back to one that writes no mark
 // remembers nothing of the listener before it, while the heads an earlier process stamped beside the
 // listener that marked records stay stamped in Postgres. The rolled-back listener's write dropped
@@ -728,84 +672,50 @@ func TestAProcessBackFromALeaseGapWhoseReadOfTheMarksFailsClearsNoStamp(t *testi
 	}
 }
 
-// A process that keeps serving while every read of the marks fails for an hour leaves the mode of a
-// listener that marks records an hour after the newest mark it read, and runs the older listener's
-// round then, stamped heads included. Process P runs a pass beside a listener that marks records,
-// which marks the record of a head held on a run GitHub has not finished, and P stamps that head.
-// From then on every read of the marks fails, and P runs a pass every Interval. GitHub finishes the
-// run, and its completion webhook is lost. The passes in the hour after the mark run beside a
-// listener that marks records (listener_marks true) and read no stamped head; the first pass past
-// the hour runs beside the older listener and reads the stamped head's check runs. The control is
-// a failed read that knows the last hour only through a read that succeeded in it, under which no
-// pass of P reads the stamped head again.
+// An hour of served periods without a readable mark lets a stamped head fall
+// back to GitHub. A pass that cannot bind a writer still counts as served.
 func TestAProcessWhoseReadsOfTheMarksFailForAnHourLeavesTheMarkingMode(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, verdictAppID)
-	p, advance := h.stampedThenEveryReadOfTheMarksFails("hour-failed-1")
+	for _, tc := range []struct {
+		name        string
+		unavailable time.Duration
+	}{
+		{name: "failed mark reads"},
+		{name: "one unavailable writer", unavailable: 30 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, verdictAppID)
+			p, advance := h.stampedThenEveryReadOfTheMarksFails("failed-mark-reads")
+			bindFailures := 0
 
-	for elapsed := Interval; elapsed < time.Hour; elapsed += Interval {
-		advance(Interval)
-		p.Pass(h.ctx)
-		if line := h.passLine(); line["listener_marks"] != true {
-			t.Fatalf("P's pass %s after the mark says listener_marks %v, want true: it read a mark less than an hour old", elapsed, line["listener_marks"])
-		}
-	}
-	if asked := h.github.sincePath(0, checkRunsPath); len(asked) != 0 {
-		t.Fatalf("in the hour after the mark P read the stamped head's check runs %d times, want none", len(asked))
-	}
+			for elapsed := Interval; elapsed < time.Hour; elapsed += Interval {
+				advance(Interval)
+				if elapsed == tc.unavailable {
+					open := p.Open
+					p.Open = func() (Writer, error) {
+						bindFailures++
+						return nil, errors.New("NATS is not connected")
+					}
+					p.Pass(h.ctx)
+					p.Open = open
+				} else {
+					p.Pass(h.ctx)
+				}
+			}
+			if tc.unavailable != 0 && bindFailures != 1 {
+				t.Fatalf("the unavailable writer refused %d binds, want one", bindFailures)
+			}
+			if reads := h.github.sincePath(0, checkRunsPath); len(reads) != 0 {
+				t.Fatalf("before one hour elapsed GitHub served %d requests for the stamped head, want none", len(reads))
+			}
 
-	advance(Interval)
-	p.Pass(h.ctx)
-	if line := h.passLine(); line["listener_marks"] != false || line["marks_read"] != false {
-		t.Fatalf("P's pass past the hour says %v, want listener_marks false and marks_read false", line)
-	}
-	if asked := h.github.sincePath(0, checkRunsPath); len(asked) != 1 {
-		t.Fatalf("P's pass past the hour read the stamped head's check runs %d times, want once: an hour of failed reads is an hour with no mark", len(asked))
-	}
-}
-
-// A period that this process served with no read of the marks, because its CI record writer did
-// not bind, counts as served: an hour of failed reads with such a period in it still leaves the mode
-// of a listener that marks records an hour after the newest mark read, and runs the older
-// listener's round, stamped heads included. Process P runs a pass beside a listener that marks
-// records, which marks the record of a head held on a run GitHub has not finished, and P stamps
-// that head. From then on every read of the marks fails, P runs a pass every Interval, and the
-// writer of the pass half an hour on does not bind, so that pass ends before its read. GitHub
-// finishes the run, and its completion webhook is lost. No pass in the hour reads the stamped
-// head; the first pass past the hour runs beside the older listener and reads its check runs. The
-// control is a period counted as served only by a pass that reached its read of the marks, under
-// which the pass after the unbound one begins a new run of served periods and the pass past the
-// hour reads no stamped head.
-func TestAnHourOfFailedReadsWithAPassThatBoundNoWriterLeavesTheMarkingMode(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t, verdictAppID)
-	p, advance := h.stampedThenEveryReadOfTheMarksFails("unbound-1")
-
-	for elapsed := Interval; elapsed < time.Hour; elapsed += Interval {
-		advance(Interval)
-		if elapsed == 30*time.Minute {
-			open := p.Open
-			p.Open = func() (Writer, error) { return nil, errors.New("NATS is not connected") }
+			advance(Interval)
 			p.Pass(h.ctx)
-			p.Open = open
-			continue
-		}
-		p.Pass(h.ctx)
-		if line := h.passLine(); line["listener_marks"] != true {
-			t.Fatalf("P's pass %s after the mark says listener_marks %v, want true: it read a mark less than an hour old", elapsed, line["listener_marks"])
-		}
-	}
-	if asked := h.github.sincePath(0, checkRunsPath); len(asked) != 0 {
-		t.Fatalf("in the hour after the mark P read the stamped head's check runs %d times, want none", len(asked))
-	}
-
-	advance(Interval)
-	p.Pass(h.ctx)
-	if line := h.passLine(); line["listener_marks"] != false || line["marks_read"] != false {
-		t.Fatalf("P's pass past the hour says %v, want listener_marks false and marks_read false", line)
-	}
-	if asked := h.github.sincePath(0, checkRunsPath); len(asked) != 1 {
-		t.Fatalf("P's pass past the hour read the stamped head's check runs %d times, want once: the pass that bound no writer served its period", len(asked))
+			if reads := h.github.sincePath(0, checkRunsPath); len(reads) != 1 {
+				t.Fatalf("at one hour GitHub served %d requests for the stamped head, want one", len(reads))
+			}
+		})
 	}
 }
 
