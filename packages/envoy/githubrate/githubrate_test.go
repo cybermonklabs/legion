@@ -22,17 +22,11 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// limitServer is a GitHub stand-in that answers every request 200 with the X-RateLimit-Resource
-// and X-RateLimit-Reset headers answer names for it, the X-RateLimit-Used and -Limit headers
-// beside them, and, at a path ending /rate_limit, a body whose resources.graphql holds graphql. A
-// request that carries If-None-Match is answered 304 Not Modified with the same headers, as
-// GitHub answers a conditional read of an unchanged answer.
 type limitServer struct {
 	mu     sync.Mutex
 	answer func(*http.Request) (resource string, reset time.Time)
 }
 
-// graphql is what the stand-in's GET /rate_limit answers as resources.graphql.
 var graphql = struct {
 	Used, Limit int
 	Reset       time.Time
@@ -64,14 +58,10 @@ func newLimitServer(t *testing.T, answer func(*http.Request) (string, time.Time)
 	return limits, server
 }
 
-// answering answers every request with resource and reset.
 func answering(resource string, reset time.Time) func(*http.Request) (string, time.Time) {
 	return func(*http.Request) (string, time.Time) { return resource, reset }
 }
 
-// byPath answers a request to a path holding "graphql" as the graphql counter, one holding
-// "search" as the search counter, which no count takes, and every other request as core, each
-// with reset.
 func byPath(reset time.Time) func(*http.Request) (string, time.Time) {
 	return func(r *http.Request) (string, time.Time) {
 		if strings.Contains(r.URL.Path, "graphql") {
@@ -84,14 +74,11 @@ func byPath(reset time.Time) func(*http.Request) (string, time.Time) {
 	}
 }
 
-// call sends GET url through client with authorization as its Authorization header, under
-// caller when it is not empty, and reads the answer whole.
 func call(t *testing.T, client *http.Client, url, authorization, caller string) http.Header {
 	t.Helper()
 	return send(t, client, url, http.Header{"Authorization": {authorization}}, caller)
 }
 
-// send is call with every header of header, for a request that carries more than a credential.
 func send(t *testing.T, client *http.Client, url string, header http.Header, caller string) http.Header {
 	t.Helper()
 	ctx := context.Background()
@@ -101,14 +88,11 @@ func send(t *testing.T, client *http.Client, url string, header http.Header, cal
 	return sendIn(t, client, ctx, url, header)
 }
 
-// callIn is call within ctx, for a request whose context carries more than a caller kind.
 func callIn(t *testing.T, client *http.Client, ctx context.Context, url, authorization string) http.Header {
 	t.Helper()
 	return sendIn(t, client, ctx, url, http.Header{"Authorization": {authorization}})
 }
 
-// sendIn sends GET url through client within ctx with every header of header, and reads the
-// answer whole.
 func sendIn(t *testing.T, client *http.Client, ctx context.Context, url string, header http.Header) http.Header {
 	t.Helper()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -167,8 +151,6 @@ func TestTransportCountsByInstallationCounterAndCaller(t *testing.T) {
 	wantCounts(t, "installation 303's graphql", graphql, map[string]int{})
 }
 
-// testCountsStartAgainAtANewReset is one installation's hour through a second's drift either way,
-// the next hour, a late answer from the hour before, and an hour that ends with no call after it.
 func testCountsStartAgainAtANewReset(t *testing.T) {
 	first := time.Now().Add(30 * time.Minute).Truncate(time.Second)
 	second := first.Add(time.Hour)
@@ -213,8 +195,6 @@ func testCountsStartAgainAtANewReset(t *testing.T) {
 	wantCounts(t, "a window that expired without another call", core, map[string]int{})
 }
 
-// measuredReset is a reset GitHub answered, and measuredDrift the second by which its next answer
-// for the same installation and counter named it later, within one hour.
 const (
 	measuredReset = 1795202520
 	measuredDrift = 1795202521 - measuredReset
@@ -244,7 +224,6 @@ func TestCountsStartAgainAtANewReset(t *testing.T) {
 			limits, path := newWindowServer(t)
 			limits.set(first, 4213)
 			counter := NewCounter()
-			// Half an hour before the first reset, so neither window has expired when read.
 			counter.now = func() time.Time { return first.Add(-30 * time.Minute) }
 			counter.Register("ghs_first", "101")
 			client := &http.Client{Transport: counter.Transport("", nil)}
@@ -344,7 +323,6 @@ func TestIdleAnswersKeepTheEstablishedWindow(t *testing.T) {
 			core, _ = counter.Own("101")
 			wantCounts(t, "the real window still counts", core, map[string]int{"rate_reading": 1, "idle_read": 1, "api": 1})
 
-			// Control: an expired window does accept a non-idle answer from the real next hour.
 			now = reset
 			mu.Lock()
 			responseReset, used = at(sequence.next), 1
@@ -367,13 +345,10 @@ func TestAnUnregisteredTokenIsNotCounted(t *testing.T) {
 	counter.Register("ghs_first", "101")
 	client := &http.Client{Transport: counter.Transport(server.URL, nil)}
 
-	// The App's JWT, a token nobody registered, no credential at all, and a registered token
-	// under a scheme GitHub reads no token from.
 	call(t, client, server.URL+"/app/installations", "Bearer app-jwt", "rate_reading")
 	call(t, client, server.URL+"/repos/acme/widgets", "Bearer ghs_someone_else", "outbox")
 	call(t, client, server.URL+"/repos/acme/widgets", "", "outbox")
 	call(t, client, server.URL+"/repos/acme/widgets", "Basic ghs_first", "outbox")
-	// GET /rate_limit costs nothing, so it is no call against the counter.
 	call(t, client, server.URL+"/rate_limit", "Bearer ghs_first", "rate_reading")
 
 	core, graphql := counter.Own("101")
@@ -706,8 +681,6 @@ func TestWriteIsOneJSONRecord(t *testing.T) {
 	delete(read, "time")
 	assertRecord(t, read, want)
 
-	// A failed reading of a listed installation names its permissions too, as an empty object
-	// where the list named none.
 	delete(failed, "time")
 	assertRecord(t, failed, map[string]any{
 		"msg": "github_rate_reading", "level": "INFO",
@@ -719,7 +692,6 @@ func TestWriteIsOneJSONRecord(t *testing.T) {
 		"error":        "mint a token for installation 202: GitHub answered 403",
 	})
 
-	// A line that names no installation, a failed list's, has no permissions to name.
 	delete(unlisted, "time")
 	assertRecord(t, unlisted, map[string]any{
 		"msg": "github_rate_reading", "level": "INFO",
@@ -793,8 +765,6 @@ func TestGraphQLBucketRefusesAnAbsentOrNegativeUsedCount(t *testing.T) {
 	}
 }
 
-// refusingServer answers every request with status, header and body, as GitHub answers a request
-// it refuses.
 func refusingServer(t *testing.T, status int, header http.Header, body string) string {
 	t.Helper()
 	return githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
@@ -877,7 +847,6 @@ func TestASecondaryLimitIsNotedForItsInstallationFromGitHubsAnswer(t *testing.T)
 func TestCorruptGzipDoesNotStartASecondaryHold(t *testing.T) {
 	t.Parallel()
 	var compressed bytes.Buffer
-	// A stored deflate block exposes the literal wording even without a decoder.
 	writer, err := gzip.NewWriterLevel(&compressed, gzip.NoCompression)
 	if err != nil {
 		t.Fatal(err)

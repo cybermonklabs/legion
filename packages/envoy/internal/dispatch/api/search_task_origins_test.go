@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -81,8 +82,6 @@ type searchTaskOriginRecord struct {
 	TaskCommentsHeld bool            `json:"-"`
 }
 
-// runSearchTaskOriginCases seeds and reads the named sources of cases.json and answers what each
-// read observed.
 func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 	t.Helper()
 	var fixtures []searchTaskOriginFixture
@@ -91,7 +90,6 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 		t.Fatal("no search-origin source fixtures")
 	}
 	counter := &statementCounter{}
-	// Raw versions must not be superseded by a settlement of the empty seed room.
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{tracer: counter, settle: time.Hour})
 	database.TextVersionsReachMargin = asOfReachMargin
 	var records []searchTaskOriginRecord
@@ -103,8 +101,6 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 		seen[fixture.Name] = true
 		input := searchTaskOriginRead(t, fixture.File)
 		record := searchTaskOriginRecord{searchTaskOriginFixture: fixture, InputSHA256: searchTaskOriginSHA(input)}
-		// Each source has its own project, so the result is selected by real kind/id and never
-		// displaced by an earlier fixture with the same query word.
 		project := fmt.Sprintf("OR%03d", index)
 		issue := createInteractionIssue(t, handler, project, "Search source capture", "Source capture owner.")
 		var id string
@@ -146,22 +142,21 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 					t.Fatal(err)
 				}
 			}
+			question, truncated := text.HeadUnits16(initial.Question, maxAskInputUnits)
 			opened := asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
-				"question": initial.Question, "options": initial.Options,
+				"question": question, "options": initial.Options,
 			}, "alice")
 			ask := decodeBody[model.Ask](t, opened)
 			id = ask.ID
-			if fixture.Name == "ask-question-crlf" {
-				// Builds before writes stopped storing new carriage returns wrote questions with
-				// these bytes. Seed that stored shape; a current write cannot create it.
-				seedExec(t, database, "an earlier build's CRLF ask question",
+			if truncated || fixture.Name == "ask-question-crlf" {
+				seedExec(t, database, "an earlier build's ask question",
 					`update asks set question = $2 where id = $1::uuid`, id, initial.Question)
 				var stored string
 				if err := database.Pool.QueryRow(t.Context(), `select question from asks where id = $1::uuid`, id).Scan(&stored); err != nil {
 					t.Fatal(err)
 				}
-				if stored != initial.Question || strings.Count(stored, "\r") != 5 {
-					t.Fatalf("%s: seeded question = %q, want authored bytes with five carriage returns", fixture.Name, stored)
+				if stored != initial.Question || fixture.Name == "ask-question-crlf" && strings.Count(stored, "\r") != 5 {
+					t.Fatalf("%s: seeded question differs from the captured bytes", fixture.Name)
 				}
 			}
 			if initial.Answer != nil {
@@ -175,8 +170,6 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 				if ask.Answer == nil {
 					t.Fatalf("%s: a wording restoration requires an answered ask", fixture.Name)
 				}
-				// Same older-release state as TestAnAsksWordingARestoreChangedIsNamedAbsentAtTheCut:
-				// an edit event with the new wording, then the real undated restoration.
 				reworded := ask
 				reworded.Question, reworded.Options = source.Question, source.Options
 				options, err := json.Marshal(source.Options)
@@ -220,7 +213,6 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 				ID string `json:"id"`
 			}](t, written)
 			id = post.ID
-			// The table name is one of this switch's two constants, not fixture SQL.
 			if err := database.Pool.QueryRow(t.Context(), `select body from `+fixture.Kind+`s where id = $1`, id).Scan(&record.RawSource); err != nil {
 				t.Fatal(err)
 			}
@@ -248,7 +240,6 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 			}
 		}
 		if record.SourceUnknown {
-			// The header names each member as asof.AbsentFields writes it, * for every result.
 			absent := absentPointers(record.AbsentFields)
 			if _, held := hit["snippet"]; held || len(record.SnippetTree) != 0 ||
 				!slices.Contains(absent, "/results/*/snippet") || !slices.Contains(absent, "/results/*/snippet_tree") {
@@ -273,8 +264,6 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 			t.Fatalf("%s: request sent %d search statements, want 1", fixture.Name, len(statements))
 		}
 		statement := statements[0]
-		// As in searchStatementSent, discard the store's query-execution mode. At a cut
-		// the tracer recorded asof.Bind's complete SQL, including its source shadows.
 		statement.args = slices.DeleteFunc(slices.Clone(statement.args), func(arg any) bool {
 			_, mode := arg.(pgx.QueryExecMode)
 			return mode
@@ -284,8 +273,6 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 		if !ok {
 			t.Fatalf("%s: search's $4 term is %T", fixture.Name, statement.args[3])
 		}
-		// Only PostgreSQL computes the character start. Check the resulting normalized
-		// window against the actual statement's src.text; do not emulate lower/strpos in Go.
 		var normalized string
 		if err := database.Pool.QueryRow(t.Context(), `with origin_start as (
 			select case when $2::text <> '' and strpos(lower($1::text), lower($2)) > 0
@@ -312,7 +299,6 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 		if err := json.Compact(&wire, pmdoc.DisplaySnippetJSON(record.MarkedMarkdown, record.StartSel, record.StopSel, mode)); err != nil {
 			t.Fatal(err)
 		}
-		// The HTTP encoder escapes HTML; compare both through that same encoder.
 		encoded, err := json.Marshal(json.RawMessage(wire.Bytes()))
 		record.StatementTree = encoded
 		if err != nil || record.Snippet != nil && !bytes.Equal(encoded, record.SnippetTree) {
@@ -384,7 +370,6 @@ func searchTaskOriginMarkdown(t *testing.T, name string, data []byte) string {
 	if filepath.Ext(name) != ".json" {
 		return string(data)
 	}
-	// A JSON string keeps CRLF bytes explicit and immune to checkout newline conversion.
 	var markdown string
 	if err := json.Unmarshal(data, &markdown); err != nil {
 		t.Fatalf("%s: %v", name, err)
@@ -395,8 +380,6 @@ func searchTaskOriginMarkdown(t *testing.T, name string, data []byte) string {
 func searchTaskOriginVersion(t *testing.T, database *store.Store, id, markdown string) int {
 	t.Helper()
 	var number int
-	// Match the older-build insert used by document_search_trigger_test.go. No writer
-	// parses/canonicalizes the source: upper boxes, CRLF and exact boundary bytes survive.
 	if err := database.Pool.QueryRow(t.Context(), `insert into artifact_versions (artifact_id, number, markdown, authors)
 		select $1::uuid, coalesce(max(number), 0) + 1, $2, '[]'::jsonb from artifact_versions where artifact_id = $1::uuid
 		returning number`, id, markdown).Scan(&number); err != nil {

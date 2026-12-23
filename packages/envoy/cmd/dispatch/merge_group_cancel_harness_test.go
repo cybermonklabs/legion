@@ -23,11 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The repository and workflow of the merge-group cancel's process tests, and the two GitHub Apps
-// both processes hold: the primary App, the one every other part of Dispatch calls GitHub as
-// (DISPATCH_APP_*), and the cancel App, the merge-group cancel's own (DISPATCH_CANCEL_APP_*). Each
-// App is installed on the repository under an installation of its own, so a request the fake
-// records names its App by its installation as well as by the key that signed for it.
 const (
 	groupCancelOwner    = "acme"
 	groupCancelName     = "widgets"
@@ -43,35 +38,18 @@ const (
 	groupCancelAppID               = 202
 	groupCancelAppInstallation     = 222
 
-	// groupCancelSigningKey is DISPATCH_SIGNING_KEY for both processes, which serve one database at
-	// once: a process refuses to join a live peer whose key set it does not share (registry.go).
-	groupCancelSigningKey = "merge-group-cancel-signing-key"
-	// groupCancelCommit is the commit both processes' binary is stamped with, as the image build
-	// stamps one, so the cancel's start line names a build commit (buildCommit).
-	groupCancelCommit = "6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c"
-	// groupCancelRateLimit is the X-RateLimit-Limit the fake answers every request with. Each
-	// answer's X-RateLimit-Remaining is one less than the one before, so the remaining count a
-	// request line names is the one request the fake answered with it.
-	groupCancelRateLimit = 15000
-	// groupCancelLookupLatency is how late the fake answers the lookup of B's run, its read by its
-	// ID, as a slow GitHub answers: long enough that both processes, woken by B's record, look for
-	// a claim on B while the one that took it still works it.
+	groupCancelSigningKey    = "merge-group-cancel-signing-key"
+	groupCancelCommit        = "6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c"
+	groupCancelRateLimit     = 15000
 	groupCancelLookupLatency = time.Second
-	// groupBRun is B's run, the run B's event asks for (groupCancelRuns).
-	groupBRun = 7003
+	groupBRun                = 7003
 )
 
-// groupCancelKeys are the two Apps' signing keys, each with its PEM text, the value of a process's
-// DISPATCH_APP_PEM_B64 or DISPATCH_CANCEL_APP_PEM_B64. They are two distinct 2048-bit keys, so the
-// fake tells the Apps apart by the key that signed for each as well as by the client ID it names.
 type groupCancelKeys struct {
 	primary, cancel       *rsa.PrivateKey
 	primaryPEM, cancelPEM string
 }
 
-// groupCancelKeyPair caches the two Apps' immutable key and PEM data, including any generation
-// error. startDispatchEarlyBuilds starts it before the selected tests. Each test creates its own
-// fake GitHub, clients and mutable state.
 var groupCancelKeyPair = sync.OnceValues(func() (groupCancelKeys, error) {
 	encode := func(key *rsa.PrivateKey) string {
 		return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
@@ -87,7 +65,6 @@ var groupCancelKeyPair = sync.OnceValues(func() (groupCancelKeys, error) {
 	return groupCancelKeys{primary: primary, cancel: cancel, primaryPEM: encode(primary), cancelPEM: encode(cancel)}, nil
 })
 
-// groupCancelAppKeys waits for the shared keys and fails the calling test on a generation error.
 func groupCancelAppKeys(t *testing.T) groupCancelKeys {
 	t.Helper()
 	keys, err := groupCancelKeyPair()
@@ -97,28 +74,21 @@ func groupCancelAppKeys(t *testing.T) groupCancelKeys {
 	return keys
 }
 
-// The base branches' commits: every group of the tests is queued onto main but F, onto release, so
-// the two removals' base reads are told apart by their path.
 var (
 	groupCancelMainSHA    = strings.Repeat("9a", 20)
 	groupCancelReleaseSHA = strings.Repeat("9b", 20)
 )
 
-// groupCancelGroup is one merge group of the repository: its pull request, its head commit, the
-// commit it was queued on and the branch it merges into.
 type groupCancelGroup struct {
 	pr           int
 	head, parent string
 	base         string
 }
 
-// branch is the group's gh-readonly-queue branch, as a run names it (no refs/heads/).
 func (g groupCancelGroup) branch() string {
 	return "gh-readonly-queue/" + g.base + "/pr-" + strconv.Itoa(g.pr) + "-" + g.parent
 }
 
-// The groups. A, B and B2 are three groups of pull request 7, each newer than the one before; the
-// others are groups of pull requests of their own.
 var (
 	groupA     = groupCancelGroup{pr: 7, head: strings.Repeat("a1", 20), parent: strings.Repeat("a0", 20), base: "main"}
 	groupB     = groupCancelGroup{pr: 7, head: strings.Repeat("b1", 20), parent: strings.Repeat("b0", 20), base: "main"}
@@ -129,16 +99,11 @@ var (
 	groupF     = groupCancelGroup{pr: 13, head: strings.Repeat("f1", 20), parent: strings.Repeat("f0", 20), base: "release"}
 )
 
-// groupCancelEvent is one merge_group webhook: its delivery GUID, its action, GitHub's reason ("" for
-// a payload that carries none) and its group.
 type groupCancelEvent struct {
 	delivery, action, reason string
 	group                    groupCancelGroup
 }
 
-// The webhooks both tests publish: B asks checks of the newer group of pull request 7; D, C and F
-// are destroyed, D because it merged, C dequeued, and F with no reason, as an older listener's
-// payload carries none; B2 asks checks of a group newer still.
 var (
 	eventB  = groupCancelEvent{delivery: "group-cancel-b-checks-requested", action: "checks_requested", group: groupB}
 	eventD  = groupCancelEvent{delivery: "group-cancel-d-merged", action: "destroyed", reason: "merged", group: groupD}
@@ -147,8 +112,6 @@ var (
 	eventB2 = groupCancelEvent{delivery: "group-cancel-b2-checks-requested", action: "checks_requested", group: groupB2}
 )
 
-// envelope is the one envelope the listener publishes of the webhook: contracts' normalize output
-// for a merge_group event, on the repository's merge_group topic.
 func (e groupCancelEvent) envelope(t *testing.T) contracts.Envelope {
 	t.Helper()
 	body := map[string]any{
@@ -171,9 +134,6 @@ func (e groupCancelEvent) envelope(t *testing.T) contracts.Envelope {
 	return envelopes[0]
 }
 
-// groupCancelRuns are the workflow's runs before B2 is queued: A's merge-group run and its
-// replacement dispatch, both unfinished; B's run, the run B's event asks for; an unfinished run of
-// every other group; and a dispatch on main that is no replacement and no queue branch's run.
 func groupCancelRuns(now time.Time) []groupCancelRun {
 	return []groupCancelRun{
 		{ID: 7001, Branch: groupA.branch(), Head: groupA.head, Status: "in_progress", Created: now.Add(-20 * time.Minute)},
@@ -189,9 +149,6 @@ func groupCancelRuns(now time.Time) []groupCancelRun {
 	}
 }
 
-// envelope is the one envelope the listener publishes of the run's workflow_run webhook at its
-// status: contracts' normalize output for a run that names no pull request, on the workflow file's
-// topic.
 func (run groupCancelRun) envelope(t *testing.T) contracts.Envelope {
 	t.Helper()
 	action := map[string]string{"queued": "requested", "in_progress": "in_progress", "completed": "completed"}[run.Status]
@@ -213,27 +170,16 @@ func (run groupCancelRun) envelope(t *testing.T) contracts.Envelope {
 	return envelopes[0]
 }
 
-// groupCancelProcesses names the two processes of the two-process test. Each process's
-// DISPATCH_GITHUB_API_BASE is the fake's address under its name, a path a GitHub Enterprise base
-// keeps and every client of the process asks under, so the fake records which process sent each
-// request.
 var groupCancelProcesses = []string{"p1", "p2"}
 
-// groupCancelHarness is Dispatch processes on one database and one NATS, the fake GitHub each
-// asks, and a publisher on the stream.
 type groupCancelHarness struct {
 	github    *groupCancelGitHub
 	database  *store.Store
 	publisher *bus.Client
-	// names are the processes, by name, in the order they started.
 	names     []string
 	processes map[string]*dispatchProcess
 }
 
-// startGroupCancelRun starts a process for each of names, each with the primary App and, where
-// enabled, the cancel list and the cancel App, every one serving once it returns, with the
-// delivery intake bound. No process is given DISPATCH_MERGE_WINDOW_REPOS: the window is off in
-// each.
 func startGroupCancelRun(t *testing.T, enabled bool, names ...string) *groupCancelHarness {
 	t.Helper()
 	var binary string
@@ -278,7 +224,6 @@ func startGroupCancelRun(t *testing.T, enabled bool, names ...string) *groupCanc
 	return run
 }
 
-// outputs is every process's output, for a failure to print.
 func (h *groupCancelHarness) outputs() outputs {
 	var all outputs
 	for _, name := range h.names {
@@ -287,8 +232,6 @@ func (h *groupCancelHarness) outputs() outputs {
 	return all
 }
 
-// publish publishes each event's envelope on the stream, as the listener does, and answers the
-// stream sequence of the last.
 func (h *groupCancelHarness) publish(t *testing.T, events ...groupCancelEvent) uint64 {
 	t.Helper()
 	var last uint64
@@ -302,8 +245,6 @@ func (h *groupCancelHarness) publish(t *testing.T, events ...groupCancelEvent) u
 	return last
 }
 
-// publishRuns publishes each run's workflow_run envelope at its status on the stream, as the
-// listener does, and answers the stream sequence of the last.
 func (h *groupCancelHarness) publishRuns(t *testing.T, runs ...groupCancelRun) uint64 {
 	t.Helper()
 	var last uint64
@@ -317,7 +258,6 @@ func (h *groupCancelHarness) publishRuns(t *testing.T, runs ...groupCancelRun) u
 	return last
 }
 
-// recordedRuns is every run of merge_group_cancel_runs, sorted.
 func (h *groupCancelHarness) recordedRuns(t *testing.T) []int64 {
 	t.Helper()
 	var runs []int64
@@ -327,8 +267,6 @@ func (h *groupCancelHarness) recordedRuns(t *testing.T) []int64 {
 	return runs
 }
 
-// awaitRecordedRuns publishes each run's workflow_run envelope and waits until the delivery intake
-// has recorded the runs on a queue branch for the merge-group cancel, want of them in all.
 func (h *groupCancelHarness) awaitRecordedRuns(t *testing.T, want []int64, runs ...groupCancelRun) {
 	t.Helper()
 	h.publishRuns(t, runs...)
@@ -338,8 +276,6 @@ func (h *groupCancelHarness) awaitRecordedRuns(t *testing.T, want []int64, runs 
 	})
 }
 
-// requireStarted requires the process named name to have logged the cancel's start line with its one
-// entry, the cancel App's ID and the build commit, and the merge window off.
 func (h *groupCancelHarness) requireStarted(t *testing.T, name string) {
 	t.Helper()
 	output := h.processes[name].Output.String()
@@ -353,7 +289,6 @@ func (h *groupCancelHarness) requireStarted(t *testing.T, name string) {
 	}
 }
 
-// groupCancelEventRow is one row of merge_group_cancel_events, as the tests read it.
 type groupCancelEventRow struct {
 	outcome, owner                                   string
 	decided, first, second                           *time.Time
@@ -371,7 +306,6 @@ func (r groupCancelEventRow) String() string {
 		at(r.first), r.firstBranch, r.firstBase, at(r.second), r.secondBranch, r.secondBase)
 }
 
-// events reads every row of merge_group_cancel_events by its delivery GUID.
 func (h *groupCancelHarness) events(t *testing.T) map[string]groupCancelEventRow {
 	t.Helper()
 	rows, err := h.database.Pool.Query(t.Context(), `select source_guid, coalesce(outcome, ''), coalesce(owner_token, ''), decided_at,
@@ -397,7 +331,6 @@ func (h *groupCancelHarness) events(t *testing.T) map[string]groupCancelEventRow
 	return events
 }
 
-// awaitEvents waits until the events' rows satisfy enough, and answers them.
 func (h *groupCancelHarness) awaitEvents(t *testing.T, what string, enough func(map[string]groupCancelEventRow) bool) map[string]groupCancelEventRow {
 	t.Helper()
 	var rows map[string]groupCancelEventRow
@@ -408,7 +341,6 @@ func (h *groupCancelHarness) awaitEvents(t *testing.T, what string, enough func(
 	return rows
 }
 
-// awaitRequests waits until the fake was sent a request keep holds, and answers every such request.
 func (h *groupCancelHarness) awaitRequests(t *testing.T, what string, keep func(groupCancelRequest) bool) []groupCancelRequest {
 	t.Helper()
 	var kept []groupCancelRequest
@@ -419,9 +351,6 @@ func (h *groupCancelHarness) awaitRequests(t *testing.T, what string, keep func(
 	return kept
 }
 
-// awaitOutcomeLogs waits until both processes' output holds an outcome line for each event of want.
-// The decision commits before its outcome is logged, and the process pipe can lag both. The wait
-// answers rather than fails, so a missing line reaches checkLogs' assertions, which name it.
 func (h *groupCancelHarness) awaitOutcomeLogs(t *testing.T, want map[groupCancelEvent]map[string]string) {
 	t.Helper()
 	testwait.Holds(testwait.Bounded(t, time.Minute, testwait.Margin), testwait.Poll, func() bool {
@@ -440,8 +369,6 @@ func (h *groupCancelHarness) awaitOutcomeLogs(t *testing.T, want map[groupCancel
 	})
 }
 
-// groupCancelCalls reads every row of merge_group_cancel_calls as "<delivery GUID> <state> <status>",
-// by run.
 func groupCancelCalls(t *testing.T, database *store.Store) map[int64]string {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `select run_id, delivery_guid, state, coalesce(http_status, 0) from merge_group_cancel_calls`)
@@ -467,13 +394,6 @@ func groupCancelCalls(t *testing.T, database *store.Store) map[int64]string {
 	return calls
 }
 
-// checkLogs holds both processes' lines of the cancel to what the fake recorded: one decision line
-// for each run each event judged and one outcome line for each event, across both processes; one
-// request line for each request the fake answered a process as the cancel App, in that process's
-// own output, naming the App, installation, authentication, call, method, path template, answer
-// and the rate headers the fake answered with; the merged group's delivery in its outcome line
-// alone; C's outcome in the process left, with the first snapshot the stopped process took; B2's
-// skip of A's runs, whose force-cancels were recorded accepted; and no token in any line.
 func (h *groupCancelHarness) checkLogs(t *testing.T, stoppedName, survivorName string, stoppedAt time.Time) {
 	t.Helper()
 	wantOutcomes := map[groupCancelEvent]map[string]string{
@@ -493,9 +413,6 @@ func (h *groupCancelHarness) checkLogs(t *testing.T, stoppedName, survivorName s
 	}
 	both := outputs[groupCancelProcesses[0]] + outputs[groupCancelProcesses[1]]
 
-	// One decision line for each run each event judged, with its verdict. B and B2 judge their
-	// asking run and every unfinished run recorded on a queue branch of pull request 7; C and F
-	// judge the recorded runs of their own branch and head; D, merged, judges none.
 	judged := map[string]map[string]string{}
 	for _, line := range groupCancelLines(both, "dispatch: merge group cancel decision") {
 		guid := line["delivery_guid"]
@@ -523,7 +440,6 @@ func (h *groupCancelHarness) checkLogs(t *testing.T, stoppedName, survivorName s
 		t.Errorf("the decision lines judged %v, want %v", judged, wantJudged)
 	}
 
-	// One outcome line for each event.
 	outcomes := map[string][]map[string]string{}
 	for _, line := range groupCancelLines(both, "dispatch: merge group cancel outcome") {
 		outcomes[line["delivery_guid"]] = append(outcomes[line["delivery_guid"]], line)
@@ -537,8 +453,6 @@ func (h *groupCancelHarness) checkLogs(t *testing.T, stoppedName, survivorName s
 		t.Errorf("outcome lines name %d deliveries, want the %d events'", len(outcomes), len(wantOutcomes))
 	}
 
-	// C's outcome is the process left's, with both snapshots: the first the stopped process took
-	// before its stop, the second the process left took.
 	cOutcome := groupCancelLines(outputs[survivorName], "dispatch: merge group cancel outcome")
 	cOutcome = slices.DeleteFunc(cOutcome, func(line map[string]string) bool { return line["delivery_guid"] != eventC.delivery })
 	if len(cOutcome) != 1 {
@@ -559,14 +473,12 @@ func (h *groupCancelHarness) checkLogs(t *testing.T, stoppedName, survivorName s
 		t.Errorf("%s logged %d lines of C waiting for its second snapshot, want one", stoppedName, len(waited))
 	}
 
-	// B, B2, C and F read their runs by their IDs as the intake recorded them, not from a listing.
 	for _, event := range []groupCancelEvent{eventB, eventB2, eventC, eventF} {
 		if lines := outcomes[event.delivery]; len(lines) == 1 && lines[0]["runs_read_from"] != "store" {
 			t.Errorf("the outcome line of %s is %v, want its runs read from the store", event.delivery, lines[0])
 		}
 	}
 
-	// B2 asked nothing for A's two runs, whose force-cancels were recorded accepted under B.
 	skipped := map[string]string{}
 	for _, line := range groupCancelLines(outputs[survivorName], "dispatch: merge group cancel: the run's force-cancel is recorded as accepted already; no call is made") {
 		if line["delivery_guid"] == eventB2.delivery {
@@ -577,14 +489,12 @@ func (h *groupCancelHarness) checkLogs(t *testing.T, stoppedName, survivorName s
 		t.Errorf("B2's pass skipped %v as recorded accepted, want %v", skipped, want)
 	}
 
-	// D, merged, made no request: no request line names its delivery.
 	for _, line := range groupCancelLines(both, "dispatch: merge group cancel request") {
 		if line["delivery_guid"] == eventD.delivery {
 			t.Errorf("a request line names the merged group D: %v", line)
 		}
 	}
 
-	// One request line for each request the fake answered the process as the cancel App.
 	templates := map[string]string{
 		"installation": "/repos/{owner}/{repo}/installation", "grant": "/app/installations/{installation}",
 		"mint": "/app/installations/{installation}/access_tokens", "list": "/repos/{owner}/{repo}/actions/workflows/{workflow}/runs",
@@ -628,7 +538,6 @@ func (h *groupCancelHarness) checkLogs(t *testing.T, stoppedName, survivorName s
 	}
 }
 
-// groupCancelHolds reports whether line holds every field of want.
 func groupCancelHolds(line, want map[string]string) bool {
 	for key, value := range want {
 		if line[key] != value {
@@ -638,7 +547,6 @@ func groupCancelHolds(line, want map[string]string) bool {
 	return true
 }
 
-// groupCancelLines is every line of output whose message is msg, each as its fields, oldest first.
 func groupCancelLines(output, msg string) []map[string]string {
 	var lines []map[string]string
 	for line := range strings.Lines(output) {
@@ -652,10 +560,6 @@ func groupCancelLines(output, msg string) []map[string]string {
 	return lines
 }
 
-// groupCancelLogFields reads one line of the process's log as slog's text handler writes it:
-// key=value pairs separated by spaces, a value quoted (strconv.Quote) where it holds a space, a
-// quote, an equals sign or a byte it cannot print, and a group's keys prefixed with its name and a
-// dot.
 func groupCancelLogFields(line string) map[string]string {
 	fields := map[string]string{}
 	for rest := strings.TrimSpace(line); rest != ""; rest = strings.TrimLeft(rest, " ") {
