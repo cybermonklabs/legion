@@ -14,7 +14,7 @@ func TestAnUngatedChildRepairsItsPublishedVerificationBasisAfterParentChanges(t 
 	publishGatedSteps(t, handler, f.parent.Project, []string{})
 	setDefaultRepository(t, handler, f.parent.Project, ciJobRepository)
 	child := f.child(t, f.parentRequirementRef())
-	verification := f.verification(t, child.Key, f.check("read", parentApprovalReadCheck))
+	verification := f.verification(t, child.Key, checkStatesBlock("read", ciCheckOrdinary, parentApprovalReadCheck))
 	writeHead(t, database, ciJobRepository, 70, eachHeadH1, "open", child.Key)
 
 	served, _ := newSettlerServer(t, database, settlerServerOptions{})
@@ -28,15 +28,18 @@ func TestAnUngatedChildRepairsItsPublishedVerificationBasisAfterParentChanges(t 
 	}
 	settler := newCheckStatesSettler(served.deps, leases, checkStatesTestSchedule, checkStatesHooks{})
 	ctx := poolguard.WithTransactionTracking(t.Context())
-	publishedVersion := func(want int) {
+	published := func(wantVersion int, wantState, wantReason string) {
 		t.Helper()
-		var got int
-		if err := database.Pool.QueryRow(ctx, `select check_version from check_states
-			where issue_key = $1 and head_sha = $2 and check_block_id = 'read'`, child.Key, eachHeadH1).Scan(&got); err != nil {
+		var version int
+		var state, reason string
+		if err := database.Pool.QueryRow(ctx, `select check_version, state, reason from check_states
+			where issue_key = $1 and head_sha = $2 and check_block_id = 'read'`,
+			child.Key, eachHeadH1).Scan(&version, &state, &reason); err != nil {
 			t.Fatalf("read published check of %s at %s: %v", child.Key, eachHeadH1, err)
 		}
-		if got != want {
-			t.Fatalf("published check version of %s at %s = %d, want %d", child.Key, eachHeadH1, got, want)
+		if version != wantVersion || state != wantState || reason != wantReason {
+			t.Fatalf("published check for %s at %s = v%d %s %q, want v%d %s %q",
+				child.Key, eachHeadH1, version, state, reason, wantVersion, wantState, wantReason)
 		}
 	}
 	repairOwed := func(want bool) {
@@ -58,7 +61,7 @@ func TestAnUngatedChildRepairsItsPublishedVerificationBasisAfterParentChanges(t 
 	}
 
 	settler.pass(ctx)
-	publishedVersion(1)
+	published(1, "no", "no_result")
 
 	requireTaken(t, "approve the ungated child's Verification", f.approve(t, child.Key, parentApprovalOwnerToken,
 		map[string]any{"verification_version": 1}), http.StatusCreated)
@@ -66,21 +69,25 @@ func TestAnUngatedChildRepairsItsPublishedVerificationBasisAfterParentChanges(t 
 	repairOwed(true)
 	drainOlderBuildMarks()
 	settler.pass(ctx)
-	publishedVersion(1)
+	published(1, "no", "no_result")
 	repairOwed(false)
 
-	draft := f.verification(t, child.Key, f.check("read", parentApprovalDraftCheck))
+	eachHeadResult(t, handler, child.Key, "read", "tester", "pass", eachHeadH1)
+	settler.pass(ctx)
+	published(1, "yes", "")
+
+	draft := f.verification(t, child.Key, checkStatesBlock("read", ciCheckOrdinary, parentApprovalDraftCheck))
 	if draft.Version.Number != 2 {
 		t.Fatalf("draft version = %d, want 2", draft.Version.Number)
 	}
 	settler.pass(ctx)
-	publishedVersion(1)
+	published(1, "yes", "")
 
 	other := asOfIssue(t, handler, map[string]any{"project": f.parent.Project, "title": "Own the reparented child"})
 	requireTaken(t, "move the child to a different parent", dispatchRequest(t, handler, http.MethodPatch,
 		"/api/v1/issues/"+child.Key, map[string]any{"parent": other.Key}, "alice"), http.StatusOK)
 	drainOlderBuildMarks()
 	settler.pass(ctx)
-	publishedVersion(2)
+	published(2, "no", "no_result")
 	repairOwed(false)
 }
