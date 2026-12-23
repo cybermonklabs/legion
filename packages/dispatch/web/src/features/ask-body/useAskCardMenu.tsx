@@ -156,7 +156,8 @@ export function useAskCardMenu({
           define,
           handOn: isOpen && !handOnHeld ? () => setHandOnOpen(true) : undefined,
           hasSelection: () => wordsInCard() !== null,
-          rewrite: isApproval || !isOpen ? undefined : rewriting.start,
+          rewrite:
+            isApproval || !isOpen ? undefined : () => rewriting.start(document.activeElement),
           send: () => {
             if (!uploading) formRef.current?.requestSubmit();
           },
