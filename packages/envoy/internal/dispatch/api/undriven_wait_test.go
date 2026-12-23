@@ -331,6 +331,11 @@ func testHeldWithdrawals(t *testing.T) {
 	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: itemRowSessionListener(t, "btw").URL, settle: time.Hour})
 	issue := createInteractionIssue(t, handler, "LOCK", "Withdraw after a hold", "A spec.\n")
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "Queued work", "target": "session:s1", "delivery": "btw"}, "alice")
+	// The create commits its attempt pending to no session and the relay sends it, and a
+	// withdrawal reads the attempt its session took, so the press comes once the relay settled it.
+	if attempt := settledMessageDelivery(t, database, message.ID, 1); attempt.SessionID != "s1" || attempt.State != model.DeliveryStateSent {
+		t.Fatalf("the relayed attempt = %+v, want sent to s1", attempt)
+	}
 	ctx := context.Background()
 	press := &pressTime{done: make(chan struct{})}
 	if err := database.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&press.at); err != nil {
