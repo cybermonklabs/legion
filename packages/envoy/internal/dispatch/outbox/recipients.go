@@ -138,7 +138,7 @@ func takesClaimantRoute(event model.Event, claimant string) bool {
 // topics, each one once, and none that is the event's actor. Whether a session is left to its
 // own mention of a new comment is the destination build's own rule, asked of the comment's
 // attempt rows where every copy bound for a session's own topic asks it
-// (destinations.addSession, destinations.leftToMention). addAuthorRoutes and
+// (destinations.addSession, destinations.leftTo). addAuthorRoutes and
 // addPrimaryDocumentAuthors both filter through this.
 type recipientFilter struct {
 	actor model.Actor
