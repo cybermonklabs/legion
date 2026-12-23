@@ -207,7 +207,8 @@ theorem joinSettledPair {left right : Rules} {cut : Nat} {lview rview : Nat → 
         rw [legal, previous]
     intro n
     simp only [Prefix.joinStateAtTail]
-    simpa only [sample n] using And.intro (fl.2 n).1 (fr.2 n).1
+    exact ⟨(fl.2 n).1.trans (congrArg (fun i => (lview i).state) (sample n)),
+      (fr.2 n).1.trans (congrArg (fun i => (rview i).state) (sample n))⟩
 
 /-- Extend a configured finite prefix by one real edge, retaining both
 pre-cut state histories. The appended edge supplies its own urgency proof. -/
