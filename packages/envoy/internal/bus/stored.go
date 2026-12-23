@@ -569,19 +569,20 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 	select {
 	case answer = <-replies:
 	case <-requestCtx.Done():
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			if err == nil {
-				return nil, fmt.Errorf("bus: request to %q: %w: %w", subject, ErrNoReply, ctxErr)
-			}
-			return nil, err
-		}
-		if !lostWithConnection(requestCtx) {
-			return nil, requestCtx.Err()
-		}
+		lost := lostWithConnection(requestCtx)
 		select {
 		case answer = <-replies:
 		default:
-			return nil, fmt.Errorf("bus: request to %q: %w", subject, c.lostOrClosed(nil, false))
+			if lost {
+				return nil, fmt.Errorf("bus: request to %q: %w", subject, c.lostOrClosed(nil, false))
+			}
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				if err == nil {
+					return nil, fmt.Errorf("bus: request to %q: %w: %w", subject, ErrNoReply, ctxErr)
+				}
+				return nil, err
+			}
+			return nil, requestCtx.Err()
 		}
 	}
 	replied = true

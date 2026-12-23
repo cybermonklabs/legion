@@ -197,6 +197,9 @@ session's known-session record says so (`from_record`), and Dispatch exempts suc
 capabilities from the mode check by that field alone, never by an empty `machine_id`, which a
 legacy entry can carry too.
 
+The list, registry read and send authorize the same known-session record snapshot that supplies
+their answer's metadata and delivery capabilities.
+
 A send that names its `idempotency_key` takes one message id for its copy on the target's agent
 subject and for a hand-off to a Legion daemon from the session route or the role route
 (`keyedSendMsgID`), and every retry first asks the stream what that id stored
@@ -204,17 +207,28 @@ subject and for a hand-off to a Legion daemon from the session route or the role
 role claim read, probe, mode check, keep or hand-off: a hand-off is answered as such, and a copy is
 answered with the state the probe then reads, or the `503` of a probe that failed, with nothing
 decided again but a stopped session's wake, raised again under the key, which the stream stores
-once. So the stream never holds both a copy and a hand-off of one key. A copy a role's kept lane
+once. An id whose stored message cannot be read is answered the stored-copy `503` after that
+same probe, and raises a stopped session's wake again as a readable copy does. So the stream
+never holds both a copy and a hand-off of one key. A copy a role's kept lane
 holds keeps its own id (`bus.KeptMsgID`). The lookup is a publish of the id, with a
 `Nats-Rollup` value no server takes, on the exception lane of the target's agent subject, which no
 core subscriber reads, so no host that reads the session's messages over core NATS sees it; the
 server answers it as a duplicate, naming the stored message's sequence, or refuses it, storing
-nothing and recording no id. It costs one refused publish per keyed send. A send whose lane a
-narrowing took from the deployed stream makes no lookup and logs one WARN per lane, since no stream
-would answer it: a hand-off's own publish under the id then tells a repeat. The stream's
-duplicate window is its retention (`streamDuplicateWindow`, 72
-hours, which the listener reconciles onto the deployed stream), so a retry finds what its key
-stored for as long as the message can be read.
+nothing and recording no id. A lookup failure answers the existing not-sent `503`, with
+`Retry-After: 1` and no `maybe_stored` code, because no message publish occurred; a denied lookup
+keeps its `403`. The lookup costs one refused publish per keyed send. Before a keyed hand-off,
+after its subject is known, the listener also looks up the subject-specific
+`legion.handoff.<dedupe key>:<hand-off subject>` id, so a retained hand-off written by an earlier
+build is answered instead of stored again. This costs one more refused publish only for a keyed
+hand-off attempt. A send whose lookup lane a narrowing took from the deployed stream makes no
+lookup and logs one WARN per lane, since no stream would answer it: a hand-off's own publish under
+the shared id then tells a repeat. Every duplicate sequence, whether found by either lookup or
+returned by a later message publish, goes through the same checked read of the stored destination;
+none resumes keep, hand-off or refusal selection. A stored hand-off whose recipient differs from
+the addressed target names that recipient only where the edge and private-project rules show it,
+and otherwise answers `recipient` as `""`. The stream's duplicate window is its retention
+(`streamDuplicateWindow`, 72 hours, which the listener reconciles onto the deployed stream), so a
+retry finds what its key stored for as long as the message can be read.
 
 The session registry measures each row's age at the current time, with one exception: the listing
 behind `GET /v1/sessions` (`session.SessionRegistry`'s `List`, or `ListByIDs` for its `ids`
@@ -472,7 +486,7 @@ attempt:
 | The store has no entry within the gone horizon, the known-session store holds a record of the session, and its probe failed (a publish the listener's grant denies, a probe never published because the connection was reconnecting or its window ended first, a lost connection) | `503 {"error":"envoy: the message bus did not answer: the listener could not probe the relay subject of session <id>: <reason>"}` with `Retry-After: 1`, recorded `bus_unavailable`; nothing is stored, handed off or woken, since the listener cannot tell whether the session runs (`probeUnread`) |
 | The store has no entry within the gone horizon (`nats.ErrKeyNotFound`, or an entry past it), no plugin of a session the known-session store holds a record of answered its probe nor did that probe fail (the rows above), the Legion agent registry names the session, and the session's project last stated `answering: true` (`handOffToLegion`, `cmd/listener/legion_handoff.go`) | `200`, `recipient` the session, `recipient_state` `gone`, an empty `state` and no `last_seen` (`handedOffSendResponse`); the message is stored for no session, and the listener raises no wake report. The listener hands the message to the stopped Legion agent's daemon on `notifications.legion.<legion_project>.agents.<session>`, and that daemon decides whether the message wakes the agent. This row applies only while the session's project answers. While it applies, it takes precedence over four rows below, each of which a target with no entry within the gone horizon can get without the hand-off: the known-session row, the `404` row, the `403` row for the frame's `delivery.mode`, and the `503` row for an agent subject that the deployed stream does not capture (`bus.ErrSubjectNotDeployed`). While the deployed stream does not capture the hand-off subject itself, as when a hub move's quiesce narrows `notifications.legion.>`, as a read of its subjects made for the hand-off's publish confirms, the hand-off sends nothing (`bus.Client.PublishRetained`), and the send gets the not-sent `503` row below, recorded `subject_not_deployed`, which costs the sender nothing; the same send, made again, is handed off once the stream captures the subject again, which its own read finds. The listener decides the hand-off before it stores the message for the known-session record (`sendHandler`). A `connected_only` send, a body that carries `"handoff": false` and a send whose `source` is `envoy` are never handed off. A send that names its `idempotency_key` is handed off, by this route or by the role route once its role's claim has moved, under the one message id its copy would be stored under on the agent subject, and its retry asks the stream what that id stored before any probe or decision, so one message takes one destination: the retry is answered the copy the first send left, the stored copy or the hand-off, with `duplicate: true`, and nothing more is stored or handed off |
 | The store has no entry within the gone horizon (`nats.ErrKeyNotFound`, or an entry past it), the known-session store holds a record of the session, and its probe met silence or no responders | `200`, `state` `stopped`, `recipient_state` `gone` and `last_seen` the entry's for an entry past the horizon, else the later of the final heartbeat the listener remembers of the session (two hours, `session.LastSeenMemory`) and the record's `last_seen`, which the session reaper sets to the session's last heartbeat before it deletes the entry (`stoppedLastSeen`); the message is stored, and the session gets it from its own consumer if it runs again under the same id within 72 hours |
-| The target is not connected now (`sessionVerdict.connected`): stopped (the `stopped` row above), its entry stands and its probe met no responders, or it runs with no entry and its record declares no delivery mode - none of its capabilities is `aside`, `btw` or `steer` (`listenerwire.DeclaresDeliveryMode`, the one definition Dispatch's delivery checks read too), so no capabilities at all and `["send","subscribe"]` alike - so a model or effort switch is never stored for it; and the request set `connected_only` | `409 {"error":"the session is stopped"}`, recorded `session_stopped`, with nothing stored, in the same words whichever way it is not connected, since Dispatch's contract names them for every `connected_only` refusal. No other state is refused |
+| The target is not connected now (`sessionVerdict.connected`): stopped (the `stopped` row above), its entry stands and its probe met no responders, or it runs with no entry and its record declares no delivery mode - none of its capabilities is `aside`, `btw` or `steer` (`listenerwire.DeclaresDeliveryMode`), so no capabilities at all and `["send","subscribe"]` alike - so a model or effort switch is never stored for it; and the request set `connected_only` | `409 {"error":"the session is stopped"}`, recorded `session_stopped`, with nothing stored, in the same words whichever way it is not connected, since Dispatch's contract names them for every `connected_only` refusal. No other state is refused |
 | Neither store knows the session (no entry within the gone horizon and no record, which also covers a session id no session can register under) | `404 {"error":"no live session <id>"}` |
 | The store read did not answer (its second ran out, or the read failed any other way) | `503 {"error":"envoy: the message bus did not answer: <reason>"}` with `Retry-After: 1` |
 | The target's entry, or for a target with no entry its known-session record when that record carries capabilities, does not advertise the frame's `delivery.mode`, or that mode cannot be read unambiguously. A record that carries none takes any mode, whether the probe finds the session stopped or running: the message is stored, a stopped session judges it once its next registration declares what it takes, and a running one registers again within a heartbeat, after which its entry judges every send (`recordDeliveryModeVerdict`); an entry that advertises none refuses every mode | `403` naming the session, and the mode when it could be read |

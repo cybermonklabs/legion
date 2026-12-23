@@ -819,6 +819,13 @@ func (h *privateHold) hidesStopped(known *session.KnownSessions, sessionID strin
 		return false, nil
 	}
 	record, recorded := known.Get(sessionID)
+	return h.hidesStoppedRecord(known, sessionID, entry, record, recorded, unheld)
+}
+
+func (h *privateHold) hidesStoppedRecord(known *session.KnownSessions, sessionID string, entry session.SessionEntry, record session.KnownSession, recorded, unheld bool) (bool, error) {
+	if !h.mayHide() {
+		return false, nil
+	}
 	scopes, held, err := stoppedScopes(known, sessionID, entry, record, recorded)
 	switch {
 	case err != nil:

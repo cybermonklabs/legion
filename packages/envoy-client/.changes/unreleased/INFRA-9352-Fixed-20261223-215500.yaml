@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A send's confirmation names no session where the listener withholds the stored recipient of a
+  hand-off, so it reads "sent once" or "queued once" instead of "sent to  once".
+time: 2026-12-23T21:55:00Z
+custom:
+    Issue: INFRA-9352

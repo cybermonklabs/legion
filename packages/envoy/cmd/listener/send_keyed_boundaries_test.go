@@ -1,0 +1,424 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+)
+
+func keyedBoundaryDispatchRequest(ctx context.Context, target, role, key, keepFor string) *http.Request {
+	fields := map[string]any{
+		"target_session":  target,
+		"source":          "dispatch",
+		"message":         "for the role's recipient",
+		"idempotency_key": key,
+	}
+	if role != "" {
+		fields["role"] = role
+	}
+	if keepFor != "" {
+		fields["keep_for"] = keepFor
+	}
+	request := readingKeyTaken(postJSON(sendRoute, sendBody(fields)))
+	return request.WithContext(withVerifiedPrincipal(ctx, rigDispatchPrincipal))
+}
+
+func keyedBoundaryServe(handler http.Handler, request *http.Request) *httptest.ResponseRecorder {
+	answer := httptest.NewRecorder()
+	handler.ServeHTTP(answer, request)
+	return answer
+}
+
+func keyedBoundaryAnswer(t *testing.T, response *httptest.ResponseRecorder) listenerwire.SendResponse {
+	t.Helper()
+	var answer listenerwire.SendResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+		t.Fatalf("decode send response %d %s: %v", response.Code, response.Body.String(), err)
+	}
+	return answer
+}
+
+func keyedBoundaryStoredOn(t *testing.T, client *bus.Client, subject string) uint64 {
+	t.Helper()
+	info, err := client.JS().StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
+	if err != nil {
+		t.Fatalf("read the stored count on %s: %v", subject, err)
+	}
+	return info.State.Subjects[subject]
+}
+
+func TestAKeyedRepeatShowsOnlyAnAuthorizedStoredHandoffRecipient(t *testing.T) {
+	for _, row := range []struct {
+		name         string
+		namesPrivate bool
+	}{
+		{"private_actual_recipient_is_hidden", false},
+		{"control_token_names_actual_recipients_project", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newPrivateRig(t)
+			useDispatchPrincipal(rig.deps, rigDispatchPrincipal)
+			const original = "ses_keyed_authorized_original"
+			const actual = "ses_keyed_private_actual"
+			const key = "stored-recipient:steer"
+			entry := legionAgentEntry(actual, "INFRA-206", "reviewer")
+			withLegionAgent(t, rig.deps, entry)
+			claimRole(t, rig.deps, original, entry.RoleToken)
+			rig.placeElsewhere(t, original, "INFRA")
+			registerScoped(t, rig.deps.known, "named:PRIV:outside@example.com", []string{"PRIV"}, actual)
+			rig.makePrivate(t, "PRIV")
+			claims, err := rig.harness.client.JS().KeyValue(bus.RoleClaimBucket)
+			if err != nil {
+				t.Fatalf("open the original target's claim bucket: %v", err)
+			}
+			if err := claims.Delete(entry.RoleToken); err != nil {
+				t.Fatalf("remove the original target's role claim: %v", err)
+			}
+
+			first := keyedBoundaryServe(rig.mux, keyedBoundaryDispatchRequest(testwait.Context(t), original, entry.RoleToken, key, ""))
+			requireStatus(t, first, http.StatusOK, "Dispatch's marked send after its target lost the role")
+			stored := keyedBoundaryAnswer(t, first)
+			if stored.Recipient != actual || stored.Duplicate {
+				t.Fatalf("first send = %s; want a new handoff to %s", first.Body.String(), actual)
+			}
+			count, data := handoffs(t, rig.harness.client, actual)
+			if count != 1 || decodeHandoff(t, data).TargetSession != actual {
+				t.Fatalf("the stream holds %d handoffs for %s; want the first send's one handoff", count, actual)
+			}
+
+			token := rig.namedToken(privIntruder, "INFRA")
+			if row.namesPrivate {
+				token = rig.personToken(privIntruder, "INFRA", "PRIV")
+			}
+			body := sendBody(map[string]any{
+				"target_session": original, "source_session": privIntruder,
+				"message": "repeat the addressed key", "idempotency_key": key,
+			})
+			request := brokerTokenRequest(t, rig.caller, http.MethodPost, sendRoute, token, body)
+			readingKeyTaken(request)
+			response := keyedBoundaryServe(rig.handler, request)
+			requireStatus(t, response, http.StatusOK, "the broker caller's repeat to the authorized original target")
+			answer := keyedBoundaryAnswer(t, response)
+			if !answer.Duplicate || answer.EventID != stored.EventID {
+				t.Errorf("repeat = %s; want duplicate event %s", response.Body.String(), stored.EventID)
+			}
+			if answer.Payload != "" || answer.PayloadSummary != "" || answer.Source != "" || answer.SourceSession != "" {
+				t.Errorf("repeat exposes another sender's envelope: %s", response.Body.String())
+			}
+			if row.namesPrivate {
+				if answer.Recipient != actual {
+					t.Errorf("authorized repeat recipient = %q; want %s", answer.Recipient, actual)
+				}
+			} else if answer.Recipient != "" || strings.Contains(response.Body.String(), actual) {
+				t.Errorf("repeat to %s exposes its hidden actual recipient: %s", original, response.Body.String())
+			}
+			if count, _ := handoffs(t, rig.harness.client, actual); count != 1 {
+				t.Errorf("repeat left %d handoffs; want the original one", count)
+			}
+			if count := keyedBoundaryStoredOn(t, rig.harness.client, contracts.LegacyAgentSubject(original)); count != 0 {
+				t.Errorf("repeat stored %d session copies; want none beside the handoff", count)
+			}
+		})
+	}
+}
+
+func TestAKeyedLookupFailureDoesNotClaimTheMessageMayBeStored(t *testing.T) {
+	for _, row := range []struct {
+		name            string
+		holdLookup      bool
+		holdMessage     bool
+		wantStatus      int
+		wantCode        string
+		wantUnconfirmed bool
+	}{
+		{"unanswered_lookup_is_not_sent", true, false, http.StatusServiceUnavailable, "", false},
+		{"control_unanswered_message_publish_may_be_stored", false, true, http.StatusServiceUnavailable, listenerwire.CodeMaybeStored, true},
+		{"control_absent_id_allows_the_message_publish", false, false, http.StatusOK, "", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			uri := testnats.URL(t)
+			relay := startListenerRelay(t, uri)
+			fake := clocktest.New(time.Unix(0, 0))
+			client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1), answeredRequests(t), bus.WithPublishAcknowledgementClock(fake))
+			if err != nil {
+				t.Fatalf("connect through the relay: %v", err)
+			}
+			t.Cleanup(client.Close)
+			bustest.Fixture(client.Conn)
+			state := budgetRouteDeps(t, client, fake)
+			const target = "ses_keyed_lookup_outcome"
+			if err := state.sessions.Put(target, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
+				t.Fatalf("register %s: %v", target, err)
+			}
+			subject := contracts.LegacyAgentSubject(target)
+			if row.holdLookup {
+				relay.arm(" "+bus.ExceptionTopicPrefix+subject+" ", 1)
+			} else if row.holdMessage {
+				relay.arm(" "+subject+" ", 1)
+			}
+			deadline := fake.Now().Add(sendRequestBudget)
+			status, body, sendErr := sendThroughDispatch(t, state, sendHandler(state, logging.New("test")), target, func() {
+				if row.holdLookup || row.holdMessage {
+					fake.AwaitArmedAt(t, "the keyed send's request budget", deadline)
+					testwait.Receive(t, "the relay to hold the selected exact publish subject", relay.swallowed)
+					fake.Set(deadline)
+				}
+			})
+			if status != row.wantStatus {
+				t.Fatalf("send = %d %s (%v); want %d", status, body, sendErr, row.wantStatus)
+			}
+			if row.wantStatus == http.StatusOK {
+				if sendErr != nil {
+					t.Errorf("a lookup's absent-id answer prevented a new send: %v", sendErr)
+				}
+			} else {
+				var refusal listenerwire.APIError
+				if err := json.Unmarshal([]byte(body), &refusal); err != nil || refusal.Code != row.wantCode {
+					t.Errorf("refusal = %s (%v); want code %q", body, err, row.wantCode)
+				}
+				if !errors.Is(sendErr, dispatchenvoy.ErrUnavailable) || errors.Is(sendErr, dispatchenvoy.ErrStoreUnconfirmed) != row.wantUnconfirmed || errors.Is(sendErr, dispatchenvoy.ErrReceiptTimeout) {
+					t.Errorf("Dispatch read the failure as %v; want unavailable, store-unconfirmed %t, and no receipt timeout", sendErr, row.wantUnconfirmed)
+				}
+			}
+			direct := setupPublishTestClientOn(t, uri)
+			wantStored := uint64(0)
+			if row.wantStatus == http.StatusOK {
+				wantStored = 1
+			}
+			if count := keyedBoundaryStoredOn(t, direct, subject); count != wantStored {
+				t.Errorf("stream holds %d message copies; want %d", count, wantStored)
+			}
+			if count := keyedBoundaryStoredOn(t, direct, bus.ExceptionTopicPrefix+subject); count != 0 {
+				t.Errorf("lookup stored %d exception-lane messages; want none", count)
+			}
+		})
+	}
+}
+
+func keyedBoundaryDeps(t *testing.T, client *bus.Client) *listenerDeps {
+	t.Helper()
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
+	if err != nil {
+		t.Fatalf("open the listener's interest and claim stores: %v", err)
+	}
+	waitForRegistry(t, registry)
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
+	if err != nil {
+		t.Fatalf("open the listener's session store: %v", err)
+	}
+	waitForSessions(t, sessions)
+	deps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions}))
+	holdDeliveryBounds(deps.delivery)
+	useDispatchPrincipal(deps, rigDispatchPrincipal)
+	return deps
+}
+
+func TestConcurrentKeyedMarkedSendsKeepTheFirstStoredDestination(t *testing.T) {
+	for _, row := range []struct {
+		name        string
+		removeClaim bool
+		keepFor     string
+	}{
+		{"claim_removed_without_keep", true, ""},
+		{"claim_removed_with_keep", true, "3h"},
+		{"control_claim_still_held_without_keep", false, ""},
+		{"control_claim_still_held_with_keep", false, "3h"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			uri := testnats.URL(t)
+			direct := setupPublishTestClientOn(t, uri)
+			first := keyedBoundaryDeps(t, direct)
+			proxy := testnats.StartProxy(t, uri)
+			secondClient := setupPublishTestClientOn(t, proxy.URL())
+			second := keyedBoundaryDeps(t, secondClient)
+			const target = "ses_keyed_concurrent_holder"
+			const stopped = "ses_keyed_concurrent_daemon_target"
+			const key = "concurrent-role:steer"
+			entry := legionAgentEntry(stopped, "INFRA-206", "reviewer")
+			withLegionAgent(t, second, entry, handoffRegistryOptions(t)...)
+			holdRouteBounds(first)
+			claimRole(t, first, target, entry.RoleToken)
+			second.wakes = newRigWakeReporter(t, uri)
+			wakes := subscribeWakes(t, direct.Conn)
+			claimBucket, err := direct.JS().KeyValue(bus.RoleClaimBucket)
+			if err != nil {
+				t.Fatalf("open the claim bucket: %v", err)
+			}
+
+			// Only the second listener crosses this proxy; its claim read follows its absent-ID lookup.
+			held := proxy.Withhold("$JS.API.STREAM.MSG.GET.KV_"+bus.RoleClaimBucket, `"last_by_subj":"$KV.`+bus.RoleClaimBucket+`.`+entry.RoleToken+`"`)
+			t.Cleanup(held.Release)
+			secondRoute := sendHandler(second, logging.New("test"))
+			pending := startWebhookDelivery(secondRoute, keyedBoundaryDispatchRequest(testwait.Context(t), target, entry.RoleToken, key, row.keepFor))
+			testwait.Receive(t, "the second send to finish its absent-ID lookup and wait before reading the claim", held.Held())
+
+			response := keyedBoundaryServe(sendHandler(first, logging.New("test")), keyedBoundaryDispatchRequest(testwait.Context(t), target, entry.RoleToken, key, row.keepFor))
+			requireStatus(t, response, http.StatusOK, "the first send while its target holds the claim")
+			stored := keyedBoundaryAnswer(t, response)
+			if stored.Duplicate || stored.Recipient != target {
+				t.Fatalf("first send = %s; want a new stored copy for %s", response.Body.String(), target)
+			}
+			if count := keyedBoundaryStoredOn(t, direct, contracts.LegacyAgentSubject(target)); count != 1 {
+				t.Fatalf("first send stored %d session copies; want 1 before changing the claim", count)
+			}
+			if row.removeClaim {
+				if err := claimBucket.Delete(entry.RoleToken); err != nil {
+					t.Fatalf("remove the claim after the first send stored: %v", err)
+				}
+			}
+			held.Release()
+			repeated := testwait.Receive(t, "the second send to resolve the stored destination", pending)
+			answer := keyedBoundaryAnswer(t, repeated)
+			if repeated.Code != http.StatusOK || !answer.Duplicate || answer.Recipient != target || answer.EventID != stored.EventID {
+				t.Errorf("second send = %d %s; want 200 duplicate event %s for %s", repeated.Code, repeated.Body.String(), stored.EventID, target)
+			}
+			if count := keyedBoundaryStoredOn(t, direct, contracts.LegacyAgentSubject(target)); count != 1 {
+				t.Errorf("second send left %d session copies; want the original one", count)
+			}
+			if count, _ := handoffs(t, direct, stopped); count != 0 {
+				t.Errorf("second send stored %d handoffs beside its session copy; want none", count)
+			}
+			if _, kept := readKeptRoleMessage(t, direct, entry.RoleToken); kept {
+				t.Errorf("second send kept another copy for the role beside the first session copy")
+			}
+			requireNoWake(t, second.wakes, wakes, wakeKindRole, entry.RoleToken)
+		})
+	}
+
+	t.Run("control_new_unclaimed_key_is_actually_handed_off", func(t *testing.T) {
+		rig := newKnownSessionRig(t)
+		useDispatchPrincipal(rig.deps, rigDispatchPrincipal)
+		const target = "ses_keyed_unclaimed_original"
+		const stopped = "ses_keyed_unclaimed_actual"
+		entry := legionAgentEntry(stopped, "INFRA-206", "reviewer")
+		withLegionAgent(t, rig.deps, entry, handoffRegistryOptions(t)...)
+		response := keyedBoundaryServe(rig.mux, keyedBoundaryDispatchRequest(testwait.Context(t), target, entry.RoleToken, "new-unclaimed:steer", ""))
+		requireStatus(t, response, http.StatusOK, "a new keyed send to an unclaimed Legion role")
+		answer := keyedBoundaryAnswer(t, response)
+		if answer.Duplicate || answer.Recipient != stopped {
+			t.Errorf("new send = %s; want a new handoff to %s", response.Body.String(), stopped)
+		}
+		if count, data := handoffs(t, rig.harness.client, stopped); count != 1 {
+			t.Errorf("new send stored %d handoffs; want 1", count)
+		} else if wire := decodeHandoff(t, data); wire.TargetSession != stopped || wire.OriginalTopic != contracts.LegacyAgentSubject(target) {
+			t.Errorf("handoff = %+v; want the original topic addressed to %s", wire, stopped)
+		}
+		assertNothingKept(t, rig.harness.client, entry.RoleToken)
+	})
+}
+
+func TestAKeyedRetryKeepsAHandoffStoredUnderTheOldID(t *testing.T) {
+	for _, route := range []struct {
+		name   string
+		marked bool
+	}{
+		{"session_route", false},
+		{"marked_role_route", true},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			for _, row := range []struct {
+				name          string
+				key           string
+				wantCount     uint64
+				wantDuplicate bool
+			}{
+				{"retry_preserves_the_retained_old_id_handoff", "before-upgrade:steer", 1, true},
+				{"control_an_unrelated_key_stores_a_new_handoff", "after-upgrade:steer", 2, false},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					rig := newKnownSessionRig(t)
+					useDispatchPrincipal(rig.deps, rigDispatchPrincipal)
+					const target = "ses_keyed_upgrade_target"
+					entry := legionAgentEntry(target, "INFRA-206", "reviewer")
+					withLegionAgent(t, rig.deps, entry, handoffRegistryOptions(t)...)
+					original := contracts.Envelope{
+						EventID:        "0193f2c1-7a7d-7c4e-9c1a-5b1d2e3f4a5b",
+						Source:         "dispatch",
+						SourceEventID:  "0193f2c1-7a7d-7c4e-9c1a-5b1d2e3f4a5c",
+						Topic:          "notifications.agent.ses_keyed_upgrade_target",
+						DedupeKey:      "agent.ses_keyed_upgrade_target.before-upgrade:steer",
+						IssuedAt:       time.Now().UnixMilli(),
+						PayloadSummary: "for the role's recipient",
+						TraceID:        "0193f2c1-7a7d-7c4e-9c1a-5b1d2e3f4a5d",
+					}
+					if err := original.Validate(); err != nil {
+						t.Fatalf("the retained envelope is invalid: %v", err)
+					}
+					role := ""
+					if route.marked {
+						role = entry.RoleToken
+						original.Role = role
+					}
+					frame := struct {
+						OriginalTopic string             `json:"original_topic"`
+						TargetSession string             `json:"target_session"`
+						RoleToken     string             `json:"role_token"`
+						Project       string             `json:"project"`
+						Envelope      contracts.Envelope `json:"envelope"`
+					}{
+						OriginalTopic: original.Topic,
+						TargetSession: target,
+						RoleToken:     entry.RoleToken,
+						Project:       "infra",
+						Envelope:      original,
+					}
+					data, err := json.Marshal(frame)
+					if err != nil {
+						t.Fatalf("encode the retained handoff: %v", err)
+					}
+					decodeHandoff(t, data)
+					subject := "notifications.legion.infra.agents.ses_keyed_upgrade_target"
+					msgID := "legion.handoff." + original.DedupeKey + ":" + subject
+					seed, err := rig.harness.client.PublishRetained(testwait.Context(t), subject, data, msgID)
+					if err != nil || seed.Duplicate {
+						t.Fatalf("store the retained handoff: %+v, %v; want a new copy", seed, err)
+					}
+					if count, storedData := handoffs(t, rig.harness.client, target); count != 1 {
+						t.Fatalf("seed stored %d handoffs; want 1", count)
+					} else if wire := decodeHandoff(t, storedData); wire.TargetSession != target {
+						t.Fatalf("retained handoff targets %s; want %s", wire.TargetSession, target)
+					}
+
+					response := keyedBoundaryServe(rig.mux, keyedBoundaryDispatchRequest(testwait.Context(t), target, role, row.key, ""))
+					requireStatus(t, response, http.StatusOK, "the send with a retained handoff on the stream")
+					answer := keyedBoundaryAnswer(t, response)
+					if answer.Recipient != target || answer.Duplicate != row.wantDuplicate {
+						t.Errorf("answer = %s; want recipient %s, duplicate %t", response.Body.String(), target, row.wantDuplicate)
+					}
+					if row.wantDuplicate && answer.EventID != original.EventID {
+						t.Errorf("retry answered event %s; want retained event %s", answer.EventID, original.EventID)
+					}
+					if !row.wantDuplicate && answer.EventID == original.EventID {
+						t.Errorf("an unrelated key was answered with the retained event %s", original.EventID)
+					}
+					if count, _ := handoffs(t, rig.harness.client, target); count != row.wantCount {
+						t.Errorf("send left %d handoffs; want %d", count, row.wantCount)
+					}
+					if count := keyedBoundaryStoredOn(t, rig.harness.client, original.Topic); count != 0 {
+						t.Errorf("send stored %d session copies beside the handoff; want none", count)
+					}
+					assertNothingKept(t, rig.harness.client, entry.RoleToken)
+				})
+			}
+		})
+	}
+}

@@ -348,6 +348,7 @@ A token sees no private project unless it names it, whatever its project scope.
 
 - **Reads**: the rule hides a session that is a private project's alone, every project its registering token listed being a private project the reader's token does not name.
   A live session is judged by its entry; a stopped one by one registration's scope, its gone entry's where that entry was written after its known-session record last was or the two agree, and otherwise by both, the session being hidden where either hides it.
+  The session list, registry read and send apply that rule to the same known-session snapshot they use for the answer's metadata or delivery capabilities.
   `GET /v1/sessions`, `GET /v1/interests/` and `GET /v1/sessions/{session_id}/successors` leave such a session out; a hidden session is answered with no successors before its chain is read.
   A successor read that fails keeps the answer the failure maps to - `400` or `413` for a session id the bus refuses, the bus-unavailable `503` otherwise; where the failure is of a successor's own records and the read is held to a scope (the edge, or a broker token the private rule may hide a session from), its text names only the session asked about, and the listener logs the cause; a service credential's read names the cause as it is.
   `GET /v1/registry/{session_id}`, in either view and with `include=stopped`, answers it word for word as a session no listener has heard of, and `GET /v1/interests/{session_id}` as a session the registry holds no row for.
@@ -356,6 +357,7 @@ A token sees no private project unless it names it, whatever its project scope.
 
 - **Sends**: `POST /v1/messages/send` answers a target the rule hides, live or stopped, as a session no listener has heard of, `404`, before anything is stored, handed off or woken.
   A stopped Legion agent no session store knows is held to the project its Legion agent registry entry says it works for, its issue's or its role token's; a registry lookup of an agent the rule hides answers no `handoff`.
+  A keyed retry of a stored hand-off to a different session names that actual `recipient` only where the edge and private-project rules show it; otherwise `recipient` is `""`, while the stored hand-off remains accepted.
   While the rule may hide anything, a target whose Legion agent registry entry cannot be read - the registry not open, or its read failing or refused by the listener's NATS grant - is the `503` with `Retry-After: 1` before any hand-off, store or wake, whatever the read's failure, which the listener logs; a service credential's send keeps answering as without the entry.
 
 - **Frames**: the relay acknowledges undelivered each frame of a private project to a session whose registration entry says a broker token registered it that does not name the project, counted in `envoy_private_frames_withheld_total{reason="private_project_not_named"}`, so a topic stored before the project became private, a wildcard among them, and a role claimed then, stop at once (`cmd/listener/private_frames.go`).

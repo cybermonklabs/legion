@@ -247,6 +247,7 @@ go_test(
         "remote_nats_test.go",
         "request_cancel_lock_test.go",
         "request_denied_window_test.go",
+        "request_failure_facts_test.go",
         "request_lost_disconnect_line_test.go",
         "request_lost_test.go",
         "request_not_stored_test.go",

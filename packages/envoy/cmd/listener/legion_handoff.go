@@ -248,6 +248,24 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 		Project:       agent.LegionProject,
 		Envelope:      target.envelope,
 	}}
+	subject := listenerwire.LegionHandoffSubject(agent.LegionProject, agent.SessionID)
+	oldID := "legion.handoff." + handoff.Envelope.DedupeKey + ":" + subject
+	if target.msgID != "" {
+		// Every released listener build up to e6d6f707 stored a keyed hand-off under this
+		// subject-specific id, and the stream keeps that copy and its id for streamDuplicateWindow
+		// (72 hours), so a retry across an upgrade finds it here rather than storing a second.
+		lane := bus.ExceptionTopicPrefix + target.envelope.Topic
+		if h.client.UndeployedRefusal(ctx, lane) == nil {
+			seq, found, err := h.client.StoredUnderID(ctx, lane, oldID)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %w", errKeyedLookupFailed, err)
+			}
+			if found {
+				handoff.subject, handoff.ack = subject, bus.StoredAck{Sequence: seq, Duplicate: true}
+				return &handoff, nil
+			}
+		}
+	}
 	if target.stampSender {
 		// legionHandoff holds no clock of its own, so this read is bounded on the real clock, as
 		// its session read and its publish are.
@@ -257,8 +275,7 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 	if err != nil {
 		return nil, fmt.Errorf("encode legion hand-off: %w", err)
 	}
-	subject := listenerwire.LegionHandoffSubject(agent.LegionProject, agent.SessionID)
-	msgID := cmp.Or(target.msgID, "legion.handoff."+handoff.Envelope.DedupeKey+":"+subject)
+	msgID := cmp.Or(target.msgID, oldID)
 	ack, err := publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) {
 		return h.client.PublishRetained(ctx, subject, data, msgID)
 	})
@@ -297,31 +314,29 @@ func (h *legionHandoff) mayHandOff(target legionHandoffTarget) bool {
 // of its subjects made for the hand-off's publish confirms (bus.Client.PublishRetained), is such
 // an error: its publish costs the sender nothing (senderCharge.published), and each route answers
 // it the not-sent 503 recorded subject_not_deployed (writeBusUnavailable, notSent), as it answers
-// its own publish refused so.
-//
-// A send that names its own message id (target.msgID) shares it with the copy it would store for
-// the session, so the stream answers the hand-off of a retry whose first send stored that copy
-// as a duplicate the hand-off's subject does not hold: that is no hand-off of this request, and it
-// answers nil, for the route to answer the stored copy its own publish then names.
-func (h *legionHandoff) handOffForRequest(ctx context.Context, target legionHandoffTarget, record *requestRecord, sender requestSender, item *contracts.Envelope) (handed *legionHandedOff, duplicate bool, err error) {
+// its own publish refused so. A keyed lookup that failed (errKeyedLookupFailed) published nothing
+// and costs nothing. A keyed hand-off whose id already names the send's session copy answers that
+// copy as repeat, with no hand-off, for the send route to answer without choosing again.
+func (h *legionHandoff) handOffForRequest(ctx context.Context, target legionHandoffTarget, record *requestRecord, sender requestSender, item *contracts.Envelope) (handed *legionHandedOff, repeat *keyedRepeat, duplicate bool, err error) {
 	target.envelope = *item
 	handed, err = h.handOffToLegion(ctx, target)
 	if err != nil {
-		record.charge.published(bus.StoredAck{}, err)
-		return nil, false, err
+		if !errors.Is(err, errKeyedLookupFailed) {
+			record.charge.published(bus.StoredAck{}, err)
+		}
+		return nil, nil, false, err
 	}
 	if handed == nil {
-		return nil, false, nil
+		return nil, nil, false, nil
 	}
 	record.charge.published(handed.ack, nil)
-	if duplicate, err = answerHandedOff(ctx, h.client, record, sender, handed, item); err != nil {
-		var elsewhere *notAtSequence
-		if target.msgID != "" && errors.As(err, &elsewhere) {
-			return nil, false, nil
-		}
-		return nil, false, err
+	if repeat, duplicate, err = answerHandedOff(ctx, h.client, record, sender, handed, item, target.msgID != ""); err != nil {
+		return nil, nil, false, err
 	}
-	return handed, duplicate, nil
+	if repeat != nil {
+		return nil, repeat, false, nil
+	}
+	return handed, nil, duplicate, nil
 }
 
 // handOffSend is the send route's hand-off of *item to target, its target session's Legion daemon
@@ -333,11 +348,11 @@ func (h *legionHandoff) handOffForRequest(ctx context.Context, target legionHand
 // The route makes it twice for a target with no entry: opted out, so the private rule judges the
 // agent before the key's lookup and the probe, and then as the rule's verdict decides, reusing the
 // first call's read of the entry (target.read).
-func (h *legionHandoff) handOffSend(ctx context.Context, w http.ResponseWriter, logger *logging.Logger, record *requestRecord, sender requestSender, item *contracts.Envelope, target legionHandoffTarget) (handed *legionHandedOff, duplicate, answered bool) {
-	handed, duplicate, err := h.handOffForRequest(ctx, target, record, sender, item)
+func (h *legionHandoff) handOffSend(ctx context.Context, w http.ResponseWriter, logger *logging.Logger, record *requestRecord, sender requestSender, item *contracts.Envelope, target legionHandoffTarget) (handed *legionHandedOff, repeat *keyedRepeat, duplicate, answered bool) {
+	handed, repeat, duplicate, err := h.handOffForRequest(ctx, target, record, sender, item)
 	switch {
 	case err == nil:
-		return handed, duplicate, false
+		return handed, repeat, duplicate, false
 	case errors.Is(err, errHiddenAgent), errors.Is(err, errPrivateProjectsUnknown):
 		refuseHiddenSend(w, record, target.session, err)
 	case errors.Is(err, errLegionEntryUnread):
@@ -352,28 +367,7 @@ func (h *legionHandoff) handOffSend(ctx context.Context, w http.ResponseWriter, 
 	default:
 		record.refuseBusUnavailable(w, err)
 	}
-	return nil, false, true
-}
-
-// heldHandOff answers the hand-off of a send to sessionID that names its own message id
-// (legionHandoffTarget.msgID), where keyed says it does, whose publish's duplicate verdict named a
-// sequence its agent subject does not hold (err, a notAtSequence): the hand-off an earlier send
-// under the same idempotency key took to the session's Legion daemon under that id. A message
-// keeps that one destination whether or not an entry stands for the session now, as after the
-// daemon resumed its agent. It reads the hand-off at that sequence on the session's hand-off
-// subject of any project, makes *item its answer as answerHandedOff does, and answers it with
-// duplicate, found false where err is no such verdict or no hand-off is there to read.
-func heldHandOff(ctx context.Context, reader storedReader, record *requestRecord, sender requestSender, item *contracts.Envelope, sessionID string, keyed bool, err error) (handed *legionHandedOff, duplicate, found bool) {
-	var elsewhere *notAtSequence
-	if !keyed || !errors.As(err, &elsewhere) {
-		return nil, false, false
-	}
-	held, _, readErr := storedCopy(ctx, handoffCopies{reader}, listenerwire.LegionHandoffSubject("*", sessionID), *item, elsewhere.seq)
-	if readErr != nil {
-		return nil, false, false
-	}
-	duplicate = record.answerStored(item, held, sender)
-	return &legionHandedOff{LegionHandoff: listenerwire.LegionHandoff{TargetSession: sessionID}}, duplicate, true
+	return nil, nil, false, true
 }
 
 // handedOffSendResponse is the send route's 200 for a send handed to a stopped Legion agent's
@@ -383,32 +377,25 @@ func heldHandOff(ctx context.Context, reader storedReader, record *requestRecord
 // spoke (expectsReplyAnswer), the agent's session as recipient and recipient_state gone. A
 // hand-off takes only a session with no entry within the gone horizon (handOffToLegion), the
 // session listenerwire.SendResponse.RecipientState names gone. A keyed retry answered the hand-off
-// its first send took (heldHandOff) names it gone too, even where an entry stands for the session
+// its first send took names it gone too, even where an entry stands for the session
 // by then, since the message is its daemon's and not the session's. It carries no state and no
 // last_seen: the message was stored for no session.
-func handedOffSendResponse(item contracts.Envelope, expectsReply json.RawMessage, handed *legionHandedOff, duplicate bool) listenerwire.SendResponse {
+func handedOffSendResponse(ctx context.Context, r *http.Request, d *listenerDeps, item contracts.Envelope, expectsReply json.RawMessage, handed *legionHandedOff, duplicate bool) listenerwire.SendResponse {
+	recipient := handed.TargetSession
+	if recipient != agentSubjectSession(item.Topic) {
+		recipient = shownRecipient(ctx, d, edgeScopeOf(r, nil), d.privateProjects.holdOf(r), recipient)
+	}
 	return listenerwire.SendResponse{
 		Envelope:       item,
 		ExpectsReply:   expectsReplyAnswer(expectsReply, item.ExpectsReply),
-		Recipient:      handed.TargetSession,
+		Recipient:      recipient,
 		RecipientState: session.Gone,
 		Duplicate:      duplicate,
 	}
 }
 
-// answerHandedOff makes *item, the envelope a route built for its request, the answer of handed,
-// the hand-off handOffToLegion published for it, as publishHeld answers a send's own publish. A
-// hand-off the stream stored as a new copy answers the envelope it handed off, with the sender's
-// stamp a send gets at its hand-off, and duplicate false. A duplicate verdict names the hand-off
-// the stream already holds under the same MsgId, at its sequence, and *item becomes the answer of
-// the envelope that hand-off carries, read back (storedCopy through handoffCopies), as sender may
-// read it (requestRecord.answerStored): whole for its own sender, and for anyone else the
-// key-taken answer or the envelope handed off for this request. duplicate is whether that copy is
-// another request's, which is when its event_id is not this request's, so a verdict that answers
-// a resend with this request's own hand-off answers no duplicate. The copy is read on the
-// hand-off's own subject, notifications.legion.<project>.agents.<session>, where the hand-off's
-// MsgId stored it, never on the agent subject a send's own copy is read on: a message handed off
-// is stored nowhere else.
+// A keyed hand-off and a session copy share an id, so a duplicate can name either destination.
+// The session-copy result must return to the send route without continuing destination selection.
 //
 // A copy that cannot be read is an error wrapping errStoredCopyUnread, with *item untouched, which
 // each route answers as it answers a hand-off whose publish failed, here the 503 with Retry-After:
@@ -416,20 +403,34 @@ func handedOffSendResponse(item contracts.Envelope, expectsReply json.RawMessage
 // request's own, so that error is bus.ErrUnacknowledged too (mayBeOwnUnread), and the 503 says
 // maybe_stored. Each route marks the sender's charge for the hand-off by the stream's verdict on
 // its publish, as publishHeld marks a send's own (senderCharge.published).
-func answerHandedOff(ctx context.Context, reader storedReader, record *requestRecord, sender requestSender, handed *legionHandedOff, item *contracts.Envelope) (duplicate bool, err error) {
+func answerHandedOff(ctx context.Context, reader storedReader, record *requestRecord, sender requestSender, handed *legionHandedOff, item *contracts.Envelope, keyed bool) (repeat *keyedRepeat, duplicate bool, err error) {
 	if !handed.ack.Duplicate {
 		*item = handed.Envelope
-		return false, nil
+		return nil, false, nil
+	}
+	if keyed {
+		repeat, err := readKeyedCopy(ctx, reader, handed.Envelope, handed.ack.Sequence)
+		if err != nil {
+			if handed.ack.Resent {
+				err = mayBeOwnUnread{err}
+			}
+			return nil, false, err
+		}
+		if repeat.handoff == nil {
+			return repeat, false, nil
+		}
+		handed.LegionHandoff, handed.subject = repeat.handoff.LegionHandoff, repeat.handoff.subject
+		return nil, record.answerStored(item, repeat.held, sender), nil
 	}
 	held, _, err := storedCopy(ctx, handoffCopies{reader}, handed.subject, handed.Envelope, handed.ack.Sequence)
 	if err != nil {
 		if handed.ack.Resent {
-			return false, mayBeOwnUnread{err}
+			return nil, false, mayBeOwnUnread{err}
 		}
-		return false, err
+		return nil, false, err
 	}
 	*item = handed.Envelope
-	return record.answerStored(item, held, sender), nil
+	return nil, record.answerStored(item, held, sender), nil
 }
 
 // handoffCopies reads a message the stream holds as the envelope a hand-off carries

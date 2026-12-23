@@ -326,12 +326,12 @@ const earlierAttemptInProcessPrefix = "envoy: an earlier attempt of this message
 // notSentPrefix opens the body of the 503 a send or publish gets when the bus refused its message
 // before it sent anything, because the deployed stream does not capture a topic this build stores,
 // as a read of its subjects made for the publish confirms (bus.ErrSubjectNotDeployed): a hub
-// move's quiesce, or an operator's edit of the subjects. It is deliberately not
-// busUnansweredPrefix: the bus was never asked, so "the message bus did not answer" would send an
-// operator looking for an outage, and a sender could not tell it from a 5xx after which the
-// message may have arrived. It is contracts.MessageNotSentPrefix, which envoy-client's transport
-// reads as a message nothing stored, so its sender may send it again once the stream captures the
-// topic.
+// move's quiesce, or an operator's edit of the subjects. A keyed send whose id lookup failed
+// (errKeyedLookupFailed) gets it too: its message was never published, whatever the lookup met. It
+// is deliberately not busUnansweredPrefix: the bus was never asked, so "the message bus did not
+// answer" would send an operator looking for an outage, and a sender could not tell it from a 5xx
+// after which the message may have arrived. It is contracts.MessageNotSentPrefix, which
+// envoy-client's transport reads as a message nothing stored, so its sender may send it again.
 const notSentPrefix = contracts.MessageNotSentPrefix
 
 // grantGuardPrefix opens the error of the answer POST /v1/roles/set gives a soft claim the grant
@@ -378,7 +378,9 @@ const grantGuardPrefix = "envoy: the role grant guard refused the claim because 
 // answered, so the body must not say it did not, but the same message is taken once the stream
 // has room, so the caller's retry is right. So is a message the bus refused before it sent
 // anything (notSent), under notSentPrefix: the bus was never asked, and the same message is
-// stored once the stream captures its topic again.
+// stored once the stream captures its topic again; and so is a keyed send whose id lookup failed
+// (errKeyedLookupFailed), with no maybe_stored code even where the lookup went unanswered, since
+// that lookup can store nothing and the message itself was not published.
 //
 // A send or a bucket call made while NATS reconnects is the bus-unavailable 503 with
 // Retry-After: 1, under busUnansweredPrefix, which a deployed filter matches for every bus outage
@@ -423,14 +425,15 @@ func writeBusUnavailable(w http.ResponseWriter, err error) int {
 		writeJSONError(w, http.StatusForbidden, fmt.Sprintf("%s: %s", listenerwire.PublishDeniedPrefix, err))
 		return http.StatusForbidden
 	}
-	stored, full, inProcess := mayHaveStored(err), errors.Is(err, bus.ErrStreamFull), earlierAttemptInProcess(err)
+	lookupFailed := errors.Is(err, errKeyedLookupFailed)
+	stored, full, inProcess := mayHaveStored(err) && !lookupFailed, errors.Is(err, bus.ErrStreamFull), earlierAttemptInProcess(err)
 	prefix := busUnansweredPrefix
 	switch {
 	case full:
 		prefix = streamFullPrefix
 	case inProcess:
 		prefix = earlierAttemptInProcessPrefix
-	case notSent(err):
+	case lookupFailed || notSent(err):
 		prefix = notSentPrefix
 	}
 	if !stored && !full && !inProcess {
@@ -1009,7 +1012,7 @@ func refuseTooLargeToPublish(w http.ResponseWriter, d *listenerDeps, record *req
 //
 // One message under one idempotency key takes one destination: its hand-off takes the message id
 // its stored copy takes, so a retry is answered, as a duplicate, the copy its first send left,
-// stored or handed off (answerHandedOff, heldHandOff).
+// stored or handed off (readKeyedCopy).
 //
 // The entry is read from the session store itself and not merely from this listener's cache of
 // it: only the store's word that the key is gone can make a record-based stopped answer or a 404,
@@ -1246,7 +1249,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		var repeat *keyedRepeat
 		if item.Role != "" {
 			var answered bool
-			if repeat, answered = lookUpKeyedRepeat(ctx, w, d, record, &item, sender, body.ExpectsReply, keyed); answered {
+			if repeat, answered = lookUpKeyedRepeat(ctx, r, w, d, record, &item, sender, body.ExpectsReply, keyed); answered {
 				return
 			}
 			if repeat == nil {
@@ -1255,11 +1258,11 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 					refuseRoleClaimRead(w, record, item.Role, err)
 					return
 				}
-				if holder != targetSession {
-					answerRoleSend(ctx, w, d, record, charge, &item, sender, request, targetSession, holder, keep)
+				if holder == targetSession {
+					item.HolderEpoch = envelopeHolderEpoch(holderEpoch)
+				} else if repeat = answerRoleSend(ctx, r, w, d, record, charge, &item, sender, request, targetSession, holder, keep); repeat == nil {
 					return
 				}
-				item.HolderEpoch = envelopeHolderEpoch(holderEpoch)
 			}
 		}
 		// The cache alone cannot say a session is gone: it trails the bucket it follows, and is
@@ -1318,7 +1321,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			hidden, hideErr = hold.hidesScope(entryScope(target))
 		case errors.Is(err, nats.ErrKeyNotFound):
 			known, recorded = d.known.Get(targetSession)
-			hidden, hideErr = hold.hidesStopped(d.known, targetSession, target, false)
+			hidden, hideErr = hold.hidesStoppedRecord(d.known, targetSession, target, known, recorded, false)
 		}
 		if hidden {
 			hideErr = errHiddenAgent
@@ -1328,11 +1331,15 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		}
 		if keep.For > 0 && repeat == nil && !sessionIsLive(recipientState) && (err == nil || errors.Is(err, nats.ErrKeyNotFound)) {
-			result, live := resolveMarkedKeepSend(ctx, w, d, record, charge, &item, sender, request, targetSession, keep)
-			if !live {
+			result, stored, live := resolveMarkedKeepSend(ctx, r, w, d, record, charge, &item, sender, request, targetSession, keep)
+			if !live && stored == nil {
 				return
 			}
-			target, recipientState, err = result.Entry, result.HolderState, nil
+			if stored != nil {
+				repeat = stored
+			} else {
+				target, recipientState, err = result.Entry, result.HolderState, nil
+			}
 		}
 		hasEntry := err == nil
 		if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
@@ -1369,13 +1376,13 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// off or woken (privateHold.agentRefusal).
 		hold := d.privateProjects.holdOf(r)
 		if !hasEntry {
-			if _, _, answered := d.handoff.handOffSend(ctx, w, logger, record, sender, &item, legionHandoffTarget{session: targetSession, optedOut: true, read: &entryRead, hold: hold}); answered {
+			if _, _, _, answered := d.handoff.handOffSend(ctx, w, logger, record, sender, &item, legionHandoffTarget{session: targetSession, optedOut: true, read: &entryRead, hold: hold}); answered {
 				return
 			}
 		}
 		if item.Role == "" {
 			var answered bool
-			if repeat, answered = lookUpKeyedRepeat(ctx, w, d, record, &item, sender, body.ExpectsReply, keyed); answered {
+			if repeat, answered = lookUpKeyedRepeat(ctx, r, w, d, record, &item, sender, body.ExpectsReply, keyed); answered {
 				return
 			}
 		}
@@ -1395,16 +1402,17 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			// stopped target is handed off, never a connected-only send, and never a key whose copy
 			// the agent subject already holds.
 			if repeat == nil {
-				handed, duplicate, answered := d.handoff.handOffSend(ctx, w, logger, record, sender, &item, legionHandoffTarget{
+				handed, stored, duplicate, answered := d.handoff.handOffSend(ctx, w, logger, record, sender, &item, legionHandoffTarget{
 					session: targetSession, stampSender: !recorded,
 					optedOut: optedOutOfHandoff(body) || request.ConnectedOnly || verdict != sessionStopped, read: &entryRead,
 					hold: hold, msgID: keyed,
 				})
+				repeat = stored
 				if answered {
 					return
 				}
 				if handed != nil {
-					record.accept(w, handedOffSendResponse(item, body.ExpectsReply, handed, duplicate))
+					record.accept(w, handedOffSendResponse(ctx, r, d, item, body.ExpectsReply, handed, duplicate))
 					return
 				}
 			}
@@ -1491,14 +1499,18 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return d.client.PublishAckWithinKeptFor(ctx, item, keep)
 		}
 		duplicate := false
+		if repeat != nil && repeat.unread != nil {
+			wake()
+			record.refuseBusUnavailable(w, repeat.unread)
+			return
+		}
 		if repeat != nil {
 			duplicate = record.answerStored(&item, repeat.held, sender)
 		} else {
-			duplicate, err = publishHeld(ctx, d.client, publish, record, sender, &item)
-			if handed, handedDuplicate, found := heldHandOff(ctx, d.client, record, sender, &item, recipientSession, keyed != "", err); found {
-				// A first send handed off between this send's lookup and its publish: the stream
-				// holds that hand-off under the message id this publish took.
-				record.accept(w, handedOffSendResponse(item, body.ExpectsReply, handed, handedDuplicate))
+			var handed *legionHandedOff
+			handed, duplicate, err = publishSend(ctx, d.client, publish, record, sender, &item, keyed != "")
+			if handed != nil {
+				record.accept(w, handedOffSendResponse(ctx, r, d, item, body.ExpectsReply, handed, duplicate))
 				return
 			}
 			if err != nil {
@@ -2827,12 +2839,15 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			// (privateHold.hidesStopped), and answers a session the rule hides, with a record or
 			// without, as one no listener has heard of; one neither store holds is the Legion
 			// hand-off's to judge (noLiveSessionLookup).
+			var known session.KnownSession
+			var recorded bool
 			if scope == nil {
-				if hidden, err := hold.hidesStopped(d.known, sessionID, entry, false); writeHiddenPrivateSession(w, sessionID, hidden, err) {
+				known, recorded = d.known.Get(sessionID)
+				if hidden, err := hold.hidesStoppedRecord(d.known, sessionID, entry, known, recorded, false); writeHiddenPrivateSession(w, sessionID, hidden, err) {
 					return
 				}
 			}
-			if scope == nil && asked && writeRecordedSession(ctx, w, d, hold, sessionID, entry, includes(include, sessionStateStopped)) {
+			if scope == nil && asked && writeRecordedSession(ctx, w, d, hold, sessionID, entry, known, recorded, includes(include, sessionStateStopped)) {
 				return
 			}
 			if writeUnshownSession(ctx, w, scope, d.sessions, sessionID, entry) {

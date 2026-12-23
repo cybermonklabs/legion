@@ -332,6 +332,22 @@ describe("envoy_send resend", () => {
     );
   });
 
+  test("a resend whose stored recipient the listener withholds names no session", () => {
+    const sent = {
+      envelope: { event_id: "event-2" },
+      recipient: "",
+      recipientState: "live",
+      confirmed: true,
+      state: "connected",
+    } as const;
+    expect(sendConfirmationText({ ...sent, duplicate: true })).toBe(
+      "sent once: an earlier attempt under the same idempotency_key was already stored, so this one stored no second copy"
+    );
+    expect(sendConfirmationText({ ...sent, state: "stopped", duplicate: true })).toBe(
+      "queued once: an earlier attempt under the same idempotency_key was already stored, so this one stored no second copy; the session is stopped; if it runs again within 72 hours, it gets the message"
+    );
+  });
+
   test("a resend for a stopped target is queued once, and never says sent", () => {
     const text = sendConfirmationText({
       envelope: { event_id: "event-2" },

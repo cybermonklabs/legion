@@ -224,8 +224,7 @@ func stoppedLastSeen(sessions *session.SessionRegistry, sessionID string, entry 
 // and stopped asks for that, and probeUnread's 503 where its probe failed. It reports whether it
 // wrote an answer; a session with no record, and a stopped one stopped does not ask for, are left
 // to the route's 404.
-func writeRecordedSession(ctx context.Context, w http.ResponseWriter, d *listenerDeps, hold *privateHold, sessionID string, entry session.SessionEntry, stopped bool) bool {
-	known, recorded := d.known.Get(sessionID)
+func writeRecordedSession(ctx context.Context, w http.ResponseWriter, d *listenerDeps, hold *privateHold, sessionID string, entry session.SessionEntry, known session.KnownSession, recorded, stopped bool) bool {
 	if !recorded {
 		return false
 	}
@@ -325,7 +324,7 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, hold *privateHold,
 		if !recorded || !strings.Contains(record.Title, title) {
 			continue
 		}
-		hidden, err := hold.hidesStopped(d.known, id, entry, false)
+		hidden, err := hold.hidesStoppedRecord(d.known, id, entry, record, recorded, false)
 		if err != nil {
 			return nil, err
 		}

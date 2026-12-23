@@ -584,7 +584,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	if s.handoffAsked != nil {
 		optedOut = !*s.handoffAsked
 	}
-	handed, duplicate, err := s.d.handoff.handOffForRequest(s.ctx, legionHandoffTarget{
+	handed, _, duplicate, err := s.d.handoff.handOffForRequest(s.ctx, legionHandoffTarget{
 		roleToken: s.role, optedOut: optedOut, confirmMiss: s.missConfirmed,
 	}, s.record, s.sender, &s.item)
 	switch {
@@ -652,12 +652,16 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 // and one either check could not judge, is answered as "": the hand-off stands, and the answer
 // names no recipient. A nil scope and a nil hold name id at no read's cost.
 func (s *roleSend) shownRecipient(id string) string {
-	readCtx, cancel := clock.WithShownTimeout(s.d.clk(), s.ctx, sendRequestBound(roleHolderReadTimeout))
+	return shownRecipient(s.ctx, s.d, s.scope, s.private, id)
+}
+
+func shownRecipient(ctx context.Context, d *listenerDeps, scope *edgeScope, hold *privateHold, id string) string {
+	readCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, sendRequestBound(roleHolderReadTimeout))
 	defer cancel()
-	named, err := s.scope.namesHolderConfirmed(readCtx, s.d.sessions, id)
+	named, err := scope.namesHolderConfirmed(readCtx, d.sessions, id)
 	if err == nil && named {
 		var hidden bool
-		hidden, err = s.private.hidesSession(s.d.sessions, s.d.known, id)
+		hidden, err = hold.hidesSession(d.sessions, d.known, id)
 		named = !hidden
 	}
 	if err != nil || !named {
