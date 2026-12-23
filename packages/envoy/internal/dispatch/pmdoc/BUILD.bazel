@@ -460,7 +460,16 @@ exports_files(
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/pmdoc/genviews:__pkg__",
         "//packages/pi-legion:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
     ],
+)
+
+# The typed-block parity table scripts/e2e/typed-block-parity.ts reads beside the server's schema,
+# named in the data of its Bazel target (//scripts/e2e/lib:reads_typed_block_parity).
+# keep
+exports_files(
+    ["testdata/typed-block-parity.json"],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

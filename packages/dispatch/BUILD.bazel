@@ -1813,6 +1813,42 @@ filegroup(
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
+# Every proof with a fake GitHub also starts the fake listener.
+filegroup(
+    name = "fake_github",
+    srcs = glob(["e2e/testdata/github-provider/**"]) + [
+        "e2e/fake-github.ts",
+        "e2e/fake-github-oauth.ts",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+exports_files(
+    ["e2e/fake-listener-account-token"],
+    visibility = ["//scripts:__pkg__"],
+)
+
+filegroup(
+    name = "fake_envoy",
+    srcs = [
+        "e2e/configurations.ts",
+        "e2e/fake-envoy.ts",
+        "e2e/fake-envoy-publish.ts",
+        "e2e/harness-broker.ts",
+        "e2e/harness-embedder.ts",
+        "e2e/harness-github-events.ts",
+        "e2e/harness-ports.ts",
+        "e2e/harness-processes.ts",
+        "e2e/harness-real-broker.ts",
+        "e2e/harness-signin.ts",
+        "e2e/playwright-argv.ts",
+        "package.json",
+        "web/src/api/types.ts",
+        "//packages/contracts:srcs",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
 # The Codex release and install the Codex leg sources from beside it, which
 # scripts/e2e/envoy-session-delivery.sh sources too and the scan of the e2e scripts
 # (scripts/e2e/lib/source-scan.ts) reads through it, for //scripts/e2e/lib:bun_test.

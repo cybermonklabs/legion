@@ -303,6 +303,44 @@ filegroup(
 
 exports_files(
     [
+        "answers-cursor-timing.ts",
+        "dispatch-results-rig.ts",
+        "port-range.sh",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+# Shell inputs common to all five Dispatch server proofs.
+filegroup(
+    name = "reads_dispatch_rig",
+    srcs = [
+        "held-port.py",
+        "loopback-dsn.py",
+        "loopback-dsn.sh",
+        "port-file.sh",
+        "process-tree.sh",
+        "report-port.sh",
+        "rig.sh",
+        "run-verdict.sh",
+        "//packages/envoy/scripts:reads_scripts_e2e_lib",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+# typed-block-parity.ts's imports of the proof editor (its strict reader and the server's block
+# schema fixture, which reads the server's block schema) and the parity table it reads.
+filegroup(
+    name = "reads_typed_block_parity",
+    srcs = [
+        "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+        "//packages/envoy/internal/dispatch/pmdoc:testdata/typed-block-parity.json",
+        "//packages/proof-editor:reads_scripts_e2e_lib",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+exports_files(
+    [
         "go-tests-passed.sh",
         "print-log.sh",
     ],

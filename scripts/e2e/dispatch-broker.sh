@@ -80,9 +80,16 @@ fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
 [ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
   refuse "LEGION_TEST_PG_DSN is required: it names the PostgreSQL the broker and Dispatch run on (postgres://<user>@<host>:<port>/<database>?sslmode=disable). This script starts no database."
-for tool in bun go psql python3; do
+# A Bazel target (scripts/e2e/lib/proofs.bzl) hands the daemon package's `-tags e2e` test binary in
+# LEGION_E2E_DRIVER, by its runfiles path below TEST_SRCDIR, so the run builds nothing and needs no go.
+driver=${LEGION_E2E_DRIVER:-}
+case $driver in '' | /*) ;; *) driver=${TEST_SRCDIR:+$TEST_SRCDIR/}$driver ;; esac
+tools=(bun psql python3)
+[ -n "$driver" ] || tools+=(go)
+for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
+[ -z "$driver" ] || [ -x "$driver" ] || fail "LEGION_E2E_DRIVER=$driver is not an executable file"
 # lib/go-tests-passed.sh holds go_tests_passed, which reads each test's own `--- PASS` line out of
 # go test's output. It needs nothing of this script's.
 # shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
@@ -127,8 +134,16 @@ cd "$root/packages/daemon"
 printf '== %s\n' "${tests[@]}"
 # go test's status, kept so that each test's result line prints before the script exits with it.
 status=0
-GOCACHE=${GOCACHE:-${TMPDIR:-/tmp}/go-build} GOGC=20 GOMAXPROCS=2 \
-  go test -p=1 -tags e2e -count=1 -timeout 30m -v -run "$run" ./internal/daemon/ 2>&1 | tee "$log" || status=$?
+if [ -n "$driver" ]; then
+  # The handed driver runs where go test would run it, the package's directory, and builds
+  # Dispatch from no checkout: it takes the declared build, and LEGION_E2E_REPO_ROOT names this tree.
+  mkdir -p "$root/packages/daemon/internal/daemon"
+  (cd "$root/packages/daemon/internal/daemon" && GOGC=20 GOMAXPROCS=2 LEGION_E2E_REPO_ROOT=$root \
+    "$driver" -test.count=1 -test.timeout=30m -test.v -test.run "$run") 2>&1 | tee "$log" || status=$?
+else
+  GOCACHE=${GOCACHE:-${TMPDIR:-/tmp}/go-build} GOGC=20 GOMAXPROCS=2 \
+    go test -p=1 -tags e2e -count=1 -timeout 30m -v -run "$run" ./internal/daemon/ 2>&1 | tee "$log" || status=$?
+fi
 for name in "${tests[@]}"; do
   if go_tests_passed "$log" "$name" >/dev/null; then
     echo "ok $name"

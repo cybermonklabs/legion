@@ -132,13 +132,16 @@ timeout_hook=''
 # shellcheck source-path=SCRIPTDIR source=lib/port-range.sh
 . "$root/scripts/e2e/lib/port-range.sh"
 
-# DISPATCH_BIN is this script's input, read before the sweep below drops every DISPATCH_* variable.
+# DISPATCH_BIN and NATSD_BIN are this script's inputs, read before the sweep below drops every
+# DISPATCH_* variable: builds a caller hands the run (lib/rig.sh's rig_runfile).
 # VERIFICATION_RESULTS_E2E_DISPATCH_CLI and VERIFICATION_RESULTS_E2E_CASES, its other inputs, are
-# read beside it; the sweep leaves them.
-dispatch_bin=${DISPATCH_BIN:-}
+# read beside them; the sweep leaves them. LEGION_TEST_PG_DSN, a Bazel target's postgres service,
+# stands for DATABASE_URL.
+dispatch_bin=$(rig_runfile "${DISPATCH_BIN:-}")
+natsd_bin=$(rig_runfile "${NATSD_BIN:-}")
 dispatch_cli=${VERIFICATION_RESULTS_E2E_DISPATCH_CLI:-}
 cases=${VERIFICATION_RESULTS_E2E_CASES:-}
-database_url=${DATABASE_URL:-}
+database_url=${DATABASE_URL:-${LEGION_TEST_PG_DSN:-}}
 dispatch_port=${VERIFICATION_RESULTS_E2E_DISPATCH_PORT:-}
 envoy_port=${VERIFICATION_RESULTS_E2E_ENVOY_PORT:-}
 github_port=${VERIFICATION_RESULTS_E2E_GITHUB_PORT:-}
@@ -191,7 +194,7 @@ trap 'cleanup 143' TERM
 begin prerequisites
 [ -n "$database_url" ] ||
   fail "DATABASE_URL is required: it names a loopback PostgreSQL database this run resets (postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable)"
-for tool in go bun curl psql openssl python3; do
+for tool in bun curl psql openssl python3; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
 
@@ -222,13 +225,11 @@ note "work directory $work"
 mkdir -p "$work/bin" "$work/web-dist" "$work/logs"
 if [ -z "$dispatch_bin" ]; then
   dispatch_bin=$work/bin/envoy-dispatch
-  go -C "$root/packages/envoy" build -tags testhooks -o "$dispatch_bin" ./cmd/dispatch || fail "./cmd/dispatch did not build"
-  note "built envoy-dispatch from $root/packages/envoy"
+  rig_envoy_bin '' "$dispatch_bin" ./cmd/dispatch testhooks
 else
   note "envoy-dispatch is DISPATCH_BIN=$dispatch_bin"
 fi
-go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
-  fail "./internal/testnats/cmd/natsd did not build"
+rig_envoy_bin "$natsd_bin" "$work/bin/natsd" ./internal/testnats/cmd/natsd
 pass
 
 begin reset-database

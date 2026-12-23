@@ -369,3 +369,11 @@ required_cases_check(
     name = "memory_guard_kill_retry_check",
     cases = "memory-guard-kill-retry.json",
 )
+
+# The launch golden of a pod under dispatch_token_broker, which the dispatch broker proof's driver
+# reads its roles' environment from (launchVariables), for //scripts:dispatch_broker_test.
+# keep
+exports_files(
+    ["testdata/golden/pod-with-dispatch-broker.json"],
+    visibility = ["//scripts:__pkg__"],
+)

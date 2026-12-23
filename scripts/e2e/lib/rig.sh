@@ -500,5 +500,32 @@ provision_fixture_buckets() {
   fi
 }
 
+# rig_runfile PATH prints PATH as a file this run can open: a Bazel target names a build it hands
+# the run (DISPATCH_BIN, NATSD_BIN, FIXTUREBUCKETS_BIN) by its runfiles path, relative to
+# TEST_SRCDIR; an absolute path, a path given outside Bazel, or none, as given.
+rig_runfile() {
+  case $1 in
+    '' | /*) printf '%s\n' "$1" ;;
+    *) printf '%s\n' "${TEST_SRCDIR:+$TEST_SRCDIR/}$1" ;;
+  esac
+}
+
+# rig_envoy_bin GIVEN OUT PACKAGE [TAG] puts packages/envoy's command PACKAGE (./cmd/dispatch,
+# ./internal/testnats/cmd/natsd) at OUT: a link to GIVEN, a build the caller hands the run, and
+# nothing built; or, with GIVEN empty, the host go's build of PACKAGE from root's packages/envoy,
+# with -tags TAG where it is given. It fails naming PACKAGE.
+rig_envoy_bin() {
+  local given=$1 out=$2 package=$3 tag=${4:-}
+  if [ -n "$given" ]; then
+    [ -x "$given" ] || fail "$given, handed for $package, is not an executable file"
+    ln -sf "$given" "$out" || fail "could not link $out to the $package handed in $given"
+    note "$package is the build handed in $given"
+    return 0
+  fi
+  command -v go >/dev/null || fail "go is not on PATH, and no build of $package was handed"
+  go -C "$root/packages/envoy" build ${tag:+-tags "$tag"} -o "$out" "$package" || fail "$package did not build"
+  note "built $package from $root/packages/envoy"
+}
+
 # shellcheck source-path=SCRIPTDIR source-path=SCRIPTDIR/lib source=process-tree.sh
 . "$root/scripts/e2e/lib/process-tree.sh"

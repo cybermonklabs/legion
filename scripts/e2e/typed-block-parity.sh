@@ -68,9 +68,11 @@ timeout_hook=''
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
 
-# DISPATCH_BIN is this script's input, read before the sweep below drops every DISPATCH_* variable.
-dispatch_bin=${DISPATCH_BIN:-}
-database_url=${DATABASE_URL:-}
+# DISPATCH_BIN is this script's input, read before the sweep below drops every DISPATCH_* variable:
+# a build a caller hands the run (lib/rig.sh's rig_runfile). LEGION_TEST_PG_DSN, a Bazel target's
+# postgres service, stands for DATABASE_URL.
+dispatch_bin=$(rig_runfile "${DISPATCH_BIN:-}")
+database_url=${DATABASE_URL:-${LEGION_TEST_PG_DSN:-}}
 evidence_dir=${TYPED_BLOCK_PARITY_EVIDENCE_DIR:-}
 
 # A Legion pane exports the real listener (ENVOY_URL), the real Dispatch (DISPATCH_URL,
@@ -140,8 +142,7 @@ note "work directory $work, evidence directory $evidence"
 mkdir -p "$work/bin" "$work/web-dist" "$evidence/logs"
 if [ -z "$dispatch_bin" ]; then
   dispatch_bin=$work/bin/envoy-dispatch
-  go -C "$root/packages/envoy" build -tags testhooks -o "$dispatch_bin" ./cmd/dispatch || fail "./cmd/dispatch did not build"
-  note "built envoy-dispatch from $root/packages/envoy"
+  rig_envoy_bin '' "$dispatch_bin" ./cmd/dispatch testhooks
 else
   note "envoy-dispatch is DISPATCH_BIN=$dispatch_bin"
 fi

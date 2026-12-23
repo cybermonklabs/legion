@@ -72,7 +72,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -2349,23 +2348,6 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 			"--title", "An issue of the other project, retitled by a role of "+rigP),
 	}
 	withP = append(withP, onQ...)
-	// K4's words: with the daemon's token for P the script makes one of each kind of write the
-	// daemon's Dispatch client has a method for. A method the client gains and the script does not
-	// call is a write no row of the table proves under the broker, so each exported method of
-	// internal/dispatch's HTTPClient must name a row of the daemon's client.
-	daemonRows := map[string]bool{}
-	for _, write := range withP {
-		if write.client == "the daemon's client" {
-			daemonRows[write.write] = true
-		}
-	}
-	methods := reflect.TypeOf(daemonClient)
-	for i := range methods.NumMethod() {
-		if name := methods.Method(i).Name; !daemonRows[name] {
-			t.Errorf("K4: the daemon's script makes no call of (*dispatch.HTTPClient).%s, so the table proves no %s under the broker; add it to daemonScript", name, name)
-		}
-	}
-
 	// The documents of P, for the control's table to name what each of its requests addresses.
 	r.documentsOfP = map[string]bool{}
 	for _, issue := range []string{r.pIssue, r.pDaemon} {

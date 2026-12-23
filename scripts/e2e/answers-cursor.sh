@@ -87,9 +87,13 @@ timeout_hook=''
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
 
-# DISPATCH_BIN is this script's input, read before the sweep below drops every DISPATCH_* variable.
-dispatch_bin=${DISPATCH_BIN:-}
-database_url=${DATABASE_URL:-}
+# DISPATCH_BIN, NATSD_BIN and FIXTUREBUCKETS_BIN are this script's inputs, read before the sweep
+# below drops every DISPATCH_* variable: builds a caller hands the run (lib/rig.sh's rig_runfile).
+# LEGION_TEST_PG_DSN, a Bazel target's postgres service, stands for DATABASE_URL.
+dispatch_bin=$(rig_runfile "${DISPATCH_BIN:-}")
+natsd_bin=$(rig_runfile "${NATSD_BIN:-}")
+fixturebuckets_bin=$(rig_runfile "${FIXTUREBUCKETS_BIN:-}")
+database_url=${DATABASE_URL:-${LEGION_TEST_PG_DSN:-}}
 
 # A Legion pane exports the real listener (ENVOY_URL), the real Dispatch (DISPATCH_URL,
 # DISPATCH_TOKEN_FILE) and an nkey for the real NATS; nothing this run starts inherits any of it.
@@ -140,7 +144,7 @@ trap 'cleanup 143' TERM
 begin prerequisites
 [ -n "$database_url" ] ||
   fail "DATABASE_URL is required: it names a loopback PostgreSQL database this run resets (postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable)"
-for tool in go bun curl psql openssl python3; do
+for tool in bun curl psql openssl python3; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
 case "$database_url" in
@@ -161,15 +165,12 @@ note "work directory $work"
 mkdir -p "$work/bin" "$work/web-dist" "$work/logs"
 if [ -z "$dispatch_bin" ]; then
   dispatch_bin=$work/bin/envoy-dispatch
-  go -C "$root/packages/envoy" build -tags testhooks -o "$dispatch_bin" ./cmd/dispatch || fail "./cmd/dispatch did not build"
-  note "built envoy-dispatch from $root/packages/envoy"
+  rig_envoy_bin '' "$dispatch_bin" ./cmd/dispatch testhooks
 else
   note "envoy-dispatch is DISPATCH_BIN=$dispatch_bin"
 fi
-go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
-  fail "./internal/testnats/cmd/natsd did not build"
-go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
-  fail "./internal/testnats/cmd/fixturebuckets did not build"
+rig_envoy_bin "$natsd_bin" "$work/bin/natsd" ./internal/testnats/cmd/natsd
+rig_envoy_bin "$fixturebuckets_bin" "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
 pass
 
 begin reset-database
