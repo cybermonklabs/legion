@@ -6,9 +6,8 @@
   The driver reads each process's `/proc/<pid>/cmdline` and the prompt file it names, then measures its composed role text.
   The daemon launches eight compositions with the current roles.
   `legion controller start` launches the operator's controller at a pseudo-terminal.
-  The five sub-owner compositions have no production launch path, so the driver starts those processes directly and reports that limitation.
   Tasks sent through the daemon must reach each workflow role with its assigned address, and the child architect's address must name the root architect.
-  The `unran-composition` control adds one sub-owner composition to the composer in a scratch copy, which no process runs.
+  The `unran-composition` control adds a role composition in a scratch copy that no process runs.
   Needs Oh My Pi (`LEGION_OMP_PATH`), `git`, `jj` 0.38 or later, loopback PostgreSQL and `/dev/ptmx`; no model route, cluster, Claude Code or tmux.
 
 ```sh
@@ -30,8 +29,6 @@ No Docker, cluster, kube context, Claude Code, tmux or model route is used.
 The driver, `TestEveryRoleIsLaunchedWithTheRulesItsOwnPromptCarriesLive`, boots the whole daemon through `run`.
 The root architect, planner, child architect, implementer, tester, reviewer, merger and daemon controller run under real `legion worker-shim` processes.
 The operator controller runs through `legion controller start` at the driver's pseudo-terminal.
-No production path starts a task sub-owner at this head: the driver starts those five Oh My Pi processes directly and prints a `departure:` line for each.
-Those starts prove composition size, not daemon launch support for sub-owners.
 The proof starts its own JetStream broker on a loopback address of the run's own.
 
 For each process, the driver reads its own `/proc/<pid>/cmdline`, not the shim's arguments, and opens the file named by `--append-system-prompt`.
@@ -39,12 +36,12 @@ It compares that file with an independent composition snapshot plus the launch's
 It sends tasks through the daemon and checks each workflow role's address in the model request.
 It also checks that the child architect's address names the root architect.
 The final step prints a `composed size:` row for every composition that ran: process, file bytes, composed bytes and launch path.
-Each composition the composer gives a role or a sub-owner that no process ran fails at `composition-ran`.
+Each built-in issue role without a measured launch fails at `composition-ran`.
 
-The control copies the checkout into scratch storage and adds the merger to `subOwnerRoles` in `packages/daemon/internal/prompts/prompts.go`, so the copy's composer gives the sub-owner of a merger's task too.
-The driver's own list of the sub-owner processes it starts is unchanged, so no process runs that composition.
+The control copies the checkout into scratch storage and adds `unran-proof-role` to the composer, using the merger's prompt parts.
+The driver starts no process for that role.
 The control builds and runs the driver from that copy.
-It succeeds only when the driver fails at `step9-every-composition-prints-its-composed-size` / `composition-ran` and names the sub-owner of a merger's task.
+The control passes only when `step8-every-composition-prints-its-composed-size` fails at `composition-ran` and names `unran-proof-role`.
 It fails where the mutation finds no line to change, where the driver passes, and where the driver fails at any other step or assertion.
 
 The run uses the whole-daemon harness's Dispatch board, a GitHub stand-in with no repository role file, a real NATS broker, placeholder App credentials and model stand-ins.
@@ -52,4 +49,4 @@ The controller's project lookup returns no default repository.
 Seeded worker start tasks must finish delivery before the proof sends its own tasks.
 `ROLE_PROMPT_RULE_EVIDENCE_DIR` keeps the transcript, broker and daemon logs, and driver output.
 Work directories and compiled binaries use `TMPDIR`.
-The entry script prints `role prompt rule e2e: PASS` only after all nine steps pass; the control reports its own expected outcome.
+The entry script prints `role prompt rule e2e: PASS` only after all eight steps pass.

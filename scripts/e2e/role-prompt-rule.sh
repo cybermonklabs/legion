@@ -49,13 +49,13 @@ copy=$kit/copy
 controller_rig_scratch_copy "$copy"
 (cd "$copy" && bun install --frozen-lockfile) >>"$control_evidence/control.log" 2>&1
 composer=$copy/packages/daemon/internal/prompts/prompts.go
-mark='// the negative control: a sub-owner composition no process runs'
-sed -i "s#^\(var subOwnerRoles = \[\]claim\.Role{.*claim\.RoleReviewer\)}\$#\1, claim.RoleMerger} $mark#" "$composer"
+mark='// the negative control: a role composition no process runs'
+sed -i "/^[[:blank:]]*claim.RoleMerger: *ownPart(claim.RoleMerger),$/a\\	claim.Role(\"unran-proof-role\"): ownPart(claim.RoleMerger), $mark" "$composer"
 if [ "$(grep -cF "$mark" "$composer")" != 1 ]; then
-  say "FAIL: the mutation did not apply: $composer holds no one subOwnerRoles line ending in claim.RoleReviewer to extend"
+  say "FAIL: the mutation did not apply: $composer holds no single merger composition to extend"
   exit 1
 fi
-say "the scratch copy's composer gives the sub-owner of a merger's task: $(grep -F "$mark" "$composer")"
+say "the scratch copy's composer gives a role the driver does not start: $(grep -F "$mark" "$composer")"
 driver=pass
 (
   # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
@@ -71,12 +71,12 @@ if [ "$driver" = pass ]; then
   say "FAIL: the driver passed over a composer that gives a composition no process ran"
   exit 1
 fi
-if ! grep -qF 'FAIL step9-every-composition-prints-its-composed-size at composition-ran (' "$control_evidence/proof.log"; then
-  say "FAIL: the driver failed somewhere other than step 9's composition-ran; see $control_evidence/proof.log"
+if ! grep -qF 'FAIL step8-every-composition-prints-its-composed-size at composition-ran (' "$control_evidence/proof.log"; then
+  say "FAIL: the driver failed somewhere other than step 8's composition-ran; see $control_evidence/proof.log"
   exit 1
 fi
-if ! grep -qF "the composer composes the sub-owner of a merger's task, and no process of this proof ran that composition" "$control_evidence/proof.log"; then
-  say "FAIL: step 9 failed at composition-ran without naming the sub-owner of a merger's task; see $control_evidence/proof.log"
+if ! grep -qF 'the composer composes unran-proof-role (root false), and no process of this proof ran that composition' "$control_evidence/proof.log"; then
+  say "FAIL: step 8 failed at composition-ran without naming unran-proof-role; see $control_evidence/proof.log"
   exit 1
 fi
 say "PASS ($arm); evidence $control_evidence"

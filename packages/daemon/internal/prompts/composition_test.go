@@ -36,23 +36,6 @@ var composeRows = []composeRow{
 	{"merger", claim.RoleMerger, false, []string{"merger.md", "pod.md", "common.md"}},
 }
 
-// subOwnerRow is the parts ComposeSubOwner joins for the sub-owner of a task of role, in order.
-type subOwnerRow struct {
-	role  claim.Role
-	parts []string
-}
-
-// subOwnerRows are the texts ComposeSubOwner makes: the task role's own parts, then the architect's
-// part and operations, then the sub-owner's own part, then the pod part and the common part.
-// No sub-owner joins the architect's part for a place in the tree.
-var subOwnerRows = []subOwnerRow{
-	{claim.RoleArchitect, []string{"architect.md", "architect-operations.md", "sub-owner.md", "pod.md", "common.md"}},
-	{claim.RolePlanner, []string{"planner.md", "architect.md", "architect-operations.md", "sub-owner.md", "pod.md", "common.md"}},
-	{claim.RoleImplementer, []string{"implementer.md", "architect.md", "architect-operations.md", "sub-owner.md", "pod.md", "common.md"}},
-	{claim.RoleTester, []string{"tester.md", "architect.md", "architect-operations.md", "sub-owner.md", "pod.md", "common.md"}},
-	{claim.RoleReviewer, []string{"reviewer.md", "architect.md", "architect-operations.md", "sub-owner.md", "pod.md", "common.md"}},
-}
-
 // controllerRows are the controller's own part and the part for how it was launched.
 var controllerRows = []struct {
 	name     string
@@ -170,22 +153,6 @@ func TestEachRolesTextIsItsOwnPartsThenThePodAndCommonParts(t *testing.T) {
 	}
 }
 
-func TestASubOwnersTextIsItsTaskRolesPartsThenTheArchitectsPartThenItsOwn(t *testing.T) {
-	t.Parallel()
-	composer, source := syntheticComposer(t)
-	for _, role := range subOwnerRoles {
-		if !slices.ContainsFunc(subOwnerRows, func(row subOwnerRow) bool { return row.role == role }) {
-			t.Errorf("subOwnerRoles names %q, and subOwnerRows has no row for it", role)
-		}
-	}
-	for _, row := range subOwnerRows {
-		t.Run(string(row.role), func(t *testing.T) {
-			parts, err := composer.ComposeSubOwner(row.role)
-			checkJoins(t, source, parts.RolePromptPaths, err, row.parts)
-		})
-	}
-}
-
 // Neither controller launch joins the guidance for roles that work inside issues.
 func TestTheControllerJoinsOnlyItsRoleAndLaunchParts(t *testing.T) {
 	t.Parallel()
@@ -243,12 +210,10 @@ func TestAReviewKeepsOnlyTheLinesMarkedForIt(t *testing.T) {
 			}
 			reviewer, err := composer.Compose(claim.RoleReviewer, false)
 			merger, mergerErr := composer.Compose(claim.RoleMerger, false)
-			subOwner, subOwnerErr := composer.ComposeSubOwner(claim.RoleReviewer)
 			replaced, replacedErr := composer.ComposeReplaced(claim.RoleReviewer)
 			for _, text := range []struct{ name, part, body string }{
 				{"the reviewer's text", "reviewer.md", read(t, reviewer.RolePromptPaths, err)},
 				{"the merger's text", "merger.md", read(t, merger.RolePromptPaths, mergerErr)},
-				{"a reviewer sub-owner's text", "reviewer.md", read(t, subOwner.RolePromptPaths, subOwnerErr)},
 				{"a replaced reviewer's text", podPart, read(t, replaced.RolePromptPaths, replacedErr)},
 				{"a deployment step's pod part", podPart, read(t, composer.ComposeStep(filepath.Join(t.TempDir(), "checker.md")).RolePromptPaths[:1], nil)},
 			} {

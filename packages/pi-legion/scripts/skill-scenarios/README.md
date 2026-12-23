@@ -722,7 +722,8 @@ Apart from their usual question and scoring rules, these two arms differ in the 
 It refuses arm `r` by name where the label holds no such call, more than one, or one whose statement spans more than its line.
 
 Arm `a` is the attestation control of the split cases: `ctl-a` is the label commit with each sentence that the original source head's record lists under `attestation.sentences` (below) taken out of each prompt part that holds it, so that no prompt of a run of `a` holds one and `h` and `a` differ in those sentences alone.
-The parts are the files the label's launch composes the owner's prompt of (`owner-cases.ts parts`), and, where the record says the label launches a sub-owner (`subOwners.launch.present`), every prompt part the label's composer embeds (each markdown file under `packages/daemon/internal/prompts/roles` and `prompts/go`), since a sub-owner's prompt is `go/sub-owner.md` and the shared parts of its role.
+The parts are the files the label's launch uses for the owner's prompt (`owner-cases.ts parts`).
+If the record says the historical label starts a task sub-owner, include every Markdown part under that label's `packages/daemon/internal/prompts/roles` and `prompts/go`.
 `attestation-tree.sh ctl-a <commit> <head tree> <source features>` writes a manifest of one `drop` line for each part that holds each sentence, the sentence's bytes in `sentence-<n>.txt` beside it, under `<work>/attestation-sentences/ctl-a/`, makes the tree with `rig.sh label-tree`, and fails unless the tree differs from the commit in those sentences alone: its numstat names the parts that hold them and no other file, and each such part is the commit's with its sentences taken out and nothing else.
 It refuses arm `a` by name where the record is another commit's, lists no sentence, lists one that no part holds, or lists one that a part holds more than once.
 It takes `<work>` from `SKILL_SCENARIOS_WORK` alone, and refuses by name, writing nothing, where it is unset, so no default of its own can part from `rig.sh`'s.
@@ -782,7 +783,9 @@ A taken joined plan records presence.
 A `409 PLAN_REFUSED` for the joined plan records absence, whether grammar or `Supported` refused it.
 Any other answer, a refused baseline, or an execution failure is a rig error.
 The feature's evidence keeps both complete requests and answers.
-It also reads the non-test Go declarations of `DeploymentRolesFragment` and `ComposeSubOwner` with `go/ast`, probes whether an owner's launch whose workspace holds `.legion/roles/zqprobedrole.md` tells the owner `zqprobedrole (testing)`, and lists each sentence that names attestation (`/\b(?:un)?attest/i`, so `unattested` counts too) in the root and child owner prompts composed by `launch`.
+It reads non-test Go declarations with `go/ast`: `DeploymentRolesFragment` for role discovery and `ComposeSubOwner` for historical label support.
+It also probes whether an owner's launch with `.legion/roles/zqprobedrole.md` in its workspace tells the owner `zqprobedrole (testing)`.
+It lists the attestation sentences in the root and child owner prompts composed by `launch` (`/\b(?:un)?attest/i`, which also matches `unattested`).
 Attestation, the rule that Legion refuses an implementation task that no step attests, is present only where the head's `plan-check` refuses a one-task plan whose `steps` is `implementer` alone (`UNATTESTED_PLAN`, the attestation capability probe) with a reason that names attestation (the same pattern, so a reason worded `unattested` names it too); a 200 records it absent, and any other answer is a rig error that names the probe and the answer.
 The record keeps that probe's request and answer as `attestation.rule`.
 A sentence that names attestation never makes it present: the sentences are recorded in every case, since arm `a`'s control takes them out.
@@ -795,7 +798,7 @@ The step roles are still read where the label launches a sub-owner, since the re
 The evidence names the attestation capability probe and its answer, the sentences, the `builtinRoles` declaration it read or that the step roles were not read, and each step's probe and its answer.
 The schema refuses a step that the record's own `stepRoles` does not hold, and `implementer` itself.
 Sub-owner presence follows task-owner plan admission, with the composer recorded separately.
-Admission without `ComposeSubOwner` is explicitly incomplete, and a composer alone proves neither admission nor a sub-owner's launch.
+For historical labels, admission without the old composer is incomplete. The composer alone proves neither admission nor a sub-owner's launch.
 Where the plan-check takes a task's owner, the reader asks the label's own launch entry (`label-texts.sh launch`) for the launch of the sub-owner of the probe plan's task, `rig-a`, whose block names `architect` as its owner (`sub-owner-launch.ts` `SubOwnerLaunchRequest`: the owner's launch request with the claim `{tree, issue, role: "sub-owner", task}` and the plan version the label took as `plan`).
 `subOwners.launch.present` is `true` where the label composes it (its answer, `SubOwnerLaunchAnswer`, names `agent`, the agent the claim is of as the label's daemon names a task's sub-owner's, and may add `task`, the text the label starts the sub-owner with), `false` where the launch refuses the request's `task` or `plan` as an unknown field, as a label that launches no sub-owner does, with that line as its evidence, and `null` where the plan-check refuses a task's owner, so nothing was probed; any other answer fails the read.
 Where the label launches a sub-owner, the reader also composes the sub-owner of each step role whose one-task plan, a task that names the role as its owner, the plan-check takes, and reads attestation's sentences from those prompts as from the owner's.

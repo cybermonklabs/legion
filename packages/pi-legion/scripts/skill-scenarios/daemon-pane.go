@@ -29,7 +29,6 @@
 //	                         a checkout whose daemon has no key plan_guidance refuses the flag
 //	prompt <role> <root|child> [approve|comment]
 //	prompt controller <headless|interactive> [overlay|replace]
-//	prompt sub-owner <role>
 //	prompt replaced <role> [repository_role_file]
 //	                         print only Legion's composed role text, without launch addressing
 package main
@@ -61,7 +60,7 @@ import (
 )
 
 const usage = "usage: daemon-pane phase <role> | pane < request.json | prompt <role> <root|child> <repository> <default branch> [--plan-guidance <file>]" +
-	" | prompt <role> <root|child> [approve|comment] | prompt controller <headless|interactive> [overlay|replace] | prompt sub-owner <role> | prompt replaced <role> [repository_role_file]"
+	" | prompt <role> <root|child> [approve|comment] | prompt controller <headless|interactive> [overlay|replace] | prompt replaced <role> [repository_role_file]"
 
 func main() {
 	args := os.Args[1:]
@@ -300,10 +299,6 @@ func writeComposedPrompt(out io.Writer, args []string) error {
 			}
 			repositoryText = role.Text
 		}
-	case string(claim.RoleSubOwner):
-		if len(args) != 2 {
-			return fmt.Errorf("%s takes one role", kind)
-		}
 	default:
 		if variant != "root" && variant != "child" {
 			return fmt.Errorf("issue position %q: use root or child", variant)
@@ -329,8 +324,6 @@ func writeComposedPrompt(out io.Writer, args []string) error {
 		parts.RolePromptPaths, err = daemon.ControllerPromptPaths(composer, variant == "headless", mode)
 	case "replaced":
 		parts, err = composer.ComposeReplaced(claim.Role(variant))
-	case string(claim.RoleSubOwner):
-		parts, err = composer.ComposeSubOwner(claim.Role(variant))
 	default:
 		parts, err = composer.Compose(claim.Role(kind), variant == "root")
 	}

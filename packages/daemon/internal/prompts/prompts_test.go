@@ -1,10 +1,8 @@
 package prompts
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -17,18 +15,11 @@ type composition struct {
 	compose func(*Composer) ([]string, error)
 }
 
-// everyComposition covers both architects, each phase worker, each sub-owner, and both
-// controller launches.
+// everyComposition covers both architects, each phase worker, and both controller launches.
 func everyComposition() []composition {
 	compose := func(role claim.Role, isRoot bool) func(*Composer) ([]string, error) {
 		return func(c *Composer) ([]string, error) {
 			parts, err := c.Compose(role, isRoot)
-			return parts.RolePromptPaths, err
-		}
-	}
-	subOwner := func(role claim.Role) func(*Composer) ([]string, error) {
-		return func(c *Composer) ([]string, error) {
-			parts, err := c.ComposeSubOwner(role)
 			return parts.RolePromptPaths, err
 		}
 	}
@@ -43,29 +34,8 @@ func everyComposition() []composition {
 		{"tester", compose(claim.RoleTester, false)},
 		{"reviewer", compose(claim.RoleReviewer, false)},
 		{"merger", compose(claim.RoleMerger, false)},
-		{"sub-owner of an architect's task", subOwner(claim.RoleArchitect)},
-		{"sub-owner of a planner's task", subOwner(claim.RolePlanner)},
-		{"sub-owner of an implementer's task", subOwner(claim.RoleImplementer)},
-		{"sub-owner of a tester's task", subOwner(claim.RoleTester)},
-		{"sub-owner of a reviewer's task", subOwner(claim.RoleReviewer)},
 		{"controller in the operator's terminal", controller(false)},
 		{"controller launched by the daemon", controller(true)},
-	}
-}
-
-// Any role but those of subOwnerRoles has no sub-owner's prompt, and the error names it: a role
-// nobody defines, acceptance, the merger and the controller.
-func TestASubOwnerOfAnotherRoleIsRefused(t *testing.T) {
-	composer, err := New(t.TempDir())
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	for _, role := range []string{"no-such-role", "acceptance", "merger", "controller"} {
-		t.Run("refuses "+role, func(t *testing.T) {
-			if parts, err := composer.ComposeSubOwner(claim.Role(role)); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%q", role)) {
-				t.Errorf("ComposeSubOwner(%q) = %q, %v; want an error that names the role", role, parts.RolePromptPaths, err)
-			}
-		})
 	}
 }
 

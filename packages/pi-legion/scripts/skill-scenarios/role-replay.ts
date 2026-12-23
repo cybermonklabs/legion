@@ -53,7 +53,7 @@ function prompt(checkout: string, args: string[]) {
   if (!role || args.length > 3)
     throw new Error("prompt needs a role and, optionally, a composition");
   let composerArgs: string[];
-  if (role === "controller" || role === "sub-owner") {
+  if (role === "controller") {
     composerArgs = args;
   } else if (place === "replaced") {
     composerArgs = mode === undefined ? ["replaced", role] : ["replaced", role, mode];
@@ -79,9 +79,6 @@ function sizes(checkout: string) {
       [`controller-${launch}-overlay`, "controller", launch, "overlay"],
       [`controller-${launch}-replace`, "controller", launch, "replace"],
     ]),
-    ...["architect", "planner", "implementer", "tester", "reviewer"].map(
-      (role): [string, ...string[]] => [`sub-owner-${role}`, "sub-owner", role]
-    ),
     ["implementer-replaced", "implementer", "replaced"],
   ];
   for (const [name, ...args] of compositions)

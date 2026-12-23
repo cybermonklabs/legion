@@ -290,10 +290,6 @@ func testRoleReplayPromptBytes(t *testing.T) {
 		paths, err = approve.ControllerReplacedPromptPaths(launch == "headless")
 		check([]string{"controller", launch, "replace"}, prompts.Parts{RolePromptPaths: paths}, err)
 	}
-	for _, role := range []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer} {
-		parts, err := approve.ComposeSubOwner(role)
-		check([]string{"sub-owner", string(role)}, parts, err)
-	}
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer} {
 		parts, err := approve.ComposeReplaced(role)
 		check([]string{"replaced", string(role)}, parts, err)

@@ -4,10 +4,9 @@
 # record (label-features.ts), lists under attestation.sentences taken out of each prompt part that
 # holds it, so that no prompt of a run of arm a holds one. Those sentences are the ones of the
 # prompts the label's launch composes for the run's agents, which label-features.ts read them from:
-# the owner's, whose parts are owner-cases.ts parts, and, where the record says the label launches a
-# sub-owner (subOwners.launch), each sub-owner's, whose parts are go/sub-owner.md and the shared
-# parts of its role, so then the parts are every prompt part the label's composer embeds (each
-# markdown file under packages/daemon/internal/prompts/roles and prompts/go). `rig.sh profile ctl-a
+# the owner's, whose parts are owner-cases.ts parts. For a historical label that launches a
+# task sub-owner (subOwners.launch), include every Markdown part under that label's
+# packages/daemon/internal/prompts/roles and prompts/go. `rig.sh profile ctl-a
 # <tree>` then packs the tree it makes.
 #
 # CHECKOUT is a checkout of COMMIT, the head's label tree, and FEATURES the record of COMMIT. It

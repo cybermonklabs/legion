@@ -32,11 +32,9 @@ const (
 	commonPart = "common.md"
 	// podPart is every role's that works in an issue: every role but the controller.
 	podPart = "pod.md"
-	// architectPart is both architects', and the sub-owner's after its task's role.
+	// architectPart is shared by the root and child architects.
 	architectPart           = "architect.md"
 	architectOperationsPart = "architect-operations.md"
-	// subOwnerPart is the sub-owner's own, last.
-	subOwnerPart = "sub-owner.md"
 	// controllerPart is the controller's own, before the part of how it was launched.
 	controllerPart = "controller.md"
 )
@@ -223,9 +221,6 @@ func (c *Composer) assemblePrompts(source map[string][]byte) error {
 			every = append(every, composeParts(role, true))
 		}
 	}
-	for _, role := range subOwnerRoles {
-		every = append(every, subOwnerParts(role))
-	}
 	for _, headless := range []bool{false, true} {
 		every = append(every, controllerParts(headless), controllerReplacedParts(headless))
 	}
@@ -378,37 +373,6 @@ func replacedParts() []string {
 
 func architectReplacedParts() []string {
 	return slices.Concat([]string{architectOperationsPart}, replacedParts())
-}
-
-// subOwnerRoles are the roles the `owner` of a task can name for its sub-owner, each a role of
-// compositions: the one list of them, which ComposeSubOwner composes and its refusal names. A role
-// added to compositions is no sub-owner's role until it is added here too.
-var subOwnerRoles = []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}
-
-// ComposeSubOwner returns the assembled prompt for a sub-owner of the named task role.
-// It includes the task role and architect material as context. It includes neither of
-// the architect's issue variants. An unsupported role returns the allowed roles.
-func (c *Composer) ComposeSubOwner(role claim.Role) (Parts, error) {
-	if c == nil {
-		return Parts{}, fmt.Errorf("compose sub-owner prompt: nil composer")
-	}
-	if _, composable := compositions[role]; !composable || !slices.Contains(subOwnerRoles, role) {
-		names := make([]string, len(subOwnerRoles))
-		for i, subOwner := range subOwnerRoles {
-			names[i] = string(subOwner)
-		}
-		return Parts{}, fmt.Errorf("compose sub-owner prompt: role %q is unsupported (use %s or %s)",
-			role, strings.Join(names[:len(names)-1], ", "), names[len(names)-1])
-	}
-	return c.composed(subOwnerParts(role)), nil
-}
-
-func subOwnerParts(role claim.Role) []string {
-	var parts []string
-	if role != claim.RoleArchitect {
-		parts = ownPart(role)(false)
-	}
-	return slices.Concat(parts, []string{architectPart, architectOperationsPart, subOwnerPart}, issueParts)
 }
 
 // ComposeStep puts the prompt of a role the issue's plan defines between the shared pod and common
