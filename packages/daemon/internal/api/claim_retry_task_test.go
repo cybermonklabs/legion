@@ -183,23 +183,6 @@ func taskStates(t *testing.T, h *harness) map[string]record.PlanTask {
 	return got
 }
 
-// A retry of a held claim retries the held task of its role: tasks a and b of LEGION-209 are
-// held, a at its implementer's step and b at its reviewer's, so the issue stands held from
-// implementing, and a retry of the reviewer's claim through each of the three routes that reach
-// it - the controller's retry (`POST /legion/v1/agents/retry`), the operator's
-// (`POST /legion/v1/operator/claims/{token}/retry`) and the controller's fresh session
-// (`POST /legion/v1/claims/fresh-session`) - names task b in the retry it applies
-// (intake.RetryOrEscalate.Task). The workflow releases b alone: b runs at its reviewer's step,
-// and a stays held at its implementer's. With a running at its implementer's step instead, so the
-// issue itself stands in implementing with no hold, the controller's retry of the reviewer's claim
-// retries b the same way, and a runs on.
-//
-// The fault it catches is the retry of a claim naming no task while two tasks are held, which the
-// workflow refuses TASK_REQUIRED, telling the caller to name a task that none of the three routes
-// takes (its control: restartWorkedPhase's retry naming no task, under which b stays held), and
-// the retry of a held task's claim read only where its issue stands held, which relaunches the
-// claim with no phase start while another task runs (its control: restartWorkedPhase reading the
-// held task only for an issue that stands held, under which that case applies no retry).
 func TestARetryOfAClaimRetriesTheHeldTaskOfItsRole(t *testing.T) {
 	t.Parallel()
 	controllersRetry := func(t *testing.T, h *harness, _ claim.Token) *httptest.ResponseRecorder {
@@ -251,22 +234,6 @@ func TestARetryOfAClaimRetriesTheHeldTaskOfItsRole(t *testing.T) {
 	}
 }
 
-// A retry of a claim whose role stands at no held step names no task: the child's owner stopped
-// task a, `implementer`, at its implementer's step, which ended that step's run, and a failed
-// claim held task b, `implementer reviewer`, at its reviewer's step, so no task runs and the issue
-// stands held from implementing, a's phase, which comes first, for the stop (workflow's
-// issuePhaseOfTasks). The operator's retry of the implementer's own claim reaches the retry of a
-// held issue (intake.RetryOrEscalate), since the step the stop ended is the implementer's
-// (worksPhase, record.Store.StoppedStep), and names no task in it: a stopped task is no held task a
-// retry releases, and b, the one held task, stands at another role's step (heldTaskOfClaim). The
-// workflow reads a retry that names no task as one of the one held task, b (workflow's heldScope),
-// whose reviewer's step another claim works, and refuses it PHASE_NOT_RESTARTED (workflow's
-// stepMovedRefusal), so a stays stopped and b held.
-//
-// The fault it catches is a retry's held task picked without its role (its control:
-// heldTaskOfClaim without its test of the task's role, `task.Role != role`), under which the
-// retry of the implementer's claim names task b, the plan's one held task, though b's step is the
-// reviewer's.
 func TestARetryOfAClaimWithNoHeldTaskOfItsRoleNamesNoTask(t *testing.T) {
 	t.Parallel()
 	h, facts, token := heldTasks(t, heldTaskSeed{
@@ -353,22 +320,6 @@ func heldTasksOfOneRole(t *testing.T, aRuns bool) (*harness, *factRecorder, clai
 	return h, facts, tokenA, tokenB
 }
 
-// A retry of a held claim retries the held task of its own agent: tasks a and b of the held child are
-// both held at steps of one role, implementer, under two agents whose names differ (implementer
-// and implementer-2). A retry of one agent's claim, through the operator's retry
-// (`POST /legion/v1/operator/claims/{token}/retry`) or the controller's retry naming the claim
-// (`POST /legion/v1/agents/retry`), names the task whose step that agent works in the retry it
-// applies (intake.RetryOrEscalate.Task) and releases that task alone, leaving the other task held.
-// Where task a runs and task b alone is held, the operator's retry of a's retired agent restarts
-// a's phase (intake.RestartPhase) and leaves b held, rather than retrying b.
-//
-// The fault it catches is a held task chosen by the claim's role alone (its control: dropping the
-// claim's own open run from heldTaskOfClaim in api's claimstart.go, the read of
-// record.Store.RunOfClaim, so its one-held-task-of-the-role fallback decides; seedHeldChild starts
-// a run on each task's step, so that lookup decides every case here. Two tasks held at one role
-// then make the retry name no task, which the workflow refuses TASK_REQUIRED, and a retry of
-// running task a's agent while b alone is held names b, whose step another claim works, which the
-// workflow's stepMovedRefusal refuses PHASE_NOT_RESTARTED).
 func TestARetryOfAClaimRetriesTheHeldTaskOfItsOwnAgent(t *testing.T) {
 	t.Parallel()
 	operatorRetry := func(_ *testing.T, h *harness, token claim.Token) *httptest.ResponseRecorder {
@@ -433,11 +384,6 @@ func TestARetryOfAClaimRetriesTheHeldTaskOfItsOwnAgent(t *testing.T) {
 	}
 }
 
-// The held task of a claim is read from the claim's own open run (record.Store.RunOfClaim), which
-// the fixture keeps on each seeded task, never from the issue's running-step projection, which is
-// cleared here and which record.HeldTasks does not read. Its control is dropping that run lookup
-// from heldTaskOfClaim so the one-held-task-of-the-role fallback decides: the running task's claim
-// then selects its sole held sibling, and two held tasks match neither claim.
 func TestAHeldTaskLookupWithoutARunningStepMatchesTheClaimsAgent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -1,5 +1,3 @@
-// These cases exercise Dispatch's parent-status rule on writes and on start-up repair.
-// DISPATCH_PARENT_STATUS_RULE_PROJECTS lists ruleProject but not ruleUnlistedProject.
 package api
 
 import (
@@ -103,10 +101,6 @@ func treeRowKeys(rows []treeRow) []string {
 	return keys
 }
 
-// With only ruleProject listed, repair moves issues 1 and 8 to in_progress without changing any
-// parent links. Issue 8 has open descendant 10 through the unlisted, closed issue 9. Repeating
-// repair changes nothing. With both projects listed, repair also moves 5 and 9, but leaves 14
-// done because nothing below it is open.
 func TestTheTreeModelsRepairCases(t *testing.T) {
 	t.Parallel()
 	t.Run("today, listing project 1, repairs to good", func(t *testing.T) {
@@ -137,7 +131,6 @@ func requireRepairAtBoot(t *testing.T, rig ruleRig, projects ...string) {
 	}
 }
 
-// Each write runs against its own database seeded with treeGood, with only ruleProject listed.
 func TestTheTreeModelsWriteCases(t *testing.T) {
 	t.Parallel()
 	status := func(key, to string) ruleWrite { return patchOf(key, map[string]any{"status": to}) }
@@ -228,8 +221,6 @@ func TestTheTreeModelsWriteCases(t *testing.T) {
 	}
 }
 
-// The foreign key from issues.parent_key to issues.key rejects a link to a missing issue (23503).
-// Creation takes the next number of its project, so no link can name the new issue beforehand.
 func TestNoLinkNamesAMissingIssue(t *testing.T) {
 	t.Parallel()
 	rig := treeRig(t, treeGood)

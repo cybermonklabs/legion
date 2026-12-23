@@ -73,10 +73,6 @@ type ciPassView struct {
 	} `json:"counts"`
 }
 
-// The route answers the passes of the last 24 hours, newest first, with the counts this release's
-// pass records, and leaves out the passes older than that however long they are kept. A row the
-// release before this one wrote, during a roll that serves both, answers the same four counts and
-// none of the open pull request listing's own: no query or 304 count, no cursor.
 func TestCIReconcilePassesAnswersTheLastDayNewestFirst(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -140,13 +136,6 @@ func holdCIReconcileLease(t *testing.T, database *store.Store) {
 	<-held
 }
 
-// A pass still running reads as running through the route: its row has no end time, its process
-// is live, the `ci-reconcile` lease is held, and it is the newest row. The lease here is held by
-// a session of the test's own, standing for the loop that is running the pass. The server's live
-// window is pastTheRun (testServerOptions' processLiveWindow), longer than any run of this
-// package's test binary, so the heartbeat written at the start still counts as live when the
-// route reads it however long the steps between take; the production fifteen seconds would read a
-// slow run's process as gone.
 func TestCIReconcilePassesShowsARunningPass(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{processLiveWindow: pastTheRun})
@@ -170,11 +159,6 @@ func TestCIReconcilePassesShowsARunningPass(t *testing.T) {
 	}
 }
 
-// The same open row, the newest there is, of a process that has stopped heartbeating, with the
-// lease still held by a session the database has not reaped: it reads as a pass that ended
-// without completing. Only the heartbeat can decide this one, and the route decides nothing of
-// its own -- this is the cireconcile rule reaching a caller through HTTP. The server's live window
-// is a second (testServerOptions' processLiveWindow), shorter than the heartbeat's five seconds.
 func TestCIReconcilePassesShowsAKilledPassAsEndedWithoutCompleting(t *testing.T) {
 	t.Parallel()
 	const liveWindow = time.Second
@@ -197,8 +181,6 @@ func TestCIReconcilePassesShowsAKilledPassAsEndedWithoutCompleting(t *testing.T)
 	}
 }
 
-// The route is a read any signed-in person or agent token may make, as the other reads of its
-// kind are, and nobody else: it refuses an anonymous caller and answers a bearer.
 func TestCIReconcilePassesIsReadableBySignedInCallersAlone(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -221,8 +203,6 @@ func TestCIReconcilePassesIsReadableBySignedInCallersAlone(t *testing.T) {
 	}
 }
 
-// A deployment that has run no pass answers an empty list rather than null, so a client that
-// draws the rows need not tell the two apart.
 // If this test fails because it is brittle, delete it.
 func TestCIReconcilePassesAnswersAnEmptyListWhenNoPassHasRun(t *testing.T) {
 	t.Parallel()

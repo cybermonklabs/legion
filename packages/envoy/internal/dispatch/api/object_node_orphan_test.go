@@ -15,19 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The block-index tick's sweep states gone the node of a document a release before this one
-// removed - its row went and its artifact.removed event was appended, and nothing stated the node
-// gone - and leaves the node of a document a build of the marked delete deleted, whose row stays,
-// marked. Two documents of one issue are taken away: one marked as that build left it
-// (markDeleted), and one as the release before this one removes it, after which the sweep runs
-// over both addresses (graphcensus.StateOrphanedGone). The marked document's node is no orphan and
-// is left live, with the one live statement its create made; the removed one's states live and
-// then gone, the gone statement caused by its removal's event and stated by the block-index tick,
-// since the removal event names the person. The two nodes agree in every field but their address
-// and their state. The census reads the store complete.
-//
-// Its control is the sweep's gone statement caused at the sentinel: the swept node's gone
-// statement then names no event, where its removal appended one.
 func TestTheSweepStatesAnEarlierBuildsOrphanGoneAndLeavesADeletedDocumentsNode(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

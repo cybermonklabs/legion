@@ -1,4 +1,3 @@
-// Command registryinputs projects the Git facts the registry test needs without reading move maps.
 package main
 
 import (

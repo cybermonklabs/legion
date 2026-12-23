@@ -84,17 +84,6 @@ func closureRefKeys(t *testing.T, handler http.Handler, key string) []string {
 	return keys
 }
 
-// Each of the three resolvers of a moved block follows a planted chain of moved_to
-// tuples from an address no block stands at, and answers the block it reached: GET
-// /api/v1/references?to= names that block with its whole current text, the text a reference of the
-// block's own address reads (blockReferenceNode); GET /api/v1/block-links lists the citing block's
-// link to it (refs.BlockLinks); and the closure of the issue whose comment cites the old address
-// holds the document it moved into (refs.Closure). A chain of two hops resolves and so does one of
-// eight, the most a resolver follows (graphstore.MovedToHops); a cycle and a chain of nine stop,
-// and each resolver answers them as an address nobody holds: 404, no link, no member. A chain that
-// ends at an ask node - a section's heading whose answered ask a person removed - ends there: the
-// reference names the ask's node, the block link names the ask, and the closure holds the
-// document the ask's row names, the spec.
 // If this test fails because it is brittle, delete it.
 func TestEachResolverFollowsAMove(t *testing.T) {
 	t.Parallel()

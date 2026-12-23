@@ -1,6 +1,3 @@
-// post_deleted_replay_test.go holds R3 of dispatch://INFRA-1523 on the keyed path: a repeat of a
-// key whose first answer holds a post's body is answered with the post as it stands now
-// (keyedRereads, request_keys.go), so a post deleted since gives the repeat no part of its body.
 package api
 
 import (
@@ -30,14 +27,6 @@ func keyedSessionRequest(t *testing.T, handler http.Handler, method, target stri
 	return response
 }
 
-// Every keyed route whose answer holds a post's body, one row each: the route's write is sent
-// under a key and answers the phrase, the post holding it is deleted, and the same key is sent
-// again. The repeat is a replay - the first answer's status, Idempotency-Replayed, the post the
-// first answer named, the members only the write's answer carries kept - and it gives no part of
-// the deleted body. Each reply route has two rows: the reply it posts (201), and the reply it
-// hands back for an attempt the session already answered (200, a message's marked duplicate).
-// The comment reply's rows delete the comment the reply answers, whose block text the reply
-// carries (reply_block); every other row deletes the post the answer is.
 // If this test fails because it is brittle, delete it.
 func TestAKeyedRepeatAfterADeleteGivesThePostAsItStandsNow(t *testing.T) {
 	t.Parallel()

@@ -1,8 +1,3 @@
-// Package goingtest holds the fake text model shared by this module's own tests and its callers'
-// tests, kept out of the going package proper so no test-only type ships in the production
-// binary. It serves the chat-completions shape over httptest, so a test drives the real model
-// loop - agentloop's openai-chat provider, its route, its sign-in, its reading of the stream and
-// its reading of a structured reply - rather than a stub of it.
 package goingtest
 
 import (
@@ -21,7 +16,6 @@ import (
 
 const defaultChunk = 8
 
-// Reply is what the model answers one call with.
 type Reply struct {
 	Text         string
 	Final        *Final
@@ -38,29 +32,23 @@ type Reply struct {
 	Usage        json.RawMessage
 }
 
-// Final is a structured answer: the answer's text and the block drawn beside it, as going's Final
-// schema names them.
 type Final struct {
 	Answer string
 	Block  Block
 }
 
-// Block is a structured answer's block. An empty Kind is written as none.
 type Block struct {
 	Kind  string
 	Title string
 	Spec  string
 }
 
-// ToolCall is one call the model makes, with its arguments as the JSON text it writes.
 type ToolCall struct {
 	ID        string
 	Name      string
 	Arguments string
 }
 
-// Message is one message of a call's conversation as the model received it. A tool call's
-// result is a message whose Role is tool and whose ToolCallID names the call it answers.
 type Message struct {
 	Role       string
 	Content    string
@@ -68,14 +56,12 @@ type Message struct {
 	ToolCallID string
 }
 
-// Tool is one tool a call offered the model, with its arguments' JSON Schema as Parameters.
 type Tool struct {
 	Name        string
 	Description string
 	Parameters  map[string]any
 }
 
-// ReceivedRequest is one call as the model received it, decoded.
 type ReceivedRequest struct {
 	Model          string
 	Messages       []Message
@@ -88,12 +74,8 @@ type ReceivedRequest struct {
 	Body           json.RawMessage
 }
 
-// Structured reports whether the call asked for a structured reply.
 func (r ReceivedRequest) Structured() bool { return len(r.ResponseFormat) > 0 }
 
-// Model is a chat-completions service a test configures a model against: it answers each call
-// with the reply the test named, streams it frame by frame as a real completion does, and counts
-// what it served. It calls nothing and holds no credential.
 type Model struct {
 	URL string
 
@@ -104,9 +86,6 @@ type Model struct {
 	abandoned int
 }
 
-// NewModel starts a model that serves reply i to call i, the last reply serving every call after
-// it, and closes with the test. A model with no replies answers every call with an empty
-// completion.
 func NewModel(t testing.TB, replies ...Reply) *Model {
 	t.Helper()
 	model := &Model{replies: replies}
@@ -116,8 +95,6 @@ func NewModel(t testing.TB, replies ...Reply) *Model {
 	return model
 }
 
-// NewInProcessModel serves the same HTTP responses as NewModel without sockets. It buffers
-// each response, so use NewModel when a test must observe frames while a reply is still open.
 func NewInProcessModel(replies ...Reply) (*Model, http.RoundTripper) {
 	model := &Model{URL: "http://model.invalid", replies: replies}
 	return model, modelTransport{model: model}
@@ -139,23 +116,18 @@ func (m modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
-// Calls reports how many calls the model has served.
 func (m *Model) Calls() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return len(m.requests)
 }
 
-// Requests reports the decoded bodies the model received, in order.
 func (m *Model) Requests() []ReceivedRequest {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return append([]ReceivedRequest(nil), m.requests...)
 }
 
-// Abandoned reports how many replies the caller went away from before the model finished
-// writing them: the caller's request ended while a reply was still streaming, which is what a
-// run cancelled under its answer looks like from the model's side.
 func (m *Model) Abandoned() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()

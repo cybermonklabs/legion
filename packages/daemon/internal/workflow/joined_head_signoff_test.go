@@ -12,32 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The owner's sign-off of a task that implements nothing passes, in order, the head the step it
-// accepts names (its commit, or the reviewer's approved head), else the head of the task's own pull
-// request, else, last, the head the task's join recorded (engine_transition.go's head block; LEGION,
-// 2026-12-20 04:37:26Z). A implements; B, the task that merges, needs A, implements nothing, and its
-// last step is the owner's acceptance. Every step up to the sign-off goes through the engine: A's
-// implementation, B's start and join, whose end writes B's joined head and its input A
-// (taskJoined), the step before B's acceptance, and the sign_off route's fact. The sign-off's pass
-// writes one head, first as B's passed head (SetPassedHead), then as its joined head beside the
-// inputs B's join wrote (SetJoinedHeads).
-//
-//   - The tester before the acceptance attests A at B's joined head, and names it; it does so also
-//     where the engine merged B's base forward into B's own pull request after the join, and the
-//     sign-off then passes the tester's commit, not the pull request's head.
-//   - The planner names no commit, and the engine merged B's base forward into B's own pull request
-//     after the join, so the pull request stands at another head than the joined one: the sign-off
-//     passes the pull request's head.
-//   - The reviewer approves B's pull request at that merged-forward head, the ancestry read of it
-//     finding A there (seeded as the read's evidence): the sign-off passes the approved head, not
-//     the joined one (S4OnMain's case). It does so also where the pull request moved on past the
-//     approved head after the approval: the approval comes before the pull request's head.
-//   - The planner names no commit and B has no pull request: a person merged A's pull request into
-//     main before B's join, so B's branch holds nothing main lacks and the outbox opens none
-//     (daemon/outbox_task_branch.go's openTaskPullRequest), which the deleted row stands for. No
-//     step and no pull request names a head, and the sign-off passes B's joined head.
-//
-// In every case B keeps no joined inputs beside an empty joined head.
 func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t *testing.T) {
 	t.Parallel()
 	const forward = "head-b-forward"

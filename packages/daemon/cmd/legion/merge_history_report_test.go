@@ -169,15 +169,6 @@ func (c census) expect(t *testing.T, what string, code int, want map[string][4]s
 	}
 }
 
-// The census counts each recorded issue once, by the class its rows derive. The pair of
-// repositories holds the seven closed issues of the evidence: a snapshot, a retained merged row
-// and a closed production check of a pull request (ANSWERED, the check's merge knowing no base and
-// no final head); an open pull request, two clocks a clear kept of one issue, and a production
-// check of pull request 0 (PARTIAL); and silence (NONE). The snapshot's, the open row's and the
-// silent issue each stand on a request. An eighth issue of the project, on another repository, is
-// silent and at work, and another project's issue is never counted. A selection of one class holds
-// two classes of no member, which count 0. A selection of no issue and a database it cannot reach
-// count nothing, and print UNKNOWN.
 func TestMergeHistoryReportCountsEachIssueOnce(t *testing.T) {
 	t.Parallel()
 	dsn, st := mergeHistoryDatabase(t, false)
@@ -277,13 +268,6 @@ func catalogText(t *testing.T, st *store.Store) []string {
 	return text
 }
 
-// The census reads the schema of every migration below 20261201223437: it has no merge snapshot's
-// columns, and the missing columns grant no evidence. Two positive merges (a retained merged row
-// and a closed production check of a pull request), three rows that prove none (an open pull
-// request, a clock a clear kept and a check of pull request 0) and a silent issue count two
-// ANSWERED, three PARTIAL and one NONE. The command reads in a read-only transaction: no catalog
-// entry and no row changes, so it migrated nothing. A database whose catalog holds no record is no
-// older schema of zero issues: it counts nothing and prints UNKNOWN.
 func TestMergeHistoryReportReadsTheMainSchema(t *testing.T) {
 	t.Parallel()
 	dsn, st := mergeHistoryDatabase(t, true)

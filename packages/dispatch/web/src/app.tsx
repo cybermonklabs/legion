@@ -32,7 +32,8 @@ import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
 import type { AuthenticatedUser } from "./api/types";
 import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
-import { armHandOff } from "./components/focus-place";
+import { armHandOff, useFocusPlace } from "./components/focus-place";
+import { heldPress } from "./components/held-press";
 import { armBarFor } from "./components/narrow-bar";
 import {
   type AgentWorkspace,
@@ -384,6 +385,12 @@ function NavigationContents({
   signOutPending: boolean;
   user: AuthenticatedUser;
 }): ReactNode {
+  const signOutFooter = useRef<HTMLDivElement>(null);
+  const signOutButton = useRef<HTMLButtonElement>(null);
+  const noteSignOutFocus = useFocusPlace(
+    () => signOutFooter.current,
+    () => signOutButton.current
+  );
   return (
     <>
       <div className="flex items-center justify-between">
@@ -431,7 +438,7 @@ function NavigationContents({
         user={user}
       />
       {}
-      <div className={`mt-auto border-t pt-4 ${railBorder}`}>
+      <div className={`mt-auto border-t pt-4 ${railBorder}`} ref={signOutFooter}>
         {}
         <p className={`px-2 text-sm ${railMutedText}`}>
           Signed in as{" "}
@@ -444,17 +451,22 @@ function NavigationContents({
           </Link>
         </p>
         <button
-          className={`mt-1 px-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50 ${railAccentText} ${railAccentHoverText}`}
-          disabled={signOutPending}
-          onClick={onSignOut}
+          className={`mt-1 px-2 text-sm font-medium refused:cursor-not-allowed refused:opacity-50 ${railAccentText} ${railAccentHoverText}`}
+          {...heldPress(signOutPending, onSignOut)}
+          ref={signOutButton}
           type="button"
         >
-          Sign out
+          {signOutPending ? "Signing out…" : "Sign out"}
         </button>
         {signOutError === undefined ? null : (
           <p className={`mt-1 px-2 text-sm ${railDangerText}`} role="alert">
             {signOutError}{" "}
-            <button className="font-medium underline" onClick={onSignOut} type="button">
+            <button
+              className="font-medium underline"
+              {...heldPress(signOutPending, onSignOut)}
+              onFocus={noteSignOutFocus}
+              type="button"
+            >
               Retry
             </button>
           </p>

@@ -18,15 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// runGh decides each call it passes with no guard before a call that writes nothing, so none of
-// them is ever taken for one (ghCallModeOf): the exact `gh api rate_limit`, which the gh api read
-// grammar would admit, is the rate-limit call, and a guard's own visibility read is that read,
-// whatever ghroute.Target.WritesNothing says of either. Nor is the shared check's own visibility
-// read, which runGh answers before it reads the command (sharedCheckVisibilityRead), nor its
-// fork-parent lookup, which runGh answers before it reads the command too
-// (sharedCheckParentLookup), or either of the guard's own reads in a read grammar: each gives
-// --hostname, and the GraphQL read is a POST to `graphql` with fields, so none would be taken for
-// a read if the order changed.
 func TestGhCallModeDecidesTheUncheckedCallsBeforeTheReadGrammar(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -168,13 +159,6 @@ func ghCheckWithProgram(t *testing.T, script, program string) string {
 	return check
 }
 
-// A call that writes nothing, a call of every leaf ghroute reads as a read among them
-// (ghroutetest.ReadCalls), runs the shared check and no visibility read: the stand-in check
-// records its run of the call and clears it, the stand-in gh records no visibility read, only the
-// call (with `--interval 60` added where the call is `run watch`, ghRunWatchArgs), which gets the
-// run's standard input whole and whose status comes back. gh runs it with GH_PAGER=cat and with
-// neither GH_BROWSER nor BROWSER, though the caller set all three. Its line in the call log says
-// `visibility="checked-only"` and names the repository the call resolved.
 func TestLegionGhChecksAReadAndReadsNoVisibility(t *testing.T) {
 	t.Parallel()
 	run := ghGuardRig(t, "")
@@ -213,10 +197,6 @@ func TestLegionGhChecksAReadAndReadsNoVisibility(t *testing.T) {
 	}
 }
 
-// A read whose arguments carry a credential is refused by the shared check, exit 2 with the
-// check's refusal, and never reaches gh: the check runs for a call that writes nothing, and it
-// refuses a credential in every call the wrapper counts as a read (ghroute.Target.WritesNothing).
-// Each of these is in a read grammar as typed, and the refusal comes before any visibility read.
 func TestLegionGhRefusesAReadThatCarriesACredential(t *testing.T) {
 	t.Parallel()
 	run := ghGuardRig(t, "")
@@ -244,9 +224,6 @@ func TestLegionGhRefusesAReadThatCarriesACredential(t *testing.T) {
 	}
 }
 
-// A read whose shared check cannot run is refused as every guarded call is, exit 2 with the
-// guard's setup error, and never reaches gh: a check that is not there, and one that exits with
-// its own setup error (exit 2), have cleared nothing.
 func TestLegionGhRefusesAReadWhoseGuardCannotRun(t *testing.T) {
 	t.Parallel()
 	run := ghGuardRig(t, "")
@@ -274,14 +251,6 @@ func TestLegionGhRefusesAReadWhoseGuardCannotRun(t *testing.T) {
 	}
 }
 
-// A read whose shared check is stopped before it answers never reaches gh, and `legion gh` ends
-// with the status of the signal that stopped it, 143 for a SIGTERM, as for any signal that comes
-// before gh starts (runGh), rather than with the setup error the stopped check would otherwise be
-// refused with. `legion gh` gives the check no bound of its own, as it gives a write's none; what
-// ends a check that hangs is this process's own end, a SIGTERM to its pid, which cancels the
-// context the check runs under (main's signal.NotifyContext), and the guard kills the check's
-// process group (procgroup). The bound the guard reads a check's stop against is leakguard's own
-// test of a read past its bound (TestAGhCallThatWritesNothingRunsTheSharedCheckAlone).
 func TestLegionGhRefusesAReadWhoseGuardIsStopped(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
@@ -331,12 +300,6 @@ func TestLegionGhRefusesAReadWhoseGuardIsStopped(t *testing.T) {
 	}
 }
 
-// A listed read under a shared check that is not the one the read rule was proven against — its
-// public_leak_check.py another file, or no such file, as a tmux pane's check of another version
-// may be — gets the whole guard, the visibility read included where the deployment names its
-// rule file, and its log line is no checked-only one. The role is told no checker, as a pane of a
-// daemon with no leak check setting is: told one, a check whose program is not that checker is
-// refused before the read (TestGhReadsUnderTheDeploymentsChecker).
 func TestLegionGhGuardsAReadWholeUnderAnUnprovenCheck(t *testing.T) {
 	t.Parallel()
 	run := ghGuardRigWith(t, "", leakguardtest.WriteRules(t, t.TempDir()))
@@ -355,13 +318,6 @@ func TestLegionGhGuardsAReadWholeUnderAnUnprovenCheck(t *testing.T) {
 	}
 }
 
-// The manifest digest a role is told (leakguard.CheckerVar) widens no read: whether `legion gh`
-// reads a call by the check alone is the check's program's, compared with the digest `legion gh`
-// holds for every call, as main does. Under the proven stand-in check, a read is read by the check
-// alone where the role is told that check's own manifest digest or none at all, as a pane of a
-// tmux daemon that names no setting is. A role told another digest has a check that is not its
-// deployment's, so the guard refuses the call before gh runs, naming the digest it was told and
-// the check's own.
 func TestGhReadsUnderTheDeploymentsChecker(t *testing.T) {
 	t.Parallel()
 	args := []string{"pr", "view", "1", "-R", "acme/widgets"}
@@ -387,11 +343,6 @@ func TestGhReadsUnderTheDeploymentsChecker(t *testing.T) {
 	})
 }
 
-// A deployment whose own check's program is not the one the read rule was proven against gets the
-// whole guard for a read, though that check is its deployment's (the role is told its own manifest
-// digest): the read rule was never compared with that check, whose program is not the one the
-// digest `legion gh` holds names, so the guard reads the call's visibility and runs the
-// private-name pass as for a write, under the rule file the deployment names (the fixture's).
 func TestARoleCheckerNamingAnotherDigestGetsTheWholeGuard(t *testing.T) {
 	t.Parallel()
 	const another = "# another shared check, which the read rule was never compared with\n"
@@ -434,11 +385,6 @@ func guardedWhole(t *testing.T, got ghGuardRecord, args []string) {
 	}
 }
 
-// Every other call runs the whole guard as before, one visibility read included, where the
-// deployment names its rule file: the calls of commands other than gh api, calls of listed leaves
-// typed outside their grammar, and gh api calls with a guarded option, the spellings review
-// 5911414081 named among them, or a guarded endpoint (ghroutetest.GuardedCalls,
-// GuardedLeafSpellings and GuardedAPICalls).
 func TestLegionGhGuardsEveryWrite(t *testing.T) {
 	t.Parallel()
 	run := ghGuardRig(t, leakguardtest.WriteRules(t, t.TempDir()))
@@ -455,13 +401,6 @@ func TestLegionGhGuardsEveryWrite(t *testing.T) {
 	}
 }
 
-// With no rule file named, a write `legion gh` guards gets the shared check alone: the check
-// runs, no visibility is read, gh runs the call with the environment of a call guarded whole
-// (ghRigEnv: none of the pager, browsers and editors the caller set), the call's log line says
-// no-rules, and standard error holds nothing, no guard line among it, though the body file names
-// the fixture's host, which the fixture's rules refuse: a script that reads gh's output reads gh's
-// alone. A read the shared check alone clears skips no private-name step, and its log line stays
-// checked-only.
 func TestLegionGhRunsAWriteWithNoRuleFile(t *testing.T) {
 	t.Parallel()
 	run := ghGuardRig(t, "")
