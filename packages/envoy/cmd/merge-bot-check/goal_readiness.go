@@ -12,29 +12,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// goalReadiness answers when the bot's records make a pull request ready. At time T a pull request
-// is ready when the latest recorded group at or before T lists it as a member, or leaves it out for
-// a reason that keeps it ready (goalLeftOutState), or when it is a member of a staging in flight at
-// T: started at or before T and not ended by then. A staging with no start time makes nothing
-// ready. The latest group at or before T is, in the order Dispatch's own lookup orders groups
-// (GroupAtOrBefore's judgement, then pass_at, then id), the highest of the groups whose pass_at is
-// at or before T (goalJudgementOrder), since pass_at is a pod's clock and two pods' clocks can
-// disagree. Where no staging in flight holds it and that group leaves it out without reading a
-// fact or without recording a readiness judgement, the pull request's readiness at T is unknown.
 type goalReadiness struct {
-	// groups are the groups that are the latest at some time, by pass time: each is above every
-	// group whose pass_at is at or before its own in judgement order. The others are never the
-	// latest, and make nothing ready.
-	groups []groupRecord
-	// marks are, for each of groups, the readiness it gives each pull request it names.
-	marks []map[int]goalMark
-	// stagings are those with a start time.
-	stagings []stagingRead
-	// sightings are each pull request's records, by time.
+	groups    []groupRecord
+	marks     []map[int]goalMark
+	stagings  []stagingRead
 	sightings map[int][]goalSighting
 }
 
-// goalState is a pull request's readiness at a time.
 type goalState int8
 
 const (
@@ -43,21 +27,17 @@ const (
 	goalReadyUnknown
 )
 
-// goalMark is the readiness a record gives a pull request, and the reason a left-out row gives.
 type goalMark struct {
 	state  goalState
 	reason string
 }
 
-// goalSighting is one record of a pull request: when, the readiness it gives, and the rank it
-// gives (nil for a left-out row recorded before the rank was).
 type goalSighting struct {
 	at time.Time
 	goalMark
 	rank *goalRank
 }
 
-// goalLeftOutState separates a stack's gate from the readiness of its layer.
 func goalLeftOutState(left goalLeftOut) goalState {
 	reason := mergebot.LeftOutReason(left.Reason)
 	switch reason {
@@ -78,9 +58,6 @@ func goalLeftOutState(left goalLeftOut) goalState {
 	return goalNotReady
 }
 
-// goalJudgementOrder orders two groups as Dispatch orders them (DayGroups, GroupAtOrBefore): by
-// judgement, then pass_at, then id. A recheck of one judgement that changed the group keeps the
-// judgement and has a later pass_at.
 func goalJudgementOrder(a, b groupRecord) int {
 	return cmp.Or(cmp.Compare(a.Judgement, b.Judgement), a.PassAt.Compare(b.PassAt), cmp.Compare(a.ID, b.ID))
 }
@@ -93,8 +70,6 @@ func newGoalReadiness(groups []groupRecord, stagings []stagingRead) goalReadines
 		n := len(g.groups)
 		switch {
 		case n > 0 && goalJudgementOrder(group, g.groups[n-1]) <= 0:
-			// A judgement below the latest group recorded at or before its pass_at, which a pod
-			// clock behind the others' put later: never the latest group.
 			continue
 		case n > 0 && group.PassAt.Equal(g.groups[n-1].PassAt):
 			g.groups[n-1] = group
@@ -130,7 +105,6 @@ func newGoalReadiness(groups []groupRecord, stagings []stagingRead) goalReadines
 	return g
 }
 
-// latest is the index of the latest group at or before at, -1 for none.
 func (g goalReadiness) latest(at time.Time) int {
 	i, _ := slices.BinarySearchFunc(g.groups, at, func(group groupRecord, at time.Time) int {
 		if group.PassAt.After(at) {
@@ -141,9 +115,6 @@ func (g goalReadiness) latest(at time.Time) int {
 	return i - 1
 }
 
-// stateAt is pull request number's readiness at at: ready while a staging in flight holds it, and
-// otherwise the readiness the latest group at or before at gives it, not ready where that group
-// does not name it.
 func (g goalReadiness) stateAt(number int, at time.Time) goalMark {
 	for _, s := range g.stagings {
 		if s.StartedAt.After(at) || (s.EndedAt != nil && !s.EndedAt.After(at)) {
@@ -161,8 +132,6 @@ func (g goalReadiness) stateAt(number int, at time.Time) goalMark {
 	return goalMark{}
 }
 
-// times are the times from from through end at which a readiness can change: from, and each
-// group's pass and each staging's start and end after it.
 func (g goalReadiness) times(from, end time.Time) []time.Time {
 	times := []time.Time{from}
 	within := func(at time.Time) bool { return at.After(from) && !at.After(end) }
@@ -183,9 +152,6 @@ func (g goalReadiness) times(from, end time.Time) []time.Time {
 	return slices.CompactFunc(times, time.Time.Equal)
 }
 
-// candidates are the pull requests the records make ready, or of unknown readiness, at some time
-// from from through end, by number, merged or not: the latest group at from and each group passed
-// after it name them, or a staging in flight in the window holds them.
 func (g goalReadiness) candidates(from, end time.Time) []int {
 	set := map[int]bool{}
 	add := func(i int) {
@@ -214,9 +180,6 @@ func (g goalReadiness) candidates(from, end time.Time) []int {
 	return slices.Sorted(maps.Keys(set))
 }
 
-// inWindow reports whether pr is ready and not merged at some time of times (goalReadiness.times
-// over the window), and, where it is not, the first time at which it is not merged and its
-// readiness is unknown, with the reason the latest group gave then (zero for none).
 func (g goalReadiness) inWindow(pr pullRequest, times []time.Time) (ready bool, unknownAt time.Time, reason string) {
 	for _, at := range times {
 		if !goalUnmerged(pr, at) {
@@ -242,23 +205,16 @@ func goalMerged(pr pullRequest, from, end time.Time) bool {
 	return pr.MergedAt != nil && !pr.MergedAt.Before(from) && pr.MergedAt.Before(end)
 }
 
-// goalMainBranch is the branch whose merges R10 counts, cybermonklabs/legion's default branch.
 const goalMainBranch = "main"
 
 func goalMergeIsOnMain(commit string, number int, onMain map[string]int) bool {
 	return commit != "" && onMain[commit] == number
 }
 
-// goalLanded reports whether pr merged into main in the window: its merge commit is a first-parent
-// commit of main that GitHub's commits/pulls answer gives as pr's merge (goalOnMain).
 func goalLanded(pr pullRequest, from, end time.Time, onMain map[string]int) bool {
 	return goalMerged(pr, from, end) && goalMergeIsOnMain(pr.MergeCommitSHA, pr.Number, onMain)
 }
 
-// goalTarget is the branch pr merges into, its merge target, or why that is unknown: main for a
-// pull request whose merge commit main's history gives as its merge (goalOnMain); else its base
-// where that is main; else, read from GitHub's stack object, the trunk of the stack it is a layer
-// of, so an upper layer based on the layer below targets main, open or not; else its base.
 func goalTarget(pr pullRequest, onMain map[string]int) (target, unknown string) {
 	switch {
 	case goalMergeIsOnMain(pr.MergeCommitSHA, pr.Number, onMain):
@@ -275,9 +231,6 @@ func goalTarget(pr pullRequest, onMain map[string]int) (target, unknown string) 
 	return pr.Base, ""
 }
 
-// goalReady is a pull request of the window's population: ready and not merged at some time in the
-// window. first is the time of its first ready record, rank its rank there, and wait the time from
-// first to its merge, or to the window's end where it did not merge in the window.
 type goalReady struct {
 	pr    pullRequest
 	first time.Time
@@ -285,17 +238,6 @@ type goalReady struct {
 	wait  time.Duration
 }
 
-// goalPopulation reads the window's population from the records: the pull requests ready in it
-// whose merge target is main (goalTarget). One whose target is another branch is left out and
-// listed in the report; one whose target cannot be read is UNKNOWN. A pull request's first ready
-// record is its earliest from its creation; its rank is that record's or, where that record is a
-// left-out row made before the groups read answered its rank, the rank of its earliest record that
-// has one (borrowed counts those). A rank not read, redacted, never recorded or with an issue and
-// no ordering inputs (goalRank.Ranked) is UNKNOWN, never ranked. A pull request ready at no time in
-// the window whose readiness is unknown at one is UNKNOWN, since it may belong to the population,
-// and so is one with a record of unknown readiness before its first ready record, which may be
-// earlier than that record. ready counts the pull requests found ready and not merged in the
-// window, or perhaps ready, UNKNOWN or not.
 func goalPopulation(r *goalRecord, readiness goalReadiness, onMain map[string]int, out *result) (population []goalReady, borrowed, ready int) {
 	from, end := r.From, r.end()
 	facts := make(map[int]pullRequest, len(r.PullRequests))
@@ -384,9 +326,6 @@ func goalPopulation(r *goalRecord, readiness goalReadiness, onMain map[string]in
 	return population, borrowed, ready
 }
 
-// goalRankOrder orders the population by delivery rank (mergewindow.CompareRank), the highest
-// first, and two ranks CompareRank leaves equal, of one issue or of none, by number, so the
-// top-ranked 10% is the same set whatever order the records came in.
 func goalRankOrder(a, b goalReady) int {
 	switch mergewindow.CompareRank(a.rank, b.rank) {
 	case mergewindow.Above:
@@ -406,14 +345,6 @@ func goalMedian(waits []time.Duration) time.Duration {
 	return median
 }
 
-// goalJudgePopulation applies R10's rules on the population: the top-ranked 10%'s median wait and
-// oldest hourly wait, merges a day against their floor, and the backlog of ready pull requests not
-// merged at the end against the start. merged and before are the merges into main of the window
-// and of the week before, as main's first-parent history counts them (goalCheckHistory); where
-// countKnown is false that count is UNKNOWN, so the floor is not judged and the other rules are. It
-// also reports the median wait of the merged ones. A readiness that is unknown at an hourly
-// reading, at the start or at the end makes that rule UNKNOWN only where it could change the
-// rule's answer.
 func goalJudgePopulation(r *goalRecord, readiness goalReadiness, population []goalReady, merged, before int, countKnown bool, out *result) {
 	from, end := r.From, r.end()
 	slices.SortFunc(population, goalRankOrder)
@@ -449,10 +380,6 @@ func goalJudgeMedian(top []goalReady, population int, out *result) {
 }
 
 func goalJudgeHourlyWait(from time.Time, readings int, readiness goalReadiness, top []goalReady, out *result) {
-	// At each hourly reading the oldest of the top-ranked 10% ready and not merged has waited at
-	// most 4 hours. One of unknown readiness that has waited over 4 hours makes the reading UNKNOWN
-	// unless one that is ready has too, which fails it; one that has waited 4 hours or less cannot
-	// change the reading.
 	type reading struct {
 		at     time.Time
 		number int
@@ -517,9 +444,6 @@ func goalJudgeMergeFloor(from, end time.Time, days int, population []goalReady, 
 			newly++
 		}
 	}
-	// The floor is the smaller of the week before's merges a day and the window's newly ready a day,
-	// so after a week before with no merges it is 0 and cannot fail. Below the smaller of the two is
-	// below both: merged/days < before/7 and merged/days < newly/days.
 	daysPerWindow := float64(days)
 	mergesADay, beforeADay, newlyADay := float64(merged)/daysPerWindow, float64(before)/7, float64(newly)/daysPerWindow
 	floor := fmt.Sprintf("the floor: %.2f, the smaller of the week before's merges a day and the window's newly ready a day", min(beforeADay, newlyADay))
@@ -538,10 +462,6 @@ func goalJudgeMergeFloor(from, end time.Time, days int, population []goalReady, 
 }
 
 func goalJudgeBacklog(from, end time.Time, readiness goalReadiness, population []goalReady, out *result) {
-	// No more are ready and not merged at the end than at the start. Those of unknown readiness at
-	// either end bound the two counts: more known at the end than may be at the start fails, no
-	// more that may be at the end than are known at the start passes, and anything between is
-	// UNKNOWN.
 	waiting := func(at time.Time, when string) (known int, unknown []string) {
 		for _, p := range population {
 			if !goalUnmerged(p.pr, at) {

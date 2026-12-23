@@ -1,8 +1,3 @@
-// packages/envoy/cmd/cipher/secret_signin_reread_test.go
-//
-// A person's sign-in is the identity a secret form's reread is usually signed with, and nothing
-// renews its lease, so its enrollment has usually lapsed by the time the person writes a secret.
-
 package main
 
 import (

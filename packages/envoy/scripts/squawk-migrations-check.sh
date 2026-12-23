@@ -1,18 +1,4 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/squawk-migrations-check.sh
-#
-# The Squawk lint of the migrations a change adds, which //packages/envoy:squawk_migrations runs:
-# BASE=<base> .github/scripts/squawk-migrations.sh, with SQUAWK the Squawk image run through Docker
-# with no network and the checkout mounted read-only at /data. The image is .github/ci-images.yaml's
-# squawk row by digest; the script reads it from that file, so the row is the one source of the
-# digest.
-#
-# Usage, from anywhere in the checkout: squawk-migrations-check.sh <base>
-#   <base>  the commit the change lands onto (.github/scripts/edited-migrations-base.sh), which
-#           //packages/envoy:squawk_migrations passes from LEGION_BASE_SHA.
-#
-# Exits with squawk-migrations.sh's status (0 no added migration or no finding, 1 a finding, 2 it
-# could not run), or 2 when no base is given or .github/ci-images.yaml holds no single squawk row.
 set -euo pipefail
 
 base=${1:-}

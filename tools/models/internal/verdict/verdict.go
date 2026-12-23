@@ -74,7 +74,7 @@ func Typecheck(out checker.Output, resultPath string) Verdict {
 			encoder := json.NewEncoder(&trace)
 			encoder.SetEscapeHTML(false)
 			encoder.SetIndent("", "  ")
-			_ = encoder.Encode(result.Errors) // The raw messages were validated by Unmarshal.
+			_ = encoder.Encode(result.Errors)
 			return Verdict{Status: Fail, Detail: "Quint reported errors", Trace: strings.TrimSuffix(trace.String(), "\n")}
 		}
 		if result.Stage == "typechecking" && len(result.Modules) != 0 && len(result.Types) != 0 {

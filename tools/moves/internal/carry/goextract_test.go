@@ -25,8 +25,6 @@ const (
 	anchorsImport = "example.com/m/wire/anchors"
 )
 
-// anchorsMap moves Anchor, AnchorInput and DecodeAnchor, with their tests, from package model
-// to package anchors. It leaves //go:fix inline forwarders in package model.
 func anchorsMap() manifest.Manifest {
 	return manifest.Manifest{
 		ID: anchorsID, Kind: manifest.GoDeclExtract,
@@ -47,7 +45,6 @@ const (
 	decodeAnchor = "// DecodeAnchor decodes a stored anchor row.\nfunc DecodeAnchor(data []byte, anchor *Anchor) error {\n\tif err := json.Unmarshal(data, anchor); err != nil {\n\t\treturn errors.New(\"decode the anchor\")\n\t}\n\treturn nil\n}\n"
 )
 
-// modelSource is model.go made of its declarations, in order.
 func modelSource(decls ...string) string {
 	return "package model\n\nimport (\n\t\"encoding/json\"\n\t\"errors\"\n)\n\n" + strings.Join(decls, "\n")
 }
@@ -61,16 +58,11 @@ func extractBase() map[string]string {
 	}
 }
 
-// extract is a history with the anchor move on main: B holds package model; U is the move as a
-// move pull request makes it, and after it whatever main then changed in package anchors; H is a
-// branch from B, checked out.
 type extract struct {
 	dir, base, upstream, head string
 	repo                      *gitx.Repo
 }
 
-// newExtract builds the history. onMain edits the moved anchor.go after the move (nil for no
-// commit after the move); branch holds H's files over B.
 func newExtract(t *testing.T, onMain func(anchors string) string, branch map[string]string) extract {
 	t.Helper()
 	dir := testrepo.Init(t, extractBase())
@@ -87,9 +79,6 @@ func newExtract(t *testing.T, onMain func(anchors string) string, branch map[str
 	return h
 }
 
-// nodeBranch adds a field and a method to Anchor, calls the method through the old import path,
-// and edits Unmoved. The carry must move Anchor's additions, retain the old-package forwarders
-// and retain the Unmoved edit.
 func nodeBranch() map[string]string {
 	anchor := strings.Replace(anchorStruct, "\tQuote      string `json:\"quote\"`\n", "\tQuote      string `json:\"quote\"`\n\tNode       string `json:\"node\"`\n", 1)
 	return map[string]string{
@@ -99,12 +88,10 @@ func nodeBranch() map[string]string {
 	}
 }
 
-// renameDecodeError is main's edit of the moved decoder after the move.
 func renameDecodeError(anchors string) string {
 	return strings.Replace(anchors, `"decode the anchor"`, `"decode the stored anchor"`, 1)
 }
 
-// lineOf is the 1-based line of content that holds needle, failing the test where none does.
 func lineOf(t *testing.T, content, needle string) int {
 	t.Helper()
 	i := strings.Index(content, needle)

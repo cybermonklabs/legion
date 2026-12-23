@@ -352,8 +352,6 @@ func TestProfilesCheckRefusesWhatTheLoadRefusesOfANameBehindTheProxy(t *testing.
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			// Each file declares legion, the deployment's own namespace, whose rows' secrets
-			// shared owns.
 			file := policytest.Declaring(policytest.KindsFileOf(faultKinds, c.profiles...), "legion")
 			loadRow{file: file, store: c.store, profile: c.profile, secret: c.secret, reason: c.reason, also: c.also}.holds(t)
 		})

@@ -214,7 +214,7 @@ type heldMessage struct {
 // the claim and a listener that takes it names no launch told.
 //
 // The row finishes undelivered, logging m.claimEnded, once the role's claim has failed or
-// retired. A review role the deployment or the issue's plan defines whose issue pod's role-init
+// retired. A review role the issue's plan defines whose issue pod's role-init
 // prepares no recorded review commits for it receives nothing there (supervise.Deps.DeliveryWaits).
 // One that is not released waits for the pod's replacement. A released one goes through the
 // design gate and wake before the row waits for that replacement.
@@ -224,7 +224,7 @@ type heldMessage struct {
 // such a role is neither woken nor told, and the row waits, since a role the gate holds may not
 // know the gate closed, and woken by this message it would work against the gate. A role whose
 // session holds it is told at once, gate or none, and m.delivered is logged. A review role — the
-// reviewer, or a role of type review the deployment or the issue's plan defines, as the caller read
+// reviewer, or a role of type review the issue's plan defines, as the caller read
 // it for the attempt (m.reviews) — is told nothing by a process launched for a head other than the
 // one its record holds now: the row waits while its machine starts it again, on its session, for
 // the record's head (reviewerAtRecordedHead, supervise's ReviewHeadHolds). The three
@@ -326,7 +326,7 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 			return err
 		}
 	}
-	holder, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(m.token), m.message, m.message, record.OutboxPublishKey(row.ID, row.CreatedAt))
+	holder, published := r.publishTo(ctx, row, notify.RoleTopicPrefix+string(m.token), m.message, m.message, record.OutboxPublishKey(row.ID, row.CreatedAt), m.role)
 	switch {
 	case published == nil && holder != "" && launch.Session != "" && !launch.HoldsSession(holder):
 		return wait.Errorf("%s was stored for session %s, which is not %s, the session of its %s's launch %d: it waits for that session to hold the role",

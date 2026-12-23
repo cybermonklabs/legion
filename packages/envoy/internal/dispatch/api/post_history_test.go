@@ -224,8 +224,8 @@ func TestDeletedPostHistoryGivesTheMarkAndNoBody(t *testing.T) {
 
 // The pending send the two delete-settle tests seed on a post of each kind, one that nothing has
 // resolved yet, and the pin that send's own sender writes on its row holding no owner lock: a
-// comment's the session its send resolved to (recordCommentDeliveryResolution), a message's the
-// session its renewed try goes to (renewMessageDeliveryClaim). Each takes the post's id.
+// comment's the session its send resolved to (recordCommentIntentResolution), a message's the
+// session its renewed try goes to (renewMessageIntentClaimTx). Each takes the post's id.
 const (
 	seedPendingCommentAttempt = `
 		insert into comment_deliveries (comment_id, target, attempt, delivery, state)
@@ -241,8 +241,8 @@ const (
 
 // A delete settles each send of its post still pending from what its read found of it, and an
 // attempt's own sender moves a pending row holding no owner lock: a comment's pins the session
-// its send resolved to (recordCommentDeliveryResolution), a message's the session its renewed
-// try goes to (renewMessageDeliveryClaim). The settle therefore holds each row it settles to that
+// its send resolved to (recordCommentIntentResolution), a message's the session its renewed
+// try goes to (renewMessageIntentClaimTx). The settle therefore holds each row it settles to that
 // read (queueDeletedPostSettlement). A row that stands as the read found it is settled, an
 // unresolved comment attempt's null session and resolve error included. One whose session moved
 // after the read refuses the settle, as one the read never found does, and the route answers
@@ -409,8 +409,8 @@ func TestADeleteWhoseSendMovesWhileItIsWrittenAnswersDeleteContended(t *testing.
 		// and its attempts', and owner the column naming the post in post_body_history and in
 		// attempts.
 		route, posts, attempts, owner string
-		// move is the pin the send's own sender writes on its row (recordCommentDeliveryResolution,
-		// renewMessageDeliveryClaim).
+		// move is the pin the send's own sender writes on its row (recordCommentIntentResolution,
+		// renewMessageIntentClaimTx).
 		move string
 	}{
 		{

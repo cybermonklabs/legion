@@ -122,9 +122,6 @@ func (a *edgeAnswer) Unwrap() http.ResponseWriter { return a.ResponseWriter }
 func (a *edgeAnswer) log(log *slog.Logger, r *http.Request, aborted bool) {
 	status := a.status
 	if status == 0 {
-		// A handler that wrote nothing answered 200 with no body, which net/http sends once it
-		// returns. One that panicked sent nothing - net/http closes the connection or resets the
-		// stream - and is the 500 the answer recorder counts it as.
 		status = http.StatusOK
 		if aborted {
 			status = http.StatusInternalServerError

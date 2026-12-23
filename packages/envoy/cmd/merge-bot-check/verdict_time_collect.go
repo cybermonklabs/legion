@@ -14,9 +14,6 @@ import (
 	"time"
 )
 
-// collectVerdictTime reads every source of the day, whatever another source's read gave, so that
-// one run names every source it could not read (ReadErrors), each of which the check reads as
-// UNKNOWN.
 func collectVerdictTime(ctx context.Context, c *apiClient, o options, r *verdictTimeRecord) error {
 	r.Repo, r.Day = o.repo, o.day
 	day, _ := time.Parse(time.DateOnly, o.day)
@@ -25,8 +22,6 @@ func collectVerdictTime(ctx context.Context, c *apiClient, o options, r *verdict
 	return nil
 }
 
-// readOK records err, where there is one, as a reason a source of the day is unread, and is
-// whether the read succeeded.
 func (r *verdictTimeRecord) readOK(err error) bool {
 	if err != nil {
 		r.ReadErrors = append(r.ReadErrors, err.Error())
@@ -94,9 +89,6 @@ func (c *apiClient) collectVerdictDispatch(ctx context.Context, r *verdictTimeRe
 	r.IssuePulls = pulls
 }
 
-// issuePullOf is the pull request GET /api/v1/issues/{key} names for issue, nil for none:
-// GET /api/v2/issues/{key} carries none (IssueReadV2). The v1 read answers every part of the
-// issue, its artifacts too, whatever its query asks, so readIssuePull reads only its start.
 func (c *apiClient) issuePullOf(ctx context.Context, issue string) (*issuePull, error) {
 	name := "v1/issues/" + url.PathEscape(issue)
 	var pull *issuePull
@@ -111,11 +103,6 @@ func (c *apiClient) issuePullOf(ctx context.Context, issue string) (*issuePull, 
 	return pull, err
 }
 
-// readIssuePull reads an issue's v1 answer as far as its pull request. The answer writes
-// pull_request, where the issue has one, before artifacts, which it always writes (api's
-// issueDetail, held by TestIssueDetailWritesThePullRequestBeforeTheArtifacts). So artifacts with
-// no pull_request before it means the issue has none. An answer that ends with neither cannot say
-// which, and an answer of another issue is not this issue's: both are errors.
 func readIssuePull(dec *json.Decoder, issue string) (*issuePull, error) {
 	invalid := errors.New("invalid JSON")
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
@@ -155,8 +142,6 @@ func readIssuePull(dec *json.Decoder, issue string) (*issuePull, error) {
 	return pull, nil
 }
 
-// dispatchList is the list under key of a Dispatch answer. An answer without one is an error, so
-// a changed envelope reads as unread and not as a day with nothing in it.
 func dispatchList[T any](ctx context.Context, c *apiClient, path string, query url.Values, key string) ([]T, error) {
 	var envelope map[string]json.RawMessage
 	if err := c.dispatchRead(ctx, path, query, &envelope); err != nil {
@@ -170,8 +155,6 @@ func dispatchList[T any](ctx context.Context, c *apiClient, path string, query u
 	return list, nil
 }
 
-// verdictEvents reads Dispatch's event log newest first down to the day's start, and keeps the
-// day's events that journal a row (journalKinds).
 func (c *apiClient) verdictEvents(ctx context.Context, day time.Time) ([]dispatchEvent, error) {
 	const limit = 1000
 	type loggedEvent struct {
@@ -267,8 +250,6 @@ func (c *apiClient) collectVerdictGitHub(ctx context.Context, r *verdictTimeReco
 	}
 }
 
-// orEmpty is list, or an empty list where a complete read found nothing, so that a record tells
-// what was read and found empty from what was not read.
 func orEmpty[T any](list []T) []T {
 	if list == nil {
 		return []T{}
@@ -302,8 +283,6 @@ func (c *apiClient) dayPull(ctx context.Context, repo string, number int) (dayPu
 	return p, nil
 }
 
-// activitySince reads repo's activity newest first, by GitHub's cursor pages, down to an entry
-// older than since: every push of the day, and the head each branch had when it began.
 func (c *apiClient) activitySince(ctx context.Context, repo string, since time.Time) ([]repoActivity, error) {
 	var all []repoActivity
 	for next := "/repos/" + repo + "/activity?per_page=100"; next != ""; {
@@ -327,7 +306,6 @@ func (c *apiClient) activitySince(ctx context.Context, repo string, since time.T
 	return nil, fmt.Errorf("GitHub %s activity ends before %s", repo, since.Format(time.RFC3339))
 }
 
-// nextPage is a Link header's rel="next" URL, empty for none.
 func nextPage(link string) string {
 	for part := range strings.SplitSeq(link, ",") {
 		target, params, ok := strings.Cut(strings.TrimSpace(part), ";")

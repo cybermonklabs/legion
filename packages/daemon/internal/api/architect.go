@@ -215,7 +215,7 @@ func (s *server) phaseWorkerGrant(w http.ResponseWriter, r *http.Request, id str
 }
 
 // isPhaseWorker says whether role works a phase of an issue: every role but the architect, Legion's
-// five workers and each role the deployment defines, which works the issue's step. It reads the
+// five workers and each role the issue's plan defines, which works the issue's step. It reads the
 // role, never the settings.
 func isPhaseWorker(role claim.Role) bool {
 	return claim.IsRole(role) && role != claim.RoleArchitect

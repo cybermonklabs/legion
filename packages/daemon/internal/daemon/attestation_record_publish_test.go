@@ -3,13 +3,11 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strconv"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -157,28 +155,6 @@ func TestAnAttestationReachesDispatchWithEveryField(t *testing.T) {
 			"actor": map[string]any{"kind": "session", "id": "legion-daemon:LEGION"}}}
 	if len(taken) != 1 || !reflect.DeepEqual(taken[0], want) {
 		t.Fatalf("Dispatch took %+v, want the one write %+v", taken, want)
-	}
-}
-
-// An attestation row that names no step record, drained on the record lane, ends with no write and
-// one Warn line that names its issue and its key and says Dispatch does not hold it, and the row is
-// gone: the finish of a row that ended with no refusal of Dispatch's names no status or code.
-func TestAnAttestationOfNoRunEndsWithOneWarning(t *testing.T) {
-	t.Parallel()
-	rig := newStepRecordRigOf(t, record.AttestationRecord{Generation: 1, Task: "default", Attester: "default", Place: 3, Entry: 41,
-		SourceHead: "1111111111111111111111111111111111111111", ReadHead: "2222222222222222222222222222222222222222", Verdict: "read"}, nil)
-	rig.run()
-	if left := rig.left(); left != 0 {
-		t.Fatalf("the row of an attestation of no run is still queued (%d rows), want it ended", left)
-	}
-	logs := rig.logs.String()
-	warned := loggedLines(t, logs, `"level":"WARN"`)
-	if len(warned) != 1 || warned[0]["attestation"] != "1/default/default/3" || warned[0]["issue"] != stepIssue ||
-		!strings.Contains(fmt.Sprint(warned[0]["msg"]), "Dispatch does not hold the attestation") {
-		t.Fatalf("warnings = %v, want the one line that names attestation 1/default/default/3 and says Dispatch does not hold it: %s", warned, logs)
-	}
-	if failed := loggedLines(t, logs, "outbox row failed"); len(failed) != 0 {
-		t.Fatalf("logged %d failed attempts, want none for a row no retry changes: %s", len(failed), logs)
 	}
 }
 

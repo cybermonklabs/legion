@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // The listener links no package of Dispatch's store and no PostgreSQL driver: the edge reads a
@@ -17,7 +18,7 @@ func TestEdgeListenerLinksNoDispatchStore(t *testing.T) {
 	const self = "github.com/sjawhar/envoy/cmd/listener"
 	list := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", ".")
 	list.Dir = testcheckout.Dir(t)
-	out, err := list.Output()
+	out, err := testgo.Output(list)
 	if err != nil {
 		t.Fatalf("go list -deps: %v", err)
 	}

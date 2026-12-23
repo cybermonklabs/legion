@@ -89,6 +89,49 @@ SERVICES = {
         env = _nats_urls(NATS_JETSTREAM_POOL),
         data = [],
     ),
+    # The event-store fixture needs JetStream before migration, and takes the reader
+    # binary as data so the test can start and stop it after migration.
+    "nats_event_store": struct(
+        label = "//bazel/nats:server_event_store",
+        env = {
+            "TELEMETRY_NATS_URL": "nats://127.0.0.1:$${@@//bazel/nats:server_event_store.client}",
+            "TELEMETRY_READER_RUNFILE": "$(rlocationpath //bazel/redpanda:connect)",
+        },
+        data = ["//bazel/redpanda:connect"],
+    ),
+    "clickhouse": struct(
+        label = "//bazel/clickhouse:server",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server.native}",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server.http}",
+        },
+        data = [],
+    ),
+    "clickhouse_replicas": struct(
+        label = "//bazel/clickhouse:replicas",
+        env = {
+            "TELEMETRY_REPLICA_HTTP_1": "http://127.0.0.1:$${@@//bazel/clickhouse:replica_1.http}",
+            "TELEMETRY_REPLICA_HTTP_2": "http://[::1]:$${@@//bazel/clickhouse:replica_2.http}",
+            "TELEMETRY_REPLICA_NATIVE_PORT": "$${@@//bazel/clickhouse:keeper.replicas_native}",
+        },
+        data = [],
+    ),
+    "clickhouse_volume": struct(
+        label = "//bazel/clickhouse:server_volume",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume.native}",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume.http}",
+        },
+        data = [],
+    ),
+    "clickhouse_claims": struct(
+        label = "//bazel/clickhouse:server_claims",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_claims.native}",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_claims.http}",
+        },
+        data = [],
+    ),
     # SeaweedFS's S3 gateway, which packages/envoy/internal/tests3's Start uses when TESTS3_ENDPOINT
     # is set: its endpoint; its master's and its filer's addresses in weed's own form,
     # <host>:<port>.<gRPC port>, which one-collection.sh takes; the -filer.collection the server
@@ -102,9 +145,13 @@ SERVICES = {
             "TESTS3_FILER_COLLECTION": FILER_COLLECTION,
             "TESTS3_LOG": "$${SOCKET_DIR}/seaweedfs.log",
             "TESTS3_MASTER": "127.0.0.1:$${@@//bazel/seaweedfs:server.master}.$${@@//bazel/seaweedfs:server.master_grpc}",
+            "TESTS3_MASTER_GET": "$(rlocationpath //packages/envoy/internal/tests3/cmd/masterget)",
             "TESTS3_WEED": "$(rlocationpath //bazel/seaweedfs:weed)",
         },
-        data = ["//bazel/seaweedfs:weed"],
+        data = [
+            "//bazel/seaweedfs:weed",
+            "//packages/envoy/internal/tests3/cmd/masterget",
+        ],
     ),
 }
 
@@ -184,9 +231,11 @@ def service_data(services, data):
         for label in SERVICES[service].data:
             if held == None:
                 held = [str(native.package_relative_label(entry)) for entry in data]
+                # An inherited data attribute from native.existing_rule is a tuple.
+                data = list(data)
             if str(Label(label)) not in held:
                 held.append(str(Label(label)))
-                data = data + [label]
+                data.append(label)
     return data
 
 def service_test_tags(tags):

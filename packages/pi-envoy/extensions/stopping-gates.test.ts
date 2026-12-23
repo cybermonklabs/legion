@@ -22,26 +22,14 @@ import {
 import { claimGranted, inRow, response, responseWithRegistration } from "../test/listener-stand-in";
 import type { SessionContext } from "../test/stand-in-host";
 
-// A session whose stop has begun registers, unsubscribes and claims nothing, writes no ledger
-// entry and tells its pane nothing, whichever path is still running when the stop begins: the
-// stop gates of `../src/stop-gates` and the client's, and the guards of the paths no gate covers.
-// The rows drive the extension through the harness that `envoy.test.ts` uses, in a file of their
-// own, which holds the rows of this subject and stays under 1,000 lines.
-
 useExtensionHarness();
 
-/** A branch entry no reader of the extension acts on: a session with one has history, so its
- *  pass reads the listener's rows for its role (`desiredRole`'s `readRows`). */
 const HISTORY = { type: "custom", customType: "an-unrelated-plugin", data: {} };
 
-/** The listener's refusal of a registration, which leaves the pass to throw once its role move
- *  is done. */
 function refusedRegistration(): Response {
   return Response.json({ error: "the listener refused this registration" }, { status: 400 });
 }
 
-/** A host for `sessionID` with `branch`, whose intervals go to `intervals` and whose pane
- *  notices go to `notifications`. */
 function host(
   sessionID: string,
   branch: readonly unknown[],
@@ -57,18 +45,12 @@ function host(
   };
 }
 
-/** Holds a request's answer on the wire until the row calls what this adds to `held`. */
 async function heldOn(held: (() => void)[]): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
   held.push(resolve);
   await promise;
 }
 
-// A session with history starts, and the listener refuses its first registration. The pass goes
-// on to its role move, which reads the listener's rows for the session's role. The session's stop
-// begins while that read is on the wire, and the read is answered only once the stop is done. The
-// pass then throws the refusal: that is no outage to report, since the stop deleted the record,
-// so the pane is told nothing and no retry interval is armed.
 test(
   "a session_start registration that fails after the stop began tells the pane nothing and arms no retry",
   inRow(async () => {
@@ -80,15 +62,11 @@ test(
       if (path === "/v1/interests/subscribe") return refusedRegistration();
       if (path === `/v1/interests/${session}`) {
         reads += 1;
-        // The second read is the role move's (the first is the inbound's recovery of the
-        // session's interests).
         if (reads === 2) await heldOn(heldReads);
         return Response.json({ error: "no interest" }, { status: 404 });
       }
       return responseWithRegistration(input, init, {});
     };
-    // A fresh instance of the entry, as each row of `envoy.test.ts` loads: the query makes it a
-    // module of its own, with state no other row shares, which a static import cannot give.
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?start-failed-while-stopping"
     );
@@ -122,9 +100,6 @@ test(
   })
 );
 
-// The control of the row above: the same start, whose role move's read is answered with no stop
-// begun. The pass throws the refusal, and the pane is told that the session is not registered, with
-// a retry interval armed.
 test(
   "control: a session_start registration that fails with no stop begun tells the pane and arms a retry",
   inRow(async () => {
@@ -141,7 +116,6 @@ test(
       }
       return responseWithRegistration(input, init, {});
     };
-    // A fresh instance of the entry, as the first row loads: no static import gives one.
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?start-failed-no-stop"
     );
@@ -178,8 +152,6 @@ test(
   })
 );
 
-/** Runs a session's stop (`shutdown`) to its end, answering its DELETE once the session's fetch
- *  holds it on the wire (`heldDeletes`). */
 async function stopAnsweringDelete(
   shutdown: () => unknown,
   heldDeletes: (() => void)[]
@@ -193,11 +165,6 @@ async function stopAnsweringDelete(
   await settled("the session's stop to end", Promise.resolve(stopping));
 }
 
-/**
- * A session of a fresh instance of the entry (the `query` tag) that follows `topic`. Its fetch
- * records each request on `fetched`, method first, and holds the stop's DELETE on the wire
- * (`heldDeletes`), so that the stop still runs when a row calls a tool.
- */
 async function followingSession(query: string, session: string, topic: string) {
   const heldDeletes: (() => void)[] = [];
   const fetched: string[] = [];
@@ -209,7 +176,6 @@ async function followingSession(query: string, session: string, topic: string) {
     }
     return responseWithRegistration(input, init, {});
   };
-  // A fresh instance of the entry, as the first row loads: no static import gives one.
   const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
   const fixture = createPi();
   const context = host(session, [], [], []);
@@ -234,10 +200,6 @@ async function followingSession(query: string, session: string, topic: string) {
   };
 }
 
-// A session follows a topic, and its stop begins: the stop's DELETE is still on the wire when the
-// model calls `envoy_unsubscribe`. The tool is refused naming the stop. It sends the listener no
-// removal and writes no ledger entry. The control row after it is the same call with no stop
-// begun.
 test(
   "envoy_unsubscribe after the stop began sends nothing, writes no ledger entry, and is refused naming the stop",
   inRow(async () => {
@@ -301,10 +263,6 @@ test(
   })
 );
 
-// A session switches to a session with history, and the listener refuses that session's first
-// registration. The switch's pass goes on to its role move, and the session's stop begins while
-// the move's read of the listener's rows is on the wire. The pass then throws the refusal into
-// the switch, which reports a failure to the pane at any other time: the tell gate drops it.
 test(
   "a notice a switch raises after the stop began is dropped by the tell gate",
   inRow(async () => {
@@ -320,14 +278,11 @@ test(
       }
       if (path === `/v1/interests/${switched}`) {
         reads += 1;
-        // The second read is the role move's (the first is the inbound's recovery of the
-        // session's interests).
         if (reads === 2) await heldOn(heldReads);
         return Response.json({ error: "no interest" }, { status: 404 });
       }
       return responseWithRegistration(input, init, {});
     };
-    // A fresh instance of the entry, as the first row loads: no static import gives one.
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?switched-while-stopping"
     );
@@ -361,8 +316,6 @@ test(
   })
 );
 
-// The control of the row above: the same switch, whose role move's read is answered with no stop
-// begun. The pass throws the refusal into the switch, which tells the pane that it failed.
 test(
   "control: a switch whose pass fails with no stop begun tells the pane",
   inRow(async () => {
@@ -383,7 +336,6 @@ test(
       }
       return responseWithRegistration(input, init, {});
     };
-    // A fresh instance of the entry, as the first row loads: no static import gives one.
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?switched-no-stop");
     const fixture = createPi();
     const notifications: string[] = [];
@@ -418,20 +370,15 @@ test(
   })
 );
 
-// A session whose subagent check could not publish its transcript at the start asks again at the
-// next session event. Once the stop has begun, a session event does nothing: the check does not
-// run, so it publishes no transcript and logs no failed publish outside the tell gate.
 test(
   "a session event after the stop began runs no subagent check",
   inRow(async () => {
     const session = "ses_event_after_stop";
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, {});
-    // A fresh instance of the entry, as the first row loads: no static import gives one.
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?event-after-stop");
     const fixture = createPi();
     let publishes = 0;
     const base = host(session, [], [], []);
-    // The transcript's publish fails, so the check's answer is not kept: each event asks again.
     const context: SessionContext = {
       ...base,
       sessionManager: {
@@ -456,14 +403,11 @@ test(
   })
 );
 
-// The control of the row above: the same session, with no stop begun. Each session event asks
-// again after the failed publish, so the check publishes the transcript again.
 test(
   "control: a session event with no stop begun runs the subagent check again",
   inRow(async () => {
     const session = "ses_event_no_stop";
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, {});
-    // A fresh instance of the entry, as the row above loads: no static import gives one.
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?event-no-stop");
     const fixture = createPi();
     let publishes = 0;
@@ -494,7 +438,6 @@ test(
   })
 );
 
-/** What a call that should fail failed with, or undefined when it did not fail. */
 async function failure(call: Promise<void>): Promise<unknown> {
   return call.then(
     () => undefined,
@@ -502,16 +445,9 @@ async function failure(call: Promise<void>): Promise<unknown> {
   );
 }
 
-/** The role and the controller topic the Legion controller's rows below claim and subscribe. */
 const CONTROLLER_ROLE = "legion-acme-controller";
 const CONTROLLER_NOTICE = "notifications.legion.ACME.controller";
 
-/**
- * A session of a fresh instance of the entry (the `query` tag) that holds `role`. Its fetch hands
- * each request's path and init to `onRequest` first, and answers with what that returns. Where
- * that returns nothing, the listener grants the role's claim (`claimGranted`) and answers every
- * other request as it answers a registration.
- */
 async function sessionHoldingRole(
   query: string,
   session: string,
@@ -525,7 +461,6 @@ async function sessionHoldingRole(
     if (path === "/v1/roles/set") return claimGranted(session, role);
     return responseWithRegistration(input, init, {});
   };
-  // A fresh instance of the entry, as the first row loads: no static import gives one.
   const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
   const fixture = createPi();
   const context = host(session, [], [], []);
@@ -535,11 +470,6 @@ async function sessionHoldingRole(
   return { fixture, context };
 }
 
-/**
- * A session that holds `CONTROLLER_ROLE` (`sessionHoldingRole`). Its fetch records each request on
- * `fetched`, method first, and holds the stop's DELETE on the wire (`heldDeletes`), so that the
- * stop still runs when the subscription is asked for.
- */
 async function controllerSession(query: string, session: string) {
   const heldDeletes: (() => void)[] = [];
   const fetched: string[] = [];
@@ -566,11 +496,6 @@ async function controllerSession(query: string, session: string) {
   };
 }
 
-// The Legion controller claims its role, and its session's stop begins: the stop's DELETE is
-// still on the wire when the controller asks for its controller topic for as long as it holds the
-// role. The subscription is refused in the claim's words (`RoleClaimStoppingError`), which the
-// controller reads as its session's stop, and nothing is registered for it. The control row after
-// it asks for the same subscription with no stop begun.
 test(
   "a role-bound notice subscription after the stop began is refused naming the stop and registers nothing",
   inRow(async () => {
@@ -617,23 +542,13 @@ test(
   })
 );
 
-// A pi pane in RPC mode gets no `session_shutdown`, so a Legion claim can come after its stop has
-// ended: a first-turn bound, or a claim retried after a 503. The session's instance stays on the
-// role-claim bridge after its stop. The claim and a role-bound subscription for its session are
-// refused naming the stop, and no other Envoy instance of the process is asked. The stopped
-// instance moved to the front of the bridge's list, so a claim for a session no instance serves
-// still reaches a live instance. Once the stopped instance is the only one, it refuses that claim,
-// but not in the stop's words: the stop is not that session's.
 test(
   "a claim for a session whose stop ended is refused naming the stop, and no other instance is asked",
   inRow(async () => {
     const session = "ses_claim_after_stop";
     const role = "legion-acme-repo-1-implementer";
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, {});
-    // A fresh instance of the entry, as the first row loads: no static import gives one.
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?claim-after-stop");
-    // Another live instance of the process, bound before the session's own: it records what the
-    // bridge hands it.
     const asked: string[] = [];
     const other: LegionRoleClaimInstance = {
       claim: async (target, claimed) => {
@@ -671,10 +586,6 @@ test(
   })
 );
 
-/**
- * Each line the host's logger is handed while `logging()` reads true, debug lines apart, as
- * `<level> <message>`; `stop` ends the recording.
- */
 function logLines(logging: () => boolean): { readonly lines: string[]; readonly stop: () => void } {
   const lines: string[] = [];
   const stop = logger.registerLogSink((entry) => {
@@ -683,19 +594,6 @@ function logLines(logging: () => boolean): { readonly lines: string[]; readonly 
   return { lines, stop };
 }
 
-// The stop's own lines are written while the stop runs: the stop writes them to the host's logger,
-// which no tell gate holds (`releaseRoleClaims`, `HandBackLedger.handBackAll`), and every line of
-// the extension's own goes through the gate, which drops it then. So a stop whose hand-back the
-// listener refuses logs that line and no other.
-//
-// The stop writes one more line of its own when its DELETE is still on the wire at its deadline
-// (`SHUTDOWN_DEADLINE_MS`, a timer of this process): on the real clock, a host slow enough put that
-// line in the list the row reads. So the stop runs on the test's clock (`onPassClock`), where that
-// deadline ends only once the clock moves, which it never does here: the listener answers the
-// release and the DELETE, so no timer of the stop has to end. The row holds the clock until the
-// stop has ended (`waitOn`), with no bound of turns, so the time the host takes over the stop's
-// calls decides nothing. What can hang is the stop: that wait ends at the row's deadline, read in
-// real time, naming it.
 test(
   "a stop whose hand-back the listener refuses logs the stop's own line, and no other line",
   inRow(async () => {
@@ -725,13 +623,6 @@ test(
   })
 );
 
-// The release that has not answered in its share of the stop is left, and the stop says so on the
-// host's logger, which no tell gate holds. The stop runs on the test's clock, as the row above
-// says. Once the release is on the wire, the row moves the clock by the release's share
-// (`SHUTDOWN_RELEASE_MS`), which ends that share, and then holds the clock until the stop has
-// ended, short of the stop's deadline. Neither wait has a bound of turns (`wait`, `waitOn`): each
-// ends at the row's deadline, read in real time, naming the release on the wire or the stop,
-// whichever hangs.
 test(
   "a stop whose release does not answer in its share of the stop logs the stop's own line, and no other line",
   inRow(async () => {

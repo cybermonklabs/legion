@@ -529,7 +529,7 @@ func (s *server) recordSideQuestionNotSent(id string) error {
 // process that stopped between the definition's commit and its send left owed (question_owed)
 // with no answer: it sends it as createDefinition does (sendSideQuestion), under the same key,
 // and logs at INFO "dispatch: sent a definition's side question a process left unsent" with the
-// definition and session when the send succeeds. The pass read what is owed (owedDeliveries)
+// definition and session when the send succeeds. The pass read what is owed (owedSideQuestions)
 // before this send's turn came behind the pass's other deliveries, so the send reads the row
 // again and sends only a side question still owed, unanswered and within its wait
 // (sideQuestionWait). A definition settled meanwhile, sent, answered or cleared, is left as it is,

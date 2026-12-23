@@ -3,10 +3,15 @@ package daemon
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -160,5 +165,73 @@ func TestAReleaseThatCouldNotFinishRecordsItsHold(t *testing.T) {
 	}
 	if len(records.Holds) != 1 || records.Holds[0].Reason != workflow.IdleHoldWorkspaceUnread.String() {
 		t.Fatalf("holds = %+v, want the one %s", records.Holds, workflow.IdleHoldWorkspaceUnread)
+	}
+}
+
+// An idle release publishes the worker lane's release event of the session it suspended, with the
+// pod it took, and the drain leaves no release event queued.
+func TestAnIdleReleasePublishesTheReleasedPodAndSession(t *testing.T) {
+	t.Parallel()
+	rig := newIdleRig(t)
+	rig.publishWorkerEvents()
+	rig.w.releaseIdlePod(context.Background(), rig.issue.Key)
+	rig.drain(t)
+	published, queued := rig.releaseEvents(t)
+	if len(queued) != 0 {
+		t.Fatalf("release events still queued after the drain = %+v, want none: each is published", queued)
+	}
+	rig.wantOneReleaseEvent(t, published)
+}
+
+// publishWorkerEvents turns the worker lane on for the rig, its issue's pod named releasedPodUID.
+func (r *idleRig) publishWorkerEvents() {
+	r.w.stateRun = stateTestRun
+	r.rt.ScriptIssuePod(r.issue.Key, releasedPodUID)
+	r.st.PublishWorkerEvents(r.w.queueWorkerEvent)
+}
+
+// releaseEvents is the release events of the worker lane that the rig's outbox published, and
+// those it still holds queued.
+func (r *idleRig) releaseEvents(t *testing.T) (published, queued []workerevent.Event) {
+	t.Helper()
+	releases := func(payload any) []workerevent.Event {
+		event, _ := payload.(record.WorkerEvent)
+		return slices.DeleteFunc(slices.Clone(event.Events), func(item workerevent.Event) bool {
+			return item.Kind != workerevent.Release
+		})
+	}
+	for _, publish := range r.runner.notices.(*outboxPublisher).publishes() {
+		published = append(published, releases(publish.payload)...)
+	}
+	rows, err := r.pool.Query(context.Background(), `select id, kind, issue, payload from outbox where kind = $1 order by id`,
+		string(record.OutboxKindWorkerEvent))
+	if err != nil {
+		t.Fatalf("read the queued worker events: %v", err)
+	}
+	held, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (record.OutboxRow, error) {
+		var held record.OutboxRow
+		err := row.Scan(&held.ID, &held.Kind, &held.Issue, &held.Payload)
+		return held, err
+	})
+	if err != nil {
+		t.Fatalf("read the queued worker events: %v", err)
+	}
+	for _, row := range held {
+		payload, err := record.DecodeOutboxPayload(row)
+		if err != nil {
+			t.Fatalf("decode the queued worker event %d: %v", row.ID, err)
+		}
+		queued = append(queued, releases(payload)...)
+	}
+	return published, queued
+}
+
+// wantOneReleaseEvent fails t unless releases is one release event: the rig's implementer session,
+// released from the pod named releasedPodUID.
+func (r *idleRig) wantOneReleaseEvent(t *testing.T, releases []workerevent.Event) {
+	t.Helper()
+	if len(releases) != 1 || releases[0].Issue != r.issue.Key || releases[0].Role != "implementer" ||
+		releases[0].Session != "ses-implementer" || releases[0].Pod != releasedPodUID {
+		t.Fatalf("release events = %+v, want the released pod and its implementer session once", releases)
 	}
 }

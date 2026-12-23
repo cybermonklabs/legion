@@ -90,12 +90,12 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 		return func(w http.ResponseWriter) { writePrivateHoldError(w, err) }
 	}
 	if len(refused) > 0 {
-		removed, err := d.registry.Remove(ctx, sessionID, refused, store.RoleReleaseAuthority{}, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
+		removal, err := d.registry.Remove(ctx, sessionID, refused, store.RoleReleaseAuthority{}, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
 		if err != nil {
 			return unavailable("remove the stored topics of a private project", err)
 		}
 		logger.Warn("listener removed the stored topics of a private project the session's token does not name from a session whose registration it refused",
-			slog.String("session_id", sessionID), slog.Any("topics", removed))
+			slog.String("session_id", sessionID), slog.Any("topics", removal.Removed))
 	}
 	if err := d.consumers.refollowStrict(ctx, d, sessionID); err != nil {
 		return unavailable("set the consumer filter", err)
