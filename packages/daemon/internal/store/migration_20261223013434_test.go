@@ -7,7 +7,7 @@ import (
 
 // retiredMergeRowsVersion is the version of the migration this file tests, which deletes the
 // queued outbox rows of the merged-into-base notice and the stacked carry read.
-const retiredMergeRowsVersion = 20261223005434
+const retiredMergeRowsVersion = 20261223013434
 
 // retiredMergeRowsRelease names the release whose way back the migration's header carries, as a
 // failure to read that block names it.
@@ -30,7 +30,7 @@ var retiredMergeRowsKept = []string{"notice pr-merged", "dispatch_message pr-mer
 // queuedKinds is each outbox row's kind and payload kind, in queue order.
 const queuedKinds = `select kind || ' ' || coalesce(payload->>'kind', '') from outbox order by id`
 
-// 20261223005434 deletes each queued notice of kind pr-merged-into-base and each queued
+// This migration deletes each queued notice of kind pr-merged-into-base and each queued
 // stacked_carry_read row, which this release decodes no more, so no such row fails at every
 // attempt and holds its lane. It keeps every other row, and the columns and indexes the release
 // before reads and writes of a merge into another issue's branch and of a production check's
@@ -167,7 +167,7 @@ func TestTheCutoverReopensAmbiguousMergeReads(t *testing.T) {
 	}
 }
 
-// The way back of 20261223005434, the last paragraph of its header (migrations.WayBack), leaves
+// The migration's way back (migrations.WayBack) leaves
 // the schema the release before runs, since the migration changes none, and deletes the version
 // row: it runs twice with no error. A deleted row does not come back. The roll forward runs the
 // migration again, which deletes the retired rows the release before queued in the meantime.

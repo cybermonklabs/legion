@@ -1,4 +1,4 @@
--- 20261223005434_merged_into_base_rows_removed.up.sql — the daemon judges no merge by the branch
+-- 20261223013434_merged_into_base_rows_removed.up.sql — the daemon judges no merge by the branch
 -- it went into: the merge of a task's own pull request is its merge, whatever its base.
 --
 -- What this takes out: every queued outbox row of kind notice whose payload kind is
@@ -40,7 +40,7 @@
 -- forward, together. It runs twice with no error.
 --
 -- begin;
--- delete from schema_version where version = 20261223005434;
+-- delete from schema_version where version = 20261223013434;
 -- commit;
 delete from outbox where kind = 'notice' and payload->>'kind' = 'pr-merged-into-base';
 delete from outbox where kind = 'stacked_carry_read';
