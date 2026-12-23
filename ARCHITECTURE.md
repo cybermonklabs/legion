@@ -63,6 +63,7 @@ Each package below belongs to one part or is shared by several; its line names t
 - `packages/proof-editor/ARCHITECTURE.md`: Dispatch's document editor, on Milkdown and ProseMirror, partly copied from a fork and kept apart from legion's own modules.
 
 - `packages/contracts/ARCHITECTURE.md`: the shapes the TypeScript and the Go code share, each with one source, and the Go generated from them; that file names the copies written by hand.
+  Dispatch and the daemon share the engine event types in `packages/envoy/engineevent`.
 
 - `packages/envoy-client/ARCHITECTURE.md`: the one layer through which every agent host reaches the Envoy listener and Dispatch, with the `dispatch` command.
 

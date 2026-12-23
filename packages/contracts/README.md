@@ -40,9 +40,10 @@ Change the source and regenerate; never edit these by hand.
   (the words and bounds of `src/envoy-native-*.ts`, whose vectors are in `fixtures/envoy-native/`),
   and here `src/block-schema.generated.ts` and `src/envelope.generated.ts`.
 
-- `schemas/engine-events.schema.json` defines two forms of each event. Use the `.engine` form
-  for payloads on `notifications.dispatch.engine.*.>` and the `.architect` form for full issue
-  payloads. `EngineReplayEvent` selects the forms that the daemon's replay feed returns.
+- `schemas/engine-events.schema.json` defines two forms of each event. `EngineSubjectEvent`
+  selects the forms allowed on `notifications.dispatch.engine.*.>` for live delivery and replay.
+  An empty `.engine` definition does not publish on that subject; only its `.architect` form is sent.
+  The full ask answer and check state payloads come from Dispatch's existing Zod schemas.
   `gen-go.ts` writes one file per `schemas/engine-*.schema.json` into the public
   `packages/envoy/engineevent` package, which both Dispatch and the daemon import. The package
   and the daemon's intake tests round-trip the examples in `fixtures/engine-events/`.

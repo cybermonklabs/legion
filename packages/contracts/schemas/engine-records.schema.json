@@ -169,7 +169,7 @@
         "events": {
           "type": "array",
           "maxItems": 500,
-          "items": { "$ref": "engine-events.schema.json#/$defs/EngineReplayEvent" }
+          "items": { "$ref": "engine-events.schema.json#/$defs/EngineSubjectEvent" }
         },
         "next_after": { "type": "integer", "minimum": 0 }
       }

@@ -4,7 +4,7 @@ package engineevent
 
 import "encoding/json"
 
-type EngineReplayEvent = json.RawMessage
+type EngineSubjectEvent = json.RawMessage
 
 type DispatchEventID = string
 
@@ -43,19 +43,6 @@ type EngineSessionState = string
 type EngineCloseCondition struct {
 	Condition string    `json:"condition"`
 	Ref       RecordKey `json:"ref"`
-}
-
-type EngineEventEnvelope struct {
-	EventID     DispatchEventID `json:"event_id"`
-	EventSeq    int64           `json:"event_seq"`
-	Type        string          `json:"type"`
-	IssueKey    *IssueKey       `json:"issue_key"`
-	Project     ProjectKey      `json:"project"`
-	Revision    *int64          `json:"revision"`
-	RunEpoch    int64           `json:"run_epoch"`
-	Mode        EngineMode      `json:"mode"`
-	ModeEpoch   int64           `json:"mode_epoch"`
-	CommittedAt string          `json:"committed_at"`
 }
 
 type EngineEventPullRequest struct {
@@ -362,9 +349,9 @@ type AskAnsweredEngine struct {
 	ModeEpoch   int64           `json:"mode_epoch"`
 	CommittedAt string          `json:"committed_at"`
 	Payload     struct {
-		AskID        UUID       `json:"ask_id"`
-		AskerSession SessionKey `json:"asker_session"`
-		ObligationID *UUID      `json:"obligation_id"`
+		AskID        UUID        `json:"ask_id"`
+		AskerSession *SessionKey `json:"asker_session"`
+		ObligationID *UUID       `json:"obligation_id"`
 	} `json:"payload"`
 }
 
@@ -380,9 +367,9 @@ type AskAnsweredArchitect struct {
 	ModeEpoch   int64           `json:"mode_epoch"`
 	CommittedAt string          `json:"committed_at"`
 	Payload     struct {
-		AskID        UUID       `json:"ask_id"`
-		AskerSession SessionKey `json:"asker_session"`
-		ObligationID *UUID      `json:"obligation_id"`
+		AskID        UUID        `json:"ask_id"`
+		AskerSession *SessionKey `json:"asker_session"`
+		ObligationID *UUID       `json:"obligation_id"`
 		AnchorBlock  *struct {
 			ID   string `json:"id"`
 			Type string `json:"type"`
@@ -932,7 +919,7 @@ type PullRequestFinalizedArchitect struct {
 		BaseRef       string        `json:"base_ref"`
 		ProtectedBase bool          `json:"protected_base"`
 		InDeliverySet bool          `json:"in_delivery_set"`
-		ObligationID  UUID          `json:"obligation_id"`
+		ObligationID  *UUID         `json:"obligation_id"`
 	} `json:"payload"`
 }
 
@@ -966,8 +953,8 @@ type DefectRecordedArchitect struct {
 		TaskID   *TaskKey   `json:"task_id"`
 		CheckID  *RecordKey `json:"check_id"`
 		Reporter struct {
-			Session  SessionKey `json:"session"`
-			AgentKey AgentKey   `json:"agent_key"`
+			Session  *SessionKey `json:"session"`
+			AgentKey *AgentKey   `json:"agent_key"`
 		} `json:"reporter"`
 		Summary      string          `json:"summary"`
 		EvidenceLink string          `json:"evidence_link"`
@@ -1006,8 +993,8 @@ type DefectWithdrawnArchitect struct {
 		TaskID   *TaskKey   `json:"task_id"`
 		CheckID  *RecordKey `json:"check_id"`
 		Reporter struct {
-			Session  SessionKey `json:"session"`
-			AgentKey AgentKey   `json:"agent_key"`
+			Session  *SessionKey `json:"session"`
+			AgentKey *AgentKey   `json:"agent_key"`
 		} `json:"reporter"`
 		Summary      string `json:"summary"`
 		EvidenceLink string `json:"evidence_link"`
@@ -1127,7 +1114,7 @@ type WorkSessionRequestedArchitect struct {
 		ActionID       UUID             `json:"action_id"`
 		TaskID         TaskKey          `json:"task_id"`
 		WorkLabel      string           `json:"work_label"`
-		Model          string           `json:"model"`
+		Model          *string          `json:"model"`
 	} `json:"payload"`
 }
 
@@ -1364,7 +1351,7 @@ type WorkObligationDecidedArchitect struct {
 	Payload     struct {
 		ObligationID UUID   `json:"obligation_id"`
 		DecisionID   UUID   `json:"decision_id"`
-		ActionIDS    []UUID `json:"action_ids"`
+		ActionIDs    []UUID `json:"action_ids"`
 	} `json:"payload"`
 }
 
@@ -1461,14 +1448,9 @@ type EngineRequestAcceptanceResult struct {
 	Standing   string `json:"standing"`
 }
 
-type EngineRequestReviewVerdictResult struct {
-	EvidenceID UUID   `json:"evidence_id"`
-	RoundState string `json:"round_state"`
-}
-
 type EngineRequestDefectResult struct {
-	DefectID     UUID `json:"defect_id"`
-	ObligationID UUID `json:"obligation_id"`
+	DefectID     UUID  `json:"defect_id"`
+	ObligationID *UUID `json:"obligation_id"`
 }
 
 type EngineRequestDefectWithdrawResult struct {

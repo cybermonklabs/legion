@@ -71,8 +71,8 @@ type EngineSnapshot struct {
 }
 
 type EngineEventsPage struct {
-	Events    []EngineReplayEvent `json:"events"`
-	NextAfter int64               `json:"next_after"`
+	Events    []EngineSubjectEvent `json:"events"`
+	NextAfter int64                `json:"next_after"`
 }
 
 type EngineRuntimeReportInput struct {
@@ -178,7 +178,7 @@ type EngineWorkTask struct {
 type EngineWorkDecision struct {
 	DecisionID     UUID                       `json:"decision_id"`
 	RecordRevision int64                      `json:"record_revision"`
-	ObligationIDS  []UUID                     `json:"obligation_ids"`
+	ObligationIDs  []UUID                     `json:"obligation_ids"`
 	Defer          []EngineObligationDeferral `json:"defer"`
 	Actions        []EngineDecisionAction     `json:"actions"`
 }

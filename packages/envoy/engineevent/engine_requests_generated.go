@@ -196,7 +196,7 @@ type EngineWorkDecisionRequest struct {
 	ExpectedRevision       int64                      `json:"expected_revision"`
 	AuthorityEpoch         *int64                     `json:"authority_epoch"`
 	ExpectedRecordRevision int64                      `json:"expected_record_revision"`
-	ObligationIDS          []UUID                     `json:"obligation_ids"`
+	ObligationIDs          []UUID                     `json:"obligation_ids"`
 	Defer                  []EngineObligationDeferral `json:"defer"`
 	Actions                []EngineDecisionAction     `json:"actions"`
 }
