@@ -32,8 +32,8 @@ import { ControlRow, type ControlRowProps } from "./ControlRow";
  * carries.
  */
 const HEIGHT_RULE_CSS =
-  ".flex{display:flex}.flex-col{flex-direction:column}.flex-wrap{flex-wrap:wrap}.flex-nowrap{flex-wrap:nowrap}.shrink-0{flex-shrink:0}.flex-1{flex:1 1 0%}.min-w-0{min-width:0}.gap-2{gap:0.5rem}.overflow-x-auto{overflow-x:auto}" +
-  String.raw`.\[\&\>\*\]\:shrink-0>*{flex-shrink:0}`;
+  ".flex{display:flex}.flex-col{flex-direction:column}.flex-wrap{flex-wrap:wrap}.flex-nowrap{flex-wrap:nowrap}.shrink-0{flex-shrink:0}.flex-1{flex:1 1 0%}.flex-auto{flex:1 1 auto}.min-w-0{min-width:0}.gap-2{gap:0.5rem}.overflow-x-auto{overflow-x:auto}" +
+  String.raw`.\[\&\>\*\]\:shrink-0>*{flex-shrink:0}.\[flex-shrink\:0\.001\]{flex-shrink:0.001}`;
 
 const FUTURE = { v7_relativeSplatPath: true, v7_startTransition: true } as const;
 
@@ -1192,10 +1192,19 @@ test("a chip taken off in the trigger's panel hands the focus to the next chip, 
 // --- The bar's line, rewritten from the row's rules ---------------------------------------------
 
 test("the slots are drawn in the bar's own order, whatever order the page names them in", () => {
-  const view = render(<Bar />);
+  const view = render(
+    <Bar
+      lead={
+        <button aria-pressed={false} type="button">
+          Done
+        </button>
+      }
+    />
+  );
   try {
     expect(controlNames()).toEqual([
       "Search asks",
+      "Done",
       "All",
       "Blocked on you 2",
       "Filter · 1",
@@ -1282,6 +1291,20 @@ test("the bar is one line, and however many chips are on they stand in it", () =
       if (slot === box || slot === search) continue;
       expect(getComputedStyle(slot).flexShrink).toBe("0");
     }
+    // In the Inbox page's head the box grows with the bar and gives width only once the search
+    // box stands at its narrowest: its shrink is a thousandth of the search box's, so the search
+    // box gives way first. Every other bar's box shrinks as the search box does.
+    expect(getComputedStyle(box).flexShrink).toBe("1");
+    view.rerender(
+      <Bar narrowings={["Type: Question", "Urgency: High", "Priority: P1"]} searchGivesWay />
+    );
+    const giving = row().querySelector("[data-chip-strip]")?.parentElement;
+    expect(
+      giving === null || giving === undefined ? undefined : getComputedStyle(giving).flexGrow
+    ).toBe("1");
+    expect(
+      giving === null || giving === undefined ? undefined : getComputedStyle(giving).flexShrink
+    ).toBe("0.001");
   } finally {
     view.unmount();
     removeCss();
@@ -1364,9 +1387,20 @@ test("the bar draws no Clear filters without clear, chips or no chips", () => {
  * a filter trigger counting them and a Clear filters that takes every one off at once. Given
  * `held`, a pressed chip is named as going at once - the page draws again with the chip still in
  * the bar - and is taken off only when the promise `held` hands it settles, as on a page whose
- * removal waits on its navigation.
+ * removal waits on its navigation. Its search box holds `query`, and gives the chips its room as
+ * the Inbox page's head does where `searchGivesWay` says so.
  */
-function ChipsBar({ held, names }: { held?: () => Promise<void>; names: readonly string[] }) {
+function ChipsBar({
+  held,
+  names,
+  query = "",
+  searchGivesWay = false,
+}: {
+  held?: () => Promise<void>;
+  names: readonly string[];
+  query?: string;
+  searchGivesWay?: boolean;
+}) {
   const [on, setOn] = useState(names);
   const [going, setGoing] = useState<string>();
   const takeOff = (name: string) => setOn((chips) => chips.filter((each) => each !== name));
@@ -1385,7 +1419,8 @@ function ChipsBar({ held, names }: { held?: () => Promise<void>; names: readonly
           },
         }))}
         clear={on.length === 0 ? undefined : () => setOn([])}
-        search={{ label: "Search", onChange: () => undefined, value: "" }}
+        search={{ label: "Search", onChange: () => undefined, placeholder: "Search", value: query }}
+        searchGivesWay={searchGivesWay}
         trigger={{
           children: () => null,
           count: on.length,
@@ -1665,6 +1700,56 @@ test("chips past the line's room are drawn behind one +N more, named for what it
   } finally {
     view.unmount();
     restore();
+  }
+});
+
+// The Inbox page's head: the search box gives way to the narrowings the reader put on. The chips'
+// room is all the row leaves beside its other controls, the search box counted at the wider of
+// its placeholder and its typed words, so the line draws every chip while the search box can
+// still narrow, and a typed query is never cut: chips go behind `+N more` first. Without the
+// Inbox head's prop, a bar keeps its chips in their own box's width, as every other page does.
+test("in the Inbox head the search box gives the chips its room, down to its typed query, before any chip goes behind +N more", () => {
+  const sizes = installResizeObserver();
+  const search = { floor: 0, width: 0 };
+  const restore = layOutLine(
+    { width: 300 },
+    { ...FOUR, "a typed query": 360 },
+    { width: 700 },
+    search
+  );
+  const view = render(<ChipsBar names={["Alpha", "Beta", "Gamma", "Delta"]} searchGivesWay />);
+  try {
+    // The row's 700 px less its three 8 px gaps and the search box's 2 px past its placeholder
+    // leave the chips 674 px: the four chips' 424 px fit, though their own box is 300 px.
+    expect(lineChips()).toEqual(["Alpha", "Beta", "Gamma", "Delta"]);
+    expect(screen.queryByRole("button", { name: /more filters?$/ })).toBeNull();
+    // A 360 px query typed in the box keeps the box that wide: the chips have 314 px, where two
+    // chips and `+2 more` (276 px) fit and three do not.
+    view.rerender(
+      <ChipsBar names={["Alpha", "Beta", "Gamma", "Delta"]} query="a typed query" searchGivesWay />
+    );
+    sizes.resize();
+    expect(lineChips()).toEqual(["Alpha", "Beta"]);
+    expect(screen.getByRole("button", { name: "2 more filters" })).toHaveTextContent("+2 more");
+  } finally {
+    view.unmount();
+    restore();
+    sizes.restore();
+  }
+});
+
+test("outside the Inbox head a bar's chips keep their own box's width, whatever the row leaves", () => {
+  const sizes = installResizeObserver();
+  const restore = layOutLine({ width: 300 }, FOUR, { width: 700 }, { floor: 0, width: 0 });
+  const view = render(<ChipsBar names={["Alpha", "Beta", "Gamma", "Delta"]} />);
+  try {
+    // The box's own 300 px: two chips and `+2 more` (276 px) fit, three do not.
+    expect(lineChips()).toEqual(["Alpha", "Beta"]);
+    expect(screen.getByRole("button", { name: "2 more filters" })).toHaveTextContent("+2 more");
+  } finally {
+    view.unmount();
+    restore();
+    sizes.restore();
   }
 });
 
@@ -2236,6 +2321,11 @@ function PhoneRow({
       }))}
       clear={on.length === 0 ? undefined : () => setOn([])}
       display={{ label: "View", onOpenChange: setViewOpen, open: viewOpen, sections: [SORT] }}
+      lead={
+        <button aria-pressed={false} type="button">
+          Done
+        </button>
+      }
       main={main}
       narrowDisplayInMore
       phone={{
@@ -2249,11 +2339,6 @@ function PhoneRow({
           </header>
         ),
         label,
-        lead: (
-          <button aria-pressed={false} type="button">
-            Done
-          </button>
-        ),
       }}
       search={{ label: "Search", onChange: () => undefined, value: "" }}
       switch={{

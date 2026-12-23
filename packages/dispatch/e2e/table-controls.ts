@@ -28,7 +28,7 @@ import { drawer, peekTrigger } from "./inbox-drawer";
 import { hidePhoneOptions, showPhoneOptions } from "./inbox-filter";
 import { inboxList, inboxRow, readingViewOf, selectRow } from "./inbox-pane";
 import { isThreadRow, seedCommentThread } from "./inbox-threads";
-import { isPhone } from "./reading-pane";
+import { isPhone, SPLIT_WIDTH } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { clickExpandedControl, setExpanded, settledState } from "./settled";
 import type { CoverageSpot } from "./table-controls-coverage";
@@ -1669,6 +1669,7 @@ async function narrowBar(
  *  paint and box. */
 interface BarControl {
   readonly background: string;
+  /** The width in px of the border it paints: a side whose colour is transparent paints none. */
   readonly border: number;
   /** Whether it shares the box it stands in with the bar's trigger: the trigger's group. */
   readonly besideTrigger: boolean;
@@ -1786,11 +1787,14 @@ export async function readBar(bar: Locator, readTouch = false): Promise<BarReadi
         ).trim();
         return {
           background: style.backgroundColor,
-          border:
-            Number.parseFloat(style.borderTopWidth) +
-            Number.parseFloat(style.borderRightWidth) +
-            Number.parseFloat(style.borderBottomWidth) +
-            Number.parseFloat(style.borderLeftWidth),
+          // A side drawn in a transparent colour paints nothing a reader sees.
+          border: (["Top", "Right", "Bottom", "Left"] as const).reduce(
+            (sum, side) =>
+              /^(transparent|rgba\(\d+, \d+, \d+, 0\))$/.test(style[`border${side}Color`])
+                ? sum
+                : sum + Number.parseFloat(style[`border${side}Width`]),
+            0
+          ),
           besideTrigger:
             trigger !== null &&
             trigger !== element &&
@@ -1908,9 +1912,12 @@ async function expectOneBar(
     `${where}: ${said}, so it is not one line as tall as its tallest control`
   ).toBeLessThanOrEqual(1);
   spot?.ran("the bar is one line");
-  // The Inbox's bar starts with its switch, its search box standing in the header line.
+  // The Inbox drawer's bar starts with its switch, its search box standing in its header line. The
+  // Inbox page's bar is its one-row head from the split width, which starts with its search box as
+  // every other page's bar does; below it the page's phone bar holds the box (`PhoneInboxBar`).
+  const pageHead = name === "Inbox" && (page.viewportSize()?.width ?? 0) >= SPLIT_WIDTH;
   expect(reading.controls[0]?.control, `${where}: ${said}, its first control`).toBe(
-    INBOXES.includes(name) ? CONTROL.segmentedControl : CONTROL.searchBox
+    INBOXES.includes(name) && !pageHead ? CONTROL.segmentedControl : CONTROL.searchBox
   );
   spot?.ran("the bar's first control");
   expect(
@@ -2008,9 +2015,10 @@ export async function expectOneBarOn(
   const plain = spot?.under("no narrowing on");
   await expect(surface.row, `${where}: not exactly one control bar above its list`).toHaveCount(1);
   plain?.ran("one control bar");
-  // The Inbox and its drawer draw their search box in the header line, beside the title (R8), so
-  // there the strays are read from under that line, which holds the page's one search box.
-  const headed = INBOXES.includes(name);
+  // The drawer draws its search box in its header line, beside its title (R8), so there the
+  // strays are read from under that line. The Inbox page's head is its control bar, which holds
+  // its search box, as every other surface's bar does.
+  const headed = name === "Inbox drawer";
   const [top, bottom] = await Promise.all([
     headed
       ? surface.root.locator(HEADER_LINE).evaluate((node) => node.getBoundingClientRect().bottom)
@@ -2094,9 +2102,13 @@ export async function expectOneBarOn(
 export function barDesign(name: SurfaceName, narrow: boolean, phone = false): string[] {
   switch (name) {
     case "Inbox":
-    case "Inbox drawer":
+    case "Inbox drawer": {
+      // From the split width the Inbox page's bar is its one-row head, which leads with its
+      // search box and Done; the drawer and the phone draw the box elsewhere.
+      const head = name === "Inbox" && !phone ? ['search-box "Search asks"', 'button "Done"'] : [];
       return narrow
         ? [
+            ...head,
             'segmented-control "All"',
             'segmented-control "Blocked on you"',
             'panel-trigger "Filter"',
@@ -2104,6 +2116,7 @@ export function barDesign(name: SurfaceName, narrow: boolean, phone = false): st
             'bar-action "New message"',
           ]
         : [
+            ...head,
             'segmented-control "All"',
             'segmented-control "Blocked on you"',
             'panel-trigger "Filter"',
@@ -2111,6 +2124,7 @@ export function barDesign(name: SurfaceName, narrow: boolean, phone = false): st
             'more-menu "More"',
             'bar-action "New message"',
           ];
+    }
     case "project Board":
       return ['search-box "Search issues"', 'panel-trigger "Filter"'];
     case "Agents page":
@@ -2178,7 +2192,10 @@ async function expectInboxBar(
   const resting = spot?.under("at rest");
   const narrow = rest.width < NARROW_BELOW;
   const said = `${where}: ${saidOf(rest)}`;
-  const [all, blocked] = rest.controls;
+  // The switch is the bar's first control, after the page's head's search box and Done where the
+  // page's bar is its one-row head (from the split width).
+  const switchAt = rest.controls.findIndex((one) => one.control === CONTROL.segmentedControl);
+  const [all, blocked] = rest.controls.slice(Math.max(0, switchAt));
   expect(all?.name, `${said}, the switch's first part`).toBe("All");
   resting?.ran("the switch's first part is All");
   expect(blocked?.name, `${said}, Blocked on you's name`).toMatch(/^Blocked on you: \d+ items?\b/);
@@ -2618,7 +2635,7 @@ export async function expectBarDesign(
   ).toBe(true);
   plain?.ran("the primary pointer is the project's kind");
   if (INBOXES.includes(name)) {
-    const header = surface.root.locator(HEADER_LINE);
+    const header = name === "Inbox" ? surface.row : surface.root.locator(HEADER_LINE);
     await expect(control(header, CONTROL.searchBox)).toBeVisible();
     plain?.ran("the header line draws a search box");
     const search = (await readBar(header, phone)).controls.filter(

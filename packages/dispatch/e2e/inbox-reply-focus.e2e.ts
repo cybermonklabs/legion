@@ -27,6 +27,7 @@ import {
   selectRow,
 } from "./inbox-pane";
 import { asSession, replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
+import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { type APIResponse, expect, type Locator, type Page, type Route, test } from "./test";
 import { asUser } from "./users";
 
@@ -421,7 +422,7 @@ test("another tab dismissing the Inbox's one thread while its Reply is pending l
 // with no `focusout` (e2e/README.md, `webkit`).
 // SLOW(>=2s): seed a thread, commit a Reply in the reading view whose response is held, then
 // dismiss elsewhere.
-test("below 1280 px another tab dismissing the Inbox's one thread open in the reading view while its Reply is pending leaves the focus on the body, not on the empty list, and scrolls nothing once the Reply lands @webkit", async ({
+test("another tab dismissing the Inbox's one thread open in the phone reading view while its Reply is pending leaves the focus on the body, not on the empty list, and scrolls nothing once the Reply lands @webkit", async ({
   browser,
 }) => {
   await setLiveSessions([THREAD_SESSION]);
@@ -431,7 +432,7 @@ test("below 1280 px another tab dismissing the Inbox's one thread open in the re
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.setViewportSize({ height: 900, width: 1024 });
+    await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
     await page.goto("/");
     await expect(inboxList(page).locator("[data-inbox-row]")).toHaveCount(1);
     await selectRow(page, replyRowId(thread));
@@ -564,13 +565,13 @@ test("after a step to the next thread and a pick back, another tab dismissing a 
 // issue while alice's Reply under that record is out, which brings the ask back open, and an open
 // ask takes no reply, so the Reply's form goes with its focused button. The thread stays listed:
 // an open ask is left out of the Reply rows of the person it waits on alone (`myRepliesOwner`, the
-// server's replies.go). The row runs in the reading column and below 1280 px in the reading view,
-// whose own stop a landing there would take.
+// server's replies.go). The row runs in the reading column and in the phone reading view, whose
+// own stop a landing there would take.
 // @webkit: the ask's reopening takes the focused Reply away with its form, the focus fixup WebKit
 // makes with no `focusout` (e2e/README.md, `webkit`).
 // SLOW(>=2s): seed an ask's thread and close its issue, commit a Reply whose response is held, then
 // reopen the issue elsewhere.
-for (const layout of ["reading column", "reading view below 1280 px"] as const) {
+for (const layout of ["reading column", "phone reading view"] as const) {
   test(`another session reopening a withdrawn ask's issue while the reader's Inbox Reply on its thread in the ${layout} is pending takes the Reply's form with the thread still listed, and leaves the focus on the body and scrolls nothing @webkit`, async ({
     browser,
   }) => {
@@ -602,7 +603,7 @@ for (const layout of ["reading column", "reading view below 1280 px"] as const) 
       if (layout === "reading column") {
         await openColumnOf(page, [ask.id], ask.id);
       } else {
-        await page.setViewportSize({ height: 900, width: 1024 });
+        await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
         await page.goto("/");
         await expect(inboxList(page).locator("[data-inbox-row]")).toHaveCount(1);
         await selectRow(page, replyRowId(ask.id));

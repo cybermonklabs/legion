@@ -42,7 +42,7 @@ type AddressReading = "answered" | "listed" | "unlisted";
  *  row. */
 const EMPTY_SELECTOR = `[${EMPTY_ATTRIBUTE}]`;
 
-/** The reading view below 1280 px, marked with the row it shows (`ReadingView`). */
+/** The phone layout's reading view, marked with the row it shows (`PhoneReadingView`). */
 const READING_VIEW_SELECTOR = "[data-inbox-reading-row]";
 
 /** Where a hand-off sends the reader: a row, by its `rowId`, or null for the list's empty
@@ -109,9 +109,9 @@ export interface PaneSelectionOptions {
    *  (`answer-changes.ts`). Read at every commit, not held: a change sent or cancelled lets the
    *  row go, since its words leave with the form that held them. */
   changeUnderWay: (row: InboxListRow) => boolean;
-  /** Whether the reading column stands beside the list (`READING_PANE_QUERY`, 1280 px). There a
-   *  row is always selected - the first one the reader can see, until they pick another - and
-   *  the address follows the selection. Below it the address is the selection: no `?item=` is
+  /** Whether the reading column stands beside the list, from the split width (`useInboxLayout`).
+   *  There a row is always selected - the first one the reader can see, until they pick another -
+   *  and the address follows the selection. Below it the address is the selection: no `?item=` is
    *  the list with nothing open, and a row the reader opens is a new history entry whose reading
    *  view takes the list's place. */
   columns: boolean;
@@ -182,7 +182,7 @@ export interface PaneSelection {
   selectByKey: (id: string) => void;
   /** The reader's own pick of a row, by a click or Enter: from the column's width it is
    *  `select`; below it, it opens the row's reading view in place of the list as a new history
-   *  entry, so the browser's Back returns to the list as the view's own Inbox control does. */
+   *  entry, so the browser's Back returns to the list as the view's own Back does. */
   open: (id: string) => void;
   /** Selects a row, or nothing, and writes it to the address in place of the entry it is on.
    *  Below the column's width, nothing selected on an entry `open` pushed goes back through it. */
@@ -871,7 +871,7 @@ export function usePaneSelection({
    *  the list back at its place, saying so; with nowhere to go the view gives way to the list. */
   const settleReadingView = (): void => {
     // An address that names no row is the list with nothing open, whatever was open before: the
-    // browser's Back, or the reading view's own Inbox control. Read before the rows are, since
+    // browser's Back, or the reading strip's own Back. Read before the rows are, since
     // an empty list is still a list to come back to.
     if (filter.item === undefined) {
       shownItem.current = undefined;
