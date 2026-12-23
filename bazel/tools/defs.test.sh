@@ -20,16 +20,25 @@ fi
 
 case $(command -v tar) in
   "$TEST_SRCDIR"/*) ;;
-  *) echo 'declared tar did not resolve to a runfile' >&2; exit 1 ;;
+  *)
+    echo 'declared tar did not resolve to a runfile' >&2
+    exit 1
+    ;;
 esac
 printf 'archive payload\n' >"$TEST_TMPDIR/payload"
 tar -C "$TEST_TMPDIR" -cf "$TEST_TMPDIR/check.tar" payload
 [ "$(tar -xOf "$TEST_TMPDIR/check.tar" payload)" = 'archive payload' ]
 
-bunx=$(command -v bunx) || { echo 'declared Bun did not provide bunx' >&2; exit 1; }
+bunx=$(command -v bunx) || {
+  echo 'declared Bun did not provide bunx' >&2
+  exit 1
+}
 case "$bunx" in
   "$TEST_SRCDIR"/*) ;;
-  *) echo 'declared bunx did not resolve to a runfile' >&2; exit 1 ;;
+  *)
+    echo 'declared bunx did not resolve to a runfile' >&2
+    exit 1
+    ;;
 esac
 [ "$(readlink -f -- "$bunx")" = "$(readlink -f -- "$(command -v bun)")" ]
 bunx --help >/dev/null
