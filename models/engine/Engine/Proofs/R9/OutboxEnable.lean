@@ -119,7 +119,7 @@ private theorem answerKeepsModes (s : Admission.State) (res : Admission.Reservat
   · subst i
     have same := Option.some.inj (found.symm.trans heq)
     subst row
-    exact ⟨_, by simp [put], rfl, rfl⟩
+    exact ⟨{ x_1 with row }, by simp [put], rfl, rfl⟩
   · exact ⟨row, by simpa [put, owns] using found, rfl, rfl⟩
 
 /-- A reservation's current generation authorizes the real canonical reply;

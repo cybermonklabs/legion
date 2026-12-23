@@ -305,10 +305,9 @@ private theorem replyTimedStep {s t : RuleRunner.State} {part event label}
   · cases move with
     | fleet => exact Audit.originalStep (by assumption)
     | admission =>
-      cases ‹AdmissionControls.MoveWith _ _ _ _ _›
-      · assumption
-      · exact (replyObservationImpossible kind (by assumption)).elim
-      · cases (show Original.admission = .ignoresGrantRevision from by assumption)
+      cases ‹AdmissionControls.MoveWith _ _ _ _ _› <;>
+        first | assumption | exact (replyObservationImpossible kind (by assumption)).elim |
+          (expose_names; cases mutant)
     | parent =>
       rcases ParentCapacityControls.originalMoves ‹ParentCapacityControls.MoveWith _ _ _ _ _› with step | ⟨_, obs⟩
       · exact step

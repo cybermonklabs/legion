@@ -54,12 +54,9 @@ private theorem firstTurn (merge : OpaqueMerge.State) :
           have typed : (⟨3, .executionGrant, .a2, 0⟩ : OpaqueModeDrain.Effect) = stamp := Option.some.inj found
           subst stamp
           exact ⟨root, rfl, Or.inl ⟨(by intro no; cases no), rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
-        · have other := (Bool.and_eq_true_iff.mp didWrite).2
-          change ((s.fleet.fleet.engine.world.daemon.attempts 3).any fun a =>
-            decide (a.key.issue = i ∧ (NativeDuties.world f).daemon.attempts 3 =
-              some { a with phase := .running })) = true at other
-          rw [show s.fleet.fleet.engine.world.daemon.attempts 3 = some pendingAttempt from rfl] at other
-          exact (exactIssue (of_decide_eq_true other).1.symm).elim
+        · have owner := (Bool.and_eq_true_iff.mp didWrite).1
+          change decide (0 = i) = true at owner
+          exact (exactIssue (of_decide_eq_true owner).symm).elim
       · simp [NativeDrain.captureCommit, Ne.symm exactId] at didWrite
   exact .acceptReady s 3 ticket (receive s) rfl ⟨rfl, rfl, rfl⟩ rfl
     ⟨Or.inl ⟨root, rfl, rfl, Or.inl rfl⟩, Or.inr (RuleRunner.Rules.permitsEpochZero _ _ _ rfl)⟩
