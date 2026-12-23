@@ -30,6 +30,7 @@ go_binary(
 
 go_test(
     name = "legiond_test",
+    size = "small",
     srcs = [
         "legiond_test.go",
         "modules_test.go",

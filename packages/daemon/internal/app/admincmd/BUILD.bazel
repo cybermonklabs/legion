@@ -49,6 +49,7 @@ go_library(
 
 go_test(
     name = "admincmd_test",
+    size = "small",
     srcs = [
         "controller_dispatch_token_test.go",
         "controller_test.go",

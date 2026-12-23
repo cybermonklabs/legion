@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "statelock_test",
+    size = "small",
     srcs = ["statelock_test.go"],
     embed = [":statelock"],
 )
