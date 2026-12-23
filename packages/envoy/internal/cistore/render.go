@@ -103,6 +103,7 @@ type Summary struct {
 	// stays the listener's rule (classify), so a word a consumer does not know
 	// still lands in one group.
 	CheckRuns            []CheckRunRef  `json:"check_runs"`
+	CheckRunsByApp       []CheckRunRef  `json:"check_runs_by_app,omitempty"`
 	Generation           uint64         `json:"generation"`
 	Snapshot             string         `json:"snapshot"`
 	SupersededSettlement string         `json:"superseded_settlement,omitempty"`
@@ -229,6 +230,7 @@ func SummaryOf(s State) Summary {
 		Number:        s.Number,
 		SHA:           s.SHA,
 		CheckRuns:     checkRuns,
+		CheckRunsByApp: s.summaryAppRuns(checkRuns),
 		Generation:    s.Generation,
 		Snapshot:      s.Hash(),
 		Failed:        failed,

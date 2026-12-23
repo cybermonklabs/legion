@@ -174,6 +174,7 @@ func TestNewDepsRefusesAnInputWithNoDocumentService(t *testing.T) {
 
 // testServerOptions configure the server an API test drives.
 type testServerOptions struct {
+	ciStamps CIStamps
 	// newIssueLabel and newIssueSession are the two settings the dashboard's search bar reads
 	// before it files a person's typed words as an issue (GET /api/v1/settings/new-issue); both
 	// empty is the deployment that configured neither.
@@ -696,6 +697,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		IdentityCache:    options.identityCache,
 		IdentityCacheOff: options.identityCacheOff,
 		AgentTokens:      sharedAgentTokens(t, "agent-token"),
+		CIStamps: options.ciStamps,
 		Telemetry:        options.telemetry,
 		NewIssueLabel:    options.newIssueLabel,
 		NewIssueSession:  options.newIssueSession,

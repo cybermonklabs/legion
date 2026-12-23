@@ -40,20 +40,8 @@ body: |-
     where earlier attempts are not recorded, and a re-run of the job in the newest workflow run or
     a new head for two suites of one workflow file.
   - A competing run not yet completed holds the name `not_completed`.
-  The facts come from the listener's CI record, and the results read sends GitHub no request for
-  them and lists no workflow runs. At an open pull request's current head, a check whose GitHub
-  Actions suite's event is missing from the record reads `unread` (`read_failed`) until the CI
-  reconcile fills it. At a closed or former head, only facts that can change the answer are
-  needed. A check whose record's runs are not whole reads `unread` in the stored state. Where a
-  writer's results read lists a GitHub Actions run whose suite has no run in the record at an
-  open pull request's current head, it asks the reconcile for a whole read
-  (`pull_request_heads.ci_read_whole_sha`), every such head of the read in one statement
-  (`delivery.RequestCIWholeReads`), as the settler asks for every head of a settle. A read-only
-  caller's read stores nothing. A record a webhook makes again after the bucket dropped the one
-  before starts whole with only the runs written since, so the CI record watch and the settler
-  leave a head's recorded expiry that has passed as it is, and the CI reconcile reads such a head
-  whole even where its record carries it; only that read, once its writes landed, moves the expiry
-  on.
+  In event mode the facts come from Dispatch's stored CI evidence, and results sends GitHub no
+  request for them. An incomplete head reads `unread`; the read does not request a whole head.
   The merge bot's gate reads each check CI proves at the head it judges from the listener's record
   of each of the issue's pull requests there, through the settler's reader, in place of the merge
   window's lists of the pull request's checks, and still asks GitHub for no check run there. A run

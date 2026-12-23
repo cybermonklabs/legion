@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -320,6 +321,18 @@ func miscTourSteps() []tourStep {
 			Method: http.MethodPost, Pattern: "/markdown-file-round-trips", Status: http.StatusOK,
 			Setup: func(*testing.T, *routeTour) tourRequest {
 				return tourRequest{Body: map[string]any{"file": []byte("1. one\n1. two\n")}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/ci-verification", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				project, _, _ := strings.Cut(issue.Key, "-")
+				setDefaultRepository(t, tour.handler, project, "acme/widgets")
+				return tourRequest{Query: url.Values{
+					"issue": {issue.Key}, "owner": {"acme"}, "repo": {"widgets"}, "number": {"17"},
+					"sha": {"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+				}, As: alice}
 			},
 		},
 		{

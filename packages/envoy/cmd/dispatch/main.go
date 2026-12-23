@@ -41,11 +41,9 @@ func runDispatch(startup *startupState) {
 	defer startup.gitHubCalls.ReceiptStream().Close()
 	startup.openLeasePool()
 	startup.reserveLeases()
-	closeWatch, ok := startup.buildAppContext()
-	if !ok {
+	if !startup.buildAppContext() {
 		return
 	}
-	defer closeWatch()
 	if !startup.registerBeforeLoops() {
 		return
 	}
@@ -55,7 +53,8 @@ func runDispatch(startup *startupState) {
 	startup.startStoreLoops()
 	closePrivateProjects := startup.startPrivateProjects()
 	defer closePrivateProjects()
-	startup.startGitHubLoops()
+	stopGitHubLoops := startup.startGitHubLoops()
+	defer stopGitHubLoops()
 	waitIntakes := startup.startDelivery()
 	if startup.natsClient != nil {
 		// A stop before serving (the admission wait in serve, below) returns without shutdown, and

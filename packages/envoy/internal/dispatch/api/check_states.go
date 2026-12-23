@@ -149,6 +149,7 @@ type checkStatesSettler struct {
 	evidence cievents.Reader
 	stagedCI bool
 	legacyCI delivery.CIRecords
+	currentHeadExpiry bool
 	dispatch cievents.DispatchChecks
 	heads    *delivery.Attributor
 	leases   duty.Leases
@@ -216,6 +217,7 @@ func newCheckStatesSettler(deps Deps, leases duty.Leases, schedule checkStatesSc
 	settler := &checkStatesSettler{
 		events: deps.Events, docs: deps.Docs, evidence: deps.ciEvidence(), dispatch: deps.DispatchChecks, heads: deps.Attributor, leases: leases,
 		stagedCI: deps.StagedCI, legacyCI: deps.CIRecords,
+		currentHeadExpiry: deps.CheckStatesCurrentHeadExpiry,
 		schedule: schedule, hooks: hooks, buildCommit: deps.BuildCommit,
 	}
 	if deps.Store != nil {
@@ -677,6 +679,7 @@ type checkStatesComputed struct {
 	artifact *string
 	heads    []headStates
 	retry    bool
+	expiresAt time.Time
 }
 
 // checkStateSubject is one head the settler computes states at: a commit (head) of a repository
@@ -777,7 +780,11 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		if event || modeErr != nil {
 			cis, err = checkStatesCIAt(ctx, c.evidence, c.dispatch, head)
 		} else {
-			cis, err = legacyCheckStatesCI(ctx, c.legacyCI, head)
+			var expires map[int]legacyHeadExpiry
+			cis, expires, err = legacyCheckStatesCI(ctx, c.legacyCI, head)
+			if expiryErr := c.recordLegacyCIExpiry(ctx, &computed, head, expires); err == nil {
+				err = expiryErr
+			}
 		}
 		if err != nil {
 			computed.retry = true
@@ -1361,6 +1368,17 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			insert into check_states_owed (issue_key, due_at, failures) values ($1, now() + make_interval(secs => $2), $3)`,
 			issue, c.retryAfter(failures).Seconds(), failures+1); err != nil {
 			return nil, fmt.Errorf("leave a mark of %s to read its CI record again: %w", issue, err)
+		}
+	}
+	if !computed.expiresAt.IsZero() {
+		if _, err := tx.Exec(ctx, `
+			with due as (select greatest($2::timestamptz, now()) + interval '1 second' as at)
+			insert into check_states_owed (issue_key, due_at)
+			select $1, due.at from due
+			where not exists (
+				select 1 from check_states_owed owed
+				where owed.issue_key = $1 and owed.due_at > now() and owed.due_at <= due.at)`, issue, computed.expiresAt); err != nil {
+			return nil, fmt.Errorf("leave a mark of %s for when its CI record expires: %w", issue, err)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {

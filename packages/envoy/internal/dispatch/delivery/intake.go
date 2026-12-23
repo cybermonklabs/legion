@@ -353,7 +353,7 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 					"kind", kind, "error", windowErr)
 			}
 		}
-		if journalErr := errors.Join(baseErr, RecordWindowEvents(ctx, in.pool, in.github, in.windowRepos, payload, fields, formerBase)); journalErr != nil {
+		if journalErr := errors.Join(baseErr, RecordWindowEvents(ctx, in.pool, in.github, in.windowRepos, payload, fields, formerBase, in.windowCI)); journalErr != nil {
 			in.tuning.log.Error("dispatch delivery: journal the merge window's GitHub events", "kind", kind, "error", journalErr)
 		}
 	}

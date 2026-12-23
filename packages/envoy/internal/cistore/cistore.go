@@ -33,6 +33,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -333,6 +334,7 @@ type State struct {
 	Number string           `json:"number"`
 	SHA    string           `json:"sha"`
 	Checks map[string]Check `json:"checks"`
+	ChecksByApp map[string]map[string]AppRun `json:"checks_by_app,omitempty"`
 	Suites map[string]Suite `json:"suites"`
 	// Statuses holds the newest terminal commit status of each context, keyed by context
 	// (recordStatus), and is left out of a record that holds none.
@@ -593,6 +595,13 @@ func (s State) snapshot() [sha256.Size]byte {
 		h.Write([]byte("check\x00" + name + "\x00" + strconv.FormatUint(uint64(check.CheckRunID), 10) + "\x00" + check.Status + "\x00" + check.Conclusion + "\x01"))
 		if check.Concluded != (ConcludedRun{}) {
 			h.Write([]byte("concluded\x00" + name + "\x00" + strconv.FormatUint(uint64(check.Concluded.CheckRunID), 10) + "\x00" + check.Concluded.Conclusion + "\x01"))
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(s.ChecksByApp)) {
+		runs := s.ChecksByApp[name]
+		for _, app := range slices.Sorted(maps.Keys(runs)) {
+			run := runs[app]
+			h.Write([]byte("app run\x00" + name + "\x00" + app + "\x00" + strconv.FormatUint(uint64(run.CheckRunID), 10) + "\x00" + run.Status + "\x00" + run.Conclusion + "\x01"))
 		}
 	}
 	suiteIDs := make([]string, 0, len(s.Suites))
@@ -2101,12 +2110,31 @@ func (s *Store) recordRuns(ctx context.Context, observations []contracts.CIObser
 // run in the place of a run of its name that was not (a run of that name from another App, or an
 // earlier run that holds no mark), whose snapshot moves -- re-arms the record (rearm), which takes
 // a held claim away, and clears SettledHash, whether or not rearm acted.
-func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) bool {
+func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (changed bool) {
 	if st.Checks == nil {
 		st.Checks = map[string]Check{}
 	}
 	key := observation.CheckName
 	current, held := st.Checks[key]
+	if observation.AppID == "" {
+		if current.CheckRunID == checkRunID(observation.CheckRunID) {
+			observation.AppID = current.AppID
+		} else {
+			for app, run := range st.ChecksByApp[key] {
+				if run.CheckRunID == checkRunID(observation.CheckRunID) {
+					observation.AppID = app
+					break
+				}
+			}
+		}
+	}
+	defer func() {
+		if changed && st.reconcileLegacyApps(key, current) {
+			st.LastEventAt = s.clock.Now().UnixMilli()
+			rearm(st)
+			st.SettledHash = ""
+		}
+	}()
 	next := Check{
 		Name:        observation.CheckName,
 		CheckRunID:  checkRunID(observation.CheckRunID),
@@ -2311,14 +2339,14 @@ func concludedMayReplace(run Check, kept ConcludedRun) bool {
 // name is contracts.MergeBotCheck and its App matches WithMergeBotApp. The name alone proves
 // nothing. A Writer or a listener given no App marks no new run.
 func (s *Store) mergeBotRun(observation contracts.CIObservation) bool {
-	return s.mergeBotApp != "" && observation.CheckName == contracts.MergeBotCheck && observation.AppID == s.mergeBotApp
+	return s.mergeBotApp != "" && observation.CheckName == checknames.MergeBotCheck && observation.AppID == s.mergeBotApp
 }
 
 // mergeWindowRun reports whether the listener may first mark observation as the window's run:
 // its name is contracts.MergeWindowCheck and its App matches WithMergeWindowApp.
 // The name alone proves nothing. A Writer or a listener given no App marks no new run.
 func (s *Store) mergeWindowRun(observation contracts.CIObservation) bool {
-	return s.mergeWindowApp != "" && observation.CheckName == contracts.MergeWindowCheck && observation.AppID == s.mergeWindowApp
+	return s.mergeWindowApp != "" && observation.CheckName == checknames.MergeWindowCheck && observation.AppID == s.mergeWindowApp
 }
 
 // RecordSuite folds a check_suite observation of a webhook into the per-commit state, waiting for
@@ -2712,6 +2740,16 @@ func MergeStates(states ...State) State {
 		merged.Runs[name] = slices.SortedFunc(maps.Values(byID), func(a, b Check) int {
 			return cmp.Compare(a.CheckRunID, b.CheckRunID)
 		})
+	}
+	for _, st := range states {
+		for name, appRuns := range st.ChecksByApp {
+			for app, run := range appRuns {
+				merged.keepLegacyApp(name, app, run)
+			}
+		}
+	}
+	for name := range merged.Runs {
+		merged.reconcileLegacyApps(name, Check{})
 	}
 	// A check of ci-ok's keeps the run from before the end that ranks highest among every copy,
 	// each copy's own run and its BeforeCIOKEnd alike (foldBeforeCIOKEnd), so a pull request that

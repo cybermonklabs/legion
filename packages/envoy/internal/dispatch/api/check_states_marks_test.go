@@ -299,7 +299,6 @@ var ciOnlyColumns = []struct{ column, value string }{
 	{"ci_read_sha", `'` + headCommit + `'`},
 	{"ci_record_expires_at", `now() + interval '1 hour'`},
 	{"ci_gave_up_sha", `'` + headCommit + `'`},
-	{"ci_read_whole_sha", `'` + headCommit + `'`},
 	{"closed_at", `now()`},
 	{"opened_at", `now()`},
 	{"head_before_sha", `'` + newHeadCommit + `'`},

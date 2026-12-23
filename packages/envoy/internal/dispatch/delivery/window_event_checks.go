@@ -35,12 +35,6 @@ func windowView(head cievents.Head, verdictAppID string) cievents.WindowChecks {
 	return view
 }
 
-// windowOlderChecksView is the cause of the checks of a head whose row holds a view an older build
-// took from the listener's record (one whose source is not cievents.WindowSourceLane): the window
-// reads it as no view, so no name passes on that record, until a view of Dispatch's record
-// replaces it.
-const windowOlderChecksView = "checks view written by an older build"
-
 // readWindowView is the window's view of repo's head sha, as the setting spells repo: Dispatch's
 // CI record of the head read through reader (windowView). known is false, and the view empty,
 // where the record holds no row of the head.

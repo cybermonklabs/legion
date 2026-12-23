@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -114,7 +115,12 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 					continue
 				}
 				check, unsuccessful := mergewindow.FirstUnsuccessfulCheck(pull, []string{bootReadsNameR2}, nil)
-				return fmt.Sprintf("required check %q unsuccessful=%t, want passed=%t", check, unsuccessful, passed), unsuccessful != passed
+				if pull.ChecksHead != bootReadsH1 || slices.Contains(pull.Unread, mergewindow.UnreadChecks) {
+					return fmt.Sprintf("checks at %q unread=%v", pull.ChecksHead, pull.Unread), false
+				}
+				failed := slices.Contains(pull.FailedChecks, bootReadsNameR2)
+				return fmt.Sprintf("required check %q unsuccessful=%t failed=%t, want passed=%t", check, unsuccessful, failed, passed),
+					unsuccessful != passed && failed != passed
 			}
 			return "the window has not read the test pull request", false
 		})

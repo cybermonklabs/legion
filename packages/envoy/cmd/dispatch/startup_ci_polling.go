@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
@@ -49,10 +50,12 @@ func (s *startupState) runLegacyCIPolling(ctx context.Context, record githubread
 				var stopped sync.WaitGroup
 				stopped.Go(func() { duty.RunLeased(runCtx, s.leases.ciReconcile, cireconcile.Lease, s.ciReconcileInterval, tick, r.Pass) })
 				stopped.Go(func() { duty.RunWoken(runCtx, duty.WokenLoop{MinGap: cireconcile.VerifyInterval, Pass: r.Verify}) })
+				s.ciPollingActive.Store(true)
 				stop = func() {
 					cancel()
 					stopped.Wait()
-					endCIVerifyWatch(watch.End, s.exitDeadline)
+					endCIVerifyWatch(watch.End, time.Time{})
+					s.ciPollingActive.Store(false)
 				}
 			}
 		}

@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -123,7 +122,8 @@ type startupState struct {
 	sweeper                *redeliver.Sweeper
 	ciReconcileInterval    time.Duration
 	ciInstance             *registeredInstance
-	reconciler             *cireconcile.Reconciler
+	ciPollingAvailable     bool
+	ciPollingActive        atomic.Bool
 	windowRecords          delivery.CIRecords
 	windowReconcileRecords delivery.CIRecords
 	reconcile              *delivery.Reconcile
@@ -139,8 +139,6 @@ type startupState struct {
 	background       api.Background
 	routesHandler    http.Handler
 	serving          chan struct{}
-	// exitDeadline is serveUntilStopped's exit deadline, zero until serving stops.
-	exitDeadline time.Time
 }
 
 type startupLeases struct {

@@ -90,6 +90,30 @@ func (r *ClientReader) Head(ctx context.Context, owner, repo, number, sha string
 	return reader.Head(ctx, owner, repo, number, sha)
 }
 
+// BoundedHeadReads gives each read the broker's request allowance so a silent
+// broker cannot consume a retrying caller's whole deadline in one attempt.
+// The view shares this reader's connection and cache.
+func (r *ClientReader) BoundedHeadReads() boundedHeadRead {
+	return r.Head
+}
+
+type boundedHeadRead func(context.Context, string, string, string, string) (State, bool, error)
+
+func (read boundedHeadRead) Head(ctx context.Context, owner, repo, number, sha string) (State, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
+	defer cancel()
+	state, present, err := read(ctx, owner, repo, number, sha)
+	if errors.Is(err, nats.ErrTimeout) {
+		err = headReadTimeout{err}
+	}
+	return state, present, err
+}
+
+type headReadTimeout struct{ error }
+
+func (e headReadTimeout) Timeout() bool { return true }
+func (e headReadTimeout) Unwrap() error { return e.error }
+
 func (r *ClientReader) bind() (*Reader, error) {
 	if !r.client.Connected() {
 		return nil, errors.New("NATS is not connected, so the CI record reader cannot be bound yet")
@@ -125,7 +149,6 @@ func (r *Reader) Head(ctx context.Context, owner, repo, number, sha string) (Sta
 	if r.settler {
 		return r.settlerHead(ctx, owner, repo, number, sha)
 	}
-	countRead(ctx, 0, 1)
 	entry, err := r.bucket.GetFromLeader(ctx, Key(owner, repo, number, sha))
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return State{}, false, nil
@@ -166,7 +189,6 @@ func (r *Reader) settlerHead(ctx context.Context, owner, repo, number, sha strin
 	var earliest, latest time.Time
 	overflowed := false
 	for _, found := range scanned {
-		countRead(ctx, 0, 1)
 		entry, err := r.bucket.GetFromLeader(ctx, found.Key())
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			continue
@@ -208,35 +230,6 @@ func (r *Reader) settlerHead(ctx context.Context, owner, repo, number, sha strin
 	return merged, true, nil
 }
 
-// ReadCount counts the requests a Reader sends on the bucket under a context that carries it
-// (WithReadCount): one for each WatchKeys of a head's keys (headKeys) and one for each
-// GetFromLeader of a key, whatever each answered. The merge gate writes the count of its read at a
-// head in a log line, so the line shows what one read of the record cost.
-type ReadCount struct {
-	watches, gets atomic.Int64
-}
-
-// Watches is the count of watches of a head's keys.
-func (c *ReadCount) Watches() int64 { return c.watches.Load() }
-
-// Gets is the count of gets of a key.
-func (c *ReadCount) Gets() int64 { return c.gets.Load() }
-
-type readCountKey struct{}
-
-// WithReadCount is ctx carrying a new ReadCount, which each read of a Reader under it adds to.
-func WithReadCount(ctx context.Context) (context.Context, *ReadCount) {
-	count := &ReadCount{}
-	return context.WithValue(ctx, readCountKey{}, count), count
-}
-
-func countRead(ctx context.Context, watches, gets int64) {
-	if count, ok := ctx.Value(readCountKey{}).(*ReadCount); ok {
-		count.watches.Add(watches)
-		count.gets.Add(gets)
-	}
-}
-
 // bucketMaxAge is the bucket's MaxAge, 0 where it has none: read from the bucket's status at the
 // reader's first need of it and kept, since the listener that owns the bucket sets it once.
 func (r *Reader) bucketMaxAge() (time.Duration, error) {
@@ -266,7 +259,6 @@ func (r *Reader) bucketMaxAge() (time.Duration, error) {
 func headKeys(ctx context.Context, c clock.Clock, kv bus.KeyValue, number, sha, key string) ([]jetstream.KeyValueEntry, error) {
 	ctx, cancel := c.WithTimeout(ctx, RecordWait)
 	defer cancel()
-	countRead(ctx, 1, 0)
 	watcher, err := kv.WatchKeys(ctx, "*.*.pr"+cievidence.Segment(number)+"."+cievidence.Segment(sha), jetstream.MetaOnly(), jetstream.IgnoreDeletes())
 	if err != nil {
 		return nil, err

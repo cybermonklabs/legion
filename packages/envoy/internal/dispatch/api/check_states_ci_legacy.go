@@ -16,17 +16,31 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-func legacyCheckStatesCI(ctx context.Context, reader delivery.CIRecords, head checkStateHead) (map[string]checkStateCI, error) {
+type legacyHeadExpiry struct {
+	earliest, latest time.Time
+	multiKey bool
+}
+
+func legacyCheckStatesCI(ctx context.Context, reader delivery.CIRecords, head checkStateHead) (map[string]checkStateCI, map[int]legacyHeadExpiry, error) {
 	var needed bool
 	for _, check := range head.checks {
 		needed = needed || validCICheck(check, len(check.Results) > 0)
 	}
 	if !needed {
-		return nil, nil
+		return nil, nil, nil
 	}
 	at := delivery.NewestHead{Repo: head.repo, HeadSHA: head.sha}
 	owner, repo, err := refs.SplitGitHubRepo(head.repo)
 	var states []cistore.State
+	var expiries map[int]legacyHeadExpiry
+	noteExpiry := func(number int, expiry legacyHeadExpiry) {
+		if !expiry.earliest.IsZero() || !expiry.latest.IsZero() {
+			if expiries == nil {
+				expiries = make(map[int]legacyHeadExpiry)
+			}
+			expiries[number] = expiry
+		}
+	}
 	if err == nil && reader != nil {
 		seen := make(map[int]bool, len(head.pullRequests))
 		for _, pr := range head.pullRequests {
@@ -38,11 +52,17 @@ func legacyCheckStatesCI(ctx context.Context, reader delivery.CIRecords, head ch
 				at.Number = pr.number
 			}
 			state, found, readErr := reader.Head(ctx, owner, repo, strconv.Itoa(pr.number), head.sha)
-			if readErr != nil {
+			var overflow *cistore.OverflowError
+			switch {
+			case errors.As(readErr, &overflow):
+				noteExpiry(pr.number, legacyHeadExpiry{overflow.ExpiresAt, overflow.LastExpiresAt, overflow.MultiKey})
+				if err == nil {
+					err = readErr
+				}
+			case readErr != nil:
 				err = readErr
-				break
-			}
-			if found {
+			case found:
+				noteExpiry(pr.number, legacyHeadExpiry{state.ExpiresAt, state.LastExpiresAt, state.MultiKey})
 				states = append(states, state)
 			}
 		}
@@ -93,5 +113,37 @@ func legacyCheckStatesCI(ctx context.Context, reader delivery.CIRecords, head ch
 	if errors.Is(err, cistore.ErrRecordOverflowed) {
 		err = nil
 	}
-	return answers, err
+	return answers, expiries, err
+}
+
+func (c *checkStatesSettler) recordLegacyCIExpiry(ctx context.Context, computed *checkStatesComputed, head checkStateHead, expiries map[int]legacyHeadExpiry) error {
+	for _, pr := range head.pullRequests {
+		expiry := expiries[pr.number]
+		givenUp := false
+		if !pr.isFormer && !expiry.latest.IsZero() {
+			rows, err := c.pool.Query(ctx, `
+				update pull_request_heads set ci_record_expires_at = greatest(ci_record_expires_at, $3::timestamptz)
+				where lower(repo) = any(check_states_repo_spellings($1)) and number = $2 and head_sha = $4 and state = 'open'
+				returning coalesce(ci_gave_up_sha = head_sha, false)`, pr.rowRepo, pr.number, expiry.latest, head.sha)
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				var refused bool
+				if err := rows.Scan(&refused); err != nil {
+					rows.Close()
+					return err
+				}
+				givenUp = givenUp || refused
+			}
+			if err := rows.Err(); err != nil {
+				return err
+			}
+		}
+		if (pr.isFormer || expiry.multiKey || givenUp || c.currentHeadExpiry) && !expiry.earliest.IsZero() &&
+			(computed.expiresAt.IsZero() || expiry.earliest.Before(computed.expiresAt)) {
+			computed.expiresAt = expiry.earliest
+		}
+	}
+	return nil
 }

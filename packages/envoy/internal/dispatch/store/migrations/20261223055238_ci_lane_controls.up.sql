@@ -112,6 +112,17 @@ create table pull_request_event_window_checks (
     primary key (repo, number, head_sha)
 );
 
+create view pull_request_serving_window_checks as
+    select c.repo, c.number, c.head_sha, c.settlement, c.unread, c.updated_at, c.failed_checks
+    from pull_request_window_checks c cross join ci_lane_serving mode where not mode.serving
+    union all
+    select c.repo, c.number, c.head_sha, c.settlement, c.unread, c.updated_at, c.failed_checks
+    from pull_request_event_window_checks c cross join ci_lane_serving mode
+    where mode.serving and not exists (
+        select from ci_event_positions p where p.durable = 'dispatch-ci' and p.worker = 0
+        and p.stream_epoch > coalesce((c.settlement ->> 'stream_epoch')::bigint, 0)
+    );
+
 create trigger pull_request_event_window_checks_version before insert or update on pull_request_event_window_checks
     for each row execute function pull_request_window_checks_version();
 create trigger merge_window_notify_insert after insert on pull_request_event_window_checks
@@ -120,3 +131,19 @@ create trigger merge_window_notify_update after update on pull_request_event_win
     referencing new table as changed for each statement execute function merge_window_notify();
 create trigger merge_window_notify_delete after delete on pull_request_event_window_checks
     referencing old table as changed for each statement execute function merge_window_notify();
+
+create function pull_request_event_window_checks_cause() returns trigger language plpgsql as $$
+begin
+    perform from pull_request_window_facts where repo = new.repo and number = new.number for update;
+    update pull_request_window_facts f set unread_causes = f.unread_causes - ('event-checks@' || new.head_sha)
+    where f.repo = new.repo and f.number = new.number and f.unread_causes ? ('event-checks@' || new.head_sha);
+    return null;
+end;
+$$;
+
+create constraint trigger pull_request_event_window_checks_cause_insert after insert on pull_request_event_window_checks
+    deferrable initially deferred
+    for each row when (not new.unread) execute function pull_request_event_window_checks_cause();
+create constraint trigger pull_request_event_window_checks_cause_update after update of unread on pull_request_event_window_checks
+    deferrable initially deferred
+    for each row when (not new.unread) execute function pull_request_event_window_checks_cause();

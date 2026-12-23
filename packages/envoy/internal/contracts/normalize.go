@@ -200,6 +200,22 @@ type CIHead struct {
 	SHA    string `json:"sha"`
 }
 
+// CIVerifyRequest identifies the exact listener claim and bucket revision Dispatch must answer.
+type CIVerifyRequest struct {
+	Head     CIHead
+	Revision uint64
+	Episode  uint64
+	Stream   int64
+	ClaimID  string
+}
+
+// CIReadRequest names a quiet head the listener asks Dispatch to read again.
+type CIReadRequest struct {
+	Head     CIHead
+	Revision uint64
+	Created  time.Time
+}
+
 // CIObservation is a per-PR check_run or check_suite fact for the CI state
 // aggregator.
 type CIObservation struct {

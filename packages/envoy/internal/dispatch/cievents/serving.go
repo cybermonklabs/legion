@@ -22,9 +22,12 @@ func Serving(ctx context.Context, q store.Queryer) (bool, error) {
 
 // RecordFullBackfill records completion only for the activation the full run began on.
 func RecordFullBackfill(ctx context.Context, q execer, generation int64, durable string) error {
-	_, err := q.Exec(ctx, `update ci_lane_controls c set backfill_completed_at = clock_timestamp()
+	tag, err := q.Exec(ctx, `update ci_lane_controls c set backfill_completed_at = clock_timestamp()
 		where generation = $1 and generation = (select max(generation) from ci_lane_controls) and op = 'activate'
 		and exists (select from ci_event_positions p where p.durable = $2 and p.worker = 0 and p.stream_epoch = c.stream_epoch)`, generation, durable)
+	if err == nil && tag.RowsAffected() != 1 {
+		return fmt.Errorf("activation %d or its stream changed during the full backfill", generation)
+	}
 	return err
 }
 
@@ -44,8 +47,10 @@ func SetServing(ctx context.Context, pool *store.Pool, generation int64, event b
 	var current int64
 	var op string
 	var backed, serving bool
-	err = tx.QueryRow(ctx, `select generation, op, backfill_completed_at is not null, serving
-		from ci_lane_controls order by generation desc limit 1`).Scan(&current, &op, &backed, &serving)
+	err = tx.QueryRow(ctx, `select c.generation, c.op,
+		c.backfill_completed_at is not null and exists (
+			select from ci_event_positions p where p.durable = 'dispatch-ci' and p.worker = 0 and p.stream_epoch = c.stream_epoch
+		), c.serving from ci_lane_controls c order by c.generation desc limit 1`).Scan(&current, &op, &backed, &serving)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}

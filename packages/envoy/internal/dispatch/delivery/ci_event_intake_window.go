@@ -102,7 +102,11 @@ func (w CIWindow) recordPull(ctx context.Context, pool *store.Pool, repo string,
 		if i >= 0 && (!found || held != view.Runs[i]) {
 			run := view.Runs[i]
 			ask = func(tx pgx.Tx) error {
-				_, err := askWindowApprovalCheckRead(ctx, tx, repo, number, sha, w.ApprovalCheck.Name, run)
+				event, err := cievents.Serving(ctx, tx)
+				if err != nil || !event {
+					return err
+				}
+				_, err = askWindowApprovalCheckRead(ctx, tx, repo, number, sha, w.ApprovalCheck.Name, run)
 				return err
 			}
 		}

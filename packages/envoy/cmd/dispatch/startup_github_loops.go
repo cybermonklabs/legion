@@ -26,7 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-func (startup *startupState) startGitHubLoops() {
+func (startup *startupState) startGitHubLoops() func() {
+	stopCIPolling := func() {}
 	ctx, database, appCfg := startup.ctx, startup.database, startup.appCfg
 	boot, natsClient, gitHubCalls := startup.boot, startup.natsClient, startup.gitHubCalls
 	appCtx, mergeWindow, attributor, broker := startup.appCtx, startup.mergeWindow, startup.attributor, startup.broker
@@ -74,8 +75,17 @@ func (startup *startupState) startGitHubLoops() {
 		slog.Info("dispatch: webhook redelivery off: it needs NATS and the GitHub App private key")
 	}
 
-	if startup.reconciler != nil {
-		go startup.runLegacyCIPolling(ctx, recordGitHubRead)
+	if startup.ciPollingAvailable {
+		pollCtx, cancel := context.WithCancel(ctx)
+		stopped := make(chan struct{})
+		go func() {
+			defer close(stopped)
+			startup.runLegacyCIPolling(pollCtx, recordGitHubRead)
+		}()
+		stopCIPolling = func() {
+			cancel()
+			<-stopped
+		}
 	}
 	// GitHub sends no event when a push to the base makes a pull request's head conflict, so the
 	// webhook listener records which pull requests with a subscribed session owe a read of their
@@ -213,6 +223,7 @@ func (startup *startupState) startGitHubLoops() {
 	startup.recordGitHubRead = recordGitHubRead
 	startup.gitHubReadCopy = gitHubReadCopy
 	startup.sweeper = sweeper
+	return stopCIPolling
 }
 
 // mergeGroupCancelClient is the merge-group cancel's own App client, built through

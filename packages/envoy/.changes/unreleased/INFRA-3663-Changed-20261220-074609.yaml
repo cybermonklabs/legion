@@ -1,12 +1,9 @@
 kind: Changed
 body: |-
-  `GET /api/v1/issues/{key}/results`, `GET /api/v2/issues/{key}/checks`, the merge bot's gate and
-  the stored check states read each check CI proves from Dispatch's own CI record in Postgres
-  (`ci_check_runs`, `ci_check_suites`, `ci_workflow_runs` and the tables beside them), which only
-  the CI-lane intake (the `dispatch-ci` consumer) writes, from GitHub's `check_run`, `check_suite`,
-  `workflow_run` and `workflow_job` events, Dispatch's repairs of them and the backfill. They list
-  no check runs at GitHub, read nothing from the listener's CI bucket (`envoy_ci_state`), and ask
-  the CI reconcile for no whole read of a head (`pull_request_heads.ci_read_whole_sha`).
+  Dispatch keeps its legacy CI readers and polling on while the new intake records evidence.
+  After a full backfill, `envoy-dispatch ci-lane serve --generation N` switches the results routes,
+  stored check states and merge decisions to Dispatch's CI record and stops both legacy CI polling
+  loops. `envoy-dispatch ci-lane legacy` restores the legacy readers and loops without stopping intake.
   - A name that a gap of the record touches reads `unread` with the case `read_failed`, whatever
     its runs say, and its detail names the gap: two completed states of a run that no read of
     GitHub settled, a delivery the CI lane carried without its body, a run GitHub answered 404 or
@@ -23,8 +20,7 @@ body: |-
     Every name at a head the record holds no row of, or only commit statuses of, reads
     `read_failed` too. At the merge bot's
     gate such a name reads `record_undecided`, as before.
-  - No read answers the case `github_unreadable`. The value stays in the enums, since stored
-    `check.state_changed` events hold it.
+  - In event mode, no read answers `github_unreadable`.
   - A run Dispatch writes itself proves no check: the merge window's runs (`merge-window`,
     `Legion merge order` and `merge-bot`), `legion-verdict` by the App `DISPATCH_VERDICT_APP_ID`
     names, and the approval check that `DISPATCH_MERGE_WINDOW_APPROVAL_CHECK` names, by the App
@@ -39,10 +35,7 @@ body: |-
     one made with no mark is settled; a bind that fails marks nothing. A lane control that applies
     (an activation or a suspension) and a gap row of the CI lane, recorded by the intake's watch or
     by `envoy-dispatch ci-purge`, mark every issue with an open pull request head owed too, since
-    each changes what every head reads. The settler no longer writes
-    `pull_request_heads.ci_record_expires_at`, the delivery intake runs no CI record watch, a
-    process with no GitHub App key takes no `dispatch-ci-record-watch` hold, and Dispatch keeps no
-    merged pull request's final-head runs in `ci_merged_head_runs`.
+    each changes what every event-fed head reads.
   - Each results read writes `ci_heads_whole`, `ci_heads_not_whole`, `ci_heads_unknown` and
     `ci_heads_failed` on its request's access-log line: the heads whose record it read with no gap,
     with a gap, with no row, and whose read failed. Every GitHub call of the two routes counts under

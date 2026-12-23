@@ -13,13 +13,10 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// buildAppContext answers closeWatch, the end of the CI verify requests watch of the CI reconcile
-// pass it builds before the app context, for main to defer. ok is false for a stop during the
-// step-off boot's parent status repair, which ends the watch itself, and closeWatch is then nil.
-func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
+func (startup *startupState) buildAppContext() bool {
 	ctx, database := startup.ctx, startup.database
 	boot, built := startup.boot, startup.built
-	appCfg, natsClient, gitHubCalls := startup.appCfg, startup.natsClient, startup.gitHubCalls
+	appCfg, natsClient := startup.appCfg, startup.natsClient
 	parentStatusRule, err := api.NewParentStatusRule(poolguard.WithTransactionTracking(ctx), database.Pool, boot.ParentStatusRuleProjects)
 	if err != nil {
 		slog.Error("dispatch: read the projects of the parent status rule", "error", err)
@@ -36,25 +33,7 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	// bound with the heads it did not reach still unread for the next, so the loop's lease is
 	// free when the next pass is due. A test process can end its passes at its own give-up instead
 	// (DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE, which startGitHubLoops sets on the pass).
-	// ciInstance is filled in once serve registers this process, and each pass records its counts
-	// in ci_reconcile_passes under the id it then holds.
-	ciInstance := &registeredInstance{}
-	// The CI reconciler's writers share one verify requests watch for the process's life.
-	ciVerifyWatch := newCIVerifyWatch()
-	// The closure reads startup.exitDeadline when main's deferred call runs it, after serve sets it
-	// on the serving path; a boot return reads zero and keeps endCIVerifyWatch's 5 s cap.
-	endWatch := func() { endCIVerifyWatch(ciVerifyWatch.End, startup.exitDeadline) }
-	returned := false
-	defer func() {
-		if !returned {
-			endWatch()
-		}
-	}()
-	reconciler, err := ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, ciVerifyWatch)
-	if err != nil {
-		slog.Error("dispatch: open the CI reconcile pass", "error", err)
-		startup.exitBoot()
-	}
+	legacyAvailable := appCfg != nil && natsClient != nil
 	// Without NATS, the API cannot read CI verification stamps or determine the state of
 	// checks that use CI jobs as evidence.
 	windowRecords, settlerRecords := ciRecordReaders(natsClient)
@@ -64,7 +43,7 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 		// With NATS on and no CI reconcile pass (no App private key), no pass reads a current
 		// head again once its record expires, so the settler wakes itself at that expiry and
 		// publishes the head's state from what the bucket then holds.
-		built.CheckStatesCurrentHeadExpiry = reconciler == nil
+		built.CheckStatesCurrentHeadExpiry = !legacyAvailable
 	}
 	built.ParentStatusRule = parentStatusRule
 	built.StagedCI = true
@@ -90,7 +69,7 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 		err := releasePasses[parentStatusReleasePass].run(ctx, releaseEnv)
 		if ctx.Err() != nil {
 			slog.Info("dispatch: stopped during the parent status repair")
-			return nil, false
+			return false
 		}
 		if err != nil {
 			slog.Error("dispatch: run the parent status repair", "error", err)
@@ -105,11 +84,10 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	}
 	startup.appCtx = appCtx
 	startup.ciReconcileInterval = ciReconcileInterval
-	startup.ciInstance = ciInstance
-	startup.reconciler = reconciler
+	startup.ciInstance = &registeredInstance{}
+	startup.ciPollingAvailable = legacyAvailable
 	startup.windowRecords = windowRecords
 	// Reconciliation can retry a timed-out read; intake instead needs the envelope's deadline.
-	startup.windowReconcileRecords = windowRecords
-	returned = true
-	return endWatch, true
+	startup.windowReconcileRecords = windowRecords.BoundedHeadReads()
+	return true
 }

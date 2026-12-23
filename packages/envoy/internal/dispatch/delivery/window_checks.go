@@ -499,17 +499,9 @@ func recordLegacyWindowChecks(ctx context.Context, pool *store.Pool, e windowEnv
 	if err != nil {
 		return false, err
 	}
-	var settlement cistore.Summary
-	for name, into := range map[string]any{
-		"check_runs": &settlement.CheckRuns, "check_runs_by_app": &settlement.CheckRunsByApp,
-		"generation": &settlement.Generation, "snapshot": &settlement.Snapshot,
-		"failed": &settlement.Failed, "cancelled": &settlement.Cancelled, "statuses": &settlement.Statuses,
-	} {
-		if raw, ok := e.fields[name]; ok {
-			if err := json.Unmarshal(raw, into); err != nil {
-				return false, fmt.Errorf("window checks settlement's %s: %w", name, err)
-			}
-		}
+	settlement, err := decodeLegacyWindowSettlement(e.fields)
+	if err != nil {
+		return false, err
 	}
 	var asked bool
 	var ask func(pgx.Tx) error
@@ -517,6 +509,10 @@ func recordLegacyWindowChecks(ctx context.Context, pool *store.Pool, e windowEnv
 		if i := slices.IndexFunc(settlement.CheckRuns, func(run cistore.CheckRunRef) bool { return run.Name == check.Name }); i >= 0 {
 			ref := settlement.CheckRuns[i]
 			ask = func(tx pgx.Tx) (err error) {
+				event, err := cievents.Serving(ctx, tx)
+				if err != nil || event {
+					return err
+				}
 				asked, err = askWindowApprovalCheckRead(ctx, tx, e.repo, number, e.p["sha"], check.Name,
 					cievents.RunRef{ID: int64(ref.ID), Name: ref.Name, Conclusion: ref.Conclusion})
 				return err
@@ -525,6 +521,22 @@ func recordLegacyWindowChecks(ctx context.Context, pool *store.Pool, e windowEnv
 	}
 	wrote, err := recordLegacyWindowObservation(ctx, pool, e.repo, number, e.p["sha"], settlement, ask)
 	return wrote || asked && err == nil, err
+}
+
+func decodeLegacyWindowSettlement(fields map[string]json.RawMessage) (cistore.Summary, error) {
+	var settlement cistore.Summary
+	for name, into := range map[string]any{
+		"check_runs": &settlement.CheckRuns, "check_runs_by_app": &settlement.CheckRunsByApp,
+		"generation": &settlement.Generation, "snapshot": &settlement.Snapshot,
+		"failed": &settlement.Failed, "cancelled": &settlement.Cancelled, "statuses": &settlement.Statuses,
+	} {
+		if raw, ok := fields[name]; ok {
+			if err := json.Unmarshal(raw, into); err != nil {
+				return cistore.Summary{}, fmt.Errorf("window checks settlement's %s: %w", name, err)
+			}
+		}
+	}
+	return settlement, nil
 }
 
 // commitWindowObservation commits tx, an observation's transaction, which holds the head's

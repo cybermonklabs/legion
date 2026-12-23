@@ -113,7 +113,7 @@ func seedWindowLanePull(t *testing.T, ctx context.Context, pool *store.Pool, win
 func windowViewRow(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, sha string) (cievents.WindowChecks, bool) {
 	t.Helper()
 	var raw []byte
-	err := pool.QueryRow(ctx, `select settlement from pull_request_window_checks where repo = $1 and number = $2 and head_sha = $3`,
+	err := pool.QueryRow(ctx, `select settlement from pull_request_event_window_checks where repo = $1 and number = $2 and head_sha = $3`,
 		repo, number, sha).Scan(&raw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return cievents.WindowChecks{}, false
@@ -181,7 +181,7 @@ func TestTheCIIntakeRecordsTheWindowViewOfEachOpenWindowHeadItsBatchChanged(t *t
 		return n, n > 0
 	})
 	var rows int
-	if err := r.pool.QueryRow(ctx, `select count(*) from pull_request_window_checks`).Scan(&rows); err != nil {
+	if err := r.pool.QueryRow(ctx, `select count(*) from pull_request_event_window_checks`).Scan(&rows); err != nil {
 		t.Fatal(err)
 	}
 	if rows != 1 || journal != 1 {

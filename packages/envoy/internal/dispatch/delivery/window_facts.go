@@ -123,6 +123,13 @@ func windowChecksCauseKey(head string) string {
 	return mergewindow.UnreadChecks + "@" + head
 }
 
+func windowChecksSourceCauseKey(head string, legacy bool) string {
+	if legacy {
+		return windowChecksCauseKey(head)
+	}
+	return "event-checks@" + head
+}
+
 // windowApprovalCheckRead is the reconcile's stored approval check read, nil where it found none.
 type windowApprovalCheckRead struct {
 	head, name string
@@ -984,8 +991,7 @@ const unconfirmedApproval = `exists (select from pull_request_reviews r
 // facts are its current head's: the checks of the head row's head
 // (pull_request_window_checks), each check's result there from the view the row keeps
 // (windowCheckLists), with that head's checks unread while its last CI read failed or found none,
-// or while the row holds a view an older build took from the listener's record
-// (windowOlderChecksView), the queue place unread while a queue move waits for a read of the queue, and
+// or found none, the queue place unread while a queue move waits for a read of the queue, and
 // GitHub's mergeable answer only where it was given at the head row's head and base. The
 // reconcile's last read of the approval check comes as stored, for windowApprovalCheck to take
 // at the current head alone. The reviews leave out every approval no writers-only read returned.
@@ -1017,7 +1023,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 			&p.Head.CheckedAt, &p.LinkReadOwed, &factsHead, &f.Draft, &f.Queued, &f.QueueHead, &queueWaits,
 			&f.queueStay,
 			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &causes, &p.cross, &p.closedRead, &f.Mergeable, &mergeableReadAt,
-			&checksHead, &settlement, &checksUnread, &p.linkedFrom, &p.claimIssue, &p.claimDeclared,
+			&checksHead, &settlement, &checksUnread, &f.EventCIEvidence, &p.linkedFrom, &p.claimIssue, &p.claimDeclared,
 			&checkHead, &checkName, &checkRun, &checkApp, &checkConclusion, &checkCompleted, &f.approvalCheckAnswered, &f.ReviewDecision); err != nil {
 			return p, err
 		}
@@ -1043,41 +1049,33 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 				f.approvalCheck.run = run
 			}
 		}
-	if checksHead != nil {
-		f.ChecksHead = *checksHead
-		var origin struct{ Source string `json:"source"` }
-		if err := json.Unmarshal(settlement, &origin); err != nil {
-			return p, fmt.Errorf("read the checks of #%d at %s: %w", p.Head.Number, *checksHead, err)
-		}
-		if origin.Source != cievents.WindowSourceLane {
-			var view cistore.Summary
-			if err := json.Unmarshal(settlement, &view); err != nil {
-				return p, fmt.Errorf("read the legacy checks of #%d at %s: %w", p.Head.Number, *checksHead, err)
-			}
-			f.FailedChecks, f.PassedChecks, f.RunningChecks, f.SuccessfulChecks = windowCheckResults(view)
-			f.CheckRuns = legacyWindowCheckRuns(view)
-			f.StatusContexts = windowStatusContexts(view)
-			for _, run := range view.CheckRuns {
-				f.checkRuns = append(f.checkRuns, cievents.RunRef{ID: int64(run.ID), Name: run.Name, Conclusion: run.Conclusion})
-			}
-		} else {
-			f.EventCIEvidence = true
-			var view cievents.WindowChecks
-			if err := json.Unmarshal(settlement, &view); err != nil {
-				return p, fmt.Errorf("read the checks of #%d at %s: %w", p.Head.Number, *checksHead, err)
-			}
+		if checksHead != nil {
 			f.ChecksHead = *checksHead
-			f.FailedChecks, f.PassedChecks, f.RunningChecks, f.SuccessfulChecks = windowCheckLists(view)
-			f.CheckRuns = windowPullRequestCheckRuns(view)
-			f.checkRuns = view.Runs
-			if len(view.NotPassed) > 0 {
+			if f.EventCIEvidence {
+				var view cievents.WindowChecks
+				if err := json.Unmarshal(settlement, &view); err != nil {
+					return p, fmt.Errorf("read event checks of #%d at %s: %w", p.Head.Number, *checksHead, err)
+				}
+				f.FailedChecks, f.PassedChecks, f.RunningChecks, f.SuccessfulChecks = windowCheckLists(view)
+				f.CheckRuns = windowPullRequestCheckRuns(view)
+				f.checkRuns = view.Runs
 				f.NotPassedChecks = view.NotPassed
+			} else {
+				var view cistore.Summary
+				if err := json.Unmarshal(settlement, &view); err != nil {
+					return p, fmt.Errorf("read legacy checks of #%d at %s: %w", p.Head.Number, *checksHead, err)
+				}
+				f.FailedChecks, f.PassedChecks, f.RunningChecks, f.SuccessfulChecks = windowCheckResults(view)
+				f.CheckRuns = legacyWindowCheckRuns(view)
+				f.StatusContexts = windowStatusContexts(view)
+				for _, run := range view.CheckRuns {
+					f.checkRuns = append(f.checkRuns, cievents.RunRef{ID: int64(run.ID), Name: run.Name, Conclusion: run.Conclusion})
+				}
 			}
 		}
-	}
 		if checksUnread {
 			f.Unread = append(f.Unread, mergewindow.UnreadChecks)
-			if cause := causes[windowChecksCauseKey(p.Head.HeadSHA)]; cause != "" {
+			if cause := causes[windowChecksSourceCauseKey(p.Head.HeadSHA, !f.EventCIEvidence)]; cause != "" {
 				f.addCause(mergewindow.UnreadChecks, cause)
 			}
 		}
@@ -1172,7 +1170,7 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 				when f.mergeable_head = h.head_sha and f.mergeable_base_ref = h.base_ref then $4::text
 				else $5::text
 			end, f.mergeable_read_at,
-			c.head_sha, c.settlement, coalesce(c.unread, true),
+			c.head_sha, c.settlement, coalesce(c.unread, true), mode.serving,
 			` + linkedFrom + `, ` + claim + `,
 			f.approval_check_head, f.approval_check_name, f.approval_check_run_id, f.approval_check_app_id,
 			f.approval_check_conclusion, f.approval_check_completed_at,
@@ -1182,13 +1180,7 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 		left join pull_request_window_facts f on f.repo = $1 and f.number = h.number
 		left join merge_window_repositories w on w.repo = f.repo
 		cross join ci_lane_serving mode
-		left join lateral (
-			select head_sha, settlement, unread from pull_request_window_checks
-			where not mode.serving and repo = $1 and number = h.number and head_sha = h.head_sha
-			union all
-			select head_sha, settlement, unread from pull_request_event_window_checks
-			where mode.serving and repo = $1 and number = h.number and head_sha = h.head_sha
-		) c on true
+		left join pull_request_serving_window_checks c on c.repo = $1 and c.number = h.number and c.head_sha = h.head_sha
 		where lower(h.repo) = lower($1) and h.state = 'open' order by h.number`
 }
 
