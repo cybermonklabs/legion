@@ -294,8 +294,8 @@ case "$mode" in
     # (`dispatch-browser / shard-share (1)` and `dispatch-browser-pr / shard-share (1)`, under an
     # outer job's name or not), so the caller is read as a whole segment. A segment that merely
     # starts with the caller's id is another caller's,
-    # `dispatch-browser-pr` being no `dispatch-browser`. After the caller's segment, the rest of the
-    # name must be one of this workflow's nine jobs, with a complete anchored suffix.
+    # `dispatch-browser-pr` being no `dispatch-browser`. Match the whole job name after the caller
+    # segment so that a different job with the same prefix does not enter these readings.
     #
     # `shard-share (3)` becomes `shard-3` and `alone-share (webkit-alone)` becomes `alone-webkit-alone`.
     # `multiprocess`, `verified-github`, `multiprocess-witness`, `embedder`, `visual` and `merge` are
