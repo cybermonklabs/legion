@@ -52,7 +52,7 @@ private theorem noWorkReady (merge : OpaqueMerge.State) (clock epoch : Nat) (dut
   intro ready
   cases duty with
   | deliver id => obtain ⟨_, _, found, _⟩ := ready; cases found
-  | commit i req => obtain ⟨_, _, _, _, _, _, _, _, decision, _⟩ := ready; cases decision
+  | commit id decision => obtain ⟨_, _, _, _, _, _, authored, _⟩ := ready; cases authored
 
 attribute [local simp] DaemonTimed DaemonHandler DispatchTimed DispatchHandler
 

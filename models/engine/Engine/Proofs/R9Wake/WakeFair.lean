@@ -254,7 +254,10 @@ theorem tailTemporal (merge : OpaqueMerge.State) : Temporal (tail merge) := by
   have attached (n : Nat) : ((tail merge).state n).modeIssue = none := (tailFrame merge n).unattached
   refine temporalOfServices (nativeServices merge) ?_ (tailSender merge) (tailDuty merge)
     (fun n => (attached n).trans (attached 0).symm) (tailClock merge) ?_
-  · exact advancingDrainEpochsCoverScopedServices (tail merge) attached (tailEpochs merge)
+  · apply advancingDrainEpochsCoverScopedServices (tail merge) attached (tailEpochs merge)
+    intro n obligation
+    change (NativeDrain.world ((tail merge).state n).fleet).agents.decisions obligation = none
+    rw [(tailFrame merge n).fleet] <;> rfl
   · intro n episode release
     change ((tail merge).state n).fleet.fleet.release = _ at release
     rw [(tailFrame merge n).fleet] at release

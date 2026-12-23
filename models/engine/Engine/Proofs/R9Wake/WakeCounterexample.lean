@@ -64,6 +64,24 @@ private theorem noLegacy (merge : OpaqueMerge.State) (n : Nat) (late : 24 ≤ n)
   rw [legacy] at phase
   split at phase <;> cases phase
 
+private theorem noJointAvailability (merge : OpaqueMerge.State) :
+    ¬ JointWakeAvailability (run merge) 24 key 2 := by
+  intro available
+  have each (m : Nat) (later : 24 ≤ m) : WakeRunnable (run merge) 24 m key 2 := by
+    obtain ⟨_, answer, held, _, _, quiet, _⟩ := keepsWakeDebt merge m later
+    obtain ⟨_, _, initialHeld, _, _, _, _⟩ := keepsWakeDebt merge 24 (by decide)
+    obtain ⟨res, member, belongs, _⟩ := initialHeld
+    refine ⟨later, ⟨res, belongs, ?_⟩, answer, held, quiet, ?_⟩
+    · intro j after _
+      obtain ⟨wait, _, _, _, _, _, sameSlot⟩ := keepsWakeDebt merge j after
+      exact ⟨CurrentWait.registered wait, sameSlot.symm ▸ member⟩
+    · intro j after _ handoff
+      obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, legacy, _⟩ := handoff
+      exact noLegacy merge j after legacy
+  obtain ⟨m, later, _, owns, online⟩ := available 24 (by decide)
+    (fun k after => ⟨k, Nat.le_refl _, each k after⟩) 24 (by decide)
+  exact noJointWake merge m later ⟨owns, online⟩
+
 /-- Actual tracked boot and outside inputs, followed by a fair infinite run.
 Dispatch aborts each switch, and the daemon reconnects in every round. The
 same answered ask keeps its debt and held slot, but no native wake, legacy
@@ -76,11 +94,12 @@ theorem fairWakeNeedsJointAvailability (merge : OpaqueMerge.State) :
         (fleet (r.state n)).occupied = (fleet (r.state 24)).occupied) ∧
       (∀ n ≥ 24, ¬ (RuleRunner.nativeDeciderOwns (r.state n).native.drain (timed (r.state n)) key ∧
         ∀ c, (r.state n).gap = some c → c.connected = true)) ∧
+      (¬ JointWakeAvailability r 24 key 2) ∧
       ¬ ∃ m ≥ 24, IssueReplaced r m key ∨ LegacyWakeHandoff r 24 m key 2 ∨
         Seen r m (.base (.engine (.engine (.wakePersonWait key.issue)))) := by
   refine ⟨run merge, WakeInputs.inputs, WakeRun.boots merge,
     WakeRun.temporal merge (WakeFair.tailTemporal merge), WakeInputs.causalInputs merge,
-    keepsWakeDebt merge, noJointWake merge, ?_⟩
+    keepsWakeDebt merge, noJointWake merge, noJointAvailability merge, ?_⟩
   refine disjointWakeCutsRefuteProgress (run merge) 24 key 2 {} ?_ ?_
     (noReplacement merge) (noLegacy merge) ?_
   · intro n late

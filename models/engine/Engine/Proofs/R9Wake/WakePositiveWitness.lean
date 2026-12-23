@@ -141,17 +141,26 @@ theorem connectedAnsweredWaitActuallyWakes (merge : OpaqueMerge.State) :
   refine ⟨r, _, WakePositive.comesOnline merge, owns, ⟨_, rfl, rfl⟩, ?_⟩
   have retained (m : Nat) (_ : 0 ≤ m)
       (prior : ∀ j, 0 ≤ j → j < m → ¬ Seen r j (.base (.engine (.engine (.wakePersonWait 0))))) :
-      CurrentWait (r.state m) WakeFirstDrain.key 2 ∧
+      RegisteredWait (r.state m) WakeFirstDrain.key 2 ∧
       (world (r.state m)).dispatch.personAnswers 2 = some () ∧
       (fleet (r.state m)).hasAdmittedSlot WakeFirstDrain.key ∧
       (fleet (r.state m)).occupied = (fleet (r.state 0)).occupied := by
     cases m with
     | zero =>
       obtain ⟨waiting, answered, held, _, _⟩ := trackedAnsweredBootCut merge
-      exact ⟨waiting, answered, held, rfl⟩
+      exact ⟨CurrentWait.registered waiting, answered, held, rfl⟩
+    | succ m => exact (prior 0 (Nat.le_refl _) (Nat.zero_lt_succ m) rfl).elim
+  have source : ∃ owed record, record.key = WakeFirstDrain.key ∧
+      ∀ m ≥ 0, (∀ j, 0 ≤ j → j < m → ¬ Seen r j (.base (.engine (.engine (.wakePersonWait 0))))) →
+        (r.state m).native.duties.sources owed = some (.answer 2, WakeFirstDrain.key) ∧
+        (world (r.state m)).dispatch.obligations owed = some record := by
+    refine ⟨4, ⟨WakeFirstDrain.key, 0, 1⟩, rfl, ?_⟩
+    intro m _ prior
+    cases m with
+    | zero => exact ⟨rfl, rfl⟩
     | succ m => exact (prior 0 (Nat.le_refl _) (Nat.zero_lt_succ m) rfl).elim
   obtain ⟨m, _, exactWake⟩ := recurringJointWakeSelects r 0 WakeFirstDrain.key 2
-    (WakePositive.wakeService merge) retained (by intro _ bad; cases bad)
+    (WakePositive.wakeService merge) retained source (by intro _ bad; cases bad)
     (fun never => (never 0 (Nat.le_refl _) rfl).elim)
   exact ⟨m, exactWake⟩
 
