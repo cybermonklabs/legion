@@ -2191,31 +2191,31 @@
 ["packages/contracts/src/log-text.test.ts","isHttpUrl","\"ya29.a0-pasted-token\" is false"]	300
 ["packages/contracts/src/log-text.test.ts","requestForText","from \"HTTP://Dispatch.Test/base\", \"http://dispatch.test/base/api/v1/issues/resolve?ref=owner%2Frepo%2312\" prints as \"HTTP://Dispatch.Test/base/api/v1/issues/resolve?ref=owner%2Frepo%2312\""]	300
 ["packages/contracts/src/log-text.test.ts","requestForText","from \"http://dispatch.test\", \"http://dispatch.test/api/v1/issues?project=DSP&limit=2\" prints as \"http://dispatch.test/api/v1/issues?project=DSP&limit=2\""]	300
-["packages/contracts/src/log-text.test.ts","requestForText","from \"http://dispatch.test\", \"http://elsewhere.example/TAIL7c1e0b\" prints as the base's phrase"]	300
-["packages/contracts/src/log-text.test.ts","requestForText","from \"http://host\", \"http://hostile.example/TAIL7c1e0b\" prints as the base's phrase"]	300
-["packages/contracts/src/log-text.test.ts","requestForText","from \"http://user:p@ssw0rdTAIL7c1e0b\", \"http://user:p@ssw0rdTAIL7c1e0b/api/v1/x\" prints as the base's phrase"]	300
-["packages/contracts/src/log-text.test.ts","requestForText","from \"http://user:pwTAIL7c1e0b@dispatch.test\", \"http://user:pwTAIL7c1e0b@dispatch.test/api/v1/x\" prints as the base's phrase"]	300
+["packages/contracts/src/log-text.test.ts","requestForText","unsafe request case 0 prints as the base's phrase"]	300
+["packages/contracts/src/log-text.test.ts","requestForText","unsafe request case 1 prints as the base's phrase"]	300
+["packages/contracts/src/log-text.test.ts","requestForText","unsafe request case 2 prints as the base's phrase"]	300
+["packages/contracts/src/log-text.test.ts","requestForText","unsafe request case 3 prints as the base's phrase"]	300
 ["packages/contracts/src/log-text.test.ts","urlForText","\"HTTPS://Dispatch.Example:443/base_path/v1-x.y~z\" prints as written"]	300
 ["packages/contracts/src/log-text.test.ts","urlForText","\"http://127.0.0.1:8766/api\" prints as written"]	300
 ["packages/contracts/src/log-text.test.ts","urlForText","\"http://[::1]:8080\" prints as written"]	300
 ["packages/contracts/src/log-text.test.ts","urlForText","\"http://localhost\" prints as written"]	300
-["packages/contracts/src/log-text.test.ts","urlForText","\"https://TAIL7c1e0b_x.example\" (a host that is no DNS name) prints as its setting's phrase alone"]	300
-["packages/contracts/src/log-text.test.ts","urlForText","\"https://[fe80::1%25eth0TAIL7c1e0b]\" (an IPv6 zone) prints as its setting's phrase alone"]	300
-["packages/contracts/src/log-text.test.ts","urlForText","\"https://broker.example/a bTAIL7c1e0b\" (a space) prints as its setting's phrase alone"]	300
-["packages/contracts/src/log-text.test.ts","urlForText","\"https://broker.example/a%2FTAIL7c1e0b\" (an escape in the path) prints as its setting's phrase alone"]	300
-["packages/contracts/src/log-text.test.ts","urlForText","\"https://broker.example/callback#access_token=TAIL7c1e0b\" (a fragment) prints as its setting's phrase alone"]	300
-["packages/contracts/src/log-text.test.ts","urlForText","\"https://broker.example/v1/token?access_token=TAIL7c1e0b\" (a query) prints as its setting's phrase alone"]	300
-["packages/contracts/src/log-text.test.ts","urlForText","\"https://broker.example:99999TAIL7c1e0b\" (a port past five digits) prints as its setting's phrase alone"]	300
 ["packages/contracts/src/log-text.test.ts","urlForText","\"https://dispatch.example/\" prints as written"]	300
 ["packages/contracts/src/log-text.test.ts","urlForText","\"https://dispatch.example\" prints as written"]	300
-["packages/contracts/src/log-text.test.ts","urlForText","\"https://tok#enTAIL7c1e0b@broker.example\" (a '#' in user info) prints as its setting's phrase alone"]	300
-["packages/contracts/src/log-text.test.ts","urlForText","\"https://tok?enTAIL7c1e0b@broker.example\" (a '?' in user info) prints as its setting's phrase alone"]	300
-["packages/contracts/src/log-text.test.ts","urlForText","\"https://user:p%40ssTAIL7c1e0b@broker.example\" (an escape in user info) prints as its setting's phrase alone"]	300
-["packages/contracts/src/log-text.test.ts","urlForText","\"https://user:p@ssw0rdTAIL7c1e0b\" (an '@' in a password, no host) prints as its setting's phrase alone"]	300
-["packages/contracts/src/log-text.test.ts","urlForText","\"https://user:pwTAIL7c1e0b@broker.example\" (user info) prints as its setting's phrase alone"]	300
-["packages/contracts/src/log-text.test.ts","urlForText","\"https://user\\\\pTAIL7c1e0b@broker.example\" (a backslash in user info) prints as its setting's phrase alone"]	300
-["packages/contracts/src/log-text.test.ts","urlForText","\"nats://broker.example/TAIL7c1e0b\" (another scheme) prints as its setting's phrase alone"]	300
-["packages/contracts/src/log-text.test.ts","urlForText","\"ya29.a0-pasted-TAIL7c1e0b\" (no URL at all) prints as its setting's phrase alone"]	300
+["packages/contracts/src/log-text.test.ts","urlForText","a '#' in user info prints as its setting's phrase alone"]	300
+["packages/contracts/src/log-text.test.ts","urlForText","a '?' in user info prints as its setting's phrase alone"]	300
+["packages/contracts/src/log-text.test.ts","urlForText","a backslash in user info prints as its setting's phrase alone"]	300
+["packages/contracts/src/log-text.test.ts","urlForText","a fragment prints as its setting's phrase alone"]	300
+["packages/contracts/src/log-text.test.ts","urlForText","a host that is no DNS name prints as its setting's phrase alone"]	300
+["packages/contracts/src/log-text.test.ts","urlForText","a port past five digits prints as its setting's phrase alone"]	300
+["packages/contracts/src/log-text.test.ts","urlForText","a query prints as its setting's phrase alone"]	300
+["packages/contracts/src/log-text.test.ts","urlForText","a space prints as its setting's phrase alone"]	300
+["packages/contracts/src/log-text.test.ts","urlForText","an '@' in a password, no host prints as its setting's phrase alone"]	300
+["packages/contracts/src/log-text.test.ts","urlForText","an IPv6 zone prints as its setting's phrase alone"]	300
+["packages/contracts/src/log-text.test.ts","urlForText","an escape in the path prints as its setting's phrase alone"]	300
+["packages/contracts/src/log-text.test.ts","urlForText","an escape in user info prints as its setting's phrase alone"]	300
+["packages/contracts/src/log-text.test.ts","urlForText","another scheme prints as its setting's phrase alone"]	300
+["packages/contracts/src/log-text.test.ts","urlForText","no URL at all prints as its setting's phrase alone"]	300
+["packages/contracts/src/log-text.test.ts","urlForText","user info prints as its setting's phrase alone"]	300
 ["packages/contracts/src/sha256.test.ts","digests every length as node:crypto's SHA-256 does"]	300
 ["packages/contracts/src/step-answers.test.ts","a record with no answers key reads unknown, and one with no set_model key names none"]	300
 ["packages/contracts/src/step-answers.test.ts","a run that has not ended reads running, whatever answers it holds"]	300

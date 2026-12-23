@@ -15,8 +15,56 @@ HEADER = "public_target\trunner\tcase_id\tcap_seconds\tfrom"
 CHECKER = "//bazel/casecap:check"
 GO_WRAPPER = "//bazel/go:wrapper.sh"
 SEED_COMMIT = "7a2ab6a57357e8ab3cd229889a93718950ebc7fd"
-SEED_BLOB = "db8e604ee0656a567b550c5d6328df7147b96aa0"
+SEED_BLOB = "e96c68d5f58c8fd4e267d33404112597deb3fb89"
 DEFAULT = 60
+FRAGMENTS = "bazel/casecap/fragments/"
+FRAGMENT_LABEL = "//bazel/casecap/fragments:"
+CHECK_PATH = "bazel/casecap/graph.py"
+
+
+def changed_paths(base, root):
+    words = (
+        subprocess.check_output(
+            ["git", "diff", "--name-status", "--no-renames", "-z", base, "--"], cwd=root
+        )
+        .decode()
+        .rstrip("\0")
+        .split("\0")
+    )
+    return dict(zip(words[1::2], words[::2], strict=True)) if words != [""] else {}
+
+
+def scan_scope(changes, adopted):
+    """Content edits with stable paths cannot change the declared cap graph."""
+    if not adopted:
+        return None
+    fragments = set()
+    for path, status in changes.items():
+        if path.startswith(FRAGMENTS) and path.endswith(".tsv"):
+            fragments.add(FRAGMENT_LABEL + path.removeprefix(FRAGMENTS))
+        elif path == str(EXCEPTIONS):
+            continue  # Compare the targets with changed rows.
+        elif (
+            status != "M"
+            or path.endswith((".bzl", ".sh", ".bash", ".bazelrc"))
+            or path.rsplit("/", 1)[-1]
+            in {
+                "BUILD",
+                "BUILD.bazel",
+                "MODULE.bazel",
+                "REPO.bazel",
+                "WORKSPACE",
+                "WORKSPACE.bazel",
+                "package.json",
+                "bun.lock",
+                "bunfig.toml",
+                ".bazelrc",
+            }
+            or path.startswith(("bazel/", ".github/workflows/"))
+        ):
+            return None
+    return fragments
+
 
 Key = tuple[str, str, str]
 
@@ -62,10 +110,14 @@ def key(label, runner, parts):
     return label, runner, compact(parts)
 
 
-def read_rows(content, source):
+def read_rows(content, source, *, labels=None):
     rows = {}
     previous = None
-    for number, line in enumerate(content.decode().split("\n"), 1):
+    prefixes = {label.encode() for label in labels} if labels is not None else None
+    for number, raw in enumerate(content.split(b"\n"), 1):
+        if prefixes is not None and raw.partition(b"\t")[0] not in prefixes:
+            continue
+        line = raw.decode()
         if not line or (number == 1 and line == HEADER):
             continue
         try:
@@ -145,7 +197,16 @@ def trusted_rows(base, files):
         return read_rows(
             candidate.read_bytes(), f"{base}:{EXCEPTIONS}"
         ), f"change base {base}"
-    if not SEED_COMMIT or not SEED_BLOB or (files / "bazel/casecap/graph.py").is_file():
+    if (files / CHECK_PATH).is_file():
+        recorded = subprocess.run(
+            ["git", "show", f"{base}:{EXCEPTIONS}"], capture_output=True, check=False
+        )
+        if recorded.returncode:
+            raise ValueError(
+                f"comparison UNKNOWN: change base {base} has no {EXCEPTIONS}"
+            )
+        return read_rows(recorded.stdout, f"{base}:{EXCEPTIONS}"), f"change base {base}"
+    if not SEED_COMMIT or not SEED_BLOB:
         raise ValueError(f"comparison UNKNOWN: change base {base} has no {EXCEPTIONS}")
     ancestor = subprocess.run(
         ["git", "merge-base", "--is-ancestor", SEED_COMMIT, base],
@@ -286,7 +347,7 @@ def declared_fragment(graph, label, chain, runner, prefix):
     return fragment
 
 
-def declarations(graph, ceilings, head, root, problems):
+def declarations(graph, ceilings, head, root, problems, *, changed_fragments=None):
     remaining = defaultdict(dict)
     for (label, runner, case), row in head.items():
         remaining[label, runner][case] = row.cap
@@ -295,7 +356,9 @@ def declarations(graph, ceilings, head, root, problems):
     all_tests = set(graph.tests())
     fixtures = rig_binaries(graph)
     for label, ceiling in ceilings.items():
-        if label in fixtures:
+        # The wrapper inventory checks that every ci-inner has an owner, including
+        # source-only fixtures held through a filegroup rather than direct public data.
+        if label in fixtures or "ci-inner" in graph.values(label, "tags"):
             continue
         try:
             chain = route(graph, label)
@@ -352,6 +415,8 @@ def declarations(graph, ceilings, head, root, problems):
             f"{label}: stale {runner} exceptions without a matching public action"
         )
     for file in sorted(graph.dependents.keys() - fragments.keys()):
+        if changed_fragments is not None and file not in changed_fragments:
+            continue
         if file.startswith("//bazel/casecap/fragments:") and file.endswith(".tsv"):
             for reader in sorted(transitive_readers(graph, file) & all_tests):
                 problems.append(f"{reader}: reaches unassigned cap fragment {file}")
@@ -380,17 +445,67 @@ def transitive_readers(graph, file):
     return reached
 
 
-def check(graph, root, ceilings, base, files, problems):
+def check(graph, root, ceilings, base, files, problems, *, changes=None):
     try:
-        head = read_rows((root / EXCEPTIONS).read_bytes(), EXCEPTIONS)
-        defaults = declarations(graph, ceilings, head, root, problems)
-        if base:
-            before, source = trusted_rows(base, files)
-            compare(head, before, defaults, problems)
-            print(f"test case ratchet: compared {len(head)} exceptions with {source}")
-        else:
-            print(
-                "test case ratchet: comparison UNKNOWN (no change base). Checked head declarations and exceptions only."
+        adopted = bool(base and (files / CHECK_PATH).is_file())
+        if adopted and not (root / EXCEPTIONS).is_file():
+            raise ValueError(f"missing {EXCEPTIONS}")
+        changes = (
+            changed_paths(base, root) if adopted and changes is None else changes or {}
+        )
+        scope = scan_scope(changes, adopted)
+        central_changed = str(EXCEPTIONS) in changes
+        if scope == set() and not central_changed:
+            print(f"test case ratchet: no cap inputs changed from {base}")
+            return
+        if scope is None:
+            head = read_rows((root / EXCEPTIONS).read_bytes(), EXCEPTIONS)
+            defaults = declarations(graph, ceilings, head, root, problems)
+            if base:
+                before, source = trusted_rows(base, files)
+                compare(head, before, defaults, problems)
+                print(
+                    f"test case ratchet: compared {len(head)} exceptions with {source}"
+                )
+            else:
+                print(
+                    "test case ratchet: comparison UNKNOWN (no change base). Checked head declarations and exceptions only."
+                )
+            return
+
+        affected = set()
+        for fragment in scope:
+            package, _, name = (
+                fragment.removeprefix(FRAGMENT_LABEL)
+                .removesuffix(".tsv")
+                .rpartition("/")
             )
-    except (OSError, ValueError) as error:
+            affected.add(f"//{package}:{name}")
+            affected.update(transitive_readers(graph, fragment) & ceilings.keys())
+        if central_changed:
+            head = read_rows((root / EXCEPTIONS).read_bytes(), EXCEPTIONS)
+            before, _ = trusted_rows(base, files)
+            affected.update(
+                key[0]
+                for key in head.keys() | before.keys()
+                if head.get(key) != before.get(key)
+            )
+        else:
+            head = read_rows(
+                (root / EXCEPTIONS).read_bytes(), EXCEPTIONS, labels=affected
+            )
+        defaults = declarations(
+            graph,
+            {label: ceilings[label] for label in affected & ceilings.keys()},
+            {key: row for key, row in head.items() if key[0] in affected},
+            root,
+            problems,
+            changed_fragments=scope,
+        )
+        if central_changed:
+            compare(head, before, defaults, problems)
+        print(
+            f"test case ratchet: checked {len(affected)} changed actions against {base}"
+        )
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
         problems.append(str(error))

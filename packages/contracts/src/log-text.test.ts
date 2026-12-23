@@ -46,7 +46,7 @@ describe("urlForText", () => {
     [`nats://broker.example/${TAIL}`, "another scheme"],
     [`https://${TAIL}_x.example`, "a host that is no DNS name"],
     [`https://[fe80::1%25eth0${TAIL}]`, "an IPv6 zone"],
-  ])("%p (%s) prints as its setting's phrase alone", (url) => {
+  ].map(([url, description]) => [description, url]))("%s prints as its setting's phrase alone", (_description, url) => {
     expect(isCleanUrl(url)).toBe(false);
     const shown = urlForText(url, "AGENT_SECRETS_URL");
     expect(shown).toBe(phrase("AGENT_SECRETS_URL"));
@@ -77,7 +77,7 @@ describe("requestForText", () => {
     [`http://user:p@ssw0rd${TAIL}`, `http://user:p@ssw0rd${TAIL}/api/v1/x`],
     ["http://dispatch.test", `http://elsewhere.example/${TAIL}`],
     ["http://host", `http://hostile.example/${TAIL}`],
-  ])("from %p, %p prints as the base's phrase", (base, url) => {
+  ])("unsafe request case %# prints as the base's phrase", (base, url) => {
     const shown = requestForText(base, url, "the configured Dispatch URL");
     expect(shown).toBe(phrase("the configured Dispatch URL"));
     expect(shown.toLowerCase()).not.toContain(TAIL.toLowerCase());

@@ -341,11 +341,7 @@ def check(graph, scratch, *, check_cases=None):
                 "test size ratchet: comparison UNKNOWN (no change base). Checked head declarations and exceptions only."
             )
         else:
-            extra = (
-                ("bazel/test-case-exceptions.tsv", "bazel/casecap/graph.py")
-                if check_cases
-                else ()
-            )
+            extra = ("bazel/casecap/graph.py",) if check_cases else ()
             files = files_at(base, scratch, extra) if extra else files_at(base, scratch)
         if base and head is not None and caps is not None:
             old_caps = limits(files / RC)

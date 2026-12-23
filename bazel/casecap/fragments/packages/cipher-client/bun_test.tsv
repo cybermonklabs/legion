@@ -195,13 +195,13 @@
 ["packages/cipher-client/src/__tests__/environment.test.ts","a pod role trades with its own agent-secrets key"]	300
 ["packages/cipher-client/src/__tests__/environment.test.ts","a process that turns the person trade off is refused a device login's trade"]	300
 ["packages/cipher-client/src/__tests__/environment.test.ts","a role key that cannot be read or parsed refuses the trade, naming AGENT_SECRETS_KEY_DIR and not the path"]	300
-["packages/cipher-client/src/__tests__/environment.test.ts","an AGENT_SECRETS_URL of \"canary-pasted-into-the-broker-url\" is refused naming the variable alone"]	300
-["packages/cipher-client/src/__tests__/environment.test.ts","an AGENT_SECRETS_URL of \"https://u:canary-pw-7c1e@broker.example:99999\" is refused naming the variable alone"]	300
-["packages/cipher-client/src/__tests__/environment.test.ts","an AGENT_SECRETS_URL of \"nats://broker.example:4222\" is refused naming the variable alone"]	300
 ["packages/cipher-client/src/__tests__/environment.test.ts","an identity named with its variables missing is refused naming them"]	300
 ["packages/cipher-client/src/__tests__/environment.test.ts","device-login is an identity of its own, named with its variables"]	300
 ["packages/cipher-client/src/__tests__/environment.test.ts","each identity is read from its own variables"]	300
 ["packages/cipher-client/src/__tests__/environment.test.ts","github-actions names its variables, never the URL or the token"]	300
+["packages/cipher-client/src/__tests__/environment.test.ts","invalid AGENT_SECRETS_URL case 0 names the variable alone"]	300
+["packages/cipher-client/src/__tests__/environment.test.ts","invalid AGENT_SECRETS_URL case 1 names the variable alone"]	300
+["packages/cipher-client/src/__tests__/environment.test.ts","invalid AGENT_SECRETS_URL case 2 names the variable alone"]	300
 ["packages/cipher-client/src/__tests__/environment.test.ts","the projects a person's trade names are AGENT_SECRETS_PROJECTS, read by the broker's grammar"]	300
 ["packages/cipher-client/src/__tests__/environment.test.ts","the session a trade writes under is the caller's own, and the variable's where it has none"]	300
 ["packages/cipher-client/src/__tests__/github-actions-identity.test.ts","a refusal names its status and nothing the answer said"]	300

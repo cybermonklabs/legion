@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from bazel_patterns import RuleGraph
-from casecap.graph import compare, declarations, read_rows, trusted_rows
+from casecap.graph import compare, declarations, read_rows, scan_scope, trusted_rows
 
 A = "//a:test"
 B = "//b:test"
@@ -126,6 +126,16 @@ class CaseGraphTests(unittest.TestCase):
                     self.assertIn(want, "\n".join(errors))
                 else:
                     self.assertEqual(errors, [])
+
+    def test_case_scan_scope_keeps_launch_changes_full(self):
+        self.assertEqual(scan_scope({"a/test.ts": "M"}, True), set())
+        self.assertIsNone(scan_scope({"a/test.ts": "A"}, True))
+        self.assertIsNone(scan_scope({"a/BUILD.bazel": "M"}, True))
+        self.assertIsNone(scan_scope({"a/test.ts": "M"}, False))
+        self.assertEqual(
+            scan_scope({"bazel/casecap/fragments/a/test.tsv": "M"}, True),
+            {"//bazel/casecap/fragments:a/test.tsv"},
+        )
 
     def test_missing_base_is_instrumentation_failure(self):
         with (
