@@ -189,7 +189,7 @@ private theorem acceptedSlotAt {s t : RuleRunner.State} {p e i} (edge : RuleRunn
     rw [configured] at guard
     exact guard
 
-private theorem sameCurrentAcross (r : Runner Original) (n m : Nat) (key : EscalationKey)
+theorem sameCurrentAcross (r : Runner Original) (n m : Nat) (key : EscalationKey)
     (start : (timed (r.state n)).current key) (finish : (timed (r.state m)).current key) :
     ∀ k, n ≤ k → k ≤ m → (timed (r.state k)).current key := by
   intro k lower
@@ -246,5 +246,6 @@ theorem registeredWaitHasAdmittedSlot (r : Runner Original) (boot : Boots r) (li
 
 #print axioms registeredWaitHasAdmittedSlot
 #print axioms acceptedWaitHasWriter
+#print axioms sameCurrentAcross
 
 end Engine.V7.Contracts.Proofs.R9
