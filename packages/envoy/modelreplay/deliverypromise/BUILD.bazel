@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_test")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
-_SPLIT_MODEL_CPUS = "12"
+_MODEL_CPUS = {
+    "delivery-promise": "28",
+    "delivery-promise-restart-restore-topic-older-copy-kept-k0": "16",
+}
 
 go_test(
     name = "deliverypromise_test",
@@ -44,11 +47,12 @@ go_srcs(
         env = {
             "GIT_CONFIG_GLOBAL": "/dev/null",
             "GIT_CONFIG_NOSYSTEM": "1",
-            "MODELS_JOB_LIMIT": "16" if model == "delivery-promise" else _SPLIT_MODEL_CPUS,
+            "MODELS_JOB_LIMIT": "16" if model == "delivery-promise" else "12",
         },
         tags = [
             "block-network",
-            "cpu:" + ("20" if model == "delivery-promise" else _SPLIT_MODEL_CPUS),
+            "cpu:" + _MODEL_CPUS.get(model, "12"),
+            "resources:memory:" + ("5120" if model == "delivery-promise" else "4096"),
         ],
         test = "//bazel/sh:checkout.sh",
         tools = [
