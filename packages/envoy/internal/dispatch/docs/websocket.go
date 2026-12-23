@@ -616,7 +616,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 			s.observeRoomUpdates(room, rendering)
 		}
 	})
-	rendering.sizeHolds = s.installPageUpdateCheck(room, doc)
+	s.installPageUpdateCheck(room, doc, rendering)
 	rendering.arm(doc)
 	resident = true
 	return nil

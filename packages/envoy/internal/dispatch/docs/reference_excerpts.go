@@ -641,7 +641,7 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 			deferDocument(document)
 			continue
 		default:
-			record, err := refs.ReadIndexedVersion(ctx, s.store.Pool, document.FromID, document.Version)
+			excerpts, err = s.versionExcerpts(ctx, document.FromID, document.Version, markdown, blocks)
 			if err != nil {
 				if ctx.Err() != nil {
 					return documents, false, ctx.Err()
@@ -651,8 +651,6 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 				deferDocument(document)
 				continue
 			}
-			reader := refs.NewReader(ctx, s.store.Pool, record.Writer, "artifact", document.FromID, s.origins)
-			excerpts = refs.MentionExcerpts(markdown, blocks, reader.Mentions(markdown), s.origins)
 			if hasState {
 				cut = &markdown
 			}
@@ -690,6 +688,22 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 		}
 	}
 	return documents, len(drifted) == referenceExcerptBatch && moved > 0, nil
+}
+
+// versionExcerpts is the excerpt of each mention markdown, document id's text at version, holds
+// inside one of blocks (refs.MentionExcerpts), its mentions read as that version's own write read
+// them, their short ids resolved for its writer (refs.NewReader), so each excerpt is the one of the
+// edge that write stored. Its error is a failure to read the version's writer. The reconciliation
+// records these excerpts, and the roll-forward step places a mention stored with no excerpt by
+// them (placedUnexcerpted): a step that placed inside a block a mention the record leaves with
+// none would mark its document again on every wrap.
+func (s *Service) versionExcerpts(ctx context.Context, id string, version int, markdown string, blocks []model.ArtifactBlock) (map[refs.Target]model.GraphExcerpt, error) {
+	record, err := refs.ReadIndexedVersion(ctx, s.store.Pool, id, version)
+	if err != nil {
+		return nil, err
+	}
+	reader := refs.NewReader(ctx, s.store.Pool, record.Writer, "artifact", id, s.origins)
+	return refs.MentionExcerpts(markdown, blocks, reader.Mentions(markdown), s.origins), nil
 }
 
 type excerptRecordOutcome int

@@ -39,6 +39,14 @@ type roomRendering struct {
 	resident  residentRendering
 	verdict   atomic.Int32
 
+	// shapeCounts counts the room's blocks by each content shape they hold (roomBlock.shapes): a
+	// count that reaches zero is deleted, so it is a fold over blocks. The note keeps it under the
+	// document's write lock (countTouched, rebuildFacts), and the load first (keepRendering).
+	// factsUnknown is set by a note that panicked; while it is set the room holds no shape
+	// (holdsShape), and each commit renders whole, which counts them again.
+	shapeCounts  map[pmdoc.Element]int32
+	factsUnknown bool
+
 	paths  *renderPathCounts
 	hooks  *commitHooks
 	logger *slog.Logger
@@ -230,9 +238,10 @@ func (n *commitNote) MarshalJSON() ([]byte, error) {
 }
 
 type roomBlock struct {
-	node crdt.SharedType
-	id   string
-	asks []string
+	node   crdt.SharedType
+	id     string
+	asks   []string
+	shapes []pmdoc.Element
 }
 
 type takenRendering struct {
@@ -248,6 +257,7 @@ type noteScratch struct {
 	reread      []int
 	droppedAsks bool
 	nodes       []*pmdoc.Node
+	dropped     []roomBlock
 	runs        []pmdoc.BlockRun
 	spare       []roomBlock
 }
@@ -262,9 +272,10 @@ func (s *noteScratch) clear() {
 	clear(s.path)
 	clear(s.index)
 	clear(s.nodes)
+	clear(s.dropped)
 	clear(s.spare)
 	s.droppedAsks = false
-	s.path, s.reread, s.nodes, s.runs, s.spare = s.path[:0], s.reread[:0], s.nodes[:0], s.runs[:0], s.spare[:0]
+	s.path, s.reread, s.nodes, s.dropped, s.runs, s.spare = s.path[:0], s.reread[:0], s.nodes[:0], s.dropped[:0], s.runs[:0], s.spare[:0]
 }
 
 type commitHooks struct {
@@ -275,6 +286,10 @@ type commitHooks struct {
 	beforeReadPointDrain       atomic.Pointer[func(room string)]
 	beforeResidentBuildPublish atomic.Pointer[func(room string)]
 	beforeStoredTextCounts     atomic.Pointer[func(room string)]
+	// beforeCommitClass runs inside the note, under the document's write lock, once the note has
+	// moved the fragment generation and before it classifies the commit, so a test can make the
+	// note panic there.
+	beforeCommitClass atomic.Pointer[func(room string)]
 }
 
 func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value any) {
@@ -290,6 +305,7 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 			r.rendering, r.asks = nil, nil
 			r.verdict.Store(int32(verdictUnknown))
 			r.blocks = appendChildBlocks(nil, view, fragment)
+			r.factsUnknown = true
 			note.contentChanged, note.asks, note.verdict = true, nil, verdictUnknown
 			logTo(r.logger).Error("dispatch: the room's commit note failed; the commit counts as a content change", "room", r.room, "panic", recovered)
 		}
@@ -318,17 +334,25 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 		r.moveGeneration()
 	}
 	moved = true
+	if r.hooks != nil {
+		if hook := r.hooks.beforeCommitClass.Load(); hook != nil {
+			(*hook)(r.room)
+		}
+	}
 
 	before := r.rendering
 	blocks, stale := r.touch(view, fragment, fragmentChanged, note)
 	published, taken := r.publishedOn(txn, view)
 	switch {
 	case stale:
+	case r.factsUnknown:
+		// Only a whole render counts the room's facts again.
 	case taken:
 		if r.rereadAsks(view, blocks) {
 			r.paths.noteReused.Add(1)
 			r.take(note, before, published.rendering)
 			r.lastTaken = takenRendering{mark: published.mark, seq: note.seq}
+			r.countTouched(blocks)
 			r.finish(blocks, fragmentChanged, inFragment)
 			return note
 		}
@@ -340,6 +364,7 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 		if spliced := r.splice(view, blocks, before); spliced != nil && r.rereadAsks(view, blocks) {
 			r.paths.noteIncremental.Add(1)
 			r.take(note, before, spliced)
+			r.countTouched(blocks)
 			r.finish(blocks, fragmentChanged, inFragment)
 			return note
 		}
@@ -400,6 +425,8 @@ func (r *roomRendering) touch(view *crdt.ApplyView, fragment *crdt.YXmlFragment,
 		for ; taken < end; taken++ {
 			note.touched = append(note.touched, touchedBlock{id: old[taken].id, kind: blockTouchDeleted})
 			scratch.runs = pmdoc.AppendBlockRun(scratch.runs, pmdoc.BlockDeleted, 1)
+			// Its facts leave the room's counts (countTouched).
+			scratch.dropped = append(scratch.dropped, old[taken])
 			if len(old[taken].asks) > 0 {
 				scratch.droppedAsks = true
 			}
@@ -604,7 +631,9 @@ func (r *roomRendering) renderWhole(view *crdt.ApplyView, fragment *crdt.YXmlFra
 	var rendering *layoutRendering
 	if err != nil {
 		err = documentSchemaError(err)
+		r.rebuildFacts(view, blocks, nil)
 	} else {
+		r.rebuildFacts(view, blocks, tree)
 		rendering, err = layoutRenderingOf(tree)
 	}
 	if err != nil {
@@ -786,6 +815,7 @@ func (s *Service) keepRendering(room string, live *crdt.Doc, log *crdt.UpdateLog
 		if loaded != nil {
 			rendering.asks = asksOfTree(view, blocks, tree)
 		}
+		rendering.rebuildFacts(view, blocks, tree)
 	})
 	listResident(&s.renderings, live, weak.Make(rendering))
 	return rendering

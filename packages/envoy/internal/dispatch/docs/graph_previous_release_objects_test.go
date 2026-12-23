@@ -421,7 +421,7 @@ func requireTheRollTicksObjectPassLockOrder(t *testing.T) {
 	var tick BlockIndexTick
 	go func() {
 		var err error
-		tick, err = service.ReconcileBlockIndex(running, BlockIndexCursors{}, liveAheadDocuments{})
+		tick, err = service.ReconcileBlockIndex(running, BlockIndexCursors{}, nil)
 		done <- err
 	}()
 	lockstep.Follow(t, database, "the roll tick's object pass", pid, done, []*lockstep.Hold{owner, &node, &state, project})
