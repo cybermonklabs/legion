@@ -63,7 +63,9 @@ func installationsGitHub(t *testing.T) string {
 // sweep reports its own holds through its App's client (githubapp.Client.ReportCallerHold):
 //
 //   - GitHub refusing a read with installation 7's token with its primary limit holds
-//     installation 7, all of it, for primary_limit, in installation 7's message;
+//     installation 7's REST calls alone, for primary_limit, in installation 7's message: a hold of
+//     each REST rate resource it stops, core, search and code_search, under an id of the scope and
+//     the resource (githubapp.Client's report of a REST-only hold);
 //   - GitHub refusing a query with installation 8's token with its secondary limit holds
 //     installation 8, all of it, for secondary_limit, in installation 8's message, and, as a
 //     precaution, the App's GraphQL queries (the graphql resource) for the same cause, in the App's
@@ -75,9 +77,9 @@ func installationsGitHub(t *testing.T) string {
 //     the milliseconds between them, are one hold in the next message, under the id of its first
 //     start, from that start to the last end.
 //
-// A hold Dispatch sets stops every call of its scope, its GraphQL queries alone (the graphql
-// resource), or the sweep's calls alone; none stops one REST rate resource of an installation, so
-// no row here reads one.
+// A hold Dispatch sets stops every call of its scope, its REST calls of one rate resource (a REST
+// call's primary limit, which a query on the same token reads past), its GraphQL queries alone (the
+// graphql resource), or the sweep's calls alone.
 func TestEachHoldCarriesItsCauseScopeAndWhatItStops(t *testing.T) {
 	t.Parallel()
 	const appID = 4242
@@ -139,19 +141,24 @@ func TestEachHoldCarriesItsCauseScopeAndWhatItStops(t *testing.T) {
 		stops      githubrate.Stops
 		stopsName  string
 		cause      githubrate.Cause
+		// restResources, where a REST call's primary limit holds the scope's REST calls alone, are
+		// the rate resources the hold stops, each a hold of its own, stops resource, under the id
+		// <scope>/<resource>@<start>.
+		restResources []string
 	}{
-		{"7", githubapp.InstallationScope(7), githubrate.ScopeInstallation, "7", githubrate.StopsAll, "", githubrate.CausePrimaryLimit},
-		{"8", githubapp.InstallationScope(8), githubrate.ScopeInstallation, "8", githubrate.StopsAll, "", githubrate.CauseSecondaryLimit},
-		{appKey, githubapp.GraphQLScope, githubrate.ScopeApp, strconv.Itoa(appID), githubrate.StopsResource, "graphql", githubrate.CauseSecondaryLimit},
-		{appKey, "redelivery", githubrate.ScopeApp, strconv.Itoa(appID), githubrate.StopsCaller, "webhook_redelivery", githubrate.CauseBudgetFloor},
+		{"7", githubapp.InstallationScope(7), githubrate.ScopeInstallation, "7", githubrate.StopsResource, "", githubrate.CausePrimaryLimit,
+			[]string{githubrate.Core, "search", "code_search"}},
+		{"8", githubapp.InstallationScope(8), githubrate.ScopeInstallation, "8", githubrate.StopsAll, "", githubrate.CauseSecondaryLimit, nil},
+		{appKey, githubapp.GraphQLScope, githubrate.ScopeApp, strconv.Itoa(appID), githubrate.StopsResource, "graphql", githubrate.CauseSecondaryLimit, nil},
+		{appKey, "redelivery", githubrate.ScopeApp, strconv.Itoa(appID), githubrate.StopsCaller, "webhook_redelivery", githubrate.CauseBudgetFloor, nil},
 	}
-	// Each message is taken once, and each of its holds must be one of the rows of its key.
+	// Each message is taken once, and each of its holds must be one of the holds of its key's rows.
 	taken, rows := map[string][]githubrate.Hold{}, map[string]int{}
 	for _, want := range wants {
 		if _, ok := taken[want.key]; !ok {
 			_, taken[want.key] = holds.Take(want.key)
 		}
-		rows[want.key]++
+		rows[want.key] += max(len(want.restResources), 1)
 	}
 	for key, got := range taken {
 		if len(got) != rows[key] {
@@ -168,23 +175,34 @@ func TestEachHoldCarriesItsCauseScopeAndWhatItStops(t *testing.T) {
 		if cause == nil || *cause != string(want.cause) || setBy == nil || *setBy != "dispatch-holds/1" {
 			t.Errorf("the row of %s holds cause %s and set_by %s, want %s set by dispatch-holds/1", want.scope, nullable(cause), nullable(setBy), want.cause)
 		}
-		var got []githubrate.Hold
-		for _, hold := range taken[want.key] {
-			if hold.HoldID == githubrate.HoldID(want.scope, started) {
-				got = append(got, hold)
+		// helds names each hold the row holds: its scope and what it stops.
+		type held struct{ scope, stopsName string }
+		helds := []held{{want.scope, want.stopsName}}
+		if want.restResources != nil {
+			helds = nil
+			for _, resource := range want.restResources {
+				helds = append(helds, held{want.scope + "/" + resource, resource})
 			}
 		}
-		if len(got) != 1 {
-			t.Errorf("the message of %s carries %d holds on %s, want one: %+v", want.key, len(got), want.scope, taken[want.key])
-			continue
-		}
-		hold := got[0]
-		if hold.HoldID != githubrate.HoldID(want.scope, started) || hold.ScopeKind != want.kind || hold.ScopeID != want.id ||
-			hold.Stops != want.stops || hold.StopsName != want.stopsName || hold.Cause != want.cause ||
-			!hold.Until.Equal(until) || !hold.StartedAt.Equal(started) || hold.Detail == "" {
-			t.Errorf("the hold on %s is %+v; want id %s, scope %s %s, stops %s %q, cause %s, from %s until %s, and a line of detail",
-				want.scope, hold, githubrate.HoldID(want.scope, started), want.kind, want.id, want.stops, want.stopsName, want.cause,
-				started.UTC().Format(time.RFC3339Nano), until.UTC().Format(time.RFC3339Nano))
+		for _, one := range helds {
+			id := githubrate.HoldID(one.scope, started)
+			var got []githubrate.Hold
+			for _, hold := range taken[want.key] {
+				if hold.HoldID == id {
+					got = append(got, hold)
+				}
+			}
+			if len(got) != 1 {
+				t.Errorf("the message of %s carries %d holds on %s, want one: %+v", want.key, len(got), one.scope, taken[want.key])
+				continue
+			}
+			hold := got[0]
+			if hold.ScopeKind != want.kind || hold.ScopeID != want.id || hold.Stops != want.stops || hold.StopsName != one.stopsName ||
+				hold.Cause != want.cause || !hold.Until.Equal(until) || !hold.StartedAt.Equal(started) || hold.Detail == "" {
+				t.Errorf("the hold on %s is %+v; want id %s, scope %s %s, stops %s %q, cause %s, from %s until %s, and a line of detail",
+					one.scope, hold, id, want.kind, want.id, want.stops, one.stopsName, want.cause,
+					started.UTC().Format(time.RFC3339Nano), until.UTC().Format(time.RFC3339Nano))
+			}
 		}
 	}
 
