@@ -171,7 +171,7 @@ def Services {rules : Rules} (r : Runner rules) (p : Part) (selects : RuleRunner
 def DaemonHandler : TimedFleet.Event → Prop
   | .worker .. | .send _ | .timeout _ | .retire _
   | .parentDelivered .. | .base (.admission (.reserve _)) | .base (.admission (.release _))
-  | .base (.work (.enqueue _)) | .base (.engine (.enqueue _))
+  | .base (.engine (.enqueue _))
   | .base (.engine (.engine (.wakePersonWait _))) | .base (.engine (.engine (.nudgeArchitect _)))
   | .finishRelease _ => True
   | _ => False
@@ -199,7 +199,8 @@ def DaemonService {rules : Rules} (r : Runner rules) : Prop :=
   (∀ attempt, Services r .daemon (· = .workerClock (.exhaust attempt))) ∧
   (∀ owed attempt, Services r .daemon (· = .replaceSilent owed attempt)) ∧
   (∀ id attempt, Services r .daemon (· = .dutyInput (.work id) attempt)) ∧
-  (∀ id attempt, Services r .daemon (· = .dutyInput (.refusal id) attempt))
+  (∀ id attempt, Services r .daemon (· = .dutyInput (.refusal id) attempt)) ∧
+  (∀ duty, Services r .daemon fun input => ∃ id, timedEvent input = some (.base (.work (.enqueue id duty))))
 
 def DispatchService {rules : Rules} (r : Runner rules) : Prop :=
   (∀ e, DispatchHandler e → Services r .dispatch fun input => timedEvent input = some e) ∧
