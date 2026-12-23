@@ -119,8 +119,8 @@ def delivery_rank_test():
         env["DELIVERY_RANK_GROUP"] = group
         daemon_proof_test(
             script = entry,
-            size = "large",
-            deadline = 840,
+            size = "large" if group == "upgrade" else "medium",
+            deadline = 840 if group == "upgrade" else 280,
             envoy = ["LEGION_TEST_BUILD_DISPATCH"] + ([
                 "LEGION_TEST_BUILD_FIXTUREBUCKETS",
                 "LEGION_TEST_BUILD_LISTENER",

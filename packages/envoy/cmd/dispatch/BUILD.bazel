@@ -1206,10 +1206,10 @@ dispatch_build_test(
 # keep
 dispatch_build_test(
     name = "delivery_rank_cutover_test",
-    size = "large",
+    size = "medium",
     builds = {"DISPATCH_PREVIOUS_BUILD": "//scripts:rank_previous_dispatch"},
     data = _CURRENT_DATA,
-    deadline = 720,
+    deadline = 280,
     declare = _CURRENT_DECLARE,
     env = dict(_CURRENT_ENV, DISPATCH_TEST_LAZY_TEMPLATES = "1"),
     inner = ":dispatch_twobuild_inner",

@@ -196,7 +196,7 @@ The reader release's steps, on the one order:
 `c-scope-refused`, `c-scope-hidden` and `c-scope-expiry` (a credential of another project is refused; a private issue blocked by an issue of the credential's project lends it no rank, sets no `hidden_inputs` and leaks nothing; and the branch's daemon reads again, 55 to 75 s after it, a decision of the earlier Dispatch release (above) that sets `hidden_inputs`, as that release still does, and never reads again a decision without it);
 and `c-release-read-mixed`, `c-release-read-omitted`, `c-release-read-stale`, `c-release-read-clear` and `c-release-read-no-list` (`legion rank-readers`).
 
-The two live Bazel targets each have a 14-minute deadline. Building the older programs is a separate build action. The manual command runs both groups and the two-build test in one process with a 45-minute deadline, including compilation.
+The current rank and release cutover targets each have a 280-second deadline. The upgrade target has 840 seconds. Building the older programs is a separate build action. The manual command runs both groups and the two-build test in one process with a 45-minute deadline, including compilation.
 The two stack-lending cases wait for the next five-second period. The two `c-no-setting-window` cases each stop the earlier process, then check that no process has served the branch's new period before starting its window.
 The rank-source waits are configured limits, the window steps' wait ends when no process has served the period, and neither is a measurement of the current proof's duration.
 
