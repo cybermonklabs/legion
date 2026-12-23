@@ -136,6 +136,112 @@ theorem owedStartHoldsReleaseInterval (r : Runner Original) (begin finish episod
         (fun next => laterPauseCannotOvertakeOwedStart r (begin + d) episode next nonzero still due.1 due.2)
   exact advance d upper
 
+private theorem regularStepKeepsPendingAttempt {s : TimedFleet.State} {next : Fleet.State}
+    {p e id ticket} (move : Fleet.Step s.fleet p e next)
+    (allowed : regular e) (guard : s.baseGuard e) (pending : s.pending id ticket) :
+    next.engine.world.daemon.attempts id = some ⟨ticket.key, ticket.role, .pending⟩ := by
+  have untouched : ¬ fleetTouch id e := by
+    cases e with
+    | engine action =>
+      cases action <;> try exact (fun h => h)
+      case failedAttempt => exact False.elim allowed
+      case retryArchitect => exact False.elim allowed
+      case workerIntent => exact False.elim allowed
+      case engine event =>
+        cases event <;> try exact (fun h => h)
+        case intent => exact False.elim allowed
+        case receiveRunning => exact False.elim allowed
+        case attemptEnded target =>
+          intro same
+          change target = id at same
+          subst target
+          obtain ⟨attempt, found, running⟩ := guard
+          have eq := Option.some.inj (found.symm.trans pending.2.2)
+          rw [eq] at running
+          cases running
+    | _ => exact fun h => h
+  exact (fleetFramesAttempt move untouched).trans pending.2.2
+
+private theorem pausedTimedFrame {s t : TimedFleet.State} {p e id ticket episode}
+    (step : TimedFleet.Step s p e t) (active : s.fleet.release = .active episode)
+    (pending : s.pending id ticket) (unsent : s.sent id = none) (current : s.current ticket.key)
+    (timeoutSent : ∀ target, e = .timeout target → s.sent target = some ()) :
+    t.pending id ticket ∧ t.sent id = none := by
+  have closed : ¬ s.fleet.startsOpen := by
+    rintro ⟨_, ready⟩
+    cases active.symm.trans ready
+  cases step <;> try solve | exact ⟨pending, unsent⟩
+  case base =>
+    have kept {next : Fleet.State} {action : Fleet.Action} {owner : Part}
+        (move : Fleet.Step s.fleet owner action next) (allowed : regular action) (guard : s.baseGuard action) :=
+      regularStepKeepsPendingAttempt move allowed guard pending
+    refine ⟨⟨(congrFun (afterBaseClockAndStarts _ _ _).2 id).trans pending.1,
+      (congrFun (afterBaseResults _ _ _) id).trans pending.2.1, ?_⟩, ?_⟩
+    · rw [afterBaseFleet]
+      exact kept (by assumption) (by assumption) (by assumption)
+    · unfold TimedFleet.State.afterBase
+      split <;> exact unsent
+  case start =>
+    cases ‹Fleet.Step _ _ _ _›
+    have gate : s.fleet.startsOpen ∧ s.fleet.hasAdmittedSlot _ := by assumption
+    exact (closed gate.1).elim
+  case worker =>
+    cases ‹Fleet.Step _ _ _ _›
+    have gate : s.fleet.startsOpen ∧ s.fleet.hasAdmittedSlot _ := by assumption
+    exact (closed gate.1).elim
+  case send =>
+    cases ‹Fleet.Step _ _ _ _›
+    exact (closed (by assumption)).elim
+  case connected =>
+    cases ‹Fleet.Step _ _ _ _›
+    exact (closed (by assumption)).elim
+  case timeout target clock stored due =>
+    have sent := timeoutSent target rfl
+    have other : id ≠ target := by
+      intro same
+      subst target
+      cases unsent.symm.trans sent
+    exact ⟨⟨pending.1, by simpa [put, other] using pending.2.1,
+      by simpa [TimedFleet.State.afterFailure, put, other] using pending.2.2⟩, unsent⟩
+  case runtimeRefused target clock stored sent =>
+    have other : id ≠ target := by
+      intro same
+      subst target
+      cases unsent.symm.trans sent
+    exact ⟨⟨pending.1, by simpa [put, other] using pending.2.1,
+      by simpa [TimedFleet.State.afterFailure, put, other] using pending.2.2⟩, unsent⟩
+  case retire target clock next stored obsolete move =>
+    have other : id ≠ target := by
+      intro same
+      subst target
+      have eq := Option.some.inj (stored.1.symm.trans pending.1)
+      subst clock
+      exact obsolete current
+    exact ⟨⟨pending.1, by simpa [put, other] using pending.2.1,
+      (fleetFramesAttempt move (Ne.symm other)).trans pending.2.2⟩, unsent⟩
+  case beginRelease =>
+    cases ‹Fleet.Step _ _ _ _›
+    cases active.symm.trans (by assumption : _ = .ready _)
+  case finishRelease _ _ _ _ move =>
+    exact ⟨⟨pending.1, pending.2.1, (fleetFramesAttempt move (fun h => h)).trans pending.2.2⟩, unsent⟩
+
+/-- A configured timed step does not alter an unsent current ticket while the
+release gate is closed. Non-timed stop and cancellation use separate guards. -/
+theorem pausedTimedStepKeepsCurrentUnsent {s : RuleRunner.State} {t : TimedFleet.State}
+    {p e id ticket episode limits} (step : TimedFleet.Step s.fleet p e t)
+    (active : s.fleet.fleet.release = .active episode) (pending : s.fleet.pending id ticket)
+    (unsent : s.fleet.sent id = none) (current : s.fleet.current ticket.key)
+    (configured : s.native.limits = some limits) (native : Original.permitsNativeFleet s e t) :
+    t.pending id ticket ∧ t.sent id = none := by
+  apply pausedTimedFrame step active pending unsent current
+  intro target label
+  subst e
+  have timedGuard : Original.allowsNormal s.native ∧ s.fleet.sent target = some () ∧ ¬ s.protectedReady target := by
+    simpa [RuleRunner.Rules.permitsNativeFleet, configured] using native
+  exact timedGuard.2.1
+
+#print axioms pausedTimedStepKeepsCurrentUnsent
+
 #print axioms owedStartHoldsReleaseInterval
 #print axioms protectedGapTicketCannotExpire
 
