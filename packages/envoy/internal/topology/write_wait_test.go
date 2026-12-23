@@ -188,8 +188,6 @@ func TestApplyNamesTheChangeOfAWriteAnsweredTemporarilyUnavailable(t *testing.T)
 				}
 				carried = changes
 				h.clear(t)
-			}
-			if tc.prepare != nil {
 				tc.prepare(t, h)
 			}
 			h.api = &leaderlessAnswers{Requester: h.api, prefix: tc.prefix, contains: tc.contains}
