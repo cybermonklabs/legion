@@ -118,8 +118,9 @@ theorem lateDutyObstructsReadyDrain (merge : OpaqueMerge.State) :
     NativeDutyDrain.eligible (lateChecked merge).fleet 0 (.work 0) = some (lateDebt (rebasedCheckBasis merge)) ∧
     (∀ next target, ¬ RuleRunner.Step Original (lateChecked merge) .dispatch (.drain (.finishSwitch 0 1 target)) next) ∧
     (∀ next, ¬ RuleRunner.Step Original (lateChecked merge) .dispatch (.drain (.abortSwitch 0 1)) next) := by
-  have prefix := bootToReadyDrainCut merge
-  refine ⟨.next (.next prefix.1 (basisEdge merge)) (lateCheckEdge merge), prefix.2.1, rfl, lateCheckIsOpen merge, ?_, ?_⟩
+  have configured := bootToReadyDrainCut merge
+  refine ⟨.next (.next configured.1 (basisEdge merge)) (lateCheckEdge merge), configured.2.1, rfl,
+    lateCheckIsOpen merge, ?_, ?_⟩
   · intro next target step
     cases step
     expose_names
@@ -140,6 +141,262 @@ theorem lateDutyObstructsReadyDrain (merge : OpaqueMerge.State) :
     · cases empty
     · cases mutant
     · exact lateCheckUncovered merge covered
+
+private abbrev addr (id : Nat) : NativeDutyDrain.Address := (0, 0, .work id)
+
+private theorem lateCutOfEligible {s : RuleRunner.State} {id : Nat} {debt : NativeDutyDrain.Debt}
+    (snapshot : s.native.dutyDrain.snapshots (addr id) = none)
+    (inherited : s.native.dutyDrain.inherited (addr id) = none)
+    (eligible : NativeDutyDrain.eligible s.fleet 0 (.work id) = some debt) :
+    s.native.dutyDrain.cut s.fleet 0 .a2 0 (.work id) = some debt := by
+  unfold NativeDutyDrain.State.cut
+  change (s.native.dutyDrain.snapshots (addr id)).orElse
+    (fun _ => (NativeDutyDrain.eligible s.fleet 0 (.work id)).filter fun current =>
+      !(s.native.dutyDrain.inherited (addr id)).any (fun prior => decide (prior.2 = current))) = some debt
+  simp [snapshot, inherited, eligible]
+
+private theorem notCoveredWithFreshLate {s : RuleRunner.State} {id : Nat} {debt : NativeDutyDrain.Debt}
+    (snapshot : s.native.dutyDrain.snapshots (addr id) = none)
+    (inherited : s.native.dutyDrain.inherited (addr id) = none)
+    (eligible : NativeDutyDrain.eligible s.fleet 0 (.work id) = some debt)
+    (notProposed : s.native.dutyDrain.proposals (addr id) = none)
+    (notDisposed : s.native.dutyDrain.dispositions (addr id) = none) :
+    ¬ s.native.dutyDrain.covered s.fleet 0 .a2 0 := by
+  intro covered
+  have needed := covered.1 (.work id) debt (lateCutOfEligible snapshot inherited eligible)
+  rw [NativeDutyDrain.State.resolveWithoutProposal notDisposed notProposed] at needed
+  cases needed
+
+private def carryLate (s : RuleRunner.State) (id : Nat) (debt : NativeDutyDrain.Debt) : RuleRunner.State :=
+  { s with native := { s.native with dutyDrain := s.native.dutyDrain.record 0 0 (.work id) ⟨debt, .carry⟩ } }
+
+private theorem carryLateStep (s : RuleRunner.State) (id : Nat) (debt : NativeDutyDrain.Debt) (limits : Limits)
+    (config : s.native.limits = some limits)
+    (control : s.native.drain.control 0 = some ⟨.draining .a2 .a1, 1, .running⟩)
+    (snapshot : s.native.dutyDrain.snapshots (addr id) = none)
+    (inherited : s.native.dutyDrain.inherited (addr id) = none)
+    (eligible : NativeDutyDrain.eligible s.fleet 0 (.work id) = some debt)
+    (notProposed : s.native.dutyDrain.proposals (addr id) = none)
+    (notDisposed : s.native.dutyDrain.dispositions (addr id) = none) :
+    RuleRunner.Step Original s .dispatch (.dutyDrain 0 0 (.work id) ⟨debt, .carry⟩) (carryLate s id debt) := by
+  have ledger : (s.native.drain.ledger s.fleet 0).toControl = ⟨.draining .a2 .a1, 1, .running⟩ := by
+    change (s.native.drain.control 0).getD _ = _
+    rw [control]
+    rfl
+  have live : (s.native.drain.ledger s.fleet 0).process ≠ .crashed := by
+    change (s.native.drain.ledger s.fleet 0).toControl.process ≠ .crashed
+    rw [ledger]
+    decide
+  have epoch : (s.native.drain.ledger s.fleet 0).epoch = 1 := congrArg NativeDrain.Control.epoch ledger
+  have phase : (s.native.drain.ledger s.fleet 0).phase = .draining .a2 .a1 :=
+    congrArg NativeDrain.Control.phase ledger
+  exact .dutyDrain s _ _ _ _ ⟨by simp [config], live, epoch, notDisposed, .a1, phase,
+    Or.inl ⟨notProposed, .carry debt debt (lateCutOfEligible snapshot inherited eligible) eligible
+      ⟨rfl, rfl, rfl, fun _ same => same⟩⟩⟩
+
+private def tickLate (s : RuleRunner.State) : RuleRunner.State :=
+  let f := { s.fleet with now := s.fleet.now + 1 }
+  { s with fleet := f, native := s.native.captureFleet s.fleet .tick f }
+
+private theorem tickLateStep (s : RuleRunner.State) (unattached : s.modeIssue = none)
+    (gap : s.gap = none) (quiet : s.native.pendingInput = none) (limits : Limits)
+    (config : s.native.limits = some limits) :
+    RuleRunner.Step Original s .daemon (.fleet .tick) (tickLate s) := by
+  have native : Original.permitsNativeFleet s .tick (tickLate s).fleet := by
+    rw [RuleRunner.Rules.permitsNativeFleet, config]
+    exact ⟨by simp [RuleRunner.Rules.allowsNormal, quiet], trivial⟩
+  have drain : Original.permitsDrainFleet s .tick (tickLate s).fleet := by
+    rw [RuleRunner.Rules.permitsDrainFleet, config]
+    refine ⟨fun _ x row => ⟨x, row, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ queued
+      cases kind <;> cases queued
+    · rintro _ ⟨kind, _⟩ committed
+      cases kind <;> cases committed
+  exact .fleet s (.native (.tick s.fleet)) (by intro i h; rw [unattached] at h; cases h)
+    gap trivial (Or.inl rfl) native drain
+
+private structure Stage (id : Nat) where
+  state : RuleRunner.State
+  row : Issue
+  rowFound : (world state).dispatch.issues 0 = some row
+  key : row.key 0 = lateKey
+  active : row.active
+  revision : row.closeBasis.issueRevision = row.row.basis.revision
+  control : state.native.drain.control 0 = some ⟨.draining .a2 .a1, 1, .running⟩
+  limits : state.native.limits = some {}
+  quiet : state.native.pendingInput = none
+  unattached : state.modeIssue = none
+  untracked : state.gap = none
+  freshCheck : ∀ i > id, row.closeBasis.results (lateSubject i) = none
+  freshOwed : ∀ i > id, NativeDuties.FreshOwed state.native.duties state.fleet i
+  undecided : ∀ i, (world state).dispatch.decided i = none
+  noSnapshot : ∀ i, state.native.dutyDrain.snapshots (addr i) = none
+  noInherited : ∀ i, state.native.dutyDrain.inherited (addr i) = none
+  noDisposition : ∀ i, state.native.dutyDrain.dispositions (addr i) = none
+  freshProposal : ∀ i ≥ id, state.native.dutyDrain.proposals (addr i) = none
+  debt : NativeDutyDrain.Debt
+  debtKey : debt.key = lateKey
+  eligible : NativeDutyDrain.eligible state.fleet 0 (.work id) = some debt
+
+private def seed (merge : OpaqueMerge.State) : Stage 0 := by
+  let initial := rebasedCheckBasis merge
+  let row := { readyRow with closeBasis := { boundBasis with
+    results := put boundBasis.results (lateSubject 0) (some .holds) } }
+  refine ⟨lateChecked merge, row, rfl, rfl, Or.inl rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+    ?_, ?_, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ _ => rfl,
+    lateDebt initial, rfl, lateCheckIsOpen merge⟩
+  · intro i higher
+    have different : lateSubject i ≠ lateSubject 0 := fun same => by
+      have eq := congrArg CheckSubject.check same
+      change i = 0 at eq
+      omega
+    change put boundBasis.results (lateSubject 0) (some .holds) (lateSubject i) = none
+    simp [put, different, boundBasis, oldRow]
+  · intro i higher
+    have different : i ≠ 0 := by omega
+    change put (fun _ => none) 0 (some _) i = none ∧
+      put (fun _ => none) 0 (some _) i = none
+    simp [put, different]
+
+private def nextRow (p : Stage n) : Issue :=
+  { p.row with closeBasis := { p.row.closeBasis with
+    results := put p.row.closeBasis.results (lateSubject (n + 1)) (some .holds) } }
+
+private def checked (p : Stage n) : RuleRunner.State := appendCheck p.state p.row (n + 1)
+
+private theorem checkedRow (p : Stage n) : (world (checked p)).dispatch.issues 0 = some (nextRow p) := by
+  change put (world p.state).dispatch.issues 0 (some (nextRow p)) 0 = some (nextRow p)
+  simp [put]
+
+private theorem checkedCurrent (p : Stage n) : (checked p).fleet.current lateKey :=
+  ⟨nextRow p, checkedRow p, p.key.symm, p.active⟩
+
+private def freshDebt (p : Stage n) : NativeDutyDrain.Debt :=
+  ⟨lateKey, p.state.fleet.now, p.state.fleet.now + p.state.fleet.startLimit,
+    (world p.state).daemon.nudged (n + 1)⟩
+
+private theorem checkedEligible (p : Stage n) :
+    NativeDutyDrain.eligible (checked p).fleet 0 (.work (n + 1)) = some (freshDebt p) := by
+  have write : (world (checked p)).dispatch.obligations (n + 1) =
+      some ⟨lateKey, p.state.fleet.now, p.state.fleet.now + p.state.fleet.startLimit⟩ := by
+    change put (world p.state).dispatch.obligations (n + 1)
+      (some ⟨lateKey, p.state.fleet.now, p.state.fleet.now + p.state.fleet.startLimit⟩) (n + 1) = _
+    simp [put]
+  apply NativeDutyDrain.eligibleOfSource
+  · change ((world (checked p)).dispatch.obligations (n + 1)).map _ = some (freshDebt p)
+    rw [write]
+    rfl
+  · rfl
+  · exact checkedCurrent p
+  · exact ⟨_, write, rfl, p.undecided (n + 1)⟩
+
+private theorem previousStillEligible (p : Stage n) :
+    NativeDutyDrain.eligible (checked p).fleet 0 (.work n) = some p.debt := by
+  obtain ⟨source, issue, _, openDuty⟩ := NativeDutyDrain.eligibleSource p.eligible
+  have oldRow : (world (checked p)).dispatch.obligations n = (world p.state).dispatch.obligations n := by
+    change put (world p.state).dispatch.obligations (n + 1)
+      (some ⟨lateKey, p.state.fleet.now, p.state.fleet.now + p.state.fleet.startLimit⟩) n = _
+    simp [put, show n ≠ n + 1 by omega]
+  refine NativeDutyDrain.eligibleOfSource ?_ issue ?_ ?_
+  · change ((world (checked p)).dispatch.obligations n).map _ = some p.debt
+    rw [oldRow]
+    exact source
+  · rw [p.debtKey]
+    exact checkedCurrent p
+  · obtain ⟨row, found, key, undecided⟩ := openDuty
+    exact ⟨row, oldRow.trans found, key, undecided⟩
+
+private def carried (p : Stage n) : RuleRunner.State := carryLate (checked p) n p.debt
+
+private def advance (p : Stage n) : Stage (n + 1) := by
+  let t := tickLate (carried p)
+  have limits : t.native.limits = some {} := p.limits
+  refine ⟨t, nextRow p, checkedRow p, p.key, p.active, p.revision, ?_, limits, p.quiet, p.unattached, p.untracked,
+    ?_, ?_, p.undecided, p.noSnapshot, p.noInherited, p.noDisposition, ?_, freshDebt p, rfl, checkedEligible p⟩
+  · change (if (p.state.native.limits).isSome then
+        (p.state.native.drain.afterFleet (carried p).fleet .tick t.fleet).control 0
+      else p.state.native.drain.control 0) = some ⟨.draining .a2 .a1, 1, .running⟩
+    simp [p.limits, NativeDrain.State.afterFleet, p.control]
+  · intro i later
+    have different : lateSubject i ≠ lateSubject (n + 1) := fun same => by
+      have equal := congrArg CheckSubject.check same
+      change i = n + 1 at equal
+      omega
+    change put p.row.closeBasis.results (lateSubject (n + 1)) (some .holds) (lateSubject i) = none
+    rw [put, if_neg different]
+    exact p.freshCheck i (by omega)
+  · intro i later
+    have different : i ≠ n + 1 := by omega
+    have old := p.freshOwed i (by omega)
+    constructor
+    · change (if p.state.native.limits.isSome then
+          ((checked p).native.duties.captureFleet (carried p).fleet t.fleet .tick).sources i
+        else (checked p).native.duties.sources i) = none
+      rw [p.limits]
+      change put p.state.native.duties.sources (n + 1) (some (.check (lateSubject (n + 1)), lateKey)) i = none
+      rw [put, if_neg different]
+      exact old.1
+    · change put (world p.state).dispatch.obligations (n + 1)
+        (some ⟨lateKey, p.state.fleet.now, p.state.fleet.now + p.state.fleet.startLimit⟩) i = none
+      rw [put, if_neg different]
+      exact old.2
+  · intro i later
+    have different : addr i ≠ addr n := fun same => by
+      exact (by omega : i ≠ n) (NativeDuties.Duty.work.inj (congrArg Prod.snd (congrArg Prod.snd same)))
+    change put p.state.native.dutyDrain.proposals (addr n) (some ⟨p.debt, .carry⟩) (addr i) = none
+    rw [put, if_neg different]
+    exact p.freshProposal i (by omega)
+
+private def stage (merge : OpaqueMerge.State) : (n : Nat) → Stage n
+  | 0 => seed merge
+  | n + 1 => advance (stage merge n)
+
+private theorem checkedIsActual (p : Stage n) :
+    RuleRunner.Step Original p.state .dispatch (.duties (.check lateKey (lateSubject (n + 1)) (some .holds) (n + 1)))
+      (checked p) :=
+  appendCheckEdge _ p.row _ p.rowFound p.key p.revision (p.freshCheck _ (Nat.lt_succ_self _))
+    (p.freshOwed _ (Nat.lt_succ_self _)) p.unattached
+
+private theorem carriedIsActual (p : Stage n) :
+    RuleRunner.Step Original (checked p) .dispatch (.dutyDrain 0 0 (.work n) ⟨p.debt, .carry⟩) (carried p) :=
+  carryLateStep _ _ _ _ p.limits p.control (p.noSnapshot _) (p.noInherited _)
+    (previousStillEligible p) (p.freshProposal _ (Nat.le_refl _)) (p.noDisposition _)
+
+private theorem advanceIsActual (p : Stage n) :
+    RuleRunner.Step Original (carried p) .daemon (.fleet .tick) (advance p).state :=
+  tickLateStep _ p.unattached p.untracked p.quiet _ p.limits
+
+/-- The exact original runner has an unbounded check/carry/tick schedule from
+the admitted cut. Each round services the previous duty but leaves the new
+one uncovered, and time advances. The separate service check must still
+establish whole-run fairness and causal inputs for this schedule. -/
+theorem recurringLateDutyRounds (merge : OpaqueMerge.State) :
+    ∃ before checkedAt carriedAt : Nat → RuleRunner.State, ∃ debt : Nat → NativeDutyDrain.Debt,
+      RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) (before 0) ∧
+      (∀ n, RuleRunner.Step Original (before n) .dispatch
+        (.duties (.check lateKey (lateSubject (n + 1)) (some .holds) (n + 1))) (checkedAt n) ∧
+        RuleRunner.Step Original (checkedAt n) .dispatch (.dutyDrain 0 0 (.work n) ⟨debt n, .carry⟩) (carriedAt n) ∧
+        RuleRunner.Step Original (carriedAt n) .daemon (.fleet .tick) (before (n + 1)) ∧
+        (before (n + 1)).fleet.now = (before n).fleet.now + 1) ∧
+      ∀ n,
+        ¬ (before n).native.dutyDrain.covered (before n).fleet 0 .a2 0 ∧
+        ¬ (checkedAt n).native.dutyDrain.covered (checkedAt n).fleet 0 .a2 0 ∧
+        ¬ (carriedAt n).native.dutyDrain.covered (carriedAt n).fleet 0 .a2 0 := by
+  refine ⟨fun n => (stage merge n).state, fun n => checked (stage merge n), fun n => carried (stage merge n),
+    fun n => (stage merge n).debt, (lateDutyObstructsReadyDrain merge).1, ?_, ?_⟩
+  · intro n
+    exact ⟨checkedIsActual _, carriedIsActual _, advanceIsActual _, rfl⟩
+  · intro n
+    let p := stage merge n
+    refine ⟨notCoveredWithFreshLate (p.noSnapshot n) (p.noInherited n) p.eligible
+      (p.freshProposal n (Nat.le_refl n)) (p.noDisposition n),
+      notCoveredWithFreshLate (p.noSnapshot (n + 1)) (p.noInherited (n + 1)) (checkedEligible p)
+        (p.freshProposal (n + 1) (Nat.le_succ n)) (p.noDisposition (n + 1)), ?_⟩
+    exact notCoveredWithFreshLate ((advance p).noSnapshot (n + 1)) ((advance p).noInherited (n + 1))
+      (checkedEligible p) ((advance p).freshProposal (n + 1) (Nat.le_refl _))
+      ((advance p).noDisposition (n + 1))
+
+#print axioms recurringLateDutyRounds
 
 #print axioms lateDutyObstructsReadyDrain
 
