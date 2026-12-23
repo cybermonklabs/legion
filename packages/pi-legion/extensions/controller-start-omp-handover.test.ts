@@ -109,7 +109,6 @@ test.skipIf(skip || !dispatchStackEnabled)(
     );
     expect(handed.to).toBe(fresh);
     const firstTurn = await session.nextTurn("the handed-over message's model request");
-    expect(newestMessage(firstTurn.request.body)).toContain(words);
     firstTurn.reply("Read the handed-over message.");
     const answers = await session.until("the new session to settle the copy", () =>
       handed.copy.settled ? handed.copy.answers : undefined
@@ -117,6 +116,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
     expect(answers).toEqual(["done"]);
     await waitIdle(session);
     expect(session.turns).toHaveLength(1);
+    expect(conversation(firstTurn.request).split(words)).toHaveLength(2);
   },
   COLD_PANE_GUARD_MS
 );
