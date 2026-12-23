@@ -100,7 +100,7 @@ and the notice of a stop writes nothing the invariant reads. -/
 theorem restartOut_keeps (s : State) (at_ : Core.Time) (j : Restart) (h : AgentInv s)
     (hrh : ∀ ti start since, j = .rehold ti start since →
       AwaitAgentRepeat.Takes s start ti (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).1)
-    (how : ∀ o lost, j = .reowe o lost → runsFreeAt s.tasks o.task o.place = true)
+    (how : ∀ o lost, j = .reowe o lost → freeTaskAt s.tasks o.task o.place = true)
     (hen : ∀ ti fresh reason, j = .enter ti fresh reason → ti < s.tasks.length) :
     AgentInv (restartOut s at_ j).1 := by
   cases j with
