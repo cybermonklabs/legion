@@ -54,7 +54,6 @@ go_library(
         "//packages/envoy/internal/lint/specgraphimports",
         "//packages/envoy/internal/lint/storereads",
         "//packages/envoy/internal/lint/storewriters",
-        "//packages/envoy/internal/lint/testsleep",
         "//packages/envoy/internal/lint/threadwrites",
         "//packages/envoy/internal/lint/v2rawquery",
         "@org_golang_x_tools//go/analysis",

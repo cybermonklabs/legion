@@ -680,35 +680,53 @@ func TestTheNativeOptionSavesTheStartTheServerReports(t *testing.T) {
 // created again under one name races the delete's own clean-up instead (10049). The round reads the
 // sentinel back as createBucket reads its stream (untilAnswered): a just-created stream that has
 // answered a read and taken the write can still be answered "stream not found" for a moment, by a
-// meta leader that has not yet applied the create (jetstream_api.go :3932-3944), as this test's
-// 3-copy rounds were under -race (one such answer, read on 2026-11-21, ended within 39 ms, while
-// the meta leader held no copy of the stream).
-func TestCreatingTheSessionBucketOnAClusterWritesItsSentinel(t *testing.T) {
-	for _, replicas := range []int{1, 3} {
-		t.Run(fmt.Sprintf("%d copies", replicas), func(t *testing.T) {
-			cluster := testnats.StartCluster(t, 3)
-			for round := range 60 {
-				conn := testnats.Connect(t, cluster.Servers[round%len(cluster.Servers)].URL())
-				config := SessionBucketConfig(replicas)
-				config.Bucket = fmt.Sprintf("%s_round_%d", SessionBucket, round)
-				ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-				store, err := createBucket(ctx, conn, connRequester{conn}, config, StoreState{Family: SessionFamily, Cutover: CutoverDone, Boundary: 7})
-				if err != nil {
-					cancel()
-					t.Fatalf("round %d: the create on a three-server cluster at %d copies = %v", round, replicas, err)
-				}
-				var state StoreState
-				_, _, err = untilAnswered(ctx, config.Bucket, func() ([]byte, uint64, error) {
-					var err error
-					state, err = store.State(ctx)
-					return nil, 0, err
-				})
-				cancel()
-				if err != nil || state.Cutover != CutoverDone || state.Boundary != 7 {
-					t.Fatalf("round %d: the sentinel read back as %+v, %v", round, state, err)
-				}
-				conn.Close()
-			}
+// meta leader that has not yet applied the create (jetstream_api.go :3932-3944).
+//
+// The three-copy case keeps the same 60 rounds, but runs four groups so Bazel can give each
+// independent cluster a separate test shard.
+func TestCreatingTheSessionBucketOnAClusterWritesItsSentinelOneCopy(t *testing.T) {
+	checkClusterBucketSentinel(t, 1, 0, 60)
+}
+
+func TestCreatingTheSessionBucketOnAClusterWritesItsSentinelThreeCopiesFirst(t *testing.T) {
+	checkClusterBucketSentinel(t, 3, 0, 15)
+}
+
+func TestCreatingTheSessionBucketOnAClusterWritesItsSentinelThreeCopiesSecond(t *testing.T) {
+	checkClusterBucketSentinel(t, 3, 15, 30)
+}
+
+func TestCreatingTheSessionBucketOnAClusterWritesItsSentinelThreeCopiesThird(t *testing.T) {
+	checkClusterBucketSentinel(t, 3, 30, 45)
+}
+
+func TestCreatingTheSessionBucketOnAClusterWritesItsSentinelThreeCopiesFourth(t *testing.T) {
+	checkClusterBucketSentinel(t, 3, 45, 60)
+}
+
+func checkClusterBucketSentinel(t *testing.T, replicas, first, end int) {
+	t.Helper()
+	cluster := testnats.StartCluster(t, 3)
+	for round := first; round < end; round++ {
+		conn := testnats.Connect(t, cluster.Servers[round%len(cluster.Servers)].URL())
+		config := SessionBucketConfig(replicas)
+		config.Bucket = fmt.Sprintf("%s_round_%d", SessionBucket, round)
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		store, err := createBucket(ctx, conn, connRequester{conn}, config, StoreState{Family: SessionFamily, Cutover: CutoverDone, Boundary: 7})
+		if err != nil {
+			cancel()
+			t.Fatalf("round %d: the create on a three-server cluster at %d copies = %v", round, replicas, err)
+		}
+		var state StoreState
+		_, _, err = untilAnswered(ctx, config.Bucket, func() ([]byte, uint64, error) {
+			var err error
+			state, err = store.State(ctx)
+			return nil, 0, err
 		})
+		cancel()
+		if err != nil || state.Cutover != CutoverDone || state.Boundary != 7 {
+			t.Fatalf("round %d: the sentinel read back as %+v (%v), want cutover done and boundary 7", round, state, err)
+		}
+		conn.Close()
 	}
 }
