@@ -574,8 +574,7 @@ var binaryUnits = []string{"KiB", "MiB", "GiB", "TiB", "PiB", "EiB"}
 // hold's words are written, which its refusals (acceptanceHold.refusal), the words naming what
 // holds a parent before its retro (acceptanceHold.holding) and that parent's retro-held notice
 // (retroHeldNotice) all read. So a hold added to acceptanceHeld is written here for each of them,
-// which TestEveryAcceptanceHoldRefusesBothActs holds every entry to, and one the table misses for
-// an act still refuses that act (acceptanceHold.refusal).
+// and one the table misses for an act still refuses that act (acceptanceHold.refusal).
 var acceptanceHolds = map[string]holdTexts{
 	signOffChildInWorkflow: {
 		holding: beneathHolding,

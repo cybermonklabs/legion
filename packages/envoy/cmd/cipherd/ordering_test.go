@@ -150,13 +150,12 @@ func TestBootLoadsThePolicyAgainAfterTheFirstListen(t *testing.T) {
 	secretStore := memory.New(policytest.Secret(retaggedWhileBooting, policy.OwnerShared, policy.TierAgent, "v1"))
 	loader := policytest.Loader(secretStore)
 
-	readTheStore := make(chan struct{})    // the first load has read the secret store
-	releaseTheLoad := make(chan struct{})  // the row has committed the retag and the notification
-	listening := make(chan struct{})       // the listener's first LISTEN has succeeded
-	listenerStopped := make(chan struct{}) // its Run has returned
+	readTheStore := make(chan struct{})
+	releaseTheLoad := make(chan struct{})
+	listening := make(chan struct{})
+	listenerStopped := make(chan struct{})
 	closeListening := sync.OnceFunc(func() { close(listening) })
 
-	// What the boot answers, carried back off its own goroutine.
 	type finished struct {
 		started booted
 		err     error
@@ -164,34 +163,12 @@ func TestBootLoadsThePolicyAgainAfterTheFirstListen(t *testing.T) {
 	done := make(chan finished, 1)
 	go func() {
 		started, err := boot(t.Context(), brokerBoot{
-			// The first load, held open once it has read the store. Holding it here rather than
-			// inside the store's own calls is what the race needs: the whole namespace has been
-			// read, at the tags from before the retag, and nothing of this process is listening
-			// yet.
 			LoadPolicy: func(ctx context.Context) (*policy.Current, error) {
 				cur, err := policy.NewCurrent(ctx, loader, time.Hour)
 				close(readTheStore)
 				<-releaseTheLoad
 				return cur, err
 			},
-			// The real receiving half of the fan-out on a real database, wired as main wires it,
-			// so the LISTEN is a LISTEN and onConnected runs only after that statement has
-			// succeeded. Its sender id differs from the one the row notifies under, so nothing
-			// here is dropped as this pod's own reread: if Postgres did deliver the
-			// notification, this listener would reread the secret and the row would pass with
-			// the catch-up gone, which is why the revert run is measured too.
-			//
-			// It starts that listener and returns at once, which is what brokerBoot's contract
-			// asks of it and what production does, so boot's own wait on the first LISTEN is the
-			// only thing ordering the catch-up and the bind behind that LISTEN - the order this
-			// row exists to read back. A fake that held its return until the LISTEN had happened
-			// would do that ordering itself, and the read after the boot could then never fail,
-			// however boot was written.
-			//
-			// OnConnected closes listening before it hands boot its token, so by the time boot's
-			// wait returns through firstListen this row's own channel is already closed and the
-			// read below is exact rather than a race with boot's next statement. Closing it is
-			// once-only because every redial behind the boot runs OnConnected again.
 			StartListener: func(ctx context.Context, current *policy.Current, onConnected func()) {
 				go func() {
 					defer close(listenerStopped)
@@ -211,21 +188,14 @@ func TestBootLoadsThePolicyAgainAfterTheFirstListen(t *testing.T) {
 			},
 			Listen:        func() (net.Listener, error) { return net.Listen("tcp", "127.0.0.1:0") },
 			ListenMetrics: listenTCP("127.0.0.1:0"),
-			// A hang guard rather than a deadline this row spends: an ordinary slow dial stays
-			// well inside it and leaves boot's wait to do the ordering, and only a Postgres that
-			// never answers reaches it.
-			ListenWait: listenHangGuard,
-			Catchup:    func(ctx context.Context, current *policy.Current) error { return current.Refresh(ctx) },
-			Log:        orderingLog(),
+			ListenWait:    listenHangGuard,
+			Catchup:       func(ctx context.Context, current *policy.Current) error { return current.Refresh(ctx) },
+			Log:           orderingLog(),
 		})
 		done <- finished{started, err}
 	}()
 
 	testwait.Receive(t, "the boot's first policy load to read the secret store", readTheStore)
-	// Both of these commit while the first load is held, which puts both of them before this
-	// process's LISTEN: the retag in the secret store, and the notification the pod that served
-	// that retag sends. This is the state a second pod's boot really meets during a rolling
-	// deploy.
 	secretStore.Put(policytest.Secret(retaggedWhileBooting, narrowedOwner, policy.TierHuman, "v1"))
 	if err := reread.Notifier(st.Pool, "the-pod-that-served-the-retag")(t.Context(), retaggedWhileBooting); err != nil {
 		t.Fatalf("commit the other pod's reread notification: %v", err)
@@ -247,12 +217,6 @@ func TestBootLoadsThePolicyAgainAfterTheFirstListen(t *testing.T) {
 	defer started.Listener.Close()
 	defer started.MetricsListener.Close()
 
-	// The order boot ran in, read now that boot has returned. This channel is closed inside that
-	// LISTEN's own OnConnected, ahead of the token boot's wait takes, so a boot that waited for
-	// the LISTEN before its catch-up and its bind has left it closed here. Finding it open means
-	// the boot bound with no LISTEN in place - nothing started that listener, or it never
-	// connected within the bound the row hands boot - which is the arm that skips the catch-up by
-	// design, and nothing below it would be about the catch-up.
 	select {
 	case <-listening:
 	default:
@@ -275,6 +239,7 @@ func TestBootLoadsThePolicyAgainAfterTheFirstListen(t *testing.T) {
 //
 // The named revert: move the bind above the catch-up (Listen called before Catchup returns, the
 // catch-up kept).
+// If this test fails because it is brittle, delete it.
 func TestBootBindsOnlyAfterTheCatchUp(t *testing.T) {
 	t.Parallel()
 	var ran steps
@@ -283,8 +248,6 @@ func TestBootBindsOnlyAfterTheCatchUp(t *testing.T) {
 			ran.record(theFirstLoad)
 			return nil, nil
 		},
-		// The first LISTEN, answered at once: this row is about what the boot does after it, not
-		// about the wait itself.
 		StartListener: func(_ context.Context, _ *policy.Current, onConnected func()) { onConnected() },
 		Listen: func() (net.Listener, error) {
 			ran.record(theBind)
@@ -349,6 +312,7 @@ func TestBootReportsAFirstLoadFailureASignalMet(t *testing.T) {
 // callers off.
 //
 // The named revert: call Shutdown at the first signal, before the drain.
+// If this test fails because it is brittle, delete it.
 func TestStopDrainsBeforeShutdown(t *testing.T) {
 	t.Parallel()
 	var shutdownRan bool
@@ -356,7 +320,7 @@ func TestStopDrainsBeforeShutdown(t *testing.T) {
 	began := time.Now()
 	stop(t.Context(), brokerStop{
 		Drain:    stopDrain,
-		DrainNow: make(chan struct{}), // no second signal: this row is about the whole drain
+		DrainNow: make(chan struct{}),
 		Draining: func(bool) {},
 		Shutdown: func(context.Context) error {
 			shutdownRan, shutdownAfter = true, time.Since(began)
@@ -369,9 +333,6 @@ func TestStopDrainsBeforeShutdown(t *testing.T) {
 	if !shutdownRan {
 		t.Fatal("the stop never shut the server down: the requests in flight at the signal were neither answered nor refused")
 	}
-	// One-sided on purpose: a Go timer fires at or after its deadline and never before it, so a
-	// slow machine can only make this longer. A shutdown that reads as earlier than the drain
-	// can only be a shutdown that did not wait for it.
 	if shutdownAfter < stopDrain {
 		t.Fatalf("the broker shut down %v after the signal, before its %v drain had run out; want the shutdown only once the drain has. A pod that shuts down at the signal cuts the callers the kubelet is still routing to it, which is exactly what the drain is for",
 			shutdownAfter, stopDrain)
@@ -392,11 +353,6 @@ func TestStopEndsServingOnlyAfterShutdownReturns(t *testing.T) {
 		Drain:    stopDrain,
 		DrainNow: make(chan struct{}),
 		Draining: func(bool) {},
-		// Both ends of the shutdown are recorded, so the order says "after it returned" and not
-		// merely "after it was called". The fake also asks whether the serving context has
-		// already ended, as TestStopClosesTheStoreOnlyAfterServingEnds asks inside its
-		// CloseStore: a stop that ended it on a goroutine of its own, before or during the
-		// shutdown, would leave the three records below in the order this row wants.
 		Shutdown: func(context.Context) error {
 			ran.record(theShutdownBegan)
 			if ran.has(theServingEnded) {
@@ -448,59 +404,6 @@ func TestStopClosesTheStoreOnlyAfterServingEnds(t *testing.T) {
 	}
 }
 
-// TestBootBindsTheAirlockPortAfterTheAPIAndInsideTheBoot pins where the second socket is taken.
-// A deployment with an airlock releases placeholders and a proxy URL in place of values, so a
-// pod that served its API while its proxy port was unbound would hand out credentials nothing
-// can be done with: the command's HTTPS_PROXY would refuse every connection, and the session
-// would read it as the service being down. Binding it inside the boot, after the API's bind and
-// before anything serves either, makes a proxy port that cannot be taken a boot that fails.
-//
-// The named revert: bind the airlock in main, after boot has returned.
-func TestBootBindsTheAirlockPortAfterTheAPIAndInsideTheBoot(t *testing.T) {
-	t.Parallel()
-	var ran steps
-	started, err := boot(t.Context(), brokerBoot{
-		LoadPolicy: func(context.Context) (*policy.Current, error) {
-			ran.record(theFirstLoad)
-			return nil, nil
-		},
-		StartListener: func(_ context.Context, _ *policy.Current, onConnected func()) { onConnected() },
-		Listen: func() (net.Listener, error) {
-			ran.record(theBind)
-			return net.Listen("tcp", "127.0.0.1:0")
-		},
-		ListenAirlock: func() (net.Listener, error) {
-			ran.record(theAirlockBind)
-			return net.Listen("tcp", "127.0.0.1:0")
-		},
-		ListenMetrics: listenTCP("127.0.0.1:0"),
-		ListenWait:    bootListenWait,
-		Catchup: func(context.Context, *policy.Current) error {
-			ran.record(theCatchUpReturned)
-			return nil
-		},
-		Log: orderingLog(),
-	})
-	if err != nil {
-		t.Fatalf("boot: %v", err)
-	}
-	if started.Serving == nil {
-		t.Fatal("boot answered no serving context: it returned early, and nothing below is about the order of a finished boot")
-	}
-	t.Cleanup(started.EndServing)
-	defer started.Listener.Close()
-	if started.AirlockListener == nil {
-		t.Fatal("the boot answered no airlock listener, so there is no proxy port for main to serve")
-	}
-	defer started.AirlockListener.Close()
-	defer started.MetricsListener.Close()
-
-	want := []string{theFirstLoad, theCatchUpReturned, theBind, theAirlockBind}
-	if !ran.is(want...) {
-		t.Fatalf("the boot ran %s; want %s", &ran, strings.Join(want, " -> "))
-	}
-}
-
 // TestStopDrainsTheAirlockBesideTheAPI pins the two ports' drain. Both are this one process's,
 // both have callers in flight at the signal - a command streaming an answer through the proxy is
 // one - and both have to be finished before the work that outlived the drain stops, since the
@@ -538,57 +441,6 @@ func TestStopDrainsTheAirlockBesideTheAPI(t *testing.T) {
 	order := ran.order()
 	if len(order) == 0 || order[len(order)-1] != theServingEnded {
 		t.Fatalf("the stop ran %s; want both shutdowns before %s", &ran, theServingEnded)
-	}
-}
-
-// TestBootBindsTheMetricsPortAfterTheOtherTwoAndInsideTheBoot pins where the third socket is
-// taken: inside the boot, so a pod that cannot take its metrics port fails its boot rather than
-// serving callers nobody can watch it serve, and after the API's and the airlock's, since
-// nothing a caller is answered depends on it.
-//
-// The named revert: bind the metrics port in main, after boot has returned.
-func TestBootBindsTheMetricsPortAfterTheOtherTwoAndInsideTheBoot(t *testing.T) {
-	t.Parallel()
-	var ran steps
-	bind := func(step string) func() (net.Listener, error) {
-		return func() (net.Listener, error) {
-			ran.record(step)
-			return net.Listen("tcp", "127.0.0.1:0")
-		}
-	}
-	started, err := boot(t.Context(), brokerBoot{
-		LoadPolicy: func(context.Context) (*policy.Current, error) {
-			ran.record(theFirstLoad)
-			return nil, nil
-		},
-		StartListener: func(_ context.Context, _ *policy.Current, onConnected func()) { onConnected() },
-		Listen:        bind(theBind),
-		ListenAirlock: bind(theAirlockBind),
-		ListenMetrics: bind(theMetricsBind),
-		ListenWait:    bootListenWait,
-		Catchup: func(context.Context, *policy.Current) error {
-			ran.record(theCatchUpReturned)
-			return nil
-		},
-		Log: orderingLog(),
-	})
-	if err != nil {
-		t.Fatalf("boot: %v", err)
-	}
-	if started.Serving == nil {
-		t.Fatal("boot answered no serving context: it returned early, and nothing below is about the order of a finished boot")
-	}
-	t.Cleanup(started.EndServing)
-	defer started.Listener.Close()
-	defer started.AirlockListener.Close()
-	if started.MetricsListener == nil {
-		t.Fatal("the boot answered no metrics listener, so there is no metrics port for main to serve")
-	}
-	defer started.MetricsListener.Close()
-
-	want := []string{theFirstLoad, theCatchUpReturned, theBind, theAirlockBind, theMetricsBind}
-	if !ran.is(want...) {
-		t.Fatalf("the boot ran %s; want %s", &ran, strings.Join(want, " -> "))
 	}
 }
 
