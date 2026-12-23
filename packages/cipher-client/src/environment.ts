@@ -58,12 +58,7 @@ export const IDENTITY_METADATA = "metadata";
 export const IDENTITY_POOL = "pool";
 export const IDENTITY_GITHUB_ACTIONS = "github-actions";
 export const IDENTITY_DEVICE_LOGIN = "device-login";
-/** A tmux pane's registration: the daemon registered the pane's session and the key in its
- *  {@link KEY_DIR_VAR} directory at the broker, and the pane, which holds no machine token, trades
- *  only the registrar's subject that {@link PANE_REGISTRAR_VAR} names (`pane-identity.ts`). */
 export const IDENTITY_PANE = "pane";
-/** The registrar's machine subject a pane trades under, exactly as the broker answered it at the
- *  pane's registration (its `machine`). */
 export const PANE_REGISTRAR_VAR = "AGENT_SECRETS_PANE_REGISTRAR";
 
 export const BROKER_VARIABLES = [

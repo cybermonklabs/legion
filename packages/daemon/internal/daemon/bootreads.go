@@ -28,10 +28,7 @@ import (
 // name before it writes anything (readBoot).
 type bootReads struct {
 	project, operatorToken string
-	// paneDispatchToken is the bearer each tmux Claude Code pane presents to Dispatch,
-	// dispatch_token_file's, where each Oh My Pi pane trades a session of its own: never the token
-	// the daemon trades for its own session, which is its only Dispatch credential.
-	paneDispatchToken string
+	paneDispatchToken      string
 	// stateToken is the read-only bearer state_token_file holds, "" when the file names none.
 	stateToken          string
 	secrets             map[string]string
@@ -217,15 +214,6 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 			r.variantInstructions = append(r.variantInstructions, variantInstructions{experiment: experiment.Name, variant: variant, contents: contents})
 		}
 	}
-	// Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the
-	// token it trades at the secrets broker, so a daemon that writes Dispatch is on
-	// dispatch_token_broker; this refusal is where a loaded configuration and a test's own struct
-	// meet it (run, `legion config check` and probe-image all read here). The loader takes the
-	// transition file only beside the broker under kubernetes: a launch into a pod built before the
-	// setting carries that shared token, and the daemon's own calls never present it. Under tmux the
-	// broker gives each Oh My Pi pane a session of its own to trade (tmux's paneBroker), and
-	// dispatch_token_file stays the bearer of every other pane, which the loader requires there; the
-	// daemon's own calls never present it.
 	if cfg.DispatchURL != "" && !cfg.DispatchTokenBroker {
 		return bootReads{}, errors.New(sharedBearerRefusal)
 	}

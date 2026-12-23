@@ -1104,20 +1104,6 @@ func commandError(field string, err error) error {
 	return fmt.Errorf("%s failed (%s)", field, end)
 }
 
-// resolveDispatchTokenBroker settles `dispatch_token_broker` and `dispatch_token_transition_file`,
-// refusing each misuse with a message that names the key. resolve runs it before the runtime's own
-// required keys (checkKubernetesKeys), so a file that sets the broker without dispatch_url is told
-// about the broker and not only about the URL. Under the setting the daemon's own Dispatch
-// credential is its machine identity traded at the secrets broker for a token of the session
-// legion-daemon:<project>, on every runtime. Under `runtime: kubernetes` each role of a pod trades
-// its pod's exchange identity for its own, so the setting needs the exchange audience, and
-// dispatch_token_file is refused beside it, since nothing would read it. Under `runtime: tmux`
-// each Oh My Pi pane trades a Dispatch session of its own, which the daemon registers at the
-// secrets broker before the pane opens, and the setting still needs dispatch_token_file: the
-// bearer each Claude Code pane presents, which the daemon's own calls never present, and which
-// the tmux runtime requires beside dispatch_url (tmux.New). The transition file holds the shared
-// token a pod built before the setting gets, so only kubernetes takes it, and only beside the
-// setting. A `dispatch_token_broker: false` is the setting off, which every runtime runs.
 func resolveDispatchTokenBroker(file fileConfig, configDir string, cfg *Config) error {
 	broker := file.DispatchTokenBroker != nil && *file.DispatchTokenBroker
 	kubernetes := file.Kubernetes != nil

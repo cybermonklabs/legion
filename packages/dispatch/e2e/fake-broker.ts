@@ -68,12 +68,9 @@ import { harnessPorts } from "./harness-ports";
 // token is not. It verifies no caller: the token the server presents,
 // e2e/fake-broker-account-token's, is never read. It answers `POST /v1/oauth/token`, the
 // RFC 8693 trade a Legion daemon on `dispatch_token_broker` makes for its own Dispatch token
-// (tradeAnswer); a tmux Oh My Pi pane's trade under the pane-session subject token type, and the
-// daemon's `POST /v1/oauth/exchange/pane-sessions` and `.../release` that admit and end it, which it
-// serves with no configuration (e2e/fake-broker-pane.ts, which says what each reads and refuses);
-// and, where FAKE_BROKER_EXCHANGE_AUDIENCE configures a pod exchange, a pod's trade of its
-// Kubernetes ServiceAccount token and the daemon's `POST /v1/oauth/exchange/pod-sessions` and
-// `.../release` (e2e/fake-broker-exchange.ts, which says what each reads and refuses). It
+// (tradeAnswer), and, where FAKE_BROKER_EXCHANGE_AUDIENCE configures a pod exchange, a pod's trade
+// of its Kubernetes ServiceAccount token and the daemon's `POST /v1/oauth/exchange/pod-sessions`
+// and `.../release` (e2e/fake-broker-exchange.ts, which says what each reads and refuses). It
 // answers a Legion daemon's token login at `POST /v1/launcher-credentials/token`, its enrolments
 // of its pods' keys at `/v1/enrollments` (`POST`, `DELETE /{id}`, `POST /carried`) and a pod's
 // `POST /v1/enrollments/{id}/renew` and `GET /v1/enrollments/self` (e2e/fake-broker-launcher.ts,
@@ -148,8 +145,6 @@ interface FakeBrokerState {
   signIns: FakeSignIn[];
   /** The pod-session registrations and the registrar each session name is bound to. */
   exchange: ExchangeState;
-  /** The pane-session registrations and the machine each session name is bound to
-   *  (e2e/fake-broker-pane.ts). */
   pane: PaneState;
   /** The launcher credentials and enrolments (e2e/fake-broker-launcher.ts). */
   launcher: LauncherState;
@@ -368,16 +363,13 @@ const launcherConfig = readLauncherConfig(process.env);
 /** The broker's answer to an RFC 8693 trade, as packages/envoy's cipherclient reads it
  *  (`access_token`, `token_type` DPoP and a positive `expires_in`): a token e2e/fake-broker-token.ts
  *  makes, issued to the exchange, bound to the proof's key (`jkt`) and naming the form's `session`
- *  and fakeBrokerOperator. A pane's trade under the pane-session subject token type is first held
- *  to the pane registrations (paneTradeRefusal): one they do not admit is refused, and one they
- *  admit is answered here as any other session's, never a Legion daemon's, which they refuse. A
- *  pod's trade of its Kubernetes ServiceAccount token, where a pod exchange is configured, is
- *  answered by the registrations and the exchange's entries instead (podTrade). For the session
- *  `legion-daemon:<P>` it is the daemon's own token, which the kubernetes provider's daemon entry
- *  mints and acceptance/writer-refusals-broker.ts mints too: the one project P named, and the
- *  scope `legion-status`. Any other session's token names no project and holds no scope. The fake
- *  checks no subject token but a pane's and a pod's, as it verifies no caller; a trade with no
- *  proof key or no session is refused 400, as the broker refuses it. */
+ *  and fakeBrokerOperator. A pod's trade of its Kubernetes ServiceAccount token, where a pod
+ *  exchange is configured, is answered by the registrations and the exchange's entries instead
+ *  (podTrade). For the session `legion-daemon:<P>` it is the daemon's own token, which
+ *  the kubernetes provider's daemon entry mints and acceptance/writer-refusals-broker.ts mints
+ *  too: the one project P named, and the scope `legion-status`. Any other session's token names
+ *  no project and holds no scope. The fake checks no subject token, as it verifies no caller; a
+ *  trade with no proof key or no session is refused 400, as the broker refuses it. */
 async function tradeAnswer(request: Request): Promise<Response> {
   const form = new URLSearchParams(await request.text());
   const key = proofKey(request.headers.get("DPoP"));
@@ -504,7 +496,6 @@ const server = Bun.serve({
         response_types_supported: [],
         token_endpoint_auth_methods_supported: ["none"],
         dpop_signing_alg_values_supported: ["ES256"],
-        // Sorted, as the broker sorts them.
         subject_token_types_supported: [
           subjectTokenTypePaneSession,
           "urn:ietf:params:oauth:token-type:access_token",

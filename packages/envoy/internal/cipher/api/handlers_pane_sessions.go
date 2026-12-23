@@ -43,7 +43,6 @@ type paneSessionBody struct {
 // malformed body. readJSON's own DisallowUnknownFields does not reach a method of this kind, which
 // decodes the bytes it is handed itself, so the decoder here sets its own.
 func (b *paneSessionBody) UnmarshalJSON(data []byte) error {
-	// It shadows the package type: encoding/json names this type in a refusal a client reads.
 	type paneSessionBody struct {
 		Session    *string `json:"session"`
 		Thumbprint *string `json:"thumbprint"`
@@ -218,7 +217,6 @@ type paneSessionReleaseBody struct {
 // answers it 400 INVALID_REQUEST, as it answers any malformed body. The decoder sets its own
 // DisallowUnknownFields, as paneSessionBody's does.
 func (b *paneSessionReleaseBody) UnmarshalJSON(data []byte) error {
-	// It shadows the package type: encoding/json names this type in a refusal a client reads.
 	type paneSessionReleaseBody struct {
 		Session    string `json:"session"`
 		Generation int64  `json:"generation"`

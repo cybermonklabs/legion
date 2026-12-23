@@ -71,24 +71,11 @@ type Options struct {
 	StreamAddress string
 	// DaemonURL, EnvoyURL, and NatsURLs are what every pane is told (LEGION_DAEMON_URL, ENVOY_URL,
 	// ENVOY_NATS_URL); NatsURLs may be empty, and the pane then carries no ENVOY_NATS_URL.
-	DaemonURL string
-	EnvoyURL  string
-	NatsURLs  []string
-	// DispatchURL and DispatchTokenFile are the configured Dispatch service and the daemon-held
-	// 0600 bearer file every pane is told as DISPATCH_URL and DISPATCH_TOKEN_FILE, but for an Oh My
-	// Pi pane under DispatchTokenBroker, which is told the broker in the file's place. Both or neither:
-	// without them, a pane's Dispatch is the one in the envoy.json of the omp profile it runs under
-	// (OMP_PROFILE, set in omp_launch_prefix). A pane in the default profile reads the
-	// envoy.json under the XDG_CONFIG_HOME it inherits from the daemon, which is the operator's
-	// own (PaneEnvironment), so what Dispatch it reaches there is the operator's to provision.
-	DispatchURL       string
-	DispatchTokenFile string
-	// DispatchTokenBroker is `dispatch_token_broker`: each Oh My Pi pane's Dispatch credential is a
-	// token its own `dispatch` trades at the secrets broker as the pane identity kind, for the Oh My
-	// Pi session the daemon registered there under the box's machine identity, proved with a key of
-	// the pane's own, and never the bearer DispatchTokenFile names (paneBroker). It needs DispatchURL,
-	// which the config loader requires beside it, and an Environ that names the broker and the box's
-	// machine identity, which the daemon's boot requires before it builds the runtime.
+	DaemonURL           string
+	EnvoyURL            string
+	NatsURLs            []string
+	DispatchURL         string
+	DispatchTokenFile   string
 	DispatchTokenBroker bool
 	// GitHubBundles is the daemon's source of a role's gh bundle (appauth.GitHubBundles): each call
 	// is a fresh memo (appauth.Bundles) over the mint appauth.GitHubCredential wraps, whose doc
@@ -288,13 +275,9 @@ type Runtime struct {
 	takeOver string
 	// leakCheckManifestSHA256 is Options.LeakCheckManifestSHA256, the digest every pane is told.
 	leakCheckManifestSHA256 string
-	// paneBroker is the secrets broker every Oh My Pi pane is registered at under
-	// dispatch_token_broker (Options.DispatchTokenBroker), nil without it; paneSessions is each
-	// broker pane's registration the runtime keeps written, by claim (keepPaneSession), guarded by
-	// paneMu.
-	paneBroker   *paneBroker
-	paneMu       sync.Mutex
-	paneSessions map[claim.Token]*paneSession
+	paneBroker              *paneBroker
+	paneMu                  sync.Mutex
+	paneSessions            map[claim.Token]*paneSession
 
 	// run executes one tmux argv. A field so an in-package test can record every argv the
 	// runtime hands tmux; New sets it to runTmux.

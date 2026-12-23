@@ -98,23 +98,6 @@ func pruneAllBut(dir string, claims []supervise.Claim, log *slog.Logger) {
 	})
 }
 
-// removeSecretFiles removes every file of dir that remove selects, and every directory it selects
-// that is named as a claim's directory is (runtime.IsClaimDir) — a claim's directory of gh files
-// (runtime.GHConfigDir) or a tmux pane's agent-secrets directory (runtime.AgentSecretsDir), which
-// go with the claim's other files, whole; remove is told whether the entry is a directory, since a
-// claim owns those as directories alone (runtime.ClaimOwns). A directory not made yet
-// holds nothing; a file that will not go is logged and left for the next prune, never a failed
-// write. Every other subdirectory is never a pane's: the daemon's own provider-env directory
-// (config.ProviderEnvDir) lives here, and outlives every claim.
-//
-// Under the tmux runtime a claim's gh directory is one its pane's own user can write, so its
-// removal follows no link and waits on no fifo (rolefile.RemoveTree): a link the pane plants in it
-// is unlinked and what it names is never opened, and an entry the removal cannot take, such as a
-// link under a directory the pane made 0555, is logged and left, with the gh directory holding
-// it, for the next prune. dir sits under the operator's state directory, which may be reached
-// through a link, and may be a link itself, so it is resolved once (filepath.EvalSymlinks) before
-// it is read, and RemoveTree, which refuses a parent that is a link, takes the directory that link
-// names.
 func removeSecretFiles(dir string, log *slog.Logger, remove func(name string, dir bool) bool) {
 	resolved, err := filepath.EvalSymlinks(dir)
 	var entries []os.DirEntry

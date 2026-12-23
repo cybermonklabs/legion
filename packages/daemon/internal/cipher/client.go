@@ -88,10 +88,9 @@ const maxRetryAfter = time.Minute
 
 // The routes this client calls whose token the broker checks against the key set of the token's
 // issuer: the token login's ServiceAccount token, the pod enrolment's pod token (the renewal of a
-// live enrolment included), the pod-session registration's and its release's bearer, and the
-// pane-session registration's and its release's machine identity (paneSessionsPath,
-// paneReleasePath). A broker that cannot read that key set answers 503 with a Retry-After, and each
-// of these routes keeps its own moment before which no request goes to it (gatedRoute, awaitRoute).
+// live enrolment included), and the pod-session registration's and its release's bearer. A broker
+// that cannot read that key set answers 503 with a Retry-After, and each of these routes keeps its
+// own moment before which no request goes to it (gatedRoute, awaitRoute).
 const (
 	tokenLoginPath  = "/v1/launcher-credentials/token"
 	enrollmentsPath = "/v1/enrollments"
@@ -123,9 +122,7 @@ type Client struct {
 	HTTP      *http.Client
 	TokenFile string
 	Log       *slog.Logger
-	// Machine is the box's own machine identity, which the pane-session routes present as their
-	// bearer (RegisterPaneSession, ReleasePaneSession); nil for a client that calls neither.
-	Machine MachineIdentity
+	Machine   MachineIdentity
 
 	state             atomic.Pointer[loginState]
 	changed           chan struct{}
@@ -838,8 +835,6 @@ func (e *AnswerMismatchError) Error() string {
 	return fmt.Sprintf("the broker answered %s with %s %q, where the daemon sent %q", registrationOf(e.Pod, e.Session), e.Field, e.Answered, e.Sent)
 }
 
-// registrationOf names the registration of an error: a pod's for session, or, with no pod, a tmux
-// pane's.
 func registrationOf(pod, session string) string {
 	if pod == "" {
 		return "the pane registration of session " + session
@@ -1234,8 +1229,6 @@ func (c *Client) send(ctx context.Context, method, path string, body []byte, lim
 	return resp.StatusCode, resp.Header, raw, cut, nil
 }
 
-// gatedRoute reports whether path is one of the routes a 503's Retry-After closes: tokenLoginPath,
-// enrollmentsPath, podSessionsPath, releasePath, paneSessionsPath and paneReleasePath.
 func gatedRoute(path string) bool {
 	switch path {
 	case tokenLoginPath, enrollmentsPath, podSessionsPath, releasePath, paneSessionsPath, paneReleasePath:
@@ -1322,8 +1315,7 @@ func (c *Client) closeRoute(path string, status int, header http.Header, raw []b
 // nothing and answers a *notBeforeError at once; one whose ctx ends during the wait answers one
 // then. The wait holds no lock, so no other call waits behind it. Each call to a gated route makes
 // it before it signs or builds what it sends (tokenLogin, doProof, RegisterPodSession,
-// ReleasePodSessions, RegisterPaneSession, ReleasePaneSession), and send only checks the route
-// again, never waiting.
+// ReleasePodSessions), and send only checks the route again, never waiting.
 func (c *Client) awaitRoute(ctx context.Context, method, path string) error {
 	clk := c.clockOrReal()
 	for {

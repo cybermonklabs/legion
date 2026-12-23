@@ -21,8 +21,6 @@ func (r *Runtime) track(loc runtime.Locator, issue string, ghRepo ghrepo.Reposit
 	r.tracked[loc.Incarnation] = &trackedProcess{locator: loc, issue: issue, ghRepo: ghRepo, ghDefault: ghDefault, role: role}
 }
 
-// untrack stops watching loc's process, which is stopped or gone, and ends the registration at the
-// secrets broker the runtime keeps for it, where it keeps one (endPaneSession).
 func (r *Runtime) untrack(loc runtime.Locator) {
 	r.trackedMu.Lock()
 	delete(r.tracked, loc.Incarnation)
@@ -35,8 +33,7 @@ func (r *Runtime) untrack(loc runtime.Locator) {
 // longer names is let go. A sweep reads the daemon's claims before it reconciles, so one that read
 // them just before a claim's Release adopts the pane that Release let go; the next sweep, which no
 // longer names the retired claim, lets it go again and reaps it. The panes this runtime opened stay
-// watched until they are stopped or found gone. An adopted pane let go ends the registration at the
-// secrets broker the runtime keeps for it, where it keeps one (endPaneSession), as untrack does.
+// watched until they are stopped or found gone.
 func (r *Runtime) adoptExactly(located []runtime.Locator) {
 	r.trackedMu.Lock()
 	named := map[string]bool{}
@@ -64,8 +61,7 @@ func (r *Runtime) adoptExactly(located []runtime.Locator) {
 	}
 }
 
-// untrackClaim stops watching every process of the claim, its displaced one included, and ends the
-// registration at the secrets broker the runtime keeps for the claim's pane, where it keeps one.
+// untrackClaim stops watching every process of the claim, its displaced one included.
 func (r *Runtime) untrackClaim(token claim.Token) {
 	r.trackedMu.Lock()
 	for incarnation, entry := range r.tracked {

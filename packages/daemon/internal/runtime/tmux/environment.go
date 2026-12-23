@@ -87,8 +87,7 @@ func readProviderKeyNames(dir string) ([]string, error) {
 //
 // DISPATCH_URL and DISPATCH_TOKEN_FILE are the runtime's only where the deployment configured
 // Dispatch (dispatchConfigured): a daemon with no dispatch_url tells a pane neither, so neither
-// is a name every pane carries. The broker variables (paneBrokerNames) are the runtime's only
-// under dispatch_token_broker (broker).
+// is a name every pane carries.
 func everyPaneCarries(environ []string, account paneuser.Account, dispatchConfigured, broker bool) map[string]bool {
 	carries := map[string]bool{}
 	for name := range PaneUserEnvironment(environ, account) {
@@ -196,13 +195,6 @@ func CheckOperatorNames(environ []string, account paneuser.Account, paneEnv map[
 	return nil
 }
 
-// theRuntimeSets reports whether the runtime gives every pane a value of name itself, whatever
-// the operator writes: the names of a tree pane (runtimeOwned) and of the controller's
-// (controllerOwned), under dispatch_token_broker (broker) the broker variables of each Oh My Pi
-// pane (paneBrokerNames), and, under a pane user, the three of that user's account
-// (paneUserAccountNames), which PaneUserEnvironment sets, and every name the `sudo -H -u` of a
-// pane's own command sets (sudoSets). account is the Unix user the panes run as, the zero Account
-// being no pane user.
 func theRuntimeSets(name string, account paneuser.Account, broker bool) bool {
 	if runtimeOwned[name] || controllerOwned[name] || sudoSets(name, account) || (broker && slices.Contains(paneBrokerNames, name)) {
 		return true
@@ -234,8 +226,7 @@ var variablesTheRuntimeRemoves = []func(name, value string) bool{
 	// The machine identity a process trades at the secrets broker (cipherclient.MachineIdentity;
 	// its token file is a credential-shaped name): under dispatch_token_broker the daemon's own,
 	// which it trades for a token of the session legion-daemon:<project>, so a pane told it could
-	// trade it for that token. No pane holds it; an Oh My Pi pane under dispatch_token_broker trades
-	// as the pane identity kind instead, with a key of its own the daemon registered (paneBroker).
+	// trade it for that token.
 	named(machineIdentityNames),
 	named(runtime.GitConfigurationNames),
 	prefixed(runtime.GitConfigurationPrefixes),
@@ -249,9 +240,7 @@ var variablesTheRuntimeRemoves = []func(name, value string) bool{
 // machineIdentityNames are the variables that name the machine identity a process proves at the
 // secrets broker, beside the token file AGENT_SECRETS_MACHINE_TOKEN_FILE names (envoy's
 // cipherclient.MachineIdentity): the kind of identity, and the audience or the account it is
-// proved for. A pane inherits none of them (variablesTheRuntimeRemoves), and the runtime tells no
-// pane the daemon's values: a broker pane's AGENT_SECRETS_MACHINE_IDENTITY names the pane identity
-// kind, and it is told none of the others (paneBroker.pairs).
+// proved for. A pane inherits none of them (variablesTheRuntimeRemoves).
 var machineIdentityNames = []string{"AGENT_SECRETS_MACHINE_IDENTITY", "AGENT_SECRETS_MACHINE_AUDIENCE", "AGENT_SECRETS_POOL_ACCOUNT", "AGENT_SECRETS_POOL_AUDIENCE"}
 
 // named is the class of exactly the names in list, and prefixed the class of every name one of

@@ -31,30 +31,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// paneBrokerLog is the secrets broker a broker pane's launch registers at, serving the two
-// pane-session routes as the contract writes them, and the record, in the one order they happened,
-// of its calls and of every command the runtime handed the private tmux server ("tmux <verb>").
-// refusal, when set, is the status every registration is refused with, as 403
-// PANE_REGISTRAR_NOT_LISTED.
 type paneBrokerLog struct {
 	t *testing.T
 
-	mu      sync.Mutex
-	events  []string
-	calls   []paneBrokerCall
-	refusal int
-	// refusalCode is the code a refused registration carries, PANE_REGISTRAR_NOT_LISTED where "".
+	mu          sync.Mutex
+	events      []string
+	calls       []paneBrokerCall
+	refusal     int
 	refusalCode string
 }
 
-// paneBrokerCall is one call the broker received: "register" or "release", its credential headers
-// and its body.
 type paneBrokerCall struct {
 	route, authorization, tokenType string
 	body                            map[string]any
 }
 
-// paneMachineToken is the box's machine identity as its projected token file holds it.
 const paneMachineToken = "box-machine-token"
 
 func newPaneBrokerLog(t *testing.T) (*paneBrokerLog, string) {
@@ -120,9 +111,6 @@ func (b *paneBrokerLog) order() []string {
 	return slices.Clone(b.events)
 }
 
-// brokerEnviron is a daemon environment under dispatch_token_broker: the broker at url, and the
-// box's machine identity, a projected token in tokenFile, with an audience beside it, which the
-// kubernetes identity does not read and no pane may be told either.
 func brokerEnviron(t *testing.T, url string) (environ []string, tokenFile string) {
 	t.Helper()
 	bin, err := stubTmuxBin()
@@ -137,8 +125,6 @@ func brokerEnviron(t *testing.T, url string) (environ []string, tokenFile string
 		"AGENT_SECRETS_MACHINE_TOKEN_FILE=" + tokenFile, "AGENT_SECRETS_MACHINE_AUDIENCE=https://broker.example"}, tokenFile
 }
 
-// brokerPaneRuntime is a fake server runtime under dispatch_token_broker, its Dispatch at
-// https://dispatch.example and its broker b at url, whose every tmux command is noted in b's order.
 func brokerPaneRuntime(t *testing.T, b *paneBrokerLog, url string, change func(*Options)) (*fakeServerRuntime, string) {
 	t.Helper()
 	environ, tokenFile := brokerEnviron(t, url)
@@ -157,9 +143,6 @@ func brokerPaneRuntime(t *testing.T, b *paneBrokerLog, url string, change func(*
 	return f, tokenFile
 }
 
-// paneKeyThumbprint is the RFC 7638 thumbprint of an EC P-256 public key, from the members the RFC
-// names: SHA-256 over {"crv","kty","x","y"} in that order with no white space, base64url with no
-// padding.
 func paneKeyThumbprint(pub *ecdsa.PublicKey) string {
 	b64 := base64.RawURLEncoding.EncodeToString
 	x, y := pub.X.FillBytes(make([]byte, 32)), pub.Y.FillBytes(make([]byte, 32))
@@ -167,7 +150,6 @@ func paneKeyThumbprint(pub *ecdsa.PublicKey) string {
 	return b64(sum[:])
 }
 
-// readPaneKey is the P-256 key in dir's key.pem, as `agent-secrets` reads it: one PKCS#8 PEM block.
 func readPaneKey(t *testing.T, dir string) *ecdsa.PrivateKey {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(dir, "key.pem"))

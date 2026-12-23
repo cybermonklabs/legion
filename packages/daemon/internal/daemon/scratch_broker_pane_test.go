@@ -65,8 +65,6 @@ func TestTheScratchBrokerServesATmuxPanesRegistrationAndItsTrade(t *testing.T) {
 		t.Fatalf("register the pane's session %s: %v", session, err)
 	}
 
-	// trade is the pane's trade at the broker, proved with key: the status, and the token or the
-	// error the broker answered.
 	trade := func(key *ecdsa.PrivateKey) (int, string, string) {
 		t.Helper()
 		form := url.Values{

@@ -148,9 +148,6 @@ var narrowingRows = map[string]narrowingRow{
 		return narrowingTrade{form: exchangeForm(f.devBoxToken(t, machine, person), oauthwire.SubjectTokenTypeAccessToken, narrowedDevBoxSession),
 			key: machine, holder: newKey(t), session: narrowedDevBoxSession}
 	}},
-	// A pane's read token reads exactly as a pod entry's: the daemon's entry gives the pane its
-	// person and its project. Each call registers the pane's session again for the key the trade
-	// proves, at the same generation, which the registration takes.
 	"pane-session": {answer: "pod-entry", trade: func(t *testing.T, f *signInFixture) narrowingTrade {
 		pane, machine := newKey(t), kubernetes.Principal(daemonAccount)
 		if _, err := f.provider.RegisterPaneSession(context.Background(), machine, narrowedPaneSession, thumbprint(t, pane), 1); err != nil {

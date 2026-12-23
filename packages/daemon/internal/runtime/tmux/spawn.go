@@ -317,12 +317,7 @@ type PaneInputs struct {
 	// public write with the setup error naming the check; told neither, it refuses none for the
 	// check's absence.
 	LeakCheck, LeakCheckManifestSHA256 string
-	// DispatchBroker is what an Oh My Pi pane under dispatch_token_broker is told in place of
-	// DISPATCH_TOKEN_FILE, NAME=value each (paneBroker.pairs): the secrets broker, the pane identity
-	// kind and its registrar, the pane's own key directory and DISPATCH_TOKEN_BROKER=1, under which
-	// its `dispatch` reads no bearer and trades for a token of its own session; nothing of the box's
-	// machine identity. Nil for a pane told the shared bearer.
-	DispatchBroker []string
+	DispatchBroker                     []string
 }
 
 // paneStateDir is what this runtime's panes are told as their LEGION_STATE_DIR
@@ -343,9 +338,7 @@ func (r *Runtime) paneStateDir() string {
 // the controller's marker LEGION_CONTROLLER=1 — the daemon, state (the panes' own state
 // directory under a pane user, PaneInputs.PaneStateDir) and, for a tree pane, workspace
 // variables; for the controller, its empty LEGION_SLACK_CHANNELS; the Envoy and Dispatch
-// variables (DISPATCH_URL, then the shared bearer's DISPATCH_TOKEN_FILE, or under
-// dispatch_token_broker an Oh My Pi pane's broker variables in its place,
-// PaneInputs.DispatchBroker); for a pane with a GHOwnersDir, GH_CONFIG_DIR, its default owner's directory of gh
+// variables; for a pane with a GHOwnersDir, GH_CONFIG_DIR, its default owner's directory of gh
 // files, with GH_TOKEN, GITHUB_TOKEN and GH_HOST set to the empty string, which gh ignores, so no
 // token in the daemon's environment outranks the file — a non-empty GH_TOKEN would — then
 // LEGION_GH_OWNERS_DIR, the bundle's root, and
@@ -633,14 +626,6 @@ func (r *Runtime) awaitGone(ctx context.Context, loc runtime.Locator) error {
 // the operator's takeover is on (takingOverSession): the search is the same search either way,
 // and a session nothing holds is the same fact however the daemon is configured, which is also
 // what a taken-over runtime's session gets, since nothing tells it from this host's own.
-//
-// Under dispatch_token_broker an Oh My Pi pane gets a Dispatch identity of its own (paneBroker):
-// its key and its session are made before the launch lock (newPaneIdentity), and written and
-// registered at the secrets broker under it, past the refusal of a live claim and before the pane
-// opens (registerPane), any registration the runtime kept for an earlier pane of the claim ended
-// first. A registration the broker refuses fails the launch, and a pane that then does not open
-// has its registration released. The pane is told the broker variables in place of
-// DISPATCH_TOKEN_FILE, and its registration is kept written from then on (keepPaneSession).
 func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	if err := validateSpawnSpec(spec, r.providerKeys, r.operatorEnv); err != nil {
 		return runtime.Locator{}, err

@@ -142,9 +142,6 @@ func TestDaemonKeyFilesNamesEachKeyTheDaemonRead(t *testing.T) {
 				"NATS_DAEMON_NKEY_SEED_FILE": daemonSeedVariable, "NATS_DAEMON_SERVICE_TOKEN_FILE": serviceTokenVariable},
 			want: []string{"nats_daemon_nkey_seed_file", "NATS_DAEMON_NKEY_SEED_FILE", "nats_daemon_service_token_file", "NATS_DAEMON_SERVICE_TOKEN_FILE"}},
 		{name: "the operator bearer's file", cfg: Config{OperatorTokenFile: operator}, want: []string{"operator_token_file"}},
-		// The token of the box's machine identity, which the daemon trades at the secrets broker for
-		// its own session and with which it registers each Oh My Pi pane's session there: a pane
-		// that read it could trade as the daemon.
 		{name: "the machine identity token file the daemon's environment names",
 			environ: map[string]string{"AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes", "AGENT_SECRETS_MACHINE_TOKEN_FILE": machineToken},
 			want:    []string{"AGENT_SECRETS_MACHINE_TOKEN_FILE"}},

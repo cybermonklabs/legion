@@ -431,10 +431,7 @@ func (c ExchangeConfig) tokenTypes(ctx context.Context) map[string]oauth2.RFC869
 	types := map[string]oauth2.RFC8693TokenType{
 		tokenTypeAccessToken:                        &rfc8693.DefaultTokenType{Name: tokenTypeAccessToken},
 		oauthwire.SubjectTokenTypeRegisteredSession: &rfc8693.DefaultTokenType{Name: oauthwire.SubjectTokenTypeRegisteredSession},
-		// A pane's trade, whose subject token names its registrar's machine and is no token the
-		// library could check: exchangeGrant decides it once the library has validated the
-		// request and its DPoP proof (paneDecision).
-		oauthwire.SubjectTokenTypePaneSession: &rfc8693.DefaultTokenType{Name: oauthwire.SubjectTokenTypePaneSession},
+		oauthwire.SubjectTokenTypePaneSession:       &rfc8693.DefaultTokenType{Name: oauthwire.SubjectTokenTypePaneSession},
 		// The proxy placeholder, the one other type a caller may ask for: a result entry's run
 		// (grantResult) and a person's sign-in traded for the approve capability (grantApprove)
 		// ask for it, and exchangeGrant answers it. It is no subject type.
@@ -755,9 +752,6 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		// login's token as the subject is that token's own, read back from its row.
 		p.subjectBound(ctx, request, session, subjectTokenType)
 	}
-	// The broker's own access token and a pane's trade carry no subject token the library checks,
-	// so the exchange decides them here, once the library has validated the request and its DPoP
-	// proof, which a pane's trade is judged on (paneDecision).
 	if subjectTokenType == tokenTypeAccessToken || subjectTokenType == oauthwire.SubjectTokenTypePaneSession {
 		if _, err := p.decide(ctx, request, session.GetSubjectToken()); err != nil {
 			p.writeError(ctx, w, request, err)
@@ -1185,9 +1179,6 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 	var claims exchange.Claims
 	switch subjectTokenType {
 	case oauthwire.SubjectTokenTypePaneSession:
-		// A pane's trade names its registrar's machine and carries no token: the registration
-		// the daemon wrote with that machine's token, read against the DPoP proof's key, is what
-		// admits it, and a refusal is final.
 		var refused error
 		if claims, refused = p.paneDecision(ctx, request, session.GetDPoPJWKThumbprint(), projects); refused != nil {
 			return "", refused

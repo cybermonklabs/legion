@@ -69,7 +69,6 @@ func AgentSecretsDir(stateDir string, token claim.Token) string {
 	return SecretFilePath(stateDir, ClaimFile(token, agentSecretsDirName))
 }
 
-// agentSecretsDirName follows a claim's token and a "-" in the name of its AgentSecretsDir.
 const agentSecretsDirName = "agent_secrets"
 
 // IsClaimDir reports whether name, a directory of SecretsDir, is named as a claim's directory is:
