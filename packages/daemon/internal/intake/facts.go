@@ -1424,7 +1424,7 @@ type PullRequestSynchronized struct {
 
 func (PullRequestSynchronized) namedIssue() (string, bool) { return "", false }
 
-// PullRequestReview is a submitted review on a pull request.
+// PullRequestReview is a submission or dismissal of a review on a pull request.
 type PullRequestReview struct {
 	Repo   string
 	Number int
