@@ -535,8 +535,6 @@ func TestTheFirstJobReadsTheRecordsRepositoriesRepositoryReadsAtATime(t *testing
 	}
 	job := goroutineHeader()
 	free := func() bool {
-		// Recorded first: a read is recorded on only after it has left inFlight, so none is counted
-		// twice.
 		var recorded int64
 		for _, repo := range repos {
 			if recordsOn(w, repo) {
