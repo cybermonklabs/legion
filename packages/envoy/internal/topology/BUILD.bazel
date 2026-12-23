@@ -42,7 +42,9 @@ go_test(
         anchored(_DRIFT_CASES),
     ],  # keep
     data = ["//packages/envoy/internal/testnats/cmd/calloutd"],  # keep
-    deadline = 60,  # keep
+    # Each test that applies the whole table makes every row's store on a three-member hub of its
+    # own, beside the other tests' hubs.
+    deadline = 90,  # keep
     embed = [":topology"],
     env = {"ENVOY_TEST_BINARIES": json.encode({
         "command": "calloutd",
