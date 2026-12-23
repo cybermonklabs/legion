@@ -42,8 +42,8 @@ private theorem idleFleet (merge : OpaqueMerge.State) (n : Nat) : IdleFleet (tim
     funext id
     by_cases same : id = 0
     · subst id; rfl
-    · change put (put (put (put (put (fun _ => none) 0 (some _)) 0 (some _)) 0 (some _)) 0 (some _))
-        0 (some _) id = put (fun _ => none) 0 (some rootRow) id
+    · change put (put (put (put (put (put (fun _ => none) 0 (some _)) 0 (some _))
+        0 (some _)) 0 (some _)) 0 (some _)) 0 (some _) id = put (fun _ => none) 0 (some rootRow) id
       simp [put, same]
   case parents =>
     intro i

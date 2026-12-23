@@ -28,8 +28,8 @@ private theorem control (merge : OpaqueMerge.State) (n issue : Nat) :
       change put (put (fun _ => none) 0 (some _)) 0 (some _) issue = none
       simp [put, same]
     have missing : (world (sample merge n)).dispatch.issues issue = none := by
-      change put (put (put (put (put (fun _ => none) 0 (some _)) 0 (some _)) 0 (some _)) 0 (some _))
-        0 (some _) issue = none
+      change put (put (put (put (put (put (fun _ => none) 0 (some _)) 0 (some _))
+        0 (some _)) 0 (some _)) 0 (some _)) 0 (some _) issue = none
       simp [put, same]
     change ((sample merge n).native.drain.control issue).getD
       ((((world (sample merge n)).dispatch.issues issue).map _).getD _) = _
@@ -119,8 +119,8 @@ private theorem noIdleChoice (merge : OpaqueMerge.State) (n : Nat) {key : Escala
   have onlyIssue : key.issue = 0 := by
     by_cases atRoot : key.issue = 0
     · exact atRoot
-    · change put (put (put (put (put (fun _ => none) 0 (some _)) 0 (some _)) 0 (some _)) 0 (some _))
-        0 (some _) key.issue = some row at found
+    · change put (put (put (put (put (put (fun _ => none) 0 (some _)) 0 (some _))
+        0 (some _)) 0 (some _)) 0 (some _)) 0 (some _) key.issue = some row at found
       simp [put, atRoot] at found
   rw [onlyIssue] at found same
   have exactRow : row = { row := ⟨.in_progress, true, ⟨2, 0⟩⟩, modeEpoch := 2,
@@ -227,6 +227,28 @@ private theorem noScopedOffer (merge : OpaqueMerge.State) (n : Nat) {selects}
     obtain ⟨_, _, _, _, _, _, _, phase, _⟩ := selected
     exact notDraining merge n issue phase
 
+private theorem noSettledSender {s : RuleRunner.State} {before next : RuleRunner.SenderState}
+    {p action} (need : SenderNeed p action) (step : RuleRunner.SenderStep s before p action next)
+    (idle : ∀ req, before.offered req = none) (noneExpired : ∀ req, before.expired req = none)
+    (received : ∀ req, (∀ id, req ≠ .work id) → RuleRunner.RequestRecorded s req → before.reply req ≠ none) :
+    False := by
+  cases need with
+  | offer req =>
+    cases step
+    exact received req (by assumption) (by assumption) (by assumption)
+  | arrive req =>
+    cases step
+    have offered : before.offered req = some () := by assumption
+    cases (idle req).symm.trans offered
+  | receive req =>
+    cases step
+    have offered : before.offered req = some () := by assumption
+    cases (idle req).symm.trans offered
+  | retry req =>
+    cases step
+    have expired : before.expired req = some () := by assumption
+    cases (noneExpired req).symm.trans expired
+
 private theorem noSenderOffer (merge : OpaqueMerge.State) (n : Nat) {p action}
     (need : SenderNeed p action) {next} (step : RuleRunner.SenderStep (sample merge n) ((staleAbortTail merge).sender n) p action next) : False := by
   have idle (req : RuleRunner.RequestRef) : ((staleAbortTail merge).sender n).offered req = none := by
@@ -249,14 +271,12 @@ private theorem noSenderOffer (merge : OpaqueMerge.State) (n : Nat) {p action}
       · exfalso; apply recorded
         change put (fun _ => none) 3 (some _) id = none
         simp [put, same]
-  cases need <;> cases step
-  case offer.offer req nonWork recorded _ fresh _ =>
-    have same := onlyGrant req nonWork recorded
-    subst req
-    cases fresh
-  case arrive.arrive req _ offered _ _ => cases (idle req).symm.trans offered
-  case receive.receive req _ _ _ _ _ offered _ => cases (idle req).symm.trans offered
-  case retry.retry req _ _ _ expired => cases (noneExpired req).symm.trans expired
+  apply noSettledSender need step idle noneExpired
+  intro req nonWork recorded
+  have same := onlyGrant req nonWork recorded
+  subst req
+  intro fresh
+  cases fresh
 
 private theorem noDeliveryOffer (merge : OpaqueMerge.State) (n : Nat) (duty : NativeDuties.Duty) (id : Nat) :
     ¬ DutyDeliveryEnabled (staleAbortTail merge) n duty id := by
