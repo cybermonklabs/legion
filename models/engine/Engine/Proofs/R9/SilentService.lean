@@ -108,7 +108,7 @@ theorem persistentDueNudgeSelected (r : Runner Original) (n id : Nat) (d : OwedR
   apply daemon.1 (nudgeLabel id) trivial n
   intro k since
   obtain ⟨sample, enough, quiet, connected⟩ := nextQuietReplaySample r limits envoy configured n k since mode
-  have later := since.trans enough
+  have later := Nat.le_trans since enough
   obtain ⟨stored, openDuty, due, notNudged, running⟩ := pending sample later
   obtain ⟨event, t, label, edge, legal⟩ := dueNudgeOffered (r.state sample) id d reader stored openDuty
     due notNudged running quiet (modeFramePersists r n mode sample later) connected
