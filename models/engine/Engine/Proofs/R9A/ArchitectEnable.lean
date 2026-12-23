@@ -1,6 +1,5 @@
-import Engine.Proofs.R9A.FreshNativeId
+import Engine.Proofs.R9A.ClaimSupport
 import Engine.Proofs.R9A.SlotFrame
-import Engine.Proofs.R12a.WorkerLaunch
 
 namespace Engine.V7.Contracts.Proofs.R9A
 
@@ -56,7 +55,7 @@ theorem offeredArchitectCanAuthor (r : Runner Original) (b : Boundary) (boot : B
   have quietHere : s.native.pendingInput = none := quiet
   have normal : Original.allowsNormal s.native := by simp [RuleRunner.Rules.allowsNormal, quietHere]
   obtain ⟨⟨wanted, unique, owns⟩, openRelease, due, _⟩ := offered
-  obtain ⟨id, fresh, _, noAttempt, noResult, noEffect⟩ := freshNativeStartId r boot configured n key.issue
+  obtain ⟨id, fresh, _, noAttempt, noResult, noEffect, unclaimed⟩ := freshArchitectIdOutsideWork r boot configured n key.issue
   obtain ⟨row, res, held, exactRes, found, current, active, noWait, grant⟩ := wanted
   obtain ⟨modeRow, modeFound, _, stepless, phase, epoch⟩ := owns
   have same := Option.some.inj (found.symm.trans modeFound)
@@ -74,7 +73,7 @@ theorem offeredArchitectCanAuthor (r : Runner Original) (b : Boundary) (boot : B
     unfold RuleRunner.Rules.permitsNativeFleet
     split
     · trivial
-    · exact ⟨normal, trivial, olderRetired, Or.inl ⟨row, found, current.symm, stepless, phase, epoch⟩⟩
+    · exact ⟨normal, trivial, olderRetired, Or.inl ⟨row, found, current.symm, stepless, phase, epoch⟩, unclaimed⟩
   have live : (s.native.drain.ledger s.fleet key.issue).activeAt row ⟨id, .start, .a2, row.modeEpoch⟩ :=
     ⟨up, phase, epoch, rfl, by simp [NativeDrain.issueMode, stepless]⟩
   have drain : Original.permitsDrainFleet s (.start key id) t := by
@@ -99,114 +98,6 @@ theorem offeredArchitectCanAuthor (r : Runner Original) (b : Boundary) (boot : B
       cases cfg : s.native.limits <;> simp [RuleRunner.Rules.permitsDrainGap, cfg, drain]
     exact ⟨id, .gap (.fleet _), _, rfl, .gap s route move (RuleRunner.State.keepsModeAtOfKeepsMode sameMode)
       (Or.inl rfl) nativeGap drainGap, priority _⟩
-
-private def claimedWorkerKey : EscalationKey := ⟨0, 0⟩
-private def claimedWorkerRow : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
-private def claimedWorkerBefore (merge : OpaqueMerge.State) := Proofs.R12a.workerTapeState merge 13
-private def claimedWorkerEndLabel : TimedFleet.Event := .base (.engine (.engine (.attemptEnded 3)))
-
-private def claimedWorkerEndedFleet (s : TimedFleet.State) : TimedFleet.State :=
-  let w := s.fleet.engine.world
-  s.afterBase claimedWorkerEndLabel.project { s.fleet with engine := { s.fleet.engine with world := {
-    w with daemon := { w.daemon with attempts := put w.daemon.attempts 3 (some ⟨claimedWorkerKey, .architect, .ended⟩) } } } }
-
-private def claimedWorkerEnded (merge : OpaqueMerge.State) : RuleRunner.State :=
-  let s := claimedWorkerBefore merge
-  let t := claimedWorkerEndedFleet s.fleet
-  { s with fleet := t, native := s.native.captureFleet s.fleet claimedWorkerEndLabel t }
-
-private theorem claimPrefix (merge : OpaqueMerge.State) (n : Nat) (within : n ≤ 13) :
-    RuleRunner.Path Original (Proofs.R12a.workerTapeState merge 0) (Proofs.R12a.workerTapeState merge n) := by
-  induction n with
-  | zero => exact .initial
-  | succ n old => exact .next (old (by omega)) (Proofs.R12a.workerTapeStep merge n (by omega)).1
-
-private theorem claimedWorkerEnds (merge : OpaqueMerge.State) :
-    RuleRunner.Step Original (claimedWorkerBefore merge) .daemon (.fleet claimedWorkerEndLabel)
-      (claimedWorkerEnded merge) := by
-  let s := claimedWorkerBefore merge
-  let t := claimedWorkerEndedFleet s.fleet
-  have ending : Move (world s) .daemon (.attemptEnded 3) (NativeDrain.world t) :=
-    .endAttempt _ 3 ⟨claimedWorkerKey, .architect, .running⟩ rfl (by decide)
-  have core : Engine.V7.Step s.fleet.fleet.engine .daemon (.engine (.attemptEnded 3)) t.fleet.engine :=
-    .engine _ _ _ _ ending rfl
-  have fleetStep : TimedFleet.Step s.fleet .daemon claimedWorkerEndLabel t :=
-    .base _ _ _ _ (.engine _ _ _ _ core trivial trivial) trivial ⟨⟨claimedWorkerKey, .architect, .running⟩, rfl, rfl⟩
-  have drain : Original.permitsDrainFleet s claimedWorkerEndLabel t := by
-    refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
-    · rintro _ ⟨kind, _⟩ _ wrote
-      cases kind <;> cases wrote
-    · rintro _ ⟨kind, _⟩ took
-      cases kind <;> cases took
-  exact .fleet s (.native fleetStep) (RuleRunner.State.keepsModeAtOfKeepsMode (by intro _ no; cases no))
-    rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ drain
-
-private theorem claimedWorkerStillOwed (merge : OpaqueMerge.State) : WorkerOwed (claimedWorkerEnded merge) claimedWorkerKey 4 := by
-  let s := claimedWorkerEnded merge
-  have authorization : RuleRunner.currentWorkerAuthorization s.native.drain s.fleet claimedWorkerKey 4 := by
-    exact ⟨⟨0, 0⟩, ⟨0, 4⟩, rfl, rfl, rfl, claimedWorkerRow, 4, ⟨0, 3, claimedWorkerKey, 0, ⟨0, 0⟩, ⟨0, 4⟩⟩,
-      rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-  exact ⟨⟨claimedWorkerRow, rfl, rfl, Or.inl rfl⟩,
-    ⟨⟨3, claimedWorkerKey, ⟨1, 0⟩, .needsGrant⟩, List.mem_cons_self .., rfl, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩,
-    rfl, ⟨claimedWorkerRow, rfl, rfl, rfl, rfl, rfl⟩, authorization⟩
-
-private theorem claimedWorkerIdIsFreeForArchitect (merge : OpaqueMerge.State) :
-    ∃ after, RuleRunner.Step Original (claimedWorkerEnded merge) .daemon (.fleet (.start claimedWorkerKey 4)) after ∧
-      (world after).daemon.attempts 4 = some ⟨claimedWorkerKey, .architect, .pending⟩ ∧
-      (timed after).current claimedWorkerKey ∧
-      (world after).dispatch.work 0 ⟨0, 0⟩ = some ⟨0, 4⟩ := by
-  let s := claimedWorkerEnded merge
-  let t := architectWritten s.fleet claimedWorkerKey 4
-  have idle : ¬ LiveOrReplacing (world s) claimedWorkerKey := by
-    rintro ⟨id, a, found, _, _, phase⟩
-    change put (put (put (fun _ : SessionId => (none : Option Attempt)) 3
-      (some ⟨claimedWorkerKey, .architect, .pending⟩)) 3 (some ⟨claimedWorkerKey, .architect, .running⟩))
-      3 (some ⟨claimedWorkerKey, .architect, .ended⟩) id = some a at found
-    by_cases same : id = 3
-    · subst id
-      have actual : (⟨claimedWorkerKey, .architect, .ended⟩ : Attempt) = a :=
-        Option.some.inj (by simpa [put] using found)
-      subst a
-      rcases phase with running | pending <;> contradiction
-    · simp [put, same] at found
-  have noWait : ¬ (world s).openPersonWait claimedWorkerKey := by rintro ⟨_, _, missing, _⟩; cases missing
-  have localSlot : (fleet s).hasAdmittedSlot claimedWorkerKey := (claimedWorkerStillOwed merge).2.1
-  have launch : TimedFleet.Step s.fleet .daemon (.start claimedWorkerKey 4) t :=
-    .start _ _ _ _ (.engine _ _ _ _ (.retryArchitect _ _ _ claimedWorkerRow 0 rfl rfl (Or.inl rfl)
-      (List.mem_cons_self ..) rfl noWait (Nat.le_refl 0)) trivial ⟨⟨0, rfl⟩, localSlot⟩)
-      (Nat.le_refl 0) idle rfl rfl
-  have native : Original.permitsNativeFleet s (.start claimedWorkerKey 4) t :=
-    ⟨trivial, trivial, RuleRunner.Rules.permitsEpochZero _ _ _ rfl,
-      Or.inl ⟨claimedWorkerRow, rfl, rfl, rfl, rfl, rfl⟩⟩
-  have drain : Original.permitsDrainFleet s (.start claimedWorkerKey 4) t :=
-    architectDrainPermit s claimedWorkerKey 4 claimedWorkerRow rfl rfl rfl rfl
-      ⟨(by intro no; cases no), rfl, rfl, rfl, rfl⟩
-  exact ⟨_, .fleet s (.native launch) (RuleRunner.State.keepsModeAtOfKeepsMode (by intro _ no; cases no))
-    rfl trivial (Or.inl rfl) native drain, rfl, ⟨claimedWorkerRow, rfl, rfl, Or.inl rfl⟩, rfl⟩
-
-/-- An exact committed worker debt does not reserve its own attempt ID.
-The original architect allocator may legally occupy it with the wrong role
-while the same issue run and work request remain current. -/
-theorem architectCanConsumeExactWorkerId (merge : OpaqueMerge.State) :
-    ∃ before ended after,
-      RuleRunner.Path Original (Proofs.R12a.workerTapeState merge 0) before ∧
-      WorkerOwed before claimedWorkerKey 4 ∧
-      RuleRunner.Step Original before .daemon (.fleet claimedWorkerEndLabel) ended ∧
-      WorkerOwed ended claimedWorkerKey 4 ∧
-      RuleRunner.Step Original ended .daemon (.fleet (.start claimedWorkerKey 4)) after ∧
-      (world after).daemon.attempts 4 = some ⟨claimedWorkerKey, .architect, .pending⟩ ∧
-      (timed after).current claimedWorkerKey ∧
-      (world after).dispatch.work 0 ⟨0, 0⟩ = some ⟨0, 4⟩ ∧
-      ¬ WorkerOwed after claimedWorkerKey 4 := by
-  let before := claimedWorkerBefore merge
-  have owed : WorkerOwed before claimedWorkerKey 4 :=
-    ⟨⟨claimedWorkerRow, rfl, rfl, Or.inl rfl⟩, (claimedWorkerStillOwed merge).2.1, rfl,
-      ⟨claimedWorkerRow, rfl, rfl, rfl, rfl, rfl⟩, Proofs.R12a.workerTapeNativeAuthorization merge⟩
-  obtain ⟨after, write, found, active, request⟩ := claimedWorkerIdIsFreeForArchitect merge
-  exact ⟨before, _, after, claimPrefix merge 13 (by decide), owed, claimedWorkerEnds merge, claimedWorkerStillOwed merge,
-    write, found, active, request, fun owed => by cases (owed.2.2.1.symm.trans found)⟩
-
-#print axioms architectCanConsumeExactWorkerId
 
 #print axioms offeredArchitectCanAuthor
 

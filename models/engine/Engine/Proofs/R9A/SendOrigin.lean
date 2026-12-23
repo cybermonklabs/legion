@@ -35,8 +35,6 @@ private theorem timedSent {s t : TimedFleet.State} {p event} (step : TimedFleet.
   case base =>
     apply sameSent
     unfold TimedFleet.State.afterBase
-    split <;> try rfl
-    split <;> try rfl
     split <;> rfl
   case send =>
     expose_names

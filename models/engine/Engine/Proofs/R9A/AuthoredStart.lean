@@ -19,9 +19,10 @@ private theorem nativeOwns {s : RuleRunner.State} {t : TimedFleet.State} {e key 
   | architect =>
     have native : Original.allowsNormal s.native ∧ Original.permitsCompetingStart s ∧
         Original.permitsEpoch s.fleet key ∧
-        (RuleRunner.nativeDeciderOwns s.native.drain s.fleet key ∨ Original.authorsForeignStart = true) := by
+        (RuleRunner.nativeDeciderOwns s.native.drain s.fleet key ∨ Original.authorsForeignStart = true) ∧
+        (world s).workerIdUnclaimed id := by
       simpa only [RuleRunner.Rules.permitsNativeFleet, configured] using permits
-    obtain owner | disabled := native.2.2.2
+    obtain owner | disabled := native.2.2.2.1
     · exact ⟨owner, fun wrong => by cases wrong⟩
     · cases disabled
   | worker =>

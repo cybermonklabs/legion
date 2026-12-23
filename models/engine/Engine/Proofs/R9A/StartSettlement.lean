@@ -173,13 +173,17 @@ theorem olderRetirementSettlesExactTicket (r : Runner Original) (input : InputTr
   obtain ⟨_, attempt, row, read, rowAt, older, _, after⟩ := move.retireOlderEffect
   have same : attempt = ⟨ticket.key, ticket.role, .pending⟩ := Option.some.inj (read.symm.trans pending.2.2)
   subst attempt
+  have oldRun : ticket.key.epoch < row.row.basis.epoch := by
+    rcases older with earlier | stale
+    · exact earlier
+    · cases stale.2.1
   have noLonger : StartNoLongerOwed r (project r input) n id ticket.key := by
     apply Or.inl
     rintro ⟨x, found, key, _⟩
     have sameRow := Option.some.inj (found.symm.trans rowAt)
     subst x
     have sameEpoch : ticket.key.epoch = row.row.basis.epoch := congrArg EscalationKey.epoch key
-    exact (Nat.ne_of_lt older) sameEpoch
+    exact (Nat.ne_of_lt oldRun) sameEpoch
   have obsolete : (timed (r.state (n + 1))).results id = some (.obsolete (timed (r.state n)).now) := by
     change (r.state (n + 1)).fleet.results id = _
     rw [after]
