@@ -39,12 +39,12 @@ const duplicateTitleWordsSQL = `  cross join lateral (
   ) words`
 
 // duplicateCandidatesSQL is the select both near-copy statements end with. candidates is the
-// statement's own select of key, title, status, shared, score, shared_lex and updated_at, ordered
-// by score and then by the newest update; its first duplicateCandidateLimit rows are answered in
-// that order, each with its title's words (duplicateTitleWordsSQL), so the parser reads those
-// titles alone.
+// statement's own select of key, title, status, shared, score, refused, named, shared_lex and
+// updated_at, ordered by score and then by the newest update; its first duplicateCandidateLimit
+// rows are answered in that order, each with its title's words (duplicateTitleWordsSQL), so the
+// parser reads those titles alone.
 func duplicateCandidatesSQL(candidates string) string {
-	return `select c.key, c.title, c.status, c.shared, c.score, words.tokens, words.marked
+	return `select c.key, c.title, c.status, c.shared, c.score, c.refused, c.named, words.tokens, words.marked
   from (` + candidates + `
  limit ` + strconv.Itoa(duplicateCandidateLimit) + `) c
 ` + duplicateTitleWordsSQL + `
@@ -204,12 +204,23 @@ func duplicateKeyLexemes(ctx context.Context, q queryer, project string) (map[st
 // A candidate is left out when the new title names other issues than the candidate is about
 // (duplicateNamesAnotherIssue).
 //
-// Parameters: $1 project, $2 the picked lexemes, $3 their idf, $4 the new issue's ancestors,
-// $5 the lowest score to return, $6 the new title.
+// The weights are numeric, and so is every sum and product of them: each weight, the floor and
+// the two bars are written by nearCopyDecimal, so two equal float64s are one decimal, and numeric
+// adds and multiplies decimals without rounding. So the floor and the two bars compare a
+// candidate's weight with the bar times the picked weight exactly, and a share exactly on a bar
+// is at it: four of five equal weights is at duplicateRefuseScore whatever the weights are.
+// Summed and divided in float8, that share comes out a bit above or a bit below 0.80 as the bits
+// of the weights fall, and the weights follow the project's item count, so a float8 verdict at a
+// bar would turn on that count. refused is the verdict at duplicateRefuseScore and named the one
+// at duplicateNudgeScore; the score answered beside them is the quotient rounded to float8, for
+// the record and the order alone.
+//
+// Parameters: $1 project, $2 the picked lexemes, $3 their idf as decimals, $4 the new issue's
+// ancestors, $5 the lowest score to return as a decimal, $6 the new title.
 var duplicateScoreQuery = `
 with term_weights as (
   select quote_literal(w.lexeme)::tsquery as tq, w.lexeme, w.idf
-    from unnest($2::text[], $3::float8[]) w(lexeme, idf)
+    from unnest($2::text[], $3::numeric[]) w(lexeme, idf)
 ),
 picked as (select coalesce(sum(idf), 0) as weight from term_weights),
 hits as (
@@ -226,16 +237,18 @@ hits as (
    where i.project_key = $1 and i.status <> 'done' and i.key <> all($4::text[])
 ),
 scored as (
-  select h.key, sum(h.idf) / nullif((select weight from picked), 0) as score,
-         count(*)::int as shared, array_agg(h.lexeme) as shared_lex
+  select h.key, sum(h.idf) as weight, count(*)::int as shared, array_agg(h.lexeme) as shared_lex
     from hits h
    group by h.key
 )
-` + duplicateCandidatesSQL(`select s.key, i.title, i.status, s.shared, s.score, s.shared_lex, i.updated_at
-    from scored s join issues i on i.key = s.key
-   where s.score >= $5
+` + duplicateCandidatesSQL(`select s.key, i.title, i.status, s.shared, (s.weight / p.weight)::float8 as score,
+         s.weight >= `+nearCopyDecimal(duplicateRefuseScore)+` * p.weight as refused,
+         s.weight >= `+nearCopyDecimal(duplicateNudgeScore)+` * p.weight as named,
+         s.shared_lex, i.updated_at
+    from scored s cross join picked p join issues i on i.key = s.key
+   where p.weight > 0 and s.weight >= $5::numeric * p.weight
      and not (`+duplicateNamesAnotherIssue("$6")+`)
-   order by s.score desc, i.updated_at desc`) + `
+   order by s.weight desc, i.updated_at desc`) + `
 `
 
 // duplicateEqualLexemesQuery finds the project's open issues, other than the new issue's
@@ -281,7 +294,7 @@ with new_text as (
          tsvector_to_array(search_vector('', search_document_text($3))) as spec_lex
 )
 ` + duplicateCandidatesSQL(`select i.key, i.title, i.status, cardinality(n.title_lex)::int as shared, 1::float8 as score,
-         n.title_lex as shared_lex, i.updated_at
+         true as refused, true as named, n.title_lex as shared_lex, i.updated_at
     from new_text n
     join issues i
       on i.project_key = $1 and i.status <> 'done' and i.key <> all($4::text[])
@@ -329,10 +342,14 @@ func storedMarkdown(text string) string {
 
 // scoredDuplicate is one candidate with the near-copy score that found it. The score is the
 // gate's own reading and is not part of what a client is told, so it rides here rather than on
-// model.DuplicateCandidate.
+// model.DuplicateCandidate. Refused and Named are whether the candidate's share reaches
+// duplicateRefuseScore and duplicateNudgeScore, compared exactly in the statement
+// (duplicateScoreQuery), never read back from the rounded score.
 type scoredDuplicate struct {
 	model.DuplicateCandidate
-	Score float64
+	Score   float64
+	Refused bool
+	Named   bool
 }
 
 // duplicateGateResult is what the near-copy gate answered for one create.
@@ -363,22 +380,21 @@ func (result duplicateGateResult) answered() bool { return result.NotMade == "" 
 func (result duplicateGateResult) refusals() []model.DuplicateCandidate {
 	refusals := []model.DuplicateCandidate{}
 	for _, candidate := range result.Candidates {
-		if candidate.Score >= duplicateRefuseScore {
+		if candidate.Refused {
 			refusals = append(refusals, candidate.DuplicateCandidate)
 		}
 	}
 	return refusals
 }
 
-// nudge is the closest candidate when its score is at or above duplicateNudgeScore and below
-// duplicateRefuseScore, and nil otherwise: a create the gate would have refused is refused or
-// forced, and is never also nudged.
+// nudge is the closest candidate when the gate names it and does not refuse it, and nil
+// otherwise: a create the gate would have refused is refused or forced, and is never also nudged.
 func (result duplicateGateResult) nudge() *model.DuplicateCandidate {
 	if len(result.Candidates) == 0 {
 		return nil
 	}
 	closest := result.Candidates[0]
-	if closest.Score < duplicateNudgeScore || closest.Score >= duplicateRefuseScore {
+	if !closest.Named || closest.Refused {
 		return nil
 	}
 	candidate := closest.DuplicateCandidate
@@ -535,7 +551,7 @@ func (s *server) readDuplicateCandidates(
 		return scanDuplicateCandidates(rows)
 	}
 	rows, err := tx.Query(ctx, duplicateScoreQuery,
-		project, lexemes, weights, ancestors, floor, title)
+		project, lexemes, weights, ancestors, nearCopyDecimal(floor), title)
 	if err != nil {
 		return nil, err
 	}
@@ -543,8 +559,8 @@ func (s *server) readDuplicateCandidates(
 }
 
 // scanDuplicateCandidates reads the near-copy check's rows, (key, title, status, shared, score,
-// the title's tokens and whether each is marked), and closes them, with each candidate's snippet
-// (candidateSnippet).
+// refused, named, the title's tokens and whether each is marked), and closes them, with each
+// candidate's snippet (candidateSnippet).
 func scanDuplicateCandidates(rows pgx.Rows) ([]scoredDuplicate, error) {
 	defer rows.Close()
 	candidates := []scoredDuplicate{}
@@ -554,7 +570,7 @@ func scanDuplicateCandidates(rows pgx.Rows) ([]scoredDuplicate, error) {
 		var marked []bool
 		if err := rows.Scan(
 			&candidate.Key, &candidate.Title, &candidate.Status, &candidate.SharedTerms, &candidate.Score,
-			&tokens, &marked,
+			&candidate.Refused, &candidate.Named, &tokens, &marked,
 		); err != nil {
 			return nil, err
 		}
@@ -638,21 +654,29 @@ func titleWords(title string, tokens []string, marked []bool) (words []titleWord
 	return words, at == len(title)
 }
 
-// nearCopyScoreTerms is duplicateScoreQuery's $2 and $3: the picked lexemes and their idf, with
-// every lexeme an issue key contributes left out (duplicateKeyLexemes says why). The gate and
-// the replay that times it both build the statement's parameters here, so what the replay
-// measures is the statement the gate runs.
-func nearCopyScoreTerms(picked relatedTerms, keyLexemes map[string]bool) ([]string, []float64) {
+// nearCopyScoreTerms is duplicateScoreQuery's $2 and $3: the picked lexemes and their idf as
+// decimals (nearCopyDecimal), with every lexeme an issue key contributes left out
+// (duplicateKeyLexemes says why). The gate and the replay that times it both build the
+// statement's parameters here and with nearCopyDecimal, so what the replay measures is the
+// statement the gate runs.
+func nearCopyScoreTerms(picked relatedTerms, keyLexemes map[string]bool) ([]string, []string) {
 	lexemes := make([]string, 0, len(picked.Terms))
-	weights := make([]float64, 0, len(picked.Terms))
+	weights := make([]string, 0, len(picked.Terms))
 	for _, term := range picked.Terms {
 		if keyLexemes[term.Lexeme] || duplicateIssueKeyLexeme.MatchString(term.Lexeme) {
 			continue
 		}
 		lexemes = append(lexemes, term.Lexeme)
-		weights = append(weights, term.IDF)
+		weights = append(weights, nearCopyDecimal(term.IDF))
 	}
 	return lexemes, weights
+}
+
+// nearCopyDecimal is a number duplicateScoreQuery compares - a weight, the floor or a bar - as
+// the shortest decimal that reads back as that float64. The statement reads it as numeric, so two
+// equal float64s are one numeric, and its sums and comparisons round nothing.
+func nearCopyDecimal(number float64) string {
+	return strconv.FormatFloat(number, 'f', -1, 64)
 }
 
 // nearCopyBoundHit says whether the gate's read ended at its bound. The bound is on the context
