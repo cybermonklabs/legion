@@ -52,7 +52,7 @@ theorem timedReject {s t : TimedFleet.State} {p : Part} {obligation transport : 
       ).map (fun key => (RefusalAddress.work transport, key)) = some (.work transport, d.key)
     rw [snapshot]
     exact congrArg (Option.map (fun key => (RefusalAddress.work transport, key)))
-      (if_pos ⟨key.symm, active, native⟩)
+      (ite_eq_left ⟨key.symm, active, native⟩)
   refine ⟨d, ?_, ?_, ?_, ?_, ?_⟩
   · change (s.afterBase event nextFleet).fleet.engine.world.agents.decisions obligation = some d
     rw [afterBaseFleet]

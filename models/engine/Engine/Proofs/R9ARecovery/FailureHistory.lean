@@ -64,6 +64,7 @@ theorem failureRowPersists {rules : Rules} (r : Runner rules) (id n : Nat)
     ∀ m ≥ n, (r.state m).native.duties.failures id = some failure := by
   intro m later
   obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
+  clear later
   induction k with
   | zero => simpa only [Nat.add_zero] using recorded
   | succ k ih =>
@@ -143,6 +144,7 @@ theorem consumedFailureHasHandler {rules : Rules} (r : Runner rules) (id n m : N
     (consumed : (r.state m).native.duties.consumedFailures id ≠ none) :
     ∃ k, n ≤ k ∧ k < m ∧ ∃ seq owed, r.event k = .duties (.session id seq owed) := by
   obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le later
+  clear later
   induction offset with
   | zero =>
     exact (consumed (by simpa only [Nat.add_zero] using unused)).elim
