@@ -1221,7 +1221,12 @@ func wtobWB29Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	for _, call := range b.Calls["nats"] {
 		subject, _ := call["subject"].(string)
 		rest, agent := strings.CutPrefix(subject, contracts.AgentTopicPrefix)
-		if key := wtobFxText(identifierPublishEnvelope(call)["dedupe_key"]); agent && key != "" {
+		env := identifierPublishEnvelope(call)
+		key := wtobFxText(env["dedupe_key"])
+		// B acknowledges an envoy receipt at once, as W does every such copy, so it owes no wake
+		// (envoyReceipt, cmd/listener/consumer_hold.go:170-172,244-246 at B ccd91893).
+		receipt := wtobFxText(env["source"]) == "envoy" && strings.HasPrefix(key, "envoy.receipt.")
+		if agent && key != "" && !receipt {
 			copies["legion.wake.agent."+rest[strings.LastIndex(rest, ".")+1:]+"."+key] = true
 		}
 	}
@@ -2053,10 +2058,12 @@ const wtobFxMetricsStream = "metrics"
 
 // wtobFxMetricFamily is a metric family an entry permits on B alone; a histogram's series are its
 // _bucket, _sum and _count. labels are its label names, a bucket's le aside, each with the values
-// it may hold (wtobFxMetricShape).
+// it may hold (wtobFxMetricShape). counted marks a counter whose series B creates only by counting
+// a positive amount, so B never serves one of its series at 0.
 type wtobFxMetricFamily struct {
 	name      string
 	histogram bool
+	counted   bool
 	labels    map[string]func(string) bool
 }
 
@@ -2202,6 +2209,9 @@ func wtobFxMetricShape(families []wtobFxMetricFamily) func(map[string]wtobFxMetr
 				}
 				return fmt.Errorf("B's %s is %s, where the entry permits only %s", series, s.value, want)
 			}
+			if f.counted && value == 0 {
+				return fmt.Errorf("B's %s is 0, where B serves a series of %s only once it counts one, so the entry permits only a positive integer", series, f.name)
+			}
 			if !f.histogram {
 				continue
 			}
@@ -2262,9 +2272,11 @@ var wtobWB40Callers = []string{"api", "proxy", "results", "rate_reading", "ci_ve
 
 // wtobWB40Families are the two series B counts and times its calls to GitHub in
 // (api/metrics_github.go:17-18,34-36 at B), and the count of its GitHub GraphQL queries that found
-// every connection of their lane in use, which B ccd91893 serves from start for its two lanes at 0
-// (envoy_dispatch_github_graphql_pool_waits_total{lane}, store/pool.go:967-976 and
-// cmd/dispatch/startup_services.go:234 at B ccd91893, f4e9cc8cca, #11195). A call's installation is
+// every connection of their lane in use (envoy_dispatch_github_graphql_pool_waits_total{lane},
+// store/pool.go:967-976 and cmd/dispatch/startup_services.go:234 at B ccd91893, f4e9cc8cca,
+// #11195). B's start adds 0 to each lane, which creates no series (Counter.Add,
+// internal/metrics/metrics.go:103-106 at B ccd91893), so a lane's series is absent until a query
+// of that lane waits, and then a positive integer. A call's installation is
 // the stand-in's installation, whose token B registered, the stand-in App's JWT, app-<its client
 // id> (idRefGitHubAppClientID), or none; its resource is none, since the stand-in names no budget
 // in X-RateLimit-Resource; and its status class is one of githubrate's five.
@@ -2279,7 +2291,7 @@ var wtobWB40Families = []wtobFxMetricFamily{
 		"resource": wtobFxOneOf("none"),
 		"caller":   wtobFxOneOf(wtobWB40Callers...),
 	}},
-	{name: "envoy_dispatch_github_graphql_pool_waits_total", labels: map[string]func(string) bool{
+	{name: "envoy_dispatch_github_graphql_pool_waits_total", counted: true, labels: map[string]func(string) bool{
 		"lane": wtobFxOneOf("targeted", "bulk"),
 	}},
 }

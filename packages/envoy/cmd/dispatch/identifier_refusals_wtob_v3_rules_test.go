@@ -1600,14 +1600,16 @@ func wtobV3TestWB29(t *testing.T) {
 		return map[string]any{"subject": identifierSharedWakeSubject, "headers": headers,
 			"data": identifierEffectPayload([]byte(fmt.Sprintf(`{"event_id":%q,"source_event_id":%q,"dedupe_key":%q,"source":"legion","payload":%q}`, event, event, key, report)))}
 	}
-	build := func(bGap ...map[string]any) identifierWToBCase {
+	buildSent := func(sent []map[string]any, bGap ...map[string]any) identifierWToBCase {
 		calls := func(gap []map[string]any) map[string][]map[string]any {
-			return map[string][]map[string]any{"nats": {copyNote}, identifierHeldWakeLog: gap}
+			return map[string][]map[string]any{"nats": sent, identifierHeldWakeLog: gap}
 		}
+		head := map[string]int64{"nats_stream_head": int64(len(sent))}
 		return identifierWToBCase{Mode: compareWToB, CaseID: "refusal-build/r15-post-api-v1-broadcasts-session-ids/ordinary", Answer: "answer",
-			W: wtobFxAnswer(http.MethodPost, http.StatusCreated, "{}", nil, wtobFxDelta(wtobFxLWin, nil, calls(nil), map[string]int64{"nats_stream_head": 1}), nil),
-			B: wtobFxAnswer(http.MethodPost, http.StatusCreated, "{}", nil, wtobFxDelta(wtobFxRWin, nil, calls(bGap), map[string]int64{"nats_stream_head": 1}), nil)}
+			W: wtobFxAnswer(http.MethodPost, http.StatusCreated, "{}", nil, wtobFxDelta(wtobFxLWin, nil, calls(nil), head), nil),
+			B: wtobFxAnswer(http.MethodPost, http.StatusCreated, "{}", nil, wtobFxDelta(wtobFxRWin, nil, calls(bGap), head), nil)}
 	}
+	build := func(bGap ...map[string]any) identifierWToBCase { return buildSent([]map[string]any{copyNote}, bGap...) }
 	recorded := build(wake(key, identifierAgentWakeKind, key))
 	wtobFxExpect(t, "B's gap holds the wake of the window's held copy", true, wtobFxEffects(compareWToB, recorded, wtobWB29Answer))
 	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxEffects(compareBToH, recorded, wtobWB29Answer))
@@ -1617,6 +1619,20 @@ func wtobV3TestWB29(t *testing.T) {
 	wtobFxExpect(t, "a second wake of one copy", false, wtobFxEffects(compareWToB, build(wake(key, identifierAgentWakeKind, key), wake(key, identifierAgentWakeKind, key)), wtobWB29Answer))
 	wtobFxExpect(t, "a report of another kind", false, wtobFxEffects(compareWToB, build(wake(key, "role", key)), wtobWB29Answer))
 	wtobFxExpect(t, "a wake with no Nats-Msg-Id", false, wtobFxEffects(compareWToB, build(wake(key, identifierAgentWakeKind, "")), wtobWB29Answer))
+	t.Run("envoy-receipt", func(t *testing.T) {
+		// B acknowledges an envoy receipt at once and owes it no wake (envoyReceipt,
+		// cmd/listener/consumer_hold.go:170-172,244-246 at B ccd91893). The receipt carries the
+		// listener's keyed event id of its key (keptRoleReceipt, cmd/listener/role_keep.go:2638-2644).
+		const receiptKey = "envoy.receipt.0195d1a0-3242-7000-8000-000000000001"
+		receipt := wtobFxNote(2, subject, map[string]any{"event_id": identifierKeyedEventID(receiptKey), "source": "envoy", "source_event_id": "dispatch-7",
+			"dedupe_key": receiptKey, "payload": "{}"}, wtobFxHeaders("Nats-Msg-Id", receiptKey))
+		sent := []map[string]any{copyNote, receipt}
+		receiptWake := "legion.wake.agent." + session + "." + receiptKey
+		wtobFxExpect(t, "the held copy's wake beside a receipt the window sent", true,
+			wtobFxEffects(compareWToB, buildSent(sent, wake(key, identifierAgentWakeKind, key)), wtobWB29Answer))
+		wtobV3ExpectNamed(t, "a wake for the receipt", "names no copy B's window sent on its session's agent subject",
+			wtobFxEffects(compareWToB, buildSent(sent, wake(key, identifierAgentWakeKind, key), wake(receiptWake, identifierAgentWakeKind, receiptWake)), wtobWB29Answer))
+	})
 }
 
 func wtobV3TestWB33(t *testing.T) {
@@ -2322,25 +2338,32 @@ func wtobV3TestWB40(t *testing.T) {
 		s[`envoy_dispatch_github_graphql_points_total{installation="app-Iv1.idrefe2e",caller="api"}`] = "0"
 	}), wtobWB40Observation))
 	t.Run("graphql-pool-waits", func(t *testing.T) {
-		// B ccd91893 serves its two lanes' waits at 0 from start (store/pool.go:967-976 at B
-		// ccd91893): predicted for every r4/outputs scrape, beside the recorded call series.
+		// B ccd91893's start adds 0 to each lane, which creates no series (store/pool.go:973-975,
+		// internal/metrics/metrics.go:103-106 at B ccd91893): a scrape holds a lane only once a
+		// query of it waited.
 		const waits = "envoy_dispatch_github_graphql_pool_waits_total"
-		lanes := map[string]any{waits + `{lane="targeted"}`: "0", waits + `{lane="bulk"}`: "0"}
+		lanes := map[string]any{waits + `{lane="targeted"}`: "2", waits + `{lane="bulk"}`: "1"}
 		withLanes := func(edit func(series map[string]any)) identifierWToBObservationCase {
 			series := wtobV3Series(recordedB, lanes)
 			edit(series)
 			return wtobV3Scrape(wtobV3ScrapeCommon, series)
 		}
 		keep := func(map[string]any) {}
-		wtobFxExpect(t, "both lanes at 0 beside the recorded calls", true, wtobFxR4(compareWToB, withLanes(keep), wtobWB40Observation))
-		wtobFxExpect(t, "a lane that waited", true, wtobFxR4(compareWToB, withLanes(func(s map[string]any) { s[waits+`{lane="bulk"}`] = "3" }), wtobWB40Observation))
+		zero := `is 0, where B serves a series of ` + waits + ` only once it counts one`
+		wtobFxExpect(t, "no lane series", true, wtobFxR4(compareWToB, wtobV3Scrape(wtobV3ScrapeCommon, recordedB), wtobWB40Observation))
+		wtobFxExpect(t, "both lanes that waited beside the recorded calls", true, wtobFxR4(compareWToB, withLanes(keep), wtobWB40Observation))
+		wtobFxExpect(t, "one lane that waited", true, wtobFxR4(compareWToB, withLanes(func(s map[string]any) { delete(s, waits+`{lane="targeted"}`) }), wtobWB40Observation))
 		wtobFxExpect(t, "the lanes in B-to-H", false, wtobFxR4(compareBToH, withLanes(keep), wtobWB40Observation))
 		wtobFxExpect(t, "the lanes with no rule", false, wtobFxR4(compareWToB, withLanes(keep), noRule))
 		wtobV3ExpectNamed(t, "the lanes on W", "W's scrape holds",
 			wtobFxR4(compareWToB, wtobV3Scrape(wtobV3Series(wtobV3ScrapeCommon, lanes), wtobV3Series(recordedB, lanes)), wtobWB40Observation))
-		wtobV3ExpectNamed(t, "another lane", `names lane "slow"`, wtobFxR4(compareWToB, withLanes(func(s map[string]any) { s[waits+`{lane="slow"}`] = "0" }), wtobWB40Observation))
+		wtobV3ExpectNamed(t, "both lanes at 0", zero, wtobFxR4(compareWToB, withLanes(func(s map[string]any) {
+			s[waits+`{lane="targeted"}`], s[waits+`{lane="bulk"}`] = "0", "0"
+		}), wtobWB40Observation))
+		wtobV3ExpectNamed(t, "a lane at 0 beside one that waited", zero, wtobFxR4(compareWToB, withLanes(func(s map[string]any) { s[waits+`{lane="bulk"}`] = "0" }), wtobWB40Observation))
+		wtobV3ExpectNamed(t, "another lane", `names lane "slow"`, wtobFxR4(compareWToB, withLanes(func(s map[string]any) { s[waits+`{lane="slow"}`] = "1" }), wtobWB40Observation))
 		wtobV3ExpectNamed(t, "another label", "has the labels", wtobFxR4(compareWToB, withLanes(func(s map[string]any) {
-			s[waits+`{lane="bulk",installation="1"}`] = "0"
+			s[waits+`{lane="bulk",installation="1"}`] = "1"
 		}), wtobWB40Observation))
 		wtobV3ExpectNamed(t, "a value that is no integer", "where the entry permits only a non-negative integer",
 			wtobFxR4(compareWToB, withLanes(func(s map[string]any) { s[waits+`{lane="targeted"}`] = "0.5" }), wtobWB40Observation))
