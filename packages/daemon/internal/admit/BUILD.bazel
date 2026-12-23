@@ -18,6 +18,7 @@ go_library(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/enginefault",
         "//packages/daemon/internal/experiment",
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/phase",

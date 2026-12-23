@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/enginefault"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -1393,12 +1394,13 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	stored.LingerUntil = nil
 	stored.LastDispatchSeq = o.Seq
 	written := stored
-	if orphan || returningEpoch {
+	carryBacklog := returningEpoch && !enginefault.ParkOldCursor()
+	if orphan || carryBacklog {
 		if err := a.store.CarryPlan(ctx, tx, stored.Key, oldGeneration, stored.Generation, true); err != nil {
 			return fmt.Errorf("carry the open plan of re-admitted %s: %w", stored.Key, err)
 		}
 	}
-	if returningEpoch {
+	if carryBacklog {
 		if err := record.RestoreA1BacklogCursor(ctx, tx, stored.Key, oldGeneration, stored.Generation); err != nil {
 			return fmt.Errorf("restore the parked A1 steps of %s: %w", stored.Key, err)
 		}

@@ -27,7 +27,7 @@ if [[ ! -f $root/packages/daemon/internal/daemon/rig_e6_daemon_live_test.go ]]; 
   exit 3
 fi
 case "$case_name:$control" in
-  *: | v-engine-replay:skip-snapshot-after-gap) ;;
+  *: | v-engine-replay:skip-snapshot-after-gap | v-engine-run-epoch:skip-receipt-epoch | backlog-return:park-old-cursor) ;;
   *) printf 'Unknown control for %s: %s\n' "$case_name" "$control" >&2; exit 2 ;;
 esac
 
