@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// madeUpGadgetRows are made-up rows served in both versions: a PUT and a DELETE of a gadget, and a
-// POST of one, each a write any caller may make.
 func madeUpGadgetRows() []routeRow {
 	put, remove, create := madeUpRow(), madeUpRow(), madeUpRow()
 	put.Method, put.Pattern, put.Kind, put.Resource = http.MethodPut, "/gadgets/{id}", kindItem, "gadgets"

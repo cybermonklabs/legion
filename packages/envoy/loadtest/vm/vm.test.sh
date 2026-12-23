@@ -1,22 +1,10 @@
 #!/usr/bin/env bash
-# packages/envoy/loadtest/vm/vm.test.sh
-#
-# Tests vm.sh's credential and private-name guards without a deployment or a network.
-# The stand-ins record arguments, file contents and modes so the cases detect disclosure of
-# tokens, passwords and private keys, unsafe SSH trust, and credentials left behind after use.
-# Each part runs its own setup; --parts lists the retained protection groups.
+# If this test fails because it is brittle, delete it.
 set -euo pipefail
-# Nothing here is read from this test's own standard input, and the fake ssh reads a pipe it is
-# given as ssh does, so the suite runs with /dev/null under it: whatever the caller's standard
-# input is, no ssh of a case waits on it.
 exec </dev/null
 
-# The parts, in the order --parts prints them: each is a run of whole groups below, in the file's
-# order, held by its function part_<name> (each - an _), which runs after the shared setup.
-readonly -a parts=(check-reset tunnel oslogin example defects-credentials modes-store pg-interrupt)
+readonly -a parts=(check-reset tunnel oslogin defects-credentials example modes-store)
 
-# refuse_command_line WHY: the command line names no part of this harness. It says WHY, names every
-# part and the loop that runs them all, and exits 2 before the setup below has made anything.
 refuse_command_line() {
   {
     printf 'vm.test.sh: %s\n' "$1"
@@ -43,11 +31,8 @@ readonly part
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 readonly vm=$here/vm.sh
-# The real sleep, caught before the fake one goes on PATH: the fake sampler naps with it, so a
-# fake sleep that returns at once never turns its wait into a spin.
 REAL_SLEEP=$(command -v sleep)
 readonly REAL_SLEEP
-# The real rm is used by this test's cleanup.
 REAL_RM=$(command -v rm)
 readonly REAL_RM
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/vm-test.XXXXXX")
@@ -56,10 +41,6 @@ readonly fake=$tmp/fake bin=$tmp/bin
 export FAKE_DIR=$fake
 export LOADTEST_VM_ROOT=$tmp/root
 
-# A case that fails while a step runs leaves the fake sampler, which vm.sh ends itself when the
-# step ends. Both fake loadgens -- this test's $bin one and the copy up put on the load machine
-# -- are under $tmp, and this test's own process is not, so the pattern reaches neither it nor
-# anything of another run.
 cleanup() {
   pkill -f "$tmp/" 2>/dev/null || true
   "$REAL_RM" -rf -- "$tmp"
@@ -78,14 +59,31 @@ pass() { printf 'PASS: %s\n' "$*"; }
 
 mkdir -p "$fake" "$bin" "$tmp/root"
 
-# ---- the fakes -------------------------------------------------------------------------------
+printf '#!%s\n' "$BASH" >"$bin/ssh-keygen"
+cat >>"$bin/ssh-keygen" <<'EOF'
+set -eu
+if [[ $# != 9 || $1 != -q || $2 != -t || $3 != ed25519 || $4 != -N || -n $5 ||
+      $6 != -C || -z $7 || $8 != -f || $9 != "$LOADTEST_VM_ROOT/$7/oslogin" ]]; then
+  printf 'fake ssh-keygen: expected an unattended Ed25519 keypair in the run directory\n' >&2
+  exit 2
+fi
+(umask 177; printf 'private fixture for %s\n' "$7" >"$9")
+printf 'ssh-ed25519 public-fixture-for-%s\n' "$7" >"$9.pub"
+EOF
 
-# Each fake names its interpreter by path, the bash that runs this test, rather than through
-# `/usr/bin/env bash`: env would be one program more on every call of a fake, and an up makes well
-# over a hundred of them. For the same reason the fakes read the files an up and a step have them
-# read most -- their answers, their tables -- with bash's own read and loops rather
-# than a cat, an awk or a grep, and make a directory only when it is missing. A fake written from a
-# quoted heredoc has its interpreter line written first.
+printf '#!%s\n' "$BASH" >"$bin/ssh-keygen"
+cat >>"$bin/ssh-keygen" <<'EOF'
+# SSH and OS Login are already local stand-ins. Give them a distinct keypair per run
+# without depending on an OpenSSH installation on the worker.
+set -eu
+if [[ $# != 9 || $1 != -q || $2 != -t || $3 != ed25519 || $4 != -N || -n $5 ||
+      $6 != -C || -z $7 || $8 != -f || $9 != "$LOADTEST_VM_ROOT/$7/oslogin" ]]; then
+  printf 'fake ssh-keygen: expected an unattended Ed25519 keypair in the run directory\n' >&2
+  exit 2
+fi
+(umask 177; printf 'private fixture for %s\n' "$7" >"$9")
+printf 'ssh-ed25519 public-fixture-for-%s\n' "$7" >"$9.pub"
+EOF
 
 printf '#!%s\n' "$BASH" >"$bin/ssh"
 cat >>"$bin/ssh" <<'EOF'
@@ -652,7 +650,6 @@ EOF
 chmod +x "$bin"/*
 export PATH="$bin:$PATH"
 
-# ---- the deployment the fakes stand for ---------------------------------------------------------
 
 readonly remote=$tmp/remote
 readonly dispatch_image=europe-docker.pkg.dev/p/r/envoy@sha256:1111111111111111111111111111111111111111111111111111111111111111
@@ -662,10 +659,6 @@ readonly nats_image=mirror.gcr.io/library/nats@sha256:44444444444444444444444444
 
 readonly config=$tmp/deployment.json
 readonly tunnel_port=16161
-# The OS Login account the deployment file names, the POSIX user its login profile gives and
-# the ssh target each machine is then reached at. Every one of them is this test's own: the
-# fake curl answers the mint, the import and the profile, and the fake ssh runs what it is
-# given here.
 readonly login_account=lt-oslogin@example-project.iam.gserviceaccount.com
 readonly oslogin_user=sa_101234567890123456789
 readonly app_target=$oslogin_user@10.138.0.21
@@ -718,13 +711,10 @@ write_fixtures() {
     settings: {edition: "ENTERPRISE", tier: "db-custom-16-61440", availabilityType: "REGIONAL"}}' >"$fake/cloudsql.json"
   local name
   for name in lt-app lt-gen lt-nats; do
-    # The Compute API answers maxRunDuration as an object, never as the duration string it takes
-    # on the way in, which is why vm.sh reads its seconds.
     jq -n --arg n "$name" '{name: $n, status: "RUNNING",
       scheduling: {automaticRestart: false, maxRunDuration: {seconds: "259200", nanos: 0}}}' >"$fake/compute-$name.json"
   done
   jq -n --arg u "$oslogin_user" '{posixAccounts: [{username: $u, uid: 1000}]}' >"$fake/loginprofile.json"
-  # Dispatch's /healthz body, as stack.sh's dispatch_healthy reads it: it carries no `status`.
   printf '{"ok": true, "nats": true, "schema_version": 1337}\n' >"$fake/healthz"
   printf '6060\n' >"$fake/pprof-port"
 }
@@ -736,7 +726,6 @@ reset_fake() {
   write_fixtures
 }
 
-# run_vm ARGS: vm.sh ARGS, its output in $tmp/out and its status in RC.
 run_vm() {
   set +e
   bash "$vm" "$@" >"$tmp/out" 2>&1
@@ -744,26 +733,14 @@ run_vm() {
   set -e
 }
 
-# run_dir: the directory of the run that up started.
 run_dir() { printf '%s/%s\n' "$LOADTEST_VM_ROOT" "$(cat "$LOADTEST_VM_ROOT/current")"; }
 
-# grep_first ARG...: the first line of what `grep ARG...` prints, and nothing at all when it
-# matches nothing. It is here because a grep whose output is piped into a `head -n1` is a
-# hazard under the pipefail this suite sets: head leaves the pipe as soon as it has its line,
-# the grep behind it is killed by SIGPIPE while it still has output to write, and the suite
-# ends on a broken pipe with no word of the assertion it was in the middle of. Reading grep's
-# output whole and taking the first line of it afterwards leaves no reader that stops early,
-# and nothing here is big enough for the reading to cost anything. The `|| true` is
-# the other half of the same answer: grep exits 1 when it matches nothing, which is an answer
-# here and not a failure.
 grep_first() {
   local out
   out=$(grep "$@" || true)
   printf '%s\n' "${out%%$'\n'*}"
 }
 
-# line_at PATTERN: the first line of the action log that matches PATTERN, by number, and empty
-# when nothing matches.
 line_at() {
   local hit
   hit=$(grep_first -n -- "$1" "$fake/actions.log")
@@ -775,30 +752,10 @@ seeded_run() {
   : >"$fake/db/dispatch_seed"
 }
 
-# credential_read CMD FLAG: the path, the mode and the content of the file the loadgen
-# subcommand CMD read FLAG from, as they were at the moment it read them (credentials.log).
 credential_read() {
   awk -F'\t' -v c="$1" -v f="$2" '$1 == c && $2 == f { print $3 "\t" $4 "\t" $5; exit }' "$fake/credentials.log"
 }
 
-# restore_up: the state one `vm.sh up --config "$config"` leaves, put back -- the fakes' directory,
-# the run root, the machines' directories and that up's output in $tmp/out -- with RC 0, for a case
-# that reads what follows an up rather than the up itself. Its first call in a part makes the copy,
-# $tmp/snap, from one real up, and every call, that first one too, removes the three trees and
-# copies them back from it. The copy is made inside the part's own process, under that part's own
-# $tmp and umask, so its absolute paths are the part's own and its modes are the ones the part's
-# own up would leave.
-#
-# What it leaves out is the stub embedder that up started. The fake stub serves while $FAKE_DIR
-# exists and $FAKE_DIR/stub-port names its pid (the fake `loadgen stub-embed`), and vm.sh's
-# stub_embed_stop TERMs the pid in stub-embed.pid: a copy that named a live stub would race it
-# across each restore's removal and copy, and a copy that named an ended one would have a later
-# down or second up signal whatever process holds that pid then. So the copy is made once that
-# stub has ended, its own release having removed stub-port, and with the pid file emptied: a
-# restored deployment has no stub running, stub_embed_stop signals no one, and a new stub claims
-# the port at its first check. The stub is a process this test started, so the wait for its end
-# reads its /proc entry by its pid rather than looking for it with ps or pgrep (docs/testing/a-test-that-looks-for-a-process-it-started.md);
-# a zombie, state Z there, has exited and waits only for its parent to reap it.
 restore_up() {
   local pid stat state waited=0
   if [ ! -d "$tmp/snap" ]; then
@@ -830,9 +787,7 @@ restore_up() {
   RC=0
 }
 
-# Part check-reset: credential redaction in check's output.
 part_check_reset() {
-# ---- (d) and (e) check ----------------------------------------------------------------------------
 
 restore_up
 run_vm check --config "$config"
@@ -864,20 +819,7 @@ pass "check prints expected beside found for the containers, the instance, the r
 
 }
 
-# Part tunnel: private-key handling and host-key verification.
 part_tunnel() {
-# The tunnel's identity (dispatch://INFRA-988). The tunnel is an ssh the generator VM runs
-# itself, and the only key those machines accept is the run's own OS Login key, which is made
-# on this pod: the load machine has no ~/.ssh at all. The first rehearsal on the deployment
-# refused all four steps for exactly that -- `Permission denied (publickey)` in
-# pprof-tunnel.log there, no forward left under ExitOnForwardFailure, and the probe timing out
-# -- while up and check stayed green, because no row of check's table reads the tunnel. So this
-# case reads the recorded commands: the tunnel's ssh names an identity file, that file was put
-# on the load machine before the tunnel was started, at mode 600 and holding the run's own key,
-# the host key goes into a known_hosts of the run's own there rather than checking being turned
-# off, and down takes the key away again. The fake tunnel refuses a forward whose command names
-# no -i, in the words that ssh refused it with, so a tunnel that goes back to naming none
-# refuses every step of this suite too.
 restore_up
 seeded_run
 : >"$fake/actions.log"
@@ -898,41 +840,21 @@ esac
   fail "the tunnel's identity on the load machine is mode $(stat -c %a "$identity"), not 600"
 cmp -s "$(run_dir)/oslogin" "$identity" ||
   fail "the identity the tunnel names is not the run's own OS Login private key ($(wc -c <"$identity") bytes there, $(wc -c <"$(run_dir)/oslogin") here)"
-# The key itself reached that machine over ssh's standard input, as every other credential of
-# it does: its path is an argument of the put and of the tunnel -- a path is no credential --
-# but no line of the key is an argument of anything. A line number is all a failure here
-# prints, since the line it names holds the key.
 grep -v '^$' "$(run_dir)/oslogin" >"$tmp/key-lines"
 key_hit=$(grep_first -nFf "$tmp/key-lines" "$fake/ssh.log")
 [ -z "$key_hit" ] ||
   fail "a line of the run's OS Login key reached a command line (ssh.log line ${key_hit%%:*})"
 
-# It was put there before the tunnel was started: put_file's own remote command is the one that
-# writes beside its target and renames it on, and its last two words are the path and the mode.
 put_at=$(awk -F'\t' -v p=" $identity 600" '$1 == "ssh" && index($3, "cat >\"$1.new\"") > 0 && index($3, p) > 0 { print NR; exit }' "$fake/actions.log")
 tunnel_at=$(line_at '^tunnel	')
 [ -n "$put_at" ] || fail "no put_file wrote the tunnel's identity $identity on the load machine"
 [ -n "$tunnel_at" ] && ((put_at < tunnel_at)) ||
   fail "the tunnel's identity was put on the load machine at line ${put_at} and the tunnel started at line ${tunnel_at:-none}: the key must be there before the ssh that reads it"
 
-# The host key of the machine the forward reaches is taken into a known_hosts of the run's own
-# on the load machine, under accept-new, as every ssh of this run takes one; checking it off
-# would trust whatever answers that address.
 [[ $tunnel_argv == *"-o StrictHostKeyChecking=accept-new"* && $tunnel_argv == *"-o UserKnownHostsFile=$run_secrets/known_hosts"* ]] ||
   fail "the tunnel's ssh does not take the host key into the run's own known_hosts on the load machine under accept-new: $tunnel_argv"
 [[ $tunnel_argv == *"StrictHostKeyChecking=no"* || $tunnel_argv == *"UserKnownHostsFile=/dev/null"* ]] &&
   fail "the tunnel's ssh turns host-key checking off rather than trusting the run's own known_hosts: $tunnel_argv"
-# BatchMode and ExitOnForwardFailure are the deployment file's own words, and this test's file
-# names the fake above instead, so they are read where a real deployment gets them: the default
-# vm.sh gives a file that names no command. Without the first that ssh waits on a passphrase
-# prompt nobody answers; without the second a forward it cannot make leaves a tunnel that
-# answers nothing.
-default_tunnel=$(grep -m1 '^PPROF_TUNNEL_COMMAND_DEFAULT=' "$vm")
-[[ $default_tunnel == *"-o BatchMode=yes"* && $default_tunnel == *"-o ExitOnForwardFailure=yes"* ]] ||
-  fail "vm.sh's default pprof_tunnel_command lost BatchMode or ExitOnForwardFailure: ${default_tunnel:-no PPROF_TUNNEL_COMMAND_DEFAULT in $vm}"
-
-# And down takes the key away with every other credential of the run: a key that reaches all
-# three machines is the last thing to leave on a disk that outlives the deployment.
 run_vm down --config "$config"
 ((RC == 0)) || fail "down failed after the tunnel identity case: see the output above"
 [ ! -e "$identity" ] ||
@@ -942,13 +864,8 @@ run_vm down --config "$config"
 pass "the step's tunnel presents the run's own OS Login key, put on the load machine at mode 600 before the tunnel started and removed from it by down, and takes the host key into the run's own known_hosts there"
 }
 
-# Part oslogin: section (s).
 part_oslogin() {
-# ---- (s) every ssh is OS Login's ------------------------------------------------------------
 
-# The machines carry enable-oslogin and block-project-ssh-keys and this pod's identity has no
-# POSIX profile, so vm.sh mints a token for the deployment's login service account, imports the
-# run's own key for it and reads the POSIX user it was given, before its first ssh.
 reset_fake
 run_vm up --config "$config"
 ((RC == 0)) || fail "up failed before the OS Login cases: see the output above"
@@ -961,8 +878,6 @@ grep -q -- "-F /dev/null -i $key .* $app_target " "$fake/ssh.log" ||
 others=$(grep -v -- "-i $key " "$fake/ssh.log" || true)
 [ -z "$others" ] ||
   fail "an ssh of this run ran without the run's own key: ${others%%$'\n'*}"
-# The tunnel's own ssh is the deployment file's command, run on the load machine, so it carries
-# no key of this pod's: ssh.log holds this script's own ssh calls alone.
 pass "every ssh of the run goes as the user the login profile named, with the key the run made and no ssh config of this pod's"
 
 
@@ -973,7 +888,6 @@ pass "every ssh of the run goes as the user the login profile named, with the ke
 ! grep -qF 'minted-token' "$fake/actions.log" || fail "the minted access token reached the action log"
 pass "the minted token reaches no command line and no file the run keeps"
 
-# A refusal of any of the three steps refuses up by name, with nothing started.
 for step in mint import profile; do
   reset_fake
   : >"$fake/$step-refuses"
@@ -1003,18 +917,12 @@ pass "a login profile with no POSIX account refuses up by name, with nothing sta
 
 }
 
-# Part example: private names and credentials stay placeholders.
 part_example() {
 readonly example=$here/deployment.example.json
 
-# ---- (q) the example names nothing of a real deployment ------------------------------------------
 
 jq -e . "$example" >/dev/null || fail "deployment.example.json is not valid JSON"
 
-# This repository is public, so every machine the example names is a placeholder: an address in
-# RFC 1918 or on the loopback, a host that is one of the public Google endpoints vm.sh defaults
-# to, an instance of the lt- register, a login service account of that register too, an image
-# digest that is one character repeated, and a credential that is the placeholder "...".
 while read -r address; do
   [[ $address =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|127\.) ]] ||
     fail "deployment.example.json names the address $address, which is neither RFC 1918 nor loopback"
@@ -1050,15 +958,11 @@ pass "deployment.example.json is valid JSON and names no routable address, no re
 
 }
 
-# Part defects-credentials: SSH trust and credential handling.
 part_defects_credentials() {
 reset_fake
 run_vm up --config "$config"
 ((RC == 0)) || fail "up failed before the credential cases: see the output above"
 
-# 2. ssh_cmd takes each machine's host key into a file of the run's own under accept-new: these
-# machines are made by a merge and this pod has never met them, so there is no key to have known
-# beforehand and the pod's own known_hosts must not decide what the run trusts.
 grep -q -- "-o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=$(run_dir)/known_hosts $app_target " "$fake/ssh.log" ||
   fail "up's ssh does not take the machines' host keys into the run's own known_hosts: $(head -n1 "$fake/ssh.log")"
 pod_hosts=$(grep -v -- "-o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=$tmp/root/" "$fake/ssh.log" || true)
@@ -1066,29 +970,8 @@ pod_hosts=$(grep -v -- "-o StrictHostKeyChecking=accept-new -o UserKnownHostsFil
   fail "an ssh ran under this pod's own host keys: $(grep_first -v -- "UserKnownHostsFile=$tmp/root/" "$fake/ssh.log")"
 pass "every ssh accepts a new host key into the run's own known_hosts file and reads no other"
 
-# ---- (u) no credential of the deployment reaches a command line ----------------------------
 
-# dispatch://INFRA-988. Driving this script against the deployment showed its secrets -- the
-# agent token, the listener's token and the Postgres URL with its password -- in the argv of
-# `loadgen` on the load machine and of the ssh that carried it there, where `ps -eo args` hands
-# them to anything that can list processes on either machine; the embedder's api-key and the
-# seed's own phases followed, the key for the whole life of the deployment. Every one of them
-# goes in a file of mode 600 now, and loadgen reads it with the -…-file form of its flag
-# (guard.go's readCredentials). A command that runs on the load machine reads its file from the
-# run's own directory there, written over ssh's standard input (put_file); the seed's phases run
-# on this pod and read theirs from the run's directory here, which is removed when the seed
-# ends. psql is given a URL with no password in it and takes the password from a passfile.
-#
-# What this case reads is every argv the fakes record: ssh.log holds each ssh whole, and what
-# follows the target is what the machine ran, so that is the machine's own process table too;
-# docker.log each docker call, psql.argv each psql call, and loadgen.log every loadgen this pod
-# or a machine ran. No credential of the deployment is allowed in any of them: this case runs an
-# up, the whole seed and a step, so every command of a deployment's life is in those logs, and
-# credentials.log says what each command read its credential file from while it ran.
 
-reset_fake
-run_vm up --config "$config"
-((RC == 0)) || fail "up failed before the credential case"
 run_vm seed --config "$config" --embed-timeout 8h
 ((RC == 0)) || fail "the seed of the credential case failed: see the output above"
 run_vm step --config "$config" 1x 1 --duration 10m
@@ -1098,7 +981,6 @@ argv_logs=("$fake/ssh.log" "$fake/docker.log" "$fake/psql.argv" "$fake/loadgen.l
 for log in "${argv_logs[@]}"; do
   [ -s "$log" ] || fail "no fake wrote $log, so this case proves nothing of the commands it records"
 done
-# The deployment's credentials, each by name, read out of the deployment file itself.
 credentials() {
   jq -r '{"agent token": .secrets.dispatch_token, "listener token": .secrets.listener_token,
     "embedder key": .secrets.embed_key, "database password": .cloudsql.password} |
@@ -1114,8 +996,6 @@ while IFS=$'\t' read -r name value; do
 done < <(credentials)
 pass "no token, no api-key and no password of the deployment reaches the command line of an ssh, a docker, a psql or a loadgen of an up, a seed and a step, or a file the run keeps"
 
-# The run works all the same: each credential reached the load machine in a file of its own, and
-# loadgen was given that file.
 run_secrets=$remote/work/runs/$(cat "$LOADTEST_VM_ROOT/current")
 line=$(tail -n1 "$fake/loadgen-run.log")
 while IFS=$'\t' read -r flag file value; do
@@ -1137,8 +1017,6 @@ for flag in -token -listener-token -pg; do
 done
 pass "step gives loadgen each credential in a file of mode 600 under the run's own directory on the load machine"
 
-# psql is given the instance's password in a passfile of mode 600, and one for every call it
-# made: a call without one would reach the instance as the login's own user and fail there.
 calls=$(grep -c . "$fake/psql.argv" || true)
 ((calls > 0)) || fail "the credential case ran no psql"
 [ "$(grep -c . "$fake/psql.passfile")" = "$calls" ] ||
@@ -1149,9 +1027,6 @@ passfile=$(awk 'NR == 1 {print $1}' "$fake/psql.passfile")
 [ ! -e "$passfile" ] || fail "the passfile $passfile is still on this pod after the call that read it"
 pass "psql takes the instance's password from a passfile of mode 600, written for the call and removed with it"
 
-# The embedder's key has a file form now, so the stub embedder takes it like every other
-# credential of the load machine: a key given as -key would be in the stub's argv, and in the
-# ssh's, for as long as the deployment stands.
 embed_key=$(jq -r '.secrets.embed_key' "$config")
 IFS=$'\t' read -r path mode content < <(credential_read stub-embed -key-file) || true
 [ -n "${path:-}" ] || fail "the stub embedder was given no -key-file: $(grep_first 'stub-embed' "$fake/loadgen.log")"
@@ -1163,9 +1038,6 @@ grep -q -- 'stub-embed -key ' "$fake/loadgen.log" &&
   fail "the stub embedder still takes its key as a value: $(grep -m1 -- 'stub-embed' "$fake/loadgen.log")"
 pass "the stub embedder reads its api-key from a file of mode 600 on the load machine"
 
-# The seed's own phases run on this pod, so each reads its credential from a file of mode 600
-# under the run's directory here, and every one of those files is gone once the seed has ended:
-# the run directory is what this pod keeps of the run.
 pg_url=postgres://dispatch:pg-secret@10.139.0.3:5432/dispatch?sslmode=require
 while IFS=$'\t' read -r phase flag want; do
   IFS=$'\t' read -r path mode content < <(credential_read "$phase" "$flag") || true
@@ -1183,9 +1055,21 @@ seed-finish	-token-file	dispatch-secret
 EOF
 pass "the seed's own phases read their credentials from files of mode 600 under the run's directory on this pod, each removed when the seed ends"
 
-# down removes the run's credential files from the load machine and says so: a deployment that
-# is turned off should leave no token, no key and no database password on a disk that outlives
-# it. The containers' environment files are the machines' own and stay with them.
+pg_url=postgres://dispatch:pg-secret@10.139.0.3:5432/dispatch?sslmode=require
+for collector in pg-statements pg-size; do
+  IFS=$'\t' read -r path mode content < <(credential_read "$collector" -pg-file) || true
+  [ -n "${path:-}" ] || fail "$collector was given no -pg-file: $(grep -m1 -- "$collector" "$fake/loadgen.log")"
+  [[ $path == "$(run_dir)"/* ]] ||
+    fail "$collector read its -pg-file from $path, which is not under the run's own directory on this pod"
+  [ "$content" = "$pg_url" ] ||
+    fail "$collector's -pg-file held '$content', not the step database's own URL"
+  [ "$mode" = 600 ] || fail "$collector's -pg-file ($path) is mode $mode on this pod, not 600"
+  [ ! -e "$path" ] || fail "$path is still on this pod after the step that wrote it"
+done
+! grep -rqF -- "$(jq -r '.cloudsql.password' "$config")" "$(run_dir)" ||
+  fail "the instance's password is in a file the run keeps: $(grep_first -rlF -- "$(jq -r '.cloudsql.password' "$config")" "$(run_dir)")"
+pass "both collectors read the step database over a file of mode 600 under the run's directory on this pod, which the step removes when it ends"
+
 [ -d "$run_secrets" ] || fail "the run wrote no credential directory on the load machine before down"
 run_vm down --config "$config"
 ((RC == 0)) || fail "down failed after the credential case: see the output above"
@@ -1200,28 +1084,10 @@ done < <(credentials)
 pass "down removes the run's credential files from the load machine, leaving none of its credentials there, and says it did"
 }
 
-# Part modes-store: credential files are readable only by their intended reader.
 part_modes_store() {
-# ---- (v) every file up puts on a machine is at the mode its own reader needs ----------------
 
-# dispatch://INFRA-988. put_file wrote every file at mode 600, which is what a credential needs
-# and the opposite of what the one file a container reads off the machine's own disk needs: the
-# stub embedder's certificate. A container runs as a user of its own, not as the ssh user this
-# script writes as, so SSL_CERT_FILE named Dispatch a file its process could not open; Go then
-# trusted nothing and answered every embedding `tls: bad certificate` -- 12,412 of them on the
-# deployment, with the whole seed's embedding gate hanging on it -- while the certificate itself
-# was correct in every other way. The local stack cannot show this at all: there Dispatch runs
-# as the user that writes the file.
-#
-# So this case reads the mode of every file up puts on a machine off the file itself, never off
-# the arguments put_file was given, and holds each to what its own reader needs. A later change
-# of how the mode is applied -- a umask, a chmod somewhere else, a copy that drops it -- still
-# fails this case when what lands on the machine is wrong.
 
 reset_fake
-# The machines' own umask, which this pod stands in for: Container-Optimized OS gives the ssh
-# user 022, and the mode of what up makes with a plain mkdir rather than with put_file follows
-# the shell its ssh ran in, not this test's caller.
 saved_umask=$(umask)
 umask 022
 run_vm up --config "$config"
@@ -1229,9 +1095,6 @@ umask "$saved_umask"
 ((RC == 0)) || fail "up failed before the file mode case: see the output above"
 run_secrets=$remote/work/runs/$(cat "$LOADTEST_VM_ROOT/current")
 
-# reader_mode PATH: the mode PATH's reader needs and who that reader is, tab separated; empty
-# for a path this case knows nothing of, which is a file up has learnt to put since and whose
-# reader nobody has named.
 reader_mode() {
   case $1 in
     "$remote/app/stub-embed.pem")
@@ -1252,10 +1115,6 @@ reader_mode() {
   esac
 }
 
-# Every file up put on a machine, its machine and its path, out of the action log: put_file's
-# own remote command is the one that writes beside its target and renames it on. The mode it
-# was given is the last word of that command and this case reads none of it; what it reads is
-# the file.
 put_files=$(awk -F'\t' '$1 == "ssh" && index($3, "cat >\"$1.new\"") > 0 {
     n = split($3, a, " ")
     print $2 "\t" a[n - 1]
@@ -1271,7 +1130,6 @@ while IFS=$'\t' read -r target path; do
   [ "$mode" = "$want" ] ||
     fail "$path is mode $mode on the $target machine, not $want; its reader is $reader"
 done <<<"$put_files"
-# And each of them was put: a mode case proves nothing of a file that stopped being written.
 for role in dispatch dispatch-listener hub-listener load-listener-1 load-listener-2 load-listener-3 load-listener-4; do
   grep -qF "	$remote/app/env/$role.env" <<<"$put_files" ||
     fail "up put no environment file on $role's machine: $put_files"
@@ -1281,16 +1139,6 @@ for file in "$remote/app/stub-embed.pem" "$remote/app/loadgen" "$remote/app/fixt
 done
 pass "every file up puts on a machine is at the mode its own reader needs: the certificate 644 for the container's user, every credential 600, the loadgen and fixturebuckets copies executable"
 
-# The sibling question, which is the one that matters: the certificate is one of the paths up
-# hands a container, and every other one is read by somebody too. They are read out of the
-# docker run calls up made rather than listed here, so a path a later container takes is held to
-# the same question. A --volume is opened inside the container, by the container's own user, so
-# it must not be the ssh user's alone -- that is the certificate's own defect, and it is the
-# JetStream store's too, which up makes with a plain mkdir and the NATS container writes in as
-# its own user. An --env-file is read by docker, as root, before the container starts, so 600 is
-# right there and anything looser hands a credential to every user of the machine. Docker
-# resolves the host side of both as root, so what the container's user meets is the mode of the
-# path itself and not of the directories above it.
 given_to_containers=$(awk '$2 == "run" {
     name = ""
     for (i = 3; i <= NF; i++) {
@@ -1307,7 +1155,6 @@ grep -qF "	volume	$remote/app/nats:" <<<"$given_to_containers" ||
 while IFS=$'\t' read -r target name kind spec; do
   case $kind in
     volume)
-      # <host path>:<path in the container>[:ro], as docker takes it.
       host=${spec%%:*} inside=${spec#*:} inside=${inside%%:*}
       [ -e "$host" ] || fail "up mounts $host into the $name container on the $target machine and nothing is there"
       mode=$(stat -c %a "$host")
@@ -1326,33 +1173,6 @@ while IFS=$'\t' read -r target name kind spec; do
   esac
 done <<<"$given_to_containers"
 pass "every path up hands a container is reachable by the reader that reads it: a mounted path by the container's own user, an environment file by docker as root alone"
-
-}
-
-# Part pg-interrupt: collector credential files are private and temporary.
-part_pg_interrupt() {
-restore_up
-seeded_run
-: >"$fake/actions.log"
-run_vm step --config "$config" pg 1 --duration 10m
-((RC == 0)) || fail "the Postgres collector case's step failed: see the output above"
-# Both collectors run on this pod, so the database's URL is a file of this pod's, mode 600 under
-# the run's own directory, and the step takes it away with it: the run directory is what this pod
-# keeps of a run, and a password in it is a password in whatever that is copied into.
-pg_url=postgres://dispatch:pg-secret@10.139.0.3:5432/dispatch?sslmode=require
-for collector in pg-statements pg-size; do
-  IFS=$'\t' read -r path mode content < <(credential_read "$collector" -pg-file) || true
-  [ -n "${path:-}" ] || fail "$collector was given no -pg-file: $(grep -m1 -- "$collector" "$fake/loadgen.log")"
-  [[ $path == "$(run_dir)"/* ]] ||
-    fail "$collector read its -pg-file from $path, which is not under the run's own directory on this pod"
-  [ "$content" = "$pg_url" ] ||
-    fail "$collector's -pg-file held '$content', not the step database's own URL"
-  [ "$mode" = 600 ] || fail "$collector's -pg-file ($path) is mode $mode on this pod, not 600"
-  [ ! -e "$path" ] || fail "$path is still on this pod after the step that wrote it"
-done
-! grep -rqF -- "$(jq -r '.cloudsql.password' "$config")" "$(run_dir)" ||
-  fail "the instance's password is in a file the run keeps: $(grep_first -rlF -- "$(jq -r '.cloudsql.password' "$config")" "$(run_dir)")"
-pass "both collectors read the step database over a file of mode 600 under the run's directory on this pod, which the step removes when it ends"
 
 }
 

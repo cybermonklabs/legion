@@ -45,8 +45,6 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingMovesIt(t *testing.T) {
 			if tc.implements {
 				deliverStart(t, f.pool, f.issue.Key, "b", claim.RoleImplementer)
 				done := completedBy(t, f.issue.Key, claim.RoleImplementer, "impl-b", "b", "")
-				// The commit is B's joined head, which the join recorded holding A at head-a: the
-				// implementer's completion must name a head that holds each input it reads.
 				joined := tasksOf(t, f.pool, f.engine, f.issue.Key)["b"].JoinedHead
 				done.Commit, done.HandoffRecord, implemented = joined, "b-impl", joined
 				done.Entry = taskRoleRun(t, f.pool, f.engine, f.issue.Key, "b", claim.RoleImplementer).Entry.Entry

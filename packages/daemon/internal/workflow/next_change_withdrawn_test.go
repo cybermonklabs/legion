@@ -3,6 +3,7 @@ package workflow
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -13,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// queuedStepStands reads the same run and task fence used by the outbox and supervisor.
 func queuedStepStands(t *testing.T, rig *waitRig, start record.SuperviseRequest) bool {
 	t.Helper()
 	token := startClaim(t, waitRoot, start)
@@ -26,9 +26,6 @@ func queuedStepStands(t *testing.T, rig *waitRig, start record.SuperviseRequest)
 	return stands
 }
 
-// changeInImplementing stands the rig's open next change in implementing as the daemon moves it:
-// the owner gives the change a plan whose first step is the implementer's, and the change's first
-// step starts that phase and queues the implementer's task, whose start row it answers.
 func changeInImplementing(t *testing.T, rig *waitRig) record.SuperviseRequest {
 	t.Helper()
 	mustTake(t, "the change's plan", rig.fact(ownersPlan(t, waitRoot, changeGeneration, 1, givenTask(t, "Fix the widget.", "implementer", "reviewer"))))
@@ -52,9 +49,6 @@ func changeInImplementing(t *testing.T, rig *waitRig) record.SuperviseRequest {
 	return queued
 }
 
-// readOfAnotherMerge is a read of the root's checks, queued at the change's generation, that comes
-// back one the close cannot count: its after_merge check names another merge than the issue's
-// newest (record.CloseWaitOf), so the view is unread.
 func (r *waitRig) readOfAnotherMerge() {
 	r.t.Helper()
 	r.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, passing("c-after", waitLaterMerge)))
@@ -88,8 +82,7 @@ func TestANextChangeEndsWhenItsLastReasonIsWithdrawn(t *testing.T) {
 		name    string
 		defects []string
 		ends    bool
-		// parked parks the issue with a person's backlog while its change is open.
-		parked bool
+		parked  bool
 	}{
 		{name: "the last reported defect is withdrawn", defects: []string{"The page is blank after a save."}, ends: true},
 		{name: "one of two reported defects is withdrawn", defects: []string{"The page is blank after a save.", "The save button stays disabled."}},
@@ -122,10 +115,6 @@ func TestANextChangeEndsWhenItsLastReasonIsWithdrawn(t *testing.T) {
 				return ids
 			}
 			queuedStarts := implementerStarts()
-			// The outbox ran the entry's close_read row, whose read the rig applied. A read then comes
-			// back while the change is open that the close cannot count, so the change's judge reads
-			// again on the backoff (closeReadAgain), a minute out: no read stands due now when the
-			// withdrawal comes.
 			rig.ranOut(waitRoot, "close_read")
 			rig.readOfAnotherMerge()
 			if reads := issueOutboxOf(t, rig.pool, waitRoot, "close_read"); len(reads) != 1 || !reads[0].nextAt.After(rig.now) {
@@ -158,7 +147,6 @@ func TestANextChangeEndsWhenItsLastReasonIsWithdrawn(t *testing.T) {
 				t.Fatalf("%s after the withdrawal of its last defect stands in %s with status %s at generation %d with change %d open, want verifying with testing at generation %d with no change open",
 					waitRoot, got.Phase, got.Status, got.Generation, got.NextChange, changeGeneration)
 			}
-			// Both the outbox and supervisor use the stored run's step fence.
 			stands := queuedStepStands(t, rig, queued)
 			if after := implementerStarts(); !slices.Equal(after, queuedStarts) || stands {
 				t.Fatalf("the implementer's starts of change %d after its end = %v (the queued step stands: %t), want only %v, whose step no longer stands",
@@ -202,8 +190,6 @@ func TestANextChangeEndsWhenItsLastReasonIsWithdrawn(t *testing.T) {
 					mustTake(t, "stop the change's task", rig.fact(ownersStop(t, rig.issue(waitRoot), "a")))
 				}
 				rig.withdraw(waitRoot, defects[0], "same as the merged fix")
-				// Recovery begins after the withdrawal committed, with no read left to run.
-				// The stored read belongs to the preceding generation, not this change.
 				rig.ranOut(waitRoot, "close_read")
 				readsQueued(t, rig, 0)
 				var currentReads int
@@ -295,8 +281,6 @@ func TestANextChangeEndsWhenItsLastReasonIsWithdrawn(t *testing.T) {
 					if asked, ok := payload.(record.CloseRead); !ok || asked.Generation != changeGeneration {
 						t.Fatalf("recovery read %d carries %+v, want a read queued for generation %d", row.ID, payload, changeGeneration)
 					}
-					// A successful stale answer finishes that row, and the change's judge queues the
-					// retry on its backoff.
 					mustTake(t, "apply the queued recovery read", rig.runQueuedRead(row.Issue, answerOf(row.Issue, nil, passing("c-after", merge))))
 					if merge == waitLaterMerge {
 						held("after the stale recovery read")
@@ -318,7 +302,6 @@ func TestANextChangeEndsWhenItsLastReasonIsWithdrawn(t *testing.T) {
 						task.Task != taskBefore.Task || task.PlanVersion != taskBefore.PlanVersion || task.Place != taskBefore.Place || task.Counts.Pass != taskBefore.Counts.Pass {
 						t.Fatalf("the recovered task = %+v, want the original stopped task done without a restart", task)
 					}
-					// Old rows may remain, but neither the outbox nor delivery may start them.
 					if queuedStepStands(t, rig, queued) {
 						t.Fatalf("the ended change still holds its queued task %+v", queued)
 					}
@@ -339,14 +322,6 @@ func TestANextChangeEndsWhenItsLastReasonIsWithdrawn(t *testing.T) {
 	}
 }
 
-// parkedChangeStands parks the rig's root with a person's backlog while its change stands in
-// implementing, then withdraws defect, its last reported defect, has a new version of the
-// Verification document come, and lands a read of the checks queued before the park. It fails the
-// test unless the park stands through all three: the root at done with the status backlog and the
-// change still named open, no read asked by the withdrawal or the version, the withdrawal named in
-// the stored wait, the withdrawn defect no longer among its reasons and close-wait.md's row queued
-// for it, no status write and no start of a worker queued after the park, and each fact applied
-// with no error (the rig's fact).
 func parkedChangeStands(t *testing.T, rig *waitRig, defect int64) {
 	t.Helper()
 	open := rig.issue(waitRoot)
@@ -378,7 +353,6 @@ func parkedChangeStands(t *testing.T, rig *waitRig, defect int64) {
 	rig.fact(intake.DispatchArtifact{Key: waitRoot, ArtifactID: waitDocument, Kind: intake.DispatchArtifactVersion, Version: 2, Mark: record.EventMark{Seq: 10}})
 	parked("after a new version of its Verification document")
 	readsQueued(t, rig, 0)
-	// A read the outbox queued before the park, here the change's own read, lands fresh and passing.
 	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 	parked("after a passing read of its checks lands")
 
@@ -416,7 +390,6 @@ func TestAnOpenChangeReadsItsChecksAgainAfterAReadItCannotCount(t *testing.T) {
 		t.Fatalf("the close_read rows after the withdrawal = %+v, want one due now, at %s, which the withdrawal asked for", reads, rig.now)
 	}
 
-	// The row runs, and the read it brings back is one the close cannot count again.
 	rig.ranOut(waitRoot, "close_read")
 	rig.readOfAnotherMerge()
 
@@ -430,7 +403,6 @@ func TestAnOpenChangeReadsItsChecksAgainAfterAReadItCannotCount(t *testing.T) {
 		t.Fatalf("%s before the backoff's read stands in %s with change %d open, want change %d still open in implementing", waitRoot, got.Phase, got.NextChange, changeGeneration)
 	}
 
-	// The backoff's row runs when it is due, and its read comes back fresh and passing.
 	rig.now = again
 	rig.ranOut(waitRoot, "close_read")
 	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
@@ -463,14 +435,6 @@ func TestAVerificationChangeReadsTheChecksOfAnOpenChange(t *testing.T) {
 	}
 }
 
-// removalOfCarriedChecks stands the root at the point where a version of its Verification document
-// removes the checks whose fails its open next change carries. The read after the merge fails
-// before_merge checks c-gone-1 and c-gone-2, has no result for c-gone-3 and passes c-kept, with
-// version 77 holding all four: approved is 77 where a person approved it, and 0 where no person
-// approved any version. The change starts carrying the two fails, and the owner's plan stands it in
-// implementing with the implementer's task queued. Version 78 removes the three failing checks. It
-// answers the queued start, the passing c-kept, the approval version 78's read holds before a person
-// approves it, and version 78's check blocks.
 func removalOfCarriedChecks(t *testing.T, approved int) (rig *waitRig, queued record.SuperviseRequest, kept dispatch.CheckBlock,
 	draft record.CheckApproval, v78 []dispatch.DocumentBlock) {
 	t.Helper()
@@ -507,8 +471,6 @@ func removalOfCarriedChecks(t *testing.T, approved int) (rig *waitRig, queued re
 	return rig, queued, kept, draft, v78
 }
 
-// removalBaselines are the two approvals version 77 can stand on: a person approved it, or no person
-// approved any version.
 var removalBaselines = []struct {
 	name     string
 	approved int
@@ -570,6 +532,13 @@ func TestAnApprovedVersionThatRemovesTheCarriedChecksEndsTheChange(t *testing.T)
 			if queuedStepStands(t, rig, queued) {
 				t.Fatalf("the implementer's queued task of the ended change still stands, want it gone")
 			}
+			rig.seedCheck(waitRoot, changeGeneration, waitRootMerge, record.CheckRecorded)
+			rig.now = rig.now.Add(time.Second)
+			rig.runQueuedRead(waitRoot, approved)
+			if got := rig.issue(waitRoot); got.Phase != phase.Done {
+				t.Fatalf("approved removal and production pass left %s in %s with wait %s", waitRoot, got.Phase, got.CloseWait)
+			}
+			closedOnChecks(t, rig, waitRoot)
 		})
 	}
 }

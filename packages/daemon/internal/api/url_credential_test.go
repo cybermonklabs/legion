@@ -14,11 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// urlCredentialToken is the credential these tests plant in a URL, of no real token's shape.
 const urlCredentialToken = "plantedUrlCredential7q"
 
-// urlCredentialUserinfo is a userinfo whose password is urlCredentialToken, written apart from any
-// URL.
 const urlCredentialUserinfo = "user:" + urlCredentialToken
 
 // A death's runtime account is a pod's events and the last lines of its log, and a log line can
@@ -27,6 +24,7 @@ const urlCredentialUserinfo = "user:" + urlCredentialToken
 // stored claim, the claim's view as the state serves it (ClaimViewOf), and the ended work the
 // claim carries into its next process's prompt hold no part of the token.
 func TestADeathCauseHoldsNoURLCredentialOfItsLogLines(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, _ := h.launch("LEGION-209", claim.RoleImplementer)
 	h.ready(token, "ses_implementer", 1)
@@ -34,7 +32,6 @@ func TestADeathCauseHoldsNoURLCredentialOfItsLogLines(t *testing.T) {
 	if !ok {
 		t.Fatalf("no machine for %s", token)
 	}
-	// A turn was running, so the death ends work the claim records (supervise's recordEnd).
 	if err := m.Handle(h.ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
 		t.Fatalf("start the turn: %v", err)
 	}
@@ -83,6 +80,7 @@ func TestADeathCauseHoldsNoURLCredentialOfItsLogLines(t *testing.T) {
 // sentence-only one) answer the message with every URL's host and path and every other word kept,
 // and no part of the credential.
 func TestAnErrorAnswerHoldsNoURLCredentialOfItsMessage(t *testing.T) {
+	t.Parallel()
 	const message = `Dispatch did not answer the read of handoff record H-7 (Get "https://x/y?token=` + urlCredentialToken + `": EOF), ` +
 		"and the listing at https://" + urlCredentialUserinfo + "@dispatch.example/legion failed too; complete again"
 	const want = `Dispatch did not answer the read of handoff record H-7 (Get "https://x/y": EOF), ` +
@@ -104,7 +102,6 @@ func TestAnErrorAnswerHoldsNoURLCredentialOfItsMessage(t *testing.T) {
 			if strings.Contains(recorder.Body.String(), urlCredentialToken) {
 				t.Fatalf("the answer holds the planted token: %s", recorder.Body)
 			}
-			// Both shapes carry the message under "error"; the coded one carries its code beside it.
 			var answer struct {
 				Error string `json:"error"`
 			}

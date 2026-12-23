@@ -5,6 +5,7 @@ package native_test
 import (
 	"bytes"
 	"encoding/json"
+	"math"
 	"reflect"
 	"slices"
 	"strconv"
@@ -56,7 +57,6 @@ func (v inheritedAnswerVector) native() native.InheritedReadAnswer {
 	return a
 }
 
-// catchupRefusalVector is a form its decoder refuses, for its reason where it names one.
 type catchupRefusalVector struct {
 	Name    string      `json:"name"`
 	Encoded string      `json:"encoded"`
@@ -99,7 +99,7 @@ func checkCatchupFrame(t *testing.T, v catchupFrameVector) native.Frame {
 	if err != nil || !slices.Equal(pairsOf(built), v.Headers) {
 		t.Fatalf("BuildServiceFrame = %v (%v), want %v", built, err, v.Headers)
 	}
-	decoded, err := native.DecodeFrame(headersOf(v.Headers).Map())
+	decoded, err := native.DecodeFrame(headersOf(v.Headers).Map(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,6 +349,48 @@ func TestInheritedReadVectors(t *testing.T) {
 	}
 	t.Run("a chain whose whole answer is one byte past the budget leaves its last entry to the next page",
 		inheritedReadPageOneBytePastTheBudget)
+	t.Run("a page whose covered entries fit the budget only without its next leaves its last covered entry to the next page",
+		inheritedReadPageCountsItsNext)
+}
+
+func inheritedReadPageCountsItsNext(t *testing.T) {
+	const sourceLimit = 87197
+	const request = "0f1e2d3c4b5a69788796a5b4c3d2e1f0"
+	budget, err := native.StoredReadPageBudgetBytes(sourceLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	size := func(covered []native.PredecessorSeq, next string) int64 {
+		raw, err := native.EncodeInheritedReadAnswer(native.InheritedReadAnswer{Request: request, Covered: covered, Next: next})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return int64(len(raw))
+	}
+	entry := func(i, length int) native.PredecessorSeq {
+		prefix := "ses_" + strconv.Itoa(i) + "_"
+		return native.PredecessorSeq{Session: prefix + strings.Repeat("x", length-len(prefix)), LastSeq: 1}
+	}
+	var covered []native.PredecessorSeq
+	for size(append(slices.Clip(covered), entry(len(covered), native.NativeSessionIDMaxBytes)), "") <= budget {
+		covered = append(covered, entry(len(covered), native.NativeSessionIDMaxBytes))
+	}
+	last := entry(len(covered), 16)
+	last = entry(len(covered), 16+int(budget-size(append(slices.Clip(covered), last), "")))
+	covered = append(covered, last)
+	next := entry(len(covered), native.NativeSessionIDMaxBytes)
+	if size(covered, "") != budget || size(covered, next.Session) <= budget {
+		t.Fatalf("covered answer is %d bytes without next and %d with it, want %d and more", size(covered, ""), size(covered, next.Session), budget)
+	}
+	chain := append(slices.Clip(covered), next)
+	built, err := native.BuildInheritedReadAnswer(request, chain, sourceLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := native.EncodeInheritedReadAnswer(built); err != nil || int64(len(raw)) > budget ||
+		len(built.Covered) != len(covered)-1 || built.Next != last.Session {
+		t.Fatalf("page covers %d of %d predecessors in %d bytes (%v), want %d within %d bytes", len(built.Covered), len(chain), len(raw), err, len(covered)-1, budget)
+	}
 }
 
 // TestInheritedReadFrameAcceptanceVectors isolates mailbox coverage from the request id and kind.
@@ -358,7 +400,7 @@ func TestInheritedReadFrameAcceptanceVectors(t *testing.T) {
 	atLeast(t, "acceptance cases", len(vectors.Acceptance), 13)
 	for _, v := range vectors.Acceptance {
 		t.Run(v.Name, func(t *testing.T) {
-			frame, err := native.DecodeFrame(headersOf(v.Headers).Map())
+			frame, err := native.DecodeFrame(headersOf(v.Headers).Map(), nil)
 			if v.Refused != nil {
 				checkRefusal(t, err, v.Refused)
 				return
@@ -391,14 +433,27 @@ func TestInheritedReadFrameAcceptanceVectors(t *testing.T) {
 }
 
 type roleCatchupRequestVector struct {
-	Request  string `json:"request"`
-	Project  string `json:"project"`
-	Role     string `json:"role"`
-	Position uint64 `json:"position,string"`
+	Request   string `json:"request"`
+	Project   string `json:"project"`
+	Role      string `json:"role"`
+	Position  uint64 `json:"position,string"`
+	MaxFrames int    `json:"max_frames"`
+	MaxBytes  int64  `json:"max_bytes"`
 }
 
 func (v roleCatchupRequestVector) native() native.RoleCatchupRequest {
-	return native.RoleCatchupRequest{Request: v.Request, Project: v.Project, Role: v.Role, Position: v.Position}
+	return native.RoleCatchupRequest{Request: v.Request, Project: v.Project, Role: v.Role, Position: v.Position, MaxFrames: v.MaxFrames, MaxBytes: v.MaxBytes}
+}
+
+type roleCatchupAnswerVector struct {
+	Request         string            `json:"request"`
+	MailboxStreamID string            `json:"mailbox_stream_id"`
+	LastSeq         uint64            `json:"last_seq,string"`
+	Gaps            []native.FrameGap `json:"gaps"`
+}
+
+func (v roleCatchupAnswerVector) native() native.RoleCatchupAnswer {
+	return native.RoleCatchupAnswer{Request: v.Request, MailboxStreamID: v.MailboxStreamID, LastSeq: v.LastSeq, Gaps: v.Gaps}
 }
 
 // TestRoleCatchupVectors runs the shared request, frame-chain, answer and refusal vectors, each
@@ -417,14 +472,9 @@ func TestRoleCatchupVectors(t *testing.T) {
 		RequestRefusals []catchupRefusalVector `json:"request_refusals"`
 		Frames          []catchupFrameVector   `json:"frames"`
 		Answers         []struct {
-			Name    string `json:"name"`
-			Encoded string `json:"encoded"`
-			Answer  struct {
-				Request         string            `json:"request"`
-				MailboxStreamID string            `json:"mailbox_stream_id"`
-				LastSeq         uint64            `json:"last_seq,string"`
-				Gaps            []native.FrameGap `json:"gaps"`
-			} `json:"answer"`
+			Name    string                  `json:"name"`
+			Encoded string                  `json:"encoded"`
+			Answer  roleCatchupAnswerVector `json:"answer"`
 		} `json:"answers"`
 		AnswerRefusals []catchupRefusalVector `json:"answer_refusals"`
 	}
@@ -462,7 +512,7 @@ func TestRoleCatchupVectors(t *testing.T) {
 	}
 	for _, v := range vectors.Answers {
 		t.Run(v.Name, func(t *testing.T) {
-			want := native.RoleCatchupAnswer{Request: v.Answer.Request, MailboxStreamID: v.Answer.MailboxStreamID, LastSeq: v.Answer.LastSeq, Gaps: v.Answer.Gaps}
+			want := v.Answer.native()
 			got, err := native.DecodeRoleCatchupAnswer([]byte(v.Encoded), req)
 			if err != nil || !reflect.DeepEqual(got, want) {
 				t.Fatalf("role answer = %+v (%v), want %+v", got, err, want)
@@ -497,6 +547,173 @@ func TestRoleCatchupVectors(t *testing.T) {
 				t.Fatalf("decoded (%v), want a refusal %s", err, v.Reason)
 			}
 		})
+	}
+}
+
+// TestRoleCatchupPageBoundVectors runs the shared page-bound vectors: requests at each end of both
+// bounds' ranges, each encoded to its bytes and decoded to both bounds; a refusal of each bound
+// missing and of each one outside its range, each for its reason, which the encoder refuses too;
+// and an answer to a request of one frame, which names the last frame of that page, below the
+// tail, with no gap above it.
+func TestRoleCatchupPageBoundVectors(t *testing.T) {
+	var vectors struct {
+		Frames     []catchupFrameVector `json:"frames"`
+		PageBounds struct {
+			Requests []struct {
+				Name    string                   `json:"name"`
+				Request roleCatchupRequestVector `json:"request"`
+				Encoded string                   `json:"encoded"`
+			} `json:"requests"`
+			RequestRefusals []catchupRefusalVector `json:"request_refusals"`
+			Answers         []struct {
+				Name    string                   `json:"name"`
+				Request roleCatchupRequestVector `json:"request"`
+				Encoded string                   `json:"encoded"`
+				Answer  roleCatchupAnswerVector  `json:"answer"`
+			} `json:"answers"`
+		} `json:"page_bounds"`
+	}
+	readVectors(t, "role-catchup", &vectors)
+	bounds := vectors.PageBounds
+	var frameBounds []int
+	var byteBounds []int64
+	for _, v := range bounds.Requests {
+		frameBounds = append(frameBounds, v.Request.MaxFrames)
+		byteBounds = append(byteBounds, v.Request.MaxBytes)
+	}
+	slices.Sort(frameBounds)
+	slices.Sort(byteBounds)
+	if !slices.Equal(frameBounds, []int{1, native.StoredReadPageMaxItems}) || !slices.Equal(byteBounds, []int64{native.RoleServiceFrameMaxBytes, native.JSONSequenceMax}) ||
+		len(bounds.RequestRefusals) != 6 || len(bounds.Answers) != 1 {
+		t.Fatalf("frame bounds %v, byte bounds %v, %d refusals and %d answers; want 1 and %d, %d and %d, 6 refusals and 1 answer",
+			frameBounds, byteBounds, len(bounds.RequestRefusals), len(bounds.Answers), native.StoredReadPageMaxItems, native.RoleServiceFrameMaxBytes, int64(native.JSONSequenceMax))
+	}
+	for _, v := range bounds.Requests {
+		t.Run(v.Name, func(t *testing.T) {
+			want := v.Request.native()
+			if raw, err := native.EncodeRoleCatchupRequest(want); err != nil || string(raw) != v.Encoded {
+				t.Fatalf("role request bytes = %s (%v), want %s", raw, err, v.Encoded)
+			}
+			if got, err := native.DecodeRoleCatchupRequest([]byte(v.Encoded)); err != nil || got != want {
+				t.Fatalf("role request = %+v (%v), want %+v", got, err, want)
+			}
+		})
+	}
+	for _, v := range bounds.RequestRefusals {
+		t.Run("refuses "+v.Name, func(t *testing.T) {
+			if _, err := native.DecodeRoleCatchupRequest(v.body()); !refusedFor(err, v.Reason) {
+				t.Fatalf("decoded (%v), want a refusal %s", err, v.Reason)
+			}
+			var fields struct {
+				Request   string `json:"request"`
+				Project   string `json:"project"`
+				Role      string `json:"role"`
+				Position  uint64 `json:"position"`
+				MaxFrames *int   `json:"max_frames"`
+				MaxBytes  *int64 `json:"max_bytes"`
+			}
+			if err := json.Unmarshal([]byte(v.Encoded), &fields); err != nil || fields.MaxFrames == nil || fields.MaxBytes == nil {
+				return
+			}
+			request := native.RoleCatchupRequest{Request: fields.Request, Project: fields.Project, Role: fields.Role, Position: fields.Position, MaxFrames: *fields.MaxFrames, MaxBytes: *fields.MaxBytes}
+			if raw, err := native.EncodeRoleCatchupRequest(request); err == nil {
+				t.Fatalf("encoded %s, want the refusal its decoder gives", raw)
+			}
+		})
+	}
+	for _, v := range bounds.Answers {
+		t.Run(v.Name, func(t *testing.T) {
+			req, want := v.Request.native(), v.Answer.native()
+			got, err := native.DecodeRoleCatchupAnswer([]byte(v.Encoded), req)
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("role answer = %+v (%v), want %+v", got, err, want)
+			}
+			if raw, err := native.EncodeRoleCatchupAnswer(want, req); err != nil || string(raw) != v.Encoded {
+				t.Fatalf("role answer bytes = %s (%v), want %s", raw, err, v.Encoded)
+			}
+			if req.MaxFrames < 1 || req.MaxFrames > len(vectors.Frames) {
+				t.Fatalf("a page of %d frames of the %d the vectors hold", req.MaxFrames, len(vectors.Frames))
+			}
+			page := vectors.Frames[:req.MaxFrames]
+			for _, frame := range page {
+				if frame.Input.RequestID != req.Request {
+					t.Fatalf("frame %s is of request %s, want %s", frame.Name, frame.Input.RequestID, req.Request)
+				}
+			}
+			last, tail := page[len(page)-1].Input.Stored.Sequence, vectors.Frames[len(vectors.Frames)-1].Input.Stored.Sequence
+			if got.LastSeq != last || got.LastSeq >= tail {
+				t.Fatalf("last_seq = %d, want the page's last frame %d, below the tail %d", got.LastSeq, last, tail)
+			}
+			for i, gap := range got.Gaps {
+				highest := gap.CoveredSeq
+				if gap.Form == native.GapFormRange {
+					highest = gap.Through
+				}
+				if highest == nil || *highest > got.LastSeq {
+					t.Fatalf("gap %d is above last_seq %d", i, got.LastSeq)
+				}
+			}
+		})
+	}
+}
+
+// TestTheLargestRoleServiceFrame builds the largest role frame with BuildServiceFrame: a role copy
+// whose header block is at its bound, its subjects at SubjectMaxBytes, its project at
+// ProjectKeyMaxBytes, its stream identity at StreamIDMaxBytes and its sequences at 20 digits, in a
+// role frame of the longest holder with its generation and epoch at 20 digits, and a body at the
+// source-limit floor. A role copy carries no Envoy-Session-Contexts, so the frame is the same at
+// the largest context cap the contracts admit as at every other, and it is within that cap's
+// service frame bound. RoleServiceFrameMaxBytes is that frame with its wire overhead.
+func TestTheLargestRoleServiceFrame(t *testing.T) {
+	mailbox, err := native.RoleMailboxSubject("INFRA", strings.Repeat("r", native.SubjectMaxBytes-len(native.RoleMailboxPrefix+"INFRA.")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const origin = "notifications.agent.INFRA."
+	stored, err := native.BuildRoleCopyHeader(native.RoleCopy{
+		OriginSubject:   origin + strings.Repeat("a", native.SubjectMaxBytes-len(origin)),
+		Sender:          "ses_b",
+		PublicationID:   native.PublicationID{Kind: native.PublicationIDKindMsgID, Text: "pub-78"},
+		OriginProject:   "A" + strings.Repeat("B", native.ProjectKeyMaxBytes-1),
+		MailboxSubject:  mailbox,
+		MailboxStreamID: strings.Repeat("s", native.StreamIDMaxBytes),
+		Predecessor:     math.MaxUint64 - 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame, err := native.BuildServiceFrame(native.ServiceFrame{
+		Kind:             native.FrameKindRole,
+		Stored:           native.StoredCopy{Subject: mailbox, Sequence: math.MaxUint64, StoredAt: time.Unix(0, math.MaxInt64), Headers: stored.Map()},
+		ReadStreamID:     strings.Repeat("s", native.StreamIDMaxBytes),
+		Holder:           strings.Repeat("h", native.NativeSessionIDMaxBytes),
+		HolderGeneration: math.MaxUint64,
+		HolderEpoch:      math.MaxUint64,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := native.EncodeHeaderBlock(frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := make([]byte, native.NotificationsSourceLimitMinBytes)
+	frameBytes := len(block) + len(body)
+	serviceMax, err := native.ServiceFrameMaxBytes(native.NotificationsSourceLimitMinBytes, native.SessionContextsMaxIDs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	carriesContexts := slices.ContainsFunc(frame, func(field native.HeaderField) bool { return field.Name == native.HeaderSessionContexts })
+	wireOverhead := native.NatsMaxControlLineBytes + len("\r\n")
+	if copyBytes := encodedSize(t, stored); copyBytes != native.RoleCopyHeaderMaxBytes {
+		t.Errorf("the role copy's header block is %d bytes, want RoleCopyHeaderMaxBytes %d", copyBytes, native.RoleCopyHeaderMaxBytes)
+	}
+	if len(block) != native.RoleServiceFrameHeaderMaxBytes || carriesContexts || int64(frameBytes) > serviceMax {
+		t.Errorf("the role frame's header block is %d bytes (contexts %t), the frame %d bytes; want RoleServiceFrameHeaderMaxBytes %d, no contexts, and within the largest cap's %d",
+			len(block), carriesContexts, frameBytes, native.RoleServiceFrameHeaderMaxBytes, serviceMax)
+	}
+	if frameBytes+wireOverhead != native.RoleServiceFrameMaxBytes {
+		t.Errorf("the largest role frame with its wire overhead is %d bytes, RoleServiceFrameMaxBytes = %d", frameBytes+wireOverhead, native.RoleServiceFrameMaxBytes)
 	}
 }
 
@@ -551,8 +768,6 @@ func TestCatchupAnswerRestoredThroughVectors(t *testing.T) {
 	}
 }
 
-// inheritedReadPageOneBytePastTheBudget holds the page to R5's stored-read page budget itself: a
-// chain whose whole answer is one byte past the budget leaves its last entry to the next page.
 func inheritedReadPageOneBytePastTheBudget(t *testing.T) {
 	const sourceLimit = 87197
 	const request = "0f1e2d3c4b5a69788796a5b4c3d2e1f0"

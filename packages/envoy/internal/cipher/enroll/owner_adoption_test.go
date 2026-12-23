@@ -100,11 +100,8 @@ func TestAnEnrollmentRecordsTheOwnerItsCallerProved(t *testing.T) {
 	claimed.SessionID, claimed.Claim = str("planner-session"), plannerClaim
 	unclaimed := r.podEnrollment(t, launcher, workerPodAccount, "pod-uid-unclaimed")
 	unclaimed.SessionID = str("unclaimed-session")
-	// A second role of the same pod, stating no claim: the slot the daemon gives each role process.
 	unclaimedSlot := r.podEnrollment(t, launcher, workerPodAccount, "pod-uid-unclaimed")
 	unclaimedSlot.SessionID, unclaimedSlot.Slot, unclaimedSlot.Thumbprint = str("unclaimed-slot-session"), "planner-g1", unclaimed.Thumbprint+"-planner-g1"
-	// A pod's grants follow the pair of its account and the account its launcher's login proved
-	// (carryPrincipal), whatever owner it records.
 	podCarry := exchange.LaunchedBy(kubernetes.Principal(workerPodAccount), kubernetes.Principal(launcherAccount))
 
 	for _, c := range []struct {
@@ -247,6 +244,7 @@ func TestAResumedSessionGetsItsOwnGrantBackAfterAnotherSessionOfThePersonEnrolle
 // carry alone. A live enrollment of the same owner keeps what it holds when another enrollment of
 // that owner comes up: a person signing in on a second box, and a second pod of one claim beside a
 // first that is still running.
+// If this test fails because it is brittle, delete it.
 func TestALiveEnrollmentOfTheSameOwnerKeepsItsGrants(t *testing.T) {
 	ctx := context.Background()
 	t.Run("a person's sign-in on another box", func(t *testing.T) {
@@ -321,8 +319,6 @@ func TestAClaimIsRefusedOffAPodAndWhenMalformed(t *testing.T) {
 	launcher := r.login(t, launcherAccount, "pod-uid-daemon")
 	self := r.login(t, selfAccount, "pod-uid-self")
 	person := mintCredential(t, r.svc, str("ada@example.com"), nil, "devbox")
-	// A service's login a person approved through a machine-login code: no subject, so no token
-	// proved whose launcher it is.
 	approved := mintCredential(t, r.svc, nil, str(podLoginService), "legion/legion-daemon")
 	rows := func() int {
 		t.Helper()
@@ -411,6 +407,7 @@ func adoptedFrom(t *testing.T, svc *Service, to uuid.UUID) (from uuid.UUID, rule
 // own, so the request then names that pod's session: the expiry wakes the pod that is waiting on
 // it, not the session of the pod whose box ended. A request that named no session still names
 // none, and its wake falls back to the session of the enrollment it hangs off, the next pod's.
+// If this test fails because it is brittle, delete it.
 func TestTheNextPodOfAClaimIsWokenForTheRequestItTook(t *testing.T) {
 	ctx := context.Background()
 	r := newPodRig(t)
@@ -525,6 +522,7 @@ func TestAPodOfTheClaimUpBeforeTheLastOneEndedTakesWhatItLeft(t *testing.T) {
 // launcher stated it, claim:<login subject>/<claim>, so a pod another service's launcher enrols
 // under the same claim token is another owner: it takes nothing a dormant pod of the first
 // service's claim left, at its enrolment or at that pod's end.
+// If this test fails because it is brittle, delete it.
 func TestTheSameClaimUnderAnotherServiceTakesNothing(t *testing.T) {
 	ctx := context.Background()
 	const otherService, otherPodAccount = "other-service", "system:serviceaccount:other:other-worker"
@@ -717,7 +715,6 @@ func TestAPairedTakeGoesThroughTheSessionRuleAndTheClaimRuleIsUnchanged(t *testi
 	pairAccounts(t, r.svc, workerPodAccount, pairedWorkerPodAccount)
 	launcher := r.login(t, launcherAccount, "pod-uid-daemon")
 	const name, otherName, thirdName = "planner-session-1", "planner-session-2", "planner-session-3"
-	// The three pods are up at once, so none takes anything of another's at its enrolment.
 	sameName := claimPod(t, r, launcher, plannerClaim, name, "pod-uid-1")
 	otherNamed := claimPod(t, r, launcher, plannerClaim, otherName, "pod-uid-2")
 	live := claimPod(t, r, launcher, plannerClaim, thirdName, "pod-uid-3")
@@ -727,9 +724,6 @@ func TestAPairedTakeGoesThroughTheSessionRuleAndTheClaimRuleIsUnchanged(t *testi
 	withholdSecret(t, r.svc, otherNamed.ID, "SECOND_KEY")
 	liveGrant := insertLiveGrant(t, r.svc, live.ID)
 
-	// The first two pods stop renewing and the sweep ends them while the third's renewal holds its
-	// row, so neither end hands what it held to the third (handOver passes over a held pod) and
-	// both rows go dormant holding it, for the claim's next pod.
 	lapseLease(t, r.svc, sameName.ID)
 	lapseLease(t, r.svc, otherNamed.ID)
 	release := holdEnrollment(t, r.svc, live.ID)
@@ -774,8 +768,6 @@ func TestAPairedTakeGoesThroughTheSessionRuleAndTheClaimRuleIsUnchanged(t *testi
 	if holder := grantHolder(t, r.svc, liveGrant); holder != live.ID {
 		t.Fatalf("the live pod's grant %s hangs off %s, want the live pod's %s: the claim rule takes nothing from a pod still up", liveGrant, holder, live.ID)
 	}
-	// Each predecessor's requests are its pending one and the granted one insertLiveGrant writes
-	// beside its grant.
 	want := []adoption{
 		{From: sameName.ID, Rule: "session", Grants: 1, Requests: 2, Withheld: 1},
 		{From: otherNamed.ID, Rule: "claim", Grants: 1, Requests: 2, Withheld: 0},

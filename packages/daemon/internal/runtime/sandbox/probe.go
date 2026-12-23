@@ -551,6 +551,11 @@ func unlessStopped(ctx context.Context, err error, detail string) bootprobe.Outc
 // daemon's for every boot of the project and image, and a Prober's for its run alone (probeName),
 // so neither ever meets the other's Sandbox here.
 func (r *Runtime) createProbe(ctx context.Context, name, digest string, manifest func() (*unstructured.Unstructured, error), budget time.Duration) (types.UID, bootprobe.Outcome, bool) {
+	// A probe pod is a pod of the project, which the project release holds as it holds every
+	// other: the refusal ends the probe, since a retry would meet the same mark until the boot.
+	if err := r.releaseHolds("create probe sandbox " + name); err != nil {
+		return "", bootprobe.Outcome{Refusal: err}, false
+	}
 	create := func() (types.UID, error) {
 		object, err := manifest()
 		if err != nil {
@@ -1492,13 +1497,14 @@ var probeOwned = map[string]bool{bootprobe.ImageProbeRunVariable: true}
 // so each boot's probe would ask for a node, and a probe minutes long and already retried on
 // failure (kubeletFailure, ImageProbe.Retry) gains nothing from a seven-day eviction window.
 // For each role role_config_files names (Options.RoleConfigFiles), in the order of the runtime's
-// roles (launcherRoles: Legion's, each role of the deployment, then the controller), it
+// roles (launcherRoles: Legion's, then the controller), it
 // passes that role's overlays (--role-config-files), and for every workflow role one value per
 // arm the project declares that names overlays (Options.ExperimentVariants), that arm's files
 // after the role's own — never for the controller, which runs in no tree and so is in no arm:
 // the probe reads each value as that role's Oh My Pi will. The values are the boot gate's own
 // (runtime.RoleOverlayValues), so a pane deployment and a pod deployment are read alike. None
-// are passed for a deployment that names neither.
+// are passed for a deployment that names neither. A deployment that names virtual-mode pods
+// (runtime.kubernetes.sandbox.virtual) has it check the image's jj (--virtual-workspace).
 func (r *Runtime) probeManifest(name string, p ImageProbe, shutdown time.Time) probeSandbox {
 	labels := map[string]string{labelProject: r.project, labelProbe: "image"}
 	providers, providersMounts := r.providers()
@@ -1523,6 +1529,12 @@ func (r *Runtime) probeManifest(name string, p ImageProbe, shutdown time.Time) p
 	// stops the server it started.
 	if r.testPostgres {
 		command = append(command, "--test-postgres", RoleProbeDir+"/"+launcher.TestPGDirName)
+	}
+	// The jj every virtual workspace is registered with, where a deployment runs virtual-mode pods:
+	// lattice's, which takes `jj workspace add --working-copy`, so an image that carries another
+	// refuses the boot probe rather than every virtual pod's workspace-init.
+	if r.sandboxConfig.Virtual != nil {
+		command = append(command, "--virtual-workspace")
 	}
 	// Each role that names overlays of its own, and every workflow role of a project whose
 	// declared variants name overlays, is read as it will start: the probe pod mounts the

@@ -25,16 +25,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// actingSession is the session an agent names when it acts for its person, and actingTokenName
-// the name of the personal token it presents.
 const (
 	actingSession   = "session-acting-for-alice"
 	actingTokenName = "architect"
 )
 
-// mintPersonalToken mints one of login's own personal agent tokens through the route a person
-// mints one on, named name and holding scopes (nil for the set the minting person holds, which
-// is both). The answer carries the plaintext once, which is what the agent then presents.
 func mintPersonalToken(t *testing.T, handler http.Handler, login, name string, scopes []string) agentTokenResponse {
 	t.Helper()
 	body := map[string]any{"name": name}
@@ -48,8 +43,6 @@ func mintPersonalToken(t *testing.T, handler http.Handler, login, name string, s
 	return decodeBody[agentTokenResponse](t, minted)
 }
 
-// answerAsToken answers askID under token, naming session in ?session= when it is given, with the
-// revision a question nobody reworded carries.
 func answerAsToken(t *testing.T, handler http.Handler, askID, token, session string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	target := "/api/v1/asks/" + askID + "/answer"
@@ -62,7 +55,6 @@ func answerAsToken(t *testing.T, handler http.Handler, askID, token, session str
 	return agentRequest(t, handler, http.MethodPost, target, body, token)
 }
 
-// storedAskAnswer is the answer the ask's row holds, as every reader of it decodes it.
 func storedAskAnswer(t *testing.T, database *store.Store, askID string) model.AskAnswer {
 	t.Helper()
 	var raw []byte
@@ -76,8 +68,6 @@ func storedAskAnswer(t *testing.T, database *store.Store, askID string) model.As
 	return answer
 }
 
-// requireActingToken fails t unless act names session (empty for an act that names none), the
-// token row given and exactly scopes.
 func requireActingToken(t *testing.T, what string, act *model.ActorAct, session string, token agentTokenResponse, scopes ...string) {
 	t.Helper()
 	if act == nil {
@@ -88,7 +78,6 @@ func requireActingToken(t *testing.T, what string, act *model.ActorAct, session 
 	}
 }
 
-// requirePersonActor fails t unless actor is the person themselves, whoever acted for them.
 func requirePersonActor(t *testing.T, what string, actor model.Actor, login string) {
 	t.Helper()
 	if actor.Kind != "user" || actor.ID != login {
@@ -141,16 +130,12 @@ func TestAnAgentsAnswerReviewAndSnoozeAreRecordedAsThePersonWithItsActBesideThem
 	requirePersonActor(t, "the review's", review.Actor, "alice")
 	requireActingToken(t, "the review's", review.Actor.Act, actingSession, token, model.ScopePerson, model.ScopeApprove)
 
-	// The route judges a snooze against the database's now() (putAskSnooze), so the snooze is set
-	// past the run on that clock, and no gap between it and the test process's can make it passed.
 	snoozed := agentRequest(t, handler, http.MethodPut,
 		"/api/v1/me/asks/"+named+"/snooze?session="+actingSession,
 		map[string]any{"snoozed_until": databaseNow(t, database.Pool).Add(pastTheRun).UTC().Format(time.RFC3339)}, token.Token)
 	if snoozed.Code != http.StatusOK {
 		t.Fatalf("snooze with a personal token: status=%d body=%s", snoozed.Code, snoozed.Body.String())
 	}
-	// The snooze's event is owned by the ask's project and carries no issue, so it is read by
-	// its type alone.
 	snooze := scanEventActor(t, database, `select actor from events where type = 'user_state.updated' order by id desc limit 1`)
 	requirePersonActor(t, "the snooze's", snooze, "alice")
 	requireActingToken(t, "the snooze's", snooze.Act, actingSession, token, model.ScopePerson, model.ScopeApprove)
@@ -194,8 +179,6 @@ func TestABrokerTokensAnswerActsAsTheSessionTheBrokerProved(t *testing.T) {
 	if answer.Act == nil || answer.Act.Session != brokerTestSession || answer.Act.TokenID != "" {
 		t.Fatalf("the stored answer's act = %+v, want the session the broker proved and no token row", answer.Act)
 	}
-	// The act records the scopes the credential held, and a broker token that acts for its
-	// person, but for an approve-only token, holds person alone, never approve (brokerTokenActor).
 	if !slices.Equal(answer.Act.Scopes, []string{model.ScopePerson}) {
 		t.Fatalf("the stored answer's act scopes = %v, want person alone", answer.Act.Scopes)
 	}
@@ -233,10 +216,6 @@ func TestAnActsSessionIsProvenOnlyWhereTheCredentialProvedIt(t *testing.T) {
 			body["actor"] = map[string]any{"kind": "session", "id": actingSession}
 			return answerAsToken(t, rig.handler, askID, personal.Token, "", body)
 		}, actingSession, false},
-		// A forged body: its actor says proven and names an act whose session_proven is true.
-		// Both are fields the strict decode takes, so the answer is written; the act still
-		// records the session the body named as not proven, which a handler that copied the
-		// body's act or mark would fail.
 		{"a personal token whose body says its session is proven", func(t *testing.T, askID string, body map[string]any) *httptest.ResponseRecorder {
 			body["actor"] = map[string]any{
 				"kind": "session", "id": actingSession, "proven": true,
@@ -413,7 +392,6 @@ func TestThePersonChangesTheAnswerTheirAgentMadeAndEveryReaderStillSeesThem(t *t
 	if len(rows) != 2 || rows[0].Answer == nil || rows[1].Answer == nil {
 		t.Fatalf("my answers = %+v, want both answers", rows)
 	}
-	// Newest first: the person's own answer, then the one their agent made.
 	if rows[0].Answer.Act != nil {
 		t.Fatalf("my answers' newest row carries act %+v, want none", rows[0].Answer.Act)
 	}
@@ -598,8 +576,6 @@ func TestAnsweringAnApprovalAskNeedsTheApproveScope(t *testing.T) {
 	for _, credential := range []struct {
 		name    string
 		approve bool
-		// holding readies the credential on rig and answers what sending an ask's answer under it
-		// answers: the ask's id and the answer's body.
 		holding func(t *testing.T, rig *brokerTokenRig) func(askID string, body map[string]any) *httptest.ResponseRecorder
 	}{
 		{"a personal token narrowed to person", false, func(t *testing.T, rig *brokerTokenRig) func(string, map[string]any) *httptest.ResponseRecorder {
@@ -744,8 +720,6 @@ func TestTheV2NoOpAnswerOfAnApprovalAskNeedsTheApproveScope(t *testing.T) {
 
 	assertScopeRefused(t, "the same approval sent again by alice's token without approve",
 		agentRequest(t, handler, http.MethodPut, target, answer, narrow.Token), model.ScopeApprove)
-	// The broker token proves its own session, so it names none: a session parameter naming
-	// another would be refused for that before the answer is read.
 	assertScopeRefused(t, "the same approval sent again by alice's broker token",
 		rig.serve(caller.presenting(t, http.MethodPut, state, brokerToken, answer)), model.ScopeApprove)
 	again := agentRequest(t, handler, http.MethodPut, target, answer, approver.Token)
@@ -760,8 +734,6 @@ func TestTheV2NoOpAnswerOfAnApprovalAskNeedsTheApproveScope(t *testing.T) {
 	}
 }
 
-// newestEventActor is the actor of the newest event of type on issueKey, read from the issue's
-// own event log as any reader of it would.
 func newestEventActor(t *testing.T, handler http.Handler, issueKey, eventType string) model.Actor {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/events", nil, "alice")
@@ -807,8 +779,6 @@ func TestAnAgentsOwnRewordAndFollowAreStillTheSessionsOwnAct(t *testing.T) {
 		t.Fatalf("ask.edited actor = %#v, want the session %s acting for its owner with no act", actor, actingSession)
 	}
 
-	// Another session's ask, since a session already follows every ask it opened and a repeated
-	// PUT is a no-op with no event: the agent joining that ask is still its own act.
 	otherAsk := openAskAs(t, handler, issue.Key, "session-somebody-else", "Which other option?")
 	followed := agentRequest(t, handler, http.MethodPut, "/api/v1/asks/"+otherAsk+"/followers/"+actingSession,
 		map[string]any{"actor": map[string]any{"kind": "session", "id": actingSession}}, token.Token)

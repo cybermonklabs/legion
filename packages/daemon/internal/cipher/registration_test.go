@@ -568,59 +568,39 @@ func TestALateRenewalOfAnEarlierProcessStopsOnceSuperseded(t *testing.T) {
 	}
 }
 
-// TestARegistrationAtAGenerationTheClaimNeverReachedIsLoggedAsForeign: the broker answers a
-// write with a registration at a generation above the claim's current one — above every process
-// this daemon has launched for the claim — so no process of this claim wrote it: another claim of
-// this daemon registered the session id, or another process of the daemon's account wrote the row
-// (review round 4 of #4153, R4-1, R4-2). That is a permanent failure like any superseded write,
-// logged at Error with an error that says so: the answered generation, above the claim's current
-// one as Latest reads it, and a registration this daemon never made, never a later process of this
-// claim. The log line's prefix is the one every permanent refusal shares (review round 5 of #4153,
-// R5-M1): the case lives in the error, which is what the caller gets back as well.
-func TestARegistrationAtAGenerationTheClaimNeverReachedIsLoggedAsForeign(t *testing.T) {
+// TestARegistrationAtAGenerationTheClaimNeverReachedIsForeign: the broker answers a write with a
+// registration at a generation above the claim's current one — above every process this daemon
+// has launched for the claim — so no process of this claim wrote it: another claim of this daemon
+// registered the session id, or another process of the daemon's account wrote the row (review
+// round 4 of #4153, R4-1, R4-2). That is a permanent failure like any superseded write: the
+// renewal writes no more, and its error is a SupersededError marked Foreign that carries the
+// answered generation and the claim's current one as Latest reads it, never a later process of
+// this claim.
+func TestARegistrationAtAGenerationTheClaimNeverReachedIsForeign(t *testing.T) {
 	const (
 		pod     = "pod-uid-10"
 		session = "ses_foreign"
 	)
 	broker, server := newRegistrationBroker(t, pod)
-	var logged lockedLog
-	c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "the-daemon's-token"), Log: slog.New(slog.NewTextHandler(&logged, nil))}
+	broker.mu.Lock()
+	broker.newer = 9
+	broker.mu.Unlock()
+	c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "the-daemon's-token"), Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	timers := &manualTimers{}
 	stop, err := c.KeepPodSession(context.Background(), PodSessionRenewal{
 		PodUID: pod, Session: session, Thumbprint: testThumbprint, Generation: 2, Bound: time.Second, After: timers.after, Now: timers.now,
 		Token: func(context.Context) (string, error) { return testPodToken, nil },
-		// The claim has moved on to generation 4, still below the 9 the broker will answer.
+		// The claim has moved on to generation 4, still below the 9 the broker answers.
 		Latest: func() int64 { return 4 },
 	})
 	defer stop()
-	if err != nil {
-		t.Fatalf("the first write of %s at generation 2: %v", session, err)
+	var superseded *SupersededError
+	if !errors.As(err, &superseded) || !superseded.Foreign || superseded.Answered != 9 || superseded.Latest != 4 || superseded.Sent != 2 ||
+		superseded.Pod != pod || superseded.Session != session {
+		t.Fatalf("the write of %s at generation 2, answered at generation 9 above the claim's 4 = %#v (%v), want a foreign SupersededError of generations 2, 9 and 4", session, superseded, err)
 	}
-
-	broker.mu.Lock()
-	broker.newer = 9
-	broker.mu.Unlock()
-	timers.fire()
 	if n := timers.armed(); n != 0 {
 		t.Fatalf("the renewal of %s, answered at generation 9 above the claim's 4, scheduled %d more writes, want none", session, n)
-	}
-	const foreign = "at generation 9, above this claim's generation 4 (this write's was generation 2): a registration this daemon never made"
-	var line string
-	for _, l := range strings.Split(logged.String(), "\n") {
-		if strings.Contains(l, foreign) {
-			line = l
-		}
-	}
-	if line == "" {
-		t.Fatalf("logged %q, want the answer at generation 9, above the claim's generation 4, logged with %q", logged.String(), foreign)
-	}
-	for _, want := range []string{"level=ERROR", "pod=" + pod, "session=" + session} {
-		if !strings.Contains(line, want) {
-			t.Errorf("logged %q, want it to name %s", line, want)
-		}
-	}
-	if strings.Contains(line, "a later process of this claim") {
-		t.Errorf("logged %q: a registration no process of this claim made read as a later process of it", line)
 	}
 }
 

@@ -22,12 +22,20 @@ It also checks REST writes that upload or delete repository contents, create Git
 It decodes base64 contents, blobs, and file additions in `createCommitOnBranch`, including additions supplied as arrays of fields.
 For REST fields that use a placeholder, supply the complete text with `--raw-field` instead.
 It scans the expanded command for a GitHub CLI alias and does not run shell aliases.
+For duplicate keys in a GraphQL JSON body, the wrapper uses the last value to select the operation and resolve its destinations, as GitHub does.
+It follows graphql-ruby's block delimiters and whitespace rules.
+It keeps backslashes, carriage returns within lines, and tabs after common leading spaces are removed.
+When at least five quotes end a block string, GitHub keeps the first two in the value and closes the block on the next three.
+If no other delimiter closes the block, GitHub can close it on the last three-quote run preceded by a backslash and keep that backslash in the value.
+It refuses a comment with non-ignored text after a carriage return and before a line feed or the end of the request.
+Use a line feed or a CRLF line ending to end a comment without ambiguity.
+It refuses a GraphQL call if it cannot identify the operation.
 On a GraphQL mutation with a match, the wrapper uses at most one read to resolve the target node IDs and named commit repositories.
 It refuses an explicitly named Legion repository without a read.
 It refuses the mutation unless the read proves that every destination is outside Legion.
 If a typed field expands a placeholder, the wrapper also requires proof that every destination is outside Legion.
 Use `--raw-field` to send the complete text instead.
-This check does not apply to the daemon's own GitHub client.
+This check does not apply to the daemon's own GitHub client (`packages/daemon/internal/ghtool`).
 It reads `PRIVATE_NAMES_GITLEAKS_CONFIG`, or `gitleaks/private-names.toml` under `$XDG_CONFIG_HOME` if nonempty and `$HOME/.config` otherwise.
 Install the deployment's rules file at that path before deploying workers with this check.
 The wrapper refuses the write if it cannot read or compile the file, or if a rule matches.

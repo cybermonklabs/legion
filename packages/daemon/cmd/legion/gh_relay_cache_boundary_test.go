@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func ghCacheBoundary(t *testing.T) *ghRelayCache {
@@ -51,8 +53,6 @@ func ghCacheBoundaryStore(t *testing.T, cache *ghRelayCache, uri, body string) s
 	return filepath.Join(cache.dir, ghCacheKey(request))
 }
 
-// ghCacheBoundaryPublished stores another call's answer for uri and returns the entry's path and
-// its sealed bytes. The other call seals its answer under the same token, beside this cache.
 func ghCacheBoundaryPublished(t *testing.T, uri, body string) (published string, sealed []byte) {
 	t.Helper()
 	published = ghCacheBoundaryStore(t, ghCacheBoundary(t), uri, body)
@@ -170,7 +170,6 @@ func TestAnEntryExpiresByItsStoredTimeNotItsLastUse(t *testing.T) {
 	if err != nil || !bytes.Equal(before, after) {
 		t.Fatal("hits changed the stored timestamp or sealed answer")
 	}
-	// Even an mtime in the future cannot extend the authenticated storage lifetime.
 	if err := os.Chtimes(path, now.Add(time.Hour), now.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
@@ -478,7 +477,6 @@ func TestTheCacheCountsUnwritableStorageWithoutFailingTheCall(t *testing.T) {
 			env, proxy := ghRelayRig(t)
 			dir := filepath.Join(env["XDG_CACHE_HOME"], "legion-gh")
 			if obstruction == "directory" {
-				// Unlike chmod, a file in place of the directory also refuses writes as root.
 				if err := os.WriteFile(dir, []byte("not a cache directory"), 0o600); err != nil {
 					t.Fatal(err)
 				}
@@ -566,7 +564,6 @@ func TestACompleteAnswerIsStoredAfterGhHangsUp(t *testing.T) {
 			}
 			stored := make(chan struct{})
 			if contended {
-				// Another call of the pod holds the cache lock when this answer has been streamed.
 				if !ghStateDir(cache.dir, cache.uid) {
 					t.Fatal("cache directory")
 				}
@@ -578,22 +575,26 @@ func TestACompleteAnswerIsStoredAfterGhHangsUp(t *testing.T) {
 				if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
 					t.Fatal(err)
 				}
+				waiting := make(chan struct{})
+				cache.finalizeContext = func(parent context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+					ctx, cancel := context.WithTimeout(parent, bound)
+					return &ghLockWaitContext{Context: ctx, waiting: waiting}, cancel
+				}
 				go func() {
 					defer close(stored)
 					capture.store()
 				}()
-				time.Sleep(200 * time.Millisecond)
-				hangUp() // gh read the last byte and closed its connection while the store waited
-				time.Sleep(200 * time.Millisecond)
+				testwait.Receive(t, "the store to wait for the held cache lock", waiting)
+				hangUp()
 				_ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
 			} else {
-				hangUp() // gh read the last byte and closed its connection before the store began
+				hangUp()
 				go func() {
 					defer close(stored)
 					capture.store()
 				}()
 			}
-			<-stored
+			testwait.Receive(t, "the capture's store to end", stored)
 			ghCacheBoundaryHit(t, cache, uri, body)
 		})
 	}
@@ -608,11 +609,10 @@ func TestConcurrentCacheStoresKeepTheirRecordedTotalAndBound(t *testing.T) {
 		stores.Add(1)
 		go func() {
 			defer stores.Done()
-			// Two writers of each key exercise replacement under the same flock, too.
 			ghCacheBoundaryStore(t, cache, "/parallel/"+strconv.Itoa(i/2), strings.Repeat("x", 1024))
 		}()
 	}
-	stores.Wait()
+	testwait.Returns(t, "the 20 stores to end", stores.Wait)
 	ghCacheBoundaryTotal(t, cache)
 }
 
@@ -658,7 +658,6 @@ func TestALookupKeepsAnEntryPublishedAfterItsOpen(t *testing.T) {
 				if !answered {
 					t.Fatalf("the open answered file=%t info=%v error=%v, want the key %s", file != nil, info, err, found)
 				}
-				// The other call renames its answer in, as ghReplaceFile publishes one.
 				if err := os.Rename(published, filepath.Join(dir, name)); err != nil {
 					t.Fatal(err)
 				}
@@ -698,7 +697,6 @@ func TestALookupMissesAnEntryReplacedAfterItsOpen(t *testing.T) {
 		fd, err := openAt(parent, name)
 		if err == nil && name == filepath.Base(path) && !replaced {
 			replaced = true
-			// The other call renames its answer in, as ghReplaceFile publishes one.
 			if err := os.Rename(published, path); err != nil {
 				t.Error(err)
 			}
@@ -734,7 +732,6 @@ func TestTheCachePreservesOpaqueHeaderAndBodyBytes(t *testing.T) {
 		t.Fatal("eligible response has no capture")
 	}
 	_, _ = capture.Write([]byte(opaque))
-	// The transport learns trailer values only after it has streamed the body.
 	response.Trailer.Set("X-Trailer", "\xfe")
 	capture.store()
 	read = cache.request(ghCacheBoundaryRequest(t, "/opaque"), nil)

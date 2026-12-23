@@ -421,21 +421,21 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 			subject: "notifications.dispatch.issue.CAPTURE-4.issue.created",
 			file:    "dispatch/issue-created.json",
 			want: DispatchIssue{Key: "CAPTURE-4", Seq: 1, Type: "issue.created", Status: "triage", Title: "Captured approval issue", Rank: "UUUU", Labels: []string{},
-				PersonActor: "smoke", LinksKnown: true},
+				CreatedAt: time.Date(2026, 9, 23, 0, 46, 14, 704977000, time.UTC), PersonActor: "smoke", LinksKnown: true},
 		},
 		{
 			name:    "Dispatch issue updated",
 			subject: "notifications.dispatch.issue.CAPTURE-3.issue.updated",
 			file:    "dispatch/issue-updated.json",
 			want: DispatchIssue{Key: "CAPTURE-3", Seq: 2, Type: "issue.updated", Status: "todo", Title: "Captured workflow issue", Rank: "UUU", ResolvedRepo: "sjawhar/legion",
-				Labels: []string{}, PersonActor: "smoke", LinksKnown: true},
+				CreatedAt: time.Date(2026, 9, 23, 0, 45, 31, 292611000, time.UTC), Labels: []string{}, PersonActor: "smoke", LinksKnown: true},
 		},
 		{
 			name:    "Dispatch issue closed",
 			subject: "notifications.dispatch.issue.CAPTURE-4.issue.closed",
 			file:    "dispatch/issue-closed.json",
 			want: DispatchIssue{Key: "CAPTURE-4", Seq: 6, Type: "issue.closed", Status: "done", Title: "Captured approval issue", Rank: "UUUU", ResolvedRepo: "sjawhar/legion",
-				Labels: []string{}, PersonActor: "smoke", LinksKnown: true, StatusChanged: true},
+				CreatedAt: time.Date(2026, 9, 23, 0, 46, 14, 704977000, time.UTC), Labels: []string{}, PersonActor: "smoke", LinksKnown: true, StatusChanged: true},
 		},
 		{
 			name:    "Dispatch artifact version",
@@ -537,7 +537,7 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 			file:    "dispatch/issue-updated-resolved-only.json",
 			want: DispatchIssue{Key: "CAPTURE-12", Seq: 3, Type: "issue.updated", Status: "todo", Title: "Captured child issue", Parent: "CAPTURE-7", Rank: "f",
 				Resolved: record.Resolved{Priority: record.P0, From: "OTHER-5", Known: true}, ResolvedOnly: true, Labels: []string{}, ResolvedRepo: "sjawhar/legion",
-				Blockers: []string{}, ClaimKnown: true, PersonActor: "alice", LinksKnown: true},
+				CreatedAt: time.Date(2026, 11, 27, 19, 11, 36, 909798000, time.UTC), Blockers: []string{}, ClaimKnown: true, PersonActor: "alice", LinksKnown: true},
 		},
 		{
 			name:    "pull request opened",
@@ -909,7 +909,7 @@ func TestADispatchIssueEventWithoutResolvedRepoDecodesWithItsRepositoryMissing(t
 		t.Fatalf("decode of an event without resolved_repo = %v, want it decoded", err)
 	}
 	want := DispatchIssue{Key: "CAPTURE-3", Seq: 2, Type: "issue.updated", Status: "todo", Title: "Captured workflow issue", Rank: "UUU", ResolvedRepoMissing: true, Labels: []string{},
-		PersonActor: "smoke", LinksKnown: true}
+		CreatedAt: time.Date(2026, 9, 23, 0, 45, 31, 292611000, time.UTC), PersonActor: "smoke", LinksKnown: true}
 	if !reflect.DeepEqual(decoded.Fact, want) {
 		t.Fatalf("fact = %#v, want %#v", decoded.Fact, want)
 	}
@@ -1437,7 +1437,7 @@ func TestABootedDaemonOpensNoDispatchServerDurable(t *testing.T) {
 
 // A message that does not decode is given up at its first delivery: one give-up line at ERROR
 // with the reason undecodable and one given-up record each, and it is terminated, so neither is
-// delivered again.
+// delivered again: the durable's acknowledgement floor passes both with nothing left pending.
 func TestConsumeTermsPoisonMessagesOnce(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1449,12 +1449,15 @@ func TestConsumeTermsPoisonMessagesOnce(t *testing.T) {
 	defer stop()
 
 	publish(t, js, "notifications.dispatch.issue.CAPTURE-208.issue.updated", []byte(`{`))
-	publish(t, js, "notifications.dispatch.issue.CAPTURE-208.issue.updated", envelopeJSON(t, "dispatch-poison", "dispatch", `{"id":1,"issue_key":"CAPTURE-208","seq":1,"notify":true,"type":"issue.updated","payload":{"key":"CAPTURE-999","status":"todo","title":"wrong key"}}`))
+	last := publish(t, js, "notifications.dispatch.issue.CAPTURE-208.issue.updated", envelopeJSON(t, "dispatch-poison", "dispatch", `{"id":1,"issue_key":"CAPTURE-208","seq":1,"notify":true,"type":"issue.updated","payload":{"key":"CAPTURE-999","status":"todo","title":"wrong key"}}`))
 	const giveUp = "intake: a message was given up"
 	testwait.Eventually(t, "two give-up lines", func() bool { return strings.Count(logs.String(), giveUp) == 2 })
-	time.Sleep(3 * spec.AckWait)
+	assertAcknowledgedThrough(t, stream, dispatchConsumerName(spec.Project), last)
+	if info := consumerInfo(t, stream, dispatchConsumerName(spec.Project)); info.Delivered.Consumer != 2 || info.NumRedelivered != 0 {
+		t.Fatalf("the dispatch durable delivered %d times with %d redelivered, want each of the two messages delivered once", info.Delivered.Consumer, info.NumRedelivered)
+	}
 	if got := strings.Count(logs.String(), giveUp); got != 2 {
-		t.Fatalf("give-up lines after ack wait = %d, want 2", got)
+		t.Fatalf("give-up lines once the durable acknowledged through the last message = %d, want 2", got)
 	}
 	if got := strings.Count(logs.String(), "reason=undecodable"); got != 2 {
 		t.Fatalf("%d give-up lines name the reason undecodable, want both:\n%s", got, logs)
@@ -1464,14 +1467,14 @@ func TestConsumeTermsPoisonMessagesOnce(t *testing.T) {
 		records[0].GiveUpReason != record.GiveUpUndecodable || records[1].GiveUpReason != record.GiveUpUndecodable {
 		t.Fatalf("intake_failures = %+v, want one record of each message given up as undecodable", records)
 	}
-	assertNoAckPending(t, stream, dispatchConsumerName(spec.Project))
 }
 
 // A GitHub envelope with no payload, as an Envoy listener published every commit status on its
 // repository's comment topic (testdata/github/status-no-payload.json is such a message's stored
 // bytes, with this test's repository and ids of its own), is given up once, its give-up line at
 // ERROR, and terminated, and the GitHub durable goes on: the push stored after it is applied, and
-// nothing waits for an acknowledgement.
+// the durable's acknowledgement floor passes both with nothing left pending, so the poison is not
+// delivered again.
 func TestConsumeTermsAGitHubEnvelopeWithNoPayloadAndAppliesTheNext(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1485,16 +1488,17 @@ func TestConsumeTermsAGitHubEnvelopeWithNoPayloadAndAppliesTheNext(t *testing.T)
 	poison := publish(t, js, "notifications.github.sjawhar.legion.comment", capturedGitHubEnvelope(t, "status-no-payload.json"))
 	last := publish(t, js, "notifications.github.sjawhar.legion.push.branch.main", capturedGitHubEnvelope(t, "push-base.json"))
 	assertAcknowledgedThrough(t, stream, githubConsumerName(spec.Project), last)
+	if info := consumerInfo(t, stream, githubConsumerName(spec.Project)); info.Delivered.Consumer != 2 || info.NumRedelivered != 0 {
+		t.Fatalf("the GitHub durable delivered %d times with %d redelivered, want the poison and the push delivered once each", info.Delivered.Consumer, info.NumRedelivered)
+	}
 	if got := writeHandlers(t, pool); !slices.Equal(got, []string{"push"}) {
 		t.Fatalf("handler writes = %q, want the push after the poison applied", got)
 	}
 	requireLogLine(t, logs, "level=ERROR", "intake: a message was given up", "reason=undecodable", "Envoy envelope payload is not JSON",
 		"subject=notifications.github.sjawhar.legion.comment", "stream_seq="+strconv.FormatUint(poison.Sequence, 10))
-	time.Sleep(3 * spec.AckWait)
 	if got := strings.Count(logs.String(), "intake: a message was given up"); got != 1 {
-		t.Fatalf("give-up lines after ack wait = %d, want 1: a terminated message is not delivered again", got)
+		t.Fatalf("give-up lines = %d, want 1", got)
 	}
-	assertNoAckPending(t, stream, githubConsumerName(spec.Project))
 }
 
 // One NATS stream carries every Dispatch project's issue events. A daemon acts only on its own
@@ -1931,7 +1935,7 @@ func runConsumers(t *testing.T, consumers *Consumers, handlers ...Handler) func(
 	stop := func() {
 		once.Do(func() {
 			cancel()
-			if err := <-done; err != nil {
+			if err := testwait.Receive(t, "the consumers' Run to end", done); err != nil {
 				t.Errorf("Run: %v", err)
 			}
 		})
@@ -2128,7 +2132,7 @@ func TestApplyFactSerializesConcurrentFacts(t *testing.T) {
 		_, err := ApplyFact(ctx, firstPool, "test", "first", DispatchIssue{Key: "LEGION-208"}, increment(read, release))
 		first <- err
 	}()
-	<-read
+	testwait.Receive(t, "the first fact to read the counter", read)
 	second := make(chan error, 1)
 	go func() {
 		_, err := ApplyFact(ctx, secondPool, "test", "second", DispatchIssue{Key: "LEGION-209"}, increment(nil, nil))
@@ -2142,10 +2146,10 @@ func TestApplyFactSerializesConcurrentFacts(t *testing.T) {
 		return waiting == 1
 	})
 	letFirstFinish()
-	if err := <-first; err != nil {
+	if err := testwait.Receive(t, "the first fact to commit", first); err != nil {
 		t.Fatalf("first ApplyFact: %v", err)
 	}
-	if err := <-second; err != nil {
+	if err := testwait.Receive(t, "the second fact to apply", second); err != nil {
 		t.Fatalf("second ApplyFact: %v", err)
 	}
 	var n int
@@ -2183,7 +2187,7 @@ func TestABurstOfFactsWaitingOnTheLockLeavesThePoolToOtherReads(t *testing.T) {
 		}))
 		errs <- err
 	})
-	<-inside
+	testwait.Receive(t, "the first fact to enter its handler", inside)
 	var asked sync.WaitGroup
 	for i := range 2 * int(raw.Config().MaxConns) {
 		asked.Add(1)
@@ -2205,7 +2209,7 @@ func TestABurstOfFactsWaitingOnTheLockLeavesThePoolToOtherReads(t *testing.T) {
 		t.Fatalf("a read of the pool beside %d facts waiting on the barrier = %v, want it answered at once", 2*raw.Config().MaxConns, err)
 	}
 	letFirstFinish()
-	applied.Wait()
+	testwait.Returns(t, "the burst's facts to apply", applied.Wait)
 	close(errs)
 	for err := range errs {
 		if err != nil {
@@ -2423,6 +2427,12 @@ func TestDecodingCarriesTheReviewOrder(t *testing.T) {
 	if review, ok := decoded.Fact.(PullRequestReview); err != nil || !ok || review.ID != 5325101010 ||
 		!review.SubmittedAt.Equal(submitted) || len(decoded.Unread) != 0 {
 		t.Fatalf("review with an id and a submission time = %#v, unread %q, %v", decoded.Fact, decoded.Unread, err)
+	}
+	decoded, err = withPayload(t, "review.json", reviewSubject, map[string]any{"action": "dismissed",
+		"state": "approved", "review_id": "5325101010", "submitted_at": "2026-09-26T12:03:00+02:00"})
+	if review, ok := decoded.Fact.(PullRequestReview); err != nil || !ok || review.State != "dismissed" ||
+		review.ID != 5325101010 || !review.SubmittedAt.Equal(submitted) || len(decoded.Unread) != 0 {
+		t.Fatalf("dismissed review = %#v, unread %q, %v; want the dismissed review's id and submission time", decoded.Fact, decoded.Unread, err)
 	}
 	if _, err := withPayload(t, "review.json", reviewSubject, map[string]any{"review_id": "not-a-number"}); err == nil {
 		t.Fatal("a review id that is not a number decoded")

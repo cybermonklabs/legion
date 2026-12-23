@@ -30,8 +30,6 @@ import { marginReplySendKey } from "./margin-context";
 import { ThreadCard } from "./ThreadCard";
 import type { Thread } from "./useMarginItems";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -103,7 +101,6 @@ type EditableCardProps = Omit<
     >
   >;
 
-/** Owns the edit-in-progress id the way the margin does, so these tests drive the card alone. */
 function EditableCard(props: EditableCardProps) {
   const [editingCommentId, setEditingCommentId] = useState<string>();
   return (
@@ -199,7 +196,6 @@ test("a margin reply that names a passage quotes it as its author's, or says it 
     author: bob,
     reply_to: root.id,
   });
-  // A reply's `reply_to` is the thread's root, while the passage it names is another reply's.
   const toNested = comment("reply-2", "Yes to that.", "2026-09-10T00:02:00Z", {
     anchor: null,
     reply_block: passage,
@@ -223,7 +219,6 @@ test("a margin reply that names a passage quotes it as its author's, or says it 
     await waitFor(() => expect(yes).toHaveTextContent("Replying to bob's passage — Beta."));
     const removed = await row("And that?");
     expect(removed).toHaveTextContent("Replying to alice's passage — This passage was removed.");
-    // A reply that names no passage carries no quote: the thread is its parent.
     expect((await row("Beta.")).textContent).not.toContain("Replying to");
   } finally {
     view.unmount();
@@ -265,9 +260,6 @@ test("a resolved comment thread names its resolver and exposes Reopen", async ()
   }
 });
 
-// An agent's comment and an agent's resolution name it through `AgentName`: a link to its live
-// conversation, with the service attribution as text after it. Following that link is not a
-// click on the card, so it does not select the thread.
 test("an agent author and resolver link to their live conversations", async () => {
   const user = userEvent.setup();
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
@@ -292,7 +284,6 @@ test("an agent author and resolver link to their live conversations", async () =
     const card = screen.getByTestId(`margin-comment-${root.id}`);
     expect(card).toHaveTextContent("Implementer (as legion/legion-worker) ·");
     expect(card).toHaveTextContent("Resolved by Implementer (as legion/legion-worker) ·");
-    // The author, the resolver, and the thread composer's `Replying to <root author>`.
     expect(card).toHaveTextContent("Replying to Implementer (as legion/legion-worker)");
     const names = within(card).getAllByRole("link", { name: "Implementer" });
     expect(names.map((name) => name.getAttribute("href"))).toEqual([
@@ -310,14 +301,11 @@ test("an agent author and resolver link to their live conversations", async () =
 
 test("the author can edit a comment and an edited comment carries its marker", async () => {
   const user = userEvent.setup();
-  // The margin's edit reads the comment's body with its ETag; this comment is not indexed, so the
-  // save carries no block ids.
   const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue({
     answer: { blocks: [], body: root.body, id: root.id, indexed: false },
     etag: '"0"',
   });
   const saveCommentBody = spyOn(api, "saveCommentBody").mockResolvedValue(undefined);
-  // The host's save wraps the request the press made, which it neither sees nor moves.
   const onEdit = spyOn(
     { call: async (_id: string, save: () => Promise<unknown>) => save() },
     "call"
@@ -333,7 +321,6 @@ test("the author can edit a comment and an edited comment carries its marker", a
       throw new Error("The root comment has no Edit button.");
     }
     await user.click(rootEdit);
-    // Save names itself once the comment-body read the editor is held to is in.
     expect(await screen.findByRole("button", { name: "Save" })).not.toBeNull();
     const field = screen.getByLabelText("Edit comment");
     await user.click(field);
@@ -434,7 +421,6 @@ test("Escape with an empty inline reply collapses the thread", async () => {
   }
 });
 
-/** A card its host opens and closes as the margin's list does: its toggle flips `expanded`. */
 function ToggledCard(props: Omit<EditableCardProps, "expanded" | "onToggle">) {
   const [expanded, setExpanded] = useState(true);
   return (
@@ -442,26 +428,14 @@ function ToggledCard(props: Omit<EditableCardProps, "expanded" | "onToggle">) {
   );
 }
 
-/** The thread's reply send name, as the margin names it. */
 const replyKey = marginReplySendKey(root.id);
 
-/** What a refusal Dispatch gave says in the reply composer. */
 const refusedText = "Couldn't send — the server is down";
 
-/** What a send the reader stopped says in its composer at its own address, in a comment's words:
- *  Dispatch has not confirmed it, it may have been posted, and its Retry asks again under its own
- *  key. */
 const stoppedText = STOPPED_NOTES.comment;
 
-/** The thread's reply, as a stopped send answers it (`stopReplySend`). */
 const rootReply = { actor: root.author, excerpt: "", id: root.id, parentKind: "comment" } as const;
 
-// Cancel reply is the reader's own move, and a margin thread has no other composer to take the
-// reply to: the reply is kept under its own send name, the card says so until the reader goes on
-// with it, and the card's Reply puts it back in the field - its text, a refusal's note, and a
-// stopped send's note that it may have been posted. Nothing is sent until the reader presses:
-// a refusal's Retry then goes under a key of its own, and a stopped send's under the key it went
-// out under, at the address it went to.
 for (const kept of ["typed", "refused", "stopped"] as const) {
   test(`Cancel reply keeps a margin reply ${heldDraftWords[kept]}, the card says so, and its Reply brings it back`, async () => {
     const user = userEvent.setup();
@@ -524,7 +498,6 @@ for (const kept of ["typed", "refused", "stopped"] as const) {
 
       await user.click(within(card).getByRole("button", { name: "Reply" }));
       expect(card).toHaveAttribute("aria-expanded", "true");
-      // The text and the note in one comparison, so a row that fails says which of them is gone.
       expect({
         refusal: within(card).queryByText(refusedText) !== null,
         stopped: within(card).queryByText(stoppedText) !== null,
@@ -661,8 +634,6 @@ test("an orphaned suggestion shows its diff and Text changed but offers neither 
   }
 });
 
-// Dispatch refuses Accept on a suggestion tied to no text ("accept requires an anchored
-// suggestion"), and takes its Reject: the card offers Reject alone on one, collapsed or expanded.
 test("a suggestion tied to no text offers Reject and no Accept", () => {
   const floating = suggestionThread({ anchor: null });
 
@@ -757,8 +728,6 @@ test("a collapsed card's delivery controls sit outside the toggle button and don
   }
 });
 
-// A failed action shows the reason the card was given; Retry is offered only when retrying can
-// succeed.
 test("a failed action shows its reason, with Retry only when a retry can succeed", () => {
   for (const retryable of [false, true]) {
     const view = renderCard(thread(), {
@@ -779,8 +748,6 @@ test("a failed action shows its reason, with Retry only when a retry can succeed
   }
 });
 
-// LEGION-540. A suggestion's note is Markdown its author wrote; the collapsed card previews it
-// formatted on one line beside the diff, never as `**` and `-`.
 test("a collapsed suggestion card previews its note formatted on one line", async () => {
   const view = renderCard(
     suggestionThread({ body: "**Tighter** wording:\n\n- drops `very`\n- keeps the claim" }),
@@ -805,10 +772,7 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
-/** Renders the card on `CORE-1`, whose root-1 thread is unread for alice, with time and the
- *  screen in the test's hands. */
 async function renderUnreadCard(expanded: boolean) {
-  // A reply is Markdown (`MarkdownBody`), empty until the lazy Markdown engine loads in real time.
   await warmMarkdownRenderer();
   jest.useFakeTimers();
   const screen = installIntersectionObserver();
@@ -838,7 +802,6 @@ test("an expanded thread is marked read once its newest reply has been on screen
   try {
     const newest = (await card.view.findByText("First reply")).closest("li");
     if (newest === null) throw new Error("expected the newest reply's item");
-    // The watched element is the newest reply's own, not the card around the whole thread.
     expectSameElements(card.screen.observed(), [newest]);
     await dwellOn(card.screen, newest);
     expect(card.mark.mock.calls).toEqual([
@@ -860,8 +823,6 @@ test("a collapsed thread shows no reply and marks nothing", async () => {
   }
 });
 
-// A margin thread folds nothing and offers no order control of its own: it follows the one
-// choice the reader made in the Inbox's View menu, replies and reply box alike.
 for (const order of ["oldest", "newest"] as const) {
   test(`a margin thread reads ${order} first, with its reply box beside the newest message`, async () => {
     const key = userPreferenceStorageKey("alice", "inbox.thread-order");
@@ -895,7 +856,6 @@ for (const order of ["oldest", "newest"] as const) {
   });
 }
 
-/** Each issue's summary as these rows read it: CORE-2 and CORE-3, both in progress. */
 function answerIssueSummaries() {
   return spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
     documents: [],
@@ -906,8 +866,6 @@ function answerIssueSummaries() {
   }));
 }
 
-// The margin follows the one predicate that decides which bodies show cards. A comment of two or
-// more references draws each inline, as its status mark and its key, and draws no card.
 test("a comment of several references shows no card, and draws each as its status mark and its key", async () => {
   const getIssueSummary = answerIssueSummaries();
   const references = comment(
@@ -942,7 +900,6 @@ test("a comment of several references shows no card, and draws each as its statu
   }
 });
 
-// A comment of exactly one reference keeps its one card, which shows the issue's title.
 test("a comment of one reference shows its card", async () => {
   const getIssueSummary = answerIssueSummaries();
   const reference = comment("root-1", "dispatch://CORE-2", "2026-09-10T00:00:00Z");
@@ -960,9 +917,6 @@ test("a comment of one reference shows its card", async () => {
 });
 
 test("a deleted comment reads as deleted where its body was, and its reply keeps its own text", async () => {
-  // The deleted root keeps its body, "Root comment", beside the marks, so only the card's own
-  // reading of the marks keeps it off the page. The card draws a body after its first paint, so
-  // the body's absence is read once the reply's body is on the page.
   const deletedRoot = comment("root-1", root.body, "2026-09-10T00:00:00Z", {
     deleted_at: "2026-09-10T00:05:00Z",
     deleted_by: { id: "alice", kind: "user" },
@@ -972,8 +926,6 @@ test("a deleted comment reads as deleted where its body was, and its reply keeps
   try {
     const card = screen.getByTestId(`margin-comment-${root.id}`);
     expect(card).toHaveTextContent("Deleted by alice");
-    // The thread keeps its shape: the reply below the deleted root still reads as its author
-    // wrote it.
     expect(await screen.findByText("First reply")).not.toBeNull();
     expect(card).not.toHaveTextContent("Root comment");
   } finally {
@@ -981,8 +933,6 @@ test("a deleted comment reads as deleted where its body was, and its reply keeps
   }
 });
 
-// A deleted post takes no new text: the server refuses an edit of one and a reply to one (409),
-// so the card offers neither where the post is gone, and both where it stands.
 test("a deleted comment offers no Edit and no reply, and its live reply keeps Edit", () => {
   const deleted = {
     deleted_at: "2026-09-10T00:05:00Z",
@@ -993,7 +943,6 @@ test("a deleted comment offers no Edit and no reply, and its live reply keeps Ed
     thread({ root: { comment: comment("root-1", "", root.created_at, deleted), kind: "comment" } })
   );
   try {
-    // Only the reply below it, which alice wrote and nobody deleted, is hers to edit.
     expect(screen.getAllByRole("button", { name: "Edit" })).toHaveLength(1);
     expect(screen.queryByRole("form", { name: "Comment composer" })).toBeNull();
   } finally {
@@ -1009,31 +958,23 @@ test("a deleted comment offers no Edit and no reply, and its live reply keeps Ed
   );
   try {
     expect(screen.getAllByRole("button", { name: "Edit" })).toHaveLength(1);
-    // The root stands, so the thread still takes a reply.
     expect(screen.getByRole("form", { name: "Comment composer" })).toBeTruthy();
   } finally {
     deletedReply.unmount();
   }
 });
 
-/** `root` as its author left it once they deleted it: the body cleared, the marks set. */
 const deletedRoot = comment("root-1", "", root.created_at, {
   deleted_at: "2026-09-10T00:05:00Z",
   deleted_by: { id: "alice", kind: "user" },
 });
 
-/** The words every role="status" region of `card` holds, in order. */
 function statusLines(card: HTMLElement): string[] {
   return within(card)
     .queryAllByRole("status")
     .map((status) => status.textContent ?? "");
 }
 
-// A root its author deleted takes no reply (the server refuses one, 409), so the card draws no
-// reply composer under it, and the Reply its kept line names would open nothing. A reply the
-// reader kept for the thread - typed, refused or stopped - is drawn itself instead, closed and
-// open, saying the comment was deleted and giving no word of it, with no Reply, and Discard my
-// draft drops it where it is kept. Nothing is sent.
 for (const kept of ["typed", "refused", "stopped"] as const) {
   test(`a margin reply ${heldDraftWords[kept]} under a root deleted since is drawn itself, with no Reply to go on with it`, async () => {
     const user = userEvent.setup();
@@ -1103,8 +1044,6 @@ for (const kept of ["typed", "refused", "stopped"] as const) {
         expanded: card().getAttribute("aria-expanded"),
         lines: statusLines(card()),
       };
-      // Pressed where it is drawn, so a card that draws none fails in the comparison below, which
-      // says what the card drew instead.
       const discard = within(card()).queryByRole("button", { name: "Discard my draft" });
       if (discard !== null) await user.click(discard);
 
@@ -1131,11 +1070,6 @@ for (const kept of ["typed", "refused", "stopped"] as const) {
   });
 }
 
-// A reply a reload interrupted before any request of it went out never reached Dispatch: the spy
-// on `api.createComment` never tells the page a request went out (`WriteBounds.sent`) and never
-// answers. Pressed longer ago than a page makes it again on its own, the page the reload loads
-// holds it refused, not sent; under a root deleted since, the card draws it saying it was not
-// sent, never that it may have been posted, with Discard my draft. Nothing is sent.
 test("a margin reply a reload interrupted before it went out, under a root deleted since, says it was not sent", async () => {
   const createComment = spyOn(api, "createComment").mockImplementation(
     () => new Promise<Comment>(() => {})
@@ -1179,11 +1113,6 @@ test("a margin reply a reload interrupted before it went out, under a root delet
   }
 });
 
-/** A pending suggestion's card under its host: the host decides the suggestion as the margin
- *  does once the reader's Accept or Reject lands, since its next read of the thread comes back
- *  resolved by the reader, the suggestion accepted or rejected; and it opens and closes the card
- *  as `open` says, as the margin's list does when the reader opens another thread and comes
- *  back. */
 function DecidingCard({ open }: { open: boolean }) {
   const [current, setCurrent] = useState(() => suggestionThread());
   return (
@@ -1215,15 +1144,6 @@ function DecidingCard({ open }: { open: boolean }) {
   );
 }
 
-// A decided suggestion's thread offers no reply: its reply composer only finishes a send of its
-// own still out, or that send's refusal (`finishing`), and draws no field. A reply the reader
-// typed on the pending suggestion and never sent stays on screen once their Accept or Reject
-// lands, the card open and closed: its exact words, once, with Discard my draft, saying the
-// suggestion was decided - never that it was deleted - and naming no Reply that would open no
-// field. Discard my draft, pressed on the open card or the closed one, drops it where it is kept.
-// Switching between open and closed cards after Discard must not restore the words, either on
-// screen or in storage.
-// Nothing is sent.
 for (const decision of ["accept", "reject"] as const) {
   for (const where of ["open", "closed"] as const) {
     const decided = decision === "accept" ? "accepted" : "rejected";
@@ -1247,9 +1167,6 @@ for (const decision of ["accept", "reject"] as const) {
       );
       const view = render(tree(true));
       const card = () => screen.getByTestId(`margin-comment-${root.id}`);
-      /** What the card shows of the reply - its status lines, how many times its exact words are
-       *  drawn, and whether a reply field, a Reply and Discard my draft are there - and what the
-       *  thread's reply send name keeps of it. */
       const reading = () => ({
         copies: within(card()).queryAllByText(body).length,
         discard: within(card()).queryByRole("button", { name: "Discard my draft" }) !== null,
@@ -1290,8 +1207,6 @@ for (const decision of ["accept", "reject"] as const) {
         view.rerender(tree(false));
         const closed = reading();
         if (where === "open") view.rerender(tree(true));
-        // Pressed where it is drawn, so a card that draws none fails in the comparison below,
-        // which says what the card drew instead.
         const discard = within(card()).queryByRole("button", { name: "Discard my draft" });
         if (discard !== null) await user.click(discard);
         const discardedHere = reading();
@@ -1322,27 +1237,15 @@ for (const decision of ["accept", "reject"] as const) {
   }
 }
 
-/** The line a kept edit over a comment deleted since is announced by, which says it is the
- *  reader's own. */
 const KEPT_EDIT_LINE =
   "This comment was deleted, and Dispatch saves no edit of a deleted comment. Your unsaved edit is kept in this browser.";
 
-// Dispatch saves no edit of a deleted comment (409 POST_DELETED). An editor open over a comment
-// its author then deletes - holding words of the reader's own, or a save Dispatch refused - is
-// not left open on an empty body: the comment reads as deleted where its body was, and the edit
-// waits as the reader's own until Discard my edit drops it where it is kept. By the architect's
-// ruling of 2026-11-20 07:52Z the edit is announced and not drawn: an edit is mostly the words of
-// the comment it was written over, so the card says under the deleted line that the unsaved edit
-// is kept in this browser, offers Copy my edit and Discard my edit and nothing else - no editor,
-// no Save - and draws no word of the edit, and so none of the comment the edit was written over.
 for (const kept of ["typed", "refused"] as const) {
   test(`an edit ${heldDraftWords[kept]} over a comment deleted since closes, and waits under the deleted line until discarded`, async () => {
     const user = userEvent.setup();
     const queryClient = new QueryClient({
       defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
     });
-    // The editor reads the comment's body with its ETag; this comment is not indexed, so the
-    // save carries no block ids.
     const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue({
       answer: { blocks: [], body: root.body, id: root.id, indexed: false },
       etag: '"0"',
@@ -1381,7 +1284,6 @@ for (const kept of ["typed", "refused"] as const) {
       if (rootEdit === undefined) throw new Error("The root comment has no Edit button.");
       await user.click(rootEdit);
       const field = screen.getByLabelText("Edit comment");
-      // The body the editor opens on, which the edit is written over: the root's own words.
       const started = field instanceof HTMLTextAreaElement ? field.value : undefined;
       await user.click(field);
       await user.keyboard("{Control>}a{/Control}");
@@ -1390,14 +1292,10 @@ for (const kept of ["typed", "refused"] as const) {
         await user.click(screen.getByRole("button", { name: "Save" }));
         await waitFor(() => expect(heldSends(queryClient).get(editKey)?.status).toBe("refused"));
       }
-      // The refused edit's one save is the reader's own press, before the delete.
       const saves = onEdit.mock.calls.length;
 
       view.rerender(tree(thread({ root: { comment: deletedRoot, kind: "comment" } })));
       await within(card()).findByRole("button", { name: "Discard my edit" });
-      // The card's words outside its replies, its controls and its times: the words of the
-      // document the comment is anchored to, the deleted line, the root's byline and the label,
-      // and nothing of the edit or of the comment the edit was written over.
       const words = card().cloneNode(true);
       if (words instanceof Element) {
         for (const part of words.querySelectorAll('ol[aria-label="Replies"], button, time')) {
@@ -1451,8 +1349,6 @@ for (const kept of ["typed", "refused"] as const) {
   });
 }
 
-/** A card whose root the reader was editing when its author deleted it, with `draft` typed over
- *  the root's whole body and never saved: the edit waits under the deleted line. */
 async function editKeptOverDeletedRoot(draft: string) {
   const user = userEvent.setup();
   const queryClient = new QueryClient({
@@ -1505,8 +1401,6 @@ async function editKeptOverDeletedRoot(draft: string) {
   };
 }
 
-// The kept edit is drawn nowhere, so Copy my edit is how the reader takes it with them: the whole
-// edit, every line of it, goes to the clipboard, and still none of it is drawn.
 test("Copy my edit puts the whole kept edit on the clipboard, and draws none of it", async () => {
   const draft = "Root comment, said again.\n\nAnd a second paragraph of mine.";
   const kept = await editKeptOverDeletedRoot(draft);
@@ -1527,8 +1421,6 @@ test("Copy my edit puts the whole kept edit on the clipboard, and draws none of 
   }
 });
 
-// A browser can refuse the clipboard (its permission denied, and the older copy too): the card
-// says the edit was not copied, and the edit stays kept, with both its presses.
 test("a Copy my edit the browser refuses says so in words and keeps the edit", async () => {
   const kept = await editKeptOverDeletedRoot("Root comment, said again.");
   const originalClipboard = navigator.clipboard;
@@ -1570,9 +1462,6 @@ test("a Copy my edit the browser refuses says so in words and keeps the edit", a
   }
 });
 
-// The card's reply box quotes the thread's root, so the root's edit is marked in that quote as on
-// the root's own byline, as the Inbox's box quoting the same thread marks it: a quote of an
-// edited root carries ` · edited`, a quote of a root nobody edited does not.
 test("a margin thread's reply quote marks an edited root edited, and a standing root carries no mark", () => {
   const editedRoot = comment("root-1", "Root comment", root.created_at, {
     edited_at: "2026-09-10T00:04:00Z",
@@ -1595,8 +1484,6 @@ test("a margin thread's reply quote marks an edited root edited, and a standing 
   }
 });
 
-// A collapsed card folds its byline away, so the root's ` · edited` sits beside the preview: an
-// edited root carries it, a root nobody edited does not, and a deleted root reads as deleted.
 test("a collapsed card marks an edited root beside its preview, and a standing root carries no mark", async () => {
   const editedRoot = comment("root-1", "Root comment", "2026-09-10T00:00:00Z", {
     edited_at: "2026-09-10T00:04:00Z",
@@ -1622,8 +1509,6 @@ test("a collapsed card marks an edited root beside its preview, and a standing r
   }
 });
 
-// The quote of a passage prints the post it is a passage of, so that post's edit is marked in
-// the quote as on the post's own byline.
 test("a margin reply's quote of a passage of an edited post marks the post as edited", async () => {
   const bob = { id: "bob", kind: "user" } as const;
   const passage = {
@@ -1670,12 +1555,6 @@ test("a margin reply's quote of a passage of an edited post marks the post as ed
   }
 });
 
-// R3 of dispatch://INFRA-1523 and the architect's ruling of 2026-11-20 05:13Z: an edit kept under a
-// comment its author deleted holds no word of the comment the edit was written over. An edit that
-// adds to the comment's own words, rather than replacing them, keeps those words in its draft, and
-// the card drew them under the deleted line as "Your edit is kept here: Root comment Also Friday."
-// (test round at 869d340e). The comment's words are not drawn anywhere in the card; Discard my edit
-// stays its one action.
 test("an edit that added to a comment deleted since draws none of the comment's words under the deleted line", async () => {
   const user = userEvent.setup();
   const queryClient = new QueryClient({
@@ -1713,7 +1592,6 @@ test("an edit that added to a comment deleted since draws none of the comment's 
     if (rootEdit === undefined) throw new Error("The root comment has no Edit button.");
     await user.click(rootEdit);
     const field = screen.getByLabelText("Edit comment");
-    // The positive control: the editor opens on the comment's own words, which the edit keeps.
     expect(field instanceof HTMLTextAreaElement ? field.value : undefined).toBe(root.body);
     await user.click(field);
     await user.keyboard("{Control>}{End}{/Control}");

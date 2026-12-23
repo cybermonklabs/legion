@@ -5,21 +5,17 @@ import { defineConfig, devices, type Project, type ReporterDescription } from "@
 import { baseUrl } from "./api";
 import { heldFromHostNetwork } from "./chromium-network";
 import {
-  askCardPicturesProject,
-  askCardPicturesVariable,
   busSpecPattern,
   clockProjectNames,
   clockSpecPattern,
   multiprocessSpecs,
   nestingLayoutProjectName,
   nestingLayoutSpecs,
-  projectsOnCommandLine,
   stubProjectNames,
   stubSpecs,
   tagged,
   timingFileWithoutProject,
   verifiedGithubSpecs,
-  viewAckTimingSpecPattern,
 } from "./configurations";
 import { expectTimeout } from "./expect-timeout";
 import { binaryB, harnessProcessCount } from "./harness-processes";
@@ -31,7 +27,7 @@ import { stubSelection } from "./stub/selection";
 
 // Plain-HTTP origin and proxy specs run only in the plain-HTTP project because their first
 // assertion fails on loopback by design (e2e/README.md, "The Playwright configuration").
-const plainHttpSpecs = /plain-http-(origin|proxy)\.e2e\.ts$/;
+const plainHttpSpecs = /plain-http-origin\.e2e\.ts$/;
 // Matches whole-word title tags so `iphone`, `webkit` and `firefox` run only rows tagged for them
 // without matching longer tokens (e2e/README.md, "The Playwright configuration").
 const phoneTagged = tagged("phone");
@@ -94,19 +90,11 @@ const stub = stubSelection({
   projects: stubProjectNames,
 });
 
-// Fails at load when a timing file lacks its project, printing the explicit one-worker command
-// for that non-default project, the one its kind names (e2e/README.md, "The Playwright
-// configuration").
+// Fails at load when a wall-clock file lacks its project, printing the explicit one-worker
+// command for it (e2e/README.md, "The Playwright configuration").
 const timingFile = timingFileWithoutProject(process.argv);
 if (timingFile !== undefined) {
-  const { file, kind } = timingFile;
-  if (kind === "view-switch") {
-    throw new Error(
-      `bun run e2e -- --project=chromium-view-ack-timing ${file} --workers=1\n` +
-        "\nView-switch timings run only in chromium-view-ack-timing, a non-default project " +
-        "outside CI and bun run e2e:clock. Select it explicitly with --project=<name>."
-    );
-  }
+  const { file } = timingFile;
   throw new Error(
     `bun run e2e -- --project=chromium-alone ${file} --workers=1\n` +
       `\nThat is how ${file} is run, and this command named no project. The wall-clock ` +
@@ -119,14 +107,6 @@ if (timingFile !== undefined) {
       "file after it would be read as a second project name. To run every wall-clock row in " +
       "all three engines, run `bun run e2e:clock`."
   );
-}
-
-// The ask card's pictures run only where the command line names their project
-// (`askCardPicturesProject`, e2e/configurations.ts). This evaluation is the runner's, which reads
-// the command line; a worker re-evaluates this file with Playwright's own argv, so the answer
-// travels to the workers in the variable, which a worker's evaluation never clears.
-if (projectsOnCommandLine(process.argv).includes(askCardPicturesProject)) {
-  process.env[askCardPicturesVariable] = "1";
 }
 
 // Measured 60 s per-test budget sized above the 29.9 s passing tail on four-worker CI runners so
@@ -166,11 +146,6 @@ const readersPlaceRows =
 // that `row-configurations.test.ts` refuses (e2e/README.md, "The Playwright configuration").
 const visualSpecs = /visual\.e2e\.ts$/;
 
-// The one spec of the ask card's pictures (`ask-card-pictures.e2e.ts`), which runs in the
-// `ask-card-pictures` project at the end of this list and in no project above it, for the reason
-// `visualSpecs` gives above.
-const picturesSpecs = /ask-card-pictures\.e2e\.ts$/;
-
 // The one spec of the stubbed layer's layout rows (`layout-rule.stub.e2e.ts`), which `stub`
 // ignores so that `stub-layout` runs it alone (e2e/README.md, "The Playwright configuration").
 const layoutRuleSpecs = /\/layout-rule\.stub\.e2e\.ts$/;
@@ -188,10 +163,8 @@ const parallelProjects = [
       multiprocessSpecs,
       verifiedGithubSpecs,
       clockSpecPattern,
-      viewAckTimingSpecPattern,
       busSpecPattern,
       visualSpecs,
-      picturesSpecs,
       stubSpecs,
       nestingLayoutSpecs,
     ],
@@ -205,10 +178,8 @@ const parallelProjects = [
       multiprocessSpecs,
       verifiedGithubSpecs,
       clockSpecPattern,
-      viewAckTimingSpecPattern,
       busSpecPattern,
       visualSpecs,
-      picturesSpecs,
       stubSpecs,
       nestingLayoutSpecs,
     ],
@@ -224,10 +195,8 @@ const parallelProjects = [
       multiprocessSpecs,
       verifiedGithubSpecs,
       clockSpecPattern,
-      viewAckTimingSpecPattern,
       busSpecPattern,
       visualSpecs,
-      picturesSpecs,
       stubSpecs,
       nestingLayoutSpecs,
     ],
@@ -239,11 +208,11 @@ const parallelProjects = [
   {
     name: "webkit-iphone",
     testMatch: [
-      /\/(?:agent-view|agent-view-settings|phone-conversation|delivery-live|live-socket|decision-card-first-line|ask-header-at-width|inbox-phone|inbox|inbox-reading-pane)\.e2e\.ts$/,
+      /\/(?:agent-view|agent-view-settings|phone-conversation|delivery-live|live-socket|inbox-phone|inbox|inbox-reading-pane)\.e2e\.ts$/,
       /\/agent-attach-file\.e2e\.ts$/,
     ],
     grep: [
-      /on a phone the live view|a document-scrolling route|covers none of|a capped model name|the header shows the session's reported model|a tab holds one live socket for every live view|on a phone the decision card|the empty Request changes reason box/,
+      /on a phone the live view|a document-scrolling route|covers none of|a capped model name|the header shows the session's reported model|a tab holds one live socket for every live view/,
       webkitPhoneDeliveryRow,
       /on a phone the Inbox lists its first row/,
       /on a phone an opened item's card body starts/,
@@ -273,10 +242,8 @@ const parallelProjects = [
       multiprocessSpecs,
       verifiedGithubSpecs,
       clockSpecPattern,
-      viewAckTimingSpecPattern,
       busSpecPattern,
       visualSpecs,
-      picturesSpecs,
       stubSpecs,
       nestingLayoutSpecs,
     ],
@@ -314,9 +281,8 @@ const parallelProjects = [
   },
 ] satisfies Project[];
 
-// The complete nesting-layout specs in a project of their own, in the default selection so the
-// duplicate-row and no-browser listings still read them; the regular shards name their projects
-// and omit it (e2e/README.md, "The Playwright configuration").
+// The complete nesting-layout specs in a project of their own, in the default selection; the
+// regular shards name their projects and omit it (e2e/README.md, "The Playwright configuration").
 const nestingLayoutProject = {
   name: nestingLayoutProjectName,
   testMatch: nestingLayoutSpecs,
@@ -354,20 +320,6 @@ const aloneProjects = [
   },
 ] satisfies Project[];
 
-/** Non-default view-switch timing project, outside CI and `bun run e2e:clock`, one row at a
- * time with no retry (e2e/README.md, "The Playwright configuration"). */
-const viewAckTimingProjects = [
-  {
-    name: "chromium-view-ack-timing",
-    default: false,
-    testMatch: viewAckTimingSpecPattern,
-    // Trace snapshots serialize the DOM on the page's main thread around actions and expects.
-    use: { ...devices["Desktop Chrome"], trace: "off" },
-    workers: 1,
-    retries: 0,
-  },
-] satisfies Project[];
-
 /** Non-default NATS outbox project with `workers: 1` and `retries: 0` so each row reads its own
  * bus frames and lost deliveries fail red (e2e/README.md, "The Playwright configuration"). */
 const busProjects = [
@@ -383,9 +335,24 @@ const busProjects = [
 
 /** Disables Chromium partial raster on visual projects so tile redraws produce one deterministic
  * baseline rendering (e2e/README.md, "The Playwright configuration"). */
-const VISUAL_CAPTURE = { args: ["--disable-partial-raster"] };
+const visualRuntime = process.env.DISPATCH_E2E_VISUAL_RUNTIME;
+const VISUAL_CAPTURE = {
+  args: ["--disable-partial-raster"],
+  ...(visualRuntime === undefined
+    ? {}
+    : {
+        env: {
+          ...process.env,
+          FONTCONFIG_FILE: "fonts.conf",
+          FONTCONFIG_PATH: "/etc/fonts",
+          FONTCONFIG_SYSROOT: visualRuntime,
+          LC_ALL: "C.UTF-8",
+          LD_LIBRARY_PATH: `${visualRuntime}/usr/lib/x86_64-linux-gnu`,
+        },
+      }),
+};
 
-/** Unconditional container visual-review projects with `workers: 1` and `retries: 0` so duplicate
+/** Both visual projects are unconditional, with `workers: 1` and `retries: 0`, so duplicate
  * checks see them and flaky shots fail (e2e/README.md, "The Playwright configuration"). */
 const visualProjects = [
   {
@@ -418,26 +385,6 @@ const visualProjects = [
       launchOptions: VISUAL_CAPTURE,
       timezoneId: "UTC",
     },
-    workers: 1,
-    retries: 0,
-  },
-] satisfies Project[];
-
-/**
- * The ask card's 25 pictures (check e9277b51): one row, which seeds the demo's
- * fixtures into the real stack and takes each picture the design names at the demo's own sizes,
- * 1440x900 here and 390x844 for the two phone pictures, and lays each beside the demo's.
- *
- * The row runs only where the command names this project (`askCardPicturesVariable` above), so a
- * run that does not reaches it and skips it, as `visual`'s rows skip outside their container.
- * `workers: 1` and `retries: 0` for the reasons `visualProjects` gives: a picture is a rendering,
- * and one that differs and then matches is a page that is not settled.
- */
-const picturesProjects = [
-  {
-    name: askCardPicturesProject,
-    testMatch: picturesSpecs,
-    use: { ...devices["Desktop Chrome"], viewport: { height: 900, width: 1440 } },
     workers: 1,
     retries: 0,
   },
@@ -603,12 +550,10 @@ export default defineConfig({
           ...parallelProjects,
           nestingLayoutProject,
           ...aloneProjects,
-          ...viewAckTimingProjects,
           ...busProjects,
           // Declares both visual projects on every run so `row-configurations.test.ts` checks
           // them for duplicate keys (e2e/README.md, "The Playwright configuration").
           ...visualProjects,
-          ...picturesProjects,
           ...(stub.declared ? stubProjects : []),
         ]
   ),

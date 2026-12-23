@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -112,18 +111,13 @@ func composedText(t *testing.T, composer *prompts.Composer, role claim.Role) str
 	return text.String()
 }
 
-// The engine's deployment is the file's (config.Config.Deployment): Legion's own roles of a step
-// and each role of `roles`, each with its type, which a step of that role is stored with where the
-// plan defines no role of its name (the deployment also carries each role's model and harness and
-// the listed models, which this test does not read). The package names its resolved configuration
-// plan, so the types are written as their words.
+// The engine's deployment holds the types of Legion's built-in steps.
 func TestTheDeploymentReachesTheEngine(t *testing.T) {
 	t.Parallel()
-	cfg := config.Config{Project: "DEMO", Projects: map[string]config.Project{"DEMO": {}},
-		Roles: []config.Role{{Name: "checker", Type: "testing"}}}
+	cfg := config.Config{Project: "DEMO", Projects: map[string]config.Project{"DEMO": {}}}
 	deployment := engineConfig(cfg, "legion-reviewer[bot]", nil).Deployment
-	if got := deployment.Roles["checker"].Type; got != "testing" {
-		t.Fatalf("the engine's type of checker = %q, want testing", got)
+	if _, defined := deployment.Roles["checker"]; defined {
+		t.Fatalf("the engine's deployment defines checker, want Legion's roles alone")
 	}
 	if got := deployment.Roles["implementer"].Type; got != "implementation" {
 		t.Fatalf("the engine's type of implementer = %q, want implementation", got)
@@ -199,7 +193,7 @@ func openWorkflowLoggedOnLogins(t *testing.T, apps config.GitHubApps, tokens log
 		Projects:   map[string]config.Project{"demo": {}},
 		GitHubApps: apps,
 	}
-	_, err := openWorkflow(context.Background(), cfg, nil, stateTestRun, "project-id", dispatch.BearerTransport("dispatch-token", nil), nil, newRepositories(cfg.Project, cfg.RepositoryRenames), appauth.NewInstalled(), log, keyProofStops{tokens}, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{}, coredaemon.Limits{})
+	_, err := openWorkflow(context.Background(), cfg, nil, stateTestRun, "project-id", dispatch.BearerTransport("dispatch-token", nil), nil, newRepositories(cfg.Project, cfg.RepositoryRenames), appauth.NewInstalled(), log, keyProofStops{tokens}, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{}, nil)
 	return err
 }
 
@@ -289,6 +283,39 @@ func bootLine(t *testing.T, logged string) map[string]any {
 		}
 	}
 	return nil
+}
+
+func TestTheBootLineNamesTheImplementCredential(t *testing.T) {
+	t.Parallel()
+	const command = "printf fake-implement-command"
+	const key = "fake-implement-private-key"
+	for _, tc := range []struct {
+		mode string
+		app  config.GitHubApp
+	}{
+		{"token_command", config.GitHubApp{AppID: "1", TokenCommand: command}},
+		{"private_key_command", config.GitHubApp{AppID: "1", PrivateKeyCommand: command, PrivateKey: key}},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			apps := config.GitHubApps{Implement: tc.app, Review: config.GitHubApp{AppID: "2"}}
+			tokens := loginTokens{appauth.Implement: "legion-implementer[bot]", appauth.Review: "legion-reviewer[bot]"}
+			var logged strings.Builder
+			err := openWorkflowLoggedOnLogins(t, apps, tokens, slog.New(slog.NewJSONHandler(&logged, nil)))
+			if !errors.Is(err, errKeyProofStops) {
+				t.Fatalf("openWorkflow = %v, want the boot to reach its key proof", err)
+			}
+			line := bootLine(t, logged.String())
+			if got := line["implement_credential"]; got != tc.mode {
+				t.Errorf("boot line's implement_credential = %v, want %s", got, tc.mode)
+			}
+			for field, value := range line {
+				text, _ := value.(string)
+				if strings.Contains(text, command) || strings.Contains(text, key) {
+					t.Errorf("boot line leaks credential material in %s", field)
+				}
+			}
+		})
+	}
 }
 
 // The boot reads the review App's bot login, the login the engine reads every push and review

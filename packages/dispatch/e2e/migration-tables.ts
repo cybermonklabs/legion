@@ -11,6 +11,15 @@ const identifierPart = new RegExp(`[${identifierPartChars}$]`);
 const unquotedIdentifier = new RegExp(`^[${identifierStartChars}][${identifierPartChars}$]*$`);
 const dollarTag = new RegExp(`^\\$(?:[${identifierStartChars}][${identifierPartChars}]*)?\\$`);
 const sqlTokens = new RegExp(`"(?:[^"]|"")*"|[${identifierPartChars}$]+|[^\\s]`, "g");
+const baselineMarker = "-- pgmigrate:baseline";
+
+// isBaseline reads the first line as internal/pgmigrate's IsBaselineText does, without a trailing
+// carriage return.
+function isBaseline(sql: string): boolean {
+  const newline = sql.indexOf("\n");
+  const firstLine = newline === -1 ? sql : sql.slice(0, newline);
+  return firstLine.replace(/\r$/, "") === baselineMarker;
+}
 
 function quotedEnd(sql: string, start: number, quote: string, escapes: boolean): number {
   let position = start + 1;
@@ -129,7 +138,11 @@ export function scanMigrationTableCreators(
     const match = /^(\d+)_.*\.up\.sql$/.exec(entry.name);
     if (!entry.isFile() || match === null) continue;
     const version = BigInt(match[1]);
-    const tables = createdTablesInSql(readFileSync(join(directory, entry.name), "utf8"));
+    const sql = readFileSync(join(directory, entry.name), "utf8");
+    // A baseline creates again every table of the files it covers, which stay in the set with their
+    // versions, and runs only on an empty database, which records each of those versions with it.
+    if (isBaseline(sql)) continue;
+    const tables = createdTablesInSql(sql);
     for (const table of tables) {
       let versions = versionsByTable.get(table);
       if (versions === undefined) {

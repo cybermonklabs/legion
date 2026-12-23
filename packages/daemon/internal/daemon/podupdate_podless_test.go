@@ -403,7 +403,7 @@ func TestPodUpdateKeepReasonsNameTheSiblingClaim(t *testing.T) {
 			label := string(role) + " " + string(siblingToken)
 
 			if tc.inPod {
-				err := rig.s.issuePodKept(rig.snapshot(), podUpdateRound, roundClock{now: podUpdateStart})
+				err := issuePodKept(rig.snapshot(), podUpdateRound, roundClock{now: podUpdateStart})
 				want := fmt.Sprintf("%s: the claim %s records a process in the pod or its launch waits on it", errReplacementNotDue, label)
 				if err == nil || err.Error() != want {
 					t.Errorf("replacement by issue refusal = %v, want %q", err, want)

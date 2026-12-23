@@ -12,6 +12,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	kubefake "k8s.io/client-go/kubernetes/fake"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // proberOptions are testOptions without anything only supervision reads: no provisioning token
@@ -235,7 +237,7 @@ func TestAProberRunsNoRefresherPastARefreshTick(t *testing.T) {
 		t.Fatalf("the Prober read %d Secrets while its probe was held past 40 refresh ticks; it starts no refresher", reads)
 	}
 	g.with(func() { g.held = nil })
-	if err := <-done; err != nil {
+	if err := testwait.Receive(t, "the Prober's probe", done); err != nil {
 		t.Fatalf("ProbeImage = %v, want a pass", err)
 	}
 	control, err := configure(opts)

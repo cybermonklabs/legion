@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// layerRefusal is one request a layer the mount wraps a /api/v2 route in refuses before the
-// route's handler runs (routeHandler): the layer, the route, the code it answers, and the request.
 type layerRefusal struct {
 	layer   string
 	method  string
@@ -138,9 +136,6 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 			},
 		},
 		{
-			// A token scoped to one project may write another, public project's objects (#4682), so the
-			// project check refuses only a private project's object, as a target that resolves to no
-			// project.
 			layer: "the project check, another project's object", method: http.MethodPatch, pattern: "/issues/{key}", code: "PROJECT_SCOPE",
 			request: func(t *testing.T) *http.Request {
 				issue := tour.issue(t)
@@ -181,27 +176,27 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 			},
 		},
 		{
-			layer: "the upload layer, a multipart body it cannot read", method: http.MethodPost, pattern: "/agents/{session_id}/artifacts",
+			layer: "the upload layer, a multipart body it cannot read", method: http.MethodPost, pattern: "/issues/{key}/artifacts",
 			code: "INVALID_BODY",
-			request: func(*testing.T) *http.Request {
-				request := asPerson(httptest.NewRequest(http.MethodPost, "/api/v2/agents/session-layer/artifacts", strings.NewReader("no parts")))
+			request: func(t *testing.T) *http.Request {
+				request := asPerson(httptest.NewRequest(http.MethodPost, "/api/v2/issues/"+tour.issue(t).Key+"/artifacts", strings.NewReader("no parts")))
 				request.Header.Set("Content-Type", "multipart/form-data")
 				return request
 			},
 		},
 		{
-			layer: "the upload layer, a body neither multipart nor JSON", method: http.MethodPost, pattern: "/agents/{session_id}/artifacts",
+			layer: "the upload layer, a body neither multipart nor JSON", method: http.MethodPost, pattern: "/issues/{key}/artifacts",
 			code: "JSON_CONTENT_TYPE",
-			request: func(*testing.T) *http.Request {
-				request := asPerson(httptest.NewRequest(http.MethodPost, "/api/v2/agents/session-layer/artifacts", strings.NewReader("notes")))
+			request: func(t *testing.T) *http.Request {
+				request := asPerson(httptest.NewRequest(http.MethodPost, "/api/v2/issues/"+tour.issue(t).Key+"/artifacts", strings.NewReader("notes")))
 				request.Header.Set("Content-Type", "text/plain")
 				return request
 			},
 		},
 		{
-			layer: "the keyed layer", method: http.MethodPost, pattern: "/agents/{session_id}/artifacts", code: "REQUEST_BODY_UNREADABLE",
-			request: func(*testing.T) *http.Request {
-				request := asPerson(unreadable(http.MethodPost, "/api/v2/agents/session-layer/artifacts"))
+			layer: "the keyed layer", method: http.MethodPost, pattern: "/issues/{key}/artifacts", code: "REQUEST_BODY_UNREADABLE",
+			request: func(t *testing.T) *http.Request {
+				request := asPerson(unreadable(http.MethodPost, "/api/v2/issues/"+tour.issue(t).Key+"/artifacts"))
 				request.Header.Set(contracts.IdempotencyKeyHeader, "layer-key-"+uuid.NewString())
 				return request
 			},

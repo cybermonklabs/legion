@@ -54,6 +54,8 @@ const outboxHoldRecheck = 100 * time.Millisecond
 
 var errOutboxRowHeld = errors.New("held by the outbox's test hold until it lets the row through")
 
+const corePointLaneTimer supervise.TimerKind = "core_point_lane"
+
 // timers is the clock the lanes' timers are armed on: the outbox's, or the wall clock for an outbox
 // a test built by hand without one.
 func (r *outbox) timers() supervise.Clock {
@@ -412,7 +414,12 @@ func (r *outbox) runGranted(ctx context.Context, lane *outboxLane, kinds []recor
 			drained = false
 		case ok:
 			later = true
-			*next = clock.AfterFunc(at.Sub(now), func() { r.wakeLaneTimer(lane) })
+			wake := func() { r.wakeLaneTimer(lane) }
+			if held, test := r.coreClock.(supervise.KindClock); test && lane.key.Lane == record.LaneCorePoint {
+				*next = held.AtKind(corePointLaneTimer, at, wake)
+			} else {
+				*next = clock.AfterFunc(at.Sub(now), wake)
+			}
 		}
 	}
 	return drained, later, false
@@ -485,9 +492,11 @@ func (r *outbox) nextDue(ctx context.Context, issue string, kinds []record.Outbo
 // another runner's lease, a row finished since the list, or one an older row of its issue since
 // queued ahead of — is no one's failure and is passed over silently. A claimed row whose kind
 // spends a GitHub budget a limit still stands on (deferral) runs nothing and is retried at that
-// limit's end, so it never meets the limit again. The settle runs even once ctx has ended: the
-// effect ran, so what it came to is recorded on a bounded context of its own
-// (outboxSettleTimeout) rather than left to run again at the next boot.
+// limit's end, so it never meets the limit again. A claimed row the daemon's project release
+// holds runs nothing either and is put back unrun, with no attempt counted (releaseHolds,
+// holdForRelease). The settle runs even once ctx has ended: the effect ran, so what it came to is
+// recorded on a bounded context of its own (outboxSettleTimeout) rather than left to run again at
+// the next boot.
 //
 // The test hold (outbox.hold) runs on the listed row before any claim, outside every transaction,
 // and takes no lease, so a held row that no other runner has leased since the list still waits: a
@@ -531,6 +540,10 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 		}
 		return nil
 	}
+	if r.releaseHolds(row) {
+		r.holdForRelease(ctx, row)
+		return nil
+	}
 	// The renewal's ticks run on timer goroutines of their own (renewLease), beside the row's
 	// effect, so they are a second caller of the pool and take a hold mark of their own
 	// (pg.Worker). On the lane's mark a tick that came while the effect was inside
@@ -556,6 +569,45 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 	defer cancel()
 	r.settle(settleCtx, row, err)
 	return nil
+}
+
+// releaseHolds is whether the daemon's project release holds row: while the mark is held, every
+// row that would start or prompt a role waits (record.HeldByProjectRelease), and the asks of this
+// process's release go, running or finished (projectRelease.ownRound): once it finished, such an
+// ask meets the claim-round read and finishes without a publish (updateAsk). A row whose payload
+// does not decode is left to execute, which refuses it with its own error.
+func (r *outbox) releaseHolds(row record.OutboxRow) bool {
+	if !r.release.held() {
+		return false
+	}
+	payload, err := record.DecodeOutboxPayload(row)
+	if err != nil {
+		return false
+	}
+	return record.HeldByProjectRelease(payload, r.release.ownRound())
+}
+
+// holdForRelease puts a row the project release holds (releaseHolds) back in the outbox, unrun,
+// until the daemon's next boot has ended the release. The row is due
+// again after releaseHoldSpacing and keeps its attempts (record.Store.HoldOutbox): nothing of it
+// was tried, and a kind that bounds its work by its attempts, as the merge-queue read bounds its
+// reads of GitHub (mergeStateLadderReads), would otherwise spend that bound on the release. The
+// wait is routine (errProjectReleased), so it is logged at info the first time the release holds
+// the row, which is while the row's last error is not yet this wait, and at debug from then on.
+// A hold that is not recorded is logged and the row left leased, as settle leaves one.
+func (r *outbox) holdForRelease(ctx context.Context, row record.OutboxRow) {
+	cause := fmt.Errorf("outbox row %d: %w", row.ID, errProjectReleased)
+	level := slog.LevelDebug
+	if row.LastError != cause.Error() {
+		level = slog.LevelInfo
+	}
+	r.logWait(ctx, level, row, cause.Error())
+	nextAt := r.now().UTC().Add(releaseHoldSpacing)
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.HoldOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error())
+	}); err != nil {
+		r.log.Error("outbox row hold not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
+	}
 }
 
 // settleContext is the context a row's run records what it came to on, once its effect ran: ctx

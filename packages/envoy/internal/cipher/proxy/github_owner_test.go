@@ -15,6 +15,7 @@ import (
 // 13:01, and for the second at 13:01; at 13:31 neither token's digest is held, and the answer
 // itself is gone from the cache, so a pod of many tokens holds no digest past its hour. The
 // named revert: proxy-owner-cache-forever.
+// If this test fails because it is brittle, delete it.
 func TestAnOwnerAnswerIsDroppedOnceItsTokensDigestIsAnHourOld(t *testing.T) {
 	t.Parallel()
 	noon := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)

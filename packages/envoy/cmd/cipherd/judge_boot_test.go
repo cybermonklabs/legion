@@ -103,9 +103,6 @@ func TestTheBinaryLogsWhichJudgeItBooted(t *testing.T) {
 		}
 	})
 
-	// A Dispatch URL with a made-up user name and password, which the loader takes (an http(s)
-	// URL with a host): the line names it as redact.NotPrinted, and no line of the boot holds
-	// either part of the credential.
 	t.Run("configured with userinfo in the Dispatch URL", func(t *testing.T) {
 		const credential = "madeUpJudgeUser0123:madeUpJudgePassword0123"
 		model := newCountingServer(t, `{}`)
@@ -128,10 +125,6 @@ func TestTheBinaryLogsWhichJudgeItBooted(t *testing.T) {
 		}
 	})
 
-	// The judge of a pod with no identity token of its own, which mints its account's at
-	// generateIdToken. Its line names that account, and its boot reads no access token from
-	// the metadata server: a mint, and the read that comes before it, wait for a judged
-	// request, so a metadata server that saw nothing proves IAM saw nothing either.
 	t.Run("configured with an account", func(t *testing.T) {
 		model := newCountingServer(t, `{}`)
 		dispatch := newCountingServer(t, `{"key":"INFRA-1353","title":"","status":"doing"}`)
@@ -149,9 +142,6 @@ func TestTheBinaryLogsWhichJudgeItBooted(t *testing.T) {
 		}
 	})
 
-	// The broker every deployment runs until one is configured. It names the settings that
-	// would turn the judge on, so an operator reads which of the two this process is off the
-	// boot rather than out of a request that waited for a person.
 	t.Run("not configured", func(t *testing.T) {
 		broker := startBroker(t, brokerOptions{Binary: binary, Env: []string{
 			"BROKER_DATABASE_URL=" + storetest.URL(t),

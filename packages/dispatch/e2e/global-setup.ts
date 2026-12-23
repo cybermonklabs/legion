@@ -68,7 +68,7 @@ import { resetFakeEnvoy, setLiveSessions } from "./agents";
 import { baseUrlOf, devSignInPath, listAgents, sessionCookieFrom } from "./api";
 import { buildChromiumNetlinkLibrary } from "./chromium-network";
 import { openCliTranspilerCache } from "./cli-transpiler-cache";
-import { askCardPicturesProject, busRunOf, stubProjectNames } from "./configurations";
+import { busRunOf, stubProjectNames } from "./configurations";
 import { githubEventsRun } from "./harness-github-events";
 import { type Stack, startStacks } from "./harness-pool";
 import { harnessPorts, refuseStackConflicts, stacksVariable } from "./harness-ports";
@@ -89,13 +89,12 @@ const playwrightEngines = ["chromium", "firefox", "webkit"] as const;
 type PlaywrightEngine = (typeof playwrightEngines)[number];
 
 /** The projects of `e2e/playwright.config.ts` whose names do not hold their engine's: `iphone`
- *  and `stub-phone` are an iPhone's viewport in Chromium, `stub` and `stub-layout` are Chromium at
- *  the desktop width, and the ask card's pictures are Chromium at the demo's 1440 px. Every other
+ *  and `stub-phone` are an iPhone's viewport in Chromium, and `stub` and `stub-layout` are
+ *  Chromium at the desktop width. Every other
  *  project is named for its engine (`chromium-plain-http`, `firefox-alone`, `webkit-iphone`), and
  *  a name this cannot read takes every engine of the mode, so a project added there is never
  *  skipped here. */
 const namedProjectEngines: Readonly<Record<string, PlaywrightEngine>> = {
-  [askCardPicturesProject]: "chromium",
   iphone: "chromium",
   stub: "chromium",
   "stub-phone": "chromium",
@@ -157,9 +156,8 @@ async function refuseMissingBrowsers(projects: readonly FullProject[]): Promise<
 // built it dies with `Cannot find module @legion/contracts/dist/index.js`. This hook cannot cure
 // that: `e2e/playwright.config.ts` imports `e2e/api.ts`, which imports the package, and
 // Playwright loads the config before it runs any hook, so the run is already dead when this file
-// is reached. The build belongs to whoever starts Playwright: `bun run e2e` and the package's
-// other e2e scripts carry `build:contracts`, and every CI job that runs the suite itself carries
-// a `Build contracts for dispatch e2e` step (.github/workflows/dispatch-browser.yaml).
+// is reached. The Bazel full shards declare //packages/contracts:dist; local e2e scripts
+// such as `bun run e2e` build it before starting Playwright.
 
 /** The environment a reader of `stack` reads: this process's, with the index that selects that
  *  stack's record out of the manifest. `TEST_PARALLEL_INDEX` is the one place a reader picks its

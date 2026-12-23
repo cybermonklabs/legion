@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // observePodEnd is the runtime's verdict that the claim's process ended with its pod, carrying
@@ -779,7 +780,7 @@ func TestAGoneProcessWithARefusedRelaunchDisarmsTheTurnStartTimerForADeathAndAnE
 				t.Fatal("the relaunch was taken, want the lifecycle recheck's refusal of it")
 			}
 			gated.release <- struct{}{}
-			h.m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			if !slices.Contains(h.outstanding(), sent) {
 				t.Fatalf("prompts %v are outstanding, want the acknowledged %s among them", h.outstanding(), sent)
 			}
@@ -794,10 +795,10 @@ func TestAGoneProcessWithARefusedRelaunchDisarmsTheTurnStartTimerForADeathAndAnE
 			}
 			sendRunsOutUnderTheHandoff(t, h, gated, sent)
 			release()
-			if err := <-compacted; !errors.Is(err, ErrCompactProcessGone) {
+			if err := testwait.Receive(t, "the compaction's answer", compacted); !errors.Is(err, ErrCompactProcessGone) {
 				t.Fatalf("the compaction whose process was lost answered %v, want ErrCompactProcessGone", err)
 			}
-			h.m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			wantNoTurnBound(t, h, "the held send's wait running out after the gone verdict")
 		})
 		t.Run(tc.name+"/refused at the report, then a compaction", func(t *testing.T) {
@@ -812,7 +813,7 @@ func TestAGoneProcessWithARefusedRelaunchDisarmsTheTurnStartTimerForADeathAndAnE
 			if err := h.m.Compact(h.ctx, testCompactInstructions); err != nil {
 				t.Fatalf("compact: %v", err)
 			}
-			h.m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			wantNoTurnBound(t, h, "the compaction's end after the gone verdict")
 			if p := h.pending(); p.ID != acked {
 				t.Fatalf("pending = %+v, want %s kept: no turn timer should have fired", p, acked)
@@ -831,7 +832,7 @@ func TestAGoneProcessWithARefusedRelaunchDisarmsTheTurnStartTimerForADeathAndAnE
 			if err := h.m.Compact(h.ctx, testCompactInstructions); err != nil {
 				t.Fatalf("compact: %v", err)
 			}
-			h.m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			if prompts := h.prompts(); len(prompts) != 1 {
 				t.Fatalf("the claim was prompted %+v by the compaction's end, want nothing sent to the gone process", prompts)
 			}

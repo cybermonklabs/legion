@@ -38,11 +38,6 @@ func PhaseFinished(ctx context.Context, store record.Store, renames ghrepo.Renam
 	return pr != nil, err
 }
 
-// phaseFinishedBy is the pull request whose merge finished the phase at of the issue keyed key by
-// PhaseFinished's rule, under renames, read once, nil where that phase is not finished, for a
-// reader that asks it of a phase the issue's copy does not name yet, the step it is about to start
-// before any run of it has (startAgent, recordUpgradedMerge): it reads the row the record ranks for
-// the merge (record.Store.MergePullRequestRow).
 func phaseFinishedBy(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, key string, at phase.Phase) (*record.PullRequest, error) {
 	if at != phase.Merging {
 		return nil, nil
@@ -54,12 +49,6 @@ func phaseFinishedBy(ctx context.Context, store record.Store, renames ghrepo.Ren
 	return mergeFinishedBy(ctx, store, renames, tx, key, pr)
 }
 
-// phaseFinishedByRun is phaseFinishedBy for a reader of a step of the issue keyed key that has a
-// run, as a carried root's start reads where that merge went (ArchitectStartOf), the ready of a
-// worker (readyWorkerTask), a silence (PhaseWorkerOwedTurn) and the boot's and the promotion's
-// passes over the issues at work (PhaseFinished): the merge it judges is the pull request the run
-// of the merging task's place names, an ended run's too, and, where that place has no run of the
-// issue's generation, the row phaseFinishedBy reads (record.Store.MergeRunPullRequestRow).
 func phaseFinishedByRun(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, key string, at phase.Phase) (*record.PullRequest, error) {
 	if at != phase.Merging {
 		return nil, nil
@@ -71,9 +60,6 @@ func phaseFinishedByRun(ctx context.Context, store record.Store, renames ghrepo.
 	return mergeFinishedBy(ctx, store, renames, tx, key, pr)
 }
 
-// mergeFinishedBy is pr, the merge row phaseFinishedBy or phaseFinishedByRun read for the issue
-// keyed key standing in merging, where it finished merging: merged (record.MergedInMerging) with no
-// pull request of the issue's set holding its close (setHolds); nil otherwise.
 func mergeFinishedBy(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, key string, pr *record.PullRequest) (*record.PullRequest, error) {
 	if !record.MergedInMerging(pr, phase.Merging) {
 		return nil, nil
@@ -171,18 +157,6 @@ func SilentPhaseWorker(issue, root record.Issue, gate record.TreeGate, role clai
 	return PastBound(c.Step.LastStep(), SilenceBound(issue, bound), now)
 }
 
-// unpromptedPhaseWorker is the half of SilentPhaseWorker that is not about a moment: a live claim
-// of the worker of one of issue's steps that take work (OpenStepsOf), on an issue at work in a
-// tree that does not linger, up and between turns, in no update round, holding no task it still
-// works, with no acting stop and no queued start and recorded in root's tree. Ready and idle are
-// both a process waiting to be prompted; the role, not the state, tells a fault from health. The
-// last three terms are StartFor's, read the other way, so no claim a start of the daemon's is
-// already on its way to is named. Admission's repair of a role behind its entry (admit's
-// owedEntryRoles) can name the same claim when it is behind the entry its run names, and
-// both then send that entry's work (repairSilence, SendOwedEntry); whichever writes first leaves a
-// queued start the other's rule reads and passes over. BackgroundStalledWorker stands on it too,
-// so the two rules agree on which claim they are about. current is the phase of the selected
-// task's step, not issue.Phase, which can describe another task's work.
 func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role claim.Role, current phase.Phase, run record.RoleRun) bool {
 	if run.Claim == nil {
 		return false
@@ -228,8 +202,6 @@ func (e *Engine) enqueue(ctx context.Context, tx pgx.Tx, issue string, payload r
 	return e.enqueueAt(ctx, tx, issue, payload, e.now())
 }
 
-// enqueueAt enqueues payload for issue due at at: a deadline row (a linger's close, a production
-// check's bounds), where enqueue's rows are due now.
 func (e *Engine) enqueueAt(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload, at time.Time) error {
 	row, err := queuedRow(ctx, tx, e.store, issue, payload, at)
 	if err != nil {
@@ -249,34 +221,22 @@ func (e *Engine) enqueueAt(ctx context.Context, tx pgx.Tx, issue string, payload
 	return e.store.Enqueue(ctx, tx, row)
 }
 
-// logOnCommit writes one Info line once the fact's transaction commits (pg.OnCommit), so a
-// fact rolled back writes nothing and one retried after a failed commit writes it once.
 func (e *Engine) logOnCommit(ctx context.Context, msg string, args ...any) {
 	pg.OnCommit(ctx, func() { e.log.Info(msg, args...) })
 }
 
-// warnOnCommit is logOnCommit at Warn, for a committed fact that stalls a round and tells nobody
-// else: a log monitor keys on it where an Info line would drown.
 func (e *Engine) warnOnCommit(ctx context.Context, msg string, args ...any) {
 	pg.OnCommit(ctx, func() { e.log.Warn(msg, args...) })
 }
 
-// refused is a committed 409: the fact changed nothing, and the caller is told why.
 func refused(code, message string) intake.Result {
 	return intake.Result{Refusal: &intake.Refusal{Status: 409, Code: code, Message: message}}
 }
 
-// refusedLingering refuses a worker's request on issue while its tree lingers: linger holds the
-// member where it stood (record.TreeLingers), so the request changed nothing.
 func refusedLingering(issue record.Issue, request string) intake.Result {
 	return refused("TREE_LINGERING", fmt.Sprintf("the tree %s is lingering after it left the workflow, so %s of %s changed nothing", issue.Tree, request, issue.Key))
 }
 
-// suspend stops every claim role holds on issue, for reason, which each suspended claim logs: a
-// role can hold two claims (a second agent's numbered claim beside its own) — and each gets a
-// suspend row naming it (claimTargets, record.SuperviseRequest.Claim), which the executor reads to
-// suspend that claim (record.SuperviseRequest.ClaimOf). A role with no claim enqueues the role's
-// own suspend, which the executor finds no claim for and finishes.
 func (e *Engine) suspend(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, reason string) error {
 	targets, err := e.claimTargets(ctx, tx, issue)
 	if err != nil {
@@ -299,7 +259,6 @@ func (e *Engine) suspend(ctx context.Context, tx pgx.Tx, issue record.Issue, rol
 	return e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "suspend", Tree: issue.Tree, Role: role, Generation: issue.Generation, Reason: reason})
 }
 
-// endSlotBinding clears the stored approval and the copy a later start in this fact would read.
 func (e *Engine) endSlotBinding(ctx context.Context, tx pgx.Tx, issue *record.Issue) error {
 	if issue.SlotBinding == nil {
 		return nil

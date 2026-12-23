@@ -39,8 +39,6 @@ go_test(
     ],
 )
 
-# The tests of positions_test's //go:build natslive files, in its build with that tag. Each
-# starts its NATS server in the test process (internal/testnats), on localhost.
 # keep
 go_tagged_test(
     name = "positions_natslive_test",

@@ -112,6 +112,9 @@ func (d *closeWaitBoard) UploadArtifactOver(_ context.Context, key, name, conten
 // stored wait.
 func waitingIssue(t *testing.T, since time.Time, wait record.StoredWait) record.Issue {
 	t.Helper()
+	if !wait.Entered.IsZero() && wait.EnteredGeneration == 0 {
+		wait.EnteredGeneration = 3
+	}
 	stored, err := json.Marshal(wait)
 	if err != nil {
 		t.Fatalf("encode the stored wait: %v", err)

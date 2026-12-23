@@ -152,16 +152,12 @@ import (
 
 const usage = "usage: dispatch-blocks blocks | seed | replace | body | upload | ops | edit | anchor | position | round-trip | version-blocks | event-query | ask-state | kind-mismatch | file-precondition | create-role-name | blank-write | document-role | role-name | check-rule < request.json | schema | built"
 
-// builtFrom is the commit of the checkout the program was built in, which dispatch-blocks.ts
-// stamps with -ldflags -X.
 var builtFrom string
 
-// What the served api and model packages declare, stamped by dispatch-blocks.ts with -ldflags -X.
-var fileUnderRoleNameRefusal, specWriter, roleFileConversion, filePreconditionRefusal, fileVersionTokens, uploadPrecondition, approvalCarriesVersion string
+var fileUnderRoleNameRefusal, roleFileConversion, filePreconditionRefusal, fileVersionTokens, uploadPrecondition, approvalCarriesVersion string
 
 type declarations struct {
 	FileUnderRoleNameRefusal bool `json:"fileUnderRoleNameRefusal"`
-	SpecWriter               bool `json:"specWriter"`
 	RoleFileConversion       bool `json:"roleFileConversion"`
 	FilePreconditionRefusal  bool `json:"filePreconditionRefusal"`
 	FileVersionTokens        bool `json:"fileVersionTokens"`
@@ -169,7 +165,6 @@ type declarations struct {
 	ApprovalCarriesVersion   bool `json:"approvalCarriesVersion"`
 }
 
-// request is every command's input; each command reads the members its line in the header names.
 type request struct {
 	Schema      json.RawMessage           `json:"schema"`
 	Markdown    string                    `json:"markdown"`
@@ -198,17 +193,12 @@ type request struct {
 	Query       string                    `json:"query"`
 }
 
-// document is a document the stand-in holds: its stored text, its block ids in document order,
-// and the ask entries it carries (textAnswer), which an upload's parse does not hold in the new
-// tree.
 type document struct {
 	Markdown string                   `json:"markdown"`
 	IDs      []string                 `json:"ids"`
 	Asks     []docs.SkillScenariosAsk `json:"asks"`
 }
 
-// listedBlock is a block of a captured read of a document's blocks, as far as blocks names it: its
-// id, its type, its range and, for a table, its rows and cells as that read lists them under it.
 type listedBlock struct {
 	ID    string            `json:"id"`
 	Type  string            `json:"type"`
@@ -217,10 +207,6 @@ type listedBlock struct {
 	Table *model.BlockTable `json:"table"`
 }
 
-// block is one block of a text: what GET /api/v1/artifacts/{id}/blocks lists of it before it
-// writes onto it what the document's rows say of it (its id, its type, its range of the text's
-// bytes, a typed block's attributes and a table's rows), the markdown in that range, and the ids
-// of the blocks a table holds, whose anchored comments and asks the route counts as the table's.
 type block struct {
 	ID          string                      `json:"id"`
 	Type        string                      `json:"type"`
@@ -232,9 +218,6 @@ type block struct {
 	Descendants []string                    `json:"descendants,omitempty"`
 }
 
-// text is a text a command leaves (heldText, textAnswer): Asks are the ask entries the next write
-// over it carries, and TextAsks the text route's asks member, where the checkout's route answers
-// one.
 type text struct {
 	Markdown string                   `json:"markdown"`
 	IDs      []string                 `json:"ids"`
@@ -245,18 +228,11 @@ type text struct {
 	Read     *rendering               `json:"read,omitempty"`
 }
 
-// rendering is the text route's rendering where it differs from the stored tree.
 type rendering struct {
 	Markdown string  `json:"markdown"`
 	Blocks   []block `json:"blocks"`
 }
 
-// pointer is one block pointer of a text that pmdoc.CheckBlockPointers checks: one
-// pmdoc.BlockPointers lists whose attribute names targets. It carries the id and the type of the
-// typed block holding it, the attribute, the reference as written, the attribute's targets and
-// scope, and the block the reference names: its issue's key or its project's, its document's
-// slug ("spec" for an issue's primary document) and the block's id; or, for a block of an ask, a
-// comment or a message, that item's kind (item) and id (document).
 type pointer struct {
 	Block     string   `json:"block"`
 	Type      string   `json:"type"`
@@ -276,8 +252,6 @@ type refusal struct {
 	Body   json.RawMessage `json:"body"`
 }
 
-// response is an HTTP answer as a route's own handler writes it: its status, each header it sets
-// with its first value, and its body.
 type response struct {
 	Status  int               `json:"status"`
 	Headers map[string]string `json:"headers"`
@@ -289,9 +263,6 @@ type anchorAnswer struct {
 	BlockID *string `json:"block_id"`
 }
 
-// versionRead is what GET /api/v1/artifacts/{id}/versions/{number}?blocks=true answers of a
-// version beside its row: the rendering of its text the answer carries, which the blocks' ranges
-// index, and its typed blocks, [] where it holds none.
 type versionRead struct {
 	Markdown string                `json:"markdown"`
 	Blocks   []model.ArtifactBlock `json:"blocks"`
@@ -334,7 +305,6 @@ func main() {
 			Commit: builtFrom, Glue: api.SkillScenariosGlue, DocsGlue: docs.SkillScenariosDocsGlue,
 			Declares: declarations{
 				FileUnderRoleNameRefusal: fileUnderRoleNameRefusal == "true",
-				SpecWriter:               specWriter == "true",
 				RoleFileConversion:       roleFileConversion == "true",
 				FilePreconditionRefusal:  filePreconditionRefusal == "true",
 				FileVersionTokens:        fileVersionTokens == "true",
@@ -405,14 +375,11 @@ func run(command func(request) (answer, error)) ([]byte, error) {
 	return json.Marshal(result)
 }
 
-// refused is Dispatch's answer of err, the refusal of a write or of a read of a text.
 func refused(err error) answer {
 	status, body := api.SkillScenariosRefusal(err)
 	return answer{Refusal: &refusal{Status: status, Body: body}}
 }
 
-// blockNodes is each node of tree that carries a block id, in document order: every block, at
-// any depth, which a parse stamps (pmdoc.EnsureBlockIDs).
 func blockNodes(tree *pmdoc.Node) []*pmdoc.Node {
 	var nodes []*pmdoc.Node
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
@@ -424,12 +391,6 @@ func blockNodes(tree *pmdoc.Node) []*pmdoc.Node {
 	return nodes
 }
 
-// heldText is the text tree leaves: its rendering, the markdown Dispatch stores, its block ids in
-// document order, its blocks as GET /api/v1/artifacts/{id}/blocks lists them, placed in that
-// rendering, before it writes onto each what the document's rows say of it
-// (docs.SkillScenariosBlocks), its block pointers (pointersOf), and the text route's rendering
-// where it differs from that one, with its blocks placed in it (Read,
-// docs.SkillScenariosServedBlocks).
 func heldText(tree *pmdoc.Node) (*text, error) {
 	markdown, listed, err := docs.SkillScenariosBlocks(tree)
 	if err != nil {
@@ -453,7 +414,6 @@ func heldText(tree *pmdoc.Node) (*text, error) {
 	return held, nil
 }
 
-// renderedBlocks adds each block's markdown to Dispatch's listing of one rendering.
 func renderedBlocks(markdown string, listed []model.ArtifactBlock) []block {
 	blocks := make([]block, len(listed))
 	for index, entry := range listed {
@@ -466,8 +426,6 @@ func renderedBlocks(markdown string, listed []model.ArtifactBlock) []block {
 	return blocks
 }
 
-// pointersOf is each block pointer of tree that pmdoc.CheckBlockPointers checks, in document
-// order: each pmdoc.BlockPointers lists whose attribute names targets.
 func pointersOf(tree *pmdoc.Node) []pointer {
 	pointers := []pointer{}
 	for _, held := range pmdoc.BlockPointers(tree) {
@@ -484,10 +442,6 @@ func pointersOf(tree *pmdoc.Node) []pointer {
 	return pointers
 }
 
-// heldTree is the tree of held, a document the stand-in holds: its stored text read as Dispatch
-// reads a stored version, each block given the id held names for it. Its text is a rendering this
-// program made, which reads back as the tree it was rendered from (pmdoc.ParseWritten refuses a
-// write whose rendering reads back otherwise), so the two hold as many blocks.
 func heldTree(held document) (*pmdoc.Node, error) {
 	tree, err := pmdoc.ParseRendering(held.Markdown)
 	if err != nil {
@@ -523,10 +477,6 @@ func blocks(req request) (answer, error) {
 	return textAnswer(tree, req.Asks)
 }
 
-// nameListed uses document order for a complete listing with the same type at every position:
-// server attributes can change rendered byte ranges without changing that correspondence.
-// A partial or structurally different listing names only exact type-and-range matches.
-// Each block it matches is named as its listed block (nameAs).
 func nameListed(tree *pmdoc.Node, listed []listedBlock) error {
 	_, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
 	if err != nil {
@@ -567,11 +517,6 @@ func nameListed(tree *pmdoc.Node, listed []listedBlock) error {
 	return nil
 }
 
-// nameAs gives node the id entry lists it by, and a table the id entry's rows give each of its
-// rows and cells, where those rows agree with it (rowsAgree). Dispatch's blocks read lists a
-// table's rows and cells under the table and as no blocks of their own (pmdoc.TableRows, which
-// docs.documentBlocks puts on the table), so they are named here and not by the listing's order.
-// The paragraph a cell holds is named in no read of the blocks, and keeps the id the parse gave it.
 func nameAs(node *pmdoc.Node, entry listedBlock) {
 	if entry.ID != "" {
 		pmdoc.SkillScenariosSetBlockID(node, entry.ID)
@@ -592,9 +537,6 @@ func nameAs(node *pmdoc.Node, entry listedBlock) {
 	}
 }
 
-// rowsAgree reports whether rows, a captured table's, list every row of table at its index among
-// the table's children, each with as many cells as the row holds, each at its own row and column,
-// as pmdoc.TableRows places them.
 func rowsAgree(table *pmdoc.Node, rows []model.BlockTableRow) bool {
 	if len(rows) != len(table.Children) {
 		return false
@@ -612,17 +554,6 @@ func rowsAgree(table *pmdoc.Node, rows []model.BlockTableRow) bool {
 	return true
 }
 
-// textAnswer is the text tree leaves (heldText), with asks, the ask entries the document it was
-// read or written from carries, restored onto their blocks first (docs.SkillScenariosCapturedAsks).
-// Its Asks, the entries the next write carries, are asks, every one, by its block id, whether or
-// not tree still holds its block: Dispatch keeps the row of an answered or resolved ask whose block
-// a write removes, and undoes the retraction of an open one when its block comes back
-// (docs/ask_blocks.go reconcileAskBlocks, restoreRetractedAsk), so a block a later write brings
-// back under the same id reads the state it had. Where the checkout's text route answers an asks
-// member (docs.SkillScenariosSeparateAsks), TextAsks is that member: one entry per ask block of
-// tree, at any depth, in document order, as Dispatch's textAsks answers it, the entry asks holds
-// for the block where it holds one, else the block's id alone, as Dispatch answers a block no ask
-// indexes. The stand-in opens no ask for an ask block a write adds, so it holds no state of one.
 func textAnswer(tree *pmdoc.Node, asks []docs.SkillScenariosAsk) (answer, error) {
 	if len(asks) > 0 {
 		if err := docs.SkillScenariosCapturedAsks(tree, asks); err != nil {
@@ -664,8 +595,6 @@ func seed(req request) (answer, error) {
 	return storedText(canonical)
 }
 
-// storedText is the text Dispatch stores as canonical, read back as a stored version, its untyped
-// blocks given new ids as a new document's are.
 func storedText(canonical string) (answer, error) {
 	tree, err := pmdoc.ParseRendering(canonical)
 	if err != nil {
@@ -744,10 +673,6 @@ func roundTrip(req request) (answer, error) {
 	return answer{Response: &response{Status: status, Headers: named, Body: string(body)}}, nil
 }
 
-// versionBlocks is the version route's answer of ?blocks=true for a version that stores
-// req.Markdown, through the version-blocks glue's form: the rendering and the typed blocks, the
-// empty list where it lists none, as the route answers them; VersionBlocks' refusal, which the
-// route writes through writeHandlerError; or nothing where the checkout's route reads no blocks.
 func versionBlocks(req request) (answer, error) {
 	markdown, listed, read, err := docs.SkillScenariosVersionBlocks(req.Markdown)
 	if err != nil {

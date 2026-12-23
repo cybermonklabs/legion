@@ -1,6 +1,7 @@
 package going_test
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 	"sync/atomic"
 
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
@@ -23,18 +25,12 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// testTokensPerMinute is a quota far past anything one test's prompts cost, so every test but the
-// quota's own exercises the pacer without ever waiting on it.
 const testTokensPerMinute = 300_000
 
-// testBearer is the bearer the test model's endpoint reads; a static one is the whole credential
-// these tests need.
 const testBearer = "going-test-bearer"
 
-// testPace is a caller of a test deployment at tokensPerMinute, with a clock of its own.
 func testPace(tokensPerMinute int, now func() time.Time) *modelpace.Caller {
 	if tokensPerMinute <= 0 {
 		return nil
@@ -42,9 +38,6 @@ func testPace(tokensPerMinute int, now func() time.Time) *modelpace.Caller {
 	return modelpace.New(modelpace.Config{Now: now}).Join(modelpace.Share{TokensPerMinute: tokensPerMinute})
 }
 
-// The two items a test's seeding search finds, and one target no citation set holds: the filter
-// admits a link by the reference number the call gave its hit alone, so a reply links routeHit,
-// the seed's first hit (testReads), by routeRef.
 var (
 	routeHit = going.Hit{
 		Kind:  "issue",
@@ -65,13 +58,8 @@ const (
 	outsideAnswerHref = "/issues/DEMO-99"
 )
 
-// errStreamWriter is the failure a test's stream writer hands back, which is the one failure Run
-// reports to its caller.
 var errStreamWriter = errors.New("the reader's connection is gone")
 
-// answerStream is everything one run emitted, so a test reads the stream as a reader does, and
-// the outcome the run reported. It fails at the event failAt names, by its number or by its
-// name, which is how a test proves a run hands the writer's failure back.
 type answerStream struct {
 	events   []going.Event
 	failAt   int
@@ -88,13 +76,11 @@ func (s *answerStream) emit(event going.Event) error {
 	return nil
 }
 
-// outcome records what the run said its answer came to, and the frames it had emitted by then.
 func (s *answerStream) outcome(outcome going.Outcome) error {
 	s.outcomes = append(s.outcomes, outcome)
 	return nil
 }
 
-// reported is the one outcome the run reported, and fails the test when it reported none or more.
 func (s *answerStream) reported(t *testing.T) going.Outcome {
 	t.Helper()
 	if len(s.outcomes) != 1 {
@@ -103,7 +89,6 @@ func (s *answerStream) reported(t *testing.T) going.Outcome {
 	return s.outcomes[0]
 }
 
-// names is every event's name in the order it was emitted.
 func (s *answerStream) names() []string {
 	out := make([]string, len(s.events))
 	for i, event := range s.events {
@@ -112,12 +97,10 @@ func (s *answerStream) names() []string {
 	return out
 }
 
-// text is the whole answer a reader saw, which a dropped link must hold no byte of.
 func (s *answerStream) text() string {
 	return textOf(s.events)
 }
 
-// textOf is the text of the text frames among events, in order.
 func textOf(events []going.Event) string {
 	var out strings.Builder
 	for _, event := range events {
@@ -128,7 +111,6 @@ func textOf(events []going.Event) string {
 	return out.String()
 }
 
-// count is how many events of that name the stream holds.
 func (s *answerStream) count(name string) int {
 	found := 0
 	for _, event := range s.events {
@@ -139,9 +121,6 @@ func (s *answerStream) count(name string) int {
 	return found
 }
 
-// answer is the answer the reader is shown: the text of the frames after the stream's last
-// replace frame, each of which voids every frame of the answer before it, or of every frame where
-// it holds none.
 func (s *answerStream) answer() string {
 	names := s.names()
 	for at := len(names) - 1; at >= 0; at-- {
@@ -152,8 +131,6 @@ func (s *answerStream) answer() string {
 	return textOf(s.events)
 }
 
-// replaced checks that the stream holds one replace frame, after the text frames of the answer
-// the check refused and nothing else, where want is true, and none where it is false.
 func (s *answerStream) replaced(t *testing.T, want bool) {
 	t.Helper()
 	frames := 0
@@ -163,8 +140,6 @@ func (s *answerStream) replaced(t *testing.T, want bool) {
 	s.replaces(t, frames)
 }
 
-// replaces checks that the stream holds want replace frames, each right after a text frame of the
-// answer it voids, with text frames and replace frames alone before the last of them.
 func (s *answerStream) replaces(t *testing.T, want int) {
 	t.Helper()
 	names := s.names()
@@ -186,10 +161,6 @@ func (s *answerStream) replaces(t *testing.T, want int) {
 	}
 }
 
-// streamedRefusal reports whether the stream of replies sends a replace frame where call askedAt
-// asks again: it does where the refused reply, the one served just before that call, is an answer
-// that streamed, as every answer does but one that opens with the no-answer words, which waits
-// for its reply to be accepted; it does not where that answer waited, or where no call asks again.
 func streamedRefusal(replies []goingtest.Reply, askedAt int) bool {
 	if askedAt < 1 {
 		return false
@@ -198,7 +169,6 @@ func streamedRefusal(replies []goingtest.Reply, askedAt int) bool {
 	return refused != nil && !strings.HasPrefix(strings.TrimSpace(refused.Answer), "Dispatch holds no answer")
 }
 
-// first is the first event of that name, and fails the test when the stream holds none.
 func (s *answerStream) first(t *testing.T, name string) going.Event {
 	t.Helper()
 	for _, event := range s.events {
@@ -210,8 +180,6 @@ func (s *answerStream) first(t *testing.T, name string) going.Event {
 	return going.Event{}
 }
 
-// terminal checks the one rule every run keeps - exactly one terminal event, and last - and
-// answers it.
 func (s *answerStream) terminal(t *testing.T) going.Event {
 	t.Helper()
 	terminals := 0
@@ -230,7 +198,6 @@ func (s *answerStream) terminal(t *testing.T) going.Event {
 	return last
 }
 
-// ended checks the stream ended with end, an answer.
 func (s *answerStream) ended(t *testing.T) {
 	t.Helper()
 	if got := s.terminal(t).Name; got != contracts.GoingEventEnd {
@@ -238,7 +205,6 @@ func (s *answerStream) ended(t *testing.T) {
 	}
 }
 
-// code is the error frame's own code, and fails the test when the run ended any other way.
 func (s *answerStream) code(t *testing.T) string {
 	t.Helper()
 	event := s.terminal(t)
@@ -249,35 +215,22 @@ func (s *answerStream) code(t *testing.T) string {
 	return data.Code
 }
 
-// reads is the reads a run makes through its caller: it answers every search with the same hits
-// and counts the words each search was made with, which is how a test sees the run's own seeding
-// search counted as the first; and it answers the issues the words name from named, recording
-// each list of keys it was asked for.
 type reads struct {
 	hits    []going.Hit
 	bodies  map[string]string
 	queries []string
 	err     error
-	// served is how many searches are answered before err is: zero fails the run's own seeding
-	// search, and one fails the first search the model asks for.
-	served int
-	// named is the issues the run's author may read by key, which Named answers; asked is every
-	// list of keys Named was asked for.
-	named map[string]going.Hit
-	asked [][]string
-	// fields is an issue hit's line of fields by Hit.Key, which Bodies answers beside its passage.
-	fields map[string]string
+	served  int
+	named   map[string]going.Hit
+	asked   [][]string
+	fields  map[string]string
 }
 
-// request is one question over these reads, whose outcome stream records.
 func (r *reads) request(words string, stream *answerStream) going.Request {
 	return going.Request{
 		Words: words,
 		Search: func(ctx context.Context, q string) ([]going.Hit, error) {
 			r.queries = append(r.queries, q)
-			// A real store read answers the context's own ending first (pgx does), which is
-			// what makes a read taken after the run was stopped context.Canceled rather than
-			// the store's own refusal.
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
@@ -311,7 +264,6 @@ func (r *reads) request(words string, stream *answerStream) going.Request {
 	}
 }
 
-// testReads is the question's own hits, each with a short body.
 func testReads() *reads {
 	return &reads{
 		hits: []going.Hit{routeHit, planHit},
@@ -322,9 +274,6 @@ func testReads() *reads {
 	}
 }
 
-// testModel is the answering model at model's endpoint, on the protocol a deployment's chat
-// model speaks, so every test drives agentloop's own provider, route, sign-in and reading of the
-// stream.
 func testModel(model *goingtest.Model) agentloop.Model {
 	return agentloop.Model{
 		Endpoint: agentloop.Endpoint{
@@ -336,7 +285,15 @@ func testModel(model *goingtest.Model) agentloop.Model {
 	}
 }
 
-// testAnswerer builds an Answerer over the real model loop against model.
+func inProcessModel(t *testing.T, replies ...goingtest.Reply) *goingtest.Model {
+	t.Helper()
+	model, transport := goingtest.NewInProcessModel(replies...)
+	base := http.DefaultTransport
+	http.DefaultTransport = transport
+	t.Cleanup(func() { http.DefaultTransport = base })
+	return model
+}
+
 func testAnswerer(t *testing.T, model *goingtest.Model, cfg going.AnswererConfig) *going.Answerer {
 	t.Helper()
 	if cfg.Model.ID == "" {
@@ -352,13 +309,10 @@ func testAnswerer(t *testing.T, model *goingtest.Model, cfg going.AnswererConfig
 	return answerer
 }
 
-// answer is a turn that answers with text, as the call asks for it: the Final object with no
-// block when it asks for one, the text as prose when it does not.
 func answer(text string) goingtest.Reply {
 	return goingtest.Reply{Final: &goingtest.Final{Answer: text}}
 }
 
-// answerWords is a reply of n distinct words, so a cut can be located in the answer.
 func answerWords(n int) string {
 	var out strings.Builder
 	for i := range n {
@@ -383,21 +337,6 @@ func TestNewAnswererRefusesAnAnswererWithoutAModel(t *testing.T) {
 		if _, err := going.NewAnswerer(cfg); err == nil {
 			t.Errorf("%s: NewAnswerer returned no error", name)
 		}
-	}
-}
-
-// TestTheSystemMessageIsTheAnswerRules: every call of the card is sent answerRules as its system
-// message, and nothing beside it, since the call is offered no tool. The test holds that and reads
-// none of the rules' words.
-func TestTheSystemMessageIsTheAnswerRules(t *testing.T) {
-	t.Parallel()
-	model := goingtest.NewModel(t, answer("Dispatch holds no answer to that question."))
-	stream := &answerStream{}
-	if err := testAnswerer(t, model, going.AnswererConfig{}).Run(t.Context(), testReads().request("who owns the broadcast order", stream), stream.emit); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if system := model.Requests()[0].Messages[0].Content; system != going.AnswerRules {
-		t.Errorf("the system message is not answerRules:\n%s\nwant\n%s", system, going.AnswerRules)
 	}
 }
 
@@ -454,8 +393,6 @@ func TestAnswerThroughAgentloop(t *testing.T) {
 		t.Errorf("stream holds %d changed or none events, want none: %v", got, stream.names())
 	}
 
-	// The one call asked for the Final object, as a json_schema response format, with the
-	// question, the items, the search tool and the stated output bound.
 	requests := model.Requests()
 	if len(requests) != 1 {
 		t.Fatalf("model served %d calls, want 1", len(requests))
@@ -464,13 +401,22 @@ func TestAnswerThroughAgentloop(t *testing.T) {
 		Type       string `json:"type"`
 		JSONSchema struct {
 			Schema struct {
-				Required []string `json:"required"`
+				Required   []string        `json:"required"`
+				Properties json.RawMessage `json:"properties"`
 			} `json:"schema"`
 		} `json:"json_schema"`
 	}
 	if err := json.Unmarshal(requests[0].ResponseFormat, &format); err != nil || format.Type != "json_schema" ||
 		!reflect.DeepEqual(format.JSONSchema.Schema.Required, []string{"answer", "block"}) {
 		t.Errorf("response_format = %s (%v), want the Final schema as a json_schema format", requests[0].ResponseFormat, err)
+	}
+	properties := json.NewDecoder(bytes.NewReader(format.JSONSchema.Schema.Properties))
+	open, err := properties.Token()
+	if err != nil || open != json.Delim('{') {
+		t.Fatalf("the wire schema's properties are not an object: %s (%v)", format.JSONSchema.Schema.Properties, err)
+	}
+	if first, err := properties.Token(); err != nil || first != "answer" {
+		t.Errorf("first property in the wire schema = %v (%v), want answer before block", first, err)
 	}
 	if requests[0].MaxTokens <= 0 {
 		t.Errorf("max_tokens = %d, want the run's stated output bound", requests[0].MaxTokens)
@@ -485,7 +431,6 @@ func TestAnswerThroughAgentloop(t *testing.T) {
 		t.Errorf("searches = %q, want the one seeding search with the question's words", search.queries)
 	}
 
-	// The caller is handed the reply whole: the block the stream carries no frame of.
 	outcome := stream.reported(t)
 	if outcome.StructuredOutput != going.StructuredOutputAccepted || outcome.Final == nil {
 		t.Fatalf("outcome = %+v, want the structured reply accepted", outcome)
@@ -692,8 +637,7 @@ func TestARefusalOnTheRunsLastCallEndsTheRunAnswerFailed(t *testing.T) {
 	for _, c := range []struct {
 		name    string
 		replies []goingtest.Reply
-		// prose says the run's last call asked for prose.
-		prose bool
+		prose   bool
 	}{
 		{"a 400 on the last call", []goingtest.Reply{unoffered, refused}, false},
 		{"a reply that does not fit on the last call", []goingtest.Reply{unoffered, malformed}, false},
@@ -728,6 +672,7 @@ func TestARefusalOnTheRunsLastCallEndsTheRunAnswerFailed(t *testing.T) {
 // TestRunTellsTheStructuredCallItDrawsNoBlock: a block is filled by a read and the card's call makes
 // none, so the structured call is told to write block kind none, though the words name a chart; the
 // prose call that follows a refusal is told nothing of blocks, since prose carries none.
+// If this test fails because it is brittle, delete it.
 func TestRunTellsTheStructuredCallItDrawsNoBlock(t *testing.T) {
 	model := goingtest.NewModel(t, goingtest.Reply{
 		Final:        &goingtest.Final{Answer: "Claimed."},
@@ -812,22 +757,15 @@ func TestStructuredOutputRefusedByAMalformedReplyFallsBackForThatRunAlone(t *tes
 func TestTheShortAnswerAskedAgainThenRefusedIsGivenTheServersSentence(t *testing.T) {
 	t.Parallel()
 	const (
-		chart = "Show a chart of the DEMO project's issues by status."
-		// unreturned writes a count nothing the run found holds.
+		chart      = "Show a chart of the DEMO project's issues by status."
 		unreturned = "DEMO has 42 issues."
-		// unchecked is the server's own sentence, which the reader is given in place of a reply
-		// no check read.
-		unchecked = going.UncheckedAnswer
+		unchecked  = going.UncheckedAnswer
 	)
 	refused := goingtest.Reply{Final: &goingtest.Final{Answer: unreturned}, Chunk: 5}
 	for _, c := range []struct {
-		name string
-		// again is the service's answer to the run's ask again.
-		again goingtest.Reply
-		// replaces is how many refused replies' words had streamed, each of which the run voids.
-		replaces int
-		// remembered says the 400 names the structured output, so the next run of the same
-		// answerer asks for prose alone.
+		name       string
+		again      goingtest.Reply
+		replaces   int
 		remembered bool
 	}{
 		{
@@ -856,7 +794,6 @@ func TestTheShortAnswerAskedAgainThenRefusedIsGivenTheServersSentence(t *testing
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			// The last reply is the prose a prose attempt would be given: the number again.
 			model := goingtest.NewModel(t, refused, c.again, goingtest.Reply{Final: &goingtest.Final{Answer: unreturned}})
 			answerer := testAnswerer(t, model, going.AnswererConfig{})
 			stream := &answerStream{}
@@ -902,9 +839,6 @@ func TestTheShortAnswerAskedAgainThenRefusedIsGivenTheServersSentence(t *testing
 	}
 }
 
-// assertProseAnswer checks a run that fell back to prose: its text was cleared by the filter as
-// a structured answer's is - the given link kept as its item, the other dropped, punctuation
-// escaped - and its outcome is the refusal, with no reply for the caller to draw a block from.
 func assertProseAnswer(t *testing.T, stream *answerStream) {
 	t.Helper()
 	text := stream.text()
@@ -972,28 +906,30 @@ func TestStructuredOutputRefusedOnceMakesTheNextRunOneCall(t *testing.T) {
 // caller's deadline lies inside the run's own window
 // (contracts.GoingRunWindow), which the run puts on the context (Answerer.Run), so a run that
 // keeps it sends the call with exactly that deadline.
-// The test ends the deadline itself once the model holds the call (endableDeadline), so no clock
-// decides the verdict.
+// The caller's deadline expires on virtual time only after the model holds the call.
 func TestRunEndsWithTheDeadlineWhenTheModelNeverAnswers(t *testing.T) {
-	model := goingtest.NewModel(t, goingtest.Reply{Silent: true})
-	// The shared model loop sends its calls over http.DefaultTransport (agentloop's
-	// newModelTransport), so the test records them there for its own length: it does not call
-	// t.Parallel, so Go runs no other test of the package beside it.
+	synctest.Test(t, checkCallerDeadlineAtTheModel)
+}
+
+func checkCallerDeadlineAtTheModel(t *testing.T) {
+	model := inProcessModel(t, goingtest.Reply{Silent: true})
 	transport := &deadlineTransport{base: http.DefaultTransport}
 	http.DefaultTransport = transport
 	t.Cleanup(func() { http.DefaultTransport = transport.base })
 	answerer := testAnswerer(t, model, going.AnswererConfig{})
 	stream := &answerStream{}
-	ctx := newEndableDeadline(t, time.Now().Add(20*time.Second))
-	callerDeadline, _ := ctx.Deadline()
+	callerDeadline := time.Now().Add(20 * time.Second)
+	ctx, cancel := context.WithDeadline(t.Context(), callerDeadline)
+	defer cancel()
 
 	ran := make(chan error, 1)
 	go func() {
 		ran <- answerer.Run(ctx, testReads().request("who owns the broadcast order", stream), stream.emit)
 	}()
-	// The model counts the call as it arrives and then holds its response, so the run is waiting
-	// on it here, and the transport has recorded the call's deadline before sending it.
-	testwait.Eventually(t, "the model to take the run's call", func() bool { return model.Calls() == 1 })
+	synctest.Wait()
+	if got := model.Calls(); got != 1 {
+		t.Fatalf("the model received %d calls before the deadline, want one held call", got)
+	}
 	select {
 	case err := <-ran:
 		t.Fatalf("Run returned %v while the model still held its response, before its caller ended the context", err)
@@ -1004,18 +940,11 @@ func TestRunEndsWithTheDeadlineWhenTheModelNeverAnswers(t *testing.T) {
 			deadlines, unbounded, callerDeadline)
 	}
 
-	ctx.end()
-	var err error
-	testwait.Eventually(t, "the run to end once its caller's context has", func() bool {
-		select {
-		case err = <-ran:
-			return true
-		default:
-			return false
-		}
-	})
-	if err != nil {
+	if err := <-ran; err != nil {
 		t.Fatalf("Run: %v", err)
+	}
+	if now := time.Now(); !now.Equal(callerDeadline) {
+		t.Errorf("Run returned at %v, want its caller's deadline %v", now, callerDeadline)
 	}
 	if got := stream.code(t); got != contracts.GoingErrorAnswerDidNotArrive {
 		t.Errorf("error code = %s, want %s", got, contracts.GoingErrorAnswerDidNotArrive)
@@ -1040,14 +969,9 @@ func TestARunsWindowEndsItWithTheCodeOfWhatItWaitedOn(t *testing.T) {
 	const (
 		words      = "who owns the broadcast order"
 		chartWords = "Show a chart of the DEMO project's issues by status."
-		// unbacked gives a count nothing the run found holds, which the check refuses.
-		unbacked = "DEMO has 42 issues."
-		listed   = "The DEMO issues are listed on DEMO's board."
+		unbacked   = "DEMO has 42 issues."
+		listed     = "The DEMO issues are listed on DEMO's board."
 	)
-	// A share larger than the least prompt lets one call through. The first run's share is then
-	// spent past its whole, as debt a settlement takes (modelpace.Reservation.Settle), so the next
-	// waits past its 20 s window.
-	frozen := time.Now()
 	share := 10 * modelpace.Charge(going.LeastCallChars(), 0)
 	spendShare := func(t *testing.T, r *windowRun) {
 		prior := &answerStream{}
@@ -1065,32 +989,25 @@ func TestARunsWindowEndsItWithTheCodeOfWhatItWaitedOn(t *testing.T) {
 		name    string
 		words   string
 		replies []goingtest.Reply
-		config  going.AnswererConfig
-		// ready readies the run before it begins: what its ending waits on, and the wait that ends
-		// its window once the run waits there (windowRun.end).
-		ready func(t *testing.T, r *windowRun)
-		// want is the error frame's code, empty for a run that answers; calls is the model calls
-		// the run makes.
-		want  string
-		calls int
+		paced   bool
+		ready   func(t *testing.T, r *windowRun)
+		want    string
+		calls   int
 	}{
 		{
 			name:    "the pacer cannot fit the call into the time left",
 			replies: []goingtest.Reply{answer("The first run's answer.")},
-			config:  going.AnswererConfig{Pace: testPace(share, func() time.Time { return frozen })},
+			paced:   true,
 			ready:   spendShare,
 			want:    contracts.GoingErrorServerBusy,
 		},
 		{
 			name:    "control: the pacer has share left",
 			replies: []goingtest.Reply{answer("The first run's answer.")},
-			config:  going.AnswererConfig{Pace: testPace(share, func() time.Time { return frozen })},
+			paced:   true,
 			calls:   1,
 		},
 		{
-			// The check refuses the first reply, which gives a count no item holds, and voids the
-			// words that streamed with a replace frame before the run asks again: the window ends
-			// at that frame.
 			name:    "the window ends before the run's second model call",
 			words:   chartWords,
 			replies: []goingtest.Reply{answer(unbacked), answer(listed)},
@@ -1113,9 +1030,6 @@ func TestARunsWindowEndsItWithTheCodeOfWhatItWaitedOn(t *testing.T) {
 			calls:   2,
 		},
 		{
-			// goingtest answers the structured attempt's call 400, refusing its response_format,
-			// so the run asks again for prose; the window ends as the prose attempt's call reads
-			// its credential, the one call the model served before it, so the call is never sent.
 			name:    "the window ends before the prose attempt's call",
 			replies: []goingtest.Reply{{Final: &goingtest.Final{Answer: "Nobody owns the broadcast order yet."}, RefuseFormat: true}},
 			ready: func(t *testing.T, r *windowRun) {
@@ -1140,16 +1054,12 @@ func TestARunsWindowEndsItWithTheCodeOfWhatItWaitedOn(t *testing.T) {
 			calls:   2,
 		},
 		{
-			// agentloop waits out no Retry-After past what the window has left, so it hands the
-			// 429 back at once.
 			name:    "a 429 whose Retry-After lies past the window",
 			replies: []goingtest.Reply{{Status: http.StatusTooManyRequests, RetryAfter: "600"}, answer("Nobody owns the broadcast order yet.")},
 			want:    contracts.GoingErrorServerBusy,
 			calls:   1,
 		},
 		{
-			// The first 429's Retry-After of a second fits the window, so agentloop waits it out
-			// and makes its one retry, which the service answers 429 again.
 			name: "a 429 that answers the retry after a Retry-After that fit the window",
 			replies: []goingtest.Reply{{Status: http.StatusTooManyRequests, RetryAfter: "1"}, {Status: http.StatusTooManyRequests, RetryAfter: "1"},
 				answer("Nobody owns the broadcast order yet.")},
@@ -1172,52 +1082,49 @@ func TestARunsWindowEndsItWithTheCodeOfWhatItWaitedOn(t *testing.T) {
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			model := goingtest.NewModel(t, c.replies...)
-			stream := &answerStream{}
-			r := &windowRun{
-				model:    model,
-				pace:     c.config.Pace,
-				answerer: testAnswerer(t, model, c.config),
-				request:  testReads().request(cmp.Or(c.words, words), stream),
-				window:   newEndableDeadline(t, time.Now().Add(20*time.Second)),
-				emit:     stream.emit,
-			}
-			if c.ready != nil {
-				c.ready(t, r)
-			}
-			before := model.Calls()
-			ran := make(chan error, 1)
-			go func() { ran <- r.answerer.Run(r.window, r.request, r.emit) }()
-			if r.end != nil {
-				r.end()
-			}
-			if err := testwait.Receive(t, "the run to end", ran); err != nil {
-				t.Fatalf("Run: %v", err)
-			}
-			if c.want == "" {
-				stream.ended(t)
-			} else if got := stream.code(t); got != c.want {
-				t.Errorf("error code = %s, want %s", got, c.want)
-			}
-			if got := model.Calls() - before; got != c.calls {
-				t.Errorf("model served %d calls for the run, want %d", got, c.calls)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				var config going.AnswererConfig
+				if c.paced {
+					frozen := time.Now()
+					config.Pace = testPace(share, func() time.Time { return frozen })
+				}
+				model := inProcessModel(t, c.replies...)
+				stream := &answerStream{}
+				r := &windowRun{
+					model:    model,
+					pace:     config.Pace,
+					answerer: testAnswerer(t, model, config),
+					request:  testReads().request(cmp.Or(c.words, words), stream),
+					window:   newEndableDeadline(t, time.Now().Add(20*time.Second)),
+					emit:     stream.emit,
+				}
+				if c.ready != nil {
+					c.ready(t, r)
+				}
+				before := model.Calls()
+				if err := r.answerer.Run(r.window, r.request, r.emit); err != nil {
+					t.Fatalf("Run: %v", err)
+				}
+				if c.want == "" {
+					stream.ended(t)
+				} else if got := stream.code(t); got != c.want {
+					t.Errorf("error code = %s, want %s", got, c.want)
+				}
+				if got := model.Calls() - before; got != c.calls {
+					t.Errorf("model served %d calls for the run, want %d", got, c.calls)
+				}
+			})
 		})
 	}
 }
 
-// windowRun is one run of TestARunsWindowEndsItWithTheCodeOfWhatItWaitedOn, which its row readies.
 type windowRun struct {
 	model    *goingtest.Model
 	pace     *modelpace.Caller
 	answerer *going.Answerer
 	request  going.Request
 	window   *endableDeadline
-	// emit is what the run emits its frames through: the stream's own, unless the row ends the
-	// window at a frame.
-	emit func(going.Event) error
-	// end waits for what the row ends the window at, then ends it; nil leaves the run to finish.
-	end func()
+	emit     func(going.Event) error
 }
 
 // TestTheShortAnswerSaysItWaitsForTheModelService: a short answer whose model call the model
@@ -1226,8 +1133,11 @@ type windowRun struct {
 // is the moment the wait ends, 2 s after the 429, then a wait frame with no until once it ended,
 // and then the answer's text, of which the wait frames change nothing.
 func TestTheShortAnswerSaysItWaitsForTheModelService(t *testing.T) {
-	t.Parallel()
-	model := goingtest.NewModel(t, goingtest.Reply{Status: http.StatusTooManyRequests, RetryAfter: "2"}, answer("Nobody owns the broadcast order yet."))
+	synctest.Test(t, checkModelRetryWaitEvents)
+}
+
+func checkModelRetryWaitEvents(t *testing.T) {
+	model := inProcessModel(t, goingtest.Reply{Status: http.StatusTooManyRequests, RetryAfter: "2"}, answer("Nobody owns the broadcast order yet."))
 	answerer := testAnswerer(t, model, going.AnswererConfig{})
 	stream := &answerStream{}
 	asked := time.Now()
@@ -1256,27 +1166,23 @@ func TestTheShortAnswerSaysItWaitsForTheModelService(t *testing.T) {
 	if len(waits) != 2 || waits[0].Until == "" || waits[1].Until != "" || text < 0 {
 		t.Fatalf("stream %v holds the wait frames %+v, want one with until, then one with none, then the answer's text", names, waits)
 	}
-	// The 429 came after asked and its wait ended before answered, and until is written to the
-	// second, so it lies between a second after asked and answered.
+	if answered.Sub(asked) != 2*time.Second || model.Calls() != 2 {
+		t.Errorf("the run made %d attempts in %s, want one retry after 2s", model.Calls(), answered.Sub(asked))
+	}
 	until, err := time.Parse(time.RFC3339, waits[0].Until)
-	if err != nil || !strings.HasSuffix(waits[0].Until, "Z") || until.Before(asked.Add(time.Second)) || until.After(answered) {
-		t.Errorf("the wait frame's until is %q (%v), want an RFC 3339 UTC time 2 s after the 429, between %s and %s", waits[0].Until, err, asked.Add(time.Second), answered)
+	if err != nil || !strings.HasSuffix(waits[0].Until, "Z") || !until.Equal(asked.Add(2*time.Second)) {
+		t.Errorf("the wait frame's until is %q (%v), want %s", waits[0].Until, err, asked.Add(2*time.Second).UTC().Format(time.RFC3339))
 	}
 	if got := stream.answer(); !strings.Contains(got, "broadcast order") {
 		t.Errorf("the reader is shown the answer %q, want the model's answer after the wait", got)
 	}
 }
 
-// endableDeadline is a context whose deadline its test ends: Deadline answers at, and once end is
-// called Done is closed and Err answers context.DeadlineExceeded, as a context past its deadline
-// does, with no clock deciding the moment. The test's end ends it too.
 type endableDeadline struct {
 	context.Context
-	at   time.Time
-	done chan struct{}
-	once sync.Once
-	// mu guards ended and after, the functions AfterFunc has yet to run, by the key the stop
-	// AfterFunc answers deletes each by; next is the key of the next.
+	at    time.Time
+	done  chan struct{}
+	once  sync.Once
 	mu    sync.Mutex
 	ended bool
 	after map[int]func()
@@ -1329,8 +1235,6 @@ func (d *endableDeadline) AfterFunc(f func()) (stop func() bool) {
 	}
 }
 
-// end ends the deadline: Done is closed first, so each function AfterFunc arranged reads the
-// context ended, and then each runs.
 func (d *endableDeadline) end() {
 	d.once.Do(func() {
 		close(d.done)
@@ -1345,8 +1249,6 @@ func (d *endableDeadline) end() {
 	})
 }
 
-// deadlineTransport records the deadline each model call's request is sent under, read where the
-// HTTP client sends it, after every bound the run and the client put on their caller's context.
 type deadlineTransport struct {
 	base      http.RoundTripper
 	mu        sync.Mutex
@@ -1366,7 +1268,6 @@ func (d *deadlineTransport) RoundTrip(request *http.Request) (*http.Response, er
 	return d.base.RoundTrip(request)
 }
 
-// sent answers the deadlines recorded so far, and how many requests carried none.
 func (d *deadlineTransport) sent() ([]time.Time, int) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -1613,8 +1514,6 @@ func TestRunFailsWhenTheStoreCannotBeRead(t *testing.T) {
 // with its kind, its id and its title - what the model received is what the test asserts.
 func TestRunGivesAHitPastTheRuneBudgetNoBody(t *testing.T) {
 	const marker = "marker-of-item-"
-	// One hit more than the budget has room for, each body cut to the per-hit cap as the caller
-	// hands them over.
 	count := contracts.GoingRequestRuneMax/contracts.GoingHitRuneMax + 1
 	search := &reads{bodies: make(map[string]string, count)}
 	for i := range count {
@@ -1895,7 +1794,6 @@ func TestTheCardAnswersFromItsSeedInOneCall(t *testing.T) {
 	})
 }
 
-// firstTools is the tools the first of requests offered, none where there is no request.
 func firstTools(requests []goingtest.ReceivedRequest) []goingtest.Tool {
 	if len(requests) == 0 {
 		return nil

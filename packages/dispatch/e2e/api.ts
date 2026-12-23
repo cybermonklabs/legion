@@ -6,6 +6,7 @@ import {
   type DispatchEvent,
   type InboxThreadKind,
 } from "@legion/contracts";
+import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
 import type { Cookie } from "@playwright/test";
 import {
   type Body,
@@ -759,6 +760,23 @@ export function createAsk(
   options: ApiOptions = {}
 ) {
   return post("/api/v1/issues/{key}/asks", { body: input, params: { key: issue } }, options);
+}
+
+/** Seed the full wording for tests of stored asks, including asks longer than the create limit. */
+export async function seedAskWithQuestion(
+  issue: string,
+  input: Body<"/api/v1/issues/{key}/asks", "post">,
+  options: ApiOptions = {}
+) {
+  if (input.question.length <= DISPATCH_ASK_QUESTION_MAX_UNITS) {
+    return createAsk(issue, input, options);
+  }
+  const ask = await createAsk(
+    issue,
+    { ...input, question: "What should this test display?" },
+    options
+  );
+  return editAsk(ask.id, { question: input.question }, options);
 }
 
 /** Every ask on the issue, whatever its state (the route's default `state=all`). */

@@ -80,8 +80,6 @@ func TestAMergeForwardNobodyOwesIsDroppedByAWaitOnChildrenUnnamed(t *testing.T) 
 		pool  func(t *testing.T) *pgxpool.Pool
 		at    phase.Phase
 		ended claim.Role
-		// named is whether the stop names the dropped merge forward: only in a control, whose ask
-		// is still open.
 		named bool
 	}{
 		{name: "the ask withdrawn on the move into accepting", pool: intoAccepting, at: phase.Accepting},
@@ -160,8 +158,7 @@ func TestAWithdrawalOfAWaitingParentEndsUndelivered(t *testing.T) {
 	if got := toldWho(mergeForwardMessages(t, pool)); !slices.Contains(got, "implementer withdrawn") {
 		t.Fatalf("the merge-forward messages are %v, want the implementer's withdrawal on the move into accepting", got)
 	}
-	deployment := readsAfter(0).cfg.Deployment
-	if left := queuedWithdrawalLeft(t, pool, deployment, "LEGION-208", claim.RoleImplementer); left != "" {
+	if left := queuedWithdrawalLeft(t, pool, "LEGION-208", claim.RoleImplementer); left != "" {
 		t.Fatalf("the implementer's withdrawal in accepting ends undelivered (%s), want it delivered", left)
 	}
 
@@ -169,13 +166,11 @@ func TestAWithdrawalOfAWaitingParentEndsUndelivered(t *testing.T) {
 	if got := issuePhase(t, pool); got != phase.AwaitingChildren {
 		t.Fatalf("after the stop the issue is in %s, want awaiting_children", got)
 	}
-	if left := queuedWithdrawalLeft(t, pool, deployment, "LEGION-208", claim.RoleImplementer); left == "" {
+	if left := queuedWithdrawalLeft(t, pool, "LEGION-208", claim.RoleImplementer); left == "" {
 		t.Errorf("the implementer's withdrawal is delivered to the waiting parent, want it ended undelivered")
 	}
 }
 
-// unwithdrawn is pool with the withdrawal mark taken off the record's ask, the one field that
-// stands between that ask and an open one nobody was told to leave.
 func unwithdrawn(t *testing.T, pool *pgxpool.Pool) *pgxpool.Pool {
 	t.Helper()
 	pr := recordedPR(t, pool, "LEGION-208")
@@ -208,10 +203,8 @@ func TestAKeyedAgentWhosePhaseAWaitOnChildrenEndsIsToldToFinishTheMergeItOwes(t 
 		name   string
 		steps  []string
 		tester claim.Token
-		// row is the claim the tester's phase-ended row names: key a's, and none for the tester's own.
-		row claim.Token
-		// named is the dropped merge forward the tester's phase-ended message names.
-		named *record.DroppedMergeForward
+		row    claim.Token
+		named  *record.DroppedMergeForward
 	}{
 		{name: "key a's agent on the implementer's and the tester's steps", steps: []string{"implementer:a", "tester:a"}, tester: implementer,
 			row: implementer},
@@ -250,7 +243,6 @@ func TestAKeyedAgentWhosePhaseAWaitOnChildrenEndsIsToldToFinishTheMergeItOwes(t 
 	}
 }
 
-// childrenRoleMessages is the body of every role message queued for LEGION-208, oldest first.
 func childrenRoleMessages(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()
 	var bodies []string
@@ -260,7 +252,6 @@ func childrenRoleMessages(t *testing.T, pool *pgxpool.Pool) []string {
 	return bodies
 }
 
-// childrenRoleMessageRecords is every role message queued for LEGION-208, decoded, oldest first.
 func childrenRoleMessageRecords(t *testing.T, pool *pgxpool.Pool) []record.RoleMessage {
 	t.Helper()
 	var messages []record.RoleMessage
@@ -274,8 +265,6 @@ func childrenRoleMessageRecords(t *testing.T, pool *pgxpool.Pool) []record.RoleM
 	return messages
 }
 
-// stopsForChild is the admission pass's stop of LEGION-208 for its open Dispatch child LEGION-209
-// (StopForChildren), which moves it into awaiting_children.
 func stopsForChild(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	engine := readsAfter(3 * time.Minute)

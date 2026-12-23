@@ -75,8 +75,6 @@ func TestARetriedReleaseIsANewRelease(t *testing.T) {
 					m.Minters = map[string]Minter{policy.TypeGoogleLogin: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 						return secrets.Minted{Value: fmt.Sprintf("minted-access-token-%d", mints.Add(1))}, nil
 					}}
-					// release answers the value this release handed over for name: the session's
-					// value, or the real value behind the proxy's one slot of it.
 					release := func() (string, error) {
 						if proxy {
 							values, _, err := m.AirlockValues(t.Context(), grantID)
@@ -86,7 +84,6 @@ func TestARetriedReleaseIsANewRelease(t *testing.T) {
 						return released.Values[name], err
 					}
 					for n := int64(1); n <= 2; n++ {
-						// The first answer is dropped, as a session whose connection broke drops it.
 						value, err := release()
 						if err != nil {
 							t.Fatalf("release %d: %v", n, err)
@@ -95,8 +92,6 @@ func TestARetriedReleaseIsANewRelease(t *testing.T) {
 						if minted {
 							want, wantMints = fmt.Sprintf("minted-access-token-%d", n), n
 						}
-						// Each count is reported, so a release that kept a value shows every fact
-						// it skipped.
 						if value != want {
 							t.Errorf("release %d answered %q; want %q, what this release read or minted", n, value, want)
 						}
@@ -197,21 +192,18 @@ func TestARetryWhoseGrantEndedBeforeItsCheckGivesBackWhatItMinted(t *testing.T) 
 						requestTypeSecret("SECOND_APP_KEY", policy.TypeGitHubApp, policy.TierAgent, ""))
 					_, grantID := grantOf(t, m, enr, key, "open a pull request", names...)
 					minter := &revocableMinter{}
-					// The retry's last mint ends the grant, after checkRelease found it live and
-					// before auditGrantUsed reads it again.
 					minter.during = func(ctx context.Context, mint int) error {
 						if mint != 2*len(names) {
 							return nil
 						}
 						if end == "revoke" {
-							return m.RevokeGrant(ctx, grantID, enr)
+							return m.RevokeGrant(ctx, grantID, enr, nil)
 						}
 						_, err := m.Store.Pool.Exec(ctx, `update grants set expires_at=now()-interval '1 second' where id=$1`, grantID)
 						return err
 					}
 					m.Minters = map[string]Minter{policy.TypeGitHubApp: minter.mint}
 					m.GiveBacks = map[string]GiveBack{policy.TypeGitHubApp: minter.giveBack}
-					// release answers how many values the release handed over, and its error.
 					release := func() (int, error) {
 						if proxy {
 							values, _, err := m.AirlockValues(t.Context(), grantID)

@@ -22,6 +22,7 @@ go_test(
     name = "ghbranch_test",
     srcs = [
         "ghbranch_test.go",
+        "holds_test.go",
         "main_test.go",
         "merge_test.go",
         "pull_test.go",

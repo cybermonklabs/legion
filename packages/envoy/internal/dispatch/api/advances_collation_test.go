@@ -14,29 +14,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The two ids of the measured case. `ci-fixes` sorts before `cicd` by the bytes, since `-` is
-// below every letter, while a collation that weighs punctuation last, which is glibc's en_US,
-// compares `cifixes` with `cicd` first and puts `cicd` ahead.
 const (
 	punctuatedPriority = "ci-fixes"
 	letteredPriority   = "cicd"
-	// originPriority is one only the child in backlog states, so the child is its origin, and so
-	// a fault of priority work in backlog or icebox: no issue above it carries it.
-	originPriority = "docs"
+	originPriority     = "docs"
 )
 
-// collatePriorityIDsAsADeploymentDoes holds the priority ids under a collation that sorts `cicd`
-// before `ci-fixes`, which is what a deployment's database does: its collation is the one the
-// cluster's Postgres was created with, glibc's en_US (en_US.UTF8) on the measured one. A server
-// made in C or in ICU en-US orders these two ids as Go does, so a test left to such a default
-// cannot see the defect; the ids are put under one known collation of the test's own, as
-// cireconcile's collateDefaultsAsADeploymentDoes puts the project defaults' names.
 func collatePriorityIDsAsADeploymentDoes(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
-	// A PostgreSQL built with ICU carries ICU collations of its own and one built without ICU
-	// carries none, so this count is the server's own answer to whether the collation below can
-	// be made. An error from the read itself ends the test.
 	var icu bool
 	if err := database.Pool.QueryRow(ctx, `select count(*) > 0 from pg_collation where collprovider = 'i'`).Scan(&icu); err != nil {
 		t.Fatalf("ask whether this Postgres was built with ICU: %v", err)
@@ -44,24 +30,15 @@ func collatePriorityIDsAsADeploymentDoes(t *testing.T, database *store.Store) {
 	if !icu {
 		t.Skip("a PostgreSQL built with ICU must serve this test: ICU is what holds the priority ids under one known collation weighing punctuation last, an order the Go merge of the advances lists does not follow")
 	}
-	// ICU's `ka-shifted` weighs punctuation only where the letters are equal, which is the rule
-	// glibc's en_US was measured to follow. The walk orders and groups priority_tuples.to_id and
-	// joins it to priority_nodes.id, so both take the collation: one of them alone would leave the
-	// join comparing two columns of different collations. priority_tuples.from_id is left alone,
-	// since it holds issue keys and the walk joins it to issues.key.
 	for _, statement := range []string{
 		`create collation punctuation_last (provider = icu, locale = 'en-US-u-ka-shifted')`,
 		`alter table priority_tuples alter column to_id type text collate punctuation_last`,
 		`alter table priority_nodes alter column id type text collate punctuation_last`,
 	} {
-		// The server has ICU, so a statement it refuses here is a permission or a schema problem
-		// rather than an absence to pass over, and the test says so rather than skips.
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
 			t.Fatalf("hold the priority ids under a deployment's own collation (%s): %v", statement, err)
 		}
 	}
-	// The case only tells if the collation does put the two ids in the other order; a server
-	// whose ICU answers otherwise would leave the reads below proving nothing.
 	var lettersFirst bool
 	if err := database.Pool.QueryRow(ctx, `select $1::text collate punctuation_last < $2::text collate punctuation_last`,
 		letteredPriority, punctuatedPriority).Scan(&lettersFirst); err != nil {

@@ -13,64 +13,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// POST /api/v1/me/inbox/read is the Inbox's Mark all read, and so are POST
-// /api/v1/me/inbox/read-by-type, the same press under a Type filter, and PATCH /api/v2/me/marks with
-// set {read_through} (patchMarksByFilter): one request marks every thread the list route would
-// show the caller as unread, loaded on the page or not, narrowed as the list is narrowed and no
-// further than one read mark. A thread whose newest reply landed after read_through stays unread,
-// so a write the person has not seen is never swallowed by the button.
-//
-// The set it marks is exactly what GET /api/v1/me/replies?state=unread and GET /api/v2/me/threads
-// (state=unread, its default) answer under the same narrowing, both through readMyReplies, so it
-// is read through that list's own filters - myRepliesUnread for the Reply rows (api/replies.go)
-// and the Agent read beside it (api/replies_agent.go) - rather than predicates of its own: two
-// spellings of "unread" would let the button mark a row the list never showed, or leave one it
-// did.
-
-// inboxReplyMatchQuery builds the Reply read both write routes over these rows make: the caller's
-// rows in one state (source, one of the list route's own myRepliesUnread, myRepliesInbox and
-// myRepliesDismissed, with that route's parameters $1 login, $2 issue, $3 document) whose mark -
-// the column that state is ordered by, named by mark - is at or before $4, of the priorities ($5,
-// null for every one, with $6 for a thread whose issue resolves none), the projects ($7, null
-// for every one), the thread types ($8, null for every one), and the credential ($9) whose
-// visibility is resolved in this statement after the marks lock. Only the routes
-// by type name any (parseInboxTypedScope). A thread's type is its row's kind for a comment or a
-// message thread and its ask's type for an ask's (askThreadTypeOf, api/replies.go), the type the
-// list draws the row as. It answers each thread's id, the owner this transaction locks before it
-// writes - its issue or its document - and the row's own version (user_threads.version,
-// migration 20261105093500), which is what a filtered dismissal holds the row to, the server
-// standing in for the page there (inboxDismissMarkThreads, api/inbox_dismiss.go); the mark-all
-// answers it and ignores it, since one read serves both routes. The project whose event announces
-// the write is not read here: the update answers the project of every row it moved, and those are
-// the projects this transaction locks, after the rows (lockInboxReadOwners).
-//
-// A priority is the one the thread's issue resolves to (refs.IssuePriorityTerms: its own, else the
-// nearest issue's above it), which is the priority the Inbox shows the row at and groups it by, so
-// the narrowing reaches the rows the person sees under it. The walk climbs from the issues of the
-// rows the other narrowings keep (`subjects`), once for the request, and only when the request
-// names a priority: a request that names none climbs from no issue.
-//
-// One builder rather than a statement per state and route: the mark-all reads the caller's unread
-// rows and the dismiss route the Inbox's own or the dismissed ones (api/inbox_dismiss.go), and the
-// three differ in the state they match and the mark they narrow by and in nothing else, so three
-// spellings of it would be three places to carry a fix to the one plan below.
-//
-// The rows are matched first, as myRepliesCount matches them, so the planner reads them through
-// the state's own partial index rather than misjudging the stored flag; the narrowing these routes
-// add is applied over that set.
-//
-// The match reads the index and nothing else - the thread id it answers and the mark it narrows by
-// are both columns the state's partial index holds - and each matched row's owner is then read by
-// that id, fenced from the planner as the list route's page read is (myRepliesPageRows,
-// api/replies.go): a one-step match reads the owner columns too, and the cheapest way to read a
-// few columns of a thousand rows out of a table one login owns is a scan of the whole table, which
-// at INFRA-450's a14 seed is 101,540 rows read to mark 1,300. The owners are a term of their own
-// (`owned`), so the walk's `subjects` and the answer read them once.
 func inboxReplyMatchQuery(source, mark string) string {
 	return `
 	with recursive reply_visibility as materialized (select ` + access.ResolveArgumentSQL("$9") + ` as arg),
@@ -87,10 +35,10 @@ func inboxReplyMatchQuery(source, mark string) string {
 			offset 0
 		) owner on true
 		where m.` + mark + ` <= least($4::text::timestamptz, now())
-		  and ` + access.ProjectClause("owner.project_key", "(select arg from reply_visibility)") + `
+		  and ` + inboxsql.ThreadVisible("owner.project_key", "(select arg from reply_visibility)") + `
 		  and ($7::text[] is null or owner.project_key = any($7::text[]))
 		  and ($8::text[] is null or case owner.kind
-			when 'ask' then (select ` + askThreadTypeOf("a") + ` from asks a where a.id = m.thread_id)
+			when 'ask' then (select ` + inboxsql.AskThreadTypeOf("a") + ` from asks a where a.id = m.thread_id)
 			else owner.kind end = any($8::text[]))
 	), subjects as (
 		select distinct o.issue_key as key
@@ -105,88 +53,37 @@ func inboxReplyMatchQuery(source, mark string) string {
 	order by o.thread_id`
 }
 
-// inboxReadReplyThreads reads the Reply threads one request marks: the caller's unread rows
-// whose newest reply is at or before the read mark. The selector uses user_threads_unread_covering
-// or the narrower user_threads_unread while both indexes are kept.
-var inboxReadReplyThreads = inboxReplyMatchQuery(myRepliesUnread, "replied_at")
+var inboxReadReplyThreads = inboxReplyMatchQuery(inboxsql.MyRepliesUnread, "replied_at")
 
-// inboxAgentRootsQuery builds the Agent read both write routes make over one state's roots: each
-// root the request changes, its session - which one event names - the replies a write that
-// marks the thread read writes by id, which is inboxAgentUnreadReplies for such a write and an
-// empty array for one that leaves the read mark alone, and the newest session reply in the
-// root's thread (inboxAgentNewestReply), which is what a dismissal holds the thread to. Every
-// read answers that column, the request that named its rows included: one read shape for the
-// three routes, and a named dismissal writes what the page drew over it afterwards
-// (readInboxDismissThreads, api/inbox_dismiss.go). match is what narrows those roots: the mark
-// the request carries ($4), or the ids it named ($4 again, as the array). Each root's own facts
-// are read as the list route reads them (myAgentRootsWithFacts, api/replies_agent.go), so a
-// change to either moves the list and these routes together.
 func inboxAgentRootsQuery(roots, replies, match string) string {
 	return roots + `
 	select r.root_id::text, agent.session_id, ` + replies + `, ` + inboxAgentNewestReply +
-		myAgentRootsWithFacts + `
+		inboxsql.MyAgentRootsWithFacts + `
 	where ` + match + `
 	order by r.root_id`
 }
 
-// inboxAgentUnreadReplies is what a write that marks the thread read selects,
-// inboxAgentRepliedThrough the narrowing the Inbox's own states take - the roots whose newest
-// session reply is at or before the mark ($4) - and inboxAgentNewestReply the column every one
-// of these reads answers last: the newest reply the session wrote in that thread, which is what
-// the list route shows as the row's reply (agent.reply_id, myAgentRowFacts' `newest`,
-// api/replies_agent.go). Only the dismissal's check reads it
-// (inboxDismissCheckAgentRoots, api/inbox_dismiss.go); the mark-all answers it and ignores it,
-// since one read serves both routes.
 const (
 	inboxAgentUnreadReplies  = `agent.unread_reply_ids`
 	inboxAgentRepliedThrough = `agent.replied_at <= least($4::text::timestamptz, now())`
 	inboxAgentNewestReply    = `agent.reply_id::text`
 )
 
-// inboxReadAgentThreads is the list route's own unread roots with that read over them: the roots
-// holding a reply this login has not read, and each root's own facts, are myAgentUnreadRoots and
-// myAgentRootsWithFacts, the constants myAgentRowsQuery is built from (api/replies_agent.go), so a
-// change to either moves the list and this button together.
 var inboxReadAgentThreads = inboxAgentRootsQuery(
-	myAgentUnreadRoots, inboxAgentUnreadReplies, inboxAgentRepliedThrough)
+	inboxsql.MyAgentUnreadRoots, inboxAgentUnreadReplies, inboxAgentRepliedThrough)
 
-// The lock statements of this transaction, which it takes in the order markInboxReadThreads
-// writes down: the owners of the threads it marks, in shared mode (lockInboxReadOwners,
-// store.LockOwnersShared), then the caller's own user_threads rows `for no key update`. The
-// owners are two statements, the marked threads' documents and then their issues, each sorting
-// and deduplicating its own lock keys, and the rows are ordered before they are locked, so the
-// locks are taken in the sorted order rather than whatever order the scan returns, and the
-// update below re-locks the rows rather than taking them in the order its own plan reaches
-// them.
-//
-// The owners are taken by their advisory lock rather than `for share` on their rows: a row lock
-// assigns the transaction a transaction id, which it would then hold across everything this
-// request does, and every writer of an owner now serialises on that advisory lock instead
-// (store.LockOwner, and the code-rule analyzer ownerlocks, internal/lint/ownerlocks).
 const inboxReadLockThreads = `
 	select 1 from user_threads
 	where login = $1 and thread_id = any($2::uuid[])
 	order by thread_id
 	for no key update`
 
-// inboxReadMarkThreads moves the caller's mark on every Reply thread it was given, and answers
-// the project of each row it moved. Every row it reaches is one inboxReadLockThreads has just
-// taken, so the order its own plan scans them in decides nothing. read_through is cast by
-// Postgres from the caller's own text rather than bound as a parsed time, and stored as no
-// later than now, exactly as putThreadRead stores one mark: a mark never moves back, and a time
-// carrying nanoseconds is not truncated a microsecond short of the write it means to cover.
 const inboxReadMarkThreads = `
 	update user_threads set read_through = least($2::text::timestamptz, now())
 	where login = $1 and thread_id = any($3::uuid[])
 	  and read_through < least($2::text::timestamptz, now())
 	returning project_key`
 
-// inboxReadMarkAgentReplies writes the agent replies this request reads, by id, as
-// putUserAgentState writes the ones a view showed: the ids are sorted before the insert so two
-// writes lock new rows in one order, a reply the session's own read mark has already passed gets
-// no row (the prune below would delete it again), and a row already there is left alone. No
-// session's user_agent_read.read_through moves, so a reply in the live conversation that this
-// request did not mark stays unread.
 const inboxReadMarkAgentReplies = `
 	insert into user_agent_reply_read (login, session_id, reply_id)
 	select $1, wanted.session_id, wanted.reply_id
@@ -200,81 +97,40 @@ const inboxReadMarkAgentReplies = `
 	on conflict do nothing
 	returning session_id, reply_id::text`
 
-// inboxReadStatementTimeout bounds every statement of the mark-all's transaction. One request
-// marking the acceptance seed - 600 unread Reply threads and 20 Agent threads for one login -
-// takes 30 to 43 ms end to end on the test database, of which the ordered lock pass is 7 to 10
-// (the same seed takes 24 to 33 ms without it), so ten seconds leaves better than two orders of
-// magnitude of headroom for a busier server and cuts no honest request off. The ceiling
-// matters because this transaction holds its owners' locks in shared mode: every comment, answer and
-// issue message on those owners waits behind a statement that hangs, so one that cannot finish
-// is better killed, which rolls the transaction back and frees them. The dismissal's transaction
-// (dismissInboxThreads) holds the same locks and takes the same bound.
 const inboxReadStatementTimeout = 10 * time.Second
 
-// boundInboxStatements is the statement the mark-all's and the dismissal's transactions open with:
-// every statement after it is bounded by inboxReadStatementTimeout, unless a test set a bound of
-// its own (server.inboxStatementBound).
 func (s *server) boundInboxStatements() string {
 	return fmt.Sprintf("set local statement_timeout = '%dms'", cmp.Or(s.inboxStatementBound, inboxReadStatementTimeout).Milliseconds())
 }
 
-// inboxReadRequest is the body: the read mark, and the narrowing by kind (inboxThreadFilters,
-// api/inbox_scope.go).
 type inboxReadRequest struct {
 	ReadThrough *string `json:"read_through"`
 	inboxThreadFilters
 }
 
-// inboxTypedReadRequest is the body of POST /api/v1/me/inbox/read-by-type: the read mark, and the
-// narrowing by type.
 type inboxTypedReadRequest struct {
 	ReadThrough *string `json:"read_through"`
 	inboxTypedThreadFilters
 }
 
-// inboxReadResponse answers how many threads the request marked: the Reply threads whose mark
-// moved plus the Agent threads that gained a read reply. A request that moves nothing answers 0.
 type inboxReadResponse struct {
 	Marked int `json:"marked"`
 }
 
-// inboxReadThreads is what the transaction read before it took a lock or wrote a row: the Reply
-// threads to write over with the owners to lock for them, the Agent threads' unread replies, their
-// sessions and their roots, and the Agent roots themselves. Both write routes over these rows read
-// into it (api/inbox_dismiss.go), which is what lets them share this read, the owner lock and the
-// agent-reply write.
 type inboxReadThreads struct {
-	threads   []string
-	documents []string
-	issues    []string
-	// sessions and replies are one agent reply each, in the replies' sorted order, and roots
-	// names each reply's thread, which is what the answer counts.
-	sessions []string
-	replies  []string
-	roots    map[string]string
-	// agentRoots are the Agent threads the request changes, sorted, and rootSessions names each
-	// root's session, which is one event each. They are the dismiss route's to use: the mark-all
-	// writes no row per root, it marks the replies.
-	agentRoots   []string
-	rootSessions map[string]string
-	// replyVersions and rootVersions are what the dismissal holds each row it changes to, keyed
-	// by thread id and by root id: a Reply row's user_threads.version and an Agent root's newest
-	// session reply. Every read above answers the row's own; a request that named its rows drew
-	// them itself, so readInboxDismissThreads (api/inbox_dismiss.go) writes what the page sent
-	// over them. They are the dismissal's alone to read: the mark-all's reads fill both and
-	// nothing reads them back.
+	threads       []string
+	documents     []string
+	issues        []string
+	sessions      []string
+	replies       []string
+	roots         map[string]string
+	agentRoots    []string
+	rootSessions  map[string]string
 	replyVersions map[string]int64
 	rootVersions  map[string]string
-	// drawnUnread are the unread replies the page drew in all of the Agent threads at once -
-	// reply ids are unique, so one flat set serves every root, which is how the check binds it
-	// (inboxDismissCheckAgentRoots, api/inbox_dismiss.go). readInboxDismissThreads fills it, from
-	// the request where it named its rows and from replies above under the list's filters, where
-	// the server is the page; the mark-all holds no thread to anything and leaves it empty.
-	drawnUnread []string
+	drawnUnread   []string
 }
 
-// newInboxReadThreads is the empty read both routes fill, so neither has to spell which of its
-// maps must exist before the first row lands in it.
 func newInboxReadThreads() inboxReadThreads {
 	return inboxReadThreads{
 		roots: map[string]string{}, rootSessions: map[string]string{},
@@ -282,7 +138,6 @@ func newInboxReadThreads() inboxReadThreads {
 	}
 }
 
-// markInboxRead answers POST /api/v1/me/inbox/read.
 func (s *server) markInboxRead(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
@@ -298,7 +153,6 @@ func (s *server) markInboxRead(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// markInboxReadByType answers POST /api/v1/me/inbox/read-by-type.
 func (s *server) markInboxReadByType(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
@@ -314,8 +168,6 @@ func (s *server) markInboxReadByType(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// markInboxReadUnder is the rest of both mark-all routes once each has read its body: the read
-// mark, then the narrowing the route reads off that body (scopeOf), then the write.
 func (s *server) markInboxReadUnder(
 	w http.ResponseWriter, r *http.Request, actor model.Actor, readThrough *string,
 	scopeOf func() (inboxReadScope, error),
@@ -324,9 +176,6 @@ func (s *server) markInboxReadUnder(
 		writeError(w, r, apicode.InvalidState, "read_through is required")
 		return
 	}
-	// The cutoff is checked as every read mark here is checked - RFC3339, and no further ahead of
-	// the server clock than a minute - and then carried on as the caller's own text, which the
-	// statements cast.
 	if _, err := parseAgentStateCutoff(s.clock().Now(), "read_through", readThrough); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -466,8 +315,7 @@ func (s *server) markInboxReadUnder(
 // updates or deletes a tuple, so where the append falls in a writer's sequence moves no lock,
 // and invariant 3 is about which rows exist, not about which are held. A writer owning no
 // issue and no document - an operator's own write, a session-addressed event - takes no owner
-// lock at all, and invariant 1 says nothing about it. The code rule lockorderdoc
-// (internal/lint/lockorderdoc) reads this list and fails if these five are not in it.
+// lock at all, and invariant 1 says nothing about it.
 //
 // The pointer type rules (graphstore's pointerRules) add one row lock to a write's node step. A
 // write that asserts or retracts a lens's has_kind tuple without writing that lens's node itself
@@ -576,8 +424,6 @@ func (s *server) markInboxReadThreads(
 		}
 		marked += projects.marked
 		for _, project := range projects.keys {
-			// One event per project, naming no thread: the viewer's other tabs and devices
-			// refetch the list, which is what a thread's own mark asks of them too.
 			events = append(events, projectOwner(project).event(
 				"user_thread_state.updated", actor, model.UserThreadStateEventPayload{Login: login},
 			))
@@ -596,13 +442,6 @@ func (s *server) markInboxReadThreads(
 	return s.commitInboxMarks(ctx, tx, marked, events)
 }
 
-// commitInboxMarks ends both write routes over these rows. A request that changed nothing
-// announces nothing and has nothing to commit: the Inbox marks itself read on every click, and
-// each event would refetch the list in every tab the viewer has open. A request that changed
-// something takes the project of every event it appends - step 6 of the lock order above, in one
-// sorted order after the rows it wrote and before the first append, an agent reply's event naming
-// no owner and so taking no lock here - appends them and commits. It answers the count its caller
-// answers, 0 when nothing changed, and the events to publish once the transaction has committed.
 func (s *server) commitInboxMarks(
 	ctx context.Context, tx pgx.Tx, changed int, events []model.Event,
 ) (int, []model.Event, error) {
@@ -626,13 +465,6 @@ func (s *server) commitInboxMarks(
 	return changed, appended, nil
 }
 
-// readInboxReadThreads reads both kinds of thread one filtered request matches, and the owners
-// to lock for them, each list sorted so the locks that follow are taken in one order. Both write
-// routes over these rows read through it - the mark-all with its own two statements and
-// read_through, the dismiss route with its plan's two and dismiss_through
-// (readInboxDismissThreads, api/inbox_dismiss.go) - which is why the two statements and the mark
-// are given to it rather than named in it. The mark is bound rather than read here, so it is
-// whatever the caller binds its own text as: the mark-all's string, the dismissal's *string.
 func readInboxReadThreads(
 	ctx context.Context, tx pgx.Tx, actor model.Actor, login string,
 	replyThreads, agentThreads string, mark any, scope inboxReadScope,
@@ -654,10 +486,6 @@ func readInboxReadThreads(
 	return read, nil
 }
 
-// readInboxReplyRows reads the Reply threads one statement matches, the owners to lock for them
-// and the version of each row, each list sorted. Both write routes over these rows read through
-// it: their statements differ in the state they match and in the mark they narrow by
-// (inboxReplyMatchQuery), and every one of them answers the version (api/inbox_dismiss.go).
 func readInboxReplyRows(
 	ctx context.Context, tx pgx.Tx, read *inboxReadThreads, query string, args ...any,
 ) error {
@@ -667,7 +495,6 @@ func readInboxReplyRows(
 	}
 	defer rows.Close()
 	documents, issues := map[string]struct{}{}, map[string]struct{}{}
-	// The scan's targets are the same for every row, so they are taken once and read out below.
 	var thread string
 	var issueKey, artifactID *string
 	var version int64
@@ -677,9 +504,6 @@ func readInboxReplyRows(
 		}
 		read.threads = append(read.threads, thread)
 		read.replyVersions[thread] = version
-		// One owner per thread, as every reader and writer of its rows names it (store.OwnerOf):
-		// the issue when it has one, since an issue owns its document and everything under it,
-		// and otherwise the document a project document's thread hangs on.
 		if issueKey != nil {
 			issues[*issueKey] = struct{}{}
 		} else if artifactID != nil {
@@ -694,11 +518,6 @@ func readInboxReplyRows(
 	return nil
 }
 
-// readInboxAgentRows reads the Agent threads one statement matches: each root, its session, the
-// replies a write that marks the thread read writes by id, sorted as those writes take them, and
-// the newest session reply in the root's own thread, which every one of these statements answers
-// (inboxAgentRootsQuery). The roots are sorted too, for the dismissal that writes one row per
-// root (api/inbox_dismiss.go).
 func readInboxAgentRows(
 	ctx context.Context, tx pgx.Tx, read *inboxReadThreads, query string, args []any,
 ) error {
@@ -727,8 +546,6 @@ func readInboxAgentRows(
 		return fmt.Errorf("read the inbox's agent threads: %w", err)
 	}
 	slices.Sort(read.agentRoots)
-	// One lock order for the new rows, the ids' own, as putUserAgentState sorts them: two
-	// writes naming the same replies in opposite orders would wait on each other.
 	slices.Sort(read.replies)
 	read.sessions = make([]string, 0, len(read.replies))
 	for _, reply := range read.replies {
@@ -737,19 +554,6 @@ func readInboxAgentRows(
 	return nil
 }
 
-// lockInboxReadOwners takes the owner of every thread this request marks, step 1 of the lock order
-// markInboxReadThreads writes down, through lock: store.LockOwnersShared, the shared mode the
-// mark-all and the dismissal take, or store.LockOwners, which a write of marks under /api/v2 that
-// names a read mark takes (writeMarksIn). The caller's rows follow, in writeInboxThreadMarks, and
-// the projects after them.
-//
-// The documents go first and the issues after them, one statement each, which is the order every
-// request takes them in; each statement sorts its own owners by lock key (store.LockOwnersShared
-// and store.LockOwners alike), so two requests naming overlapping sets take them in one order
-// throughout. A single statement over both would order the two kinds by their hashes instead, and
-// a request waiting on a document would then already hold the issues that hashed below it, which
-// is a lock an ordinary writer of that issue waits for while the request waits for something else
-// (TestDismissLeavesAThreadRepliedToWhileItRan).
 func lockInboxReadOwners(
 	ctx context.Context, tx pgx.Tx, read inboxReadThreads,
 	lock func(context.Context, store.OwnerLocker, ...store.Owner) error,
@@ -771,29 +575,15 @@ func lockInboxReadOwners(
 	return nil
 }
 
-// inboxReadMarked is what one mark statement moved: how many rows, and the distinct projects they
-// belong to, sorted, which is one event each.
 type inboxReadMarked struct {
 	marked int
 	keys   []string
 }
 
-// writeInboxThreadMarks takes the caller's rows in thread_id order, runs one mark statement over
-// them and reads back the project of every row it changed. A row the statement leaves alone - a
-// thread already read past the mark, one already dismissed, one that carries no dismissal under a
-// restore - is locked with the rest, since what orders two requests must be the rows they named
-// rather than the rows one of them happens to move, and it is not among those answered.
-//
-// Every statement it runs binds the caller ($1), the mark it stores when it stores one, the rows,
-// and last whatever the statement checks those rows against (inboxMarkArgs), so mark carries that
-// one parameter or none - a restore stores none - and seen the dismissal's versions or none: the
-// mark-all checks no version and binds neither (api/inbox_dismiss.go).
 func writeInboxThreadMarks(
 	ctx context.Context, tx pgx.Tx, login string, threads []string, query string, mark []any, seen ...any,
 ) (inboxReadMarked, error) {
 	moved := inboxReadMarked{}
-	// Step 3 of that order: the update below locks what its plan reaches in the order it
-	// reaches it, which is not one order across two presses (markInboxReadThreads).
 	if _, err := tx.Exec(ctx, inboxReadLockThreads, login, threads); err != nil {
 		return moved, fmt.Errorf("lock the caller's threads: %w", err)
 	}
@@ -818,16 +608,10 @@ func writeInboxThreadMarks(
 	return moved, nil
 }
 
-// inboxMarkArgs are one mark statement's parameters, the shape every mark on these two routes
-// takes: the caller, the mark it stores if it stores one, the rows it writes over, and what it
-// checks them against if it checks anything.
 func inboxMarkArgs(login string, mark []any, rows []string, seen ...any) []any {
 	return append(append(append([]any{login}, mark...), rows), seen...)
 }
 
-// markInboxReadAgentReplies writes the agent replies by id and prunes what the sessions' own read
-// marks already cover. It answers the sessions whose insert wrote a row, sorted, which is one
-// event each, and how many agent threads those rows belong to, which the answer counts.
 func (s *server) markInboxReadAgentReplies(
 	ctx context.Context, tx pgx.Tx, login string, read inboxReadThreads,
 ) ([]string, int, error) {
@@ -850,11 +634,6 @@ func (s *server) markInboxReadAgentReplies(
 	}
 	touched := slices.Sorted(maps.Keys(sessions))
 	if len(touched) > 0 {
-		// Step 5 of the lock order above: the dead rows, taken in one order before the delete
-		// reaches them, as putUserAgentState takes them. Nothing this request writes is ever
-		// dead (the insert above skips what the mark covers), so this clears only what an older
-		// write left behind; why the statement locks them in that order is written on
-		// pruneAgentReplies (api/state.go).
 		if _, err := tx.Exec(ctx, pruneAgentReplies, login, touched); err != nil {
 			return nil, 0, fmt.Errorf("prune the agent replies the read marks cover: %w", err)
 		}

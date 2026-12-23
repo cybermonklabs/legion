@@ -29,11 +29,22 @@ import (
 // written against the first state, which the replacement already deleted around.
 func TestAFoldedHistoryReadsAsTheMergedHistory(t *testing.T) {
 	t.Parallel()
+	checkFoldedHistory(t, 0)
+}
+
+func TestAFoldedHistoryReadsAsTheMergedHistoryPart2(t *testing.T) {
+	t.Parallel()
+	checkFoldedHistory(t, 1)
+}
+
+func checkFoldedHistory(t *testing.T, part int) {
+	t.Helper()
 	fixtures := readHistoryFixtures(t)
 	database := storetest.Open(t)
 	versioned := NewPgVersioned(database)
 	ctx := context.Background()
-	for index, fixture := range fixtures {
+	for index := part; index < len(fixtures); index += 2 {
+		fixture := fixtures[index]
 		t.Run(fixture.Name, func(t *testing.T) {
 			history := documentHistory(t, fixture.update, fixtures[(index+1)%len(fixtures)].update)
 			artifactID := createDocument(t, database, "history")
@@ -42,15 +53,22 @@ func TestAFoldedHistoryReadsAsTheMergedHistory(t *testing.T) {
 					t.Fatalf("append update: %v", err)
 				}
 			}
-			want := readMerged(t, history)
+			var beforeHead, head documentReading
 			for version := 1; version <= len(history); version++ {
 				state, err := versioned.MaterializeAt(ctx, artifactID, persistence.Version(version))
 				if err != nil {
 					t.Fatalf("materialize version %d: %v", version, err)
 				}
-				requireReadsAs(t, fmt.Sprintf("version %d", version), state, readMerged(t, history[:version]))
+				want := readMerged(t, history[:version])
+				requireReadsAs(t, fmt.Sprintf("version %d", version), state, want)
+				switch version {
+				case len(history) - 1:
+					beforeHead = want
+				case len(history):
+					head = want
+				}
 			}
-			requireLoadReadsAs(t, versioned, artifactID, "the head", want)
+			requireLoadReadsAs(t, versioned, artifactID, "the head", head)
 
 			if _, err := versioned.Compact(ctx, artifactID, 2); err != nil {
 				t.Fatalf("compact to two updates: %v", err)
@@ -60,13 +78,17 @@ func TestAFoldedHistoryReadsAsTheMergedHistory(t *testing.T) {
 				if err != nil {
 					t.Fatalf("materialize version %d after compaction: %v", version, err)
 				}
-				requireReadsAs(t, fmt.Sprintf("version %d after compaction to two", version), state, readMerged(t, history[:version]))
+				want := head
+				if version == len(history)-1 {
+					want = beforeHead
+				}
+				requireReadsAs(t, fmt.Sprintf("version %d after compaction to two", version), state, want)
 			}
 			compactAged(t, versioned, database, artifactID)
 			if rows := storedUpdateCount(t, database, artifactID); rows != 1 {
 				t.Fatalf("compaction left %d stored updates, want 1", rows)
 			}
-			requireLoadReadsAs(t, versioned, artifactID, "the compacted head", want)
+			requireLoadReadsAs(t, versioned, artifactID, "the compacted head", head)
 		})
 	}
 }
@@ -154,9 +176,6 @@ func TestALoadAndACompactionKeepWhatTheDocumentParked(t *testing.T) {
 	arrive(t, "the compacted load", compacted.Update)
 }
 
-// parkedHistory is a stored log that parks an insert whose dependency was never stored and a
-// delete of an item the log does not hold, and the two updates it lacks: lost, which the insert
-// depends on, and gone, which inserted what the delete deletes.
 func parkedHistory(t *testing.T) (stored [][]byte, lost, gone []byte) {
 	t.Helper()
 	writer := crdt.New(crdt.WithClientID(7))
@@ -183,8 +202,6 @@ func parkedHistory(t *testing.T) (stored [][]byte, lost, gone []byte) {
 	return [][]byte{base, parkedInsert, parkedDelete}, lost, gone
 }
 
-// requireParkedArrive fails t unless state, a state of parkedHistory's log, shows the parked
-// insert and holds the parked delete once lost and gone arrive.
 func requireParkedArrive(t *testing.T, what string, state, lost, gone []byte) {
 	t.Helper()
 	doc := crdt.New()
@@ -250,8 +267,6 @@ func TestALogWithASkippedClockRangeFoldsIntoItsState(t *testing.T) {
 	}
 }
 
-// rawReading is a document's tree as ygo holds it - element names and attributes, text deltas with
-// their marks - and its margin records, schema or no schema.
 func rawReading(t *testing.T, doc *crdt.Doc) string {
 	t.Helper()
 	var reading strings.Builder
@@ -426,14 +441,6 @@ func TestALogTheFoldCannotApplyIsLoadedMergedAndKept(t *testing.T) {
 	}
 }
 
-// unfoldableHistory is a log whose updates park more items than a fold's pending queue holds: each
-// of its two later rows holds testPendingItems/2+1 inserts and depends on an insert no row holds,
-// so the fold parks both rows and refuses the second. It returns the rows and the writer that
-// wrote them, whose later updates a test appends to change the log.
-//
-// Its rows are built for testPendingItems, the queue a test shrinks a store or a service to
-// (shrinkPendingItems), which keeps them a few dozen items rather than the half million
-// maxUpdateItems takes: every test that stores them shrinks what folds them.
 func unfoldableHistory() ([][]byte, *crdt.Doc) {
 	writer := crdt.New(crdt.WithClientID(7))
 	text := writer.GetText("t")
@@ -453,17 +460,8 @@ func unfoldableHistory() ([][]byte, *crdt.Doc) {
 	return rows, writer
 }
 
-// testPendingItems is the pending queue shrinkPendingItems sets: small enough that a log the fold
-// cannot apply (unfoldableHistory) is a few dozen items, and far above what any other fixture of
-// the tests that shrink parks.
 const testPendingItems = 64
 
-// shrinkPendingItems lowers to testPendingItems the pending queue the decodes of service - its
-// rooms' loads, whose cap ygo reads from the server as each room loads, and the validateUpdate
-// they are compared with - and of versioned - its folds, their read-backs and the documents their
-// states decode into - take, and restores both when the test ends. Either may be nil. Call it
-// before anything decodes under them: before any room of service opens, and before any fixture
-// that parks more than testPendingItems is stored or read.
 func shrinkPendingItems(t *testing.T, service *Service, versioned *PgVersioned) {
 	t.Helper()
 	if service != nil {
@@ -521,7 +519,6 @@ type historyFixture struct {
 	update []byte
 }
 
-// readHistoryFixtures reads every pmdoc fixture's browser encoding (pmdoc/testdata/fixtures.json).
 func readHistoryFixtures(t *testing.T) []historyFixture {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "pmdoc", "testdata", "fixtures.json"))
@@ -544,8 +541,6 @@ func readHistoryFixtures(t *testing.T) []historyFixture {
 	return fixtures
 }
 
-// documentHistory is the stored log of a document that starts as initial and is rewritten into
-// other and back, as a room stores one: each update is what one transaction added since the last.
 func documentHistory(t *testing.T, initial, other []byte) [][]byte {
 	t.Helper()
 	server := crdt.New(crdt.WithClientID(1001))
@@ -566,7 +561,6 @@ func documentHistory(t *testing.T, initial, other []byte) [][]byte {
 	if err != nil {
 		t.Fatalf("read the other fixture: %v", err)
 	}
-	// The second client starts where the stored log does and writes into its first text.
 	browser := crdt.New(crdt.WithClientID(2002))
 	if err := crdt.ApplyUpdateV1(browser, initial, nil); err != nil {
 		t.Fatalf("open the second client: %v", err)
@@ -607,8 +601,6 @@ func documentHistory(t *testing.T, initial, other []byte) [][]byte {
 	return history
 }
 
-// documentReading is everything a reader of a document state sees: its markdown (or why it has
-// none), its whole tree with block ids and marks, and its margin records.
 type documentReading struct {
 	markdown string
 	tree     string
@@ -645,7 +637,6 @@ func readState(t *testing.T, what string, state []byte) documentReading {
 	return reading
 }
 
-// readMerged reads the state the whole of history makes when merged, every byte it inserted kept.
 func readMerged(t *testing.T, history [][]byte) documentReading {
 	t.Helper()
 	merged, err := crdt.MergeUpdatesV1(history...)

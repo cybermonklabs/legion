@@ -20,8 +20,6 @@ import (
 	"testing"
 )
 
-// maxStackEnv carries the cap, in bytes, to the child process the parent runs, which caps its
-// stacks at that value: a child run by hand with it set runs the body under the cap it names.
 const maxStackEnv = "ENVOY_TEST_MAX_STACK_BYTES"
 
 // Under runs body with every goroutine's stack capped at maxStackBytes.
@@ -52,15 +50,10 @@ func Under(t *testing.T, maxStackBytes int, body func(t *testing.T)) {
 	}
 }
 
-// hasVerdict reports whether output holds go test's verdict line for the test name. go test ends
-// that line with the test's duration, so a subtest's line, which carries name as a prefix, is not
-// the test's own.
 func hasVerdict(output, verdict, name string) bool {
 	return strings.Contains(output, "--- "+verdict+": "+name+" (")
 }
 
-// runPattern is the -test.run value naming exactly name: go test splits the pattern on "/" and
-// matches each part against one name of the test's path, so each part is anchored on its own.
 func runPattern(name string) string {
 	parts := strings.Split(name, "/")
 	for index, part := range parts {

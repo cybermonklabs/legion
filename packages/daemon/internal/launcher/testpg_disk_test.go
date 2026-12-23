@@ -67,6 +67,26 @@ func newPGDiskRig(t *testing.T) *pgDiskRig {
 	if err := os.Symlink(pgDiskScript(t), link); err != nil {
 		t.Fatal(err)
 	}
+	if os.Getenv("TEST_SRCDIR") != "" {
+		// Use the same locale data as the PostgreSQL service. The image script's charmap check
+		// still asks glibc. Only PostgreSQL's locale enumeration replaces the host's catalog.
+		bin := os.Getenv("PGBIN")
+		if bin == "" {
+			t.Fatal("the Bazel PostgreSQL server tool did not set PGBIN")
+		}
+		t.Setenv("LOCPATH", filepath.Join(bin, "..", "share", "locale"))
+		t.Setenv("TZ", "UTC")
+		const locale = `#!/bin/sh
+if [ "$#" -eq 1 ] && [ "$1" = "-a" ]; then
+    printf '%s\n' C C.utf8 en_US.utf8 POSIX
+else
+    exec /usr/bin/locale "$@"
+fi
+`
+		if err := os.WriteFile(filepath.Join(path, "locale"), []byte(locale), 0o555); err != nil {
+			t.Fatal(err)
+		}
+	}
 	t.Setenv("PATH", path+string(os.PathListSeparator)+os.Getenv("PATH"))
 	var missing []string
 	for _, program := range []string{"psql", "pg_isready", "flock"} {
@@ -196,7 +216,7 @@ func (r *pgDiskRig) checkInBackground(t *testing.T, free uint64) <-chan struct{}
 		defer close(checked)
 		r.check(free)
 	}()
-	t.Cleanup(func() { <-checked })
+	t.Cleanup(func() { testwait.Receive(t, "the disk check to return", checked) })
 	return checked
 }
 
@@ -972,7 +992,7 @@ func TestPGDiskTheLoopChecksTheDiskAtOnceAndAtEveryTick(t *testing.T) {
 	// The ticker goroutine is waited for before the cleanups above restore the interval and the
 	// disk's reader, so no read of either outlives this test.
 	done := serveTestPG(ctx, Config{RolesDir: rolesDir, TestPostgres: true, TestPostgresDisk: true}, &roleLog{stdout: log, stderr: log}, &pidGuard{})
-	t.Cleanup(func() { cancel(); <-done })
+	t.Cleanup(func() { cancel(); testwait.Receive(t, "serveTestPG's loop to return", done) })
 	if first := callLines(calls); len(first) == 0 || first[0] != "ensure unset unset unset\n" {
 		t.Fatalf("serveTestPG returned with the calls %q, want the plain ensure first", first)
 	}

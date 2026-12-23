@@ -26,7 +26,6 @@ func TestTheSecondNamedIssuersTokenOfAListedAudienceEnrolsAPod(t *testing.T) {
 	a.PublishKey(t, "cluster-key")
 	bKey := b.PublishKey(t, "cluster-key")
 	broker := startBroker(t, brokerOptions{Env: namedIssuersEnv(t, storetest.URL(t), bothIssuers(a, b),
-		// After namedIssuersEnv's own, one audience: os/exec keeps the last copy of a variable.
 		"BROKER_K8S_OIDC_AUDIENCE="+enrolmentAudience+" "+podAudienceOld,
 		"BROKER_SERVICE_LOGINS="+namedService+"="+namedDaemonB+"=b",
 	)})

@@ -1,10 +1,5 @@
 //go:build natslive
 
-// The context-record vectors, packages/contracts/fixtures/envoy-native/context-records.json, which
-// src/envoy-native-context-records.test.ts runs too: the keys of a context's records, the topic
-// digest, the head, sync and retirement-request subjects and the change codecs of the context
-// operation.
-
 package native_test
 
 import (
@@ -47,6 +42,15 @@ type contextKeyVector struct {
 	Staged          []contextPartKey `json:"staged"`
 }
 
+type sessionKeyVector struct {
+	Name                string `json:"name"`
+	SID                 string `json:"sid"`
+	SlotKey             string `json:"slot_key"`
+	SlotKeySubject      string `json:"slot_key_subject"`
+	ReadFenceKey        string `json:"read_fence_key"`
+	ReadFenceKeySubject string `json:"read_fence_key_subject"`
+}
+
 type contextPartRequestVector struct {
 	Name   string `json:"name"`
 	Body   string `json:"body"`
@@ -69,6 +73,12 @@ type contextRecordVectors struct {
 		SID  string `json:"sid"`
 		Ctx  string `json:"ctx"`
 	} `json:"key_refused"`
+	HeadSourceFilters []string           `json:"head_source_filters"`
+	SessionKeys       []sessionKeyVector `json:"session_keys"`
+	SessionKeyRefused []struct {
+		Name string `json:"name"`
+		SID  string `json:"sid"`
+	} `json:"session_key_refused"`
 	TopicRefused []struct {
 		Name  string `json:"name"`
 		Topic string `json:"topic"`
@@ -96,17 +106,63 @@ type contextRecordVectors struct {
 		Body string `json:"body"`
 	} `json:"part_request_refused"`
 	Manifests         []recordVector  `json:"manifests"`
+	ManifestOrders    []orderVector   `json:"manifest_orders"`
 	ManifestRefused   []refusedVector `json:"manifest_refused"`
 	PartAnswers       []recordVector  `json:"part_answers"`
 	PartAnswerRefused []refusedVector `json:"part_answer_refused"`
 	Refusals          []recordVector  `json:"refusals"`
 	RefusalRefused    []refusedVector `json:"refusal_refused"`
-	SourceLimit       struct {
+	Bindings          []recordVector  `json:"bindings"`
+	BindingOrders     []orderVector   `json:"binding_orders"`
+	BindingRefused    []refusedVector `json:"binding_refused"`
+	Challenges        []recordVector  `json:"challenges"`
+	ChallengeOrders   []orderVector   `json:"challenge_orders"`
+	ChallengeRefused  []refusedVector `json:"challenge_refused"`
+	Histories         []struct {
+		Name     string          `json:"name"`
+		Current  string          `json:"current"`
+		Restores historyRestores `json:"restores"`
+		History  string          `json:"history"`
+	} `json:"histories"`
+	HistoryRefused []struct {
+		Name     string          `json:"name"`
+		Current  string          `json:"current"`
+		Restores historyRestores `json:"restores"`
+	} `json:"history_refused"`
+	ChallengeRecordKeys []struct {
+		Name    string `json:"name"`
+		Binding string `json:"binding"`
+		Key     string `json:"key"`
+	} `json:"challenge_record_keys"`
+	SourceLimit struct {
 		SourcedHeadBytes    int `json:"sourced_head_bytes"`
 		HeaderBlockBytes    int `json:"header_block_bytes"`
 		SubjectBytes        int `json:"subject_bytes"`
 		SourceLimitMinBytes int `json:"source_limit_min_bytes"`
 	} `json:"source_limit"`
+}
+
+type orderVector struct {
+	Name      string `json:"name"`
+	Value     string `json:"value"`
+	Canonical string `json:"canonical"`
+}
+
+func pastMaximum(rows []refusedVector, maxBytes int) bool {
+	return slices.ContainsFunc(rows, func(row refusedVector) bool { return len(row.Value) == maxBytes+1 })
+}
+
+type historyRestores []struct {
+	StreamID        string `json:"stream_id"`
+	RestoredThrough uint64 `json:"restored_through"`
+}
+
+func (h historyRestores) native() []native.ContextHistoryRestore {
+	restores := make([]native.ContextHistoryRestore, len(h))
+	for i, restore := range h {
+		restores[i] = native.ContextHistoryRestore{StreamID: restore.StreamID, RestoredThrough: restore.RestoredThrough}
+	}
+	return restores
 }
 
 func readContextRecordVectors(t *testing.T) contextRecordVectors {
@@ -116,17 +172,12 @@ func readContextRecordVectors(t *testing.T) contextRecordVectors {
 	return vectors
 }
 
-// decimalToken is a part index as a key writes it: decimal with no leading zero.
 var decimalToken = regexp.MustCompile(`^(0|[1-9][0-9]*)$`)
 
-// contextChange is the change id the key builders' refusals are tried with.
 const contextChange = "5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5"
 
-// contextOfVectors is a context id the key builders' refusals are tried with.
 const contextOfVectors = "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
 
-// partIndex is a vector's part index as the builders' uint64, false where no uint64 holds it (a
-// negative index or a fraction), which the Go builders' type refuses.
 func partIndex(part float64) (uint64, bool) {
 	if part < 0 || part != math.Trunc(part) || part >= math.Exp2(64) {
 		return 0, false
@@ -134,7 +185,6 @@ func partIndex(part float64) (uint64, bool) {
 	return uint64(part), true
 }
 
-// contextSubjectBuilders are the Go twins of the subject builders the vectors name.
 var contextSubjectBuilders = map[string]func(args []any) (string, error){
 	"contextSubject":     twoTexts(native.ContextSubject),
 	"contextSyncSubject": func([]any) (string, error) { return native.ContextSyncSubject, nil },
@@ -330,6 +380,97 @@ func TestContextRecordKeyVectors(t *testing.T) {
 	}
 }
 
+func filterTakes(pattern, subject string) bool {
+	want, got := strings.Split(pattern, "."), strings.Split(subject, ".")
+	for i, token := range want {
+		if token == ">" {
+			return len(got) > i
+		}
+		if i >= len(got) || (token != "*" && token != got[i]) {
+			return false
+		}
+	}
+	return len(want) == len(got)
+}
+
+// A session's slot key s.<sid> and read-fence key r.<sid> are their vectors at a one-byte, a
+// 254-byte and a bound-length session id. Neither is taken by a filter of the head source, which
+// takes every head key and the sync key, so the source of the bucket into ENVOY_NOTIFICATIONS
+// stores neither; each is shorter than the session's head key, so neither moves the native
+// session-id bound; and each builder refuses a session id a byte past the bound.
+func TestContextSlotAndFenceKeyVectors(t *testing.T) {
+	t.Parallel()
+	vectors := readContextRecordVectors(t)
+	atLeast(t, "session keys", len(vectors.SessionKeys), 4)
+	atLeast(t, "session key refusals", len(vectors.SessionKeyRefused), 3)
+	headSourceTakes := func(subject string) bool {
+		return slices.ContainsFunc(vectors.HeadSourceFilters, func(filter string) bool { return filterTakes(filter, subject) })
+	}
+	heads := []string{native.ContextSyncKeySubject}
+	for _, row := range vectors.Keys {
+		heads = append(heads, row.HeadKeySubject)
+	}
+	for _, subject := range heads {
+		if !headSourceTakes(subject) {
+			t.Errorf("no head source filter of %q takes %q", vectors.HeadSourceFilters, subject)
+		}
+	}
+	var sessionBytes []int
+	for _, row := range vectors.SessionKeys {
+		got := sessionKeyVector{Name: row.Name, SID: row.SID}
+		var errs []error
+		collect := func(value string, err error) string {
+			errs = append(errs, err)
+			return value
+		}
+		got.SlotKey = collect(native.ContextSlotKey(row.SID))
+		got.SlotKeySubject = collect(native.ContextSlotKeySubject(row.SID))
+		got.ReadFenceKey = collect(native.ContextReadFenceKey(row.SID))
+		got.ReadFenceKeySubject = collect(native.ContextReadFenceKeySubject(row.SID))
+		headKey := collect(native.ContextHeadKey(row.SID, contextOfVectors))
+		for _, err := range errs {
+			if err != nil {
+				t.Errorf("%s: %v", row.Name, err)
+			}
+		}
+		if got != row {
+			t.Errorf("%s: the keys are\n%+v,\nwant\n%+v", row.Name, got, row)
+		}
+		for _, subject := range []string{row.SlotKeySubject, row.ReadFenceKeySubject} {
+			if headSourceTakes(subject) {
+				t.Errorf("%s: a head source filter of %q takes %q", row.Name, vectors.HeadSourceFilters, subject)
+			}
+		}
+		if len(row.SlotKey) >= len(headKey) || len(row.ReadFenceKey) >= len(headKey) {
+			t.Errorf("%s: the slot key is %d bytes and the read-fence key %d; want each shorter than the head key's %d", row.Name, len(row.SlotKey), len(row.ReadFenceKey), len(headKey))
+		}
+		sessionBytes = append(sessionBytes, len(row.SID))
+	}
+	for _, want := range []int{1, 254, native.NativeSessionIDMaxBytes} {
+		if !slices.Contains(sessionBytes, want) {
+			t.Errorf("the session key vectors hold no session id of %d bytes", want)
+		}
+	}
+
+	pastTheBound := false
+	for _, row := range vectors.SessionKeyRefused {
+		pastTheBound = pastTheBound || len(row.SID) == native.NativeSessionIDMaxBytes+1
+		for name, build := range map[string]func(string) (string, error){
+			"ContextSlotKey":             native.ContextSlotKey,
+			"ContextSlotKeySubject":      native.ContextSlotKeySubject,
+			"ContextReadFenceKey":        native.ContextReadFenceKey,
+			"ContextReadFenceKeySubject": native.ContextReadFenceKeySubject,
+		} {
+			if got, err := build(row.SID); err == nil {
+				t.Errorf("%s: %s = %q, want a refusal", row.Name, name, got)
+			}
+		}
+	}
+	if !pastTheBound {
+		t.Errorf("the session key refusals hold no session id a byte past NativeSessionIDMaxBytes")
+	}
+}
+
 func commitAnswerFields(a native.ContextCommitAnswer) map[string]any {
 	return map[string]any{
 		"change":              a.Change,
@@ -345,14 +486,47 @@ func manifestFields(m native.ContextManifest) map[string]any {
 	for i, topic := range m.Topics {
 		topics[i] = map[string]any{"t": topic.Digest, "f": topic.Follows}
 	}
-	return map[string]any{"change": m.Change, "kind": m.Kind, "topics": topics, "parts": float64(m.Parts)}
+	fields := map[string]any{"change": m.Change, "kind": m.Kind, "topics": topics, "parts": float64(m.Parts)}
+	if m.Acknowledges != nil {
+		fields["acknowledges"] = bindingFields(*m.Acknowledges)
+	}
+	return fields
+}
+
+const bindingTimeLayout = "2006-01-02T15:04:05.000000000Z07:00"
+
+func bindingFields(b native.ContextBinding) map[string]any {
+	fields := map[string]any{
+		"context":    b.Context,
+		"generation": b.Generation,
+		"revision":   float64(b.Revision),
+		"state":      b.State,
+		"history":    b.History,
+		"reason":     b.Reason,
+		"at":         b.At.UTC().Format(bindingTimeLayout),
+	}
+	if b.Retirement != nil {
+		fields["retirement"] = map[string]any{"seq": float64(b.Retirement.Seq), "stream": b.Retirement.Stream}
+	}
+	return fields
+}
+
+func challengeFields(a native.ContextChallenge) map[string]any {
+	fields := map[string]any{"change": a.Change, "challenge": bindingFields(a.Challenge)}
+	if !a.GenerationSeen.IsZero() {
+		fields["generation_seen"] = a.GenerationSeen.UTC().Format(bindingTimeLayout)
+	}
+	return fields
 }
 
 // Each change codec writes its vector's bytes from its record and reads its record back from them:
 // a commit answer naming registration_seq and registration_stream, a part request whose items give
 // back their bytes unchanged (one of them no UTF-8 text), a manifest of each kind, a part answer and
-// a refusal answer of each of the nine words, retired and unknown among them; and each refused
-// vector is refused, for its reason where it names one, a body that is not UTF-8 among them.
+// a refusal answer of each of the nine words, retired and unknown among them; a manifest padded
+// with white space to exactly ContextManifestMaxBytes, or its acknowledges to the binding's
+// maximum, decodes to the record its canonical text encodes; and each refused vector is refused,
+// for its reason where it names one, a body that is not UTF-8 and a manifest a byte past its
+// maximum among them.
 func TestContextChangeCodecVectors(t *testing.T) {
 	t.Parallel()
 	vectors := readContextRecordVectors(t)
@@ -360,8 +534,9 @@ func TestContextChangeCodecVectors(t *testing.T) {
 	atLeast(t, "commit answer refusals", len(vectors.CommitAnswerRefuse), 22)
 	atLeast(t, "part requests", len(vectors.PartRequests), 4)
 	atLeast(t, "part request refusals", len(vectors.PartRequestRefused), 14)
-	atLeast(t, "manifests", len(vectors.Manifests), 4)
-	atLeast(t, "manifest refusals", len(vectors.ManifestRefused), 15)
+	atLeast(t, "manifests", len(vectors.Manifests), 5)
+	atLeast(t, "manifest orders", len(vectors.ManifestOrders), 2)
+	atLeast(t, "manifest refusals", len(vectors.ManifestRefused), 23)
 	atLeast(t, "part answers", len(vectors.PartAnswers), 2)
 	atLeast(t, "part answer refusals", len(vectors.PartAnswerRefused), 5)
 	atLeast(t, "refusal answers", len(vectors.Refusals), 9)
@@ -400,6 +575,15 @@ func TestContextChangeCodecVectors(t *testing.T) {
 			t.Errorf("no manifest vector of the kind %s", kind)
 		}
 	}
+	manifestAtMaximum := false
+	for _, row := range vectors.ManifestOrders {
+		manifestAtMaximum = manifestAtMaximum || len(row.Value) == native.ContextManifestMaxBytes
+		m, err := native.DecodeContextManifest([]byte(row.Value))
+		encoded, encodeErr := native.EncodeContextManifest(m)
+		if err != nil || encodeErr != nil || row.Value == row.Canonical || string(encoded) != row.Canonical {
+			t.Errorf("%s: decoded and encoded again to %s (%v, %v), want %s", row.Name, encoded, err, encodeErr, row.Canonical)
+		}
+	}
 	for _, row := range vectors.PartAnswers {
 		a, err := native.DecodeContextPartAnswer([]byte(row.Value))
 		if err != nil {
@@ -428,8 +612,6 @@ func TestContextChangeCodecVectors(t *testing.T) {
 		}
 		words = append(words, a.Refused)
 	}
-	// The spec's words, written here as it writes them, so that a word gone from the generated list
-	// fails this run rather than its build.
 	if want := []string{"too_many_topics", "too_many_contexts", "transfer_pending", "unavailable", "text_missing", "authority_missing", "authority_mismatch", "retired", "unknown"}; !slices.Equal(words, want) {
 		t.Errorf("the refusal answers name %q, want each of %q", words, want)
 	}
@@ -489,12 +671,179 @@ func TestContextChangeCodecVectors(t *testing.T) {
 	if !slices.ContainsFunc(vectors.ManifestRefused, func(row refusedVector) bool { return row.Name == "a manifest of another kind" }) {
 		t.Errorf("no manifest refusal of another kind")
 	}
+	if !manifestAtMaximum || !pastMaximum(vectors.ManifestRefused, native.ContextManifestMaxBytes) {
+		t.Errorf("the manifest vectors do not hold both a manifest of ContextManifestMaxBytes bytes and one a byte longer")
+	}
 }
 
-// longestTime is a time whose canonical text is the longest, nine fractional digits.
+// TestContextChallengeVectors runs the binding and challenge answer vectors, which
+// src/envoy-native-context-records.test.ts runs too: each encodes to its value from its record and
+// decodes back to its record, a retired binding with its retirement's pair and an unknown one with
+// none, an answer with and without generation_seen; each decodes from its members in any order, or
+// padded with white space to exactly its maximum (a binding in a challenge answer to the
+// binding's), to the record its canonical text encodes; and each refused vector is refused, for its
+// reason where it names one, each form a byte past its maximum among them.
+func TestContextChallengeVectors(t *testing.T) {
+	t.Parallel()
+	vectors := readContextRecordVectors(t)
+	atLeast(t, "bindings", len(vectors.Bindings), 2)
+	atLeast(t, "binding orders", len(vectors.BindingOrders), 3)
+	atLeast(t, "binding refusals", len(vectors.BindingRefused), 28)
+	atLeast(t, "challenges", len(vectors.Challenges), 2)
+	atLeast(t, "challenge orders", len(vectors.ChallengeOrders), 3)
+	atLeast(t, "challenge refusals", len(vectors.ChallengeRefused), 12)
+
+	var reasons []string
+	for _, row := range vectors.Bindings {
+		b, err := native.DecodeContextBinding([]byte(row.Value))
+		if err != nil {
+			t.Errorf("%s: DecodeContextBinding = %v", row.Name, err)
+			continue
+		}
+		if got, want := bindingFields(b), fields(t, row.Record); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: decoded %v, want %v", row.Name, got, want)
+		}
+		if encoded, err := native.EncodeContextBinding(b); err != nil || string(encoded) != row.Value {
+			t.Errorf("%s: EncodeContextBinding = %s, %v; want %s", row.Name, encoded, err, row.Value)
+		}
+		reasons = append(reasons, b.Reason)
+	}
+	if want := []string{"retired", "unknown"}; !slices.Equal(reasons, want) {
+		t.Errorf("the bindings name the reasons %q, want %q", reasons, want)
+	}
+	for _, row := range vectors.Challenges {
+		a, err := native.DecodeContextChallenge([]byte(row.Value))
+		if err != nil {
+			t.Errorf("%s: DecodeContextChallenge = %v", row.Name, err)
+			continue
+		}
+		if got, want := challengeFields(a), fields(t, row.Record); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: decoded %v, want %v", row.Name, got, want)
+		}
+		if encoded, err := native.EncodeContextChallenge(a); err != nil || string(encoded) != row.Value {
+			t.Errorf("%s: EncodeContextChallenge = %s, %v; want %s", row.Name, encoded, err, row.Value)
+		}
+	}
+	var bindingAtMaximum, challengeAtMaximum bool
+	for _, row := range vectors.BindingOrders {
+		bindingAtMaximum = bindingAtMaximum || len(row.Value) == native.ContextBindingMaxBytes
+		b, err := native.DecodeContextBinding([]byte(row.Value))
+		encoded, encodeErr := native.EncodeContextBinding(b)
+		if err != nil || encodeErr != nil || row.Value == row.Canonical || string(encoded) != row.Canonical {
+			t.Errorf("%s: decoded and encoded again to %s (%v, %v), want %s", row.Name, encoded, err, encodeErr, row.Canonical)
+		}
+	}
+	for _, row := range vectors.ChallengeOrders {
+		challengeAtMaximum = challengeAtMaximum || len(row.Value) == native.ContextChallengeMaxBytes
+		a, err := native.DecodeContextChallenge([]byte(row.Value))
+		encoded, encodeErr := native.EncodeContextChallenge(a)
+		if err != nil || encodeErr != nil || row.Value == row.Canonical || string(encoded) != row.Canonical {
+			t.Errorf("%s: decoded and encoded again to %s (%v, %v), want %s", row.Name, encoded, err, encodeErr, row.Canonical)
+		}
+	}
+	for form, rows := range map[string][]refusedVector{"binding": vectors.BindingRefused, "challenge answer": vectors.ChallengeRefused} {
+		for _, row := range rows {
+			var err error
+			if form == "binding" {
+				_, err = native.DecodeContextBinding(row.body())
+			} else {
+				_, err = native.DecodeContextChallenge(row.body())
+			}
+			if !refusedFor(err, row.Reason) {
+				t.Errorf("%s %s: decoded (%v), want a refusal %s", form, row.Name, err, row.Reason)
+			}
+		}
+	}
+	if !bindingAtMaximum || !pastMaximum(vectors.BindingRefused, native.ContextBindingMaxBytes) {
+		t.Errorf("the binding vectors do not hold both a binding of ContextBindingMaxBytes bytes and one a byte longer")
+	}
+	if !challengeAtMaximum || !pastMaximum(vectors.ChallengeRefused, native.ContextChallengeMaxBytes) {
+		t.Errorf("the challenge vectors do not hold both a challenge answer of ContextChallengeMaxBytes bytes and one a byte longer")
+	}
+}
+
+// TestContextHistoryVectors runs the history vectors: each history is the length-prefixed digest
+// of ContextHistoryTag over the current identity and each restore's identity and restored_through
+// in chain order, every vector's another, and an identity that is no stream identity or a
+// restored_through past JSONSequenceMax is refused.
+func TestContextHistoryVectors(t *testing.T) {
+	t.Parallel()
+	vectors := readContextRecordVectors(t)
+	atLeast(t, "histories", len(vectors.Histories), 6)
+	atLeast(t, "history refusals", len(vectors.HistoryRefused), 3)
+	seen := map[string]string{}
+	for _, row := range vectors.Histories {
+		history, err := native.ContextHistory(row.Current, row.Restores.native())
+		if err != nil || history != row.History {
+			t.Errorf("%s: ContextHistory = %s (%v), want %s", row.Name, history, err, row.History)
+		}
+		if other, taken := seen[row.History]; taken {
+			t.Errorf("%s and %s share the history %s", other, row.Name, row.History)
+		}
+		seen[row.History] = row.Name
+	}
+	for _, row := range vectors.HistoryRefused {
+		if history, err := native.ContextHistory(row.Current, row.Restores.native()); err == nil {
+			t.Errorf("%s: ContextHistory = %s, want a refusal", row.Name, history)
+		}
+	}
+}
+
+// TestGapChallengeRecordKeyVectors runs the record keys of the challenge form: a challenge's report
+// is keyed by its binding's canonical text, at included, so a binding decoded from its members in
+// any order gives the canonical text's key, and a binding read a nanosecond later or against
+// another history another key.
+func TestGapChallengeRecordKeyVectors(t *testing.T) {
+	t.Parallel()
+	vectors := readContextRecordVectors(t)
+	atLeast(t, "challenge record keys", len(vectors.ChallengeRecordKeys), 5)
+	keyOf := map[string]string{}
+	for _, row := range vectors.ChallengeRecordKeys {
+		b, err := native.DecodeContextBinding([]byte(row.Binding))
+		if err != nil {
+			t.Errorf("%s: DecodeContextBinding = %v", row.Name, err)
+			continue
+		}
+		key, err := native.GapChallengeRecordKey(b)
+		if err != nil || key != row.Key {
+			t.Errorf("%s: GapChallengeRecordKey = %s (%v), want %s", row.Name, key, err, row.Key)
+		}
+		canonical, err := native.EncodeContextBinding(b)
+		if err != nil {
+			t.Fatalf("%s: EncodeContextBinding = %v", row.Name, err)
+		}
+		if other, seen := keyOf[string(canonical)]; seen && other != row.Key {
+			t.Errorf("%s: key %s, while the same canonical binding has %s", row.Name, row.Key, other)
+		}
+		keyOf[string(canonical)] = row.Key
+	}
+	owners := map[string]bool{}
+	for _, key := range keyOf {
+		if owners[key] {
+			t.Errorf("two canonical bindings share the key %s", key)
+		}
+		owners[key] = true
+	}
+	if len(keyOf) >= len(vectors.ChallengeRecordKeys) {
+		t.Errorf("no vector decodes from another order to a binding another vector holds")
+	}
+}
+
+func largestBinding() native.ContextBinding {
+	return native.ContextBinding{
+		Context:    strings.Repeat("f", 64),
+		Generation: strings.Repeat("s", 64),
+		Revision:   native.JSONSequenceMax,
+		State:      strings.Repeat("f", 64),
+		History:    strings.Repeat("f", 64),
+		Reason:     native.ContextChallengeRetired,
+		Retirement: &native.ContextRetirementPair{Seq: native.JSONSequenceMax, Stream: strings.Repeat("s", 64)},
+		At:         longestTime,
+	}
+}
+
 var longestTime = time.Date(2026, 12, 12, 15, 4, 5, 123456789, time.UTC)
 
-// contextManifestTopics is count distinct topic digests, each not followed, the longer boolean.
 func contextManifestTopics(t *testing.T, count int) []native.ContextManifestTopic {
 	t.Helper()
 	topics := make([]native.ContextManifestTopic, count)
@@ -508,8 +857,6 @@ func contextManifestTopics(t *testing.T, count int) []native.ContextManifestTopi
 	return topics
 }
 
-// filledContextItems is staged authority parts that fill a part request body to exactly bodyBytes
-// bytes: a version byte, a 32-character change id and two items of 17 bytes before their bytes.
 func filledContextItems(bodyBytes int) []native.ContextPartItem {
 	const first = 262_144
 	return []native.ContextPartItem{
@@ -520,11 +867,15 @@ func filledContextItems(bodyBytes int) []native.ContextPartItem {
 
 // The largest legal case of each form, built with the real encoders, fits its stated maximum, and
 // each encoder refuses a value past it: a number past JSONSequenceMax, a body a byte past
-// ContextPartRequestMaxBytes and a manifest of one topic more than ContextManifestMaxTopics.
+// ContextPartRequestMaxBytes and a manifest of one topic more than ContextManifestMaxTopics. The
+// binding at 509 bytes, the challenge answer at 624 and the manifest that acknowledges it at 43,130
+// are the largest with 16-digit numbers, within the declared 517, 632 and 43,144, which count
+// 20-digit numbers. The binding_orders, challenge_orders and manifest_orders vectors reach each
+// maximum exactly with white space.
 func TestContextChangeCodecSizes(t *testing.T) {
 	t.Parallel()
-	maxima := []int{native.ContextCommitAnswerMaxBytes, native.ContextPartRequestMaxBytes, native.ContextManifestMaxBytes, native.ContextManifestMaxTopics, native.ContextPartAnswerMaxBytes, native.ContextRefusalMaxBytes}
-	if want := []int{293, 524288, 42609, 512, 81, 120}; !slices.Equal(maxima, want) {
+	maxima := []int{native.ContextCommitAnswerMaxBytes, native.ContextBindingMaxBytes, native.ContextChallengeMaxBytes, native.ContextPartRequestMaxBytes, native.ContextManifestMaxBytes, native.ContextManifestMaxTopics, native.ContextPartAnswerMaxBytes, native.ContextRefusalMaxBytes}
+	if want := []int{293, 517, 632, 524288, 43144, 512, 81, 120}; !slices.Equal(maxima, want) {
 		t.Fatalf("the context operation's maxima are %v, want %v", maxima, want)
 	}
 	commit, err := native.EncodeContextCommitAnswer(native.ContextCommitAnswer{
@@ -543,14 +894,24 @@ func TestContextChangeCodecSizes(t *testing.T) {
 	} else if r, err := native.DecodeContextPartRequest(body); err != nil || len(r.Items) != 2 {
 		t.Errorf("the largest part request body decodes to %d items, %v", len(r.Items), err)
 	}
+	largest := largestBinding()
 	manifest, err := native.EncodeContextManifest(native.ContextManifest{
-		Change: contextChange,
-		Kind:   native.ContextChangeRegistration,
-		Topics: contextManifestTopics(t, native.ContextManifestMaxTopics),
-		Parts:  native.JSONSequenceMax,
+		Change:       contextChange,
+		Kind:         native.ContextChangeRegistration,
+		Topics:       contextManifestTopics(t, native.ContextManifestMaxTopics),
+		Parts:        native.JSONSequenceMax,
+		Acknowledges: &largest,
 	})
-	if err != nil || len(manifest) > native.ContextManifestMaxBytes {
-		t.Errorf("the largest manifest is %d bytes (%v), want at most %d", len(manifest), err, native.ContextManifestMaxBytes)
+	if err != nil || len(manifest) > native.ContextManifestMaxBytes || len(manifest) != 43_130 {
+		t.Errorf("the largest manifest is %d bytes (%v), want 43,130, at most %d", len(manifest), err, native.ContextManifestMaxBytes)
+	}
+	binding, err := native.EncodeContextBinding(largest)
+	if err != nil || len(binding) > native.ContextBindingMaxBytes || len(binding) != 509 {
+		t.Errorf("the largest binding is %d bytes (%v), want 509, at most %d", len(binding), err, native.ContextBindingMaxBytes)
+	}
+	challenge, err := native.EncodeContextChallenge(native.ContextChallenge{Change: contextChange, Challenge: largest, GenerationSeen: longestTime})
+	if err != nil || len(challenge) > native.ContextChallengeMaxBytes || len(challenge) != 624 {
+		t.Errorf("the largest challenge answer is %d bytes (%v), want 624, at most %d", len(challenge), err, native.ContextChallengeMaxBytes)
 	}
 	partAnswer, err := native.EncodeContextPartAnswer(native.ContextPartAnswer{Change: contextChange, Stored: native.JSONSequenceMax})
 	if err != nil || len(partAnswer) > native.ContextPartAnswerMaxBytes {
@@ -580,6 +941,21 @@ func TestContextChangeCodecSizes(t *testing.T) {
 		},
 		"a refusal's retry interval past JSONSequenceMax": func() ([]byte, error) {
 			return native.EncodeContextRefusal(native.ContextRefusal{Change: contextChange, Refused: native.ContextRefusalUnavailable, RetryAfterMs: past})
+		},
+		"a binding's revision past JSONSequenceMax": func() ([]byte, error) {
+			over := largestBinding()
+			over.Revision = past
+			return native.EncodeContextBinding(over)
+		},
+		"a challenge answer whose binding's retirement is past JSONSequenceMax": func() ([]byte, error) {
+			over := largestBinding()
+			over.Retirement.Seq = past
+			return native.EncodeContextChallenge(native.ContextChallenge{Change: contextChange, Challenge: over})
+		},
+		"an unknown binding that names a retirement": func() ([]byte, error) {
+			over := largestBinding()
+			over.Reason = native.ContextChallengeUnknown
+			return native.EncodeContextBinding(over)
 		},
 	}
 	for name, encode := range pastTheMaximum {

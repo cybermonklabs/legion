@@ -1,13 +1,15 @@
 package main
 
 import (
+	"context"
 	"log/slog"
-	"os"
 
+	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
@@ -34,16 +36,20 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		slog.Info("dispatch: NATS publisher disabled")
 	} else {
 		var err error
-		natsClient, err = bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName("dispatch"))...)
+		options := serverClient(bus.WithEnvironment(env.lookup), bus.WithName("dispatch"))
+		if boot.StreamKeepPeriod > 0 {
+			options = append(options, bus.WithKeepInterval(boot.StreamKeepPeriod))
+		}
+		natsClient, err = bus.Connect(envoyConfig.Envoy.NatsURLs, options...)
 		if err != nil {
 			slog.Error("dispatch: connect NATS", "error", err)
-			os.Exit(1)
+			state.exitBoot()
 		}
 		clk, logger := clock.Real(), slog.Default()
 		streamState := checkStreamAtStart(state.ctx, natsClient, clk, logger)
 		if streamState == streamMissing {
 			natsClient.Close()
-			os.Exit(1)
+			state.exitBoot()
 		}
 		closeNATS = func() { closeNATSOnExit("publisher", natsClient.Close) }
 		presence = newStreamPresence(streamState)
@@ -55,7 +61,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	// start before any port binds. It still binds before migrations and the rest of boot.
 	if _, err := startPprof(state.ctx, boot.PprofAddr); err != nil {
 		slog.Error("dispatch: pprof", "error", err)
-		os.Exit(1)
+		state.exitBoot()
 	}
 
 	// The live agent conversation relay takes a connection of its own: a viewer's core
@@ -74,7 +80,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		streamConn, err := bus.Dial("dispatch-agent-stream", envoyConfig.Envoy.NatsURLs, env.lookup, serverBus()...)
 		if err != nil {
 			slog.Error("dispatch: connect the agent conversation relay", "error", err)
-			os.Exit(1)
+			state.exitBoot()
 		}
 		closeStream = func() { closeNATSOnExit("agent-stream", streamConn.Close) }
 		agentStream = agentstream.NewNATS(streamConn)
@@ -119,4 +125,20 @@ func serverClient(extra ...bus.ConnectOption) []bus.ConnectOption {
 		extra = append(extra, option)
 	}
 	return extra
+}
+
+// busGitHubRate is client's github_rate publish (bus.Client.PublishGithubRate) as a
+// githubRateStore, the store of Dispatch's github_rate messages.
+func busGitHubRate(client *bus.Client) githubRateStore {
+	return func(ctx context.Context, envelope listenerwire.Envelope) (bool, error) {
+		ack, err := client.PublishGithubRate(ctx, envelope)
+		return ack.Duplicate, err
+	}
+}
+
+// busGitHubRateReady is client's check that ClickHouse's durable reads the github_rate lane
+// (bus.Client.ClickHouseDurableReads), which each pass of Dispatch's github_rate messages waits
+// for (githubrateevents.Config.Ready).
+func busGitHubRateReady(client *bus.Client) githubrateevents.Ready {
+	return client.ClickHouseDurableReads
 }

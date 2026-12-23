@@ -36,13 +36,8 @@ import (
 	"time"
 )
 
-// timeoutWords is net/http's own text for a handshake its transport's TLSHandshakeTimeout ended
-// (its unexported tlsHandshakeTimeoutError), which no other error of the standard library says.
 const timeoutWords = "net/http: TLS handshake timeout"
 
-// canceledWords is net/http's own text for a request it canceled, and the start of its text for
-// one canceled while it waited for a connection: its errRequestCanceled and
-// errRequestCanceledConn, which it exports no value for.
 const canceledWords = "net/http: request canceled"
 
 // IsTimeout reports whether err is a TLS handshake timeout: err, or an error it wraps (through
@@ -57,7 +52,6 @@ func IsTimeout(err error) bool {
 	return strings.HasSuffix(err.Error(), ": "+timeoutWords) || holdsWords(err)
 }
 
-// holdsWords reports whether err or an error down its chain reads exactly timeoutWords.
 func holdsWords(err error) bool {
 	for err != nil {
 		if err.Error() == timeoutWords {
@@ -99,7 +93,6 @@ func HostInLine(text string) (string, bool) {
 	return "", false
 }
 
-// lineHost is HostInLine for one line.
 func lineHost(line string) (string, bool) {
 	rest, ok := strings.CutSuffix(line, ": "+timeoutWords)
 	if !ok {
@@ -123,8 +116,6 @@ func lineHost(line string) (string, bool) {
 	return parsed.Host, true
 }
 
-// methodWord reports whether word is a method as *url.Error writes one: a capital and then lower
-// case (`Get`, `Post`).
 func methodWord(word string) bool {
 	if word == "" || word[0] < 'A' || word[0] > 'Z' {
 		return false
@@ -137,11 +128,6 @@ func methodWord(word string) bool {
 	return true
 }
 
-// plainHost reports whether host is a host and port a record may print as it stands and probe:
-// not empty, at most 261 bytes (a name of 255 and a port), and letters, digits and `.-_:[]%` alone,
-// which a DNS name, an IPv4 address, a bracketed IPv6 address with its zone and a port are made
-// of. A host holding anything else, a space, a quote, a `/`, `@`, `?` or `#`, is none, so no host
-// can add a field to a line or another part to the URL the probes ask.
 func plainHost(host string) bool {
 	if host == "" || len(host) > 261 {
 		return false
@@ -185,23 +171,8 @@ func (t *transport) RoundTrip(request *http.Request) (*http.Response, error) {
 	return response, clientTimeout(request, err)
 }
 
-// cancelGrace is how long clientTimeout waits, once a request's deadline has passed, for
-// http.Client's own timer to close the request's Cancel at that deadline.
 const cancelGrace = 50 * time.Millisecond
 
-// clientTimeout is the error RoundTrip hands back for base's err on request: where base ended
-// request at http.Client's own Timeout, the error that client meets over base itself, and err
-// otherwise. For a RoundTripper that is not its own *http.Transport, the client's setRequestCancel
-// sets the deadline of request's context and also request's Cancel, a channel its own timer closes
-// at the same deadline once it has marked the call timed out, and base answers whichever it meets
-// first; the client adds ` (Client.Timeout exceeded while awaiting headers)` only to a call it has
-// marked. Over base itself the client sets the deadline alone, and the call fails with `context
-// deadline exceeded (Client.Timeout exceeded while awaiting headers)`, the one text of a client's
-// Timeout that redact's contextEnd takes as a context's end. So where err is base's `net/http:
-// request canceled` (canceledWords) or a context.DeadlineExceeded, request's Cancel is not nil and
-// its context's deadline has passed, clientTimeout waits up to cancelGrace for Cancel to close, and
-// once it is closed hands back a request canceled as context.DeadlineExceeded. Any other err, and
-// an err whose Cancel is still open after cancelGrace, is err.
 func clientTimeout(request *http.Request, err error) error {
 	canceled := err != nil && strings.HasPrefix(err.Error(), canceledWords)
 	if (!canceled && !errors.Is(err, context.DeadlineExceeded)) || request.Cancel == nil {

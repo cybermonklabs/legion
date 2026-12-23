@@ -75,10 +75,6 @@ func stillOpen(t *testing.T, pool *pgxpool.Pool, key string, want phase.Phase, a
 	}
 }
 
-// closedDone fails the test unless the merge of key's set moved key to its close after after: since
-// dispatch://INFRA-5580 a merge that nothing of the issue's set holds stands the issue in verifying,
-// with the status testing, where its close waits for the read of its checks (closeMerged), and
-// writes no done; closedAtRead makes that read.
 func closedDone(t *testing.T, pool *pgxpool.Pool, key, after string) {
 	t.Helper()
 	if got := storedIssue(t, pool, key); got.Phase != phase.Verifying || got.Status != "testing" {
@@ -91,10 +87,6 @@ func closedDone(t *testing.T, pool *pgxpool.Pool, key, after string) {
 	}
 }
 
-// readTheChecks applies the outbox's read of key's checks after its newest entry into verifying:
-// its Verification document holds no check and Dispatch lists no child, so the read decides
-// nothing but what else the close waits for, and opens the production check where the project
-// runs one (openCheckAtRead).
 func readTheChecks(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result, key string) {
 	t.Helper()
 	issue := storedIssue(t, pool, key)
@@ -106,8 +98,6 @@ func readTheChecks(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.F
 		ReadAt: wait.Entered.Add(time.Second), Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: key}}}))
 }
 
-// closedAtRead fails the test unless key, in verifying, closes done at the read of its checks
-// (readTheChecks): nothing else holds its close after after.
 func closedAtRead(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result, key, after string) {
 	t.Helper()
 	closedDone(t, pool, key, after)
@@ -209,10 +199,9 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 		mustSpend(t, "the merge of "+linkedPR, apply("merged-6990", deployMerged))
 		mustSpend(t, "the merge of #42", apply("merged-42", ownMergedFact()))
 		stillOpen(t, pool, root.Key, phase.Verifying, "the merge of #42")
-		if told := noticesOf(t, pool, root.Key, "close-waits"); !slices.ContainsFunc(told, func(n record.Notice) bool {
-			return strings.Contains(n.Reason, "beneath it:\n- "+child.Key)
-		}) {
-			t.Fatalf("after the merge of #42 the close-waits notices are %+v, want one that says the close waits for %s", told, child.Key)
+		wait, err := storedWaitOf(storedIssue(t, pool, root.Key))
+		if err != nil || !slices.ContainsFunc(wait.Beneath, func(held record.WaitIssue) bool { return held.Key == child.Key }) {
+			t.Fatalf("after the merge of #42 the stored wait is %+v, %v; want it to hold on %s", wait, err, child.Key)
 		}
 		mustSpend(t, child.Key+" leaves", apply("child-done", intake.DispatchIssue{Key: child.Key, Parent: root.Key, ResolvedRepo: "sjawhar/legion",
 			Seq: 2, Type: "issue.closed", Status: "done", Title: child.Title, Rank: "V"}))
@@ -310,9 +299,6 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 		}
 	})
 
-	// In a project that checks production, the held merge opens no check while the member is in
-	// the workflow (dispatch://INFRA-5910 D6), so the linger's close has no check of it to wait on
-	// (checksTheLingerWaitsOn) and hands the member over.
 	t.Run("a member of a lingering tree whose held merge opens no check, and the linger's expiry", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
@@ -492,4 +478,69 @@ func TestAPullRequestACorrectionLeftIsInNoViewAndHoldsNoClose(t *testing.T) {
 
 	mustSpend(t, "the merge of #42", applyFacts(t, pool, noCheckEngine())("merged-42", ownMergedFact()))
 	closedDone(t, pool, root.Key, "the merge of #42, with "+left+" still open")
+}
+
+func TestEnteringMergingTakesAnAlreadyRecordedLinkedMergeWithoutAnOwnPullRequest(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		withOwn bool
+	}{
+		{name: "no own pull request"},
+		{name: "own pull request still open", withOwn: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const task = "review"
+			pool := migratedPool(t)
+			root := stepRoot(t, pool, phase.Retro)
+			seedTasks(t, pool, root.Key, root.Generation, planTask{id: task, steps: []string{"reviewer"},
+				agents: []claim.Agent{"reviewer"}, state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceRetro}})
+			seedGate(t, pool, record.DesignGate{Issue: root.Key, ArtifactID: "artifact-208", LatestVersion: 4, ApprovedVersion: new(4)})
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				ctx, records := t.Context(), record.NewStore()
+				id := storedTaskID(t, tx, records, root.Key, root.Generation, task)
+				if _, err := records.AssignTaskBranch(ctx, tx, id); err != nil {
+					return err
+				}
+				if !tc.withOwn {
+					return records.DeletePullRequest(ctx, tx, root.Repo, 42)
+				}
+				return nil
+			})
+			engine := noCheckEngine()
+			apply := applyFacts(t, pool, engine)
+			linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
+			mustSpend(t, "the linked merge in retro", apply("linked-merge", deployMerged))
+			stillOpen(t, pool, root.Key, phase.Retro, "the linked merge")
+			if pr := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number); pr == nil || pr.State != record.PullRequestMerged {
+				t.Fatalf("after delivery, linked pull request = %+v, want a recorded merge", pr)
+			}
+
+			onTask(t, pool, engine, root.Key, task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+				pr, err := engine.scopePullRequestRow(ctx, tx, s)
+				if err != nil {
+					return err
+				}
+				if (pr != nil) != tc.withOwn {
+					t.Fatalf("retro scope's own pull request = %+v, want present: %t", pr, tc.withOwn)
+				}
+				return engine.transition(ctx, tx, s, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{}, pr, "")
+			})
+
+			if tc.withOwn {
+				stillOpen(t, pool, root.Key, phase.Merging, "entering merging with an open own pull request")
+				return
+			}
+			closedDone(t, pool, root.Key, "entering merging after the linked merge")
+			if got := storedIssue(t, pool, root.Key).Merge; got.Number != deployLink.Number || got.Repo != deployLink.Repo {
+				t.Fatalf("merge snapshot = %+v, want %s", got, linkedPR)
+			}
+			for _, start := range superviseRowsOf(t, pool, root.Key, "start") {
+				if start.Role == claim.RoleMerger {
+					t.Fatalf("the move started a merger after %s had already merged: %+v", linkedPR, start)
+				}
+			}
+		})
+	}
 }

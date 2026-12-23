@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// upgradedPair is a websocket connection a test server upgraded, and the client's end of it.
 func upgradedPair(t *testing.T) (served, client *gws.Conn) {
 	t.Helper()
 	upgraded := make(chan *gws.Conn, 1)

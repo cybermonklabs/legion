@@ -76,14 +76,10 @@ func TestAStopAfterEachCallOfPrintLeavesTheFilesBeforeOrAfter(t *testing.T) {
 		}}}
 	}
 	terms := map[string]string{"term-a": stopTerm("term-a", 60, 1), "term-b": stopTerm("term-b", 34, 1), "term-d": stopTerm("term-d", 50, 1)}
-	// The tree of six claims that nine rows run over, printed once: each run takes a copy of it
-	// (fresh), and a row that adds entries to it adds them to a copy of its own.
 	claims := stopTree(t, stopClaims(6), limit)
 	for _, row := range []struct {
-		name string
-		run  func(t *testing.T) stopRun
-		// fault is "" for a shape that must pass, and for a control the words of the fault
-		// that it must find.
+		name  string
+		run   func(t *testing.T) stopRun
 		fault string
 	}{
 		{"a run that changes one file", func(t *testing.T) stopRun {
@@ -108,9 +104,6 @@ func TestAStopAfterEachCallOfPrintLeavesTheFilesBeforeOrAfter(t *testing.T) {
 		{"a run into a directory that does not exist", func(t *testing.T) stopRun {
 			return newStopRun(t, "", stopClaims(3), []string{"claim-aa", "claim-ab", "claim-ac"}, limit, "claim-aa.yaml", "claim-ab.yaml", "claim-ac.yaml")
 		}, ""},
-		// Each spec file has the mode 0640, so the copy that print makes of each file that it
-		// keeps changes the mode that the copy was made with (0644), and a change of that mode
-		// made beside the seam shows.
 		{"a run where the system refuses each hard link", func(t *testing.T) stopRun {
 			before := others(t, copyTree(t, claims))
 			for name := range specFiles(t, before) {
@@ -122,11 +115,6 @@ func TestAStopAfterEachCallOfPrintLeavesTheFilesBeforeOrAfter(t *testing.T) {
 			r.fsys = refuseLinks
 			return r
 		}, ""},
-		// A file system that exchanges two directories and answers EINVAL for a rename with
-		// no-replace, as a gVisor volume does: print moves each entry that it does not own back by
-		// a second name and a removal, or by taking the name and renaming over it, so a stop
-		// between the two steps leaves one entry under two names, or an empty entry at the name
-		// that the move took, which the next run, on the same file system, must finish.
 		{"a run over entries that print does not own, where the system refuses a rename with no-replace", func(t *testing.T) stopRun {
 			r := newStopRun(t, others(t, copyTree(t, claims)), stopClaims(6, "claim-ab", "claim-ad"), []string{"claim-ab", "claim-ad"}, limit,
 				"claim-ab.yaml", "claim-ad.yaml")
@@ -200,24 +188,12 @@ func TestAStopAfterEachCallOfPrintLeavesTheFilesBeforeOrAfter(t *testing.T) {
 	}
 }
 
-// stagingNumber is the number in the name of the directory that a run builds beside its spec
-// directory, which differs from run to run: the test names each call with "<inode>" in its place.
 var stagingNumber = regexp.MustCompile(regexp.QuoteMeta(stagingInfix) + "[0-9]+")
 
-// errStopped is the answer of each call of the seam after the stop of a run: the call changes
-// nothing, as a kill of the run after the call before it leaves the files.
 var errStopped = errors.New("the run stopped before this call")
 
-// stopCall runs one call of the seam, do, of the method op on path, or answers an error in its
-// place and changes nothing.
 type stopCall = func(op, path string, do func() error) error
 
-// stopRun is one run of print in TestAStopAfterEachCallOfPrintLeavesTheFilesBeforeOrAfter: before,
-// the spec directory before the run ("" for a run into a directory that does not exist); the
-// approved spec a at path, the ids of the run and the bound of one file; changes, each spec file
-// that the run with no stop must change or add, so the run is the shape that its name says; fsys,
-// the file system of the run, with each call made through call; next, the file system of the next
-// run after a stop; and code, the exit status of a run with no stop, 0 or the 2 of a refused run.
 type stopRun struct {
 	before  string
 	path    string
@@ -230,10 +206,6 @@ type stopRun struct {
 	code    int
 }
 
-// newStopRun is the run over the spec directory before that prints the ids from the documents
-// second, each by its id, within limit, that must change the files changes and exit 0, and whose
-// run and next run after a stop run on the file system of the process with a sync that does not
-// flush (stopFS).
 func newStopRun(t *testing.T, before string, second map[string]string, ids []string, limit int64, changes ...string) stopRun {
 	t.Helper()
 	path := writeApproved(t, second)
@@ -241,8 +213,6 @@ func newStopRun(t *testing.T, before string, second map[string]string, ids []str
 	return stopRun{before: before, path: path, a: readApprovedFile(t, path), ids: ids, limit: limit, changes: changes, fsys: process, next: process}
 }
 
-// fresh is a new spec directory as before holds it, for one run, and root, the new directory above
-// it that holds it alone: for a run into a directory that does not exist, root/repo/spec.
 func (r stopRun) fresh(t *testing.T) (root, dir string) {
 	t.Helper()
 	if r.before == "" {
@@ -253,13 +223,6 @@ func (r stopRun) fresh(t *testing.T) (root, dir string) {
 	return filepath.Dir(dir), dir
 }
 
-// print runs print over dir with fsys, and answers its exit status and its stderr. It waits no time
-// for the lock of dir. Each run has a spec directory of its own, so no other run holds its lock;
-// and release ends each flock before it closes the descriptor (lock.go), so a child that another
-// test of the package forks, which holds a copy of each open descriptor of this process from its
-// fork to its exec, holds no lock of a run that has ended, as
-// TestReleaseEndsTheLockWhileACopyOfItsDescriptorIsOpen (lock_test.go) proves. A lock that some
-// run still held would fail the test at once, by the words of the refusal.
 func (r stopRun) print(t *testing.T, dir string, fsys fileSystem) (int, string) {
 	t.Helper()
 	var stderr strings.Builder
@@ -270,10 +233,6 @@ func (r stopRun) print(t *testing.T, dir string, fsys fileSystem) (int, string) 
 	return code, stderr.String()
 }
 
-// seamWatch watches one run of print for a change of the tree under root beside the seam: through
-// call, it compares the tree before each call of the seam with the tree after the call before it,
-// and end compares the tree at the end of the run with the tree after the last call. run names the
-// run in each fault.
 type seamWatch struct {
 	t      *testing.T
 	root   string
@@ -283,12 +242,10 @@ type seamWatch struct {
 	faults []string
 }
 
-// watch is a seamWatch of the run named run over the tree under root, from now.
 func watch(t *testing.T, root, run string) *seamWatch {
 	return &seamWatch{t: t, root: root, run: run, last: snapshot(t, root)}
 }
 
-// call is next, a call of the seam, with the tree compared before it and read after it.
 func (w *seamWatch) call(next stopCall) stopCall {
 	return func(op, path string, do func() error) error {
 		w.calls++
@@ -302,7 +259,6 @@ func (w *seamWatch) call(next stopCall) stopCall {
 	}
 }
 
-// end answers each fault of the run, with a change of the tree after its last call.
 func (w *seamWatch) end() []string {
 	if now := snapshot(w.t, w.root); !maps.Equal(now, w.last) {
 		w.faults = append(w.faults, fmt.Sprintf("%s: after the last call, %d, the tree changed beside the seam: %s", w.run, w.calls, changeOf(w.last, now)))
@@ -310,18 +266,6 @@ func (w *seamWatch) end() []string {
 	return w.faults
 }
 
-// stopAtEachCall runs r once with no stop, on a fresh spec directory, and records each call of the
-// seam; then, in the group "stops", a parallel subtest for each n from 0 to the number of calls,
-// named "stop after <n> calls", runs r on a fresh spec directory with a seam that stops after call
-// n. It answers the calls, each its method and its path from the directory above the spec
-// directory; the number of stops that ran to their end; and one line for each fault: a change of
-// the tree beside the seam in any run, a run with no stop that does not exit r.code or is not the
-// shape that r names, and after a stop, spec files that are neither as before the run nor as after
-// it, files that tree refuses, and a next run of print that does not exit r.code or does not leave
-// the tree as the run with no stop leaves it. A run with no stop that does not exit r.code runs no
-// stop. No stop fails its subtest by a fault: the faults of each stop are collected under a mutex
-// and read once the group returns, after its last stop, so the caller judges each fault of each
-// stop, in the order of n, as a control must.
 func stopAtEachCall(t *testing.T, r stopRun) ([]string, int, []string) {
 	t.Helper()
 	root, dir := r.fresh(t)
@@ -371,12 +315,6 @@ func stopAtEachCall(t *testing.T, r stopRun) ([]string, int, []string) {
 	return calls, stops, faults
 }
 
-// stopAfter runs r on a fresh spec directory with a seam that stops after call n of calls, the
-// calls of the run with no stop, and answers each fault that the stopped run and the next run
-// leave: before and after are the spec files before the run and after the run with no stop, and
-// want each entry under the directory above the spec directory after it. It only reads r, calls,
-// before, after and want, and its spec directory and the seam of each of its runs are its own, so
-// the stops of one run of print run at once.
 func (r stopRun) stopAfter(t *testing.T, n int, calls []string, before, after, want map[string]string) []string {
 	t.Helper()
 	root, dir := r.fresh(t)
@@ -399,8 +337,6 @@ func (r stopRun) stopAfter(t *testing.T, n int, calls []string, before, after, w
 	if !maps.Equal(files, before) && !maps.Equal(files, after) {
 		return append(faults, fmt.Sprintf("%s, the spec files are neither as before the run nor as after it: %s", at, filesState(files, before, after)))
 	}
-	// tree refuses a directory that holds no spec file, as it did before a run into a directory
-	// that does not exist.
 	if len(files) > 0 {
 		var stderr strings.Builder
 		if code := run([]string{"tree", "--dir", dir}, io.Discard, &stderr); code != 0 {
@@ -424,18 +360,12 @@ func (r stopRun) stopAfter(t *testing.T, n int, calls []string, before, after, w
 	return faults
 }
 
-// stopFS is the file system of each run of the test: callFS, each call of the seam made through
-// call in the same order, with a sync that does not flush (noFlushFS). A sync is still a call of the
-// seam, which a run stops after and counts; only its wait on the disk goes. callFS itself keeps the
-// sync of osFileSystem for the tests of osFileSystem's own calls (exchange_test.go).
 type stopFS struct{ callFS }
 
 func (s stopFS) sync(f *os.File) error {
 	return s.call("sync", f.Name(), func() error { return noFlushFS{}.sync(f) })
 }
 
-// renamesFS is stopFS with the write of the head before this change in place of the exchange: each
-// spec file of the new directory renamed over its name in the spec directory, one call each.
 type renamesFS struct{ stopFS }
 
 func (r renamesFS) exchange(a, b string) error {
@@ -452,8 +382,6 @@ func (r renamesFS) exchange(a, b string) error {
 	return nil
 }
 
-// stopClaims is n statements, claim-aa, claim-ab and on, each with its check, by id: version 2 of
-// each statement of second, and version 1 of each other.
 func stopClaims(n int, second ...string) map[string]string {
 	documents := map[string]string{}
 	for i := range n {
@@ -474,8 +402,6 @@ func stopClaims(n int, second ...string) map[string]string {
 	return documents
 }
 
-// stopTerm is the document of the term id at version, with lines lines of definition: about 46
-// bytes each.
 func stopTerm(id string, lines, version int) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "---\ntype: term\nid: %s\nname: %s\ndefinition:\n", id, strings.ReplaceAll(id, "-", " "))
@@ -485,8 +411,6 @@ func stopTerm(id string, lines, version int) string {
 	return b.String()
 }
 
-// stopTree prints each node of documents, by id, into a new spec directory within limit, with a
-// sync that does not flush (noFlushFS), and answers that directory.
 func stopTree(t *testing.T, documents map[string]string, limit int64) string {
 	t.Helper()
 	path := writeApproved(t, documents)
@@ -498,7 +422,6 @@ func stopTree(t *testing.T, documents map[string]string, limit int64) string {
 	return dir
 }
 
-// specFilesOf is specFiles of dir, or no file for a directory that does not exist.
 func specFilesOf(t *testing.T, dir string) map[string]string {
 	t.Helper()
 	if _, err := os.Lstat(dir); dir == "" || errors.Is(err, fs.ErrNotExist) {
@@ -507,8 +430,6 @@ func specFilesOf(t *testing.T, dir string) map[string]string {
 	return specFiles(t, dir)
 }
 
-// keptInodes is the inode of each entry directly in dir that is no spec file and no symbolic link,
-// by name: none for a directory that does not exist.
 func keptInodes(t *testing.T, dir string) map[string]uint64 {
 	t.Helper()
 	kept := map[string]uint64{}
@@ -527,9 +448,6 @@ func keptInodes(t *testing.T, dir string) map[string]uint64 {
 	return kept
 }
 
-// snapshot is each entry under root, by its path from root: its mode, inode, number of links, owner
-// and group, and the hash of the text of a regular file or the target of a symbolic link. A change
-// of any of them is a change of the tree.
 func snapshot(t *testing.T, root string) map[string]string {
 	t.Helper()
 	all := map[string]string{}
@@ -569,7 +487,6 @@ func snapshot(t *testing.T, root string) map[string]string {
 	return all
 }
 
-// changeOf names the first entry, by its path, that differs between the snapshots was and now.
 func changeOf(was, now map[string]string) string {
 	names := maps.Clone(was)
 	maps.Copy(names, now)
@@ -581,7 +498,6 @@ func changeOf(was, now map[string]string) string {
 	return "no entry"
 }
 
-// filesState is one word for each spec file that files, before or after holds: how files holds it.
 func filesState(files, before, after map[string]string) string {
 	names := map[string]bool{}
 	for _, m := range []map[string]string{files, before, after} {

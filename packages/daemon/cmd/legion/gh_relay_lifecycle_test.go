@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,8 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// Done signals a wait after the code finds a held flock or a pending publication.
-// These tests arrange no earlier Done call, so the signal needs no clock or sleep.
 type ghLockWaitContext struct {
 	context.Context
 	waiting chan struct{}
@@ -71,7 +70,14 @@ func ghHoldRelayLock(t *testing.T, dir string) ghHeldRelayLock {
 	}
 	path := filepath.Join(dir, ".lock")
 	cmd := exec.CommandContext(testwait.Context(t), os.Args[0], "-test.run=^TestTheCacheLockHolder$")
-	cmd.Env = append(os.Environ(), "GOMAXPROCS=1", "TEST_GH_RELAY_LOCK_PATH="+path)
+	env := slices.DeleteFunc(cmd.Environ(), func(entry string) bool {
+		switch name, _, _ := strings.Cut(entry, "="); name {
+		case "TEST_TOTAL_SHARDS", "TEST_SHARD_INDEX", "TEST_SHARD_STATUS_FILE":
+			return true
+		}
+		return false
+	})
+	cmd.Env = append(env, "GOMAXPROCS=1", "TEST_GH_RELAY_LOCK_PATH="+path)
 	var stderr testlog.Buffer
 	cmd.Stderr = &stderr
 	stdin, err := cmd.StdinPipe()
@@ -230,7 +236,6 @@ func TestTheCacheLockWaitEndsWithItsRequest(t *testing.T) {
 						t.Errorf("canceled cache mutation changed the held writer's entry: %v", err)
 					}
 				} else {
-					// Negative control: each mutation completes after the holder releases.
 					held.release()
 					testwait.Receive(t, "the released cache mutation to finish", finished)
 					if operation != "corrupt" && cacheErrors != 0 {
@@ -260,9 +265,6 @@ func TestTheRelayStreamsUntilDisconnectOrClose(t *testing.T) {
 			t.Run(route.name+"/relay-close="+strconv.FormatBool(relayClose), func(t *testing.T) {
 				t.Parallel()
 				resume, canceled := make(chan struct{}), make(chan struct{})
-				// The upstream aborts its response once its request is cancelled, as an upstream does
-				// whose client went away: a handler that returned would end the chunked body cleanly, and
-				// the relay could read that end and pass gh a complete response before it closes.
 				upstream, roots := ghRelayUpstream(t, func(w http.ResponseWriter, request *http.Request) {
 					defer close(canceled)
 					_, _ = io.WriteString(w, "before\n")
@@ -450,7 +452,6 @@ func TestRelayShutdownWaitsForCompletedCacheFinalization(t *testing.T) {
 				finalizing.pass(context.DeadlineExceeded)
 				wantErrors = 1
 			} else {
-				// Negative control: the same held lock permits storage before the deadline.
 				held.release()
 			}
 			testwait.Receive(t, "the handler to finish cache finalization", finished)
@@ -538,9 +539,6 @@ func TestTheCacheRecoversInterruptedWritesBeforeTheNextStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	for cycle := range 3 {
-		// These are the files a process death leaves after creating .writing and while
-		// ghReplaceFile is writing a temporary, the record of finished reads' among them. Even a
-		// plausible .size must be recounted.
 		entryTemp := filepath.Join(cache.dir, ".entry-"+strconv.Itoa(cycle))
 		sizeTemp := filepath.Join(cache.dir, ".size-"+strconv.Itoa(cycle))
 		readsTemp := filepath.Join(cache.dir, ghCacheReadsFile+"-"+strconv.Itoa(cycle))
@@ -555,7 +553,6 @@ func TestTheCacheRecoversInterruptedWritesBeforeTheNextStore(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		// Negative control: an ordinary revalidated hit neither scans nor reclaims orphans.
 		ghCacheBoundaryHit(t, cache, "/keep", ghRelayBody)
 		for _, path := range []string{entryTemp, sizeTemp, readsTemp} {
 			if _, err := os.Stat(path); err != nil {

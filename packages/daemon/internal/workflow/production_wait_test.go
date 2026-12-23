@@ -18,14 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// The tests of the production check in verifying (D6): it opens at the first fresh read after the
-// entry, its looks run while the issue waits, the pod stays, its verdicts feed the close, the look
-// after not_run, and the daily notice. A counted descendant can target a normal look, including
-// one reissued at boot, without replacing the recorded merge or check. A read at or before the
-// newest verifying entry cannot retarget it. Each drives the waitRig of close_wait_test.go with
-// the tester as the project's production check.
-
-// newBoundWaitRig is newWaitRig with a production check bound of bound.
 func newBoundWaitRig(t *testing.T, bound time.Duration) *waitRig {
 	t.Helper()
 	rig := &waitRig{t: t, pool: migratedPool(t), now: waitMergedAt.Add(time.Minute)}
@@ -35,15 +27,12 @@ func newBoundWaitRig(t *testing.T, bound time.Duration) *waitRig {
 	return rig
 }
 
-// mergedRoot is a rig whose root merged and waits in verifying, its first read of the checks not
-// yet applied.
 func mergedRoot(t *testing.T, rig *waitRig) {
 	t.Helper()
 	rig.seedRoot(phase.Merging, "retro")
 	rig.mergeRoot()
 }
 
-// lookStarts is issue's start rows of a production check's look, oldest first.
 func (r *waitRig) lookStarts(issue string) []record.SuperviseRequest {
 	r.t.Helper()
 	var looks []record.SuperviseRequest
@@ -55,7 +44,6 @@ func (r *waitRig) lookStarts(issue string) []record.SuperviseRequest {
 	return looks
 }
 
-// check is issue's production check, failing the test where it has none.
 func (r *waitRig) check(issue string) record.ProductionCheck {
 	r.t.Helper()
 	check := productionCheck(r.t, r.pool, issue)
@@ -65,9 +53,6 @@ func (r *waitRig) check(issue string) record.ProductionCheck {
 	return *check
 }
 
-// report is the tester's report of look on issue's check, as handoff_complete applies it with the
-// checkOpenedAt the look's own task named: the test reads that moment from the look's start row
-// and holds it to the check's, so the report names the check its task named.
 func (r *waitRig) report(issue string, look int, verdict, summary string, wake *time.Time) intake.Result {
 	r.t.Helper()
 	starts := r.lookStarts(issue)
@@ -82,8 +67,6 @@ func (r *waitRig) report(issue string, look int, verdict, summary string, wake *
 	return r.fact(intake.CheckReport{Issue: issue, Look: look, OpenedAt: named.CheckOpenedAt, Verdict: verdict, Summary: summary, WakeAt: wake})
 }
 
-// lastLook comes to the check's bound and starts its last look. A look still open first ends at
-// its own bound, nobody having reported it, so the check's bound starts the last look.
 func (r *waitRig) lastLook(issue string) {
 	r.t.Helper()
 	if check := r.check(issue); check.LookOpen {
@@ -179,7 +162,6 @@ func TestAProductionCheckOpensAtTheFirstReadAndItsLookStarts(t *testing.T) {
 			if got := rig.check(waitRoot); !got.OpenedAt.Equal(check.OpenedAt) || got.Looks != 1 || len(rig.lookStarts(waitRoot)) != 1 {
 				t.Fatalf("a later read reopened the check or look: %+v", got)
 			}
-			// A normal boot reissues this same open look, with a new look id but no new check.
 			check.LookID, check.LookIDLook, check.LookIDOpenedAt = "", 0, time.Time{}
 			putProductionCheck(t, rig.pool, check)
 			looks, _ := repairOpenChecks(t, rig.pool, rig.engine)
@@ -234,7 +216,6 @@ func TestAProductionCheckOpensAtTheFirstReadAndItsLookStarts(t *testing.T) {
 				}
 				since := *issue.CloseWaitSince
 				stored := rig.stored(waitRoot)
-				// A newer verifying entry makes the same merge's proof stale, not invalid.
 				stored.Entered = readAt.Add(tc.entryDelay)
 				if err := putStoredWait(&issue, stored); err != nil {
 					t.Fatal(err)
@@ -408,16 +389,9 @@ func TestTheDailyTurnNamesEachTermThatStands(t *testing.T) {
 		{"openChildren", "", func(t *testing.T, rig *waitRig) {
 			rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-300", Status: "backlog"}}, passing("c-after", waitRootMerge)))
 		}, "Its child LEGION-300 is open in Dispatch"},
-		{"a check without a pass", "", func(t *testing.T, rig *waitRig) {
-			rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
-		}, "Check c-after has no pass since"},
 		{"the production check", claim.RoleTester, func(t *testing.T, rig *waitRig) {
 			rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 		}, "Its production check of generation 3 at merge commit " + waitRootMerge},
-		// A reason of a live tree waits only until the next change starts, which is the hour after
-		// the merge at the latest (changeDue), so the term that stands day after day is a reason in
-		// a tree that does not run: the daily notice names the reason itself here, and the sentence
-		// about the tree in the case below.
 		{"a reason", "", func(t *testing.T, rig *waitRig) {
 			rig.seedDefect(waitRoot, "the retro found the cache key unchecked")
 			lingerTree(t, rig)
@@ -450,23 +424,94 @@ func TestTheDailyTurnNamesEachTermThatStands(t *testing.T) {
 			}
 		})
 	}
-	t.Run("a term that stands no more is not named", func(t *testing.T) {
+	t.Run("a check without a pass does not enter a daily notice", func(t *testing.T) {
 		rig := newWaitRig(t, "")
 		mergedRoot(t, rig)
 		rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
 		rig.fact(intake.ControllerTick{})
+		if told := noticesOfKind(t, rig.pool, waitRoot, "close-wait-standing"); len(told) != 0 {
+			t.Fatalf("the daily notice for a check with no pass = %+v, want none", told)
+		}
 		rig.now = rig.now.Add(24 * time.Hour)
-		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-300", Status: "backlog"}}, passing("c-after", waitRootMerge)))
+		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-300", Status: "backlog"}}, noResult("c-after", waitRootMerge)))
 		rig.fact(intake.ControllerTick{})
 		told := noticesOfKind(t, rig.pool, waitRoot, "close-wait-standing")
-		if len(told) != 2 || strings.Contains(told[1].Reason, "c-after") || !strings.Contains(told[1].Reason, "LEGION-300") {
-			t.Fatalf("the second day's notice = %+v, want it to name LEGION-300 and not c-after, which passes now", told)
+		if len(told) != 1 || strings.Contains(told[0].Reason, "c-after") || !strings.Contains(told[0].Reason, "LEGION-300") {
+			t.Fatalf("the second day's notices = %+v, want one naming the open child and not the outstanding check", told)
+		}
+	})
+	t.Run("a production fail while a check has no pass", func(t *testing.T) {
+		rig := newWaitRig(t, claim.RoleTester)
+		mergedRoot(t, rig)
+		lingerTree(t, rig)
+		rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
+		rig.report(waitRoot, 1, "fail", "the page is blank in production", nil)
+		if check := rig.check(waitRoot); check.Open() || check.Outcome != record.CheckDefect {
+			t.Fatalf("the production check after its fail = %+v, want it closed as a defect", check)
+		}
+		rig.fact(intake.ControllerTick{})
+		told := noticesOfKind(t, rig.pool, waitRoot, "close-wait-standing")
+		if len(told) != 1 || !strings.Contains(told[0].Reason, "the page is blank in production") ||
+			strings.Contains(told[0].Reason, "Its production check of generation") {
+			t.Fatalf("the daily notice = %+v, want one naming the fail's reason and no production check term", told)
 		}
 	})
 }
 
-// lingerTree stands the rig's root in a tree that does not run: its linger runs a month out, so
-// the daemon starts nothing of it and a reason of it waits while the root lingers (D10).
+func TestAnEndedProductionCheckWithAnAgreedCheckStillWaitingSendsNoDailyNotice(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, claim.RoleTester)
+	mergedRoot(t, rig)
+	missing := answerOf(waitRoot, nil, noResult("c-after", waitRootMerge))
+	rig.read(waitRoot, missing)
+	rig.lastLook(waitRoot)
+	rig.report(waitRoot, 2, "pending", "the requirement is still unobserved", nil)
+	rig.closedAs(record.CheckNotRun, 2)
+	rig.read(waitRoot, missing)
+	if told := noticesOfKind(t, rig.pool, waitRoot, record.CloseWaitNoResultNotice); len(told) != 1 {
+		t.Fatalf("production-check-end notices = %+v, want exactly one", told)
+	}
+	for day := 1; day <= 3; day++ {
+		rig.now = rig.now.Add(24 * time.Hour)
+		rig.read(waitRoot, missing)
+		rig.fact(intake.ControllerTick{})
+		rig.closedAs(record.CheckNotRun, 2)
+		rig.stands(waitRoot, phase.Verifying, "testing")
+	}
+	if told := noticesOfKind(t, rig.pool, waitRoot, record.CloseWaitStandingNotice); len(told) != 0 {
+		t.Fatalf("over three daily turns the architect got %d close-wait-standing notices for a wait only a result for c-after can end: %+v", len(told), told)
+	}
+}
+
+// An open production check whose looks wait for the agreed check's result is the same wait as one
+// that closed not_run: only that result, or the check's bound, ends it. So nothing is told to the
+// owner on the days the check stays open between looks.
+func TestAnOpenProductionCheckWithAnAgreedCheckStillWaitingSendsNoDailyNotice(t *testing.T) {
+	t.Parallel()
+	rig := newBoundWaitRig(t, 5*24*time.Hour)
+	mergedRoot(t, rig)
+	missing := answerOf(waitRoot, nil, noResult("c-after", waitRootMerge))
+	rig.read(waitRoot, missing)
+	wake := rig.now.Add(84 * time.Hour)
+	rig.report(waitRoot, 1, "pending", "c-after has no result yet", &wake)
+	before := noticeKinds(t, rig.pool, waitRoot)
+	for day := 0; day <= 3; day++ {
+		if day > 0 {
+			rig.now = rig.now.Add(24 * time.Hour)
+			rig.read(waitRoot, missing)
+		}
+		rig.fact(intake.ControllerTick{})
+		if check := rig.check(waitRoot); !check.Open() || check.LookOpen {
+			t.Fatalf("day %d: the production check = %+v, want it open between looks", day, check)
+		}
+		rig.stands(waitRoot, phase.Verifying, "testing")
+	}
+	if after := noticeKinds(t, rig.pool, waitRoot); len(after) != len(before) {
+		t.Fatalf("over four daily turns with the production check open, the owner's issue has notices %v, want the %v it had before (close-wait-standing: %+v)",
+			after, before, noticesOfKind(t, rig.pool, waitRoot, record.CloseWaitStandingNotice))
+	}
+}
+
 func lingerTree(t *testing.T, rig *waitRig) {
 	t.Helper()
 	until := rig.now.Add(30 * 24 * time.Hour)
@@ -593,8 +638,9 @@ func TestAProductionCheckDoesNotOpenAtAnUnreadReadOrAFail(t *testing.T) {
 		rig := newWaitRig(t, claim.RoleTester)
 		mergedRoot(t, rig)
 		rig.read(waitRoot, answerOf(waitRoot, nil, check("c-after", waitRootMerge, dispatch.PassStandsNo, dispatch.PassStandsReasonFail)))
-		if stored := rig.stored(waitRoot); stored.Unread != nil || len(stored.Checks) != 1 || stored.Checks[0].Reason != dispatch.PassStandsReasonFail {
-			t.Fatalf("the stored wait after the fail = %+v, want the read counted and c-after failed", stored)
+		if rows := rig.defectRows(waitRoot); len(rows) != 1 || rows[0].kind != record.DefectKindCheck || rows[0].check != "c-after" ||
+			rows[0].carriedBy != changeGeneration {
+			t.Fatalf("the reasons after the fail = %+v, want c-after's fail carried by change %d", rows, changeGeneration)
 		}
 		if check := productionCheck(t, rig.pool, waitRoot); check != nil {
 			t.Fatalf("the check where a computed fail waits = %+v, want none", check)
@@ -748,66 +794,6 @@ func TestARedeliveredLateResultOpensNoSecondLook(t *testing.T) {
 	}
 }
 
-// A look whose checking agent recorded each check's pass and ended before it reported closes the
-// check not_run with every check passing, so no result recorded after the close is one for a check
-// without a pass (lookAfterNotRun), and the issue would wait in verifying until a person's done
-// while the daily notice names one more look as its way out. A read made after that close in
-// which each check passes opens that look, the last, and its pass closes the check and then the
-// issue. A second such read while the look is open opens nothing more. The control is a read after
-// the close in which a check still has no pass: it opens no look, since only a result opens one
-// for that check.
-func TestAReadInWhichEachCheckPassesOpensOneLookAfterNotRun(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		answer func() record.CheckReadAnswer
-		opens  bool
-	}{
-		{name: "each check passes", answer: func() record.CheckReadAnswer {
-			return answerOf(waitRoot, nil, passing("c-after", waitRootMerge))
-		}, opens: true},
-		{name: "control: a check still has no pass", answer: func() record.CheckReadAnswer {
-			return answerOf(waitRoot, nil, noResult("c-after", waitRootMerge))
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newWaitRig(t, claim.RoleTester)
-			mergedRoot(t, rig)
-			rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
-			rig.lastLook(waitRoot)
-			rig.report(waitRoot, 2, "pending", "the check is due after the bound", nil)
-			if check := rig.check(waitRoot); check.Open() || check.Outcome != record.CheckNotRun {
-				t.Fatalf("the check after its last look's pending = %+v, want it closed not_run", check)
-			}
-			rig.read(waitRoot, tc.answer())
-			check := rig.check(waitRoot)
-			if !tc.opens {
-				if check.Open() || check.Looks != 2 {
-					t.Fatalf("the check after a read in which a check has no pass = %+v, want it closed not_run at look 2", check)
-				}
-				rig.stands(waitRoot, phase.Verifying, "testing")
-				return
-			}
-			if !check.Open() || !check.Last || check.Looks != 3 || !check.LookOpen {
-				t.Fatalf("the check after a read in which each check passes = %+v, want it open at its last look 3", check)
-			}
-			rig.stands(waitRoot, phase.Verifying, "testing")
-			rig.read(waitRoot, tc.answer())
-			if check := rig.check(waitRoot); check.Looks != 3 {
-				t.Fatalf("the check after a second such read = %+v, want still look 3: the open look fences it", check)
-			}
-			rig.ranOut(waitRoot, "close_read")
-			rig.report(waitRoot, 3, "pass", "the check passed in production", nil)
-			if check := rig.check(waitRoot); check.Open() || check.Outcome != record.CheckRecorded {
-				t.Fatalf("the check after the look's pass = %+v, want it closed recorded", check)
-			}
-			rig.read(waitRoot, tc.answer())
-			closedOnChecks(t, rig, waitRoot)
-		})
-	}
-}
-
 // The look a read after a not_run close opens is the check's last, once: a look that reopens
 // because of its own close is no new look. That look also ends pending here, which closes the check
 // not_run again and queues a read, and the read after that close, in which each check passes,
@@ -854,9 +840,8 @@ func TestNoTimerOpensALookAfterNotRun(t *testing.T) {
 // An issue whose every check passes, with nothing beneath it, waits only for its production check
 // of its generation, closed not_run: the stored wait, close-wait.md and the daily notice name it
 // with its generation, merge, outcome and way out. The read that shows it here was made before the
-// close and applied after it, so it opens no look: a read made after the close in which each check
-// passes opens one more (TestAReadInWhichEachCheckPassesOpensOneLookAfterNotRun). Where no check of
-// the issue's generation stands, the turn's read opens one.
+// close and applied after it, so it opens no look. Where no check of the issue's generation
+// stands, the turn's read opens one.
 func TestProductionOnlyWaitIsVisibleAndReconciled(t *testing.T) {
 	t.Parallel()
 	t.Run("closed not_run", func(t *testing.T) {
@@ -888,6 +873,12 @@ func TestProductionOnlyWaitIsVisibleAndReconciled(t *testing.T) {
 		if len(told) != 1 || !strings.Contains(told[0].Reason, "closed as not_run") || !strings.Contains(told[0].Reason, "Its way out is") {
 			t.Fatalf("the daily notice = %+v, want it to name the production check, not_run, and its way out", told)
 		}
+		rig.now = rig.now.Add(24 * time.Hour)
+		rig.fact(intake.ControllerTick{})
+		if told := noticesOfKind(t, rig.pool, waitRoot, record.CloseWaitStandingNotice); len(told) != 2 ||
+			!strings.Contains(told[1].Reason, "closed as not_run") {
+			t.Fatalf("the next day's notices = %+v, want another notice about the production check alone", told)
+		}
 	})
 	t.Run("no check of the issue's generation", func(t *testing.T) {
 		rig := newWaitRig(t, claim.RoleTester)
@@ -905,26 +896,20 @@ func TestProductionOnlyWaitIsVisibleAndReconciled(t *testing.T) {
 	})
 }
 
-// Under `production_check: off` no role of the project runs a check after the merge (D5). So at
-// the first read that counts after the entry to verifying the owning architect is told, once, each
-// check that has no pass, and that an eligible agent must run it. A second read with the same
-// checks tells nothing more. A read that counts only in part, some of its checks naming no merge
-// commit of the newest merge, tells nothing, and the read that counts after it tells. A project
-// that runs a production check tells this at the check's close instead.
-func TestAnOffProjectIsToldAtTheEntryWhichChecksNeedAnAgent(t *testing.T) {
+// A counted read and a partial read both keep the wait visible without sending a no-result
+// notice before a production check ends, even when the project runs no production check.
+func TestAReadDoesNotSendANoResultNoticeBeforeAProductionCheckEnds(t *testing.T) {
 	t.Parallel()
 	t.Run("production check off", func(t *testing.T) {
 		rig := newWaitRig(t, "")
 		mergedRoot(t, rig)
 		rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge), passing("c-done", waitRootMerge)))
-		told := noticesOfKind(t, rig.pool, waitRoot, "close-wait-no-result")
-		if len(told) != 1 || !strings.Contains(told[0].Reason, "- c-after") || strings.Contains(told[0].Reason, "c-done") ||
-			!strings.Contains(told[0].Reason, "eligible agent") {
-			t.Fatalf("close-wait-no-result notices = %+v, want one naming c-after alone and an eligible agent", told)
+		if told := noticesOfKind(t, rig.pool, waitRoot, "close-wait-no-result"); len(told) != 0 {
+			t.Fatalf("close-wait-no-result notices at the first counted read = %+v, want none", told)
 		}
 		rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge), passing("c-done", waitRootMerge)))
-		if told := noticesOfKind(t, rig.pool, waitRoot, "close-wait-no-result"); len(told) != 1 {
-			t.Fatalf("close-wait-no-result notices after a second read = %+v, want the one", told)
+		if told := noticesOfKind(t, rig.pool, waitRoot, "close-wait-no-result"); len(told) != 0 {
+			t.Fatalf("close-wait-no-result notices after a second read = %+v, want none", told)
 		}
 	})
 	t.Run("production check on", func(t *testing.T) {
@@ -946,9 +931,8 @@ func TestAnOffProjectIsToldAtTheEntryWhichChecksNeedAnAgent(t *testing.T) {
 			t.Fatalf("close-wait-no-result notices before a read counts = %+v, want none", told)
 		}
 		rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge), passing("c-done", waitRootMerge)))
-		told := noticesOfKind(t, rig.pool, waitRoot, "close-wait-no-result")
-		if len(told) != 1 || !strings.Contains(told[0].Reason, "- c-after") || strings.Contains(told[0].Reason, "c-done") {
-			t.Fatalf("close-wait-no-result notices at the first read that counts = %+v, want one naming c-after alone", told)
+		if told := noticesOfKind(t, rig.pool, waitRoot, "close-wait-no-result"); len(told) != 0 {
+			t.Fatalf("close-wait-no-result notices at the first read that counts = %+v, want none", told)
 		}
 	})
 }

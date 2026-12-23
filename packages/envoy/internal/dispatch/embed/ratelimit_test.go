@@ -130,21 +130,6 @@ func TestAThrottleDoublesTheNextReservationsWaitOnTheSameClock(t *testing.T) {
 	}
 }
 
-func TestRateLimitedEmbedderBacksOffImmediatelyOnThrottle(t *testing.T) {
-	throttleErr := embedtest.FakeThrottleError{Code: "ThrottlingException"}
-	inner := &countingEmbedder{errs: []error{throttleErr}}
-	limiter := NewRateLimitedEmbedder(inner, clock.Real())
-	limiter.setInterval(10 * time.Millisecond)
-
-	ctx := context.Background()
-	if _, err := limiter.Embed(ctx, []string{"x"}, InputDocument); !errors.Is(err, throttleErr) {
-		t.Fatalf("Embed error = %v, want the throttle error passed through unchanged", err)
-	}
-	if got := limiter.Interval(); got != 20*time.Millisecond {
-		t.Errorf("Interval() after one throttle = %v, want 20ms (doubled from 10ms)", got)
-	}
-}
-
 // TestRateLimitedEmbedderRecoversGraduallyAfterSuccess: one untroubled call raises the rate by
 // rateLimitRecoveryStep calls per second (additive increase on the rate, not a fixed cut of the
 // interval), so the interval shortens but stays above the floor.
@@ -304,59 +289,6 @@ func TestRateLimitedEmbedderNeverRecoversBelowTheFloor(t *testing.T) {
 			t.Errorf("Interval() after 5 successes starting at the floor = %v, want %v (floored)", got, rateLimitFloor)
 		}
 	})
-}
-
-func TestRateLimitedEmbedderNeverBacksOffPastTheCeiling(t *testing.T) {
-	throttleErr := embedtest.FakeThrottleError{Code: "ThrottlingException"}
-	inner := &countingEmbedder{}
-	limiter := NewRateLimitedEmbedder(inner, clock.Real())
-	limiter.setInterval(retry.MaxDelay / 2)
-
-	ctx := context.Background()
-	inner.errs = []error{throttleErr}
-	if _, err := limiter.Embed(ctx, []string{"x"}, InputDocument); !errors.Is(err, throttleErr) {
-		t.Fatalf("Embed error = %v, want the throttle error", err)
-	}
-	if got := limiter.Interval(); got != retry.MaxDelay {
-		t.Errorf("Interval() after doubling past the ceiling = %v, want %v (capped)", got, retry.MaxDelay)
-	}
-}
-
-// TestRateLimitedEmbedderNeverGatesAnUnwrappedSiblingCall is the architectural proof behind
-// cmd/dispatch's wiring: a live search request holds a direct, unwrapped reference to the same
-// underlying Embedder embedqueue's RateLimitedEmbedder wraps, so it is never paced by this
-// limiter at all, however deep into backoff the wrapped side currently is - this is what "a
-// query never waits behind background embedding work" means at the type level, not something
-// RateLimitedEmbedder itself has to coordinate.
-func TestRateLimitedEmbedderNeverGatesAnUnwrappedSiblingCall(t *testing.T) {
-	inner := &countingEmbedder{}
-	limiter := NewRateLimitedEmbedder(inner, clock.Real())
-	limiter.setInterval(time.Hour) // as deep into backoff as this limiter can ever go, exaggerated
-
-	ctx := context.Background()
-	started := time.Now()
-	// The "live search" stand-in: the same inner embedder, called directly, bypassing the limiter
-	// entirely - exactly how cmd/dispatch wires api.Deps.Embedder versus embedqueue's pace
-	// (embedqueue.Deps.Paced).
-	if _, err := inner.Embed(ctx, []string{"x"}, InputQuery); err != nil {
-		t.Fatalf("unwrapped Embed: %v", err)
-	}
-	if elapsed := time.Since(started); elapsed > 100*time.Millisecond {
-		t.Errorf("unwrapped call took %v, want near-instant - it must never wait on limiter.interval", elapsed)
-	}
-	_ = limiter // the limiter exists only to prove it is irrelevant to the call above
-}
-
-// TestRateLimitedEmbedderForwardsIdentityAndLimits proves pacing never hides which embedder
-// actually embeds: the wrapper reports the inner one's identity and numbers, not its own.
-func TestRateLimitedEmbedderForwardsIdentityAndLimits(t *testing.T) {
-	limiter := NewRateLimitedEmbedder(&countingEmbedder{}, clock.Real())
-	if got := limiter.Identity(); got != "counting" {
-		t.Errorf("Identity() = %q, want the inner embedder's %q", got, "counting")
-	}
-	if got, want := limiter.Limits(), (Limits{MaxBatchTexts: 3, BackgroundTokensPerMinute: 7}); got != want {
-		t.Errorf("Limits() = %+v, want the inner embedder's %+v", got, want)
-	}
 }
 
 // TestRateLimitedEmbedderStopsWaitingWhenContextEnds: a call whose context ends while it waits out

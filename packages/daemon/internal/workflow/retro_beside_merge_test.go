@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -17,15 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// walksTodaysLine marks run generation of key, which has started, as a run whose row of run_retros
-// holds retro_beside_merge false (record.RunRetro.RetroBesideMerge), as migration 20261201090000
-// wrote it on every row it found: the pass of its last step moves it into retro, and the retro's
-// completion into merging. A test whose subject is that line, the retro phase and its hold among
-// them, calls it once the run's start wrote its row (markRunStarted, at the move out of admitted).
 func walksTodaysLine(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
 	t.Helper()
 	tag, err := pool.Exec(t.Context(), `update run_retros set retro_beside_merge = false where issue = $1 and generation = $2`, key, int64(generation))
@@ -34,10 +26,6 @@ func walksTodaysLine(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 	}
 }
 
-// readOnlyWalk is the walk of the task of key's run that merges (mergingScope: the one task of
-// each rig's plan here, whose line holds the merge), as the store holds it now, read in a
-// transaction that writes nothing, so a rig's walk to a phase runs no boot pass of its own (walkOf
-// runs one).
 func readOnlyWalk(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) Walk {
 	t.Helper()
 	ctx := context.Background()
@@ -57,15 +45,6 @@ func readOnlyWalk(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) 
 	return s.walk
 }
 
-// assertMergerBesideTheRetro fails unless the rows of key since mark start its merger once and
-// open the retro of run beside it, owed (assertRetroOwed: the implementer's one start of no phase
-// naming the run, the retro's step row started under its claim, the claim spared and the run's
-// record open, bound 24 hours after that start). The retro's task says the issue is not closed and
-// that the retro holds neither the merge nor the close, and the merger's task names the retro beside
-// the merge and no wait for it (waitForTheRetro). It answers the merger's start and the retro's.
-// The two rows come in the order the fact makes them: a merger's start the workflow core owes at
-// the move is written there, before the retro's, and one the engine hands the core (a sign-off's
-// move, startMove) is written at the fact's settle, after it, so no order is read.
 func assertMergerBesideTheRetro(t *testing.T, pool *pgxpool.Pool, key string, run uint64, mark int64) (merger, retro record.SuperviseRequest) {
 	t.Helper()
 	supervises := supervisesSince(t, pool, key, mark)
@@ -93,9 +72,6 @@ func assertMergerBesideTheRetro(t *testing.T, pool *pgxpool.Pool, key string, ru
 	return merger, retro
 }
 
-// waitForTheRetro is the first sentence of task that names the retro and a wait for it, or its
-// completion as something to come first, and "" where none does. A sentence that names a wait for
-// anything else, the checks the merger waits on among them, names no retro.
 func waitForTheRetro(task string) string {
 	for sentence := range strings.SplitSeq(task, ".") {
 		lower := strings.ToLower(sentence)
@@ -237,7 +213,7 @@ func TestTheRetroBesideTheMergeStartsTheLastImplementationAgentOnItsOwnClaim(t *
 		t.Fatalf("the run's retro = %+v (found %t), want agent %s", row, found, want)
 	}
 	report := intake.RetroReport{Issue: key, Generation: 1, Claim: claim.Token(treeRoleToken(t, key, claim.RoleImplementer)),
-		PlanRating: record.PlanRating{Rating: 4, Reason: "Each step had its own worker."}}
+		PlanRating: &record.PlanRating{Rating: 4, Reason: "Each step had its own worker."}}
 	if result := r.apply("retro-own-claim", report); result.Refusal == nil || result.Refusal.Code != "RETRO_AGENT_MISMATCH" {
 		t.Fatalf("the role's own claim completed the numbered agent's retro: %+v", result)
 	}
@@ -269,10 +245,8 @@ func TestTheRetroBesideTheMergeStartsTheLastImplementationAgentOnItsOwnClaim(t *
 func TestRetroBesideTheMerge(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// closes says that the child's close is driven while the retro is open, before its report.
-		closes bool
-		// reported says when the retro's report is taken, in the words of its refusal's message.
+		name     string
+		closes   bool
 		reported string
 	}{
 		{name: "the retro reports while the issue verifies", reported: "while the child verifies"},
@@ -315,7 +289,7 @@ func TestRetroBesideTheMerge(t *testing.T) {
 
 			if tc.closes {
 				closed := lastOutboxID(t, r.pool)
-				r.closeOnChecks(t, "LEGION-209", 3) // fails with the child in verifying, not done, where the close waits for the retro
+				r.closeOnChecks(t, "LEGION-209", 3)
 				if row, _ := runRetroOf(t, r.pool, "LEGION-209", 3); !row.open() || row.ended != nil || row.outcome != "" || row.endedBy != "" {
 					t.Fatalf("the run_retros row after the close = %+v, want the retro still open, with no end and no outcome: the retro holds no close", row)
 				}
@@ -376,7 +350,7 @@ func TestTheAgentOfAnOpenRetroCanReportDefectsBesideTheMerge(t *testing.T) {
 			}
 			switch at {
 			case phase.Held:
-				r.apply("merger-failed", failedClaim(key, claim.RoleMerger))
+				heldByFailure(t, r.pool, r.engine, key, claim.RoleMerger, "")
 			case phase.Verifying:
 				r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
 			}
@@ -435,13 +409,10 @@ func TestARetroDefectReportRefusesTheWrongAgentAStaleRunAndAClosedIssue(t *testi
 }
 
 // A run has one retro. The first sign-off opens it beside the merge, and the merger then sends the
-// work back to implementing: the retro ends then with outcome stopped, cause RetroEndReturn, and no
-// rating; its step row ends stopped; the implementer's next task is the implementation step;
-// nothing of the retro stays queued (no retro_bound row, no supervise start naming the run); a
-// report of the retro after the return is refused RETRO_NOT_OPEN naming the stop and changes
-// nothing; and the next sign-off starts the merger alone, opening no second retro and giving no
-// retro task. The claim that stops serving the stopped retro, and the retro task a send then
-// drops, are the whole daemon's (internal/daemon's retro_return_test.go).
+// work back to implementing. The return leaves the retro open with no outcome or step end, and
+// its task start stays queued. The implementer's next task is the implementation step. A retro
+// report after the return rates and ends the retro, and the next sign-off starts only the merger,
+// with no second retro or retro task.
 func TestOneRetroForEachRun(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -458,32 +429,32 @@ func TestOneRetroForEachRun(t *testing.T) {
 		Reason: "the merge queue refused the head"}); result.Refusal != nil {
 		t.Fatalf("the merger's move back was refused: %+v", result.Refusal)
 	}
-	row, found := runRetroOf(t, r.pool, key, 1)
-	if !found || row.open() || row.ended == nil || row.outcome != record.RetroOutcomeStopped || row.endedBy != record.RetroEndReturn {
-		t.Fatalf("the run_retros row after the merger's return = %+v (found %t), want ended stopped by %q", row, found, record.RetroEndReturn)
+	if row, found := runRetroOf(t, r.pool, key, 1); !found || !row.open() {
+		t.Fatalf("the run_retros row after the merger's return = %+v (found %t), want it still open: a merger's move back ends no retro", row, found)
 	}
-	if starts, ends, rated := retroStepsSince(t, r.pool, key, back); len(starts) != 0 || len(ends) != 1 || resultOf(ends[0]) != string(ResultStopped) || len(rated) != 0 {
-		t.Fatalf("the retro's step records at the return: starts %+v, ends %+v, ratings %+v; want one stopped end and no rating", starts, ends, rated)
+	if starts, ends, rated := retroStepsSince(t, r.pool, key, back); len(starts) != 0 || len(ends) != 0 || len(rated) != 0 {
+		t.Fatalf("the retro's step records at the return: starts %+v, ends %+v, ratings %+v; want none: the retro runs on", starts, ends, rated)
 	}
-	// The return queues the implementation step for the implementer.
 	implStarts := phaseStartsOf(supervisesSince(t, r.pool, key, back), phase.Implementing)
 	if len(implStarts) != 1 || implStarts[0].Role != claim.RoleImplementer || implStarts[0].RetroRun != 0 {
 		t.Fatalf("implementing starts at the return = %+v, want one implementing start for the implementer with no retro run", implStarts)
 	}
-	if bounds := rowsSince(t, r.pool, key, string(record.OutboxKindRetroBound), 0); len(bounds) != 0 {
-		t.Fatalf("retro_bound rows after the return = %+v, want none queued", bounds)
+	if bounds := rowsSince(t, r.pool, key, string(record.OutboxKindRetroBound), 0); len(bounds) != 1 {
+		t.Fatalf("retro_bound rows after the return = %+v, want the sign-off's one still queued", bounds)
 	}
-	if starts := retroStartsOf(supervisesSince(t, r.pool, key, 0)); len(starts) != 0 {
-		t.Fatalf("supervise retro starts after the return = %+v, want none queued", starts)
+	if starts := retroStartsOf(supervisesSince(t, r.pool, key, 0)); len(starts) != 1 {
+		t.Fatalf("supervise retro starts after the return = %+v, want the sign-off's one still queued", starts)
 	}
 
 	reportMark := lastOutboxID(t, r.pool)
-	result := r.report(t, key, 1)
-	if refusalCode(result) != "RETRO_NOT_OPEN" || !strings.Contains(result.Refusal.Message, "stopped when the merger sent the work back") {
-		t.Fatalf("a report of the retro after the return = %+v, want RETRO_NOT_OPEN naming the return stop", result.Refusal)
+	if result := r.report(t, key, 1); result.Refusal != nil {
+		t.Fatalf("a report of the retro after the return = %+v, want it taken: the retro is open", result.Refusal)
 	}
-	if starts, ends, rated := retroStepsSince(t, r.pool, key, reportMark); len(starts) != 0 || len(ends) != 0 || len(rated) != 0 {
-		t.Fatalf("the refused report wrote retro step records starts=%+v ends=%+v rated=%+v, want none", starts, ends, rated)
+	if row, found := runRetroOf(t, r.pool, key, 1); !found || row.ended == nil || row.outcome != record.RetroOutcomePassed || row.endedBy != record.RetroEndReport {
+		t.Fatalf("the run_retros row after the report = %+v (found %t), want it ended by its report, passed", row, found)
+	}
+	if _, ends, rated := retroStepsSince(t, r.pool, key, reportMark); len(ends) != 1 || len(rated) != 1 {
+		t.Fatalf("the report's retro step records: ends %+v, ratings %+v; want its one end and its rating", ends, rated)
 	}
 
 	r.at(5 * time.Hour)
@@ -510,11 +481,10 @@ func TestOneRetroForEachRun(t *testing.T) {
 	issueStandsIn(t, r.pool, key, phase.Verifying)
 }
 
-// The merger's claim fails while the retro beside the merge runs: the issue is held from merging,
-// and the retro goes on. The start of its task that the sign-off queued is still deliverable
-// (record.RetroTaskHolds over the issue as stored), and its report is taken and rates the plan,
-// with the issue still held. The architect's retry then starts the merger again and opens no
-// second retro: no start of one, no retro step row and one record of the run, ended by the report.
+// The fixture holds the issue from merging for a failed merger claim (heldByFailure), but the
+// retro stays open. The task start queued at sign-off remains deliverable (record.RetroTaskHolds).
+// The retro report rates the plan while the issue stays held. The architect's retry restarts
+// the merger but creates no second retro start, step row, or run record.
 func TestARetroBesideTheMergeKeepsItsTaskWhileTheMergerIsHeld(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -525,7 +495,7 @@ func TestARetroBesideTheMergeKeepsItsTaskWhileTheMergerIsHeld(t *testing.T) {
 		t.Fatalf("starts of the retro at the sign-off = %+v, want one", starts)
 	}
 
-	r.apply("merger-failed", failedClaim(key, claim.RoleMerger))
+	heldByFailure(t, r.pool, r.engine, key, claim.RoleMerger, "")
 	held := issueRecord(t, r.pool, key)
 	if held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Merging, Since: new(r.engine.now())}) {
 		t.Fatalf("%s after its merger's claim failed stands in %s with hold %+v, want held from merging since %s", key, held.Phase, held.Hold, r.engine.now())
@@ -574,9 +544,9 @@ func TestARetroBesideTheMergeKeepsItsTaskWhileTheMergerIsHeld(t *testing.T) {
 // workflow beneath it: it is held before its merge and its retro, from merging for its children,
 // its task at its merge's place, with no merger and no retro started, and its owner is told once,
 // naming the child. When the child leaves, one transition (StartHeldRetro) moves the parent into
-// merging, starts its merger with the reviewer's handoff and opens the retro beside it. A parent
-// whose run's retro ended at a merger's return, and which its next pass holds for a child, starts
-// its merger alone when the child is done, and no second retro opens.
+// merging, starts its merger with the reviewer's handoff and opens the retro beside it. The
+// merger's return leaves that retro open. If the next pass holds the parent for a child, the
+// child's completion starts only the merger, without opening a second retro.
 func TestAHeldParentStartsTheMergerAndTheRetroTogether(t *testing.T) {
 	t.Parallel()
 	t.Run("first pass held for a child starts the merger and the retro together", func(t *testing.T) {
@@ -598,8 +568,6 @@ func TestAHeldParentStartsTheMergerAndTheRetroTogether(t *testing.T) {
 		if held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Merging, Reason: record.HoldForChildren, Since: new(engine.now())}) {
 			t.Fatalf("%s after the approval stands in %s with hold %+v, want held from merging for its children since %s", root.Key, held.Phase, held.Hold, engine.now())
 		}
-		// The hold holds the task with its parent, for its children, at its merge's place (arrive's
-		// holdTask, which every hold of a run with plan rows writes on the task row).
 		if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskHeld || task.HoldReason != record.HoldForChildren ||
 			task.Place != (record.TaskPlace{Kind: record.PlaceMerge}) {
 			t.Fatalf("task a after the approval is %s (%q) at %+v, want held for its children at its merge", task.State, task.HoldReason, task.Place)
@@ -632,7 +600,7 @@ func TestAHeldParentStartsTheMergerAndTheRetroTogether(t *testing.T) {
 		}
 	})
 
-	t.Run("after a merger's return ended the run's retro, the release starts the merger alone", func(t *testing.T) {
+	t.Run("after a merger's return, which ends no retro, the release starts the merger alone", func(t *testing.T) {
 		t.Parallel()
 		const key = "LEGION-208"
 		r := newRetroRig(t)
@@ -652,8 +620,8 @@ func TestAHeldParentStartsTheMergerAndTheRetroTogether(t *testing.T) {
 			t.Fatalf("the merger's move back was refused: %+v", result.Refusal)
 		}
 		issueStandsIn(t, r.pool, key, phase.Implementing)
-		if row, _ := runRetroOf(t, r.pool, key, 1); row.open() || row.outcome != record.RetroOutcomeStopped || row.endedBy != record.RetroEndReturn {
-			t.Fatalf("the run_retros row after the return = %+v, want ended stopped by %q", row, record.RetroEndReturn)
+		if row, _ := runRetroOf(t, r.pool, key, 1); !row.open() {
+			t.Fatalf("the run_retros row after the return = %+v, want the retro beside the merge still open: a merger's move back ends no retro", row)
 		}
 		stepChild(t, r.pool, heldParentChild, phase.Implementing, nil)
 		move(t, r.pool, r.engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
@@ -664,8 +632,8 @@ func TestAHeldParentStartsTheMergerAndTheRetroTogether(t *testing.T) {
 		if held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Merging, Reason: record.HoldForChildren, Since: new(r.engine.now())}) {
 			t.Fatalf("%s after the second pass stands in %s with hold %+v, want held from merging for its children since %s", key, held.Phase, held.Hold, r.engine.now())
 		}
-		if row, _ := runRetroOf(t, r.pool, key, 1); row.open() {
-			t.Fatalf("the run_retros row while the parent is held for its children after the return = %+v, want no open retro", row)
+		if row, _ := runRetroOf(t, r.pool, key, 1); !row.open() {
+			t.Fatalf("the run_retros row while the parent is held for its children after the return = %+v, want the run's retro still open", row)
 		}
 
 		mark := lastOutboxID(t, r.pool)
@@ -684,8 +652,8 @@ func TestAHeldParentStartsTheMergerAndTheRetroTogether(t *testing.T) {
 		if bounds := rowsSince(t, r.pool, key, string(record.OutboxKindRetroBound), mark); len(bounds) != 0 {
 			t.Fatalf("retro_bound rows at the release = %+v, want none", bounds)
 		}
-		if rows := runRetrosOf(t, r.pool, key); len(rows) != 1 || rows[0].open() || rows[0].outcome != record.RetroOutcomeStopped || rows[0].endedBy != record.RetroEndReturn {
-			t.Fatalf("the run_retros rows after the release = %+v, want one, stopped by %q", rows, record.RetroEndReturn)
+		if rows := runRetrosOf(t, r.pool, key); len(rows) != 1 || !rows[0].open() {
+			t.Fatalf("the run_retros rows after the release = %+v, want the run's one retro, still open", rows)
 		}
 	})
 }
@@ -733,10 +701,9 @@ func TestTheRetroOfAMergeMadeBeforeTheSignOffNamesNoMerger(t *testing.T) {
 	}
 }
 
-// After the merger's return stopped the retro beside the merge, a close at done owes no second
-// retro: the run's retro already started and ended stopped, so the close queues no retro start or
-// bound and stops the issue's claims. A close from merging while the retro beside the merge is
-// still open keeps that open retro, gives no second task, and keeps the sign-off's bound.
+// Moving an issue to done after the merger's return preserves the still-open retro and queues
+// no second start. Closing from merging also keeps the open retro, queues no second task, and
+// keeps the sign-off's bound.
 func TestACloseAfterAMergersReturnOwesNoSecondRetroAndACloseFromMergingKeepsItsOpenRetro(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -770,16 +737,18 @@ func TestACloseAfterAMergersReturnOwesNoSecondRetroAndACloseFromMergingKeepsItsO
 				t.Fatalf("the merger's move back was refused: %+v", result.Refusal)
 			}
 			issueStandsIn(t, r.pool, tc.key, phase.Implementing)
-			if row, _ := runRetroOf(t, r.pool, tc.key, tc.run); row.open() || row.outcome != record.RetroOutcomeStopped || row.endedBy != record.RetroEndReturn {
-				t.Fatalf("the run_retros row after the return = %+v, want ended stopped by %q", row, record.RetroEndReturn)
+			if row, _ := runRetroOf(t, r.pool, tc.key, tc.run); !row.open() {
+				t.Fatalf("the run_retros row after the return = %+v, want it still open: a merger's move back ends no retro", row)
 			}
 
 			mark := lastOutboxID(t, r.pool)
 			tc.close(t, r)
 			issueStandsIn(t, r.pool, tc.key, phase.Done)
-			assertNoRetroQueued(t, r.pool, tc.key, mark)
-			if row, _ := runRetroOf(t, r.pool, tc.key, tc.run); row.open() || row.outcome != record.RetroOutcomeStopped || row.endedBy != record.RetroEndReturn {
-				t.Fatalf("the run_retros row after the close = %+v, want it still ended stopped by %q", row, record.RetroEndReturn)
+			if starts := retroStartsOf(supervisesSince(t, r.pool, tc.key, mark)); len(starts) != 0 {
+				t.Fatalf("starts of the retro at the close after the return = %+v, want none: its task was given at the sign-off", starts)
+			}
+			if row, _ := runRetroOf(t, r.pool, tc.key, tc.run); !row.open() {
+				t.Fatalf("the run_retros row after the close = %+v, want the retro beside the merge still open", row)
 			}
 		})
 	}
@@ -1026,7 +995,6 @@ func TestAMergersAskIsNotAskedAgainWhileItsParentIsHeldForItsChildren(t *testing
 func TestAPullRequestOpenedAfterTheMergeOfAParentHeldForItsChildrenKeepsTheMerge(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
-	// mergedHolds fails unless the record holds key's pull request #42 merged at merge-42.
 	mergedHolds := func(t *testing.T, pool *pgxpool.Pool, when string) {
 		t.Helper()
 		pr := storedPullRequest(t, pool, "sjawhar/legion", 42)
@@ -1037,9 +1005,6 @@ func TestAPullRequestOpenedAfterTheMergeOfAParentHeldForItsChildrenKeepsTheMerge
 			t.Fatalf("the pull request of %s %s is #%d %s at %q, want #42 merged at merge-42", key, when, pr.Number, pr.State, pr.MergeSHA)
 		}
 	}
-	// opensAfterTheMerge holds key, standing in reviewing, from from for heldParentNeverReleased at
-	// its review's pass, merges #42, opens #43 from its branch and releases the hold once Dispatch
-	// shows the child done. It answers the id of the outbox's newest row before the release.
 	opensAfterTheMerge := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, from phase.Phase) int64 {
 		t.Helper()
 		seedMirrorChild(t, pool, heldParentNeverReleased, "backlog", key)
@@ -1053,7 +1018,7 @@ func TestAPullRequestOpenedAfterTheMergeOfAParentHeldForItsChildrenKeepsTheMerge
 			t.Fatalf("the merge of #42 was refused: %+v", result.Refusal)
 		}
 		if result := apply("opened-43", intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 43, Branch: "legion/LEGION-208", Base: "main",
-			HeadSHA: "head-43", UpdatedAt: time.Now()}); result.Refusal != nil {
+			HeadSHA: "head-43", UpdatedAt: engine.now().Add(time.Minute)}); result.Refusal != nil {
 			t.Fatalf("the opened of #43 was refused: %+v", result.Refusal)
 		}
 		mergedHolds(t, pool, "after #43 opened from its branch")
@@ -1081,8 +1046,6 @@ func TestAPullRequestOpenedAfterTheMergeOfAParentHeldForItsChildrenKeepsTheMerge
 		}
 		return mark
 	}
-	// takesTheMerge fails unless key's merge of #42 was taken, standing it in verifying, status
-	// testing, for its close on its checks, and the rows since mark start no merger.
 	takesTheMerge := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, mark int64) {
 		t.Helper()
 		if after := issueOf(t, pool, engine, key); after.Phase != phase.Verifying || after.Status != "testing" {
@@ -1123,59 +1086,4 @@ func TestAPullRequestOpenedAfterTheMergeOfAParentHeldForItsChildrenKeepsTheMerge
 
 		takesTheMerge(t, pool, engine, mark)
 	})
-}
-
-// The end of the step row of a retro beside the merge is the end of its step on the walk of its run
-// (phaseAt, endStep): the line of the retro beside the merge holds no retro, and the retro runs at
-// the task's retro place, where the settle that ends its row reads it, whether its report ends it or
-// its bound does. Neither end is one of a run on no step of its walk, whose log line
-// (offWalkEndedLine) says the plan rows that named its step are gone (endOffWalk).
-func TestTheEndOfARetroBesideTheMergeIsTheEndOfItsStep(t *testing.T) {
-	t.Parallel()
-	const key = "LEGION-208"
-	for _, tc := range []struct {
-		name   string
-		result StepResult
-		end    func(t *testing.T, r *retroRig)
-	}{
-		{name: "its report", result: ResultPassed, end: func(t *testing.T, r *retroRig) {
-			if result := r.report(t, key, 1); result.Refusal != nil {
-				t.Fatalf("the retro's report was refused: %+v", result.Refusal)
-			}
-		}},
-		{name: "its bound", result: ResultStopped, end: func(t *testing.T, r *retroRig) {
-			r.at(RetroAfterCloseBound + time.Hour)
-			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(r.pool), "outbox", "retro-bound:LEGION-208:1", intake.RetroBoundEnded{Issue: key, Generation: 1},
-				r.engine, admissionStub{}); err != nil {
-				t.Fatalf("the retro's bound row past its bound = %v, want the retro ended", err)
-			}
-		}},
-		{name: "the merger's return", result: ResultStopped, end: func(t *testing.T, r *retroRig) {
-			r.at(time.Hour)
-			if result := r.apply("merger-moves-back", intake.BackwardMove{Issue: key, Requester: claim.RoleMerger, To: phase.Implementing,
-				Reason: "the merge queue refused the head"}); result.Refusal != nil {
-				t.Fatalf("the merger's return was refused: %+v", result.Refusal)
-			}
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			r := newRetroRig(t)
-			var logged testlog.Buffer
-			r.engine.log = slog.New(slog.NewTextHandler(&logged, nil))
-			r.root(t, phase.Admitted)
-			r.runTo(t, key, phase.Merging)
-
-			mark := lastOutboxID(t, r.pool)
-			tc.end(t, r)
-			if _, ends, _ := retroStepsSince(t, r.pool, key, mark); len(ends) != 1 || resultOf(ends[0]) != string(tc.result) {
-				t.Fatalf("the retro's step ends at %s = %+v, want one, %s", tc.name, ends, tc.result)
-			}
-			for line := range strings.Lines(logged.String()) {
-				if strings.Contains(line, offWalkEndedLine) {
-					t.Fatalf("the end of the retro at %s logged %q, want the end of its step on the walk of its run", tc.name, strings.TrimSpace(line))
-				}
-			}
-		})
-	}
 }

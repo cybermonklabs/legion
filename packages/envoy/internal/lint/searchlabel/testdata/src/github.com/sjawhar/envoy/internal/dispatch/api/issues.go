@@ -13,6 +13,7 @@ func move(t tx, key string) {
 // moves holds a move of each table's owner columns, each with no entry.
 func moves(t tx) {
 	t.Exec("update artifacts a set project_key = $2 where a.id = $1;")                    // want `^searchlabel: internal/dispatch/api/issues\.go: moves moves an item search_items holds, or its owner, to another owner: "update artifacts a set project_key`
+	t.Exec("update artifacts set session_id = $2 where id = $1;")                         // want `^searchlabel: internal/dispatch/api/issues\.go: moves moves an item .*: "update artifacts set session_id`
 	t.Exec("update comments set artifact_id = $2 where id = $1;")                         // want `^searchlabel: internal/dispatch/api/issues\.go: moves moves an item .*: "update comments set artifact_id`
 	t.Exec("update asks as k set block_artifact_id = $3, block_id = $2 where k.id = $1;") // want `^searchlabel: internal/dispatch/api/issues\.go: moves moves an item .*: "update asks as k set block_artifact_id`
 	t.Exec("update only messages set issue_key = $2 where id = $1;")                      // want `^searchlabel: internal/dispatch/api/issues\.go: moves moves an item .*: "update only messages set issue_key`

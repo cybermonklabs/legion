@@ -43,7 +43,7 @@ func TestAFailedStepWithNoImplementationBeforeItRunsAgainWithItsReport(t *testin
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			engine := deploymentEngine()
+			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Admitted)
 			seedStepsPlan(t, pool, root.Key, root.Generation, tc.steps...)
 			if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'testing' where issue = $1 and task = 'a' and position = $2", root.Key, tc.at); err != nil {
@@ -88,7 +88,7 @@ func TestAFailedStepWithNoImplementationBeforeItRunsAgainWithItsReport(t *testin
 func TestAFailReturningToAnEarlierStepOfItsRoleKeepsItsReportsPlace(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := deploymentEngine()
+	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "checker", "checker")
 	if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'testing' where issue = $1 and task = 'a'", root.Key); err != nil {
@@ -105,7 +105,6 @@ func TestAFailReturningToAnEarlierStepOfItsRoleKeepsItsReportsPlace(t *testing.T
 	}
 	mustTake(t, "the checker's pass", result)
 	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
-	// The second step of a role runs on its own numbered claim (record.PlaceAgents): its run names it.
 	second := roleEntryOf(t, pool, engine, root.Key, "checker")
 	fail := intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: "checker", Claim: second.Claim, Summary: "checks fail",
 		Commit: stepHead, Verdict: "fail", ReturnTo: 1, Entry: second.Entry.Entry}
@@ -182,8 +181,6 @@ func TestASelfReturnStartKeptForABusyAgentStartsWithItsReportOnceTheAgentIsFree(
 	}
 }
 
-// newestTaskStart is the newest start of the tester in key's outbox of task's step, which fails the
-// test where it holds none.
 func newestTaskStart(t *testing.T, pool *pgxpool.Pool, key, task string) record.SuperviseRequest {
 	t.Helper()
 	starts := startsOfTaskStep(t, pool, key, claim.RoleTester, task)
@@ -193,9 +190,6 @@ func newestTaskStart(t *testing.T, pool *pgxpool.Pool, key, task string) record.
 	return starts[len(starts)-1]
 }
 
-// testerReportOf is the tester's completion of task's run on root, with verdict and summary, at
-// the head of task's own pull request (seedTaskPRs): the claim and entry of the run the tester
-// works or worked last on task (record.Store.LastRunOfRole).
 func testerReportOf(t *testing.T, pool *pgxpool.Pool, root record.Issue, task, verdict, summary string) intake.HandoffComplete {
 	t.Helper()
 	var run record.Run
@@ -211,9 +205,6 @@ func testerReportOf(t *testing.T, pool *pgxpool.Pool, root record.Issue, task, v
 		Summary: summary, Commit: "head-" + task, Verdict: verdict, Entry: run.Entry.Entry, HandoffRecord: "test-" + task, HandoffVersion: 1}
 }
 
-// selfReturnApply applies fact under id as the completion route applies a completion (the workflow
-// core's runner over engine, then engine and admission, in one fact), and answers the apply's error,
-// which the route answers 500 FACT_APPLY_FAILED, instead of failing on it.
 func selfReturnApply(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fact intake.HandoffComplete) (intake.Result, error) {
 	t.Helper()
 	bootBefore(t, pool, engine)
