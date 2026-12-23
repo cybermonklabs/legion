@@ -1,8 +1,3 @@
-/**
- * The hand-on (`useAskHandOn`) against the Inbox read it moves the ask in: a read asked while the
- * hand-on is out waits for Dispatch's answer.
- */
-
 import { expect, spyOn, test } from "bun:test";
 import { type QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
@@ -25,19 +20,14 @@ import { writesOf } from "../writes/write-store";
 import { issueAsk } from "./inbox-fixture";
 import { useAskHandOn } from "./useAskHandOn";
 
-/** Whom each ask of an Inbox read waits on. */
 function waitingOn(rows: readonly InboxRow[] | undefined): (string | undefined)[] | undefined {
   return rows?.map((row) => row.waiting_on_person);
 }
 
-// A read of the Inbox asked while a hand-on is out - an event's refresh, another surface - can
-// reach Dispatch before the hand-on does, and its answer would put the ask back on the person the
-// reader just handed it away from while the card still says it is handing on.
 test("a read of the Inbox asked while a hand-on is out waits for its answer, and never puts back the person from before the press", async () => {
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   const ask = issueAsk({ id: "ask-1" });
-  // What Dispatch holds: the ask waits on alice, who holds its issue, until it takes the hand-on.
   let served: InboxRow[] = [ask];
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
   const handOn = Promise.withResolvers<InboxRow>();
@@ -57,7 +47,6 @@ test("a read of the Inbox asked while a hand-on is out waits for its answer, and
     );
     expect(waitingOn(result.current.inbox)).toEqual(["bob"]);
 
-    // Dispatch has not taken the hand-on, so a read that reached it now would answer alice.
     await act(async () => {
       void client.invalidateQueries({ queryKey: inboxQuery().queryKey });
       await settle();
@@ -65,7 +54,6 @@ test("a read of the Inbox asked while a hand-on is out waits for its answer, and
     expect(getInbox).toHaveBeenCalledTimes(1);
     expect(waitingOn(result.current.inbox)).toEqual(["bob"]);
 
-    // Dispatch takes it, stamped with its own moment: the read goes now, and draws what it holds.
     const handed: InboxRow = {
       ...ask,
       asked_of: "bob",
@@ -87,7 +75,6 @@ test("a read of the Inbox asked while a hand-on is out waits for its answer, and
   }
 });
 
-/** The event alice's feed carries once Dispatch has written ask `id`: `type`, by `actor`. */
 function askEvent(
   type: "ask.answered" | "ask.asked_of",
   id: string,
@@ -105,11 +92,6 @@ function askEvent(
   } as DispatchEvent;
 }
 
-// The Inbox lists the questions other people ask, so a read held until the hand-on's answer,
-// however late, would keep back a question asked meanwhile that long. The hand-on's own event -
-// `ask.asked_of` for its ask - says Dispatch has taken it: the held read goes then, and draws the
-// ask on bob beside the new question while the hand-on's answer is still out. Another ask's
-// hand-on, an answer of this ask, or carol's hand-on of this ask leaves the read held.
 test("a read of the Inbox held behind a hand-on goes on the hand-on's own event, and shows a question asked meanwhile before its answer", async () => {
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
@@ -136,15 +118,12 @@ test("a read of the Inbox held behind a hand-on goes on the hand-on's own event,
     );
     expect(waitingOn(result.current.inbox)).toEqual(["bob"]);
 
-    // Dispatch has not taken the hand-on, so a read that reached it now would answer alice.
     await act(async () => {
       readInboxAgain();
       await settle();
     });
     expect(getInbox).toHaveBeenCalledTimes(1);
 
-    // Neither another ask's hand-on, nor an answer of this one, nor carol's hand-on of this one
-    // is alice's hand-on.
     await act(async () => {
       hearLiveEvent(client, askEvent("ask.asked_of", "ask-4"), "alice");
       hearLiveEvent(client, askEvent("ask.answered", ask.id), "alice");
@@ -155,8 +134,6 @@ test("a read of the Inbox held behind a hand-on goes on the hand-on's own event,
     expect(getInbox).toHaveBeenCalledTimes(1);
     expect(waitingOn(result.current.inbox)).toEqual(["bob"]);
 
-    // Dispatch takes the hand-on, and somebody asks alice a new question meanwhile: the hand-on's
-    // event comes, and the read it held goes, with the refresh the event asks for behind it.
     const handed: InboxRow = {
       ...ask,
       asked_of: "bob",
@@ -188,10 +165,6 @@ test("a read of the Inbox held behind a hand-on goes on the hand-on's own event,
   }
 });
 
-// The reader's ask counts hold no row a hand-on could
-// patch on its press, so the Inbox number moves on the hand-on's own answer as well as on its
-// `ask.asked_of` event. A hand-on reads the counts again once it settles, taken or refused, and not
-// while it is out.
 test("a settled hand-on reads the reader's ask counts again, taken or refused", async () => {
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
@@ -236,15 +209,11 @@ test("a settled hand-on reads the reader's ask counts again, taken or refused", 
   }
 });
 
-/** What a hand-on a reload ended says after its request went out (S3), and before any did (S4):
- *  a `PUT` sends no key, so its Retry is the same change made again. */
 const S3_HAND_ON =
   "Dispatch has not confirmed the hand-on of this question: it may have been made. A Retry sends the same change again, which is the same however often it is made.";
 const S4_HAND_ON =
   "Not sent: this page was closed before the hand-on of this question went out. A Retry sends the same change again, which is the same however often it is made.";
 
-/** The ask's hand-on control beside the shell's Pending changes, as a page draws them over
- *  `client`. */
 function handOnPage(client: QueryClient, ask: Ask): ReactNode {
   return (
     <MemoryRouter>
@@ -256,19 +225,12 @@ function handOnPage(client: QueryClient, ask: Ask): ReactNode {
   );
 }
 
-/** Hands the ask the control is drawn for to `login`, as the reader picks them. */
 async function handTo(login: string): Promise<void> {
   const user = userEvent.setup();
-  // The people are read only once the reader reaches for the control, and listed while its list
-  // stands open (`AskHandOn`); the list is portalled onto the body.
   await user.click(await screen.findByRole("button", { name: pickNamed("Hand this question to") }));
   await user.click(await screen.findByRole("option", { name: new RegExp(`^${login}\\b`) }));
 }
 
-// A hand-on a reload interrupted before any request of it went out reached nothing: the control
-// drawn for its ask after the reload says it was not sent, as plain text, beside one Pending
-// changes row of the same write with no alert of its own, and its Retry makes it, which takes
-// both away once it lands.
 test("nothing went out: a hand-on a reload interrupted before its request went out says Not sent beside one Pending changes row with no alert, and its Retry makes it", async () => {
   const ask = issueAsk({ id: "ask-1" });
   const handedOn = answerAskHandOns();
@@ -279,7 +241,6 @@ test("nothing went out: a hand-on a reload interrupted before its request went o
   try {
     const before = signedInClient();
     const beforeWrites = writesOf(before);
-    // Another tab's sign-out holds alice's writes: the hand-on keeps its request and sends nothing.
     beforeWrites.holdFor("alice");
     const first = render(handOnPage(before, ask));
     let key = "";
@@ -331,10 +292,6 @@ test("nothing went out: a hand-on a reload interrupted before its request went o
   }
 });
 
-// A hand-on a reload interrupted after its request went out may have been made: the control
-// says Dispatch has not confirmed it, as plain text, beside one Pending changes row of the same
-// write with no alert of its own, and its Retry makes the same change again under the write's own
-// key, which takes both away once it lands.
 test("unknown outcome: a hand-on a reload interrupted after its request went out says Dispatch has not confirmed it beside one Pending changes row with no alert, and its Retry keeps its key", async () => {
   const ask = issueAsk({ id: "ask-1" });
   const handedOn = answerAskHandOns().mockImplementation(() => new Promise<never>(() => {}));
@@ -391,10 +348,6 @@ test("unknown outcome: a hand-on a reload interrupted after its request went out
   }
 });
 
-// A Retry pressed on the control's own kept hand-on is a press in the page: where Dispatch refuses
-// it, the control keeps its note of the hand-on, which says Dispatch's refusal as the one alert,
-// inside the control, while Pending changes still names the write with no alert of its own
-// (b-c-refused-retry).
 test("a kept hand-on's refused own Retry is the control's one alert, in Dispatch's words, and no alert of Pending changes", async () => {
   const ask = issueAsk({ id: "ask-1" });
   const handedOn = answerAskHandOns().mockImplementation(() => new Promise<never>(() => {}));
@@ -417,7 +370,6 @@ test("a kept hand-on's refused own Retry is the control's one alert, in Dispatch
       writesOf(before).clear();
     }
 
-    // Page 2, after the reload: the control beside Pending changes.
     const { client, writes } = reloadWith(key, kept);
     const second = render(
       <MemoryRouter>

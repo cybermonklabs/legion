@@ -1,12 +1,5 @@
 package delivery
 
-// The merge window's read of the code owners of each pull request's change, for a repository
-// whose rules require a code owner's review: the base's CODEOWNERS file, at each complete pass
-// (window_reconcile.go), and each pull request's changed files, at a complete pass and at the
-// refresh that confirms its approval; and the snapshot's reading of them into each pull request's
-// sets of owners (mergewindow.CodeOwners). The window reads no team's members, which needs an
-// organization permission: GitHub's review decision answers for a set that names a team.
-
 import (
 	"context"
 	"errors"
@@ -21,33 +14,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// windowCodeOwnersPaths are where GitHub looks for a repository's CODEOWNERS file, in its order:
-// it reads the first that exists.
 var windowCodeOwnersPaths = [3]string{".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"}
 
 const (
-	// windowFileReads bounds the pull requests of a repository whose changed files one complete
-	// pass reads, as windowHeadReads bounds its head reads: a pull request past it keeps its code
-	// owners unread until a later pass, or the refresh that confirms its approval, reads them.
-	windowFileReads = 100
-	// An entire 3,000-file listing can take 330 pages across the normal and fallback sizes.
+	windowFileReads             = 100
 	windowFileBootstrapRequests = 360
-	// windowFileReadTimeout bounds one pull request's file read (readPullFiles) on the reconcile's
-	// clock: the pages of its list and the read that confirms its head and base. A read it cuts
-	// short records nothing, so that pull request alone keeps its code owners unread, and the reads
-	// go on to the next. On 2026-12-20 a list near 3,000 files, GitHub's most, was 30 pages of
-	// about 0.8 s each, 24 s with the read that confirms its head. It is below windowFileReadsLeast,
-	// the least time a pass's file reads have, so the first read of every pass meets its own bound
-	// before their end: a list that never fits, such as 300 pages of 10 files or pages GitHub answers
-	// slowly, then records its failed read (merge_window_file_failures), and from the next pass on
-	// goes behind the pull requests of its part (passFileHeads) whose read never failed at their head.
-	windowFileReadTimeout = 30 * time.Second
+	windowFileReadTimeout       = 30 * time.Second
 )
 
 var errWindowFileBootstrapBudgetSpent = errors.New("merge window file-list catch-up request allowance spent")
 
-// Never drip single credits back into a paginated read: after exhaustion the whole allowance
-// returns together, once a full hour has elapsed without a catch-up request.
 func (r *WindowReconcile) permitBootstrapFileRequest(ctx context.Context) error {
 	tag, err := r.pool.Exec(ctx, `
 		insert into merge_window_file_bootstrap_budget as budget (singleton, used, last_admitted_at)
@@ -71,10 +47,6 @@ type WindowCodeOwners struct {
 	Path, Content, Unread string
 }
 
-// readCodeOwners reads, for a repository whose rules require a code owner's review in review mode,
-// the CODEOWNERS file at base, the base's head this pass read, and records it whole or as unread;
-// a failed read keeps a whole read recorded at the same base, since the file there has not changed.
-// The pull requests' own changed files are read after every repository's read (readPassFiles).
 func (r *WindowReconcile) readCodeOwners(ctx context.Context, repo windowRepo, base string, rules windowRulesRead, cost *windowPassCost) error {
 	if !rules.reviews.CodeOwners || r.approvalCheck.CheckMode(rules.required) {
 		return nil
@@ -97,7 +69,6 @@ func (r *WindowReconcile) readCodeOwners(ctx context.Context, repo windowRepo, b
 	return err
 }
 
-// Forget closed pull requests and invalidations that can no longer fence a saved or in-flight list.
 func (r *WindowReconcile) pruneWindowFiles(ctx context.Context, repo windowRepo) error {
 	if _, err := r.pool.Exec(ctx, `
 		delete from pull_request_window_files f where f.repo = $1
@@ -125,11 +96,6 @@ type windowFileBatch struct {
 	heads []PullRequestHead
 }
 
-// readPassFiles reads, after every repository's read of a complete pass, the changed files of the
-// pull requests of the repositories the pass read completely. Ordinary reads across all
-// repositories precede catch-up. In each group, reads that block a readiness verdict come first.
-// Choosing and reading have separate time bounds so repository reads and choosing cannot take the
-// file reads' minimum time. A rate limit stops file reads for that repository alone.
 func (r *WindowReconcile) readPassFiles(outer context.Context, passEnd time.Time, repos []string, cost *windowPassCost) []error {
 	if len(repos) == 0 {
 		return nil
@@ -216,18 +182,11 @@ func (r *WindowReconcile) readFileBatches(ctx context.Context, batches []windowF
 	return errs
 }
 
-// A matching saved list is catch-up when it predates the upgrade or an uncertain branch move.
-// A different head or base needs a read regardless of either fence.
 const windowCatchUpFileLists = `
 	select f.number, f.head_sha, f.base_ref from pull_request_window_files f
 	join merge_window_base_force_pushes p on p.repo = f.repo and p.base_ref = f.base_ref
 	where f.repo = $1 and (f.read_at <= p.bootstrap_at or (p.uncertain and f.read_at <= p.invalidated_at))`
 
-// passFileHeads chooses up to windowFileReads missing or invalidated lists for a repository in
-// code-owner review mode. Ordinary lists precede catch-up at the selection limit. Within either
-// group, readiness-blocking lists go first, then lists that have not failed at that head and base,
-// then the least recently failed. The returned slice puts readiness-blocking lists in its prefix
-// so the caller can schedule that work across all repositories before the rest.
 func (r *WindowReconcile) passFileHeads(ctx context.Context, full string) (windowRepo, []PullRequestHead, int, error) {
 	repo, err := settingRepo(full)
 	if err != nil {
@@ -270,7 +229,6 @@ func (r *WindowReconcile) passFileHeads(ctx context.Context, full string) (windo
 	if read.Repository != nil {
 		required = read.Repository.RequiredChecks
 	}
-	// Bucket order is the selection order at the cap. The reads recheck catch-up at dispatch.
 	const (
 		ordinaryWaiting = iota
 		ordinaryRest
@@ -291,7 +249,6 @@ func (r *WindowReconcile) passFileHeads(ctx context.Context, full string) (windo
 		}
 		groups[group] = append(groups[group], p.Head)
 	}
-	// ReadWindow answers in number order, which the stable sort keeps among equal failure times.
 	byFailure := func(a, b PullRequestHead) int {
 		return failed[at{a.Number, a.HeadSHA, a.BaseRef}].Compare(failed[at{b.Number, b.HeadSHA, b.BaseRef}])
 	}
@@ -309,11 +266,6 @@ func (r *WindowReconcile) passFileHeads(ctx context.Context, full string) (windo
 	return repo, heads, waiting, nil
 }
 
-// readApprovedFiles reads, at a refresh, the changed files of each of numbers that its writers-only
-// read just read (readDirect) and found approved by a writer at any commit, open, with none
-// recorded at its head and base, where repo's recorded rules require a code owner's review in
-// review mode (readHeadsFiles), so a new approval's code owners are read at that refresh rather
-// than at the next complete pass.
 func (r *WindowReconcile) readApprovedFiles(ctx context.Context, repo windowRepo, numbers []int, postpone *[]PullRequestHead, cost *windowPassCost) error {
 	if required, err := r.codeOwnersRequired(ctx, repo.full); err != nil || !required {
 		return err
@@ -339,8 +291,6 @@ func (r *WindowReconcile) readApprovedFiles(ctx context.Context, repo windowRepo
 	return r.readHeadsFiles(ctx, repo, heads, postpone, cost)
 }
 
-// codeOwnersRequired is whether full's recorded rules require a code owner's review in review
-// mode, false where no read recorded them.
 func (r *WindowReconcile) codeOwnersRequired(ctx context.Context, full string) (bool, error) {
 	var codeOwners bool
 	var required []string
@@ -355,15 +305,6 @@ func (r *WindowReconcile) codeOwnersRequired(ctx context.Context, full string) (
 	return codeOwners && !r.approvalCheck.CheckMode(required), nil
 }
 
-// readHeadsFiles reads the changed files of each of heads in turn (readPullFiles), each within
-// windowFileReadTimeout, and wakes the evaluator when it recorded any, since the files table
-// notifies nobody; it wakes it after the end of ctx too. A rate limit, or the end of ctx, ends the
-// reads with that error; any other failure, a read its own bound cut short among them, leaves that
-// pull request's files unread and goes on to the next. cost counts the lists recorded whole, those
-// recorded unread (readPullFiles' capped), those whose read failed on its own, and those not read
-// once a rate limit or the end of ctx stopped the reads, the one they cut among them, and keeps the
-// longest time a read that recorded its list took, so windowFileReadTimeout can be checked against
-// the lists it reads.
 func (r *WindowReconcile) readHeadsFiles(ctx context.Context, repo windowRepo, heads []PullRequestHead, postpone *[]PullRequestHead, cost *windowPassCost) error {
 	recorded := false
 	var stop error
@@ -406,15 +347,11 @@ func (r *WindowReconcile) readHeadsFiles(ctx context.Context, repo windowRepo, h
 	return stop
 }
 
-// windowReadEnds is whether err ends the reads at hand, a repository's read or its file reads: a
-// rate limit, which the reads after it would meet too, or the end of ctx.
 func windowReadEnds(ctx context.Context, err error) bool {
 	_, limited := githubapp.AsRateLimit(err)
 	return err != nil && (limited || ctx.Err() != nil)
 }
 
-// windowBlob is a CODEOWNERS path's object as GitHub answers it: null where the base holds nothing
-// there, and a Typename other than Blob where it holds something other than a file.
 type windowBlob struct {
 	Typename    string  `json:"__typename"`
 	Text        *string `json:"text"`
@@ -422,10 +359,6 @@ type windowBlob struct {
 	IsBinary    bool    `json:"isBinary"`
 }
 
-// readCodeOwnersFile reads the first of windowCodeOwnersPaths that holds a file at base, in one
-// query, as GitHub reads the file, with base's commit itself: a commit GitHub answers null, which
-// is how a refused object reads too, is no read, never a base with no CODEOWNERS file. A file
-// GitHub answers truncated, binary or with no text is none the window can read.
 func (r *WindowReconcile) readCodeOwnersFile(ctx context.Context, repo windowRepo, base string, cost *windowPassCost) (WindowCodeOwners, error) {
 	const blob = `__typename ...on Blob{text isTruncated isBinary}`
 	query := `query($owner:String!,$name:String!,$root:String!,$a:String!,$b:String!,$c:String!){repository(owner:$owner,name:$name){` +
@@ -461,19 +394,6 @@ func (r *WindowReconcile) readCodeOwnersFile(ctx context.Context, repo windowRep
 	return WindowCodeOwners{}, nil
 }
 
-// readPullFiles reads head's changed files (ListPullRequestFiles) and records them at its head and
-// base, a renamed file under both its paths, since its change touches both: or as unread where
-// GitHub lists as many as it lists at most (PullRequestFilesMost), which may be a list it cut
-// short, or where a successful page of the list passes the bound even at the smaller page size
-// (*githubapp.PullRequestFilesPageTooLargeError), which the same list meets again at the same
-// head. The listing answers for GitHub's current head, so the read records it only where a read of
-// the pull request after it (GET /pulls/{number}) answers head's head and base; a failed read, or
-// one at another head or base, records nothing, so a later read reads the files again. The whole
-// read takes at most windowFileReadTimeout; one it cuts short records no list. capped is whether it
-// recorded the list as unread. A read that fails on its own, its bound among the reasons but neither
-// a rate limit nor the end of outer, records its failure at head's head and base
-// (merge_window_file_failures), which puts that pull request behind those of its group whose read
-// never failed there (passFileHeads).
 func (r *WindowReconcile) readPullFiles(outer context.Context, repo windowRepo, head PullRequestHead, postpone *[]PullRequestHead) (stored, capped bool, err error) {
 	ctx, cancel := r.clock.WithTimeout(outer, windowFileReadTimeout)
 	defer cancel()
@@ -489,8 +409,6 @@ func (r *WindowReconcile) readPullFiles(outer context.Context, repo windowRepo, 
 			}
 		}
 	}()
-	// A force push during this read must fence the listing even if the head and base name
-	// match at confirmation. Use the same database clock as the invalidation.
 	var started time.Time
 	var catchUp, current bool
 	if err := r.pool.QueryRow(ctx, `
@@ -502,7 +420,6 @@ func (r *WindowReconcile) readPullFiles(outer context.Context, repo windowRepo, 
 		repo.full, head.Number, head.HeadSHA, head.BaseRef).Scan(&started, &current, &catchUp); err != nil {
 		return false, false, err
 	}
-	// Another reader may have repaired the selected list while this caller was queued.
 	if current {
 		return false, false, nil
 	}
@@ -530,22 +447,33 @@ func (r *WindowReconcile) readPullFiles(outer context.Context, repo windowRepo, 
 	if pull.Head.SHA != head.HeadSHA || pull.Base.Ref != head.BaseRef {
 		return false, false, fmt.Errorf("GitHub's #%d is at %s on %s after its files were listed, not at %s on %s", head.Number, pull.Head.SHA, pull.Base.Ref, head.HeadSHA, head.BaseRef)
 	}
-	var files []string
 	unread := ""
+	var files []string
 	switch {
 	case pageTooLarge:
 		unread = fmt.Sprintf("a page of GitHub's file list passes the %d-byte bound", tooLarge.Limit)
-	case len(listed) >= PullRequestFilesMost:
-		unread = fmt.Sprintf("GitHub lists %d files, the most it lists", len(listed))
+	case len(listed) >= PullRequestFilesMost && pull.ChangedFiles > PullRequestFilesMost:
+		unread = fmt.Sprintf("GitHub lists %d of its %d files, the most it lists", len(listed), pull.ChangedFiles)
 	default:
+		files = make([]string, 0, len(listed))
 		for _, f := range listed {
 			files = append(files, f.Filename)
+		}
+		slices.Sort(files)
+		files = slices.Compact(files)
+		if len(listed) >= PullRequestFilesMost && pull.ChangedFiles != len(files) {
+			return false, false, fmt.Errorf("GitHub lists %d entries of #%d, the most it lists, naming %d files, and counts %d", len(listed), head.Number, len(files), pull.ChangedFiles)
+		}
+		named := len(files)
+		for _, f := range listed {
 			if f.PreviousFilename != "" {
 				files = append(files, f.PreviousFilename)
 			}
 		}
-		slices.Sort(files)
-		files = slices.Compact(files)
+		if len(files) > named {
+			slices.Sort(files)
+			files = slices.Compact(files)
+		}
 	}
 	_, err = r.pool.Exec(ctx, `
 		insert into pull_request_window_files (repo, number, head_sha, base_ref, files, unread, read_at)
@@ -556,10 +484,6 @@ func (r *WindowReconcile) readPullFiles(outer context.Context, repo windowRepo, 
 	return err == nil, unread != "", err
 }
 
-// readWindowCodeOwners adds to read, readWindow's answer for repo, the reconcile's last read of
-// repo's code owners (WindowRead.CodeOwners, nil where none is recorded) and, to each of its pull
-// requests, the files recorded at its head row's head and base (WindowPullRequest.files), each in
-// a statement of its own, so it works on a transaction too.
 func readWindowCodeOwners(ctx context.Context, q store.Queryer, read *WindowRead, repo string) error {
 	var owners WindowCodeOwners
 	switch err := q.QueryRow(ctx, `select path, content, unread from merge_window_code_owners where repo = $1`, repo).
@@ -597,14 +521,6 @@ func readWindowCodeOwners(ctx context.Context, q store.Queryer, read *WindowRead
 	return err
 }
 
-// windowReviewsOf answers, for read, what each pull request's base requires of its reviews: the
-// rules its repository's last complete read recorded (WindowRepository.Reviews), or
-// mergewindow.UnreadReviewRules where no complete read of this release recorded them
-// (WindowRepository.ReviewsRead), and, where they require a code owner's review in review mode,
-// its sets of owners from the recorded CODEOWNERS file and the pull request's recorded files
-// (mergewindow.CodeOwners.Sets), or mergewindow.UnreadCodeOwners where either is not read: no
-// record, an unread record, or files not read at its head and base or unread. In check mode no
-// owner is read (mergewindow.Ready reads no review there).
 func windowReviewsOf(read WindowRead) func(mergewindow.PullRequest, WindowPullRequest) mergewindow.PullRequest {
 	var rules mergewindow.ReviewRules
 	var required []string

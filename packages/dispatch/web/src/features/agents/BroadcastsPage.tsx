@@ -22,8 +22,6 @@ import { Timestamp } from "../refs/Timestamp";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 
-/** Every broadcast this Dispatch has sent, newest first, so one sent minutes ago is reachable
- *  again after the sender navigated away from it. */
 export function BroadcastsPage(): ReactNode {
   useDocumentTitle("Broadcasts · Dispatch");
   const broadcasts = useQuery({
@@ -63,16 +61,11 @@ export function BroadcastsPage(): ReactNode {
         <ul className="space-y-3">
           {broadcasts.data.map((sent) => (
             <li className={`rounded-xl border ${card} ${borderDefault}`} key={sent.id}>
-              {/* The sender is drawn by `AgentName`, whose name links to its live conversation,
-                  so it sits above the row's link rather than inside it: one link never holds
-                  another. A long name wraps rather than widening the row. */}
+              {}
               <p className={`min-w-0 break-words px-3 pt-3 text-xs ${textMutedOnCanvas}`}>
                 <AgentName actor={sent.author} />
               </p>
-              {/* Below 1280 px, where a pointer of the device is coarse, the unlayered touch
-                  rule in `styles.css` makes the link `inline-flex` with centred items, overriding
-                  `block` and `items-*`. The row stacks its two lines explicitly and each
-                  stretches to the row's width. */}
+              {}
               <ReferenceHostIs host="control">
                 <Link
                   className="flex w-full flex-col px-3 pt-1 pb-3"
@@ -87,8 +80,7 @@ export function BroadcastsPage(): ReactNode {
                       {sent.replies} of {sent.recipients} answered
                     </span>
                   </p>
-                  {/* No `source`: why a broadcast is no record is the reading list's
-                      `broadcasts-list-body` (`DISPATCH_READING_SURFACES`). */}
+                  {}
                   <MarkdownPreview
                     taskComments={WHOLE_TEXT}
                     className={`mt-1 self-stretch text-sm ${textPrimaryOnCanvas}`}

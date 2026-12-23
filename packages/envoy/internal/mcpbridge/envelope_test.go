@@ -81,8 +81,8 @@ func TestBuildEnvelope_NoContent(t *testing.T) {
 		t.Fatalf("BuildEnvelope: %v", err)
 	}
 
-	if want := "whatsapp event from " + uri; env.PayloadSummary != want {
-		t.Errorf("fallback summary = %q; want %q", env.PayloadSummary, want)
+	if want := "whatsapp event from whatsapp://messages/15551234567/5551234567@s.whatsapp.net"; env.PayloadSummary != want {
+		t.Fatalf("fallback summary = %q, want %q", env.PayloadSummary, want)
 	}
 }
 

@@ -11,7 +11,6 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
-// buildMockBinary returns the mock MCP server, the program of testdata/mock_mcp_server.
 func buildMockBinary(t *testing.T) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "mock_mcp_server", Target: "./testdata/mock_mcp_server"})
@@ -31,7 +30,6 @@ func TestManagedServer_StartAndStop(t *testing.T) {
 		t.Fatalf("load config: %v", err)
 	}
 
-	// The server calls onNotify on a goroutine of its own, so the URI comes back over a channel.
 	notified := make(chan string, 1)
 	s := NewServer(cfg.Servers[0], func(uri string) {
 		select {
@@ -49,7 +47,6 @@ func TestManagedServer_StartAndStop(t *testing.T) {
 		t.Fatalf("expected ready state, got %d", s.State())
 	}
 
-	// The mock server sends a notification after subscribe.
 	select {
 	case uri := <-notified:
 		if uri != "whatsapp://messages/15551234567/5551234567@s.whatsapp.net" {

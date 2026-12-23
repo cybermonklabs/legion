@@ -1,87 +1,115 @@
 package mcpbridge
 
 import (
+	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp/syntax"
 	"strings"
 	"testing"
 )
 
-func TestLoadConfig(t *testing.T) {
-	t.Parallel()
-	const pattern = `whatsapp://messages/(?P<phone>[^/]+)/(?P<jid>.+)`
-	const topic = `notifications.whatsapp.{phone}.{jid}.message`
-	const renderedTopic = `notifications.whatsapp.15551234567.5551234567@s.whatsapp.net.message`
-	const common = `"source":"whatsapp","resources":["whatsapp://messages/new"]`
-	serverJSON := func(fields, template, uriPattern string) string {
-		return `{"servers":[{` + fields + `,` + common + `,"topic_template":"` + template + `","uri_pattern":"` + uriPattern + `"}]}`
+func writeConfig(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
 	}
-	const stdio = `"name":"whatsapp","command":["echo","hello"]`
-	const httpFields = `"name":"whatsapp","transport":"http"`
-	expected := ServerConfig{
-		Name: "whatsapp", Source: "whatsapp", TopicTemplate: topic, URIPattern: pattern,
-		Resources: []string{"whatsapp://messages/new"},
-	}
-	plain := expected
-	plain.Transport, plain.Command = "stdio", []string{"echo", "hello"}
-	withEnv := plain
-	withEnv.Env = map[string]string{"WHATSAPP_DATA_DIR": "/data/whatsapp"}
-	httpConfig := expected
-	httpConfig.Transport, httpConfig.URL = "http", "http://localhost:3456"
-	httpsConfig := httpConfig
-	httpsConfig.URL, httpsConfig.TopicTemplate = "https://mcp.example.com", "{phone}"
+}
 
-	for _, tc := range []struct {
-		name, body, wantTopic, wantIssue string
-		want                             ServerConfig
+func TestLoadConfig(t *testing.T) {
+	const urlHTTP = "http://localhost:3456"
+	const urlHTTPS = "https://mcp.example.com"
+	const pattern = `whatsapp://messages/(?P<phone>[^/]+)/(?P<jid>.+)`
+	const topic = "notifications.whatsapp.{phone}.{jid}.message"
+	const fields = `"resources":["whatsapp://messages/new"],"source":"whatsapp",` +
+		`"topic_template":"notifications.whatsapp.{phone}.{jid}.message",` +
+		`"uri_pattern":"whatsapp://messages/(?P<phone>[^/]+)/(?P<jid>.+)"`
+	dir := t.TempDir()
+	command := filepath.Join(dir, "mock-server")
+	if err := os.WriteFile(command, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(dir, "missing-server")
+	cmd := fmt.Sprintf(`"command":[%q,"hello"],`, command)
+	server := func(config string) string { return `{"servers":[{` + config + `}]}` }
+	stdio := ServerConfig{
+		Name: "whatsapp", Transport: "stdio", Command: []string{command, "hello"},
+		Resources: []string{"whatsapp://messages/new"}, Source: "whatsapp",
+		TopicTemplate: topic, URIPattern: pattern,
+	}
+	withEnv := stdio
+	withEnv.Env = map[string]string{"WHATSAPP_DATA_DIR": "/data/whatsapp"}
+	httpConfig := stdio
+	httpConfig.Command = nil
+	httpConfig.Transport, httpConfig.URL = "http", urlHTTP
+	httpsConfig := httpConfig
+	httpsConfig.URL = urlHTTPS
+	for _, row := range []struct {
+		name, body string
+		want       ServerConfig
+		wantField  string
+		wantError  func(error) bool
 	}{
-		{name: "stdio and env", body: serverJSON(stdio+`,"transport":"stdio","env":{"WHATSAPP_DATA_DIR":"/data/whatsapp"}`, topic, pattern), want: withEnv, wantTopic: renderedTopic},
-		{name: "default stdio", body: serverJSON(stdio, topic, pattern), want: plain, wantTopic: renderedTopic},
-		{name: "http", body: serverJSON(httpFields+`,"url":"http://localhost:3456"`, topic, pattern), want: httpConfig, wantTopic: renderedTopic},
-		{name: "https with one placeholder", body: serverJSON(httpFields+`,"url":"https://mcp.example.com"`, "{phone}", pattern), want: httpsConfig, wantTopic: "15551234567"},
-		{name: "file missing", wantIssue: "config read:"},
-		{name: "bad JSON", body: `not json {{{`, wantIssue: "config parse:"},
-		{name: "no servers", body: `{"servers":[]}`, wantIssue: "no servers"},
-		{name: "missing name", body: serverJSON(`"transport":"stdio","command":["echo"]`, topic, pattern), wantIssue: "name is required"},
-		{name: "unsupported transport", body: serverJSON(stdio+`,"transport":"grpc"`, topic, pattern), wantIssue: `"grpc"`},
-		{name: "bad pattern", body: serverJSON(stdio, topic, `(?P<phone>[invalid`), wantIssue: "uri_pattern"},
-		{name: "missing capture group", body: serverJSON(stdio, topic, `whatsapp://messages/(?P<phone>[^/]+)`), wantIssue: "{jid}"},
-		{name: "no placeholders", body: serverJSON(stdio, "notifications.whatsapp.message", pattern), wantIssue: "no {placeholder}"},
-		{name: "missing command binary", body: serverJSON(`"name":"whatsapp","command":["definitely_not_a_real_command_xyz_999"]`, topic, pattern), wantIssue: "command[0]"},
-		{name: "http without URL", body: serverJSON(httpFields, topic, pattern), wantIssue: "url is required"},
-		{name: "invalid URL scheme", body: serverJSON(httpFields+`,"url":"ftp://not-http.example.com"`, topic, pattern), wantIssue: "valid http:// or https:// URL"},
-		{name: "http with command", body: serverJSON(httpFields+`,"url":"http://localhost:3456","command":["echo"]`, topic, pattern), wantIssue: "command must not be set"},
-		{name: "stdio with URL", body: serverJSON(stdio+`,"transport":"stdio","url":"http://localhost:3456"`, topic, pattern), wantIssue: "url must not be set"},
+		{name: "stdio with env", body: server(`"name":"whatsapp","transport":"stdio",` + cmd +
+			`"env":{"WHATSAPP_DATA_DIR":"/data/whatsapp"},` + fields), want: withEnv},
+		{name: "default stdio", body: server(`"name":"whatsapp",` + cmd + fields), want: stdio},
+		{name: "http", body: server(`"name":"whatsapp","transport":"http","url":"` + urlHTTP + `",` + fields), want: httpConfig},
+		{name: "https", body: server(`"name":"whatsapp","transport":"http","url":"` + urlHTTPS + `",` + fields), want: httpsConfig},
+		{name: "missing file", wantError: func(err error) bool { return errors.Is(err, os.ErrNotExist) }},
+		{name: "malformed JSON", body: `{"servers":`, wantError: func(err error) bool {
+			var malformed *json.SyntaxError
+			return errors.As(err, &malformed)
+		}},
+		{name: "no servers", body: `{"servers":[]}`, wantField: "servers"},
+		{name: "missing name", body: server(cmd + fields), wantField: "name"},
+		{name: "unsupported transport", body: server(`"name":"test","transport":"grpc",` + cmd + fields), wantField: `"grpc"`},
+		{name: "bad regex", body: server(`"name":"test",` + cmd + `"source":"test","topic_template":"test.{phone}","uri_pattern":"["`),
+			wantError: func(err error) bool {
+				var invalid *syntax.Error
+				return errors.As(err, &invalid)
+			}},
+		{name: "missing capture group", body: server(`"name":"test",` + cmd +
+			`"source":"test","topic_template":"test.{phone}.{jid}","uri_pattern":"test://(?P<phone>.+)"`), wantField: "{jid}"},
+		{name: "no placeholders", body: server(`"name":"test",` + cmd +
+			`"source":"test","topic_template":"test.fixed","uri_pattern":"test://(?P<phone>.+)"`), wantField: "topic_template"},
+		{name: "missing executable", body: server(`"name":"test",` + fmt.Sprintf(`"command":[%q],`, missing) + fields),
+			wantError: func(err error) bool { return errors.Is(err, os.ErrNotExist) }},
+		{name: "http without url", body: server(`"name":"test","transport":"http",` + fields), wantField: "url"},
+		{name: "unsupported URL scheme", body: server(`"name":"test","transport":"http","url":"ftp://fixture.example.com",` + fields), wantField: "url"},
+		{name: "http with command", body: server(`"name":"test","transport":"http","url":"` + urlHTTP + `",` + cmd + fields), wantField: "command"},
+		{name: "stdio with url", body: server(`"name":"test","transport":"stdio","url":"` + urlHTTP + `",` + cmd + fields), wantField: "url"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(row.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config.json")
-			if tc.body != "" {
-				if err := os.WriteFile(path, []byte(tc.body), 0o600); err != nil {
-					t.Fatal(err)
-				}
+			if row.body != "" {
+				writeConfig(t, path, row.body)
 			}
-			cfg, err := LoadConfig(path)
-			if tc.wantIssue != "" {
-				if cfg != nil || err == nil || !strings.Contains(err.Error(), tc.wantIssue) {
-					t.Fatalf("LoadConfig = %+v, %v; want no config and error naming %q", cfg, err, tc.wantIssue)
+			got, err := LoadConfig(path)
+			if row.wantField != "" || row.wantError != nil {
+				if got != nil || err == nil {
+					t.Fatalf("LoadConfig = (%+v, %v), want a refusal", got, err)
+				}
+				if row.wantError != nil && !row.wantError(err) {
+					t.Fatalf("unexpected error type: %T (%v)", err, err)
+				}
+				if row.wantField != "" && !strings.Contains(err.Error(), row.wantField) {
+					t.Fatalf("error = %v, want a refusal about %s", err, row.wantField)
 				}
 				return
 			}
-			if err != nil || cfg == nil || len(cfg.Servers) != 1 {
-				t.Fatalf("LoadConfig = %+v, %v; want one server", cfg, err)
+			if err != nil || got == nil || len(got.Servers) != 1 {
+				t.Fatalf("LoadConfig = (%+v, %v), want one server", got, err)
 			}
-			got := cfg.Servers[0]
-			if got.CompiledPattern() == nil {
-				t.Fatal("server URI pattern was not compiled")
+			actual := got.Servers[0]
+			if re := actual.CompiledPattern(); re == nil || re.String() != pattern {
+				t.Fatalf("compiled pattern = %v, want %s", re, pattern)
 			}
-			got.compiled = nil
-			if !reflect.DeepEqual(got, tc.want) {
-				t.Errorf("server = %+v; want %+v", got, tc.want)
-			}
-			rendered, err := cfg.Servers[0].RenderTopic("whatsapp://messages/15551234567/5551234567@s.whatsapp.net")
-			if err != nil || rendered != tc.wantTopic {
-				t.Errorf("RenderTopic = %q, %v; want %q", rendered, err, tc.wantTopic)
+			actual.compiled = nil
+			if !reflect.DeepEqual(actual, row.want) {
+				t.Fatalf("server = %+v, want %+v", actual, row.want)
 			}
 		})
 	}
@@ -90,7 +118,7 @@ func TestLoadConfig(t *testing.T) {
 func TestRenderTopic(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")
-	os.WriteFile(path, []byte(`{"servers": [{"name": "whatsapp", "transport": "stdio", "command": ["echo"], "source": "whatsapp", "topic_template": "notifications.whatsapp.{phone}.{jid}.message", "uri_pattern": "whatsapp://messages/(?P<phone>[^/]+)/(?P<jid>.+)"}]}`), 0644)
+	writeConfig(t, path, `{"servers": [{"name": "whatsapp", "transport": "stdio", "command": ["echo"], "source": "whatsapp", "topic_template": "notifications.whatsapp.{phone}.{jid}.message", "uri_pattern": "whatsapp://messages/(?P<phone>[^/]+)/(?P<jid>.+)"}]}`)
 	cfg, err := LoadConfig(path)
 	if err != nil {
 		t.Fatalf("load config: %v", err)
