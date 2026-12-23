@@ -42,15 +42,15 @@ import (
 // Postgres delivers at the writer's commit and never for a rollback. A write with no row of its
 // own, such as a settlement of a pull request's CI, marks through check_states_owe_pull_request.
 //
-// The settler (checkStatesSettler) is woken on that channel in every process. A settle of one
-// issue runs under the issue's own lease, so one settle at a time computes its states: it reads
-// the marks that are due, computes the states from what Dispatch stores alone (the check blocks,
-// their results and retractions, the stored pull request heads and former heads) and from the
-// listener's CI record of each head (checkStatesCIAt), with no call to GitHub, compares each state
-// with the one it published last (check_states), and in one transaction under the issue's owner
-// lock appends one event for each difference, stores what it published and deletes the marks it
-// read. Changes that land between two computes count as one change, and the event carries the
-// state the settle computed then.
+// The settler (checkStatesSettler) is woken on that channel in each process whose roles include
+// worker (cmd/dispatch's job table). A settle of one issue runs under the issue's own lease, so one
+// settle at a time computes its states: it reads the marks that are due, computes the states from
+// what Dispatch stores alone (the check blocks, their results and retractions, the stored pull
+// request heads and former heads) and from the listener's CI record of each head (checkStatesCIAt),
+// with no call to GitHub, compares each state with the one it published last (check_states), and in
+// one transaction under the issue's owner lock appends one event for each difference, stores what
+// it published and deletes the marks it read. Changes that land between two computes count as one
+// change, and the event carries the state the settle computed then.
 //
 // A row of check_states or check_state_sets whose event_seq is 0 holds a state no event carried: a
 // release that withheld check.state_changed stored it, before this release first ran, beside it
@@ -116,6 +116,10 @@ const CheckStatesOwedChannel = "dispatch_check_states_owed"
 // ends: a settle runs under its issue's lease alone, so two processes settle two issues at once
 // and never one issue twice at once.
 const checkStatesLeasePrefix = "check-states:"
+
+// errCheckStateMarksSettled refuses a settle's commit when another settle deleted a mark it read,
+// or, in a round that read no mark, left no state that no event published.
+var errCheckStateMarksSettled = errors.New("another settle settled what this settle read")
 
 // checkStatesSchedule is the settler's timing, a value so a test shortens it. minGap is the least
 // time between the starts of two passes, and the wait before a pass that skipped an issue, read a
@@ -229,10 +233,10 @@ func newCheckStatesSettler(deps Deps, leases duty.Leases, schedule checkStatesSc
 	return settler
 }
 
-// runCheckStates is the settler's loop (Background.RunCheckStates), which every process runs on
-// its reservation of the lease pool and its wake on CheckStatesOwedChannel. wake is a wake of the
-// process's shared LISTEN connection (pglisten.Hub.Wake), signalled on each notification of the
-// channel and after each LISTEN that succeeds, the first one included.
+// runCheckStates is the settler's loop (Background.RunCheckStates), which each process whose roles
+// include worker runs on its reservation of the lease pool and its wake on CheckStatesOwedChannel.
+// wake is a wake of the process's shared LISTEN connection (pglisten.Hub.Wake), signalled on each
+// notification of the channel and after each LISTEN that succeeds, the first one included.
 func (s *server) runCheckStates(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
 	newCheckStatesSettler(s.deps, leases, s.checkStatesSchedule, s.checkStatesHooks).run(ctx, wake)
 }
@@ -517,7 +521,10 @@ func (c *checkStatesSettler) settle(ctx context.Context, issue string) (ran, fai
 			more, err := c.settleRound(ctx, issue)
 			if err != nil {
 				failed = true
-				if ctx.Err() == nil {
+				switch {
+				case errors.Is(err, errCheckStateMarksSettled):
+					slog.Info("dispatch: another settle settled the check states of an issue first", "issue", issue, "error", err)
+				case ctx.Err() == nil:
 					slog.Warn("dispatch: settle the check states of an issue", "issue", issue, "error", err)
 				}
 				return
@@ -1252,16 +1259,19 @@ func readyByRemoval(head headStates, before []string, published map[checkStateKe
 // Where a record no write will mark once it leaves the bucket was read (computed.expiresAt), one
 // mark is left due a second after it goes, unless one is already due by then. Each of those marks
 // notifies CheckStatesOwedChannel at the commit, through the trigger
-// check_states_owed_notify_later, so the settler of every process reads its due time (nextDue)
-// and holds a timer for it, and the mark is settled when it falls due though this process stops
-// first. Only the settler writes check_states and check_state_sets, under the issue's lease, so the
-// rows it reads here are the newest published. The event of a row the backlog holds as it is
-// (checkStatesBacklog), whose state the settle still computes, is quiet, and the commit drops the
-// issue from the backlog; so is the event of a state of no result yet (noResultYet) where the
-// check held no state at the head, or where its row already held no result, the yes of a check new
-// at a head that holds a set, and the set form of a set that lost checks; but at a head the loss
-// made ready (readyByRemoval) no event is quiet. It answers the events, which the caller publishes
-// once the transaction has committed.
+// check_states_owed_notify_later, so the settler of each worker process reads its due time
+// (nextDue) and holds a timer for it, and the mark is settled when it falls due though this process
+// stops first. Only the settler writes check_states and check_state_sets, under the issue's lease,
+// so the rows it reads here are the newest published. A settle whose lease connection died runs on
+// to its end (duty.Exclusive), and a successor can settle the same marks from newer reads
+// meanwhile, so a settle that finds a mark it read already deleted, or a round that read no mark
+// and finds no state left that no event published, publishes nothing (errCheckStateMarksSettled).
+// The event of a row the backlog holds as it is (checkStatesBacklog), whose state the settle still
+// computes, is quiet, and the commit drops the issue from the backlog; so is the event of a state
+// of no result yet (noResultYet) where the check held no state at the head, or where its row
+// already held no result, the yes of a check new at a head that holds a set, and the set form of a
+// set that lost checks; but at a head the loss made ready (readyByRemoval) no event is quiet. It
+// answers the events, which the caller publishes once the transaction has committed.
 func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []int64, failures int64, computed checkStatesComputed) ([]model.Event, error) {
 	tx, err := c.pool.Begin(ctx)
 	if err != nil {
@@ -1271,6 +1281,21 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 	owner := issueOwner(issue)
 	if err := c.events.LockOwners(ctx, tx, owner.event(model.CheckStateChangedEventType, model.CheckStatesActor, nil)); err != nil {
 		return nil, err
+	}
+	if len(marks) == 0 {
+		// A round with no mark runs only for a state no event published (settleRound), and has no
+		// mark whose delete a successor's settle would refuse; a successor on this release publishes
+		// every such state. Beside, or after a rollback to, a build that withholds the event, a
+		// successor of that build stores its states with no event too, which this check does not
+		// tell from the ones this round read, so a late round's stale state stands until the next
+		// mark.
+		unpublished, err := holdsUnpublishedStates(ctx, tx, issue)
+		if err != nil {
+			return nil, err
+		}
+		if !unpublished {
+			return nil, fmt.Errorf("%w: %s holds no state left that no event published", errCheckStateMarksSettled, issue)
+		}
 	}
 	published, sets, err := publishedCheckStates(ctx, tx, issue)
 	if err != nil {
@@ -1389,8 +1414,12 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			return nil, fmt.Errorf("store the check states serial of %s: %w", issue, err)
 		}
 	}
-	if _, err := tx.Exec(ctx, `delete from check_states_owed where id = any($1)`, marks); err != nil {
+	settled, err := tx.Exec(ctx, `delete from check_states_owed where id = any($1)`, marks)
+	if err != nil {
 		return nil, fmt.Errorf("delete the settled marks of %s: %w", issue, err)
+	}
+	if gone := int64(len(marks)) - settled.RowsAffected(); gone != 0 {
+		return nil, fmt.Errorf("%w: %d of the %d marks of %s", errCheckStateMarksSettled, gone, len(marks), issue)
 	}
 	if computed.retry {
 		if _, err := tx.Exec(ctx, `

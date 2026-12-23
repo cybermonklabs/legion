@@ -12,7 +12,7 @@ import (
 // swapped, fails it.
 func TestAHeldPassRetryKeepsItsSchedule(t *testing.T) {
 	t.Parallel()
-	held := heldBackoff()
+	held := heldBackoff(PassRetry)
 	want := []time.Duration{250 * time.Millisecond, 500 * time.Millisecond, time.Second, 2 * time.Second,
 		4 * time.Second, 8 * time.Second, 10 * time.Second, 10 * time.Second}
 	got := make([]time.Duration, len(want))

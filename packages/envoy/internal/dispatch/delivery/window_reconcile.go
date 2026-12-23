@@ -68,8 +68,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// WindowReconcileInterval is the merge window reconcile's period: how long a lost event goes
-// unrepaired at most. One pass takes at most windowPassMost, which leaves windowPassMargin of it.
+// WindowReconcileInterval is the merge window reconcile's default period (Run): how long a lost
+// event goes unrepaired at most. One pass takes at most windowPassMost, which leaves
+// windowPassMargin of it.
 const WindowReconcileInterval = 5 * time.Minute
 
 // windowRulePages is the most pages of a branch's rules a pass reads: GitHub answers 100 rules a
@@ -311,8 +312,8 @@ const (
 	// at most windowPassTimeout, left 60 s. A pass that starts up to that late still ends before the
 	// next begins.
 	windowPassMargin = WindowReconcileInterval - windowPassMost
-	// windowWakeGap is the least time from the start of one pass or refresh to the start of the
-	// next, whatever woke it: the moves of a busy queue fold into one read every two seconds.
+	// windowWakeGap is Run's default least time from the start of one pass or refresh to the start
+	// of the next, whatever woke it: the moves of a busy queue fold into one read every two seconds.
 	windowWakeGap = 2 * time.Second
 	// windowHeadReads is the most pull requests an issue link owes the window a read of that one
 	// complete pass or one refresh reads in a repository (readLinkedHeads), the longest owed first.
@@ -325,11 +326,14 @@ const (
 
 // Run runs the reconcile until ctx ends, as one woken loop (duty.RunWoken) on this goroutine and
 // the one lease connection leases reserves for it, so the complete passes and the refreshes share
-// one connection and one lease, and never run at
-// once. No attempt starts sooner than windowWakeGap after the last one began. Its due times, its
-// retries and the loop's timer and gaps run on the reconcile's clock.
+// one connection and one lease, and never run at once. A nonzero interval, which only a test sets
+// (the server's DISPATCH_TEST_LEASE_INTERVAL), sets both the complete-pass period and the minimum
+// attempt gap, but neither bound of a pass (windowPassTimeout, and windowFileChooseTimeout and
+// windowFileReadsLeast for its file reads). Zero uses WindowReconcileInterval for the period and
+// windowWakeGap for the gap. Its due times, its retries and the loop's timer and gaps run on the
+// reconcile's clock.
 //
-//   - A complete Pass at start and every WindowReconcileInterval after, under duty.Exclusive with
+//   - A complete Pass at start and every interval after, under duty.Exclusive with
 //     that period, so one process serves each period. A tick whose pass this process could not
 //     run stays owed until a pass of its own runs or the period's record says another process
 //     served it (duty.PeriodServed): the lease is shared with the refreshes, so a lease held
@@ -353,9 +357,13 @@ const (
 //     until a complete pass reads it; another read waits for the next wake or pass.
 //   - A stale-mergeability batch that leaves more candidates brings the next attempt one gap
 //     later, even without a wake. A complete pass due sooner takes precedence.
-func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
+func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-chan struct{}, interval time.Duration) {
 	if r == nil || len(r.repos) == 0 {
 		return
+	}
+	gap := interval
+	if interval == 0 {
+		interval, gap = WindowReconcileInterval, windowWakeGap
 	}
 	var passFailed bool
 	pass := func(ctx context.Context) {
@@ -373,7 +381,7 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 	due := r.clock.Now()
 	var owed time.Time
 	retry := func() time.Time {
-		if again := r.clock.Now().Add(duty.Jittered(windowWakeGap)); again.Before(due) {
+		if again := r.clock.Now().Add(duty.Jittered(gap)); again.Before(due) {
 			return again
 		}
 		return due
@@ -386,25 +394,25 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 	}
 	duty.RunWoken(ctx, duty.WokenLoop{
 		Wake:    wake,
-		MinGap:  windowWakeGap,
+		MinGap:  gap,
 		Clock:   r.clock,
 		Waiting: r.waiting,
 		Pass: func(ctx context.Context) time.Time {
 			if now := r.clock.Now(); !now.Before(due) {
 				owed = due
 				for !due.After(now) {
-					due = due.Add(WindowReconcileInterval)
+					due = due.Add(interval)
 				}
 			}
 			if !owed.IsZero() {
-				if duty.Exclusive(ctx, r.logger, leases, windowReconcileLease, owed, WindowReconcileInterval, pass) {
+				if duty.Exclusive(ctx, r.logger, leases, windowReconcileLease, owed, interval, pass) {
 					owed = time.Time{}
 					if passFailed {
 						return retry()
 					}
 					return next()
 				}
-				if served, err := duty.PeriodServed(ctx, r.pool, windowReconcileLease, owed, WindowReconcileInterval); err != nil || !served {
+				if served, err := duty.PeriodServed(ctx, r.pool, windowReconcileLease, owed, interval); err != nil || !served {
 					if err != nil && ctx.Err() == nil {
 						r.logger.Error("dispatch: merge window reconcile: read whether the period was served", "error", err)
 					}
@@ -563,7 +571,7 @@ func (r *WindowReconcile) refreshReads(ctx context.Context, repo windowRepo, ask
 		}
 	}
 	if queueDue {
-		if _, err := r.readQueue(ctx, repo, cost); err != nil && failed("queue", err) {
+		if _, ok, err := r.readQueue(ctx, repo, cost); !ok && err != nil && failed("queue", err) {
 			cost.filesLeft += len(deferred)
 			return errs
 		}
@@ -671,7 +679,8 @@ func (r *WindowReconcile) answerApprovalCheckAsks(ctx context.Context, repo stri
 }
 
 // A stopped refresh must log every affected pull request even when no stored cause changes.
-// Keep updated_at unchanged: this mark is not a read or event for fencing.
+// Keep updated_at unchanged: this mark is not a read or event for fencing. It takes no fence of its
+// own, for markReviewsUnread's reason.
 func (r *WindowReconcile) markApprovalsUnread(ctx context.Context, cost *windowPassCost, cause string, repos ...string) error {
 	writeCtx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
@@ -807,8 +816,8 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 		return err
 	}
 	stage = "queue"
-	queue, err := r.readQueue(ctx, repo, cost)
-	if err != nil {
+	queue, ok, err := r.readQueue(ctx, repo, cost)
+	if !ok {
 		return err
 	}
 	if repo, err = repo.spelledAs(queue.nameWithOwner); err != nil {
@@ -868,15 +877,21 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 		full, queue.started, windowReplayHorizon); err != nil {
 		return err
 	}
-	readAt := queue.started
-	// The base moves only if no push event moved it since the pass began.
+	stage = "record repository"
+	return r.writeRepository(ctx, full, queue, rules, prior)
+}
+
+func (r *WindowReconcile) writeRepository(ctx context.Context, full string, queue windowQueue, rules windowRulesRead, prior string) error {
+	// read_at is when the complete read began, the oldest moment a fact it wrote is as of. The
+	// base moves only if no push event moved it since the pass began. A check no rule pins to an App
+	// has no entry in required_check_apps. A later complete read may already have committed; in that
+	// case none of this read's values replace it.
 	apps := rules.checkApps
 	if apps == nil {
 		apps = map[string][]int64{}
 	}
 	reviews := rules.reviews
-	stage = "record repository"
-	_, err = r.pool.Exec(ctx, `
+	_, err := r.pool.Exec(ctx, `
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, required_check_apps, merge_queue,
 			required_approving_review_count, require_code_owner_review, require_last_push_approval, required_review_thread_resolution,
 			required_reviewers, reviews_read, private)
@@ -889,8 +904,9 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 			require_code_owner_review = excluded.require_code_owner_review,
 			require_last_push_approval = excluded.require_last_push_approval,
 			required_review_thread_resolution = excluded.required_review_thread_resolution,
-			required_reviewers = excluded.required_reviewers, reviews_read = true, private = excluded.private`,
-		full, queue.branch, queue.base, rules.required, readAt, prior, apps, rules.mergeQueue,
+			required_reviewers = excluded.required_reviewers, reviews_read = true, private = excluded.private
+		where merge_window_repositories.read_at < excluded.read_at`,
+		full, queue.branch, queue.base, rules.required, queue.started, prior, apps, rules.mergeQueue,
 		reviews.Approvals, reviews.CodeOwners, reviews.LastPushApproval, reviews.ThreadResolution, reviews.RequiredReviewers, queue.private)
 	return err
 }
@@ -904,17 +920,22 @@ type windowGraphQLError struct {
 
 // query reads and decodes the GraphQL answer. It counts each attempt's HTTP time and slot wait
 // separately, including for an attempt with no usable answer. The database clock fences the
-// writes from the returned attempt, not an earlier failed one. An error GitHub returns beside
-// the data refuses the whole read unless it names one pull request's part (acceptWindowErrors).
+// writes from the returned attempt, not an earlier failed one. A refused installation token
+// answers the clock read taken before it, so the caller's unread marks fence on it too
+// (markQueueUnread). An error GitHub returns beside the data refuses the whole read unless it
+// names one pull request's part (acceptWindowErrors).
 func (r *WindowReconcile) query(ctx context.Context, repo windowRepo, query string, vars map[string]any, dest any, cost *windowPassCost) (time.Time, error) {
+	started, err := r.windowClock(ctx)
+	if err != nil {
+		return time.Time{}, err
+	}
 	token, err := r.github.RepositoryToken(ctx, repo.owner, repo.name)
 	if err != nil {
 		if ctx.Err() != nil {
 			err = fmt.Errorf("installation token before POST /graphql: %w", err)
 		}
-		return time.Time{}, err
+		return started, err
 	}
-	var started time.Time
 	body, status, header, err := askGitHubGraphQLPage(ctx, r.clock, func(asked context.Context) ([]byte, int, http.Header, githubapp.GraphQLTimes, error) {
 		at, err := r.windowClock(asked)
 		if err != nil {
@@ -1584,12 +1605,13 @@ func windowReadStopped(number int, err error) string {
 }
 
 // markReviewsUnread marks the reviews of numbers unread after a read of them failed, for cause,
-// the read's failure, as readQueue's failure write marks the queue: on a context of its own, so
-// a read cut short by its deadline still marks its pull requests, and over whatever an event
-// wrote since the read began, since no other read of the reviews runs while this one holds the
-// lease and no event clears them from unread. A pull request whose reviews are unread already
-// takes cause where its mark holds another. The opinions Dispatch holds stay as they are; the next
-// writers-only read that answers clears the mark.
+// the read's failure: on a context of its own, so a read cut short by its deadline still marks its
+// pull requests, and over whatever an event wrote since the read began, since no event clears them
+// from unread. Unlike the queue's mark (markQueueUnread) it takes no fence against a holder whose
+// lease lapsed: a late mark only leaves the reviews unread until the next read, which holds the
+// pull request out of the window and never merges it. A pull request whose reviews are unread
+// already takes cause where its mark holds another. The opinions Dispatch holds stay as they are;
+// the next writers-only read that answers clears the mark.
 func (r *WindowReconcile) markReviewsUnread(ctx context.Context, repo windowRepo, cost *windowPassCost, cause string, numbers ...int) error {
 	if len(numbers) == 0 {
 		return nil
@@ -1749,9 +1771,9 @@ func (r *WindowReconcile) nextWindowReviewPage(ctx context.Context, repo windowR
 // A read an event fenced off writes nothing, so an approval no writers-only read has answered
 // would count for nothing until the next complete pass. While the pull request holds such an
 // approval (notifyFencedReviewRead), and its reviews are read, the read asks for another refresh
-// (MergeWindowRefreshChannel), which reads it again a windowWakeGap later at the reconcile's pace;
-// an event that touches the row again fences that read too, so the reads go on only while events
-// do. So does a fenced read of a pull request a settlement asked a read of the approval check for
+// (MergeWindowRefreshChannel), which reads it again at Run's minimum gap. An event that touches
+// the row again fences that read too, so the reads go on only while events do. So does a fenced
+// read of a pull request a settlement asked a read of the approval check for
 // (askFencedApprovalCheckRead), whose ask the refresh that took it would otherwise end.
 //
 // A read that did not reach the end of an open pull request's reviews (ReviewsUnread) leaves its
@@ -2224,10 +2246,11 @@ func (r *WindowReconcile) parkLinkReads(ctx context.Context, repo windowRepo) er
 // A read that took windowHeadReads reads and stopped at none asks for another refresh
 // (MergeWindowRefreshChannel) while a read that was due when it began is still owed and due: one
 // issue write can change more links than one read takes, and its one wake would otherwise leave
-// the rest to the next complete pass. The runner holds the next refresh a windowWakeGap after this
-// one began (WindowReconcile.Run). Each read takes the oldest due reads, and ends each one it takes,
-// puts it ahead or leaves it to a later link's own wake, so every read owed and due when the first
-// began is taken within ceil(n / windowHeadReads) refreshes, and none is taken twice by them.
+// the rest to the next complete pass. The runner holds the next refresh to Run's minimum gap
+// after this one began.
+// Each read takes the oldest due reads, and ends each one it takes, puts it ahead or leaves it
+// to a later link's own wake, so every read owed and due when the first began is taken within
+// ceil(n / windowHeadReads) refreshes, and none is taken twice by them.
 func (r *WindowReconcile) readLinkedHeads(ctx context.Context, repo windowRepo, cost *windowPassCost, all bool) error {
 	if all {
 		if err := r.parkLinkReads(ctx, repo); err != nil {

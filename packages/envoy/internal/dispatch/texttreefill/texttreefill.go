@@ -36,6 +36,7 @@
 package texttreefill
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -61,11 +62,13 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// fillLease names the lease one pass runs under, and fillPeriod the period one pass serves
-// (duty.Exclusive): a pass reads every stored text that has no tree at this build's display
-// parser version, so two envoy-dispatch processes filling, or one filling again after a restart,
-// inside one aligned hour would be that whole reading twice. The period is also what paces the
-// retention, which runs on every tick once this build's fill has finished.
+// fillLease names the lease one pass runs under, and fillPeriod the default period one pass
+// serves (duty.Exclusive): a pass reads every stored text that has no tree at this build's
+// display parser version, so two envoy-dispatch processes filling, or one filling again after a
+// restart, inside one aligned hour would be that whole reading twice. Run uses fillPeriod with
+// a zero interval. A nonzero interval, which only a test sets (the server's
+// DISPATCH_TEST_LEASE_INTERVAL), replaces both the ticker and lease period, including the pace
+// of retention, which runs on every tick once this build's fill has finished.
 const (
 	fillLease  = "text-tree-fill"
 	fillPeriod = time.Hour
@@ -369,11 +372,12 @@ func recordUnknownBuilds(ctx context.Context, pool *store.Pool) error {
 }
 
 // Run fills the display trees of the stored texts that have none at this build's display parser
-// version, and then retains the versions retainBoundQuery keeps, once an aligned hour across every
-// process that serves the database and across restarts (duty.Exclusive, fillLease), at the pace
-// newPacer gives it on the wall clock, logging to the default logger. It runs until ctx ends.
+// version, and then retains the versions retainBoundQuery keeps, once per aligned interval across
+// every process that serves the database and across restarts (duty.Exclusive, fillLease), at the
+// pace newPacer gives it on the wall clock, logging to the default logger. It runs until ctx ends.
+// A zero interval uses fillPeriod (one hour).
 //
-// Its ticks are duty.RunLeased's, a ticker's of fillPeriod, the first at the moment it starts: a
+// Its ticks are duty.RunLeased's, a ticker's of interval, the first at the moment it starts: a
 // deploy that ships a parser change begins storing the new version's trees as soon as a process
 // of it boots, because the pass keys on pmdoc.DisplayTreeVersionNow and finds no finished row for
 // it. A pass that runs longer than the period - the first one over a filled database does, since
@@ -383,10 +387,11 @@ func recordUnknownBuilds(ctx context.Context, pool *store.Pool) error {
 // A process that must not fill - DISPATCH_TEXT_TREE_FILL=off, which cmd/dispatch reads at boot -
 // does not call Run. A pass it would have run is left where its cursor stands, and the next
 // process that runs Run takes the batch past that cursor.
-func Run(ctx context.Context, pool *store.Pool, leases duty.Leases, commit string) {
+func Run(ctx context.Context, pool *store.Pool, leases duty.Leases, commit string, interval time.Duration) {
+	interval = cmp.Or(interval, fillPeriod)
 	ctx = poolguard.WithTransactionTracking(ctx)
 	pace := newPacer(clock.Real(), slog.Default())
-	duty.RunLeased(ctx, leases, fillLease, fillPeriod, duty.TickAtStart, func(ctx context.Context) {
+	duty.RunLeased(ctx, leases, fillLease, interval, duty.TickAtStart, func(ctx context.Context) {
 		pass(ctx, pool, pace, commit)
 	})
 }

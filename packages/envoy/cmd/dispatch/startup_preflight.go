@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -28,7 +29,9 @@ func prepareStartup() *startupState {
 		slog.Error("dispatch: resolve boot config", "error", err)
 		os.Exit(1)
 	}
+	runner, leaseCallers, leases, declaredCallers := reserveLeases(boot)
 	logConnectionBudget(boot.ConnectionBudget)
+
 	// Dispatch's Google Cloud identity at the listener needs a metadata server, decided once here:
 	// a machine with none refuses to start, naming the setting, and a metadata server that does
 	// not answer later fails only the call it was asked for, which its delivery tries again.
@@ -89,7 +92,7 @@ func prepareStartup() *startupState {
 	} else {
 		slog.Info("dispatch: loaded github app", "slug", appCfg.Slug, "client_id", appCfg.ClientID, "source", appSource.String())
 	}
-	if boot.DevSignIn {
+	if boot.DevSignIn && boot.Roles.Has(dispatchroles.API) {
 		cookies := "cookies are valid on this process only"
 		if boot.DevSignInSharedKey != "" {
 			cookies = "cookies are valid on every process given this DISPATCH_DEV_SIGNIN_SHARED_KEY"
@@ -100,16 +103,20 @@ func prepareStartup() *startupState {
 	signals, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	ctx, cancel := context.WithCancel(signals)
 	return &startupState{
-		env:         env,
-		boot:        boot,
-		envoyConfig: envoyConfig,
-		serverURL:   serverURL,
-		dataDir:     dataDir,
-		appCfg:      appCfg,
-		signals:     signals,
-		stopSignals: stopSignals,
-		ctx:         ctx,
-		cancel:      cancel,
+		env:             env,
+		boot:            boot,
+		envoyConfig:     envoyConfig,
+		serverURL:       serverURL,
+		dataDir:         dataDir,
+		appCfg:          appCfg,
+		signals:         signals,
+		stopSignals:     stopSignals,
+		ctx:             ctx,
+		cancel:          cancel,
+		runner:          runner,
+		leaseCallers:    leaseCallers,
+		leases:          leases,
+		declaredCallers: declaredCallers,
 		// One registry from the start: a step-on process's starting handler serves /metrics from
 		// it (listenWhileStarting) before the parts that count on it are built.
 		met: metrics.New(),

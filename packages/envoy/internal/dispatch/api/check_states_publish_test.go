@@ -7,6 +7,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"os"
@@ -201,20 +202,24 @@ func TestAVersionThatSwapsACheckShowsAFollowerAHeadItMadeReady(t *testing.T) {
 	wantQuiet(t, "k3 at H3, ready before the version as after it", eventsOfCheck(swapped, "k3", eachHeadH3), true)
 }
 
-// TestAHeadWithNoRepositoryConsumesNoCheckStateSerial: a settle whose computed heads include one
-// that names no repository is refused before that head takes a serial, and the transaction rolls
-// back the event and the set of the head before it, so the issue's log holds no new
-// check.state_changed, no set is stored at that head and the issue's serial stays 0; the corrected
-// settle then numbers its one event 1, with no gap, and stores the head's set.
+// TestAHeadWithNoRepositoryConsumesNoCheckStateSerial: on an owed issue, a settle whose computed
+// heads include one that names no repository is refused before that head takes a serial, and the
+// transaction rolls back the event and the set of the head before it, so the issue's log holds no
+// new check.state_changed, no set is stored at that head and the issue's serial stays 0; the
+// corrected settle then numbers its one event 1, with no gap, and stores the head's set.
 func TestAHeadWithNoRepositoryConsumesNoCheckStateSerial(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
 	ctx := t.Context()
 	good := headStates{repo: ciJobRepository, head: eachHeadH1, pullRequests: []int{70}, checks: []string{}}
 	bad := headStates{head: eachHeadH3, pullRequests: []int{71}, checks: []string{}}
+	// The settle reads the issue's mark, as a round does, so the refusal is the head's: a round that
+	// read no mark is refused on an issue that holds no state left that no event published.
+	rig.owe(t, rig.issue)
+	marks := markIDs(marksHeld(t, rig.database, rig.issue))
 	after := lastEventID(t, rig.database)
-	if _, err := rig.settler.publish(ctx, rig.issue, nil, 0, checkStatesComputed{heads: []headStates{good, bad}}); err == nil {
-		t.Fatal("a head without a repository was published, want the settle refused")
+	if _, err := rig.settler.publish(ctx, rig.issue, marks, 0, checkStatesComputed{heads: []headStates{good, bad}}); err == nil || errors.Is(err, errCheckStateMarksSettled) {
+		t.Fatalf("a head without a repository: publish answered %v, want the settle refused for that head", err)
 	}
 	if events := checkStateEventsAfter(t, rig.database, after); len(events) != 0 {
 		t.Fatalf("the refused settle left %v in the log, want the event of the head before the one with no repository rolled back", eventLines(events))
@@ -225,7 +230,7 @@ func TestAHeadWithNoRepositoryConsumesNoCheckStateSerial(t *testing.T) {
 	if serial, err := checkStatesSerial(ctx, rig.database.Pool, rig.issue); err != nil || serial != 0 {
 		t.Fatalf("serial after the refused settle = %d, %v; want 0", serial, err)
 	}
-	events, err := rig.settler.publish(ctx, rig.issue, nil, 0, checkStatesComputed{heads: []headStates{good}})
+	events, err := rig.settler.publish(ctx, rig.issue, marks, 0, checkStatesComputed{heads: []headStates{good}})
 	if err != nil {
 		t.Fatalf("publish the corrected settle: %v", err)
 	}

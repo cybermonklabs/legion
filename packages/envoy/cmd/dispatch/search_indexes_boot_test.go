@@ -115,6 +115,28 @@ func TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes(t *testing.
 	}
 }
 
+// A process whose roles do not run the background build (jobSearchIndexBuild is worker's) leaves
+// the search indexes of a table it reads as large to a worker process: its boot logs that a worker
+// process builds them, never that it builds them itself, and it serves.
+func TestABootWhoseRolesLackWorkerLeavesTheSearchIndexesToAWorkerProcess(t *testing.T) {
+	t.Parallel()
+	database := withoutSearchIndexesForBoot(t)
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: map[string]string{
+		"DISPATCH_ROLES":                        "api,rooms",
+		"DISPATCH_TEST_SEARCH_INDEX_BACKGROUND": "1",
+	}})
+	process.waitHealthy(t)
+	if lines := process.logLines(searchIndexesWorkerBuildsLine); len(lines) != 1 {
+		t.Fatalf("the boot logged %q %d times: %q; want once", searchIndexesWorkerBuildsLine, len(lines), lines)
+	}
+	if lines := process.logLines(searchIndexesBackgroundLine); len(lines) != 0 {
+		t.Fatalf("a process of roles api,rooms logged %q: %q; want a worker process named as the builder", searchIndexesBackgroundLine, lines)
+	}
+	if jobs := process.logLines(`msg="dispatch: jobs"`); len(jobs) != 1 || strings.Contains(jobs[0], "search index build") {
+		t.Fatalf("a process of roles api,rooms logged its jobs as %q; want one line without the search index build", jobs)
+	}
+}
+
 // presentSearch is a search of the present, which reads the valid search indexes and answers
 // 200 marked degraded indexes_building while any are not built (api's searchIndexesMissing).
 const presentSearch = "/api/v1/search?q=orrery&keywords_only=true"
@@ -136,7 +158,7 @@ func requireNoSearchIndexBuildLogged(t *testing.T, process *dispatchProcess, whe
 // process it releases builds none before it is ready, finds them built once it is, logs no build
 // of its own, neither the boot's lines nor store's line for each index it builds, and answers a
 // search of the present 200 as soon as /readyz answers 200. A migrate that left them to the
-// serving process would exit with every index still missing.
+// worker processes would exit with every index still missing.
 func TestMigrateOnASmallSearchTableBuildsTheSearchIndexesForAStepOnProcess(t *testing.T) {
 	t.Parallel()
 	database := withoutSearchIndexesForBoot(t)
@@ -157,7 +179,7 @@ func TestMigrateOnASmallSearchTableBuildsTheSearchIndexesForAStepOnProcess(t *te
 
 // envoy-dispatch migrate on a search_items that reads as larger than searchIndexSyncLimit (the
 // test hook DISPATCH_TEST_SEARCH_INDEX_BACKGROUND, which migrate honours as the boot does) builds
-// no search index and says the serving processes build them. The step-on process builds none
+// no search index and says the worker processes build them. The step-on process builds none
 // before it is ready either, though the same hook would have the boot's build log its background
 // line: /readyz answers 200 while a search of the present answers 200 marked degraded
 // indexes_building. Once ready, the process finds them missing and starts the background task

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
+	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/envconf"
@@ -54,6 +55,15 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 		EnvoyGoogleAudience:   strings.TrimSpace(env.get("ENVOY_ACCOUNT_GOOGLE_AUDIENCE")),
 		LegionStateTokenDir:   strings.TrimSpace(env.get(legion.StateTokenDirVariable)),
 	}
+	set, err := dispatchroles.Parse(env.get("DISPATCH_ROLES"))
+	if err != nil {
+		problems.invalid("DISPATCH_ROLES", fmt.Errorf("DISPATCH_ROLES: %w", err))
+	}
+	boot.Roles = set
+	boot.PoolSizes = collectPoolSizes(env, problems)
+	if boot.ExtraLeaseCaller = env.get("DISPATCH_TEST_EXTRA_LEASE_CALLER"); boot.ExtraLeaseCaller != "" && !boot.TestHooksEnabled {
+		problems.invalid("DISPATCH_TEST_EXTRA_LEASE_CALLER", errors.New("DISPATCH_TEST_EXTRA_LEASE_CALLER requires DISPATCH_TEST_HOOKS=1"))
+	}
 	if boot.DatabaseURL == "" {
 		problems.add("DATABASE_URL", "required", errors.New("DATABASE_URL required"))
 	} else {
@@ -62,7 +72,7 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	}
 	// Before anything connects: main opens no pool, listener or migration until resolveBootConfig
 	// has answered, so a budget the processes pass refuses the boot with no connection opened.
-	boot.ConnectionBudget = collectConnectionBudget(env, problems)
+	boot.ConnectionBudget = collectConnectionBudget(env, boot.Roles, boot.PoolSizes, problems)
 	if boot.GitHubAPIBase != "" {
 		problems.invalid("DISPATCH_GITHUB_API_BASE", gitHubAPIBaseRefusal(boot.GitHubAPIBase))
 	}
@@ -71,7 +81,6 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 			problems.invalid("DISPATCH_PROJECT_OWNER_FALLBACK", fmt.Errorf("DISPATCH_PROJECT_OWNER_FALLBACK must be a lowercase email, the one a full member signed in with; got a value of %d characters", len(fallback)))
 		}
 	}
-	var err error
 	boot.Admins, err = adminsSetting(env)
 	problems.invalid("DISPATCH_ADMINS", err)
 	if boot.EnvoyAccountTokenFile != "" && boot.EnvoyGoogleAudience != "" {
