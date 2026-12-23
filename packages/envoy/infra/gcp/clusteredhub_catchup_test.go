@@ -173,8 +173,7 @@ func TestACatchupInputOfOneReplicaIsRefusedByName(t *testing.T) {
 
 // catchupSeedRows are the catch-up service's plain string inputs, each holding a seed: the image,
 // the audience, the identity, the optional durations and Dispatch's health address.
-// clusteredSeedRows holds them among the hub's, so
-// TestClusteredNatsHubHasASeedRowForEveryStringInput counts them.
+// clusteredSeedRows holds them among the hub's.
 func catchupSeedRows() []clusteredSeedRow {
 	type A = gcp.ClusteredNatsHubArgs
 	str := pulumi.StringRef

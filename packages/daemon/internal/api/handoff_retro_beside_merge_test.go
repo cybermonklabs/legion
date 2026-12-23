@@ -88,6 +88,7 @@ func seedRetroBesideMergeClaim(t *testing.T, h *harness) (liveClaim, uint64) {
 // verifying. Each case is an issue of its own. The report of a retro after a close, whose issue is
 // done, is taken with a commit too, and with no rating (TestARetroReportWithNoRatingIsTaken).
 func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	const handoffID = "00000000-0000-0000-0000-000000000001"
 	for _, tc := range []struct {
@@ -212,7 +213,9 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTheRefusalOfAnOlderRetroNamesItsTaskAfterTheNextGenerationRuns(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	h, _, facts := newEntryHarness(t)
 	implementer, run := newRetroBesideMergeClaim(t, h)

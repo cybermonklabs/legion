@@ -25,20 +25,10 @@ import (
 // on one member as on a lone server: a restart keeps the member's store, its client URL and its
 // route URL.
 type Cluster struct {
-	Servers []*Server
-	// OnStoredRead lets a forced-order test release a held store only after the waiter has
-	// observed it short. Set it before AwaitStreamStored and do not change it during that call.
-	OnStoredRead func(err error)
-	// routes are the relays of the members' route ports, member i's at i, which FreezeRoutes
-	// freezes to hold every message between the members.
-	routes []*relay
-	// readySeed is the seed of the nkey user AwaitReady asks each member's JetStream as, "" for a
-	// cluster whose members admit a client with no credential (StartClusterConfig). A member of a
-	// StartClusterWithCallout cluster reloaded with ReloadMember must keep that user in its
-	// configuration, or AwaitReady waits on it until the test's deadline.
-	readySeed string
-	// fileStoreLimit is the file store limit every member's configuration gives it, which
-	// ReloadMember keeps, or noFileStoreLimit.
+	Servers        []*Server
+	OnStoredRead   func(err error)
+	routes         []*relay
+	readySeed      string
 	fileStoreLimit FileStoreLimit
 }
 
@@ -85,8 +75,6 @@ func StartClusterConfigWithSeed(t testing.TB, n int, config, seed string) *Clust
 	return cluster
 }
 
-// awaitInitial measures only construction, including any recovery inside AwaitReady.
-// With observations disabled it adds no clock read or member allocation.
 func (c *Cluster) awaitInitial(t testing.TB) {
 	t.Helper()
 	began := observeBegin()
@@ -118,8 +106,6 @@ type FileStoreLimit int64
 // reservation on each member.
 const LargeFileStoreLimit FileStoreLimit = 1 << 40
 
-// noFileStoreLimit is the limit of a cluster StartCluster, StartClusterConfig or
-// StartClusterWithCallout starts: its members' configurations name none, as `jetstream {}`.
 const noFileStoreLimit FileStoreLimit = 0
 
 // StartCluster is StartCluster with each member taking l as its file store limit.
@@ -131,8 +117,6 @@ func (l FileStoreLimit) StartCluster(t testing.TB, n int) *Cluster {
 	return cluster
 }
 
-// require fails t unless l is a limit of at least one byte: nats-server reads a max_file_store of 0
-// as no file store at all, not as the default a cluster with no limit takes.
 func (l FileStoreLimit) require(t testing.TB) {
 	t.Helper()
 	if l <= 0 {
@@ -140,10 +124,6 @@ func (l FileStoreLimit) require(t testing.TB) {
 	}
 }
 
-// startCluster starts the n members StartClusterConfig describes, each taking l as its file store
-// limit, or none for noFileStoreLimit, each member's directory made in parent as startIn makes it,
-// and each member's relay listening on a loopback address of its own (testport.ListenLoopback),
-// and returns without waiting for JetStream.
 func (l FileStoreLimit) startCluster(t testing.TB, parent string, n int, config string) *Cluster {
 	t.Helper()
 	if n < 2 {
@@ -186,9 +166,6 @@ func (l FileStoreLimit) startCluster(t testing.TB, parent string, n int, config 
 	return cluster
 }
 
-// clusterConfig is the configuration of member i of a cluster whose route relays listen at routes,
-// and whose members take limit as their file store limit (jetStreamConfig). The member's own route
-// listener takes host, the address of its route relay (testport.LoopbackIP).
 func clusterConfig(i int, routes []string, host string, limit FileStoreLimit) string {
 	urls := make([]string, len(routes))
 	for j, route := range routes {
@@ -206,8 +183,6 @@ cluster {
 `, memberName(i), limit.jetStreamConfig(), net.JoinHostPort(host, "-1"), routes[i], strings.Join(urls, ", "))
 }
 
-// jetStreamConfig is the JetStream block of a member's configuration: `jetstream {}` with
-// noFileStoreLimit, and `jetstream { max_file_store: <l> }` with a limit.
 func (l FileStoreLimit) jetStreamConfig() string {
 	if l == noFileStoreLimit {
 		return "jetstream {}"
@@ -215,7 +190,6 @@ func (l FileStoreLimit) jetStreamConfig() string {
 	return fmt.Sprintf("jetstream { max_file_store: %d }", int64(l))
 }
 
-// memberName is member i's server_name.
 func memberName(i int) string { return fmt.Sprintf("n%d", i+1) }
 
 // Name is member i's server_name (Server.Name).
@@ -343,7 +317,6 @@ func (c *Cluster) AwaitReady(t testing.TB) {
 	c.awaitReplyRoutes(t)
 }
 
-// awaitReplyRoutes waits, until testDeadline (until), for replyRoutesReady.
 func (c *Cluster) awaitReplyRoutes(t testing.TB) {
 	t.Helper()
 	untilErr(t, boundOf(t), "every running member's routes to hold every other running member's JetStream reply wildcard", func() (error, bool) {
@@ -352,27 +325,6 @@ func (c *Cluster) awaitReplyRoutes(t testing.TB) {
 	})
 }
 
-// replyRoutesReady reports why a running member could still drop the answer to the first
-// JetStream request a client sends through another running member, or nil when none can.
-//
-// A client's JetStream request crosses its account's import of the system account's $JS.API.>
-// service, and the member it entered through gives it a reply subject under the system account's
-// reply wildcard, _R_.<prefix>.>, and the answer comes back on that subject through the member's
-// routes. nats-server makes the wildcard, and sends it to the member's routes, only at the first
-// such request through the member (newServiceReply, server/accounts.go:2504-2522 in v2.15.1; the
-// routes get it from updateRouteSubscriptionMap, server/route.go:2553-2723), while the request
-// goes on at once. v2.15.4 (server/accounts.go:2702-2711, nats-io/nats-server#8929) makes a
-// concurrent first request wait for the member's own subscription to the wildcard, not for its
-// routes, so what follows holds there too. A member that hears the request from the entry member
-// hears the wildcard before it on the same route, so its answer comes back: the meta leader's
-// answer to an account info (server/jetstream_api.go:1461-1475) did, for the first request through
-// each member of 1,000 fresh clusters. The answer to a consumer update comes from the consumer's
-// leader once it applies the meta leader's Raft commit (server/jetstream_cluster.go:7840-7856 and
-// 9045-9145 for a one-copy consumer, 7891-7928 for a replicated one). When that leader is a third
-// member, the commit reaches it on another route than the wildcard, can arrive first, and the
-// answer is dropped.
-// TestThePrepareOperatorRaisesThresholdsAndWritesTheCohort lost that update so in 6 of 48,000
-// plain runs on two CPUs in the build cluster, and in envoy-go job 140166810178.
 func (c *Cluster) replyRoutesReady() error {
 	for i, server := range c.Servers {
 		srv := server.natsServer()
@@ -405,8 +357,6 @@ func (c *Cluster) replyRoutesReady() error {
 	return nil
 }
 
-// replyWildcards are the reply wildcards, _R_.<prefix>.>, of srv's system account: its own
-// subscriptions, which its routes carry to the other members.
 func replyWildcards(srv *natsserver.Server) ([]string, error) {
 	system := srv.SystemAccount()
 	if system == nil {
@@ -425,7 +375,6 @@ func replyWildcards(srv *natsserver.Server) ([]string, error) {
 	return wildcards, nil
 }
 
-// routedSubjects are the subjects of every subscription srv's routes hold for the other members.
 func routedSubjects(srv *natsserver.Server) (map[string]bool, error) {
 	routes, err := srv.Routez(&natsserver.RoutezOptions{Subscriptions: true})
 	if err != nil {
@@ -490,13 +439,8 @@ func (c *Cluster) AwaitAccountInterest(t testing.TB, account, subject string) {
 		})
 	}
 }
-
-// awaitMeta is AwaitReady's wait for the meta group and the settled routes, until testDeadline
-// (until), read once as it begins, restarting a mute member as AwaitReady says on a server that can
-// start one (startsMute).
 func (c *Cluster) awaitMeta(t testing.TB) {
 	t.Helper()
-	// listening is when the wait began listening for the members: its call, or its last restart.
 	listening := time.Now()
 	restarts := 0
 	untilErr(t, boundOf(t), "the JetStream meta group to be ready on every running member, over settled routes", func() (error, bool) {
@@ -517,8 +461,6 @@ func (c *Cluster) awaitMeta(t testing.TB) {
 	})
 }
 
-// settledMeta is nil when the route set read with read is settled (routeSet), metaReady holds over
-// nats-server's own records, and the route set read after metaReady is the one read before it.
 func (c *Cluster) settledMeta(read func(*natsserver.Server) ([]*natsserver.RouteInfo, error)) error {
 	before, err := c.routeSet(read)
 	if err != nil {
@@ -537,15 +479,8 @@ func (c *Cluster) settledMeta(read func(*natsserver.Server) ([]*natsserver.Route
 	return nil
 }
 
-// routeSettle is how long each route connection of every running member must have stood before
-// AwaitReady trusts the members' records. nats-server v2.15.1 can drop both sides' connection of a
-// pair that solicited each other at once (handleDuplicateRoute, server/route.go:2534-2538) and
-// solicits it again after DEFAULT_ROUTE_RECONNECT, 1 s (server/const.go:153); if that was the only
-// pool connection between the two, the new one takes the count from 0 to 1 and clears each one's
-// record of the other (server/route.go:2371-2389). 2 s outlasts that reconnect.
 const routeSettle = 2 * time.Second
 
-// memberRoutes is srv's route connections, as nats-server's route monitor reports them.
 func memberRoutes(srv *natsserver.Server) ([]*natsserver.RouteInfo, error) {
 	routes, err := srv.Routez(&natsserver.RoutezOptions{})
 	if err != nil {
@@ -554,13 +489,6 @@ func memberRoutes(srv *natsserver.Server) ([]*natsserver.RouteInfo, error) {
 	return routes.Routes, nil
 }
 
-// routeSet is every running member's route connections read with read, each as member, route id
-// and peer, sorted and joined, or an error naming the first member whose routes are not settled:
-// it routes to every other running member over at least one pool connection, and each of its route
-// connections started at least routeSettle ago. A connection pinned to an account (Routez's
-// Account, "$SYS" for the system account's) does not count toward a peer: it stays up while every
-// pool connection to that peer is down, and the pool's next registration, the first again, clears
-// each member's record of the other (server/route.go:2371-2389).
 func (c *Cluster) routeSet(read func(*natsserver.Server) ([]*natsserver.RouteInfo, error)) (string, error) {
 	var set []string
 	for i, server := range c.Servers {
@@ -650,9 +578,6 @@ func (c *Cluster) AwaitStreamApplied(t testing.TB, account, stream string) {
 	})
 }
 
-// streamApplied reports why the running members have not all applied the meta group to *commit,
-// the meta leader's commit index, which it reads first while *commit is 0, or why no running member
-// leads stream of account; nil once both hold.
 func (c *Cluster) streamApplied(account, stream string, commit *uint64) error {
 	if err := c.metaApplied(commit); err != nil {
 		return err
@@ -665,8 +590,6 @@ func (c *Cluster) streamApplied(account, stream string, commit *uint64) error {
 	return fmt.Errorf("no running member leads stream %s", stream)
 }
 
-// metaApplied reports why the running members have not all applied the meta group to *commit,
-// the meta leader's commit index, which it reads first while *commit is 0.
 func (c *Cluster) metaApplied(commit *uint64) error {
 	if *commit == 0 {
 		leader := c.MetaLeader()
@@ -711,8 +634,6 @@ func (c *Cluster) AwaitStreamStored(t testing.TB, account, stream string, copies
 	})
 }
 
-// streamStored reports why fewer than copies running members store stream of account through seq,
-// naming each hosting member short of it and its last sequence; nil once copies of them do.
 func (c *Cluster) streamStored(account, stream string, copies int, seq uint64) error {
 	stored := 0
 	var short []string
@@ -738,8 +659,6 @@ func (c *Cluster) streamStored(account, stream string, copies int, seq uint64) e
 	return nil
 }
 
-// storedState is the state of srv's own store of stream of account, and whether srv hosts the
-// stream at all, read from the server's own state (Jsz) with no connection to it.
 func storedState(srv *natsserver.Server, account, stream string) (natsserver.StreamState, bool, error) {
 	info, err := srv.Jsz(&natsserver.JSzOptions{Account: account, Streams: true})
 	if err != nil {
@@ -832,32 +751,13 @@ func heldAlike(stores []memberStore, seq uint64) error {
 }
 
 const (
-	// muteAfter is how long AwaitReady listens for a running member before it restarts it. A
-	// working member is heard sooner whether or not the meta group has a leader: a leader hears
-	// each follower answer its heartbeat every second, and without a leader every member campaigns
-	// within nats-server's longest election timeout, 9 seconds, so the members it asks for a vote
-	// hear it and it hears their answers. Under -race on two CPUs, most beside three more such test
-	// processes, the 1,925 fresh clusters without a mute member were all ready within 7.8 seconds.
-	muteAfter = 15 * time.Second
-	// muteRestarts caps the restarts one AwaitReady makes, so a member nothing can hear, such as
-	// the last running one of a cluster that lost its quorum, fails the wait instead of being
-	// restarted for ever.
-	muteRestarts = 3
-	// metaGroupName is the Raft group JetStream's meta group runs as.
+	muteAfter     = 15 * time.Second
+	muteRestarts  = 3
 	metaGroupName = "_meta_"
 )
 
-// startsMute are the linked nats-server versions that can start a member whose every Raft message
-// is dropped (AwaitReady says how): v2.10.29, whose newSendQ takes no account and whose queue's
-// goroutine registers its client with s.SystemAccount() (server/sendq.go:34, :47-48). v2.15.1 and
-// v2.15.3, the other versions the Go tests and forced-order.sh link, take the account the queue's
-// callers pass and make no start that leaves the queue's client without one (hooks.go's
-// sendQMadeWithAccount, which is why they have no SendQRegistered point). AwaitReady restarts a
-// member nobody has heard only on these.
 var startsMute = map[string]bool{"2.10.29": true}
 
-// mute is the index of a running member that no other running member's meta group has heard from
-// in the last listened, once that is muteAfter or longer, or -1 when there is none.
 func (c *Cluster) mute(listened time.Duration) int {
 	if listened < muteAfter {
 		return -1
@@ -876,8 +776,6 @@ func (c *Cluster) mute(listened time.Duration) int {
 	return -1
 }
 
-// heard reports whether a member other than i last heard member i's meta group within the last
-// within, by each member's own Raft view of the group (groups, nil for a member without one).
 func heard(groups []*natsserver.RaftzGroup, i int, within time.Duration) bool {
 	for j, group := range groups {
 		if j == i || group == nil {
@@ -894,7 +792,6 @@ func heard(groups []*natsserver.RaftzGroup, i int, within time.Duration) bool {
 	return false
 }
 
-// metaGroup is srv's Raft view of the JetStream meta group, or nil while it has none.
 func metaGroup(srv *natsserver.Server) *natsserver.RaftzGroup {
 	status := srv.Raftz(&natsserver.RaftzOptions{GroupFilter: metaGroupName})
 	if status == nil {
@@ -908,7 +805,6 @@ func metaGroup(srv *natsserver.Server) *natsserver.RaftzGroup {
 	return nil
 }
 
-// metaReady reports why the meta group is not ready yet, or nil when it is.
 func (c *Cluster) metaReady(read func(*natsserver.Server) (map[string]peerRecord, error)) error {
 	leaders, running := 0, 0
 	var online []string

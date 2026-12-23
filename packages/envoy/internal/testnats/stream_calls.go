@@ -92,13 +92,6 @@ func Colliding(allow, deny, subjects []string) []string {
 	}
 	return found
 }
-
-// subjectWithin reports whether filter matches every subject subject matches, subject's wildcards
-// included: nats-server's subset match (server.SubjectMatchesFilter in v2.15), written out here
-// because this package also builds against nats-server v2.10.29, which lacks it
-// (packages/envoy/scripts' forced_order_v2_10_29_test). A > in filter takes one token or more, a *
-// in filter takes any one token but >, and a wildcard of subject matches only the filter's own
-// wildcard that holds it.
 func subjectWithin(subject, filter string) bool {
 	subjects, filters := strings.Split(subject, "."), strings.Split(filter, ".")
 	for i, token := range filters {

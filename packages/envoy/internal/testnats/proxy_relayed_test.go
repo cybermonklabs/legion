@@ -3,10 +3,34 @@
 package testnats
 
 import (
+	"fmt"
 	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// proxiedClient connects to the proxy's URL as a deployed client does, reconnecting for as long as
+// the test runs, and reports each disconnect and reconnect on the returned channels.
+func proxiedClient(t *testing.T, proxy *Proxy) (conn *natsgo.Conn, disconnected, reconnected <-chan struct{}) {
+	t.Helper()
+	down, up := make(chan struct{}, 8), make(chan struct{}, 8)
+	dial := until(t, boundOf(t), fmt.Sprintf("a connection through the proxy at %s", proxy.URL()), func() (dialAttempt, bool) {
+		conn, err := natsgo.Connect(proxy.URL(),
+			natsgo.MaxReconnects(-1),
+			// Shorter than nats.go's two seconds, so a test that waits for a reconnect is not held by
+			// it; no verdict rests on an attempt not being made within it.
+			natsgo.ReconnectWait(50*time.Millisecond),
+			natsgo.DisconnectErrHandler(func(*natsgo.Conn, error) { down <- struct{}{} }),
+			natsgo.ReconnectHandler(func(*natsgo.Conn) { up <- struct{}{} }),
+		)
+		return dialAttempt{conn: conn, err: err}, err == nil
+	})
+	t.Cleanup(dial.conn.Close)
+	return dial.conn, down, up
+}
 
 // Relayed counts the client's first connection, none of the reconnects the cut proxy refused, and
 // the reconnect it relays once restored. A count of every connection the proxy accepted would
@@ -24,8 +48,7 @@ func TestTheProxyCountsTheConnectionsItRelayedAndNotThoseItRefusedWhileCut(t *te
 
 	proxy.Cut()
 	testwait.Receive(t, "the client's disconnect after the cut", disconnected)
-	// A reconnect that comes first ends the wait and fails the test then, as
-	// TestAProxyRelaysUntilCutAndAgainOnceRestored's wait does.
+	// A reconnect that comes first ends the wait and fails the test then.
 	var through bool
 	testwait.Until(t, "the cut proxy to refuse two of the client's reconnects", func() (int, bool) {
 		select {

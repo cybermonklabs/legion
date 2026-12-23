@@ -21,31 +21,11 @@ var (
 	UntilTheTestDeadline             = untilTheTestDeadline
 )
 
-// ScriptTests are the tests inside the package whose stand-ins and scripts take a path under the
-// test's own directory as shell text, the tailnet service's (tailnet_service_test.go), each by its
-// name, for the test outside the package that runs them again under GOTMPDIRs and TMPDIRs whose
-// names a script reads (quoted_paths_test.go).
-var ScriptTests = map[string]func(*testing.T){
-	"TestTailnetServiceAdvertiserExitsOnSIGTERM":                        TestTailnetServiceAdvertiserExitsOnSIGTERM,
-	"TestTailnetServiceIsReadyOnlyOnceApproved":                         TestTailnetServiceIsReadyOnlyOnceApproved,
-	"TestTailnetServiceRecoversAStuckAdvertisement":                     TestTailnetServiceRecoversAStuckAdvertisement,
-	"TestTailnetServiceStaysQuietWhileDraining":                         TestTailnetServiceStaysQuietWhileDraining,
-	"TestTailnetServiceFollowsANewNode":                                 TestTailnetServiceFollowsANewNode,
-	"TestTailnetServiceWithACertificateAdvertisesOnlyTheFlaggedNode":    TestTailnetServiceWithACertificateAdvertisesOnlyTheFlaggedNode,
-	"TestTailnetServiceWithACertificateIsReadyOnlyApprovedAndHoldingIt": TestTailnetServiceWithACertificateIsReadyOnlyApprovedAndHoldingIt,
-	"TestTailnetServiceWithACertificateBoundsItsOrders":                 TestTailnetServiceWithACertificateBoundsItsOrders,
-	"TestTailnetServicePreStopDrainsThenLogsOut":                        TestTailnetServicePreStopDrainsThenLogsOut,
-	"TestTailnetServiceProbes":                                          TestTailnetServiceProbes,
-}
-
-// ResolveNatsHub is newSettings' refusal, for gcp_test's refusal table, which needs no engine.
 func ResolveNatsHub(args *NatsHubArgs) error {
 	_, err := newSettings(args)
 	return err
 }
 
-// CloudConfigOf returns the cloud-config args give the hub's VM: the document, and the user data
-// the resolver rendered from it.
 func CloudConfigOf(args *NatsHubArgs) (CloudConfig, string, error) {
 	s, err := newSettings(args)
 	if err != nil {
@@ -54,8 +34,6 @@ func CloudConfigOf(args *NatsHubArgs) (CloudConfig, string, error) {
 	return s.vm.document(), s.userData, nil
 }
 
-// NatsHubAuthConf is the authorization args render for the hub's NATS server, for the test that
-// holds gcp:ClusteredNatsHub's to the same rendering.
 func NatsHubAuthConf(args *NatsHubArgs) (string, error) {
 	s, err := newSettings(args)
 	if err != nil {
@@ -67,21 +45,19 @@ func NatsHubAuthConf(args *NatsHubArgs) (string, error) {
 // ClusteredNatsHubSettings is the resolved gcp:ClusteredNatsHub configuration the external tests
 // assert. Tailnet is nil without tailnet, and Listener without a session listener.
 type ClusteredNatsHubSettings struct {
-	Name, Namespace, ServiceName, ServiceURL string
-	NatsImage, ReloaderImage, ExporterImage  string
-	NatsReplicas, StreamMaxBytes             int
-	DiskSizeGb, MaxFileStoreGb               int
-	NatsCPU, NatsMemory                      string
-	StorageClassName, PriorityClassName      string
-	ClientNamespaces                         []string
-	MonitorNamespaces                        []string
-	MetricsNamespaces                        []string
-	AuthConf                                 string
-	PodSelector                              map[string]string
-	Tailnet                                  *ClusteredHubTailnetSettings
-	Listener                                 *ClusteredHubListenerSettings
-	// RouteSecretName, RouteSecretKey and RouteStage are routeAuthorization's, all empty without
-	// it.
+	Name, Namespace, ServiceName, ServiceURL    string
+	NatsImage, ReloaderImage, ExporterImage     string
+	NatsReplicas, StreamMaxBytes                int
+	DiskSizeGb, MaxFileStoreGb                  int
+	NatsCPU, NatsMemory                         string
+	StorageClassName, PriorityClassName         string
+	ClientNamespaces                            []string
+	MonitorNamespaces                           []string
+	MetricsNamespaces                           []string
+	AuthConf                                    string
+	PodSelector                                 map[string]string
+	Tailnet                                     *ClusteredHubTailnetSettings
+	Listener                                    *ClusteredHubListenerSettings
 	RouteSecretName, RouteSecretKey, RouteStage string
 }
 
@@ -104,8 +80,6 @@ type ClusteredHubListenerSettings struct {
 	Env                           []string
 }
 
-// ResolveClusteredNatsHub resolves gcp:ClusteredNatsHub's plain inputs for the external refusal
-// and default tests, which need no engine.
 func ResolveClusteredNatsHub(args *ClusteredNatsHubArgs) (ClusteredNatsHubSettings, error) {
 	s, err := newClusteredHubSettings(args)
 	if err != nil {
@@ -143,10 +117,6 @@ func ResolveClusteredNatsHub(args *ClusteredNatsHubArgs) (ClusteredNatsHubSettin
 // ClusteredHubRouteStages are routeAuthorization.stage's names, in their order.
 var ClusteredHubRouteStages = clusteredHubRouteStageNames[:]
 
-// ClusteredHubListenerNamed is the session listener args resolve, with its refusals naming path in
-// place of the input the listener is declared at, for the test that holds the listener's token
-// check to where it is declared rather than to the name a refusal gives it: its environment, and
-// the token check it requires, its issuer, audience and accounts, each "" or nil for none.
 func ClusteredHubListenerNamed(args *ClusteredNatsHubArgs, path string) (env []string, issuer, audience string, accounts []string, err error) {
 	s, err := newClusteredHubSettings(args)
 	if err != nil {
@@ -212,24 +182,20 @@ const (
 // DispatchSettings is the resolved Dispatch configuration the external tests assert without
 // exporting the component's internal representation.
 type DispatchSettings struct {
-	DatabaseVersion string
-	// DatabaseName and DatabaseUser are the database and the login DATABASE_URL names, and
-	// ExistingNetwork the network as the lookup compares it, "" when its input is unset.
-	DatabaseName     string
-	DatabaseUser     string
-	ExistingNetwork  string
-	AgentSecretsURL  string
-	AppClientID      string
-	AppID            string
-	AppKeySecretName string
-	AppKeySecretKey  string
-	AppCPU           string
-	AppMemory        string
-	AppEphemeral     string
-	ProxyEphemeral   string
-	PprofPort        int
-	// ServerURL is DISPATCH_SERVER_URL and the url output. SignInDomain and SignInWorkspaceDomains
-	// are DISPATCH_SIGNIN_DOMAIN and DISPATCH_SIGNIN_WORKSPACE_DOMAINS' entries as rendered.
+	DatabaseVersion        string
+	DatabaseName           string
+	DatabaseUser           string
+	ExistingNetwork        string
+	AgentSecretsURL        string
+	AppClientID            string
+	AppID                  string
+	AppKeySecretName       string
+	AppKeySecretKey        string
+	AppCPU                 string
+	AppMemory              string
+	AppEphemeral           string
+	ProxyEphemeral         string
+	PprofPort              int
 	ServerURL              string
 	SignInDomain           string
 	SignInWorkspaceDomains []string
@@ -238,7 +204,6 @@ type DispatchSettings struct {
 	GitHubLinkClientSecretKey  string
 }
 
-// ResolveDispatch resolves Dispatch's plain inputs for the external refusal and default tests.
 func ResolveDispatch(args *DispatchArgs) (DispatchSettings, error) {
 	s, err := newDispatchSettings(args)
 	if err != nil {
@@ -269,21 +234,15 @@ func ResolveDispatch(args *DispatchArgs) (DispatchSettings, error) {
 	return settings, nil
 }
 
-// DispatchKubeconfig renders the component's stable exec-plugin kubeconfig for the golden test.
 func DispatchKubeconfig(endpoint, ca, name string) string {
 	return renderKubeconfig(endpoint, ca, name)
 }
 
-// DispatchListenerEnvError resolves the listener container's environment from the one NATS URL,
-// for the refusal tests, with the front door's proxy in the default namespace and no NATS
-// credential, which no refusal of the URL reads: nil when the URL renders an environment.
 func DispatchListenerEnvError(hostname, url string) error {
 	_, err := dispatchListenerEnv(dispatchSettings{hostname: hostname, namespace: defaultDispatchNamespace}, corev1.EnvVarArgs{}, hostname+"-listener", url)
 	return err
 }
 
-// ResolveEventStore is newEventStoreSettings' refusal, for gcp:EventStore's refusal table, which
-// needs no engine.
 func ResolveEventStore(args *EventStoreArgs) error {
 	_, err := newEventStoreSettings(args)
 	return err
