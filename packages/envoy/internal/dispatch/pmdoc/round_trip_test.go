@@ -437,7 +437,7 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 					n.at = n.removal()
 				}
 				b.build()
-				verdict, err := b.check(row.text, false, row.last, footnoteContext{})
+				verdict, err := b.check([]byte(row.text), false, row.last, footnoteContext{})
 				if err != nil {
 					t.Fatal(err)
 				}

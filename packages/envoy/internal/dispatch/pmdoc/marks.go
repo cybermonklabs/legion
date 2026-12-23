@@ -809,7 +809,7 @@ func writtenMarks(node *Node, escapePipes, wwwBare bool) []Mark {
 	}
 	marks := visibleMarks(node.Marks)
 	if isBareURLLink(node, marks, escapePipes) || isAngleURLLink(node, marks, escapePipes) || wwwBare && isBareWWWLink(node, marks, escapePipes) {
-		marks = withoutMark(marks, "link")
+		marks = withoutMark(slices.Clone(marks), "link")
 	}
 	return marks
 }
@@ -831,12 +831,18 @@ func markDelimiter(mark Mark) byte {
 	return 0
 }
 
-// visibleMarks is the rendered marks of marks in writing order: nil when there are none, else a
-// fresh slice the caller may filter in place (withoutMark) without touching marks.
+// visibleMarks is the rendered marks of marks in writing order, nil when there are none. It is
+// marks itself where every mark is rendered and they stand in that order already, so a caller that
+// filters it in place (withoutMark) filters a copy.
 func visibleMarks(marks []Mark) []Mark {
 	out, kept := renderedMarks(marks)
 	if len(out) == 0 {
 		return nil
+	}
+	// The rank pass below leaves marks whose ranks all differ in the order of their ranks alone,
+	// whatever order the sort gives them.
+	if ranksAscend(out) {
+		return out
 	}
 	if kept {
 		out = slices.Clone(out)
@@ -850,6 +856,17 @@ func visibleMarks(marks []Mark) []Mark {
 		}
 	}
 	return out
+}
+
+// ranksAscend reports whether each mark of marks has a higher rank (renderMarkRank) than the one
+// before it.
+func ranksAscend(marks []Mark) bool {
+	for i := 1; i < len(marks); i++ {
+		if renderMarkRank(marks[i].Type) <= renderMarkRank(marks[i-1].Type) {
+			return false
+		}
+	}
+	return true
 }
 
 func sharedMarks(left, right []Mark) int {

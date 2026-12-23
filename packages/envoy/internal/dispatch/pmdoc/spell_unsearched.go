@@ -79,7 +79,7 @@ func renderUnsearched(doc *Node, spanCells int, validate, recordLayout bool, rea
 			continue
 		}
 		top := s.r.tops[at]
-		back, err := unreadReadsBack(b, string(s.r.b.Bytes()[top.from:top.to]), at == 0, index == len(s.doc.Children)-1, s.notes)
+		back, err := unreadReadsBack(b, s.r.b.Bytes()[top.from:top.to], at == 0, index == len(s.doc.Children)-1, s.notes)
 		if err != nil {
 			return nil, false, err
 		}

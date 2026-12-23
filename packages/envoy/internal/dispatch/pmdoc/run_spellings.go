@@ -618,7 +618,7 @@ func writesBareEmail(nodes []*Node) bool {
 func spelledMarks(node *Node, escapePipes, wwwBare bool, spelling runSpelling) []Mark {
 	marks := writtenMarks(node, escapePipes, wwwBare)
 	if spelling.bareEmails && isBareEmailLink(node, marks) {
-		marks = withoutMark(marks, "link")
+		marks = withoutMark(slices.Clone(marks), "link")
 	}
 	return marks
 }

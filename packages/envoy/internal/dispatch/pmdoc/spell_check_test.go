@@ -64,7 +64,7 @@ func requireNoListedSpellingReadsBack(t testing.TB, s *documentSpeller) {
 					if r.b.String()[top.from:top.to] == stored {
 						continue
 					}
-					verdict, err := b.check(r.b.String()[top.from:top.to], s.rendered[index] == 0, index == len(s.blocks)-1, s.notes)
+					verdict, err := b.check(r.b.Bytes()[top.from:top.to], s.rendered[index] == 0, index == len(s.blocks)-1, s.notes)
 					if err != nil {
 						t.Fatal(err)
 					}

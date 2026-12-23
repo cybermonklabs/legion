@@ -707,6 +707,9 @@ func inlineCodeFence(nodes []*Node, index int) (string, bool) {
 
 // inlineCodeText is the text of the code span the run of code text nodes from index writes.
 func inlineCodeText(nodes []*Node, index int) string {
+	if index+1 == len(nodes) || !isCodeText(nodes[index+1]) {
+		return nodes[index].Text
+	}
 	var content strings.Builder
 	for _, node := range nodes[index:] {
 		if node.Type != "text" || !HasMark(node, "inlineCode") {

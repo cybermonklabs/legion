@@ -489,7 +489,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		return nil, nil
 	}
 	for _, block := range s.unread {
-		readsBack, err := unreadReadsBack(block.b, string(s.r.b.Bytes()[block.from:block.to]), block.first, block.last, s.notes)
+		readsBack, err := unreadReadsBack(block.b, s.r.b.Bytes()[block.from:block.to], block.first, block.last, s.notes)
 		if err != nil {
 			return nil, nil
 		}
@@ -750,7 +750,7 @@ func (s *splicer) render(old int) bool {
 // unreadReadsBack reports whether b, whose bytes at its nodes' starting rungs are markdown, reads
 // back at that first reading: as written, or otherwise only where none of its nodes stands
 // (innocent), which a spelling keeps as it is.
-func unreadReadsBack(b *blockSpeller, markdown string, first, last bool, notes footnoteContext) (bool, error) {
+func unreadReadsBack(b *blockSpeller, markdown []byte, first, last bool, notes footnoteContext) (bool, error) {
 	if err := b.budget.firstReading(); err != nil {
 		return false, err
 	}

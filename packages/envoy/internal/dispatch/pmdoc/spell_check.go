@@ -543,7 +543,7 @@ func (notes footnoteContext) readAround(block *Node) (definitions, references []
 // and a rule there read as they do, with those definitions after it. A paragraph y stands after a
 // block that does not end the document, or before definitions after it, at sentinel, which a block
 // running past its bytes takes. from and to are where its bytes stand.
-func blockSource(markdown string, first, last bool, definitions, references []string) (source string, from, to, sentinel int) {
+func blockSource(markdown []byte, first, last bool, definitions, references []string) (source string, from, to, sentinel int) {
 	var s strings.Builder
 	opens := first && len(references) == 0
 	if !opens {
@@ -561,7 +561,7 @@ func blockSource(markdown string, first, last bool, definitions, references []st
 		s.WriteString("\n\n")
 	}
 	from = s.Len()
-	s.WriteString(markdown)
+	s.Write(markdown)
 	to = s.Len()
 	sentinel = -1
 	if !last || opens && len(definitions) > 0 {
@@ -595,20 +595,23 @@ func readBlockSource(reader markdownReader, source string, budget *WriteBudget) 
 // checks of ids and of elements this build cannot create judge the tree, not its spelling. A
 // refusal by either reads the whole block otherwise, a write's element bound among them: a misread
 // that opens a block on every line of its text makes more elements than the block it misreads.
-func (b *blockSpeller) check(markdown string, first, last bool, notes footnoteContext) (blockVerdict, error) {
+// The parses read a copy of markdown (blockSource), so markdown may be a render's buffer, which
+// that render writes over after.
+func (b *blockSpeller) check(markdown []byte, first, last bool, notes footnoteContext) (blockVerdict, error) {
 	want := b.want
 	definitions, references := notes.readAround(b.tree)
 	source, from, to, sentinel := blockSource(markdown, first, last, definitions, references)
+	block := source[from:to]
 	var verdict blockVerdict
 	for pass, reader := range []markdownReader{renderingReader, writtenReader} {
 		budget := readBackBudget()
 		read, readTo, readSentinel := source, to, sentinel
 		if pass == 1 {
 			budget = NewWriteBudget()
-			if spellIndexByte(markdown, '\r') >= 0 {
+			if spellIndexByte(block, '\r') >= 0 {
 				read = LineFeeds(source)
-				readTo = from + len(LineFeeds(markdown))
-				spellScanWork.Add(uint64(len(source) + len(markdown)))
+				readTo = from + len(LineFeeds(block))
+				spellScanWork.Add(uint64(len(source) + len(block)))
 				spellCopyWork.Add(uint64(len(read) + readTo - from))
 				if sentinel >= 0 {
 					readSentinel = readTo + len("\n\n")
@@ -727,8 +730,7 @@ func (b *blockSpeller) readAt(r *renderer, at blockPlace, first bool) (blockVerd
 	if err != nil {
 		return blockVerdict{}, err
 	}
-	spellCopyWork.Add(uint64(r.b.Len() - at.start.length))
-	verdict, err := b.check(string(r.b.Bytes()[at.start.length:]), at.first, at.last, at.notes)
+	verdict, err := b.check(r.b.Bytes()[at.start.length:], at.first, at.last, at.notes)
 	if err == nil && !verdict.readsBack {
 		if b.misreads == nil {
 			b.misreads = make(map[string]map[string]bool)
