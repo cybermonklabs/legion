@@ -338,13 +338,13 @@ func scanPass(ctx context.Context, deps Deps) time.Time {
 }
 
 // scan drains what is immediately eligible right now: batch after batch while each comes back
-// full, so a burst (a bulk import, a coverage pass) is drained within one scan, with batchPause
-// after each full batch, rather than a batch per scan. While the model service is throttling it
-// backs off the whole batch cadence (not just the rows it just saw) by retryInterval plus
-// batchBackoff's wait before each next batch, inside the scan, so wakes arriving meanwhile cannot
-// hurry the next call to a provider that has already said to slow down. Each pause runs on the
-// queue's clock (Deps.Clock) and ends early once ctx ends: a cancelled Run should stop promptly,
-// not finish out its pacing delay.
+// full and not blocked, so a burst (a bulk import, a coverage pass) is drained within one scan,
+// with batchPause after each such batch, rather than a batch per scan; a blocked batch ends the
+// scan. While the model service is throttling it backs off the whole batch cadence (not just the
+// rows it just saw) by retryInterval plus batchBackoff's wait before each next batch, inside the
+// scan, so wakes arriving meanwhile cannot hurry the next call to a provider that has already said
+// to slow down. Each pause runs on the queue's clock (Deps.Clock) and ends early once ctx ends: a
+// cancelled Run should stop promptly, not finish out its pacing delay.
 func scan(ctx context.Context, deps Deps) {
 	throttledBackoff := batchBackoff(rand.Int64N)
 	consecutiveThrottles := 0
