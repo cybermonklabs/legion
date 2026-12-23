@@ -1,7 +1,6 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")  # keep
-load("//bazel/images:tags.bzl", "IMAGE_TAGS")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load("//packages/envoy/scripts:defs.bzl", "dispatch_build_test", "dispatch_next_release_build", "dispatch_tree_build")  # keep
@@ -82,8 +81,7 @@ TEXTSEARCH_REFUSALS = ["TestABootOnAServerThatCannotLoadPgTextsearchSaysWhatItNe
 MEASUREMENTS = ["TestTheServerFillsTheCoverageCountsAtScale"]
 
 # The event store's tests in this package (event_store_boot_test.go, event_store_repositories_test.go):
-# Dispatch, or its Postgres, on the store's ClickHouse, NATS server and reader, each in a container
-# of the test's own. They need Docker, so event_store_containers_test runs them.
+# Dispatch, or its Postgres, on the event store. These tests run in event_store_containers_test.
 # keep
 EVENT_STORE = [
     "TestDispatchAppliesTheEventStoreAtBoot",
@@ -405,8 +403,7 @@ dispatch_checkout_builds(
     schema = "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
 )
 
-# dispatch_test's data, which event_store_containers_test takes too, beside the store image
-# helper: a part given data takes none of its base's (go_test_part).
+# The data shared by dispatch_test and event_store_containers_test.
 _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
     ":dispatch_test_c1",
     ":dispatch_test_c2",
@@ -505,6 +502,7 @@ go_test(
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/apicode",  # keep
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/asks",
@@ -940,12 +938,7 @@ go_test_part(
     ],
 )
 
-# EVENT_STORE, which starts the event store's ClickHouse, NATS server and reader and the Postgres
-# Dispatch boots on, from the images of .github/ci-images.yaml loaded under the tags
-# bazel/images/tags.bzl gives them, through telemetrytest's image helper
-# (internal/eventstoreimage, which TELEMETRY_STORE_IMAGE_HELPER names; telemetrytest.EnvOptions,
-# DispatchDatabaseURL): so it takes no service of dispatch_test's, and dispatch_test's declared
-# binaries and data, with the helper.
+# EVENT_STORE runs the event store and Dispatch's Postgres in the sandbox.
 # keep
 go_test_part(
     name = "event_store_containers_test",
@@ -954,24 +947,18 @@ go_test_part(
         "-test.run",
         anchored(EVENT_STORE),
     ],
-    data = _DISPATCH_TEST_DATA + ["//packages/envoy/internal/eventstoreimage"],
-    deadline = 1800,
+    data = _DISPATCH_TEST_DATA,
+    deadline = 180,
     env = {
         "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
-        "LEGION_TEST_PG_IMAGE": IMAGE_TAGS["//bazel/images:ci_pgvector_textsearch"],
-        "TELEMETRY_CLICKHOUSE_IMAGE": IMAGE_TAGS["//bazel/images:ci_clickhouse_server"],
-        "TELEMETRY_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
-        "TELEMETRY_READER_IMAGE": IMAGE_TAGS["//bazel/images:ci_redpanda_connect"],
-        "TELEMETRY_STORE_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/eventstoreimage)",
     },
-    images = [
-        "//bazel/images:ci_clickhouse_server",
-        "//bazel/images:ci_nats_2_15_4_alpine",
-        "//bazel/images:ci_pgvector_textsearch",
-        "//bazel/images:ci_redpanda_connect",
+    services = [
+        "clickhouse",
+        "nats_event_store",
+        "postgres",
     ],
-    services = [],
-    tags = ["requires-docker"],
+    size = "medium",
+    timeout = "moderate",
 )
 
 # The runner resolves the checkout from the declared pin, and refuses missing or copied pins; a
@@ -1219,11 +1206,14 @@ dispatch_build_test(
 # legion-envoy-v* release in main's history (or the commit a release dispatch names), which the pin
 # of dispatch_twobuild_previous_test can trail until the release-pin pull request merges.
 # It builds that release from git history, so it is external, and a merge group leaves it out
-# (merge-group-excluded): the scheduled run and the release route run it, uncached. Its current side
-# is the checkout's, as every release comparison's was: the host go builds the server, and
-# build-dispatch-cli.sh bundles the CLI from envoy-client's sources, so its receipts keep their
-# native form (builder, commit and tree status of the checkout). Its builds held 5,018 MB at once
-# (run 50592398535's test-x86_64 (14), 07:03:07Z), so it reserves 5,600 MB and two CPUs.
+# (merge-group-excluded): the scheduled run and the release route run it, uncached. Its rows open
+# their databases on the server the target starts (services), as dispatch_twobuild_previous_test's
+# do, not on the job's: pg_server.sh starts that server with the settings that log a crash's call
+# chain, which the job's PostgreSQL lacks. Its current side is the checkout's, as every release
+# comparison's was: the host go builds the server, and build-dispatch-cli.sh bundles the CLI from
+# envoy-client's sources, so its receipts keep their native form (builder, commit and tree status of
+# the checkout). Its builds held 5,018 MB at once (run 50592398535's test-x86_64 (14), 07:03:07Z),
+# so it reserves 5,600 MB and two CPUs.
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_newest_release_test",
@@ -1240,6 +1230,7 @@ dispatch_build_test(
     env = {"DISPATCH_TEST_LAZY_TEMPLATES": "1"},
     env_inherit = ["GITHUB_SHA"],
     inner = ":dispatch_twobuild_inner",
+    services = ["postgres"],
     tag = "twobuild",
     tags = [
         "cpu:2",

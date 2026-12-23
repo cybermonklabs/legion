@@ -38,6 +38,7 @@ const failSecondAskMark = `
 // fewer than all, and names a remaining count only where it is the count of the rows still naming
 // none. The second boot answers nil, marks every ask, and its line names the rows it stated and a
 // remaining count of zero.
+// If this test fails because it is brittle, delete it.
 func TestAnInterruptedAsksPassReportsWhatItCommittedAndNoUncountedRemaining(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
