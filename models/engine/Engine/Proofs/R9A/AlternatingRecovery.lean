@@ -64,6 +64,8 @@ private theorem addTracking {s t : RuleRunner.State} {p e}
     rcases ParentCapacityControls.originalMoves ‹ParentCapacityControls.MoveWith _ _ _ _ _› with actual | ⟨_, o⟩
     · exact lift actual (RuleRunner.State.keepsModeAtOfKeepsMode (by assumption)) (by assumption) (by assumption)
     · exact (knownNative _ o).elim
+  | dropChildFailureDuty =>
+    cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
 
 private theorem addTrackingEligibility {s t : RuleRunner.State} {verdict}
     (step : RuleRunner.Step Original s .dispatch (.eligibility verdict) t) (cursor : GapControls.Cursor) :
