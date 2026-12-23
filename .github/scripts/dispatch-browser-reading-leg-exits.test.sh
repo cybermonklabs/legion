@@ -5,9 +5,8 @@
 # leg. Each case builds the $RUNNER_TEMP the merge job's earlier steps leave - the jobs list with
 # one failed job, and the selected blob reports and manifests - and reads the step summary.
 #
-# A stand-in `bunx`, first on the call's PATH, takes the place of `playwright merge-reports`: it
-# appends the reports it was handed to $RUNNER_TEMP/seen and writes a merged report whose failed
-# rows are the sum of theirs, so a fixture's blob report is one line of JSON holding its stats.
+# A stand-in `bunx` requires the merge config used for sandbox reports. It records the reports
+# it received and sums their fixture counts.
 #
 # NO CASE REACHES THE NETWORK OR PLAYWRIGHT: each one is directories, files and the script.
 #
@@ -30,8 +29,9 @@ mkdir -p "$work/bin"
 cat > "$work/bin/bunx" <<'BUNX'
 #!/usr/bin/env bash
 set -euo pipefail
-printf '%s\n' "$4"/*.zip >> "$RUNNER_TEMP/seen"
-jq -s '{stats: {unexpected: (map(.stats.unexpected) | add)}}' "$4"/*.zip > "$PLAYWRIGHT_JSON_OUTPUT_NAME"
+[[ $# == 6 && $1 == playwright && $2 == merge-reports && $3 == --config && -r $4 && $5 == --reporter=json ]]
+printf '%s\n' "$6"/*.zip >> "$RUNNER_TEMP/seen"
+jq -s '{stats: {unexpected: (map(.stats.unexpected) | add)}}' "$6"/*.zip > "$PLAYWRIGHT_JSON_OUTPUT_NAME"
 BUNX
 chmod +x "$work/bin/bunx"
 
@@ -45,7 +45,9 @@ fixture() {
     return 1
   fi
   mkdir -p "$root/temp/selected-blobs/blob-report" "$root/temp/selected-blobs/rows" \
-    "$root/workspace/packages/dispatch"
+    "$root/workspace/packages/dispatch/e2e"
+  ln -s "$script_dir/../../packages/dispatch/e2e/playwright.merge.config.cjs" \
+    "$root/workspace/packages/dispatch/e2e/playwright.merge.config.cjs"
   : > "$root/summary.md"
   jq -n --arg leg "$2" '[{id: 1, name: ("dispatch-browser / " + $leg), conclusion: "failure", leg: $leg}]' \
     > "$root/temp/jobs.json"

@@ -1187,20 +1187,17 @@ They run in the Playwright project `chromium-layout` (`packages/dispatch/e2e/pla
 `packages/dispatch/e2e/browser-step-specs.bzl` lists the three files in `E2E_OTHER_STEP_SPECS`, so no group target declares them, and in `E2E_LAYOUT_SPECS`, which the layout target declares.
 The project stays in Playwright's default selection.
 
-The target is `//packages/dispatch:e2e_layout`, a step target of the `browser` class with the identity `e2e-project:chromium-layout`.
-Its command is `.github/scripts/dispatch-browser-alone-suite.sh chromium-layout 4`: the alone legs' script, with a worker count of 4, since these rows call no `measureDraw`, which refuses a run of more than one worker.
-It runs the project over four workers, one stack each, in the browser image the alone targets run in.
+`//packages/dispatch:e2e_layout` runs two Bazel targets, `e2e_layout_shard_1` and `e2e_layout_shard_2`.
+Each uses `packages/dispatch/e2e/layout-shard-run.sh` with four workers and its Playwright shard index.
 The project sets `retries: 0`.
 `packages/dispatch/e2e/harness-real-broker.ts` lists `chromium-layout` among the projects that select their own files alone, so a run of it starts no real broker.
 No file store runs, and no stack gets a bucket (`packages/dispatch/e2e/harness-pool.ts#stackBucket`).
-The script names its blob report `report-alone-chromium-layout.zip` and its row count `rows/alone-chromium-layout.txt`, the files ci-ok's browser row accounting owes a project target (`packages/dispatch/e2e/tools/dispatch-browser-target-rows.ts`).
+Each shard publishes its own `report-layout-shard-<n>.zip` and `rows/layout-shard-<n>.txt`.
+The shards carry `exclusive-if-local` so no other local test competes for the resources they use.
 
-In ci.yaml every merge group, train, daily run and named `test-browser` dispatch selects the target ([routes and events](ci-job-targets.md#routes-and-events)); a pull request leaves it out, as its timeout is long ([the pull-request selection](ci-job-targets.md#the-pull-request-selection)).
-`.github/ci/test-times.json` holds [its reading](#layout-budget) as the target's `uncached_seconds`, so the packing weighs its leg by it rather than by the job's 90th percentile.
-`exclusive-if-local` runs it alone in its `test-browser` leg, and a failed or missing record of it fails ci-ok ([the verdict](ci-job-targets.md#the-selection-and-the-verdict)).
-
-The nightly's `layout` job takes the alone job's steps, in the same container, with the PostgreSQL reading counting four copies, and runs the target by name.
-The layout job merges the two shards' blobs under the checkout's `packages/dispatch/e2e` test directory because each Bazel sandbox records a different root.
+The nightly's `layout` job takes the alone job's steps in the same container, counts four PostgreSQL copies, and runs the layout test suite by name.
+Each Bazel sandbox records a different root, so the layout job combines the shards' blobs using the checkout's test directory in `packages/dispatch/e2e/playwright.merge.config.cjs`.
+The final merge and the per-leg failure summary use the same config.
 Its blob, record and traces artifacts carry the same leg name, `<job>-blob-alone-chromium-layout-<attempt>` and the like; `.github/scripts/dispatch-browser-run-reads.sh` gives the job the leg `alone-chromium-layout`, so reading one holds its blob and row count against the merged report.
 The merge job needs it and its verdict reads its result; it carries no `continue-on-error`.
 
