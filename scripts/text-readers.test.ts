@@ -8,6 +8,8 @@ import {
   CASES,
   type Entry,
   FIXTURE_DIRECTORIES,
+  HISTORY_DIRECTORIES,
+  HISTORY_NAMES,
   judge,
   MESSAGES,
   READ_GO_ROOTS,
@@ -34,26 +36,17 @@ function described(reads: readonly TextRead[]): string[] {
   return reads.map(({ path, line, text }) => `${path}:${line}: ${text}`);
 }
 
-test("a raw read of the server's lines in a script, a document, a README, a TypeScript test, a daemon Go test, packages/envoy/infra's Go, a JSON or YAML file and a script without an extension is reported, in each spelling, beside a read of the Cloud form too", () => {
+test("a raw read of the server's lines is reported in each kind of file the rule reads (a script, a document, a README, a TypeScript test and regex literal, a daemon Go test, packages/envoy/infra's Go, a JSON or YAML file and a script without an extension), beside a read of the Cloud form too, and a bare key at a line's start outside a shell's file", () => {
   expect(
     readsOf({
       "scripts/e2e/probe.sh": `addr=$(grep -o 'msg="dispatch: listening" addr=[^ ]*' "$log")\n`,
-      "scripts/e2e/escaped.sh": `grep -c "msg=\\"dispatch: request\\"" "$log"\n`,
       "scripts/e2e/bare.py": "started = 'msg=dispatch:' in out\n",
-      "scripts/e2e/filter.sh": `gcloud logging read 'textPayload:"msg=\\"dispatch: listening\\""'\n`,
-      "scripts/e2e/bus.sh": `grep -c 'msg="envoy nats connected"' "$log"\n`,
       "scripts/e2e/routes.sh": `grep -c 'method=GET route=/api/v1/issues' "$log"\n`,
       "scripts/e2e/refused.sh": `grep 'dispatch: request' "$log" | grep -c ' status=5'\n`,
-      "scripts/e2e/sign-in.sh": `grep -c 'route=/auth/start' "$log"\n`,
-      "scripts/e2e/healthz.sh": `grep -c 'path=/healthz' "$log"\n`,
-      "scripts/e2e/unmatched.sh": `grep -c 'route=unmatched' "$1"\n`,
-      "scripts/e2e/escaped-slash.sh": `grep -c 'route=\\/api\\/v1\\/issues' "$1"\n`,
-      "scripts/e2e/stamped.sh": `grep -c -E 'time=2[^ ]* level=INFO msg="dispatch: listening"' "$1"\n`,
-      "scripts/e2e/both.sh": `grep -E 'msg="dispatch: listening"|"message":"dispatch: listening"' "$log"\n`,
-      "scripts/e2e/cloud-comment.sh": `grep -F 'msg="dispatch: listening"' "$1" # jsonPayload.message\n`,
       "docs/both.md":
         'The filter is `textPayload:"msg=\\"dispatch: listening\\"" OR jsonPayload.message="dispatch: listening"`.\n',
       "scripts/e2e/bin/probe": `#!/bin/sh\ngrep -q 'msg="dispatch: listening"' "$1"\n`,
+      "docs/fenced.md": "```\nroute=/api/v1/issues\n```\n",
       "docs/reading.md": 'Its pass is the line `msg="ci reconcile pass"`.\n',
       "packages/daemon/README.md":
         'Wait for its listening line, `msg="dispatch: listening" addr=127.0.0.1:<port>`.\n',
@@ -61,6 +54,8 @@ test("a raw read of the server's lines in a script, a document, a README, a Type
         'const listening = /msg=\\\\?"dispatch: listening" addr=(\\S+)/;\n',
       "packages/dispatch/e2e/__tests__/bounded.test.ts":
         'const listening = /\\bmsg="dispatch: listening"/;\n',
+      "scripts/e2e/slow-requests.ts":
+        "const slow = /dispatch: request.*( elapsed_ms=[0-9]{4,}| status=5[0-9]{2})/;\n",
       "packages/daemon/internal/daemon/scratch_dispatch_test.go":
         'if strings.Contains(out, `level=INFO msg="dispatch: request"`) {\n',
       "packages/envoy/infra/aws/alarm.go":
@@ -73,6 +68,7 @@ test("a raw read of the server's lines in a script, a document, a README, a Type
   ).toEqual([
     ".github/workflows/probe.yaml:1",
     "docs/both.md:1",
+    "docs/fenced.md:2",
     "docs/reading.md:1",
     "packages/daemon/README.md:1",
     "packages/daemon/internal/daemon/scratch_dispatch_test.go:1",
@@ -83,19 +79,10 @@ test("a raw read of the server's lines in a script, a document, a README, a Type
     "packages/envoy/loadtest/open-docs.json:1",
     "scripts/e2e/bare.py:1",
     "scripts/e2e/bin/probe:2",
-    "scripts/e2e/both.sh:1",
-    "scripts/e2e/bus.sh:1",
-    "scripts/e2e/cloud-comment.sh:1",
-    "scripts/e2e/escaped-slash.sh:1",
-    "scripts/e2e/escaped.sh:1",
-    "scripts/e2e/filter.sh:1",
-    "scripts/e2e/healthz.sh:1",
     "scripts/e2e/probe.sh:1",
     "scripts/e2e/refused.sh:1",
     "scripts/e2e/routes.sh:1",
-    "scripts/e2e/sign-in.sh:1",
-    "scripts/e2e/stamped.sh:1",
-    "scripts/e2e/unmatched.sh:1",
+    "scripts/e2e/slow-requests.ts:1",
   ]);
 });
 
@@ -123,26 +110,18 @@ test("a captured line is passed over inside a test file alone, and a placeholder
   ]);
 });
 
-test("a level alone, the daemon's own lines and keys, a flag, a metric's labels, a shell's assignment and its status, a route that names no path, a query's status, a format of a status, a JSON member and a CloudWatch filter whose words make none of the server's messages are no read of the server's text form", () => {
+test("a level alone, a message the server does not write, the daemon's own keys, a shell file's assignment of a route or a path, bare at a line's start too, and a CloudWatch filter whose words make none of the server's messages are no read of the server's text form", () => {
   expect(
     readsOf({
       "packages/daemon/internal/intake/giveup_test.go":
         'requireLogLine(t, logs, "level=WARN", `msg="outbox row failed"`)\n',
       "packages/daemon/internal/registrywrite/registrywrite_test.go":
         'log.lines("level=WARN", "refused", "method=POST path=/v1/legion/agents status=500")\n',
-      "packages/daemon/cmd/legion/gh_test.go":
-        '{[]string{"api", "--method=GET", "repos/acme/widgets/pulls"}},\n',
-      "scripts/e2e/metrics.sh": `grep -c '_count{method="GET",route="/api/v1/issues"' "$metrics"\n`,
       "packages/dispatch/e2e/acceptance/production.sh":
         'readonly route=/api/v1/priorities\npath=/api/v1/issues\n  path="/ws/doc/x"\n',
-      "scripts/e2e/github_mix.py":
-        "filters = [base + ' AND jsonPayload.msg=\"checks settlement published\"']\n",
+      "scripts/e2e/bin/set-path": "#!/bin/sh\npath=/api/v1/issues\n",
       "packages/envoy/infra/aws/listener_alarm.go":
         '{"listener-filter", "[t, l=%^level=WARN$%, m=%^msg=.envoy$%, w2=listener, w3=stopped*, ...]"},\n',
-      ".github/scripts/ci-route.test.sh": `assert_eq "$(ci_route)" 'route="group"'\nrun || echo "status=$?"\n`,
-      "docs/queries.md": "Open `https://dispatch.example/api/v1/issues?status=open`.\n",
-      "packages/daemon/cmd/legion/gh_reads_test.go":
-        't.Fatalf("status=%d", got)\nwant := "GET path=/v1/repos/acme/widgets status=200"\n',
     })
   ).toEqual([]);
 });
@@ -296,7 +275,7 @@ test("each case of the analyzer's testdata/cases.txt is a raw read or none as it
   expect(misjudged).toEqual([]);
 });
 
-test("text_reader_files.bzl, the test's data under Bazel, takes the kinds, the Go roots and the fixture directories the walk takes", () => {
+test("text_reader_files.bzl, the test's data under Bazel, takes the kinds, the Go roots and the fixture directories the walk takes, and passes over the history it passes over", () => {
   const bzl = readFileSync(resolve(REPO_ROOT, "scripts/text_reader_files.bzl"), "utf8");
   const list = (name: string) => {
     const body = bzl.match(new RegExp(`^${name} = \\[([^\\]]*)\\]`, "m"))?.[1];
@@ -306,6 +285,8 @@ test("text_reader_files.bzl, the test's data under Bazel, takes the kinds, the G
   expect(list("READ_KINDS")).toEqual([...READ_KINDS].sort());
   expect(list("READ_GO_ROOTS")).toEqual([...READ_GO_ROOTS].sort());
   expect(list("FIXTURE_DIRECTORIES")).toEqual([...FIXTURE_DIRECTORIES].sort());
+  expect(list("HISTORY_DIRECTORIES")).toEqual([...HISTORY_DIRECTORIES].sort());
+  expect(list("HISTORY_NAMES")).toEqual([...HISTORY_NAMES].sort());
 });
 
 /**

@@ -6,16 +6,20 @@ A Bazel glob stops at a package's boundary, so the tree's files are filtered her
 a test, a document or a JSON or YAML file by its extension anywhere in the tree, each file without
 an extension (the test reads one only where it starts with #!, which a rule cannot see), and the Go
 files of packages/daemon and packages/envoy/infra, the Go that the code-rule analyzer textreaders
-does not reach; never a file of a fixture directory (testdata/, fixtures/, *.fixture/), which the test passes
-over, but the analyzer's census of the server's messages and the cases both halves of the rule
-judge (READ_PATHS). The bun runner copies every file of a test's data, so the files left out are
-copies saved. scripts/text-readers.ts walks the same kinds (READ_KINDS, READ_GO_ROOTS,
-FIXTURE_DIRECTORIES): change both together.
+does not reach; never a file of a fixture directory (testdata/, fixtures/, *.fixture/) or of
+history (docs/plans/, docs/solutions/, docs/superpowers/, a changelog and its .changes/ fragments),
+which the test passes over, but the analyzer's census of the server's messages and the cases both
+halves of the rule judge (READ_PATHS). The bun runner copies every file of a test's data, so the
+files left out are copies saved. scripts/text-readers.ts walks the same kinds and passes over the
+same paths (READ_KINDS, READ_GO_ROOTS, FIXTURE_DIRECTORIES, HISTORY_DIRECTORIES, HISTORY_NAMES):
+change both together.
 """
 
 READ_KINDS = [".sh", ".bash", ".py", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".md", ".mdx", ".jq", ".json", ".yaml", ".yml"]
 READ_GO_ROOTS = ["packages/daemon/", "packages/envoy/infra/"]
 FIXTURE_DIRECTORIES = ["testdata", "fixtures", "*.fixture"]
+HISTORY_DIRECTORIES = ["docs/plans/", "docs/solutions/", "docs/superpowers/"]
+HISTORY_NAMES = ["CHANGELOG.md", ".changes"]
 READ_PATHS = [
     "packages/envoy/internal/lint/textreaders/messages.txt",
     "packages/envoy/internal/lint/textreaders/testdata/cases.txt",
@@ -24,7 +28,13 @@ READ_PATHS = [
 def _reads(path):
     if path in READ_PATHS:
         return True
+    for directory in HISTORY_DIRECTORIES:
+        if path.startswith(directory):
+            return False
     segments = path.split("/")
+    for name in segments:
+        if name in HISTORY_NAMES:
+            return False
     for directory in segments[:-1]:
         for fixture in FIXTURE_DIRECTORIES:
             if directory.endswith(fixture[1:]) if fixture.startswith("*") else directory == fixture:
