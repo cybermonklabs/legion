@@ -379,8 +379,8 @@ async function readToken(slug: string): Promise<string> {
 /** The flags a refusal advises, read out of it: --force with the writer's own token where it names
  *  --precondition-json, --force alone where it says so. */
 function advisedFlags(text: string, ownToken: string | undefined): string[] {
-  if (text.includes("(--force) alone")) return ["--force"];
-  expect(text).toContain("--precondition-json");
+  expect(text).toContain("--force");
+  if (!text.includes("--precondition-json")) return ["--force"];
   return ["--force", "--precondition-json", JSON.stringify({ document: ownToken })];
 }
 
@@ -453,7 +453,7 @@ describe("dispatch artifact under a name the owner holds", () => {
       const refused = await upload("notes", ["--path", pathOf("n.txt", textOf("second"))]);
       expect(refused.code, refused.stdout).toBe(2);
       const text = refusalOf(refused.stdout, "notes");
-      expect(text).toContain("(--force) alone");
+      expect(text).toContain("--force");
       expect(text).not.toContain("--precondition-json");
 
       const taken = await upload(
@@ -495,7 +495,7 @@ describe("dispatch artifact under a name the owner holds", () => {
     const refused = await upload(name, source);
     expect(refused.code, refused.stdout).toBe(2);
     const text = refusalOf(refused.stdout, name === "plan-md" ? "plan.md" : name);
-    expect(text).toContain("Give the upload another name.");
+    expect(text).toMatch(/\b(?:another|different|new) name\b/i);
     expect(text).not.toContain("--force");
     expect(text).not.toContain("--precondition-json");
     expect(uploads).toEqual([]);

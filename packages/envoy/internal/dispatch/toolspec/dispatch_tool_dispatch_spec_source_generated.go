@@ -9,12 +9,12 @@ var tool_dispatch_spec_source = dispatchToolEntry{
 	next: &tool_dispatch_open_asks,
 	tool: DispatchTool{
 		Name:        "dispatch_spec_source",
-		Description: "Name, list or remove the spec sources of a project: the repositories whose approved spec it holds. action add names repo a spec source read from branch, or moves it to that branch; list prints each source; remove takes repo off the list. add is 409 SOURCE_ACCESS when the GitHub App cannot read repo or branch is not the name of one of its branches (a SHA, HEAD or a refs/ path included). remove, and an add that moves a source to another branch, need the person scope: a credential without it, such as the shared token, is refused with 403 OAUTH_SCOPE_REQUIRED. 404 SOURCE_NOT_FOUND when remove names no source of the project.",
+		Description: "Manage the repositories that supply a project's approved spec files. Use add to save a source or change its branch. On SOURCE_ACCESS, check GitHub App access and the branch name. Use list to see which sources are saved. Use remove to delete a source. Removing a source or changing its branch requires the person scope. On SOURCE_NOT_FOUND, check the source with list.",
 		Arguments: []ToolField{
 			{Name: "action", Kind: ToolFieldEnum, Required: true, Description: "add, list or remove.", Values: []string{"add", "list", "remove"}},
 			{Name: "project", Kind: ToolFieldString, Required: true, Description: "Project key whose spec sources to change or list, such as CORE."},
-			{Name: "repo", Kind: ToolFieldString, Description: "The repository, owner/name, that add names or remove takes off; list takes none."},
-			{Name: "branch", Kind: ToolFieldString, Description: "The branch whose files The Spec of the repository is read from; add needs it."},
+			{Name: "repo", Kind: ToolFieldString, Description: "Repository as owner/name. Required for add and remove. List refuses this field."},
+			{Name: "branch", Kind: ToolFieldString, Description: "Required for add. Use an existing branch name, not a commit, HEAD or refs/ path. List and remove refuse this field."},
 		},
 		Example: json.RawMessage("{\"action\":\"add\",\"project\":\"CORE\",\"repo\":\"acme/app\",\"branch\":\"main\"}"),
 	},

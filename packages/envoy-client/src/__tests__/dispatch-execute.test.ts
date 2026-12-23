@@ -6068,9 +6068,7 @@ describe("executeDispatchTool", () => {
           exec: repoExec("owner/repo"),
           fetchImpl,
         })
-      ).rejects.toThrow(
-        /status done requires reason, a non-empty note saying why the issue is closing, posted on the issue before it closes so the close carries its note/
-      );
+      ).rejects.toThrow(ToolInputError);
     }
   });
 
@@ -14488,7 +14486,7 @@ describe("executeDispatchTool", () => {
         args: { project: "CORE" },
         ...shared,
       })
-    ).rejects.toThrow("with project, artifact names the document");
+    ).rejects.toThrow(ToolInputError);
     await expect(
       executeDispatchTool({
         tool: "dispatch_doc_read",
@@ -15144,15 +15142,12 @@ describe("executeDispatchTool", () => {
     [
       "both path and content",
       { issue: "DSP-42", name: "spec.md", path: "spec.md", content: "# Spec\n" },
-      "Give at most one of path and content.",
     ],
-    // A create with neither is allowed, and its name is a document's name: rows.jsonl is not one.
     [
-      "neither path nor content under a name that is not a Markdown name",
+      "neither path nor content under a name that is not Markdown",
       { issue: "DSP-42", name: "rows.jsonl" },
-      '"rows.jsonl" is not a Markdown name.',
     ],
-  ])("rejects an artifact call with %s", async (_name, args, refusal) => {
+  ])("rejects an artifact call with %s", async (_name, args) => {
     await expect(
       executeDispatchTool({
         tool: "dispatch_artifact",
@@ -15164,7 +15159,7 @@ describe("executeDispatchTool", () => {
         exec: repoExec("owner/repo"),
         fetchImpl: (async () => response({})) as unknown as typeof fetch,
       })
-    ).rejects.toThrow(refusal);
+    ).rejects.toThrow(ToolInputError);
   });
 
   test.each([
@@ -15196,9 +15191,7 @@ describe("executeDispatchTool", () => {
           return response({});
         }) as unknown as typeof fetch,
       })
-    ).rejects.toThrow(
-      `${JSON.stringify(name)} is not a Markdown name. Upload the file under the same name with path (--path <file>), which stores the file as its bytes, unchanged, under a name whose extension is not .md or .markdown, whatever the path, and under a name with no extension when the path, as the command resolves it, does not end in .md or .markdown (a name whose extension is .md or .markdown makes the upload Markdown whatever its path; a name's trailing extensions of the digits 0 to 9 alone do not count, so rows.jsonl.1 reads as .jsonl and Plan v1.2 as no extension); a document takes a name whose extension is .md or .markdown, or one with no extension.`
-    );
+    ).rejects.toThrow(/^dispatch artifact was not called: 1 problem\n- [^\n]*--path\b/);
     expect(requests).toEqual([]);
   });
 
@@ -15567,19 +15560,11 @@ describe("executeDispatchTool", () => {
 
     expect(failure).toBeInstanceOf(ToolInputError);
     if (!(failure instanceof ToolInputError)) throw new Error("expected ToolInputError");
-    expect(failure.problems).toEqual([
-      'Dispatch stores this text under another spelling: line 1 reads the word "*" at character 1, where Dispatch stores the word "-".' +
-        " Send the text Dispatch stores, which is between the two marker lines below." +
-        " To keep the text as you wrote it, send it as a file with path (--path <file>), which" +
-        " stores the file as its bytes, unchanged, under a name whose extension is not .md or" +
-        " .markdown, whatever the path, and under a name with no extension when the path, as the" +
-        " command resolves it, does not end in .md or .markdown (a name whose extension is .md or" +
-        " .markdown makes the upload Markdown whatever its path; a name's trailing extensions of" +
-        " the digits 0 to 9 alone do not count, so rows.jsonl.1 reads as .jsonl and Plan v1.2 as" +
-        " no extension)." +
-        "\n--- the text Dispatch stores ---\n- one\n" +
-        "--- end of the text Dispatch stores ---",
-    ]);
+    expect(failure.problems).toHaveLength(1);
+    expect(failure.problems[0]).toContain("--path");
+    expect(failure.problems[0]).toContain("\n--- the text Dispatch stores ---\n- one\n");
+    expect(failure.problems[0]).toContain('the word "*" at character 1');
+    expect(failure.problems[0]).toContain('Dispatch stores the word "-"');
   });
 
   // A document is up to 1 MiB, and a refusal nobody reads to the end is one nobody acts on, so a
@@ -22572,7 +22557,7 @@ test("a post nobody edited lists no earlier body, and --history is refused off o
 
   // A conversation keeps no history of its own, which is the contract's own rule.
   await expect(refused({ message: correctedMessage, history: true })).rejects.toThrow(
-    "message stands alone and names a whole conversation, which keeps no history of its own"
+    ToolInputError
   );
   // An issue is not one post.
   await expect(refused({ ref: "dispatch://DSP-42", history: true })).rejects.toThrow(

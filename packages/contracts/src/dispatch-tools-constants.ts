@@ -1,33 +1,8 @@
 /**
- * Constants of Dispatch's tool contract that a reader may need without the schemas: the issue
- * statuses, the ask urgencies, the block units and the three limits a caller is held to (two on
- * text, one on a comment's mentions), the kinds a search ranks and its window budgets, the step
- * and plan writes' codes and forms, and the artifact command's rule wordings and its reading of an
- * upload's name, with the small functions over them. Not every constant of the tool contract is
- * here:
- * `dispatch-tools.ts` keeps those whose every reader takes the schemas anyway,
- * `DISPATCH_ITEM_BLOCKS`, `SEARCH_KIND_DEPTH` and `STEP_ANSWERS_MAX` among them.
- *
- * Why they are a module of their own, beside `dispatch-tools.ts` rather than inside it. That
- * module builds the tool schemas at its top level, and a bundler may drop none of them: a value
- * is used, so the module is kept and the schemas are kept with it, zod and all. The dashboard
- * reads the statuses, the urgencies and the limits and validates nothing, so through that
- * module it would pay for the schema builder on every page load to have them. A constant
- * a reader needs must not drag a schema builder into a browser, so each one the dashboard reads
- * lives here, and `dispatch-tools.ts` re-exports this module whole, so that module and the
- * package index answer each of these names beside the tool schemas. A new constant of the tool
- * contract goes here too, rather than beside the schemas, whether or not a browser reads it, and
- * a constant still in `dispatch-tools.ts` moves here the first time a reader needs it without
- * the schemas.
- *
- * The dashboard takes a value of this module through its own subpath,
- * `@legion/contracts/dispatch-tools-constants`, never through `@legion/contracts/dispatch-tools`
- * or the package index: either would bring the schema modules with the value.
+ * Tool limits, values and rules that callers can import without loading the schemas.
+ * The dashboard uses `@legion/contracts/dispatch-tools-constants` to avoid bundling Zod.
+ * Put new contract constants here. Move existing ones here when a caller needs them without the schemas.
  */
-
-// The route table is read for a type alone, which the compiler erases, so it builds no edge a
-// bundler would follow; the API's constants module builds no schema either, and `go-blank.ts`
-// imports nothing.
 import type { GraphNode, paths } from "./dispatch-api.generated";
 import { SEARCH_RESULT_KINDS } from "./dispatch-api-constants";
 import { goTrimSpace } from "./go-blank";
@@ -148,7 +123,7 @@ export const PROJECT_KEY_PATTERN = /^[A-Z][A-Z0-9]{1,9}$/;
  * a Markdown upload as a document, which it parses and renders, and any other upload as its bytes.
  */
 export const PATH_KEEPS_BYTES =
-  "path (--path <file>), which stores the file as its bytes, unchanged, under a name whose extension is not .md or .markdown, whatever the path, and under a name with no extension when the path, as the command resolves it, does not end in .md or .markdown (a name whose extension is .md or .markdown makes the upload Markdown whatever its path; a name's trailing extensions of the digits 0 to 9 alone do not count, so rows.jsonl.1 reads as .jsonl and Plan v1.2 as no extension)";
+  "--path <file> in the CLI, under a name with a non-Markdown extension. If the name has no extension, use a path that does not end in .md or .markdown. A .md or .markdown name always imports as Markdown. Ignore trailing numeric extensions: rows.jsonl.1 uses .jsonl and Plan v1.2 has no extension";
 
 /**
  * What `dispatch artifact` says of a name the owner already holds as a document, when the upload
@@ -164,7 +139,7 @@ export const PATH_KEEPS_BYTES =
  * advises `--force` alone for it).
  */
 export const ARTIFACT_NAME_EXISTS_RULE =
-  'An upload under the name of a document the owner already holds is refused: it writes that document\'s next version, over the text it holds. Change a document with dispatch doc-edit. To write the next version, send the upload again with force (--force) and the token of the version it replaces (--precondition-json \'{"document":"sha256:…"}\', the token dispatch doc-read prints).';
+  'Use dispatch doc-edit to edit an existing document. To replace it with a CLI upload, use --force and the token from dispatch doc-read: --precondition-json \'{"document":"sha256:…"}\'.';
 
 /** An artifact's kind as a refusal names it: `doc` is a document and `image` a picture; any other
  *  kind a later Dispatch states is named as it is. */
@@ -184,11 +159,11 @@ function artifactKindWord(kind: string): string {
  */
 export function fileNameExistsRule(kind: string, statesToken: boolean): string {
   const what = artifactKindWord(kind);
-  const head = `An upload under the name of a ${what} the owner already holds is refused: it writes that ${what}'s next version, over the bytes it holds.`;
+  const head = `Uploading under this name replaces the existing ${what} with a new version.`;
   if (!statesToken) {
-    return `${head} The version standing under the name states no token, so an upload naming one is refused: to write the next version, read the ${what} again with dispatch doc-read, then send the upload again with force (--force) alone.`;
+    return `${head} This version has no token. Read it again with dispatch doc-read, then use --force alone if it still has no token.`;
   }
-  return `${head} To write the next version, send the upload again with force (--force) and the token of the version you read: --precondition-json '{"document":"<the Document token your own dispatch doc-read of the ${what} printed>"}'. A version written since that read refuses it 409 PRECONDITION_FAILED: read the ${what} again before you replace it.`;
+  return `${head} Use --force and pass the token from your own dispatch doc-read in --precondition-json '{"document":"<token>"}'. On PRECONDITION_FAILED, read the ${what} again before replacing it.`;
 }
 
 /**
@@ -203,7 +178,7 @@ export function fileNameExistsRule(kind: string, statesToken: boolean): string {
  * command advises `--force` for it (`artifactNameExistsProblem`, packages/envoy-client).
  */
 export function artifactKindConflictRule(held: string, upload: string): string {
-  return `This upload is a ${artifactKindWord(upload)}, and the name holds a ${artifactKindWord(held)}: Dispatch keeps one kind under one name, so this upload cannot be its next version, with force or without. Give the upload another name.`;
+  return `Choose another name. The name holds a ${artifactKindWord(held)} and this upload is a ${artifactKindWord(upload)}.`;
 }
 
 /**
@@ -216,7 +191,12 @@ export function artifactKindConflictRule(held: string, upload: string): string {
  * a name that is not Markdown, and a Markdown name is parsed and rendered whichever flag sends
  * it, so its one way out is to send the stored text.
  */
-export const ARTIFACT_STORED_TEXT_RULE = `content and content-file hold text Dispatch stores as Markdown, and a text the store would write under another spelling is refused. A typed block whose attributes differ from Dispatch's only in their order is not refused: the command uploads it with them in Dispatch's order and names each such block. A refusal names the first difference: a changed line by the attribute or the word that differs, a word of more than 200 characters by a window from its first character that differs, and a line the store adds or drops by a quote cut at 200 characters, each cut named. The refusal prints the text Dispatch stores: send that text. A name without the extension .md or .markdown has a second way out, which keeps the text as it was written: send it as a file with ${PATH_KEEPS_BYTES}.`;
+export const ARTIFACT_STORED_TEXT_RULE =
+  "The CLI checks stored Markdown for inline content. It accepts a missing final newline and reorders typed block attributes, naming the affected blocks. " +
+  "Use --content or --content-file for this check. A Markdown --path upload skips it. " +
+  "If other text would change, the CLI refuses the upload and points to the first difference. " +
+  "Send the stored text only if it prints in full. For a preview, correct the original and resend the full text. " +
+  `To preserve the original bytes under a non-Markdown name, upload with ${PATH_KEEPS_BYTES}.`;
 
 /** What an extension holds: Unicode letters, marks and digits, `_`, `-` and `+`, at most 32 of
  *  them. One class, anchored at both ends, so it reads a part without backtracking. */

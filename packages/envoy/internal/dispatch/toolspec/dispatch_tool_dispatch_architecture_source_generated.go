@@ -9,12 +9,12 @@ var tool_dispatch_architecture_source = dispatchToolEntry{
 	next: &tool_dispatch_spec_source,
 	tool: DispatchTool{
 		Name:        "dispatch_architecture_source",
-		Description: "Add, list or remove the architecture sources of a project: the repositories whose .dispatch/architecture/ files make its component model, one source per repository, each read from a branch. action add names repo a source read from branch, or moves it to that branch, once Dispatch proves its GitHub App can read repo and branch is the name of one of its branches; otherwise add is 409 SOURCE_ACCESS (a SHA, HEAD or a refs/ path included) and nothing is written. A source saved again keeps its components until its next import. add imports nothing: the server's five-minute schedule or dispatch architecture-sync does. list prints each source as owner/repo@branch with its last imported commit, its component count and its last error. remove takes repo off the list with the components it projected; every other source's components stay. 404 SOURCE_NOT_FOUND when remove names no source of the project.",
+		Description: "Manage the repositories whose .dispatch/architecture/ files define project components. Each repository has one source. Use add to save a source or change its branch. On SOURCE_ACCESS, check GitHub App access and the branch name. Nothing was saved. Use dispatch architecture-sync to import now, or wait for the five-minute schedule. A branch change keeps existing components until import. Use list to see each owner/repo@branch, its last imported commit, component count and last error. Use remove to delete the source and its components. Other sources stay. On SOURCE_NOT_FOUND, check the source with list.",
 		Arguments: []ToolField{
 			{Name: "action", Kind: ToolFieldEnum, Required: true, Description: "add, list or remove.", Values: []string{"add", "list", "remove"}},
 			{Name: "project", Kind: ToolFieldString, Required: true, Description: "Project key whose architecture sources to change or list, such as CORE."},
-			{Name: "repo", Kind: ToolFieldString, Description: "The repository, owner/name, that add names or remove takes off; list takes none."},
-			{Name: "branch", Kind: ToolFieldString, Description: "The branch whose .dispatch/architecture/ files the source imports; add needs it."},
+			{Name: "repo", Kind: ToolFieldString, Description: "Repository as owner/name. Required for add and remove. List refuses this field."},
+			{Name: "branch", Kind: ToolFieldString, Description: "Required for add. Use an existing branch name, not a commit, HEAD or refs/ path. List and remove refuse this field."},
 		},
 		Example: json.RawMessage("{\"action\":\"add\",\"project\":\"CORE\",\"repo\":\"acme/infra\",\"branch\":\"main\"}"),
 	},
