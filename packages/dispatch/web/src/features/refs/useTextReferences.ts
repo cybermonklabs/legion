@@ -13,7 +13,7 @@ import {
   questionReferences,
   REFERENCE_READ,
   readTogetherOptions,
-  referencesQuery,
+  referenceNodeQuery,
   resolvedPrefixItems,
   useQuestionMap,
 } from "./reference-target";
@@ -78,7 +78,7 @@ export function useTextReferences(
 
   const items = useQueries({
     queries: prefixes.map((reference) => ({
-      ...referencesQuery(reference),
+      ...referenceNodeQuery(reference),
       ...REFERENCE_READ,
       retry: false,
     })),

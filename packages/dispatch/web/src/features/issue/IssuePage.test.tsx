@@ -4048,7 +4048,9 @@ test("IssuePage resolves an address that writes an id short and replaces it with
         `/issues/CORE-1/comments/${WHOLE_ID}`
       )
     );
-    expect(getReferences).toHaveBeenCalledWith(`dispatch://CORE-1/comment/${SHORT_ID}`);
+    expect(getReferences).toHaveBeenCalledWith(`dispatch://CORE-1/comment/${SHORT_ID}`, {
+      view: "node",
+    });
     await waitFor(() => expect(getComment.mock.calls).toEqual([[WHOLE_ID]]));
     await user.click(screen.getByRole("button", { name: "Go back" }));
     await waitFor(() =>

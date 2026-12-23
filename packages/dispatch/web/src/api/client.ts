@@ -2071,8 +2071,12 @@ export class DispatchApiClient {
     }
   }
 
-  getReferences(reference: string, options: { kind?: string } = {}) {
-    return this.read("/api/v1/references", {}, { kind: options.kind, to: reference });
+  getReferences(reference: string, options: { kind?: string; view?: "node" } = {}) {
+    return this.read(
+      "/api/v1/references",
+      {},
+      { kind: options.kind, to: reference, view: options.view }
+    );
   }
 
   getGitHubSnippet(

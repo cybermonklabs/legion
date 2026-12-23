@@ -159,6 +159,7 @@ type referencesQuery struct {
 	From  string `query:"from"`
 	Kind  string `query:"kind"`
 	Since int64  `query:"since"`
+	View  string `query:"view" enum:"node"`
 }
 
 type referenceQuestionsQuery struct {
