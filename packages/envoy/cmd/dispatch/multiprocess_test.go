@@ -4427,7 +4427,7 @@ func lockTables(t *testing.T, database *store.Store, mode string, tables ...stri
 }
 
 // waitForPassBehind waits up to within for a session of this test's database whose current
-// statement carries fragment to queue behind a lock holder's transaction owns
+// statement carries one of fragments to queue behind a lock holder's transaction owns
 // (storetest.QueuedBehind), and answers whether one did. The passes it watches run in the two
 // processes under test, whose connections no pool of this test's can give, so the statement is
 // what names the pass: a count of the backends behind the gate would also take the
@@ -4436,7 +4436,7 @@ func lockTables(t *testing.T, database *store.Store, mode string, tables ...stri
 // test holds, and a count cannot tell them apart. It reads pg_stat_activity through the pool, a
 // fresh view on each read.
 func waitForPassBehind(
-	t *testing.T, database *store.Store, holder pgx.Tx, fragment string, within time.Duration,
+	t *testing.T, database *store.Store, holder pgx.Tx, fragments []string, within time.Duration,
 ) bool {
 	t.Helper()
 	ctx := context.Background()
@@ -4444,14 +4444,15 @@ func waitForPassBehind(
 	for {
 		rows, err := database.Pool.Query(ctx, `
 			select pid from pg_stat_activity
-			where datname = current_database() and pid <> pg_backend_pid() and position($1 in query) > 0
-		`, fragment)
+			where datname = current_database() and pid <> pg_backend_pid()
+			  and exists (select 1 from unnest($1::text[]) fragment where position(fragment in query) > 0)
+		`, fragments)
 		if err != nil {
-			t.Fatalf("read the sessions running a statement carrying %q: %v", fragment, err)
+			t.Fatalf("read the sessions running a statement carrying one of %q: %v", fragments, err)
 		}
 		pids, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
 		if err != nil {
-			t.Fatalf("read the sessions running a statement carrying %q: %v", fragment, err)
+			t.Fatalf("read the sessions running a statement carrying one of %q: %v", fragments, err)
 		}
 		for _, pid := range pids {
 			queued, err := storetest.QueuedBehind(ctx, holder, pid)
@@ -4469,17 +4470,19 @@ func waitForPassBehind(
 	}
 }
 
-// The first statement of each pass this test waits for, as pg_stat_activity shows it: the
+// The statements of each pass this test waits for, as pg_stat_activity shows them: the
 // reference-excerpt pass's read of documents whose freshness is behind their latest version
 // (refs.MarkStaleExcerpts, staleExcerptDocumentsQuery), named by its probe of each document's
 // mention, which stands on one line of that query, so a re-indent of the query leaves it whole, and
-// which no other statement either process sends carries; and the block-index pass's read of the
+// which no other statement either process sends carries; and the block-index pass's two reads of
+// document_block_versions under its lease, either of which the gate can hold: its walk of the
+// documents an earlier build may have indexed without their widened content (docs'
+// rederiveScanStatement), named by the end of its column list and its table, and its read of the
 // documents owed an index (docs' owedDocuments), named by the head of its branch of the documents
-// never indexed, which stands on one line of that query and which no other statement either
-// process sends carries.
-const (
-	referenceExcerptPassStatement = "cross join lateral (select 1 from refs r where r.from_kind = 'artifact' and r.from_id = a.id::text limit 1) mention"
-	blockIndexPassStatement       = "select n.artifact_id from document_block_versions n"
+// never indexed. Each stands on one line of its query, and no statement of another pass carries it.
+var (
+	referenceExcerptPassStatements = []string{"cross join lateral (select 1 from refs r where r.from_kind = 'artifact' and r.from_id = a.id::text limit 1) mention"}
+	blockIndexPassStatements       = []string{"d.windows_owed_at from document_block_versions d", "select n.artifact_id from document_block_versions n"}
 )
 
 // Every leased maintenance loop takes a named lease for the length of its pass, so the second
@@ -4566,7 +4569,7 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	blockGate := lockTables(t, pair.database, "access exclusive", "document_block_versions", "block_grammar_owed")
 	pair.start(t, githubAppEnv(t, fake.URL()))
 
-	if !waitForPassBehind(t, pair.database, excerptGate, referenceExcerptPassStatement, 60*time.Second) {
+	if !waitForPassBehind(t, pair.database, excerptGate, referenceExcerptPassStatements, 60*time.Second) {
 		t.Fatalf("no reference-excerpt pass reached the reference_excerpt_freshness lock, so neither process took the lease:\nA:\n%s\nB:\n%s",
 			pair.a.Output.String(), pair.b.Output.String())
 	}
@@ -4579,7 +4582,7 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 		t.Errorf("a term-statistics pass reported running %d times while the one holding the lease is still inside the search_term_totals lock", ran)
 	}
 
-	if !waitForPassBehind(t, pair.database, blockGate, blockIndexPassStatement, 60*time.Second) {
+	if !waitForPassBehind(t, pair.database, blockGate, blockIndexPassStatements, 60*time.Second) {
 		t.Fatalf("no block-index pass reached the document_block_versions lock, so neither process took the lease:\nA:\n%s\nB:\n%s",
 			pair.a.Output.String(), pair.b.Output.String())
 	}
