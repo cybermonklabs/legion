@@ -21,7 +21,7 @@ var _ = declareRow(func(s *server) routeRow {
 		IDs: v2AskIDs(),
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, askMissingRefusal, followerSessionBlankRefusal, followOfAnotherSessionRefusal,
-			envoyUnreachableRefusal, envoyRefillingRefusal,
+			envoyUnreachableRefusal,
 			{Condition: apicode.SessionNotFollowing, Code: apicode.FollowerNotFound},
 		},
 	}

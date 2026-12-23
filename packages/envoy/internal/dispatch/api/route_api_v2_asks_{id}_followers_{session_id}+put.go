@@ -21,6 +21,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope: scopeProject, ProjectOf: projectPathAsk, SessionPath: "session_id",
 		IDs: v2AskIDs(),
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, askMissingRefusal, followerSessionBlankRefusal,
-			followOfAnotherSessionRefusal, targetMissingRefusal, envoyUnreachableRefusal, envoyRefillingRefusal},
+			followOfAnotherSessionRefusal, targetMissingRefusal, envoyUnreachableRefusal},
 	}
 })
