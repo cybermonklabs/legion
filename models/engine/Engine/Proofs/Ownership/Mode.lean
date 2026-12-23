@@ -143,6 +143,17 @@ private theorem attemptLabel {e : RuleRunner.Event} {event : TimedFleet.Event}
     subst event
     exact False.elim kind
 
+theorem observedSendCaptured (r : Runner Original) (n : Nat) (id : SessionId)
+    (sent : Seen r n (.send id)) : (r.event n).capturedFleet = some (.send id) :=
+  attemptLabel sent trivial
+
+theorem observedReadyCaptured (r : Runner Original) (n : Nat) (id : SessionId)
+    (ready : Seen r n (.connected id)) : (r.event n).capturedFleet = some (.connected id) :=
+  attemptLabel ready trivial
+
+#print axioms observedSendCaptured
+#print axioms observedReadyCaptured
+
 private theorem startQueue {s : NativeDrain.State} {f t : TimedFleet.State}
     (id : SessionId) (ticket : StartClock) {row : Issue}
     (known : (NativeDrain.world f).dispatch.issues ticket.key.issue = some row)
@@ -281,6 +292,19 @@ private theorem configuredConnectionLabel {s t : RuleRunner.State} {p event id}
     subst_vars
     obtain ⟨_, guard⟩ : ∃ next, Original.permitsNativeFleet s (.connected id) next := ⟨_, by assumption⟩
     simp [RuleRunner.Rules.permitsNativeFleet, configured] at guard
+
+theorem configuredReadyTicket (r : Runner Original) (n id : Nat)
+    (configured : (r.state n).native.limits = some limits) (seen : Seen r n (.connected id)) :
+    ∃ ticket, (timed (r.state n)).pending id ticket ∧ (timed (r.state n)).sent id = some () := by
+  have label := observedReadyCaptured r n id seen
+  have edge := r.nativeStepAt n _ rfl (by intro a tag; rw [tag] at label; cases label)
+  rw [originalPolicy] at edge
+  have exactReady := configuredConnectionLabel edge configured label
+  obtain ⟨ticket, before, sent, _⟩ :=
+    (r.nativeStepAt n _ exactReady (by intro a bad; cases bad)).readyReceipt.2.2.1
+  exact ⟨ticket, before, sent⟩
+
+#print axioms configuredReadyTicket
 
 private theorem coreReadyWrites {w next : World} {id : SessionId} {a : Attempt}
     (step : Move w .daemon (.receiveRunning id) next) (before : w.daemon.attempts id = some a) :
