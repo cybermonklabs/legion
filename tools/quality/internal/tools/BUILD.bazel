@@ -30,6 +30,7 @@ go_library(
 )
 
 _DOCKER_CASES = "^Test(DockerCancellationRemovesOnlyItsOwnedContainer|IntegrationDockerMountReadsARootHoldingAColon)$$"
+
 _TSC_GROUPS = {
     "tools_tsc_test": [
         "TestIntegrationTsc",
@@ -85,13 +86,13 @@ go_test(
     ],
     args = ["-test.skip=(" + _DOCKER_CASES + ")|(" + _TSC_CASES + ")"],  # keep
     data = glob(["testdata/**"]) + [
-        "@quality_npm_cache//:cache.tar",  # keep
         "//:.dependency-cruiser.json",  # keep
         "//:.markdownlint.jsonc",  # keep
         "//:.ryl.toml",  # keep
         "//:.sqruff",  # keep
         "//tools:quality/npm/bun.lock",  # keep
         "//tools:quality/npm/package.json",  # keep
+        "@quality_npm_cache//:cache.tar",  # keep
     ],
     deadline = 45,  # keep
     embed = [":tools"],
