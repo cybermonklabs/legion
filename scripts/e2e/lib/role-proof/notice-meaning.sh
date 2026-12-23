@@ -148,6 +148,9 @@ role_proof_notice_capture() {
   if ! { [ -r "$cases" ] && jq -e '(.cases | length) > 0' "$cases" >/dev/null 2>&1; }; then
     role_proof_refuse "$cases, the capture's controlled facts, is not readable JSON holding cases"
   fi
+  if ! jq -e 'all(.cases[]; (.name | type) == "string" and (.name | test("^[a-z0-9][a-z0-9-]*$")))' "$cases" >/dev/null 2>&1; then
+    role_proof_refuse "$cases names a case that is not a plain name of a-z, 0-9 and -, which the capture writes its files under"
+  fi
   head=$(git -C "$role_proof_root" rev-parse --verify --quiet "$head_ref^{commit}") ||
     role_proof_refuse "--head '$head_ref' names no commit the clone at $role_proof_root can read (a shallow clone holds none but its head)"
   role_proof_open_out "$out_arg"

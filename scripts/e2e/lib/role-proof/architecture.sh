@@ -111,7 +111,7 @@ role_proof_architecture() {
   [ -n "$head_ref" ] || role_proof_refuse "roles-v-architecture needs --head: the commit the range ends at, the pull request's head"
   [ -n "$out_arg" ] || role_proof_refuse "roles-v-architecture needs --out: the directory architecture.json and logs/ go to"
   local tool
-  for tool in git go tar tee date; do
+  for tool in git go tar tee date find grep awk sort tail; do
     command -v "$tool" >/dev/null || role_proof_refuse "$tool is not on PATH, and roles-v-architecture needs it"
   done
 

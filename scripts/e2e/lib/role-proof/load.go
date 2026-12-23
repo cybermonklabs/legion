@@ -63,7 +63,8 @@ func (b goBuild) env() []string {
 }
 
 // logPrefix names the logs of a go list step in the build: rdeps, which selects the tests, and
-// deps, which lists and type-checks them.
+// deps, which lists and type-checks them, and rdeps-extended and deps-extended, which do so in a
+// build extension finds, which can be a declared build too.
 func (b goBuild) logPrefix(step string) string {
 	if b == (goBuild{}) {
 		return "go-list-" + step + "-"
@@ -129,15 +130,18 @@ func (b goBuild) excludesBinary(main *listedPkg) bool {
 	return true
 }
 
-// listing is one go list -test -deps -export -compiled of the directories of a module's selected
-// test binaries in one build: every package the test binaries link, the repository's type-checked
+// listing is one go list -test -deps -export -compiled of directories of a module in one build,
+// those of its selected test binaries and, in a build test files declare, those whose extension
+// only a type check finds: every package the test binaries link, the repository's type-checked
 // from source and the rest read from the export data go list wrote, with one importer for the
-// listing. An unlisted listing ran no go list, as the build's workspace could not be prepared; its
-// finding says why. A broken listing's inventory is incomplete, so no test of it counts as read.
+// listing, and the prefix of its logs. An unlisted listing ran no go list, as the build's
+// workspace could not be prepared; its finding says why. A broken listing's inventory is
+// incomplete, so no test of it counts as read.
 type listing struct {
 	r        *runner
 	mod      module
 	build    goBuild
+	logs     string
 	goarch   string
 	pkgs     map[string]*listedPkg
 	typed    map[string]*typedPkg
@@ -164,15 +168,15 @@ type parsedFile struct {
 	err  error
 }
 
-// list runs go list over the import paths in the module in the build, through runGo, and reads
-// its JSON stream.
-func (r *runner) list(mod module, build goBuild, importPaths []string) *listing {
+// list runs go list over the import paths in the module in the build, through runGo, with its logs
+// named for the step as logPrefix names them, and reads its JSON stream.
+func (r *runner) list(mod module, build goBuild, step string, importPaths []string) *listing {
 	started := time.Now()
 	goarch := build.goarch
 	if goarch == "" {
 		goarch = defaultGOARCH()
 	}
-	l := &listing{r: r, mod: mod, build: build, goarch: goarch, pkgs: map[string]*listedPkg{}, typed: map[string]*typedPkg{}}
+	l := &listing{r: r, mod: mod, build: build, logs: build.logPrefix(step), goarch: goarch, pkgs: map[string]*listedPkg{}, typed: map[string]*typedPkg{}}
 	activity := r.activity("loading", l.where(), 0)
 	defer activity.end()
 	env := build.env()
@@ -192,13 +196,13 @@ func (r *runner) list(mod module, build goBuild, importPaths []string) *listing 
 		args = append(args, "-tags="+build.tags)
 	}
 	args = append(append(args, "-json="+listFields), importPaths...)
-	stdout := r.runGo(mod, build.logPrefix("deps"), env, args)
+	stdout := r.runGo(mod, l.logs, env, args)
 	decoder := json.NewDecoder(bytes.NewReader(stdout))
 	for {
 		pkg := &listedPkg{}
 		if err := decoder.Decode(pkg); err != nil {
 			if !errors.Is(err, io.EOF) {
-				l.incomplete("go list wrote output that is no JSON stream (logs/%s): %v", l.r.logName(build.logPrefix("deps"), mod, "out"), err)
+				l.incomplete("go list wrote output that is no JSON stream (logs/%s): %v", l.r.logName(l.logs, mod, "out"), err)
 			}
 			break
 		}
@@ -305,7 +309,7 @@ func buildWhere(mod module, build goBuild) string {
 func (l *listing) reportErrors(roots map[string]bool) {
 	for _, root := range slices.Sorted(maps.Keys(roots)) {
 		if l.pkgs[root] == nil {
-			l.incomplete("go list gave no answer for %s (logs/%s)", root, l.r.logName(l.build.logPrefix("deps"), l.mod, "err"))
+			l.incomplete("go list gave no answer for %s (logs/%s)", root, l.r.logName(l.logs, l.mod, "err"))
 		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(l.pkgs)) {
@@ -498,21 +502,17 @@ func (l *listing) extension(importPath string) (goBuild, string, []string, bool)
 		if len(declares) == 0 {
 			continue
 		}
-		var expr constraint.Expr
-		if line := buildConstraint(parsed.file); line != "" {
-			expr, _ = constraint.Parse("//go:build " + line)
-		}
-		brings, ok := buildFor(expr, fileNameTags(file))
-		if !ok {
+		fb := fileBuildOf(parsed.file, file)
+		if !fb.ok {
 			continue
 		}
 		for _, key := range declares {
 			declarers[key] = append(declarers[key], file)
 		}
-		if brings.tags == "" {
+		if fb.build.tags == "" {
 			continue
 		}
-		for _, tag := range strings.Split(brings.tags, ",") {
+		for _, tag := range strings.Split(fb.build.tags, ",") {
 			added = added || !tags[tag]
 			tags[tag] = true
 		}
@@ -759,17 +759,23 @@ func readFileBuild(file, rel string) (fileBuild, error) {
 	if err != nil {
 		return fileBuild{}, err
 	}
-	fb := fileBuild{line: buildConstraint(header)}
+	return fileBuildOf(header, path.Base(rel)), nil
+}
+
+// fileBuildOf is the build that brings in a parsed _test.go file of the name, from its
+// constraint and its name.
+func fileBuildOf(file *ast.File, name string) fileBuild {
+	fb := fileBuild{line: buildConstraint(file)}
 	if fb.line == "ignore" {
 		fb.ignore = true
-		return fb, nil
+		return fb
 	}
 	var expr constraint.Expr
 	if fb.line != "" {
 		expr, _ = constraint.Parse("//go:build " + fb.line)
 	}
-	fb.build, fb.ok = buildFor(expr, fileNameTags(path.Base(rel)))
-	return fb, nil
+	fb.build, fb.ok = buildFor(expr, fileNameTags(name))
+	return fb
 }
 
 // leftOut adds a finding for each test file of a root the default build leaves out that no other
